@@ -241,6 +241,25 @@ intact.
 [Section objects and views](../crates/pocket-kernel/src/file_mapping.rs) ·
 [VFS mapping leases](../crates/pocket-kernel/src/vfs_mapping.rs)
 
+## Deferred window layouts
+
+WinCE record `0x083b` version 1 owns window properties, unfinished HDWP batches
+and deferred-layout callback continuations. Its empty default is valid for
+snapshots captured before these APIs existed. Property values are borrowed guest
+values; their pointees, when any, remain owned by their original subsystem.
+The ordinary heap and ARM records retain each system-owned 28-byte WINDOWPOS
+block. The existing scheduler record retains callback registers and return state.
+
+Restore validates window/thread references, sibling grouping, property and queue
+limits, unique allocation owners and the matching synchronous notification frame.
+A block cannot simultaneously belong to the clipboard and a deferred layout.
+Pending callbacks retain their remaining stage; restore does not reapply committed
+geometry or redeliver completed notifications. Destruction, thread retirement and
+nonlocal callback unwind use the same release paths as ordinary execution.
+This state is per-process in coordinated captures and uses the common WinCE codec
+on Desktop and Android. The clipboard/device and graphics section versions are
+unchanged by this record.
+
 ## Coordinated processes
 
 [Checkpoint rendezvous](../crates/pocket-core/src/checkpoint_domain.rs) registers

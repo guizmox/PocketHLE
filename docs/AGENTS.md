@@ -892,6 +892,23 @@ Typed image-page OOM propagates through the dispatcher to the session diagnostic
 including ordinary HLE handlers. It must not be downgraded to a generic zero result.
 API-level allocation failures still return their documented error codes.
 
+Window properties and deferred geometry use the process-owned `window_aux`
+service, not a second window registry. Property keys copy UTF-16 names or retain
+atom identifiers; values remain opaque borrowed guest handles. Window destruction
+removes its properties without freeing those values. Begin/Defer/EndDeferWindowPos
+share the existing SetWindowPos geometry, DC resize and repaint path. All requested
+geometry is applied before entering guest notifications. Same-thread WM_SIZE and
+WM_WINDOWPOSCHANGED callbacks remain synchronous and use `ce_notify` continuations;
+HDWP scratch storage survives nested callbacks, scheduling and checkpoints.
+
+HDWP blocks belong to USER until completion, cancellation, destruction of a
+referenced window, thread exit or nonlocal unwind. Allocator APIs and clipboard
+transfer reject these owned blocks. Quotas bound property names, batches and
+positions. Unsupported cross-thread deferred layouts and asynchronous positioning
+fail explicitly before committing geometry. They do not change the existing
+standalone SetWindowPos behavior. See [snapshot owners](SNAPSHOTS.md#deferred-window-layouts)
+and [GDI frame primitives](GPU.md#gdi-frame-primitives).
+
 LocalFree failure returns its input handle; HeapFree failure returns zero.
 Size queries and realloc failures must set the calling thread's error and
 preserve the original allocation. A failed realloc copy releases the new

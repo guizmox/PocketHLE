@@ -197,6 +197,7 @@ pub(super) fn set_clipboard_data(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
         return denied(ctx, 50);
     }
     if !ctx.kernel.heap.owns_global_block(pointer)
+        || ctx.kernel.window_aux.owns(pointer)
         || ctx
             .kernel
             .clipboard

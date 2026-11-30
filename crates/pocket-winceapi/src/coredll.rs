@@ -43,6 +43,7 @@ mod file_dialog;
 #[path = "coredll/file_mapping.rs"]
 mod file_mapping;
 mod format_message;
+mod frame_drawing;
 #[path = "coredll/list_paint.rs"]
 mod list_paint;
 pub(crate) mod menu_api;
@@ -63,6 +64,7 @@ mod tab_control;
 mod temporary_files;
 pub(crate) mod toolbar;
 mod trackbar;
+mod window_aux;
 use pocket_cpu::regs::ArmReg;
 use pocket_cpu::Prot;
 use pocket_kernel::controls::{ControlAction, ControlClass, Controls};
@@ -375,6 +377,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "mbstowcs", mbstowcs);
     strsafe::register(d, dll);
     format_message::register(d);
+    window_aux::register(d, dll);
+    frame_drawing::register(d, dll);
     // strsafe.h — the bounded printers Microsoft told CE developers to
     // use instead of the CRT ones. Solitaire formats its Time and Score
     // readouts with `StringCbPrintfW`, so leaving it unimplemented wrote
@@ -823,8 +827,6 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "DrawTextW", draw_text_w);
     d.register_handler(dll, "GetTextExtentExPointW", get_text_extent_ex_point_w);
     d.register_handler(dll, "GetTextMetricsW", get_text_metrics_w);
-    d.register_constant(dll, "DrawEdge", 1, one_returning);
-    d.register_constant(dll, "DrawFocusRect", 1, one_returning);
     d.register_handler(dll, "SetBkMode", set_bk_mode);
     d.register_handler(dll, "GetBkMode", get_bk_mode);
     d.register_handler(dll, "SetBkColor", set_bk_color);
@@ -10932,7 +10934,7 @@ fn local_alloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 fn local_free(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let p = ctx.arg_u32(0)?;
     if p != 0 {
-        if ctx.kernel.heap.msize(p).is_none() || ctx.kernel.clipboard.owns(p) {
+        if ctx.kernel.heap.msize(p).is_none() || ctx.kernel.owns_system_block(p) {
             set_thread_error(ctx, 6); // ERROR_INVALID_HANDLE
             return Ok(DispatchOutcome::ReturnedR0(p));
         }
@@ -10976,7 +10978,7 @@ fn heap_alloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 fn heap_free(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let p = ctx.arg_u32(2)?;
     if p != 0 {
-        if ctx.kernel.heap.msize(p).is_none() || ctx.kernel.clipboard.owns(p) {
+        if ctx.kernel.heap.msize(p).is_none() || ctx.kernel.owns_system_block(p) {
             set_thread_error(ctx, 87); // ERROR_INVALID_PARAMETER
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
@@ -11377,7 +11379,7 @@ fn do_realloc(
     if p == 0 {
         return do_alloc(ctx, new_size);
     }
-    if ctx.kernel.clipboard.owns(p) {
+    if ctx.kernel.owns_system_block(p) {
         set_thread_error(ctx, 87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -15034,24 +15036,31 @@ fn set_window_pos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         return Ok(outcome);
     }
 
-    /// `SWP_NOSIZE`.
-    const SWP_NOSIZE: u32 = 0x0001;
-    /// `SWP_NOMOVE`.
-    const SWP_NOMOVE: u32 = 0x0002;
+    let values = [
+        ctx.arg_u32(0)?,
+        ctx.arg_u32(1)?,
+        ctx.arg_u32(2)?,
+        ctx.arg_u32(3)?,
+        ctx.arg_u32(4)?,
+        ctx.arg_u32(5)?,
+        ctx.arg_u32(6).unwrap_or(0),
+    ];
+    let old_client = apply_window_pos_values(ctx, values);
+    notify_window_resize(ctx, values[0], old_client)
+}
 
-    let hwnd = ctx.arg_u32(0)?;
+/// The ordinary and deferred APIs share geometry, invalidation and DC lifetime.
+fn apply_window_pos_values(ctx: &mut CallCtx<'_>, values: [u32; 7]) -> Option<(i32, i32)> {
+    const SWP_NOSIZE: u32 = 1;
+    const SWP_NOMOVE: u32 = 2;
+    let [hwnd, insert_after, x, y, w, h, flags] = values;
     let old_client = window_client_size(ctx.kernel, hwnd);
-    let insert_after = ctx.arg_u32(1)?;
-    let x = ctx.arg_u32(2)? as i32;
-    let y = ctx.arg_u32(3)? as i32;
+    let (x, y, w, h) = (x as i32, y as i32, w as i32, h as i32);
     let y = if ctx.kernel.controls.panel(hwnd).is_some() {
         dialog_work_area_top(ctx.kernel, hwnd).map_or(y, |top| y.max(top))
     } else {
         y
     };
-    let w = ctx.arg_u32(4)? as i32;
-    let h = ctx.arg_u32(5)? as i32;
-    let flags = ctx.arg_u32(6).unwrap_or(0);
     let old_rect = ctx
         .kernel
         .window_rects
@@ -15147,7 +15156,7 @@ fn set_window_pos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         queue_visible_window_paints(ctx.kernel, hwnd);
     }
     resize_window_dc(ctx.kernel, hwnd);
-    notify_window_resize(ctx, hwnd, old_client)
+    old_client
 }
 
 // MoveWindow/SetWindowPos send WM_SIZE before returning to their caller on
@@ -18038,11 +18047,9 @@ fn create_pen_indirect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
 fn get_clip_box(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let dc = ctx.arg_u32(0)?;
     let out = ctx.arg_u32(1)?;
-    let Some(surface) = surface_for_dc(ctx.kernel, dc) else {
+    let Some((w, h)) = frame_drawing::dimensions(ctx.kernel, dc) else {
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
-    let (w, h) = surface.dimensions();
-    drop(surface);
     let mut bounds = [0, 0, w as i32, h as i32];
     let mut complexity = if w == 0 || h == 0 { 1 } else { 2 };
     if let Some(rects) = &ctx.kernel.gdi.dc(dc).unwrap().clip_rects {
@@ -20368,10 +20375,24 @@ pub(crate) fn apply_destroy_unwind(
     Ok(())
 }
 
+fn retire_window_system_owners(ctx: &mut CallCtx<'_>, windows: &[u32]) -> Result<(), KernelError> {
+    ctx.kernel.object_handles.with_clipboard(|clipboard, pid| {
+        for &hwnd in windows {
+            clipboard.release_window(pid, hwnd);
+        }
+    })?;
+    for &hwnd in windows {
+        ctx.kernel
+            .window_aux
+            .discard_window(&mut ctx.kernel.heap, hwnd);
+    }
+    Ok(())
+}
+
 fn discard_window_metadata(ctx: &mut CallCtx<'_>, hwnd: &u32) -> Result<(), KernelError> {
-    ctx.kernel
-        .object_handles
-        .with_clipboard(|clipboard, pid| clipboard.release_window(pid, *hwnd))?;
+    let mut retired = ctx.kernel.controls.children_of(*hwnd);
+    retired.push(*hwnd);
+    retire_window_system_owners(ctx, &retired)?;
     let directdraw = &mut ctx.kernel.framebuffer.directdraw;
     if directdraw
         .fullscreen_owner
@@ -21549,7 +21570,7 @@ fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         } else {
             FAKE_MODAL_HWND
         };
-        build_dialog_from_template_for(ctx, lp_template, hwnd, true);
+        build_dialog_from_template_for(ctx, lp_template, hwnd, true)?;
         // A template we could not parse leaves no panel behind; without
         // controls the dialog can never be answered.
         if ctx.kernel.controls.panel(hwnd).is_none() {
@@ -25625,12 +25646,12 @@ fn build_dialog_from_template_for(
     lp_template: u32,
     owner_hwnd: u32,
     modal: bool,
-) {
+) -> Result<(), KernelError> {
     use crate::dlgtemplate::{class_ordinal, ItemClass};
     use pocket_kernel::controls::{ControlClass, DialogPanel};
 
     let Some(tmpl) = read_dialog_template(ctx, lp_template) else {
-        return;
+        return Ok(());
     };
 
     ctx.kernel
@@ -25678,6 +25699,8 @@ fn build_dialog_from_template_for(
 
     // Clear a previous incarnation first: this also drops the old panel,
     // so it has to happen before the new one is registered.
+    let retired = ctx.kernel.controls.children_of(owner_hwnd);
+    retire_window_system_owners(ctx, &retired)?;
     ctx.kernel.controls.destroy_children_of(owner_hwnd);
     let mut panel = DialogPanel {
         hwnd: owner_hwnd,
@@ -25785,6 +25808,7 @@ fn build_dialog_from_template_for(
         tmpl.items.len()
     );
     repaint_controls(ctx);
+    Ok(())
 }
 
 /// Complete the template's deferred show after the application's initializer.
@@ -25900,7 +25924,7 @@ fn create_dialog_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
     };
     ctx.kernel.window_classes.insert(hwnd, "#32770".to_string());
     ctx.kernel.window_parents.insert(hwnd, parent);
-    build_dialog_from_template_for(ctx, lp_template, hwnd, false);
+    build_dialog_from_template_for(ctx, lp_template, hwnd, false)?;
     let custom_children = dialog_children::has_custom(ctx, lp_template);
     if dialog_proc == 0 && !custom_children {
         finish_modeless_dialog_show(ctx, hwnd);
@@ -27394,36 +27418,7 @@ fn get_sys_color(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
 
 /// The system palette, as a `COLORREF`.
 fn sys_color(idx: i32) -> u32 {
-    match idx & !0x4000_0000 {
-        // COLOR_SCROLLBAR / COLOR_BACKGROUND / COLOR_INACTIVECAPTION
-        0..=2 => 0x00C8C8C8,
-        // COLOR_ACTIVECAPTION / COLOR_MENU
-        3 | 4 => 0x00FFFFFF,
-        // COLOR_WINDOW
-        5 => 0x00FFFFFF,
-        // COLOR_WINDOWFRAME / COLOR_MENUTEXT / COLOR_WINDOWTEXT /
-        // COLOR_CAPTIONTEXT / COLOR_BTNTEXT
-        6 | 7 | 8 | 9 | 18 => 0x00000000,
-        // COLOR_ACTIVEBORDER / COLOR_INACTIVEBORDER
-        10 | 11 => 0x00808080,
-        // COLOR_APPWORKSPACE / COLOR_HIGHLIGHT
-        12 => 0x00C0C0C0,
-        13 => 0x00FF0000,
-        // COLOR_HIGHLIGHTTEXT / COLOR_BTNFACE
-        14 => 0x00FFFFFF,
-        15 => 0x00C8C8C8,
-        // COLOR_BTNSHADOW / COLOR_GRAYTEXT
-        16 => 0x00808080,
-        17 => 0x00808080,
-        19 => 0x00C8C8C8, // COLOR_INACTIVECAPTIONTEXT
-        20 => 0x00FFFFFF, // COLOR_3DHILIGHT
-        21 => 0x00404040, // COLOR_3DDKSHADOW
-        22 => 0x00DFDFDF, // COLOR_3DLIGHT
-        23 => 0x00000000, // COLOR_INFOTEXT
-        24 => 0x00E1FFFF, // COLOR_INFOBK
-        // Anything else — silver.
-        _ => 0x00C8C8C8,
-    }
+    pocket_kernel::gdi_frame::system_color(idx)
 }
 
 /// Resolve a `WNDCLASS::hbrBackground` to the `COLORREF` the client
@@ -29772,7 +29767,7 @@ mod tests {
             kernel: &mut kernel,
             thunk: &thunk,
         };
-        build_dialog_from_template_for(&mut ctx, 0x1100, FAKE_DIALOG_HWND, false);
+        build_dialog_from_template_for(&mut ctx, 0x1100, FAKE_DIALOG_HWND, false).unwrap();
         let image = ctx
             .kernel
             .controls
@@ -29785,7 +29780,7 @@ mod tests {
         let bitmap = ctx.kernel.gdi.bitmap(image).unwrap();
         assert_eq!((bitmap.width, bitmap.height), (2, 1));
         assert_eq!(&bitmap.pixels[..4], &[0, 0xf8, 0xe0, 7]);
-        build_dialog_from_template_for(&mut ctx, 0x1100, FAKE_DIALOG_HWND, false);
+        build_dialog_from_template_for(&mut ctx, 0x1100, FAKE_DIALOG_HWND, false).unwrap();
         assert_eq!(
             ctx.kernel
                 .controls
@@ -29801,7 +29796,7 @@ mod tests {
                 &0x5000004eu32.to_le_bytes(),
             )
             .unwrap();
-        build_dialog_from_template_for(&mut ctx, 0x1100, FAKE_DIALOG_HWND, false);
+        build_dialog_from_template_for(&mut ctx, 0x1100, FAKE_DIALOG_HWND, false).unwrap();
         let control = ctx.kernel.controls.by_id(FAKE_DIALOG_HWND, 7).unwrap();
         // REALSIZECONTROL preserves the template rectangle; conversion from
         // dialog units belongs to Dlu, independently of bitmap autosizing.
@@ -34445,6 +34440,7 @@ mod tests {
             message_frames: Default::default(),
             notify_message_frames: Default::default(),
             clipboard: pocket_kernel::clipboard::Clipboard::default(),
+            window_aux: pocket_kernel::window_aux::WindowAux::default(),
             controls: Default::default(),
             pending_input: std::collections::VecDeque::new(),
             stylus_stick: Default::default(),

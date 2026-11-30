@@ -114,6 +114,12 @@ impl KernelState {
 }
 
 impl ScheduleSnapshot {
+    pub(crate) fn has_window_notify(&self, thread: usize, thunk: u32, sp: u32) -> bool {
+        self.notify_message_frames.iter().any(|f| {
+            f.thread == thread && f.thunk == thunk && f.frame.sp == sp && f.recipients.is_empty()
+        })
+    }
+
     pub(crate) fn contains_thread(&self, thread: usize) -> bool {
         thread <= self.threads.len()
     }

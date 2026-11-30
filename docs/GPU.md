@@ -864,3 +864,23 @@ retain their own index copy and sample the destination DC palette. No global
 palette or application-specific colour correction is used. This distinction is
 required by V-Rally's full-frame pattern brushes. `SetBitmapBits` preserves
 WORD-aligned DDB rows and palette-relative indices.
+
+
+## GDI frame primitives
+
+DrawEdge, DrawFrameControl and DrawFocusRect draw through the requested DC and
+its existing clip/DIB synchronization path. Rectangular raised/sunken edges and
+common caption, menu, scroll and button symbols use the same system palette as
+GetSysColor. Focus outlines XOR destination pixels, so drawing twice restores
+the original image. Unsupported diagonal edges and unknown symbol/flag combinations
+fail instead of returning a successful no-op. The rasterizer is shared with both
+frontends; it does not select a classic-desktop profile or change window geometry.
+
+BF_ADJUST outputs are checked before drawing. Empty or fully clipped work returns without acquiring CPU write authority. IntersectClipRect, ExcludeClipRect
+and GetClipBox operate on DC metadata without materializing screen pixels;
+SaveDC/RestoreDC and existing GDI snapshots retain that clip state. No new graphics
+snapshot representation is needed. The rectangular frame rasterizer is reusable
+by future classic-window controls without importing a second renderer.
+
+References: [DrawEdge (CE5)](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/aa452968(v=msdn.10))
+and [EndDeferWindowPos (CE5)](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/aa453037(v=msdn.10)).

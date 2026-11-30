@@ -37,6 +37,8 @@ pub(crate) fn to_stack(ctx: &mut CallCtx<'_>, sp: u32) -> Result<(), KernelError
     callbacks.apply(ctx)?;
     crate::coredll::apply_destroy_unwind(ctx, windows)?;
     let k = &mut ctx.kernel;
+    k.window_aux
+        .retire_frames(&mut k.heap, |f| !younger(f.thread, f.sp));
     while k.dialog_frame.is_some_and(|f| f.sp <= sp) {
         if let Some((f, hwnd)) = k.dialog_frame_stack.pop() {
             k.dialog_frame = Some(f);

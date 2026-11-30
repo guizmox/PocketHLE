@@ -670,6 +670,7 @@ pub(crate) mod tests {
             message_frames: Default::default(),
             notify_message_frames: Default::default(),
             clipboard: pocket_kernel::clipboard::Clipboard::default(),
+            window_aux: Default::default(),
             controls: Default::default(),
             pending_input: std::collections::VecDeque::new(),
             stylus_stick: Default::default(),

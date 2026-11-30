@@ -51,10 +51,12 @@ pub mod dll_lifecycle;
 pub mod file_mapping;
 pub mod font;
 pub mod framebuffer;
+pub mod window_aux;
 
 mod device_snapshot;
 pub mod gapi;
 pub mod gdi;
+pub mod gdi_frame;
 pub mod gps;
 pub mod guest_clock;
 mod hss_snapshot;
@@ -1547,6 +1549,7 @@ pub struct KernelState {
     /// neither can we leave them to the guest — see [`controls`].
     pub controls: controls::Controls,
     pub clipboard: clipboard::Clipboard,
+    pub window_aux: window_aux::WindowAux,
     /// The modal message box currently on screen, if any.
     ///
     /// `MessageBoxW` does not return until the user has answered, so the
@@ -1949,6 +1952,11 @@ impl KernelState {
         })
     }
 
+    /// Allocator APIs must not recycle a block whose lifetime belongs to USER.
+    pub fn owns_system_block(&self, pointer: u32) -> bool {
+        self.clipboard.owns(pointer) || self.window_aux.owns(pointer)
+    }
+
     pub fn child_handle_context(&mut self, handle: u32) -> Option<ProcessHandleContext> {
         self.publish_handles();
         self.async_keys
@@ -1978,6 +1986,7 @@ impl KernelState {
         };
         self.object_handles
             .with_clipboard(|clipboard, pid| clipboard.reap_threads(pid, finished))?;
+        self.window_aux.retire_threads(&mut self.heap, finished);
         self.notify_message_frames
             .retain(|frame| !finished(frame.thread));
         let heap = &mut self.heap;
@@ -2205,6 +2214,8 @@ impl KernelState {
     /// Record process termination without changing the suspended parent process.
     pub fn record_process_exit(&mut self, code: u32) {
         self.process_exit_code = Some(code);
+        self.window_aux.retire_threads(&mut self.heap, |_| true);
+        self.window_aux.properties.clear();
         for (_, p) in self.legacy_winsock.hostent_buffers.drain() {
             self.heap.free(p);
         }
@@ -4887,6 +4898,7 @@ impl Process {
                 notify_message_frames: Default::default(),
                 status_bar: None,
                 clipboard: clipboard::Clipboard::default(),
+                window_aux: window_aux::WindowAux::default(),
                 controls: Default::default(),
                 modal: None,
                 shell_keyboard: shell_keyboard::ShellKeyboard::default(),

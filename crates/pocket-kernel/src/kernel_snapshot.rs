@@ -138,6 +138,7 @@ pub struct KernelSnapshot {
     0x0838, 1 => window_create_scratch: HashMap<(usize, u32, u32), u32> = HashMap::new();
     0x0839, 2 => clipboard: crate::clipboard::Snapshot = crate::clipboard::Snapshot::default();
     0x083a, 1 => document_lists: HashMap<u32, controls::doc_list::DocList> = HashMap::new();
+    0x083b, 1 => window_aux: crate::window_aux::WindowAux = crate::window_aux::WindowAux::default();
     // Devices and notifications.
     0x0901, 1 => serial: serial::SerialSnapshot;
     0x0902, 1 => pocketpc_processor: Option<processor_info::PocketPcProcessor>;
@@ -331,6 +332,7 @@ impl KernelState {
             shell_status: self.shell_status,
             status_bar: self.status_bar.clone(),
             controls: self.controls.clone(),
+            window_aux: self.window_aux.clone(),
             clipboard: crate::clipboard::Snapshot {
                 client: self.clipboard.clone(),
                 shared: if coordinated {
@@ -505,6 +507,36 @@ impl KernelSnapshot {
             {
                 return Err("checkpoint document list exceeds its supported extent".into());
             }
+        }
+        self.window_aux.validate(
+            &self.heap,
+            |hwnd| {
+                (self.window_rects.contains_key(&hwnd)
+                    || self.window_classes.contains_key(&hwnd)
+                    || self.controls.get(hwnd).is_some()
+                    || self.controls.panel(hwnd).is_some())
+                .then(|| {
+                    (
+                        self.window_threads.get(&hwnd).copied().unwrap_or(0),
+                        self.window_parents
+                            .get(&hwnd)
+                            .copied()
+                            .or_else(|| self.controls.get(hwnd).map(|c| c.parent))
+                            .unwrap_or(0),
+                    )
+                })
+            },
+            |thread| self.schedule.contains_thread(thread),
+            |thread, thunk, sp| self.schedule.has_window_notify(thread, thunk, sp),
+        )?;
+        if self
+            .clipboard
+            .client
+            .entries
+            .values()
+            .any(|entry| self.window_aux.owns(entry.pointer))
+        {
+            return Err("checkpoint global-memory block has multiple system owners".into());
         }
         self.clipboard.client.validate(&self.heap)?;
         if self.clipboard.shared.is_some() != domain.is_none() {
@@ -711,6 +743,7 @@ impl KernelSnapshot {
         state.controls = self.controls;
         state.controls.doc_lists = self.document_lists;
         state.clipboard = self.clipboard.client;
+        state.window_aux = self.window_aux;
         state.controls.restore_edits(self.edit_controls);
         state.controls.restore_checks(self.indeterminate_checks);
         state.modal = self.modal;

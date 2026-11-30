@@ -3504,7 +3504,7 @@ fn gizmondo_dialog_idle_does_not_repaint_but_real_invalidations_still_do() {
         kernel: &mut kernel,
         thunk: &thunk,
     };
-    build_dialog_from_template_for(&mut ctx, 0x2000, hwnd, false);
+    build_dialog_from_template_for(&mut ctx, 0x2000, hwnd, false).unwrap();
     // This fixture represents an initialized, visible modeless dialog.
     finish_modeless_dialog_show(&mut ctx, hwnd);
     ctx.kernel.window_procs.insert(hwnd, 0x2300);
