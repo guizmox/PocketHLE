@@ -4,7 +4,7 @@ use pocket_cpu::{stub::StubCpu, Cpu};
 use pocket_kernel::controls::common::{TreeItem, TREE_LAST, TREE_ROOT};
 use pocket_kernel::Dispatcher;
 use pocket_pe::ImportBinding;
-fn fixture() -> (StubCpu, KernelState, WinCeDispatcher) {
+pub(super) fn fixture() -> (StubCpu, KernelState, WinCeDispatcher) {
     let mut cpu = tests::scanf_cpu();
     cpu.map_region(0x50000000, 0x10000, Prot::READ | Prot::WRITE)
         .unwrap();
@@ -13,7 +13,7 @@ fn fixture() -> (StubCpu, KernelState, WinCeDispatcher) {
     k.window_threads.insert(0x111, 0);
     (cpu, k, WinCeDispatcher::new())
 }
-fn invoke(
+pub(super) fn invoke(
     cpu: &mut dyn Cpu,
     k: &mut KernelState,
     d: &mut WinCeDispatcher,
@@ -44,7 +44,7 @@ fn invoke(
     };
     d.dispatch(cpu, &t, k).unwrap()
 }
-fn value(
+pub(super) fn value(
     cpu: &mut dyn Cpu,
     k: &mut KernelState,
     d: &mut WinCeDispatcher,
@@ -56,14 +56,14 @@ fn value(
         out => panic!("unexpected callback {out:?}"),
     }
 }
-fn words(cpu: &mut dyn Cpu, p: u32, v: &[u32]) {
+pub(super) fn words(cpu: &mut dyn Cpu, p: u32, v: &[u32]) {
     cpu.write_mem(
         p,
         &v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>(),
     )
     .unwrap();
 }
-fn wide(cpu: &mut dyn Cpu, p: u32, v: &str) {
+pub(super) fn wide(cpu: &mut dyn Cpu, p: u32, v: &str) {
     cpu.write_mem(
         p,
         &v.encode_utf16()
@@ -73,7 +73,7 @@ fn wide(cpu: &mut dyn Cpu, p: u32, v: &str) {
     )
     .unwrap();
 }
-fn control(k: &mut KernelState, class: ControlClass, style: u32) -> u32 {
+pub(super) fn control(k: &mut KernelState, class: ControlClass, style: u32) -> u32 {
     let h = k.controls.create(
         0x111,
         class,

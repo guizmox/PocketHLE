@@ -16,41 +16,12 @@ pub fn register(d: &mut WinCeDispatcher) {
 
     crate::coredll::images::register_for(d, dll);
 
-    // Named exports — present in the WM5/WM6 SDK headers even when
-    // the lib stripped names.
-    for f in [
-        "InitCommonControls",
-        "InitCommonControlsEx",
-        "_TrackMouseEvent",
-    ] {
-        let handler = ok;
-        d.register_handler(dll, f, handler);
-    }
-
-    // Stub ordinals 1..=80 by default, then override the ones we do
-    // model. The most-frequent culprits for "unimplemented call ->
-    // commctrl.dll!#N" on Pocket PC are:
-    //
-    //   #1  InitCommonControls
-    //   #2  InitCommonControlsEx
-    //   #6  CreateUpDownControl
-    //
-    // Returning success leaves the control invisible but doesn't crash
-    // anything downstream.
-    for ord in 1u16..=80 {
-        d.register_handler(dll, &format!("ord:{ord}"), ok);
-    }
-
-    // CE's #5 is CommandBar_AddBitmap, including the native MFC import.
-    // Keep bitmap loading and ownership in the shared toolbar service.
+    // Register only implemented exports. Unknown ordinals use the normal
+    // unavailable-API diagnostic rather than reporting fake control success.
     d.register_handler(dll, "InitCommonControls", init_controls);
     d.register_handler(dll, "InitCommonControlsEx", init_controls_ex);
     d.register_handler(dll, "ord:1", init_controls);
     d.register_handler(dll, "ord:2", init_controls_ex);
-    d.register_handler(dll, "ord:4", ok);
-    d.register_handler(dll, "ord:5", command_bar_add_bitmap);
-    d.register_handler(dll, "CommandBar_AddBitmap", command_bar_add_bitmap);
-
     // #17 is `CreateStatusWindowW` in the PPC2002 ordinal space.
     // PPC2002 Solitaire calls it as
     //   (0x50000003, NULL, 0xdead0001, 45)
@@ -63,6 +34,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     for f in ["CreateStatusWindow", "CreateStatusWindowW"] {
         d.register_handler(dll, f, create_status_window);
     }
+    crate::coredll::command_bar::register(d);
 }
 
 fn init_controls(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -82,9 +54,12 @@ fn init_controls(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
 }
 fn init_controls_ex(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let p = ctx.arg_u32(0)?;
-    let Ok(b) = ctx.cpu.read_mem(p, 8) else {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    };
+    match ctx.cpu.check_guest_access(p, 8, pocket_cpu::Prot::READ) {
+        Ok(()) => (),
+        Err(e @ pocket_cpu::CpuError::ImageOutOfMemory { .. }) => return Err(e.into()),
+        Err(_) => return Ok(DispatchOutcome::ReturnedR0(0)),
+    }
+    let b = ctx.cpu.read_mem(p, 8)?;
     if p == 0 || u32::from_le_bytes(b[..4].try_into().unwrap()) != 8 {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -96,6 +71,9 @@ fn init_controls_ex(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
 }
 /// `CreateStatusWindowW(style, lpszText, hwndParent, wID)`.
 fn create_status_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if ctx.kernel.window_aux.classic.enabled {
+        return crate::coredll::status_control::create(ctx);
+    }
     let style = ctx.arg_u32(0)?;
     let text = ctx.arg_u32(1)?;
     let parent = ctx.arg_u32(2)?;
@@ -140,23 +118,4 @@ fn read_status_text(ctx: &mut CallCtx<'_>, p: u32) -> Vec<u16> {
         }
     }
     out
-}
-
-fn ok(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(1))
-}
-
-fn command_bar_add_bitmap(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let args = [
-        ctx.arg_u32(0)?,
-        ctx.arg_u32(1)?,
-        ctx.arg_u32(2)?,
-        ctx.arg_u32(3)?,
-    ];
-    if ctx.arg_u32(4)? != 0 || ctx.arg_u32(5)? != 0 {
-        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
-    }
-    Ok(DispatchOutcome::ReturnedR0(
-        crate::coredll::toolbar::add_bitmap(ctx, args[0], args[1], args[2], args[3])?,
-    ))
 }

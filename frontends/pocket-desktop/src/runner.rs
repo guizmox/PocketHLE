@@ -1347,6 +1347,7 @@ struct RunHook {
     pid: u32,
     children: Vec<ChildJob<(RunOutcome, u32)>>,
     last_frame: u64,
+    last_overlay: u64,
     frame_send_failed: bool,
     input_disconnected: bool,
     /// Phase of the last published snapshot, shared by explicit and implicit paths.
@@ -1596,7 +1597,10 @@ impl RunHook {
                             {
                                 continue;
                             }
-                            let ev = pocket_session::input::smartphone_keypad(ev, self.smartphone_keypad);
+                            let ev = pocket_session::input::smartphone_keypad(
+                                ev,
+                                self.smartphone_keypad,
+                            );
                             let Some(ev) = self.accelerometer_keys.accept(ev) else {
                                 continue;
                             };
@@ -1681,6 +1685,7 @@ impl RunHook {
 
     fn reset_process(&mut self) {
         self.last_frame = 0;
+        self.last_overlay = 0;
         self.last_completed = 0;
         self.last_emit_at = None;
         self.saw_non_black = false;
@@ -1713,6 +1718,7 @@ impl RunHook {
             pid: 1,
             children: Vec::new(),
             last_frame: 0,
+            last_overlay: 0,
             frame_send_failed: false,
             input_disconnected: false,
             last_emit_at: None,
@@ -1895,9 +1901,21 @@ impl FrameHook for RunHook {
         // game into a sub-1 fps preview in the desktop launcher.
         if !self.frame_send_failed && self.foreground.load(Ordering::Acquire) == self.pid {
             if let Some(tx) = self.frame_tx.as_ref() {
+                let overlay = match state.presentation_overlay_stamp() {
+                    Ok(v) => v,
+                    Err(error) => {
+                        self.runtime_error = Some(error);
+                        state.should_stop = true;
+                        return FrameAction::Stop;
+                    }
+                };
+                let guest_changed = state.framebuffer.frame_counter != self.last_frame;
                 let counter = state.framebuffer.frame_counter;
                 let completed = state.framebuffer.presentation_stats.completed();
-                if counter != self.last_frame || completed != self.last_completed {
+                if counter != self.last_frame
+                    || completed != self.last_completed
+                    || overlay != self.last_overlay
+                {
                     let explicit = completed != self.last_completed;
                     let interval = self
                         .frame_interval
@@ -1909,9 +1927,7 @@ impl FrameHook for RunHook {
                     if let Some(phase) = presentation_phase(self.last_emit_at, now, interval) {
                         let shared = if state.framebuffer.has_system_video() {
                             None
-                        } else if !state.shell_keyboard.visible
-                            && state.presentation_menu_handle().is_none()
-                        {
+                        } else if !state.requires_cpu_presentation_overlay() {
                             pocket_core::winceapi::gles::take_shared_window_frame(
                                 &state.framebuffer,
                             )
@@ -1922,8 +1938,10 @@ impl FrameHook for RunHook {
                                 std::sync::atomic::AtomicU8::new(0);
                             let (reason, bit) = if state.shell_keyboard.visible {
                                 ("shell_keyboard_visible", 1)
-                            } else {
+                            } else if state.presentation_menu_handle().is_some() {
                                 ("shell_menu_visible", 2)
+                            } else {
+                                ("window_overlay_visible", 4)
                             };
                             if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
                                 log::info!("SHARED_HANDOFF=CPU reason={reason} (first occurrence this process)");
@@ -1952,7 +1970,10 @@ impl FrameHook for RunHook {
                                     return FrameAction::Stop;
                                 }
                             };
-                            if black && self.saw_non_black && !state.framebuffer.has_system_video()
+                            if black
+                                && self.saw_non_black
+                                && !state.framebuffer.has_system_video()
+                                && !state.requires_cpu_presentation_overlay()
                             {
                                 return if stop_requested {
                                     state.should_stop = true;
@@ -1961,7 +1982,7 @@ impl FrameHook for RunHook {
                                     FrameAction::Continue
                                 };
                             }
-                            if !state.gx_explicit_present {
+                            if !state.gx_explicit_present && guest_changed {
                                 state.framebuffer.observe_ips();
                             }
                             let presentation = match state.presentation_framebuffer() {
@@ -1980,6 +2001,7 @@ impl FrameHook for RunHook {
                         // full CPU black scan. Final CPU snapshots keep the legacy heuristic.
                         self.saw_non_black = true;
                         self.last_frame = counter;
+                        self.last_overlay = overlay;
                         self.last_completed = completed;
                         self.last_emit_at = Some(phase);
                         snapshot.text_input = state.gapi_action_key

@@ -912,8 +912,18 @@ and [GDI frame primitives](GPU.md#gdi-frame-primitives).
 Numeric, tree and header controls share the existing input, text, geometry and
 GDI services. Their guest notification packets are system-owned until callback
 completion or unwind, including when a callback destroys its control. Preserve
-scoped snapshot records and typed memory errors. See [Common controls](WINCE-CONTROLS.md)
+scoped snapshot records and typed memory errors. See [Windows and common controls](WINCE-CONTROLS.md)
 for supported messages, quotas and explicit exclusions.
+
+Native carets and optional classic CE window decoration compose onto presentation
+copies, never the guest framebuffer. Both GUI adapters and the CLI use the common
+overlay stamp. Blink updates do not advance guest frame/IPS accounting. Classic
+window geometry is explicitly enabled by an embedding; legacy game profiles keep
+their current layout. Focus callbacks reuse WinCE guest continuation frames.
+Command/rebar/status bars reuse existing controls, toolbar ownership and shell menu
+services. Their caret/layout state lives in separate optional snapshot records;
+never add it to the old GDI/control payloads. A window DC owns its bitmap and merges
+client-area writes back to the existing client DC at ReleaseDC.
 
 LocalFree failure returns its input handle; HeapFree failure returns zero.
 Size queries and realloc failures must set the calling thread's error and

@@ -96,6 +96,14 @@ impl Emulator {
         }
     }
 
+    /// Select CE desktop window metrics after load; PocketPC/Gizmondo keep their
+    /// current geometry unless their embedding explicitly selects this profile.
+    pub fn set_classic_windows(&mut self, enabled: bool) {
+        if let Some(process) = self.process.as_mut() {
+            process.state.set_classic_windows(enabled);
+        }
+    }
+
     /// Advertise the selected console's readable platform identity. This is
     /// process-local, like PocketPC OEM overrides; never persist it to the host
     /// device registry. Games use SPI_GETPLATFORMTYPE to select hardware keys.

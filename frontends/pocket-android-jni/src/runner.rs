@@ -1380,6 +1380,7 @@ struct SessionHook {
     smartphone_keypad: bool,
     accelerometer_keys: pocket_session::input::AccelerometerKeys,
     last_frame: u64,
+    last_overlay: u64,
     input_disconnected: bool,
     last_emit_at: Option<Instant>,
     last_shared: Option<bool>,
@@ -1634,6 +1635,7 @@ impl SessionHook {
                     log::warn!("child outcome: {}", outcome);
                 }
                 self.last_frame = 0;
+                self.last_overlay = 0;
                 self.last_emit_at = None;
                 self.saw_non_black = false;
                 // Repaint the preserved parent frame even if its counter is static.
@@ -1708,6 +1710,7 @@ impl SessionHook {
             smartphone_keypad: false,
             accelerometer_keys: Default::default(),
             last_frame: 0,
+            last_overlay: 0,
             input_disconnected: false,
             last_emit_at: None,
             last_shared: None,
@@ -1829,6 +1832,15 @@ impl FrameHook for SessionHook {
                 *slot = Some(kernel.audio.tap());
             }
         }
+        let overlay = match kernel.presentation_overlay_stamp() {
+            Ok(v) => v,
+            Err(error) => {
+                self.runtime_error = Some(error);
+                kernel.should_stop = true;
+                return FrameAction::Stop;
+            }
+        };
+        let guest_changed = kernel.framebuffer.frame_counter != self.last_frame;
         let counter = kernel.framebuffer.frame_counter;
         let cpu_refresh = self
             .state
@@ -1836,7 +1848,7 @@ impl FrameHook for SessionHook {
             .as_ref()
             .is_some_and(|p| p.cpu_refresh.load(Ordering::Acquire));
         if self.foreground.load(Ordering::Acquire) == self.pid
-            && (counter != self.last_frame || cpu_refresh)
+            && (counter != self.last_frame || cpu_refresh || overlay != self.last_overlay)
         {
             let now = Instant::now();
             if let Some(phase) = presentation_phase(self.last_emit_at, now) {
@@ -1853,8 +1865,7 @@ impl FrameHook for SessionHook {
                 let shared = if forced_cpu_refresh
                     || !export
                     || kernel.framebuffer.has_system_video()
-                    || kernel.shell_keyboard.visible
-                    || kernel.presentation_menu_handle().is_some()
+                    || kernel.requires_cpu_presentation_overlay()
                 {
                     None
                 } else {
@@ -1876,6 +1887,7 @@ impl FrameHook for SessionHook {
                     let size = shared.size();
                     self.saw_non_black = true;
                     self.last_frame = counter;
+                    self.last_overlay = overlay;
                     self.last_emit_at = Some(phase);
                     push_frame(
                         &self.state,
@@ -1908,6 +1920,7 @@ impl FrameHook for SessionHook {
                         && self.saw_non_black
                         && !kernel.framebuffer.has_system_video()
                         && !forced_cpu_refresh
+                        && !kernel.requires_cpu_presentation_overlay()
                     {
                         return if stop_requested {
                             kernel.should_stop = true;
@@ -1920,8 +1933,9 @@ impl FrameHook for SessionHook {
                     self.saw_non_black = !black;
 
                     self.last_frame = counter;
+                    self.last_overlay = overlay;
                     self.last_emit_at = Some(phase);
-                    if !kernel.gx_explicit_present {
+                    if !kernel.gx_explicit_present && guest_changed {
                         kernel.framebuffer.observe_ips();
                     }
                     let presentation = match kernel.presentation_framebuffer() {

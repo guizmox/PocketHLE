@@ -873,7 +873,9 @@ fn nested_popup_keyboard_ignores_its_owners_focus_and_keeps_native_child_focus()
         thunk: &thunk,
     };
     assert!(controls_take_input(&mut ctx, InputEvent::KeyDown { vk: 0x27 }).is_none());
-    call(&mut ctx, set_focus, &[map]);
+    // This routing check uses the internal atomic transition; public SetFocus
+    // callbacks are covered with a complete guest export owner separately.
+    set_focus_value(&mut ctx, map).unwrap();
     assert_eq!(ctx.kernel.controls.focus, map);
     assert_eq!(input_window(ctx.kernel), map);
     ctx.kernel.window_visibility.insert(map, false);

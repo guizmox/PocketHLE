@@ -26,10 +26,14 @@ mod shell_execute;
 
 #[cfg(test)]
 mod advanced_controls_tests;
+mod caret;
 #[path = "coredll/choice_controls.rs"]
 mod choice_controls;
+mod classic_gdi;
+mod classic_window;
 #[path = "coredll/clipboard.rs"]
 mod clipboard;
+pub(crate) mod command_bar;
 mod common_controls;
 #[path = "coredll/control_color.rs"]
 mod control_color;
@@ -45,6 +49,7 @@ mod edit_tests;
 mod file_dialog;
 #[path = "coredll/file_mapping.rs"]
 mod file_mapping;
+mod focus;
 mod format_message;
 mod frame_drawing;
 #[path = "coredll/list_paint.rs"]
@@ -62,6 +67,7 @@ mod progress;
 mod recovery_tests;
 #[path = "coredll/registry_enumeration.rs"]
 mod registry_enumeration;
+pub(crate) mod status_control;
 mod strsafe;
 mod tab_control;
 mod temporary_files;
@@ -69,6 +75,8 @@ pub(crate) mod toolbar;
 mod trackbar;
 mod updown;
 mod window_aux;
+#[cfg(test)]
+mod window_services_tests;
 use pocket_cpu::regs::ArmReg;
 use pocket_cpu::Prot;
 use pocket_kernel::controls::{ControlAction, ControlClass, Controls};
@@ -382,6 +390,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     strsafe::register(d, dll);
     format_message::register(d);
     window_aux::register(d, dll);
+    caret::register(d);
     frame_drawing::register(d, dll);
     // strsafe.h — the bounded printers Microsoft told CE developers to
     // use instead of the CRT ones. Solitaire formats its Time and Score
@@ -629,7 +638,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "ReleaseCapture", release_capture);
     d.register_handler(dll, "SetFocus", set_focus);
     d.register_handler(dll, "SetWindowPos", set_window_pos);
-    d.register_constant(dll, "AdjustWindowRectEx", 1, one_returning);
+    d.register_handler(dll, "AdjustWindowRectEx", classic_gdi::adjust_window_rect);
     d.register_handler(dll, "MapWindowPoints", coordinates::map_window_points);
     d.register_constant(dll, "ClipCursor", 1, one_returning);
     d.register_handler(dll, "SetCursorPos", set_cursor_pos);
@@ -791,7 +800,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     // distinguish. An EGL/GL renderer asks for the window DC to build
     // its surface, and a NULL here reads as "no display" and aborts
     // start-up.
-    d.register_handler(dll, "GetWindowDC", get_dc);
+    d.register_handler(dll, "GetWindowDC", classic_gdi::window_dc);
     d.register_handler(dll, "CreateDC", create_dc);
     d.register_handler(dll, "CreateDCW", create_dc);
     d.register_handler(dll, "ReleaseDC", release_dc);
@@ -927,7 +936,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "TrackPopupMenuEx", track_popup_menu_ex);
     d.register_handler(dll, "SetMenuItemInfoW", menu_api::set_info);
     d.register_handler(dll, "GetMenuItemInfoW", menu_api::get_info);
-    d.register_constant(dll, "DrawMenuBar", 1, one_returning);
+    d.register_handler(dll, "DrawMenuBar", classic_gdi::draw_menu_bar);
 
     // ---- Random / time ----
     d.register_handler(dll, "rand", rand_handler);
@@ -13534,6 +13543,12 @@ fn control_message(
     if let Some(result) = doc_list::message(ctx, hwnd, message, wparam, lparam)? {
         return Ok(result);
     }
+    if let Some(v) = status_control::message(ctx, hwnd, message, wparam, lparam)? {
+        return Ok(v);
+    }
+    if let Some(v) = command_bar::message(ctx, hwnd, message, wparam, lparam)? {
+        return Ok(v);
+    }
     if let Some(v) = common_controls::message(ctx, hwnd, message, wparam, lparam)? {
         return Ok(v);
     }
@@ -13609,7 +13624,9 @@ fn control_message(
             | ControlClass::Toolbar
             | ControlClass::ScrollBar
             | ControlClass::Progress
-            | ControlClass::Header => 0x100,
+            | ControlClass::Header
+            | ControlClass::StatusBar
+            | ControlClass::Rebar => 0x100,
             ControlClass::ComboBox => {
                 0x81 | if wparam == 0x0d || (wparam == 0x1b && c.choice_open) {
                     4
@@ -14470,6 +14487,16 @@ fn controls_take_input(
     ctx: &mut CallCtx<'_>,
     ev: pocket_kernel::InputEvent,
 ) -> Option<Option<(u32, u32, u32, u32)>> {
+    if !ctx
+        .kernel
+        .controls
+        .pointer_capture
+        .contains_key(&ctx.kernel.current_thread)
+    {
+        if let Some(outcome) = classic_window::take_input(ctx, ev) {
+            return Some(outcome);
+        }
+    }
     if let Some(panel) = ctx
         .kernel
         .controls
@@ -14978,6 +15005,8 @@ fn get_focus(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let focus = ctx.kernel.controls.focus;
     Ok(DispatchOutcome::ReturnedR0(if focus != 0 {
         focus
+    } else if ctx.kernel.window_aux.classic.enabled {
+        0
     } else {
         FAKE_HWND
     }))
@@ -14989,9 +15018,9 @@ fn get_focus(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 /// field on `WM_INITDIALOG` depends on it landing somewhere real, or the
 /// caret sits on nothing and typed keys go to the application instead.
 fn set_focus(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let hwnd = ctx.arg_u32(0)?;
-    set_focus_value(ctx, hwnd)
+    focus::set(ctx)
 }
+
 pub(crate) fn set_focus_value(
     ctx: &mut CallCtx<'_>,
     hwnd: u32,
@@ -15008,7 +15037,7 @@ pub(crate) fn set_focus_value(
     {
         ctx.kernel.controls.focus = hwnd;
         repaint_controls(ctx);
-    } else if hwnd == 0 || is_live_hwnd(hwnd) {
+    } else if hwnd == 0 || is_live_hwnd(hwnd) || window_exists(ctx.kernel, hwnd) {
         // Focus moved off the controls onto the top-level window.
         ctx.kernel.controls.focus = if ctx.kernel.window_procs.contains_key(&hwnd) {
             hwnd
@@ -17178,16 +17207,7 @@ fn get_system_metrics(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
 
 /// Refresh an existing window DC from the current client geometry.
 pub(crate) fn resize_window_dc(kernel: &mut KernelState, hwnd: u32) {
-    let size = kernel
-        .controls
-        .panel(hwnd)
-        .map(|p| {
-            (
-                p.w - 2 * i32::from(p.border),
-                p.h - 2 * i32::from(p.border) - p.caption_h(),
-            )
-        })
-        .or_else(|| kernel.window_rects.get(&hwnd).map(|r| (r.2, r.3)));
+    let size = window_client_size(kernel, hwnd);
     if let Some((w, h)) = size {
         resize_window_backing(kernel, hwnd, w, h);
     }
@@ -17244,24 +17264,7 @@ fn window_dc(ctx: &mut CallCtx<'_>, hwnd: u32) -> u32 {
     // necessarily having a window_rects entry. Their DC must still be local
     // and backed: painting directly into the screen gets erased by the next
     // dialog composition (SimCity's custom Select Mode bitmap).
-    let size = ctx
-        .kernel
-        .controls
-        .panel(hwnd)
-        .map(|p| {
-            (
-                p.w - 2 * i32::from(p.border),
-                p.h - 2 * i32::from(p.border) - p.caption_h(),
-            )
-        })
-        .or_else(|| ctx.kernel.window_rects.get(&hwnd).map(|r| (r.2, r.3)))
-        .or_else(|| ctx.kernel.controls.get(hwnd).map(|c| (c.w, c.h)))
-        .or_else(|| {
-            (hwnd == FAKE_HWND).then(|| {
-                let (w, h) = screen_dims(ctx);
-                (w as i32, h as i32)
-            })
-        });
+    let size = window_client_size(ctx.kernel, hwnd);
     let Some((w, h)) = size else {
         return GDI_SCREEN_DC;
     };
@@ -17314,6 +17317,20 @@ fn get_dc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 fn release_dc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let dc = ctx.arg_u32(1)?;
+    if let Some(hwnd) = ctx
+        .kernel
+        .window_aux
+        .classic
+        .window_dcs
+        .iter()
+        .find_map(|(&h, &d)| (d == dc).then_some(h))
+    {
+        let client = window_dc(ctx, hwnd);
+        let [x, y, _, _] = ctx.kernel.window_metrics(hwnd).insets();
+        ctx.kernel.gdi.commit_window_client(dc, client, (x, y));
+        ctx.kernel.present_window_surfaces();
+        return Ok(DispatchOutcome::ReturnedR0(1));
+    }
     if ctx.kernel.window_dcs.values().any(|&h| h == dc) {
         ctx.kernel.present_window_surfaces();
     } else {
@@ -17550,6 +17567,9 @@ fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         return Ok(outcome);
     }
     let hwnd = ctx.arg_u32(0)?;
+    if let Some(outcome) = classic_window::default_message(ctx, hwnd)? {
+        return Ok(outcome);
+    }
     if matches!(ctx.arg_u32(1)?, 0x7f | 0x80) {
         let kind = ctx.arg_u32(2)?;
         if kind > 1 {
@@ -18314,6 +18334,19 @@ fn get_stock_object(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
 fn select_object(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let dc = ctx.arg_u32(0)?;
     let obj = ctx.arg_u32(1)?;
+    // A window DC borrows its backing bitmap; SelectObject cannot replace it.
+    if ctx.kernel.gdi.bitmap(obj).is_some()
+        && ctx.kernel.window_aux.classic.window_dcs.values().any(|d| {
+            *d == dc
+                || ctx
+                    .kernel
+                    .gdi
+                    .dc(*d)
+                    .is_some_and(|d| d.selected_bitmap == Some(obj))
+        })
+    {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     let prev = ctx.kernel.gdi.select_into(dc, obj);
     reclaim_deleted_bitmaps(ctx);
     Ok(DispatchOutcome::ReturnedR0(prev))
@@ -18358,6 +18391,14 @@ pub(crate) fn delete_object(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
     {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
+    if ctx.kernel.window_aux.classic.window_dcs.values().any(|d| {
+        ctx.kernel
+            .gdi
+            .dc(*d)
+            .is_some_and(|dc| dc.selected_bitmap == Some(h))
+    }) {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     let dib_bits = ctx.kernel.gdi.bitmap(h).and_then(|b| b.dib_bits_va);
     let deleted = ctx.kernel.gdi.defer_bitmap_delete(h) || ctx.kernel.gdi.delete(h);
     if deleted && ctx.kernel.gdi.bitmap(h).is_none() {
@@ -18371,6 +18412,17 @@ pub(crate) fn delete_object(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
 
 fn delete_dc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;
+    if ctx
+        .kernel
+        .window_aux
+        .classic
+        .window_dcs
+        .values()
+        .any(|d| *d == h)
+    {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     let deleted = ctx.kernel.gdi.delete(h);
     reclaim_deleted_bitmaps(ctx);
     Ok(DispatchOutcome::ReturnedR0(u32::from(deleted)))
@@ -20489,6 +20541,10 @@ fn retire_window_system_owners(ctx: &mut CallCtx<'_>, windows: &[u32]) -> Result
     for &hwnd in windows {
         ctx.kernel
             .window_aux
+            .classic
+            .discard(hwnd, &mut ctx.kernel.gdi);
+        ctx.kernel
+            .window_aux
             .discard_window(&mut ctx.kernel.heap, hwnd);
     }
     Ok(())
@@ -21482,6 +21538,8 @@ fn get_class_name_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
                     ControlClass::UpDown => "msctls_updown32",
                     ControlClass::TreeView => "SysTreeView32",
                     ControlClass::Header => "SysHeader32",
+                    ControlClass::StatusBar => "msctls_statusbar32",
+                    ControlClass::Rebar => "ReBarWindow32",
                     ControlClass::Tab => "SysTabControl32",
                 }
                 .to_string()
@@ -21523,31 +21581,10 @@ fn window_from_point(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 }
 
 fn window_client_size(kernel: &KernelState, hwnd: u32) -> Option<(i32, i32)> {
-    if let Some(child) = kernel.controls.get(hwnd) {
-        return Some((
-            child.w.max(0),
-            if child.class == ControlClass::ComboBox {
-                child.choice_closed_height()
-            } else {
-                child.h
-            }
-            .max(0),
-        ));
-    }
-    if let Some(panel) = kernel.controls.panel(hwnd) {
-        let frame = 2 * i32::from(panel.border);
-        return Some((
-            (panel.w - frame).max(0),
-            (panel.h - frame - panel.caption_h()).max(0),
-        ));
-    }
-    if let Some(rect) = kernel.window_rects.get(&hwnd) {
-        return Some((rect.2.max(0), rect.3.max(0)));
-    }
-    (hwnd == FAKE_HWND).then_some((
-        kernel.framebuffer.width as i32,
-        kernel.framebuffer.height as i32,
-    ))
+    kernel.window_client_size(hwnd)
+}
+fn window_thread(kernel: &KernelState, hwnd: u32) -> usize {
+    kernel.window_threads.get(&hwnd).copied().unwrap_or(0)
 }
 
 fn get_client_rect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -27693,6 +27730,16 @@ fn input_window(kernel: &KernelState) -> u32 {
 /// Activating a top-level panel must keep its child dialogs above its
 /// background. Ownership of another popup is not a child relationship.
 fn raise_window_panels(kernel: &mut KernelState, hwnd: u32) {
+    if kernel.window_aux.classic.enabled {
+        let top = kernel
+            .window_styles
+            .get(&hwnd)
+            .is_some_and(|s| s.1 & 8 != 0);
+        kernel
+            .window_aux
+            .classic
+            .raise(hwnd, top, &kernel.window_styles);
+    }
     let children: Vec<_> = kernel
         .controls
         .panel_handles()
@@ -30306,6 +30353,8 @@ mod tests {
             ctx.kernel.gdi.shell_menus.bars.insert(
                 bar,
                 pocket_kernel::shell_menu::Bar {
+                    bounds: None,
+                    close_button: false,
                     owner: if in_modal { hwnd } else { FAKE_HWND },
                     menu,
                     sip: false,
@@ -44757,6 +44806,8 @@ mod pocket_menu_tests {
         k.gdi.shell_menus.bars.insert(
             hwnd,
             pocket_kernel::shell_menu::Bar {
+                bounds: None,
+                close_button: false,
                 owner: 123,
                 menu: 12,
                 sip: true,
@@ -46966,30 +47017,28 @@ mod nonclient_icon_tests {
 
 #[cfg(test)]
 mod focus_return_tests {
-    use crate::bluetooth::tests::{call, setup};
-    use pocket_kernel::DispatchOutcome;
+    use crate::mfc::{drive, tests::framework_setup};
+    use pocket_cpu::Cpu;
+    use pocket_kernel::Thunk;
+    use pocket_pe::ImportBinding;
     #[test]
     fn set_focus_returns_the_actual_previous_handle_including_null() {
-        let (mut cpu, mut k, mut d) = setup();
+        let (mut cpu, mut k, mut d) = framework_setup();
         k.window_classes.insert(0xdead1000, "FocusTest".into());
         k.window_procs.insert(0xdead1000, 0x6000);
+        let entry = Thunk {
+            thunk_va: 0x70000000,
+            iat_va: 0,
+            dll: "coredll.dll".into(),
+            binding: ImportBinding::Name("SetFocus".into()),
+            friendly_name: None,
+        };
         k.controls.focus = 0;
-        assert!(matches!(
-            call(
-                &mut cpu,
-                &mut k,
-                &mut d,
-                "coredll.dll",
-                "SetFocus",
-                &[0xdead1000]
-            ),
-            DispatchOutcome::ReturnedR0(0)
-        ));
+        cpu.write_arg(0, 0xdead1000).unwrap();
+        assert_eq!(drive(&mut cpu, &mut k, &mut d, entry.clone(), |_, _| 0), 0);
         assert_eq!(k.controls.focus, 0xdead1000);
-        assert!(matches!(
-            call(&mut cpu, &mut k, &mut d, "coredll.dll", "SetFocus", &[0]),
-            DispatchOutcome::ReturnedR0(0xdead1000)
-        ));
+        cpu.write_arg(0, 0).unwrap();
+        assert_eq!(drive(&mut cpu, &mut k, &mut d, entry, |_, _| 0), 0xdead1000);
         assert_eq!(k.controls.focus, 0);
     }
 }

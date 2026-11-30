@@ -2000,6 +2000,8 @@ mod tests {
         state.gdi.shell_menus.bars.insert(
             hwnd,
             pocket_kernel::shell_menu::Bar {
+                bounds: None,
+                close_button: false,
                 owner: 0xdead0001,
                 menu: 10,
                 sip: false,

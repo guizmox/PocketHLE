@@ -306,6 +306,8 @@ pub(crate) fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
             menu,
             sip: flags & 8 == 0 && !ctx.kernel.gdi.shell_menus.sip_button_hidden,
             background,
+            bounds: None,
+            close_button: false,
         },
     );
     log::debug!("window geometry shell bar hwnd={hwnd:x} owner={parent:x} flags={flags:x} resource={id:x} menu={menu:x} items={:?}",ctx.kernel.menu_items.get(&menu));

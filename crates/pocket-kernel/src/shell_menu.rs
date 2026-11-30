@@ -20,6 +20,10 @@ pub struct TrackingMenu {
 pub const HEIGHT: i32 = 26;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Bar {
+    #[serde(skip)]
+    pub bounds: Option<[i32; 4]>,
+    #[serde(skip)]
+    pub close_button: bool,
     pub owner: u32,
     pub menu: u32,
     pub sip: bool,
@@ -103,12 +107,15 @@ pub struct ShellMenus {
     column: usize,
     path: Vec<Popup>,
     captured: bool,
+    #[serde(skip)]
+    pub close_capture: Option<u32>,
 }
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Consumed,
     Command(u32, u32),
     Sip,
+    Close(u32),
     Open(u32, u32),
 }
 fn label(item: &MenuItem) -> Vec<u16> {
@@ -130,6 +137,22 @@ fn enabled(item: &MenuItem, menu: u32, states: &HashMap<u32, HashMap<u32, u32>>)
             == 0
 }
 impl ShellMenus {
+    pub fn bounds(&self, handle: u32, width: i32, height: i32) -> [i32; 4] {
+        self.bars
+            .get(&handle)
+            .and_then(|b| b.bounds)
+            .unwrap_or([0, height - HEIGHT, width, height])
+    }
+    fn close_rect(&self, handle: u32) -> Option<[i32; 4]> {
+        let b = self.bars.get(&handle)?;
+        let r = b.bounds?;
+        if !b.close_button {
+            return None;
+        }
+        let n = (r[3] - r[1] - 6).min(18).min(r[2] - r[0] - 6);
+        (n > 0).then_some([r[2] - n - 3, r[1] + 3, r[2] - 3, r[1] + 3 + n])
+    }
+
     pub fn render_taskbar(
         &self,
         surface: &mut Surface<'_>,
@@ -209,13 +232,14 @@ impl ShellMenus {
 
     /// End only this bar's popup tracking before its owned menu state disappears.
     pub fn remove_bar(&mut self, handle: u32) -> Option<Bar> {
-        if self.active == handle {
+        if self.active == handle || self.close_capture == Some(handle) {
             self.close();
             self.captured = false;
         }
         self.bars.remove(&handle)
     }
     pub fn close(&mut self) {
+        self.close_capture = None;
         if let Some(t) = self.tracking.as_mut() {
             t.result.get_or_insert(0);
         }
@@ -227,6 +251,8 @@ impl ShellMenus {
         self.bars.insert(
             TRACKING_HANDLE,
             Bar {
+                bounds: None,
+                close_button: false,
                 owner: tracking.owner,
                 menu: 0,
                 sip: false,
@@ -266,6 +292,16 @@ impl ShellMenus {
                 w,
                 shown,
             )
+        } else if let Some(r) = self.bars.get(&self.active).and_then(|b| b.bounds) {
+            let pw = width.min(220);
+            let px = r[0].clamp(0, (width - pw).max(0));
+            let ph = shown as i32 * 20;
+            let py = if r[3].saturating_add(ph) <= height {
+                r[3]
+            } else {
+                r[1].saturating_sub(ph)
+            };
+            (px, py.clamp(0, (height - ph).max(0)), pw, shown)
         } else {
             (0, height - HEIGHT - shown as i32 * 20, width, shown)
         }
@@ -278,7 +314,10 @@ impl ShellMenus {
         toolbar: Option<&Toolbar>,
     ) -> Vec<(i32, i32)> {
         let items = menus.get(&bar.menu).map(Vec::as_slice).unwrap_or(&[]);
-        let available = (width - if bar.sip { 26 } else { 0 }).max(0);
+        let offset = bar.bounds.map_or(0, |r| r[0]);
+        let width = bar.bounds.map_or(width, |r| r[2] - r[0]);
+        let available =
+            (width - if bar.sip { 26 } else { 0 } - if bar.close_button { 24 } else { 0 }).max(0);
         let desired: Vec<i32> = items
             .iter()
             .enumerate()
@@ -307,7 +346,7 @@ impl ShellMenus {
                 } else {
                     x + d
                 };
-                let result = (x, end - x);
+                let result = (offset.saturating_add(x), end - x);
                 x = end;
                 result
             })
@@ -325,7 +364,13 @@ impl ShellMenus {
         let (x, w) = *self
             .titles(bar, menus, width, toolbars.get(&handle))
             .get(index)?;
-        (w > 0).then_some([x, 0, x + w, HEIGHT])
+        let offset = bar.bounds.map_or(0, |r| r[0]);
+        (w > 0).then_some([
+            x - offset,
+            0,
+            x + w - offset,
+            bar.bounds.map_or(HEIGHT, |r| r[3] - r[1]),
+        ])
     }
     fn activate(
         &mut self,
@@ -402,17 +447,49 @@ impl ShellMenus {
             self.close();
             return None;
         }
-        if self.active != handle {
+        if self.active != handle && self.close_capture.is_none() {
             self.close();
+        }
+        let bar_bounds = self.bounds(handle, width, height);
+        let in_bar = |x: i32, y: i32| {
+            x >= bar_bounds[0] && x < bar_bounds[2] && y >= bar_bounds[1] && y < bar_bounds[3]
+        };
+        if self.close_capture == Some(handle) {
+            let owner = self.bars[&handle].owner;
+            match ev {
+                InputEvent::PointerUp { x, y } => {
+                    let hit = self
+                        .close_rect(handle)
+                        .is_some_and(|r| crate::windowing::contains(r, i32::from(x), i32::from(y)));
+                    self.close_capture = None;
+                    return Some(if hit {
+                        Action::Close(owner)
+                    } else {
+                        Action::Consumed
+                    });
+                }
+                InputEvent::PointerMove { .. } => return Some(Action::Consumed),
+                _ => (),
+            }
+        }
+        if let InputEvent::PointerDown { x, y } = ev {
+            if self
+                .close_rect(handle)
+                .is_some_and(|r| crate::windowing::contains(r, i32::from(x), i32::from(y)))
+            {
+                self.close();
+                self.close_capture = Some(handle);
+                return Some(Action::Consumed);
+            }
         }
         let rows = ((height - HEIGHT) / 20).max(1) as usize;
         match ev {
             InputEvent::PointerDown { x, y } => {
                 let (x, y) = (x as i32, y as i32);
-                if self.tracking.is_none() && y >= height - HEIGHT {
+                if self.tracking.is_none() && in_bar(x, y) && self.bars[&handle].menu != 0 {
                     self.captured = true;
                     let bar = &self.bars[&handle];
-                    if bar.sip && x >= width - 26 {
+                    if bar.sip && x >= bar_bounds[2] - 26 {
                         self.close();
                         return Some(Action::Sip);
                     }
@@ -454,7 +531,7 @@ impl ShellMenus {
             }
             InputEvent::PointerUp { x, y } if self.captured => {
                 self.captured = false;
-                if (self.tracking.is_some() || (y as i32) < height - HEIGHT)
+                if (self.tracking.is_some() || !in_bar(i32::from(x), i32::from(y)))
                     && !self.path.is_empty()
                 {
                     let p = self.path.last().unwrap();
@@ -540,22 +617,39 @@ impl ShellMenus {
         gdi: &GdiState,
         menus: &HashMap<u32, Vec<MenuItem>>,
     ) {
+        self.render_bar_in(handle, surface, gdi, menus, (0, 0));
+    }
+    pub fn render_bar_in(
+        &self,
+        handle: u32,
+        surface: &mut Surface<'_>,
+        gdi: &GdiState,
+        menus: &HashMap<u32, Vec<MenuItem>>,
+        origin: (i32, i32),
+    ) {
         let Some(bar) = self.bars.get(&handle) else {
             return;
         };
         let (w, h) = surface.dimensions();
         let (w, h) = (w as i32, h as i32);
-        let y = h - HEIGHT;
+        let bounds = self.bounds(handle, w, h);
+        let x0 = bounds[0] - origin.0;
+        let y = bounds[1] - origin.1;
+        let bar_height = bounds[3] - bounds[1];
+        let bar_width = bounds[2] - bounds[0];
         let font = text::selected(gdi, STOCK_SYSTEM_FONT);
         if handle != TRACKING_HANDLE {
-            surface.fill_rect(0, y, w, HEIGHT, bar.background);
-            surface.fill_rect(0, y, w, 1, 0x8410);
+            if bar.menu != 0 || bar.bounds.is_none() {
+                surface.fill_rect(x0, y, bar_width, bar_height, bar.background);
+            }
+            surface.fill_rect(x0, y, bar_width, 1, 0x8410);
             if let Some(items) = menus.get(&bar.menu) {
                 for (index, (item, (x, width))) in items
                     .iter()
                     .zip(self.titles(bar, menus, w, gdi.shell_toolbars.get(&handle)))
                     .enumerate()
                 {
+                    let x = x - origin.0;
                     if width <= 0 {
                         continue;
                     }
@@ -569,7 +663,7 @@ impl ShellMenus {
                     let active =
                         self.active == handle && self.column == index && !self.path.is_empty();
                     if active {
-                        surface.fill_rect(x, y + 1, width, HEIGHT - 1, 0x0010);
+                        surface.fill_rect(x, y + 1, width, bar_height - 1, 0x0010);
                     }
                     if let (Some(toolbar), Some(button)) = (gdi.shell_toolbars.get(&handle), button)
                     {
@@ -582,9 +676,18 @@ impl ShellMenus {
                         x + 5,
                         y + 7,
                         if active { 0xffff } else { 0 },
-                        [x, y, x + width, h],
+                        [x, y, x + width, y + bar_height],
                     );
                 }
+            }
+            if let Some(mut close) = self.close_rect(handle) {
+                for i in [0, 2] {
+                    close[i] -= origin.0;
+                }
+                for i in [1, 3] {
+                    close[i] -= origin.1;
+                }
+                crate::gdi_frame::draw_frame_control(surface, close, 1, 0);
             }
             if bar.sip {
                 // A keyboard glyph, with a separate real SIP hit target.
@@ -680,6 +783,8 @@ mod tests {
         shell.bars.insert(
             1,
             Bar {
+                bounds: None,
+                close_button: false,
                 owner: 7,
                 menu: 10,
                 sip: true,
@@ -706,6 +811,8 @@ mod tests {
         shell.bars.insert(
             2,
             Bar {
+                bounds: None,
+                close_button: false,
                 owner: 8,
                 menu: 10,
                 sip: false,
@@ -941,5 +1048,53 @@ mod tests {
             Some(Action::Consumed)
         );
         assert!(!shell.path.is_empty());
+    }
+}
+
+/// Scoped layout state keeps legacy shell/GDI snapshot records unchanged.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Layouts {
+    pub bars: std::collections::BTreeMap<u32, ([i32; 4], bool)>,
+    pub close_capture: Option<u32>,
+}
+impl ShellMenus {
+    pub fn popup_handle(&self) -> Option<u32> {
+        (!self.path.is_empty()).then_some(self.active)
+    }
+    pub fn snapshot_layouts(&self) -> Layouts {
+        Layouts {
+            bars: self
+                .bars
+                .iter()
+                .filter_map(|(&h, b)| b.bounds.map(|r| (h, (r, b.close_button))))
+                .collect(),
+            close_capture: self.close_capture,
+        }
+    }
+    pub fn validate_layouts(&self, layouts: &Layouts) -> Result<(), String> {
+        if layouts.bars.len() > 4096
+            || layouts.bars.iter().any(|(h, (r, _))| {
+                !self.bars.contains_key(h)
+                    || r[2] < r[0]
+                    || r[3] < r[1]
+                    || i64::from(r[2]) - i64::from(r[0]) > 65536
+                    || i64::from(r[3]) - i64::from(r[1]) > 65536
+            })
+            || layouts
+                .close_capture
+                .is_some_and(|h| !layouts.bars.get(&h).is_some_and(|(_, close)| *close))
+        {
+            return Err("invalid checkpoint shell-bar layout".into());
+        }
+        Ok(())
+    }
+    pub fn restore_layouts(&mut self, layouts: Layouts) {
+        for (h, (r, close)) in layouts.bars {
+            if let Some(b) = self.bars.get_mut(&h) {
+                b.bounds = Some(r);
+                b.close_button = close;
+            }
+        }
+        self.close_capture = layouts.close_capture;
     }
 }

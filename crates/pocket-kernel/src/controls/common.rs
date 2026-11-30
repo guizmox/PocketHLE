@@ -597,6 +597,7 @@ pub enum Change {
     Select { item: u32, reason: u32 },
     Expand { item: u32, action: u32 },
     Header { item: usize },
+    RebarHeight,
     Delete { item: u32 },
 }
 /// Only these TVITEM fields are valid in selection/expansion/delete notifications.

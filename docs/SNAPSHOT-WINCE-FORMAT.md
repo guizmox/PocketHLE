@@ -201,6 +201,10 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x083d` | 1 | Optional | Windows and shell | `updown_frames` |
 | `0x083e` | 1 | Optional | Windows and shell | `common_controls` |
 | `0x083f` | 1 | Optional | Windows and shell | `common_frames` |
+| `0x0840` | 1 | Optional | Windows and shell | `carets` |
+| `0x0841` | 1 | Optional | Windows and shell | `classic_windows` |
+| `0x0842` | 1 | Optional | Windows and shell | `native_bars` |
+| `0x0843` | 1 | Optional | Windows and shell | `shell_layouts` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |

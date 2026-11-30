@@ -1674,6 +1674,7 @@ mod display_window {
         width: usize,
         height: usize,
         last_frame: u64,
+        last_overlay: u64,
         last_emit_at: Option<Instant>,
         ticks_since_poll: u64,
     }
@@ -1706,6 +1707,7 @@ mod display_window {
                 width: w,
                 height: h,
                 last_frame: 0,
+                last_overlay: 0,
                 last_emit_at: None,
                 ticks_since_poll: 0,
             })
@@ -1719,7 +1721,14 @@ mod display_window {
             }
 
             let counter = state.framebuffer.frame_counter;
-            let dirty = counter != self.last_frame;
+            let overlay = match state.presentation_overlay_stamp() {
+                Ok(v) => v,
+                Err(e) => {
+                    log::error!("window presentation metadata failed: {e}");
+                    return FrameAction::Stop;
+                }
+            };
+            let dirty = counter != self.last_frame || overlay != self.last_overlay;
             let due = self
                 .last_emit_at
                 .map(|t| t.elapsed() >= DISPLAY_UPDATE_INTERVAL)
@@ -1727,6 +1736,7 @@ mod display_window {
 
             if dirty && due {
                 self.last_frame = counter;
+                self.last_overlay = overlay;
                 self.last_emit_at = Some(Instant::now());
                 let frame = match state.presentation_framebuffer() {
                     Ok(frame) => frame,

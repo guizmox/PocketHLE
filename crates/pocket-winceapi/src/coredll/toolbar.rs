@@ -1,5 +1,13 @@
 //! Stateful 32-bit WinCE toolbar messages for native subclasses.
 use super::*;
+fn shell_projection(kernel: &KernelState, hwnd: u32) -> bool {
+    kernel
+        .gdi
+        .shell_menus
+        .bars
+        .get(&hwnd)
+        .is_some_and(|b| b.bounds.is_none() || b.menu != 0)
+}
 pub(crate) fn message(
     ctx: &mut CallCtx<'_>,
     hwnd: u32,
@@ -7,7 +15,14 @@ pub(crate) fn message(
     wp: u32,
     lp: u32,
 ) -> Result<Option<u32>, KernelError> {
-    let shell_menu = ctx.kernel.gdi.shell_menus.bars.get(&hwnd).map(|b| b.menu);
+    let shell_menu = ctx
+        .kernel
+        .gdi
+        .shell_menus
+        .bars
+        .get(&hwnd)
+        .filter(|_| shell_projection(ctx.kernel, hwnd))
+        .map(|b| b.menu);
     if let Some(menu) = shell_menu {
         match msg {
             0x592 => {
@@ -383,7 +398,13 @@ fn projection_from_record(record: [u32; 5], text: Vec<u16>) -> pocket_kernel::Me
     }
 }
 fn state(kernel: &KernelState, hwnd: u32) -> Option<pocket_kernel::controls::ToolbarState> {
-    if let Some(bar) = kernel.gdi.shell_menus.bars.get(&hwnd) {
+    if let Some(bar) = kernel
+        .gdi
+        .shell_menus
+        .bars
+        .get(&hwnd)
+        .filter(|_| shell_projection(kernel, hwnd))
+    {
         return Some(
             kernel
                 .gdi
@@ -446,7 +467,7 @@ pub(crate) fn add_bitmap(
         return Ok(u32::MAX);
     }
     bar.bitmaps.push((bitmap, count));
-    if ctx.kernel.gdi.shell_menus.bars.contains_key(&hwnd) {
+    if shell_projection(ctx.kernel, hwnd) {
         let initial_strings = ctx
             .kernel
             .gdi

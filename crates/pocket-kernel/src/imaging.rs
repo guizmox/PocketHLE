@@ -113,6 +113,8 @@ fn blend(s: u16, d: u16, a: u8) -> u16 {
 }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ImageList {
+    #[serde(skip)]
+    pub revision: u64,
     pub width: u32,
     pub height: u32,
     pub images: Vec<Image>,
@@ -127,6 +129,7 @@ impl ImageList {
             width,
             height,
             images: Vec::new(),
+            revision: 0,
             background: 0xffff_ffff,
         })
     }
@@ -151,6 +154,7 @@ impl ImageList {
         } else {
             self.images[i] = image;
         }
+        self.revision = self.revision.wrapping_add(1);
         Some(i)
     }
     pub fn add_strip(&mut self, image: &Image, mask: Option<u16>) -> Option<usize> {
@@ -179,6 +183,7 @@ impl ImageList {
             }
             self.images.push(tile);
         }
+        self.revision = self.revision.wrapping_add(1);
         Some(first)
     }
 }

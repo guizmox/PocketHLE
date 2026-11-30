@@ -482,6 +482,39 @@ pub(crate) fn read_snapshot_record(
 }
 
 impl GdiSnapshot {
+    pub(crate) fn validate_shell_layouts(
+        &self,
+        layouts: &crate::shell_menu::Layouts,
+    ) -> Result<(), String> {
+        self.0.shell_menus.validate_layouts(layouts)
+    }
+    pub(crate) fn has_shell_bar(&self, handle: u32, owner: u32) -> bool {
+        self.0
+            .shell_menus
+            .bars
+            .get(&handle)
+            .is_some_and(|b| b.owner == owner)
+    }
+    pub(crate) fn validate_window_bitmap_owners(
+        &self,
+        owners: &std::collections::HashSet<u32>,
+        bitmaps: &std::collections::HashSet<u32>,
+    ) -> Result<(), String> {
+        if self.0.objects.iter().any(|(h,o)| matches!(o,GdiObject::Dc(d) if d.selected_bitmap.is_some_and(|b| bitmaps.contains(&b)) && !owners.contains(h))) { return Err("checkpoint window bitmap is selected into a foreign DC".into()); }
+        Ok(())
+    }
+    pub(crate) fn window_backing_bitmap(&self, dc: u32) -> Option<u32> {
+        self.0
+            .dc(dc)
+            .and_then(|d| {
+                matches!(d.surface, DcSurface::Memory)
+                    .then_some(d.selected_bitmap)
+                    .flatten()
+            })
+            .filter(|b| {
+                !is_stock_handle(*b) && self.0.bitmap(*b).is_some_and(|b| b.painted.is_some())
+            })
+    }
     pub fn restore(mut self) -> Result<GdiState, String> {
         // In-memory checkpoints also restart host clocks, without serializing
         // first. An unfinished paint must not retain its old pacing anchor.
@@ -522,6 +555,53 @@ impl GdiSnapshot {
     }
 }
 
+impl GdiState {
+    /// A window DC and a client DC address the same client pixels. Transfer only
+    /// explicit window-DC writes, then release that part of its ownership mask.
+    pub fn commit_window_client(&mut self, window_dc: u32, client_dc: u32, offset: (i32, i32)) {
+        let Some(src) = self.dc(window_dc).and_then(|d| d.selected_bitmap) else {
+            return;
+        };
+        let Some(dst) = self.dc(client_dc).and_then(|d| d.selected_bitmap) else {
+            return;
+        };
+        if src == dst || offset.0 < 0 || offset.1 < 0 {
+            return;
+        }
+        let [Some(GdiObject::Bitmap(src)), Some(GdiObject::Bitmap(dst))] =
+            self.objects.get_disjoint_mut([&src, &dst])
+        else {
+            return;
+        };
+        let Some(mask) = src.painted.as_mut() else {
+            return;
+        };
+        let (ox, oy) = (offset.0 as u32, offset.1 as u32);
+        let (w, h) = (
+            dst.width.min(src.width.saturating_sub(ox)),
+            dst.height.min(src.height.saturating_sub(oy)),
+        );
+        let mut changed = false;
+        for y in 0..h {
+            for x in 0..w {
+                let a = ((y + oy) * src.width + x + ox) as usize;
+                if mask[a] == 0 {
+                    continue;
+                }
+                let b = (y * dst.width + x) as usize;
+                dst.pixels[b * 2..b * 2 + 2].copy_from_slice(&src.pixels[a * 2..a * 2 + 2]);
+                if let Some(m) = dst.painted.as_mut() {
+                    m[b] = 1;
+                }
+                mask[a] = 0;
+                changed = true;
+            }
+        }
+        if changed {
+            dst.mark_painted();
+        }
+    }
+}
 impl GdiState {
     pub fn capture_snapshot(&self) -> Result<GdiSnapshot, String> {
         if !self.installed_fonts.is_empty()

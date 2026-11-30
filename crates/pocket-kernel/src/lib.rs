@@ -38,6 +38,7 @@ pub mod async_keys;
 pub mod audio;
 pub mod bluetooth;
 pub mod camera;
+pub mod caret;
 pub mod cedb;
 pub mod classic_sip;
 pub mod clipboard;
@@ -52,6 +53,9 @@ pub mod file_mapping;
 pub mod font;
 pub mod framebuffer;
 pub mod window_aux;
+mod window_bars;
+mod window_compositor;
+pub mod windowing;
 
 mod device_snapshot;
 pub mod gapi;
@@ -846,15 +850,26 @@ impl StatusBar {
     /// has filled the client area, and Solitaire does blit over the full
     /// client rect, so painting earlier would just be overdrawn.
     pub fn render(&self, surf: &mut Surface<'_>) {
-        let (surf_w, surf_h) = surf.dimensions();
-        let (client_w, client_h) = (surf_w as i32, surf_h as i32);
+        let (w, h) = surf.dimensions();
+        self.render_at(surf, 0, 0, w as i32, h as i32, None);
+    }
+    pub(crate) fn render_at(
+        &self,
+        surf: &mut gdi::Surface<'_>,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        background: Option<u16>,
+    ) {
+        let (client_w, client_h) = (width, height);
         let bar_h = self.height().min(client_h);
         if bar_h <= 0 || client_w <= 0 {
             return;
         }
-        let top = client_h - bar_h;
-        surf.fill_rect(0, top, client_w, bar_h, Self::BG);
-        surf.fill_rect(0, top, client_w, 1, Self::EDGE);
+        let top = y.saturating_add(client_h - bar_h);
+        surf.fill_rect(x, top, client_w, bar_h, background.unwrap_or(Self::BG));
+        surf.fill_rect(x, top, client_w, 1, Self::EDGE);
 
         let text_y = top + 1 + ((bar_h - 1 - font::GLYPH_H) / 2).max(0);
         for (i, text) in self.part_text.iter().enumerate() {
@@ -869,7 +884,13 @@ impl StatusBar {
                 continue;
             }
             let shown: String = text.chars().take(max_chars).collect();
-            font::draw_str(surf, left + 2, text_y, &shown, Self::FG);
+            font::draw_str(
+                surf,
+                x.saturating_add(left).saturating_add(2),
+                text_y,
+                &shown,
+                Self::FG,
+            );
         }
     }
 }
@@ -1792,6 +1813,11 @@ pub struct MainThreadState {
 impl KernelState {
     /// Discard input and repeats when this process loses or regains focus.
     pub fn reset_foreground_input(&mut self) {
+        // Presentation-owned presses must not become a completed caption/Close
+        // click when foreground ownership or a snapshot resets held inputs.
+        self.window_aux.classic.pressed = None;
+        self.window_aux.classic.drag = None;
+        self.gdi.shell_menus.close_capture = None;
         self.async_keys
             .sync(&self.pending_input, self.gapi_action_key != gapi::VK_RETURN);
         let display_turns = self.async_keys.display_turns;
@@ -1990,6 +2016,15 @@ impl KernelState {
         self.object_handles
             .with_clipboard(|clipboard, pid| clipboard.reap_threads(pid, finished))?;
         self.window_aux.retire_threads(&mut self.heap, finished);
+        let dead: Vec<_> = self
+            .window_threads
+            .keys()
+            .copied()
+            .filter(|h| finished(self.window_threads.get(h).copied().unwrap_or(0)))
+            .collect();
+        for h in dead {
+            self.window_aux.classic.discard(h, &mut self.gdi);
+        }
         self.controls
             .retire_common_frames(&mut self.heap, |f| !finished(f.thread));
         self.controls
@@ -2227,6 +2262,11 @@ impl KernelState {
         self.controls
             .retire_updown_frames(&mut self.heap, |_| false);
         self.window_aux.properties.clear();
+        self.window_aux.carets.threads.clear();
+        let owned: Vec<_> = self.window_aux.classic.window_dcs.keys().copied().collect();
+        for h in owned {
+            self.window_aux.classic.discard(h, &mut self.gdi);
+        }
         for (_, p) in self.legacy_winsock.hostent_buffers.drain() {
             self.heap.free(p);
         }
@@ -2297,8 +2337,13 @@ impl KernelState {
     pub fn presentation_framebuffer(
         &mut self,
     ) -> Result<std::borrow::Cow<'_, Framebuffer>, String> {
+        self.sync_window_bars()?;
         let menu = self.presentation_menu_handle();
-        if (!self.shell_keyboard.sip || !self.shell_keyboard.visible) && menu.is_none() {
+        if (!self.shell_keyboard.sip || !self.shell_keyboard.visible)
+            && menu.is_none()
+            && self.native_caret().is_none()
+            && !self.window_aux.classic.enabled
+        {
             return Ok(std::borrow::Cow::Borrowed(
                 self.framebuffer.presentation_cpu()?,
             ));
@@ -2306,6 +2351,12 @@ impl KernelState {
         let mut frame = self.framebuffer.presentation_cpu()?.clone();
         // Native GDI/SIP overlays use guest coordinates and take precedence.
         frame.clear_render_presentation();
+        if self.window_aux.classic.enabled {
+            self.render_classic_windows(&mut gdi::Surface::Screen(&mut frame))?;
+        }
+        if !self.window_aux.classic.enabled {
+            self.render_native_caret(&mut gdi::Surface::Screen(&mut frame));
+        }
         if let Some(handle) = menu {
             self.gdi.shell_menus.render(
                 handle,
@@ -2325,8 +2376,10 @@ impl KernelState {
         if self.gdi.shell_menus.tracking.is_some() {
             Some(shell_menu::TRACKING_HANDLE)
         } else {
-            self.active_shell_bar()
-                .filter(|&handle| self.gdi.shell_menus.has_popup(handle))
+            self.gdi
+                .shell_menus
+                .popup_handle()
+                .filter(|h| self.shell_bar_foreground(*h))
         }
     }
 
@@ -2349,7 +2402,11 @@ impl KernelState {
                 .shell_menus
                 .bars
                 .iter()
-                .filter(|(h, b)| b.owner == owner && self.window_tree_visible(**h, |_| false))
+                .filter(|(h, b)| {
+                    b.owner == owner
+                        && (self.window_aux.classic.menu_bars.get(&owner) == Some(*h)
+                            || self.window_tree_visible(**h, |_| false))
+                })
                 .map(|(h, _)| *h)
                 .max()
             {
@@ -2435,6 +2492,159 @@ impl KernelState {
         !fullscreen
     }
 
+    pub fn window_client_size(&self, hwnd: u32) -> Option<(i32, i32)> {
+        if let Some(c) = self.controls.get(hwnd) {
+            return Some((
+                c.w.max(0),
+                if c.class == controls::ControlClass::ComboBox {
+                    c.choice_closed_height()
+                } else {
+                    c.h
+                }
+                .max(0),
+            ));
+        }
+        if let Some(p) = self.controls.panel(hwnd) {
+            let border = 2 * i32::from(p.border);
+            return Some(((p.w - border).max(0), (p.h - border - p.caption_h()).max(0)));
+        }
+        if self.window_aux.classic.enabled
+            && self
+                .window_styles
+                .get(&hwnd)
+                .is_some_and(|s| s.0 & 0x20000000 != 0)
+        {
+            return Some((0, 0));
+        }
+        self.window_rects
+            .get(&hwnd)
+            .map(|r| self.window_metrics(hwnd).client_size(r.2, r.3))
+            .or_else(|| {
+                (hwnd == 0xdead0001).then_some((
+                    self.framebuffer.width as i32,
+                    self.framebuffer.height as i32,
+                ))
+            })
+    }
+    pub fn is_desktop_window(&self, hwnd: u32) -> bool {
+        self.window_styles
+            .get(&hwnd)
+            .zip(self.window_rects.get(&hwnd))
+            .is_some_and(|(s, r)| {
+                windowing::is_desktop_layer(
+                    s.0,
+                    *r,
+                    (self.framebuffer.width, self.framebuffer.height),
+                )
+            })
+    }
+    pub fn window_metrics(&self, hwnd: u32) -> windowing::Metrics {
+        if !self.window_aux.classic.enabled
+            || self.controls.get(hwnd).is_some()
+            || self.controls.panel(hwnd).is_some()
+        {
+            return windowing::Metrics::default();
+        }
+        let (style, extended) = self.window_styles.get(&hwnd).copied().unwrap_or_default();
+        windowing::Metrics::new(style, extended, self.window_menus.contains_key(&hwnd))
+    }
+    pub fn native_window_screen_rect(&self, hwnd: u32) -> Option<(i32, i32, i32, i32)> {
+        let mut r = *self.window_rects.get(&hwnd)?;
+        if self
+            .window_styles
+            .get(&hwnd)
+            .is_some_and(|s| s.0 & 0x40000000 != 0)
+        {
+            let origin = self.window_client_origin(*self.window_parents.get(&hwnd)?)?;
+            r.0 = r.0.saturating_add(origin.0);
+            r.1 = r.1.saturating_add(origin.1);
+        }
+        Some(r)
+    }
+    /// Existing clients keep legacy geometry until an embedding selects classic CE.
+    pub fn set_classic_windows(&mut self, enabled: bool) {
+        self.window_aux.classic.enabled = enabled;
+        self.window_aux.classic.last_stamp = None;
+        self.window_aux.classic.checked_at = None;
+    }
+    pub fn native_caret(&self) -> Option<&caret::Caret> {
+        if self.modal.is_some() {
+            return None;
+        }
+        let focus = self.controls.focus;
+        self.window_aux.carets.threads.values().find(|c| {
+            c.hidden == 0 && c.hwnd == focus && self.window_tree_visible(c.hwnd, |_| false)
+        })
+    }
+    pub fn requires_cpu_presentation_overlay(&self) -> bool {
+        self.shell_keyboard.visible
+            || self.presentation_menu_handle().is_some()
+            || self.native_caret().is_some()
+            || self.window_aux.classic.enabled
+    }
+    pub fn presentation_overlay_stamp(&mut self) -> Result<u64, String> {
+        use std::hash::{Hash, Hasher};
+        self.sync_window_bars()?;
+        if self.native_caret().is_none() && !self.window_aux.classic.enabled {
+            return Ok(0);
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        if let Some(c) = self.native_caret() {
+            (
+                c.hwnd,
+                c.position,
+                c.size,
+                c.gray,
+                self.window_aux.carets.revision,
+                c.shown(std::time::Instant::now(), self.window_aux.carets.blink_ms),
+            )
+                .hash(&mut h);
+        }
+        if self.window_aux.classic.enabled {
+            if self
+                .window_aux
+                .classic
+                .checked_at
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(16))
+            {
+                self.window_aux.classic.last_stamp = Some(self.classic_visual_stamp()?);
+                self.window_aux.classic.checked_at = Some(std::time::Instant::now());
+            }
+            self.window_aux.classic.last_stamp.hash(&mut h);
+        }
+        Ok(h.finish())
+    }
+    fn render_native_caret(&self, s: &mut gdi::Surface<'_>) {
+        let Some(c) = self
+            .native_caret()
+            .filter(|c| c.shown(std::time::Instant::now(), self.window_aux.carets.blink_ms))
+        else {
+            return;
+        };
+        let Some(origin) = self.window_client_origin(c.hwnd) else {
+            return;
+        };
+        let size = self
+            .controls
+            .get(c.hwnd)
+            .map(|c| (c.w, c.h))
+            .or_else(|| {
+                self.window_rects
+                    .get(&c.hwnd)
+                    .map(|r| self.window_metrics(c.hwnd).client_size(r.2, r.3))
+            })
+            .unwrap_or((0, 0));
+        c.render(
+            s,
+            origin,
+            [
+                origin.0,
+                origin.1,
+                origin.0.saturating_add(size.0),
+                origin.1.saturating_add(size.1),
+            ],
+        );
+    }
     pub fn window_client_origin(&self, mut hwnd: u32) -> Option<(i32, i32)> {
         let (mut x, mut y) = (0i32, 0i32);
         for _ in 0..64 {
@@ -2454,8 +2664,9 @@ impl KernelState {
                 continue;
             }
             let r = self.window_rects.get(&hwnd)?;
-            x = x.saturating_add(r.0);
-            y = y.saturating_add(r.1);
+            let inset = self.window_metrics(hwnd).insets();
+            x = x.saturating_add(r.0).saturating_add(inset[0]);
+            y = y.saturating_add(r.1).saturating_add(inset[1]);
             if !self
                 .window_styles
                 .get(&hwnd)
@@ -2738,6 +2949,33 @@ impl KernelState {
         }
         self.controls
             .layout_choice_popups(self.framebuffer.height as i32);
+        if self.window_aux.classic.enabled {
+            if present_windows {
+                let mut changed = false;
+                for (&hwnd, &dc) in self
+                    .window_dcs
+                    .iter()
+                    .chain(self.window_aux.classic.window_dcs.iter())
+                {
+                    if !self.window_tree_visible(hwnd, |_| false) {
+                        continue;
+                    }
+                    if let Some(b) = self
+                        .gdi
+                        .dc(dc)
+                        .and_then(|d| d.selected_bitmap)
+                        .and_then(|b| self.gdi.bitmap_mut(b))
+                    {
+                        changed |= b.paint_generation != b.published_generation;
+                        b.published_generation = b.paint_generation;
+                    }
+                }
+                if changed {
+                    self.framebuffer.mark_dirty();
+                }
+            }
+            return;
+        }
         let frame_counter = self.framebuffer.frame_counter;
         let controls = self.controls.clone();
         let modal = self.modal.clone();
@@ -6219,6 +6457,8 @@ mod tests {
         k.gdi.shell_menus.bars.insert(
             bar,
             shell_menu::Bar {
+                bounds: None,
+                close_button: false,
                 owner,
                 menu: 10,
                 sip: false,
@@ -6324,6 +6564,8 @@ mod tests {
         k.gdi.shell_menus.bars.insert(
             bar,
             shell_menu::Bar {
+                bounds: None,
+                close_button: false,
                 owner,
                 menu: 0,
                 sip: true,

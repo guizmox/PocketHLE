@@ -67,6 +67,21 @@ pub(crate) struct Frame {
     pub fresh: bool,
 }
 impl Frame {
+    pub(crate) fn pending(
+        ctx: &mut CallCtx<'_>,
+        namespace: Namespace,
+    ) -> Result<bool, KernelError> {
+        let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
+        let key = format!(
+            "{}{}:{sp:08x}:{:08x}",
+            namespace.root, ctx.kernel.current_thread, ctx.thunk.thunk_va
+        );
+        Ok(ctx
+            .kernel
+            .dynamic_exports
+            .values()
+            .any(|e| e.contains_key(&key)))
+    }
     pub fn enter(
         ctx: &mut CallCtx<'_>,
         namespace: Namespace,

@@ -18,6 +18,7 @@
 //! itself after the parent's `WM_PAINT` — the same "control owns its
 //! pixels" reasoning as [`crate::StatusBar`].
 
+pub mod bars;
 mod checks;
 pub mod common;
 mod cursor;
@@ -49,6 +50,8 @@ pub enum ControlClass {
     UpDown,
     TreeView,
     Header,
+    StatusBar,
+    Rebar,
 }
 
 impl ControlClass {
@@ -75,6 +78,10 @@ impl ControlClass {
             Some(Self::Toolbar)
         } else if name.eq_ignore_ascii_case("SCROLLBAR") {
             Some(Self::ScrollBar)
+        } else if name.eq_ignore_ascii_case("msctls_statusbar32") {
+            Some(Self::StatusBar)
+        } else if name.eq_ignore_ascii_case("ReBarWindow32") {
+            Some(Self::Rebar)
         } else if name.eq_ignore_ascii_case("SysTreeView32") {
             Some(Self::TreeView)
         } else if name.eq_ignore_ascii_case("SysHeader32") {
@@ -284,7 +291,7 @@ impl DialogPanel {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
 
-    fn render(&self, surf: &mut Surface<'_>) {
+    pub(crate) fn render(&self, surf: &mut Surface<'_>) {
         if !self.visible || self.w <= 0 || self.h <= 0 {
             return;
         }
@@ -466,6 +473,10 @@ pub struct ChildWindow {
     pub tree: common::TreeState,
     #[serde(skip)]
     pub header: common::HeaderState,
+    #[serde(skip)]
+    pub status_bar: bars::NativeStatus,
+    #[serde(skip)]
+    pub rebar: bars::RebarState,
 }
 
 /// Native tab items keep guest application data separate from their labels.
@@ -1606,7 +1617,7 @@ impl ChildWindow {
     pub fn render(&self, surf: &mut Surface<'_>, focused: bool) {
         self.render_with_images(surf, focused, None);
     }
-    fn render_with_images(
+    pub(crate) fn render_with_images(
         &self,
         surf: &mut Surface<'_>,
         focused: bool,
@@ -1646,6 +1657,8 @@ impl ChildWindow {
             ControlClass::UpDown => self.render_updown(surf),
             ControlClass::TreeView => self.render_tree(surf, gdi),
             ControlClass::Header => self.render_header(surf, gdi),
+            ControlClass::StatusBar => self.render_native_status(surf),
+            ControlClass::Rebar => self.render_rebar(surf),
             ControlClass::TrackBar => self.render_track(surf, focused),
             ControlClass::Progress => self.render_progress(surf),
             ControlClass::Button => self.render_button(surf, focused, face.as_ref()),
@@ -2132,6 +2145,20 @@ impl Default for Controls {
 }
 
 impl Controls {
+    pub(crate) fn visual_stamp(&self, h: &mut impl std::hash::Hasher) -> Result<(), String> {
+        pocket_snapshot::write_value(crate::window_compositor::HashWriter(h), self)
+            .map_err(|e| e.to_string())?;
+        for c in &self.children {
+            pocket_snapshot::write_value(
+                crate::window_compositor::HashWriter(h),
+                &(&c.updown, &c.tree, &c.header, &c.status_bar, &c.rebar),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+impl Controls {
     /// First handle handed out to a control. Kept in the same
     /// `0xDEAD_xxxx` space as the other synthetic window handles, in a
     /// range wide enough that [`Self::is_child_hwnd`] can recognise one
@@ -2218,6 +2245,8 @@ impl Controls {
             updown: Default::default(),
             tree: Default::default(),
             header: Default::default(),
+            status_bar: Default::default(),
+            rebar: Default::default(),
             tab: TabState::default(),
             edit: EditState::default(),
         });

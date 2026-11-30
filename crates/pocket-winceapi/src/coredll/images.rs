@@ -459,7 +459,10 @@ pub(super) fn count(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
         .get(&handle)
         .map_or(0, |l| l.images.len() as u32))
 }
-fn bitmap_image(ctx: &mut CallCtx<'_>, handle: u32) -> Result<Option<Image>, KernelError> {
+pub(super) fn bitmap_image(
+    ctx: &mut CallCtx<'_>,
+    handle: u32,
+) -> Result<Option<Image>, KernelError> {
     let Some(bitmap) = ctx.kernel.gdi.bitmap(handle) else {
         return Ok(None);
     };

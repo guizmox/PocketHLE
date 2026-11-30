@@ -143,6 +143,10 @@ pub struct KernelSnapshot {
     0x083d, 1 => updown_frames: Vec<controls::updown::UpDownFrame> = Vec::new();
     0x083e, 1 => common_controls: controls::common::Snapshot = controls::common::Snapshot::default();
     0x083f, 1 => common_frames: Vec<controls::common::NotifyFrame> = Vec::new();
+    0x0840, 1 => carets: crate::caret::Carets = crate::caret::Carets::default();
+    0x0841, 1 => classic_windows: crate::windowing::ClassicWindows = crate::windowing::ClassicWindows::default();
+    0x0842, 1 => native_bars: controls::bars::Snapshot = controls::bars::Snapshot::default();
+    0x0843, 1 => shell_layouts: crate::shell_menu::Layouts = crate::shell_menu::Layouts::default();
     // Devices and notifications.
     0x0901, 1 => serial: serial::SerialSnapshot;
     0x0902, 1 => pocketpc_processor: Option<processor_info::PocketPcProcessor>;
@@ -336,7 +340,11 @@ impl KernelState {
             shell_status: self.shell_status,
             status_bar: self.status_bar.clone(),
             controls: self.controls.clone(),
-            window_aux: self.window_aux.clone(),
+            window_aux: self.window_aux.snapshot(),
+            carets: self.window_aux.carets.snapshot(),
+            classic_windows: self.window_aux.classic.clone(),
+            native_bars: self.controls.snapshot_bars(),
+            shell_layouts: self.gdi.shell_menus.snapshot_layouts(),
             common_controls: self.controls.snapshot_common(),
             common_frames: self.controls.common_frames.clone(),
             updown: self.controls.snapshot_updown(),
@@ -546,6 +554,67 @@ impl KernelSnapshot {
         {
             return Err("checkpoint global-memory block has multiple system owners".into());
         }
+        let owner = |h: u32| {
+            (self.window_rects.contains_key(&h)
+                || self.window_classes.contains_key(&h)
+                || self.controls.get(h).is_some()
+                || self.controls.panel(h).is_some())
+            .then(|| self.window_threads.get(&h).copied().unwrap_or(0))
+        };
+        self.carets
+            .validate(owner, |t| self.schedule.contains_thread(t))?;
+        let c = &self.classic_windows;
+        let mut backing_dcs = std::collections::HashSet::new();
+        let mut backing_bitmaps = std::collections::HashSet::new();
+        for (&hwnd, &dc) in &c.window_dcs {
+            let bitmap = self
+                .gdi
+                .window_backing_bitmap(dc)
+                .ok_or("invalid checkpoint window DC")?;
+            if owner(hwnd).is_none()
+                || self.window_dcs.values().any(|d| *d == dc)
+                || !backing_dcs.insert(dc)
+                || !backing_bitmaps.insert(bitmap)
+                || self
+                    .window_dcs
+                    .values()
+                    .filter_map(|d| self.gdi.window_backing_bitmap(*d))
+                    .any(|b| b == bitmap)
+            {
+                return Err("checkpoint window backing has multiple owners".into());
+            }
+        }
+        self.gdi
+            .validate_window_bitmap_owners(&backing_dcs, &backing_bitmaps)?;
+        let mut unique = std::collections::HashSet::new();
+        if c.menu_bars.len() > 4096
+            || c.menu_bars.iter().any(|(h, b)| {
+                owner(*h).is_none()
+                    || !(0xfffc0000..0xfffd0000).contains(b)
+                    || !self.gdi.has_shell_bar(*b, *h)
+            })
+            || c.z_order.len() > 4096
+            || c.window_dcs.len() > 4096
+            || c.restored.len() > 4096
+            || c.z_order
+                .iter()
+                .any(|h| owner(*h).is_none() || !unique.insert(*h))
+            || c.restored
+                .iter()
+                .any(|(h, r)| owner(*h).is_none() || r.2 < 0 || r.3 < 0)
+            || c.window_dcs
+                .iter()
+                .any(|(h, dc)| owner(*h).is_none() || self.gdi.window_backing_bitmap(*dc).is_none())
+            || c.pressed
+                .is_some_and(|(h, hit)| owner(h).is_none() || !matches!(hit, 3 | 8 | 9 | 20))
+            || c.drag
+                .is_some_and(|d| owner(d.hwnd).is_none() || !matches!(d.hit, 2 | 10..=17))
+            || c.system_menu.is_some_and(|h| owner(h).is_none())
+        {
+            return Err("invalid checkpoint classic-window owner or state".into());
+        }
+        self.controls.validate_bars(&self.native_bars)?;
+        self.gdi.validate_shell_layouts(&self.shell_layouts)?;
         self.controls.validate_updown(&self.updown)?;
         self.controls.validate_common(&self.common_controls)?;
         let mut control_buffers = std::collections::HashSet::new();
@@ -797,12 +866,21 @@ impl KernelSnapshot {
         state.status_bar = self.status_bar;
         state.controls = self.controls;
         state.controls.doc_lists = self.document_lists;
+        state.controls.restore_bars(self.native_bars);
+        state.gdi.shell_menus.restore_layouts(self.shell_layouts);
         state.controls.restore_common(self.common_controls);
         state.controls.common_frames = self.common_frames;
         state.controls.restore_updown(self.updown);
         state.controls.updown_frames = self.updown_frames;
         state.clipboard = self.clipboard.client;
         state.window_aux = self.window_aux;
+        state.window_aux.carets = self.carets;
+        for c in state.window_aux.carets.threads.values_mut() {
+            c.epoch = std::time::Instant::now();
+        }
+        state.window_aux.classic = self.classic_windows;
+        state.window_aux.classic.last_stamp = None;
+        state.window_aux.classic.checked_at = None;
         state.controls.restore_edits(self.edit_controls);
         state.controls.restore_checks(self.indeterminate_checks);
         state.modal = self.modal;

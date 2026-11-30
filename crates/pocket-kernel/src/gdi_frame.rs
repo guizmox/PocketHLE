@@ -51,7 +51,7 @@ fn inset(r: [i32; 4], n: i32) -> [i32; 4] {
         r[3].saturating_sub(n),
     ]
 }
-fn border(s: &mut Surface<'_>, r: [i32; 4], top: u16, bottom: u16, flags: u32) {
+pub(crate) fn border(s: &mut Surface<'_>, r: [i32; 4], top: u16, bottom: u16, flags: u32) {
     if r[0] >= r[2] || r[1] >= r[3] {
         return;
     }

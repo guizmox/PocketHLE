@@ -555,3 +555,13 @@ continuations remain saved. This host-only bookkeeping does not change section
 12 or require new snapshots by itself.
 As with earlier development section changes, no legacy kernel-section reader
 is retained; recreate development slots written with older kernel versions.
+
+### Window presentation state
+
+Optional WinCE records `0x0840`–`0x0843` preserve native caret masks/blink phase,
+classic z-order/restoration/non-client state, native rebar/status state and bound
+shell bar layouts. Caret host clocks and compositor stamps restart on restore.
+Public focus callbacks use the existing WinCE continuation records. Ownership and
+quotas are checked before reconstruction; window backings remain GDI resources.
+See [WinCE windows and controls](WINCE-CONTROLS.md) and the
+[record catalogue](SNAPSHOT-WINCE-FORMAT.md).

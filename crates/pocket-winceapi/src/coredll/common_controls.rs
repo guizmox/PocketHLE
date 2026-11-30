@@ -4,7 +4,12 @@ use pocket_kernel::controls::common::{
     Change, HeaderItem, NotifyFrame, TreeItem, MAX_FRAMES, MAX_TEXT_BYTES, SCRATCH_BYTES,
 };
 pub(super) const CHANGE: u32 = 0x7fff_ff03;
-fn accessible(ctx: &mut CallCtx<'_>, p: u32, n: u32, prot: Prot) -> Result<bool, KernelError> {
+pub(super) fn accessible(
+    ctx: &mut CallCtx<'_>,
+    p: u32,
+    n: u32,
+    prot: Prot,
+) -> Result<bool, KernelError> {
     if p == 0 || p.checked_add(n).is_none() {
         set_thread_error(ctx, 87);
         return Ok(false);
@@ -18,7 +23,11 @@ fn accessible(ctx: &mut CallCtx<'_>, p: u32, n: u32, prot: Prot) -> Result<bool,
         }
     }
 }
-fn text(ctx: &mut CallCtx<'_>, p: u32, wide: bool) -> Result<Option<String>, KernelError> {
+pub(super) fn text(
+    ctx: &mut CallCtx<'_>,
+    p: u32,
+    wide: bool,
+) -> Result<Option<String>, KernelError> {
     if p == 0 {
         return Ok(Some(String::new()));
     }
@@ -54,7 +63,7 @@ fn text(ctx: &mut CallCtx<'_>, p: u32, wide: bool) -> Result<Option<String>, Ker
     set_thread_error(ctx, 87);
     Ok(None)
 }
-fn text_output(
+pub(super) fn text_output(
     ctx: &mut CallCtx<'_>,
     p: u32,
     capacity: u32,
@@ -818,6 +827,9 @@ fn callback(
             ))?;
         let mut words = vec![f.hwnd, id, 0];
         match f.change {
+            Change::RebarHeight => {
+                words[2] = (-831i32) as u32;
+            }
             Change::Header { item } => {
                 words[2] = (-322i32) as u32;
                 words.extend([item as u32, 0, 0]);
@@ -831,7 +843,7 @@ fn callback(
                         (if f.stage == 0 { -454 } else { -455 }, action & 3, item)
                     }
                     Change::Delete { .. } => (-458, 0, 0),
-                    Change::Header { .. } => unreachable!(),
+                    Change::Header { .. } | Change::RebarHeight => unreachable!(),
                 };
                 words[2] = code as u32;
                 words.push(action);
@@ -893,7 +905,7 @@ fn apply(ctx: &mut CallCtx<'_>, hwnd: u32, change: Change) -> bool {
                 return false;
             }
         }
-        Change::Header { .. } => (),
+        Change::Header { .. } | Change::RebarHeight => (),
     }
     if let Some(c) = ctx.kernel.controls.get_mut(hwnd) {
         c.tree.normalize();
@@ -937,6 +949,7 @@ pub(super) fn dispatch(
             action: 3,
         },
         (ControlClass::Header, CHANGE) if wp as i32 == -322 => Change::Header { item: lp as usize },
+        (ControlClass::Rebar, CHANGE) if wp as i32 == -831 => Change::RebarHeight,
         _ => return Ok(None),
     };
     let result = u32::from(msg != CHANGE);
@@ -988,6 +1001,7 @@ pub(super) fn dispatch(
                 return Ok(done(0));
             }
         }
+        Change::RebarHeight => (),
         Change::Header { item } => {
             if !c.enabled || c.style & 8 != 0 || *item >= c.header.items.len() {
                 return Ok(done(0));
@@ -1091,7 +1105,7 @@ pub(super) fn resume(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, K
             return Ok(None);
         }
         match f.change {
-            Change::Header { .. } => (),
+            Change::Header { .. } | Change::RebarHeight => (),
             Change::Delete { .. } => {
                 if let Some(item) = f.pending.pop_front() {
                     f.old_item = Some(item);

@@ -38,11 +38,24 @@ pub struct DeferFrame {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WindowAux {
+    #[serde(skip)]
+    pub carets: crate::caret::Carets,
+    #[serde(skip)]
+    pub classic: crate::windowing::ClassicWindows,
     pub properties: BTreeMap<u32, BTreeMap<PropertyName, u32>>,
     pub batches: BTreeMap<u32, WindowBatch>,
     pub frames: Vec<DeferFrame>,
 }
 impl WindowAux {
+    pub fn snapshot(&self) -> Self {
+        Self {
+            properties: self.properties.clone(),
+            batches: self.batches.clone(),
+            frames: self.frames.clone(),
+            ..Self::default()
+        }
+    }
+
     pub fn owns(&self, pointer: u32) -> bool {
         self.batches.contains_key(&pointer) || self.frames.iter().any(|f| f.handle == pointer)
     }
@@ -57,6 +70,7 @@ impl WindowAux {
         });
     }
     pub fn retire_threads(&mut self, heap: &mut Heap, finished: impl Fn(usize) -> bool) {
+        self.carets.threads.retain(|thread, _| !finished(*thread));
         self.batches.retain(|handle, batch| {
             if finished(batch.thread) {
                 heap.free(*handle);
@@ -68,6 +82,7 @@ impl WindowAux {
         self.retire_frames(heap, |frame| !finished(frame.thread));
     }
     pub fn discard_window(&mut self, heap: &mut Heap, hwnd: u32) {
+        self.carets.threads.retain(|_, c| c.hwnd != hwnd);
         self.properties.remove(&hwnd);
         self.batches.retain(|handle, batch| {
             if batch.parent == Some(hwnd)
