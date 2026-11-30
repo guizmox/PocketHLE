@@ -55,6 +55,7 @@ pub mod gizmondo_titles;
 pub mod keybindings;
 pub mod save_data;
 pub mod session_diagnostic;
+pub mod smartphone_keypad;
 pub mod snapshot_slot;
 pub mod stylus;
 pub mod stylus_grid;
@@ -755,7 +756,8 @@ pub struct GameSettings {
     /// Exchange action/application button slots and the corresponding physical input bindings.
     #[serde(default)]
     pub pocketpc_swap_button_groups: bool,
-    /// Map Tab/Escape/Turbo to Windows Mobile phone context keys and numeric 5.
+    /// Smartphone keypad mapping for PocketPC logical buttons.
+    /// Retain the existing serialized key so enabled game settings keep their choice.
     #[serde(default)]
     pub pocketpc_phone_softkeys: bool,
     #[serde(default)]
@@ -4890,7 +4892,7 @@ mod tests {
     }
 
     #[test]
-    fn phone_softkeys_are_opt_in_and_persist_with_other_game_settings() {
+    fn smartphone_keypad_is_opt_in_and_keeps_the_existing_settings_key() {
         let mut settings: GameSettings = serde_json::from_str("{}").unwrap();
         assert!(!settings.pocketpc_phone_softkeys);
         settings.pocketpc_phone_softkeys = true;

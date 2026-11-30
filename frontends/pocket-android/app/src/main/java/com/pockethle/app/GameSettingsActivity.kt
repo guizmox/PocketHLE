@@ -117,9 +117,9 @@ class GameSettingsActivity : HostKeyActivity() {
                 controlsCategory.addPreference(viewGrid)
                 updateEditor()
                 controlsCategory.addPreference(androidx.preference.SwitchPreferenceCompat(requireContext()).apply {
-                    key="pocketpc_phone_softkeys"; title="Map Tab/Esc/Turbo to F1/F2/5"; isPersistent=false
+                    key="pocketpc_phone_softkeys"; title="Smartphone keypad mapping"; isPersistent=false
                     isChecked=current.pocketpcPhoneSoftkeys
-                    summary="Send F1 for Tab, F2 for Esc and 5 for Turbo on keyboard, gamepad and on-screen controls. Restart the game to apply."
+                    summary="Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0; Action remains Enter. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply."
                     setOnPreferenceChangeListener { _, value ->
                         current=current.copy(pocketpcPhoneSoftkeys=value as Boolean)
                         writeGameSettings();true

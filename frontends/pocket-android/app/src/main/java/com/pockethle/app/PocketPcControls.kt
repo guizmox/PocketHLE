@@ -57,7 +57,7 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
             }
             keys[id]=b;addView(b)
         }
-        originalActions.zip(listOf("A","P2","Action","P1","P4","C","P3","B")).forEach { (id,label)->button(id,label) }
+        originalActions.zip(pocketPcActionLabels(false)).forEach { (id,label)->button(id,label) }
         auxiliary.zip(listOf("Tab","Esc","Turbo","Exit","Full","↻")).forEachIndexed { index,(id,label)->button(id,label,index>=3) }
         auxiliary.forEach { id ->
             val hostAction = id == R.id.btn_stop_emulation || id == R.id.btn_fullscreen || id == R.id.btn_rotate_game
@@ -104,6 +104,13 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
             text=if(settings.pocketpcPhoneSoftkeys) "5" else "Turbo"
             contentDescription=if(settings.pocketpcPhoneSoftkeys) "Numeric key 5" else "Turbo"
         }
+        originalActions.zip(pocketPcActionLabels(settings.pocketpcPhoneSoftkeys))
+            .forEach { (id, label) ->
+                keys.getValue(id).apply {
+                    text = label
+                    contentDescription = if (settings.pocketpcPhoneSoftkeys) "Phone key $label" else label
+                }
+            }
         swapButtonGroups = settings.pocketpcSwapButtonGroups
         controllerLayout = config.pocketpcTouchLayout == "controller"
         bigDirectionalControls = config.pocketpcControlsSize == "big"

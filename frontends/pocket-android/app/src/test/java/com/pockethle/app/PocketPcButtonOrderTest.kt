@@ -39,4 +39,17 @@ class PocketPcButtonOrderTest {
                 assertEquals(vk,pocketPcPhysicalKey(vk,true,controller))
         }
     }
+    @Test fun smartphoneLabelsFollowLogicalButtonsThroughEitherBankSwap() {
+        val expected=listOf("*", "3", "Enter", "1", "9", "0", "7", "#")
+        assertEquals(labels, pocketPcActionLabels(false))
+        assertEquals(expected, pocketPcActionLabels(true))
+        for (controller in listOf(false,true)) for (swapped in listOf(false,true)) {
+            val order=pocketPcButtonOrder(swapped,controller)
+            assertEquals(expected.toSet(), order.map { pocketPcActionLabels(true)[it] }.toSet())
+        }
+        assertEquals(listOf("9","0","7","#","*","3","Enter","1"),
+            pocketPcButtonOrder(true,false).map { pocketPcActionLabels(true)[it] })
+        assertEquals(listOf("7","0","3","#","*","1","Enter","9"),
+            pocketPcButtonOrder(true,true).map { pocketPcActionLabels(true)[it] })
+    }
 }

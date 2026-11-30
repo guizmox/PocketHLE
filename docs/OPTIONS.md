@@ -143,9 +143,30 @@ for the full command list, reset behavior and immutable shortcuts.
 | **Tilt input** | Emulator default, or one of the three global Tilt input modes. Supplies the guest sensor APIs. |
 | **Accelerometer mapping** | Slider: **Disabled**, **Low sensitivity**, **Medium sensitivity**, **High sensitivity**. Uses a physical host/device/controller accelerometer as control input. Hold the device in the intended playing position at launch for calibration. The Tilt input control is disabled while this mapping is active. |
 | **Accelerometer output** | **Arrows** or **Stick**; available when mapping is enabled. Stick uses relative aiming, without moving the visible stylus or changing grid assignments. |
-| **Map Tab/Esc/Turbo to F1/F2/5** | Remaps those three logical commands to phone soft keys F1/F2 and numeric 5. Applies to keyboard, controller and virtual controls, including releases. Existing assignments still work; on-screen labels follow the mapping. |
-| **Swap action / P buttons** | Exchanges A/B/C/Action with P1–P4 for the supported control paths. Separate from the Tab/Esc/Turbo mapping. |
+| **Smartphone keypad mapping** | Off by default. Converts PocketPC buttons to Windows Mobile smartphone keys on Desktop and Android. Existing keyboard/controller assignments keep working; on-screen labels show the resulting keys. See the mapping below. Restart the game to apply. |
+| **Swap action / P buttons** | Exchanges A/B/C/Action with P1–P4 for the supported control paths. Applied before Smartphone keypad mapping. |
 | **Control mode** | **Normal**, **Touch steering**, **Touch zone mapping**. Touch steering exposes its test workflow. Touch zone mapping exposes **Configure Grid** and **View Grid**. |
+
+With **Smartphone keypad mapping** enabled:
+
+| PocketHLE button | Phone key |
+| --- | --- |
+| Tab / Esc | Left / right soft key (F1 / F2) |
+| Turbo | 5 |
+| P1 / P2 / P3 / P4 | 1 / 3 / 7 / 9 |
+| A / B / C | * / # / 0 |
+| Action | Enter (unchanged) |
+| Directions | Arrows (unchanged) |
+
+This is a generic input conversion, not automatic game detection. It does not
+send numeric 2/4/6/8 in addition to arrows. **Swap action / P buttons** first
+exchanges button groups; the phone conversion then follows the resulting logical
+button. A touch-grid binding still sends a stylus touch, not a phone key; saved
+bindings retain their original logical names. **Touch steering** still converts
+directions into stylus movements: use **Normal** control mode when a phone game
+needs arrows. Relative aiming, rotation and emulator shortcuts retain their behavior.
+Physical host F8/F9 remain reserved even though the phone's * / # use those guest
+key codes. Disable the option for games expecting ordinary PocketPC buttons.
 
 **Configure Grid** edits assignments over the running game; **View Grid** previews
 saved assignments. See the [touch-grid workflow](FRONTENDS.md#touch-zone-mapping)

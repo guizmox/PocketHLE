@@ -258,6 +258,14 @@ host zoom or GLES internal resolution. Physical touch and active grids take
 priority. Focus loss, disconnection and touch/grid transitions cancel pending
 clicks and release synthetic presses. Focus and rotation preserve the mode.
 
+## Smartphone keypad mapping
+
+For PocketPC games designed for a phone keypad, enable **Smartphone keypad mapping**
+in the game's Controls settings, then relaunch. Desktop and Android replace the
+button labels with the phone keys sent to the game. Your saved keyboard/controller
+bindings still select those logical buttons; the input editor keeps their original
+command names. See the [mapping table and interactions](OPTIONS.md#controls).
+
 ## Center tap
 
 The assignable PocketPC **Center tap** command taps the logical screen centre

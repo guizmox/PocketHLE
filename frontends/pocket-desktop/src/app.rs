@@ -432,7 +432,7 @@ pub struct PocketLauncher {
     grid_modifiers: [bool; 4],
     running_controls_mode: ControlsMode,
     running_swap_button_groups: bool,
-    running_phone_softkeys: bool,
+    running_smartphone_keypad: bool,
     running_simulated_tilt: bool,
     running_accelerometer_aim: bool,
     running_stylus_grid: pocket_library::stylus_grid::StylusGrid,
@@ -1084,7 +1084,7 @@ impl PocketLauncher {
             grid_modifiers: [false; 4],
             running_controls_mode: ControlsMode::Normal,
             running_swap_button_groups: false,
-            running_phone_softkeys: false,
+            running_smartphone_keypad: false,
             running_simulated_tilt: false,
             running_accelerometer_aim: false,
             running_stylus_grid: Default::default(),
@@ -3567,9 +3567,9 @@ impl PocketLauncher {
                     ui.end_row();
                 }
                 if !is_gizmondo {
-                    ui.label("Phone soft keys");
-                    crate::controller_ui::checkbox(ui, &mut draft.pocketpc_phone_softkeys, "Map Tab/Esc/Turbo to F1/F2/5")
-                        .on_hover_text("Send F1 for Tab, F2 for Esc and 5 for Turbo on keyboard, gamepad and on-screen controls. Applies on the next launch.");
+                    ui.label("Smartphone keypad mapping");
+                    crate::controller_ui::checkbox(ui, &mut draft.pocketpc_phone_softkeys, "Enabled")
+                        .on_hover_text("Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0; Action remains Enter. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply.");
                     ui.end_row();
                     ui.label("Swap action / P buttons");
                     crate::controller_ui::checkbox(ui, &mut draft.pocketpc_swap_button_groups, "Enabled")
@@ -4334,6 +4334,11 @@ impl PocketLauncher {
                 } else {
                     (label, guest)
                 };
+                let label = if self.running_smartphone_keypad {
+                    pocket_library::smartphone_keypad::label(guest.vk()).unwrap_or(label)
+                } else {
+                    label
+                };
                 let rect = Rect::from_min_size(
                     Pos2::new(
                         x + (i % 2) as f32 * (cell_w + gap),
@@ -4354,31 +4359,15 @@ impl PocketLauncher {
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.horizontal(|ui| {
                 for (label, guest) in [
-                    (
-                        if self.running_phone_softkeys {
-                            "F1"
-                        } else {
-                            "TAB"
-                        },
-                        GuestButton::Soft1,
-                    ),
-                    (
-                        if self.running_phone_softkeys {
-                            "F2"
-                        } else {
-                            "ESC"
-                        },
-                        GuestButton::Soft2,
-                    ),
-                    (
-                        if self.running_phone_softkeys {
-                            "5"
-                        } else {
-                            "TURBO"
-                        },
-                        GuestButton::Turbo,
-                    ),
+                    ("TAB", GuestButton::Soft1),
+                    ("ESC", GuestButton::Soft2),
+                    ("TURBO", GuestButton::Turbo),
                 ] {
+                    let label = if self.running_smartphone_keypad {
+                        pocket_library::smartphone_keypad::label(guest.vk()).unwrap_or(label)
+                    } else {
+                        label
+                    };
                     self.vbutton_size(ui, label, guest, Vec2::new(52.0, 24.0));
                 }
                 ui.add_space(10.0);
@@ -6762,7 +6751,7 @@ impl PocketLauncher {
             && game.settings.accelerometer_output == pocket_library::AccelerometerOutput::Stick;
         self.gamepad_rx
             .set_accelerometer_enabled(!self.running_simulated_tilt);
-        self.running_phone_softkeys =
+        self.running_smartphone_keypad =
             !self.running_is_gizmondo && game.settings.pocketpc_phone_softkeys;
         self.running_swap_button_groups =
             !self.running_is_gizmondo && game.settings.pocketpc_swap_button_groups;
@@ -7785,6 +7774,25 @@ mod tests {
         }
         for vk in [0x25, 0x26, 0x27, 0x28, 0x09, 0x1b, 0x72, 0x70] {
             assert_eq!(swapped_pocketpc_physical_vk(vk, true), vk);
+        }
+    }
+
+    #[test]
+    fn smartphone_labels_and_keys_follow_the_physical_bank_swap() {
+        use pocket_library::smartphone_keypad::{key, label};
+        for (vk, phone_vk, phone_label) in [
+            (0x11, 0x39, "9"),
+            (0xc2, 0x30, "0"),
+            (0x0d, 0x37, "7"),
+            (0xc1, 0x78, "#"),
+            (0xc4, 0x77, "*"),
+            (0x10, 0x33, "3"),
+            (0xc3, 0x0d, "Enter"),
+            (0x20, 0x31, "1"),
+        ] {
+            let swapped = swapped_pocketpc_physical_vk(vk, true);
+            assert_eq!(key(swapped), phone_vk);
+            assert_eq!(label(swapped), Some(phone_label));
         }
     }
 

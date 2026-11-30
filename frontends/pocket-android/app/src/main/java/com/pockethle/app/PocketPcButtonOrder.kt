@@ -16,3 +16,8 @@ internal fun pocketPcPhysicalKey(vk: Int, swapped: Boolean, controller: Boolean)
     val slot=keys.indexOf(vk)
     return if (slot < 0) vk else keys[pocketPcButtonOrder(true,controller)[slot]]
 }
+
+/** Labels follow logical IDs; bank swaps move those IDs without changing their meaning. */
+internal fun pocketPcActionLabels(smartphone: Boolean): List<String> =
+    if (smartphone) listOf("*", "3", "Enter", "1", "9", "0", "7", "#")
+    else listOf("A", "P2", "Action", "P1", "P4", "C", "P3", "B")

@@ -394,7 +394,7 @@ impl Runner {
                     .unwrap_or_default()
             })
         };
-        hook.phone_softkeys =
+        hook.smartphone_keypad =
             game.settings.pocketpc_phone_softkeys && !is_gizmondo_game(&game, &library_root);
         hook.accelerometer_keys.configure(
             game.settings.accelerometer_arrows,
@@ -1367,7 +1367,7 @@ struct RunHook {
     user_stop: Arc<AtomicBool>,
     session_error: Arc<Mutex<Option<String>>>,
     launch_context: Option<LaunchContext>,
-    phone_softkeys: bool,
+    smartphone_keypad: bool,
     accelerometer_keys: pocket_session::input::AccelerometerKeys,
 }
 
@@ -1596,7 +1596,7 @@ impl RunHook {
                             {
                                 continue;
                             }
-                            let ev = pocket_session::input::phone_softkeys(ev, self.phone_softkeys);
+                            let ev = pocket_session::input::smartphone_keypad(ev, self.smartphone_keypad);
                             let Some(ev) = self.accelerometer_keys.accept(ev) else {
                                 continue;
                             };
@@ -1728,7 +1728,7 @@ impl RunHook {
             user_stop: Arc::new(AtomicBool::new(false)),
             session_error: Arc::new(Mutex::new(None)),
             launch_context: None,
-            phone_softkeys: false,
+            smartphone_keypad: false,
             accelerometer_keys: Default::default(),
         }
     }

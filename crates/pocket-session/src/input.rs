@@ -1,19 +1,14 @@
 //! Host input adaptation shared by Desktop and Android before guest delivery.
 use pocket_core::kernel::InputEvent;
 
-/// The setting changes Tab/Escape/Turbo controls, not the GAPI key
-/// table or any other key. Configure once per launch, including child processes.
+/// Convert logical PocketPC buttons to a phone keypad without changing the GAPI
+/// key table. Configure once per launch, including child processes.
 /// Both edges must pass through the same mapping so releases cannot get stuck.
-pub fn phone_softkeys(event: InputEvent, enabled: bool) -> InputEvent {
+pub fn smartphone_keypad(event: InputEvent, enabled: bool) -> InputEvent {
     if !enabled {
         return event;
     }
-    let key = |vk| match vk {
-        0x09 => 0x70,
-        0x1b => 0x71,
-        0x72 => 0x35,
-        _ => vk,
-    };
+    let key = pocket_library::smartphone_keypad::key;
     match event {
         InputEvent::KeyDown { vk } => InputEvent::KeyDown { vk: key(vk) },
         InputEvent::KeyUp { vk } => InputEvent::KeyUp { vk: key(vk) },
@@ -26,7 +21,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn phone_context_keys_map_both_edges_without_changing_other_inputs() {
+    fn smartphone_buttons_map_both_edges_without_changing_other_inputs() {
         for enabled in [false, true] {
             for (vk, mapped) in [
                 (0x09, 0x70),
@@ -34,22 +29,121 @@ mod tests {
                 (0x72, 0x35),
                 (0x35, 0x35),
                 (0x0d, 0x0d),
-                (0xc1, 0xc1),
+                (0xc1, 0x31),
+                (0xc2, 0x33),
+                (0xc3, 0x37),
+                (0xc4, 0x39),
+                (0x11, 0x77),
+                (0x20, 0x78),
+                (0x10, 0x30),
                 (0x26, 0x26),
             ] {
                 let expected = if enabled { mapped } else { vk };
                 assert!(
-                    matches!(phone_softkeys(InputEvent::KeyDown { vk }, enabled), InputEvent::KeyDown { vk } if vk == expected)
+                    matches!(smartphone_keypad(InputEvent::KeyDown { vk }, enabled), InputEvent::KeyDown { vk } if vk == expected)
                 );
                 assert!(
-                    matches!(phone_softkeys(InputEvent::KeyUp { vk }, enabled), InputEvent::KeyUp { vk } if vk == expected)
+                    matches!(smartphone_keypad(InputEvent::KeyUp { vk }, enabled), InputEvent::KeyUp { vk } if vk == expected)
                 );
             }
             assert!(matches!(
-                phone_softkeys(InputEvent::PointerDown { x: 12, y: 34 }, enabled),
+                smartphone_keypad(InputEvent::PointerDown { x: 12, y: 34 }, enabled),
                 InputEvent::PointerDown { x: 12, y: 34 }
             ));
         }
+    }
+
+    #[test]
+    fn smartphone_conversion_preserves_touch_motion_text_and_host_commands() {
+        for event in [
+            InputEvent::PointerDown { x: 12, y: 34 },
+            InputEvent::PointerMove { x: 23, y: 45 },
+            InputEvent::PointerUp { x: 23, y: 45 },
+            InputEvent::StylusAim { x: -120, y: 240 },
+            InputEvent::TouchSteeringPosition { x: 1000, y: -500 },
+            InputEvent::KeyboardRotation { turns: 1 },
+            InputEvent::Text { character: '*' },
+            InputEvent::MouseMessage {
+                message: 0x20a,
+                x: 3,
+                y: 7,
+                data: 120,
+            },
+        ] {
+            assert_eq!(smartphone_keypad(event, true), event);
+        }
+        use pocket_library::keybindings::*;
+        for vk in [
+            0x25,
+            0x26,
+            0x27,
+            0x28,
+            0x70,
+            0x71,
+            0x77,
+            0x78,
+            0x30,
+            0x31,
+            0x32,
+            0x33,
+            0x34,
+            0x35,
+            0x36,
+            0x37,
+            0x38,
+            0x39,
+            ROTATION_COMMAND,
+            SCREENSHOT_COMMAND,
+            SAVE_SNAPSHOT_COMMAND,
+            LOAD_SNAPSHOT_COMMAND,
+            STYLUS_CLICK_COMMAND,
+            pocket_library::center_tap::COMMAND,
+        ] {
+            for event in [InputEvent::KeyDown { vk }, InputEvent::KeyUp { vk }] {
+                assert_eq!(smartphone_keypad(event, true), event);
+            }
+        }
+    }
+
+    #[test]
+    fn smartphone_keypad_composes_with_grid_and_touch_steering() {
+        use pocket_library::stylus_grid::{
+            guest_point, GridRouter, HostInput, StylusGrid, TouchAction,
+        };
+        let mut grid = StylusGrid::default();
+        let host = HostInput::Keyboard("Up".into());
+        grid.bind(0, host.clone(), None).unwrap();
+        let mut router = GridRouter::default();
+        for down in [true, false] {
+            let (consumed, touch) = router.input(&grid, host.clone(), down, None);
+            assert!(consumed);
+            let event = match touch.unwrap() {
+                TouchAction::Down(x, y) => {
+                    let (x, y) = guest_point(x, y, 0, 240, 320);
+                    InputEvent::PointerDown { x, y }
+                }
+                TouchAction::Up(x, y) => {
+                    let (x, y) = guest_point(x, y, 0, 240, 320);
+                    InputEvent::PointerUp { x, y }
+                }
+                TouchAction::Move(_, _) => unreachable!(),
+            };
+            assert_eq!(smartphone_keypad(event, true), event);
+        }
+        assert!(!router.active());
+
+        let mut steering = pocket_core::kernel::touch_steering::TouchSteering::default();
+        steering.enabled = true;
+        let arrow = smartphone_keypad(InputEvent::KeyDown { vk: 0x26 }, true);
+        assert!(matches!(
+            steering.input(arrow, 0, 240, 320),
+            Some(InputEvent::PointerDown { .. })
+        ));
+        let phone = smartphone_keypad(InputEvent::KeyDown { vk: 0xc1 }, true);
+        assert_eq!(
+            steering.input(phone, 0, 240, 320),
+            Some(InputEvent::KeyDown { vk: 0x31 })
+        );
     }
 }
 
