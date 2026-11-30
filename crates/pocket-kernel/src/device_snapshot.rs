@@ -6,6 +6,7 @@ use std::sync::Mutex;
 #[derive(Serialize, Deserialize)]
 pub struct DeviceSnapshot {
     handles: handles::DeviceHandleSnapshot,
+    clipboard: clipboard::SharedSnapshot,
     mas: std::collections::BTreeMap<u32, audio::MasSnapshot>,
     events: HashMap<u32, EventObject>,
     semaphores: HashMap<u32, SemaphoreObject>,
@@ -39,6 +40,7 @@ impl KernelState {
         }
         Ok(DeviceSnapshot {
             mas,
+            clipboard: self.object_handles.capture_clipboard()?,
             handles: self.object_handles.capture_device_handles()?,
             events: self.events.copy_objects(),
             semaphores: self.semaphores.copy_objects(),
@@ -77,6 +79,7 @@ impl DeviceRestoreDomain {
         }
         let processes = snapshot.process_ids();
         let table = snapshot.handles.restore_namespace()?;
+        table.restore_clipboard(snapshot.clipboard)?;
         let mas = snapshot
             .mas
             .into_iter()
@@ -148,6 +151,14 @@ impl DeviceRestoreDomain {
             semaphores: self.semaphores.clone(),
             mutexes: self.mutexes.clone(),
         });
+        state.clipboard.validate_live(&state.heap)?;
+        state
+            .object_handles
+            .with_clipboard(|clipboard, pid| {
+                clipboard.validate_process_threads(pid, |thread| thread <= state.threads.len())?;
+                state.clipboard.validate_revision(clipboard.revision())
+            })
+            .map_err(|error| error.to_string())??;
         state.vfs.finish_snapshot_restore()?;
         Ok(())
     }

@@ -866,6 +866,28 @@ resource arena are involved. Narrow
 StringCch/StringCb copy, append and length APIs preserve guest bytes and return
 bounded-buffer HRESULTs; existing wide-string handlers retain their behavior.
 
+The guest clipboard belongs to the existing shared handle domain. Its canonical
+bytes and registered format names are independent of any CPU lifetime; no host
+clipboard or host filesystem is consulted. Each process caches its own HLOCALs,
+identified by source format and publication revision. SetClipboardData transfers
+its supplied global block to that local clipboard owner. GetClipboardData returns
+a borrowed cached block; LocalFree/HeapFree and realloc reject those owned blocks.
+GetClipboardDataAlloc instead returns a caller-owned copy, released with LocalFree.
+Emptying/replacing content invalidates other processes' caches; each process frees
+its stale blocks on its next clipboard operation. Process teardown releases its
+lock and owner window while shared bytes survive for other processes. Thread exit
+releases its lock; window destruction clears its ownership.
+
+Text retains the existing ANSI/Unicode conversion, shared with EDIT copy/paste.
+EDIT copy allocates and writes before publishing, so OOM leaves the old clipboard
+and the selected text intact. Canonical data is bounded to 32 MiB in total;
+registered names are case-insensitive and limited to 255 UTF-16 units. Opaque
+global-memory formats are copied byte-for-byte; delayed rendering and GDI object
+formats are explicitly rejected. Poisoned shared ownership is a typed SharedState
+error, propagated to the session diagnostic instead of synthesized API success.
+See [clipboard ownership](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms929216(v=msdn.10))
+and [snapshot ownership](SNAPSHOTS.md#coordinated-processes).
+
 Typed image-page OOM propagates through the dispatcher to the session diagnostic,
 including ordinary HLE handlers. It must not be downgraded to a generic zero result.
 API-level allocation failures still return their documented error codes.

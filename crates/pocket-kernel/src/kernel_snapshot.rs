@@ -136,7 +136,7 @@ pub struct KernelSnapshot {
     0x0836, 3 => edit_controls: HashMap<u32, controls::edit::EditState> = HashMap::new();
     0x0837, 1 => indeterminate_checks: std::collections::HashSet<u32> = std::collections::HashSet::new();
     0x0838, 1 => window_create_scratch: HashMap<(usize, u32, u32), u32> = HashMap::new();
-    0x0839, 1 => clipboard: crate::clipboard::Clipboard = crate::clipboard::Clipboard::default();
+    0x0839, 2 => clipboard: crate::clipboard::Snapshot = crate::clipboard::Snapshot::default();
     0x083a, 1 => document_lists: HashMap<u32, controls::doc_list::DocList> = HashMap::new();
     // Devices and notifications.
     0x0901, 1 => serial: serial::SerialSnapshot;
@@ -331,7 +331,14 @@ impl KernelState {
             shell_status: self.shell_status,
             status_bar: self.status_bar.clone(),
             controls: self.controls.clone(),
-            clipboard: self.clipboard.clone(),
+            clipboard: crate::clipboard::Snapshot {
+                client: self.clipboard.clone(),
+                shared: if coordinated {
+                    None
+                } else {
+                    Some(self.object_handles.capture_clipboard()?)
+                },
+            },
             document_lists: self.controls.doc_lists.clone(),
             edit_controls: self.controls.snapshot_edits(),
             indeterminate_checks: self.controls.snapshot_checks(),
@@ -499,13 +506,9 @@ impl KernelSnapshot {
                 return Err("checkpoint document list exceeds its supported extent".into());
             }
         }
-        self.clipboard.validate(&self.heap)?;
-        if self
-            .clipboard
-            .opened_by
-            .is_some_and(|thread| !self.schedule.contains_thread(thread))
-        {
-            return Err("checkpoint clipboard lock has no matching thread".into());
+        self.clipboard.client.validate(&self.heap)?;
+        if self.clipboard.shared.is_some() != domain.is_none() {
+            return Err("checkpoint clipboard domain does not match restore mode".into());
         }
         self.controls.validate_edits(&self.edit_controls)?;
         self.controls.validate_checks(&self.indeterminate_checks)?;
@@ -576,6 +579,20 @@ impl KernelSnapshot {
             .audio
             .restore_with_shared_mas(domain.map(|domain| &domain.mas))?;
         state.object_handles = self.handles.restore(&state.vfs, &state.audio)?;
+        if let Some(shared) = self.clipboard.shared {
+            state.object_handles.restore_clipboard(shared)?;
+            state
+                .object_handles
+                .with_clipboard(|clipboard, pid| {
+                    clipboard.validate_process_threads(pid, |thread| {
+                        self.schedule.contains_thread(thread)
+                    })?;
+                    self.clipboard
+                        .client
+                        .validate_revision(clipboard.revision())
+                })
+                .map_err(|error| error.to_string())??;
+        }
         state.gdi = self.gdi.restore()?;
         for (hwnd, toolbar) in &self.shell_toolbars {
             let bar = state
@@ -693,7 +710,7 @@ impl KernelSnapshot {
         state.status_bar = self.status_bar;
         state.controls = self.controls;
         state.controls.doc_lists = self.document_lists;
-        state.clipboard = self.clipboard;
+        state.clipboard = self.clipboard.client;
         state.controls.restore_edits(self.edit_controls);
         state.controls.restore_checks(self.indeterminate_checks);
         state.modal = self.modal;

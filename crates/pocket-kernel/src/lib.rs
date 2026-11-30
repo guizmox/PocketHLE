@@ -377,6 +377,10 @@ pub enum KernelError {
     Loader(String),
     #[error("dispatcher error: {0}")]
     Dispatch(String),
+    /// A shared host owner cannot be trusted after synchronization failed.
+    /// Preserve this error through HLE dispatch instead of returning guest success.
+    #[error("shared state unavailable: {0}")]
+    SharedState(&'static str),
 }
 
 /// External input the host frontend wants delivered to the guest.
@@ -1972,9 +1976,8 @@ impl KernelState {
                 threads.get(thread - 1).is_some_and(|t| t.finished)
             }
         };
-        if self.clipboard.opened_by.is_some_and(finished) {
-            self.clipboard.opened_by = None;
-        }
+        self.object_handles
+            .with_clipboard(|clipboard, pid| clipboard.reap_threads(pid, finished))?;
         self.notify_message_frames
             .retain(|frame| !finished(frame.thread));
         let heap = &mut self.heap;

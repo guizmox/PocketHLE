@@ -391,7 +391,7 @@ fn finish(
     result: u32,
 ) -> Result<DispatchOutcome, KernelError> {
     crate::shell_keyboard::sip_show(ctx, false);
-    discard_window_metadata(ctx, &state.hwnd);
+    discard_window_metadata(ctx, &state.hwnd)?;
     ctx.kernel.active_window = state.previous_active;
     ctx.kernel.controls.focus = state.previous_focus;
     for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]

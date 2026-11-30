@@ -40,7 +40,7 @@ or snapshot record is required; restored strings remain releasable with LocalFre
 Session identity and continuation, ARM execution, WinCE kernel (including mapped sections), fixed-function
 EGL and media are always present. Programmable EGL, HSS and pending input
 releases are emitted when applicable. Coordinated sessions also include the
-required device-domain section (tag 9, version 1): shared object metadata and
+required device-domain section (tag 9, version 2): shared object metadata and
 other processes encoded with the same uncompressed section codec inside the one
 outer zlib stream. The high bit of the tag marks a required
 section. The reader checks for duplicate tags, bounds each section read and
@@ -127,7 +127,7 @@ use this interpreter and snapshot path.
 
 The managed and native payload versions evolve separately. Legacy development
 containers are not retained; new WinCE record payloads can use scoped migrations. Current native session identity is section version 3,
-WinCE 12, fixed EGL 2, programmable EGL 6 and media 2. Managed payload version is 1.
+WinCE 12, fixed EGL 2, programmable EGL 6, media 2 and device domain 2. Managed payload version is 1.
 Recreate development slots after this change.
 
 ## Restore and ARM block reads
@@ -254,10 +254,24 @@ One common guest/native clock epoch defines all captured timer delays.
 
 Each owning host thread captures and restores its own thread-local GLES/media
 runtime. The device section stores the handle namespace, waitable objects,
-transfers, process relationships and genuinely shared MAS transports once.
+transfers, process relationships, shared clipboard contents/format names/lock
+and genuinely shared MAS transports once.
 Process-local DirectShow/mixer voices stay private even if guest addresses match.
 Per-process CPU/kernel/graphics sections use the existing codec rather than an
 independent second snapshot format.
+
+Clipboard record `0x0839` version 2 stores each process's cached global-memory
+handles and source revisions. A standalone process also stores the shared bytes
+in that record; a coordinated capture stores them only once in device section 9.
+ARM memory and heap record `0x0101` retain local buffer bytes and allocations,
+including independent caller-owned GetClipboardDataAlloc copies. Restore validates
+live process/thread ownership, local global-memory handles, format registry IDs,
+revision bounds and total data extent. Stale local caches remain valid allocations
+until retired on that CPU; pointers are never borrowed across address spaces.
+Binding reconstructed file/section handles preserves this independently restored
+clipboard service. Other WinCE records and graphics sections keep their versions.
+Development snapshots using clipboard record version 1 or device section version
+1 must be recreated; no legacy reader is retained for these representations.
 
 [Device reconstruction](../crates/pocket-core/src/device_snapshot.rs) first checks
 all executable fingerprints and current mounts. A shared VFS/section cache

@@ -35,7 +35,7 @@ pub(crate) fn to_stack(ctx: &mut CallCtx<'_>, sp: u32) -> Result<(), KernelError
     paints.apply(ctx);
     images.apply(ctx);
     callbacks.apply(ctx)?;
-    crate::coredll::apply_destroy_unwind(ctx, windows);
+    crate::coredll::apply_destroy_unwind(ctx, windows)?;
     let k = &mut ctx.kernel;
     while k.dialog_frame.is_some_and(|f| f.sp <= sp) {
         if let Some((f, hwnd)) = k.dialog_frame_stack.pop() {

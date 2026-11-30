@@ -60,6 +60,7 @@ pub struct ToolhelpSnapshot {
 #[derive(Default)]
 struct Domain {
     api_gate: Arc<Mutex<()>>,
+    clipboard: crate::clipboard::SharedClipboard,
     next_tid: u32,
     threads: HashMap<(u32, usize), ThreadControl>,
     updates: HashMap<(u32, usize), ThreadUpdate>,
@@ -127,6 +128,39 @@ impl HandleTable {
     pub(crate) fn poll_file_changes(&self) -> bool {
         let epoch = self.domain.lock().unwrap().file_changes;
         self.files_synced.swap(epoch, Ordering::Relaxed) != epoch
+    }
+    pub fn with_clipboard<T>(
+        &self,
+        apply: impl FnOnce(&mut crate::clipboard::SharedClipboard, u32) -> T,
+    ) -> Result<T, crate::KernelError> {
+        let mut domain = self
+            .domain
+            .lock()
+            .map_err(|_| crate::KernelError::SharedState("clipboard domain poisoned"))?;
+        Ok(apply(&mut domain.clipboard, self.pid))
+    }
+    pub fn capture_clipboard(&self) -> Result<crate::clipboard::SharedSnapshot, String> {
+        let domain = self
+            .domain
+            .lock()
+            .map_err(|_| "clipboard domain poisoned")?;
+        Ok(domain.clipboard.capture())
+    }
+    pub fn restore_clipboard(&self, saved: crate::clipboard::SharedSnapshot) -> Result<(), String> {
+        let mut domain = self
+            .domain
+            .lock()
+            .map_err(|_| "clipboard domain poisoned")?;
+        let clipboard = saved.restore(
+            |pid, thread| {
+                domain.active.contains(&pid)
+                    && domain.threads.contains_key(&(pid, thread))
+                    && !domain.exits.contains_key(&(pid, Some(thread)))
+            },
+            |pid| domain.active.contains(&pid),
+        )?;
+        domain.clipboard = clipboard;
+        Ok(())
     }
     pub fn process_id(&self) -> u32 {
         self.pid
@@ -561,6 +595,7 @@ impl HandleTable {
     }
     pub fn mark_inactive(&self) {
         let mut d = self.domain.lock().unwrap();
+        d.clipboard.release(self.pid, None);
         d.active.remove(&self.pid);
         d.process_images.remove(&self.pid);
         d.toolhelp_snapshots.retain(|&(pid, _), _| pid != self.pid);
@@ -828,5 +863,26 @@ mod tests {
         assert!(other.poll_file_changes());
         assert!(!metadata.poll_file_changes());
         assert!(!other.poll_file_changes());
+    }
+}
+
+#[cfg(test)]
+mod clipboard_failure_tests {
+    use super::*;
+    #[test]
+    fn poisoned_clipboard_domain_is_a_typed_error_instead_of_recovered_state() {
+        let table = HandleTable::default();
+        let domain = table.domain.clone();
+        assert!(std::thread::spawn(move || {
+            let _guard = domain.lock().unwrap();
+            panic!("injected shared-owner failure");
+        })
+        .join()
+        .is_err());
+        assert!(matches!(
+            table.with_clipboard(|_, _| ()),
+            Err(crate::KernelError::SharedState(_))
+        ));
+        assert!(table.capture_clipboard().is_err());
     }
 }

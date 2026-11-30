@@ -701,9 +701,8 @@ impl Dispatcher for WinCeDispatcher {
                 // Page-in OOM is device resource exhaustion, not a bad caller
                 // pointer. Preserve it for the shared session diagnostic; a zero
                 // result would hide the failure and resume partially loaded data.
-                Err(error @ KernelError::Cpu(pocket_cpu::CpuError::ImageOutOfMemory { .. })) => {
-                    Err(error)
-                }
+                Err(error @ KernelError::Cpu(pocket_cpu::CpuError::ImageOutOfMemory { .. }))
+                | Err(error @ KernelError::SharedState(_)) => Err(error),
                 // C++ bridge failures cannot be converted to a valid-looking
                 // null object or successful void method. Preserve the error for
                 // the shared session diagnostic rather than resuming bad state.

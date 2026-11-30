@@ -1473,6 +1473,15 @@ pub fn register(d: &mut WinCeDispatcher) {
     );
     d.register_handler(dll, "GetClipboardData", clipboard::get_clipboard_data);
     d.register_handler(dll, "SetClipboardData", clipboard::set_clipboard_data);
+    d.register_handler(
+        dll,
+        "GetClipboardDataAlloc",
+        clipboard::get_clipboard_data_alloc,
+    );
+    d.register_handler(dll, "EnumClipboardFormats", clipboard::enumerate);
+    d.register_handler(dll, "CountClipboardFormats", clipboard::count);
+    d.register_handler(dll, "GetClipboardOwner", clipboard::owner);
+    d.register_handler(dll, "RegisterClipboardFormatW", clipboard::register_format);
 }
 
 // ---------- generic helpers ----------
@@ -10923,7 +10932,7 @@ fn local_alloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 fn local_free(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let p = ctx.arg_u32(0)?;
     if p != 0 {
-        if ctx.kernel.heap.msize(p).is_none() {
+        if ctx.kernel.heap.msize(p).is_none() || ctx.kernel.clipboard.owns(p) {
             set_thread_error(ctx, 6); // ERROR_INVALID_HANDLE
             return Ok(DispatchOutcome::ReturnedR0(p));
         }
@@ -10967,7 +10976,7 @@ fn heap_alloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 fn heap_free(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let p = ctx.arg_u32(2)?;
     if p != 0 {
-        if ctx.kernel.heap.msize(p).is_none() {
+        if ctx.kernel.heap.msize(p).is_none() || ctx.kernel.clipboard.owns(p) {
             set_thread_error(ctx, 87); // ERROR_INVALID_PARAMETER
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
@@ -11367,6 +11376,10 @@ fn do_realloc(
 ) -> Result<DispatchOutcome, KernelError> {
     if p == 0 {
         return do_alloc(ctx, new_size);
+    }
+    if ctx.kernel.clipboard.owns(p) {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let old_size = match ctx.kernel.heap.msize(p) {
         Some(size) => size,
@@ -13771,7 +13784,7 @@ fn control_message(
             }
             if message != 0x301 && editable {
                 let insertion = if message == 0x302 {
-                    if ctx.kernel.clipboard.opened_by.is_some() {
+                    if clipboard::busy(ctx)? {
                         return Ok(0);
                     }
                     let Some(text) = clipboard::text(ctx)? else {
@@ -20287,7 +20300,7 @@ fn destroy_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         return Ok(DispatchOutcome::JumpTo(proc));
     }
     for hwnd in &pending.windows {
-        discard_window_metadata(ctx, hwnd);
+        discard_window_metadata(ctx, hwnd)?;
     }
     for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
         .into_iter()
@@ -20342,16 +20355,23 @@ pub(crate) fn prepare_destroy_unwind(
         completed,
     })
 }
-pub(crate) fn apply_destroy_unwind(ctx: &mut CallCtx<'_>, plan: DestroyUnwind) {
+pub(crate) fn apply_destroy_unwind(
+    ctx: &mut CallCtx<'_>,
+    plan: DestroyUnwind,
+) -> Result<(), KernelError> {
     for hwnd in plan.completed {
-        discard_window_metadata(ctx, &hwnd);
+        discard_window_metadata(ctx, &hwnd)?;
     }
     ctx.kernel
         .window_destroy_frames
         .retain(|f| f.thread != plan.thread || f.frame.sp > plan.sp);
+    Ok(())
 }
 
-fn discard_window_metadata(ctx: &mut CallCtx<'_>, hwnd: &u32) {
+fn discard_window_metadata(ctx: &mut CallCtx<'_>, hwnd: &u32) -> Result<(), KernelError> {
+    ctx.kernel
+        .object_handles
+        .with_clipboard(|clipboard, pid| clipboard.release_window(pid, *hwnd))?;
     let directdraw = &mut ctx.kernel.framebuffer.directdraw;
     if directdraw
         .fullscreen_owner
@@ -20413,6 +20433,7 @@ fn discard_window_metadata(ctx: &mut CallCtx<'_>, hwnd: &u32) {
     if ctx.kernel.active_window == *hwnd {
         ctx.kernel.active_window = FAKE_HWND;
     }
+    Ok(())
 }
 
 fn find_window_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -21823,7 +21844,7 @@ fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
 
 fn finish_modal_dialog(ctx: &mut CallCtx<'_>, result: u32) -> Result<DispatchOutcome, KernelError> {
     let frame = ctx.kernel.modal_dialog.as_ref().map(|d| d.frame);
-    close_modal_dialog(ctx);
+    close_modal_dialog(ctx)?;
     if let Some(frame) = frame {
         ctx.kernel.wait_deadlines.remove(&(
             ctx.kernel.current_thread,
@@ -21844,10 +21865,10 @@ fn finish_modal_dialog(ctx: &mut CallCtx<'_>, result: u32) -> Result<DispatchOut
 
 /// Drop a finished modal dialog: its controls, its panel, its proc
 /// registration, and the repaint that reveals what it was covering.
-fn close_modal_dialog(ctx: &mut CallCtx<'_>) {
+fn close_modal_dialog(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {
     let dialog = match ctx.kernel.modal_dialog.take() {
         Some(d) => d,
-        None => return,
+        None => return Ok(()),
     };
     // No posted paint may outlive its native button's user-data object.
     let mut windows = ctx.kernel.controls.children_of(dialog.hwnd);
@@ -21865,13 +21886,14 @@ fn close_modal_dialog(ctx: &mut CallCtx<'_>) {
     windows.dedup();
     windows.push(dialog.hwnd);
     for hwnd in windows {
-        discard_window_metadata(ctx, &hwnd);
+        discard_window_metadata(ctx, &hwnd)?;
     }
     ctx.kernel.modal_dialog = dialog.parent.map(|parent| *parent);
     ctx.kernel.active_window = dialog.previous_active;
     ctx.kernel.controls.focus = dialog.previous_focus;
     repaint_controls(ctx);
     ctx.kernel.framebuffer.mark_dirty();
+    Ok(())
 }
 
 /// `EndDialog(hDlg, nResult)`
@@ -45145,7 +45167,7 @@ mod pointer_capture_tests {
             get_capture(&mut ctx).unwrap(),
             DispatchOutcome::ReturnedR0(123)
         );
-        discard_window_metadata(&mut ctx, &123);
+        discard_window_metadata(&mut ctx, &123).unwrap();
         assert_eq!(
             get_capture(&mut ctx).unwrap(),
             DispatchOutcome::ReturnedR0(0)
@@ -46322,7 +46344,7 @@ mod imm_context_tests {
             DispatchOutcome::ReturnedR0(0)
         );
         assert!(!ctx.kernel.window_input_contexts.contains_key(&0));
-        discard_window_metadata(&mut ctx, &FAKE_HWND);
+        discard_window_metadata(&mut ctx, &FAKE_HWND).unwrap();
         assert!(!ctx.kernel.window_input_contexts.contains_key(&FAKE_HWND));
         assert_eq!(imm_default_context(ctx.kernel, FAKE_HWND), None);
         ctx.kernel.window_procs.insert(FAKE_HWND, 0x10000);

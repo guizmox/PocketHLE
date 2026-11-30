@@ -27,6 +27,7 @@ const EGL_PROGRAMMABLE_VERSION: u16 = 6;
 const HSS: u16 = SECTION_REQUIRED | 7;
 const INPUT_RELEASES: u16 = SECTION_REQUIRED | 8;
 const DEVICE: u16 = SECTION_REQUIRED | 9;
+const DEVICE_VERSION: u16 = 2;
 const SECTION_HEADER_SIZE: u64 = 12;
 
 pub struct SessionSnapshot {
@@ -227,7 +228,9 @@ impl SessionSnapshot {
                 (EGL_PROGRAMMABLE, EGL_PROGRAMMABLE_VERSION) => {
                     programmable = Some(read_section(&mut section)?)
                 }
-                (DEVICE, 1) if allow_device => device = Some(read_section(&mut section)?),
+                (DEVICE, DEVICE_VERSION) if allow_device => {
+                    device = Some(read_section(&mut section)?)
+                }
                 (HSS, 1) => hss = Some(read_section(&mut section)?),
                 (INPUT_RELEASES, 1) => input_releases = read_section(&mut section)?,
                 _ if id & SECTION_REQUIRED == 0 => {
@@ -313,6 +316,8 @@ fn write_section(
         EGL_FIXED_VERSION
     } else if id == EGL_PROGRAMMABLE {
         EGL_PROGRAMMABLE_VERSION
+    } else if id == DEVICE {
+        DEVICE_VERSION
     } else if id == SESSION {
         3
     } else if id == MEDIA {
@@ -1669,8 +1674,21 @@ mod tests {
             },
         );
         let clipboard = state.heap.alloc(6).unwrap();
-        state.clipboard.formats.insert(13, clipboard);
-        state.clipboard.opened_by = Some(0);
+        let revision = state
+            .object_handles
+            .with_clipboard(|service, pid| {
+                service.open(pid, 0, 0).unwrap();
+                service.set(pid, 0, 13, vec![65, 0, 66, 0, 0, 0]).unwrap()
+            })
+            .unwrap();
+        state.clipboard.entries.insert(
+            13,
+            pocket_kernel::clipboard::Entry {
+                source: 13,
+                revision,
+                pointer: clipboard,
+            },
+        );
         if source
             .cpu
             .check_guest_access(clipboard, 6, Prot::WRITE)
@@ -1717,8 +1735,11 @@ mod tests {
             assert_eq!(control.edit.undo.as_ref().unwrap().0, "previous");
             assert_eq!(control.edit.tab_stops, [4, 8]);
             let state = &destination.process().unwrap().state;
-            assert_eq!(state.clipboard.opened_by, Some(0));
-            assert_eq!(state.clipboard.formats[&13], clipboard);
+            assert!(state
+                .object_handles
+                .with_clipboard(|service, pid| { service.get(pid, 0, 13).unwrap().is_some() })
+                .unwrap());
+            assert_eq!(state.clipboard.entries[&13].pointer, clipboard);
             assert!(state.heap.owns_global_block(clipboard));
             assert_eq!(state.controls.doc_lists[&list].paths, ["\\note.txt"]);
             assert_eq!(

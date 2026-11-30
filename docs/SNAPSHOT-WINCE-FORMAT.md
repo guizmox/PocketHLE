@@ -194,7 +194,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0836` | 3 | Optional | Windows and shell | `edit_controls` |
 | `0x0837` | 1 | Optional | Windows and shell | `indeterminate_checks` |
 | `0x0838` | 1 | Optional | Windows and shell | `window_create_scratch` |
-| `0x0839` | 1 | Optional | Windows and shell | `clipboard` |
+| `0x0839` | 2 | Optional | Windows and shell | `clipboard` |
 | `0x083a` | 1 | Optional | Windows and shell | `document_lists` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
