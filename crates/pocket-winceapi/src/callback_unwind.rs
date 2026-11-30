@@ -39,6 +39,10 @@ pub(crate) fn to_stack(ctx: &mut CallCtx<'_>, sp: u32) -> Result<(), KernelError
     let k = &mut ctx.kernel;
     k.window_aux
         .retire_frames(&mut k.heap, |f| !younger(f.thread, f.sp));
+    k.controls
+        .retire_updown_frames(&mut k.heap, |f| !younger(f.thread, f.frame.sp));
+    k.controls
+        .retire_common_frames(&mut k.heap, |f| !younger(f.thread, f.frame.sp));
     while k.dialog_frame.is_some_and(|f| f.sp <= sp) {
         if let Some((f, hwnd)) = k.dialog_frame_stack.pop() {
             k.dialog_frame = Some(f);

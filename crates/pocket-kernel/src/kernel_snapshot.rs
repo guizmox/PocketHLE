@@ -139,6 +139,10 @@ pub struct KernelSnapshot {
     0x0839, 2 => clipboard: crate::clipboard::Snapshot = crate::clipboard::Snapshot::default();
     0x083a, 1 => document_lists: HashMap<u32, controls::doc_list::DocList> = HashMap::new();
     0x083b, 1 => window_aux: crate::window_aux::WindowAux = crate::window_aux::WindowAux::default();
+    0x083c, 1 => updown: std::collections::BTreeMap<u32, controls::updown::UpDownState> = std::collections::BTreeMap::new();
+    0x083d, 1 => updown_frames: Vec<controls::updown::UpDownFrame> = Vec::new();
+    0x083e, 1 => common_controls: controls::common::Snapshot = controls::common::Snapshot::default();
+    0x083f, 1 => common_frames: Vec<controls::common::NotifyFrame> = Vec::new();
     // Devices and notifications.
     0x0901, 1 => serial: serial::SerialSnapshot;
     0x0902, 1 => pocketpc_processor: Option<processor_info::PocketPcProcessor>;
@@ -333,6 +337,10 @@ impl KernelState {
             status_bar: self.status_bar.clone(),
             controls: self.controls.clone(),
             window_aux: self.window_aux.clone(),
+            common_controls: self.controls.snapshot_common(),
+            common_frames: self.controls.common_frames.clone(),
+            updown: self.controls.snapshot_updown(),
+            updown_frames: self.controls.updown_frames.clone(),
             clipboard: crate::clipboard::Snapshot {
                 client: self.clipboard.clone(),
                 shared: if coordinated {
@@ -538,6 +546,53 @@ impl KernelSnapshot {
         {
             return Err("checkpoint global-memory block has multiple system owners".into());
         }
+        self.controls.validate_updown(&self.updown)?;
+        self.controls.validate_common(&self.common_controls)?;
+        let mut control_buffers = std::collections::HashSet::new();
+        let mut control_keys = std::collections::HashSet::new();
+        if self.updown_frames.len() > controls::updown::MAX_FRAMES {
+            return Err("checkpoint numeric callback quota exceeded".into());
+        }
+        for f in &self.updown_frames {
+            if !self.schedule.contains_thread(f.thread)
+                || !self
+                    .heap
+                    .has_allocation(f.scratch, controls::updown::SCRATCH_BYTES)
+                || !control_buffers.insert(f.scratch)
+                || self.window_aux.owns(f.scratch)
+                || self.clipboard.client.owns(f.scratch)
+                || !control_keys.insert((f.thread, f.thunk, f.frame.sp))
+                || f.resize.len() > 2
+                || (f.stage == controls::updown::Stage::Resize
+                    && !self
+                        .schedule
+                        .has_window_notify(f.thread, f.thunk, f.frame.sp))
+            {
+                return Err("invalid checkpoint numeric-control continuation".into());
+            }
+        }
+        if self.common_frames.len() > controls::common::MAX_FRAMES {
+            return Err("checkpoint common-control callback quota exceeded".into());
+        }
+        for f in &self.common_frames {
+            if !self.schedule.contains_thread(f.thread)
+                || !self
+                    .heap
+                    .has_allocation(f.scratch, controls::common::SCRATCH_BYTES)
+                || !control_buffers.insert(f.scratch)
+                || self.window_aux.owns(f.scratch)
+                || self.clipboard.client.owns(f.scratch)
+                || !control_keys.insert((f.thread, f.thunk, f.frame.sp))
+                || f.stage > 1
+                || f.pending.len() > 4096
+                || f.old_item
+                    .iter()
+                    .chain(f.pending.iter())
+                    .any(|i| i.handle == 0 || i.handle >= controls::common::TREE_ROOT)
+            {
+                return Err("invalid checkpoint common-control continuation".into());
+            }
+        }
         self.clipboard.client.validate(&self.heap)?;
         if self.clipboard.shared.is_some() != domain.is_none() {
             return Err("checkpoint clipboard domain does not match restore mode".into());
@@ -742,6 +797,10 @@ impl KernelSnapshot {
         state.status_bar = self.status_bar;
         state.controls = self.controls;
         state.controls.doc_lists = self.document_lists;
+        state.controls.restore_common(self.common_controls);
+        state.controls.common_frames = self.common_frames;
+        state.controls.restore_updown(self.updown);
+        state.controls.updown_frames = self.updown_frames;
         state.clipboard = self.clipboard.client;
         state.window_aux = self.window_aux;
         state.controls.restore_edits(self.edit_controls);

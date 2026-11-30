@@ -24,6 +24,7 @@ retain their spelling.
 | --- | --- |
 | Architecture, ABI/memory/scheduler contracts, CPU optimizations and primary sources | [Architecture](AGENTS.md) |
 | Rendering, EGL/NV execution, pixel ownership, resolution, filters and pacing | [Graphics](GPU.md) |
+| Built-in WinCE numeric, tree and header control state, callbacks and ownership | [Common controls](WINCE-CONTROLS.md) |
 | Windows CE 3 ARM MFC object ABI and ownership | [MFC bridge](MFC.md) |
 | Shared Desktop/Android snapshot format, restore pipeline and handle coverage | [Snapshot internals](SNAPSHOTS.md) |
 | WinCE record IDs, required/optional fields and format evolution | [WinCE snapshot records](SNAPSHOT-WINCE-FORMAT.md) |

@@ -197,6 +197,10 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0839` | 2 | Optional | Windows and shell | `clipboard` |
 | `0x083a` | 1 | Optional | Windows and shell | `document_lists` |
 | `0x083b` | 1 | Optional | Windows and shell | `window_aux` |
+| `0x083c` | 1 | Optional | Windows and shell | `updown` |
+| `0x083d` | 1 | Optional | Windows and shell | `updown_frames` |
+| `0x083e` | 1 | Optional | Windows and shell | `common_controls` |
+| `0x083f` | 1 | Optional | Windows and shell | `common_frames` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |

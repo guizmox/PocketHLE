@@ -4,6 +4,9 @@ crates/pocket-core/src/snapshot.rs
 crates/pocket-core/src/snapshot_launcher_tests.rs
 crates/pocket-kernel/src/clipboard.rs
 crates/pocket-kernel/src/clipboard/shared.rs
+crates/pocket-kernel/src/controls.rs
+crates/pocket-kernel/src/controls/common.rs
+crates/pocket-kernel/src/controls/updown.rs
 crates/pocket-kernel/src/device_handle_snapshot.rs
 crates/pocket-kernel/src/device_snapshot.rs
 crates/pocket-kernel/src/gdi_frame.rs
@@ -20,8 +23,10 @@ crates/pocket-session/src/input.rs
 crates/pocket-winceapi/Cargo.toml
 crates/pocket-winceapi/src/callback_unwind.rs
 crates/pocket-winceapi/src/coredll.rs
+crates/pocket-winceapi/src/coredll/advanced_controls_tests.rs
 crates/pocket-winceapi/src/coredll/clipboard.rs
 crates/pocket-winceapi/src/coredll/clipboard/tests.rs
+crates/pocket-winceapi/src/coredll/common_controls.rs
 crates/pocket-winceapi/src/coredll/edit_tests.rs
 crates/pocket-winceapi/src/coredll/file_dialog.rs
 crates/pocket-winceapi/src/coredll/format_message.rs
@@ -30,6 +35,7 @@ crates/pocket-winceapi/src/coredll/frame_drawing.rs
 crates/pocket-winceapi/src/coredll/frame_drawing/tests.rs
 crates/pocket-winceapi/src/coredll/graphics_tests.rs
 crates/pocket-winceapi/src/coredll/strsafe.rs
+crates/pocket-winceapi/src/coredll/updown.rs
 crates/pocket-winceapi/src/coredll/window_aux.rs
 crates/pocket-winceapi/src/coredll/window_aux/tests.rs
 crates/pocket-winceapi/src/gx.rs
@@ -38,8 +44,10 @@ docs/AGENTS.md
 docs/FRONTENDS.md
 docs/GPU.md
 docs/OPTIONS.md
+docs/README.md
 docs/SNAPSHOT-WINCE-FORMAT.md
 docs/SNAPSHOTS.md
+docs/WINCE-CONTROLS.md
 frontends/pocket-android-jni/src/runner.rs
 frontends/pocket-android/app/src/main/java/com/pockethle/app/GameSettingsActivity.kt
 frontends/pocket-android/app/src/main/java/com/pockethle/app/PocketPcButtonOrder.kt

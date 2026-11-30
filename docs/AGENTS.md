@@ -909,6 +909,12 @@ fail explicitly before committing geometry. They do not change the existing
 standalone SetWindowPos behavior. See [snapshot owners](SNAPSHOTS.md#deferred-window-layouts)
 and [GDI frame primitives](GPU.md#gdi-frame-primitives).
 
+Numeric, tree and header controls share the existing input, text, geometry and
+GDI services. Their guest notification packets are system-owned until callback
+completion or unwind, including when a callback destroys its control. Preserve
+scoped snapshot records and typed memory errors. See [Common controls](WINCE-CONTROLS.md)
+for supported messages, quotas and explicit exclusions.
+
 LocalFree failure returns its input handle; HeapFree failure returns zero.
 Size queries and realloc failures must set the calling thread's error and
 preserve the original allocation. A failed realloc copy releases the new

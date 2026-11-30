@@ -24,10 +24,13 @@
 #[path = "shell_execute.rs"]
 mod shell_execute;
 
+#[cfg(test)]
+mod advanced_controls_tests;
 #[path = "coredll/choice_controls.rs"]
 mod choice_controls;
 #[path = "coredll/clipboard.rs"]
 mod clipboard;
+mod common_controls;
 #[path = "coredll/control_color.rs"]
 mod control_color;
 #[path = "coredll/coordinates.rs"]
@@ -64,6 +67,7 @@ mod tab_control;
 mod temporary_files;
 pub(crate) mod toolbar;
 mod trackbar;
+mod updown;
 mod window_aux;
 use pocket_cpu::regs::ArmReg;
 use pocket_cpu::Prot;
@@ -11290,6 +11294,10 @@ pub(crate) fn operator_new(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
 
 pub(crate) fn operator_delete(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let pointer = ctx.arg_u32(0)?;
+    if ctx.kernel.owns_system_block(pointer) {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     do_free(ctx, pointer);
     Ok(DispatchOutcome::ReturnedR0(0))
 }
@@ -11302,6 +11310,10 @@ fn calloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 fn free(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let p = ctx.arg_u32(0)?;
+    if ctx.kernel.owns_system_block(p) {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     // A stale CRT free can otherwise reclaim an unrelated C++ object when
     // the common heap reuses a block (Shift's audio plug-in does this).
     ctx.kernel.heap.free_crt(p);
@@ -11889,6 +11901,7 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
             .window_threads
             .insert(hwnd, ctx.kernel.current_thread);
         ctx.kernel.window_input_contexts.remove(&hwnd);
+        updown::initialize(ctx, hwnd);
         log::debug!(
             "CreateWindowExW(class={class_name:?}, id={id}, text={text:?}) -> child hwnd=0x{hwnd:08x}"
         );
@@ -11953,6 +11966,7 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         .insert(hwnd, ctx.kernel.current_thread);
     ctx.kernel.window_input_contexts.remove(&hwnd);
     ctx.kernel.window_rects.insert(hwnd, rect);
+    updown::initialize(ctx, hwnd);
     log::debug!("window geometry hwnd=0x{hwnd:08x} class={class_name:?} parent=0x{parent:08x} id={} style=0x{style:08x} rect={rect:?}",ctx.arg_u32(9)?);
     ctx.kernel.window_styles.insert(hwnd, (style, ex_style));
     ctx.kernel.window_parents.insert(
@@ -13520,6 +13534,9 @@ fn control_message(
     if let Some(result) = doc_list::message(ctx, hwnd, message, wparam, lparam)? {
         return Ok(result);
     }
+    if let Some(v) = common_controls::message(ctx, hwnd, message, wparam, lparam)? {
+        return Ok(v);
+    }
     if let Some(v) = tab_control::message(ctx, hwnd, message, wparam, lparam)? {
         return Ok(v);
     }
@@ -13591,7 +13608,8 @@ fn control_message(
             ControlClass::Static
             | ControlClass::Toolbar
             | ControlClass::ScrollBar
-            | ControlClass::Progress => 0x100,
+            | ControlClass::Progress
+            | ControlClass::Header => 0x100,
             ControlClass::ComboBox => {
                 0x81 | if wparam == 0x0d || (wparam == 0x1b && c.choice_open) {
                     4
@@ -13602,7 +13620,9 @@ fn control_message(
             ControlClass::ListView
             | ControlClass::ListBox
             | ControlClass::TrackBar
-            | ControlClass::Tab => 0x81,
+            | ControlClass::Tab
+            | ControlClass::UpDown
+            | ControlClass::TreeView => 0x81,
         });
     }
     if matches!(message, 0x201 | 0x202)
@@ -14022,6 +14042,9 @@ fn control_message(
 pub(crate) fn send_back_to_focus_window(
     ctx: &mut CallCtx<'_>,
 ) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = resume_stateful_control(ctx)? {
+        return Ok(outcome);
+    }
     if let Some(outcome) = finish_control_notify(ctx)? {
         return Ok(outcome);
     }
@@ -14035,7 +14058,18 @@ pub(crate) fn send_back_to_focus_window(
     send_message_w(ctx)
 }
 
+/// A wrapper must resume its owned control callback before translating arguments.
+fn resume_stateful_control(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
+    if let Some(outcome) = common_controls::resume(ctx)? {
+        return Ok(Some(outcome));
+    }
+    updown::resume(ctx)
+}
+
 pub(crate) fn send_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = resume_stateful_control(ctx)? {
+        return Ok(outcome);
+    }
     if let Some(outcome) = finish_control_notify(ctx)? {
         return Ok(outcome);
     }
@@ -14163,6 +14197,9 @@ fn translate_message(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 }
 
 fn dispatch_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = resume_stateful_control(ctx)? {
+        return Ok(outcome);
+    }
     if let Some(outcome) = tab_control::resume(ctx)? {
         return Ok(outcome);
     }
@@ -14202,6 +14239,17 @@ fn dispatch_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     let message = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
     let wparam = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
     let lparam = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
+    if message == common_controls::CHANGE {
+        if let Some(outcome) = common_controls::dispatch(ctx, hwnd, message, wparam, lparam, false)?
+        {
+            return Ok(outcome);
+        }
+    }
+    if message == updown::CHANGE {
+        if let Some(outcome) = updown::dispatch(ctx, hwnd, message, wparam, lparam, false)? {
+            return Ok(outcome);
+        }
+    }
     if let Some(outcome) = tab_control::dispatch(ctx, hwnd, message, wparam, false)? {
         return Ok(outcome);
     }
@@ -14612,6 +14660,22 @@ fn control_action_message(
                     (code << 16) | (id & 0xffff),
                     hwnd,
                 )));
+            }
+            if matches!(code as i32, -450 | -451 | -454 | -322)
+                && ctx.kernel.controls.get(hwnd).is_some_and(|c| {
+                    matches!(c.class, ControlClass::TreeView | ControlClass::Header)
+                })
+            {
+                return Some(Some((hwnd, common_controls::CHANGE, code, index as u32)));
+            }
+            if code == (-722i32) as u32
+                && ctx
+                    .kernel
+                    .controls
+                    .get(hwnd)
+                    .is_some_and(|c| c.class == ControlClass::UpDown)
+            {
+                return Some(Some((hwnd, updown::CHANGE, index as u32, 0)));
             }
             if code == (-552i32) as u32
                 && ctx
@@ -17436,6 +17500,9 @@ fn paint_owner_draw(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<DispatchOutcome,
 pub(crate) fn resume_notify_builtin(
     ctx: &mut CallCtx<'_>,
 ) -> Result<Option<DispatchOutcome>, KernelError> {
+    if let Some(outcome) = resume_stateful_control(ctx)? {
+        return Ok(Some(outcome));
+    }
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
     if ctx.kernel.window_destroy_frames.last().is_some_and(|f| {
         f.thread == ctx.kernel.current_thread && f.thunk == ctx.thunk.thunk_va && f.frame.sp == sp
@@ -17455,6 +17522,9 @@ pub(crate) fn resume_notify_builtin(
 }
 
 fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = resume_stateful_control(ctx)? {
+        return Ok(outcome);
+    }
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
     let closing = ctx.kernel.window_destroy_frames.last().is_some_and(|f| {
         f.thread == ctx.kernel.current_thread && f.thunk == ctx.thunk.thunk_va && f.frame.sp == sp
@@ -17627,6 +17697,12 @@ fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         {
             return paint_owner_draw(ctx, hwnd);
         }
+        if let Some(outcome) = common_controls::dispatch(ctx, hwnd, message, wp, lp, false)? {
+            return Ok(outcome);
+        }
+        if let Some(outcome) = updown::dispatch(ctx, hwnd, message, wp, lp, false)? {
+            return Ok(outcome);
+        }
         let mutating = matches!(message, 0xc | 0x100 | 0x102 | 0xc2 | 0xc7 | 0x300..=0x304);
         let before = mutating.then(|| ctx.kernel.controls.get(hwnd).unwrap().text.clone());
         if message == WM_PAINT {
@@ -17704,6 +17780,9 @@ fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 /// subclassing the default dialog window; preserve that distinction and
 /// return through a saved frame before applying default processing.
 fn def_dlg_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = resume_stateful_control(ctx)? {
+        return Ok(outcome);
+    }
     // A default dialog paint can enter a native colour/custom-draw callback.
     // Its return value is not a fresh HWND/argument list.
     if let Some(outcome) = control_color::resume(ctx)? {
@@ -20112,6 +20191,9 @@ fn get_monitor_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
 }
 
 fn get_dlg_item_text_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = resume_stateful_control(ctx)? {
+        return Ok(outcome);
+    }
     let buffer = ctx.arg_u32(2)?;
     let capacity = ctx.arg_u32(3)?;
     if buffer == 0 || capacity as i32 <= 0 {
@@ -20240,6 +20322,9 @@ fn output_debug_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
 /// and expects the `WM_DESTROY` that follows to reach its `WndProc`,
 /// which is where its `PostQuitMessage` lives.
 fn destroy_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = common_controls::resume(ctx)? {
+        return Ok(outcome);
+    }
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
     let mut pending = if ctx.kernel.window_destroy_frames.last().is_some_and(|f| {
         f.thread == ctx.kernel.current_thread && f.thunk == ctx.thunk.thunk_va && f.frame.sp == sp
@@ -20293,6 +20378,26 @@ fn destroy_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         }
     };
     while let Some((hwnd, message)) = pending.notifications.pop_front() {
+        if message == WM_DESTROY
+            && ctx
+                .kernel
+                .controls
+                .get(hwnd)
+                .is_some_and(|c| c.class == ControlClass::TreeView && !c.tree.items.is_empty())
+        {
+            if let Some(outcome @ DispatchOutcome::JumpTo(_)) = common_controls::dispatch(
+                ctx,
+                hwnd,
+                0x1101,
+                0,
+                pocket_kernel::controls::common::TREE_ROOT,
+                true,
+            )? {
+                pending.notifications.push_front((hwnd, message));
+                ctx.kernel.window_destroy_frames.push(pending);
+                return Ok(outcome);
+            }
+        }
         // MFC changes its procedure during WM_NCDESTROY; resolve each call live.
         let proc = ctx.kernel.window_procs.get(&hwnd).copied().unwrap_or(0);
         if proc == 0 {
@@ -20656,6 +20761,9 @@ fn get_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 /// Solitaire uses it to refresh the score / time labels on its status
 /// dialog. We draw no real controls, so log the text and report success.
 fn set_dlg_item_text_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = resume_stateful_control(ctx)? {
+        return Ok(outcome);
+    }
     if let Some(outcome) = finish_control_notify(ctx)? {
         return Ok(outcome);
     }
@@ -20686,6 +20794,9 @@ fn set_dlg_item_text_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
 /// window's title-bar caption. Store the same caption read by the shell bar
 /// and GetWindowText. Returns TRUE.
 fn set_window_text_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = resume_stateful_control(ctx)? {
+        return Ok(outcome);
+    }
     if let Some(outcome) = finish_control_notify(ctx)? {
         return Ok(outcome);
     }
@@ -21368,6 +21479,9 @@ fn get_class_name_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
                     ControlClass::ComboBox => "COMBOBOX",
                     ControlClass::Toolbar => "ToolbarWindow32",
                     ControlClass::ScrollBar => "SCROLLBAR",
+                    ControlClass::UpDown => "msctls_updown32",
+                    ControlClass::TreeView => "SysTreeView32",
+                    ControlClass::Header => "SysHeader32",
                     ControlClass::Tab => "SysTabControl32",
                 }
                 .to_string()
@@ -21534,6 +21648,9 @@ fn load_icon_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 /// readouts on: the app hides those statics with `ShowWindow(SW_HIDE)`
 /// and shows them again when the dialog's checkboxes say so.
 fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = resume_stateful_control(ctx)? {
+        return Ok(outcome);
+    }
     if let Some(outcome) = tab_control::resume(ctx)? {
         return Ok(outcome);
     }
@@ -21802,6 +21919,16 @@ fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         if hwnd == modal_hwnd && message == WM_COMMAND && lp == 0 {
             if let Some(dialog) = ctx.kernel.modal_dialog.as_mut() {
                 dialog.dispatched = Some(wp & 0xffff);
+            }
+        }
+        if message == common_controls::CHANGE {
+            if let Some(outcome) = common_controls::dispatch(ctx, hwnd, message, wp, lp, true)? {
+                return Ok(outcome);
+            }
+        }
+        if message == updown::CHANGE {
+            if let Some(outcome) = updown::dispatch(ctx, hwnd, message, wp, lp, true)? {
+                return Ok(outcome);
             }
         }
         if let Some(outcome) = tab_control::dispatch(ctx, hwnd, message, wp, true)? {
@@ -25796,6 +25923,10 @@ fn build_dialog_from_template_for(
             ctx.kernel.window_rects.insert(hwnd, bounds);
             ctx.kernel.window_parents.insert(hwnd, owner_hwnd);
         }
+        ctx.kernel
+            .window_threads
+            .insert(hwnd, ctx.kernel.current_thread);
+        updown::initialize(ctx, hwnd);
         log::debug!(
             "dialog item id={} {:?} \"{}\" at ({ix},{iy},{iw},{ih}) -> hwnd=0x{hwnd:08x}",
             item.id,
@@ -44495,6 +44626,9 @@ fn crt_puts(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 
 fn send_dlg_item_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = resume_stateful_control(ctx)? {
+        return Ok(outcome);
+    }
     if let Some(outcome) = finish_control_notify(ctx)? {
         return Ok(outcome);
     }

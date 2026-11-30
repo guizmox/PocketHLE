@@ -260,6 +260,28 @@ This state is per-process in coordinated captures and uses the common WinCE code
 on Desktop and Android. The clipboard/device and graphics section versions are
 unchanged by this record.
 
+## Common-control continuations
+
+Records `0x083c`–`0x083f` version 1 retain numeric-control values and callbacks,
+then tree/header state and their callbacks. Each defaults to an empty collection;
+a snapshot containing one of these controls must include its corresponding state.
+The ordinary control record keeps its layout; these new fields are skipped there.
+No device-specific or graphics section version changes for these controls.
+
+Numeric callbacks own a 52-byte packet/text block; tree/header callbacks own a
+104-byte notification block. Restore checks live thread identities, unique heap
+owners across these records, clipboard and deferred layouts, frame quotas, tree
+reachability/cycles, label bounds and header order permutations. Resize stages
+must match the existing scheduler's synchronous window continuation. A control
+may already have been destroyed by its parent callback; the packet remains valid
+until the saved continuation finishes. Detached delete notifications retain item
+data needed by the parent without retaining guest pointers to label buffers.
+
+The shared [control implementation](WINCE-CONTROLS.md) owns normal completion,
+thread/process cleanup and nonlocal unwind. Restore resumes the pending stage
+instead of replaying an already-applied mutation. These records apply equally to
+standalone and coordinated Desktop/Android sessions.
+
 ## Coordinated processes
 
 [Checkpoint rendezvous](../crates/pocket-core/src/checkpoint_domain.rs) registers

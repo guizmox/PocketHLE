@@ -198,6 +198,8 @@ pub(super) fn set_clipboard_data(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
     }
     if !ctx.kernel.heap.owns_global_block(pointer)
         || ctx.kernel.window_aux.owns(pointer)
+        || ctx.kernel.controls.owns_updown_scratch(pointer)
+        || ctx.kernel.controls.owns_common_scratch(pointer)
         || ctx
             .kernel
             .clipboard

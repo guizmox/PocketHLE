@@ -19,11 +19,13 @@
 //! pixels" reasoning as [`crate::StatusBar`].
 
 mod checks;
+pub mod common;
 mod cursor;
 pub mod doc_list;
 pub mod edit;
 mod edit_control;
 pub mod edit_layout;
+pub mod updown;
 pub use cursor::{system_cursor, system_cursor_handle, SystemCursor};
 
 use crate::font;
@@ -44,6 +46,9 @@ pub enum ControlClass {
     Tab,
     Toolbar,
     ScrollBar,
+    UpDown,
+    TreeView,
+    Header,
 }
 
 impl ControlClass {
@@ -70,6 +75,12 @@ impl ControlClass {
             Some(Self::Toolbar)
         } else if name.eq_ignore_ascii_case("SCROLLBAR") {
             Some(Self::ScrollBar)
+        } else if name.eq_ignore_ascii_case("SysTreeView32") {
+            Some(Self::TreeView)
+        } else if name.eq_ignore_ascii_case("SysHeader32") {
+            Some(Self::Header)
+        } else if name.eq_ignore_ascii_case("msctls_updown32") {
+            Some(Self::UpDown)
         } else if name.eq_ignore_ascii_case("SysTabControl32") {
             Some(Self::Tab)
         } else if name.eq_ignore_ascii_case("SysListView32") {
@@ -449,6 +460,12 @@ pub struct ChildWindow {
     pub tab: TabState,
     #[serde(skip)]
     pub edit: EditState,
+    #[serde(skip)]
+    pub updown: updown::UpDownState,
+    #[serde(skip)]
+    pub tree: common::TreeState,
+    #[serde(skip)]
+    pub header: common::HeaderState,
 }
 
 /// Native tab items keep guest application data separate from their labels.
@@ -1626,6 +1643,9 @@ impl ChildWindow {
             ControlClass::Tab => self.render_tabs(surf),
             ControlClass::Toolbar => self.render_toolbar(surf, gdi),
             ControlClass::ScrollBar => self.render_scrollbar(surf),
+            ControlClass::UpDown => self.render_updown(surf),
+            ControlClass::TreeView => self.render_tree(surf, gdi),
+            ControlClass::Header => self.render_header(surf, gdi),
             ControlClass::TrackBar => self.render_track(surf, focused),
             ControlClass::Progress => self.render_progress(surf),
             ControlClass::Button => self.render_button(surf, focused, face.as_ref()),
@@ -2058,6 +2078,10 @@ pub struct Controls {
     pub recognized_holds: std::collections::HashSet<(usize, u32, i32, i32)>,
     pub capture_frames: Vec<(usize, u32, crate::GuestCallFrame, u32)>,
     pub tab_notify_frames: Vec<TabNotifyFrame>,
+    #[serde(skip)]
+    pub updown_frames: Vec<updown::UpDownFrame>,
+    #[serde(skip)]
+    pub common_frames: Vec<common::NotifyFrame>,
     children: Vec<ChildWindow>,
     inherited_hidden: std::collections::HashSet<u32>,
     native_origins: std::collections::HashMap<u32, (i32, i32)>,
@@ -2091,6 +2115,8 @@ impl Default for Controls {
             recognized_holds: Default::default(),
             capture_frames: Vec::new(),
             tab_notify_frames: Vec::new(),
+            updown_frames: Vec::new(),
+            common_frames: Vec::new(),
             children: Vec::new(),
             inherited_hidden: Default::default(),
             native_origins: Default::default(),
@@ -2189,6 +2215,9 @@ impl Controls {
             track_tick_freq: 1,
             track_ticks: Vec::new(),
             toolbar: ToolbarState::default(),
+            updown: Default::default(),
+            tree: Default::default(),
+            header: Default::default(),
             tab: TabState::default(),
             edit: EditState::default(),
         });
@@ -2439,6 +2468,13 @@ impl Controls {
 
     /// Drop a control and anything that referred to it.
     pub fn destroy(&mut self, hwnd: u32) {
+        for c in &mut self.children {
+            if c.class == ControlClass::UpDown && c.updown.buddy == hwnd {
+                c.updown.buddy = 0;
+                c.updown.aligned_buddy = 0;
+            }
+        }
+
         self.doc_lists.remove(&hwnd);
         self.recognized_holds
             .retain(|(_, owner, _, _)| *owner != hwnd);
@@ -2478,6 +2514,7 @@ impl Controls {
         if self.inherited_hidden.contains(&self.capture) {
             if let Some(child) = self.get_mut(self.capture) {
                 child.pressed = false;
+                child.header.pressed = None;
             }
             self.capture = 0;
         }
@@ -2489,6 +2526,7 @@ impl Controls {
         }
         if let Some(c) = self.get_mut(hwnd) {
             c.pressed = false;
+            c.header.pressed = None;
             c.choice_open = false;
         }
     }
@@ -2630,6 +2668,34 @@ impl Controls {
                 self.capture = hwnd;
             }
             return Some(ControlAction::Consumed);
+        }
+        if matches!(child.class, ControlClass::TreeView | ControlClass::Header) {
+            if !child.enabled {
+                return Some(ControlAction::Consumed);
+            }
+            let result = child.common_pointer(
+                x.saturating_sub(origin.0).saturating_sub(child.x),
+                y.saturating_sub(origin.1).saturating_sub(child.y),
+            );
+            if child.class == ControlClass::Header && child.header.pressed.is_some() {
+                self.capture = hwnd;
+            }
+            self.focus = hwnd;
+            return result.or(Some(ControlAction::Consumed));
+        }
+        if child.class == ControlClass::UpDown {
+            if !child.enabled {
+                return Some(ControlAction::Consumed);
+            }
+            let (cx, cy) = (x - origin.0 - child.x, y - origin.1 - child.y);
+            let forward = if child.style & 0x40 != 0 {
+                cx >= child.w / 2
+            } else {
+                cy < child.h / 2
+            };
+            let action = child.updown_action(forward);
+            self.focus = hwnd;
+            return Some(action);
         }
         if child.class == ControlClass::Tab {
             if !child.enabled {
@@ -2813,6 +2879,28 @@ impl Controls {
             .unwrap_or((0, 0));
         let child = self.get_mut(captured)?;
         child.pressed = false;
+        if child.class == ControlClass::Header {
+            let pressed = child.header.pressed.take();
+            return Some(match pressed {
+                Some(i)
+                    if child.enabled
+                        && child.header.hit(
+                            x.saturating_sub(ox).saturating_sub(child.x),
+                            y.saturating_sub(oy).saturating_sub(child.y),
+                            child.h,
+                        ) == Some(i) =>
+                {
+                    ControlAction::Notify {
+                        parent: child.parent,
+                        id: child.id,
+                        hwnd: captured,
+                        code: (-322i32) as u32,
+                        index: i as i32,
+                    }
+                }
+                _ => ControlAction::Consumed,
+            });
+        }
         if child.class == ControlClass::Tab {
             return Some(match child.tab_hit(x - ox - child.x, y - oy - child.y) {
                 Some(index) => ControlAction::Notify {
@@ -3039,6 +3127,21 @@ impl Controls {
         const VK_SPACE: u16 = 0x20;
 
         let focus = self.focus;
+        if matches!(vk, 0x26 | 0x28)
+            && self
+                .get(focus)
+                .is_some_and(|c| c.class == ControlClass::Edit && c.enabled && self.is_showing(c))
+        {
+            if let Some(c) = self.children.iter().find(|c| {
+                c.class == ControlClass::UpDown
+                    && c.updown.buddy == focus
+                    && c.style & 0x20 != 0
+                    && c.enabled
+                    && self.is_showing(c)
+            }) {
+                return Some(c.updown_action(vk == 0x26));
+            }
+        }
         if !self.get(focus).is_some_and(|c| self.is_showing(c)) {
             return None;
         }
@@ -3054,6 +3157,10 @@ impl Controls {
             return Some(ControlAction::Consumed);
         }
         match child.class {
+            ControlClass::TreeView => child.common_key(vk),
+            ControlClass::UpDown if matches!(vk, 0x26 | 0x28) && child.style & 0x20 != 0 => {
+                Some(child.updown_action(vk == 0x26))
+            }
             ControlClass::Tab if matches!(vk, 0x25..=0x28 | 0x24 | 0x23 | 0x20 | 0x0d) => {
                 let len = child.tab.items.len();
                 if len == 0 {

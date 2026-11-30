@@ -1954,7 +1954,10 @@ impl KernelState {
 
     /// Allocator APIs must not recycle a block whose lifetime belongs to USER.
     pub fn owns_system_block(&self, pointer: u32) -> bool {
-        self.clipboard.owns(pointer) || self.window_aux.owns(pointer)
+        self.clipboard.owns(pointer)
+            || self.window_aux.owns(pointer)
+            || self.controls.owns_updown_scratch(pointer)
+            || self.controls.owns_common_scratch(pointer)
     }
 
     pub fn child_handle_context(&mut self, handle: u32) -> Option<ProcessHandleContext> {
@@ -1987,6 +1990,10 @@ impl KernelState {
         self.object_handles
             .with_clipboard(|clipboard, pid| clipboard.reap_threads(pid, finished))?;
         self.window_aux.retire_threads(&mut self.heap, finished);
+        self.controls
+            .retire_common_frames(&mut self.heap, |f| !finished(f.thread));
+        self.controls
+            .retire_updown_frames(&mut self.heap, |f| !finished(f.thread));
         self.notify_message_frames
             .retain(|frame| !finished(frame.thread));
         let heap = &mut self.heap;
@@ -2215,6 +2222,10 @@ impl KernelState {
     pub fn record_process_exit(&mut self, code: u32) {
         self.process_exit_code = Some(code);
         self.window_aux.retire_threads(&mut self.heap, |_| true);
+        self.controls
+            .retire_common_frames(&mut self.heap, |_| false);
+        self.controls
+            .retire_updown_frames(&mut self.heap, |_| false);
         self.window_aux.properties.clear();
         for (_, p) in self.legacy_winsock.hostent_buffers.drain() {
             self.heap.free(p);
