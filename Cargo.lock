@@ -3240,6 +3240,7 @@ dependencies = [
  "pocket-gles",
  "pocket-kernel",
  "pocket-pe",
+ "pocket-snapshot",
  "rsa",
  "serde",
  "serde_bytes",

@@ -42,6 +42,7 @@ mod edit_tests;
 mod file_dialog;
 #[path = "coredll/file_mapping.rs"]
 mod file_mapping;
+mod format_message;
 #[path = "coredll/list_paint.rs"]
 mod list_paint;
 pub(crate) mod menu_api;
@@ -57,6 +58,7 @@ mod progress;
 mod recovery_tests;
 #[path = "coredll/registry_enumeration.rs"]
 mod registry_enumeration;
+mod strsafe;
 mod tab_control;
 mod temporary_files;
 pub(crate) mod toolbar;
@@ -371,6 +373,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "_vsnwprintf", vsnwprintf);
     d.register_handler(dll, "wcstombs", wcstombs);
     d.register_handler(dll, "mbstowcs", mbstowcs);
+    strsafe::register(d, dll);
+    format_message::register(d);
     // strsafe.h — the bounded printers Microsoft told CE developers to
     // use instead of the CRT ones. Solitaire formats its Time and Score
     // readouts with `StringCbPrintfW`, so leaving it unimplemented wrote

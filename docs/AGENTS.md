@@ -854,6 +854,22 @@ and device profiles explicit; never add a game-name bypass for passing a test.
 checks reports and teardown. Follow the unified tool README to rebuild fixtures
 when guest C or imports change; old standalone-tool build paths are obsolete.
 
+`FormatMessageA/W` formats guest strings, PE message resources and supported
+system errors through the existing ANSI/printf helpers. Allocated results belong
+to the process heap and are freed with LocalFree; unsuccessful publication refunds
+the allocation. Unknown system messages, unsupported explicit languages and
+64-bit/float inserts and unsupported format qualifiers fail explicitly. Resource messages require neutral language
+and use the loader's selected leaf; system messages support neutral/US English.
+No complete multilingual catalogue is provided. Message text is bounded to
+32,767 UTF-16 units and each source resource to 1 MiB. No host files or extra
+resource arena are involved. Narrow
+StringCch/StringCb copy, append and length APIs preserve guest bytes and return
+bounded-buffer HRESULTs; existing wide-string handlers retain their behavior.
+
+Typed image-page OOM propagates through the dispatcher to the session diagnostic,
+including ordinary HLE handlers. It must not be downgraded to a generic zero result.
+API-level allocation failures still return their documented error codes.
+
 LocalFree failure returns its input handle; HeapFree failure returns zero.
 Size queries and realloc failures must set the calling thread's error and
 preserve the original allocation. A failed realloc copy releases the new

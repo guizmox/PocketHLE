@@ -33,6 +33,10 @@ the writer starts.
 | Native stream | Little-endian 16-bit section count, then each section's 16-bit tag, 16-bit version, 64-bit byte length and owner-defined payload. WinCE uses the record envelope below; typed record and other section payloads use fixed-integer bincode. |
 | Managed stream | Little-endian 64-bit payload length and a versioned fixed-integer bincode document, using the same bounded codec, zlib and buffered I/O implementation. |
 
+`FormatMessageA/W` allocated strings use the ordinary process heap: ownership is
+covered by WinCE heap record `0x0101`, and the bytes by ARM memory. No extra handle
+or snapshot record is required; restored strings remain releasable with LocalFree.
+
 Session identity and continuation, ARM execution, WinCE kernel (including mapped sections), fixed-function
 EGL and media are always present. Programmable EGL, HSS and pending input
 releases are emitted when applicable. Coordinated sessions also include the
