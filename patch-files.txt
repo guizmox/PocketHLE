@@ -1,15 +1,5 @@
-crates/pocket-cab/src/lib.rs
-crates/pocket-library/src/add_data.rs
-crates/pocket-library/src/cab_cleanup.rs
-crates/pocket-library/src/lib.rs
-crates/pocket-library/src/smartphone_keypad.rs
-crates/pocket-session/src/input.rs
 docs/FRONTENDS.md
 docs/OPTIONS.md
-frontends/pocket-android-jni/src/runner.rs
 frontends/pocket-android/app/src/main/java/com/pockethle/app/GameSettingsActivity.kt
-frontends/pocket-android/app/src/main/java/com/pockethle/app/PocketPcButtonOrder.kt
 frontends/pocket-android/app/src/main/java/com/pockethle/app/PocketPcControls.kt
-frontends/pocket-android/app/src/test/java/com/pockethle/app/PocketPcButtonOrderTest.kt
 frontends/pocket-desktop/src/app.rs
-frontends/pocket-desktop/src/runner.rs

@@ -3569,7 +3569,7 @@ impl PocketLauncher {
                 if !is_gizmondo {
                     ui.label("Smartphone keypad mapping");
                     crate::controller_ui::checkbox(ui, &mut draft.pocketpc_phone_softkeys, "Enabled")
-                        .on_hover_text("Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0; Action remains Enter. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply.");
+                        .on_hover_text("Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0; Action remains Enter. On Android, also selects a phone touch layout: F1/1 left, 3/F2 right, 5/7/9/Enter diamond, */0/# toolbar. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply.");
                     ui.end_row();
                     ui.label("Swap action / P buttons");
                     crate::controller_ui::checkbox(ui, &mut draft.pocketpc_swap_button_groups, "Enabled")

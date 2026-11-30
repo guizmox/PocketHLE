@@ -266,6 +266,30 @@ button labels with the phone keys sent to the game. Your saved keyboard/controll
 bindings still select those logical buttons; the input editor keeps their original
 command names. See the [mapping table and interactions](OPTIONS.md#controls).
 
+On Android, this option also swaps button positions within the selected touch
+layout. It reuses existing slots without changing the game screen, D-pad, stylus
+stick or control sizes. In the **Controller** layout, with **Swap action / P buttons**
+disabled:
+
+| Position | Controls |
+| --- | --- |
+| Upper left bank | F1, 1 (left to right) |
+| Upper right bank | 3, F2 (left to right) |
+| Right diamond | 5 at the top, 7 left, 9 right, Enter at the bottom |
+| Bottom toolbar | *, 0, #, Exit, Full, Rotate (left to right) |
+| Directional controls | D-pad left; stylus stick below the banks, centred in portrait |
+
+In portrait, the game stays above the control banks;
+landscape places the banks beside the game. Both **Normal** and **Big** control
+sizes are supported. Circular buttons and the stylus stick only capture touches
+inside their visible ovals. The phone keys in the footer remain guest controls;
+Exit, Full and Rotate remain emulator actions. Snapshot S/L stay in the top corners.
+
+The action/P swap still moves logical buttons between positions before phone
+conversion; labels, hit shapes and touch targets follow those buttons. Keyboard
+and gamepad conversion retains the saved Classic/Controller swap policy. Disabling
+the phone option restores the original button positions on the next launch. Desktop retains its control placement and shows the converted labels.
+
 ## Center tap
 
 The assignable PocketPC **Center tap** command taps the logical screen centre

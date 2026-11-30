@@ -26,7 +26,13 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
         R.id.btn_ppc_app4,R.id.btn_c,R.id.btn_ppc_app3,R.id.btn_b)
     private val actions: List<Int>
         get() = pocketPcButtonOrder(swapButtonGroups, controllerLayout).map { originalActions[it] }
-    private fun isDiamond(id: Int) = actions.indexOf(id) in listOf(0, 2, 5, 7)
+    private var smartphoneLayout = false
+    private fun isDiamond(id: Int) = if (smartphoneLayout)
+        id == R.id.btn_turbo || actions.indexOf(id) in listOf(2, 4, 6)
+        else actions.indexOf(id) in listOf(0, 2, 5, 7)
+    private fun isToolbar(id: Int) = if (smartphoneLayout)
+        actions.indexOf(id) in listOf(0, 5, 7) || id in auxiliary.drop(3)
+        else id in auxiliary
     var swapButtonGroups: Boolean = false
         set(value) {
             if (field == value) return
@@ -75,7 +81,7 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
             if (field == value) return
             clearPressedControls(); field = value
             updateButtonShapes()
-            keys.getValue(R.id.btn_action).text = if (value) "Act." else "Action"
+            keys.getValue(R.id.btn_action).text = if (smartphoneLayout) "Enter" else if (value) "Act." else "Action"
             auxiliary.forEach { id -> keys.getValue(id).textSize = if (value) 11f else if (id == R.id.btn_rotate_game) 24f else 13f }
             requestLayout()
         }
@@ -87,11 +93,18 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
             requestLayout()
         }
     private fun updateButtonShapes() {
-        actions.forEach { id -> keys.getValue(id).apply {
-            background=style.backgroundShape(oval=controllerLayout && isDiamond(id), translucent=true); textSize=16f
+        (actions + auxiliary).forEach { id -> keys.getValue(id).apply {
+            val host = id in auxiliary.drop(3)
+            background=if (isToolbar(id)) style.toolbarBackground(host)
+                else style.backgroundShape(oval=controllerLayout && isDiamond(id), translucent=true)
+            if (isToolbar(id)) setTextColor(style.toolbarTextColors(host))
+            else setTextColor(0xb8ffffff.toInt())
+            if (id in actions || smartphoneLayout) textSize=16f
         } }
     }
     fun configure(config: LauncherConfig, settings: GameSettings = GameSettings.default()) {
+        clearPressedControls()
+        smartphoneLayout = settings.pocketpcPhoneSoftkeys
         keys.getValue(R.id.btn_soft1).apply {
             text=if(settings.pocketpcPhoneSoftkeys) "F1" else "Tab"
             contentDescription=if(settings.pocketpcPhoneSoftkeys) "Left soft key (F1)" else "Tab"
@@ -114,19 +127,33 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
         swapButtonGroups = settings.pocketpcSwapButtonGroups
         controllerLayout = config.pocketpcTouchLayout == "controller"
         bigDirectionalControls = config.pocketpcControlsSize == "big"
+        updateButtonShapes()
+        requestLayout()
     }
     fun clearPressedControls() { keys.values.forEach { it.isPressed=false }; dpad.clearInput(); aim.clearInput() }
     override fun onMeasure(widthMeasureSpec: Int,heightMeasureSpec: Int) {
         val w=MeasureSpec.getSize(widthMeasureSpec);val h=MeasureSpec.getSize(heightMeasureSpec)
-        setMeasuredDimension(w,h);geometry=PocketPcGeometry.calculate(w,h,dp,bigDirectionalControls,controllerLayout)
+        setMeasuredDimension(w,h)
+        geometry=PocketPcGeometry.calculate(w,h,dp,bigDirectionalControls,controllerLayout)
+        if (smartphoneLayout) {
+            // Swap existing slots only; keep the screen, D-pad and stick unchanged.
+            val a=geometry.actions
+            val tools=geometry.auxiliary
+            geometry=geometry.copy(
+                // *, 3, Enter, 1, 9, 0, 7, #.
+                actions=listOf(tools[0],a[6],a[5],a[1],a[7],tools[1],a[2],tools[2]),
+                // F1, F2, 5; emulator buttons retain their existing slots.
+                auxiliary=listOf(a[3],a[4],a[0])+tools.drop(3),
+            )
+        }
         fun measure(view: View,rect: ControlRect) { view.measure(MeasureSpec.makeMeasureSpec(rect.w,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(rect.h,MeasureSpec.EXACTLY)) }
         (actions + auxiliary).forEach { id ->
-            if (controllerLayout || id in auxiliary) {
+            if (smartphoneLayout || controllerLayout || id in auxiliary) {
                 val button = keys.getValue(id)
                 val rect = if (id in actions) geometry.actions[actions.indexOf(id)] else geometry.auxiliary[auxiliary.indexOf(id)]
                 val desired = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
-                    if (id in actions) 16f else 12f, resources.displayMetrics)
-                val pixels = minOf(desired, rect.h * (if (id in auxiliary) .55f else .32f), rect.w / (button.text.length.coerceAtLeast(1) * .65f))
+                    if (isToolbar(id)) 12f else 16f, resources.displayMetrics)
+                val pixels = minOf(desired, rect.h * (if (isToolbar(id)) .55f else .32f), rect.w / (button.text.length.coerceAtLeast(1) * .65f))
                 button.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, pixels.coerceAtLeast(1f))
             }
         }
