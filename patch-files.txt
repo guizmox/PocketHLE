@@ -1,3 +1,6 @@
+crates/pocket-cab/src/lib.rs
+crates/pocket-library/src/add_data.rs
+crates/pocket-library/src/cab_cleanup.rs
 crates/pocket-library/src/lib.rs
 crates/pocket-library/src/smartphone_keypad.rs
 crates/pocket-session/src/input.rs
