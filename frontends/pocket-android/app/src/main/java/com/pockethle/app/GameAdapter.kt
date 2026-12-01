@@ -63,7 +63,7 @@ class GameAdapter(
             val label = itemView.findViewById<View>(R.id.game_label)
             val gizmondo = entry.isGizmondo
             val bitmap = entry.icon?.takeIf { !gizmondo || it == "cartridge.png" }?.let {
-                BitmapFactory.decodeFile(File(libraryRoot,"games/${entry.id}/$it").absolutePath)
+                BitmapFactory.decodeFile(File(libraryRoot,"${if (entry.isWindowsCe) "winceos" else "games"}/${entry.id}/$it").absolutePath)
             }
             val showArtwork = !gizmondo || bitmap != null
             itemView.findViewById<View>(R.id.game_card_fallback).visibility = if (showArtwork) View.GONE else View.VISIBLE

@@ -478,3 +478,33 @@ impl ClassicWindows {
         self.last_stamp = None;
     }
 }
+
+/// Guest shell windows remain owned by their ordinary window metadata.
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ShellRegistration {
+    pub desktop: Option<u32>,
+    pub taskbar: Option<(u32, bool)>,
+    pub started: std::collections::BTreeSet<u32>,
+}
+impl ShellRegistration {
+    pub fn remove(&mut self, hwnd: u32) {
+        if self.desktop == Some(hwnd) {
+            self.desktop = None;
+        }
+        if self.taskbar.is_some_and(|(h, _)| h == hwnd) {
+            self.taskbar = None;
+        }
+    }
+    pub fn validate(&self, windows: &HashMap<u32, String>) -> Result<(), String> {
+        if self.started.len() > 1024
+            || self
+                .desktop
+                .into_iter()
+                .chain(self.taskbar.map(|t| t.0))
+                .any(|h| !windows.contains_key(&h))
+        {
+            return Err("Invalid saved shell window owner".into());
+        }
+        Ok(())
+    }
+}

@@ -554,6 +554,8 @@ pub(crate) mod tests {
     pub(crate) fn fresh_kernel() -> KernelState {
         use pocket_kernel::audio::{AudioEngine, GuestFormat};
         KernelState {
+            ce_version: None,
+            shell_registration: Default::default(),
             com: Default::default(),
             console: Default::default(),
             device_settings: Default::default(),

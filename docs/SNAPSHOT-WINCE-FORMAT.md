@@ -108,9 +108,11 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x030e` | 1 | Optional | Process services | `device_settings` |
 | `0x030f` | 1 | Optional | Process services | `ce_services` |
 | `0x0310` | 1 | Optional | Process services | `ce_runtime` |
+| `0x0311` | 1 | Optional | Process services | `ce_version` |
+| `0x0312` | 1 | Optional | Process services | `shell_registration` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
-| `0x0501` | 2 | Optional | Graphics | `gdi` |
+| `0x0501` | 2 | Required | Graphics | `gdi` |
 | `0x0502` | 1 | Required | Graphics | `display` |
 | `0x0503` | 1 | Required | Graphics | `fb_mapped` |
 | `0x0504` | 1 | Required | Graphics | `guest_fb_pitch` |
@@ -125,6 +127,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x050d` | 1 | Required | Graphics | `gapi_keys_queried` |
 | `0x050e` | 1 | Required | Graphics | `gapi_action_key` |
 | `0x050f` | 1 | Optional | Graphics | `shell_toolbars` |
+| `0x0510` | 1 | Optional | Graphics | `font_sources` |
 | `0x0601` | 1 | Required | Scheduler and continuations | `schedule` |
 | `0x0602` | 1 | Optional | Scheduler and continuations | `timed_send` |
 | `0x0701` | 1 | Required | Process and modules | `module_path` |
@@ -261,3 +264,18 @@ for resource ownership, cancellation and explicit API limits.
 CE metadata, databases, console descriptions and applet state use independent
 extensions. See [Metadata and stores](WINCE-METADATA-AND-STORES.md#snapshot-records)
 for their resource owners and validation rules.
+
+### Image fonts and shell registration
+
+Record `0x0510` carries bounded, deduplicated font source bytes, installation
+registrations keyed by normalized guest paths and selected GDI font ownership.
+It includes a removed font still selected by a live object. Restore validates source extents, collection faces,
+handles and LOGFONT matching before publishing the rebuilt GDI state. Host font
+pointers and image-file reads are not part of the archive. Record `0x0312` holds
+registered desktop/taskbar HWNDs and startup signals; every referenced window is
+validated and ordinary window destruction removes its registration. Record `0x0311`
+retains the explicit CE version; capture and restore check it against the API-set
+signature width, and restore rejects a differently configured CE profile.
+
+The schema macro rejects duplicate/zero IDs and zero versions at compilation;
+the streaming reader retains its independent validation of imported records.

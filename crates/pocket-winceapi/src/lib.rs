@@ -260,6 +260,8 @@ type CallFilter = fn(&mut CallCtx<'_>, &str) -> Result<bool, KernelError>;
 pub struct WinCeDispatcher {
     /// Key is `(dll_lowercased, friendly_name)`.
     by_name: HashMap<(String, String), Handler>,
+    /// Image-owned export metadata is shared with the loader and child processes.
+    system_ordinals: std::sync::Arc<HashMap<String, HashMap<u16, String>>>,
     /// Names that have been registered as constant-returning stubs.
     /// The kernel queries this at load time and patches the IAT with
     /// a `mov r0, #imm; bx lr` native thunk for matching imports,
@@ -303,6 +305,7 @@ impl WinCeDispatcher {
     pub fn capability_registry() -> Self {
         let mut d = Self {
             by_name: HashMap::new(),
+            system_ordinals: Default::default(),
             by_name_constant: HashMap::new(),
             by_thunk_va: HashMap::new(),
             halt_on_unimplemented: false,
@@ -384,6 +387,40 @@ impl WinCeDispatcher {
         self.dependency_reported.clear();
     }
 
+    pub fn set_system_ordinals(
+        &mut self,
+        tables: std::sync::Arc<HashMap<String, HashMap<u16, String>>>,
+    ) {
+        self.by_name.retain(|(dll, name), _| {
+            !tables.contains_key(dll) || !(name.starts_with("ord:") || name.starts_with('#'))
+        });
+        self.by_name_constant.retain(|(dll, name), _| {
+            !tables.contains_key(dll) || !(name.starts_with("ord:") || name.starts_with('#'))
+        });
+        self.system_ordinals = tables;
+        self.by_thunk_va.clear();
+    }
+
+    fn profile_import_name(&self, thunk: &Thunk) -> String {
+        let ordinal = match &thunk.binding {
+            ImportBinding::Ordinal(ordinal) => Some(*ordinal),
+            ImportBinding::Name(name) => name
+                .strip_prefix("ord:")
+                .or_else(|| name.strip_prefix('#'))
+                .and_then(|n| n.parse().ok()),
+        };
+        if let (Some(ordinal), Some(table)) = (
+            ordinal,
+            self.system_ordinals.get(&thunk.dll.to_ascii_lowercase()),
+        ) {
+            return table
+                .get(&ordinal)
+                .cloned()
+                .unwrap_or_else(|| format!("ord:{ordinal}"));
+        }
+        import_name(thunk).into_owned()
+    }
+
     /// Query the same registered handlers and ordinal resolution as dispatch.
     /// Blanket ignored-library fallbacks are deliberately not implementations.
     pub fn supports_import(&self, dll: &str, binding: &ImportBinding) -> bool {
@@ -407,7 +444,7 @@ impl WinCeDispatcher {
             },
         };
         self.by_name
-            .contains_key(&(dll.to_ascii_lowercase(), import_name(&thunk).into_owned()))
+            .contains_key(&(dll.to_ascii_lowercase(), self.profile_import_name(&thunk)))
     }
 
     pub fn register_handler(&mut self, dll: &str, name: &str, handler: Handler) {
@@ -480,7 +517,7 @@ impl WinCeDispatcher {
         // The HashMap key is `(String, String)`, so we still have to
         // build owned strings for the lookup itself — but we only do
         // it once per unique thunk_va, not once per call.
-        let key = (dll_key, import_name(thunk).into_owned());
+        let key = (dll_key, self.profile_import_name(thunk));
         let resolved = self
             .by_name
             .get(&key)
@@ -533,7 +570,7 @@ impl Dispatcher for WinCeDispatcher {
         // in release builds. An explicit table sidesteps that.
         let dll_key = thunk.dll.to_ascii_lowercase();
         self.by_name_constant
-            .get(&(dll_key, import_name(thunk).into_owned()))
+            .get(&(dll_key, self.profile_import_name(thunk)))
             .copied()
         // Ignored libraries deliberately stay out of this. Answering
         // here would let the loader patch the IAT with a native
@@ -557,7 +594,15 @@ impl Dispatcher for WinCeDispatcher {
             .filter(|(registered_dll, _)| registered_dll == &dll_key)
             .map(|(_, name)| name.clone())
             .collect();
-        if dll_key == "coredll.dll"
+        if let Some(table) = self.system_ordinals.get(&dll_key) {
+            for (&ordinal, name) in table {
+                names.extend([
+                    name.clone(),
+                    format!("ord:{ordinal}"),
+                    format!("#{ordinal}"),
+                ]);
+            }
+        } else if dll_key == "coredll.dll"
             || dll_key == "aygshell.dll"
             || dll_key == "ws2.dll"
             || pocket_gles::ordinals::is_gles_dll(&dll_key)
@@ -935,6 +980,41 @@ mod tests {
             .dispatch(&mut cpu, &fake_thunk("future.dll", "FixedAPI"), &mut kernel)
             .unwrap();
         assert_eq!(records.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn image_ordinals_replace_legacy_aliases_and_dynamic_exports_together() {
+        let mut dispatcher = WinCeDispatcher::capability_registry();
+        let legacy = (0..=4095u16)
+            .find(|ordinal| {
+                ordinals::lookup("coredll.dll", *ordinal).as_deref() == Some("GetTickCount")
+            })
+            .unwrap();
+        assert!(dispatcher.supports_import("coredll.dll", &ImportBinding::Ordinal(legacy)));
+        dispatcher.set_system_ordinals(std::sync::Arc::new(HashMap::from([(
+            "coredll.dll".into(),
+            HashMap::from([
+                (legacy, "UnimplementedImageExport".into()),
+                (0x7ffe, "GetTickCount".into()),
+            ]),
+        )])));
+        for binding in [
+            ImportBinding::Ordinal(legacy),
+            ImportBinding::Name(format!("ord:{legacy}")),
+            ImportBinding::Name(format!("#{legacy}")),
+        ] {
+            assert!(!dispatcher.supports_import("coredll.dll", &binding));
+        }
+        for binding in [
+            ImportBinding::Ordinal(0x7ffe),
+            ImportBinding::Name("ord:32766".into()),
+            ImportBinding::Name("#32766".into()),
+        ] {
+            assert!(dispatcher.supports_import("coredll.dll", &binding));
+        }
+        let names = dispatcher.dynamic_names("coredll.dll");
+        assert!(names.contains(&"ord:32766".into()));
+        assert!(!names.contains(&"ord:4095".into()));
     }
 
     #[test]

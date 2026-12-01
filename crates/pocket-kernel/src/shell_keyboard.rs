@@ -101,6 +101,24 @@ impl ShellKeyboard {
     pub fn panel_height(h: i32) -> i32 {
         (h / 2).clamp(1, 128)
     }
+    pub fn display_bounds(&self, w: i32, h: i32) -> (i32, i32, i32, i32) {
+        if !self.sip {
+            let height = Self::panel_height(h);
+            return (0, h - height, w, height);
+        }
+        let (_, _, dw, dh) = self.display_point(0, 0, w, h);
+        let [left, top, right, mut bottom] = crate::classic_sip::rect(self, dw, dh);
+        if self.default_sip_rect.is_none() {
+            bottom = dh;
+        }
+        let (left, top, right, bottom) = match self.rotation % 4 {
+            1 => (top, h - right, bottom, h - left),
+            2 => (w - right, h - bottom, w - left, h - top),
+            3 => (w - bottom, left, w - top, right),
+            _ => (left, top, right, bottom),
+        };
+        (left, top, (right - left).max(0), (bottom - top).max(0))
+    }
     pub fn display_point(&self, x: i32, y: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
         match self.rotation % 4 {
             1 => (h - 1 - y, x, h, w),

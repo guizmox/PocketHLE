@@ -737,6 +737,20 @@ fn run_process_inner(
     emu.instruction_budget_per_slice = entry.settings.instructions_per_slice;
 
     let is_gizmondo = is_gizmondo_game(entry, library_root);
+    let ce_image = match pocket_session::ce::prepare(
+        &mut emu,
+        entry,
+        library_root,
+        &mut hook.ce_environment,
+    ) {
+        Ok(image) => image,
+        Err(error) => {
+            return (
+                format!("Cannot initialize Windows CE image: {error:#}"),
+                0xc0000135,
+            );
+        }
+    };
     if let Err(e) = emu.load_pe_with_executable_heap(
         &exe,
         is_gizmondo || entry.settings.effective_executable_heap(&launcher_config),
@@ -758,7 +772,7 @@ fn run_process_inner(
         process.state.touch_steering.enabled = !is_gizmondo
             && (entry.settings.controls_mode() == pocket_library::stylus_grid::ControlsMode::Zones);
     }
-    if !is_gizmondo {
+    if !is_gizmondo && !entry.is_windows_ce() {
         let state = Arc::clone(&hook.state);
         emu.configure_pocketpc_dependencies(library_root, move |message| {
             if let Ok(mut notices) = state.dependency_notices.lock() {
@@ -794,7 +808,7 @@ fn run_process_inner(
         summary_lines.push("Insufficient device RAM to load process".to_string());
         return (summary_lines.join("\n"), 0xc0000135);
     }
-    if !is_gizmondo {
+    if !is_gizmondo && !entry.is_windows_ce() {
         if let Err(error) = emu.configure_pocketpc_storage(library_root) {
             if let Some(startup) = startup.as_mut() {
                 startup.error = 29;
@@ -890,10 +904,15 @@ fn run_process_inner(
             log::info!("GPS1 fixed simulation activated on Android");
         }
         let registry_result = (|| {
-            process
-                .state
-                .registry
-                .configure_persistence(&registry_path)?;
+            if let Some(image) = &ce_image {
+                pocket_session::ce::configure(image, &mut process.state, entry, library_root)
+                    .map_err(std::io::Error::other)?;
+            } else {
+                process
+                    .state
+                    .registry
+                    .configure_persistence(&registry_path)?;
+            }
             if is_gizmondo && guest_path.is_none() {
                 process.state.registry.reset_gizmondo_backlight()?;
                 process.state.sync_backlight();
@@ -1002,81 +1021,83 @@ fn run_process_inner(
     summary_lines.push(format!("Screen: {screen_width}x{screen_height}"));
     let extracted = entry.extracted_dir(library_root);
 
-    emu.mount_read_only_dir("\\Application\\", &extracted);
-    emu.mount_read_only_dir("\\Program Files\\", &extracted);
-    emu.mount_read_only_dir("\\Program Files\\Game\\", &extracted);
-    if is_gizmondo {
-        let flash_disk = entry.gizmondo_flash_dir(library_root);
-        emu.mount_save_dir("\\Flash Disk\\", &flash_disk);
-        summary_lines.push(format!(
-            "Mounted Gizmondo Flash Disk at {}",
-            flash_disk.display()
-        ));
-        emu.mount_read_only_dir("\\SD Card\\", card_root);
-        emu.mount_read_only_dir("\\Storage Card\\", card_root);
-        if entry.settings.storage_card_dir.is_none() {
-            emu.mount_read_only_dir("\\SD Card\\Game\\", &extracted);
-            emu.mount_read_only_dir("\\Storage Card\\Game\\", &extracted);
+    if !entry.is_windows_ce() {
+        emu.mount_read_only_dir("\\Application\\", &extracted);
+        emu.mount_read_only_dir("\\Program Files\\", &extracted);
+        emu.mount_read_only_dir("\\Program Files\\Game\\", &extracted);
+        if is_gizmondo {
+            let flash_disk = entry.gizmondo_flash_dir(library_root);
+            emu.mount_save_dir("\\Flash Disk\\", &flash_disk);
+            summary_lines.push(format!(
+                "Mounted Gizmondo Flash Disk at {}",
+                flash_disk.display()
+            ));
+            emu.mount_read_only_dir("\\SD Card\\", card_root);
+            emu.mount_read_only_dir("\\Storage Card\\", card_root);
+            if entry.settings.storage_card_dir.is_none() {
+                emu.mount_read_only_dir("\\SD Card\\Game\\", &extracted);
+                emu.mount_read_only_dir("\\Storage Card\\Game\\", &extracted);
+            }
+            log::info!("Gizmondo SD Card directory: {}", card_root.display());
+            summary_lines.push(format!(
+                "Mounted Gizmondo SD-card layout at {}",
+                card_root.display()
+            ));
         }
-        log::info!("Gizmondo SD Card directory: {}", card_root.display());
-        summary_lines.push(format!(
-            "Mounted Gizmondo SD-card layout at {}",
-            card_root.display()
-        ));
-    }
-    for (prefix, directory) in entry.install_mounts(library_root) {
-        emu.mount_read_only_dir(&prefix, directory);
-    }
-    if let Some(paths) = entry.guest_launch_paths(library_root) {
-        emu.mount_read_only_dir(
-            &paths.install_prefix,
-            entry.install_mount_dir(library_root, &paths.install_prefix),
-        );
-        emu.set_module_path(&paths.module_path);
-        emu.set_default_dir(&paths.working_dir);
-        let save_dir = entry.save_dir(library_root);
-        emu.mount_save_dir(&paths.save_prefix, &save_dir);
-        if let Some(process) = emu.process_mut() {
-            process.state.cedb.path = Some(save_dir.join("cedb-contacts.json"));
+        for (prefix, directory) in entry.install_mounts(library_root) {
+            emu.mount_read_only_dir(&prefix, directory);
         }
-        summary_lines.push(format!(
-            "Save data: {} -> {:?}",
-            save_dir.display(),
-            paths.save_prefix
-        ));
-    }
-    if is_gizmondo {
-        for (prefix, directory) in entry.gizmondo_card_save_mounts(library_root) {
-            emu.mount_save_dir(&prefix, directory);
+        if let Some(paths) = entry.guest_launch_paths(library_root) {
+            emu.mount_read_only_dir(
+                &paths.install_prefix,
+                entry.install_mount_dir(library_root, &paths.install_prefix),
+            );
+            emu.set_module_path(&paths.module_path);
+            emu.set_default_dir(&paths.working_dir);
+            let save_dir = entry.save_dir(library_root);
+            emu.mount_save_dir(&paths.save_prefix, &save_dir);
+            if let Some(process) = emu.process_mut() {
+                process.state.cedb.path = Some(save_dir.join("cedb-contacts.json"));
+            }
+            summary_lines.push(format!(
+                "Save data: {} -> {:?}",
+                save_dir.display(),
+                paths.save_prefix
+            ));
         }
-    }
-    if !is_gizmondo {
-        for (prefix, directory) in entry.application_data_mounts(library_root) {
-            emu.mount_isolated_save_dir(&prefix, directory);
+        if is_gizmondo {
+            for (prefix, directory) in entry.gizmondo_card_save_mounts(library_root) {
+                emu.mount_save_dir(&prefix, directory);
+            }
         }
-    }
-    if entry.my_documents_uses_separate_directory(library_root) {
-        emu.mount_isolated_save_dir(
-            r"\My Documents",
-            entry.save_dir(library_root).join("my-documents"),
-        );
-    }
-    if !is_gizmondo && entry.source_cab.to_ascii_lowercase().ends_with(".cab") {
-        if let Some(install_dir) = entry.install_dir.as_deref() {
-            match emu.complete_cab_registry_setup(&extracted, install_dir) {
-                Ok(count) if count != 0 => {
-                    summary_lines.push(format!("CAB registry setup completed: {count}"))
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    log::warn!("CAB registry setup failed: {error:#}");
-                    summary_lines.push(format!("CAB registry setup failed: {error:#}"));
+        if !is_gizmondo {
+            for (prefix, directory) in entry.application_data_mounts(library_root) {
+                emu.mount_isolated_save_dir(&prefix, directory);
+            }
+        }
+        if entry.my_documents_uses_separate_directory(library_root) {
+            emu.mount_isolated_save_dir(
+                r"\My Documents",
+                entry.save_dir(library_root).join("my-documents"),
+            );
+        }
+        if !is_gizmondo && entry.source_cab.to_ascii_lowercase().ends_with(".cab") {
+            if let Some(install_dir) = entry.install_dir.as_deref() {
+                match emu.complete_cab_registry_setup(&extracted, install_dir) {
+                    Ok(count) if count != 0 => {
+                        summary_lines.push(format!("CAB registry setup completed: {count}"))
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        log::warn!("CAB registry setup failed: {error:#}");
+                        summary_lines.push(format!("CAB registry setup failed: {error:#}"));
+                    }
                 }
             }
         }
+        // Keep the executable's directory inside the card, as on desktop. Native
+        // DLLs use GetModuleFileName to locate their configuration and assets.
     }
-    // Keep the executable's directory inside the card, as on desktop. Native
-    // DLLs use GetModuleFileName to locate their configuration and assets.
     if is_gizmondo {
         if let Some(guest_exe) = entry.gizmondo_guest_exe_path(library_root) {
             emu.set_module_path(&guest_exe);
@@ -1156,6 +1177,10 @@ fn run_process_inner(
             return (error, 13);
         }
     }
+    let _ce_view = hook
+        .ce_environment
+        .as_ref()
+        .map(|e| e.lease(hook.pid, hook.foreground.clone()));
     hook.started = true;
     let started_at = std::time::Instant::now();
     #[cfg(feature = "unicorn")]
@@ -1386,6 +1411,7 @@ struct SessionHook {
     children: Vec<ChildJob<(String, u32)>>,
     launch_context: Option<LaunchContext>,
     smartphone_keypad: bool,
+    ce_environment: Option<pocket_session::ce::Environment>,
     accelerometer_keys: pocket_session::input::AccelerometerKeys,
     last_frame: u64,
     last_overlay: u64,
@@ -1686,6 +1712,7 @@ impl SessionHook {
         hook.input_rx = Arc::clone(&self.input_rx);
         hook.stop_all = Arc::clone(&self.stop_all);
         hook.foreground = Arc::clone(&self.foreground);
+        hook.ce_environment = self.ce_environment.clone();
         hook
     }
     fn take_input_receiver(&mut self) -> Receiver<InputCommand> {
@@ -1716,6 +1743,7 @@ impl SessionHook {
             children: Vec::new(),
             launch_context: None,
             smartphone_keypad: false,
+            ce_environment: None,
             accelerometer_keys: Default::default(),
             last_frame: 0,
             last_overlay: 0,
@@ -1763,6 +1791,7 @@ impl FrameHook for SessionHook {
 
         // Drain any pending UI input into the kernel's queue.
         self.reap_children();
+        let mut ce_input = std::collections::VecDeque::new();
         let mut stop_requested = self.stop_all.load(Ordering::Acquire);
         if !self.input_disconnected && self.foreground.load(Ordering::Acquire) == self.pid {
             let status = winceapi::system_media_status();
@@ -1783,11 +1812,15 @@ impl FrameHook for SessionHook {
                             let Some(ev) = self.accelerometer_keys.accept(ev) else {
                                 continue;
                             };
-                            self.queue_input(
-                                ev,
-                                &kernel.vfs.gps_service(),
-                                &mut kernel.pending_input,
-                            );
+                            if self.ce_environment.is_some() {
+                                ce_input.push_back(ev);
+                            } else {
+                                self.queue_input(
+                                    ev,
+                                    &kernel.vfs.gps_service(),
+                                    &mut kernel.pending_input,
+                                );
+                            }
                         }
                     }
                     Ok(InputCommand::SystemMedia(command)) => self.media_commands.push(command),
@@ -1806,8 +1839,14 @@ impl FrameHook for SessionHook {
             drop(input);
             self.accelerometer_keys
                 .set_size((kernel.framebuffer.width, kernel.framebuffer.height));
-            self.accelerometer_keys
-                .poll(!media_active && !stop_requested, &mut kernel.pending_input);
+            self.accelerometer_keys.poll(
+                !media_active && !stop_requested,
+                if self.ce_environment.is_some() {
+                    &mut ce_input
+                } else {
+                    &mut kernel.pending_input
+                },
+            );
             let status = if self.media_commands.is_empty() {
                 status
             } else {
@@ -1821,6 +1860,16 @@ impl FrameHook for SessionHook {
             }
         }
 
+        if let Some(environment) = &self.ce_environment {
+            if let Err(error) = environment
+                .input(&mut ce_input, &self.foreground)
+                .and_then(|_| environment.drain(self.pid, &mut kernel.pending_input))
+            {
+                self.runtime_error = Some(error.to_string());
+                kernel.should_stop = true;
+                return FrameAction::Stop;
+            }
+        }
         #[cfg(feature = "unicorn")]
         if self.foreground.load(Ordering::Acquire) == self.pid {
             self.snapshots.request(self.pid, kernel);
@@ -1839,6 +1888,38 @@ impl FrameHook for SessionHook {
             if let Ok(mut slot) = self.state.audio.lock() {
                 *slot = Some(kernel.audio.tap());
             }
+        }
+        if let Some(environment) = &self.ce_environment {
+            let result = environment.publish(self.pid, kernel, &self.foreground, |frame| {
+                push_frame(
+                    &self.state,
+                    FrameSnapshot {
+                        presentation_stats: frame.stats,
+                        width: frame.logical[0],
+                        height: frame.logical[1],
+                        texture_width: frame.image[0],
+                        texture_height: frame.image[1],
+                        rgba: frame.rgba,
+                        rgb565: false,
+                        shared: None,
+                        backlight: 11, // Composed RGBA already includes device brightness.
+                    },
+                );
+                Ok(())
+            });
+            if let Err(error) = result {
+                self.runtime_error = Some(error.to_string());
+                kernel.should_stop = true;
+                return FrameAction::Stop;
+            }
+            return if stop_requested {
+                kernel.should_stop = true;
+                FrameAction::Stop
+            } else if self.foreground.load(Ordering::Acquire) != self.pid {
+                FrameAction::ContinueInBackground
+            } else {
+                FrameAction::Continue
+            };
         }
         let overlay = match kernel.presentation_overlay_stamp() {
             Ok(v) => v,

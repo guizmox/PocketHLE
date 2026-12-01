@@ -467,6 +467,10 @@ pub struct PaintPresentation {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct GdiSnapshot(GdiState);
 
+#[path = "gdi_snapshot_fonts.rs"]
+mod snapshot_fonts;
+pub use snapshot_fonts::FontSources;
+
 #[path = "gdi_snapshot_v1.rs"]
 mod snapshot_v1;
 /// Preserve the WinCE record envelope while upgrading just its GDI payload.
@@ -603,6 +607,12 @@ impl GdiState {
     }
 }
 impl GdiState {
+    pub(crate) fn capture_checkpoint(&self) -> Result<(GdiSnapshot, FontSources), String> {
+        Ok((GdiSnapshot(self.clone()), FontSources::capture(self)?))
+    }
+
+    /// A standalone GDI archive cannot carry loaded font sources. Kernel
+    /// checkpoints use capture_checkpoint and the independent font-source record.
     pub fn capture_snapshot(&self) -> Result<GdiSnapshot, String> {
         if !self.installed_fonts.is_empty()
             || self
@@ -841,6 +851,7 @@ impl GdiState {
         h
     }
 
+    /// Registration keys are normalized guest paths, independent of host relocation.
     pub fn install_fonts(
         &mut self,
         path: std::path::PathBuf,

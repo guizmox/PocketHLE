@@ -3027,6 +3027,7 @@ dependencies = [
  "minifb",
  "pocket-core",
  "pocket-library",
+ "pocket-session",
  "rars",
  "tempfile",
  "unshield",

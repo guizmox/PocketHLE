@@ -18,6 +18,51 @@ mod tests {
     use crate::bluetooth::tests::{call, setup};
     use pocket_cpu::Cpu;
     #[test]
+    fn registration_uses_guest_identity_and_can_be_removed_after_source_deletion() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let directory = tempfile::tempdir().unwrap();
+        let font = directory.path().join("Resource.ttf");
+        std::fs::write(
+            &font,
+            include_bytes!("../../pocket-kernel/assets/fonts/LiberationSerif-Regular.ttf"),
+        )
+        .unwrap();
+        kernel.vfs.mount("/", directory.path());
+        for (name, expected) in [("/Resource.ttf", 1u32), ("/RESOURCE.TTF", 1u32)] {
+            cpu.write_mem(
+                0x1000,
+                &name
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            let api = if name == "/Resource.ttf" {
+                "AddFontResourceW"
+            } else {
+                "RemoveFontResourceW"
+            };
+            if api == "RemoveFontResourceW" {
+                std::fs::remove_file(&font).unwrap();
+            }
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    api,
+                    &[0x1000]
+                ),
+                DispatchOutcome::ReturnedR0(expected)
+            );
+        }
+        assert!(kernel.gdi.installed_fonts.is_empty());
+        assert_eq!(kernel.gdi.installed_font_bytes, 0);
+    }
+
+    #[test]
     fn ce_fonts_remove_one_registration_at_a_time() {
         let (mut cpu, mut k, mut d) = setup();
         let dir = tempfile::tempdir().unwrap();
@@ -185,7 +230,7 @@ fn add(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let result = (|| {
         let path = crate::ce_shortcut::text(ctx, p, 260)?;
         let size = ctx.kernel.vfs.file_information(&path)?.size;
-        let source = ctx.kernel.vfs.resolve(&path).ok_or(2u32)?;
+        let source = std::path::PathBuf::from(ctx.kernel.vfs.guest_path_key(&path));
         if size == 0 || size > 8 * 1024 * 1024 {
             return Err(13);
         }
@@ -224,11 +269,8 @@ fn remove(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         Ok(path) => path,
         Err(error) => return fail(ctx, error),
     };
-    let removed = ctx
-        .kernel
-        .vfs
-        .resolve(&path)
-        .is_some_and(|source| ctx.kernel.gdi.remove_fonts(&source));
+    let source = std::path::PathBuf::from(ctx.kernel.vfs.guest_path_key(&path));
+    let removed = ctx.kernel.gdi.remove_fonts(&source);
     Ok(DispatchOutcome::ReturnedR0(u32::from(removed)))
 }
 

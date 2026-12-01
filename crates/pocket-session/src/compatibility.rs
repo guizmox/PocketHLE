@@ -24,8 +24,22 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
     );
     fields.insert(
         "Device".into(),
-        if gizmondo { "Gizmondo" } else { "Pocket PC" }.into(),
+        if game.is_windows_ce() {
+            "Windows CE"
+        } else if gizmondo {
+            "Gizmondo"
+        } else {
+            "Pocket PC"
+        }
+        .into(),
     );
+    if game.is_windows_ce() {
+        fields.insert(
+            "Windows CE profile".into(),
+            format!("{:?}", game.settings.windows_ce),
+        );
+        fields.insert("Windows CE environment".into(), game.id.clone());
+    }
     // Keep the requested panel policy stable across launcher -> child variants.
     // Runtime display changes are part of the captured kernel, not new settings.
     fields.insert(
@@ -151,6 +165,20 @@ mod policy_tests {
             config: Default::default(),
         }
     }
+    #[test]
+    fn ce_device_identity_and_abi_profile_are_restore_requirements() {
+        let mut context = fixture();
+        context.game.platform = Some(pocket_library::GamePlatform::WindowsCe);
+        context.game.settings.windows_ce = Some(pocket_library::windows_ce::Profile::Ce6);
+        let reference = environment(&context, Engine::Arm);
+        let mut changed = context.clone();
+        changed.game.id = "another-device".into();
+        assert_ne!(reference, environment(&changed, Engine::Arm));
+        changed = context.clone();
+        changed.game.settings.windows_ce = Some(pocket_library::windows_ce::Profile::Ce5);
+        assert_ne!(reference, environment(&changed, Engine::Arm));
+    }
+
     #[test]
     fn presentation_input_and_provider_preferences_do_not_invalidate_archives() {
         let context = fixture();

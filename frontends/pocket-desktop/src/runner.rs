@@ -476,6 +476,23 @@ impl Runner {
         emu.instruction_budget_per_slice = game.settings.instructions_per_slice;
 
         let is_gizmondo = is_gizmondo_game(&game, &library_root);
+        let ce_image = match pocket_session::ce::prepare(
+            &mut emu,
+            game,
+            library_root,
+            &mut hook.ce_environment,
+        ) {
+            Ok(image) => image,
+            Err(error) => {
+                return (
+                    RunOutcome {
+                        summary: format!("Cannot initialize Windows CE image: {error:#}"),
+                        framebuffer: None,
+                    },
+                    0xc0000135,
+                );
+            }
+        };
         if let Err(e) = emu.load_pe_with_executable_heap(
             &exe,
             is_gizmondo || game.settings.effective_executable_heap(&launcher_config),
@@ -512,7 +529,7 @@ impl Runner {
                 && (game.settings.controls_mode()
                     == pocket_library::stylus_grid::ControlsMode::Zones);
         }
-        if !is_gizmondo {
+        if !is_gizmondo && !game.is_windows_ce() {
             let tx = hook.dependency_notice_tx.clone();
             emu.configure_pocketpc_dependencies(library_root, move |message| {
                 if let Some(tx) = &tx {
@@ -555,7 +572,7 @@ impl Runner {
                 0xc0000017,
             );
         }
-        if !is_gizmondo {
+        if !is_gizmondo && !game.is_windows_ce() {
             if let Err(error) = emu.configure_pocketpc_storage(library_root) {
                 if let Some(startup) = startup.as_mut() {
                     startup.error = 29;
@@ -655,10 +672,15 @@ impl Runner {
             }
 
             let registry_result = (|| {
-                process
-                    .state
-                    .registry
-                    .configure_persistence(&registry_path)?;
+                if let Some(image) = &ce_image {
+                    pocket_session::ce::configure(image, &mut process.state, game, library_root)
+                        .map_err(std::io::Error::other)?;
+                } else {
+                    process
+                        .state
+                        .registry
+                        .configure_persistence(&registry_path)?;
+                }
                 if is_gizmondo && guest_path.is_none() {
                     process.state.registry.reset_gizmondo_backlight()?;
                     process.state.sync_backlight();
@@ -811,92 +833,94 @@ impl Runner {
 
         let extracted = game.extracted_dir(&library_root);
 
-        emu.mount_read_only_dir("\\Application\\", &extracted);
-        emu.mount_read_only_dir("\\Program Files\\", &extracted);
-        emu.mount_read_only_dir("\\Program Files\\Game\\", &extracted);
-        emu.mount_read_only_dir("\\expresso\\", &extracted);
-        if is_gizmondo {
-            // A real Gizmondo has two distinct storage areas: the game lives on
-            // the removable SD card while persistent save data lives on the
-            // internal `\Flash Disk`. Alternative builds need an isolated
-            // backing directory because they reuse the standard card's paths.
-            // Preserve guest WinCE paths such as
-            // `\Flash Disk\MyGames\Midway\Midway96.sav` work unchanged.
-            let flash_disk = game.gizmondo_flash_dir(&library_root);
-            emu.mount_save_dir("\\Flash Disk\\", &flash_disk);
-            summary_lines.push(format!(
-                "Mounted Gizmondo Flash Disk at {}",
-                flash_disk.display()
-            ));
+        if !game.is_windows_ce() {
+            emu.mount_read_only_dir("\\Application\\", &extracted);
+            emu.mount_read_only_dir("\\Program Files\\", &extracted);
+            emu.mount_read_only_dir("\\Program Files\\Game\\", &extracted);
+            emu.mount_read_only_dir("\\expresso\\", &extracted);
+            if is_gizmondo {
+                // A real Gizmondo has two distinct storage areas: the game lives on
+                // the removable SD card while persistent save data lives on the
+                // internal `\Flash Disk`. Alternative builds need an isolated
+                // backing directory because they reuse the standard card's paths.
+                // Preserve guest WinCE paths such as
+                // `\Flash Disk\MyGames\Midway\Midway96.sav` work unchanged.
+                let flash_disk = game.gizmondo_flash_dir(library_root);
+                emu.mount_save_dir("\\Flash Disk\\", &flash_disk);
+                summary_lines.push(format!(
+                    "Mounted Gizmondo Flash Disk at {}",
+                    flash_disk.display()
+                ));
 
-            emu.mount_read_only_dir("\\SD Card\\", card_root);
-            emu.mount_read_only_dir("\\Storage Card\\", card_root);
-            if game.settings.storage_card_dir.is_none() {
-                emu.mount_read_only_dir("\\SD Card\\Game\\", &extracted);
-                emu.mount_read_only_dir("\\Storage Card\\Game\\", &extracted);
+                emu.mount_read_only_dir("\\SD Card\\", card_root);
+                emu.mount_read_only_dir("\\Storage Card\\", card_root);
+                if game.settings.storage_card_dir.is_none() {
+                    emu.mount_read_only_dir("\\SD Card\\Game\\", &extracted);
+                    emu.mount_read_only_dir("\\Storage Card\\Game\\", &extracted);
+                }
+                log::info!("Gizmondo SD Card directory: {}", card_root.display());
+                summary_lines.push(format!(
+                    "Mounted Gizmondo SD-card layout at {}",
+                    card_root.display()
+                ));
             }
-            log::info!("Gizmondo SD Card directory: {}", card_root.display());
-            summary_lines.push(format!(
-                "Mounted Gizmondo SD-card layout at {}",
-                card_root.display()
-            ));
-        }
-        // A game that keeps its assets in one archive opens it by
-        // absolute path built from its own module path -- Spore Origins
-        // asks for `\Program Files\EA\Spore v1.0.4\data.vfs`. Mount the
-        // extracted directory where the cabinet said it would be
-        // installed and report that path from `GetModuleFileNameW`,
-        // the way the CLI already does for a cab. Without it the
-        // archive never opens and the game calls through a pointer it
-        // never stored, which surfaces as READ_UNMAPPED at 0x2.
-        for (prefix, directory) in game.install_mounts(&library_root) {
-            emu.mount_read_only_dir(&prefix, directory);
-        }
-        if let Some(paths) = game.guest_launch_paths(library_root) {
-            emu.mount_read_only_dir(
-                &paths.install_prefix,
-                game.install_mount_dir(library_root, &paths.install_prefix),
-            );
-            emu.set_module_path(&paths.module_path);
-            emu.set_default_dir(&paths.working_dir);
-            summary_lines.push(format!("Module path: {}", paths.module_path));
-            let save_dir = game.save_dir(library_root);
-            emu.mount_save_dir(&paths.save_prefix, &save_dir);
-            if let Some(process) = emu.process_mut() {
-                process.state.cedb.path = Some(save_dir.join("cedb-contacts.json"));
+            // A game that keeps its assets in one archive opens it by
+            // absolute path built from its own module path -- Spore Origins
+            // asks for `\Program Files\EA\Spore v1.0.4\data.vfs`. Mount the
+            // extracted directory where the cabinet said it would be
+            // installed and report that path from `GetModuleFileNameW`,
+            // the way the CLI already does for a cab. Without it the
+            // archive never opens and the game calls through a pointer it
+            // never stored, which surfaces as READ_UNMAPPED at 0x2.
+            for (prefix, directory) in game.install_mounts(library_root) {
+                emu.mount_read_only_dir(&prefix, directory);
             }
-            summary_lines.push(format!(
-                "Save data: {} -> {:?}",
-                save_dir.display(),
-                paths.save_prefix
-            ));
-        }
-        if is_gizmondo {
-            for (prefix, directory) in game.gizmondo_card_save_mounts(&library_root) {
-                emu.mount_save_dir(&prefix, directory);
+            if let Some(paths) = game.guest_launch_paths(library_root) {
+                emu.mount_read_only_dir(
+                    &paths.install_prefix,
+                    game.install_mount_dir(library_root, &paths.install_prefix),
+                );
+                emu.set_module_path(&paths.module_path);
+                emu.set_default_dir(&paths.working_dir);
+                summary_lines.push(format!("Module path: {}", paths.module_path));
+                let save_dir = game.save_dir(library_root);
+                emu.mount_save_dir(&paths.save_prefix, &save_dir);
+                if let Some(process) = emu.process_mut() {
+                    process.state.cedb.path = Some(save_dir.join("cedb-contacts.json"));
+                }
+                summary_lines.push(format!(
+                    "Save data: {} -> {:?}",
+                    save_dir.display(),
+                    paths.save_prefix
+                ));
             }
-        }
-        if !is_gizmondo {
-            for (prefix, directory) in game.application_data_mounts(&library_root) {
-                emu.mount_isolated_save_dir(&prefix, directory);
+            if is_gizmondo {
+                for (prefix, directory) in game.gizmondo_card_save_mounts(library_root) {
+                    emu.mount_save_dir(&prefix, directory);
+                }
             }
-        }
-        if game.my_documents_uses_separate_directory(&library_root) {
-            emu.mount_isolated_save_dir(
-                r"\My Documents",
-                game.save_dir(&library_root).join("my-documents"),
-            );
-        }
-        if !is_gizmondo && game.source_cab.to_ascii_lowercase().ends_with(".cab") {
-            if let Some(install_dir) = game.install_dir.as_deref() {
-                match emu.complete_cab_registry_setup(&extracted, install_dir) {
-                    Ok(count) if count != 0 => {
-                        summary_lines.push(format!("CAB registry setup completed: {count}"))
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        log::warn!("CAB registry setup failed: {error:#}");
-                        summary_lines.push(format!("CAB registry setup failed: {error:#}"));
+            if !is_gizmondo {
+                for (prefix, directory) in game.application_data_mounts(library_root) {
+                    emu.mount_isolated_save_dir(&prefix, directory);
+                }
+            }
+            if game.my_documents_uses_separate_directory(library_root) {
+                emu.mount_isolated_save_dir(
+                    r"\My Documents",
+                    game.save_dir(library_root).join("my-documents"),
+                );
+            }
+            if !is_gizmondo && game.source_cab.to_ascii_lowercase().ends_with(".cab") {
+                if let Some(install_dir) = game.install_dir.as_deref() {
+                    match emu.complete_cab_registry_setup(&extracted, install_dir) {
+                        Ok(count) if count != 0 => {
+                            summary_lines.push(format!("CAB registry setup completed: {count}"))
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            log::warn!("CAB registry setup failed: {error:#}");
+                            summary_lines.push(format!("CAB registry setup failed: {error:#}"));
+                        }
                     }
                 }
             }
@@ -927,7 +951,7 @@ impl Runner {
             if let Some((directory, _)) = guest_exe.rsplit_once('\\') {
                 emu.set_default_dir(&format!("{directory}\\"));
             }
-            if let Some(parent) = exe.parent() {
+            if let Some(parent) = exe.parent().filter(|_| !game.is_windows_ce()) {
                 emu.mount_read_only_dir("\\Application\\", parent);
                 emu.mount_read_only_dir("\\Program Files\\Game\\", parent);
             }
@@ -1003,6 +1027,10 @@ impl Runner {
             }
         }
         emu.start_audio();
+        let _ce_view = hook
+            .ce_environment
+            .as_ref()
+            .map(|e| e.lease(hook.pid, hook.foreground.clone()));
         hook.started = true;
         let started_at = std::time::Instant::now();
         #[cfg(feature = "unicorn")]
@@ -1126,8 +1154,7 @@ pub struct FrameSnapshot {
 
 impl FrameSnapshot {
     pub(crate) fn next_image_id() -> u64 {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        pocket_core::kernel::framebuffer::next_image_identity()
     }
     pub(crate) fn from_shared(
         fb: &pocket_core::kernel::framebuffer::deferred::DeferredFramebuffer,
@@ -1381,6 +1408,7 @@ struct RunHook {
     session_error: Arc<Mutex<Option<String>>>,
     launch_context: Option<LaunchContext>,
     smartphone_keypad: bool,
+    ce_environment: Option<pocket_session::ce::Environment>,
     accelerometer_keys: pocket_session::input::AccelerometerKeys,
 }
 
@@ -1681,6 +1709,7 @@ impl RunHook {
         hook.user_stop = self.user_stop.clone();
         hook.session_error = self.session_error.clone();
         hook.foreground = self.foreground.clone();
+        hook.ce_environment = self.ce_environment.clone();
         #[cfg(feature = "unicorn")]
         {
             hook.snapshots = self.snapshots.child();
@@ -1747,6 +1776,7 @@ impl RunHook {
             session_error: Arc::new(Mutex::new(None)),
             launch_context: None,
             smartphone_keypad: false,
+            ce_environment: None,
             accelerometer_keys: Default::default(),
         }
     }
@@ -1865,7 +1895,18 @@ impl FrameHook for RunHook {
             self.sync_system_media();
             self.accelerometer_keys
                 .set_size((state.framebuffer.width, state.framebuffer.height));
-            let stop = self.drain_input(&mut state.pending_input);
+            let stop = if let Some(environment) = self.ce_environment.clone() {
+                let mut input = std::collections::VecDeque::new();
+                let stop = self.drain_input(&mut input);
+                if let Err(error) = environment.input(&mut input, &self.foreground) {
+                    self.runtime_error = Some(error.to_string());
+                    state.should_stop = true;
+                    return FrameAction::Stop;
+                }
+                stop
+            } else {
+                self.drain_input(&mut state.pending_input)
+            };
             if !self.media_commands.is_empty() {
                 for command in self.media_commands.drain(..) {
                     winceapi::system_media_command(state, command);
@@ -1877,8 +1918,15 @@ impl FrameHook for RunHook {
             self.media_was_foreground = false;
             self.stop_all.load(Ordering::Acquire)
         };
+        if let Some(environment) = &self.ce_environment {
+            if let Err(error) = environment.drain(self.pid, &mut state.pending_input) {
+                self.runtime_error = Some(error.to_string());
+                state.should_stop = true;
+                return FrameAction::Stop;
+            }
+        }
         #[cfg(feature = "unicorn")]
-        if active {
+        if self.foreground.load(Ordering::Acquire) == self.pid {
             self.snapshots.request(self.pid, state);
         }
         if std::mem::take(&mut self.recording_audio_pending) {
@@ -1911,7 +1959,40 @@ impl FrameHook for RunHook {
         // game tick that does ~2k `BitBlt`s would generate ~2k
         // 300 KiB snapshots — the work that turned a logical 60 fps
         // game into a sub-1 fps preview in the desktop launcher.
-        if !self.frame_send_failed && self.foreground.load(Ordering::Acquire) == self.pid {
+        if let Some(environment) = &self.ce_environment {
+            let result = environment.publish(self.pid, state, &self.foreground, |frame| {
+                if !self.frame_send_failed {
+                    let snapshot = FrameSnapshot {
+                        image_id: frame.image_revision,
+                        presentation_stats: frame.stats,
+                        width: frame.logical[0],
+                        height: frame.logical[1],
+                        texture_width: frame.image[0],
+                        texture_height: frame.image[1],
+                        rgba: frame.rgba,
+                        rgb565: None,
+                        text_input: frame.text_input,
+                        shared: None,
+                        deferred: None,
+                        backlight: 11, // Composed RGBA already includes device brightness.
+                    };
+                    if let Some(tx) = &self.frame_tx {
+                        self.frame_send_failed = tx.send(snapshot).is_err();
+                    }
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                self.runtime_error = Some(error.to_string());
+                state.should_stop = true;
+                return FrameAction::Stop;
+            }
+        }
+
+        if self.ce_environment.is_none()
+            && !self.frame_send_failed
+            && self.foreground.load(Ordering::Acquire) == self.pid
+        {
             if let Some(tx) = self.frame_tx.as_ref() {
                 let overlay = match state.presentation_overlay_stamp() {
                     Ok(v) => v,

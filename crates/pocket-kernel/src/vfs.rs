@@ -316,6 +316,13 @@ struct Mount {
     fallback_files: RefCell<Option<HashMap<String, Vec<PathBuf>>>>,
 }
 
+/// A child inherits mount policy and ordering, never open files or another device's root.
+/// Open descriptions, attributes and quotas are shared through its handle context.
+#[derive(Debug, Clone)]
+pub struct VfsNamespace {
+    mounts: Vec<Mount>,
+}
+
 /// The Gizmondo registration service device exposed as `REG1:`.
 const REGISTRATION_SERVICE_DEVICE: &str = "reg1:";
 
@@ -928,6 +935,12 @@ impl Vfs {
         format!("\\{}", parts.join("\\"))
     }
 
+    /// Stable guest-side resource identity, including relative and DOS aliases.
+    /// Metadata owners must not retain a host backing path as their lookup key.
+    pub fn guest_path_key(&self, path: &str) -> String {
+        self.normalise_guest_path(&self.full_guest_path(path))
+    }
+
     /// Expand a guest path to an absolute one: strip `.\` prefixes and
     /// anchor anything that is not already rooted at [`Self::default_dir`].
     fn absolute(&self, guest_path: &str) -> String {
@@ -970,7 +983,15 @@ impl Vfs {
     /// Mount a writable, already laid-out guest filesystem. Unlike installed
     /// archive mounts, this backing tree is not a recursive resource alias pool.
     pub fn mount_filesystem(&mut self, guest_prefix: &str, host_dir: impl Into<PathBuf>) {
-        self.mount_with_options(guest_prefix, host_dir, false);
+        self.mount_filesystem_access(guest_prefix, host_dir.into(), false);
+    }
+
+    pub fn mount_read_only_filesystem(&mut self, guest_prefix: &str, host_dir: impl Into<PathBuf>) {
+        self.mount_filesystem_access(guest_prefix, host_dir.into(), true);
+    }
+
+    fn mount_filesystem_access(&mut self, guest_prefix: &str, host_dir: PathBuf, read_only: bool) {
+        self.mount_with_options(guest_prefix, host_dir, read_only);
         self.mounts
             .last_mut()
             .expect("new filesystem mount")
@@ -1216,6 +1237,16 @@ impl Vfs {
             .iter()
             .map(|m| (m.prefix.clone(), m.host_dir.clone()))
             .collect()
+    }
+
+    pub fn namespace_snapshot(&self) -> VfsNamespace {
+        VfsNamespace {
+            mounts: self.mounts.clone(),
+        }
+    }
+
+    pub fn inherit_namespace(&mut self, namespace: &VfsNamespace) {
+        self.mounts.clone_from(&namespace.mounts);
     }
 
     fn normalise_guest_path(&self, guest_path: &str) -> String {

@@ -8,31 +8,44 @@ pub struct ChildJob<T> {
     pub thread: JoinHandle<T>,
 }
 
-pub fn finish<T>(children: &mut Vec<ChildJob<T>>, stop_all: &AtomicBool) {
+/// Joining is also the last owner-side failure boundary for an unwound CPU.
+fn join<T>(job: ChildJob<T>) -> bool {
+    if job.thread.join().is_ok() {
+        return false;
+    }
+    job.table.complete_process_exit(0xc0000005);
+    job.table.set_exit(Some(0), 0xc0000005);
+    job.table.mark_inactive();
+    true
+}
+
+/// Returns whether a worker panicked, allowing each host to publish its diagnostic.
+pub fn finish<T>(children: &mut Vec<ChildJob<T>>, stop_all: &AtomicBool) -> bool {
+    let mut panicked = false;
     for job in children.drain(..) {
         if !job.table.start_allowed() {
             job.table
                 .terminate_remote_process(job.table.process_id(), 0xc0000001);
             job.table.allow_start();
         }
-        if job.thread.join().is_err() {
+        if join(job) {
             stop_all.store(true, Ordering::Release);
+            panicked = true;
         }
     }
+    panicked
 }
 
-pub fn reap<T>(children: &mut Vec<ChildJob<T>>) {
+pub fn reap<T>(children: &mut Vec<ChildJob<T>>) -> bool {
+    let mut panicked = false;
     let mut index = 0;
     while index < children.len() {
         if children[index].thread.is_finished() {
             let job = children.swap_remove(index);
-            if job.thread.join().is_err() {
-                job.table.complete_process_exit(0xc0000005);
-                job.table.set_exit(Some(0), 0xc0000005);
-                job.table.mark_inactive();
-            }
+            panicked |= join(job);
         } else {
             index += 1;
         }
     }
+    panicked
 }

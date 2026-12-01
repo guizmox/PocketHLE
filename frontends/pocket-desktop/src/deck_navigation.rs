@@ -3,16 +3,15 @@
 pub enum LibraryTab {
     Gizmondo,
     PocketPc,
+    WindowsCe,
     Recordings,
 }
 impl LibraryTab {
     pub fn step(self, forward: bool) -> Self {
         use LibraryTab::*;
-        match (self, forward) {
-            (Gizmondo, true) | (Recordings, false) => PocketPc,
-            (PocketPc, true) | (Gizmondo, false) => Recordings,
-            (Recordings, true) | (PocketPc, false) => Gizmondo,
-        }
+        let tabs = [Gizmondo, PocketPc, WindowsCe, Recordings];
+        let i = tabs.iter().position(|tab| *tab == self).unwrap();
+        tabs[(i + if forward { 1 } else { tabs.len() - 1 }) % tabs.len()]
     }
 }
 pub fn tab_direction(control: &str) -> Option<bool> {

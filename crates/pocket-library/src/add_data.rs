@@ -14,6 +14,7 @@ const MAX_ENTRIES: usize = 1_000_000;
 pub enum Destination {
     ApplicationFolder,
     MyDocuments,
+    DeviceRoot,
 }
 
 #[derive(Debug)]
@@ -86,7 +87,9 @@ impl PreparedData {
                 executable = child(&executable, component.as_os_str())?;
             }
             ensure!(executable.is_file(), "Selected executable is missing");
-            let game_directory = self.target.parent().context("Missing game directory")?;
+            let game = library.get(&self.game_id).context("Game not found")?;
+            let game_directory = library.root().join(game.relative_dir());
+            let game_directory = game_directory.as_path();
             let relative = executable.strip_prefix(game_directory)?.to_path_buf();
             let mut catalogue = library.library.clone();
             let game = catalogue
@@ -198,7 +201,7 @@ pub fn prepare_at(
         Ok(())
     }
     let mut executables = Vec::new();
-    if destination == Destination::ApplicationFolder {
+    if destination != Destination::MyDocuments {
         collect(&content, &content, &mut executables)?;
     }
     Ok(PreparedData {
@@ -220,7 +223,7 @@ pub fn is_zip(name: &str) -> bool {
 
 fn target(library: &Library, id: &str, destination: Destination) -> Result<PathBuf> {
     let game = library.get(id).context("Game not found")?;
-    let games = library.root().join("games");
+    let games = library.root().join(game.storage_category());
     let directory = library.root().join(game.relative_dir());
     let extracted = game.extracted_dir(library.root());
     for path in [&games, &directory, &extracted] {
@@ -234,6 +237,33 @@ fn target(library: &Library, id: &str, destination: Destination) -> Result<PathB
     ensure!(
         directory.parent() == Some(games.as_path()),
         "Invalid game directory"
+    );
+    if game.is_windows_ce() {
+        let mut target = child(&directory, std::ffi::OsStr::new("saves"))?;
+        target = child(&target, std::ffi::OsStr::new("fs"))?;
+        let suffix = match destination {
+            Destination::DeviceRoot => PathBuf::new(),
+            Destination::MyDocuments => PathBuf::from("My Documents"),
+            Destination::ApplicationFolder => game
+                .executable
+                .strip_prefix("extracted")
+                .or_else(|_| game.executable.strip_prefix("saves/fs"))
+                .map_err(|_| anyhow::anyhow!("Invalid CE executable"))?
+                .parent()
+                .context("Missing executable folder")?
+                .to_path_buf(),
+        };
+        for part in suffix.components() {
+            let std::path::Component::Normal(name) = part else {
+                bail!("Invalid CE destination");
+            };
+            target = child(&target, name)?;
+        }
+        return Ok(target);
+    }
+    ensure!(
+        destination != Destination::DeviceRoot,
+        "Device Root is for Windows CE environments"
     );
     if destination == Destination::ApplicationFolder {
         return Ok(extracted.canonicalize()?);
@@ -287,6 +317,10 @@ fn child(parent: &Path, name: &std::ffi::OsStr) -> Result<PathBuf> {
 }
 
 fn unpack(source: &Path, content: &Path) -> Result<()> {
+    unpack_subtree(source, content, None)
+}
+
+pub(crate) fn unpack_subtree(source: &Path, content: &Path, prefix: Option<&Path>) -> Result<()> {
     let mut zip = zip::ZipArchive::new(File::open(source)?)?;
     ensure!(zip.len() <= MAX_ENTRIES, "Too many ZIP entries");
     let mut seen = std::collections::HashSet::new();
@@ -295,6 +329,14 @@ fn unpack(source: &Path, content: &Path) -> Result<()> {
         let mut entry = zip.by_index(index)?;
         let name = entry.name().replace('\\', "/");
         let relative = crate::backup::safe_path(&name)?;
+        let relative = if let Some(prefix) = prefix {
+            match relative.strip_prefix(prefix) {
+                Ok(path) if !path.as_os_str().is_empty() => path,
+                _ => continue,
+            }
+        } else {
+            relative.as_path()
+        };
         ensure!(
             seen.insert(name.trim_end_matches('/').to_ascii_lowercase()),
             "Duplicate ZIP path: {name}"

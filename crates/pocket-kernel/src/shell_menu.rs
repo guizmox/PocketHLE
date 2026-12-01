@@ -268,6 +268,18 @@ impl ShellMenus {
             first: 0,
         });
     }
+    /// The same currently displayed popup rectangle used by render and hit testing.
+    pub fn popup_bounds(
+        &self,
+        width: i32,
+        height: i32,
+        menus: &HashMap<u32, Vec<MenuItem>>,
+    ) -> Option<(u32, (i32, i32, i32, i32))> {
+        let p = self.path.last()?;
+        let items = menus.get(&p.menu)?;
+        let (x, y, w, rows) = self.popup_rect(width, height, items.len().saturating_sub(p.first));
+        Some((p.menu, (x, y, w, rows as i32 * 20)))
+    }
     fn popup_rect(&self, width: i32, height: i32, count: usize) -> (i32, i32, i32, usize) {
         let rows =
             ((height - if self.tracking.is_some() { 0 } else { HEIGHT }) / 20).max(1) as usize;

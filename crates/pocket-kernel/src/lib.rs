@@ -1318,6 +1318,8 @@ pub struct KernelState {
     pub control_panel: Option<device_settings::ControlPanel>,
     pub timed_send: timed_send::State,
     pub ce_runtime: ce_runtime::State,
+    pub ce_version: Option<(u32, u32, u32)>,
+    pub shell_registration: windowing::ShellRegistration,
     pub crypto: crypto::CryptoState,
     pub cedb: cedb::ContactStore,
     pub mapped_views: file_mapping::MappedViews,
@@ -2671,7 +2673,13 @@ impl KernelState {
     /// the navigation strip too. Work-area windows and native dialogs retain it.
     pub fn pocket_pc_taskbar_visible(&self) -> bool {
         use shell_menu::TaskbarVisibility;
-        if self.gapi_action_key != gapi::VK_RETURN || self.gdi.shell_menus.gx_fullscreen {
+        if self
+            .shell_registration
+            .taskbar
+            .is_some_and(|(h, _)| self.window_visibility.get(&h) != Some(&false))
+            || self.gapi_action_key != gapi::VK_RETURN
+            || self.gdi.shell_menus.gx_fullscreen
+        {
             return false;
         }
         match self.gdi.shell_menus.taskbar_visibility {
@@ -2736,6 +2744,9 @@ impl KernelState {
             })
     }
     pub fn is_desktop_window(&self, hwnd: u32) -> bool {
+        if self.shell_registration.desktop == Some(hwnd) {
+            return true;
+        }
         self.window_styles
             .get(&hwnd)
             .zip(self.window_rects.get(&hwnd))
@@ -5256,6 +5267,8 @@ impl Process {
                 control_panel: None,
                 timed_send: Default::default(),
                 ce_runtime: Default::default(),
+                ce_version: None,
+                shell_registration: Default::default(),
                 heap,
                 vfs: vfs::Vfs::new(),
                 internet: internet::State::default(),

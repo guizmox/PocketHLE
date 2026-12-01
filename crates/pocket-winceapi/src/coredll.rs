@@ -70,6 +70,7 @@ mod recovery_tests;
 #[path = "coredll/registry_enumeration.rs"]
 mod registry_enumeration;
 pub(crate) mod send_timeout;
+mod shell_registration;
 pub(crate) mod status_control;
 mod strsafe;
 mod tab_control;
@@ -404,6 +405,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "wcstombs", wcstombs);
     d.register_handler(dll, "mbstowcs", mbstowcs);
     strsafe::register(d, dll);
+    shell_registration::register(d);
     format_message::register(d);
     window_aux::register(d, dll);
     caret::register(d);
@@ -414,11 +416,6 @@ pub fn register(d: &mut WinCeDispatcher) {
     // nothing into the buffer and both fields came out blank.
     d.register_handler(dll, "StringCbPrintfW", string_cb_printf_w);
     d.register_handler(dll, "StringCchPrintfW", string_cch_printf_w);
-    d.register_handler(dll, "StringCchCopyW", string_cch_copy_w);
-    d.register_handler(dll, "StringCbCopyW", string_cb_copy_w);
-    d.register_handler(dll, "StringCbLengthW", string_cb_length_w);
-    d.register_handler(dll, "StringCbCatW", string_cb_cat_w);
-    d.register_handler(dll, "StringCbCopyNW", string_cb_copy_nw);
     d.register_handler(dll, "_wcslwr", wcslwr);
     d.register_handler(dll, "StringCbVPrintfW", string_cb_vprintf_w);
     d.register_handler(dll, "StringCchVPrintfW", string_cch_vprintf_w);
@@ -828,6 +825,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "CreateBitmap", create_bitmap);
     d.register_handler(dll, "SetBitmapBits", set_bitmap_bits);
     d.register_handler(dll, "CreateSolidBrush", create_solid_brush);
+    d.register_handler(dll, "CreateDIBPatternBrushPt", pattern_brush::create_dib);
     d.register_handler(dll, "CreatePatternBrush", pattern_brush::create);
     d.register_handler(dll, "SetBrushOrgEx", pattern_brush::set_origin);
     d.register_handler(dll, "CreatePen", create_pen);
@@ -883,6 +881,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "SHGetFileInfo", images::shell_file_info);
     d.register_handler(dll, "SHGetSpecialFolderPath", sh_get_special_folder_path);
     d.register_handler(dll, "SHGetSpecialFolderPathW", sh_get_special_folder_path);
+    d.register_handler(dll, "GetKeyboardLayoutList", get_keyboard_layout_list);
     d.register_handler(dll, "GetKeyboardLayout", keyboard_layout);
     d.register_handler(dll, "LoadKeyboardLayoutW", keyboard_layout);
     d.register_handler(dll, "ActivateKeyboardLayout", keyboard_layout);
@@ -1476,7 +1475,10 @@ pub fn register(d: &mut WinCeDispatcher) {
     // them, registering by name here is enough.
     d.register_handler(dll, "??_L@YAXPAXIHP6AX0@Z1@Z", vector_ctor_iterator);
     d.register_handler(dll, "??_M@YAXPAXIHP6AX0@Z@Z", vector_dtor_iterator);
+    d.register_handler(dll, "IsBadReadPtr", is_bad_read_ptr);
+    d.register_handler(dll, "IsBadWritePtr", is_bad_write_ptr);
     d.register_handler(dll, "__security_gen_cookie", security_gen_cookie);
+    d.register_handler(dll, "__security_gen_cookie2", security_gen_cookie);
     d.register_handler(dll, "__report_gsfailure", report_gsfailure);
     // The HLE runtime does not dispatch guest C++ exception unwinding.
     d.register_constant(dll, "uncaught_exception", 0, zero_returning);
@@ -2226,6 +2228,23 @@ fn park_worker_and_reevaluate(
     park_worker_at(ctx, None, Some(thunk_va))
 }
 
+/// Poll a non-handle provider at a bounded cadence using the existing saved
+/// call continuation and guest clock. Its API timeout remains in wait_deadlines.
+pub(crate) fn park_worker_for_retry(
+    ctx: &mut CallCtx<'_>,
+    wake: u64,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    let worker = ctx.kernel.current_thread.checked_sub(1);
+    let outcome = park_worker_and_reevaluate(ctx)?;
+    if outcome.is_some() {
+        if let Some(thread) = worker.and_then(|index| ctx.kernel.threads.get_mut(index)) {
+            thread.parked_in_pump = false;
+            thread.sleep_until_ms = wake;
+        }
+    }
+    Ok(outcome)
+}
+
 /// Cooperatively retry a display wait without losing the guest call arguments.
 pub(crate) fn wait_display_until(
     ctx: &mut CallCtx<'_>,
@@ -2623,7 +2642,9 @@ fn resume_worker(
 /// A parked wait is eligible only when its object is ready or its finite
 /// deadline has expired; an empty message pump remains blocked. The same
 /// eligibility rules apply to all main-to-worker handoff paths.
-fn resume_worker_reenter(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
+pub(crate) fn resume_worker_reenter(
+    ctx: &mut CallCtx<'_>,
+) -> Result<Option<DispatchOutcome>, KernelError> {
     if ctx.kernel.current_thread != 0 {
         return Ok(None);
     }
@@ -9350,7 +9371,7 @@ fn snwprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 /// `S_OK`, and the `STRSAFE_E_INSUFFICIENT_BUFFER` the strsafe
 /// functions answer with when the result had to be truncated.
-const S_OK: u32 = 0;
+#[cfg(test)]
 const STRSAFE_E_INSUFFICIENT_BUFFER: u32 = 0x8007_007A;
 
 /// Write `text` into `dst` as a NUL-terminated wide string, truncating
@@ -9366,53 +9387,12 @@ fn write_wide_bounded(
     cap_chars: u32,
     text: &str,
 ) -> Result<u32, KernelError> {
-    if dst == 0 || cap_chars == 0 {
-        return Ok(STRSAFE_E_INSUFFICIENT_BUFFER);
-    }
-    let room = cap_chars as usize - 1;
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let truncated = units.len() > room;
-    let mut wide: Vec<u16> = units.into_iter().take(room).collect();
-    wide.push(0);
-    ctx.cpu.write_mem(dst, &wide_to_bytes(&wide))?;
-    Ok(if truncated {
-        STRSAFE_E_INSUFFICIENT_BUFFER
-    } else {
-        S_OK
-    })
-}
-
-fn copy_wide_bounded(
-    ctx: &mut CallCtx<'_>,
-    dst: u32,
-    cb_dest: u32,
-    src: u32,
-    max_chars: usize,
-) -> Result<u32, KernelError> {
-    let chars = read_wstr(ctx, src, max_chars as u32)?;
-    let text = String::from_utf16_lossy(&chars);
-    write_wide_bounded(ctx, dst, cb_dest / 2, &text)
-}
-
-/// `HRESULT StringCbCatW(LPWSTR dst, size_t cbDest, LPCWSTR src)`.
-fn string_cb_cat_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let dst = ctx.arg_u32(0)?;
-    let cb_dest = ctx.arg_u32(1)?;
-    let src = ctx.arg_u32(2)?;
-    let mut text = String::from_utf16_lossy(&read_wstr(ctx, dst, 0x10000)?);
-    text.push_str(&String::from_utf16_lossy(&read_wstr(ctx, src, 0x10000)?));
-    let hr = write_wide_bounded(ctx, dst, cb_dest / 2, &text)?;
-    Ok(DispatchOutcome::ReturnedR0(hr))
-}
-
-/// `HRESULT StringCbCopyNW(LPWSTR dst, size_t cbDest, LPCWSTR src, size_t cbToCopy)`.
-fn string_cb_copy_nw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let dst = ctx.arg_u32(0)?;
-    let cb_dest = ctx.arg_u32(1)?;
-    let src = ctx.arg_u32(2)?;
-    let cb_to_copy = ctx.arg_u32(3)?;
-    let hr = copy_wide_bounded(ctx, dst, cb_dest, src, (cb_to_copy / 2) as usize)?;
-    Ok(DispatchOutcome::ReturnedR0(hr))
+    strsafe::write(
+        ctx,
+        dst,
+        &text.encode_utf16().collect::<Vec<_>>(),
+        cap_chars,
+    )
 }
 
 /// `_wcslwr` lowercases a NUL-terminated wide string in place.
@@ -9425,55 +9405,6 @@ fn wcsupr(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let p = ctx.arg_u32(0)?;
     wide_case_string(ctx, p, true)?;
     Ok(DispatchOutcome::ReturnedR0(p))
-}
-
-/// `HRESULT StringCbCopyW(LPWSTR dst, size_t cbDest, LPCWSTR src)`.
-fn string_cb_copy_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let dst = ctx.arg_u32(0)?;
-    let cb = ctx.arg_u32(1)?;
-    let src = ctx.arg_u32(2)?;
-    let text = String::from_utf16_lossy(&read_wstr(ctx, src, 0x10000)?);
-    let hr = write_wide_bounded(ctx, dst, cb / 2, &text)?;
-    Ok(DispatchOutcome::ReturnedR0(hr))
-}
-
-/// `HRESULT StringCbLengthW(LPCWSTR src, size_t cbMax, size_t *pcb)`.
-fn string_cb_length_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let src = ctx.arg_u32(0)?;
-    let cb_max = ctx.arg_u32(1)?;
-    let out_bytes = ctx.arg_u32(2)?;
-    let max_chars = (cb_max / 2) as usize;
-    let chars = read_wstr(ctx, src, max_chars as u32)?;
-    if out_bytes != 0 {
-        ctx.cpu
-            .write_mem(out_bytes, &((chars.len() * 2) as u32).to_le_bytes())?;
-    }
-    Ok(DispatchOutcome::ReturnedR0(if chars.len() < max_chars {
-        S_OK
-    } else {
-        STRSAFE_E_INSUFFICIENT_BUFFER
-    }))
-}
-fn string_cch_copy_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    const E_INVALIDARG: u32 = 0x8007_0057;
-    let dst = ctx.arg_u32(0)?;
-    let capacity = ctx.arg_u32(1)?;
-    let src = ctx.arg_u32(2)?;
-    if dst == 0 || src == 0 || capacity == 0 || capacity > 0x7fff_ffff {
-        return Ok(DispatchOutcome::ReturnedR0(E_INVALIDARG));
-    }
-    let mut units = read_wstr(ctx, src, capacity)?;
-    let truncated = units.len() == capacity as usize;
-    if truncated {
-        units.pop();
-    }
-    units.push(0);
-    ctx.cpu.write_mem(dst, &wide_to_bytes(&units))?;
-    Ok(DispatchOutcome::ReturnedR0(if truncated {
-        STRSAFE_E_INSUFFICIENT_BUFFER
-    } else {
-        S_OK
-    }))
 }
 
 /// `HRESULT StringCchPrintfW(LPWSTR dst, size_t cchDest, LPCWSTR fmt, ...)`
@@ -20849,6 +20780,7 @@ fn discard_window_metadata(ctx: &mut CallCtx<'_>, hwnd: &u32) -> Result<(), Kern
     ctx.kernel.gdi.shell_menus.remove_bar(*hwnd);
     crate::aygshell::menu_bar::discard(ctx.kernel, *hwnd);
     reclaim_deleted_bitmaps(ctx);
+    ctx.kernel.shell_registration.remove(*hwnd);
     ctx.kernel.window_classes.remove(hwnd);
     ctx.kernel.window_titles.remove(hwnd);
     ctx.kernel.window_ids.remove(hwnd);
@@ -21392,17 +21324,21 @@ fn get_version_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
     };
     let mut buf = vec![0u8; want as usize];
     buf[0..4].copy_from_slice(&want.to_le_bytes());
-    buf[4..8].copy_from_slice(&5u32.to_le_bytes());
-    buf[8..12].copy_from_slice(&2u32.to_le_bytes());
-    buf[12..16].copy_from_slice(&19208u32.to_le_bytes());
+    let (major, minor, build) = ctx.kernel.ce_version.unwrap_or((5, 2, 19208));
+    buf[4..8].copy_from_slice(&major.to_le_bytes());
+    buf[8..12].copy_from_slice(&minor.to_le_bytes());
+    buf[12..16].copy_from_slice(&build.to_le_bytes());
     buf[16..20].copy_from_slice(&3u32.to_le_bytes());
     ctx.cpu.write_mem(p, &buf)?;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
 /// `DWORD GetVersion()` — packed legacy Windows CE form.
-fn get_version(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(0x4B08_0205))
+fn get_version(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let (major, minor, build) = ctx.kernel.ce_version.unwrap_or((5, 2, 19208));
+    Ok(DispatchOutcome::ReturnedR0(
+        (build << 16) | (minor << 8) | major,
+    ))
 }
 
 /// `BOOL InvalidateRect(HWND, const RECT*, BOOL bErase)`.
@@ -34832,6 +34768,8 @@ mod tests {
             control_panel: None,
             timed_send: Default::default(),
             ce_runtime: Default::default(),
+            ce_version: None,
+            shell_registration: Default::default(),
             heap: Heap::new(0x5000_0000, 0x10000),
             vfs: Vfs::new(),
             internet: pocket_kernel::internet::State::default(),
@@ -47387,4 +47325,34 @@ mod focus_return_tests {
         assert_eq!(drive(&mut cpu, &mut k, &mut d, entry, |_, _| 0), 0xdead1000);
         assert_eq!(k.controls.focus, 0);
     }
+}
+
+fn is_bad_read_ptr(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    is_bad_pointer(ctx, Prot::READ)
+}
+fn is_bad_write_ptr(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    is_bad_pointer(ctx, Prot::WRITE)
+}
+fn is_bad_pointer(ctx: &mut CallCtx<'_>, access: Prot) -> Result<DispatchOutcome, KernelError> {
+    let p = ctx.arg_u32(0)?;
+    let size = ctx.arg_u32(1)?;
+    Ok(DispatchOutcome::ReturnedR0(u32::from(
+        size != 0 && !crate::guest_memory::access(ctx, p, size, access)?,
+    )))
+}
+fn get_keyboard_layout_list(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let count = ctx.arg_u32(0)? as i32;
+    if count < 0 {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if count != 0 {
+        let out = ctx.arg_u32(1)?;
+        if !crate::guest_memory::access(ctx, out, 4, Prot::WRITE)? {
+            set_thread_error(ctx, 87);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        ctx.cpu.write_mem(out, &0x0409_0409u32.to_le_bytes())?;
+    }
+    Ok(DispatchOutcome::ReturnedR0(1))
 }

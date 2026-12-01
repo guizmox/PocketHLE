@@ -12,6 +12,15 @@ struct ProcessFamily {
     results: HashMap<(usize, u32, u32), Result<u32, u32>>,
 }
 
+fn validate_ce_profile(version: Option<(u32, u32, u32)>, signature_bits: u8) -> Result<(), String> {
+    if let Some((major, _, _)) = version {
+        if !(4..=6).contains(&major) || signature_bits != if major >= 6 { 64 } else { 32 } {
+            return Err("Windows CE profile and API-set ABI do not match".into());
+        }
+    }
+    Ok(())
+}
+
 // Stable IDs: high byte is the domain, low byte the field. Never renumber or
 // reuse an ID; bump only the affected record version when its payload changes.
 pocket_snapshot::snapshot_fields! {
@@ -43,12 +52,15 @@ pub struct KernelSnapshot {
     0x030c, 1 => automation: crate::automation::Snapshot = crate::automation::Snapshot::default();
     0x030d, 1 => console: crate::console::State = crate::console::State::default();
     0x030f, 1 => ce_services: crate::ce_services::Snapshot = crate::ce_services::Snapshot::default();
+    0x0312, 1 => shell_registration: crate::windowing::ShellRegistration = crate::windowing::ShellRegistration::default();
+    0x0311, 1 => ce_version: Option<(u32, u32, u32)> = None;
     0x0310, 1 => ce_runtime: crate::ce_runtime::State = crate::ce_runtime::State::default();
     0x030e, 1 => device_settings: crate::device_settings::Settings = crate::device_settings::Settings::default();
     // Media.
     0x0401, 1 => audio: audio::AudioSnapshot;
     0x0402, 1 => gz_files: crate::gz::GzFiles;
     // Graphics.
+    0x0510, 1 => font_sources: gdi::FontSources = gdi::FontSources::default();
     0x0501, 2 => gdi: gdi::GdiSnapshot, decode = gdi::read_snapshot_record;
     0x0502, 1 => display: framebuffer::DisplaySnapshot;
     0x0503, 1 => fb_mapped: bool;
@@ -196,6 +208,13 @@ impl KernelState {
         coordinated: bool,
         at: Instant,
     ) -> Result<KernelSnapshot, String> {
+        validate_ce_profile(
+            self.ce_version,
+            self.object_handles
+                .services
+                .api_set_signature_bits()
+                .map_err(|error| format!("Cannot query CE ABI: {error}"))?,
+        )?;
         for (active, resource) in [
             (
                 self.process_exit_code.is_some() || self.should_stop,
@@ -232,6 +251,8 @@ impl KernelState {
             let ram = ram.snapshot();
             (ram.total_pages, ram.store_pages)
         });
+        self.shell_registration.validate(&self.window_classes)?;
+        let (gdi, font_sources) = self.gdi.capture_checkpoint()?;
         let mut private_files = HashMap::new();
         let mappings = self.mapped_views.capture_snapshot(
             &self.vfs,
@@ -267,6 +288,8 @@ impl KernelState {
             console: self.console.clone(),
             ce_services: self.object_handles.services.capture()?,
             ce_runtime: self.ce_runtime.clone(),
+            ce_version: self.ce_version,
+            shell_registration: self.shell_registration.clone(),
             control_panel: self.control_panel.clone(),
             device_settings: self.device_settings.clone(),
             mappings,
@@ -285,7 +308,8 @@ impl KernelState {
             sdl: self.sdl.clone(),
             serial: serial::SerialSnapshot::capture(&self.serial_ports, at)?,
             audio: self.audio.capture_snapshot_at(at)?,
-            gdi: self.gdi.capture_snapshot()?,
+            gdi,
+            font_sources,
             shell_toolbars: self.gdi.shell_toolbars.clone(),
             display: self.framebuffer.capture_snapshot()?,
             schedule,
@@ -528,6 +552,10 @@ impl KernelSnapshot {
         state: &mut KernelState,
         domain: Option<&DeviceRestoreDomain>,
     ) -> Result<Option<file_mapping::MappingSnapshot>, String> {
+        validate_ce_profile(self.ce_version, self.ce_services.api_set_signature_bits())?;
+        if state.ce_version.is_some() && self.ce_version != state.ce_version {
+            return Err("Snapshot belongs to another Windows CE profile".into());
+        }
         if self
             .disabled_dll_thread_notifications
             .iter()
@@ -562,6 +590,7 @@ impl KernelSnapshot {
                 return Err("checkpoint document list exceeds its supported extent".into());
             }
         }
+        self.shell_registration.validate(&self.window_classes)?;
         self.window_aux.validate(
             &self.heap,
             |hwnd| {
@@ -883,6 +912,8 @@ impl KernelSnapshot {
             state.object_handles.services.finish_restore()?;
         }
         state.ce_runtime = self.ce_runtime;
+        state.ce_version = self.ce_version;
+        state.shell_registration = self.shell_registration;
         if let Some(shared) = self.clipboard.shared {
             state.object_handles.restore_clipboard(shared)?;
             state
@@ -897,7 +928,9 @@ impl KernelSnapshot {
                 })
                 .map_err(|error| error.to_string())??;
         }
-        state.gdi = self.gdi.restore()?;
+        let mut gdi = self.gdi.restore()?;
+        self.font_sources.restore(&mut gdi)?;
+        state.gdi = gdi;
         for (hwnd, toolbar) in &self.shell_toolbars {
             let bar = state
                 .gdi

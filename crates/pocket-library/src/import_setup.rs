@@ -46,6 +46,9 @@ impl Presence {
     pub fn read(entries: &[GameEntry], root: &Path) -> Self {
         let mut result = Self::default();
         for entry in entries {
+            if entry.is_windows_ce() {
+                continue;
+            }
             if crate::is_gizmondo_game(entry, root) {
                 result.gizmondo = true;
             } else {

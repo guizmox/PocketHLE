@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 pub(super) enum DataPrompt {
     Destination {
+        windows_ce: bool,
         id: String,
         path: PathBuf,
     },
@@ -52,9 +53,14 @@ impl DataPrompt {
             .show(ctx, |ui| {
                 let mut contents = |ui: &mut egui::Ui| {
                     match self {
-                        DataPrompt::Destination { .. } => {
+                        DataPrompt::Destination { windows_ce, .. } => {
                             if crate::controller_ui::button(ui, "Application Folder").clicked() {
                                 destination = Some(Destination::ApplicationFolder);
+                            }
+                            if *windows_ce
+                                && crate::controller_ui::button(ui, "Device Root").clicked()
+                            {
+                                destination = Some(Destination::DeviceRoot);
                             }
                             if crate::controller_ui::button(ui, "My Documents").clicked() {
                                 destination = Some(Destination::MyDocuments);
@@ -142,6 +148,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut nav = Navigation::default();
         let prompt = DataPrompt::Destination {
+            windows_ce: false,
             id: "game".into(),
             path: "data.zip".into(),
         };

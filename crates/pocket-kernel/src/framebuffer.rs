@@ -23,6 +23,13 @@ pub const FB_BPP: u32 = 16;
 /// Total framebuffer size in bytes.
 pub const FB_BYTES: u32 = FB_WIDTH * FB_HEIGHT * (FB_BPP / 8);
 
+/// Host publication identity. Clones and metadata-only changes preserve it;
+/// it is independent of guest counters and is never serialized in snapshots.
+pub fn next_image_identity() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A single opaque DirectDraw overlay composited over the primary surface.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct DirectDrawOverlay {
@@ -132,6 +139,15 @@ struct PresentationRate {
 }
 
 impl PresentationStats {
+    /// A composed desktop retains the focused application's completed presents
+    /// while measuring displayed image changes across all of its layers.
+    pub fn with_image_updates_from(&self, images: &Self) -> Self {
+        Self {
+            presents: self.presents.clone(),
+            changes: images.changes.clone(),
+        }
+    }
+
     pub fn record_present(&self) {
         self.record_at(std::time::Instant::now());
     }

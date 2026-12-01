@@ -22,6 +22,7 @@ data class GameEntry(
     val graphicsApi: String? = null,
     val customSettings: Boolean = false,
     val isGizmondo: Boolean = false,
+    val isWindowsCe: Boolean = false,
 ) {
     companion object {
         fun fromJson(obj: JSONObject): GameEntry {
@@ -31,6 +32,7 @@ data class GameEntry(
                 screenWidth = obj.optInt("screen_width",240),
                 screenHeight = obj.optInt("screen_height",320),
                 customSettings = obj.optBoolean("custom_settings", false),
+                isWindowsCe = obj.optString("platform") == "windows_ce",
                 isGizmondo = obj.optBoolean("is_gizmondo", false),
                 graphicsApi = obj.optString("graphics_api").takeIf { !obj.isNull("graphics_api") && it.isNotBlank() },
                 displayName = obj.getString("display_name"),
@@ -81,6 +83,7 @@ data class GameSettings(
     val rotation: String,
     val frameRateLimit: String? = null,
     val gpuCompatibilityProfile: String = "generic",
+    val windowsCe: String? = null,
     val executableHeap: Boolean? = null,
     val dpadDeadzone: String = "large",
     val pocketpcTouchSteering: Boolean = false,
@@ -110,6 +113,7 @@ data class GameSettings(
         put("frame_rate_limit", frameRateLimit ?: JSONObject.NULL)
         remove("gpu_renderer")
         put("gpu_compatibility_profile", gpuCompatibilityProfile)
+        put("windows_ce", windowsCe ?: JSONObject.NULL)
         put("executable_heap", executableHeap ?: JSONObject.NULL)
         put("dpad_deadzone", dpadDeadzone)
         put("cpu_backend", cpuBackend)
@@ -183,6 +187,7 @@ data class GameSettings(
             eglSurfaceFormat = obj.optString("egl_surface_format").ifEmpty {
                 if (obj.optBoolean("pocketpc_egl_rgba8888_only")) "rgba8888_only" else "auto"
             },
+            windowsCe = obj.optString("windows_ce").takeIf { it in listOf("ce4", "ce5", "ce6") },
             gpuCompatibilityProfile = when (val profile = obj.optString("gpu_compatibility_profile", "generic")) {
                 "generic", "nvidia_goforce5500", "intel2700g", "adreno200" -> profile
                 "qualcomm_snapdragon" -> "adreno200"

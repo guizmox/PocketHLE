@@ -1171,8 +1171,9 @@ exit signals the appropriate object and releases stacks/TLS/abandoned mutexes.
 A child may outlive its parent: drop the parent's emulator before joining
 children, while shared handles/RAM remain alive through child references.
 
-The desktop session shares stop/input but only its foreground process submits
-frames. All process jobs must finish before completing the session. API state
+Game sessions share stop/input and only their foreground process submits frames.
+Imported Windows CE environments instead compose process-owned window layers
+through the shared CE desktop, retaining taskbars, popups and input ownership. All process jobs must finish before completing the session. API state
 is per process; thread-local multimedia stays on the owning host thread.
 Coordinated desktop checkpoints rendezvous every participating CPU without
 holding the execution gate. Capture/restore each graphics/media runtime on its

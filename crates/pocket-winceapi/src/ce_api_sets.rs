@@ -10,6 +10,8 @@ pub fn register(d: &mut WinCeDispatcher) {
         ("RegisterAPISet", publish),
         ("QueryAPISetID", query),
         ("IsAPIReady", ready),
+        ("WaitForAPIReady", wait_ready),
+        ("__GetUserKData", user_kdata),
     ] {
         d.register_handler("coredll.dll", name, handler);
     }
@@ -100,12 +102,84 @@ fn query(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
 }
 
+fn available(ctx: &CallCtx<'_>, id: u32) -> Result<bool, u32> {
+    if ctx.kernel.object_handles.api_set_provider(id)?.is_some() {
+        return Ok(true);
+    }
+    // These API sets have HLE providers; a DLL present in the image alone does
+    // not advertise networking, telephony or services.exe as running.
+    Ok(match ctx.kernel.ce_version {
+        Some((6, _, _)) => matches!(id, 0 | 80 | 81 | 83 | 84 | 85 | 91),
+        Some(_) => matches!(id, 0 | 2 | 3 | 6 | 7 | 8 | 14),
+        None => false,
+    })
+}
 fn ready(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let id = ctx.arg_u32(0)?;
-    match ctx.kernel.object_handles.api_set_provider(id) {
-        Ok(p) => Ok(DispatchOutcome::ReturnedR0(u32::from(p.is_some()))),
-        Err(e) => fail(ctx, e, 0),
+    if id >= 128 {
+        return fail(ctx, 87, 0);
     }
+    match available(ctx, id) {
+        Ok(ready) => Ok(DispatchOutcome::ReturnedR0(u32::from(ready))),
+        Err(error) => fail(ctx, error, 0),
+    }
+}
+fn wait_ready(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let id = ctx.arg_u32(0)?;
+    let timeout = ctx.arg_u32(1)?;
+    let key = (
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        ctx.cpu.read_reg(pocket_cpu::regs::ArmReg::Sp)?,
+    );
+    if id >= 128 {
+        ctx.kernel.wait_deadlines.remove(&key);
+        return fail(ctx, 87, u32::MAX);
+    }
+    match available(ctx, id) {
+        Ok(true) => {
+            ctx.kernel.wait_deadlines.remove(&key);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        Err(error) => {
+            ctx.kernel.wait_deadlines.remove(&key);
+            return fail(ctx, error, u32::MAX);
+        }
+        Ok(false) => {}
+    }
+    let now = crate::coredll::monotonic_ms();
+    let deadline = *ctx.kernel.wait_deadlines.entry(key).or_insert_with(|| {
+        if timeout == u32::MAX {
+            u64::MAX
+        } else {
+            now.saturating_add(u64::from(timeout))
+        }
+    });
+    if now >= deadline {
+        ctx.kernel.wait_deadlines.remove(&key);
+        return Ok(DispatchOutcome::ReturnedR0(258));
+    }
+    // Reuse the ordinary guest-clock deadline and scheduler continuation. No
+    // host Instant or parallel API-wait registry needs snapshot serialization.
+    if let Some(outcome) = crate::coredll::park_worker_for_retry(ctx, now.saturating_add(1))? {
+        return Ok(outcome);
+    }
+    if let Some(outcome) = crate::coredll::resume_worker_reenter(ctx)? {
+        return Ok(outcome);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va))
+}
+fn user_kdata(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let offset = ctx.arg_u32(0)?;
+    if offset % 4 != 0 || offset > 0x800 - 4 {
+        return fail(ctx, 87, 0);
+    }
+    ctx.kernel.sync_thread_tls(ctx.cpu)?;
+    let value = ctx
+        .cpu
+        .read_u32_le(pocket_kernel::USER_KDATA_STRUCT_VA + offset)?;
+    Ok(DispatchOutcome::ReturnedR0(value))
 }
 
 #[cfg(test)]

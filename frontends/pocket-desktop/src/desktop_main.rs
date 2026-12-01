@@ -14,6 +14,7 @@ mod controller_labels;
 mod controller_ui;
 mod deck_navigation;
 mod desktop_pointer;
+mod executable_picker;
 mod file_dialog;
 mod fullscreen_layout;
 mod gamepad;

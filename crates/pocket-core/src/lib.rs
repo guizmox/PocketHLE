@@ -13,6 +13,8 @@
 //! provides a fully working ARM backend.
 
 mod cab_setup;
+pub mod ce_desktop;
+pub mod ce_image;
 mod colors_wallet;
 
 use std::path::Path;
@@ -44,6 +46,7 @@ pub struct Emulator {
     /// [`Emulator::set_screen_size`] works whether it is called before
     /// or after [`Emulator::load_pe`]. See that method for why.
     requested_screen: Option<(u32, u32)>,
+    ce_image: Option<std::sync::Arc<ce_image::WindowsCeImage>>,
     requested_frame_rate_limit: Option<u32>,
     pub instruction_budget_per_slice: u64,
     pub max_slices: u64,
@@ -56,6 +59,7 @@ impl Emulator {
             process: None,
             dispatcher: WinCeDispatcher::new(),
             requested_screen: None,
+            ce_image: None,
             requested_frame_rate_limit: None,
             instruction_budget_per_slice: 1_000_000,
             max_slices: 1024,
@@ -78,6 +82,7 @@ impl Emulator {
             process: None,
             dispatcher: WinCeDispatcher::new(),
             requested_screen: None,
+            ce_image: None,
             requested_frame_rate_limit: None,
             instruction_budget_per_slice: 1_000_000,
             max_slices: 1024,
@@ -94,6 +99,19 @@ impl Emulator {
                 pocket_kernel::gapi::VK_A
             };
         }
+    }
+
+    pub fn set_windows_ce_image(
+        &mut self,
+        image: std::sync::Arc<ce_image::WindowsCeImage>,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.process.is_none(),
+            "Configure the CE image before loading"
+        );
+        self.dispatcher.set_system_ordinals(image.ordinals.clone());
+        self.ce_image = Some(image);
+        Ok(())
     }
 
     /// Select CE desktop window metrics after load; PocketPC/Gizmondo keep their
@@ -217,8 +235,15 @@ impl Emulator {
         colors_wallet::apply(&raw, &mut image).context("Colors wallet compatibility")?;
         pocket_winceapi::reset_media_backends();
         let arch = self.cpu.arch();
-        let gles_tables = pocket_winceapi::gles_exports::local_tables(path, &image)
+        let mut gles_tables = pocket_winceapi::gles_exports::local_tables(path, &image)
             .map_err(anyhow::Error::msg)?;
+        if let Some(ce) = &self.ce_image {
+            gles_tables.extend(
+                ce.ordinals
+                    .iter()
+                    .map(|(dll, table)| (dll.clone(), table.clone())),
+            );
+        }
         let nv_combiner_client = pocket_winceapi::gles::uses_nv_combiner(&image);
         let mut process = Process::map_into_with_executable_heap(
             image,
@@ -234,6 +259,9 @@ impl Emulator {
             process.executable_fingerprint = Some(Sha256::digest(&raw).into());
         }
         process.state.gles_local_ordinals = gles_tables;
+        if let Some(ce) = &self.ce_image {
+            ce.configure_process(&mut process.state)?;
+        }
         pocket_winceapi::gles::set_nv_combiner_client(nv_combiner_client);
         self.process = Some(process);
         // A frontend that sized the screen before loading gets its

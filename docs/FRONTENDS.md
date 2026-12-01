@@ -6,6 +6,8 @@ checkpoint internals, and [Build and release](BUILD.md) for installation/builds.
 Deck setup is covered in the [Steam Deck guide](STEAMDECK.md).
 Unless a heading or paragraph specifies a host platform, workflows apply to both
 Desktop and Android. PocketPC/Gizmondo labels refer to the emulated device.
+Windows CE filesystem import, profiles and private device storage are covered in
+the [Windows CE guide](WINDOWS-CE.md).
 
 - [Import and launch](#desktop-focus-and-import-launch-settings-prompt)
 - [Add data](#adding-data-to-an-installed-game) and [remove games](#removing-library-games)
@@ -62,7 +64,7 @@ FPS advice and a GPU selector when the OpenGL ES profile is ambiguous:
 - **Save profile** applies the selected profile.
 - **Open game settings** applies it and opens the full settings page.
 
-PocketPC's **Switch Launch Executable**, below **Add/Replace Data** in the game
+PocketPC and Windows CE's **Switch Launch Executable**, below **Add/Replace Data** in the game
 menu, changes the selection later. Adding data can also offer a newly installed
 EXE. Both paths reuse the same launch advice when needed, without a permanent
 library rescan. File pickers, choices and confirmations support controller

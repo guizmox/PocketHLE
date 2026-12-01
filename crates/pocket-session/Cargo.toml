@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Shared native game-session lifecycle and checkpoint orchestration for GUI frontends."
+description = "Shared native game-session lifecycle and checkpoint orchestration for emulator frontends."
 
 [features]
 default = []
