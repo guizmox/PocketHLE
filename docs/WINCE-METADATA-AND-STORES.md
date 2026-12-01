@@ -140,6 +140,31 @@ division. Console/CPL windows and callbacks retain separate snapshot owners.
 Profile selection and frontend controls remain frontend responsibilities. These
 backend additions do not change the default game graphics or input profile.
 
+## Additional CE API contracts
+
+BSTR allocation uses the ordinary guest heap with the byte-length prefix and
+UTF-16 terminator. Length-based allocation preserves embedded zeros and odd byte
+lengths. Copies are bounded and chunked; failed publication releases the acquired
+BSTR or COM reference through its existing owner. There is no second string table.
+
+`CeOidGetInfo` resolves existing Contacts and typed database objects. It returns
+legacy database or record metadata; host files do not acquire object-store OIDs.
+The Contacts and typed-store allocators are independent: an ambiguous OID fails
+with invalid-data rather than choosing an unrelated object. Compound sort data
+that cannot fit the legacy structure fails explicitly. Existing database snapshots
+retain the data; this query creates no new persistent state.
+
+`OpenThread` duplicates an existing live thread handle. File replacement uses the
+shared VFS transaction and its sharing checks. RAS enumeration reads the private
+registry; WinInet option queries observe the actual connection gate. Neither
+creates a second provider or persistence path.
+
+Certificate-store, SSPI, DPAPI, adapter and TAPI entry points expose explicit
+unavailable-provider results where no provider exists. They do not fabricate trust,
+encryption, credentials, adapters or telephone lines. Unsupported region assignment
+and IME operations also fail explicitly; export availability is not a claim that
+every operating-system service is implemented.
+
 ## Snapshot records
 
 | Record | Owner |

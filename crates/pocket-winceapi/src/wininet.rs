@@ -11,6 +11,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     for (name, f) in [
         ("InternetOpenW", open as crate::Handler),
         ("InternetSetOptionW", set_option),
+        ("InternetQueryOptionW", query_option),
         ("InternetConnectW", connect),
         ("HttpOpenRequestW", open_request),
         ("HttpAddRequestHeadersW", add_headers),
@@ -892,4 +893,47 @@ mod tests {
         change_headers(&mut h, "accept: x", 0x40000000).unwrap();
         assert_eq!(h[0].1, "text/plain, x");
     }
+}
+
+fn query_option(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let handle = ctx.arg_u32(0)?;
+    let option = ctx.arg_u32(1)?;
+    let buffer = ctx.arg_u32(2)?;
+    let length = ctx.arg_u32(3)?;
+    if handle != 0 && !ctx.kernel.internet.handles.contains_key(&handle) {
+        return fail(ctx, 6);
+    }
+    let value = match option {
+        // IESample queries the global state before enabling Work Offline in
+        // its File menu. The state comes from the real transport/gate above.
+        50 if handle == 0 => ctx.kernel.internet.connected_state(),
+        50 => return fail(ctx, 12018), // ERROR_INTERNET_INCORRECT_HANDLE_TYPE
+        9 => match ctx.kernel.internet.handles.get(&handle) {
+            Some(Handle::Session(_)) => 1,
+            Some(Handle::Connection(_)) => 4,
+            Some(Handle::Request(_)) => 13,
+            None => return fail(ctx, 6),
+        },
+        21 => match ctx.kernel.internet.handles.get(&handle) {
+            Some(Handle::Session(_)) => 0,
+            Some(Handle::Connection(connection)) => connection.parent,
+            Some(Handle::Request(request)) => request.parent,
+            None => return fail(ctx, 6),
+        },
+        _ => return fail(ctx, 12009), // ERROR_INTERNET_INVALID_OPTION
+    };
+    if !crate::guest_memory::access(ctx, length, 4, Prot::READ | Prot::WRITE)? {
+        return fail(ctx, 87);
+    }
+    let capacity = ctx.cpu.read_u32_le(length)?;
+    if buffer == 0 || capacity < 4 {
+        ctx.cpu.write_mem(length, &4u32.to_le_bytes())?;
+        return fail(ctx, 122); // ERROR_INSUFFICIENT_BUFFER
+    }
+    if !crate::guest_memory::access(ctx, buffer, 4, Prot::WRITE)? {
+        return fail(ctx, 87);
+    }
+    ctx.cpu.write_mem(buffer, &value.to_le_bytes())?;
+    ctx.cpu.write_mem(length, &4u32.to_le_bytes())?;
+    done(ctx, 1)
 }

@@ -104,3 +104,18 @@ Derived frame caches end with their process and are rebuilt after restoration.
 See [metadata and stores](WINCE-METADATA-AND-STORES.md),
 [device services](WINCE-SERVICES.md) and
 [WinCE snapshot records](SNAPSHOT-WINCE-FORMAT.md) for the backend contracts.
+
+The shared backend also supplies dialog metrics, image-list overlays and dragging,
+legacy object-store queries and bounded Automation strings. These resources use
+the same owners on Desktop, Android and CLI, including snapshots. See
+[metadata and API contracts](WINCE-METADATA-AND-STORES.md#additional-ce-api-contracts)
+for explicit unavailable-provider behavior; importing an image does not implement
+all Windows CE services.
+
+### Current menu rendering limit
+
+Native owner-drawn menu rows (`MF_OWNERDRAW`) retain their borrowed item data,
+but popup rendering does not yet invoke the owner's `WM_MEASUREITEM` and
+`WM_DRAWITEM` handlers. Such a popup can open with separators and selection
+highlighting while its labels remain blank. Starting Explorer and restoring its
+snapshot therefore does not establish that its complete shell UI is usable.

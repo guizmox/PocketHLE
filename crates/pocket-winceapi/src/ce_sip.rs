@@ -81,7 +81,9 @@ fn enumerate(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pocket_cpu::{regs::ArmReg, Cpu};
+    #[cfg(feature = "unicorn-tests")]
+    use pocket_cpu::regs::ArmReg;
+    use pocket_cpu::Cpu;
     use pocket_kernel::Dispatcher;
     use pocket_kernel::Thunk;
     use pocket_pe::ImportBinding;

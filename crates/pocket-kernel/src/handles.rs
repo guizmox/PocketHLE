@@ -284,6 +284,16 @@ impl HandleTable {
         Some(thread.ce_priority)
     }
 
+    pub fn thread_by_id(&self, tid: u32) -> Option<(u32, usize)> {
+        let domain = self.domain.lock().unwrap();
+        domain.threads.iter().find_map(|(&(pid, index), thread)| {
+            (thread.tid == tid
+                && domain.active.contains(&pid)
+                && !domain.exits.contains_key(&(pid, Some(index)))
+                && !domain.exits.contains_key(&(pid, None)))
+            .then_some((pid, index))
+        })
+    }
     pub fn thread_id(&self, index: usize) -> Option<u32> {
         self.domain
             .lock()

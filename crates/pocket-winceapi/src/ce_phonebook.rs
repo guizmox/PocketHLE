@@ -6,12 +6,15 @@ use pocket_kernel::{registry::RegistryValue, DispatchOutcome, KernelError};
 const ENTRY_SIZE: u32 = 3472;
 const DIAL_SIZE: u32 = 1464;
 const CONN_SIZE: u32 = 52;
+const NAME_SIZE: u32 = 48;
 const MAX_BYTES: u32 = 65536;
 type Result<T> = std::result::Result<T, u32>;
 
 pub fn register(d: &mut WinCeDispatcher) {
     for (name, handler) in [
         ("RasEnumConnections", enumerate as Handler),
+        ("RasEnumEntries", enumerate_entries),
+        ("RasEnumEntriesW", enumerate_entries),
         ("RasGetEntryProperties", get),
         ("RasSetEntryProperties", set),
         ("RasSetEntryDialParams", set_dial),
@@ -467,4 +470,65 @@ fn set_dial(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, Kerne
         );
         Ok(())
     })())
+}
+
+fn enumerate_entries(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelError> {
+    let (reserved, phonebook, output, size, count) = (
+        ctx.arg_u32(0)?,
+        ctx.arg_u32(1)?,
+        ctx.arg_u32(2)?,
+        ctx.arg_u32(3)?,
+        ctx.arg_u32(4)?,
+    );
+    if reserved != 0 || phonebook != 0 {
+        return finish(Err(87));
+    }
+    if !crate::guest_memory::access(ctx, size, 4, Prot::READ | Prot::WRITE)?
+        || !crate::guest_memory::access(ctx, count, 4, Prot::WRITE)?
+    {
+        return finish(Err(610));
+    }
+    let capacity = ctx.cpu.read_u32_le(size)?;
+    if output != 0 {
+        if !crate::guest_memory::access(ctx, output, 4, Prot::READ)? {
+            return finish(Err(610));
+        }
+        if ctx.cpu.read_u32_le(output)? != NAME_SIZE {
+            return finish(Err(632));
+        }
+    }
+    let names = ctx.kernel.registry.subkeys("HKCU\\Comm\\RasBook");
+    let Some(needed) = u32::try_from(names.len())
+        .ok()
+        .and_then(|n| n.checked_mul(NAME_SIZE))
+        .filter(|n| *n <= MAX_BYTES)
+    else {
+        return finish(Err(8));
+    };
+    let mut data = vec![0; needed as usize];
+    for (record, name) in data.chunks_exact_mut(NAME_SIZE as usize).zip(&names) {
+        if key(name).is_err() || name.encode_utf16().count() > 20 {
+            return finish(Err(621));
+        }
+        record[..4].copy_from_slice(&NAME_SIZE.to_le_bytes());
+        for (index, unit) in name.encode_utf16().enumerate() {
+            record[4 + 2 * index..6 + 2 * index].copy_from_slice(&unit.to_le_bytes());
+        }
+    }
+    if needed != 0
+        && capacity >= needed
+        && !crate::guest_memory::access(ctx, output, needed, Prot::WRITE)?
+    {
+        return finish(Err(610));
+    }
+    ctx.cpu.write_mem(size, &needed.to_le_bytes())?;
+    ctx.cpu
+        .write_mem(count, &(names.len() as u32).to_le_bytes())?;
+    if capacity < needed {
+        return finish(Err(603));
+    }
+    if needed != 0 {
+        ctx.cpu.write_mem(output, &data)?;
+    }
+    finish(Ok(()))
 }

@@ -144,6 +144,7 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
             d.register_handler("mfcce300.dll", &alias, handler);
         }
     }
+    arrays::register(d);
     gdi::register(d);
     file::register(d);
     mirror_file::register(d);

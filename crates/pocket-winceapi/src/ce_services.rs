@@ -5,6 +5,7 @@ use crate::{CallCtx, WinCeDispatcher};
 use pocket_cpu::Prot;
 use pocket_kernel::{DispatchOutcome, KernelError};
 pub fn register(d: &mut WinCeDispatcher) {
+    d.register_handler("coredll.dll", "lineInitialize", line_initialize);
     d.register_handler("coredll.dll", "RegisterService", register_service);
     d.register_handler("coredll.dll", "GetServiceHandle", get);
     d.register_handler("coredll.dll", "DeregisterService", deregister);
@@ -157,4 +158,19 @@ fn deregister(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // No service instance can have been obtained in this device model.
     // Never close an unrelated VFS/device handle or stop a host OS service.
     failed(ctx, 6, 0)
+}
+
+fn line_initialize(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let application = ctx.arg_u32(0)?;
+    let devices = ctx.arg_u32(4)?;
+    if application == 0
+        || devices == 0
+        || !crate::guest_memory::access(ctx, application, 4, Prot::WRITE)?
+        || !crate::guest_memory::access(ctx, devices, 4, Prot::WRITE)?
+    {
+        return Ok(DispatchOutcome::ReturnedR0(0x8000_0035)); // LINEERR_INVALPOINTER
+    }
+    // PegTerm must see the missing telephony provider as an actual TAPI
+    // error, never a successful initialization with uninitialized outputs.
+    Ok(DispatchOutcome::ReturnedR0(0x8000_0043)) // LINEERR_NODRIVER
 }

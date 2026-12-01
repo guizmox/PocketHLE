@@ -1,8 +1,9 @@
 //! Process-owned icon pixels and image lists. No guest pointers survive decoding.
 use crate::gdi::{Bitmap, Surface};
+use std::borrow::Cow;
 
 pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -11,6 +12,39 @@ pub struct Image {
     pub invert: Vec<bool>,
 }
 impl Image {
+    pub fn valid(&self) -> bool {
+        let count = u64::from(self.width) * u64::from(self.height);
+        count != 0
+            && count <= MAX_IMAGE_PIXELS
+            && self.pixels.len() as u64 == count
+            && self.alpha.len() as u64 == count
+            && self.invert.len() as u64 == count
+    }
+    /// Straight-alpha overlay over a composed desktop, including monochrome XOR masks.
+    pub fn pixel_over_rgba(&self, index: usize, mut background: [u8; 4]) -> [u8; 4] {
+        if self.invert[index] {
+            for channel in &mut background[..3] {
+                *channel ^= 255;
+            }
+            return background;
+        }
+        let alpha = u32::from(self.alpha[index]);
+        if alpha == 0 {
+            return background;
+        }
+        let source = crate::framebuffer::rgb565_to_rgba8888(self.pixels[index]).to_le_bytes();
+        let bottom = u32::from(background[3]) * (255 - alpha);
+        let total = alpha * 255 + bottom;
+        for channel in 0..3 {
+            background[channel] = ((u32::from(source[channel]) * alpha * 255
+                + u32::from(background[channel]) * bottom
+                + total / 2)
+                / total) as u8;
+        }
+        background[3] = ((total + 127) / 255) as u8;
+        background
+    }
+
     pub fn new(width: u32, height: u32) -> Option<Self> {
         let n = u64::from(width) * u64::from(height);
         if width == 0 || height == 0 || n > MAX_IMAGE_PIXELS {
@@ -65,6 +99,42 @@ impl Image {
         Some(out)
     }
     /// Clip destination before iterating; malicious coordinates cannot cause huge loops.
+    fn overlay(&mut self, overlay: &Self) {
+        for i in 0..self.pixels.len() {
+            if overlay.invert[i] {
+                if self.invert[i] {
+                    self.invert[i] = false;
+                    self.alpha[i] = 0;
+                } else if self.alpha[i] == 0 {
+                    self.invert[i] = true;
+                } else {
+                    self.pixels[i] ^= 0xffff;
+                }
+                continue;
+            }
+            let a = u32::from(overlay.alpha[i]);
+            if a == 0 {
+                continue;
+            }
+            if a == 255 {
+                self.pixels[i] = overlay.pixels[i];
+                self.alpha[i] = 255;
+            } else {
+                let b = u32::from(self.alpha[i]) * (255 - a);
+                let alpha = a * 255 + b;
+                let channel = |shift: u32, mask: u32| {
+                    ((((u32::from(overlay.pixels[i]) >> shift) & mask) * a * 255
+                        + ((u32::from(self.pixels[i]) >> shift) & mask) * b
+                        + alpha / 2)
+                        / alpha)
+                        << shift
+                };
+                self.pixels[i] = (channel(11, 31) | channel(5, 63) | channel(0, 31)) as u16;
+                self.alpha[i] = ((alpha + 127) / 255) as u8;
+            }
+            self.invert[i] = false;
+        }
+    }
     pub fn draw(&self, surface: &mut Surface<'_>, x: i32, y: i32, w: u32, h: u32, clip: [i32; 4]) {
         if w == 0 || h == 0 {
             return;
@@ -119,8 +189,75 @@ pub struct ImageList {
     pub height: u32,
     pub images: Vec<Image>,
     pub background: u32,
+    #[serde(skip)]
+    pub overlays: [Option<usize>; 15],
 }
 impl ImageList {
+    pub fn set_overlay(&mut self, index: i32, slot: u32) -> bool {
+        if !(1..=15).contains(&slot) {
+            return false;
+        }
+        let image = if index == -1 {
+            None
+        } else {
+            let Ok(index) = usize::try_from(index) else {
+                return false;
+            };
+            if index >= self.images.len() {
+                return false;
+            }
+            Some(index)
+        };
+        if self.overlays[(slot - 1) as usize] != image {
+            self.overlays[(slot - 1) as usize] = image;
+            self.revision = self.revision.wrapping_add(1);
+        }
+        true
+    }
+    pub fn image(&self, index: usize, flags: u32) -> Option<Cow<'_, Image>> {
+        let base = self.images.get(index)?;
+        let slot = ((flags & 0xf00) >> 8) as usize;
+        let overlay = slot
+            .checked_sub(1)
+            .and_then(|slot| self.overlays[slot])
+            .and_then(|index| self.images.get(index));
+        if let Some(overlay) = overlay {
+            let mut image = base.clone();
+            image.overlay(overlay);
+            Some(Cow::Owned(image))
+        } else {
+            Some(Cow::Borrowed(base))
+        }
+    }
+    pub fn clear(&mut self) {
+        if !self.images.is_empty() || self.overlays.iter().any(Option::is_some) {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        self.images.clear();
+        self.overlays.fill(None);
+    }
+    pub fn remove(&mut self, index: i32) -> bool {
+        if index == -1 {
+            self.clear();
+            return true;
+        }
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        if index >= self.images.len() {
+            return false;
+        }
+        self.images.remove(index);
+        self.revision = self.revision.wrapping_add(1);
+        for slot in &mut self.overlays {
+            *slot = match *slot {
+                Some(i) if i == index => None,
+                Some(i) if i > index => Some(i - 1),
+                other => other,
+            };
+        }
+        true
+    }
     pub fn new(width: u32, height: u32) -> Option<Self> {
         if width == 0 || height == 0 || width > 4096 || height > 4096 {
             return None;
@@ -131,6 +268,7 @@ impl ImageList {
             images: Vec::new(),
             revision: 0,
             background: 0xffff_ffff,
+            overlays: [None; 15],
         })
     }
     pub fn replace(&mut self, index: i32, image: &Image) -> Option<usize> {
@@ -187,6 +325,17 @@ impl ImageList {
         Some(first)
     }
 }
+/// The drag list owns its copied pixels. No second bitmap or backing-pixel cache.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ImageDrag {
+    pub hotspot: (i32, i32),
+    pub position: (i32, i32),
+    pub window: u32,
+    pub entered: bool,
+    pub visible: bool,
+    pub list_handle: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

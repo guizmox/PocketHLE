@@ -230,6 +230,15 @@ impl State {
     }
     /// The Gizmondo shell's GPRS gate represents access to the host HTTP
     /// transport, not proof that the configured server is reachable.
+    pub fn connected_state(&self) -> u32 {
+        if self.gprs_enabled == Some(false) {
+            0x12 // INTERNET_STATE_DISCONNECTED | DISCONNECTED_BY_USER
+        } else if self.backend.is_none() {
+            2 // INTERNET_STATE_DISCONNECTED
+        } else {
+            1 // INTERNET_STATE_CONNECTED
+        }
+    }
     pub fn gprs_shell_network_available(&self) -> Option<bool> {
         self.gprs_enabled
             .map(|enabled| enabled && self.backend.is_some())

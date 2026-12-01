@@ -70,6 +70,7 @@ pub mod gx;
 pub mod hss;
 mod htcsensor;
 mod imgdecmp;
+mod iphlpapi;
 mod legacy_services;
 #[cfg(feature = "video-static")]
 pub mod media_static;
@@ -86,6 +87,7 @@ pub mod ordinals;
 pub mod recording_encoder;
 mod scroll;
 mod sdl;
+mod security;
 mod serial;
 mod shell;
 mod shell_keyboard;
@@ -325,6 +327,8 @@ impl WinCeDispatcher {
         ce_shortcut::register(&mut d);
         ce_fonts::register(&mut d);
         ce_crypto::register(&mut d);
+        security::register(&mut d);
+        iphlpapi::register(&mut d);
         ce_database::register(&mut d);
         ce_notify::register(&mut d);
         guest_callbacks::register(&mut d);

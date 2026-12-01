@@ -10,6 +10,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", "AddFontResourceW", add);
     d.register_handler("coredll.dll", "RemoveFontResourceW", remove);
     d.register_handler("coredll.dll", "EnumFontFamiliesW", enumerate);
+    d.register_handler("coredll.dll", "EnumFontsW", enumerate);
 }
 
 #[cfg(test)]

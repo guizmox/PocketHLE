@@ -1,5 +1,6 @@
 //! CEDB contacts and typed volumes share the guest API boundary.
 mod generic;
+mod oid;
 use crate::{CallCtx, Handler, WinCeDispatcher};
 use pocket_cpu::Prot;
 use pocket_kernel::{cedb::Cursor, DispatchOutcome, KernelError};
@@ -13,6 +14,7 @@ type Outcome = Result<DispatchOutcome, KernelError>;
 
 pub fn register(d: &mut WinCeDispatcher) {
     generic::register(d);
+    d.register_handler("coredll.dll", "CeOidGetInfo", oid::info);
     for (name, handler) in [
         ("CeOpenDatabaseEx2", open as Handler),
         ("CeSetDatabaseInfoEx2", set_info),

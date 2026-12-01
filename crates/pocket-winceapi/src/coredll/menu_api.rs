@@ -400,6 +400,8 @@ fn make_item(ctx: &mut CallCtx<'_>, flags: u32, id: u32, p: u32) -> Result<MenuI
         } else {
             Vec::new()
         },
+        data: if flags & 0x100 != 0 { p } else { 0 },
+        bitmap: if flags & 4 != 0 { p } else { 0 },
         ..Default::default()
     })
 }
@@ -553,4 +555,42 @@ mod tests {
         assert_eq!(items[2].item.kind & 0x800, 0);
         assert_eq!(items[2].item.id, 123);
     }
+}
+
+pub(super) fn radio(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let (menu, first, last, check, flags) = (
+        ctx.arg_u32(0)?,
+        ctx.arg_u32(1)?,
+        ctx.arg_u32(2)?,
+        ctx.arg_u32(3)?,
+        ctx.arg_u32(4)?,
+    );
+    if flags & !0x400 != 0 || first > last || check < first || check > last {
+        return ret(0);
+    }
+    let by_position = flags & 0x400 != 0;
+    let Some((menu, selected)) = find(ctx.kernel, menu, check, by_position, 0) else {
+        return ret(0);
+    };
+    let items = ctx.kernel.menu_items.get_mut(&menu).unwrap();
+    if by_position && last as usize >= items.len() {
+        return ret(0);
+    }
+    let states = ctx.kernel.menus.entry(menu).or_default();
+    for (index, item) in items.iter_mut().enumerate() {
+        let value = if by_position { index as u32 } else { item.id };
+        if (first..=last).contains(&value) {
+            let state = states.entry(item.id).or_default();
+            *state = (*state & !8) | if index == selected { 8 } else { 0 };
+            if index == selected {
+                item.kind |= 0x200;
+            }
+        }
+    }
+    changed(ctx.kernel, menu);
+    ret(1)
+}
+
+fn changed(k: &mut KernelState, _menu: u32) {
+    k.framebuffer.mark_dirty();
 }

@@ -42,6 +42,8 @@ pub struct WindowAux {
     pub carets: crate::caret::Carets,
     #[serde(skip)]
     pub classic: crate::windowing::ClassicWindows,
+    #[serde(skip)]
+    pub dialog_units: BTreeMap<u32, [i32; 2]>,
     pub properties: BTreeMap<u32, BTreeMap<PropertyName, u32>>,
     pub batches: BTreeMap<u32, WindowBatch>,
     pub frames: Vec<DeferFrame>,
@@ -84,6 +86,7 @@ impl WindowAux {
     pub fn discard_window(&mut self, heap: &mut Heap, hwnd: u32) {
         self.carets.threads.retain(|_, c| c.hwnd != hwnd);
         self.properties.remove(&hwnd);
+        self.dialog_units.remove(&hwnd);
         self.batches.retain(|handle, batch| {
             if batch.parent == Some(hwnd)
                 || batch

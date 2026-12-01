@@ -432,6 +432,8 @@ pub struct GdiState {
     pub scroll_erases: HashMap<u32, Vec<[i32; 4]>>,
     pub icons: HashMap<u32, crate::imaging::Image>,
     pub image_lists: HashMap<u32, crate::imaging::ImageList>,
+    #[serde(skip)]
+    pub image_drag: Option<crate::imaging::ImageDrag>,
     pub system_brushes: HashMap<i32, u32>,
     pub dialog_bitmaps: HashMap<(u32, u32), u32>,
     pub owner_draw_frames: Vec<OwnerDrawFrame>,
@@ -470,6 +472,9 @@ pub struct GdiSnapshot(GdiState);
 #[path = "gdi_snapshot_fonts.rs"]
 mod snapshot_fonts;
 pub use snapshot_fonts::FontSources;
+#[path = "gdi_snapshot_images.rs"]
+mod snapshot_images;
+pub use snapshot_images::ImageState;
 
 #[path = "gdi_snapshot_v1.rs"]
 mod snapshot_v1;
@@ -523,6 +528,7 @@ impl GdiSnapshot {
         // In-memory checkpoints also restart host clocks, without serializing
         // first. An unfinished paint must not retain its old pacing anchor.
         self.0.paint_presentations.clear();
+        snapshot_images::validate_images(&self.0)?;
         if self
             .0
             .pending_bitmap_deletes
@@ -607,13 +613,25 @@ impl GdiState {
     }
 }
 impl GdiState {
-    pub(crate) fn capture_checkpoint(&self) -> Result<(GdiSnapshot, FontSources), String> {
-        Ok((GdiSnapshot(self.clone()), FontSources::capture(self)?))
+    pub(crate) fn capture_checkpoint(
+        &self,
+    ) -> Result<(GdiSnapshot, FontSources, ImageState), String> {
+        let fonts = FontSources::capture(self)?;
+        let images = ImageState::capture(self)?;
+        Ok((GdiSnapshot(self.clone()), fonts, images))
     }
 
     /// A standalone GDI archive cannot carry loaded font sources. Kernel
     /// checkpoints use capture_checkpoint and the independent font-source record.
     pub fn capture_snapshot(&self) -> Result<GdiSnapshot, String> {
+        if self.image_drag.is_some()
+            || self
+                .image_lists
+                .values()
+                .any(|list| list.overlays.iter().any(Option::is_some))
+        {
+            return Err("GDI image extensions require a kernel checkpoint".into());
+        }
         if !self.installed_fonts.is_empty()
             || self
                 .objects
@@ -622,7 +640,7 @@ impl GdiState {
         {
             return Err("snapshot contains installed host font resources".into());
         }
-        Ok(GdiSnapshot(self.clone()))
+        self.capture_checkpoint().map(|(snapshot, _, _)| snapshot)
     }
 
     pub fn new() -> Self {
@@ -644,6 +662,7 @@ impl GdiState {
             scroll_erases: HashMap::new(),
             icons: HashMap::new(),
             image_lists: HashMap::new(),
+            image_drag: None,
             system_brushes: HashMap::new(),
             dialog_bitmaps: HashMap::new(),
             owner_draw_frames: Vec::new(),
@@ -771,6 +790,8 @@ impl GdiState {
                 && !is_stock_handle(h)
                 && !self.objects.contains_key(&h)
                 && !self.icons.contains_key(&h)
+                && !self.image_lists.contains_key(&h)
+                && !self.regions.contains_key(&h)
             {
                 return h;
             }
@@ -1782,6 +1803,17 @@ pub mod rop3 {
                 }
                 out
             }
+        }
+    }
+}
+
+impl GdiState {
+    pub fn end_image_drag(&mut self) -> bool {
+        if let Some(drag) = self.image_drag.take() {
+            self.image_lists.remove(&drag.list_handle);
+            drag.visible
+        } else {
+            false
         }
     }
 }

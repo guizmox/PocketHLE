@@ -27,6 +27,9 @@ mod shell_execute;
 #[cfg(test)]
 mod advanced_controls_tests;
 mod caret;
+#[cfg(test)]
+mod ce_completion_tests;
+mod ce_queries;
 #[path = "coredll/choice_controls.rs"]
 mod choice_controls;
 mod classic_gdi;
@@ -41,6 +44,7 @@ mod control_color;
 mod coordinates;
 #[path = "dialog_children.rs"]
 mod dialog_children;
+mod dialog_units;
 #[path = "coredll/doc_list.rs"]
 mod doc_list;
 mod edit_messages;
@@ -69,6 +73,7 @@ mod progress;
 mod recovery_tests;
 #[path = "coredll/registry_enumeration.rs"]
 mod registry_enumeration;
+mod secure_crt;
 pub(crate) mod send_timeout;
 mod shell_registration;
 pub(crate) mod status_control;
@@ -150,6 +155,7 @@ pub(crate) mod console;
 mod control_panel;
 #[cfg(test)]
 mod graphics_tests;
+mod image_drag;
 pub(crate) mod images;
 mod message_queue;
 mod paint_presentation;
@@ -337,6 +343,9 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "_itoa", itoa_handler);
     d.register_handler(dll, "_ltoa", itoa_handler);
     d.register_handler(dll, "_itow", itow_handler);
+    d.register_handler(dll, "_ltow", itow_handler);
+    d.register_handler(dll, "_ultow", crate::crt_integer::format::<true, false>);
+    d.register_handler(dll, "_ultoa", crate::crt_integer::format::<false, false>);
     d.register_handler(dll, "_isctype", isctype);
     d.register_handler(dll, "strchr", strchr);
     d.register_handler(dll, "strrchr", strrchr);
@@ -405,6 +414,9 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "wcstombs", wcstombs);
     d.register_handler(dll, "mbstowcs", mbstowcs);
     strsafe::register(d, dll);
+    secure_crt::register(d, dll);
+    ce_queries::register(d, dll);
+    dialog_units::register(d, dll);
     shell_registration::register(d);
     format_message::register(d);
     window_aux::register(d, dll);
@@ -476,9 +488,11 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "RemoveDirectoryW", remove_directory_w);
     d.register_handler(dll, "CopyFileW", copy_file_w);
     d.register_handler(dll, "MoveFileW", move_file_w);
+    d.register_handler(dll, "DeleteAndRenameFile", delete_and_rename_file);
     d.register_handler(dll, "SetEndOfFile", set_end_of_file);
     d.register_constant(dll, "GetFileInformationByHandle", 0, zero_returning);
     d.register_handler(dll, "OpenProcess", open_process);
+    d.register_handler(dll, "OpenThread", open_thread);
     d.register_handler(dll, "GetExitCodeProcess", get_exit_code_process);
 
     // ---- C-runtime style file I/O on top of the same VFS ----
@@ -629,6 +643,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     );
     d.register_handler(dll, "OutputDebugStringW", output_debug_string_w);
     d.register_handler(dll, "GetVersionExW", get_version_ex_w);
+    d.register_handler(dll, "GetVersionEx", get_version_ex_w);
     d.register_handler(dll, "GetVersionExA", get_version_ex_w);
     d.register_handler(dll, "DestroyWindow", destroy_window);
     d.register_handler(dll, "FindWindowW", find_window_w);
@@ -665,6 +680,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "SetWindowTextW", set_window_text_w);
     d.register_handler(dll, "SetWindowTextA", set_window_text_a);
     d.register_handler(dll, "GetWindowTextW", get_window_text_w);
+    d.register_handler(dll, "GetWindowTextWDirect", get_window_text_w);
     d.register_handler(dll, "GetWindowTextA", get_window_text_w);
     d.register_handler(dll, "GetWindowTextLengthW", get_window_text_length_w);
     d.register_handler(dll, "GetWindowTextLengthA", get_window_text_length_w);
@@ -895,6 +911,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     // `SDL_SetVideoMode` fails with "No video mode large enough".
     d.register_handler(dll, "GetSystemDefaultUILanguage", en_us_lang_id);
     d.register_handler(dll, "GetUserDefaultLCID", en_us_lang_id);
+    d.register_handler(dll, "GetSystemDefaultLCID", en_us_lang_id);
     d.register_constant(dll, "SetROP2", 1, one_returning);
     d.register_constant(dll, "SetStretchBltMode", 1, one_returning);
     d.register_constant(dll, "GdiSetBatchLimit", 1, one_returning);
@@ -934,6 +951,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "GetMenuItemCount", get_menu_item_count);
     d.register_handler(dll, "GetMenuItemID", get_menu_item_id);
     d.register_handler(dll, "GetMenuState", get_menu_state);
+    d.register_handler(dll, "CheckMenuRadioItem", menu_api::radio);
     d.register_handler(dll, "CheckMenuItem", check_menu_item);
     d.register_handler(dll, "EnableMenuItem", enable_menu_item);
     d.register_handler(dll, "AppendMenuW", append_menu);
@@ -7410,65 +7428,11 @@ mod colors_time_tests {
 /// macros that call straight into this, so returning 0 unconditionally
 /// broke every parser the guest CRT has.
 fn itow_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let value = ctx.arg_u32(0)? as i32;
-    let dst = ctx.arg_u32(1)?;
-    let radix = ctx.arg_u32(2)?;
-    if dst == 0 || !(2..=36).contains(&radix) {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    let negative = value < 0 && radix == 10;
-    let mut magnitude = if negative {
-        (value as i64).unsigned_abs()
-    } else {
-        value as u32 as u64
-    };
-    let alphabet = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let mut digits = Vec::new();
-    loop {
-        digits.push(alphabet[(magnitude % radix as u64) as usize] as u16);
-        magnitude /= radix as u64;
-        if magnitude == 0 {
-            break;
-        }
-    }
-    if negative {
-        digits.push(b'-' as u16);
-    }
-    digits.reverse();
-    digits.push(0);
-    ctx.cpu.write_mem(dst, &wide_to_bytes(&digits))?;
-    Ok(DispatchOutcome::ReturnedR0(dst))
+    crate::crt_integer::format::<true, true>(ctx)
 }
 
 fn itoa_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let value = ctx.arg_u32(0)? as i32;
-    let dst = ctx.arg_u32(1)?;
-    let radix = ctx.arg_u32(2)?;
-    if dst == 0 || !(2..=36).contains(&radix) {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    let negative = value < 0 && radix == 10;
-    let mut magnitude = if value < 0 && radix == 10 {
-        (value as i64).unsigned_abs()
-    } else {
-        value as u32 as u64
-    };
-    let alphabet = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let mut digits = Vec::new();
-    loop {
-        digits.push(alphabet[(magnitude % radix as u64) as usize]);
-        magnitude /= radix as u64;
-        if magnitude == 0 {
-            break;
-        }
-    }
-    if negative {
-        digits.push(b'-');
-    }
-    digits.reverse();
-    digits.push(0);
-    ctx.cpu.write_mem(dst, &digits)?;
-    Ok(DispatchOutcome::ReturnedR0(dst))
+    crate::crt_integer::format::<false, true>(ctx)
 }
 
 fn isctype(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -9499,7 +9463,7 @@ fn swprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(wide.len() as u32 - 1))
 }
 
-fn wide_to_bytes(s: &[u16]) -> Vec<u8> {
+pub(crate) fn wide_to_bytes(s: &[u16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len() * 2);
     for c in s {
         out.extend_from_slice(&c.to_le_bytes());
@@ -13342,6 +13306,16 @@ fn list_view_message(
                 .list_text(index as usize, field(8))
                 .to_owned();
             let mask = if text_only { 1 } else { field(0) };
+            if !text_only && mask & 8 != 0 {
+                let state = ctx
+                    .kernel
+                    .controls
+                    .get(hwnd)
+                    .unwrap()
+                    .list_item_state(index as usize)
+                    & field(16);
+                ctx.cpu.write_mem(lp + 12, &state.to_le_bytes())?;
+            }
             let mut written = 0;
             if mask & 1 != 0 && field(20) != 0 && field(24) > 0 {
                 let capacity = field(24).min(0x10000) as usize;
@@ -13372,17 +13346,7 @@ fn list_view_message(
             if mask & 4 != 0 {
                 ctx.cpu.write_mem(lp + 32, &param.to_le_bytes())?;
             }
-            if mask & 8 != 0 {
-                let state = if ctx.kernel.controls.get(hwnd).unwrap().list_selected
-                    == Some(index as usize)
-                {
-                    3
-                } else {
-                    0
-                };
-                ctx.cpu
-                    .write_mem(lp + 12, &(state & field(16)).to_le_bytes())?;
-            }
+
             if text_only {
                 written
             } else {
@@ -13445,7 +13409,12 @@ fn list_view_message(
                 control
                     .list_images
                     .insert(index, if mask & 2 != 0 { field(28) as i32 } else { -1 });
+                control.list_states.resize(control.list_items.len(), 0);
+                control.list_states.insert(index, 0);
                 control.list_items.insert(index, (text, field(32)));
+                if mask & 8 != 0 {
+                    control.set_list_item_state(index, field(12), field(16));
+                }
                 index as u32
             } else if subitem != 0 {
                 u32::from(mask & 1 != 0 && control.set_list_text(index, subitem, text))
@@ -13460,6 +13429,9 @@ fn list_view_message(
                     control.list_images.resize(control.list_items.len(), -1);
                     control.list_images[index] = field(28) as i32;
                 }
+                if mask & 8 != 0 {
+                    control.set_list_item_state(index, field(12), field(16));
+                }
                 1
             } else {
                 0
@@ -13469,6 +13441,9 @@ fn list_view_message(
             let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
             if (wp as usize) < c.list_items.len() {
                 c.list_items.remove(wp as usize);
+                if (wp as usize) < c.list_states.len() {
+                    c.list_states.remove(wp as usize);
+                }
                 if (wp as usize) < c.list_subitems.len() {
                     c.list_subitems.remove(wp as usize);
                 }
@@ -13489,6 +13464,7 @@ fn list_view_message(
             c.list_items.clear();
             c.list_subitems.clear();
             c.list_images.clear();
+            c.list_states.clear();
             c.list_positions.clear();
             c.list_scroll_y = 0;
             c.list_selected = None;
@@ -13524,28 +13500,29 @@ fn list_view_message(
             let state = ctx.cpu.read_u32_le(lp + 12)?;
             let mask = ctx.cpu.read_u32_le(lp + 16)?;
             let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            if wp != u32::MAX && wp as usize >= c.list_items.len() {
-                return Ok(0);
-            }
-            if mask & 2 != 0 {
-                if state & 2 != 0 {
-                    c.list_selected = if wp == u32::MAX {
+            if wp == u32::MAX {
+                for index in 0..c.list_items.len() {
+                    c.set_list_item_state(index, state, mask & !3);
+                }
+                if mask & 2 != 0 {
+                    c.list_selected = if state & 2 != 0 {
                         (!c.list_items.is_empty()).then_some(0)
                     } else {
-                        Some(wp as usize)
+                        None
                     };
-                } else if wp == u32::MAX || c.list_selected == Some(wp as usize) {
-                    c.list_selected = None;
                 }
+                1
+            } else {
+                u32::from(c.set_list_item_state(wp as usize, state, mask))
             }
-            1
         }
         0x102c => {
-            if ctx.kernel.controls.get(hwnd).unwrap().list_selected == Some(wp as usize) {
-                3 & lp
-            } else {
-                0
-            }
+            ctx.kernel
+                .controls
+                .get(hwnd)
+                .unwrap()
+                .list_item_state(wp as usize)
+                & lp
         }
         0x1032 => u32::from(
             ctx.kernel
@@ -16074,8 +16051,27 @@ fn next_message(ctx: &mut CallCtx<'_>) -> (u32, u32, u32, u32) {
 
 /// Keyboard input follows focus. Unclaimed pointer input belongs to the
 /// native child under the pointer, in that child's client coordinates.
+fn pointer_window_at(kernel: &KernelState, x: i32, y: i32) -> Option<u32> {
+    let window = classic_window::window_at(kernel, x, y);
+    let control = kernel.controls.hit_test(x, y);
+    // A desktop's full-screen list view is behind every ordinary window,
+    // including the taskbar. Its child hit test alone cannot express that
+    // top-level z-order. Other control/dialog routing keeps its existing path.
+    if let (Some(window), Some(control)) = (window, control) {
+        if !kernel.is_desktop_window(window)
+            && kernel.window_rects.keys().any(|desktop| {
+                kernel.is_desktop_window(*desktop)
+                    && focus_belongs_to_window(kernel, control, *desktop)
+            })
+        {
+            return Some(window);
+        }
+    }
+    control.or(window)
+}
+
 fn native_control_at(kernel: &KernelState, x: i32, y: i32) -> Option<u32> {
-    let hwnd = kernel.controls.hit_test(x, y)?;
+    let hwnd = pointer_window_at(kernel, x, y)?;
     if !crate::window_enable::input_enabled(kernel, hwnd) {
         return None;
     }
@@ -16129,7 +16125,7 @@ fn addressed_input_for_thread(
     }
     let active = active_window(kernel);
     if let Some(hwnd) = native_control_at(kernel, x, y).or_else(|| trackbar::at(kernel, x, y)) {
-        let (ox, oy, _, _) = kernel.controls.screen_rect(hwnd)?;
+        let (ox, oy) = coordinates::origin(kernel, hwnd)?;
         let local = (((y - oy) as u32 & 0xffff) << 16) | ((x - ox) as u32 & 0xffff);
         return Some((hwnd, message, wp, local));
     }
@@ -16458,11 +16454,32 @@ fn take_posted_message(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u32)> {
 }
 
 fn input_window_thread(kernel: &KernelState) -> usize {
-    kernel
-        .window_threads
-        .get(&input_window(kernel))
-        .copied()
-        .unwrap_or(0)
+    let focus = input_window(kernel);
+    let focused_thread = window_thread(kernel, focus);
+    if let Some(menu) = kernel.gdi.shell_menus.tracking.as_ref() {
+        return menu.thread;
+    }
+    let target = match kernel.pending_input.front() {
+        Some(
+            InputEvent::PointerDown { x, y }
+            | InputEvent::PointerUp { x, y }
+            | InputEvent::PointerMove { x, y }
+            | InputEvent::MouseMessage { x, y, .. },
+        ) => {
+            // Explorer's taskbar pumps on another GUI thread while its main
+            // thread waits. Route by the pointer recipient before dequeuing:
+            // waiting for focus first leaves the click permanently unclaimed.
+            kernel
+                .controls
+                .pointer_capture
+                .get(&focused_thread)
+                .copied()
+                .or_else(|| pointer_window_at(kernel, i32::from(*x), i32::from(*y)))
+                .unwrap_or(focus)
+        }
+        _ => focus,
+    };
+    window_thread(kernel, target)
 }
 
 fn next_host_input_message(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u32)> {
@@ -20722,6 +20739,16 @@ fn retire_window_system_owners(ctx: &mut CallCtx<'_>, windows: &[u32]) -> Result
         }
     })?;
     for &hwnd in windows {
+        if ctx
+            .kernel
+            .gdi
+            .image_drag
+            .as_ref()
+            .is_some_and(|drag| drag.window == hwnd)
+            && ctx.kernel.gdi.end_image_drag()
+        {
+            ctx.kernel.framebuffer.mark_dirty();
+        }
         ctx.kernel
             .window_aux
             .classic
@@ -26027,6 +26054,10 @@ fn build_dialog_from_template_for(
         .insert(owner_hwnd, (tmpl.style, tmpl.ex_style));
     ctx.kernel.window_visibility.insert(owner_hwnd, modal);
     let (dialog_font, dlu) = dialog_units(ctx, &tmpl);
+    ctx.kernel
+        .window_aux
+        .dialog_units
+        .insert(owner_hwnd, [dlu.base_x, dlu.base_y]);
     let (px, py, pw, ph) = dlu.to_px(tmpl.x as i32, tmpl.y as i32, tmpl.cx as i32, tmpl.cy as i32);
     // Custom modal dialogs may deliberately omit the caption and draw
     // their own buttons. Modal ownership does not add window styles.
@@ -47355,4 +47386,38 @@ fn get_keyboard_layout_list(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
         ctx.cpu.write_mem(out, &0x0409_0409u32.to_le_bytes())?;
     }
     Ok(DispatchOutcome::ReturnedR0(1))
+}
+
+fn delete_and_rename_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    // CE's first argument is the old destination; the second is the new file.
+    let result = vfs_api_path(ctx, 0).and_then(|destination| {
+        vfs_api_path(ctx, 1).and_then(|source| ctx.kernel.vfs.replace_file(&destination, &source))
+    });
+    vfs_api_bool(ctx, result)
+}
+
+fn open_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let _access = ctx.arg_u32(0)?;
+    let inherit = ctx.arg_u32(1)?;
+    let tid = ctx.arg_u32(2)?;
+    if inherit != 0 {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let Some((pid, index)) = ctx.kernel.object_handles.thread_by_id(tid) else {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    // CE6 mstscax opens its own UI thread with SYNCHRONIZE before constructing
+    // the ActiveX object. A pseudo-handle would change identity on a worker.
+    let object = if pid == ctx.kernel.object_handles.process_id() {
+        HandleObject::Thread(index)
+    } else {
+        HandleObject::RemoteThread(pid, index)
+    };
+    let Some(handle) = ctx.kernel.object_handles.duplicate(object) else {
+        set_thread_error(ctx, 8);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    Ok(DispatchOutcome::ReturnedR0(handle))
 }

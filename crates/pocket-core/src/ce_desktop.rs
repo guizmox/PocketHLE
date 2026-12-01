@@ -21,6 +21,8 @@ pub struct Layer {
     /// Logical CE screen coordinates: x, y, width, height.
     pub bounds: (i32, i32, i32, i32),
     pub kind: LayerKind,
+    /// Independent transparent pixels; None selects the process's opaque frame.
+    pub image: Option<Arc<crate::kernel::imaging::Image>>,
 }
 
 #[derive(Debug, Clone)]
@@ -38,7 +40,7 @@ pub struct ProcessFrame {
 impl ProcessFrame {
     pub fn capture(state: &mut KernelState) -> Result<Self, String> {
         let logical = [state.framebuffer.width, state.framebuffer.height];
-        let frame = state.presentation_framebuffer()?;
+        let frame = state.window_presentation_framebuffer()?;
         let image = frame.presentation_size();
         let mut rgba = Vec::new();
         frame.snapshot_presentation_rgba8888_into(&mut rgba);
@@ -98,6 +100,7 @@ impl ProcessFrame {
                 id: u64::from(hwnd),
                 bounds,
                 kind,
+                image: None,
             });
         }
         for hwnd in state.controls.panel_handles() {
@@ -106,6 +109,7 @@ impl ProcessFrame {
                     id: u64::from(hwnd),
                     bounds: (p.x, p.y, p.w, p.h),
                     kind: LayerKind::Window,
+                    image: None,
                 });
             }
         }
@@ -118,6 +122,7 @@ impl ProcessFrame {
                 id: (1 << 32) | u64::from(menu),
                 bounds,
                 kind: LayerKind::Overlay,
+                image: None,
             });
         }
         if let Some(hwnd) = state.window_aux.classic.system_menu {
@@ -127,14 +132,32 @@ impl ProcessFrame {
                     id: 2 << 32,
                     bounds: (r[0], r[1], r[2] - r[0], r[3] - r[1]),
                     kind: LayerKind::Overlay,
+                    image: None,
                 });
             }
+        }
+        if let Some(bounds) = state.image_drag_rect() {
+            let pixels = state
+                .gdi
+                .image_drag
+                .as_ref()
+                .and_then(|drag| state.gdi.image_lists.get(&drag.list_handle))
+                .and_then(|list| list.images.first())
+                .cloned()
+                .map(Arc::new);
+            layers.push(Layer {
+                id: 5 << 32,
+                bounds,
+                kind: LayerKind::Overlay,
+                image: pixels,
+            });
         }
         if let Some(m) = &state.modal {
             layers.push(Layer {
                 id: 3 << 32,
                 bounds: (m.x, m.y, m.w, m.h),
                 kind: LayerKind::Overlay,
+                image: None,
             });
         }
         if state.shell_keyboard.visible {
@@ -144,6 +167,7 @@ impl ProcessFrame {
                     .shell_keyboard
                     .display_bounds(logical[0] as i32, logical[1] as i32),
                 kind: LayerKind::Overlay,
+                image: None,
             });
         }
         let console_owner = if let Some(device) = state.vfs.console_device() {
@@ -165,6 +189,7 @@ impl ProcessFrame {
                 id: 0,
                 bounds: (0, 0, logical[0] as i32, logical[1] as i32),
                 kind: LayerKind::Window,
+                image: None,
             });
         }
         let text_input = state.accepts_text_input();
@@ -217,6 +242,14 @@ impl Desktop {
     pub fn publish(&mut self, pid: u32, frame: ProcessFrame) -> Result<(), String> {
         if !self.frames.contains_key(&pid) && self.frames.len() >= 128 {
             return Err("Too many CE process displays".into());
+        }
+        if frame
+            .layers
+            .iter()
+            .filter_map(|layer| layer.image.as_ref())
+            .any(|image| !image.valid())
+        {
+            return Err("invalid CE overlay image".into());
         }
         if frame.logical.contains(&0)
             || frame.image.contains(&0)
@@ -463,15 +496,37 @@ impl Desktop {
             if left >= right || top >= bottom {
                 continue;
             }
+            if let Some(overlay) = &layer.image {
+                for row in top..bottom {
+                    let sy = sample(
+                        i64::try_from(row).unwrap() - i64::from(y) * i64::from(scale),
+                        overlay.height,
+                        h as u64 * u64::from(scale),
+                    );
+                    for column in left..right {
+                        let sx = sample(
+                            i64::try_from(column).unwrap() - i64::from(x) * i64::from(scale),
+                            overlay.width,
+                            w as u64 * u64::from(scale),
+                        );
+                        let offset = (row * image[0] as usize + column) * 4;
+                        let background = rgba[offset..offset + 4].try_into().unwrap();
+                        rgba[offset..offset + 4].copy_from_slice(
+                            &overlay.pixel_over_rgba(sy * overlay.width as usize + sx, background),
+                        );
+                    }
+                }
+                continue;
+            }
             for row in top..bottom {
                 let dst = (row * image[0] as usize + left) * 4;
                 if frame.image == image {
                     rgba[dst..dst + (right - left) * 4]
                         .copy_from_slice(&frame.rgba[dst..dst + (right - left) * 4]);
                 } else {
-                    let sy = row * frame.image[1] as usize / image[1] as usize;
+                    let sy = sample(row as i64, frame.image[1], u64::from(image[1]));
                     for column in left..right {
-                        let sx = column * frame.image[0] as usize / image[0] as usize;
+                        let sx = sample(column as i64, frame.image[0], u64::from(image[0]));
                         let src = (sy * frame.image[0] as usize + sx) * 4;
                         let target = dst + (column - left) * 4;
                         rgba[target..target + 4].copy_from_slice(&frame.rgba[src..src + 4]);
@@ -497,6 +552,10 @@ impl Desktop {
     }
 }
 
+/// Clip coordinates before sampling; u128 also prevents 32-bit host overflow.
+fn sample(offset: i64, pixels: u32, extent: u64) -> usize {
+    (offset as u128 * u128::from(pixels) / u128::from(extent)) as usize
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,7 +567,12 @@ mod tests {
             rgba: vec![color; 8 * 6 * 4].into(),
             layers: layers
                 .iter()
-                .map(|&(id, bounds, kind)| Layer { id, bounds, kind })
+                .map(|&(id, bounds, kind)| Layer {
+                    id,
+                    bounds,
+                    kind,
+                    image: None,
+                })
                 .collect(),
             text_input: false,
             console_owner: None,
@@ -673,5 +737,49 @@ mod tests {
         desktop.remove(3, 2);
         assert_eq!(desktop.focused_process(), 2);
         assert_eq!(desktop.compose().unwrap().unwrap().rgba, before.rgba);
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    fn frame(color: u8, id: u64, bounds: (i32, i32, i32, i32), kind: LayerKind) -> ProcessFrame {
+        let rgba: Vec<_> = (0..48).flat_map(|_| [color, color, color, 255]).collect();
+        ProcessFrame {
+            logical: [8, 6],
+            image: [8, 6],
+            rgba: rgba.into(),
+            layers: vec![Layer {
+                id,
+                bounds,
+                kind,
+                image: None,
+            }],
+            text_input: false,
+            console_owner: None,
+            stats: Default::default(),
+        }
+    }
+    #[test]
+    fn transparent_drag_blends_with_other_process_pixels_instead_of_its_own_background() {
+        let mut desktop = Desktop::default();
+        let mut source = frame(10, 1, (0, 0, 8, 6), LayerKind::Desktop);
+        let mut image = crate::kernel::imaging::Image::new(2, 1).unwrap();
+        image.pixels.fill(0x07e0);
+        image.alpha[1] = 0;
+        source.layers.push(Layer {
+            id: 5 << 32,
+            bounds: (3, 2, 2, 1),
+            kind: LayerKind::Overlay,
+            image: Some(Arc::new(image)),
+        });
+        desktop.publish(1, source).unwrap();
+        desktop
+            .publish(2, frame(200, 2, (2, 1, 4, 4), LayerKind::Window))
+            .unwrap();
+        let frame = desktop.compose().unwrap().unwrap();
+        let at = |x: usize, y: usize| (y * 8 + x) * 4;
+        assert_eq!(&frame.rgba[at(3, 2)..at(3, 2) + 4], &[0, 255, 0, 255]);
+        assert_eq!(&frame.rgba[at(4, 2)..at(4, 2) + 4], &[200, 200, 200, 255]);
     }
 }

@@ -107,6 +107,7 @@ fn refresh(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<bool, KernelError> {
         .get_mut(hwnd)
         .ok_or_else(|| KernelError::Dispatch("Document list lost its HWND".into()))?;
     control.list_items = entries.into_iter().map(|name| (name, 0)).collect();
+    control.list_states.clear();
     control.list_selected = selected.and_then(|path| {
         paths
             .iter()

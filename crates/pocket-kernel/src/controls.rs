@@ -438,6 +438,8 @@ pub struct ChildWindow {
     pub indeterminate: bool,
     pub list_items: Vec<(String, u32)>,
     pub list_images: Vec<i32>,
+    #[serde(skip)]
+    pub list_states: Vec<u32>,
     pub list_image_lists: [u32; 3],
     pub list_image_sizes: [(u32, u32); 3],
     /// Cached selected-font cell height, shared by row layout and hit testing.
@@ -588,6 +590,29 @@ impl ToolbarState {
 const LIST_VIEW_ROW_HEIGHT: i32 = 14;
 
 impl ChildWindow {
+    pub fn list_item_state(&self, index: usize) -> u32 {
+        (self.list_states.get(index).copied().unwrap_or(0) & !3)
+            | if self.list_selected == Some(index) {
+                3
+            } else {
+                0
+            }
+    }
+    pub fn set_list_item_state(&mut self, index: usize, state: u32, mask: u32) -> bool {
+        if index >= self.list_items.len() {
+            return false;
+        }
+        self.list_states.resize(self.list_items.len(), 0);
+        self.list_states[index] = (self.list_states[index] & !mask) | (state & mask);
+        if mask & 2 != 0 {
+            if state & 2 != 0 {
+                self.list_selected = Some(index);
+            } else if self.list_selected == Some(index) {
+                self.list_selected = None;
+            }
+        }
+        true
+    }
     /// A drop-down list has no editable text buffer: its window text is the
     /// selected item's label (WM_GETTEXT / GetWindowText), or empty if unset.
     pub fn window_text(&self) -> &str {
@@ -834,7 +859,7 @@ impl ChildWindow {
                 self.list_images
                     .get(index)
                     .and_then(|i| usize::try_from(*i).ok())
-                    .and_then(|i| l.images.get(i))
+                    .and_then(|i| l.image(i, self.list_item_state(index)))
             }) {
                 image.draw(
                     surf,
@@ -919,6 +944,7 @@ impl ChildWindow {
             let mut item = self.clone();
             item.list_items = self.list_items.get(index).cloned().into_iter().collect();
             item.list_images = self.list_images.get(index).copied().into_iter().collect();
+            item.list_states = self.list_states.get(index).copied().into_iter().collect();
             item.list_subitems = self.list_subitems.get(index).cloned().into_iter().collect();
             item.style |= 0x4000; // The header belongs to the full control paint.
             item.list_selected = (self.list_selected == Some(index)).then_some(0);
@@ -987,7 +1013,7 @@ impl ChildWindow {
                 self.list_images
                     .get(index)
                     .and_then(|i| usize::try_from(*i).ok())
-                    .and_then(|i| l.images.get(i))
+                    .and_then(|i| l.image(i, self.list_item_state(index)))
             }) {
                 image.draw(
                     surf,
@@ -2213,6 +2239,7 @@ impl Controls {
             indeterminate: false,
             list_items: Vec::new(),
             list_images: Vec::new(),
+            list_states: Vec::new(),
             list_image_lists: [0; 3],
             list_image_sizes: [(0, 0); 3],
             list_font_height: 0,
@@ -2393,7 +2420,30 @@ impl Controls {
         self.children.iter_mut().find(|c| c.hwnd == hwnd)
     }
 
-    /// `GetDlgItem`: find a control by its parent and id.
+    pub(crate) fn snapshot_list_states(&self) -> std::collections::HashMap<u32, Vec<u32>> {
+        self.children
+            .iter()
+            .filter(|control| !control.list_states.is_empty())
+            .map(|control| (control.hwnd, control.list_states.clone()))
+            .collect()
+    }
+    pub(crate) fn validate_list_states(
+        &self,
+        rows: &std::collections::HashMap<u32, Vec<u32>>,
+    ) -> Result<(), String> {
+        if rows.len() > 4096
+            || rows.values().map(Vec::len).sum::<usize>() > 0x100000
+            || rows.iter().any(|(hwnd, states)| {
+                self.get(*hwnd).is_none_or(|control| {
+                    control.class != ControlClass::ListView
+                        || states.len() != control.list_items.len()
+                })
+            })
+        {
+            return Err("Invalid saved list-view row state".into());
+        }
+        Ok(())
+    }
     pub fn snapshot_edits(&self) -> std::collections::HashMap<u32, EditState> {
         self.children
             .iter()

@@ -68,6 +68,11 @@ pub(crate) fn at_filetime(time: u64) -> [u16; 8] {
 pub(crate) fn register(d: &mut WinCeDispatcher) {
     d.register_handler(
         "coredll.dll",
+        "LocalFileTimeToFileTime",
+        file_time_to_local_file_time,
+    );
+    d.register_handler(
+        "coredll.dll",
         "FileTimeToLocalFileTime",
         file_time_to_local_file_time,
     );

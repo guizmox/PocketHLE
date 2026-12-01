@@ -884,3 +884,12 @@ by future classic-window controls without importing a second renderer.
 
 References: [DrawEdge (CE5)](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/aa452968(v=msdn.10))
 and [EndDeferWindowPos (CE5)](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/aa453037(v=msdn.10)).
+
+## System image-list drag presentation
+
+Image-list overlays share one resolver for API drawing and native controls. A drag
+copies its source into one temporary system-owned list. The frame compositor draws
+the transparent drag image after application windows, using the destination pixels
+for alpha and invert masks. In a multi-process CE desktop this happens in the shared
+compositor, so transparency reveals the final desktop rather than the source
+window's background. Ordinary game rendering keeps its existing presentation path.

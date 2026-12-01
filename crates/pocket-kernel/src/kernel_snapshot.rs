@@ -12,6 +12,20 @@ struct ProcessFamily {
     results: HashMap<(usize, u32, u32), Result<u32, u32>>,
 }
 
+fn validate_dialog_units(
+    units: &std::collections::BTreeMap<u32, [i32; 2]>,
+    owner: impl Fn(u32) -> bool,
+) -> Result<(), String> {
+    if units.len() > 4096
+        || units.iter().any(|(hwnd, units)| {
+            !owner(*hwnd) || units.iter().any(|unit| !(1..=4096).contains(unit))
+        })
+    {
+        return Err("Invalid saved dialog units".into());
+    }
+    Ok(())
+}
+
 fn validate_ce_profile(version: Option<(u32, u32, u32)>, signature_bits: u8) -> Result<(), String> {
     if let Some((major, _, _)) = version {
         if !(4..=6).contains(&major) || signature_bits != if major >= 6 { 64 } else { 32 } {
@@ -52,6 +66,7 @@ pub struct KernelSnapshot {
     0x030c, 1 => automation: crate::automation::Snapshot = crate::automation::Snapshot::default();
     0x030d, 1 => console: crate::console::State = crate::console::State::default();
     0x030f, 1 => ce_services: crate::ce_services::Snapshot = crate::ce_services::Snapshot::default();
+    0x0313, 1 => dialog_units: std::collections::BTreeMap<u32, [i32; 2]> = std::collections::BTreeMap::new();
     0x0312, 1 => shell_registration: crate::windowing::ShellRegistration = crate::windowing::ShellRegistration::default();
     0x0311, 1 => ce_version: Option<(u32, u32, u32)> = None;
     0x0310, 1 => ce_runtime: crate::ce_runtime::State = crate::ce_runtime::State::default();
@@ -60,6 +75,7 @@ pub struct KernelSnapshot {
     0x0401, 1 => audio: audio::AudioSnapshot;
     0x0402, 1 => gz_files: crate::gz::GzFiles;
     // Graphics.
+    0x0511, 1 => image_state: gdi::ImageState = gdi::ImageState::default();
     0x0510, 1 => font_sources: gdi::FontSources = gdi::FontSources::default();
     0x0501, 2 => gdi: gdi::GdiSnapshot, decode = gdi::read_snapshot_record;
     0x0502, 1 => display: framebuffer::DisplaySnapshot;
@@ -172,6 +188,7 @@ pub struct KernelSnapshot {
     0x0840, 1 => carets: crate::caret::Carets = crate::caret::Carets::default();
     0x0841, 1 => classic_windows: crate::windowing::ClassicWindows = crate::windowing::ClassicWindows::default();
     0x0842, 1 => native_bars: controls::bars::Snapshot = controls::bars::Snapshot::default();
+    0x0846, 1 => list_states: HashMap<u32, Vec<u32>> = HashMap::new();
     0x0844, 1 => control_panel: Option<crate::device_settings::ControlPanel> = None;
     0x0843, 1 => shell_layouts: crate::shell_menu::Layouts = crate::shell_menu::Layouts::default();
     // Devices and notifications.
@@ -252,7 +269,17 @@ impl KernelState {
             (ram.total_pages, ram.store_pages)
         });
         self.shell_registration.validate(&self.window_classes)?;
-        let (gdi, font_sources) = self.gdi.capture_checkpoint()?;
+        validate_dialog_units(&self.window_aux.dialog_units, |hwnd| {
+            self.window_rects.contains_key(&hwnd) || self.controls.panel(hwnd).is_some()
+        })?;
+        let list_states = self.controls.snapshot_list_states();
+        self.controls.validate_list_states(&list_states)?;
+        let (gdi, font_sources, image_state) = self.gdi.capture_checkpoint()?;
+        image_state.validate_window(|hwnd| {
+            self.window_rects.contains_key(&hwnd)
+                || self.controls.get(hwnd).is_some()
+                || self.controls.panel(hwnd).is_some()
+        })?;
         let mut private_files = HashMap::new();
         let mappings = self.mapped_views.capture_snapshot(
             &self.vfs,
@@ -289,6 +316,7 @@ impl KernelState {
             ce_services: self.object_handles.services.capture()?,
             ce_runtime: self.ce_runtime.clone(),
             ce_version: self.ce_version,
+            dialog_units: self.window_aux.dialog_units.clone(),
             shell_registration: self.shell_registration.clone(),
             control_panel: self.control_panel.clone(),
             device_settings: self.device_settings.clone(),
@@ -310,6 +338,7 @@ impl KernelState {
             audio: self.audio.capture_snapshot_at(at)?,
             gdi,
             font_sources,
+            image_state,
             shell_toolbars: self.gdi.shell_toolbars.clone(),
             display: self.framebuffer.capture_snapshot()?,
             schedule,
@@ -401,6 +430,7 @@ impl KernelState {
             shell_status: self.shell_status,
             status_bar: self.status_bar.clone(),
             controls: self.controls.clone(),
+            list_states,
             window_aux: self.window_aux.snapshot(),
             carets: self.window_aux.carets.snapshot(),
             classic_windows: self.window_aux.classic.clone(),
@@ -590,6 +620,9 @@ impl KernelSnapshot {
                 return Err("checkpoint document list exceeds its supported extent".into());
             }
         }
+        validate_dialog_units(&self.dialog_units, |hwnd| {
+            self.window_rects.contains_key(&hwnd) || self.controls.panel(hwnd).is_some()
+        })?;
         self.shell_registration.validate(&self.window_classes)?;
         self.window_aux.validate(
             &self.heap,
@@ -683,6 +716,7 @@ impl KernelSnapshot {
         self.controls.validate_bars(&self.native_bars)?;
         self.gdi.validate_shell_layouts(&self.shell_layouts)?;
         self.controls.validate_updown(&self.updown)?;
+        self.controls.validate_list_states(&self.list_states)?;
         self.controls.validate_common(&self.common_controls)?;
         let mut control_buffers = std::collections::HashSet::new();
         let mut control_keys = std::collections::HashSet::new();
@@ -930,6 +964,12 @@ impl KernelSnapshot {
         }
         let mut gdi = self.gdi.restore()?;
         self.font_sources.restore(&mut gdi)?;
+        self.image_state.validate_window(|hwnd| {
+            self.window_rects.contains_key(&hwnd)
+                || self.controls.get(hwnd).is_some()
+                || self.controls.panel(hwnd).is_some()
+        })?;
+        self.image_state.restore(&mut gdi)?;
         state.gdi = gdi;
         for (hwnd, toolbar) in &self.shell_toolbars {
             let bar = state
@@ -1051,11 +1091,15 @@ impl KernelSnapshot {
         state.controls.restore_bars(self.native_bars);
         state.gdi.shell_menus.restore_layouts(self.shell_layouts);
         state.controls.restore_common(self.common_controls);
+        for (hwnd, states) in self.list_states {
+            state.controls.get_mut(hwnd).unwrap().list_states = states;
+        }
         state.controls.common_frames = self.common_frames;
         state.controls.restore_updown(self.updown);
         state.controls.updown_frames = self.updown_frames;
         state.clipboard = self.clipboard.client;
         state.window_aux = self.window_aux;
+        state.window_aux.dialog_units = self.dialog_units;
         state.window_aux.carets = self.carets;
         for c in state.window_aux.carets.threads.values_mut() {
             c.epoch = std::time::Instant::now();

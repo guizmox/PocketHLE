@@ -32,6 +32,47 @@ fn div(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(destination))
 }
 
+/// WinCE int/long are 32-bit; spelling and encoding share one conversion.
+pub(crate) fn format<const WIDE: bool, const SIGNED: bool>(
+    ctx: &mut CallCtx<'_>,
+) -> Result<DispatchOutcome, KernelError> {
+    let (value, destination, radix) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?, ctx.arg_u32(2)?);
+    if !(2..=36).contains(&radix) || destination == 0 {
+        crate::coredll::set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let negative = SIGNED && radix == 10 && (value as i32) < 0;
+    let mut magnitude = if negative {
+        (value as i32).unsigned_abs()
+    } else {
+        value
+    };
+    let mut digits = Vec::new();
+    loop {
+        digits.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(magnitude % radix) as usize]);
+        magnitude /= radix;
+        if magnitude == 0 {
+            break;
+        }
+    }
+    if negative {
+        digits.push(b'-');
+    }
+    digits.reverse();
+    digits.push(0);
+    let bytes = if WIDE {
+        digits.into_iter().flat_map(|b| [b, 0]).collect()
+    } else {
+        digits
+    };
+    if !crate::guest_memory::access(ctx, destination, bytes.len() as u32, Prot::WRITE)? {
+        crate::coredll::set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    ctx.cpu.write_mem(destination, &bytes)?;
+    Ok(DispatchOutcome::ReturnedR0(destination))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

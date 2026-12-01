@@ -2547,12 +2547,31 @@ impl KernelState {
     pub fn presentation_framebuffer(
         &mut self,
     ) -> Result<std::borrow::Cow<'_, Framebuffer>, String> {
+        self.presentation_with_drag(true)
+    }
+    /// CE's global compositor draws transparent drag pixels over the combined
+    /// desktop, rather than baking this process's background into their mask.
+    pub fn window_presentation_framebuffer(
+        &mut self,
+    ) -> Result<std::borrow::Cow<'_, Framebuffer>, String> {
+        self.presentation_with_drag(false)
+    }
+    fn presentation_with_drag(
+        &mut self,
+        drag: bool,
+    ) -> Result<std::borrow::Cow<'_, Framebuffer>, String> {
         self.sync_window_bars()?;
         let menu = self.presentation_menu_handle();
         if (!self.shell_keyboard.sip || !self.shell_keyboard.visible)
             && menu.is_none()
             && self.native_caret().is_none()
             && !self.window_aux.classic.enabled
+            && !(drag
+                && self
+                    .gdi
+                    .image_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.visible))
         {
             return Ok(std::borrow::Cow::Borrowed(
                 self.framebuffer.presentation_cpu()?,
@@ -2579,6 +2598,19 @@ impl KernelState {
         }
         self.shell_keyboard
             .render(&mut gdi::Surface::Screen(&mut frame));
+        if let Some((x, y, w, h)) = self.image_drag_rect().filter(|_| drag) {
+            let image =
+                &self.gdi.image_lists[&self.gdi.image_drag.as_ref().unwrap().list_handle].images[0];
+            let clip = [0, 0, frame.width as i32, frame.height as i32];
+            image.draw(
+                &mut gdi::Surface::Screen(&mut frame),
+                x,
+                y,
+                w as u32,
+                h as u32,
+                clip,
+            );
+        }
         Ok(std::borrow::Cow::Owned(frame))
     }
 
@@ -2796,11 +2828,42 @@ impl KernelState {
             c.hidden == 0 && c.hwnd == focus && self.window_tree_visible(c.hwnd, |_| false)
         })
     }
+    pub fn image_drag_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        let drag = self.gdi.image_drag.as_ref().filter(|drag| drag.visible)?;
+        let image = self
+            .gdi
+            .image_lists
+            .get(&drag.list_handle)?
+            .images
+            .first()?;
+        let origin = if drag.window == 0 {
+            (0, 0)
+        } else {
+            self.window_client_origin(drag.window)?
+        };
+        Some((
+            origin
+                .0
+                .saturating_add(drag.position.0)
+                .saturating_sub(drag.hotspot.0),
+            origin
+                .1
+                .saturating_add(drag.position.1)
+                .saturating_sub(drag.hotspot.1),
+            image.width as i32,
+            image.height as i32,
+        ))
+    }
     pub fn requires_cpu_presentation_overlay(&self) -> bool {
         self.shell_keyboard.visible
             || self.presentation_menu_handle().is_some()
             || self.native_caret().is_some()
             || self.window_aux.classic.enabled
+            || self
+                .gdi
+                .image_drag
+                .as_ref()
+                .is_some_and(|drag| drag.visible)
     }
     pub fn presentation_overlay_stamp(&mut self) -> Result<u64, String> {
         use std::hash::{Hash, Hasher};

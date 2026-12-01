@@ -110,6 +110,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0310` | 1 | Optional | Process services | `ce_runtime` |
 | `0x0311` | 1 | Optional | Process services | `ce_version` |
 | `0x0312` | 1 | Optional | Process services | `shell_registration` |
+| `0x0313` | 1 | Optional | Process services | `dialog_units` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
 | `0x0501` | 2 | Required | Graphics | `gdi` |
@@ -128,6 +129,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x050e` | 1 | Required | Graphics | `gapi_action_key` |
 | `0x050f` | 1 | Optional | Graphics | `shell_toolbars` |
 | `0x0510` | 1 | Optional | Graphics | `font_sources` |
+| `0x0511` | 1 | Optional | Graphics | `image_state` |
 | `0x0601` | 1 | Required | Scheduler and continuations | `schedule` |
 | `0x0602` | 1 | Optional | Scheduler and continuations | `timed_send` |
 | `0x0701` | 1 | Required | Process and modules | `module_path` |
@@ -223,6 +225,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0843` | 1 | Optional | Windows and shell | `shell_layouts` |
 | `0x0844` | 1 | Optional | Windows and shell | `control_panel` |
 | `0x0845` | 1 | Optional | Windows and shell | `sip_default_rect` |
+| `0x0846` | 1 | Optional | Windows and shell | `list_states` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |
@@ -279,3 +282,18 @@ signature width, and restore rejects a differently configured CE profile.
 
 The schema macro rejects duplicate/zero IDs and zero versions at compilation;
 the streaming reader retains its independent validation of imported records.
+
+### Dialog metrics, image lists and row state
+
+Record `0x0313` retains the creation-font dialog units used by `MapDialogRect`.
+Record `0x0846` retains list-view row flags, including overlay indices. Capture
+and restore share the owner and extent checks; absent records mean no custom
+metrics or row flags. These extensions do not change the existing control payload.
+
+Record `0x0511` retains image-list overlay slots and active drag metadata. Image
+pixels remain owned once by the existing GDI record: an active drag owns one
+temporary image list, and its borrowed `GetDragImage` handle allocates nothing.
+Ending the drag, destroying that list or retiring its window releases this owner.
+Capture and restore validate image planes, slot indices, resource namespaces and
+live window references. The presentation image is derived; it is not another
+snapshot backing store. Neither presentation nor capture modifies guest pixels.

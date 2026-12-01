@@ -477,9 +477,11 @@ impl ChildWindow {
             } else {
                 item.image
             };
-            if let Some(image) =
-                list.and_then(|l| usize::try_from(index).ok().and_then(|i| l.images.get(i)))
-            {
+            if let Some(image) = list.and_then(|l| {
+                usize::try_from(index)
+                    .ok()
+                    .and_then(|i| l.image(i, item.state))
+            }) {
                 let w = image.width;
                 let h = image.height;
                 image.draw(

@@ -14,10 +14,32 @@ struct Boot {
     until: Instant,
     window: bool,
     checkpoint: Option<Result<Vec<u8>, String>>,
+    open_start: bool,
+    start_pressed: Option<Instant>,
+    start_released: bool,
 }
 impl FrameHook for Boot {
     fn on_frame(&mut self, state: &mut KernelState) -> FrameAction {
         self.window |= !state.window_rects.is_empty();
+        if self.open_start && state.shell_registration.taskbar.is_some() {
+            match self.start_pressed {
+                None if Instant::now() + Duration::from_secs(2) >= self.until => {
+                    state
+                        .pending_input
+                        .push_back(pocket_core::kernel::InputEvent::PointerDown { x: 10, y: 470 });
+                    let now = Instant::now();
+                    self.start_pressed = Some(now);
+                    self.until = now + Duration::from_secs(4);
+                }
+                Some(at) if !self.start_released && at.elapsed() >= Duration::from_millis(150) => {
+                    state
+                        .pending_input
+                        .push_back(pocket_core::kernel::InputEvent::PointerUp { x: 10, y: 470 });
+                    self.start_released = true;
+                }
+                _ => {}
+            }
+        }
         if self.checkpoint.is_some() {
             FrameAction::Stop
         } else {
@@ -68,6 +90,9 @@ fn original_explorer_starts_with_a_fresh_device() -> anyhow::Result<()> {
         until: Instant::now() + Duration::from_secs(10),
         window: false,
         checkpoint: None,
+        open_start: std::env::var_os("POCKETHLE_CE_OPEN_START").is_some(),
+        start_pressed: None,
+        start_released: false,
     };
     let result = emu.run_with_hook(&mut boot);
     let s = &mut emu.process_mut().unwrap().state;
@@ -75,6 +100,16 @@ fn original_explorer_starts_with_a_fresh_device() -> anyhow::Result<()> {
         "exit={:?} windows={:?}",
         s.process_exit_code, s.window_classes
     );
+    if boot.open_start {
+        anyhow::ensure!(
+            boot.start_released && s.pending_input.is_empty(),
+            "Start button input was not delivered"
+        );
+        anyhow::ensure!(
+            s.gdi.shell_menus.tracking.is_some(),
+            "Start menu did not open"
+        );
+    }
     if let Some(path) = std::env::var_os("POCKETHLE_CE_FRAME") {
         std::fs::write(
             path,
