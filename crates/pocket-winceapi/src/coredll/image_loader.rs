@@ -291,4 +291,40 @@ mod tests {
         ctx.kernel.unload_runtime_module(ctx.cpu, base).unwrap();
         assert!(ctx.kernel.free_module_bases.contains(&slot));
     }
+    #[test]
+    fn api_provider_keeps_resident_code_until_the_last_handle_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("provider.dll");
+        std::fs::write(&path, loader_fixture_dll(None)).unwrap();
+        let mut cpu = scanf_cpu();
+        let mut kernel = fresh_kernel();
+        let thunk = dummy_thunk();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        let base = map_resource_module(&mut ctx, &path, "provider.dll")
+            .unwrap()
+            .unwrap();
+        let h = ctx
+            .kernel
+            .object_handles
+            .create_api_set(*b"TEST", vec![base + 0x1018], vec![0], 32)
+            .unwrap();
+        ctx.kernel.object_handles.register_api_set(h, 55).unwrap();
+        ctx.cpu.write_arg(0, base).unwrap();
+        assert_eq!(
+            free_library(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert!(ctx.kernel.module_by_handle(base).is_some());
+        ctx.cpu.write_arg(0, h).unwrap();
+        assert_eq!(
+            close_handle(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert!(ctx.kernel.module_by_handle(base).is_none());
+        assert!(ctx.cpu.check_guest_access(base, 4, Prot::READ).is_err());
+    }
 }

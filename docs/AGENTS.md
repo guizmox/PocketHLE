@@ -1683,3 +1683,9 @@ CE image/resource loading, typed CEDB, MIKE hives, Automation metadata, console
 and standard applet ownership are specified in
 [Metadata and stores](WINCE-METADATA-AND-STORES.md). Keep those services in the
 shared backend and their extension records separate from existing game state.
+
+[CE device services](WINCE-SERVICES.md) defines shared provider registrations,
+notification delivery, virtual RTC, suspension and SIP ownership. Device ABI
+selection is explicit; a PE minimum subsystem version does not prove its OS ABI.
+Forced thread teardown uses the existing callback heap/export roots, with no
+second continuation stack.

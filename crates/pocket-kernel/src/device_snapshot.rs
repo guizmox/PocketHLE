@@ -142,6 +142,9 @@ impl DeviceRestoreDomain {
             .table
             .for_process(pid)
             .ok_or("saved process is missing from device")?;
+        let services = state.object_handles.services.capture()?;
+        table.validate_services(&services)?;
+        table.services.restore(services)?;
         state
             .attach_handle_context(ProcessHandleContext {
                 console: None,
@@ -166,6 +169,7 @@ impl DeviceRestoreDomain {
         Ok(())
     }
     pub fn release_reconstruction_references(&self) -> Result<(), String> {
+        self.table.services.finish_restore()?;
         self.files
             .lock()
             .map_err(|_| "VFS restore domain poisoned")?

@@ -106,6 +106,8 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x030c` | 1 | Optional | Process services | `automation` |
 | `0x030d` | 1 | Optional | Process services | `console` |
 | `0x030e` | 1 | Optional | Process services | `device_settings` |
+| `0x030f` | 1 | Optional | Process services | `ce_services` |
+| `0x0310` | 1 | Optional | Process services | `ce_runtime` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
 | `0x0501` | 2 | Optional | Graphics | `gdi` |
@@ -217,6 +219,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0842` | 1 | Optional | Windows and shell | `native_bars` |
 | `0x0843` | 1 | Optional | Windows and shell | `shell_layouts` |
 | `0x0844` | 1 | Optional | Windows and shell | `control_panel` |
+| `0x0845` | 1 | Optional | Windows and shell | `sip_default_rect` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |

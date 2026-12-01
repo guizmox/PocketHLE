@@ -3,9 +3,9 @@
 use super::*;
 #[cfg(test)]
 use pocket_cpu::regs::ArmReg;
-const MAGIC: u32 = 0x4d464303;
-const CONTINUE: &str = "__PocketHLE_MFC_Continue";
-const ROOT: &str = "__PocketHLE_MFC_Frame:";
+const MAGIC: u32 = pocket_kernel::callback_frame::MFC_MAGIC;
+const CONTINUE: &str = pocket_kernel::callback_frame::MFC_CONTINUE;
+const ROOT: &str = pocket_kernel::callback_frame::MFC_ROOT;
 const NAMESPACE: crate::guest_callbacks::Namespace = crate::guest_callbacks::Namespace {
     magic: MAGIC,
     root: ROOT,

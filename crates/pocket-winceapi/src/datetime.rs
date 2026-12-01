@@ -4,6 +4,7 @@ use crate::{CallCtx, WinCeDispatcher};
 use pocket_cpu::Prot;
 use pocket_kernel::{DispatchOutcome, KernelError};
 
+#[cfg(test)]
 pub(crate) fn now() -> [u16; 8] {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -20,6 +21,48 @@ pub(crate) fn now() -> [u16; 8] {
         ((ms / 60_000) % 60) as u16,
         ((ms / 1000) % 60) as u16,
         (ms % 1000) as u16,
+    ]
+}
+pub(crate) fn checked_filetime(st: [u16; 8]) -> Option<u64> {
+    let [y, m, _, d, h, min, s, ms] = st;
+    let (y, m, d) = (i32::from(y), i32::from(m), i32::from(d));
+    if !(1601..=30827).contains(&y)
+        || !(1..=12).contains(&m)
+        || !(1..=31).contains(&d)
+        || h > 23
+        || min > 59
+        || s > 59
+        || ms > 999
+    {
+        return None;
+    }
+    let days = crate::coredll::days_from_civil(y, m, d);
+    if crate::coredll::civil_from_days(days) != (y, m, d) {
+        return None;
+    }
+    u64::try_from(
+        (i128::from(days) * 86400
+            + i128::from(u32::from(h) * 3600 + u32::from(min) * 60 + u32::from(s))
+            + 11644473600)
+            * 10000000
+            + i128::from(ms) * 10000,
+    )
+    .ok()
+}
+pub(crate) fn at_filetime(time: u64) -> [u16; 8] {
+    let ms = (i128::from(time) - 116444736000000000).div_euclid(10000);
+    let days = ms.div_euclid(86400000) as i64;
+    let day_ms = ms.rem_euclid(86400000);
+    let (y, m, d) = crate::coredll::civil_from_days(days);
+    [
+        y as u16,
+        m as u16,
+        (days + 4).rem_euclid(7) as u16,
+        d as u16,
+        (day_ms / 3600000) as u16,
+        ((day_ms / 60000) % 60) as u16,
+        ((day_ms / 1000) % 60) as u16,
+        (day_ms % 1000) as u16,
     ]
 }
 pub(crate) fn register(d: &mut WinCeDispatcher) {
@@ -297,7 +340,13 @@ fn format_api(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return fail(ctx, 87);
     }
     let st = if ptr == 0 {
-        now()
+        at_filetime(
+            ctx.kernel
+                .object_handles
+                .services
+                .filetime()
+                .map_err(|e| KernelError::Dispatch(format!("device clock: {e}")))?,
+        )
     } else {
         if ctx.cpu.check_guest_access(ptr, 16, Prot::READ).is_err() {
             return fail(ctx, 87);

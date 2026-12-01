@@ -10,11 +10,11 @@ pub(crate) struct Namespace {
     pub root: &'static str,
     pub continue_name: &'static str,
 }
-const BYTES: u32 = 256;
+const BYTES: u32 = pocket_kernel::callback_frame::BYTES;
 pub(crate) const WINCE: Namespace = Namespace {
-    magic: 0x57434501,
-    root: "__PocketHLE_WinCE_Frame:",
-    continue_name: "__PocketHLE_WinCE_Continue",
+    magic: pocket_kernel::callback_frame::WINCE_MAGIC,
+    root: pocket_kernel::callback_frame::WINCE_ROOT,
+    continue_name: pocket_kernel::callback_frame::WINCE_CONTINUE,
 };
 pub(crate) fn owner(ctx: &CallCtx<'_>, marker: &str) -> Result<u32, KernelError> {
     ctx.kernel
@@ -62,6 +62,10 @@ pub(crate) fn discard_wince_thread(ctx: &mut CallCtx<'_>) -> Result<(), KernelEr
     // Remove lease metadata immediately: DllMain callbacks may allocate again
     // before the scheduler finally reclaims this thread's stack.
     let thread = ctx.kernel.current_thread;
+    ctx.kernel
+        .ce_runtime
+        .power_calls
+        .retain(|(t, _, _), _| *t != thread);
     ctx.kernel
         .com
         .native
@@ -487,22 +491,8 @@ pub(crate) fn prepare_unwind(
     }
     let mut selected = std::collections::HashSet::new();
     for &(_, _, p) in &abandoned {
-        ctx.cpu
-            .check_guest_access(p, BYTES, pocket_cpu::Prot::READ)?;
-        if ctx.kernel.heap.msize(p).is_none_or(|n| n < BYTES)
-            || !matches!(word(ctx, p)?, 0x4d464303 | 0x57434501)
-        {
-            return Err(KernelError::Dispatch(
-                "Invalid nonlocal callback frame".into(),
-            ));
-        }
-        if word(ctx, p + 24)? <= target_sp {
-            let owned = word(ctx, p + 40)?;
-            if owned != 0 && ctx.kernel.heap.msize(owned).is_none() {
-                return Err(KernelError::Dispatch(
-                    "Invalid nonlocal callback temporary".into(),
-                ));
-            }
+        let storage = pocket_kernel::callback_frame::inspect(ctx.cpu, &ctx.kernel.heap, p)?;
+        if storage.sp <= target_sp {
             saved_region(ctx, p)?;
             selected.insert(p);
         }

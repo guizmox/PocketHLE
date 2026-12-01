@@ -69,3 +69,6 @@ Preserve binary version, platform, renderer, internal resolution, power state an
 workload for performance comparisons. A benchmark or diagnostic PASS is not
 exhaustive CPU/API/hardware conformance. Catalogue membership is not a completed
 playthrough or a new cross-platform compatibility campaign.
+
+[CE device services](WINCE-SERVICES.md) specifies API-set ownership, notifications,
+virtual RTC, suspension, SIP callbacks and their independent snapshot records.

@@ -559,6 +559,7 @@ pub(crate) mod tests {
             device_settings: Default::default(),
             control_panel: None,
             timed_send: Default::default(),
+            ce_runtime: Default::default(),
             heap: Heap::new(0x5000_0000, 0x10000),
             vfs: Vfs::new(),
             internet: pocket_kernel::internet::State::default(),

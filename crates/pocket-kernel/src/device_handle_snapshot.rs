@@ -110,7 +110,7 @@ impl HandleTable {
             .ok()?
             .active
             .contains(&pid)
-            .then(|| Self::from_domain(self.domain.clone(), pid))
+            .then(|| Self::from_domain(self.domain.clone(), pid, self.services.clone()))
     }
 }
 impl DeviceHandleSnapshot {
@@ -176,7 +176,11 @@ impl DeviceHandleSnapshot {
             child_ids: self.child_ids.clone(),
             ..Default::default()
         };
-        Ok(HandleTable::from_domain(Arc::new(Mutex::new(domain)), pid))
+        Ok(HandleTable::from_domain(
+            Arc::new(Mutex::new(domain)),
+            pid,
+            Default::default(),
+        ))
     }
     pub fn bind_backings(
         self,
@@ -290,6 +294,10 @@ impl DeviceHandleSnapshot {
         }) {
             return Err("shared section handle is missing its object".into());
         }
-        Ok(HandleTable::from_domain(Arc::new(Mutex::new(domain)), pid))
+        Ok(HandleTable::from_domain(
+            Arc::new(Mutex::new(domain)),
+            pid,
+            Default::default(),
+        ))
     }
 }

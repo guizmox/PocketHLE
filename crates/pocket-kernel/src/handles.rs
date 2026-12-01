@@ -6,6 +6,9 @@ use std::sync::{
     Arc, Mutex,
 };
 
+#[path = "handle_services.rs"]
+mod services;
+
 #[path = "handle_snapshot.rs"]
 mod snapshot;
 pub use snapshot::HandleSnapshot;
@@ -30,6 +33,7 @@ pub enum HandleObject {
     RemoteProcess(u32),
     RemoteFile(u32, u32),
     RemoteDevice(u32, u32),
+    ApiSet(u32),
 }
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct ThreadUpdate {
@@ -88,10 +92,11 @@ pub struct HandleTable {
     domain: Arc<Mutex<Domain>>,
     pid: u32,
     files_synced: AtomicU64,
+    pub services: crate::ce_services::Context,
 }
 impl Clone for HandleTable {
     fn clone(&self) -> Self {
-        Self::from_domain(self.domain.clone(), self.pid)
+        Self::from_domain(self.domain.clone(), self.pid, self.services.clone())
     }
 }
 impl Default for HandleTable {
@@ -111,15 +116,20 @@ impl Default for HandleTable {
                 suspend_count: 0,
             },
         );
-        Self::from_domain(Arc::new(Mutex::new(domain)), 1)
+        Self::from_domain(Arc::new(Mutex::new(domain)), 1, Default::default())
     }
 }
 impl HandleTable {
-    fn from_domain(domain: Arc<Mutex<Domain>>, pid: u32) -> Self {
+    fn from_domain(
+        domain: Arc<Mutex<Domain>>,
+        pid: u32,
+        services: crate::ce_services::Context,
+    ) -> Self {
         Self {
             domain,
             pid,
             files_synced: AtomicU64::new(u64::MAX),
+            services,
         }
     }
     /// One VFS reconciliation per namespace change, not per WinCE call.
@@ -487,17 +497,42 @@ impl HandleTable {
         self.close_in(self.pid, handle)
     }
     pub fn close_in(&mut self, pid: u32, handle: u32) -> Option<(HandleObject, bool)> {
-        let mut d = self.domain.lock().unwrap();
-        let object = d.entries.get_mut(&(pid, handle))?.take()?;
+        self.close_in_checked(pid, handle).ok().flatten()
+    }
+    pub fn close_checked(&mut self, handle: u32) -> Result<Option<(HandleObject, bool)>, u32> {
+        self.close_in_checked(self.pid, handle)
+    }
+    fn close_in_checked(
+        &mut self,
+        pid: u32,
+        handle: u32,
+    ) -> Result<Option<(HandleObject, bool)>, u32> {
+        let mut d = self.domain.lock().map_err(|_| 29u32)?;
+        let Some(object) = d.entries.get(&(pid, handle)).copied().flatten() else {
+            return Ok(None);
+        };
+        let last = !d
+            .entries
+            .iter()
+            .any(|(slot, o)| *slot != (pid, handle) && *o == Some(object));
+        // Metadata publication must succeed before the owned reference closes.
+        if last {
+            if let HandleObject::ApiSet(key) = object {
+                self.services.with(|s| {
+                    s.sets.remove(&key);
+                    Ok(())
+                })?;
+            }
+        }
+        *d.entries.get_mut(&(pid, handle)).unwrap() = None;
         d.file_changes = d.file_changes.wrapping_add(1);
         d.imports.remove(&(pid, handle));
         d.mapping_refs.remove(&(pid, handle));
-        let last = !d.entries.values().any(|o| *o == Some(object));
         if last {
             d.names.retain(|_, o| *o != object);
             d.files.remove(&object);
         }
-        Some((self.local(object), last))
+        Ok(Some((self.local(object), last)))
     }
     pub fn invalidate_files(&mut self) {
         let handles: Vec<_> = self
@@ -544,11 +579,18 @@ impl HandleTable {
         );
         d.active.insert(pid);
         d.child_ids.insert(handle, pid);
-        Some((handle, Self::from_domain(self.domain.clone(), pid)))
+        Some((
+            handle,
+            Self::from_domain(self.domain.clone(), pid, self.services.clone()),
+        ))
     }
     pub fn child(&self, handle: u32) -> Option<Self> {
         let pid = *self.domain.lock().unwrap().child_ids.get(&handle)?;
-        Some(Self::from_domain(self.domain.clone(), pid))
+        Some(Self::from_domain(
+            self.domain.clone(),
+            pid,
+            self.services.clone(),
+        ))
     }
     pub fn child_id(&self, handle: u32) -> Option<u32> {
         self.domain.lock().unwrap().child_ids.get(&handle).copied()
@@ -564,12 +606,24 @@ impl HandleTable {
     pub fn is_active(&self, pid: u32) -> bool {
         self.domain.lock().unwrap().active.contains(&pid)
     }
+    fn retire_ce_services(&self, d: &mut Domain) {
+        match self.services.release(self.pid) {
+            Ok(removed) => {
+                for e in d.entries.values_mut() {
+                    if matches!(e,Some(HandleObject::ApiSet(k)) if removed.contains(k)) {
+                        *e = None;
+                    }
+                }
+            }
+            Err(e) => log::error!("CE process service cleanup failed: {e}"),
+        }
+    }
     pub fn set_exit(&self, thread: Option<usize>, code: u32) {
-        self.domain
-            .lock()
-            .unwrap()
-            .exits
-            .insert((self.pid, thread), code);
+        let mut d = self.domain.lock().unwrap();
+        d.exits.insert((self.pid, thread), code);
+        if thread.is_none() {
+            self.retire_ce_services(&mut d);
+        }
     }
     pub fn exit_code(&self, pid: u32, thread: Option<usize>) -> Option<u32> {
         let d = self.domain.lock().unwrap();
@@ -595,6 +649,7 @@ impl HandleTable {
     }
     pub fn mark_inactive(&self) {
         let mut d = self.domain.lock().unwrap();
+        self.retire_ce_services(&mut d);
         d.clipboard.release(self.pid, None);
         d.active.remove(&self.pid);
         d.process_images.remove(&self.pid);

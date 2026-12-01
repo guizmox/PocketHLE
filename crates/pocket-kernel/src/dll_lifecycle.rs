@@ -180,6 +180,28 @@ impl KernelState {
         // A nested FreeLibrary cannot collect the outer callback's code or
         // dependency closure before that callback returns.
         pending.extend(self.com.native.servers.values().copied());
+        match self
+            .object_handles
+            .services
+            .api_methods(self.object_handles.process_id())
+        {
+            Ok(methods) => {
+                for module in &self.modules {
+                    if methods.iter().any(|p| {
+                        module.resident_regions.iter().any(|(base, size)| {
+                            u64::from(*p & !1) >= u64::from(*base)
+                                && u64::from(*p & !1) < u64::from(*base) + u64::from(*size)
+                        })
+                    }) {
+                        pending.push(module.base);
+                    }
+                }
+            }
+            Err(e) => {
+                log::error!("Cannot collect DLLs with unavailable CE provider state: {e}");
+                pending.extend(self.modules.iter().map(|m| m.base));
+            }
+        }
         for frame in &self.module_attach_frames {
             pending.push(frame.base);
             pending.extend(frame.cleanup.iter().copied());
@@ -249,6 +271,7 @@ impl KernelState {
         for thunk in thunks {
             self.runtime_thunks.remove(&thunk);
         }
+        self.ce_runtime.debug_zones.remove(&base);
         self.image_metadata.versions.remove(&base);
         self.image_metadata.datafiles.remove(&base);
         self.free_module_bases

@@ -2347,7 +2347,9 @@ fn thread_handle_is_closed(kernel: &KernelState, handle: u32) -> bool {
 }
 
 fn invalid_wait_handle(kernel: &KernelState, handle: u32) -> bool {
-    handle == 0
+    (kernel.object_handles.services.has_api_sets()
+        && matches!(handle_object(kernel, handle), Some(HandleObject::ApiSet(_))))
+        || handle == 0
         || handle == u32::MAX
         || thread_handle_is_closed(kernel, handle)
         || (kernel.object_handles.known_elsewhere(handle)
@@ -2401,7 +2403,10 @@ fn waitable_is_signalled_for(kernel: &KernelState, handle: u32, thread: usize) -
         Some(HandleObject::Mutex(key)) => mutex_ready(kernel, key, thread),
         Some(HandleObject::File(_) | HandleObject::RemoteFile(..)) => true, // synchronous regular-file I/O
         Some(
-            HandleObject::Device(_) | HandleObject::RemoteDevice(..) | HandleObject::Mapping(_),
+            HandleObject::Device(_)
+            | HandleObject::RemoteDevice(..)
+            | HandleObject::Mapping(_)
+            | HandleObject::ApiSet(_),
         ) => false,
         None if kernel.object_handles.is_closed(handle) => false,
         None => kernel
@@ -3423,7 +3428,7 @@ fn close_owned_handle(kernel: &mut KernelState, handle: u32) -> bool {
                 close_owned_handle(kernel, file);
             }
         }
-        HandleObject::CurrentProcess => {}
+        HandleObject::CurrentProcess | HandleObject::ApiSet(_) => {}
     }
     true
 }
@@ -4024,69 +4029,51 @@ fn get_exit_code_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
 }
 
 fn ce_run_app_at_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
     let app = ctx.arg_u32(0)?;
     let time = ctx.arg_u32(1)?;
     if time != 0 && !ctx.kernel.process_launch_enabled {
         set_thread_error(ctx, ERROR_NOT_SUPPORTED);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let mut request = || -> Option<()> {
-        let units = read_wstr(ctx, app, 1024).ok()?;
-        if units.is_empty() || units.len() == 1024 {
-            return None;
-        }
-        let name = String::from_utf16(&units).ok()?;
-        let key = name.replace('/', "\\").to_lowercase();
-        if time == 0 {
-            ctx.kernel.scheduled_process_launches.remove(&key);
-            return Some(());
-        }
-        let bytes = ctx.cpu.read_mem(time, 16).ok()?;
-        let word = |i: usize| u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
-        let (year, month, day) = (i32::from(word(0)), i32::from(word(1)), i32::from(word(3)));
-        let (hour, minute, second, millis) = (word(4), word(5), word(6), word(7));
-        if !(1601..=30_827).contains(&year)
-            || !(1..=12).contains(&month)
-            || !(1..=31).contains(&day)
-            || hour >= 24
-            || minute >= 60
-            || second >= 60
-            || millis >= 1000
-        {
-            return None;
-        }
-        let days = days_from_civil(year, month, day);
-        if civil_from_days(days) != (year, month, day) {
-            return None;
-        }
-        // GetLocalTime uses the emulator's UTC clock. WinCE dispatches alarms
-        // within the default RTC accuracy window immediately.
-        let secs =
-            days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second);
-        let timestamp = secs * 1000 + i64::from(millis);
-        let delta = Duration::from_millis(timestamp.unsigned_abs());
-        let deadline = if timestamp < 0 {
-            UNIX_EPOCH.checked_sub(delta)?
-        } else {
-            UNIX_EPOCH.checked_add(delta)?
-        };
-        let now = SystemTime::now();
-        let deadline = if deadline <= now + Duration::from_secs(10) {
-            now
-        } else {
-            deadline
-        };
-        ctx.kernel
-            .scheduled_process_launches
-            .insert(key, (deadline, name));
-        Some(())
+    let Some(name) = crate::guest_memory::text(ctx, app, 1025)?.filter(|s| !s.is_empty()) else {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
     };
-    if app == 0 || app > u32::MAX - 2048 || request().is_none() {
-        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+    let key = name.replace('/', "\\").to_lowercase();
+    if time == 0 {
+        ctx.kernel.scheduled_process_launches.remove(&key);
+        return Ok(DispatchOutcome::ReturnedR0(1));
+    }
+    if !crate::guest_memory::access(ctx, time, 16, Prot::READ)? {
+        set_thread_error(ctx, 87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
+    let raw = ctx.cpu.read_mem(time, 16)?;
+    let st = std::array::from_fn(|i| u16::from_le_bytes([raw[i * 2], raw[i * 2 + 1]]));
+    let Some(deadline) = crate::datetime::checked_filetime(st)
+        .and_then(pocket_kernel::ce_services::system_time_from_filetime)
+    else {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    let now = ctx
+        .kernel
+        .object_handles
+        .services
+        .utc_now()
+        .map_err(|e| KernelError::Dispatch(format!("device clock: {e}")))?;
+    let deadline = if deadline
+        <= now
+            .checked_add(std::time::Duration::from_secs(10))
+            .unwrap_or(now)
+    {
+        now
+    } else {
+        deadline
+    };
+    ctx.kernel
+        .scheduled_process_launches
+        .insert(key, (deadline, name));
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -5467,7 +5454,7 @@ fn disable_thread_library_calls(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
-fn free_library(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+pub(crate) fn free_library(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if let Some(outcome) = finish_module_attach(ctx)? {
         return Ok(outcome);
     }
@@ -5489,6 +5476,15 @@ fn free_library(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     module.refcount -= 1;
+    collect_runtime_modules(ctx, base, 1)
+}
+
+/// The same detach transaction handles the last API-provider lease and FreeLibrary.
+fn collect_runtime_modules(
+    ctx: &mut CallCtx<'_>,
+    base: u32,
+    result: u32,
+) -> Result<DispatchOutcome, KernelError> {
     let cleanup = ctx.kernel.unreachable_runtime_modules();
     let sequence = cleanup.clone(); // pop visits reverse initialization order.
     let frame = GuestCallFrame {
@@ -5512,7 +5508,7 @@ fn free_library(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             sequence,
             cleanup,
             completed: vec![],
-            result: 1,
+            result,
             error: None,
         },
     )
@@ -9994,11 +9990,39 @@ fn flush_file_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     Ok(DispatchOutcome::ReturnedR0(u32::from(ok)))
 }
 
-fn close_handle(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+pub(crate) fn close_handle(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(result) = finish_module_attach(ctx)? {
+        return Ok(result);
+    }
     let handle = ctx.arg_u32(0)?;
-    Ok(DispatchOutcome::ReturnedR0(close_handle_value(
-        ctx, handle,
-    )?))
+    let provider = matches!(
+        handle_object(ctx.kernel, handle),
+        Some(HandleObject::ApiSet(_))
+    );
+    let result = if provider {
+        match ctx.kernel.object_handles.close_checked(handle) {
+            Ok(Some(_)) => {
+                ctx.kernel.crt_pushback.remove(&handle);
+                ctx.kernel.crt_stream_errors.remove(&handle);
+                1
+            }
+            Ok(None) => {
+                set_thread_error(ctx, ERROR_INVALID_HANDLE);
+                0
+            }
+            Err(e) => {
+                set_thread_error(ctx, e);
+                0
+            }
+        }
+    } else {
+        close_handle_value(ctx, handle)?
+    };
+    if provider && result != 0 {
+        collect_runtime_modules(ctx, 0, result)
+    } else {
+        Ok(DispatchOutcome::ReturnedR0(result))
+    }
 }
 
 pub(crate) fn close_handle_value(ctx: &mut CallCtx<'_>, handle: u32) -> Result<u32, KernelError> {
@@ -24195,12 +24219,23 @@ fn srand_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
-fn time_handler(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as u32)
-        .unwrap_or(0);
-    Ok(DispatchOutcome::ReturnedR0(now))
+fn time_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let out = ctx.arg_u32(0)?;
+    if out != 0 && !crate::guest_memory::access(ctx, out, 4, Prot::WRITE)? {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+    }
+    let ft = ctx
+        .kernel
+        .object_handles
+        .services
+        .filetime()
+        .map_err(|e| KernelError::Dispatch(format!("device clock: {e}")))?;
+    let seconds = (i128::from(ft) - 116444736000000000).div_euclid(10000000) as u32;
+    if out != 0 {
+        ctx.cpu.write_mem(out, &seconds.to_le_bytes())?;
+    }
+    Ok(DispatchOutcome::ReturnedR0(seconds))
 }
 
 // ---------- TLS ----------
@@ -24420,10 +24455,16 @@ fn get_system_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
     if p == 0 {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let buf: Vec<u8> = crate::datetime::now()
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
-        .collect();
+    let buf: Vec<u8> = crate::datetime::at_filetime(
+        ctx.kernel
+            .object_handles
+            .services
+            .filetime()
+            .map_err(|e| KernelError::Dispatch(format!("device clock: {e}")))?,
+    )
+    .iter()
+    .flat_map(|v| v.to_le_bytes())
+    .collect();
     ctx.cpu.write_mem(p, &buf)?;
     Ok(DispatchOutcome::ReturnedR0(0))
 }
@@ -24439,13 +24480,12 @@ fn get_system_time_as_file_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     if p == 0 {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    // 11644473600 seconds between 1601-01-01 and 1970-01-01.
-    const EPOCH_DIFF_100NS: u64 = 11_644_473_600 * 10_000_000;
-    let now_100ns = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| (d.as_nanos() / 100) as u64)
-        .unwrap_or(0);
-    let ft = now_100ns.wrapping_add(EPOCH_DIFF_100NS);
+    let ft = ctx
+        .kernel
+        .object_handles
+        .services
+        .filetime()
+        .map_err(|e| KernelError::Dispatch(format!("device clock: {e}")))?;
     let lo = (ft & 0xFFFF_FFFF) as u32;
     let hi = (ft >> 32) as u32;
     let mut buf = [0u8; 8];
@@ -34791,6 +34831,7 @@ mod tests {
             device_settings: Default::default(),
             control_panel: None,
             timed_send: Default::default(),
+            ce_runtime: Default::default(),
             heap: Heap::new(0x5000_0000, 0x10000),
             vfs: Vfs::new(),
             internet: pocket_kernel::internet::State::default(),

@@ -42,6 +42,8 @@ pub struct KernelSnapshot {
     0x030a, 1 => com_bindings: crate::com::Bindings = crate::com::Bindings::default();
     0x030c, 1 => automation: crate::automation::Snapshot = crate::automation::Snapshot::default();
     0x030d, 1 => console: crate::console::State = crate::console::State::default();
+    0x030f, 1 => ce_services: crate::ce_services::Snapshot = crate::ce_services::Snapshot::default();
+    0x0310, 1 => ce_runtime: crate::ce_runtime::State = crate::ce_runtime::State::default();
     0x030e, 1 => device_settings: crate::device_settings::Settings = crate::device_settings::Settings::default();
     // Media.
     0x0401, 1 => audio: audio::AudioSnapshot;
@@ -136,6 +138,7 @@ pub struct KernelSnapshot {
     0x082b, 1 => controls: controls::Controls;
     0x082c, 1 => modal: Option<msgbox::MessageBox>;
     0x082d, 1 => shell_keyboard: shell_keyboard::ShellKeyboard;
+    0x0845, 1 => sip_default_rect: Option<[i32;4]> = None;
     0x082e, 1 => message_box_spins: u32;
     0x082f, 1 => modal_dialog: Option<ModalDialog>;
     0x0830, 1 => notification_icons: HashMap<(u32, u32), desktop_services::NotificationIcon>;
@@ -214,6 +217,14 @@ impl KernelState {
                 ));
             }
         }
+        self.ce_runtime.validate(
+            |t| t <= self.threads.len(),
+            |m| {
+                m == self.image_base
+                    || self.modules.iter().any(|x| x.base == m)
+                    || self.dynamic_exports.contains_key(&m)
+            },
+        )?;
         self.crypto.validate_snapshot()?;
         self.msxml.validate_snapshot()?;
         self.sdl.validate_snapshot()?;
@@ -254,6 +265,8 @@ impl KernelState {
             file_metadata: self.vfs.capture_metadata(&private_files)?,
             console_devices: self.vfs.capture_console(&private_files)?,
             console: self.console.clone(),
+            ce_services: self.object_handles.services.capture()?,
+            ce_runtime: self.ce_runtime.clone(),
             control_panel: self.control_panel.clone(),
             device_settings: self.device_settings.clone(),
             mappings,
@@ -386,6 +399,7 @@ impl KernelState {
             indeterminate_checks: self.controls.snapshot_checks(),
             modal: self.modal.clone(),
             shell_keyboard: self.shell_keyboard.clone(),
+            sip_default_rect: self.shell_keyboard.default_sip_rect,
             message_box_spins: self.message_box_spins,
             modal_dialog: self.modal_dialog.clone(),
             gapi_keys_queried: self.gapi_keys_queried,
@@ -777,6 +791,28 @@ impl KernelSnapshot {
         }
         self.image_metadata.validate(&self.modules)?;
         self.typed_cedb.validate()?;
+        if self.sip_default_rect.is_some_and(|[l, t, r, b]| {
+            l < 0 || t < 0 || r <= l || b <= t || r > 16384 || b > 16384
+        }) {
+            return Err("invalid saved SIP default rectangle".into());
+        }
+        self.ce_services.validate()?;
+        if self
+            .ce_runtime
+            .power_calls
+            .values()
+            .any(|g| !self.ce_services.valid_power_generation(*g))
+        {
+            return Err("invalid saved power-call generation".into());
+        }
+        self.ce_runtime.validate(
+            |t| self.schedule.contains_thread(t),
+            |m| {
+                m == self.image_base
+                    || self.modules.iter().any(|x| x.base == m)
+                    || self.dynamic_exports.contains_key(&m)
+            },
+        )?;
         self.crypto.validate_snapshot()?;
         self.msxml.validate_snapshot()?;
         self.sdl.validate_snapshot()?;
@@ -837,7 +873,16 @@ impl KernelSnapshot {
         state.audio = self
             .audio
             .restore_with_shared_mas(domain.map(|domain| &domain.mas))?;
+        let coordinated = self.handles.is_device_process();
         state.object_handles = self.handles.restore(&state.vfs, &state.audio)?;
+        if !coordinated {
+            state.object_handles.validate_services(&self.ce_services)?;
+        }
+        state.object_handles.services.restore(self.ce_services)?;
+        if !coordinated {
+            state.object_handles.services.finish_restore()?;
+        }
+        state.ce_runtime = self.ce_runtime;
         if let Some(shared) = self.clipboard.shared {
             state.object_handles.restore_clipboard(shared)?;
             state
@@ -989,6 +1034,7 @@ impl KernelSnapshot {
         state.controls.restore_checks(self.indeterminate_checks);
         state.modal = self.modal;
         state.shell_keyboard = self.shell_keyboard;
+        state.shell_keyboard.default_sip_rect = self.sip_default_rect;
         state.message_box_spins = self.message_box_spins;
         state.modal_dialog = self.modal_dialog;
         state.gapi_keys_queried = self.gapi_keys_queried;

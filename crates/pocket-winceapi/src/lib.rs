@@ -26,15 +26,22 @@ pub mod aygshell;
 mod backlight_tests;
 mod bluetooth;
 mod camera;
+mod ce_api_sets;
+mod ce_app_events;
 mod ce_crypto;
 mod ce_database;
+mod ce_debug;
+mod ce_devices;
+mod ce_exceptions;
 mod ce_fonts;
+mod ce_indirect;
 #[cfg(all(test, feature = "unicorn-tests"))]
 mod ce_native_tests;
 mod ce_notify;
 mod ce_phonebook;
 mod ce_services;
 mod ce_shortcut;
+mod ce_sip;
 pub mod commctrl;
 mod copilot;
 pub mod coredll;
@@ -325,6 +332,13 @@ impl WinCeDispatcher {
         ole_guid::register(&mut d);
         window_enable::register(&mut d);
         ce_services::register(&mut d);
+        ce_api_sets::register(&mut d);
+        ce_app_events::register(&mut d);
+        ce_debug::register(&mut d);
+        ce_devices::register(&mut d);
+        ce_exceptions::register(&mut d);
+        ce_indirect::register(&mut d);
+        ce_sip::register(&mut d);
         ws2::register(&mut d);
         legacy_services::register(&mut d);
         ddraw::register(&mut d);
@@ -740,7 +754,11 @@ impl Dispatcher for WinCeDispatcher {
                                 | "LoadRegTypeLib"
                                 | "RegisterTypeLib"
                                 | "DispGetIDsOfNames"
+                                | "SipEnumIM"
+                                | "PowerOffSystem"
                         )
+                        || std::ptr::fn_addr_eq(handler, coredll::close_handle as Handler)
+                        || std::ptr::fn_addr_eq(handler, coredll::free_library as Handler)
                         || std::ptr::fn_addr_eq(handler, native_com::unwind as Handler)
                         || std::ptr::fn_addr_eq(handler, coredll::longjmp as Handler)
                         || std::ptr::fn_addr_eq(handler, coredll::setjmp as Handler) =>

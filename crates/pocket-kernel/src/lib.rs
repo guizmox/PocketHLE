@@ -38,9 +38,12 @@ pub mod async_keys;
 pub mod audio;
 pub mod automation;
 pub mod bluetooth;
+pub mod callback_frame;
 pub mod camera;
 pub mod caret;
 pub mod ce_hive;
+pub mod ce_runtime;
+pub mod ce_services;
 pub mod cedb;
 pub mod classic_sip;
 pub mod clipboard;
@@ -1314,6 +1317,7 @@ pub struct KernelState {
     pub device_settings: device_settings::Settings,
     pub control_panel: Option<device_settings::ControlPanel>,
     pub timed_send: timed_send::State,
+    pub ce_runtime: ce_runtime::State,
     pub crypto: crypto::CryptoState,
     pub cedb: cedb::ContactStore,
     pub mapped_views: file_mapping::MappedViews,
@@ -1951,14 +1955,120 @@ impl KernelState {
         }
     }
 
+    fn ce_wake_input_count(&self) -> usize {
+        self.pending_input
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    InputEvent::KeyDown { .. }
+                        | InputEvent::PointerDown { .. }
+                        | InputEvent::Text { .. }
+                )
+            })
+            .count()
+    }
+    pub fn begin_ce_suspend(&mut self) -> Result<u64, KernelError> {
+        let g = self
+            .object_handles
+            .services
+            .suspend(self.object_handles.process_id())
+            .map_err(|e| KernelError::Dispatch(format!("device suspend: {e}")))?;
+        self.ce_runtime.suspend_observation = Some((g, self.ce_wake_input_count()));
+        Ok(g)
+    }
+    fn poll_ce_suspend_input(&mut self) -> Result<bool, KernelError> {
+        let g = self.object_handles.services.suspended_generation();
+        if g == 0 {
+            self.ce_runtime.suspend_observation = None;
+            return Ok(false);
+        }
+        let n = self.ce_wake_input_count();
+        if self
+            .ce_runtime
+            .suspend_observation
+            .is_some_and(|(old, before)| old == g && n > before)
+        {
+            self.object_handles
+                .services
+                .wake()
+                .map_err(|e| KernelError::Dispatch(format!("device wake: {e}")))?;
+            self.ce_runtime.suspend_observation = None;
+        } else {
+            self.ce_runtime.suspend_observation = Some((g, n));
+        }
+        Ok(self.object_handles.services.suspended_generation() != 0)
+    }
     pub fn take_process_launch(&mut self) -> Option<ProcessLaunch> {
         if self.pending_process_launch.is_some() {
             return self.pending_process_launch.take();
         }
+        if self.object_handles.services.has_notifications() {
+            for _ in 0..64 {
+                let request = match self.object_handles.services.pending_event() {
+                    Ok(request) => request,
+                    Err(error) => {
+                        log::error!("CE notification queue failed: {error}");
+                        break;
+                    }
+                };
+                let Some((guest_path, command_line)) = request else {
+                    break;
+                };
+                if let Some(name) = ce_services::Context::named_event(&guest_path) {
+                    if let Some(handles::HandleObject::Event(id)) = self.object_handles.named(name)
+                    {
+                        if let Some(mut event) = self.events.get_mut(&id) {
+                            event.signalled = true;
+                        }
+                    }
+                    if let Err(e) = self.object_handles.services.consume_event() {
+                        log::error!("CE notification commit failed: {e}");
+                    }
+                    continue;
+                }
+                if !self.process_launch_enabled {
+                    break;
+                }
+                let Some(executable) = self.vfs.resolve(&guest_path).filter(|p| p.is_file()) else {
+                    log::warn!("CE notification executable unavailable: {guest_path:?}");
+                    if let Err(e) = self.object_handles.services.consume_event() {
+                        log::error!("CE notification commit failed: {e}");
+                    }
+                    continue;
+                };
+                let Some((process_handle, table)) = self.object_handles.new_child() else {
+                    break;
+                };
+                table.hold_start();
+                if let Err(e) = self.object_handles.services.consume_event() {
+                    table.mark_inactive();
+                    log::error!("CE notification commit failed: {e}");
+                    break;
+                }
+                return Some(ProcessLaunch {
+                    concurrent: true,
+                    command_line,
+                    creation_flags: 0,
+                    call_key: None,
+                    executable,
+                    guest_path,
+                    process_handle,
+                    thread_handle: process_handle + 1,
+                });
+            }
+        }
         if self.scheduled_process_launches.is_empty() {
             return None;
         }
-        self.take_scheduled_process_launch(std::time::SystemTime::now())
+        let now = match self.object_handles.services.utc_now() {
+            Ok(t) => t,
+            Err(e) => {
+                log::error!("CE notification clock unavailable: {e}");
+                return None;
+            }
+        };
+        self.take_scheduled_process_launch(now)
     }
 
     /// Drain one expired notification through the same guest process runner.
@@ -2049,6 +2159,18 @@ impl KernelState {
         };
         self.object_handles
             .with_clipboard(|clipboard, pid| clipboard.reap_threads(pid, finished))?;
+        // Only a newly terminated thread can own abandoned callbacks. Avoid
+        // scanning export tables on ordinary CPU slices or allocator calls.
+        if (main_finished && self.main_thread.stack_region.is_some())
+            || threads
+                .iter()
+                .any(|t| t.finished && t.stack_region.is_some())
+        {
+            callback_frame::retire(cpu, &mut self.heap, &mut self.dynamic_exports, finished)?;
+        }
+        self.ce_runtime
+            .power_calls
+            .retain(|(t, _, _), _| !finished(*t));
         self.com
             .retire_threads(&mut self.heap, &mut self.dynamic_exports, finished);
         let wake = self
@@ -5133,6 +5255,7 @@ impl Process {
                 device_settings: Default::default(),
                 control_panel: None,
                 timed_send: Default::default(),
+                ce_runtime: Default::default(),
                 heap,
                 vfs: vfs::Vfs::new(),
                 internet: internet::State::default(),
@@ -5685,6 +5808,32 @@ pub fn resume_main_loop(
             let _guard = process_gate.lock().unwrap_or_else(|e| e.into_inner());
             if process.state.apply_process_controls(cpu, &mut pc)? {
                 return Ok(());
+            }
+        }
+        if process.state.object_handles.services.suspended_generation() != 0
+            && process.state.poll_ce_suspend_input()?
+        {
+            let now = Instant::now();
+            if last_frontend_poll.is_none_or(|t| now.duration_since(t) >= FRONTEND_POLL_INTERVAL) {
+                last_frontend_poll = Some(now);
+                if let Some(hook) = frame_hook.as_deref_mut() {
+                    if hook.on_frame(&mut process.state) == FrameAction::Stop {
+                        return Ok(());
+                    }
+                    if !process.state.should_stop && hook.checkpoint_requested() {
+                        let _gate = hook
+                            .checkpoint_requires_execution_gate()
+                            .then(|| process_gate.lock().unwrap_or_else(|e| e.into_inner()));
+                        hook.on_checkpoint(cpu, process, ResumePoint { main_entry, pc });
+                    }
+                }
+            }
+            if process.state.should_stop {
+                return Ok(());
+            }
+            if process.state.poll_ce_suspend_input()? {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
             }
         }
         // Switch TLS before any guest code, including DllMain notifications.

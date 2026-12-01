@@ -78,6 +78,9 @@ pub(crate) fn to_stack(ctx: &mut CallCtx<'_>, sp: u32) -> Result<(), KernelError
     k.dialog_key_frames
         .retain(|f| !younger(f.thread, f.frame.sp));
     k.accelerator_frames.retain(|(t, _, f)| !younger(*t, f.sp));
+    k.ce_runtime
+        .power_calls
+        .retain(|(t, _, p), _| !younger(*t, *p));
     let wake = k.timed_send.retire(younger, |_| false);
     k.wait_deadlines.retain(|key, _| !younger(key.0, key.2));
     for key in wake {
