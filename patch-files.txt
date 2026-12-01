@@ -1,3 +1,4 @@
+crates/pocket-winceapi/src/coredll.rs
 docs/FRONTENDS.md
 docs/OPTIONS.md
 frontends/pocket-android/app/src/main/java/com/pockethle/app/GameSettingsActivity.kt

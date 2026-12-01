@@ -301,6 +301,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "atol", atoi_handler);
     d.register_handler(dll, "_atoi64", atoi64_handler);
     d.register_handler(dll, "atof", atof_handler);
+    d.register_handler(dll, "strtod", strtod_handler);
     d.register_handler(dll, "_itoa", itoa_handler);
     d.register_handler(dll, "_ltoa", itoa_handler);
     d.register_handler(dll, "_itow", itow_handler);
@@ -7077,14 +7078,14 @@ fn strnicmp(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(cmp_to_int(a.cmp(&b)) as u32))
 }
 
-/// Windows CE atof consumes a decimal prefix, not the whole input string.
+/// Legacy Windows CE decimal conversion, shared by atof and strtod.
 /// The legacy CRT also accepts D/d as an exponent marker.
-fn parse_atof_prefix(text: &str) -> f64 {
+fn parse_decimal_prefix(text: &str) -> (f64, usize) {
     let bytes = text.as_bytes();
     let mut end = 0;
     while bytes
         .get(end)
-        .is_some_and(|byte| byte.is_ascii_whitespace())
+        .is_some_and(|byte| matches!(byte, b' ' | b'\t'..=b'\r'))
     {
         end += 1;
     }
@@ -7105,7 +7106,7 @@ fn parse_atof_prefix(text: &str) -> f64 {
         }
     }
     if digits == 0 {
-        return 0.0;
+        return (0.0, 0);
     }
     if matches!(
         bytes.get(end),
@@ -7124,16 +7125,39 @@ fn parse_atof_prefix(text: &str) -> f64 {
             end = exponent;
         }
     }
-    text[start..end]
+    let value = text[start..end]
         .replace(['d', 'D'], "e")
         .parse::<f64>()
-        .unwrap_or(0.0)
+        .unwrap_or(0.0);
+    (value, end)
+}
+
+fn parse_atof_prefix(text: &str) -> f64 {
+    parse_decimal_prefix(text).0
 }
 
 fn atof_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let p = ctx.arg_u32(0)?;
     let text = read_cstr_string(ctx, p, 0x1000)?;
     Ok(ret_f64(parse_atof_prefix(&text)))
+}
+
+/// `double strtod(const char *source, char **endptr)`.
+/// Geometry Dash X50v calls this API; the zero stub also left its endptr unwritten.
+/// C-locale syntax and range returns follow the Windows CE 5.0 CRT contract:
+/// https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms860461(v=msdn.10)
+fn strtod_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let source = ctx.arg_u32(0)?;
+    let endptr = ctx.arg_u32(1)?;
+    let text = read_cstr_string(ctx, source, 0x1000)?;
+    let (value, consumed) = parse_decimal_prefix(&text);
+    // WinCE documents a zero return on underflow, rather than a subnormal value.
+    let value = if value.is_subnormal() { 0.0f64.copysign(value) } else { value };
+    if endptr != 0 {
+        let end = source.wrapping_add(consumed as u32);
+        ctx.cpu.write_mem(endptr, &end.to_le_bytes())?;
+    }
+    Ok(ret_f64(value))
 }
 
 /// `int atoi(const char *s)` / `long atol(const char *s)`. C semantics:
@@ -40104,6 +40128,73 @@ mod tests {
             fscanf(&mut ctx).unwrap(),
             DispatchOutcome::ReturnedR0(u32::MAX)
         );
+    }
+
+    #[test]
+    fn strtod_is_registered_by_name_and_coredll_ordinal() {
+        let dispatcher = WinCeDispatcher::capability_registry();
+        assert!(dispatcher.supports_import("coredll.dll", &ImportBinding::Name("strtod".into())));
+        assert!(dispatcher.supports_import("COREDLL.dll", &ImportBinding::Ordinal(1403)));
+    }
+
+    #[test]
+    fn strtod_returns_double_words_and_the_first_unconverted_byte() {
+        let mut cpu = scanf_cpu();
+        let mut kernel = fresh_kernel();
+        let thunk = dummy_thunk();
+        let mut ctx = CallCtx { cpu: &mut cpu, kernel: &mut kernel, thunk: &thunk };
+        const SOURCE: u32 = 0x1100;
+        const END: u32 = 0x2004;
+        for (text, expected, consumed) in [
+            ("3.1415926This stopped it", 3.1415926f64, 9u32),
+            ("  -1.25e2px", -125.0, 9),
+            ("\t+.5e+2 next", 50.0, 7),
+            ("7.25D-2;", 0.0725, 7),
+            ("12e+ unfinished", 12.0, 2),
+            ("1d-", 1.0, 1),
+            ("12. tail", 12.0, 3),
+            ("  +. nope", 0.0, 0),
+            ("   -x", 0.0, 0),
+            ("", 0.0, 0),
+            (" \t\n", 0.0, 0),
+            ("-0 trailing", -0.0, 2),
+            ("1e309 tail", f64::INFINITY, 5),
+            ("-1e309 tail", f64::NEG_INFINITY, 6),
+            ("1e-9999!", 0.0, 7),
+            ("-1e-9999!", -0.0, 8),
+            ("1e-310!", 0.0, 6),
+            ("-1e-310!", -0.0, 7),
+            ("4.9406564584124654e-324!", 0.0, 23),
+            ("2.2250738585072014e-308!", f64::MIN_POSITIVE, 23),
+            ("\u{b}2.5", 2.5, 4),
+            ("\u{a0}2.5", 0.0, 0),
+            ("12é", 12.0, 2),
+            // Legacy Microsoft CRT accepts decimal syntax, not UCRT hex/NaN/Inf.
+            ("0x1p2", 0.0, 1),
+            ("nan", 0.0, 0),
+            ("inf", 0.0, 0),
+        ] {
+            let mut input = text.as_bytes().to_vec();
+            input.push(0);
+            ctx.cpu.write_mem(SOURCE, &input).unwrap();
+            ctx.cpu.write_mem(END - 4, &[0xa5; 12]).unwrap();
+            ctx.cpu.write_reg(ArmReg::R0, SOURCE).unwrap();
+            ctx.cpu.write_reg(ArmReg::R1, END).unwrap();
+            // strtod has two arguments; the other register values are irrelevant.
+            ctx.cpu.write_reg(ArmReg::R2, 0).unwrap();
+            ctx.cpu.write_reg(ArmReg::R3, 15).unwrap();
+            let bits = expected.to_bits();
+            assert_eq!(strtod_handler(&mut ctx).unwrap(),
+                DispatchOutcome::ReturnedR0R1(bits as u32, (bits >> 32) as u32), "{text:?}");
+            assert_eq!(ctx.cpu.read_u32_le(END).unwrap(), SOURCE + consumed, "{text:?}");
+            assert_eq!(ctx.cpu.read_u32_le(END - 4).unwrap(), 0xa5a5a5a5);
+            assert_eq!(ctx.cpu.read_u32_le(END + 4).unwrap(), 0xa5a5a5a5);
+            assert_eq!(ctx.cpu.read_mem(SOURCE, input.len() as u32).unwrap(), input);
+        }
+        ctx.cpu.write_mem(SOURCE, b"42.5!\0").unwrap();
+        ctx.cpu.write_reg(ArmReg::R0, SOURCE).unwrap();
+        ctx.cpu.write_reg(ArmReg::R1, 0).unwrap();
+        assert_eq!(strtod_handler(&mut ctx).unwrap(), ret_f64(42.5));
     }
 
     #[test]
