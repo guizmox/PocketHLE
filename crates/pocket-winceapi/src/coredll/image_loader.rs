@@ -1,0 +1,294 @@
+//! Passive images and forwarded exports use the ordinary loader transaction.
+use super::*;
+pub(super) fn process_version(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let pid = ctx.arg_u32(0)?;
+    if pid != 0 && pid != ctx.kernel.object_handles.process_id() {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    Ok(DispatchOutcome::ReturnedR0(
+        ctx.kernel.image_metadata.process_version,
+    ))
+}
+pub(super) fn load_library_datafile(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let ptr = ctx.arg_u32(0)?;
+    let name = String::from_utf16_lossy(&read_wstr(ctx, ptr, 260)?);
+    if ptr == 0 || name.is_empty() {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if let Some(module) = ctx
+        .kernel
+        .modules
+        .iter()
+        .find(|m| m.name == module_file_name(&name))
+    {
+        let h = module.handle;
+        let module = ctx
+            .kernel
+            .modules
+            .iter_mut()
+            .find(|m| m.handle == h)
+            .unwrap();
+        let Some(refs) = module.refcount.checked_add(1) else {
+            set_thread_error(ctx, 8);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        };
+        module.refcount = refs;
+        return Ok(DispatchOutcome::ReturnedR0(h));
+    }
+    let Some(path) = ctx.kernel.find_module_file(&name) else {
+        set_thread_error(ctx, 126);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    let base = map_resource_module_mode(ctx, &path, &name, true)?;
+    if let Some(base) = base {
+        ctx.kernel
+            .modules
+            .iter_mut()
+            .find(|m| m.base == base)
+            .unwrap()
+            .attached = true;
+    }
+    Ok(DispatchOutcome::ReturnedR0(base.unwrap_or(0)))
+}
+pub(super) fn resolve_graph_export(
+    ctx: &mut CallCtx<'_>,
+    graph: &mut NativeModuleGraph,
+    base: u32,
+    key: &str,
+    seen: &mut std::collections::HashSet<(u32, String)>,
+) -> Result<Option<u32>, KernelError> {
+    if let Some(address) = ctx
+        .kernel
+        .dynamic_exports
+        .get(&base)
+        .and_then(|e| e.get(key))
+        .copied()
+    {
+        return Ok(Some(address));
+    }
+    if seen.len() >= 64 || !seen.insert((base, key.into())) {
+        return Ok(None);
+    }
+    let Some(target) = graph.forwarders.get(&(base, key.into())).cloned() else {
+        return Ok(None);
+    };
+    let Some(path) = graph.paths.get(&base).cloned() else {
+        return Ok(None);
+    };
+    let target_key = match &target.binding {
+        pocket_pe::ImportBinding::Name(n) => n.clone(),
+        pocket_pe::ImportBinding::Ordinal(o) => format!("#{o}"),
+    };
+    // HLE exports already published by the common import builder are providers,
+    // not native DLLs to execute. No missing function is replaced by a success thunk.
+    let system = runtime_hle_dll(&target.dll) && ctx.kernel.module_by_name(&target.dll).is_none();
+    let address = if system {
+        let owner = match target.dll.as_str() {
+            "coredll.dll" | "oleaut32.dll" | "mmtimer.dll" | "winmm.dll" | "imgdecmp.dll" => {
+                Some(FAKE_MODULE_HANDLE)
+            }
+            "ole32.dll" => Some(pocket_kernel::OLE32_MODULE_HANDLE),
+            "commctrl.dll" => Some(0x10000002),
+            "gx.dll" => Some(0x10000001),
+            "aygshell.dll" => Some(pocket_kernel::AYGSHELL_MODULE_HANDLE),
+            "ws2.dll" | "winsock.dll" => Some(pocket_kernel::WS2_MODULE_HANDLE),
+            "wininet.dll" => Some(pocket_kernel::WININET_MODULE_HANDLE),
+            "toolhelp.dll" => Some(pocket_kernel::TOOLHELP_MODULE_HANDLE),
+            "hss.dll" => Some(pocket_kernel::HSS_MODULE_HANDLE),
+            "htcsensorsdk.dll" => Some(pocket_kernel::HTCSENSOR_MODULE_HANDLE),
+            dll => gles_module_handle(dll),
+        };
+        let published = owner
+            .and_then(|m| ctx.kernel.dynamic_exports.get(&m))
+            .and_then(|e| e.get(&target_key))
+            .copied();
+        // Module-local provider thunks remain pinned through a dependency edge.
+        let address = published.or_else(|| {
+            ctx.kernel
+                .runtime_thunks
+                .values()
+                .find(|t| {
+                    t.dll.eq_ignore_ascii_case(&target.dll)
+                        && (t.binding == target.binding
+                            || t.friendly_name.as_deref() == Some(target_key.as_str()))
+                })
+                .map(|t| t.thunk_va)
+        });
+        if let Some(address) = address {
+            let dependency = ctx
+                .kernel
+                .modules
+                .iter()
+                .find(|m| {
+                    m.base != base
+                        && m.resident_regions.iter().any(|(s, n)| {
+                            address >= *s && u64::from(address) < u64::from(*s) + u64::from(*n)
+                        })
+                })
+                .map(|m| m.base);
+            if let Some(dependency) = dependency {
+                let m = ctx
+                    .kernel
+                    .modules
+                    .iter_mut()
+                    .find(|m| m.base == base)
+                    .unwrap();
+                if !m.dependencies.contains(&dependency) {
+                    m.dependencies.push(dependency);
+                }
+            }
+        }
+        address
+    } else {
+        let dependency = if let Some(m) = ctx.kernel.module_by_name(&target.dll) {
+            m.base
+        } else {
+            let Some(file) = native_dependency_file(ctx.kernel, &path, &target.dll) else {
+                return Ok(None);
+            };
+            let Some(h) = map_resource_module_inner(ctx, &file, &target.dll, false, graph)? else {
+                return Ok(None);
+            };
+            h
+        };
+        if dependency == base && target_key == key {
+            return Ok(None);
+        }
+        let address = resolve_graph_export(ctx, graph, dependency, &target_key, seen)?;
+        if address.is_some() {
+            let owner = ctx
+                .kernel
+                .modules
+                .iter_mut()
+                .find(|m| m.base == base)
+                .unwrap();
+            if dependency != base && !owner.dependencies.contains(&dependency) {
+                owner.dependencies.push(dependency);
+            }
+        }
+        address
+    };
+    if let Some(address) = address {
+        ctx.kernel
+            .dynamic_exports
+            .entry(base)
+            .or_default()
+            .insert(key.into(), address);
+    }
+    Ok(address)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{dummy_thunk, fresh_kernel, loader_fixture_dll, scanf_cpu};
+    use super::*;
+    fn set32(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn forwarder(target: &str) -> Vec<u8> {
+        let mut bytes = loader_fixture_dll(None);
+        set32(&mut bytes, 0xc28, 0x18b0);
+        bytes[0xcb0..0xcb0 + target.len()].copy_from_slice(target.as_bytes());
+        bytes
+    }
+    #[test]
+    fn forwarded_names_and_ordinals_resolve_and_keep_the_provider_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        for (root, target) in [("named", "leaf.Value"), ("ordinal", "leaf.#2")] {
+            std::fs::write(dir.path().join("leaf.dll"), loader_fixture_dll(None)).unwrap();
+            let path = dir.path().join(format!("{root}.dll"));
+            std::fs::write(&path, forwarder(target)).unwrap();
+            let mut cpu = scanf_cpu();
+            let mut kernel = fresh_kernel();
+            let thunk = dummy_thunk();
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &thunk,
+            };
+            let base = map_resource_module(&mut ctx, &path, root).unwrap().unwrap();
+            let leaf = ctx.kernel.module_by_name("leaf.dll").unwrap().base;
+            assert_eq!(ctx.kernel.dynamic_exports[&base]["Helper"], leaf + 0x1018);
+            assert_eq!(ctx.kernel.dynamic_exports[&base]["#1"], leaf + 0x1018);
+            assert!(ctx
+                .kernel
+                .module_by_handle(base)
+                .unwrap()
+                .dependencies
+                .contains(&leaf));
+        }
+    }
+    #[test]
+    fn forwarder_cycles_and_missing_targets_roll_back_the_whole_graph() {
+        let dir = tempfile::tempdir().unwrap();
+        for target in ["missing.Value", "cycle.Helper"] {
+            let path = dir.path().join("root.dll");
+            std::fs::write(&path, forwarder(target)).unwrap();
+            std::fs::write(dir.path().join("cycle.dll"), forwarder("root.Helper")).unwrap();
+            let mut cpu = scanf_cpu();
+            let mut kernel = fresh_kernel();
+            let thunk = dummy_thunk();
+            let next = kernel.next_module_base;
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &thunk,
+            };
+            assert_eq!(
+                map_resource_module(&mut ctx, &path, "root.dll").unwrap(),
+                None
+            );
+            assert!(ctx.kernel.modules.is_empty());
+            assert!(ctx.kernel.image_metadata.slots.is_empty());
+            assert_eq!(ctx.kernel.next_module_base, next);
+            assert!(ctx
+                .cpu
+                .check_guest_access(next + 0x1000, 4, Prot::READ)
+                .is_err());
+        }
+    }
+    #[test]
+    fn passive_images_skip_imports_and_rom_dlls_use_a_recyclable_pool_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rom.dll");
+        let mut bytes = loader_fixture_dll(Some(("absent.dll", "Missing")));
+        set32(&mut bytes, 0x98 + 28, 0x41000000);
+        set32(&mut bytes, 0x98 + 136, 0);
+        set32(&mut bytes, 0x98 + 140, 0);
+        std::fs::write(&path, &bytes).unwrap();
+        let mut cpu = scanf_cpu();
+        let mut kernel = fresh_kernel();
+        let thunk = dummy_thunk();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        let base = map_resource_module_mode(&mut ctx, &path, "rom.dll", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ctx.kernel.module_by_handle(base).unwrap().image_entry, 0);
+        assert!(ctx.kernel.module_by_name("rom.dll").is_none());
+        assert!(ctx
+            .cpu
+            .check_guest_access(base + 0x1000, 4, Prot::EXEC)
+            .is_err());
+        assert!(ctx.kernel.dynamic_exports.get(&base).is_none());
+        ctx.kernel.unload_runtime_module(ctx.cpu, base).unwrap();
+        bytes = loader_fixture_dll(None);
+        set32(&mut bytes, 0x98 + 28, 0x41000000);
+        set32(&mut bytes, 0x98 + 136, 0);
+        set32(&mut bytes, 0x98 + 140, 0);
+        std::fs::write(&path, &bytes).unwrap();
+        let base = map_resource_module(&mut ctx, &path, "rom.dll")
+            .unwrap()
+            .unwrap();
+        assert_eq!(base, 0x41000000);
+        let slot = ctx.kernel.image_metadata.slots[&base];
+        assert_ne!(base, slot);
+        ctx.kernel.unload_runtime_module(ctx.cpu, base).unwrap();
+        assert!(ctx.kernel.free_module_bases.contains(&slot));
+    }
+}

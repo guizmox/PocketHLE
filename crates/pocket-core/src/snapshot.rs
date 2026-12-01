@@ -521,6 +521,8 @@ mod tests {
             source_path: "checkpoint-fixture".into(),
             machine: pe::machine::ARM,
             subsystem: pe::subsystem::WINDOWS_CE_GUI,
+            subsystem_version: (4, 0),
+            ce_entry_thumb: None,
             image_base: 0x10000,
             stack_reserve: 0x10000,
             size_of_image: 0x2000,
@@ -572,7 +574,8 @@ mod tests {
             .as_mut()
             .unwrap()
             .state
-            .attach_handle_context(state.child_handle_context(child_handle).unwrap());
+            .attach_handle_context(state.child_handle_context(child_handle).unwrap())
+            .unwrap();
         let section_handle = state.object_handles.reserve().unwrap();
         let section = FileMapping::anonymous(section_handle, 4096, None).unwrap();
         state.object_handles.insert_mapping(

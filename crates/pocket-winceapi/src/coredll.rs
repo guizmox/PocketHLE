@@ -145,11 +145,14 @@ fn is_live_hwnd(hwnd: u32) -> bool {
 }
 const PAINTSTRUCT_BYTES: u32 = 32;
 
+pub(crate) mod console;
+mod control_panel;
 #[cfg(test)]
 mod graphics_tests;
 pub(crate) mod images;
 mod message_queue;
 mod paint_presentation;
+mod system_sound;
 mod text_draw;
 mod window_graphics;
 
@@ -163,6 +166,14 @@ pub fn register(d: &mut WinCeDispatcher) {
     images::register(d);
     file_mapping::register(d);
     window_graphics::register(d);
+    d.register_handler("coredll.dll", "vfwprintf", crt_vfwprintf);
+    d.register_handler("coredll.dll", "wprintf", crt_wprintf);
+    d.register_handler("coredll.dll", "fputwc", crt_fputwc);
+    d.register_handler("coredll.dll", "putwc", crt_fputwc);
+    d.register_handler("coredll.dll", "putwchar", crt_putwchar);
+    d.register_handler("coredll.dll", "GetStdioPathW", get_stdio_path_w);
+    console::register(d);
+    control_panel::register(d);
     let dll = "coredll.dll";
     crate::wavein::register(d);
 
@@ -188,6 +199,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "GetProcAddressA", get_proc_address_a);
     d.register_handler(dll, "LoadLibraryW", load_library_w);
     d.register_handler(dll, "LoadLibraryExW", load_library_ex_w);
+    d.register_handler(dll, "GetProcessVersion", image_loader::process_version);
     crate::dc_state::register(d);
     crate::imgdecmp::register(d);
     d.register_handler(dll, "DecompressImageIndirect", crate::imgdecmp::decompress);
@@ -796,7 +808,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_constant(dll, "UnregisterFunc1", 0, zero_returning);
 
     // ---- GDI (real, framebuffer-backed) ----
-    d.register_handler(dll, "GetDoubleClickTime", get_double_click_time);
+    d.register_handler(dll, "GetDoubleClickTime", control_panel::double_click_time);
     d.register_handler(dll, "MulDiv", mul_div);
     d.register_handler(dll, "GetDC", get_dc);
     d.register_handler(dll, "GetDCEx", get_dc_ex);
@@ -1227,21 +1239,29 @@ pub fn register(d: &mut WinCeDispatcher) {
         let name = if value_ptr == 0 {
             String::new()
         } else {
-            read_wstr(ctx, value_ptr, 260)
-                .map(|chars| String::from_utf16_lossy(&chars))
-                .unwrap_or_default()
+            let Some(name) = crate::guest_memory::text(ctx, value_ptr, 32768)? else {
+                return Ok(DispatchOutcome::ReturnedR0(87));
+            };
+            name
         };
         let Some(path) = ctx.kernel.registry.path_for(key) else {
             return Ok(DispatchOutcome::ReturnedR0(ERROR_NOT_FOUND));
         };
-        let raw = if data != 0 && size != 0 {
-            ctx.cpu.read_mem(data, size.min(0x1000))?
+        // Never publish a silently truncated value or erase its registry type.
+        if size > 1024 * 1024 {
+            return Ok(DispatchOutcome::ReturnedR0(8));
+        }
+        if size != 0 && !crate::guest_memory::access(ctx, data, size, pocket_cpu::Prot::READ)? {
+            return Ok(DispatchOutcome::ReturnedR0(87));
+        }
+        let raw = if size != 0 {
+            ctx.cpu.read_mem(data, size)?
         } else {
             Vec::new()
         };
         let value = match kind {
-            // REG_SZ / REG_EXPAND_SZ
-            1 | 2 => {
+            // Keep the existing string representation for REG_SZ only.
+            1 => {
                 let units: Vec<u16> = raw
                     .chunks_exact(2)
                     .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
@@ -1250,10 +1270,11 @@ pub fn register(d: &mut WinCeDispatcher) {
                 RegistryValue::Sz(String::from_utf16_lossy(&units))
             }
             // REG_DWORD
-            4 if raw.len() >= 4 => {
+            4 if raw.len() == 4 => {
                 RegistryValue::Dword(u32::from_le_bytes(raw[..4].try_into().unwrap()))
             }
-            _ => RegistryValue::Binary(raw),
+            3 => RegistryValue::Binary(raw),
+            _ => RegistryValue::Raw { kind, bytes: raw },
         };
         log::debug!("RegSetValueExW({path}, {name:?}) <- type={kind}");
         if !ctx.kernel.registry.set_value(&path, &name, value) {
@@ -4382,6 +4403,9 @@ fn submit_mas_buffer(ctx: &mut CallCtx<'_>, handle: u32, data: &[u8]) {
 }
 
 fn device_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = console::control(ctx)? {
+        return Ok(outcome);
+    }
     /// `CTL_CODE(FILE_DEVICE_DISK, 0x709, METHOD_BUFFERED, FILE_READ_ACCESS)`
     const IOCTL_DISK_GET_STORAGEID: u32 = 0x0007_1c24;
     let handle = ctx.arg_u32(0)?;
@@ -4876,7 +4900,11 @@ fn load_library_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    if ctx.arg_u32(2)? != 0 {
+    let flags = ctx.arg_u32(2)?;
+    if flags == 2 {
+        return load_library_datafile(ctx);
+    }
+    if flags != 0 {
         set_thread_error(ctx, ERROR_NOT_SUPPORTED);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -4899,6 +4927,10 @@ fn load_library(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
     };
+    let requested = String::from_utf16_lossy(&path);
+    if let Some(result) = control_panel::load(ctx, &requested)? {
+        return Ok(result);
+    }
     let mut name = String::from_utf16_lossy(&path).to_ascii_lowercase();
     if module_file_name(&name) == "note_prj.dll" || name == "note_prj" {
         let handle = pocket_kernel::NOTE_PRJ_MODULE_HANDLE;
@@ -5683,6 +5715,9 @@ fn load_mui_satellites(ctx: &mut CallCtx<'_>, host_path: &std::path::Path, owner
 struct NativeModuleGraph {
     new: Vec<u32>,
     order: Vec<u32>,
+    datafile: bool,
+    forwarders: std::collections::HashMap<(u32, String), pocket_pe::ExportForwarder>,
+    paths: std::collections::HashMap<u32, std::path::PathBuf>,
 }
 
 fn map_resource_module(
@@ -5690,7 +5725,18 @@ fn map_resource_module(
     host_path: &std::path::Path,
     request: &str,
 ) -> Result<Option<u32>, KernelError> {
-    let mut graph = NativeModuleGraph::default();
+    map_resource_module_mode(ctx, host_path, request, false)
+}
+fn map_resource_module_mode(
+    ctx: &mut CallCtx<'_>,
+    host_path: &std::path::Path,
+    request: &str,
+    datafile: bool,
+) -> Result<Option<u32>, KernelError> {
+    let mut graph = NativeModuleGraph {
+        datafile,
+        ..Default::default()
+    };
     let next = ctx.kernel.next_module_base;
     let free = ctx.kernel.free_module_bases.clone();
     let mut result = map_resource_module_inner(ctx, host_path, request, true, &mut graph);
@@ -5795,8 +5841,11 @@ fn map_resource_module_inner(
             return Ok(None);
         }
     };
-    let mut local_gles =
-        crate::gles_exports::local_tables(host_path, &image).map_err(KernelError::Loader)?;
+    let mut local_gles = if graph.datafile {
+        std::collections::HashMap::new()
+    } else {
+        crate::gles_exports::local_tables(host_path, &image).map_err(KernelError::Loader)?
+    };
     for (dll, table) in &local_gles {
         if ctx
             .kernel
@@ -5814,13 +5863,13 @@ fn map_resource_module_inner(
             .entry(dll.clone())
             .or_insert_with(|| table.clone());
     }
-    let base = ctx
+    let slot = ctx
         .kernel
         .free_module_bases
         .last()
         .copied()
         .unwrap_or(ctx.kernel.next_module_base);
-    if base
+    if slot
         .checked_add(MODULE_REGION_STRIDE)
         .is_none_or(|end| end > MODULE_REGION_END)
     {
@@ -5828,8 +5877,22 @@ fn map_resource_module_inner(
         set_thread_error(ctx, 8);
         return Ok(None);
     }
-    let executable =
-        image.entry_point != 0 || !image.exports.is_empty() || !image.imports.is_empty();
+    let executable = !graph.datafile
+        && (image.entry_point != 0 || !image.exports.is_empty() || !image.imports.is_empty());
+    let fixed = executable
+        && !pocket_pe::runtime_module_has_relocations(&bytes)
+            .map_err(|e| KernelError::Loader(e.to_string()))?;
+    let base = if fixed { image.image_base } else { slot };
+    if base < 0x10000 || base & 0xfff != 0 || base.checked_add(MODULE_REGION_STRIDE).is_none() {
+        set_thread_error(ctx, 193);
+        return Ok(None);
+    }
+    let forwarders = if executable {
+        pocket_pe::export_forwarders(&image, &bytes)
+            .map_err(|e| KernelError::Loader(e.to_string()))?
+    } else {
+        Default::default()
+    };
     if image.size_of_image > MODULE_REGION_STRIDE
         || image.sections.iter().any(|section| {
             section
@@ -5902,6 +5965,18 @@ fn map_resource_module_inner(
     if executable && thunk_size != 0 {
         resident.push((thunk_base, thunk_size));
     }
+    // A fixed ROM address may collide with the EXE, heap, another DLL or
+    // its import thunks. Permission probes do not page in the existing image.
+    if resident.iter().any(|(start, size)| {
+        (0..*size).step_by(0x1000).any(|offset| {
+            ctx.cpu
+                .check_guest_access(start + offset, 1, Prot::empty())
+                .is_ok()
+        })
+    }) {
+        set_thread_error(ctx, 487);
+        return Ok(None);
+    }
     let lazy = ctx.cpu.supports_image_paging();
     let charge = if lazy {
         if executable && thunk_size != 0 {
@@ -5917,13 +5992,18 @@ fn map_resource_module_inner(
         return Ok(None);
     }
     let mut mapped = Vec::new();
+    let mut image_entry = 0;
     let mapping = (|| -> Result<(), KernelError> {
         for s in &image.sections {
-            let prot = pocket_kernel::image_memory::image_section_protection(
-                image.machine,
-                image.subsystem,
-                s,
-            );
+            let prot = if graph.datafile {
+                Prot::READ
+            } else {
+                pocket_kernel::image_memory::image_section_protection(
+                    image.machine,
+                    image.subsystem,
+                    s,
+                )
+            };
             let aligned = pocket_cpu::round_up_to_page(s.virtual_size.max(s.data.len() as u32));
             if aligned == 0 {
                 continue;
@@ -6030,6 +6110,10 @@ fn map_resource_module_inner(
                 .map(|(name, rva)| (name.clone(), base + *rva))
                 .collect();
             ctx.kernel.dynamic_exports.insert(base, exports);
+            if image.entry_point != 0 {
+                image_entry = (image.entry_va() & !1)
+                    | u32::from(pocket_kernel::image_uses_thumb_entry(ctx.cpu, &image)?);
+            }
         }
         Ok(())
     })();
@@ -6046,10 +6130,10 @@ fn map_resource_module_inner(
         ctx.kernel.dynamic_exports.remove(&base);
         return Err(error);
     }
-    if ctx.kernel.free_module_bases.last() == Some(&base) {
+    if ctx.kernel.free_module_bases.last() == Some(&slot) {
         ctx.kernel.free_module_bases.pop();
     } else {
-        ctx.kernel.next_module_base = base + MODULE_REGION_STRIDE;
+        ctx.kernel.next_module_base = slot + MODULE_REGION_STRIDE;
     }
     let name = module_file_name(request);
     log::info!(
@@ -6058,11 +6142,6 @@ fn map_resource_module_inner(
         image.sections.len(),
         image.resources.len()
     );
-    let image_entry = if executable && image.entry_point != 0 {
-        (image.entry_va() & !1) | u32::from(pocket_kernel::image_uses_thumb_entry(ctx.cpu, &image)?)
-    } else {
-        0
-    };
     ctx.kernel.modules.push(LoadedModule {
         dependencies: Vec::new(),
         attached: false,
@@ -6078,13 +6157,26 @@ fn map_resource_module_inner(
         refcount: u32::from(explicit),
     });
     graph.new.push(base);
+    ctx.kernel.image_metadata.versions.insert(
+        base,
+        (u32::from(image.subsystem_version.0) << 16) | u32::from(image.subsystem_version.1),
+    );
+    ctx.kernel.image_metadata.slots.insert(base, slot);
+    if graph.datafile {
+        ctx.kernel.image_metadata.datafiles.insert(base);
+    }
+    graph.paths.insert(base, host_path.into());
+    let forwarded_keys: Vec<_> = forwarders.keys().cloned().collect();
+    for (name, target) in forwarders {
+        graph.forwarders.insert((base, name), target);
+    }
     // Publish exports before following edges, so circular imports can bind
     // addresses without recursively allocating the same DLL again.
     for (_, import) in image
         .imports
         .iter()
         .enumerate()
-        .filter(|(index, _)| !hle_imports[*index])
+        .filter(|(index, _)| executable && !hle_imports[*index])
     {
         let dependency = if let Some(module) = ctx.kernel.module_by_name(&import.dll) {
             module.base
@@ -6104,12 +6196,13 @@ fn map_resource_module_inner(
             pocket_pe::ImportBinding::Name(name) => name.clone(),
             pocket_pe::ImportBinding::Ordinal(ordinal) => format!("#{ordinal}"),
         };
-        let Some(address) = ctx
-            .kernel
-            .dynamic_exports
-            .get(&dependency)
-            .and_then(|exports| exports.get(&key))
-            .copied()
+        let Some(address) = resolve_graph_export(
+            ctx,
+            graph,
+            dependency,
+            &key,
+            &mut std::collections::HashSet::new(),
+        )?
         else {
             set_thread_error(ctx, 127);
             return Ok(None);
@@ -6125,9 +6218,27 @@ fn map_resource_module_inner(
             module.dependencies.push(dependency);
         }
     }
+    for key in forwarded_keys {
+        if resolve_graph_export(
+            ctx,
+            graph,
+            base,
+            &key,
+            &mut std::collections::HashSet::new(),
+        )?
+        .is_none()
+        {
+            set_thread_error(ctx, 127);
+            return Ok(None);
+        }
+    }
     graph.order.push(base);
     Ok(Some(base))
 }
+
+#[path = "coredll/image_loader.rs"]
+mod image_loader;
+use image_loader::{load_library_datafile, resolve_graph_export};
 
 fn find_resource_entry<'a>(
     entries: &'a [ResourceEntry],
@@ -8006,6 +8117,20 @@ fn scan_length_mods(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> (bo
     (long, short)
 }
 
+/// CE's Microsoft variadic integers are word aligned, including R3/[SP].
+fn scan_printf_length(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> (bool, bool, bool) {
+    for (prefix, wide) in [("I64", true), ("I32", false), ("ll", true)] {
+        if chars.clone().take(prefix.len()).eq(prefix.chars()) {
+            for _ in 0..prefix.len() {
+                chars.next();
+            }
+            return (true, false, wide);
+        }
+    }
+    let (long, short) = scan_length_mods(chars);
+    (long, short, false)
+}
+
 /// Whether a `%s` / `%c` conversion pulls a wide argument: a wide format
 /// takes wide strings and a narrow one narrow strings, with `h` and
 /// `l`/`w` each overriding that default.
@@ -8160,7 +8285,7 @@ fn render_printf_arguments(
                 precision = Some(digits.min(0x10000));
             }
         }
-        let (long, short) = scan_length_mods(&mut chars);
+        let (long, short, integer64) = scan_printf_length(&mut chars);
         let conv = match chars.next() {
             Some(c) => c,
             None => break,
@@ -8168,6 +8293,19 @@ fn render_printf_arguments(
         let mut piece = String::new();
         match conv {
             '%' => piece.push('%'),
+            'd' | 'i' | 'u' | 'x' | 'X' if integer64 => {
+                let low = argument(ctx, next_arg)?;
+                let high = argument(ctx, next_arg + 1)?;
+                next_arg += 2;
+                let value = u64::from(low) | (u64::from(high) << 32);
+                piece = match conv {
+                    'd' | 'i' => (value as i64).to_string(),
+                    'x' => format!("{value:x}"),
+                    'X' => format!("{value:X}"),
+                    _ => value.to_string(),
+                };
+            }
+
             'd' | 'i' => {
                 let v = argument(ctx, next_arg)? as i32;
                 next_arg += 1;
@@ -8308,6 +8446,9 @@ fn printf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let fmt = crate::crt_ansi::decode(&read_crt_cstr(ctx, fmt_p)?);
     let s = render_printf(ctx, &fmt, false, 1)?;
     log::debug!("guest printf: {s}");
+    if !console::write_text(ctx, STD_FILE_BASE + 1, &s, false) {
+        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+    }
     Ok(DispatchOutcome::ReturnedR0(
         crate::crt_ansi::encode(&s).len() as u32,
     ))
@@ -8340,22 +8481,16 @@ fn get_std_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 /// `FILE *_wfreopen(const wchar_t *path, const wchar_t *mode, FILE *stream)`
 ///
-/// Games redirect `stdout` into a log file on the device. We keep the
-/// stream identity (so later `fprintf`s still land in the emulator
-/// log) but also open the file so the log is written where the game
-/// expects it.
+/// Pocket CMD and games keep their FILE identity while redirecting the
+/// underlying stream to a device or VFS file, with real access and offsets.
 fn reopen_common(
     ctx: &mut CallCtx<'_>,
     path: &str,
     mode: &str,
     stream: u32,
 ) -> Result<DispatchOutcome, KernelError> {
-    if std_file_label(stream).is_some() {
-        log::debug!(
-            "freopen({path:?}, {mode:?}) on {} stream",
-            std_file_label(stream).unwrap_or("")
-        );
-        return Ok(DispatchOutcome::ReturnedR0(stream));
+    if let Some(result) = console::reopen(ctx, path, mode, stream) {
+        return Ok(DispatchOutcome::ReturnedR0(result));
     }
     let h = open_cstr_path(ctx, path, mode);
     Ok(DispatchOutcome::ReturnedR0(h))
@@ -8400,16 +8535,111 @@ fn crt_fwprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
     let fmt = String::from_utf16_lossy(&read_wstr(ctx, fmt_ptr, 0x4000)?);
     let text = render_printf(ctx, &fmt, true, 2)?;
-    if std_file_label(stream).is_some() {
-        emit_stream_text(ctx, stream, &text)?;
-    } else if !ctx.kernel.vfs.is_open(stream)
-        || write_stdio_raw(ctx, stream, text.as_bytes()) != Some(text.len())
-    {
+    if !console::write_text(ctx, stream, &text, true) {
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
     }
     Ok(DispatchOutcome::ReturnedR0(
         text.encode_utf16().count() as u32
     ))
+}
+
+/// Pocket CMD uses the va_list form for command errors and directory listings.
+fn crt_vfwprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let stream = ctx.arg_u32(0)?;
+    let fmt_ptr = ctx.arg_u32(1)?;
+    let arguments = ctx.arg_u32(2)?;
+    if fmt_ptr == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+    }
+    let fmt = String::from_utf16_lossy(&read_wstr(ctx, fmt_ptr, 0x4000)?);
+    let text = render_printf_va(ctx, &fmt, true, arguments)?;
+    if !console::write_text(ctx, stream, &text, true) {
+        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+    }
+    Ok(DispatchOutcome::ReturnedR0(
+        text.encode_utf16().count() as u32
+    ))
+}
+
+fn crt_wprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let pointer = ctx.arg_u32(0)?;
+    if pointer == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+    }
+    let format = String::from_utf16_lossy(&read_wstr(ctx, pointer, 0x4000)?);
+    let text = render_printf(ctx, &format, true, 1)?;
+    if !console::write_text(ctx, STD_FILE_BASE + 1, &text, true) {
+        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+    }
+    Ok(DispatchOutcome::ReturnedR0(
+        text.encode_utf16().count() as u32
+    ))
+}
+fn write_wide_character(
+    ctx: &mut CallCtx<'_>,
+    character: u32,
+    stream: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    if character > u16::MAX as u32 {
+        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+    }
+    let Some(character) = char::from_u32(character) else {
+        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+    };
+    let text = character.to_string();
+    if !console::write_text(ctx, stream, &text, true) {
+        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+    }
+    Ok(DispatchOutcome::ReturnedR0(character as u32))
+}
+fn crt_fputwc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let character = ctx.arg_u32(0)?;
+    let stream = ctx.arg_u32(1)?;
+    write_wide_character(ctx, character, stream)
+}
+fn crt_putwchar(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let character = ctx.arg_u32(0)?;
+    write_wide_character(ctx, character, STD_FILE_BASE + 1)
+}
+fn get_stdio_path_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let id = ctx.arg_u32(0)?;
+    let output = ctx.arg_u32(1)?;
+    let length = ctx.arg_u32(2)?;
+    if id > 2
+        || length == 0
+        || ctx
+            .cpu
+            .check_guest_access(length, 4, Prot::READ | Prot::WRITE)
+            .is_err()
+    {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    // SetStdioPathW is process-local; child launch snapshots these guest paths.
+    let path = wide_to_bytes(
+        &ctx.kernel.console.paths[id as usize]
+            .encode_utf16()
+            .chain(Some(0))
+            .collect::<Vec<_>>(),
+    );
+    let capacity = ctx.cpu.read_u32_le(length)?;
+    let required = path.len() as u32 / 2;
+    if output == 0 || capacity < required {
+        ctx.cpu.write_mem(length, &required.to_le_bytes())?;
+        set_thread_error(ctx, 122);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if ctx
+        .cpu
+        .check_guest_access(output, path.len() as u32, Prot::WRITE)
+        .is_err()
+    {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    ctx.cpu.write_mem(output, &path)?;
+    ctx.cpu.write_mem(length, &required.to_le_bytes())?;
+    Ok(DispatchOutcome::ReturnedR0(1))
 }
 
 /// `int vfprintf(FILE *stream, const char *fmt, va_list ap)`.
@@ -8428,16 +8658,13 @@ fn crt_vfprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 /// Route text produced by `fprintf` / `vfprintf` either into the
 /// emulator log (std streams) or into the backing VFS file.
 fn emit_stream_text(ctx: &mut CallCtx<'_>, stream: u32, text: &str) -> Result<(), KernelError> {
-    if let Some(label) = std_file_label(stream) {
-        let text = text.trim_end_matches(['\r', '\n']);
-        if label == "stderr" && !text.trim().is_empty() {
+    if std_file_label(stream).is_some() || console::stream_is_open(ctx.kernel, stream) {
+        console::write_text(ctx, stream, text, false);
+        if std_file_label(stream) == Some("stderr") && !text.trim().is_empty() {
+            let text = text.trim_end_matches(['\r', '\n']);
             log::info!(target: "pockethle_guest_stderr", "{text}");
-        } else {
-            log::debug!("guest {label}: {text}");
         }
-        return Ok(());
-    }
-    if ctx.kernel.vfs.is_open(stream) {
+    } else if ctx.kernel.vfs.is_open(stream) {
         write_stdio_raw(ctx, stream, &crate::crt_ansi::encode(text));
     } else {
         log::debug!("guest fprintf to unknown stream 0x{stream:08x}: {text}");
@@ -9322,204 +9549,13 @@ fn render_printf_va(
     fmt_is_wide: bool,
     va_p: u32,
 ) -> Result<String, KernelError> {
-    let mut out = String::new();
-    let mut chars = fmt.chars().peekable();
-    let mut next_off: u32 = 0;
-    let read_va = |ctx: &mut CallCtx<'_>, off: u32| -> Result<u32, KernelError> {
-        if va_p == 0 {
-            return Ok(0);
-        }
-        let bytes = ctx.cpu.read_mem(va_p + off, 4)?;
-        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-    };
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
-        }
-        let mut zero_pad = false;
-        let mut left_align = false;
-        let mut width: usize = 0;
-        loop {
-            match chars.peek().copied() {
-                Some('-') => {
-                    left_align = true;
-                    chars.next();
-                }
-                Some('0') if width == 0 => {
-                    zero_pad = true;
-                    chars.next();
-                }
-                Some(d) if d.is_ascii_digit() => {
-                    width = width
-                        .saturating_mul(10)
-                        .saturating_add(d as usize - '0' as usize)
-                        .min(0x10000);
-                    chars.next();
-                }
-                _ => break,
-            }
-        }
-        if chars.peek() == Some(&'*') {
-            chars.next();
-            let dynamic = read_va(ctx, next_off)? as i32;
-            next_off += 4;
-            left_align |= dynamic < 0;
-            width = dynamic.unsigned_abs().min(0x10000) as usize;
-        }
-        let mut precision = None;
-        if chars.peek() == Some(&'.') {
-            chars.next();
-            let mut digits = 0usize;
-            while let Some(d) = chars.peek().copied().filter(|c| c.is_ascii_digit()) {
-                digits = digits
-                    .saturating_mul(10)
-                    .saturating_add(d as usize - '0' as usize);
-                chars.next();
-            }
-            if chars.peek() == Some(&'*') {
-                chars.next();
-                let dynamic = read_va(ctx, next_off)? as i32;
-                next_off += 4;
-                precision = (dynamic >= 0).then_some(dynamic.max(0).min(0x10000) as usize);
-            } else {
-                precision = Some(digits.min(0x10000));
-            }
-        }
-        let (long, short) = scan_length_mods(&mut chars);
-        let conv = match chars.next() {
-            Some(c) => c,
-            None => break,
-        };
-        let mut piece = String::new();
-        match conv {
-            '%' => piece.push('%'),
-            'd' | 'i' => {
-                let v = read_va(ctx, next_off)? as i32;
-                next_off += 4;
-                piece = if short {
-                    (v as i16).to_string()
-                } else {
-                    v.to_string()
-                };
-            }
-            'u' => {
-                let v = read_va(ctx, next_off)?;
-                next_off += 4;
-                piece = if short {
-                    (v as u16).to_string()
-                } else {
-                    v.to_string()
-                };
-            }
-            'x' => {
-                let v = read_va(ctx, next_off)?;
-                next_off += 4;
-                piece = format!("{v:x}");
-            }
-            'X' => {
-                let v = read_va(ctx, next_off)?;
-                next_off += 4;
-                piece = format!("{v:X}");
-            }
-            'p' => {
-                let v = read_va(ctx, next_off)?;
-                next_off += 4;
-                piece = format!("{v:08X}");
-            }
-            'c' => {
-                let v = read_va(ctx, next_off)?;
-                next_off += 4;
-                let mask = if pulls_wide_arg(fmt_is_wide, long, short) {
-                    0xffff
-                } else {
-                    0xff
-                };
-                if mask == 0xff {
-                    piece = crate::crt_ansi::decode(&[v as u8]);
-                } else if let Some(ch) = char::from_u32(v & mask) {
-                    piece.push(ch);
-                }
-            }
-            's' => {
-                let p = read_va(ctx, next_off)?;
-                next_off += 4;
-                let pulls_wide = pulls_wide_arg(fmt_is_wide, long, short);
-                if p == 0 {
-                    piece.push_str("(null)");
-                } else if pulls_wide {
-                    let w = read_wstr(ctx, p, 0x10000)?;
-                    piece = String::from_utf16_lossy(&w);
-                } else {
-                    let b = read_crt_cstr(ctx, p)?;
-                    piece = crate::crt_ansi::decode(&b);
-                }
-            }
-            'S' => {
-                let p = read_va(ctx, next_off)?;
-                next_off += 4;
-                let pulls_wide = !fmt_is_wide;
-                if p == 0 {
-                    piece.push_str("(null)");
-                } else if pulls_wide {
-                    let w = read_wstr(ctx, p, 0x10000)?;
-                    piece = String::from_utf16_lossy(&w);
-                } else {
-                    let b = read_crt_cstr(ctx, p)?;
-                    piece = crate::crt_ansi::decode(&b);
-                }
-            }
-            'f' | 'F' | 'e' | 'E' | 'g' | 'G' => {
-                // EVC4 WinCE varargs are word aligned: a double can straddle
-                // R3 and [SP]. Adding AAPCS 8-byte padding corrupts GPS saves.
-                let low = read_va(ctx, next_off)?;
-                next_off += 4;
-                let high = read_va(ctx, next_off)?;
-                next_off += 4;
-                let value = f64::from_bits(u64::from(low) | (u64::from(high) << 32));
-                let digits = precision.unwrap_or(6).min(1024);
-                piece = match conv {
-                    'e' | 'E' => format!("{value:.digits$e}"),
-                    'g' | 'G' => format_general_float(value, digits),
-                    _ => format!("{value:.digits$}"),
-                };
-                if conv.is_ascii_uppercase() {
-                    piece.make_ascii_uppercase();
-                }
-            }
-            other => {
-                piece.push('%');
-                piece.push(other);
-            }
-        }
-        apply_printf_precision(&mut piece, conv, precision);
-        let pad = width.saturating_sub(piece.chars().count()).min(0x10000);
-        let numeric = matches!(
-            conv,
-            'd' | 'i' | 'u' | 'x' | 'X' | 'f' | 'F' | 'e' | 'E' | 'g' | 'G'
-        );
-        if zero_pad
-            && numeric
-            && !left_align
-            && (precision.is_none() || matches!(conv, 'f' | 'F' | 'e' | 'E' | 'g' | 'G'))
-        {
-            let sign = piece.starts_with('-');
-            if sign {
-                out.push('-');
-            }
-            out.extend(std::iter::repeat_n('0', pad));
-            out.push_str(if sign { &piece[1..] } else { &piece });
-        } else {
-            if !left_align {
-                out.extend(std::iter::repeat_n(' ', pad));
-            }
-            out.push_str(&piece);
-            if left_align {
-                out.extend(std::iter::repeat_n(' ', pad));
-            }
-        }
-    }
-    Ok(out)
+    render_printf_arguments(ctx, fmt, fmt_is_wide, 0, |ctx, index| {
+        let at = index
+            .checked_mul(4)
+            .and_then(|n| va_p.checked_add(n))
+            .ok_or_else(|| KernelError::Dispatch("printf va_list overflow".into()))?;
+        Ok(ctx.cpu.read_u32_le(at)?)
+    })
 }
 
 /// `int swprintf(wchar_t *dst, const wchar_t *fmt, ...)` and
@@ -9743,6 +9779,9 @@ fn create_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     });
     match result {
         Ok(r) => {
+            if ctx.kernel.vfs.console_open(r.handle).is_some() {
+                ctx.kernel.ensure_console_window()?;
+            }
             if disposition == 2 || disposition == 4 {
                 set_thread_error(ctx, if r.existed { 183 } else { 0 });
             }
@@ -9775,11 +9814,12 @@ fn read_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if ctx.kernel.vfs.bluetooth_open(bt_handle).is_some() {
         return crate::bluetooth::read_file(ctx);
     }
-    let handle = ctx.arg_u32(0)?;
+    let original = ctx.arg_u32(0)?;
+    let handle = console::file_handle(ctx, original).unwrap_or(INVALID_HANDLE_VALUE);
     let buf_p = ctx.arg_u32(1)?;
     let count = ctx.arg_u32(2)?;
     let out_read_p = ctx.arg_u32(3)?;
-    if !ctx.kernel.vfs.is_open(handle) {
+    if !console::stream_is_open(ctx.kernel, handle) {
         set_thread_error(ctx, ERROR_INVALID_HANDLE);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -9789,13 +9829,23 @@ fn read_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         set_thread_error(ctx, 87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
+    if count != 0 {
+        if let Some(outcome) = console::wait_input(ctx, handle)? {
+            return Ok(outcome);
+        }
+    }
     let mut buf = Vec::new();
     if buf.try_reserve_exact(count as usize).is_err() {
         set_thread_error(ctx, 8);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     buf.resize(count as usize, 0);
-    let Some(n) = ctx.kernel.vfs.read(handle, &mut buf) else {
+    let read = if ctx.kernel.vfs.console_open(handle).is_some() {
+        console::read_bytes(ctx, handle, &mut buf)
+    } else {
+        ctx.kernel.vfs.read(handle, &mut buf)
+    };
+    let Some(n) = read else {
         set_thread_error(ctx, ctx.kernel.vfs.read_failure_error(handle));
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
@@ -9857,7 +9907,8 @@ fn write_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if ctx.kernel.vfs.bluetooth_open(bt_handle).is_some() {
         return crate::bluetooth::write_file(ctx);
     }
-    let handle = ctx.arg_u32(0)?;
+    let original = ctx.arg_u32(0)?;
+    let handle = console::file_handle(ctx, original).unwrap_or(INVALID_HANDLE_VALUE);
     let buf_p = ctx.arg_u32(1)?;
     let count = ctx.arg_u32(2)?;
     let out_written_p = ctx.arg_u32(3)?;
@@ -9871,7 +9922,7 @@ fn write_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         }
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
-    if !ctx.kernel.vfs.is_open(handle) {
+    if !console::stream_is_open(ctx.kernel, handle) {
         set_thread_error(ctx, ERROR_INVALID_HANDLE);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -9906,7 +9957,12 @@ fn write_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
     };
-    let Some(n) = ctx.kernel.vfs.write(handle, &bytes) else {
+    let written = if ctx.kernel.vfs.console_open(handle).is_some() {
+        console::write_bytes(ctx, handle, &bytes)
+    } else {
+        ctx.kernel.vfs.write(handle, &bytes)
+    };
+    let Some(n) = written else {
         let error = ctx.kernel.vfs.write_failure_error(handle);
         set_thread_error(ctx, error);
         return Ok(DispatchOutcome::ReturnedR0(0));
@@ -9925,8 +9981,9 @@ fn write_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 
 fn flush_file_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let handle = ctx.arg_u32(0)?;
-    if !ctx.kernel.vfs.is_open(handle) {
+    let original = ctx.arg_u32(0)?;
+    let handle = console::file_handle(ctx, original).unwrap_or(INVALID_HANDLE_VALUE);
+    if !console::stream_is_open(ctx.kernel, handle) {
         set_thread_error(ctx, ERROR_INVALID_HANDLE);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -9948,7 +10005,10 @@ pub(crate) fn close_handle_value(ctx: &mut CallCtx<'_>, handle: u32) -> Result<u
     if ctx.kernel.serial_ports.remove(&handle).is_some() {
         return Ok(1);
     }
-    if ctx.kernel.cedb.cursors.remove(&handle).is_some() || close_owned_handle(ctx.kernel, handle) {
+    if ctx.kernel.cedb.cursors.remove(&handle).is_some()
+        || ctx.kernel.cedb.generic.cursors.remove(&handle).is_some()
+        || close_owned_handle(ctx.kernel, handle)
+    {
         return Ok(1);
     }
     if thread_handle_is_closed(ctx.kernel, handle)
@@ -10341,12 +10401,17 @@ fn crt_wfopen(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 
 fn crt_fclose(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let h = ctx.arg_u32(0)?;
+    let stream = ctx.arg_u32(0)?;
+    let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
     let result = if ctx.kernel.vfs.flush(h).is_ok() && close_owned_handle(ctx.kernel, h) {
         0
     } else {
         u32::MAX
     };
+    if let Some(id) = console::standard_id(stream) {
+        ctx.kernel.console.closed[id] = true;
+        ctx.kernel.console.streams[id] = None;
+    }
     Ok(DispatchOutcome::ReturnedR0(result))
 }
 
@@ -10401,10 +10466,27 @@ fn crt_setvbuf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 
 fn crt_fflush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let h = ctx.arg_u32(0)?;
+    let stream = ctx.arg_u32(0)?;
+    if stream == 0 {
+        let success = ctx
+            .kernel
+            .vfs
+            .open_handles()
+            .into_iter()
+            .filter(|h| console::stream_is_open(ctx.kernel, *h))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .all(|h| ctx.kernel.vfs.flush(h).is_ok());
+        return Ok(DispatchOutcome::ReturnedR0(if success {
+            0
+        } else {
+            u32::MAX
+        }));
+    }
+    let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
     let success = ctx.kernel.vfs.flush(h).is_ok();
     if !success {
-        ctx.kernel.crt_stream_errors.insert(h);
+        ctx.kernel.crt_stream_errors.insert(stream);
     }
     Ok(DispatchOutcome::ReturnedR0(if success {
         0
@@ -10415,14 +10497,36 @@ fn crt_fflush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 /// Sticky FILE error state is independent of EOF and Win32 LastError.
 fn read_stdio_raw(ctx: &mut CallCtx<'_>, stream: u32, bytes: &mut [u8]) -> Option<usize> {
-    let result = ctx.kernel.vfs.read_stdio(stream, bytes);
+    let handle = console::stream_handle(ctx, stream)?;
+    let result = if let Some(console) = ctx.kernel.vfs.console_open(handle) {
+        if console.access & 1 != 0
+            && !console
+                .device
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .input_available()
+        {
+            // A short console read is not an I/O error or EOF. The next CRT
+            // call waits at its own thunk when no committed input remains.
+            Some(0)
+        } else {
+            console::read_bytes(ctx, handle, bytes)
+        }
+    } else {
+        ctx.kernel.vfs.read_stdio(handle, bytes)
+    };
     if result.is_none() {
         ctx.kernel.crt_stream_errors.insert(stream);
     }
     result
 }
 fn write_stdio_raw(ctx: &mut CallCtx<'_>, stream: u32, bytes: &[u8]) -> Option<usize> {
-    let result = ctx.kernel.vfs.write(stream, bytes);
+    let handle = console::stream_handle(ctx, stream)?;
+    let result = if ctx.kernel.vfs.console_open(handle).is_some() {
+        console::write_bytes(ctx, handle, bytes)
+    } else {
+        ctx.kernel.vfs.write(handle, bytes)
+    };
     if result.is_none_or(|written| written < bytes.len()) {
         ctx.kernel.crt_stream_errors.insert(stream);
     }
@@ -10430,8 +10534,10 @@ fn write_stdio_raw(ctx: &mut CallCtx<'_>, stream: u32, bytes: &[u8]) -> Option<u
 }
 fn crt_ferror(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let stream = ctx.arg_u32(0)?;
+    let target = console::standard_id(stream).and_then(|i| ctx.kernel.console.streams[i]);
     Ok(DispatchOutcome::ReturnedR0(u32::from(
-        ctx.kernel.crt_stream_errors.contains(&stream),
+        ctx.kernel.crt_stream_errors.contains(&stream)
+            || target.is_some_and(|h| ctx.kernel.crt_stream_errors.contains(&h)),
     )))
 }
 
@@ -10492,10 +10598,21 @@ fn crt_fread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let buf = ctx.arg_u32(0)?;
     let size = ctx.arg_u32(1)?;
     let count = ctx.arg_u32(2)?;
-    let h = ctx.arg_u32(3)?;
-    let total = size.saturating_mul(count);
-    if !ctx.kernel.vfs.is_open(h) || total == 0 {
+    let stream = ctx.arg_u32(3)?;
+    let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
+    let Some(total) = size.checked_mul(count) else {
+        ctx.kernel.crt_stream_errors.insert(stream);
         return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    if !console::stream_is_open(ctx.kernel, h) || total == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if !vfs_probe_output(ctx, buf, total) {
+        ctx.kernel.crt_stream_errors.insert(stream);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if let Some(outcome) = console::wait_input(ctx, h)? {
+        return Ok(outcome);
     }
     let mut tmp = vec![0u8; total as usize];
     let n = read_stdio_bytes(ctx, h, &mut tmp);
@@ -10521,9 +10638,17 @@ fn crt_fwrite(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let buf = ctx.arg_u32(0)?;
     let size = ctx.arg_u32(1)?;
     let count = ctx.arg_u32(2)?;
-    let h = ctx.arg_u32(3)?;
-    let total = size.saturating_mul(count);
-    if !ctx.kernel.vfs.is_open(h) || total == 0 {
+    let stream = ctx.arg_u32(3)?;
+    let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
+    let Some(total) = size.checked_mul(count) else {
+        ctx.kernel.crt_stream_errors.insert(stream);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    if !console::stream_is_open(ctx.kernel, h) || total == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if buf == 0 || ctx.cpu.check_guest_access(buf, total, Prot::READ).is_err() {
+        ctx.kernel.crt_stream_errors.insert(stream);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let bytes = ctx.cpu.read_mem(buf, total)?;
@@ -10534,7 +10659,8 @@ fn crt_fwrite(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 fn crt_fseek(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     use pocket_kernel::vfs::SeekKind;
-    let h = ctx.arg_u32(0)?;
+    let stream = ctx.arg_u32(0)?;
+    let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
     let off = ctx.arg_u32(1)? as i32 as i64;
     let whence = ctx.arg_u32(2)?;
     let kind = match whence {
@@ -10614,7 +10740,18 @@ fn crt_fsetpos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 
 fn crt_feof(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let h = ctx.arg_u32(0)?;
+    let stream = ctx.arg_u32(0)?;
+    let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
+    if let Some(console) = ctx.kernel.vfs.console_open(h) {
+        return Ok(DispatchOutcome::ReturnedR0(u32::from(
+            console
+                .device
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .at_eof()
+                && !ctx.kernel.crt_pushback.contains_key(&h),
+        )));
+    }
     if ctx.kernel.vfs.has_stdio_read_ahead(h) || ctx.kernel.crt_pushback.contains_key(&h) {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -10642,9 +10779,10 @@ fn crt_rewind(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 /// One byte of FILE pushback, independent of the underlying file contents.
 /// EOF and a second outstanding pushback fail without altering stream state.
 fn crt_ungetc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let (character, handle) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?);
+    let (character, stream) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?);
+    let handle = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
     if character == u32::MAX
-        || !ctx.kernel.vfs.is_open(handle)
+        || !console::stream_is_open(ctx.kernel, handle)
         || ctx.kernel.crt_pushback.contains_key(&handle)
     {
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
@@ -10654,9 +10792,15 @@ fn crt_ungetc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 
 fn crt_fgetc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let h = ctx.arg_u32(0)?;
-    if !ctx.kernel.vfs.is_open(h) {
+    let stream = ctx.arg_u32(0)?;
+    let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
+    if !console::stream_is_open(ctx.kernel, h) {
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+    }
+    if !ctx.kernel.crt_pushback.contains_key(&h) {
+        if let Some(outcome) = console::wait_input(ctx, h)? {
+            return Ok(outcome);
+        }
     }
     let mut buf = [0u8; 1];
     let n = read_stdio_bytes(ctx, h, &mut buf);
@@ -10669,8 +10813,9 @@ fn crt_fgetc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 fn crt_fputc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let c = ctx.arg_u32(0)?;
-    let h = ctx.arg_u32(1)?;
-    if !ctx.kernel.vfs.is_open(h) {
+    let stream = ctx.arg_u32(1)?;
+    let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
+    if !console::stream_is_open(ctx.kernel, h) {
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
     }
     let result = write_stdio_raw(ctx, h, &[c as u8]);
@@ -10727,9 +10872,19 @@ fn read_stdio_line(ctx: &mut CallCtx<'_>, h: u32, max: usize, text_mode: bool) -
 fn crt_fgets(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let buf = ctx.arg_u32(0)?;
     let n = ctx.arg_u32(1)?;
-    let h = ctx.arg_u32(2)?;
-    if buf == 0 || n <= 1 || !ctx.kernel.vfs.is_open(h) {
+    let stream = ctx.arg_u32(2)?;
+    let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
+    if buf == 0 || n <= 1 || !console::stream_is_open(ctx.kernel, h) {
         return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if !vfs_probe_output(ctx, buf, n) {
+        ctx.kernel.crt_stream_errors.insert(stream);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if !ctx.kernel.crt_pushback.contains_key(&h) {
+        if let Some(outcome) = console::wait_input(ctx, h)? {
+            return Ok(outcome);
+        }
     }
     let text_mode = ctx.kernel.vfs.is_text_mode(h);
     let mut out = read_stdio_line(ctx, h, n as usize, text_mode);
@@ -10744,8 +10899,20 @@ fn crt_fgets(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 fn crt_fgetws(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let buf = ctx.arg_u32(0)?;
     let n = ctx.arg_u32(1)?;
-    let h = ctx.arg_u32(2)?;
+    let stream = ctx.arg_u32(2)?;
+    if let Some(outcome) = console::read_wide_line(ctx, stream, buf, n)? {
+        return Ok(outcome);
+    }
+    let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
     if buf == 0 || n <= 1 || !ctx.kernel.vfs.is_open(h) {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let Some(bytes) = n.checked_mul(2) else {
+        ctx.kernel.crt_stream_errors.insert(stream);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    if !vfs_probe_output(ctx, buf, bytes) {
+        ctx.kernel.crt_stream_errors.insert(stream);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let text_mode = ctx.kernel.vfs.is_text_mode(h);
@@ -10755,19 +10922,21 @@ fn crt_fgetws(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
     // Like fgets, fgetws retains a newline when it fits in the buffer.
     // Dropping it joins lines when guest parsers rewrite property files.
-    let mut wide = Vec::with_capacity(out.len() + 1);
-    for byte in out {
-        wide.extend_from_slice(&(byte as u16).to_le_bytes());
-    }
-    wide.extend_from_slice(&0u16.to_le_bytes());
+    let wide = wide_to_bytes(
+        &crate::crt_ansi::decode(&out)
+            .encode_utf16()
+            .chain(Some(0))
+            .collect::<Vec<_>>(),
+    );
     ctx.cpu.write_mem(buf, &wide)?;
     Ok(DispatchOutcome::ReturnedR0(buf))
 }
 
 fn crt_fputs(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let s_p = ctx.arg_u32(0)?;
-    let h = ctx.arg_u32(1)?;
-    if !ctx.kernel.vfs.is_open(h) {
+    let stream = ctx.arg_u32(1)?;
+    let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
+    if !console::stream_is_open(ctx.kernel, h) {
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
     }
     let s = read_cstr(ctx, s_p, 4096)?;
@@ -10785,22 +10954,14 @@ fn crt_fputws(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if text_ptr == 0 {
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
     }
-    if std_file_label(stream).is_some() {
-        let text = String::from_utf16_lossy(&read_wstr(ctx, text_ptr, 4096)?);
-        emit_stream_text(ctx, stream, &text)?;
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    if !ctx.kernel.vfs.is_open(stream) {
-        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
-    }
     let text = String::from_utf16_lossy(&read_wstr(ctx, text_ptr, 4096)?);
-    let bytes = text.as_bytes();
-    let written = write_stdio_raw(ctx, stream, bytes).unwrap_or(0);
-    Ok(DispatchOutcome::ReturnedR0(if written == bytes.len() {
-        0
-    } else {
-        u32::MAX
-    }))
+    Ok(DispatchOutcome::ReturnedR0(
+        if console::write_text(ctx, stream, &text, true) {
+            0
+        } else {
+            u32::MAX
+        },
+    ))
 }
 
 // ---------- ARM compiler integer division helpers ----------
@@ -15602,8 +15763,13 @@ fn update_key_state(ctx: &mut CallCtx<'_>, ev: pocket_kernel::InputEvent) {
             // the user pressed is the one they are waiting on, so it
             // gets the full initial delay rather than inheriting a
             // deadline that a key held since earlier already passed.
-            ctx.kernel.key_repeat_next_ms =
-                Some(monotonic_ms().saturating_add(KEY_REPEAT_DELAY_MS));
+            ctx.kernel.key_repeat_next_ms = Some(monotonic_ms().saturating_add(
+                if ctx.kernel.device_settings.enabled {
+                    ctx.kernel.device_settings.key_repeat_delay_ms
+                } else {
+                    KEY_REPEAT_DELAY_MS
+                },
+            ));
             ctx.kernel.key_repeat_cursor = 0;
         }
         pocket_kernel::InputEvent::KeyUp { vk } => {
@@ -15789,7 +15955,12 @@ fn key_repeat_if_due(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32)> {
         ctx.kernel.key_repeat_cursor = 0;
         // Keyboard repeats do not catch up like animation timers: a slow
         // slice must not turn one held press into several menu moves at once.
-        ctx.kernel.key_repeat_next_ms = Some(now.saturating_add(KEY_REPEAT_INTERVAL_MS));
+        ctx.kernel.key_repeat_next_ms =
+            Some(now.saturating_add(if ctx.kernel.device_settings.enabled {
+                ctx.kernel.device_settings.key_repeat_interval_ms
+            } else {
+                KEY_REPEAT_INTERVAL_MS
+            }));
     }
     Some((WM_KEYDOWN, vk as u32, 0x4000_0001))
 }
@@ -17338,9 +17509,6 @@ fn window_dc(ctx: &mut CallCtx<'_>, hwnd: u32) -> u32 {
     ctx.kernel.window_dcs.insert(hwnd, dc);
     ctx.kernel.gdi.pending_window_erases.insert(hwnd);
     dc
-}
-fn get_double_click_time(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(500))
 }
 
 fn mul_div(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -28691,17 +28859,22 @@ fn split_search_pattern(path: &str) -> (String, String) {
 fn write_find_data(
     ctx: &mut CallCtx<'_>,
     out: u32,
-    entry: &(String, u64, bool, u32),
+    entry: &pocket_kernel::vfs::FindEntry,
 ) -> Result<(), KernelError> {
     if out == 0 {
         return Ok(());
     }
-    let (name, size, _is_dir, attrs) = entry;
+    let name = &entry.name;
+    let size = entry.info.size;
+    let attrs = entry.info.attributes;
     let mut buf = vec![0u8; FIND_DATA_BYTES];
     // Enumeration and GetFileAttributesW must describe the same object.
     buf[0..4].copy_from_slice(&attrs.to_le_bytes());
-    buf[28..32].copy_from_slice(&((*size >> 32) as u32).to_le_bytes());
-    buf[32..36].copy_from_slice(&(*size as u32).to_le_bytes());
+    buf[28..32].copy_from_slice(&((size >> 32) as u32).to_le_bytes());
+    buf[32..36].copy_from_slice(&(size as u32).to_le_bytes());
+    for (i, time) in entry.info.times.iter().enumerate() {
+        buf[4 + i * 8..12 + i * 8].copy_from_slice(&time.to_le_bytes());
+    }
     let name_off = FIND_DATA_NAME_OFF as usize;
     for (index, unit) in name.encode_utf16().take(259).enumerate() {
         let at = name_off + index * 2;
@@ -28729,7 +28902,14 @@ fn find_first_flash_card(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
         .vfs
         .storage_cards()
         .into_iter()
-        .map(|name| (name, 0u64, true, 0x110u32))
+        .map(|name| pocket_kernel::vfs::FindEntry {
+            name,
+            info: pocket_kernel::vfs::FileInfo {
+                attributes: 0x110,
+                times: [0; 3],
+                size: 0,
+            },
+        })
         .collect();
     let Some(first) = entries.pop_front() else {
         set_thread_error(ctx, 18);
@@ -28756,28 +28936,21 @@ fn find_first_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         return Ok(DispatchOutcome::ReturnedR0(INVALID_HANDLE_VALUE));
     }
     if !pattern.contains('*') && !pattern.contains('?') {
-        if let Some(host) = ctx.kernel.vfs.resolve(&pattern) {
-            if let Ok(meta) = std::fs::metadata(&host) {
-                let name = pattern
-                    .rsplit(['\\', '/'])
-                    .next()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(".")
-                    .to_string();
-                let attrs = ctx
-                    .kernel
-                    .vfs
-                    .attributes(&pattern)
-                    .unwrap_or(if meta.is_dir() { 0x10 } else { 0x80 });
-                let entry = (name, meta.len(), meta.is_dir(), attrs);
-                write_find_data(ctx, out, &entry)?;
-                let handle = FIND_HANDLE_BASE.saturating_add(ctx.kernel.next_find_handle);
-                ctx.kernel.next_find_handle = ctx.kernel.next_find_handle.wrapping_add(1);
-                ctx.kernel
-                    .find_handles
-                    .insert(handle, std::collections::VecDeque::new());
-                return Ok(DispatchOutcome::ReturnedR0(handle));
-            }
+        if let Ok(info) = ctx.kernel.vfs.file_information(&pattern) {
+            let name = pattern
+                .rsplit(['\\', '/'])
+                .next()
+                .filter(|n| !n.is_empty())
+                .unwrap_or(".")
+                .to_string();
+            let entry = pocket_kernel::vfs::FindEntry { name, info };
+            write_find_data(ctx, out, &entry)?;
+            let handle = FIND_HANDLE_BASE.saturating_add(ctx.kernel.next_find_handle);
+            ctx.kernel.next_find_handle = ctx.kernel.next_find_handle.wrapping_add(1);
+            ctx.kernel
+                .find_handles
+                .insert(handle, std::collections::VecDeque::new());
+            return Ok(DispatchOutcome::ReturnedR0(handle));
         }
     }
     let (dir, mask) = split_search_pattern(&pattern);
@@ -28789,18 +28962,20 @@ fn find_first_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
             return Ok(DispatchOutcome::ReturnedR0(INVALID_HANDLE_VALUE));
         }
     };
-    let mut matches: std::collections::VecDeque<(String, u64, bool, u32)> = entries
+    let mut matches = std::collections::VecDeque::new();
+    for (name, _, _) in entries
         .into_iter()
         .filter(|(name, _, _)| wildcard_match(&mask, name))
-        .map(|(name, size, is_dir)| {
-            let attrs = ctx
-                .kernel
-                .vfs
-                .attributes(&format!("{dir}\\{name}"))
-                .unwrap_or(if is_dir { 0x10 } else { 0x80 });
-            (name, size, is_dir, attrs)
-        })
-        .collect();
+    {
+        match ctx.kernel.vfs.file_information(&format!("{dir}\\{name}")) {
+            Ok(info) => matches.push_back(pocket_kernel::vfs::FindEntry { name, info }),
+            Err(2 | 3) => continue,
+            Err(code) => {
+                set_thread_error(ctx, code);
+                return Ok(DispatchOutcome::ReturnedR0(INVALID_HANDLE_VALUE));
+            }
+        }
+    }
     let Some(first) = matches.pop_front() else {
         set_thread_error(ctx, 2);
         log::debug!("FindFirstFileW({pattern:?}) -> INVALID_HANDLE_VALUE");
@@ -28811,7 +28986,7 @@ fn find_first_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     ctx.kernel.next_find_handle = ctx.kernel.next_find_handle.wrapping_add(1);
     log::debug!(
         "FindFirstFileW({pattern:?}) -> 0x{handle:08x} first={:?} ({} more)",
-        first.0,
+        first.name,
         matches.len()
     );
     ctx.kernel.find_handles.insert(handle, matches);
@@ -28833,11 +29008,16 @@ fn find_next_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
     let next = ctx
         .kernel
         .find_handles
-        .get_mut(&handle)
-        .and_then(|entries| entries.pop_front());
+        .get(&handle)
+        .and_then(|entries| entries.front().cloned());
     match next {
         Some(entry) => {
             write_find_data(ctx, out, &entry)?;
+            ctx.kernel
+                .find_handles
+                .get_mut(&handle)
+                .unwrap()
+                .pop_front();
             Ok(DispatchOutcome::ReturnedR0(1))
         }
         None => {
@@ -28928,6 +29108,48 @@ fn find_close_change_notification(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn registry_writes_keep_complete_typed_values_and_reject_invalid_publication() {
+        use crate::bluetooth::tests::{call, setup};
+        use pocket_kernel::registry::RegistryValue;
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        assert!(kernel.registry.create_key(r"HKCU\Software\Typed"));
+        let key = kernel.registry.open(r"HKCU\Software\Typed").unwrap();
+        let bytes = vec![0x63; 5000];
+        cpu.write_mem(0x1800, &bytes).unwrap();
+        for kind in [2, 3, 7, 42] {
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    "RegSetValueExW",
+                    &[key, 0, 0, kind, 0x1800, bytes.len() as u32]
+                ),
+                DispatchOutcome::ReturnedR0(0)
+            );
+            let value = kernel.registry.value(r"HKCU\Software\Typed", "").unwrap();
+            assert_eq!(value.type_code(), kind);
+            assert_eq!(value.to_bytes(), bytes);
+        }
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "RegSetValueExW",
+                &[key, 0, 0, 3, 0, 1]
+            ),
+            DispatchOutcome::ReturnedR0(87)
+        );
+        assert!(matches!(
+            kernel.registry.value(r"HKCU\Software\Typed", ""),
+            Some(RegistryValue::Raw { kind: 42, .. })
+        ));
+    }
+
     #[test]
     fn resource_descriptor_and_payload_addresses_resolve_to_the_same_data() {
         let mut cpu = StubCpu::new();
@@ -33207,7 +33429,7 @@ mod tests {
 
     // Self-contained loader fixtures: source ZIPs intentionally exclude tools/*/dist.
     // These tests exercise PE parsing, paging and imports, not execution of ARM C.
-    fn loader_fixture_dll(import: Option<(&str, &str)>) -> Vec<u8> {
+    pub(super) fn loader_fixture_dll(import: Option<(&str, &str)>) -> Vec<u8> {
         fn u16_at(bytes: &mut [u8], at: usize, value: u16) {
             bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
         }
@@ -34565,6 +34787,9 @@ mod tests {
 
         KernelState {
             com: Default::default(),
+            console: Default::default(),
+            device_settings: Default::default(),
+            control_panel: None,
             timed_send: Default::default(),
             heap: Heap::new(0x5000_0000, 0x10000),
             vfs: Vfs::new(),
@@ -34610,6 +34835,7 @@ mod tests {
             modules: Vec::new(),
             next_module_base: pocket_kernel::MODULE_REGION_BASE,
             free_module_bases: Vec::new(),
+            image_metadata: Default::default(),
             module_search_dirs: Vec::new(),
             fb_mapped: false,
             guest_fb_pitch: 0,
@@ -37991,7 +38217,9 @@ mod tests {
             2,
         );
         let mut child = fresh_kernel();
-        child.attach_handle_context(parent.child_handle_context(process).unwrap());
+        child
+            .attach_handle_context(parent.child_handle_context(process).unwrap())
+            .unwrap();
         let second = cross_duplicate_test_handle(
             &mut cpu,
             &mut child,
@@ -38059,7 +38287,9 @@ mod tests {
             .object_handles
             .bind(process, HandleObject::ChildProcess(process));
         let mut child = fresh_kernel();
-        child.attach_handle_context(parent.child_handle_context(process).unwrap());
+        child
+            .attach_handle_context(parent.child_handle_context(process).unwrap())
+            .unwrap();
         // The receiver has already observed an unchanged namespace before a
         // new source handle or import exists.
         child.sync_transferred_handles();
@@ -38151,7 +38381,9 @@ mod tests {
             3,
         );
         let mut child = fresh_kernel();
-        child.attach_handle_context(parent.child_handle_context(process).unwrap());
+        child
+            .attach_handle_context(parent.child_handle_context(process).unwrap())
+            .unwrap();
         child.vfs.mount("\\Data\\", dir.path());
         let local_file = child.vfs.open("\\Data\\data", Access::Read, false).unwrap();
         assert_eq!(local_file, file); // Equal integers in different namespaces.
@@ -38203,7 +38435,9 @@ mod tests {
         };
         let (process, _) = parent.object_handles.new_child().unwrap();
         let mut child = fresh_kernel();
-        child.attach_handle_context(parent.child_handle_context(process).unwrap());
+        child
+            .attach_handle_context(parent.child_handle_context(process).unwrap())
+            .unwrap();
         let DispatchOutcome::ReturnedR0(alias) = create_mutex_w(&mut CallCtx {
             cpu: &mut cpu,
             kernel: &mut child,
@@ -38256,7 +38490,9 @@ mod tests {
             2,
         );
         let mut child = fresh_kernel();
-        child.attach_handle_context(parent.child_handle_context(process).unwrap());
+        child
+            .attach_handle_context(parent.child_handle_context(process).unwrap())
+            .unwrap();
         let parent_pid = parent.object_handles.process_id();
         let parent_process_handle = child
             .object_handles
@@ -38390,7 +38626,9 @@ mod tests {
             2,
         );
         let mut child = fresh_kernel();
-        child.attach_handle_context(parent.child_handle_context(process).unwrap());
+        child
+            .attach_handle_context(parent.child_handle_context(process).unwrap())
+            .unwrap();
         assert_eq!(child.vfs.mp3_stream_key(alias), stream);
         assert_eq!(child.audio.mas_written_samples(stream), 8);
         child.audio.queue_mas_samples(stream, format, &[200; 2]);
@@ -38452,7 +38690,9 @@ mod tests {
             3,
         );
         let mut child = fresh_kernel();
-        child.attach_handle_context(parent.child_handle_context(process).unwrap());
+        child
+            .attach_handle_context(parent.child_handle_context(process).unwrap())
+            .unwrap();
         assert_eq!(child.vfs.volume(vol_alias).unwrap().prefix, "/sd card/");
         assert!(parent.object_handles.is_closed(volume));
         let thunk = dummy_thunk();
@@ -44404,7 +44644,9 @@ mod tests {
 
         let (process, _) = parent.object_handles.new_child().unwrap();
         let mut child = fresh_kernel();
-        child.attach_handle_context(parent.child_handle_context(process).unwrap());
+        child
+            .attach_handle_context(parent.child_handle_context(process).unwrap())
+            .unwrap();
         assert!(child.configure_memory_division(None));
         child.registry.configure_persistence(&path).unwrap();
 
@@ -44770,7 +45012,7 @@ fn crt_fileno(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let stream = ctx.arg_u32(0)?;
     let fd = if std_file_label(stream).is_some() {
         stream - STD_FILE_BASE
-    } else if ctx.kernel.vfs.is_open(stream) {
+    } else if console::stream_is_open(ctx.kernel, stream) {
         stream
     } else {
         u32::MAX

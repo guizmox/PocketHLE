@@ -36,23 +36,28 @@ use pocket_pe::{machine, ImportBinding, ImportSymbol, LoadedImage, ResourceEntry
 pub mod accelerometer;
 pub mod async_keys;
 pub mod audio;
+pub mod automation;
 pub mod bluetooth;
 pub mod camera;
 pub mod caret;
+pub mod ce_hive;
 pub mod cedb;
 pub mod classic_sip;
 pub mod clipboard;
 pub mod colors;
 pub mod com;
+pub mod console;
 pub mod controls;
 pub mod crypto;
 pub mod desktop_services;
 pub mod device_identity;
+pub mod device_settings;
 pub mod device_status;
 pub mod dll_lifecycle;
 pub mod file_mapping;
 pub mod font;
 pub mod framebuffer;
+pub mod system_sound;
 pub mod timed_send;
 pub mod window_aux;
 mod window_bars;
@@ -77,6 +82,7 @@ pub mod handles;
 #[cfg(test)]
 mod heap_virtual_tests;
 pub mod image_memory;
+pub mod image_metadata;
 pub mod imaging;
 pub mod internet;
 pub mod memory_division;
@@ -1255,6 +1261,7 @@ pub struct ChildProcess {
 /// One kernel-object domain shared by a launcher and its foreground children.
 #[derive(Clone)]
 pub struct ProcessHandleContext {
+    console: Option<console::Context>,
     display_turns: u8,
     pub table: handles::HandleTable,
     vfs_shared: vfs::VfsShared,
@@ -1303,6 +1310,9 @@ pub struct KernelState {
     /// Closed aliases remain as tombstones to reject stale handles.
     pub object_handles: handles::HandleTable,
     pub com: com::State,
+    pub console: console::State,
+    pub device_settings: device_settings::Settings,
+    pub control_panel: Option<device_settings::ControlPanel>,
     pub timed_send: timed_send::State,
     pub crypto: crypto::CryptoState,
     pub cedb: cedb::ContactStore,
@@ -1341,6 +1351,7 @@ pub struct KernelState {
     pub next_module_base: u32,
     /// Slots returned by completed module teardown.
     pub free_module_bases: Vec<u32>,
+    pub image_metadata: image_metadata::State,
     /// Host directories searched for a runtime-loaded module, most
     /// specific first. Normally just the directory the EXE came from
     /// (a bare-exe run) or the CAB extraction root, which is where a
@@ -1469,7 +1480,7 @@ pub struct KernelState {
     pub pending_startup: std::collections::VecDeque<(u32, u32, u32)>,
     /// Open `FindFirstFileW` enumerations: handle -> remaining
     /// `(name, size, is_dir)` entries.
-    pub find_handles: HashMap<u32, std::collections::VecDeque<(String, u64, bool, u32)>>,
+    pub find_handles: HashMap<u32, std::collections::VecDeque<vfs::FindEntry>>,
     /// Next `FindFirstFileW` handle to hand out.
     pub next_find_handle: u32,
     /// In-memory Windows CE registry. Seeded from the CAB's
@@ -1997,6 +2008,7 @@ impl KernelState {
         self.async_keys
             .sync(&self.pending_input, self.gapi_action_key != gapi::VK_RETURN);
         Some(ProcessHandleContext {
+            console: Some(self.console_context()),
             display_turns: self.async_keys.display_turns,
             table: self.object_handles.child(handle)?,
             vfs_shared: self.vfs.shared_context(),
@@ -2008,6 +2020,22 @@ impl KernelState {
     }
     pub fn reclaim_finished_stacks(&mut self, cpu: &mut dyn Cpu) -> Result<(), KernelError> {
         self.reclaim_finished_tls();
+        if self.console.callback.is_some_and(|(thread, _, _, frame)| {
+            !self
+                .dynamic_exports
+                .values()
+                .any(|e| e.values().any(|p| *p == frame))
+                || if thread == 0 {
+                    self.main_thread.exit_code.is_some()
+                } else {
+                    self.threads
+                        .get(thread - 1)
+                        .is_none_or(|t| t.exit_code.is_some())
+                }
+        }) {
+            self.console.callback = None;
+        }
+
         // An interrupted guest enumeration owns its scratch buffer. Retire it
         // with its thread even if other threads keep the process alive.
         let main_finished = self.main_thread.exit_code.is_some();
@@ -2146,7 +2174,10 @@ impl KernelState {
 
         Ok(())
     }
-    pub fn attach_handle_context(&mut self, context: ProcessHandleContext) {
+    pub fn attach_handle_context(
+        &mut self,
+        context: ProcessHandleContext,
+    ) -> Result<(), KernelError> {
         self.async_keys.display_turns = context.display_turns;
         self.vfs.attach_shared_context(context.vfs_shared);
         // Registry values belong to the device; handles and overrides stay local.
@@ -2156,6 +2187,10 @@ impl KernelState {
         self.semaphores = context.semaphores;
         self.mutexes = context.mutexes;
         self.sync_transferred_handles();
+        if let Some(console) = context.console {
+            self.attach_console_context(console)?;
+        }
+        Ok(())
     }
     /// Publish primary handles before the parent is suspended. Resources keep
     /// their open description; only the receiving process gets the new alias.
@@ -2291,7 +2326,21 @@ impl KernelState {
         for &p in self.com.bindings.objects.keys() {
             self.heap.free(p);
         }
+        for &p in self.com.automation.objects.keys() {
+            self.heap.free(p);
+        }
+        for d in self.com.automation.descriptors.values() {
+            for &p in &d.allocations {
+                self.heap.free(p);
+            }
+        }
+        for &p in &self.com.automation.transient {
+            self.heap.free(p);
+        }
         self.com = Default::default();
+        self.release_console_window();
+        self.control_panel = None;
+        self.console.callback = None;
         self.timed_send = Default::default();
         self.window_aux.retire_threads(&mut self.heap, |_| true);
         self.controls
@@ -2388,6 +2437,7 @@ impl KernelState {
         let mut frame = self.framebuffer.presentation_cpu()?.clone();
         // Native GDI/SIP overlays use guest coordinates and take precedence.
         frame.clear_render_presentation();
+        self.refresh_console_window().map_err(|e| e.to_string())?;
         if self.window_aux.classic.enabled {
             self.render_classic_windows(&mut gdi::Surface::Screen(&mut frame))?;
         }
@@ -2800,6 +2850,9 @@ impl KernelState {
     }
 
     pub fn composite_controls(&mut self) {
+        if let Err(error) = self.refresh_console_window() {
+            log::error!("console presentation: {error}");
+        }
         self.composite_window_layers(false);
     }
 
@@ -3217,7 +3270,9 @@ impl KernelState {
     /// is compared, case-insensitively.
     pub fn module_by_name(&self, name: &str) -> Option<&LoadedModule> {
         let key = module_file_name(name);
-        self.modules.iter().find(|m| m.name == key)
+        self.modules
+            .iter()
+            .find(|m| m.name == key && !self.image_metadata.datafiles.contains(&m.handle))
     }
 
     /// Resources and image base to search for a given `hModule`.
@@ -4423,7 +4478,12 @@ fn build_dynamic_exports(thunks: &[Thunk]) -> HashMap<u32, HashMap<String, u32>>
             (ImportBinding::Name(name), _) => name.clone(),
             (ImportBinding::Ordinal(ord), _) => format!("#{ord}"),
         };
-        if thunk.dll.eq_ignore_ascii_case("coredll.dll") {
+        if thunk.dll.eq_ignore_ascii_case("cplmain.cpl") {
+            exports
+                .entry(0x10000020)
+                .or_insert_with(HashMap::new)
+                .insert(name, thunk.thunk_va);
+        } else if thunk.dll.eq_ignore_ascii_case("coredll.dll") {
             coredll.insert(name, thunk.thunk_va);
             if let ImportBinding::Ordinal(ord) = &thunk.binding {
                 coredll.insert(format!("#{}", ord), thunk.thunk_va);
@@ -4577,6 +4637,7 @@ impl Process {
         dispatcher: &dyn Dispatcher,
         executable_heap: bool,
     ) -> Result<Self, KernelError> {
+        image.ce_entry_thumb = image.ce_pdata_entry_uses_thumb();
         if let Some(runtime) = image.managed_runtime.as_deref() {
             return Err(KernelError::Loader(format!(
                 "managed PE requires a .NET Compact Framework runtime ({runtime}); the native PocketHLE-Reborn loader accepts ARM/MIPS WinCE images"
@@ -4804,6 +4865,7 @@ impl Process {
             "wininet.dll",
             "note_prj.dll",
             "toolhelp.dll",
+            "cplmain.cpl",
         ] {
             dynamic_exports_to_add.extend(
                 dispatcher
@@ -5043,6 +5105,7 @@ impl Process {
         let resources = std::mem::take(&mut image.resources);
         let img_base = image.image_base;
         let img_size = image.size_of_image;
+        let subsystem_version = image.subsystem_version;
         let img_entry = image.entry_va();
         let image_imports = image.imports.clone();
         // A game's satellite DLLs sit next to the EXE on a real device, so
@@ -5066,6 +5129,9 @@ impl Process {
             stack_size,
             state: KernelState {
                 com: Default::default(),
+                console: Default::default(),
+                device_settings: Default::default(),
+                control_panel: None,
                 timed_send: Default::default(),
                 heap,
                 vfs: vfs::Vfs::new(),
@@ -5110,6 +5176,11 @@ impl Process {
                 modules: Vec::new(),
                 next_module_base: MODULE_REGION_BASE,
                 free_module_bases: Vec::new(),
+                image_metadata: image_metadata::State {
+                    process_version: (u32::from(subsystem_version.0) << 16)
+                        | u32::from(subsystem_version.1),
+                    ..Default::default()
+                },
                 module_search_dirs,
                 fb_mapped: false,
                 guest_fb_pitch: 0,
@@ -5511,6 +5582,9 @@ pub fn image_uses_thumb_entry(cpu: &mut dyn Cpu, image: &LoadedImage) -> Result<
     }
     if image.machine != machine::THUMB && image.machine != machine::ARMNT {
         return Ok(false);
+    }
+    if let Some(thumb) = image.ce_pdata_entry_uses_thumb() {
+        return Ok(thumb);
     }
     let entry = image.entry_va() & !1;
     let bytes = cpu.read_mem(entry, 4)?;
@@ -7301,6 +7375,8 @@ mod tests {
             source_path: "test".into(),
             machine: pocket_pe::machine::ARM,
             subsystem: pocket_pe::subsystem::WINDOWS_CE_GUI,
+            subsystem_version: (4, 0),
+            ce_entry_thumb: None,
             image_base,
             stack_reserve: 0x10000,
             size_of_image: text_size + 0x1000,
@@ -7348,7 +7424,7 @@ mod tests {
             &NullDispatcher,
         )
         .unwrap();
-        child.state.attach_handle_context(context);
+        child.state.attach_handle_context(context).unwrap();
         assert_eq!(child.state.async_keys.display_turns, 3);
         assert!(!child.state.async_keys.is_down(gapi::VK_DOWN));
         assert!(child.state.pending_input.is_empty());
@@ -7692,6 +7768,8 @@ mod tests {
             source_path: "test".into(),
             machine: pocket_pe::machine::ARM,
             subsystem: pocket_pe::subsystem::WINDOWS_CE_GUI,
+            subsystem_version: (4, 0),
+            ce_entry_thumb: None,
             image_base: 0x10000,
             stack_reserve: 0x10000,
             size_of_image: 0x2000,
@@ -7756,6 +7834,7 @@ impl Drop for KernelState {
                 self.clean_object(object, last);
             }
         }
+        self.release_console_window();
         self.vfs.close_all();
         self.internet.close_all();
     }

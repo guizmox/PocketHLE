@@ -1678,3 +1678,8 @@ guest-clock wait deadlines. Their independent snapshot records are `0x0308`–
 `0x030a` and `0x0602`. Never replace callback/loader errors with successful null
 results or add a second continuation/clock registry. Active DLL callbacks and
 COM-owned servers pin their images until their owning lifetime ends.
+
+CE image/resource loading, typed CEDB, MIKE hives, Automation metadata, console
+and standard applet ownership are specified in
+[Metadata and stores](WINCE-METADATA-AND-STORES.md). Keep those services in the
+shared backend and their extension records separate from existing game state.

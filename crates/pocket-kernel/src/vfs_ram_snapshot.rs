@@ -208,6 +208,7 @@ impl Vfs {
         }
         let mut files = Vec::new();
         for file in saved.files {
+            let time = self.snapshot_metadata.ram_time(file.identity);
             if file.identity == 0 {
                 return Err("invalid RAM backing identity".into());
             }
@@ -225,7 +226,8 @@ impl Vfs {
             if let Some(backing) = restored {
                 let saved = backing.lock().map_err(|_| "RAM file poisoned")?;
                 let mut bytes = vec![0; saved.data.len()];
-                if saved.name_bytes != file.name_bytes
+                if saved.time != time
+                    || saved.name_bytes != file.name_bytes
                     || !saved.data.read(0, &mut bytes)
                     || bytes != file.bytes
                 {
@@ -247,6 +249,7 @@ impl Vfs {
                 data: RamData::Bytes(file.bytes),
                 charge,
                 name_bytes: file.name_bytes,
+                time,
             }));
             if let Some(registry) = &self.snapshot_restore_domain {
                 registry

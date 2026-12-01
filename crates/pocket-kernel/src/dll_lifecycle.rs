@@ -249,7 +249,10 @@ impl KernelState {
         for thunk in thunks {
             self.runtime_thunks.remove(&thunk);
         }
-        self.free_module_bases.push(base);
+        self.image_metadata.versions.remove(&base);
+        self.image_metadata.datafiles.remove(&base);
+        self.free_module_bases
+            .push(self.image_metadata.slots.remove(&base).unwrap_or(base));
         Ok(())
     }
 }

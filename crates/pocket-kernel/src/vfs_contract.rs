@@ -1,5 +1,15 @@
 //! File contracts shared by all CPUs of one emulated device.
 use super::*;
+#[path = "vfs_console.rs"]
+mod console;
+#[path = "vfs_io.rs"]
+mod file_io;
+pub use console::ConsoleSnapshot;
+#[path = "vfs_metadata.rs"]
+mod metadata;
+#[path = "vfs_timestamps.rs"]
+mod timestamps;
+pub use metadata::MetadataSnapshot;
 use std::sync::Weak;
 
 const BLUETOOTH_DRIVER_LEASE: &str = "bluetooth:BTH1";
@@ -25,6 +35,7 @@ pub(super) struct Shared {
     #[cfg(test)]
     volume_scans: usize,
     attributes: HashMap<String, u32>,
+    creation_times: HashMap<String, u64>,
     temporary_files: std::collections::HashSet<String>,
     bluetooth: crate::bluetooth::Service,
     camera: crate::camera::Service,
@@ -52,8 +63,14 @@ pub(super) struct Lease {
     share: u32,
     pub(super) volume: Option<(PathBuf, u64)>,
 }
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FindEntry {
+    pub name: String,
+    pub info: FileInfo,
+}
+
 /// Metadata query independent of open handles and their sharing mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileInfo {
     pub attributes: u32,
     /// Creation, last access and last write, in 100 ns ticks since 1601.
@@ -153,7 +170,9 @@ impl Vfs {
                         written += n;
                     }
                 }
-                self.flush(dest).map_err(|e| io_error(&e))
+                self.flush(dest).map_err(|e| io_error(&e))?;
+                let times = self.file_times(source).ok_or(30u32)?;
+                self.set_file_times(dest, times.map(Some))
             })();
             self.close(dest);
             if copied.is_err() && fail_if_exists {
@@ -297,6 +316,22 @@ impl Vfs {
             return Err(87);
         }
         let normal = self.normalise_guest_path(path);
+        // CON: and NUL: are global devices, never files in a ROM/RAM mount.
+        match normal.rsplit('/').next() {
+            Some("con:" | "con0:" | "con1:") => {
+                return self.open_console_device(access).map(|handle| OpenResult {
+                    handle,
+                    existed: true,
+                })
+            }
+            Some("nul:" | "nul") => {
+                return self.open_null_device(access).map(|handle| OpenResult {
+                    handle,
+                    existed: true,
+                })
+            }
+            _ => {}
+        }
         if normal.rsplit('/').next() == Some("bth1:") {
             if disposition != 3 {
                 return Err(87);
@@ -996,30 +1031,47 @@ impl Vfs {
         if self.is_ram_path(path) {
             return Ok(FileInfo {
                 attributes,
-                times: [0; 3],
+                times: self
+                    .ram
+                    .as_ref()
+                    .and_then(|ram| {
+                        self.ram_key(path).and_then(|key| {
+                            ram.files
+                                .lock()
+                                .ok()?
+                                .files
+                                .get(&key)?
+                                .lock()
+                                .ok()
+                                .map(|f| [f.time; 3])
+                        })
+                    })
+                    .ok_or(2u32)?,
                 size: self.ram_file_size(path).unwrap_or(0),
             });
         }
         let (exact, _) = self.exact_path(path, false)?;
         let host = self.resolve(path).unwrap_or(exact);
         let metadata = host.metadata().map_err(|e| io_error(&e))?;
-        let convert = |time: std::io::Result<std::time::SystemTime>| -> u64 {
-            let Ok(time) = time else {
-                return 0;
-            };
-            let epoch = std::time::UNIX_EPOCH - std::time::Duration::from_secs(11_644_473_600);
-            time.duration_since(epoch)
-                .ok()
-                .and_then(|duration| u64::try_from(duration.as_nanos() / 100).ok())
-                .unwrap_or(0)
-        };
+        let mut times = timestamps::metadata_times(&metadata);
+        let key = host
+            .canonicalize()
+            .map_err(|e| io_error(&e))?
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if let Some(time) = self
+            .shared
+            .0
+            .lock()
+            .map_err(|_| 29u32)?
+            .creation_times
+            .get(&key)
+        {
+            times[0] = *time;
+        }
         Ok(FileInfo {
             attributes,
-            times: [
-                convert(metadata.created()),
-                convert(metadata.accessed()),
-                convert(metadata.modified()),
-            ],
+            times,
             size: if metadata.is_dir() { 0 } else { metadata.len() },
         })
     }
@@ -1206,6 +1258,7 @@ impl Vfs {
             return Err(5);
         }
         s.attributes.remove(&key);
+        s.creation_times.remove(&key);
         s.temporary_files
             .retain(|name| !name.eq_ignore_ascii_case(&self.full_guest_path(path)));
         Ok(())
@@ -1248,6 +1301,9 @@ impl Vfs {
         s.volume_usage.clear();
         if !self.move_file_raw(from, to) {
             return Err(5);
+        }
+        if let Some(time) = s.creation_times.remove(&source) {
+            s.creation_times.insert(dest.clone(), time);
         }
         s.temporary_files
             .retain(|name| !name.eq_ignore_ascii_case(&self.full_guest_path(from)));
@@ -1325,7 +1381,8 @@ mod tests {
         v.close(h);
         let info = v.file_information("/ram.dat").unwrap();
         assert_eq!(info.size, 3);
-        assert_eq!(info.times, [0; 3]);
+        assert!(info.times[0] > 0);
+        assert_eq!(info.times, [info.times[0]; 3]);
         assert_eq!(v.file_information("/absent.dat").unwrap_err(), 2);
     }
 

@@ -555,6 +555,9 @@ pub(crate) mod tests {
         use pocket_kernel::audio::{AudioEngine, GuestFormat};
         KernelState {
             com: Default::default(),
+            console: Default::default(),
+            device_settings: Default::default(),
+            control_panel: None,
             timed_send: Default::default(),
             heap: Heap::new(0x5000_0000, 0x10000),
             vfs: Vfs::new(),
@@ -600,6 +603,7 @@ pub(crate) mod tests {
             modules: Vec::new(),
             next_module_base: pocket_kernel::MODULE_REGION_BASE,
             free_module_bases: Vec::new(),
+            image_metadata: Default::default(),
             module_search_dirs: Vec::new(),
             fb_mapped: false,
             guest_fb_pitch: 0,

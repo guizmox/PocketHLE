@@ -773,10 +773,18 @@ fn run_process_inner(
     }
     if let Some(context) = handle_context {
         context.table.defer_process_exit();
-        emu.process_mut()
+        if let Err(error) = emu
+            .process_mut()
             .unwrap()
             .state
-            .attach_handle_context(context);
+            .attach_handle_context(context)
+        {
+            if let Some(startup) = startup.as_mut() {
+                startup.error = 8;
+            }
+            summary_lines.push(format!("Cannot inherit process resources: {error}"));
+            return (summary_lines.join("\n"), 0xc0000017);
+        }
     }
     let ram = inherited_ram.or_else(|| is_gizmondo.then(MemoryDivision::gizmondo_sdk_default));
     if !emu.set_memory_division(ram) {
@@ -2240,6 +2248,8 @@ mod deferred_read_tests {
             source_path: "hook-test".into(),
             machine: pocket_core::pe::machine::ARM,
             subsystem: pocket_core::pe::subsystem::WINDOWS_CE_GUI,
+            subsystem_version: (4, 0),
+            ce_entry_thumb: None,
             image_base: 0x10000,
             stack_reserve: 0x10000,
             size_of_image: 0x2000,

@@ -54,7 +54,9 @@ fn cross_process_packets_and_copies_have_independent_local_owners() {
     let (mut source_cpu, mut source, mut dispatch) = fixture();
     let (mut reader_cpu, mut reader, mut reader_dispatch) = fixture();
     let (handle, _) = source.object_handles.new_child().unwrap();
-    reader.attach_handle_context(source.child_handle_context(handle).unwrap());
+    reader
+        .attach_handle_context(source.child_handle_context(handle).unwrap())
+        .unwrap();
     let baseline_source = source.heap.free_bytes();
     let baseline_reader = reader.heap.free_bytes();
     source_cpu
@@ -313,7 +315,9 @@ fn writer_exit_retains_text_and_a_reader_can_convert_and_take_ownership() {
     let (mut source_cpu, mut source, mut dispatch) = fixture();
     let (mut reader_cpu, mut reader, mut reader_dispatch) = fixture();
     let (handle, _) = source.object_handles.new_child().unwrap();
-    reader.attach_handle_context(source.child_handle_context(handle).unwrap());
+    reader
+        .attach_handle_context(source.child_handle_context(handle).unwrap())
+        .unwrap();
     let pointer = block(&mut source_cpu, &mut source, &mut dispatch, b"caf\xe9\0");
     call(
         &mut source_cpu,

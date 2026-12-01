@@ -19,6 +19,8 @@ fn fixture(initial_value: u32) -> Emulator {
         source_path: "checkpoint-fixture".into(),
         machine: pe::machine::ARM,
         subsystem: pe::subsystem::WINDOWS_CE_GUI,
+        subsystem_version: (4, 0),
+        ce_entry_thumb: None,
         image_base: 0x10000,
         stack_reserve: 0x10000,
         size_of_image: 0x2000,
@@ -84,7 +86,8 @@ fn suspend(parent: &mut Emulator, child: &mut Emulator, directory: &std::path::P
         .as_mut()
         .unwrap()
         .state
-        .attach_handle_context(state.child_handle_context(handle).unwrap());
+        .attach_handle_context(state.child_handle_context(handle).unwrap())
+        .unwrap();
     child.process.as_mut().unwrap().state.module_path = r"\SD Card\child.exe".into();
     table.process_id()
 }

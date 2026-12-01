@@ -523,7 +523,19 @@ impl Runner {
         if let Some(context) = handle_context {
             context.table.defer_process_exit();
             if let Some(process) = emu.process_mut() {
-                process.state.attach_handle_context(context);
+                if let Err(error) = process.state.attach_handle_context(context) {
+                    if let Some(startup) = startup.as_mut() {
+                        startup.error = 8;
+                    }
+                    summary_lines.push(format!("Cannot inherit process resources: {error}"));
+                    return (
+                        RunOutcome {
+                            summary: summary_lines.join("\n"),
+                            framebuffer: None,
+                        },
+                        0xc0000017,
+                    );
+                }
             }
         }
         let ram = inherited_ram.or_else(|| {
@@ -2004,21 +2016,7 @@ impl FrameHook for RunHook {
                         self.last_overlay = overlay;
                         self.last_completed = completed;
                         self.last_emit_at = Some(phase);
-                        snapshot.text_input = state.gapi_action_key
-                            == pocket_core::kernel::gapi::VK_RETURN
-                            && state
-                                .controls
-                                .get(if state.shell_keyboard.sip {
-                                    state.shell_keyboard.target
-                                } else {
-                                    state.controls.focus
-                                })
-                                .is_some_and(|c| {
-                                    c.class == pocket_core::kernel::controls::ControlClass::Edit
-                                        && c.visible
-                                        && c.enabled
-                                        && c.style & 0x800 == 0
-                                });
+                        snapshot.text_input = state.accepts_text_input();
                         if tx.send(snapshot).is_err() {
                             // GUI thread dropped the receiver — the user
                             // closed the run screen / quit the launcher.
@@ -2599,6 +2597,8 @@ mod deferred_read_tests {
             source_path: "hook-test".into(),
             machine: pocket_core::pe::machine::ARM,
             subsystem: pocket_core::pe::subsystem::WINDOWS_CE_GUI,
+            subsystem_version: (4, 0),
+            ce_entry_thumb: None,
             image_base: 0x10000,
             stack_reserve: 0x10000,
             size_of_image: 0x2000,

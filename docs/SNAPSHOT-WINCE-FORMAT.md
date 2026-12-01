@@ -87,9 +87,11 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0201` | 1 | Required | Files and handles | `vfs` |
 | `0x0202` | 1 | Required | Files and handles | `mappings` |
 | `0x0203` | 1 | Required | Files and handles | `handles` |
-| `0x0204` | 1 | Required | Files and handles | `find_handles` |
+| `0x0204` | 2 | Required | Files and handles | `find_handles` |
 | `0x0205` | 1 | Required | Files and handles | `next_find_handle` |
 | `0x0206` | 1 | Optional | Files and handles | `temporary_files` |
+| `0x0207` | 1 | Optional | Files and handles | `file_metadata` |
+| `0x0208` | 1 | Optional | Files and handles | `console_devices` |
 | `0x0301` | 1 | Required | Process services | `registry` |
 | `0x0302` | 1 | Required | Process services | `crypto` |
 | `0x0303` | 1 | Required | Process services | `msxml` |
@@ -100,6 +102,10 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0308` | 1 | Optional | Process services | `native_com` |
 | `0x0309` | 1 | Optional | Process services | `com_streams` |
 | `0x030a` | 1 | Optional | Process services | `com_bindings` |
+| `0x030b` | 1 | Optional | Process services | `typed_cedb` |
+| `0x030c` | 1 | Optional | Process services | `automation` |
+| `0x030d` | 1 | Optional | Process services | `console` |
+| `0x030e` | 1 | Optional | Process services | `device_settings` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
 | `0x0501` | 2 | Optional | Graphics | `gdi` |
@@ -142,6 +148,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0715` | 1 | Required | Process and modules | `next_module_base` |
 | `0x0716` | 1 | Required | Process and modules | `free_module_bases` |
 | `0x0717` | 1 | Optional | Process and modules | `disabled_dll_thread_notifications` (empty when absent) |
+| `0x0718` | 1 | Optional | Process and modules | `image_metadata` |
 | `0x0801` | 1 | Required | Windows and shell | `wnd_proc` |
 | `0x0802` | 1 | Required | Windows and shell | `window_class_procs` |
 | `0x0803` | 1 | Required | Windows and shell | `window_background` |
@@ -209,6 +216,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0841` | 1 | Optional | Windows and shell | `classic_windows` |
 | `0x0842` | 1 | Optional | Windows and shell | `native_bars` |
 | `0x0843` | 1 | Optional | Windows and shell | `shell_layouts` |
+| `0x0844` | 1 | Optional | Windows and shell | `control_panel` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |
@@ -246,3 +254,7 @@ Timed sends refer to the scheduler's guest-clock deadlines and NotifyMessageFram
 there are no persisted host Instants or duplicated register stacks. Restore checks
 cross-record owners before mutation. See [the lifecycle contract](WINCE-LIFECYCLE.md)
 for resource ownership, cancellation and explicit API limits.
+
+CE metadata, databases, console descriptions and applet state use independent
+extensions. See [Metadata and stores](WINCE-METADATA-AND-STORES.md#snapshot-records)
+for their resource owners and validation rules.

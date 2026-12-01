@@ -286,7 +286,7 @@ pub(super) fn decode_icon(raw: &[u8]) -> Option<Image> {
     }
     Some(image)
 }
-fn resource_icon(
+pub(super) fn resource_icon(
     ctx: &mut CallCtx<'_>,
     instance: u32,
     name: &ResourceKey,

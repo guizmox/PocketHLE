@@ -34,21 +34,7 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
     }
     d.register_handler("coredll.dll", UNWIND, unwind);
 }
-pub(crate) fn access(
-    ctx: &mut CallCtx<'_>,
-    p: u32,
-    n: u32,
-    prot: Prot,
-) -> Result<bool, KernelError> {
-    if p == 0 || p.checked_add(n).is_none() {
-        return Ok(false);
-    }
-    match ctx.cpu.check_guest_access(p, n, prot) {
-        Ok(()) => Ok(true),
-        Err(e @ pocket_cpu::CpuError::ImageOutOfMemory { .. }) => Err(e.into()),
-        Err(_) => Ok(false),
-    }
-}
+pub(crate) use crate::guest_memory::access;
 fn initialize(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if ctx.arg_u32(0)? != 0 {
         return ret(INVALID);

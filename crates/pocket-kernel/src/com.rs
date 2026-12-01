@@ -36,10 +36,12 @@ pub struct State {
     pub native: NativeState,
     pub streams: Streams,
     pub bindings: Bindings,
+    pub automation: crate::automation::State,
 }
 impl State {
     pub fn owns(&self, address: u32) -> bool {
-        self.bindings.objects.contains_key(&address)
+        self.automation.owns(address)
+            || self.bindings.objects.contains_key(&address)
             || self.streams.objects.contains_key(&address)
             || self.streams.backings.values().any(|b| b.handle == address)
             || self.native.scopes.contains_key(&address)

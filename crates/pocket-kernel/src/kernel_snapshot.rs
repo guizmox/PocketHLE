@@ -23,9 +23,11 @@ pub struct KernelSnapshot {
     0x0201, 1 => vfs: vfs::VfsFileSnapshot;
     0x0202, 1 => mappings: Option<file_mapping::MappingSnapshot>;
     0x0203, 1 => handles: handles::HandleSnapshot;
-    0x0204, 1 => find_handles: HashMap<u32, std::collections::VecDeque<(String, u64, bool, u32)>>;
+    0x0204, 2 => find_handles: HashMap<u32, std::collections::VecDeque<vfs::FindEntry>>;
     0x0205, 1 => next_find_handle: u32;
     0x0206, 1 => temporary_files: vfs::TemporaryFiles = vfs::TemporaryFiles::default();
+    0x0207, 1 => file_metadata: vfs::MetadataSnapshot = vfs::MetadataSnapshot::default();
+    0x0208, 1 => console_devices: vfs::ConsoleSnapshot = vfs::ConsoleSnapshot::default();
     // Process services.
     0x0301, 1 => registry: registry::RegistryProcessSnapshot;
     0x0302, 1 => crypto: crypto::CryptoState;
@@ -36,7 +38,11 @@ pub struct KernelSnapshot {
     0x0307, 1 => zlib: zlib::ZlibStreams;
     0x0308, 1 => native_com: crate::com::NativeState = crate::com::NativeState::default();
     0x0309, 1 => com_streams: crate::com::Streams = crate::com::Streams::default();
+    0x030b, 1 => typed_cedb: cedb::generic::Snapshot = cedb::generic::Snapshot::default();
     0x030a, 1 => com_bindings: crate::com::Bindings = crate::com::Bindings::default();
+    0x030c, 1 => automation: crate::automation::Snapshot = crate::automation::Snapshot::default();
+    0x030d, 1 => console: crate::console::State = crate::console::State::default();
+    0x030e, 1 => device_settings: crate::device_settings::Settings = crate::device_settings::Settings::default();
     // Media.
     0x0401, 1 => audio: audio::AudioSnapshot;
     0x0402, 1 => gz_files: crate::gz::GzFiles;
@@ -83,6 +89,7 @@ pub struct KernelSnapshot {
     0x0715, 1 => next_module_base: u32;
     0x0716, 1 => free_module_bases: Vec<u32>;
     0x0717, 1 => disabled_dll_thread_notifications: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    0x0718, 1 => image_metadata: crate::image_metadata::State = crate::image_metadata::State::default();
     // Windows and shell.
     0x0801, 1 => wnd_proc: u32;
     0x0802, 1 => window_class_procs: HashMap<String, u32>;
@@ -150,6 +157,7 @@ pub struct KernelSnapshot {
     0x0840, 1 => carets: crate::caret::Carets = crate::caret::Carets::default();
     0x0841, 1 => classic_windows: crate::windowing::ClassicWindows = crate::windowing::ClassicWindows::default();
     0x0842, 1 => native_bars: controls::bars::Snapshot = controls::bars::Snapshot::default();
+    0x0844, 1 => control_panel: Option<crate::device_settings::ControlPanel> = None;
     0x0843, 1 => shell_layouts: crate::shell_menu::Layouts = crate::shell_menu::Layouts::default();
     // Devices and notifications.
     0x0901, 1 => serial: serial::SerialSnapshot;
@@ -243,15 +251,22 @@ impl KernelState {
                 at,
             )?,
             temporary_files: self.vfs.capture_temporary_files()?,
+            file_metadata: self.vfs.capture_metadata(&private_files)?,
+            console_devices: self.vfs.capture_console(&private_files)?,
+            console: self.console.clone(),
+            control_panel: self.control_panel.clone(),
+            device_settings: self.device_settings.clone(),
             mappings,
             handles,
             registry: self.registry.capture_process_snapshot()?,
             cedb: self.cedb.capture_checkpoint()?,
+            typed_cedb: self.cedb.generic.capture_checkpoint(&mut self.vfs)?,
             internet: self.internet.capture_checkpoint()?,
             timed_send: self.timed_send.clone(),
             native_com: self.com.native.clone(),
             com_streams: self.com.streams.clone(),
             com_bindings: self.com.bindings.clone(),
+            automation: self.com.automation.capture(&self.heap.capture_snapshot())?,
             crypto: self.crypto.clone(),
             msxml: self.msxml.clone(),
             sdl: self.sdl.clone(),
@@ -292,6 +307,7 @@ impl KernelState {
             modules: self.modules.clone(),
             next_module_base: self.next_module_base,
             free_module_bases: self.free_module_bases.clone(),
+            image_metadata: self.image_metadata.clone(),
             fb_mapped: self.fb_mapped,
             guest_fb_pitch: self.guest_fb_pitch,
             direct_fb_frames: self.direct_fb_frames,
@@ -720,6 +736,47 @@ impl KernelSnapshot {
                     || creation_buffers.contains(&p)
             },
         )?;
+        self.automation.validate(&self.heap, |p| {
+            (self.com_streams.objects.contains_key(&p)
+                || self.com_streams.backings.values().any(|b| b.handle == p))
+                || self.com_bindings.objects.contains_key(&p)
+                || self.native_com.scopes.contains_key(&p)
+                || self.native_com.scopes.values().any(|s| s.temporary == p)
+                || self.window_aux.owns(p)
+                || self.clipboard.client.owns(p)
+                || control_buffers.contains(&p)
+                || creation_buffers.contains(&p)
+        })?;
+        self.console
+            .validate(&self.schedule, &self.window_classes)?;
+        crate::device_settings::validate_checkpoint(
+            &self.device_settings,
+            &self.control_panel,
+            &self.schedule,
+            &self.controls,
+            &self.window_classes,
+        )?;
+        if let Some((thread, thunk, sp, frame)) = self.console.callback {
+            let root = format!("__PocketHLE_WinCE_Frame:{thread}:{sp:08x}:{thunk:08x}");
+            if !self.heap.has_allocation(frame, 256)
+                || !self
+                    .dynamic_exports
+                    .values()
+                    .any(|e| e.get(&root) == Some(&frame))
+            {
+                return Err("console callback has no canonical WinCE frame".into());
+            }
+        }
+        if self
+            .image_metadata
+            .slots
+            .values()
+            .any(|slot| self.free_module_bases.contains(slot))
+        {
+            return Err("saved module slot is both allocated and free".into());
+        }
+        self.image_metadata.validate(&self.modules)?;
+        self.typed_cedb.validate()?;
         self.crypto.validate_snapshot()?;
         self.msxml.validate_snapshot()?;
         self.sdl.validate_snapshot()?;
@@ -755,15 +812,23 @@ impl KernelSnapshot {
             }
         }
         state.heap = self.heap.restore(ram).map_err(|error| error.to_string())?;
+        state.vfs.prepare_metadata(self.file_metadata)?;
+        state.vfs.prepare_console(self.console_devices);
         state
             .vfs
             .restore_file_snapshot_with_mappings(self.vfs, &mapping_files)?;
         self.cedb.restore(&mut state.cedb, &mut state.vfs)?;
+        self.typed_cedb
+            .restore(&mut state.cedb.generic, &mut state.vfs)?;
         self.internet.restore(&mut state.internet)?;
         state.registry.restore_process_snapshot(self.registry);
         state.com.native = self.native_com;
         state.com.streams = self.com_streams;
         state.com.bindings = self.com_bindings;
+        state.com.automation = self.automation.restore()?;
+        state.console = self.console;
+        state.control_panel = self.control_panel;
+        state.device_settings = self.device_settings;
         state.timed_send = self.timed_send;
         state.crypto = self.crypto;
         state.msxml = self.msxml;
@@ -842,6 +907,7 @@ impl KernelSnapshot {
         state.dll_notification_frame = self.dll_notification_frame;
         state.next_module_handle = self.next_module_handle;
         state.modules = self.modules;
+        state.image_metadata = self.image_metadata;
         state.next_module_base = self.next_module_base;
         state.free_module_bases = self.free_module_bases;
         state.fb_mapped = self.fb_mapped;

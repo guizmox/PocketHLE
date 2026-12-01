@@ -1,8 +1,10 @@
 //! File timestamps, class graphics attributes, and scrolling with retained pixels.
 use super::*;
+use crate::guest_memory::access;
 pub(crate) fn register(d: &mut WinCeDispatcher) {
     for (name, handler) in [
         ("GetFileTime", get_file_time as crate::Handler),
+        ("SetFileTime", set_file_time),
         ("CompareFileTime", compare_file_time),
         ("SetClassLongW", set_class_long),
         ("GetClassLongW", get_class_long),
@@ -33,7 +35,9 @@ pub(super) fn get_file_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
     let pointers = [ctx.arg_u32(1)?, ctx.arg_u32(2)?, ctx.arg_u32(3)?];
     for p in pointers {
         if p != 0 {
-            ctx.cpu.read_mem(p, 8)?;
+            if !access(ctx, p, 8, Prot::WRITE)? {
+                return fail(ctx, 87);
+            }
         }
     }
     for (p, value) in pointers.into_iter().zip(times) {
@@ -527,4 +531,29 @@ pub(super) fn erase_scroll_region(
         sync_dst_dib_to_guest(ctx, dc)?;
     }
     Ok(true)
+}
+
+fn set_file_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let h = ctx.arg_u32(0)?;
+    let mut times = [None; 3];
+    for (i, t) in times.iter_mut().enumerate() {
+        let p = ctx.arg_u32((i + 1) as u8)?;
+        if p != 0 {
+            if !access(ctx, p, 8, Prot::READ)? {
+                set_thread_error(ctx, 87);
+                return Ok(DispatchOutcome::ReturnedR0(0));
+            }
+            *t = Some(u64::from_le_bytes(
+                ctx.cpu.read_mem(p, 8)?.try_into().expect("FILETIME size"),
+            ));
+        }
+    }
+
+    match ctx.kernel.vfs.set_file_times(h, times) {
+        Ok(()) => Ok(DispatchOutcome::ReturnedR0(1)),
+        Err(e) => {
+            set_thread_error(ctx, e);
+            Ok(DispatchOutcome::ReturnedR0(0))
+        }
+    }
 }

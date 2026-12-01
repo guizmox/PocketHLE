@@ -58,6 +58,7 @@ pub mod gles2;
 pub mod gles_exports;
 mod gps;
 mod guest_callbacks;
+mod guest_memory;
 pub mod gx;
 pub mod hss;
 mod htcsensor;
@@ -70,6 +71,7 @@ mod msxml;
 mod native_com;
 mod number_format;
 pub mod ole32;
+mod ole_automation;
 mod ole_bind;
 mod ole_guid;
 mod ole_stream;
@@ -319,6 +321,7 @@ impl WinCeDispatcher {
         native_com::register(&mut d);
         ole_stream::register(&mut d);
         ole_bind::register(&mut d);
+        ole_automation::register(&mut d);
         ole_guid::register(&mut d);
         window_enable::register(&mut d);
         ce_services::register(&mut d);
@@ -682,6 +685,11 @@ impl Dispatcher for WinCeDispatcher {
                 log::trace!("call {}", thunk.label());
             }
             let mut ctx = CallCtx { cpu, thunk, kernel };
+            ctx.kernel.sync_device_settings();
+            if let Some(outcome) = coredll::console::service_input(&mut ctx)? {
+                return Ok(outcome);
+            }
+
             if programmable_handler.is_none()
                 && gles::needs_thread_switch(ctx.kernel.current_thread)
                 && ["libgles_cm.dll", "libgles_cl.dll", "libegl.dll"]
@@ -724,6 +732,15 @@ impl Dispatcher for WinCeDispatcher {
                             guest_callbacks::resume_wince as Handler,
                         )
                         || thunk.dll.eq_ignore_ascii_case("ole32.dll")
+                        || thunk.dll.eq_ignore_ascii_case("oleaut32.dll")
+                        || matches!(
+                            crate::import_name(thunk).as_ref(),
+                            "LoadTypeLib"
+                                | "LoadTypeLibEx"
+                                | "LoadRegTypeLib"
+                                | "RegisterTypeLib"
+                                | "DispGetIDsOfNames"
+                        )
                         || std::ptr::fn_addr_eq(handler, native_com::unwind as Handler)
                         || std::ptr::fn_addr_eq(handler, coredll::longjmp as Handler)
                         || std::ptr::fn_addr_eq(handler, coredll::setjmp as Handler) =>

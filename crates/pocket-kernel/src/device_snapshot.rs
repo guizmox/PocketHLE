@@ -142,15 +142,18 @@ impl DeviceRestoreDomain {
             .table
             .for_process(pid)
             .ok_or("saved process is missing from device")?;
-        state.attach_handle_context(ProcessHandleContext {
-            display_turns: state.async_keys.display_turns,
-            table,
-            vfs_shared: self.vfs_shared.clone(),
-            registry_store: self.registry.clone(),
-            events: self.events.clone(),
-            semaphores: self.semaphores.clone(),
-            mutexes: self.mutexes.clone(),
-        });
+        state
+            .attach_handle_context(ProcessHandleContext {
+                console: None,
+                display_turns: state.async_keys.display_turns,
+                table,
+                vfs_shared: self.vfs_shared.clone(),
+                registry_store: self.registry.clone(),
+                events: self.events.clone(),
+                semaphores: self.semaphores.clone(),
+                mutexes: self.mutexes.clone(),
+            })
+            .map_err(|e| e.to_string())?;
         state.clipboard.validate_live(&state.heap)?;
         state
             .object_handles
