@@ -34,6 +34,9 @@ pub struct KernelSnapshot {
     0x0305, 1 => cedb: cedb::ContactSnapshot;
     0x0306, 1 => internet: internet::InternetSnapshot;
     0x0307, 1 => zlib: zlib::ZlibStreams;
+    0x0308, 1 => native_com: crate::com::NativeState = crate::com::NativeState::default();
+    0x0309, 1 => com_streams: crate::com::Streams = crate::com::Streams::default();
+    0x030a, 1 => com_bindings: crate::com::Bindings = crate::com::Bindings::default();
     // Media.
     0x0401, 1 => audio: audio::AudioSnapshot;
     0x0402, 1 => gz_files: crate::gz::GzFiles;
@@ -55,6 +58,7 @@ pub struct KernelSnapshot {
     0x050f, 1 => shell_toolbars: HashMap<u32, shell_menu::Toolbar> = HashMap::new();
     // Scheduler and continuations.
     0x0601, 1 => schedule: ScheduleSnapshot;
+    0x0602, 1 => timed_send: crate::timed_send::State = crate::timed_send::State::default();
     // Process and modules.
     0x0701, 1 => module_path: String;
     0x0702, 1 => process_launch_enabled: bool;
@@ -244,6 +248,10 @@ impl KernelState {
             registry: self.registry.capture_process_snapshot()?,
             cedb: self.cedb.capture_checkpoint()?,
             internet: self.internet.capture_checkpoint()?,
+            timed_send: self.timed_send.clone(),
+            native_com: self.com.native.clone(),
+            com_streams: self.com.streams.clone(),
+            com_bindings: self.com.bindings.clone(),
             crypto: self.crypto.clone(),
             msxml: self.msxml.clone(),
             sdl: self.sdl.clone(),
@@ -686,6 +694,32 @@ impl KernelSnapshot {
             }
         }
 
+        self.timed_send.validate(&self.schedule)?;
+        self.com_streams.validate(&self.heap)?;
+        self.com_bindings.validate(&self.heap)?;
+        self.native_com.validate(
+            &self.heap,
+            |t| self.schedule.contains_thread(t),
+            |m| self.modules.iter().any(|x| x.handle == m && x.attached),
+            |p, t, sp| {
+                self.dynamic_exports.values().any(|e| {
+                    e.iter().any(|(k, v)| {
+                        k.starts_with(&format!("__PocketHLE_WinCE_Frame:{t}:{sp:08x}:")) && *v == p
+                    })
+                })
+            },
+        )?;
+        crate::com::validate_owners(
+            &self.native_com,
+            &self.com_streams,
+            &self.com_bindings,
+            |p| {
+                self.window_aux.owns(p)
+                    || self.clipboard.client.owns(p)
+                    || control_buffers.contains(&p)
+                    || creation_buffers.contains(&p)
+            },
+        )?;
         self.crypto.validate_snapshot()?;
         self.msxml.validate_snapshot()?;
         self.sdl.validate_snapshot()?;
@@ -727,6 +761,10 @@ impl KernelSnapshot {
         self.cedb.restore(&mut state.cedb, &mut state.vfs)?;
         self.internet.restore(&mut state.internet)?;
         state.registry.restore_process_snapshot(self.registry);
+        state.com.native = self.native_com;
+        state.com.streams = self.com_streams;
+        state.com.bindings = self.com_bindings;
+        state.timed_send = self.timed_send;
         state.crypto = self.crypto;
         state.msxml = self.msxml;
         state.sdl = self.sdl;

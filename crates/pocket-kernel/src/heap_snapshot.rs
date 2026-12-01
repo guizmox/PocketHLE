@@ -34,6 +34,12 @@ impl Heap {
 }
 
 impl HeapSnapshot {
+    pub(crate) fn has_allocation_at_least(&self, address: u32, size: u32) -> bool {
+        self.live
+            .get(&address)
+            .is_some_and(|a| a.size >= size && !a.cpp)
+    }
+
     pub(crate) fn owns_global_block(&self, address: u32) -> bool {
         self.live
             .get(&address)

@@ -49,7 +49,7 @@ fn alloc(ctx: &mut CallCtx<'_>, bytes: u32) -> Result<u32, KernelError> {
 pub(crate) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", WINCE.continue_name, resume_wince);
 }
-fn resume_wince(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+pub(crate) fn resume_wince(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let owner = owner(ctx, WINCE.continue_name)?;
     resume(ctx, WINCE, owner)
 }
@@ -57,7 +57,17 @@ pub(crate) fn discard_wince_thread(ctx: &mut CallCtx<'_>) -> Result<(), KernelEr
     let Ok(owner) = owner(ctx, WINCE.continue_name) else {
         return Ok(());
     };
-    discard(ctx, WINCE, owner, 0)
+    discard(ctx, WINCE, owner, 0)?;
+    // Explicit ExitThread abandons the native stack rather than unwinding it.
+    // Remove lease metadata immediately: DllMain callbacks may allocate again
+    // before the scheduler finally reclaims this thread's stack.
+    let thread = ctx.kernel.current_thread;
+    ctx.kernel
+        .com
+        .native
+        .scopes
+        .retain(|_, scope| scope.thread != thread);
+    Ok(())
 }
 pub(crate) struct Frame {
     namespace: Namespace,

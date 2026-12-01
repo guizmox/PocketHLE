@@ -43,6 +43,7 @@ pub mod cedb;
 pub mod classic_sip;
 pub mod clipboard;
 pub mod colors;
+pub mod com;
 pub mod controls;
 pub mod crypto;
 pub mod desktop_services;
@@ -52,6 +53,7 @@ pub mod dll_lifecycle;
 pub mod file_mapping;
 pub mod font;
 pub mod framebuffer;
+pub mod timed_send;
 pub mod window_aux;
 mod window_bars;
 mod window_compositor;
@@ -1300,6 +1302,8 @@ pub struct KernelState {
     pub main_thread: MainThreadState,
     /// Closed aliases remain as tombstones to reject stale handles.
     pub object_handles: handles::HandleTable,
+    pub com: com::State,
+    pub timed_send: timed_send::State,
     pub crypto: crypto::CryptoState,
     pub cedb: cedb::ContactStore,
     pub mapped_views: file_mapping::MappedViews,
@@ -1696,6 +1700,7 @@ pub struct KernelState {
     pub tls_slots_used: u64,
     /// Owner of the active guest KData TLS window; other threads are saved.
     pub tls_owner: usize,
+    pub inline_kernel_ids: Option<(u32, u32)>,
     pub thread_tls: HashMap<usize, [u32; TLS_SLOT_COUNT as usize]>,
     /// In-progress per-thunk re-entry frames for the C++ vector
     /// constructor / destructor iterators (`??_L` / `??_M`).
@@ -1980,7 +1985,8 @@ impl KernelState {
 
     /// Allocator APIs must not recycle a block whose lifetime belongs to USER.
     pub fn owns_system_block(&self, pointer: u32) -> bool {
-        self.clipboard.owns(pointer)
+        self.com.owns(pointer)
+            || self.clipboard.owns(pointer)
             || self.window_aux.owns(pointer)
             || self.controls.owns_updown_scratch(pointer)
             || self.controls.owns_common_scratch(pointer)
@@ -2015,6 +2021,13 @@ impl KernelState {
         };
         self.object_handles
             .with_clipboard(|clipboard, pid| clipboard.reap_threads(pid, finished))?;
+        self.com
+            .retire_threads(&mut self.heap, &mut self.dynamic_exports, finished);
+        let wake = self
+            .timed_send
+            .retire(|thread, _| finished(thread), finished);
+        self.wait_deadlines.retain(|key, _| !finished(key.0));
+
         self.window_aux.retire_threads(&mut self.heap, finished);
         let dead: Vec<_> = self
             .window_threads
@@ -2122,6 +2135,15 @@ impl KernelState {
                 }
             }
         }
+        for key in wake {
+            if let Some(t) = key.0.checked_sub(1).and_then(|i| self.threads.get_mut(i)) {
+                t.sleep_until_ms = 0;
+            }
+            if let Some(d) = self.wait_deadlines.get_mut(&key) {
+                *d = 0;
+            }
+        }
+
         Ok(())
     }
     pub fn attach_handle_context(&mut self, context: ProcessHandleContext) {
@@ -2256,6 +2278,21 @@ impl KernelState {
     /// Record process termination without changing the suspended parent process.
     pub fn record_process_exit(&mut self, code: u32) {
         self.process_exit_code = Some(code);
+        self.com
+            .retire_threads(&mut self.heap, &mut self.dynamic_exports, |_| true);
+        for &p in self.com.streams.objects.keys() {
+            self.heap.free(p);
+        }
+        for b in self.com.streams.backings.values() {
+            if b.delete_on_release {
+                self.heap.free(b.handle);
+            }
+        }
+        for &p in self.com.bindings.objects.keys() {
+            self.heap.free(p);
+        }
+        self.com = Default::default();
+        self.timed_send = Default::default();
         self.window_aux.retire_threads(&mut self.heap, |_| true);
         self.controls
             .retire_common_frames(&mut self.heap, |_| false);
@@ -5028,6 +5065,8 @@ impl Process {
             stack_top,
             stack_size,
             state: KernelState {
+                com: Default::default(),
+                timed_send: Default::default(),
                 heap,
                 vfs: vfs::Vfs::new(),
                 internet: internet::State::default(),
@@ -5191,6 +5230,7 @@ impl Process {
                 should_stop: false,
                 tls_slots_used: 0,
                 tls_owner: 0,
+                inline_kernel_ids: None,
                 thread_tls: HashMap::new(),
                 vector_iter_stack: Vec::new(),
                 qsort_frames: HashMap::new(),

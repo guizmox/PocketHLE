@@ -177,6 +177,16 @@ impl KernelState {
             })
             .map(|module| module.base)
             .collect();
+        // A nested FreeLibrary cannot collect the outer callback's code or
+        // dependency closure before that callback returns.
+        pending.extend(self.com.native.servers.values().copied());
+        for frame in &self.module_attach_frames {
+            pending.push(frame.base);
+            pending.extend(frame.cleanup.iter().copied());
+        }
+        if self.dll_notification_frame.is_some() {
+            pending.extend(self.modules.iter().map(|module| module.base));
+        }
         while let Some(base) = pending.pop() {
             if !reachable.insert(base) {
                 continue;
@@ -200,6 +210,17 @@ impl KernelState {
         let Some(index) = self.modules.iter().position(|module| module.handle == base) else {
             return Ok(());
         };
+        let regions = &self.modules[index].resident_regions;
+        let thunks: Vec<_> = self
+            .runtime_thunks
+            .keys()
+            .copied()
+            .filter(|address| {
+                regions.iter().any(|&(start, size)| {
+                    *address >= start && u64::from(*address) < u64::from(start) + u64::from(size)
+                })
+            })
+            .collect();
         while let Some(&(start, size)) = self.modules[index].resident_regions.last() {
             if size != 0 {
                 cpu.unmap_region(start, size)?;
@@ -208,6 +229,7 @@ impl KernelState {
             self.modules[index].resident_regions.pop();
         }
         let satellites = self.modules.remove(index).satellites;
+        self.com.native.servers.retain(|_, handle| *handle != base);
         self.disabled_dll_thread_notifications.remove(&base);
         self.static_module_roots.retain(|&root| root != base);
         for satellite in satellites {
@@ -224,8 +246,9 @@ impl KernelState {
             }
         }
         self.dynamic_exports.remove(&base);
-        self.runtime_thunks
-            .retain(|address, _| *address < base || *address >= base + crate::MODULE_REGION_STRIDE);
+        for thunk in thunks {
+            self.runtime_thunks.remove(&thunk);
+        }
         self.free_module_bases.push(base);
         Ok(())
     }

@@ -67,8 +67,12 @@ mod legacy_services;
 pub mod media_static;
 mod mfc;
 mod msxml;
+mod native_com;
 mod number_format;
 pub mod ole32;
+mod ole_bind;
+mod ole_guid;
+mod ole_stream;
 pub mod ordinals;
 pub mod recording_encoder;
 mod scroll;
@@ -312,6 +316,10 @@ impl WinCeDispatcher {
         ce_database::register(&mut d);
         ce_notify::register(&mut d);
         guest_callbacks::register(&mut d);
+        native_com::register(&mut d);
+        ole_stream::register(&mut d);
+        ole_bind::register(&mut d);
+        ole_guid::register(&mut d);
         window_enable::register(&mut d);
         ce_services::register(&mut d);
         ws2::register(&mut d);
@@ -690,6 +698,7 @@ impl Dispatcher for WinCeDispatcher {
                     gles::enter_thread(ctx.kernel.current_thread);
                 }
             }
+            let timed_send_call = coredll::send_timeout::pending_call(&ctx);
             match handler(&mut ctx) {
                 Ok(o) => Ok(o),
                 Err(KernelError::RuntimeException {
@@ -708,6 +717,14 @@ impl Dispatcher for WinCeDispatcher {
                 // the shared session diagnostic rather than resuming bad state.
                 Err(e)
                     if mfc::owns_thunk(thunk)
+                        || timed_send_call
+                        || coredll::send_timeout::owns_call(&ctx)
+                        || std::ptr::fn_addr_eq(
+                            handler,
+                            guest_callbacks::resume_wince as Handler,
+                        )
+                        || thunk.dll.eq_ignore_ascii_case("ole32.dll")
+                        || std::ptr::fn_addr_eq(handler, native_com::unwind as Handler)
                         || std::ptr::fn_addr_eq(handler, coredll::longjmp as Handler)
                         || std::ptr::fn_addr_eq(handler, coredll::setjmp as Handler) =>
                 {

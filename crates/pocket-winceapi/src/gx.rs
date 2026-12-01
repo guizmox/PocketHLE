@@ -554,6 +554,8 @@ pub(crate) mod tests {
     pub(crate) fn fresh_kernel() -> KernelState {
         use pocket_kernel::audio::{AudioEngine, GuestFormat};
         KernelState {
+            com: Default::default(),
+            timed_send: Default::default(),
             heap: Heap::new(0x5000_0000, 0x10000),
             vfs: Vfs::new(),
             internet: pocket_kernel::internet::State::default(),
@@ -710,6 +712,7 @@ pub(crate) mod tests {
             should_stop: false,
             tls_slots_used: 0,
             tls_owner: 0,
+            inline_kernel_ids: None,
             thread_tls: Default::default(),
             vector_iter_stack: Vec::new(),
             qsort_frames: std::collections::HashMap::new(),

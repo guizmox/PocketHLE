@@ -1666,3 +1666,15 @@ This is required by NFS Shift's Maestro plug-in: its DllMain requests the opt-ou
 on process attach and frees shared synthesis lookup tables on other reasons.
 Reporting success without applying the opt-out frees live audio tables during
 worker-thread creation/exit and corrupts resampling lengths and playback steps.
+
+### Native COM and synchronous window sends
+
+[The lifecycle contract](WINCE-LIFECYCLE.md) is the implementation reference for
+native class factories, real IUnknown reference cleanup, HGLOBAL streams,
+binding contexts, owner-thread sends and combined message/object waits. Reuse
+the shared guest callback frames and loader/VFS services. COM metadata holds
+resource leases only; send metadata refers to existing NotifyMessageFrame and
+guest-clock wait deadlines. Their independent snapshot records are `0x0308`–
+`0x030a` and `0x0602`. Never replace callback/loader errors with successful null
+results or add a second continuation/clock registry. Active DLL callbacks and
+COM-owned servers pin their images until their owning lifetime ends.

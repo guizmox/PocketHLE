@@ -97,6 +97,9 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0305` | 1 | Required | Process services | `cedb` |
 | `0x0306` | 1 | Required | Process services | `internet` |
 | `0x0307` | 1 | Required | Process services | `zlib` |
+| `0x0308` | 1 | Optional | Process services | `native_com` |
+| `0x0309` | 1 | Optional | Process services | `com_streams` |
+| `0x030a` | 1 | Optional | Process services | `com_bindings` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
 | `0x0501` | 2 | Optional | Graphics | `gdi` |
@@ -115,6 +118,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x050e` | 1 | Required | Graphics | `gapi_action_key` |
 | `0x050f` | 1 | Optional | Graphics | `shell_toolbars` |
 | `0x0601` | 1 | Required | Scheduler and continuations | `schedule` |
+| `0x0602` | 1 | Optional | Scheduler and continuations | `timed_send` |
 | `0x0701` | 1 | Required | Process and modules | `module_path` |
 | `0x0702` | 1 | Required | Process and modules | `process_launch_enabled` |
 | `0x0703` | 1 | Required | Process and modules | `family` |
@@ -232,3 +236,13 @@ retains them independently of the module layout; absence preserves the previous
 behavior of delivering thread callbacks to all native DLLs. An opted-out DLL still
 receives process teardown. Unloading removes its opt-out before a module slot can
 be reused. Desktop and Android use the same policy and checkpoint record.
+
+## Native COM and synchronous sends
+
+The independent process-service records retain native server pins, reference
+leases, memory-stream backings and binding contexts. Continuation register/frame
+bytes remain in the shared guest WinCE frames and existing scheduler records.
+Timed sends refer to the scheduler's guest-clock deadlines and NotifyMessageFrame;
+there are no persisted host Instants or duplicated register stacks. Restore checks
+cross-record owners before mutation. See [the lifecycle contract](WINCE-LIFECYCLE.md)
+for resource ownership, cancellation and explicit API limits.

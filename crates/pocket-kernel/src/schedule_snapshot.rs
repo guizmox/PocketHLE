@@ -120,6 +120,11 @@ impl ScheduleSnapshot {
         })
     }
 
+    pub(crate) fn has_wait(&self, t: usize, thunk: u32, sp: u32) -> bool {
+        self.wait_deadlines
+            .iter()
+            .any(|(k, _)| *k == (t, thunk, sp))
+    }
     pub(crate) fn contains_thread(&self, thread: usize) -> bool {
         thread <= self.threads.len()
     }
@@ -171,6 +176,7 @@ impl ScheduleSnapshot {
         state.critical_sections = self.critical_sections;
         state.tls_slots_used = self.tls_slots_used;
         state.tls_owner = self.tls_owner;
+        state.inline_kernel_ids = None;
         state.multimedia_timers = self.multimedia_timers;
         state.crt_new_handler = self.crt_new_handler;
         state.cpp_new_handler = self.cpp_new_handler;

@@ -57,6 +57,8 @@ mod list_paint;
 pub(crate) mod menu_api;
 #[path = "coredll/mixer.rs"]
 mod mixer;
+#[cfg(test)]
+mod module_lifecycle_tests;
 #[path = "coredll/nonlocal_return.rs"]
 mod nonlocal_return;
 pub(crate) mod paint_unwind;
@@ -67,6 +69,7 @@ mod progress;
 mod recovery_tests;
 #[path = "coredll/registry_enumeration.rs"]
 mod registry_enumeration;
+pub(crate) mod send_timeout;
 pub(crate) mod status_control;
 mod strsafe;
 mod tab_control;
@@ -154,6 +157,7 @@ mod pattern_brush;
 
 pub fn register(d: &mut WinCeDispatcher) {
     nonlocal_return::register(d);
+    send_timeout::register(d, "coredll.dll");
     doc_list::register(d);
     d.register_handler("coredll.dll", "EqualRect", equal_rect);
     images::register(d);
@@ -2185,20 +2189,7 @@ const MAIN_THREAD_ID: u32 = 1;
 
 /// Id of whichever guest thread currently owns the CPU.
 pub(crate) fn current_thread_id(ctx: &CallCtx<'_>) -> u32 {
-    match ctx.kernel.current_thread.checked_sub(1) {
-        None => ctx
-            .kernel
-            .object_handles
-            .thread_id(0)
-            .unwrap_or(MAIN_THREAD_ID),
-        Some(index) => ctx
-            .kernel
-            .threads
-            .get(index)
-            .map(|thread| thread.id)
-            .filter(|id| *id != 0)
-            .unwrap_or(MAIN_THREAD_ID + 1 + index as u32),
-    }
+    ctx.kernel.current_guest_thread_id()
 }
 
 /// Park the running worker and re-run the call it is blocked in with
@@ -2445,31 +2436,61 @@ fn worker_is_ready(
     if kernel
         .dll_notification_frame
         .as_ref()
-        .is_some_and(|frame| frame.thread != index + 1)
+        .is_some_and(|f| f.thread != index + 1)
     {
+        return false;
+    }
+    // Keep Sleep's cheap rejection; only a parked message wait can be woken
+    // by input or a synchronous send before its nominal polling deadline.
+    if thread.sleep_until_ms > now && !thread.parked_in_pump {
+        return false;
+    }
+    let key = (index + 1, thread.worker_regs[15], thread.worker_regs[13]);
+    let mask = kernel.timed_send.masks.get(&key).copied();
+    let sent = (mask.is_some() || thread.parked_wait_handles.is_empty())
+        && send_timeout::ready(kernel, index + 1);
+    let message = if let Some(mask) = mask {
+        queued_message_ready(kernel, index + 1, mask, now)
+    } else {
+        thread.parked_wait_handles.is_empty()
+            && (!thread.messages.is_empty()
+                || (!kernel.pending_input.is_empty() && input_window_thread(kernel) == index + 1)
+                || kernel
+                    .posted_messages
+                    .iter()
+                    .any(|m| window_thread(kernel, m.0) == index + 1))
+    };
+    if thread.sleep_until_ms > now && !(thread.parked_in_pump && (sent || message)) {
         return false;
     }
     if !thread.parked_in_pump || worker_wait_expired(kernel, index, thread, now) {
         return true;
     }
-    if thread.parked_wait_handles.is_empty() {
-        return !thread.messages.is_empty()
-            || (!kernel.pending_input.is_empty() && input_window_thread(kernel) == index + 1)
-            || kernel
-                .posted_messages
-                .iter()
-                .any(|m| kernel.window_threads.get(&m.0).copied().unwrap_or(0) == index + 1);
+    if sent {
+        return true;
     }
-    if thread.parked_wait_all {
+    let objects = if thread.parked_wait_all {
         thread
             .parked_wait_handles
             .iter()
-            .all(|handle| waitable_is_signalled_for(kernel, *handle, index + 1))
+            .all(|h| waitable_is_signalled_for(kernel, *h, index + 1))
     } else {
         thread
             .parked_wait_handles
             .iter()
-            .any(|handle| waitable_is_signalled_for(kernel, *handle, index + 1))
+            .any(|h| waitable_is_signalled_for(kernel, *h, index + 1))
+    };
+    if mask.is_some() {
+        return if thread.parked_wait_all {
+            message && objects
+        } else {
+            message || objects
+        };
+    }
+    if thread.parked_wait_handles.is_empty() {
+        message
+    } else {
+        objects
     }
 }
 
@@ -2500,7 +2521,6 @@ fn resume_worker(
         .threads
         .iter()
         .enumerate()
-        .filter(|(_, thread)| thread.sleep_until_ms <= now)
         .filter(|(_, thread)| thread.worker_saved && thread.started && !thread.finished)
         .filter(|(index, thread)| worker_is_ready(ctx.kernel, *index, thread, now))
         // Rotate among eligible workers: a frequently yielding first worker
@@ -2587,7 +2607,6 @@ fn resume_worker_reenter(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome
         .threads
         .iter()
         .enumerate()
-        .filter(|(_, thread)| thread.sleep_until_ms <= now)
         .filter(|(_, thread)| thread.worker_saved && thread.started && !thread.finished)
         .filter(|(index, thread)| worker_is_ready(ctx.kernel, *index, thread, now))
         .min_by_key(|(index, _)| {
@@ -2659,7 +2678,6 @@ fn resume_ready_worker_after_sleep(
                 && thread.worker_saved
                 && thread.started
                 && !thread.finished
-                && thread.sleep_until_ms <= now
                 && worker_is_ready(ctx.kernel, *index, thread, now)
         })
         .min_by_key(|(index, _)| {
@@ -2776,7 +2794,6 @@ pub(crate) fn wake_due_worker(
             thread.started
                 && !thread.finished
                 && thread.worker_saved
-                && thread.sleep_until_ms <= now
                 && worker_is_ready(ctx.kernel, index, thread, now)
         });
     if !due {
@@ -11392,7 +11409,7 @@ pub(crate) fn do_free(ctx: &mut CallCtx<'_>, user_ptr: u32) {
     ctx.kernel.heap.free(user_ptr);
 }
 
-fn do_realloc(
+pub(crate) fn do_realloc(
     ctx: &mut CallCtx<'_>,
     p: u32,
     new_size: u32,
@@ -15941,6 +15958,13 @@ fn native_control_at(kernel: &KernelState, x: i32, y: i32) -> Option<u32> {
 }
 
 fn addressed_input(kernel: &KernelState, event: InputEvent) -> Option<(u32, u32, u32, u32)> {
+    addressed_input_for_thread(kernel, event, kernel.current_thread)
+}
+fn addressed_input_for_thread(
+    kernel: &KernelState,
+    event: InputEvent,
+    thread: usize,
+) -> Option<(u32, u32, u32, u32)> {
     let (message, wp, lp) = input_to_message(event)?;
     let (x, y) = match event {
         InputEvent::PointerDown { x, y }
@@ -15972,12 +15996,7 @@ fn addressed_input(kernel: &KernelState, event: InputEvent) -> Option<(u32, u32,
     if message == 0x20a {
         return Some((input_window(kernel), message, wp, lp));
     }
-    if let Some(hwnd) = kernel
-        .controls
-        .pointer_capture
-        .get(&kernel.current_thread)
-        .copied()
-    {
+    if let Some(hwnd) = kernel.controls.pointer_capture.get(&thread).copied() {
         let (ox, oy) = coordinates::origin(kernel, hwnd).unwrap_or((0, 0));
         let local = (((y - oy) as u32 & 0xffff) << 16) | ((x - ox) as u32 & 0xffff);
         return Some((hwnd, message, wp, local));
@@ -16454,6 +16473,9 @@ fn get_message_pos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 }
 
 fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = send_timeout::service(ctx)? {
+        return Ok(out);
+    }
     ctx.kernel.sync_power_notifications();
     crate::shell::service(ctx);
     // A real driver retires wave buffers on its own thread; the
@@ -16593,6 +16615,9 @@ fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
 }
 
 fn peek_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = send_timeout::service(ctx)? {
+        return Ok(out);
+    }
     ctx.kernel.sync_power_notifications();
     crate::shell::service(ctx);
     service_wave_out(ctx)?;
@@ -16774,6 +16799,9 @@ fn post_quit_message(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 fn msg_wait_for_multiple_objects_legacy(
     ctx: &mut CallCtx<'_>,
 ) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = send_timeout::service(ctx)? {
+        return Ok(out);
+    }
     let count = ctx.arg_u32(0)?;
     let ptr = ctx.arg_u32(1)?;
     let all = ctx.arg_u32(2)? != 0;
@@ -16782,6 +16810,9 @@ fn msg_wait_for_multiple_objects_legacy(
     msg_wait(ctx, count, ptr, timeout, mask, all)
 }
 fn msg_wait_for_multiple_objects(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = send_timeout::service(ctx)? {
+        return Ok(out);
+    }
     let count = ctx.arg_u32(0)?;
     let ptr = ctx.arg_u32(1)?;
     let timeout = ctx.arg_u32(2)?;
@@ -16803,6 +16834,50 @@ fn message_wake_class(message: u32) -> u32 {
         _ => 8,
     }
 }
+/// Readiness inspection never removes a message, consumes an event, or moves
+/// a timer deadline. The scheduler and both MsgWait ABIs use this one policy.
+fn queued_message_ready(kernel: &KernelState, owner: usize, mask: u32, now: u64) -> bool {
+    kernel
+        .posted_messages
+        .iter()
+        .any(|m| posted_message_belongs_to(kernel, m, owner) && message_wake_class(m.1) & mask != 0)
+        || if owner == 0 {
+            kernel
+                .pending_message
+                .is_some_and(|m| message_wake_class(m.1) & mask != 0)
+                || kernel
+                    .pending_startup
+                    .iter()
+                    .any(|m| message_wake_class(m.0) & mask != 0)
+        } else {
+            kernel.threads.get(owner - 1).is_some_and(|t| {
+                t.messages
+                    .iter()
+                    .any(|m| message_wake_class(m.0) & mask != 0)
+            })
+        }
+        || kernel.pending_input.iter().any(|&e| {
+            addressed_input_for_thread(kernel, e, owner).is_some_and(|m| {
+                window_thread(kernel, m.0) == owner && message_wake_class(m.1) & mask != 0
+            })
+        })
+        || (mask & 0x10 != 0
+            && kernel
+                .timers
+                .iter()
+                .any(|(k, t)| k.0 == owner && t.1 <= now))
+}
+fn fail_message_wait(ctx: &mut CallCtx<'_>, error: u32) -> Result<DispatchOutcome, KernelError> {
+    let key = (
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        ctx.cpu.read_reg(ArmReg::Sp)?,
+    );
+    ctx.kernel.timed_send.masks.remove(&key);
+    ctx.kernel.wait_deadlines.remove(&key);
+    set_thread_error(ctx, error);
+    Ok(DispatchOutcome::ReturnedR0(u32::MAX))
+}
 fn msg_wait(
     ctx: &mut CallCtx<'_>,
     count: u32,
@@ -16812,18 +16887,15 @@ fn msg_wait(
     all: bool,
 ) -> Result<DispatchOutcome, KernelError> {
     if count > 63 || (count != 0 && ptr == 0) {
-        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+        return fail_message_wait(ctx, ERROR_INVALID_PARAMETER);
     }
     let raw = if count == 0 {
         Vec::new()
     } else {
         match ctx.cpu.read_mem(ptr, count * 4) {
             Ok(v) => v,
-            Err(_) => {
-                set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-                return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
-            }
+            Err(error @ pocket_cpu::CpuError::ImageOutOfMemory { .. }) => return Err(error.into()),
+            Err(_) => return fail_message_wait(ctx, ERROR_INVALID_PARAMETER),
         }
     };
     let handles: Vec<_> = raw
@@ -16831,8 +16903,7 @@ fn msg_wait(
         .map(|v| u32::from_le_bytes(v.try_into().unwrap()))
         .collect();
     if handles.iter().any(|&h| invalid_wait_handle(ctx.kernel, h)) {
-        set_thread_error(ctx, ERROR_INVALID_HANDLE);
-        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+        return fail_message_wait(ctx, ERROR_INVALID_HANDLE);
     }
     ctx.kernel.sync_power_notifications();
     crate::shell::service(ctx);
@@ -16842,24 +16913,7 @@ fn msg_wait(
             ctx.kernel.pending_message = Some(message);
         }
     }
-    let queued = ctx.kernel.posted_messages.iter().any(|m| {
-        posted_message_belongs_to(ctx.kernel, m, owner) && message_wake_class(m.1) & mask != 0
-    }) || if owner == 0 {
-        ctx.kernel
-            .pending_message
-            .is_some_and(|m| message_wake_class(m.1) & mask != 0)
-            || ctx
-                .kernel
-                .pending_startup
-                .iter()
-                .any(|m| message_wake_class(m.0) & mask != 0)
-    } else {
-        ctx.kernel.threads.get(owner - 1).is_some_and(|t| {
-            t.messages
-                .iter()
-                .any(|m| message_wake_class(m.0) & mask != 0)
-        })
-    };
+    let queued = queued_message_ready(ctx.kernel, owner, mask, monotonic_ms());
     if !all {
         if let Some(index) = handles
             .iter()
@@ -16903,8 +16957,10 @@ fn msg_wait(
     // Reevaluate both the queue and handles after each cooperative handoff.
     // Parking solely on handles would miss a message arriving first.
     if let Some(outcome) = park_worker_and_reevaluate(ctx)? {
-        // This combined wait polls both sources when scheduled again.
-        ctx.kernel.threads[owner - 1].parked_in_pump = false;
+        let thread = &mut ctx.kernel.threads[owner - 1];
+        thread.parked_wait_handles = handles;
+        thread.parked_wait_all = all;
+        ctx.kernel.timed_send.masks.insert(key, mask);
         return Ok(outcome);
     }
     if let Some(outcome) = resume_worker_reenter(ctx)? {
@@ -16933,6 +16989,7 @@ fn finish_wait(ctx: &mut CallCtx<'_>, result: u32) -> Result<DispatchOutcome, Ke
         ctx.cpu.read_reg(ArmReg::Sp)?,
     );
     ctx.kernel.wait_deadlines.remove(&key);
+    ctx.kernel.timed_send.masks.remove(&key);
     complete_satisfied_wait(ctx, result)
 }
 
@@ -20374,6 +20431,9 @@ fn output_debug_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
 /// and expects the `WM_DESTROY` that follows to reach its `WndProc`,
 /// which is where its `PostQuitMessage` lives.
 fn destroy_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = send_timeout::destroy_on_owner(ctx)? {
+        return Ok(out);
+    }
     if let Some(outcome) = common_controls::resume(ctx)? {
         return Ok(outcome);
     }
@@ -34504,6 +34564,8 @@ mod tests {
         use pocket_kernel::GdiState;
 
         KernelState {
+            com: Default::default(),
+            timed_send: Default::default(),
             heap: Heap::new(0x5000_0000, 0x10000),
             vfs: Vfs::new(),
             internet: pocket_kernel::internet::State::default(),
@@ -34660,6 +34722,7 @@ mod tests {
             should_stop: false,
             tls_slots_used: 0,
             tls_owner: 0,
+            inline_kernel_ids: None,
             thread_tls: Default::default(),
             vector_iter_stack: Vec::new(),
             qsort_frames: std::collections::HashMap::new(),

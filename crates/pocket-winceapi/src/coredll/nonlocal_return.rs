@@ -13,6 +13,7 @@ pub(super) fn pending(ctx: &CallCtx<'_>, sp: u32) -> bool {
         .module_attach_frames
         .iter()
         .any(|f| f.thread == ctx.kernel.current_thread && f.frame.sp <= sp)
+        || crate::native_com::pending(ctx, sp)
 }
 pub(super) fn start(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::JumpTo(guest_callbacks::service(
@@ -29,8 +30,16 @@ fn jump(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // Revalidate the target after every real DLL callback. The jump buffer
     // remains guest-owned and can itself be changed by an exception handler.
     ctx.cpu.check_guest_access(sp, 4, Prot::READ)?;
-    if pending(ctx, sp) {
+    if ctx
+        .kernel
+        .module_attach_frames
+        .iter()
+        .any(|m| m.thread == ctx.kernel.current_thread && m.frame.sp <= sp)
+    {
         return f.call_service(ctx, 1, ABORT_MODULE, &[sp]);
+    }
+    if crate::native_com::pending(ctx, sp) {
+        return f.call_service(ctx, 2, crate::native_com::UNWIND, &[sp]);
     }
     f.finish(ctx, 0)?;
     ctx.cpu.write_arg(0, buffer)?;
