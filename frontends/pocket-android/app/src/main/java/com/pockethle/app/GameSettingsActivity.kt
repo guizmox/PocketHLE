@@ -119,7 +119,7 @@ class GameSettingsActivity : HostKeyActivity() {
                 controlsCategory.addPreference(androidx.preference.SwitchPreferenceCompat(requireContext()).apply {
                     key="pocketpc_phone_softkeys"; title="Smartphone keypad mapping"; isPersistent=false
                     isChecked=current.pocketpcPhoneSoftkeys
-                    summary="Controller layout positions: F1/1 on the left, 3/F2 on the right, 5/7/9/Enter in the diamond, */0/# in the toolbar. Only swaps existing button positions in the selected touch layout; screen and directional controls keep their positions and sizes. Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply."
+                    summary="Swaps existing button positions only. In Controller layout: F1/1 left, 3/F2 right, 5/7/9/Enter in the diamond, */0/# in the toolbar. Screen, D-pad, stick and slot sizes stay unchanged. Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0; Action remains Enter. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply."
                     setOnPreferenceChangeListener { _, value ->
                         current=current.copy(pocketpcPhoneSoftkeys=value as Boolean)
                         writeGameSettings();true

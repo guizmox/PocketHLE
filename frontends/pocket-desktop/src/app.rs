@@ -478,6 +478,48 @@ fn swapped_pocketpc_physical_vk(vk: u16, enabled: bool) -> u16 {
     }
 }
 
+// Bank slots (left then right), followed by the three guest toolbar slots.
+// Swap button identities, so labels and delivered keys move together.
+fn pocketpc_virtual_buttons(smartphone: bool, swapped: bool) -> [(&'static str, GuestButton); 11] {
+    use GuestButton::*;
+    let buttons = if smartphone {
+        [
+            ("TAB", Soft1), ("P1", PocketPcApp1), ("P2", PocketPcApp2), ("ESC", Soft2),
+            ("TURBO", Turbo), ("P4", PocketPcApp4), ("P3", PocketPcApp3), ("Action", Action),
+            ("A", ButtonA), ("C", ButtonC), ("B", ButtonB),
+        ]
+    } else {
+        [
+            ("A", ButtonA), ("P2", PocketPcApp2), ("Action", Action), ("P1", PocketPcApp1),
+            ("P4", PocketPcApp4), ("C", ButtonC), ("P3", PocketPcApp3), ("B", ButtonB),
+            ("TAB", Soft1), ("ESC", Soft2), ("TURBO", Turbo),
+        ]
+    };
+    buttons.map(|(label, guest)| {
+        let (label, guest) = if swapped {
+            match guest {
+                ButtonA => ("P4", PocketPcApp4),
+                ButtonB => ("P1", PocketPcApp1),
+                ButtonC => ("P2", PocketPcApp2),
+                Action => ("P3", PocketPcApp3),
+                PocketPcApp1 => ("B", ButtonB),
+                PocketPcApp2 => ("C", ButtonC),
+                PocketPcApp3 => ("Action", Action),
+                PocketPcApp4 => ("A", ButtonA),
+                _ => (label, guest),
+            }
+        } else {
+            (label, guest)
+        };
+        let label = if smartphone {
+            pocket_library::smartphone_keypad::label(guest.vk()).unwrap_or(label)
+        } else {
+            label
+        };
+        (label, guest)
+    })
+}
+
 fn rotate_direction_vk(vk: u16, turns: u8) -> u16 {
     let directions = [
         GuestButton::DpadUp,
@@ -3569,7 +3611,7 @@ impl PocketLauncher {
                 if !is_gizmondo {
                     ui.label("Smartphone keypad mapping");
                     crate::controller_ui::checkbox(ui, &mut draft.pocketpc_phone_softkeys, "Enabled")
-                        .on_hover_text("Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0; Action remains Enter. On Android, also selects a phone touch layout: F1/1 left, 3/F2 right, 5/7/9/Enter diamond, */0/# toolbar. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply.");
+                        .on_hover_text("Swaps existing virtual button slots: F1/1 above 3/F2 on the left, 5/9 above 7/Enter on the right, */0/# in the toolbar. Screen, D-pad, stick and slot sizes stay unchanged. Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0; Action remains Enter. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply.");
                     ui.end_row();
                     ui.label("Swap action / P buttons");
                     crate::controller_ui::checkbox(ui, &mut draft.pocketpc_swap_button_groups, "Enabled")
@@ -4297,48 +4339,15 @@ impl PocketLauncher {
         let top = bounds.top() + crate::fullscreen_layout::POCKET_PC_TOOLBAR_HEIGHT;
         let cell_w = (side - gap) / 2.0;
         let cell_h = ((pad_top - 18.0 - top - gap) / 2.0).max(20.0);
+        let buttons = pocketpc_virtual_buttons(
+            self.running_smartphone_keypad, self.running_swap_button_groups,
+        );
         let banks = [
-            (
-                bounds.left() + gap,
-                [
-                    ("A", GuestButton::ButtonA),
-                    ("P2", GuestButton::PocketPcApp2),
-                    ("Action", GuestButton::Action),
-                    ("P1", GuestButton::PocketPcApp1),
-                ],
-            ),
-            (
-                bounds.right() - side - gap,
-                [
-                    ("P4", GuestButton::PocketPcApp4),
-                    ("C", GuestButton::ButtonC),
-                    ("P3", GuestButton::PocketPcApp3),
-                    ("B", GuestButton::ButtonB),
-                ],
-            ),
+            (bounds.left() + gap, &buttons[..4]),
+            (bounds.right() - side - gap, &buttons[4..8]),
         ];
-        for (x, buttons) in banks {
-            for (i, (label, guest)) in buttons.into_iter().enumerate() {
-                let (label, guest) = if self.running_swap_button_groups {
-                    match guest {
-                        GuestButton::ButtonA => ("P4", GuestButton::PocketPcApp4),
-                        GuestButton::ButtonB => ("P1", GuestButton::PocketPcApp1),
-                        GuestButton::ButtonC => ("P2", GuestButton::PocketPcApp2),
-                        GuestButton::Action => ("P3", GuestButton::PocketPcApp3),
-                        GuestButton::PocketPcApp1 => ("B", GuestButton::ButtonB),
-                        GuestButton::PocketPcApp2 => ("C", GuestButton::ButtonC),
-                        GuestButton::PocketPcApp3 => ("Action", GuestButton::Action),
-                        GuestButton::PocketPcApp4 => ("A", GuestButton::ButtonA),
-                        _ => (label, guest),
-                    }
-                } else {
-                    (label, guest)
-                };
-                let label = if self.running_smartphone_keypad {
-                    pocket_library::smartphone_keypad::label(guest.vk()).unwrap_or(label)
-                } else {
-                    label
-                };
+        for (x, bank) in banks {
+            for (i, (label, guest)) in bank.iter().copied().enumerate() {
                 let rect = Rect::from_min_size(
                     Pos2::new(
                         x + (i % 2) as f32 * (cell_w + gap),
@@ -4358,16 +4367,7 @@ impl PocketLauncher {
         ui.allocate_ui_at_rect(toolbar, |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.horizontal(|ui| {
-                for (label, guest) in [
-                    ("TAB", GuestButton::Soft1),
-                    ("ESC", GuestButton::Soft2),
-                    ("TURBO", GuestButton::Turbo),
-                ] {
-                    let label = if self.running_smartphone_keypad {
-                        pocket_library::smartphone_keypad::label(guest.vk()).unwrap_or(label)
-                    } else {
-                        label
-                    };
+                for (label, guest) in buttons[8..].iter().copied() {
                     self.vbutton_size(ui, label, guest, Vec2::new(52.0, 24.0));
                 }
                 ui.add_space(10.0);
@@ -7774,6 +7774,31 @@ mod tests {
         }
         for vk in [0x25, 0x26, 0x27, 0x28, 0x09, 0x1b, 0x72, 0x70] {
             assert_eq!(swapped_pocketpc_physical_vk(vk, true), vk);
+        }
+    }
+
+    #[test]
+    fn smartphone_virtual_slots_move_labels_and_delivered_keys_together() {
+        use pocket_library::smartphone_keypad::{key, label};
+        let phone = pocketpc_virtual_buttons(true, false);
+        assert_eq!(phone.map(|(text, _)| text),
+            ["F1", "1", "3", "F2", "5", "9", "7", "Enter", "*", "0", "#"]);
+        assert_eq!(phone.map(|(_, button)| key(button.vk())),
+            [0x70, 0x31, 0x33, 0x71, 0x35, 0x39, 0x37, 0x0d, 0x77, 0x30, 0x78]);
+        let classic = pocketpc_virtual_buttons(false, false);
+        assert_eq!(classic.map(|(text, _)| text),
+            ["A", "P2", "Action", "P1", "P4", "C", "P3", "B", "TAB", "ESC", "TURBO"]);
+        for smartphone in [false, true] {
+            let normal = pocketpc_virtual_buttons(smartphone, false);
+            let swapped = pocketpc_virtual_buttons(smartphone, true);
+            for (slot, (text, button)) in swapped.into_iter().enumerate() {
+                assert_eq!(button.vk(), swapped_pocketpc_physical_vk(normal[slot].1.vk(), true));
+                if smartphone { assert_eq!(Some(text), label(button.vk())); }
+            }
+            for button in GuestButton::ALL {
+                assert_eq!(classic.iter().filter(|(_, b)| *b == button).count(),
+                    swapped.iter().filter(|(_, b)| *b == button).count());
+            }
         }
     }
 
