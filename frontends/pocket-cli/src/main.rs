@@ -260,6 +260,18 @@ const DEFAULT_CPU_BACKEND: &str = "unicorn";
 #[cfg(not(feature = "unicorn"))]
 const DEFAULT_CPU_BACKEND: &str = "stub";
 
+/// The CLI's opt-in read-only trace applies to ordinary and CE desktop launches.
+fn install_register_traces(emu: &mut Emulator) -> Result<()> {
+    if let Ok(addresses) = std::env::var("POCKETHLE_TRACE_VAS") {
+        for address in addresses.split(',').filter(|s| !s.trim().is_empty()) {
+            let va = u32::from_str_radix(address.trim().trim_start_matches("0x"), 16)
+                .with_context(|| format!("invalid POCKETHLE_TRACE_VAS address {address:?}"))?;
+            emu.add_register_trace(va, "cli")?;
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let level = match cli.verbose {
@@ -974,14 +986,7 @@ fn cmd_run(
             .with_context(|| format!("applying --patch {spec:?}"))?;
         println!("Patched {} bytes at guest VA 0x{:08x}", bytes.len(), addr);
     }
-    // Opt-in observation only: leave the guest instructions and state intact.
-    if let Ok(addresses) = std::env::var("POCKETHLE_TRACE_VAS") {
-        for address in addresses.split(',').filter(|s| !s.trim().is_empty()) {
-            let va = u32::from_str_radix(address.trim().trim_start_matches("0x"), 16)
-                .with_context(|| format!("invalid POCKETHLE_TRACE_VAS address {address:?}"))?;
-            emu.add_register_trace(va, "cli")?;
-        }
-    }
+    install_register_traces(&mut emu)?;
     for spec in watches {
         let s = spec.trim_start_matches("0x");
         let va = u32::from_str_radix(s, 16)

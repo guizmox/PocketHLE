@@ -656,3 +656,318 @@ fn hidden_bound_bars_never_capture_a_visible_owners_pointer_input() {
     k.controls.get_mut(h).unwrap().visible = false;
     assert_eq!(k.shell_bar_for_input(ev), None);
 }
+
+#[test]
+fn command_bands_borrow_images_and_retain_their_identity_across_snapshots() {
+    let (mut cpu, mut k, mut d) = fixture();
+    parent(&mut k);
+    let list = k.gdi.create_image_list(16, 16);
+    let h = command(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "CommandBands_Create",
+        &[0, 0x111, 15, 0, list],
+    );
+    assert_ne!(h, 0);
+    words(
+        &mut cpu,
+        0x1100,
+        &[
+            76, 0x149, 0x100, 0, 0, 0, 0, 1, 0, 0, 0, 80, 0, 7, 0, 0, 0, 0, 0,
+        ],
+    );
+    assert_eq!(
+        command(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "CommandBands_AddBands",
+            &[h, 0, 1, 0x1100]
+        ),
+        1
+    );
+    assert_eq!(k.controls.get(h).unwrap().rebar.image_list, list);
+    assert_eq!(
+        k.controls.get(h).unwrap().rebar.bands[0].header_width(16),
+        20
+    );
+    let restored = cold(&mut k);
+    assert_eq!(restored.controls.get(h).unwrap().rebar.image_list, list);
+    assert!(restored.gdi.image_lists.contains_key(&list));
+    value(&mut cpu, &mut k, &mut d, "DestroyWindow", &[h]);
+    assert!(
+        k.gdi.image_lists.contains_key(&list),
+        "The command band borrows its image list"
+    );
+}
+
+#[test]
+fn ce_toolbar_help_uses_image_indices_owns_text_and_cancels_with_capture() {
+    let (mut cpu, mut k, mut d) = fixture();
+    parent(&mut k);
+    let h = command(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "CommandBar_Create",
+        &[0, 0x111, 15],
+    );
+    words(&mut cpu, 0x1100, &[0, 123, 4, 0, u32::MAX]);
+    assert_eq!(
+        value(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "SendMessageW",
+            &[h, 0x414, 1, 0x1100]
+        ),
+        1
+    );
+    words(&mut cpu, 0x1200, &[0x1800, 0x00000280]);
+    let text: Vec<u16> = "Open document".encode_utf16().collect();
+    cpu.write_mem(
+        0x1800,
+        &text
+            .iter()
+            .copied()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(
+        value(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "SendMessageW",
+            &[h, 0x451, 2, 0x1200]
+        ),
+        1
+    );
+    cpu.write_mem(0x1800, &[0xff; 28]).unwrap();
+    assert_eq!(k.controls.get(h).unwrap().toolbar.tooltips[0], text);
+    assert!(k.controls.get(h).unwrap().toolbar.tooltips[1].is_empty());
+    // Failure on a referenced string cannot replace a previously valid set.
+    words(&mut cpu, 0x1200, &[0x00000280, 0]);
+    assert_eq!(
+        value(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "SendMessageW",
+            &[h, 0x451, 2, 0x1200]
+        ),
+        0
+    );
+    assert_eq!(k.controls.get(h).unwrap().toolbar.tooltips[0], text);
+    let restored = cold(&mut k);
+    assert_eq!(restored.controls.get(h).unwrap().toolbar.tooltips[0], text);
+    k.controls.pointer_down(5, 5);
+    assert_eq!(k.controls.get(h).unwrap().toolbar.pressed, Some(0));
+    k.reset_foreground_input();
+    assert_eq!(k.controls.get(h).unwrap().toolbar.pressed, None);
+    assert_eq!(k.controls.get(h).unwrap().toolbar.buttons[0][2] & 2, 0);
+    value(&mut cpu, &mut k, &mut d, "DestroyWindow", &[h]);
+    assert!(k.controls.get(h).is_none());
+}
+
+#[test]
+fn command_bar_item_window_uses_button_index_and_rejects_stale_data() {
+    let (mut cpu, mut k, mut d) = fixture();
+    parent(&mut k);
+    let bar = command(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "CommandBar_Create",
+        &[0, 0x111, 77],
+    );
+    let combo = command(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "CommandBar_InsertComboBox",
+        &[bar, 0, 80, 2, 400, u32::MAX],
+    );
+    assert_ne!(combo, 0);
+    assert_eq!(
+        command(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "CommandBar_GetItemWindow",
+            &[bar, 0]
+        ),
+        combo
+    );
+    assert_eq!(
+        command(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "CommandBar_GetItemWindow",
+            &[bar, 400]
+        ),
+        0
+    );
+    value(&mut cpu, &mut k, &mut d, "DestroyWindow", &[combo]);
+    assert_eq!(
+        command(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "CommandBar_GetItemWindow",
+            &[bar, 0]
+        ),
+        0
+    );
+}
+#[test]
+fn registered_class_creation_uses_case_insensitive_procedure_and_invalid_longs_do_not_publish() {
+    let (mut cpu, mut k, mut d) = fixture();
+    parent(&mut k);
+    k.window_class_procs.insert("MixedCaseClass".into(), 0x1234);
+    k.wnd_proc = 0x5678;
+    wide(&mut cpu, 0x1100, "MIXEDCASECLASS");
+    let out = super::advanced_controls_tests::invoke(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "CreateWindowExW",
+        &[0, 0x1100, 0, 0x50000000, 0, 0, 20, 20, 0x111, 3, 0, 0],
+    );
+    assert!(matches!(out, DispatchOutcome::JumpTo(0x1234)));
+    assert!(k.window_procs.values().any(|&p| p == 0x1234));
+    for h in [0, 0x76543210] {
+        assert_eq!(
+            value(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "SetWindowLongW",
+                &[h, u32::MAX - 3, 0xdeadbeef]
+            ),
+            0
+        );
+        assert_eq!(
+            value(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "GetWindowLongW",
+                &[h, u32::MAX - 3]
+            ),
+            0
+        );
+        assert!(!k.window_procs.contains_key(&h));
+        assert!(!k.window_extra.keys().any(|&(owner, _)| owner == h));
+    }
+}
+
+#[test]
+fn command_bands_forward_child_commands_and_menu_bands_keep_their_labels_visible() {
+    let (mut cpu, mut k, mut d) = fixture();
+    parent(&mut k);
+    k.window_procs.insert(0x111, 0x1234);
+    let bands = command(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "CommandBands_Create",
+        &[0, 0x111, 1, 0, 0],
+    );
+    assert!(matches!(
+        super::advanced_controls_tests::invoke(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "DefWindowProcW",
+            &[bands, 0x111, 45, 99]
+        ),
+        DispatchOutcome::JumpTo(0x1234)
+    ));
+    assert_eq!(cpu.read_arg(0).unwrap(), 0x111);
+    assert_eq!(cpu.read_arg(2).unwrap(), 45);
+    let bar = command(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "CommandBar_Create",
+        &[0, bands, 2],
+    );
+    let menu = 0x123;
+    k.menu_items.insert(
+        menu,
+        vec![
+            pocket_kernel::MenuItem {
+                text: "File".encode_utf16().collect(),
+                ..Default::default()
+            },
+            pocket_kernel::MenuItem {
+                text: "Edit".encode_utf16().collect(),
+                ..Default::default()
+            },
+        ],
+    );
+    assert_eq!(
+        command(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "CommandBar_InsertMenubarEx",
+            &[bar, 0, menu]
+        ),
+        1
+    );
+    words(
+        &mut cpu,
+        0x1100,
+        &[
+            76, 0x50, 0, 0, 0, 0, 0, 0, bar, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ],
+    );
+    assert_eq!(
+        command(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "CommandBands_AddBands",
+            &[bands, 0, 1, 0x1100]
+        ),
+        1
+    );
+    assert!(k.controls.get(bar).unwrap().w >= 68);
+}
+
+#[test]
+fn background_attributes_return_previous_values_and_reject_invalid_modes_without_mutation() {
+    let (mut cpu, mut k, mut d) = fixture();
+    let dc = k.gdi.create_memory_dc();
+    let old = k.gdi.dc(dc).unwrap().bk_transparent;
+    assert_eq!(
+        value(&mut cpu, &mut k, &mut d, "SetBkMode", &[dc, 1]),
+        if old { 1 } else { 2 }
+    );
+    assert_eq!(value(&mut cpu, &mut k, &mut d, "SetBkMode", &[dc, 2]), 1);
+    assert_eq!(value(&mut cpu, &mut k, &mut d, "SetBkMode", &[dc, 7]), 0);
+    assert!(!k.gdi.dc(dc).unwrap().bk_transparent);
+    let old = k.gdi.dc(dc).unwrap().bk_color;
+    assert_eq!(
+        value(&mut cpu, &mut k, &mut d, "SetBkColor", &[dc, 0x123456]),
+        old
+    );
+    assert_eq!(
+        value(&mut cpu, &mut k, &mut d, "SetBkColor", &[dc, 0x654321]),
+        0x123456
+    );
+    assert_eq!(
+        value(&mut cpu, &mut k, &mut d, "SetBkColor", &[0, 0]),
+        u32::MAX
+    );
+    assert_eq!(value(&mut cpu, &mut k, &mut d, "SetBkMode", &[0, 1]), 0);
+    let restored = cold(&mut k);
+    assert_eq!(restored.gdi.dc(dc).unwrap().bk_color, 0x654321);
+    assert!(!restored.gdi.dc(dc).unwrap().bk_transparent);
+}

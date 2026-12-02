@@ -40,6 +40,9 @@ pub struct RebarBand {
 pub struct RebarState {
     pub bands: Vec<RebarBand>,
     pub command_bands: bool,
+    /// Borrowed image-list identity; image pixels stay in GDI.
+    #[serde(skip)]
+    pub image_list: u32,
 }
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
@@ -47,7 +50,7 @@ pub struct Snapshot {
     pub rebars: std::collections::BTreeMap<u32, RebarState>,
 }
 impl RebarBand {
-    pub fn header_width(&self) -> i32 {
+    pub fn header_width(&self, image_width: i32) -> i32 {
         let explicit = if self.info[1] & 1024 != 0 {
             self.info[18].min(4096) as i32
         } else {
@@ -61,7 +64,13 @@ impl RebarBand {
                 .saturating_add(8)
         };
         explicit
-            .max(text)
+            .max(
+                text.saturating_add(if self.info[1] & 8 != 0 && self.info[7] != u32::MAX {
+                    image_width.saturating_add(4)
+                } else {
+                    0
+                }),
+            )
             .saturating_add(if self.info[2] & 0x100 != 0 { 0 } else { 6 })
     }
 }
@@ -97,7 +106,9 @@ impl ChildWindow {
             );
         }
     }
-    pub(super) fn render_rebar(&self, s: &mut Surface<'_>) {
+    pub(super) fn render_rebar(&self, s: &mut Surface<'_>, gdi: Option<&crate::gdi::GdiState>) {
+        let list = gdi.and_then(|g| g.image_lists.get(&self.rebar.image_list));
+        let image_width = list.map_or(0, |l| l.width.min(4096) as i32);
         s.fill_rect(self.x, self.y, self.w, self.h, Self::FACE);
         for b in &self.rebar.bands {
             if b.info[2] & 8 != 0 {
@@ -106,7 +117,7 @@ impl ChildWindow {
             let x = self.x.saturating_add(b.rect[0]);
             let y = self.y.saturating_add(b.rect[1]);
             let header = b
-                .header_width()
+                .header_width(image_width)
                 .min(b.rect[2].saturating_sub(b.rect[0]))
                 .max(0);
             let clip = [
@@ -135,11 +146,26 @@ impl ChildWindow {
                     );
                 }
             }
+            let image = list.and_then(|l| {
+                (b.info[1] & 8 != 0)
+                    .then(|| usize::try_from(b.info[7]).ok().and_then(|i| l.image(i, 0)))
+                    .flatten()
+            });
+            if let (Some(list), Some(image)) = (list, image.as_ref()) {
+                image.draw(
+                    s,
+                    x.saturating_add(grip + 2),
+                    y.saturating_add((clip[3] - y - list.height as i32) / 2),
+                    list.width,
+                    list.height,
+                    clip,
+                );
+            }
             if !b.text.is_empty() {
                 let t = crate::text::layout(None, &b.text);
                 t.draw(
                     s,
-                    x.saturating_add(grip + 3),
+                    x.saturating_add(grip + 3 + if image.is_some() { image_width + 4 } else { 0 }),
                     y.saturating_add((b.rect[3].saturating_sub(b.rect[1]) - t.height) / 2),
                     if b.info[1] & 2 != 0 {
                         crate::framebuffer::colorref_to_rgb565(b.info[3])
@@ -232,5 +258,79 @@ impl Controls {
             }
         }
         Ok(())
+    }
+}
+
+/// Additive CE bar metadata. Existing control and toolbar records keep their
+/// schemas; neither resources nor guest string pointers are duplicated here.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Extensions {
+    pub rebar_images: std::collections::BTreeMap<u32, u32>,
+    pub toolbar_help: std::collections::BTreeMap<u32, Vec<Vec<u16>>>,
+}
+impl Extensions {
+    pub fn capture(controls: &Controls, gdi: &crate::gdi::GdiState) -> Self {
+        let mut state = Self::default();
+        for h in controls.window_handles() {
+            let Some(c) = controls.get(h) else {
+                continue;
+            };
+            if c.class == ControlClass::Rebar && c.rebar.image_list != 0 {
+                state.rebar_images.insert(h, c.rebar.image_list);
+            }
+            if c.class == ControlClass::Toolbar && !c.toolbar.tooltips.is_empty() {
+                state.toolbar_help.insert(h, c.toolbar.tooltips.clone());
+            }
+        }
+        for (&h, t) in &gdi.shell_toolbars {
+            if !t.state.tooltips.is_empty() {
+                state.toolbar_help.insert(h, t.state.tooltips.clone());
+            }
+        }
+        state
+    }
+    pub fn validate(
+        &self,
+        controls: &Controls,
+        shell: &std::collections::HashMap<u32, crate::shell_menu::Toolbar>,
+    ) -> Result<(), String> {
+        if self.rebar_images.len() > 4096 || self.toolbar_help.len() > 4096 {
+            return Err("checkpoint bar extension quota".into());
+        }
+        if self.rebar_images.keys().any(|h| {
+            controls
+                .get(*h)
+                .is_none_or(|c| c.class != ControlClass::Rebar)
+        }) {
+            return Err("checkpoint rebar image list has no owner".into());
+        }
+        for (h, text) in &self.toolbar_help {
+            if (controls
+                .get(*h)
+                .is_none_or(|c| c.class != ControlClass::Toolbar)
+                && !shell.contains_key(h))
+                || text.len() > 4096
+                || text.iter().any(|t| t.len() > 4096)
+                || text.iter().map(Vec::len).sum::<usize>() > 65536
+            {
+                return Err("invalid checkpoint toolbar help".into());
+            }
+        }
+        Ok(())
+    }
+    pub fn restore(self, controls: &mut Controls, gdi: &mut crate::gdi::GdiState) {
+        for (h, image) in self.rebar_images {
+            if let Some(c) = controls.get_mut(h) {
+                c.rebar.image_list = image;
+            }
+        }
+        for (h, text) in self.toolbar_help {
+            if let Some(c) = controls.get_mut(h) {
+                c.toolbar.tooltips = text.clone();
+            }
+            if let Some(t) = gdi.shell_toolbars.get_mut(&h) {
+                t.state.tooltips = text;
+            }
+        }
     }
 }

@@ -222,6 +222,11 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "FreeLibrary", free_library);
     d.register_handler(
         dll,
+        "FreeLibraryAndExitThread",
+        free_library_and_exit_thread,
+    );
+    d.register_handler(
+        dll,
         "DisableThreadLibraryCalls",
         disable_thread_library_calls,
     );
@@ -1046,6 +1051,9 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "ExitThread", exit_thread);
     d.register_handler(dll, "GetCurrentProcessId", get_current_process_id);
     d.register_handler(dll, "GetCurrentProcess", get_current_process);
+    // Guest threads stay in their owning emulated process, including calls
+    // serviced by HLE. Reuse its real pseudo-handle and handle resolver.
+    d.register_handler(dll, "GetOwnerProcess", get_current_process);
     d.register_handler(dll, "GetCurrentThread", get_current_thread);
     d.register_handler(dll, "CreateThread", create_thread);
     d.register_handler(dll, "WaitForMultipleObjects", wait_for_multiple_objects);
@@ -1218,8 +1226,15 @@ pub fn register(d: &mut WinCeDispatcher) {
             log::debug!("RegQueryValueExW({path}, {name:?}) -> ERROR_FILE_NOT_FOUND");
             return Ok(DispatchOutcome::ReturnedR0(ERROR_NOT_FOUND));
         };
-        let bytes = value.to_bytes();
-        let kind = value.type_code();
+        let (bytes, kind) = match value {
+            pocket_kernel::registry::RegistryValue::Raw { kind: 21, bytes } => {
+                match crate::ce_indirect::registry_string(ctx, &bytes) {
+                    Ok(bytes) => (bytes, 1u32),
+                    Err(error) => return Ok(DispatchOutcome::ReturnedR0(error)),
+                }
+            }
+            value => (value.to_bytes(), value.type_code()),
+        };
         log::debug!(
             "RegQueryValueExW({path}, {name:?}) -> type={kind}, {} bytes",
             bytes.len()
@@ -5519,6 +5534,19 @@ pub(crate) fn free_library(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
     collect_runtime_modules(ctx, base, 1)
 }
 
+/// Complete the ordinary detach continuation before retiring its caller. The
+/// saved module frame already preserves the exit code across callbacks/checkpoints.
+fn free_library_and_exit_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    match free_library(ctx)? {
+        DispatchOutcome::ReturnedR0(_) => {
+            let code = ctx.arg_u32(1)?;
+            ctx.cpu.write_reg(ArmReg::R0, code)?;
+            exit_thread(ctx)
+        }
+        outcome => Ok(outcome),
+    }
+}
+
 /// The same detach transaction handles the last API-provider lease and FreeLibrary.
 fn collect_runtime_modules(
     ctx: &mut CallCtx<'_>,
@@ -5612,19 +5640,16 @@ fn advance_module_callback(
 
 fn finish_module_attach(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
-    if !ctx
-        .kernel
-        .module_attach_frames
-        .last()
-        .is_some_and(|pending| {
-            pending.thread == ctx.kernel.current_thread
-                && pending.thunk == ctx.thunk.thunk_va
-                && pending.frame.sp == sp
-        })
-    {
+    let Some(index) = callback_frame_index(
+        &ctx.kernel.module_attach_frames,
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        sp,
+        |f| (f.thread, f.thunk, f.frame.sp),
+    ) else {
         return Ok(None);
-    }
-    let mut pending = ctx.kernel.module_attach_frames.pop().unwrap();
+    };
+    let mut pending = ctx.kernel.module_attach_frames.remove(index);
     if pending.detaching {
         if let Some(module) = ctx
             .kernel
@@ -11819,11 +11844,15 @@ fn initial_window_rect(
 
 fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     select_window_callback_thread(ctx.kernel);
-    if ctx.kernel.window_destroy_frames.last().is_some_and(|f| {
-        f.thread == ctx.kernel.current_thread
-            && f.thunk == ctx.thunk.thunk_va
-            && ctx.cpu.read_reg(ArmReg::Sp).ok() == Some(f.frame.sp)
-    }) {
+    if callback_frame_index(
+        &ctx.kernel.window_destroy_frames,
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        ctx.cpu.read_reg(ArmReg::Sp)?,
+        |f| (f.thread, f.thunk, f.frame.sp),
+    )
+    .is_some()
+    {
         return destroy_window(ctx).map(|o| match o {
             DispatchOutcome::ReturnedR0(_) => DispatchOutcome::ReturnedR0(0),
             o => o,
@@ -11958,8 +11987,14 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     } else {
         String::new()
     };
+    let requested_style = ctx.arg_u32(3)?;
+    let style = if ctx.kernel.window_aux.classic.enabled {
+        pocket_kernel::windowing::classic_style(requested_style)
+    } else {
+        requested_style
+    };
     let rect = initial_window_rect(
-        ctx.arg_u32(3)?,
+        style,
         (
             ctx.arg_u32(4)? as i32,
             ctx.arg_u32(5)? as i32,
@@ -12015,7 +12050,9 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         return Ok(DispatchOutcome::ReturnedR0(hwnd));
     }
     let owner = ctx.arg_u32(8)?;
-    let hwnd = if let Some(kind) = ctx.kernel.window_class_controls.get(&class_name).copied() {
+    let hwnd = if let Some(kind) =
+        window_class_info(ctx.kernel, &class_name).and_then(|(_, control)| control)
+    {
         // A copied BUTTON/STATIC class keeps its OS control behavior while
         // still running the registered native subclass procedure below.
         let text_ptr = ctx.arg_u32(2)?;
@@ -12056,7 +12093,6 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         hwnd
     };
     let ex_style = ctx.arg_u32(0)?;
-    let style = ctx.arg_u32(3)?;
     let parent = ctx.arg_u32(8)?;
     if style & 0x40000000 == 0 {
         let menu = ctx.arg_u32(9)?;
@@ -12087,12 +12123,8 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     ctx.kernel
         .window_visibility
         .insert(hwnd, style & 0x1000_0000 != 0);
-    let wnd_proc = ctx
-        .kernel
-        .window_class_procs
-        .get(&class_name)
-        .copied()
-        .unwrap_or(ctx.kernel.wnd_proc);
+    let wnd_proc = window_class_info(ctx.kernel, &class_name)
+        .map_or(ctx.kernel.wnd_proc, |(procedure, _)| procedure);
     if wnd_proc != 0 && hwnd == FAKE_HWND {
         ctx.kernel.wnd_proc = wnd_proc;
     }
@@ -12139,7 +12171,6 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         // arguments instead of leaving them zeroed.
         let ex_style = ctx.arg_u32(0)?;
         let window_name = ctx.arg_u32(2)?;
-        let style = ctx.arg_u32(3)?;
         let x = rect.0 as u32;
         let y = rect.1 as u32;
         let cx = rect.2 as u32;
@@ -14266,6 +14297,15 @@ fn resume_stateful_control(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutco
 }
 
 pub(crate) fn send_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = send_timeout::service(ctx)? {
+        return Ok(outcome);
+    }
+    send_message_local(ctx)
+}
+
+/// Deliver a message after servicing the caller's synchronous queue. The queue
+/// also uses this entry for built-in recipients without re-entering itself.
+fn send_message_local(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if let Some(outcome) = resume_stateful_control(ctx)? {
         return Ok(outcome);
     }
@@ -14307,6 +14347,9 @@ pub(crate) fn send_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
             return Ok(DispatchOutcome::ReturnedR0(r));
         }
         return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if let Some(outcome) = send_timeout::message_on_owner(ctx)? {
+        return Ok(outcome);
     }
     // Likewise a built-in control: its window procedure lives in coredll,
     // so a message aimed at it must be answered here rather than handed
@@ -14964,7 +15007,7 @@ fn control_action_message(
                 .get(hwnd)
                 .and_then(|c| c.list_items.get(index.max(0) as usize))
                 .map_or(0, |item| item.1);
-            let words = if new_state == 3 && code == (-2i32) as u32 {
+            let words = if new_state == 3 && matches!(code as i32, -2 | -3) {
                 // NMITEMACTIVATE carries the client point and item data,
                 // followed by the key flags appended below.
                 let (x, y) = ctx.kernel.controls.cursor_position;
@@ -15624,18 +15667,16 @@ fn get_capture(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 fn finish_capture(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
-    if !ctx
-        .kernel
-        .controls
-        .capture_frames
-        .last()
-        .is_some_and(|(thread, thunk, f, _)| {
-            *thread == ctx.kernel.current_thread && *thunk == ctx.thunk.thunk_va && f.sp == sp
-        })
-    {
+    let Some(index) = callback_frame_index(
+        &ctx.kernel.controls.capture_frames,
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        sp,
+        |(t, thunk, f, _)| (*t, *thunk, f.sp),
+    ) else {
         return Ok(None);
-    }
-    let (_, _, f, result) = ctx.kernel.controls.capture_frames.pop().unwrap();
+    };
+    let (_, _, f, result) = ctx.kernel.controls.capture_frames.remove(index);
     for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
         .into_iter()
         .zip(f.args)
@@ -16270,6 +16311,39 @@ fn addressed_input_for_thread(
     crate::window_enable::input_enabled(kernel, hwnd).then_some((hwnd, message, wp, local))
 }
 
+fn pending_input_is_available(ctx: &CallCtx<'_>) -> bool {
+    pending_input_is_available_for(ctx.kernel, ctx.kernel.current_thread, ctx.thunk.thunk_va)
+}
+
+fn pending_input_is_available_for(kernel: &KernelState, owner: usize, thunk: u32) -> bool {
+    if kernel
+        .control_panel
+        .as_ref()
+        .is_some_and(|panel| panel.thread != owner || panel.thunk != thunk)
+    {
+        return false;
+    }
+    // Run starts Browse on a second UI thread. Its common dialog owns input
+    // until it returns; the still-running Run modal pump must not consume it.
+    if kernel
+        .controls
+        .file_dialog
+        .as_ref()
+        .is_some_and(|d| d.thread != owner)
+    {
+        return false;
+    }
+    // Explorer's folder pump stays alive while the taskbar tracks Start.
+    // Only the tracking call may consume those events, including during
+    // owner-draw callbacks that temporarily enter another message pump.
+    kernel
+        .gdi
+        .shell_menus
+        .tracking
+        .as_ref()
+        .is_none_or(|t| t.thread == owner && t.thunk == thunk)
+}
+
 /// Pop one queued host input event, rewriting its virtual key for GAPI
 /// guests.
 ///
@@ -16278,13 +16352,7 @@ fn addressed_input_for_thread(
 /// game can use the GAPI direction table and still bind Enter explicitly
 /// (COD2 binds it to Fire). Apply the same device choice in both queue paths.
 fn take_pending_input(ctx: &mut CallCtx<'_>) -> Option<InputEvent> {
-    if ctx
-        .kernel
-        .controls
-        .file_dialog
-        .as_ref()
-        .is_some_and(|f| f.thread != ctx.kernel.current_thread)
-    {
+    if !pending_input_is_available(ctx) {
         return None;
     }
     if let Some(up) = ctx.kernel.touch_steering.take_release() {
@@ -17725,14 +17793,35 @@ fn advance_control_notify(
     }
     Ok(DispatchOutcome::ReturnedR0(state.result))
 }
+/// Each UI thread has its own nested callback stack. Explorer can yield in a
+/// list-view notification while its desktop starts another paint; the global
+/// allocation order must not hide the first thread's return continuation.
+fn callback_frame_index<T>(
+    frames: &[T],
+    thread: usize,
+    thunk: u32,
+    sp: u32,
+    identity: impl Fn(&T) -> (usize, u32, u32),
+) -> Option<usize> {
+    let index = frames
+        .iter()
+        .rposition(|frame| identity(frame).0 == thread)?;
+    let (_, saved_thunk, saved_sp) = identity(&frames[index]);
+    (saved_thunk == thunk && saved_sp == sp).then_some(index)
+}
+
 fn finish_control_notify(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
-    if !ctx.kernel.control_notify_frames.last().is_some_and(|s| {
-        s.thread == ctx.kernel.current_thread && s.thunk == ctx.thunk.thunk_va && s.frame.sp == sp
-    }) {
+    let Some(index) = callback_frame_index(
+        &ctx.kernel.control_notify_frames,
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        sp,
+        |f| (f.thread, f.thunk, f.frame.sp),
+    ) else {
         return Ok(None);
-    }
-    let state = ctx.kernel.control_notify_frames.pop().unwrap();
+    };
+    let state = ctx.kernel.control_notify_frames.remove(index);
     for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
         .into_iter()
         .zip(state.frame.args)
@@ -17746,12 +17835,16 @@ fn finish_control_notify(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome
 
 fn finish_owner_draw(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
-    if !ctx.kernel.gdi.owner_draw_frames.last().is_some_and(|f| {
-        f.thread == ctx.kernel.current_thread && f.thunk == ctx.thunk.thunk_va && f.frame.sp == sp
-    }) {
+    let Some(index) = callback_frame_index(
+        &ctx.kernel.gdi.owner_draw_frames,
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        sp,
+        |f| (f.thread, f.thunk, f.frame.sp),
+    ) else {
         return Ok(None);
-    }
-    let f = ctx.kernel.gdi.owner_draw_frames.pop().unwrap();
+    };
+    let f = ctx.kernel.gdi.owner_draw_frames.remove(index);
     do_free(ctx, f.scratch);
     for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
         .into_iter()
@@ -17838,9 +17931,15 @@ pub(crate) fn resume_notify_builtin(
         return Ok(Some(outcome));
     }
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
-    if ctx.kernel.window_destroy_frames.last().is_some_and(|f| {
-        f.thread == ctx.kernel.current_thread && f.thunk == ctx.thunk.thunk_va && f.frame.sp == sp
-    }) {
+    if callback_frame_index(
+        &ctx.kernel.window_destroy_frames,
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        sp,
+        |f| (f.thread, f.thunk, f.frame.sp),
+    )
+    .is_some()
+    {
         return Ok(Some(destroy_window(ctx)?));
     }
     if let Some(outcome) = control_color::resume(ctx)? {
@@ -17860,9 +17959,14 @@ fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         return Ok(outcome);
     }
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
-    let closing = ctx.kernel.window_destroy_frames.last().is_some_and(|f| {
-        f.thread == ctx.kernel.current_thread && f.thunk == ctx.thunk.thunk_va && f.frame.sp == sp
-    });
+    let closing = callback_frame_index(
+        &ctx.kernel.window_destroy_frames,
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        sp,
+        |f| (f.thread, f.thunk, f.frame.sp),
+    )
+    .is_some();
     if closing || ctx.arg_u32(1)? == 0x10 {
         // WM_CLOSE: default is DestroyWindow, not a no-op.
         return destroy_window(ctx).map(|out| match out {
@@ -17952,7 +18056,14 @@ fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         .is_some_and(|c| c.class == ControlClass::Toolbar);
     // Native toolbar procedures relay child/menu commands to their notification
     // owner. Subclasses reach this path through their saved base procedure.
-    if is_toolbar && matches!(ctx.arg_u32(1)?, WM_COMMAND | 0x2b | 0x2c | 0x2e | 0x2f) {
+    let is_command_band = ctx
+        .kernel
+        .controls
+        .get(hwnd)
+        .is_some_and(|c| c.class == ControlClass::Rebar && c.rebar.command_bands);
+    if (is_toolbar || is_command_band)
+        && matches!(ctx.arg_u32(1)?, WM_COMMAND | 0x2b | 0x2c | 0x2e | 0x2f)
+    {
         let parent = ctx
             .kernel
             .window_extra
@@ -18129,16 +18240,15 @@ fn def_dlg_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         return Ok(outcome);
     }
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
-    if ctx
-        .kernel
-        .dialog_default_frames
-        .last()
-        .is_some_and(|(thread, thunk, frame)| {
-            *thread == ctx.kernel.current_thread && *thunk == ctx.thunk.thunk_va && frame.sp == sp
-        })
-    {
+    if let Some(index) = callback_frame_index(
+        &ctx.kernel.dialog_default_frames,
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        sp,
+        |(t, thunk, frame)| (*t, *thunk, frame.sp),
+    ) {
         let result = ctx.cpu.read_reg(ArmReg::R0)?;
-        let (_, _, frame) = ctx.kernel.dialog_default_frames.pop().unwrap();
+        let (_, _, frame) = ctx.kernel.dialog_default_frames.remove(index);
         for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
             .into_iter()
             .zip(frame.args)
@@ -18289,14 +18399,18 @@ fn erase_child_background(ctx: &mut CallCtx<'_>, hwnd: u32, dc: u32) -> Result<b
 
 fn begin_paint(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
-    let resumed = ctx.kernel.gdi.paint_erase_frames.last().is_some_and(|f| {
-        f.thread == ctx.kernel.current_thread && f.thunk == ctx.thunk.thunk_va && f.frame.sp == sp
-    });
+    let resumed = callback_frame_index(
+        &ctx.kernel.gdi.paint_erase_frames,
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        sp,
+        |f| (f.thread, f.thunk, f.frame.sp),
+    );
     let mut erase_unhandled = false;
     let mut resumed_update = None;
-    if resumed {
+    if let Some(index) = resumed {
         erase_unhandled = ctx.cpu.read_reg(ArmReg::R0)? == 0;
-        let saved = ctx.kernel.gdi.paint_erase_frames.pop().unwrap();
+        let saved = ctx.kernel.gdi.paint_erase_frames.remove(index);
         resumed_update = saved.update_rect;
         let f = saved.frame;
         for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
@@ -18319,14 +18433,17 @@ fn begin_paint(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             .get(&hwnd)
             .map(|r| window_graphics::bounds(r))
     });
-    if !resumed {
+    if resumed.is_none() {
         validate_window_paint(ctx.kernel, hwnd);
     }
     let dc = window_dc(ctx, hwnd);
-    if !resumed {
+    if resumed.is_none() {
         paint_presentation::begin(ctx, hwnd, dc);
     }
-    if !resumed && dc != GDI_SCREEN_DC && ctx.kernel.gdi.pending_window_erases.remove(&hwnd) {
+    if resumed.is_none()
+        && dc != GDI_SCREEN_DC
+        && ctx.kernel.gdi.pending_window_erases.remove(&hwnd)
+    {
         if let Some(proc) = ctx
             .kernel
             .window_procs
@@ -18653,12 +18770,12 @@ fn select_object(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     let obj = ctx.arg_u32(1)?;
     // A window DC borrows its backing bitmap; SelectObject cannot replace it.
     if ctx.kernel.gdi.bitmap(obj).is_some()
-        && ctx.kernel.window_aux.classic.window_dcs.values().any(|d| {
-            *d == dc
+        && ctx.kernel.owned_window_dcs().any(|d| {
+            d == dc
                 || ctx
                     .kernel
                     .gdi
-                    .dc(*d)
+                    .dc(d)
                     .is_some_and(|d| d.selected_bitmap == Some(obj))
         })
     {
@@ -18708,11 +18825,13 @@ pub(crate) fn delete_object(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
     {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    if ctx.kernel.window_aux.classic.window_dcs.values().any(|d| {
-        ctx.kernel
-            .gdi
-            .dc(*d)
-            .is_some_and(|dc| dc.selected_bitmap == Some(h))
+    if ctx.kernel.owned_window_dcs().any(|d| {
+        d == h
+            || ctx
+                .kernel
+                .gdi
+                .dc(d)
+                .is_some_and(|dc| dc.selected_bitmap == Some(h))
     }) {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -18729,14 +18848,7 @@ pub(crate) fn delete_object(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
 
 fn delete_dc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;
-    if ctx
-        .kernel
-        .window_aux
-        .classic
-        .window_dcs
-        .values()
-        .any(|d| *d == h)
-    {
+    if ctx.kernel.owned_window_dcs().any(|d| d == h) {
         set_thread_error(ctx, 87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -18758,19 +18870,28 @@ fn get_bk_mode(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 fn set_bk_mode(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let dc = ctx.arg_u32(0)?;
     let mode = ctx.arg_u32(1)?;
-    if let Some(d) = ctx.kernel.gdi.dc_mut(dc) {
-        d.bk_transparent = mode == 1; // TRANSPARENT
+    if !matches!(mode, 1 | 2) {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    Ok(DispatchOutcome::ReturnedR0(0))
+    let Some(d) = ctx.kernel.gdi.dc_mut(dc) else {
+        set_thread_error(ctx, 6);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    let previous = if d.bk_transparent { 1 } else { 2 };
+    d.bk_transparent = mode == 1;
+    Ok(DispatchOutcome::ReturnedR0(previous))
 }
 
 fn set_bk_color(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let dc = ctx.arg_u32(0)?;
     let color = ctx.arg_u32(1)?;
-    if let Some(d) = ctx.kernel.gdi.dc_mut(dc) {
-        d.bk_color = color;
-    }
-    Ok(DispatchOutcome::ReturnedR0(0))
+    let previous = ctx
+        .kernel
+        .gdi
+        .dc_mut(dc)
+        .map_or(u32::MAX, |d| std::mem::replace(&mut d.bk_color, color));
+    Ok(DispatchOutcome::ReturnedR0(previous))
 }
 
 /// COLORREF GetBkColor(HDC hdc) — return the background color stored
@@ -20782,10 +20903,14 @@ fn destroy_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         return Ok(outcome);
     }
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
-    let mut pending = if ctx.kernel.window_destroy_frames.last().is_some_and(|f| {
-        f.thread == ctx.kernel.current_thread && f.thunk == ctx.thunk.thunk_va && f.frame.sp == sp
-    }) {
-        ctx.kernel.window_destroy_frames.pop().unwrap()
+    let mut pending = if let Some(index) = callback_frame_index(
+        &ctx.kernel.window_destroy_frames,
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        sp,
+        |f| (f.thread, f.thunk, f.frame.sp),
+    ) {
+        ctx.kernel.window_destroy_frames.remove(index)
     } else {
         let hwnd = ctx.arg_u32(0)?;
         if !ctx.kernel.window_classes.contains_key(&hwnd) && ctx.kernel.controls.get(hwnd).is_none()
@@ -20937,160 +21062,20 @@ pub(crate) fn apply_destroy_unwind(
 }
 
 fn retire_window_system_owners(ctx: &mut CallCtx<'_>, windows: &[u32]) -> Result<(), KernelError> {
-    if ctx
-        .kernel
-        .controls
-        .file_dialog
-        .as_ref()
-        .is_some_and(|f| windows.contains(&f.hwnd))
-    {
-        let dialog = ctx.kernel.controls.file_dialog.take().unwrap();
-        ctx.kernel.gdi.image_lists.remove(&dialog.image_list);
-        ctx.kernel.active_window = dialog.previous_active;
-        ctx.kernel.controls.focus = dialog.previous_focus;
-    }
-
-    ctx.kernel.object_handles.with_clipboard(|clipboard, pid| {
-        for &hwnd in windows {
-            clipboard.release_window(pid, hwnd);
-        }
-    })?;
-    for &hwnd in windows {
-        if let Some(tracking) = ctx.kernel.gdi.shell_menus.tracking.as_mut() {
-            if tracking.owner == hwnd {
-                tracking.result = Some(0);
-            }
-        }
-        if ctx
-            .kernel
-            .gdi
-            .image_drag
-            .as_ref()
-            .is_some_and(|drag| drag.window == hwnd)
-            && ctx.kernel.gdi.end_image_drag()
-        {
-            ctx.kernel.framebuffer.mark_dirty();
-        }
-        ctx.kernel
-            .window_aux
-            .classic
-            .discard(hwnd, &mut ctx.kernel.gdi);
-        ctx.kernel
-            .window_aux
-            .discard_window(&mut ctx.kernel.heap, hwnd);
-    }
-    Ok(())
+    ctx.kernel.retire_window_system_owners(windows)
 }
-
 fn discard_window_metadata(ctx: &mut CallCtx<'_>, hwnd: &u32) -> Result<(), KernelError> {
-    let mut retired = vec![*hwnd];
-    let mut seen = std::collections::HashSet::from([*hwnd]);
-    let mut cursor = 0;
-    while cursor < retired.len() {
-        let owner = retired[cursor];
-        cursor += 1;
-        let children = ctx
-            .kernel
-            .controls
-            .children_of(owner)
-            .into_iter()
-            .chain(
-                ctx.kernel
-                    .window_parents
-                    .iter()
-                    .filter_map(|(&child, &parent)| {
-                        (parent == owner
-                            && ctx
-                                .kernel
-                                .window_styles
-                                .get(&child)
-                                .is_some_and(|s| s.0 & 0x40000000 != 0))
-                        .then_some(child)
-                    }),
-            )
-            .collect::<Vec<_>>();
-        for child in children {
-            if seen.insert(child) {
-                retired.push(child);
-            }
-        }
-    }
-    retire_window_system_owners(ctx, &retired)?;
+    let retired = ctx.kernel.window_retirement_tree(&[*hwnd]);
+    ctx.kernel.retire_window_system_owners(&retired)?;
     for child in retired.into_iter().rev() {
-        discard_one_window_metadata(ctx, &child)?;
-    }
-    Ok(())
-}
-fn discard_one_window_metadata(ctx: &mut CallCtx<'_>, hwnd: &u32) -> Result<(), KernelError> {
-    if window_is_visible(ctx.kernel, *hwnd) {
-        system_sound::window_event(
-            ctx.kernel,
-            *hwnd,
-            pocket_kernel::system_sound::SystemEvent::Close,
-        );
-    }
-
-    let directdraw = &mut ctx.kernel.framebuffer.directdraw;
-    if directdraw
-        .fullscreen_owner
-        .is_some_and(|(_, owner)| owner == *hwnd)
-    {
-        directdraw.fullscreen_owner = None;
-    }
-    ctx.kernel
-        .controls
-        .pointer_capture
-        .retain(|_, owner| owner != hwnd);
-    toolbar::discard(ctx, *hwnd);
-    ctx.kernel.controls.destroy(*hwnd);
-    ctx.kernel.controls.destroy_children_of(*hwnd);
-    ctx.kernel.timers.retain(|key, _| key.1 != *hwnd);
-    ctx.kernel.posted_messages.retain(|msg| msg.0 != *hwnd);
-    ctx.kernel.gdi.generated_window_paints.remove(hwnd);
-    ctx.kernel.gdi.pending_window_updates.remove(hwnd);
-    ctx.kernel
-        .gdi
-        .paint_presentations
-        .retain(|(_, owner), _| owner != hwnd);
-    ctx.kernel.window_rects.remove(hwnd);
-    ctx.kernel.window_menus.remove(hwnd);
-    ctx.kernel
-        .notification_icons
-        .retain(|(owner, _), _| owner != hwnd);
-    ctx.kernel.gdi.pending_window_erases.remove(hwnd);
-    ctx.kernel.gdi.owner_draw_states.remove(hwnd);
-    ctx.kernel.gdi.list_paint_stamps.remove(hwnd);
-    ctx.kernel.gdi.dialog_backgrounds.remove(hwnd);
-    if ctx.kernel.pending_message.is_some_and(|m| m.0 == *hwnd) {
-        ctx.kernel.pending_message = None;
-    }
-    if let Some(dc) = ctx.kernel.window_dcs.remove(hwnd) {
-        if let Some(bitmap) = ctx.kernel.gdi.dc(dc).and_then(|d| d.selected_bitmap) {
-            ctx.kernel.gdi.delete(bitmap);
+        if window_is_visible(ctx.kernel, child) {
+            system_sound::window_event(
+                ctx.kernel,
+                child,
+                pocket_kernel::system_sound::SystemEvent::Close,
+            );
         }
-        ctx.kernel.gdi.delete(dc);
-    }
-    ctx.kernel.gdi.shell_menus.remove_bar(*hwnd);
-    crate::aygshell::menu_bar::discard(ctx.kernel, *hwnd);
-    reclaim_deleted_bitmaps(ctx);
-    ctx.kernel.shell_registration.remove(*hwnd);
-    ctx.kernel.window_classes.remove(hwnd);
-    ctx.kernel.window_titles.remove(hwnd);
-    ctx.kernel.window_ids.remove(hwnd);
-    ctx.kernel.scroll_info.retain(|(h, _), _| h != hwnd);
-    if let Some(ptr) = ctx.kernel.window_extra.get(&(*hwnd, -1001)).copied() {
-        ctx.kernel.heap.free(ptr);
-    }
-    ctx.kernel.window_extra.retain(|(h, _), _| h != hwnd);
-    ctx.kernel.window_styles.remove(hwnd);
-    ctx.kernel.window_threads.remove(hwnd);
-    ctx.kernel.window_input_contexts.remove(hwnd);
-    ctx.kernel.window_parents.remove(hwnd);
-    ctx.kernel.window_visibility.remove(hwnd);
-    ctx.kernel.window_procs.remove(hwnd);
-    ctx.kernel.window_userdata.remove(hwnd);
-    if ctx.kernel.active_window == *hwnd {
-        ctx.kernel.active_window = FAKE_HWND;
+        ctx.kernel.discard_one_window_metadata(&child);
     }
     Ok(())
 }
@@ -21193,6 +21178,10 @@ fn builtin_window_proc(kernel: &KernelState, hwnd: u32) -> Option<u32> {
 /// including a subclass's real superclass procedure.
 fn set_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let hwnd = ctx.arg_u32(0)?;
+    if !window_exists(ctx.kernel, hwnd) && !ctx.kernel.window_rects.contains_key(&hwnd) {
+        set_thread_error(ctx, 1400);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     let n_index = ctx.arg_u32(1)? as i32;
     let new_long = ctx.arg_u32(2)?;
     let previous = if n_index >= 0 {
@@ -21213,10 +21202,9 @@ fn set_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
             .get(&hwnd)
             .copied()
             .or_else(|| {
-                ctx.kernel
-                    .window_classes
-                    .get(&hwnd)
-                    .and_then(|class| ctx.kernel.window_class_procs.get(class).copied())
+                ctx.kernel.window_classes.get(&hwnd).and_then(|class| {
+                    window_class_info(ctx.kernel, class).map(|(procedure, _)| procedure)
+                })
             })
             .or_else(|| builtin_window_proc(ctx.kernel, hwnd))
             .unwrap_or(ctx.kernel.wnd_proc);
@@ -21281,6 +21269,10 @@ fn set_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 /// every slot we don't track (the documented return when never set).
 fn get_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let hwnd = ctx.arg_u32(0)?;
+    if !window_exists(ctx.kernel, hwnd) && !ctx.kernel.window_rects.contains_key(&hwnd) {
+        set_thread_error(ctx, 1400);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     let n_index = ctx.arg_u32(1)? as i32;
     let v = if n_index >= 0 {
         ctx.kernel
@@ -21301,10 +21293,9 @@ fn get_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
             .get(&hwnd)
             .copied()
             .or_else(|| {
-                ctx.kernel
-                    .window_classes
-                    .get(&hwnd)
-                    .and_then(|class| ctx.kernel.window_class_procs.get(class).copied())
+                ctx.kernel.window_classes.get(&hwnd).and_then(|class| {
+                    window_class_info(ctx.kernel, class).map(|(procedure, _)| procedure)
+                })
             })
             .or_else(|| builtin_window_proc(ctx.kernel, hwnd))
             .unwrap_or(ctx.kernel.wnd_proc)
@@ -22301,18 +22292,39 @@ fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
             continue;
         }
 
+        // A modal tree may contain modeless child dialogs (property pages).
+        // Their controls keep their own parent/procedure; the outer pump only
+        // restricts input to descendants, rather than flattening the tree.
+        let candidate = match ev {
+            InputEvent::PointerDown { x, y } => ctx
+                .kernel
+                .controls
+                .hit_test(i32::from(x), i32::from(y))
+                .and_then(|h| ctx.kernel.controls.get(h).map(|c| c.parent)),
+            InputEvent::PointerUp { .. } => ctx.kernel.controls.captured_control_parent(),
+            InputEvent::KeyDown { .. } => ctx
+                .kernel
+                .controls
+                .get(ctx.kernel.controls.focus)
+                .map(|c| c.parent),
+            _ => None,
+        };
+        let input_parent = candidate
+            .filter(|h| focus_belongs_to_window(ctx.kernel, *h, modal_hwnd))
+            .unwrap_or(modal_hwnd);
         let action = match ev {
             InputEvent::PointerDown { x, y } => ctx.kernel.controls.pointer_down_in_with_fonts(
-                modal_hwnd,
+                input_parent,
                 x as i32,
                 y as i32,
                 &ctx.kernel.gdi,
             ),
-            InputEvent::PointerUp { x, y } => ctx
-                .kernel
-                .controls
-                .pointer_up_in(modal_hwnd, x as i32, y as i32),
-            InputEvent::KeyDown { vk } => ctx.kernel.controls.key_down_in(modal_hwnd, vk),
+            InputEvent::PointerUp { x, y } => {
+                ctx.kernel
+                    .controls
+                    .pointer_up_in(input_parent, x as i32, y as i32)
+            }
+            InputEvent::KeyDown { vk } => ctx.kernel.controls.key_down_in(input_parent, vk),
             _ => None,
         };
         log::trace!("modal dialog input {ev:?} -> {action:?}");
@@ -22327,12 +22339,7 @@ fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         }
         if let Some(ControlAction::Clicked { parent, id, hwnd }) = action {
             let wparam = (id & 0xFFFF) | (BN_CLICKED << 16);
-            let proc = ctx
-                .kernel
-                .modal_dialog
-                .as_ref()
-                .map(|d| d.proc)
-                .unwrap_or(0);
+            let proc = ctx.kernel.window_procs.get(&parent).copied().unwrap_or(0);
             if proc != 0 {
                 let thunk_va = ctx.thunk.thunk_va;
                 // The caption's OK box is chrome, not a child window:
@@ -22341,7 +22348,12 @@ fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
                 let from_caption = hwnd == parent;
                 let lparam = if from_caption { 0 } else { hwnd };
                 log::debug!("modal dialog control id={id} clicked -> WM_COMMAND to DialogProc");
-                if let Some(d) = ctx.kernel.modal_dialog.as_mut() {
+                if let Some(d) = ctx
+                    .kernel
+                    .modal_dialog
+                    .as_mut()
+                    .filter(|d| d.hwnd == parent)
+                {
                     d.dispatched = Some(id);
                 }
                 ctx.cpu.write_reg(ArmReg::R0, parent)?;
@@ -26140,8 +26152,12 @@ pub(crate) fn window_class_info(
         .find_map(|(registered, proc)| {
             registered.eq_ignore_ascii_case(class_name).then_some(*proc)
         });
-    let control = ControlClass::from_class_name(class_name)
-        .or_else(|| kernel.window_class_controls.get(class_name).copied());
+    let control = ControlClass::from_class_name(class_name).or_else(|| {
+        kernel
+            .window_class_controls
+            .iter()
+            .find_map(|(name, control)| name.eq_ignore_ascii_case(class_name).then_some(*control))
+    });
     let builtin_proc = kernel
         .dynamic_exports
         .values()
@@ -26275,7 +26291,7 @@ pub(crate) fn read_dialog_template(
 /// reposition itself afterwards. It is shown whether or not the template
 /// says `WS_VISIBLE`. And it gets the Windows CE caption bar, with the
 /// OK box that is the only way to dismiss a dialog on that shell.
-fn dialog_units(
+pub(crate) fn dialog_units(
     ctx: &mut CallCtx<'_>,
     tmpl: &crate::dlgtemplate::DialogTemplate,
 ) -> (Option<u32>, crate::dlgtemplate::Dlu) {
@@ -35060,6 +35076,7 @@ mod tests {
             notify_message_frames: Default::default(),
             clipboard: pocket_kernel::clipboard::Clipboard::default(),
             window_aux: pocket_kernel::window_aux::WindowAux::default(),
+            property_sheets: pocket_kernel::property_sheets::State::default(),
             controls: Default::default(),
             pending_input: std::collections::VecDeque::new(),
             stylus_stick: Default::default(),
@@ -47574,3 +47591,7 @@ fn open_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 #[cfg(test)]
 mod combo_edit_tests;
+
+#[cfg(test)]
+#[path = "coredll/thread_callbacks_tests.rs"]
+mod thread_callbacks_tests;

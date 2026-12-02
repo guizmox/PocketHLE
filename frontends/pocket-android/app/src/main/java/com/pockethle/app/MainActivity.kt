@@ -220,7 +220,7 @@ class MainActivity : HostKeyActivity() {
         rootDir = LibraryPaths.root(this)
         savedInstanceState?.getString("first_import_queue")?.let { raw ->
             runCatching { JSONArray(raw) }.getOrNull()?.let { queue ->
-                for (i in 0 until queue.length()) queue.optString(i).takeIf { it in listOf("gizmondo", "pocket_pc") }?.let { firstImportQueue.addLast(it) }
+                for (i in 0 until queue.length()) queue.optString(i).takeIf { it in listOf("gizmondo", "pocket_pc", "windows_ce") }?.let { firstImportQueue.addLast(it) }
             }
         }
         restoredFirstImport = savedInstanceState?.getString("first_import_draft")?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -742,7 +742,7 @@ class MainActivity : HostKeyActivity() {
             entry.optJSONArray("first_import_setup")?.let { platforms ->
                 for (i in 0 until platforms.length()) {
                     val platform = platforms.optString(i)
-                    if (platform in listOf("gizmondo", "pocket_pc") && !firstImportQueue.contains(platform)) firstImportQueue.addLast(platform)
+                    if (platform in listOf("gizmondo", "pocket_pc", "windows_ce") && !firstImportQueue.contains(platform)) firstImportQueue.addLast(platform)
                 }
             }
             entry.optJSONObject("launch_options")?.let { options ->

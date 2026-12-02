@@ -415,7 +415,7 @@ fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPan
         .window_threads
         .insert(tab, ctx.kernel.current_thread);
     if index == 4 {
-        let version = (5, 2, 19208);
+        let version = ctx.kernel.ce_version.unwrap_or((5, 2, 19208));
         let description = format!(
             "Windows CE {}.{} (Build {})\nDisplay: {} x {}",
             version.0,
@@ -1079,6 +1079,9 @@ fn set_double_click_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
         "DoubleTapTimeout",
         RegistryValue::Dword(time),
     );
+    if saved {
+        ctx.kernel.controls.double_click_time_ms = u64::from(time);
+    }
     ctx.kernel.sync_device_settings();
     ret(u32::from(saved))
 }
@@ -1089,6 +1092,34 @@ mod tests {
     fn args(ctx: &mut CallCtx<'_>, values: &[u32]) {
         for (i, &value) in values.iter().enumerate() {
             ctx.cpu.write_arg(i as u8, value).unwrap();
+        }
+    }
+
+    #[test]
+    fn system_page_reports_the_selected_device_version() {
+        for (profile, expected) in [
+            (None, "Windows CE 5.2 (Build 19208)"),
+            (Some((4, 0, 900)), "Windows CE 4.0 (Build 900)"),
+            (Some((5, 0, 1400)), "Windows CE 5.0 (Build 1400)"),
+            (Some((6, 0, 0)), "Windows CE 6.0 (Build 0)"),
+        ] {
+            let mut cpu = super::super::tests::scanf_cpu();
+            let mut kernel = super::super::tests::fresh_kernel();
+            kernel.ce_version = profile;
+            let thunk = super::super::tests::dummy_thunk();
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &thunk,
+            };
+            args(&mut ctx, &[0, 5, 4, 0]);
+            let panel = begin(&mut ctx, 4, APPLETS[4]).unwrap();
+            assert!(panel.pages[0].iter().any(|&hwnd| {
+                ctx.kernel
+                    .controls
+                    .get(hwnd)
+                    .is_some_and(|control| control.text.starts_with(expected))
+            }));
         }
     }
 

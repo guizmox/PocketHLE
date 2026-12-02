@@ -327,6 +327,7 @@ fn run_child(
         emu.max_slices = context.max_slices;
         emu.instruction_budget_per_slice = context.instructions_per_slice;
         emu.load_pe(&request.executable)?;
+        super::install_register_traces(&mut emu)?;
         emu.process_mut()
             .context("CE child process is not loaded")?
             .state

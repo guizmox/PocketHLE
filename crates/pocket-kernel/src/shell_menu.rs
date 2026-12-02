@@ -90,6 +90,9 @@ impl Toolbar {
             state.bitmap_size.0,
             state.bitmap_size.1,
         ];
+        if !state.valid_help() {
+            return Err("invalid saved toolbar help text".into());
+        }
         if state.buttons.len() != projected_items
             || state.buttons.len() > 4096
             || state.bitmaps.len() > 4096
@@ -508,19 +511,17 @@ impl ShellMenus {
         }
         self.choose(menus, states)
     }
-    fn titles(
-        &self,
-        bar: &Bar,
-        menus: &HashMap<u32, Vec<MenuItem>>,
-        width: i32,
-        toolbar: Option<&Toolbar>,
-    ) -> Vec<(i32, i32)> {
+    pub fn preferred_width(&self, handle: u32, menus: &HashMap<u32, Vec<MenuItem>>) -> i32 {
+        let Some(bar) = self.bars.get(&handle) else {
+            return 0;
+        };
         let items = menus.get(&bar.menu).map(Vec::as_slice).unwrap_or(&[]);
-        let offset = bar.bounds.map_or(0, |r| r[0]);
-        let width = bar.bounds.map_or(width, |r| r[2] - r[0]);
-        let available =
-            (width - if bar.sip { 26 } else { 0 } - if bar.close_button { 24 } else { 0 }).max(0);
-        let desired: Vec<i32> = items
+        Self::title_widths(items, None).iter().sum::<i32>()
+            + if bar.sip { 26 } else { 0 }
+            + if bar.close_button { 24 } else { 0 }
+    }
+    fn title_widths(items: &[MenuItem], toolbar: Option<&Toolbar>) -> Vec<i32> {
+        items
             .iter()
             .enumerate()
             .map(|(index, i)| {
@@ -534,7 +535,21 @@ impl ShellMenus {
                 }
                 (label(i).len() as i32 * 6 + 10).max(24)
             })
-            .collect();
+            .collect()
+    }
+    fn titles(
+        &self,
+        bar: &Bar,
+        menus: &HashMap<u32, Vec<MenuItem>>,
+        width: i32,
+        toolbar: Option<&Toolbar>,
+    ) -> Vec<(i32, i32)> {
+        let items = menus.get(&bar.menu).map(Vec::as_slice).unwrap_or(&[]);
+        let offset = bar.bounds.map_or(0, |r| r[0]);
+        let width = bar.bounds.map_or(width, |r| r[2] - r[0]);
+        let available =
+            (width - if bar.sip { 26 } else { 0 } - if bar.close_button { 24 } else { 0 }).max(0);
+        let desired = Self::title_widths(items, toolbar);
         let total: i32 = desired.iter().sum();
         let mut x = 0;
         desired

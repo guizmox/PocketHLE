@@ -2,9 +2,10 @@
 //! HWND/menu state uses existing kernel owners, including snapshot metadata.
 use super::*;
 use crate::coredll::menu_api;
-const OWNED_ROOT: i32 = -1510;
-const OWNED_DISPLAY: i32 = -1511;
-const SOURCE_ROOT: i32 = -1512;
+use pocket_kernel::window_aux::{
+    SHELL_BAR_OWNED_DISPLAY as OWNED_DISPLAY, SHELL_BAR_OWNED_ROOT as OWNED_ROOT,
+    SHELL_BAR_SOURCE_ROOT as SOURCE_ROOT,
+};
 
 pub(crate) fn source_menu(k: &pocket_kernel::KernelState, hwnd: u32, display: u32) -> u32 {
     k.window_extra
@@ -12,18 +13,6 @@ pub(crate) fn source_menu(k: &pocket_kernel::KernelState, hwnd: u32, display: u3
         .copied()
         .filter(|&h| h != 0)
         .unwrap_or(display)
-}
-pub(crate) fn discard(k: &mut pocket_kernel::KernelState, hwnd: u32) {
-    // The projected toolbar borrows submenus from its source menu. Removing
-    // that projection must never recursively delete a caller-owned submenu.
-    if let Some(display) = k.window_extra.remove(&(hwnd, OWNED_DISPLAY)) {
-        k.menu_items.remove(&display);
-        k.menus.remove(&display);
-    }
-    if let Some(root) = k.window_extra.remove(&(hwnd, OWNED_ROOT)) {
-        menu_api::destroy_owned(k, root);
-    }
-    k.window_extra.remove(&(hwnd, SOURCE_ROOT));
 }
 
 /// `SHCreateMenuBar(SHMENUBARINFO *pmb)`.

@@ -355,3 +355,115 @@ fn batch_quota_and_foreign_thread_failures_preserve_live_owners_and_release_at_e
     assert!(k.window_aux.batches.is_empty());
     assert_eq!(k.heap.free_bytes(), before);
 }
+
+#[test]
+fn gui_thread_exit_retires_window_tree_and_paint_owners_without_destroy_window() {
+    use pocket_kernel::gdi::{ControlColorFrame, ListPaintFrame, OwnerDrawFrame};
+    let (mut cpu, mut k, _) = fixture();
+    let owner = 0x111;
+    let child = 0x113;
+    k.window_threads.insert(owner, 1);
+    k.window_threads.insert(child, 1);
+    k.window_classes.insert(child, "CHILD".into());
+    k.window_parents.insert(child, owner);
+    k.window_styles.insert(child, (0x40000000, 0));
+    k.window_rects.insert(child, (2, 3, 10, 10));
+    assert_eq!(
+        k.window_retirement_tree(&[child, owner, owner]),
+        [owner, child]
+    );
+    k.control_panel = Some(pocket_kernel::device_settings::ControlPanel {
+        hwnd: owner,
+        thread: 1,
+        thunk: 0x70001000,
+        frame: pocket_kernel::GuestCallFrame {
+            args: [0; 4],
+            sp: 0x18000,
+            lr: 0,
+        },
+        applet: 0,
+        previous_active: 0x112,
+        previous_focus: 0x112,
+        fields: Vec::new(),
+        sound_schemes: Vec::new(),
+        tab: 0,
+        pages: Vec::new(),
+        selected_page: 0,
+        status: 0,
+    });
+    let mut thread = pocket_kernel::GuestThread::new(0, 0, 0, 0, 0, 0, 0, [0; 17]);
+    thread.finished = true;
+    thread.exit_code = Some(0);
+    k.threads.push(thread);
+    k.window_aux
+        .properties
+        .entry(child)
+        .or_default()
+        .insert(PropertyName::Atom(4), 123);
+    k.posted_messages.push_back((child, 15, 0, 0));
+    k.active_window = child;
+    let dc = k.gdi.create_memory_dc();
+    let bitmap = k.gdi.create_compatible_bitmap(8, 8);
+    k.gdi.dc_mut(dc).unwrap().selected_bitmap = Some(bitmap);
+    k.window_dcs.insert(child, dc);
+    let scratch = k.heap.alloc(2108).unwrap();
+    let other_scratch = k.heap.alloc(60).unwrap();
+    let frame = pocket_kernel::GuestCallFrame {
+        args: [0; 4],
+        sp: 0x18000,
+        lr: 0,
+    };
+    k.gdi.list_paint_frames.push(ListPaintFrame {
+        thread: 1,
+        thunk: 0,
+        frame,
+        hwnd: child,
+        dc,
+        scratch,
+        stage: 4,
+        item: 0,
+        flags: 0,
+        item_flags: 0,
+        display_column: 0,
+    });
+    k.gdi.owner_draw_frames.push(OwnerDrawFrame {
+        thread: 0,
+        thunk: 0,
+        frame,
+        scratch: other_scratch,
+    });
+    let color_dc = k.gdi.create_memory_dc();
+    k.gdi.control_color_frames.push(ControlColorFrame {
+        thread: 1,
+        thunk: 0,
+        frame,
+        hwnd: child,
+        dc: color_dc,
+        dialog: false,
+    });
+    k.reclaim_finished_stacks(&mut cpu).unwrap();
+    assert!(!k.window_classes.contains_key(&owner));
+    assert!(!k.window_classes.contains_key(&child));
+    assert!(k.window_classes.contains_key(&0x112));
+    assert!(k.control_panel.is_none());
+    assert_eq!(k.active_window, 0x112);
+    assert!(k.window_aux.properties.is_empty());
+    assert!(!k.posted_messages.iter().any(|m| m.0 == child));
+    assert!(k.gdi.dc(dc).is_none());
+    assert!(k.gdi.bitmap(bitmap).is_none());
+    assert!(k.gdi.dc(color_dc).is_none());
+    assert!(k.heap.msize(scratch).is_none());
+    assert!(k.gdi.list_paint_frames.is_empty());
+    assert!(k.gdi.control_color_frames.is_empty());
+    assert_eq!(k.gdi.owner_draw_frames.len(), 1);
+    assert!(k.heap.msize(other_scratch).is_some());
+    let live = k.heap.free_bytes();
+    k.reclaim_finished_stacks(&mut cpu).unwrap();
+    assert_eq!(k.heap.free_bytes(), live);
+    k.gdi.owner_draw_frames.clear();
+    k.heap.free(other_scratch);
+    assert!(
+        k.capture_snapshot().is_ok(),
+        "retired drawing owners must not poison later snapshots"
+    );
+}

@@ -116,8 +116,6 @@ pub fn register(d: &mut WinCeDispatcher) {
         d.register_handler(dll, "SysStringByteLen", sys_string_byte_len);
         d.register_handler(dll, "SysFreeString", sys_free_string);
         d.register_handler(dll, "SysStringLen", sys_string_len);
-        d.register_handler(dll, "VariantInit", variant_init);
-        d.register_handler(dll, "VariantClear", variant_clear);
     }
 }
 
@@ -456,30 +454,6 @@ fn sys_string_len(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
     Ok(DispatchOutcome::ReturnedR0(
         bstr_byte_length(ctx, pointer)?.unwrap_or(0) / 2,
     ))
-}
-
-fn variant_init(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let pointer = ctx.arg_u32(0)?;
-    if pointer != 0 {
-        ctx.cpu.write_mem(pointer, &[0; 16])?;
-    }
-    Ok(DispatchOutcome::ReturnedR0(0))
-}
-
-fn variant_clear(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let pointer = ctx.arg_u32(0)?;
-    if !crate::guest_memory::access(ctx, pointer, 16, Prot::READ | Prot::WRITE)? {
-        return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
-    }
-    let kind = ctx.cpu.read_u16_le(pointer)?;
-    if kind == 8 {
-        let string = ctx.cpu.read_u32_le(pointer + 8)?;
-        free_bstr(ctx, string)?;
-    } else if kind != 0 && kind != 1 {
-        return Ok(DispatchOutcome::ReturnedR0(E_NOTIMPL));
-    }
-    ctx.cpu.write_mem(pointer, &[0; 16])?;
-    Ok(DispatchOutcome::ReturnedR0(S_OK))
 }
 
 /// Resolve the arena node id a COM object stands for (the `#document` node is
@@ -1039,7 +1013,7 @@ fn sys_string_byte_len(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
     ))
 }
 
-fn free_bstr(ctx: &mut CallCtx<'_>, pointer: u32) -> Result<(), KernelError> {
+pub(crate) fn free_bstr(ctx: &mut CallCtx<'_>, pointer: u32) -> Result<(), KernelError> {
     if pointer != 0 && bstr_byte_length(ctx, pointer)?.is_some() {
         crate::coredll::do_free(ctx, pointer - 4);
     }

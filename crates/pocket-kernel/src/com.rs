@@ -37,10 +37,12 @@ pub struct State {
     pub streams: Streams,
     pub bindings: Bindings,
     pub automation: crate::automation::State,
+    pub errors: crate::com_error::State,
 }
 impl State {
     pub fn owns(&self, address: u32) -> bool {
-        self.automation.owns(address)
+        self.errors.owns(address)
+            || self.automation.owns(address)
             || self.bindings.objects.contains_key(&address)
             || self.streams.objects.contains_key(&address)
             || self.streams.backings.values().any(|b| b.handle == address)
@@ -75,6 +77,7 @@ impl State {
             }
         }
         self.native.apartments.retain(|t, _| !finished(*t));
+        self.errors.retire_threads(heap, finished);
     }
 }
 impl NativeState {

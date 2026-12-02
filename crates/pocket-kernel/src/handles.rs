@@ -76,6 +76,8 @@ struct Domain {
     next_pid: u32,
     active: HashSet<u32>,
     process_images: HashMap<u32, (String, u32)>,
+    // Derived from each process's separately archived image_metadata record.
+    process_versions: HashMap<u32, u32>,
     toolhelp_snapshots: HashMap<(u32, u32), ToolhelpSnapshot>,
     exits: HashMap<(u32, Option<usize>), u32>,
     deferred_process_exits: HashSet<u32>,
@@ -174,6 +176,19 @@ impl HandleTable {
     }
     pub fn process_id(&self) -> u32 {
         self.pid
+    }
+    pub fn set_process_version(&self, version: u32) -> Result<(), String> {
+        let mut domain = self.domain.lock().map_err(|_| "process domain poisoned")?;
+        domain.process_versions.insert(self.pid, version);
+        Ok(())
+    }
+    pub fn process_version(&self, pid: u32) -> Result<Option<u32>, String> {
+        let domain = self.domain.lock().map_err(|_| "process domain poisoned")?;
+        Ok(domain
+            .active
+            .contains(&pid)
+            .then(|| domain.process_versions.get(&pid).copied())
+            .flatten())
     }
     pub fn set_process_image(&self, path: &str, image_base: u32) {
         self.domain
@@ -663,6 +678,7 @@ impl HandleTable {
         d.clipboard.release(self.pid, None);
         d.active.remove(&self.pid);
         d.process_images.remove(&self.pid);
+        d.process_versions.remove(&self.pid);
         d.toolhelp_snapshots.retain(|&(pid, _), _| pid != self.pid);
         d.held_start.remove(&self.pid);
         d.process_kills.remove(&self.pid);
@@ -949,5 +965,7 @@ mod clipboard_failure_tests {
             Err(crate::KernelError::SharedState(_))
         ));
         assert!(table.capture_clipboard().is_err());
+        assert!(table.process_version(table.process_id()).is_err());
+        assert!(table.set_process_version(0x0006_0000).is_err());
     }
 }

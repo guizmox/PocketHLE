@@ -528,7 +528,29 @@ impl GdiSnapshot {
         owners: &std::collections::HashSet<u32>,
         bitmaps: &std::collections::HashSet<u32>,
     ) -> Result<(), String> {
-        if self.0.objects.iter().any(|(h,o)| matches!(o,GdiObject::Dc(d) if d.selected_bitmap.is_some_and(|b| bitmaps.contains(&b)) && !owners.contains(h))) { return Err("checkpoint window bitmap is selected into a foreign DC".into()); }
+        let foreign = |handle: u32, dc: &Dc| {
+            dc.selected_bitmap.is_some_and(|bitmap| {
+                bitmaps.contains(&bitmap)
+                    && (!owners.contains(&handle)
+                        || self
+                            .0
+                            .dc(handle)
+                            .is_none_or(|current| current.selected_bitmap != Some(bitmap)))
+            })
+        };
+        if self
+            .0
+            .objects
+            .iter()
+            .any(|(&h, object)| matches!(object, GdiObject::Dc(dc) if foreign(h, dc)))
+            || self
+                .0
+                .saved_dcs
+                .iter()
+                .any(|(&h, levels)| levels.iter().any(|dc| foreign(h, dc)))
+        {
+            return Err("checkpoint window bitmap has a foreign current or saved owner".into());
+        }
         Ok(())
     }
     pub(crate) fn window_backing_bitmap(&self, dc: u32) -> Option<u32> {
@@ -540,7 +562,7 @@ impl GdiSnapshot {
                     .flatten()
             })
             .filter(|b| {
-                !is_stock_handle(*b) && self.0.bitmap(*b).is_some_and(|b| b.painted.is_some())
+                !is_stock_handle(*b) && self.0.bitmap(*b).is_some_and(|b| b.dib_bits_va.is_none())
             })
     }
     pub fn restore(mut self) -> Result<GdiState, String> {

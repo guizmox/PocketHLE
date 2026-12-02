@@ -2,6 +2,7 @@ use super::*;
 use pocket_library::import_setup::{self, Choices, Platform};
 
 pub(super) struct ImportSetupDraft {
+    platform: Platform,
     step: u8,
     supersampling: bool,
     initial_supersampling: bool,
@@ -13,9 +14,10 @@ pub(super) struct ImportSetupDraft {
     error: Option<String>,
 }
 impl ImportSetupDraft {
-    fn new(config: &LauncherConfig) -> Self {
+    fn new(config: &LauncherConfig, platform: Platform) -> Self {
         let supersampling = config.gpu_renderer && config.gles_internal_resolution > 1;
         Self {
+            platform,
             step: 0,
             supersampling,
             initial_supersampling: supersampling,
@@ -41,10 +43,11 @@ impl PocketLauncher {
         }
         if self.first_import_setup.is_none() {
             while let Some(kind) = self.first_import_setups.pop_front() {
-                if kind == Platform::Gizmondo
+                if matches!(kind, Platform::Gizmondo | Platform::WindowsCe)
                     && !self.library.config().first_import_setup.contains(kind)
                 {
-                    self.first_import_setup = Some(ImportSetupDraft::new(self.library.config()));
+                    self.first_import_setup =
+                        Some(ImportSetupDraft::new(self.library.config(), kind));
                     break;
                 }
             }
@@ -57,13 +60,23 @@ impl PocketLauncher {
         draft.skip |= ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut save = false;
         egui::CentralPanel::default().show(ctx, |_| {});
-        egui::Window::new("Welcome to Gizmondo")
-            .id(egui::Id::new("first_gizmondo_import"))
+        egui::Window::new(if draft.platform == Platform::WindowsCe { "Welcome to Windows CE" } else { "Welcome to Gizmondo" })
+            .id(egui::Id::new(("first_platform_import", draft.platform == Platform::WindowsCe)))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false).resizable(false).default_width(470.0)
             .show(ctx, |ui| {
                 crate::controller_ui::page_scope(ui, ("first_import_setup", draft.step), |ui| {
                     egui::ScrollArea::vertical().max_height((ctx.available_rect().height()-140.0).max(100.0)).show(ui, |ui| {
+                        if draft.platform == Platform::WindowsCe {
+                            ui.heading("What to import");
+                            ui.label("Use a ZIP containing one extracted ARM Windows CE filesystem, with a Windows folder containing coredll.dll, Explorer and its companion system DLLs, resources, fonts and registry hives when supplied. A containing folder is accepted. Raw ROM images (.bin / .nb0) cannot be imported.");
+                            ui.label("Choose the actual Windows CE version (4, 5 or 6), then Explorer for the desktop or another executable. You can change both later in the entry's settings and Switch Launch Executable.");
+                            ui.label("Each imported image has its own writable files, registry and snapshots. Keep the complete filesystem; PocketHLE runs its applications without booting its kernel or OEM drivers.");
+                            if let Some(error) = &draft.error { ui.colored_label(Color32::LIGHT_RED, error); }
+                            save = crate::controller_ui::button(ui, "Continue").clicked();
+                            ui.weak(crate::controller_labels::text(ctx, "D-pad / stick: navigate · {South}: continue"));
+                            return;
+                        }
                         ui.heading(if draft.step == 0 { "Sharper graphics" } else { "Hardware connections" });
                         ui.label("Choose the defaults for your Gizmondo games. You can change them later in Settings.");
                         if draft.step == 0 {
@@ -91,15 +104,20 @@ impl PocketLauncher {
                 });
             });
         if save || draft.skip {
-            let choices = Choices::Gizmondo {
-                supersampling: (!draft.skip && draft.supersampling != draft.initial_supersampling)
-                    .then_some(draft.supersampling),
-                camera: (!draft.skip).then_some(draft.camera),
-                bluetooth: (!draft.skip).then_some(draft.bluetooth),
-                location: (!draft.skip).then_some(draft.location),
-                data: (!draft.skip).then_some(draft.data),
-                controls_size: None,
-                overlap: None,
+            let choices = if draft.platform == Platform::WindowsCe {
+                Choices::WindowsCe
+            } else {
+                Choices::Gizmondo {
+                    supersampling: (!draft.skip
+                        && draft.supersampling != draft.initial_supersampling)
+                        .then_some(draft.supersampling),
+                    camera: (!draft.skip).then_some(draft.camera),
+                    bluetooth: (!draft.skip).then_some(draft.bluetooth),
+                    location: (!draft.skip).then_some(draft.location),
+                    data: (!draft.skip).then_some(draft.data),
+                    controls_size: None,
+                    overlap: None,
+                }
             };
             match import_setup::save(self.library.root(), self.library.profile(), &choices) {
                 Ok(config) => {

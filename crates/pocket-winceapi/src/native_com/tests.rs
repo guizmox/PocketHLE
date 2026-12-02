@@ -131,14 +131,29 @@ fn apartment_models_are_thread_local_nested_and_balanced() {
 }
 #[test]
 fn native_factory_is_pinned_and_released_after_create_and_on_bad_publication() {
-    for valid_output in [true, false] {
+    for (context, aggregate, valid_output) in [1, 5, 7, 0x11, 0x17].into_iter().flat_map(|c| {
+        [true, false]
+            .into_iter()
+            .flat_map(move |a| [true, false].map(|v| (c, a, v)))
+    }) {
         let (mut cpu, mut k, mut d) = fixture();
         server(&mut k);
         cpu.write_mem(0x1300, &[0x11; 16]).unwrap();
-        cpu.write_mem(0x1400, &FACTORY).unwrap();
+        let outer = if aggregate { 0x1500 } else { 0 };
+        let requested = if aggregate {
+            [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46]
+        } else {
+            FACTORY
+        };
+        cpu.write_mem(0x1400, &requested).unwrap();
+        cpu.write_mem(0x1500, &0x1600u32.to_le_bytes()).unwrap();
+        for (i, code) in [0x6100u32, 0x6110, 0x6120].into_iter().enumerate() {
+            cpu.write_mem(0x1600 + i as u32 * 4, &code.to_le_bytes())
+                .unwrap();
+        }
         cpu.map_region(0x8000, 0x1000, Prot::READ | Prot::WRITE)
             .unwrap();
-        args(&mut cpu, &[0x1300, 0, 1, 0x1400, 0x8000]);
+        args(&mut cpu, &[0x1300, outer, context, 0x1400, 0x8000]);
         let initial = k.heap.free_bytes();
         let mut calls = Vec::new();
         let result = drive_with(
@@ -155,6 +170,9 @@ fn native_factory_is_pinned_and_released_after_create_and_on_bad_publication() {
                         cpu.write_mem(out, &0x1100u32.to_le_bytes()).unwrap();
                     }
                     0x6030 => {
+                        assert_eq!(cpu.read_reg(ArmReg::R1).unwrap(), outer);
+                        let iid = cpu.read_reg(ArmReg::R2).unwrap();
+                        assert_eq!(cpu.read_mem(iid, 16).unwrap(), requested);
                         let out = cpu.read_reg(ArmReg::R3).unwrap();
                         cpu.write_mem(out, &0x1100u32.to_le_bytes()).unwrap();
                         if !valid_output {
@@ -184,6 +202,62 @@ fn native_factory_is_pinned_and_released_after_create_and_on_bad_publication() {
         assert!(k.dynamic_exports[&1]
             .keys()
             .all(|n| !n.starts_with(WINCE.root)));
+    }
+}
+#[test]
+fn native_class_lookup_accepts_location_alternatives_without_creating_a_server() {
+    for context in [1, 0x11, 0x17] {
+        let (mut cpu, mut k, mut d) = fixture();
+        server(&mut k);
+        cpu.write_mem(0x1300, &[0x11; 16]).unwrap();
+        cpu.write_mem(0x1400, &FACTORY).unwrap();
+        args(&mut cpu, &[0x1300, context, 0, 0x1400, 0x1500]);
+        let initial = k.heap.free_bytes();
+        let mut calls = Vec::new();
+        let result = drive_with(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            entry("CoGetClassObject"),
+            128,
+            |pc, cpu, _, _| {
+                calls.push(pc);
+                assert_eq!(pc, 0x6000);
+                let out = cpu.read_reg(ArmReg::R2).unwrap();
+                cpu.write_mem(out, &0x1100u32.to_le_bytes()).unwrap();
+                0
+            },
+        );
+        assert_eq!(result, 0);
+        assert_eq!(calls, [0x6000]);
+        assert_eq!(cpu.read_u32_le(0x1500).unwrap(), 0x1100);
+        assert_eq!(k.heap.free_bytes(), initial);
+        assert!(k.com.native.scopes.is_empty());
+    }
+}
+#[test]
+fn native_activation_rejects_unavailable_locations_and_reserved_flags_without_allocating() {
+    for name in ["CoCreateInstance", "CoGetClassObject"] {
+        for context in [0, 2, 4, 0x10, 0x14, 9, 0x1f, u32::MAX] {
+            let (mut cpu, mut k, mut d) = fixture();
+            server(&mut k);
+            cpu.write_mem(0x1300, &[0x11; 16]).unwrap();
+            cpu.write_mem(0x1400, &FACTORY).unwrap();
+            cpu.write_mem(0x1500, &u32::MAX.to_le_bytes()).unwrap();
+            let parameters = if name == "CoCreateInstance" {
+                [0x1300, 0, context, 0x1400, 0x1500]
+            } else {
+                [0x1300, context, 0, 0x1400, 0x1500]
+            };
+            let initial = k.heap.free_bytes();
+            assert_eq!(
+                call(&mut cpu, &mut k, &mut d, "ole32.dll", name, &parameters),
+                DispatchOutcome::ReturnedR0(0x80004001)
+            );
+            assert_eq!(cpu.read_u32_le(0x1500).unwrap(), 0);
+            assert_eq!(k.heap.free_bytes(), initial);
+            assert!(k.com.native.scopes.is_empty());
+        }
     }
 }
 #[test]

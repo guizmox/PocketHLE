@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum Operation {
     Message,
     DestroyWindow,
+    EnableWindow,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pending {

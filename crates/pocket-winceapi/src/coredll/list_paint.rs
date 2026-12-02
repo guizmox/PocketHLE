@@ -265,9 +265,13 @@ fn next_item(ctx: &mut CallCtx<'_>, mut f: ListPaintFrame) -> Result<DispatchOut
 
 pub(super) fn resume(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
-    let Some(index) = ctx.kernel.gdi.list_paint_frames.iter().rposition(|f| {
-        f.thread == ctx.kernel.current_thread && f.thunk == ctx.thunk.thunk_va && f.frame.sp == sp
-    }) else {
+    let Some(index) = callback_frame_index(
+        &ctx.kernel.gdi.list_paint_frames,
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        sp,
+        |f| (f.thread, f.thunk, f.frame.sp),
+    ) else {
         return Ok(None);
     };
     let mut f = ctx.kernel.gdi.list_paint_frames.remove(index);

@@ -179,6 +179,25 @@ fn original_explorer_starts_with_a_fresh_device() -> anyhow::Result<()> {
         )?;
     }
     result?;
+    // The single-process image and the shared desktop must expose the same
+    // pixels before any child applications are launched. This catches missing
+    // desktop layers that a direct framebuffer-only boot test cannot see.
+    let mut pixels = Vec::new();
+    s.presentation_framebuffer()
+        .map_err(anyhow::Error::msg)?
+        .snapshot_presentation_rgba8888_into(&mut pixels);
+    let frame = pocket_core::ce_desktop::ProcessFrame::capture(s).map_err(anyhow::Error::msg)?;
+    let layers = frame.layers.clone();
+    let mut desktop = pocket_core::ce_desktop::Desktop::default();
+    desktop.publish(1, frame).map_err(anyhow::Error::msg)?;
+    let composed = desktop
+        .compose()
+        .map_err(anyhow::Error::msg)?
+        .context("No CE desktop frame")?;
+    anyhow::ensure!(
+        pixels == composed.rgba,
+        "CE composition lost native pixels; layers: {layers:?}"
+    );
     if boot.open_start {
         anyhow::ensure!(
             boot.start_released && s.pending_input.is_empty(),

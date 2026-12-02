@@ -1131,11 +1131,13 @@ impl Cpu for UnicornCpu {
         let cb = move |uc: &mut Unicorn<'_, ()>, addr: u64, _size: u32| {
             let r0 = uc.reg_read(RegisterARM::R0).unwrap_or(0);
             let r1 = uc.reg_read(RegisterARM::R1).unwrap_or(0);
+            let r2 = uc.reg_read(RegisterARM::R2).unwrap_or(0);
+            let r3 = uc.reg_read(RegisterARM::R3).unwrap_or(0);
             let r4 = uc.reg_read(RegisterARM::R4).unwrap_or(0);
             let r6 = uc.reg_read(RegisterARM::R6).unwrap_or(0);
             // Warning level keeps an explicitly installed diagnostic visible
             // with the Android launcher's default log verbosity.
-            log::warn!("ARM trace {label} pc=0x{addr:08x} r0=0x{r0:08x} r1=0x{r1:08x} r4=0x{r4:08x} r6=0x{r6:08x}");
+            log::warn!("ARM trace {label} pc=0x{addr:08x} r0=0x{r0:08x} r1=0x{r1:08x} r2=0x{r2:08x} r3=0x{r3:08x} r4=0x{r4:08x} r6=0x{r6:08x}");
         };
         let id = self
             .uc

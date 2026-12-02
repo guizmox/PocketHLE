@@ -54,11 +54,12 @@ pub(super) fn shell_file_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
     if flags & SHGFI_ICON == 0
         || flags & !(SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) != 0
         || ctx.arg_u32(3)? < SHFILEINFO_BYTES
-        || !vfs_probe_output(ctx, out, SHFILEINFO_BYTES)
+        || !crate::guest_memory::access(ctx, out, SHFILEINFO_BYTES, Prot::WRITE)?
     {
         return ret(0);
     }
-    let Ok(path) = vfs_api_path(ctx, 0) else {
+    let pointer = ctx.arg_u32(0)?;
+    let Some(path) = crate::guest_memory::text(ctx, pointer, 260)?.filter(|s| !s.is_empty()) else {
         return ret(0);
     };
     let attributes = if flags & SHGFI_USEFILEATTRIBUTES != 0 {

@@ -262,12 +262,14 @@ fn invoke(
         ctx.cpu.write_reg(reg, value)?;
     }
     ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
-    if operation == SendOperation::DestroyWindow {
+    if operation == SendOperation::EnableWindow {
+        crate::window_enable::enable(ctx)
+    } else if operation == SendOperation::DestroyWindow {
         destroy_window(ctx)
     } else if let Some(proc) = proc {
         Ok(DispatchOutcome::JumpTo(proc))
     } else {
-        send_message_w(ctx)
+        send_message_local(ctx)
     }
 }
 
@@ -276,8 +278,13 @@ fn invoke(
 pub(super) fn service(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
     if let Some(index) = callback_at(ctx, true)? {
         let callback = ctx.kernel.timed_send.callbacks.remove(index);
-        if callback.operation == SendOperation::DestroyWindow {
-            match destroy_window(ctx)? {
+        if callback.operation != SendOperation::Message {
+            let outcome = if callback.operation == SendOperation::EnableWindow {
+                crate::window_enable::enable(ctx)?
+            } else {
+                destroy_window(ctx)?
+            };
+            match outcome {
                 DispatchOutcome::ReturnedR0(value) => ctx.cpu.write_reg(ArmReg::R0, value)?,
                 other => {
                     ctx.kernel.timed_send.callbacks.push(callback);
@@ -460,10 +467,40 @@ pub(super) fn destroy_on_owner(
     {
         return Ok(None);
     }
+    operation_on_owner(ctx, SendOperation::DestroyWindow)
+}
+
+/// Ordinary synchronous sends share the owner-thread queue and callback frames
+/// with timed sends; they return the procedure's LRESULT directly.
+pub(super) fn message_on_owner(
+    ctx: &mut CallCtx<'_>,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    operation_on_owner(ctx, SendOperation::Message)
+}
+
+pub(crate) fn enable_on_owner(
+    ctx: &mut CallCtx<'_>,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    operation_on_owner(ctx, SendOperation::EnableWindow)
+}
+
+fn operation_on_owner(
+    ctx: &mut CallCtx<'_>,
+    operation: SendOperation,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    let key = (
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        ctx.cpu.read_reg(ArmReg::Sp)?,
+    );
     prune(ctx.kernel);
-    if let Some(index) = ctx.kernel.timed_send.pending.iter().position(|p| {
-        (p.sender, p.thunk, p.sp) == key && p.operation == SendOperation::DestroyWindow
-    }) {
+    if let Some(index) = ctx
+        .kernel
+        .timed_send
+        .pending
+        .iter()
+        .position(|p| (p.sender, p.thunk, p.sp) == key && p.operation == operation)
+    {
         let pending = &ctx.kernel.timed_send.pending[index];
         if let Some(result) = pending.result {
             ctx.kernel.timed_send.pending.remove(index);
@@ -495,6 +532,27 @@ pub(super) fn destroy_on_owner(
     ctx.kernel.timed_send.next_id = id;
     let deadline = monotonic_ms().saturating_add(u64::from(u32::MAX));
     ctx.kernel.wait_deadlines.insert(key, deadline);
+    let args = [
+        hwnd,
+        if matches!(
+            operation,
+            SendOperation::EnableWindow | SendOperation::Message
+        ) {
+            ctx.arg_u32(1)?
+        } else {
+            0
+        },
+        if operation == SendOperation::Message {
+            ctx.arg_u32(2)?
+        } else {
+            0
+        },
+        if operation == SendOperation::Message {
+            ctx.arg_u32(3)?
+        } else {
+            0
+        },
+    ];
     ctx.kernel.timed_send.pending.push(PendingSend {
         id,
         sender: key.0,
@@ -502,8 +560,8 @@ pub(super) fn destroy_on_owner(
         sp: key.2,
         output: 0,
         recipient,
-        args: [hwnd, 0, 0, 0],
-        operation: SendOperation::DestroyWindow,
+        args,
+        operation,
         result: None,
         delivered: false,
     });
@@ -599,6 +657,76 @@ mod tests {
         );
         assert!(ctx.kernel.timed_send.pending.is_empty());
         assert!(ctx.kernel.timed_send.callbacks.is_empty());
+    }
+
+    #[test]
+    fn reciprocal_ordinary_sends_service_each_owner_without_consuming_the_waiting_call() {
+        let mut cpu = super::super::tests::scanf_cpu();
+        let mut kernel = super::super::tests::fresh_kernel();
+        windows(&mut kernel);
+        kernel.window_rects.insert(0x112, (0, 0, 100, 100));
+        kernel.window_procs.insert(0x112, 0x2200);
+        kernel.window_threads.insert(0x112, 0);
+        let sender = super::super::tests::dummy_thunk();
+        let mut receiver = sender.clone();
+        receiver.thunk_va += 32;
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &sender,
+        };
+        args(&mut ctx, &[0x111, 0xc123, 10, 20]);
+        ctx.cpu.write_reg(ArmReg::Lr, 0x4455).unwrap();
+        assert_eq!(
+            send_message_w(&mut ctx).unwrap(),
+            DispatchOutcome::JumpTo(sender.thunk_va)
+        );
+        ctx.kernel.threads[0].saved_regs = read_guest_regs(ctx.cpu).unwrap();
+        ctx.kernel.threads[0].saved_regs[15] = sender.thunk_va;
+        ctx.kernel.current_thread = 1;
+        ctx.thunk = &receiver;
+        args(&mut ctx, &[0x112, 0xc124, 30, 40]);
+        ctx.cpu.write_reg(ArmReg::Lr, 0x5566).unwrap();
+        // Waiting in SendMessage also services the first incoming call.
+        assert_eq!(
+            send_message_w(&mut ctx).unwrap(),
+            DispatchOutcome::JumpTo(0x2100)
+        );
+        assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), 0xc123);
+        ctx.cpu.write_reg(ArmReg::R0, 7).unwrap();
+        assert_eq!(
+            send_message_w(&mut ctx).unwrap(),
+            DispatchOutcome::JumpTo(sender.thunk_va)
+        );
+        ctx.kernel.current_thread = 0;
+        ctx.thunk = &sender;
+        args(&mut ctx, &[0x111, 0xc123, 10, 20]);
+        ctx.cpu.write_reg(ArmReg::Lr, 0x4455).unwrap();
+        assert_eq!(
+            send_message_w(&mut ctx).unwrap(),
+            DispatchOutcome::JumpTo(0x2200)
+        );
+        assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), 0xc124);
+        // Zero is a legitimate LRESULT, not an HWND to dispatch again.
+        ctx.cpu.write_reg(ArmReg::R0, 0).unwrap();
+        assert_eq!(
+            send_message_w(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(7)
+        );
+        assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x4455);
+        ctx.kernel.current_thread = 1;
+        ctx.thunk = &receiver;
+        args(&mut ctx, &[0x112, 0xc124, 30, 40]);
+        ctx.cpu.write_reg(ArmReg::Lr, 0x5566).unwrap();
+        assert_eq!(
+            send_message_w(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x5566);
+        assert!(ctx.kernel.timed_send.pending.is_empty());
+        assert!(ctx.kernel.timed_send.callbacks.is_empty());
+        assert!(ctx.kernel.notify_message_frames.is_empty());
+        assert!(ctx.kernel.wait_deadlines.is_empty());
     }
 
     #[test]
@@ -751,48 +879,57 @@ mod tests {
     #[test]
     fn receiver_continuation_and_guest_deadline_survive_archive_roundtrip() {
         use pocket_snapshot::fields::{FieldSet, Plan};
-        let mut cpu = super::super::tests::scanf_cpu();
-        let mut kernel = super::super::tests::fresh_kernel();
-        windows(&mut kernel);
-        let sender = super::super::tests::dummy_thunk();
-        let mut receiver = sender.clone();
-        receiver.thunk_va += 32;
-        let mut ctx = CallCtx {
-            cpu: &mut cpu,
-            kernel: &mut kernel,
-            thunk: &sender,
-        };
-        args(&mut ctx, &[0x111, 0x7f, 0, 0, 0, 10000, 0x1800]);
-        send(&mut ctx).unwrap();
-        let deadline = *ctx.kernel.wait_deadlines.values().next().unwrap();
-        ctx.kernel.current_thread = 1;
-        ctx.thunk = &receiver;
-        args(&mut ctx, &[0x2000, 0, 0, 0]);
-        assert_eq!(
-            service(&mut ctx).unwrap(),
-            Some(DispatchOutcome::JumpTo(0x2100))
-        );
-        let saved = ctx.kernel.capture_snapshot().unwrap();
-        let mut archive = Vec::new();
-        Plan::new(&saved).unwrap().write(&mut archive).unwrap();
-        let mut restored = super::super::tests::fresh_kernel();
-        pocket_kernel::KernelSnapshot::read_archive(&mut archive.as_slice())
-            .unwrap()
-            .restore(&mut restored)
-            .unwrap();
-        assert_eq!(*restored.wait_deadlines.values().next().unwrap(), deadline);
-        assert_eq!(restored.notify_message_frames.len(), 1);
-        ctx.kernel = &mut restored;
-        ctx.cpu.write_reg(ArmReg::R0, 123).unwrap();
-        assert_eq!(service(&mut ctx).unwrap(), None);
-        assert_eq!(ctx.cpu.read_reg(ArmReg::R0).unwrap(), 0x2000);
-        ctx.kernel.current_thread = 0;
-        ctx.thunk = &sender;
-        assert_eq!(send(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(1));
-        assert_eq!(ctx.cpu.read_u32_le(0x1800).unwrap(), 123);
-        assert!(ctx.kernel.timed_send.pending.is_empty());
-        assert!(ctx.kernel.timed_send.callbacks.is_empty());
-        assert!(ctx.kernel.notify_message_frames.is_empty());
+        for ordinary in [false, true] {
+            let send_call = if ordinary { send_message_w } else { send };
+            let mut cpu = super::super::tests::scanf_cpu();
+            let mut kernel = super::super::tests::fresh_kernel();
+            windows(&mut kernel);
+            let sender = super::super::tests::dummy_thunk();
+            let mut receiver = sender.clone();
+            receiver.thunk_va += 32;
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &sender,
+            };
+            args(&mut ctx, &[0x111, 0x7f, 0, 0, 0, 10000, 0x1800]);
+            send_call(&mut ctx).unwrap();
+            let deadline = *ctx.kernel.wait_deadlines.values().next().unwrap();
+            ctx.kernel.current_thread = 1;
+            ctx.thunk = &receiver;
+            args(&mut ctx, &[0x2000, 0, 0, 0]);
+            assert_eq!(
+                service(&mut ctx).unwrap(),
+                Some(DispatchOutcome::JumpTo(0x2100))
+            );
+            let saved = ctx.kernel.capture_snapshot().unwrap();
+            let mut archive = Vec::new();
+            Plan::new(&saved).unwrap().write(&mut archive).unwrap();
+            let mut restored = super::super::tests::fresh_kernel();
+            pocket_kernel::KernelSnapshot::read_archive(&mut archive.as_slice())
+                .unwrap()
+                .restore(&mut restored)
+                .unwrap();
+            assert_eq!(*restored.wait_deadlines.values().next().unwrap(), deadline);
+            assert_eq!(restored.notify_message_frames.len(), 1);
+            ctx.kernel = &mut restored;
+            ctx.cpu.write_reg(ArmReg::R0, 123).unwrap();
+            assert_eq!(service(&mut ctx).unwrap(), None);
+            assert_eq!(ctx.cpu.read_reg(ArmReg::R0).unwrap(), 0x2000);
+            ctx.kernel.current_thread = 0;
+            ctx.thunk = &sender;
+            assert_eq!(
+                send_call(&mut ctx).unwrap(),
+                DispatchOutcome::ReturnedR0(if ordinary { 123 } else { 1 })
+            );
+            assert_eq!(
+                ctx.cpu.read_u32_le(0x1800).unwrap(),
+                if ordinary { 0 } else { 123 }
+            );
+            assert!(ctx.kernel.timed_send.pending.is_empty());
+            assert!(ctx.kernel.timed_send.callbacks.is_empty());
+            assert!(ctx.kernel.notify_message_frames.is_empty());
+        }
     }
     #[test]
     fn abandoning_a_receiver_wakes_the_sender_with_cancellation() {

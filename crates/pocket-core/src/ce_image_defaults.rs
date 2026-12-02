@@ -14,7 +14,9 @@ impl WindowsCeImage {
             registry.value(MARKER, "ApplicationComClasses") == Some(RegistryValue::Dword(1));
         let types_done =
             registry.value(MARKER, "EmbeddedTypeLibraries") == Some(RegistryValue::Dword(1));
-        if word_done && com_done && types_done {
+        let media_done =
+            registry.value(MARKER, "MediaTransportClasses") == Some(RegistryValue::Dword(1));
+        if word_done && com_done && types_done && media_done {
             return Ok(false);
         }
         let files = std::fs::read_dir(&self.windows)?
@@ -72,6 +74,33 @@ impl WindowsCeImage {
             anyhow::ensure!(
                 staged.set_value(MARKER, "ApplicationComClasses", RegistryValue::Dword(1)),
                 "CE COM defaults marker failed"
+            );
+        }
+        if !media_done {
+            // Native MSDXM's transport and event classes are in its class-factory
+            // table but absent from some extracted hives. Keep these registrations
+            // private to images that actually supply the original server.
+            if system_file("msdxm.dll").is_some() {
+                for clsid in [
+                    "{0368BFF0-9870-11D0-94AB-0080C74C7E95}",
+                    "{8A3F59E1-4994-11D1-A40D-00600831F336}",
+                ] {
+                    let key = format!(r"HKCR\CLSID\{clsid}\InprocServer32");
+                    if staged.value(&key, "").is_none() && staged.value(&key, "default").is_none() {
+                        anyhow::ensure!(
+                            staged.set_value(
+                                &key,
+                                "default",
+                                RegistryValue::Sz("msdxm.dll".into())
+                            ),
+                            "CE media class registration failed"
+                        );
+                    }
+                }
+            }
+            anyhow::ensure!(
+                staged.set_value(MARKER, "MediaTransportClasses", RegistryValue::Dword(1)),
+                "CE media class marker failed"
             );
         }
         if !types_done {

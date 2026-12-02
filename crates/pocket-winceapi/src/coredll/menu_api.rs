@@ -469,42 +469,9 @@ pub(super) fn remove(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     ret(1)
 }
 pub(crate) fn destroy_owned(k: &mut KernelState, handle: u32) -> bool {
-    let existed = k.menus.contains_key(&handle);
-    let mut todo = vec![handle];
-    let mut seen = std::collections::HashSet::new();
-    while let Some(h) = todo.pop() {
-        if !seen.insert(h) {
-            continue;
-        }
-        if let Some(items) = k.menu_items.remove(&h) {
-            todo.extend(items.into_iter().map(|i| i.submenu).filter(|h| *h != 0));
-        }
-        k.menus.remove(&h);
-    }
-    k.window_menus.retain(|_, v| !seen.contains(v));
-    k.gdi
-        .shell_menus
-        .measurements
-        .retain(|(h, _), _| !seen.contains(h));
-    if let Some(t) = k.gdi.shell_menus.tracking.as_mut() {
-        if t.drawing
-            .paints
-            .iter()
-            .any(|p| seen.contains(&p.layout.menu))
-        {
-            t.result = Some(0);
-        }
-    }
-    if k.gdi
-        .shell_menus
-        .active_popup()
-        .is_some_and(|(h, _, _)| seen.contains(&h))
-    {
-        k.gdi.shell_menus.close();
-    }
-    k.framebuffer.mark_dirty();
-    existed
+    k.destroy_owned_menu(handle)
 }
+
 pub(super) fn destroy(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
     ret(u32::from(destroy_owned(ctx.kernel, handle)))

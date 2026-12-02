@@ -4,6 +4,10 @@ use crate::{Heap, HeapSnapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
+// Window-extra keys shared by shell-bar construction and kernel retirement.
+pub const SHELL_BAR_OWNED_ROOT: i32 = -1510;
+pub const SHELL_BAR_OWNED_DISPLAY: i32 = -1511;
+pub const SHELL_BAR_SOURCE_ROOT: i32 = -1512;
 pub const MAX_BATCHES: usize = 128;
 pub const MAX_POSITIONS: usize = 4096;
 pub const MAX_PROPERTIES: usize = 16384;

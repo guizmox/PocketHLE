@@ -28,6 +28,8 @@ const HSS: u16 = SECTION_REQUIRED | 7;
 const INPUT_RELEASES: u16 = SECTION_REQUIRED | 8;
 const DEVICE: u16 = SECTION_REQUIRED | 9;
 const DEVICE_VERSION: u16 = 2;
+const MEDIA_EVENTS: u16 = SECTION_REQUIRED | 10;
+const MEDIA_BALANCE: u16 = SECTION_REQUIRED | 11;
 const SECTION_HEADER_SIZE: u64 = 12;
 
 pub struct SessionSnapshot {
@@ -39,6 +41,8 @@ pub struct SessionSnapshot {
     egl: EglSessionSnapshot,
     programmable: Option<pocket_winceapi::gles2::ProgrammableSnapshot>,
     media: pocket_winceapi::MediaSnapshot,
+    media_events: pocket_winceapi::MediaEventSnapshot,
+    media_balance: pocket_winceapi::MediaBalanceSnapshot,
     hss: Option<pocket_kernel::HssSnapshot>,
     input_releases: Vec<pocket_kernel::InputEvent>,
     clock: GuestClockSnapshot,
@@ -111,6 +115,10 @@ impl SessionSnapshot {
             egl,
             programmable,
             media,
+            media_events: pocket_winceapi::capture_snapshot_media_events()
+                .map_err(anyhow::Error::msg)?,
+            media_balance: pocket_winceapi::capture_snapshot_media_balance()
+                .map_err(anyhow::Error::msg)?,
             hss,
             input_releases: process.state.snapshot_input_releases(),
             clock,
@@ -129,7 +137,9 @@ impl SessionSnapshot {
             + u16::from(self.programmable.is_some())
             + u16::from(self.hss.is_some())
             + u16::from(!self.input_releases.is_empty())
-            + u16::from(self.device.is_some());
+            + u16::from(self.device.is_some())
+            + u16::from(!self.media_events.is_empty())
+            + u16::from(!self.media_balance.is_empty());
         buffered.write_all(&count.to_le_bytes())?;
         let mut remaining = PAYLOAD_LIMIT;
         write_section(
@@ -154,6 +164,22 @@ impl SessionSnapshot {
         kernel.write(&mut buffered)?;
         write_section(&mut buffered, &mut remaining, EGL_FIXED, &self.egl)?;
         write_section(&mut buffered, &mut remaining, MEDIA, &self.media)?;
+        if !self.media_events.is_empty() {
+            write_section(
+                &mut buffered,
+                &mut remaining,
+                MEDIA_EVENTS,
+                &self.media_events,
+            )?;
+        }
+        if !self.media_balance.is_empty() {
+            write_section(
+                &mut buffered,
+                &mut remaining,
+                MEDIA_BALANCE,
+                &self.media_balance,
+            )?;
+        }
         if let Some(programmable) = &self.programmable {
             write_section(
                 &mut buffered,
@@ -199,6 +225,8 @@ impl SessionSnapshot {
         let mut device = None;
         let mut hss = None;
         let mut input_releases = Vec::new();
+        let mut media_events = Default::default();
+        let mut media_balance = Default::default();
         let mut seen = std::collections::HashSet::new();
         for _ in 0..u16::from_le_bytes(count) {
             let mut header = [0; SECTION_HEADER_SIZE as usize];
@@ -225,6 +253,8 @@ impl SessionSnapshot {
                 }
                 (EGL_FIXED, EGL_FIXED_VERSION) => egl = Some(read_section(&mut section)?),
                 (MEDIA, 2) => media = Some(read_section(&mut section)?),
+                (MEDIA_EVENTS, 1) => media_events = read_section(&mut section)?,
+                (MEDIA_BALANCE, 1) => media_balance = read_section(&mut section)?,
                 (EGL_PROGRAMMABLE, EGL_PROGRAMMABLE_VERSION) => {
                     programmable = Some(read_section(&mut section)?)
                 }
@@ -262,9 +292,19 @@ impl SessionSnapshot {
             egl: egl.ok_or_else(|| invalid("missing fixed-function EGL section"))?,
             programmable,
             media: media.ok_or_else(|| invalid("missing media section"))?,
+            media_events,
+            media_balance,
             hss,
             input_releases,
         };
+        snapshot
+            .media
+            .validate_events(&snapshot.media_events)
+            .map_err(invalid)?;
+        snapshot
+            .media
+            .validate_balance(&snapshot.media_balance)
+            .map_err(invalid)?;
         let pc = snapshot
             .cpu
             .validate()
@@ -434,6 +474,10 @@ impl Emulator {
         saved
             .media
             .restore(&mut process.state)
+            .map_err(anyhow::Error::msg)?;
+        pocket_winceapi::restore_snapshot_media_events(saved.media_events)
+            .map_err(anyhow::Error::msg)?;
+        pocket_winceapi::restore_snapshot_media_balance(saved.media_balance, &mut process.state)
             .map_err(anyhow::Error::msg)?;
         if let Some(hss) = saved.hss {
             process.state.hss = hss.restore().map_err(anyhow::Error::msg)?;
@@ -712,6 +756,10 @@ mod tests {
                 .restore_process(&mut child, children.remove(0))
                 .unwrap();
             epoch_tx.send(restored.resumed.unwrap()).unwrap();
+            let state = &child.process.as_ref().unwrap().state;
+            let expected = Some(state.image_metadata.process_version);
+            assert_eq!(state.object_handles.process_version(1).unwrap(), expected);
+            assert_eq!(state.object_handles.process_version(2).unwrap(), expected);
             assert_eq!(child.cpu.read_mem(child_address, 5).unwrap(), b"saved");
             peer_barrier.wait();
             peer_barrier.wait();
@@ -1143,6 +1191,158 @@ mod tests {
             assert_eq!(saved.programmable.is_some(), enabled);
         }
         pocket_winceapi::gles2::set_enabled(false);
+    }
+
+    #[test]
+    fn directshow_controls_cold_restore_through_the_session_archive_and_shared_mixer() {
+        use pocket_kernel::{DispatchOutcome, Dispatcher, Thunk};
+        fn invoke(e: &mut Emulator, name: &str, values: &[u32]) -> u32 {
+            let sp = e.cpu.read_reg(ArmReg::Sp).unwrap();
+            for (i, &v) in values.iter().enumerate() {
+                if i < 4 {
+                    e.cpu.write_arg(i as u8, v).unwrap();
+                } else {
+                    e.cpu
+                        .write_mem(sp + (i as u32 - 4) * 4, &v.to_le_bytes())
+                        .unwrap();
+                }
+            }
+            let thunk = Thunk {
+                thunk_va: 0x72000000,
+                iat_va: 0,
+                dll: "ole32.dll".into(),
+                binding: pe::ImportBinding::Name(name.into()),
+                friendly_name: Some(name.into()),
+            };
+            let outcome = e
+                .dispatcher
+                .dispatch(
+                    e.cpu.as_mut(),
+                    &thunk,
+                    &mut e.process.as_mut().unwrap().state,
+                )
+                .unwrap();
+            let DispatchOutcome::ReturnedR0(value) = outcome else {
+                panic!("unexpected callback")
+            };
+            value
+        }
+        let mut source = fixture(3);
+        source
+            .cpu
+            .map_region(
+                0x60000000,
+                0x10000,
+                pocket_cpu::Prot::READ | pocket_cpu::Prot::WRITE,
+            )
+            .unwrap();
+        source.cpu.write_reg(ArmReg::Sp, 0x6000fff0).unwrap();
+        source
+            .cpu
+            .write_mem(
+                0x60000000,
+                &[
+                    0xb3, 0xeb, 0x36, 0xe4, 0x4f, 0x52, 0xce, 0x11, 0x9f, 0x53, 0, 0x20, 0xaf,
+                    0x0b, 0xa7, 0x70,
+                ],
+            )
+            .unwrap();
+        source
+            .cpu
+            .write_mem(
+                0x60000010,
+                &[
+                    0xb3, 0x68, 0xa8, 0x56, 0xd4, 0x0a, 0xce, 0x11, 0xb0, 0x3a, 0, 0x20, 0xaf,
+                    0x0b, 0xa7, 0x70,
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            invoke(
+                &mut source,
+                "CoCreateInstance",
+                &[0x60000000, 0, 1, 0x60000010, 0x60000040]
+            ),
+            0
+        );
+        let object = source.cpu.read_u32_le(0x60000040).unwrap();
+        let root = source.cpu.read_u32_le(object + 8).unwrap();
+        assert_eq!(
+            invoke(&mut source, "ds_audio_7", &[object, (-602i32) as u32]),
+            0
+        );
+        assert_eq!(invoke(&mut source, "ds_audio_9", &[object, 10000]), 0);
+        let saved = SessionSnapshot::capture(
+            source.cpu.as_mut(),
+            source.process.as_mut().unwrap(),
+            ResumePoint {
+                main_entry: 0x11000,
+                pc: 0x11004,
+            },
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        saved.write(&mut bytes).unwrap();
+        let saved = SessionSnapshot::read(bytes.as_slice()).unwrap();
+        assert_eq!(saved.media_balance.get(&root), Some(&10000));
+        let mut destination = fixture(3);
+        destination.restore_snapshot(saved).unwrap();
+        assert_eq!(
+            invoke(&mut destination, "ds_audio_10", &[object, 0x60000080]),
+            0
+        );
+        assert_eq!(destination.cpu.read_u32_le(0x60000080).unwrap(), 10000);
+        assert_eq!(
+            invoke(&mut destination, "ds_audio_8", &[object, 0x60000080]),
+            0
+        );
+        assert_eq!(
+            destination.cpu.read_u32_le(0x60000080).unwrap() as i32,
+            -602
+        );
+        let audio = &destination.process.as_ref().unwrap().state.audio;
+        let tap = audio.tap();
+        tap.drain_into(&mut []);
+        audio.queue_mas_samples(
+            root,
+            pocket_kernel::audio::GuestFormat {
+                sample_rate: 44100,
+                channels: 2,
+                bits_per_sample: 16,
+            },
+            &[12000; 8],
+        );
+        let mut samples = [0; 2];
+        tap.drain_into(&mut samples);
+        assert_eq!(samples[0], 0);
+        assert!((5998..=6002).contains(&samples[1]));
+        assert_eq!(invoke(&mut destination, "ds_audio_2", &[object]), 0);
+        assert!(pocket_winceapi::capture_snapshot_media_balance()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn media_balance_section_rejects_references_outside_the_saved_graphs() {
+        let mut source = fixture(3);
+        let mut saved = SessionSnapshot::capture(
+            source.cpu.as_mut(),
+            source.process.as_mut().unwrap(),
+            ResumePoint {
+                main_entry: 0x11000,
+                pc: 0x11004,
+            },
+        )
+        .unwrap();
+        assert!(saved.media_balance.is_empty());
+        saved.media_balance.insert(0x1234, 5000);
+        let mut bytes = Vec::new();
+        saved.write(&mut bytes).unwrap();
+        assert!(SessionSnapshot::read(bytes.as_slice())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("invalid DirectShow balance checkpoint"));
     }
 
     #[test]
@@ -1964,6 +2164,11 @@ mod tests {
             20,
         );
         state.controls.get_mut(hwnd).unwrap().set_check_state(2);
+        assert!(state.registry.set_value(
+            r"HKCU\ControlPanel\Pen",
+            "DoubleTapTimeout",
+            pocket_kernel::registry::RegistryValue::Dword(850)
+        ));
         let saved = SessionSnapshot::capture(
             source.cpu.as_mut(),
             source.process.as_mut().unwrap(),
@@ -1976,11 +2181,25 @@ mod tests {
         let mut bytes = Vec::new();
         saved.write(&mut bytes).unwrap();
         let mut destination = fixture(3);
+        // Persistent device settings remain current, independently of the
+        // captured process handles and transient double-click history.
+        assert!(destination
+            .process
+            .as_mut()
+            .unwrap()
+            .state
+            .registry
+            .set_value(
+                r"HKCU\ControlPanel\Pen",
+                "DoubleTapTimeout",
+                pocket_kernel::registry::RegistryValue::Dword(950)
+            ));
         destination
             .restore_snapshot(SessionSnapshot::read(bytes.as_slice()).unwrap())
             .unwrap();
         let controls = &mut destination.process.as_mut().unwrap().state.controls;
         assert_eq!(controls.get(hwnd).unwrap().check_state(), 2);
+        assert_eq!(controls.double_click_time_ms, 950);
         controls.focus = hwnd;
         controls.key_down(0x20);
         assert_eq!(controls.get(hwnd).unwrap().check_state(), 0);

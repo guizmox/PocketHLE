@@ -52,6 +52,11 @@ mod dc_state;
 pub mod ddraw;
 mod dialog_keys;
 mod directshow;
+pub use directshow::{
+    capture_snapshot_media_balance, capture_snapshot_media_events, restore_snapshot_media_balance,
+    restore_snapshot_media_events, MediaBalanceSnapshot, MediaEventSnapshot,
+};
+mod property_sheets;
 mod toolhelp;
 pub use directshow::{
     system_media_command, system_media_status, SystemMediaCommand, SystemMediaInput,
@@ -81,8 +86,10 @@ mod number_format;
 pub mod ole32;
 mod ole_automation;
 mod ole_bind;
+mod ole_error;
 mod ole_guid;
 mod ole_stream;
+mod ole_variant;
 pub mod ordinals;
 pub mod recording_encoder;
 mod scroll;
@@ -289,6 +296,9 @@ pub struct WinCeDispatcher {
     unimplemented_sink: Option<Box<dyn UnimplementedApiSink>>,
     dependency_notice: Option<Box<dyn FnMut(String) + Send>>,
     dependency_reported: std::collections::HashSet<String>,
+    /// Host scheduling policy, not guest snapshot state. A resumed thread must
+    /// dispatch at least one API before another expired quantum can preempt it.
+    last_api_thread: Option<usize>,
 }
 
 impl Default for WinCeDispatcher {
@@ -316,6 +326,7 @@ impl WinCeDispatcher {
             unimplemented_sink: None,
             dependency_notice: None,
             dependency_reported: Default::default(),
+            last_api_thread: None,
         };
         coredll::register(&mut d);
         acm::register(&mut d);
@@ -327,6 +338,7 @@ impl WinCeDispatcher {
         ce_shortcut::register(&mut d);
         ce_fonts::register(&mut d);
         ce_crypto::register(&mut d);
+        property_sheets::register(&mut d);
         security::register(&mut d);
         iphlpapi::register(&mut d);
         ce_database::register(&mut d);
@@ -336,6 +348,8 @@ impl WinCeDispatcher {
         ole_stream::register(&mut d);
         ole_bind::register(&mut d);
         ole_automation::register(&mut d);
+        ole_error::register(&mut d);
+        ole_variant::register(&mut d);
         ole_guid::register(&mut d);
         window_enable::register(&mut d);
         ce_services::register(&mut d);
@@ -542,7 +556,12 @@ impl Dispatcher for WinCeDispatcher {
         cpu: &mut dyn Cpu,
         kernel: &mut KernelState,
     ) -> Result<Option<u32>, KernelError> {
-        coredll::schedule_audio_cpu_slice(cpu, kernel)
+        let owner = kernel.current_thread;
+        let result = coredll::schedule_audio_cpu_slice(cpu, kernel);
+        if owner != kernel.current_thread {
+            self.last_api_thread = None;
+        }
+        result
     }
 
     fn schedule_idle(
@@ -558,11 +577,16 @@ impl Dispatcher for WinCeDispatcher {
             friendly_name: None,
         };
         kernel.sync_transferred_handles();
-        coredll::schedule_idle(&mut CallCtx {
+        let owner = kernel.current_thread;
+        let result = coredll::schedule_idle(&mut CallCtx {
             cpu,
             kernel,
             thunk: &thunk,
-        })
+        });
+        if owner != kernel.current_thread {
+            self.last_api_thread = None;
+        }
+        result
     }
 
     fn constant_for(&self, thunk: &Thunk) -> Option<u32> {
@@ -663,8 +687,12 @@ impl Dispatcher for WinCeDispatcher {
     ) -> Result<DispatchOutcome, KernelError> {
         kernel.reclaim_finished_stacks(cpu)?;
         kernel.sync_transferred_handles();
-        if let Some(outcome) = coredll::wake_due_worker(&mut CallCtx { cpu, thunk, kernel })? {
-            return Ok(outcome);
+        let had_turn =
+            self.last_api_thread.replace(kernel.current_thread) == Some(kernel.current_thread);
+        if had_turn {
+            if let Some(outcome) = coredll::wake_due_worker(&mut CallCtx { cpu, thunk, kernel })? {
+                return Ok(outcome);
+            }
         }
         let adjusted;
         let thunk = if cpu.arch() == pocket_cpu::Arch::Mips
@@ -1347,6 +1375,12 @@ pub fn capture_snapshot_media(at: std::time::Instant) -> Result<MediaSnapshot, S
 }
 
 impl MediaSnapshot {
+    pub fn validate_balance(&self, balance: &MediaBalanceSnapshot) -> Result<(), String> {
+        directshow::validate_media_balance(balance, |id| self.graphs.contains_key(id))
+    }
+    pub fn validate_events(&self, events: &MediaEventSnapshot) -> Result<(), String> {
+        directshow::validate_media_events(events, |id| self.graphs.contains_key(id))
+    }
     pub fn restore(self, kernel: &mut pocket_kernel::KernelState) -> Result<(), String> {
         directshow::restore_graphs(self.graphs, kernel)?;
         self.inputs.restore()

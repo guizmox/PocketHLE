@@ -39,10 +39,21 @@ pub struct ControlPanel {
 }
 
 impl crate::KernelState {
+    pub(crate) fn refresh_double_click_time(&mut self) {
+        let value = match self
+            .registry
+            .value(r"HKCU\ControlPanel\Pen", "DoubleTapTimeout")
+        {
+            Some(crate::registry::RegistryValue::Dword(value)) => value,
+            _ => 500,
+        };
+        self.controls.double_click_time_ms = u64::from(value.clamp(1, 5000));
+    }
     pub fn sync_device_settings(&mut self) {
         if !self.device_settings.enabled {
             return;
         }
+        self.refresh_double_click_time();
         let number = |key: &str, name: &str, fallback: u32| match self.registry.value(key, name) {
             Some(crate::registry::RegistryValue::Dword(value)) => value,
             _ => fallback,

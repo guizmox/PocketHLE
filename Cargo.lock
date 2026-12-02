@@ -3233,6 +3233,7 @@ dependencies = [
  "cpal",
  "crc32fast",
  "des",
+ "getrandom 0.3.4",
  "image 0.24.9",
  "indexmap",
  "log",

@@ -86,6 +86,19 @@ fn initialize(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     ret(u32::from(nested))
 }
 fn uninitialize(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if ctx
+        .kernel
+        .com
+        .native
+        .apartments
+        .get(&ctx.kernel.current_thread)
+        .is_some_and(|a| a.count == 1)
+    {
+        if let Some(outcome) = crate::ole_error::clear_current(ctx)? {
+            return Ok(outcome);
+        }
+    }
+
     let ole = crate::import_name(ctx.thunk) == "OleUninitialize";
     if let Some(a) = ctx
         .kernel
@@ -212,12 +225,13 @@ fn registered(ctx: &CallCtx<'_>, guid: &[u8]) -> Option<String> {
         r"HKCR\CLSID\{}\InprocServer32",
         crate::ole_guid::guid_string(guid)
     );
-    match ctx
+    let value = ctx
         .kernel
         .registry
         .value(&key, "")
-        .or_else(|| ctx.kernel.registry.value(&key, "default"))
-    {
+        .or_else(|| ctx.kernel.registry.value(&key, "default"));
+    log::debug!("Native COM registration {key}: {value:?}");
+    match value {
         Some(RegistryValue::Sz(s)) if !s.trim().is_empty() => {
             Some(s.trim().trim_matches('"').to_owned())
         }
@@ -250,11 +264,20 @@ pub(crate) fn activate(
         return Ok(None);
     };
     let context = ctx.arg_u32(if create { 2 } else { 1 })?;
-    if context != 1 {
+    // CLSCTX is a set of permitted locations. An available in-process
+    // DLL is valid when a caller also permits a handler, local or remote server;
+    // this does not implement out-of-process activation.
+    if context & 1 == 0 || context & !0x17 != 0 {
         return ret(0x80004001).map(Some);
     }
-    if ctx.arg_u32(if create { 1 } else { 2 })? != 0 {
-        return ret(if create { 0x80040110 } else { INVALID }).map(Some);
+    let outer = ctx.arg_u32(if create { 1 } else { 2 })?;
+    if outer != 0
+        && (!create
+            || method(ctx, outer, 0)?.is_none()
+            || method(ctx, outer, 1)?.is_none()
+            || method(ctx, outer, 2)?.is_none())
+    {
+        return ret(INVALID).map(Some);
     }
     if ctx.kernel.com.native.scopes.len() >= MAX_SCOPES {
         return ret(MEMORY).map(Some);
@@ -376,7 +399,8 @@ fn advance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             }
             let target = method(ctx, object, 3)?;
             if let Some(target) = target {
-                f.call_args(ctx, 3, target, &[object, 0, temp + 16, temp + 52])
+                let outer = f.arg(ctx, 1)?;
+                f.call_args(ctx, 3, target, &[object, outer, temp + 16, temp + 52])
             } else {
                 f.set(ctx, 3, UNEXPECTED)?;
                 release_one(ctx, &f, 0, 4)

@@ -73,7 +73,11 @@ Closing a popup therefore reveals the existing game image even when the guest
 has no new paint pending (Springer's static title screen exercises this case).
 `KernelState::presentation_menu_handle` is the shared visibility decision used
 by Desktop and Android to suspend shared-texture handoff while a popup is shown.
-No popup-specific backing cache or additional snapshot state is required.
+Ordinary text popups need no retained backing copy. Native owner-drawn menus
+use bounded memory DCs and bitmaps for `WM_MEASUREITEM` / `WM_DRAWITEM`; the guest's
+item data remains borrowed. Their measurements and pending callbacks are carried
+by the independent `menu_drawing` snapshot record. Closing a menu or retiring its
+GUI thread releases these presentation resources.
 
 ## PocketPC graphics compatibility options
 

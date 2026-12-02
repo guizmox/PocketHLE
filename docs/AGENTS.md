@@ -922,7 +922,9 @@ window geometry is explicitly enabled by an embedding; legacy game profiles keep
 their current layout. Focus callbacks reuse WinCE guest continuation frames.
 Command/rebar/status bars reuse existing controls, toolbar ownership and shell menu
 services. Their caret/layout state lives in separate optional snapshot records;
-never add it to the old GDI/control payloads. A window DC owns its bitmap and merges
+never add it to the old GDI/control payloads. Client and non-client window DCs own
+their backing bitmaps. Applications cannot replace, borrow or delete these
+backings, or delete the DCs; window retirement releases them. A non-client DC merges
 client-area writes back to the existing client DC at ReleaseDC.
 
 LocalFree failure returns its input handle; HeapFree failure returns zero.

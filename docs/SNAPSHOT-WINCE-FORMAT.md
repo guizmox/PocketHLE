@@ -112,6 +112,8 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0312` | 1 | Optional | Process services | `shell_registration` |
 | `0x0313` | 1 | Optional | Process services | `dialog_units` |
 | `0x0314` | 1 | Optional | Process services | `system_sounds` |
+| `0x0315` | 1 | Optional | Process services | `property_sheets` |
+| `0x0316` | 1 | Optional | Process services | `com_errors` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
 | `0x0501` | 2 | Required | Graphics | `gdi` |
@@ -231,6 +233,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0846` | 1 | Optional | Windows and shell | `list_states` |
 | `0x0847` | 1 | Optional | Windows and shell | `list_callbacks` |
 | `0x0848` | 1 | Optional | Windows and shell | `modal_interaction` |
+| `0x0849` | 1 | Optional | Windows and shell | `bar_extensions` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |
@@ -312,6 +315,11 @@ canonical continuation keys, heap extents, saved DC levels and a shared 4 Mi-pix
 paint quota before mutating the destination. Closing a menu releases its DCs and
 bitmaps; exception and thread retirement reclaim abandoned paints.
 
+Client and non-client window backing DCs and bitmaps have unique owners. Restore
+rejects duplicate owners, guest DIB storage masquerading as a window backing, and
+foreign current or saved DC selections of these bitmaps. This validation uses the
+existing GDI and window records; it adds no payload or format version.
+
 Record `0x0513` records borrowed, NUL-terminated copies for length-prefixed image
 strings. It validates image/module provenance, unique heap owners and an 8 MiB
 aggregate quota. DLL unload frees its copies. The existing heap and ARM memory
@@ -327,3 +335,66 @@ Record `0x0314` holds synchronous PlaySound continuations and stream generations
 PCM data and playback cursors stay in the shared audio record. Waiting, stopping,
 nonlocal returns and thread retirement use guest thread ownership; stopping a
 system clip does not flush a game's waveOut stream.
+
+List-view double-tap timing is derived from the mounted device registry. The preceding
+host click and its wall-clock timestamp are transient and are omitted from both
+in-memory captures and the control record; restoring never completes a gesture
+that started before the snapshot. GUI-thread retirement removes its windows and
+pending drawing owners before they can become stale snapshot references.
+
+The shared process-version lookup table is rebuilt from each restored process's
+`image_metadata` record (`0x0718`) when it joins the device domain. It is not a
+second serialized copy. Exiting a process removes its published version.
+
+The dispatcher's per-turn progress guard is transient host scheduling policy,
+not an additional saved thread record. CPU registers and guest waits remain in
+their existing records; frontend work does not consume guest scheduling quanta.
+
+### Property sheets and window enabling
+
+Record `0x0315` owns copied property-page descriptors, generated sheet templates,
+page/window associations, selected pages, dirty state and wizard buttons. Restore
+validates allocation extents, quotas, live windows/threads and reciprocal page
+ownership before publication. Page dialogs, controls and GDI resources remain in
+the existing window records; native callbacks and notification scratch blocks use
+the shared guest callback frames. A modal root allocation survives window
+retirement until its original caller returns. Modeless roots transfer ownership
+to the created window and end with normal destruction.
+
+Cross-thread `EnableWindow` uses the existing synchronous-send record `0x0602`
+with an enable operation. The owning thread performs focus/capture cancellation
+and notifications; the sender receives the result through the same bounded wait,
+reply and thread-cancellation machinery as synchronous sends. No host closure is
+stored in the snapshot.
+
+Record `0x0849` stores borrowed rebar image-list identities and copied CE toolbar
+help strings. The image pixels remain in GDI records. Restoring validates control
+owners and bounded text before publishing the metadata. These additions do not
+change the existing controls, native-bars or shell-toolbar record schemas.
+Pressed toolbar state and capture are cleared when foreground input is reset.
+
+### Automation errors and media notifications
+
+Record `0x0316` owns ICreateErrorInfo/IErrorInfo heads, their shared references,
+bounded GUID/string/help metadata and per-thread transferred error references.
+Restoration checks live threads, reference counts, allocation sizes and exclusive
+ownership against streams, binding contexts, callback frames, descriptors and
+USER buffers. Native AddRef/Release still use record `0x0308` continuations;
+there is no second callback stack. An active Invoke retains its native arguments
+and temporary retval in that same frame, including after TypeInfo destruction.
+
+Session section `SECTION_REQUIRED | 10`, version 1, stores pending scalar
+DirectShow notifications only when nonempty. It is separate from the existing
+media graph schema. The section validates graph identities, event codes and
+queue quotas against the saved graphs before any WinCE state is restored.
+Graph-owned filter enumerators keep their
+cursors in guest memory and their object/vtable allocations in the existing
+media object map. Unsupported pointer-owning events are never serialized as
+untracked addresses.
+
+Session section `SECTION_REQUIRED | 11`, version 1, stores non-default DirectShow
+stereo balance by graph identity. It leaves the existing media graph schema and
+volume field unchanged. An absent section means centered balance. Values outside
+-10000 to 10000, unknown graph IDs and more than 256 entries are rejected before
+WinCE restoration. Restored controls feed the same mixer as live IBasicAudio
+calls; no decoder thread, PCM copy or second audio engine is serialized here.

@@ -319,6 +319,56 @@ pub(crate) fn message(
     {
         return Ok(None);
     }
+    if msg == 0x451 {
+        // Unlike desktop TB_SETTOOLTIPS, CE takes a count and LPWSTR array.
+        // Validate/copy the complete payload before publishing any change.
+        if wp > 4096 || (wp != 0 && !common_controls::accessible(ctx, lp, wp * 4, Prot::READ)?) {
+            return Ok(Some(0));
+        }
+        // CE associates tips with bitmap indices, not separator/control slots.
+        // Stock applications leave unreferenced entries uninitialized; only
+        // actual image buttons consume those string pointers.
+        let used: std::collections::BTreeSet<_> = state(ctx.kernel, hwnd)
+            .unwrap()
+            .buttons
+            .iter()
+            .filter(|b| b[2] & 0x100 == 0 && b[0] < wp)
+            .map(|b| b[0])
+            .collect();
+        let mut labels = Vec::new();
+        let mut total = 0usize;
+        for i in 0..wp {
+            if !used.contains(&i) {
+                labels.push(Vec::new());
+                continue;
+            }
+            let pointer = ctx.cpu.read_u32_le(lp + i * 4)?;
+            let Some(text) = common_controls::text(ctx, pointer, true)? else {
+                log::debug!("CE toolbar help: unreadable string {i}/{wp} at 0x{pointer:08x}");
+                return Ok(Some(0));
+            };
+            let text: Vec<_> = text.encode_utf16().collect();
+            total += text.len();
+            if text.len() > 4096 || total > 65536 {
+                set_thread_error(ctx, 87);
+                return Ok(Some(0));
+            }
+            labels.push(text);
+        }
+        log::debug!(
+            "CE toolbar help: copied {} labels for 0x{hwnd:08x}",
+            labels.len()
+        );
+        if shell_menu.is_some() {
+            let mut state = state(ctx.kernel, hwnd).unwrap();
+            state.tooltips = labels;
+            ctx.kernel.gdi.shell_toolbars.entry(hwnd).or_default().state = state;
+        } else {
+            ctx.kernel.controls.get_mut(hwnd).unwrap().toolbar.tooltips = labels;
+        }
+        repaint_controls(ctx);
+        return Ok(Some(1));
+    }
     if msg == 0x421 {
         autosize(ctx, hwnd)?;
         return Ok(Some(0));
@@ -749,24 +799,6 @@ pub(crate) fn add_bitmap(
     }
     Ok(start)
 }
-pub(super) fn discard(ctx: &mut CallCtx<'_>, hwnd: u32) {
-    if let Some(toolbar) = ctx.kernel.gdi.shell_toolbars.remove(&hwnd) {
-        for bitmap in toolbar.owned_bitmaps {
-            ctx.kernel.gdi.delete(bitmap);
-        }
-    }
-    let owned = ctx
-        .kernel
-        .window_extra
-        .iter()
-        .filter_map(|(&(h, key), &bitmap)| {
-            (h == hwnd && (-69632..-65536).contains(&key)).then_some(bitmap)
-        })
-        .collect::<Vec<_>>();
-    for bitmap in owned {
-        ctx.kernel.gdi.delete(bitmap);
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -858,21 +890,7 @@ mod tests {
             u32::MAX
         );
         assert_eq!(k.controls.get(hwnd).unwrap().toolbar.bitmaps.len(), 2);
-        let thunk = pocket_kernel::Thunk {
-            thunk_va: 0,
-            iat_va: 0,
-            dll: "coredll.dll".into(),
-            binding: pocket_pe::ImportBinding::Name("DestroyWindow".into()),
-            friendly_name: None,
-        };
-        super::discard(
-            &mut crate::CallCtx {
-                cpu: &mut cpu,
-                kernel: &mut k,
-                thunk: &thunk,
-            },
-            hwnd,
-        );
+        k.discard_toolbar(hwnd);
         assert!(k.gdi.bitmap(owned).is_none());
         assert!(k.gdi.bitmap(borrowed).is_some());
     }

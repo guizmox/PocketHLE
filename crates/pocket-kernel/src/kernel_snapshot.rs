@@ -82,6 +82,8 @@ pub struct KernelSnapshot {
     0x030d, 1 => console: crate::console::State = crate::console::State::default();
     0x030f, 1 => ce_services: crate::ce_services::Snapshot = crate::ce_services::Snapshot::default();
     0x0314, 1 => system_sounds: system_sound::SoundState = system_sound::SoundState::default();
+    0x0316, 1 => com_errors: crate::com_error::State = crate::com_error::State::default();
+    0x0315, 1 => property_sheets: crate::property_sheets::State = crate::property_sheets::State::default();
     0x0313, 1 => dialog_units: std::collections::BTreeMap<u32, [i32; 2]> = std::collections::BTreeMap::new();
     0x0312, 1 => shell_registration: crate::windowing::ShellRegistration = crate::windowing::ShellRegistration::default();
     0x0311, 1 => ce_version: Option<(u32, u32, u32)> = None;
@@ -211,6 +213,7 @@ pub struct KernelSnapshot {
     0x0846, 1 => list_states: HashMap<u32, Vec<u32>> = HashMap::new();
     0x0844, 1 => control_panel: Option<crate::device_settings::ControlPanel> = None;
     0x0843, 1 => shell_layouts: crate::shell_menu::Layouts = crate::shell_menu::Layouts::default();
+    0x0849, 1 => bar_extensions: controls::bars::Extensions = controls::bars::Extensions::default();
     // Devices and notifications.
     0x0901, 1 => serial: serial::SerialSnapshot;
     0x0902, 1 => pocketpc_processor: Option<processor_info::PocketPcProcessor>;
@@ -289,6 +292,13 @@ impl KernelState {
             (ram.total_pages, ram.store_pages)
         });
         self.shell_registration.validate(&self.window_classes)?;
+        if self.controls.window_handles().any(|h| {
+            self.controls
+                .get(h)
+                .is_some_and(|c| !c.toolbar.valid_help())
+        }) {
+            return Err("invalid checkpoint toolbar help text".into());
+        }
         validate_dialog_units(&self.window_aux.dialog_units, |hwnd| {
             self.window_rects.contains_key(&hwnd) || self.controls.panel(hwnd).is_some()
         })?;
@@ -381,6 +391,7 @@ impl KernelState {
             internet: self.internet.capture_checkpoint()?,
             timed_send: self.timed_send.clone(),
             native_com: self.com.native.clone(),
+            com_errors: self.com.errors.clone(),
             com_streams: self.com.streams.clone(),
             com_bindings: self.com.bindings.clone(),
             automation: self.com.automation.capture(&self.heap.capture_snapshot())?,
@@ -484,14 +495,16 @@ impl KernelState {
             accelerator_frames: self.accelerator_frames.clone(),
             shell_status: self.shell_status,
             status_bar: self.status_bar.clone(),
-            controls: self.controls.clone(),
+            controls: self.controls.snapshot_copy(),
             list_states,
             list_callbacks,
             system_sounds: self.system_sounds.clone(),
             window_aux: self.window_aux.snapshot(),
+            property_sheets: self.property_sheets.clone(),
             carets: self.window_aux.carets.snapshot(),
             classic_windows: self.window_aux.classic.clone(),
             native_bars: self.controls.snapshot_bars(),
+            bar_extensions: controls::bars::Extensions::capture(&self.controls, &self.gdi),
             shell_layouts: self.gdi.shell_menus.snapshot_layouts(),
             common_controls: self.controls.snapshot_common(),
             common_frames: self.controls.common_frames.clone(),
@@ -721,24 +734,20 @@ impl KernelSnapshot {
         };
         self.carets
             .validate(owner, |t| self.schedule.contains_thread(t))?;
+        self.property_sheets.validate(
+            &self.heap,
+            |h| owner(h).is_some(),
+            |t| self.schedule.contains_thread(t),
+        )?;
         let c = &self.classic_windows;
         let mut backing_dcs = std::collections::HashSet::new();
         let mut backing_bitmaps = std::collections::HashSet::new();
-        for (&hwnd, &dc) in &c.window_dcs {
+        for (&hwnd, &dc) in c.window_dcs.iter().chain(self.window_dcs.iter()) {
             let bitmap = self
                 .gdi
                 .window_backing_bitmap(dc)
                 .ok_or("invalid checkpoint window DC")?;
-            if owner(hwnd).is_none()
-                || self.window_dcs.values().any(|d| *d == dc)
-                || !backing_dcs.insert(dc)
-                || !backing_bitmaps.insert(bitmap)
-                || self
-                    .window_dcs
-                    .values()
-                    .filter_map(|d| self.gdi.window_backing_bitmap(*d))
-                    .any(|b| b == bitmap)
-            {
+            if owner(hwnd).is_none() || !backing_dcs.insert(dc) || !backing_bitmaps.insert(bitmap) {
                 return Err("checkpoint window backing has multiple owners".into());
             }
         }
@@ -753,6 +762,7 @@ impl KernelSnapshot {
             })
             || c.z_order.len() > 4096
             || c.window_dcs.len() > 4096
+            || self.window_dcs.len() > 4096
             || c.restored.len() > 4096
             || c.z_order
                 .iter()
@@ -772,6 +782,8 @@ impl KernelSnapshot {
             return Err("invalid checkpoint classic-window owner or state".into());
         }
         self.controls.validate_bars(&self.native_bars)?;
+        self.bar_extensions
+            .validate(&self.controls, &self.shell_toolbars)?;
         self.gdi.validate_shell_layouts(&self.shell_layouts)?;
         self.controls.validate_updown(&self.updown)?;
         self.system_sounds
@@ -856,6 +868,21 @@ impl KernelSnapshot {
         }
 
         self.timed_send.validate(&self.schedule)?;
+        self.com_errors.validate(
+            &self.heap,
+            |t| self.schedule.contains_thread(t),
+            |p| {
+                self.com_streams.objects.contains_key(&p)
+                    || self.com_streams.backings.values().any(|b| b.handle == p)
+                    || self.com_bindings.objects.contains_key(&p)
+                    || self.native_com.scopes.contains_key(&p)
+                    || self.native_com.scopes.values().any(|s| s.temporary == p)
+                    || self.window_aux.owns(p)
+                    || self.clipboard.client.owns(p)
+                    || control_buffers.contains(&p)
+                    || creation_buffers.contains(&p)
+            },
+        )?;
         self.com_streams.validate(&self.heap)?;
         self.com_bindings.validate(&self.heap)?;
         self.native_com.validate(
@@ -875,15 +902,17 @@ impl KernelSnapshot {
             &self.com_streams,
             &self.com_bindings,
             |p| {
-                self.window_aux.owns(p)
+                self.com_errors.owns(p)
+                    || self.window_aux.owns(p)
                     || self.clipboard.client.owns(p)
                     || control_buffers.contains(&p)
                     || creation_buffers.contains(&p)
             },
         )?;
         self.automation.validate(&self.heap, |p| {
-            (self.com_streams.objects.contains_key(&p)
-                || self.com_streams.backings.values().any(|b| b.handle == p))
+            self.com_errors.owns(p)
+                || (self.com_streams.objects.contains_key(&p)
+                    || self.com_streams.backings.values().any(|b| b.handle == p))
                 || self.com_bindings.objects.contains_key(&p)
                 || self.native_com.scopes.contains_key(&p)
                 || self.native_com.scopes.values().any(|s| s.temporary == p)
@@ -1011,6 +1040,7 @@ impl KernelSnapshot {
         self.internet.restore(&mut state.internet)?;
         state.registry.restore_process_snapshot(self.registry);
         state.com.native = self.native_com;
+        state.com.errors = self.com_errors;
         state.com.streams = self.com_streams;
         state.com.bindings = self.com_bindings;
         state.com.automation = self.automation.restore()?;
@@ -1117,6 +1147,9 @@ impl KernelSnapshot {
         state.next_module_handle = self.next_module_handle;
         state.modules = self.modules;
         state.image_metadata = self.image_metadata;
+        state
+            .object_handles
+            .set_process_version(state.image_metadata.process_version)?;
         state.next_module_base = self.next_module_base;
         state.free_module_bases = self.free_module_bases;
         state.fb_mapped = self.fb_mapped;
@@ -1178,8 +1211,11 @@ impl KernelSnapshot {
         state.shell_status = self.shell_status;
         state.status_bar = self.status_bar;
         state.controls = self.controls;
+        state.refresh_double_click_time();
         state.controls.doc_lists = self.document_lists;
         state.controls.restore_bars(self.native_bars);
+        self.bar_extensions
+            .restore(&mut state.controls, &mut state.gdi);
         state.gdi.shell_menus.restore_layouts(self.shell_layouts);
         state.controls.restore_common(self.common_controls);
         for (hwnd, states) in self.list_states {
@@ -1193,6 +1229,7 @@ impl KernelSnapshot {
         state.controls.updown_frames = self.updown_frames;
         state.clipboard = self.clipboard.client;
         state.window_aux = self.window_aux;
+        state.property_sheets = self.property_sheets;
         state.window_aux.dialog_units = self.dialog_units;
         state.window_aux.carets = self.carets;
         for c in state.window_aux.carets.threads.values_mut() {

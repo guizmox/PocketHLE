@@ -113,6 +113,14 @@ fn resolve(ctx: &mut CallCtx<'_>, source: &[u16]) -> Result<(Vec<u16>, bool), u3
     }
     let text = String::from_utf16(source).map_err(|_| E_INVALIDARG)?;
     let (module, id) = parse_locator(&text)?;
+    let units = resource_string(ctx, module, id)?;
+    log::debug!("SHLoadIndirectString({text:?}) -> {} chars", units.len());
+    Ok((units, true))
+}
+
+/// Resolve resource text through the image's VFS without loading executable
+/// imports or retaining native module/host file ownership.
+fn resource_string(ctx: &mut CallCtx<'_>, module: &str, id: u32) -> Result<Vec<u16>, u32> {
     // Original CE6 Explorer resolves registry display names while opening
     // Start. Read the named file's resources only: loading its native import
     // graph/DllMain here would re-enter shell initialization, and a global
@@ -129,8 +137,34 @@ fn resolve(ctx: &mut CallCtx<'_>, source: &[u16]) -> Result<(Vec<u16>, bool), u3
             .map_err(|_| E_FAIL)?
             .ok_or(E_FAIL)?;
     let units = block_string(block, id)?;
-    log::debug!("SHLoadIndirectString({text:?}) -> {} chars", units.len());
-    Ok((units, true))
+    Ok(units)
+}
+/// CE REG_MUI_SZ stores `module,#resourceID`; ordinary registry queries expose
+/// its localized text as REG_SZ. The raw stored locator remains unchanged.
+pub(crate) fn registry_string(ctx: &mut CallCtx<'_>, bytes: &[u8]) -> Result<Vec<u8>, u32> {
+    if bytes.len() > 65536 || !bytes.len().is_multiple_of(2) {
+        return Err(13);
+    }
+    let words: Vec<_> = bytes
+        .chunks_exact(2)
+        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+        .collect();
+    let end = words.iter().position(|&w| w == 0).ok_or(13u32)?;
+    let text = String::from_utf16(&words[..end]).map_err(|_| 13u32)?;
+    let units = if let Some((module, id)) = text.rsplit_once(",#") {
+        let id: u32 = id.parse().map_err(|_| 13u32)?;
+        if module.is_empty() || id > 65535 {
+            return Err(13);
+        }
+        resource_string(ctx, module, id).map_err(|_| 1814u32)?
+    } else {
+        words[..end].to_vec()
+    };
+    Ok(units
+        .into_iter()
+        .chain(Some(0))
+        .flat_map(u16::to_le_bytes)
+        .collect())
 }
 
 fn load(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -271,6 +305,71 @@ mod tests {
         bytes
     }
 
+    #[test]
+    fn mui_registry_queries_resolve_with_size_negotiation_without_mutating_the_store() {
+        use pocket_kernel::registry::RegistryValue;
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let windows = dir.path().join("Windows");
+        std::fs::create_dir(&windows).unwrap();
+        std::fs::write(
+            windows.join("Names.DLL"),
+            resource_file(35, "Localized name"),
+        )
+        .unwrap();
+        kernel.vfs.mount("\\", dir.path());
+        kernel.module_search_dirs.push(windows);
+        kernel.registry.create_key("HKCU\\Names");
+        let raw: Vec<_> = "Names.DLL,#35"
+            .encode_utf16()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        kernel.registry.set_value(
+            "HKCU\\Names",
+            "DisplayName",
+            RegistryValue::Raw {
+                kind: 21,
+                bytes: raw.clone(),
+            },
+        );
+        let key = kernel.registry.open("HKCU\\Names").unwrap();
+        put(&mut cpu, 0x1000, "DisplayName");
+        cpu.write_mem(0x1400, &2u32.to_le_bytes()).unwrap();
+        cpu.write_mem(0x2000, &[0xcc; 64]).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "RegQueryValueExW",
+                &[key, 0x1000, 0, 0x1404, 0x2000, 0x1400]
+            ),
+            DispatchOutcome::ReturnedR0(234)
+        );
+        assert_eq!(cpu.read_u32_le(0x1404).unwrap(), 1);
+        assert_eq!(cpu.read_u32_le(0x1400).unwrap(), 30);
+        assert_eq!(cpu.read_mem(0x2000, 64).unwrap(), vec![0xcc; 64]);
+        cpu.write_mem(0x1400, &64u32.to_le_bytes()).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "RegQueryValueExW",
+                &[key, 0x1000, 0, 0x1404, 0x2000, 0x1400]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(get(&mut cpu, 0x2000), "Localized name");
+        assert_eq!(cpu.read_mem(0x201e, 2).unwrap(), [0xcc, 0xcc]);
+        assert!(
+            matches!(kernel.registry.value("HKCU\\Names","DisplayName"),Some(RegistryValue::Raw {kind:21,bytes}) if bytes==raw)
+        );
+        assert!(kernel.modules.is_empty());
+    }
     #[test]
     fn shell_literal_aliases_copy_unicode_and_preserve_buffer_bounds() {
         let (mut cpu, mut kernel, mut dispatcher) = setup();

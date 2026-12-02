@@ -11,6 +11,9 @@ use pocket_kernel::{
 use pocket_pe::typelib::{Function, Library, TypeDesc};
 use std::sync::Arc;
 
+#[path = "ole_invoke.rs"]
+mod invoke;
+
 const INVALID: u32 = 0x8007_0057;
 const POINTER: u32 = 0x8000_4003;
 const NO_MEMORY: u32 = 0x8007_000e;
@@ -44,7 +47,7 @@ const INFO_METHODS: [&str; 22] = [
     "type_info_ref",
     "type_info_ref_flags",
     "type_info_ids",
-    "automation_notimpl",
+    "automation_invoke",
     "type_info_documentation",
     "automation_notimpl",
     "type_info_ref_info",
@@ -64,9 +67,18 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
         d.register_handler(dll, "LoadRegTypeLib", load_registered);
         d.register_handler(dll, "RegisterTypeLib", register_library);
         d.register_handler(dll, "DispGetIDsOfNames", disp_ids);
+        d.register_handler(dll, "DispInvoke", invoke::invoke);
     }
     for name in LIB_METHODS.into_iter().chain(INFO_METHODS) {
-        d.register_handler("ole32.dll", name, dispatch);
+        d.register_handler(
+            "ole32.dll",
+            name,
+            if name == "automation_invoke" {
+                invoke::invoke
+            } else {
+                dispatch
+            },
+        );
     }
 }
 fn ret(value: u32) -> Result<DispatchOutcome, KernelError> {
@@ -493,22 +505,17 @@ fn finish_descriptor(
     ret(0)
 }
 
-fn info_function(
+fn find_function(
     lib: &Library,
     index: usize,
-    id: Option<i32>,
-    name: Option<&str>,
+    accept: &impl Fn(&Function) -> bool,
     depth: usize,
 ) -> Option<Function> {
     if depth > 32 {
         return None;
     }
     let info = lib.types.get(index)?;
-    if let Some(function) = info
-        .functions
-        .iter()
-        .find(|f| id == Some(f.id) || name.is_some_and(|name| f.name.eq_ignore_ascii_case(name)))
-    {
+    if let Some(function) = info.functions.iter().find(|f| accept(f)) {
         return Some(function.clone());
     }
     for (reference, _) in &info.implementations {
@@ -517,12 +524,26 @@ fn info_function(
             .iter()
             .position(|offset| offset == reference)
         {
-            if let Some(found) = info_function(lib, parent, id, name, depth + 1) {
+            if let Some(found) = find_function(lib, parent, accept, depth + 1) {
                 return Some(found);
             }
         }
     }
     None
+}
+fn info_function(
+    lib: &Library,
+    index: usize,
+    id: Option<i32>,
+    name: Option<&str>,
+    depth: usize,
+) -> Option<Function> {
+    find_function(
+        lib,
+        index,
+        &|f| id == Some(f.id) || name.is_some_and(|n| f.name.eq_ignore_ascii_case(n)),
+        depth,
+    )
 }
 fn ids(
     ctx: &mut CallCtx<'_>,
@@ -967,7 +988,7 @@ mod tests {
     use pocket_cpu::{stub::StubCpu, Cpu};
     use pocket_pe::typelib::{Parameter, TypeInfo};
 
-    fn fixture() -> Arc<Library> {
+    pub(super) fn fixture() -> Arc<Library> {
         Arc::new(Library {
             guid: [0x11; 16],
             lcid: 0,

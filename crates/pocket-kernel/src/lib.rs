@@ -49,6 +49,7 @@ pub mod classic_sip;
 pub mod clipboard;
 pub mod colors;
 pub mod com;
+pub mod com_error;
 pub mod console;
 pub mod controls;
 pub mod crypto;
@@ -60,10 +61,12 @@ pub mod dll_lifecycle;
 pub mod file_mapping;
 pub mod font;
 pub mod framebuffer;
+pub mod property_sheets;
 pub mod system_sound;
 pub mod timed_send;
 pub mod window_aux;
 mod window_bars;
+mod window_cleanup;
 mod window_compositor;
 pub mod windowing;
 
@@ -1594,6 +1597,7 @@ pub struct KernelState {
     pub controls: controls::Controls,
     pub clipboard: clipboard::Clipboard,
     pub window_aux: window_aux::WindowAux,
+    pub property_sheets: property_sheets::State,
     /// The modal message box currently on screen, if any.
     ///
     /// `MessageBoxW` does not return until the user has answered, so the
@@ -1835,12 +1839,22 @@ pub struct MainThreadState {
 }
 
 impl KernelState {
+    /// Host presentation/checkpoint work is not guest CPU time. Otherwise a
+    /// worker resumed on an API thunk can lose every turn before dispatching it.
+    fn exclude_frontend_time(&mut self, started: std::time::Instant) {
+        if self.worker_preempt_after_ms != 0 {
+            let elapsed = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+            self.worker_preempt_after_ms = self.worker_preempt_after_ms.saturating_add(elapsed);
+        }
+    }
+
     /// Discard input and repeats when this process loses or regains focus.
     pub fn reset_foreground_input(&mut self) {
         // Presentation-owned presses must not become a completed caption/Close
         // click when foreground ownership or a snapshot resets held inputs.
         self.window_aux.classic.pressed = None;
         self.window_aux.classic.drag = None;
+        self.controls.cancel_capture();
         self.gdi.shell_menus.close_capture = None;
         self.async_keys
             .sync(&self.pending_input, self.gapi_action_key != gapi::VK_RETURN);
@@ -2114,6 +2128,8 @@ impl KernelState {
             || self.com.owns(pointer)
             || self.clipboard.owns(pointer)
             || self.window_aux.owns(pointer)
+            || self.property_sheets.pages.contains_key(&pointer)
+            || self.property_sheets.sheets.contains_key(&pointer)
             || self.controls.owns_updown_scratch(pointer)
             || self.controls.owns_common_scratch(pointer)
     }
@@ -2154,20 +2170,21 @@ impl KernelState {
         // An interrupted guest enumeration owns its scratch buffer. Retire it
         // with its thread even if other threads keep the process alive.
         let main_finished = self.main_thread.exit_code.is_some();
-        let threads = &self.threads;
-        let finished = |thread: usize| {
-            if thread == 0 {
-                main_finished
-            } else {
-                threads.get(thread - 1).is_some_and(|t| t.finished)
-            }
-        };
+        let finished_threads: std::collections::HashSet<_> = self
+            .threads
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| t.finished.then_some(i + 1))
+            .chain(main_finished.then_some(0))
+            .collect();
+        let finished = |thread: usize| finished_threads.contains(&thread);
         self.object_handles
             .with_clipboard(|clipboard, pid| clipboard.reap_threads(pid, finished))?;
         // Only a newly terminated thread can own abandoned callbacks. Avoid
         // scanning export tables on ordinary CPU slices or allocator calls.
         if (main_finished && self.main_thread.stack_region.is_some())
-            || threads
+            || self
+                .threads
                 .iter()
                 .any(|t| t.finished && t.stack_region.is_some())
         {
@@ -2186,15 +2203,7 @@ impl KernelState {
         self.wait_deadlines.retain(|key, _| !finished(key.0));
 
         self.window_aux.retire_threads(&mut self.heap, finished);
-        let dead: Vec<_> = self
-            .window_threads
-            .keys()
-            .copied()
-            .filter(|h| finished(self.window_threads.get(h).copied().unwrap_or(0)))
-            .collect();
-        for h in dead {
-            self.window_aux.classic.discard(h, &mut self.gdi);
-        }
+        self.reclaim_finished_windows(finished)?;
         self.controls
             .retire_common_frames(&mut self.heap, |f| !finished(f.thread));
         self.controls
@@ -2312,6 +2321,9 @@ impl KernelState {
         // Registry values belong to the device; handles and overrides stay local.
         self.registry.store = context.registry_store;
         self.object_handles = context.table;
+        self.object_handles
+            .set_process_version(self.image_metadata.process_version)
+            .map_err(KernelError::Dispatch)?;
         self.events = context.events;
         self.semaphores = context.semaphores;
         self.mutexes = context.mutexes;
@@ -5321,7 +5333,7 @@ impl Process {
         for section in &mut image.sections {
             section.data = Vec::new();
         }
-        Ok(Process {
+        let process = Process {
             image,
             executable_fingerprint: None,
             thunks,
@@ -5463,6 +5475,7 @@ impl Process {
                 status_bar: None,
                 clipboard: clipboard::Clipboard::default(),
                 window_aux: window_aux::WindowAux::default(),
+                property_sheets: property_sheets::State::default(),
                 controls: Default::default(),
                 modal: None,
                 shell_keyboard: shell_keyboard::ShellKeyboard::default(),
@@ -5537,7 +5550,13 @@ impl Process {
                 next_menu_handle: 0xDEAD_2000,
                 sub_menus: HashMap::new(),
             },
-        })
+        };
+        process
+            .state
+            .object_handles
+            .set_process_version(process.state.image_metadata.process_version)
+            .map_err(KernelError::Dispatch)?;
+        Ok(process)
     }
 
     /// Look up the thunk by its hook address.
@@ -5899,6 +5918,7 @@ pub fn resume_main_loop(
             if last_frontend_poll.is_none_or(|t| now.duration_since(t) >= FRONTEND_POLL_INTERVAL) {
                 last_frontend_poll = Some(now);
                 if let Some(hook) = frame_hook.as_deref_mut() {
+                    let frontend_started = Instant::now();
                     if hook.on_frame(&mut process.state) == FrameAction::Stop {
                         return Ok(());
                     }
@@ -5908,6 +5928,7 @@ pub fn resume_main_loop(
                             .then(|| process_gate.lock().unwrap_or_else(|e| e.into_inner()));
                         hook.on_checkpoint(cpu, process, ResumePoint { main_entry, pc });
                     }
+                    process.state.exclude_frontend_time(frontend_started);
                 }
             }
             if process.state.should_stop {
@@ -6456,6 +6477,7 @@ pub fn resume_main_loop(
                     }
                     FrameAction::Continue | FrameAction::ContinueInBackground => {}
                 }
+                process.state.exclude_frontend_time(now);
             }
         }
         if process.state.should_stop {

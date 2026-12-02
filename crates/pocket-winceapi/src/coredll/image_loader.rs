@@ -1,15 +1,30 @@
 //! Passive images and forwarded exports use the ordinary loader transaction.
 use super::*;
 pub(super) fn process_version(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let pid = ctx.arg_u32(0)?;
-    if pid != 0 && pid != ctx.kernel.object_handles.process_id() {
+    let id = ctx.arg_u32(0)?;
+    // CE6 accepts HMODULE as well as a process identifier (GetDllVersion).
+    let version = if id == 0
+        || id == PROCESS_INSTANCE_HANDLE
+        || id == ctx.kernel.image_base
+        || id == ctx.kernel.object_handles.process_id()
+    {
+        Some(ctx.kernel.image_metadata.process_version)
+    } else if let Some(version) = ctx.kernel.image_metadata.versions.get(&id) {
+        Some(*version)
+    } else {
+        ctx.kernel
+            .object_handles
+            .process_version(id)
+            .map_err(|_| KernelError::SharedState("process domain poisoned"))?
+    };
+    if let Some(version) = version {
+        Ok(DispatchOutcome::ReturnedR0(version))
+    } else {
         set_thread_error(ctx, 87);
-        return Ok(DispatchOutcome::ReturnedR0(0));
+        Ok(DispatchOutcome::ReturnedR0(0))
     }
-    Ok(DispatchOutcome::ReturnedR0(
-        ctx.kernel.image_metadata.process_version,
-    ))
 }
+
 pub(super) fn load_library_datafile(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let ptr = ctx.arg_u32(0)?;
     let name = String::from_utf16_lossy(&read_wstr(ctx, ptr, 260)?);

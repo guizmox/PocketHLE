@@ -47,10 +47,10 @@ fn invalid() -> String {
 impl GraphSnapshot {
     fn validate(&self) -> Result<(), String> {
         if self.window_properties.len() != 46
-            || self.objects.len() > 16
+            || self.objects.len() > enumeration::MAX_OBJECTS
             || !(-10000..=0).contains(&self.volume)
             || self.objects.iter().any(|(kind, (object, table))| {
-                !KINDS.iter().any(|(known, _, _)| *known == kind) || *object == 0 || *table == 0
+                !enumeration::saved_kind(kind, *object) || *object == 0 || *table == 0
             })
         {
             return Err(invalid());

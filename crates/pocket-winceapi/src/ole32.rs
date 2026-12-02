@@ -114,15 +114,20 @@ fn co_create_instance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     let outer = ctx.arg_u32(1)?;
     let iid = ctx.arg_u32(3)?;
     let out = ctx.arg_u32(4)?;
-    if outer != 0 || clsid == 0 || iid == 0 || out == 0 {
+    if clsid == 0 || iid == 0 || out == 0 {
         if out != 0 {
             ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
         }
         return Ok(DispatchOutcome::ReturnedR0(0x8000_4002));
     }
+    if outer != 0 {
+        return Ok(crate::native_com::activate(ctx, true)?
+            .unwrap_or(DispatchOutcome::ReturnedR0(0x80040110)));
+    }
     let clsid_bytes = ctx.cpu.read_mem(clsid, 16)?;
     let iid_bytes = ctx.cpu.read_mem(iid, 16)?;
-    if clsid_bytes == crate::directshow::CLASS {
+    log::debug!("CoCreateInstance class={clsid_bytes:02x?} interface={iid_bytes:02x?}");
+    if crate::directshow::is_class(&clsid_bytes) {
         return crate::directshow::create(ctx, &iid_bytes, out);
     }
     if let Some(outcome) = crate::msxml::try_co_create(ctx, &clsid_bytes, &iid_bytes, out)? {

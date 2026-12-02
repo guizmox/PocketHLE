@@ -123,10 +123,14 @@ fn status(ctx: &mut CallCtx<'_>, state: &FileDialog, text: &str) {
 fn begin(ctx: &mut CallCtx<'_>, save: bool) -> Result<Option<FileDialog>, KernelError> {
     ctx.kernel.controls.common_dialog_error = 0;
     let ofn = ctx.arg_u32(0)?;
-    let Ok(raw) = ctx.cpu.read_mem(ofn, 76) else {
-        ctx.kernel.controls.common_dialog_error = 1;
-        set_thread_error(ctx, 87);
-        return Ok(None);
+    let raw = match ctx.cpu.read_mem(ofn, 76) {
+        Ok(raw) => raw,
+        Err(error @ pocket_cpu::CpuError::ImageOutOfMemory { .. }) => return Err(error.into()),
+        Err(_) => {
+            ctx.kernel.controls.common_dialog_error = 1;
+            set_thread_error(ctx, 87);
+            return Ok(None);
+        }
     };
     let word = |o| u32::from_le_bytes(raw[o..o + 4].try_into().unwrap());
     if !matches!(word(0), 76 | 88) || word(28) == 0 || word(32) == 0 || word(32) > 32768 {
@@ -1366,5 +1370,74 @@ mod regression_tests {
         assert_eq!(k.controls.common_dialog_error, 0);
         assert_eq!(std::fs::read(root.join("Existing.SC2")).unwrap(), b"city");
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod image_memory_tests {
+    use super::*;
+    use crate::bluetooth::tests::setup;
+    use pocket_cpu::{image_pages::ImagePageBudget, Cpu, CpuError};
+    struct NoRam;
+    impl ImagePageBudget for NoRam {
+        fn acquire(&self) -> bool {
+            false
+        }
+        fn release(&self) {
+            panic!("a cold page was never charged");
+        }
+    }
+    #[test]
+    fn common_dialog_and_shell_icons_propagate_cold_image_oom() {
+        for (api, args) in [
+            ("GetOpenFileNameW", [0x10000, 0, 0, 0, 0]),
+            ("SHGetFileInfo", [0x10000, 0, 0x2000, 692, 0x110]),
+            ("SHGetFileInfo", [0x1800, 0, 0x10000, 692, 0x110]),
+        ] {
+            let (mut cpu, mut kernel, _) = setup();
+            cpu.map_image_region(
+                0x10000,
+                4096,
+                Prot::READ | Prot::WRITE,
+                vec![0; 4096],
+                std::sync::Arc::new(NoRam),
+            )
+            .unwrap();
+            cpu.write_mem(0x1800, &[65, 0, 0, 0]).unwrap();
+            for (i, value) in args.into_iter().enumerate() {
+                if i < 4 {
+                    cpu.write_arg(i as u8, value).unwrap();
+                } else {
+                    let sp = cpu.read_reg(ArmReg::Sp).unwrap();
+                    cpu.write_mem(sp, &value.to_le_bytes()).unwrap();
+                }
+            }
+            let thunk = pocket_kernel::Thunk {
+                thunk_va: 0x70001000,
+                iat_va: 0,
+                dll: "coredll.dll".into(),
+                binding: pocket_pe::ImportBinding::Name(api.into()),
+                friendly_name: None,
+            };
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &thunk,
+            };
+            let result = if api == "GetOpenFileNameW" {
+                open(&mut ctx)
+            } else {
+                images::shell_file_info(&mut ctx)
+            };
+            assert!(
+                matches!(
+                    result,
+                    Err(KernelError::Cpu(CpuError::ImageOutOfMemory { va: 0x10000 }))
+                ),
+                "{api}: {result:?}"
+            );
+            assert!(kernel.controls.file_dialog.is_none());
+            assert!(kernel.gdi.icons.is_empty());
+        }
     }
 }

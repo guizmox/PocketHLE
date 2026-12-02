@@ -65,10 +65,15 @@ fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 fn create_bands(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let (p, id, style) = (ctx.arg_u32(1)?, ctx.arg_u32(2)?, ctx.arg_u32(3)?);
+    let image_list = ctx.arg_u32(4)?;
+    if image_list != 0 && !ctx.kernel.gdi.image_lists.contains_key(&image_list) {
+        return fail(ctx, 6);
+    }
     let h = child(ctx, p, ControlClass::Rebar, id, 0)?;
     if let Some(c) = ctx.kernel.controls.get_mut(h) {
         c.style |= style;
         c.rebar.command_bands = true;
+        c.rebar.image_list = image_list;
     }
     ret(h)
 }
@@ -135,10 +140,6 @@ fn band(
         set_thread_error(ctx, 50);
         return Ok(None);
     }
-    if mask & 8 != 0 && b.info[7] != u32::MAX {
-        set_thread_error(ctx, 50);
-        return Ok(None);
-    }
     if mask & 4 != 0 {
         let Some(text) = common_controls::text(ctx, b.info[5], wide)? else {
             return Ok(None);
@@ -202,6 +203,12 @@ pub(super) fn layout(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<bool, KernelErr
         return Ok(false);
     }
     let (width, old, parent, id) = (c.w.max(1), c.h, c.parent, c.id);
+    let image_width = ctx
+        .kernel
+        .gdi
+        .image_lists
+        .get(&c.rebar.image_list)
+        .map_or(0, |l| l.width.min(4096) as i32);
     let mut planned = c.rebar.bands.clone();
     let (mut x, mut y, mut row) = (0i32, 0i32, 0i32);
     for b in &mut planned {
@@ -214,7 +221,12 @@ pub(super) fn layout(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<bool, KernelErr
             continue;
         }
         let preferred = ctx.kernel.controls.get(b.info[8]).map_or(0, |c| {
-            if c.class == ControlClass::Toolbar {
+            if c.class == ControlClass::Toolbar && c.toolbar.native_paint {
+                ctx.kernel
+                    .gdi
+                    .shell_menus
+                    .preferred_width(b.info[8], &ctx.kernel.menu_items)
+            } else if c.class == ControlClass::Toolbar {
                 c.toolbar
                     .buttons
                     .iter()
@@ -233,8 +245,8 @@ pub(super) fn layout(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<bool, KernelErr
         });
         let w = (b.info[11].min(4096) as i32)
             .max(b.info[9].min(4096) as i32)
-            .max(preferred.saturating_add(b.header_width()))
-            .max(b.header_width())
+            .max(preferred.saturating_add(b.header_width(image_width)))
+            .max(b.header_width(image_width))
             .max(1)
             .min(width);
         let h =
@@ -283,7 +295,7 @@ pub(super) fn layout(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<bool, KernelErr
         if let Some(c) = ctx.kernel.controls.get_mut(h) {
             c.parent = hwnd;
             let header = b
-                .header_width()
+                .header_width(image_width)
                 .min(b.rect[2].saturating_sub(b.rect[0]))
                 .max(0);
             c.x = b.rect[0].saturating_add(header);
@@ -405,15 +417,28 @@ fn height(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     ret(ctx.kernel.controls.get(h).map_or(0, |c| c.h.max(0) as u32))
 }
 fn get_item(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let (h, id) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?);
-    ret(ctx
+    let (h, index) = (ctx.arg_u32(0)?, ctx.arg_u32(1)? as usize);
+    // CE returns TB_GETBUTTON(index).dwData only when it names a live HWND.
+    // Control IDs and menu handles are not interchangeable with that index.
+    let child = ctx
         .kernel
         .controls
-        .children_of(h)
-        .into_iter()
-        .find(|h| ctx.kernel.controls.get(*h).is_some_and(|c| c.id == id))
-        .unwrap_or(0))
+        .get(h)
+        .filter(|c| c.class == ControlClass::Toolbar)
+        .and_then(|c| c.toolbar.buttons.get(index))
+        .map_or(0, |button| button[3]);
+    ret(
+        if child != 0
+            && (ctx.kernel.controls.get(child).is_some()
+                || ctx.kernel.window_classes.contains_key(&child))
+        {
+            child
+        } else {
+            0
+        },
+    )
 }
+
 fn attach(ctx: &mut CallCtx<'_>, h: u32, menu: u32) -> Result<DispatchOutcome, KernelError> {
     let Some(c) = ctx
         .kernel
@@ -537,19 +562,15 @@ fn draw_menu(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     ret(1)
 }
 fn add_bitmap(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    // CE6's original implementation ignores these two reserved trailing
+    // fields. Stock applications pass legacy dimensions there (16 or 18);
+    // rejecting them aborts otherwise valid toolbar initialization.
     let args = [
         ctx.arg_u32(0)?,
         ctx.arg_u32(1)?,
         ctx.arg_u32(2)?,
         ctx.arg_u32(3)?,
-        ctx.arg_u32(4)?,
-        ctx.arg_u32(5)?,
     ];
-    // These are reserved in the CE ABI, not bitmap dimensions.
-    if args[4] != 0 || args[5] != 0 {
-        set_thread_error(ctx, 87);
-        return ret(u32::MAX);
-    }
     ret(toolbar::add_bitmap(
         ctx, args[0], args[1], args[2], args[3],
     )?)

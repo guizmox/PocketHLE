@@ -13,6 +13,11 @@ imported this way.
 3. Choose **Windows CE desktop** to launch `Windows/explorer.exe`, or
    **Choose another executable**. The list can be filtered by filename or folder.
 
+The first successful Windows CE import shows a one-time introduction on Desktop
+and Android, covering the expected ZIP contents, profile and launch target, and
+private device storage. It uses the existing first-import assistant without
+changing emulation settings.
+
 The entry appears in **Windows CE**, beside the Gizmondo and Pocket PC library
 categories. Its menu reuses **Rename**, **Settings**, **Add/Replace Data**,
 **Switch Launch Executable** and **Remove**. No separate profile file or device
@@ -95,12 +100,46 @@ outlive their launcher. `--app-args` passes a command line to the initial applic
 Use a different `--ce-data` directory for each image. Direct CE launches reject
 `--rom-dir` and `--module-path` overrides; guest paths come from the selected image.
 
+## Connectivity and current limits
+
+Supported WinINet HTTP requests use WinHTTP on Windows or the Java HTTP provider
+on Android. This is application-level access to the host connection, not an
+emulated network adapter, modem or general TCP/UDP stack. The legacy Winsock
+host database supplies local names; it does not provide external DNS or IPv4
+sockets. Linux has no built-in WinINet or Bluetooth host provider.
+
+Bluetooth Classic/RFCOMM uses the same Windows and Android providers as the other
+device profiles, subject to the host hardware permission setting. This does not
+guarantee every original CE applet or radio feature. Native property sheets and
+connection-wizard pages use the shared dialog implementation. A panel opening is
+not evidence of a working radio: no remote peer or successful transfer is
+fabricated when the provider is unavailable.
+
+Native folder views, localized desktop names, command bands and RichEdit drawing
+use the shared USER/GDI backend. WordPad can edit, save and reopen files in the
+private overlay. The original media player uses the shared DirectShow decoder
+for audio/video playback, seeking and transport. Media decoding requires the
+`video-static` build feature and a supported format. Required native media
+classes are registered privately when their original DLL is present. Browser
+startup and its menus work; native HTML navigation is not working on the tested
+CE6 image path.
+The tested folder-view path in the supplied SHDOCVW build returns E_FAIL inside
+the original DLL, before an imported API call. Opening Explorer or an application window does not establish
+compatibility with every feature of that image. The HLE control panel supplies
+the applets listed in [console and control panel](WINCE-METADATA-AND-STORES.md#console-and-control-panel); its System page uses
+the selected CE version.
+
 ## Implementation references
 
 Image metadata and parsed font faces are shared within the session. Each process
 retains its own CPU, windows and GDI objects. Desktop, Android and CLI reuse the
 same image adapter, desktop composition, input ownership and child-job cleanup.
-Derived frame caches end with their process and are rebuilt after restoration.
+Derived frame caches end with their process and are rebuilt after restoration. Host
+presentation and checkpoint work are excluded from guest CPU quanta, so a slow
+compositor cannot repeatedly preempt a thread before its pending API executes.
+Each resumed thread also gets one API dispatch before it can be preempted
+again; host dispatch overhead cannot cause a retry loop without guest progress.
+Guest timers still use elapsed time.
 See [metadata and stores](WINCE-METADATA-AND-STORES.md),
 [device services](WINCE-SERVICES.md) and
 [WinCE snapshot records](SNAPSHOT-WINCE-FORMAT.md) for the backend contracts.
@@ -129,3 +168,15 @@ and icons, and file dialogs provide navigation and filter selection.
 Image application defaults and embedded type-library registrations are seeded
 once into the private device registry. Imported values and later user changes
 win. None of these operations writes to the original filesystem image.
+
+Window metadata has one release path shared by `DestroyWindow` and GUI-thread
+termination. It retires child windows, clipboard and drag ownership, controls,
+menus, drawing callbacks and their scratch allocations. Live windows owned by
+other threads remain intact; terminating a GUI thread does not call its abandoned
+guest procedures. This lifetime rule also applies before subsequent snapshots.
+
+Native GUI continuations resume on their owning thread, preserving nested call
+order. The active system dialog or tracked menu reserves host input until it
+returns, including filtered message peeks. List views emit `NM_CLICK` for a
+single tap and `NM_DBLCLK` for a matching second tap; the device's double-tap
+timeout is shared with Control Panel. Gesture history is cleared in snapshots.

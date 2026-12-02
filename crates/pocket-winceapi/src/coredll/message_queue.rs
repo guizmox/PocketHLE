@@ -188,7 +188,9 @@ fn find_host_input(
     high: u32,
     remove: bool,
 ) -> Option<Message> {
-    if input_window_thread(ctx.kernel) != ctx.kernel.current_thread {
+    if !pending_input_is_available(ctx)
+        || input_window_thread(ctx.kernel) != ctx.kernel.current_thread
+    {
         return None;
     }
     let accepts = |kernel: &KernelState, message| matches(kernel, message, window, low, high);

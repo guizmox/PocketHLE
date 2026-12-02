@@ -45,10 +45,11 @@ a game or import.
 
 ## First-import setup
 
-The first import for each platform offers a one-time assistant for global
-defaults. A multi-game import opens it once. **Keep current settings** leaves
-those defaults unchanged. Android also previews its control layout and size;
-Big controls can reduce the space available for the game image.
+The first Gizmondo import offers global defaults. Android also previews
+Gizmondo and PocketPC control layouts and sizes on their first import. **Keep current settings** leaves defaults
+unchanged. A multi-game import opens the assistant once. Windows CE instead
+shows a brief introduction to the required filesystem, profile and private device
+storage; it does not change emulation settings. See [Windows CE images](WINDOWS-CE.md).
 
 ## Desktop focus and import launch-settings prompt
 
