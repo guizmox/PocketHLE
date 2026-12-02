@@ -15,6 +15,7 @@
 mod cab_setup;
 pub mod ce_desktop;
 pub mod ce_image;
+mod ce_image_defaults;
 mod colors_wallet;
 
 use std::path::Path;

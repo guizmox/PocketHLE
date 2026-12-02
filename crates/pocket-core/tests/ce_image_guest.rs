@@ -17,9 +17,16 @@ struct Boot {
     open_start: bool,
     start_pressed: Option<Instant>,
     start_released: bool,
+    menu_ready: bool,
+    started: Instant,
+    cascade: bool,
+    cascade_requested: bool,
 }
 impl FrameHook for Boot {
     fn on_frame(&mut self, state: &mut KernelState) -> FrameAction {
+        if self.checkpoint.is_some() {
+            return FrameAction::Stop;
+        }
         self.window |= !state.window_rects.is_empty();
         if self.open_start && state.shell_registration.taskbar.is_some() {
             match self.start_pressed {
@@ -40,6 +47,63 @@ impl FrameHook for Boot {
                 _ => {}
             }
         }
+        if self.open_start
+            && self
+                .start_pressed
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+            && (!state.pending_input.is_empty()
+                || state
+                    .gdi
+                    .shell_menus
+                    .tracking
+                    .as_ref()
+                    .is_some_and(|t| t.callback || t.drawing.paints.iter().any(|p| !p.ready)))
+        {
+            self.until = Instant::now() + Duration::from_secs(2);
+        }
+        if self.cascade
+            && !self.cascade_requested
+            && self.start_released
+            && state.pending_input.is_empty()
+            && state
+                .gdi
+                .shell_menus
+                .tracking
+                .as_ref()
+                .is_some_and(|t| !t.callback && t.drawing.paints.iter().all(|p| p.ready))
+        {
+            let layouts = state.gdi.shell_menus.popup_layouts(
+                state.framebuffer.width as i32,
+                state.framebuffer.height as i32,
+                &state.menu_items,
+            );
+            if let Some(layout) = layouts.first() {
+                if let Some((_, r)) = layout.rows.iter().find(|(row, _)| {
+                    state
+                        .menu_items
+                        .get(&layout.menu)
+                        .and_then(|v| v.get(*row))
+                        .is_some_and(|i| i.submenu != 0)
+                }) {
+                    state
+                        .pending_input
+                        .push_back(pocket_core::kernel::InputEvent::PointerMove {
+                            x: ((r[0] + r[2]) / 2) as u16,
+                            y: ((r[1] + r[3]) / 2) as u16,
+                        });
+                    self.cascade_requested = true;
+                    self.until = Instant::now() + Duration::from_secs(4);
+                }
+            }
+        }
+        self.menu_ready = self.start_released
+            && state.pending_input.is_empty()
+            && state
+                .gdi
+                .shell_menus
+                .tracking
+                .as_ref()
+                .is_some_and(|t| !t.callback && t.drawing.paints.iter().all(|p| p.ready));
         if self.checkpoint.is_some() {
             FrameAction::Stop
         } else {
@@ -47,7 +111,13 @@ impl FrameHook for Boot {
         }
     }
     fn checkpoint_requested(&mut self) -> bool {
-        Instant::now() >= self.until && self.checkpoint.is_none()
+        self.checkpoint.is_none()
+            && if self.open_start {
+                (self.menu_ready && Instant::now() >= self.until)
+                    || self.started.elapsed() > Duration::from_secs(60)
+            } else {
+                Instant::now() >= self.until
+            }
     }
     fn on_checkpoint(
         &mut self,
@@ -93,13 +163,22 @@ fn original_explorer_starts_with_a_fresh_device() -> anyhow::Result<()> {
         open_start: std::env::var_os("POCKETHLE_CE_OPEN_START").is_some(),
         start_pressed: None,
         start_released: false,
+        menu_ready: false,
+        started: Instant::now(),
+        cascade: std::env::var_os("POCKETHLE_CE_CASCADE").is_some(),
+        cascade_requested: false,
     };
     let result = emu.run_with_hook(&mut boot);
     let s = &mut emu.process_mut().unwrap().state;
-    eprintln!(
-        "exit={:?} windows={:?}",
-        s.process_exit_code, s.window_classes
-    );
+    if let Some(path) = std::env::var_os("POCKETHLE_CE_FRAME") {
+        std::fs::write(
+            path,
+            s.presentation_framebuffer()
+                .map_err(anyhow::Error::msg)?
+                .snapshot_presentation_ppm(),
+        )?;
+    }
+    result?;
     if boot.open_start {
         anyhow::ensure!(
             boot.start_released && s.pending_input.is_empty(),
@@ -110,15 +189,6 @@ fn original_explorer_starts_with_a_fresh_device() -> anyhow::Result<()> {
             "Start menu did not open"
         );
     }
-    if let Some(path) = std::env::var_os("POCKETHLE_CE_FRAME") {
-        std::fs::write(
-            path,
-            s.presentation_framebuffer()
-                .map_err(anyhow::Error::msg)?
-                .snapshot_presentation_ppm(),
-        )?;
-    }
-    result?;
     anyhow::ensure!(
         boot.window && s.process_exit_code.is_none(),
         "Original Explorer did not remain running"
@@ -127,6 +197,21 @@ fn original_explorer_starts_with_a_fresh_device() -> anyhow::Result<()> {
         s.shell_registration.desktop.is_some() && s.shell_registration.taskbar.is_some(),
         "Explorer did not register its desktop and taskbar"
     );
+    if boot.cascade {
+        anyhow::ensure!(
+            boot.cascade_requested
+                && s.gdi
+                    .shell_menus
+                    .popup_layouts(
+                        s.framebuffer.width as i32,
+                        s.framebuffer.height as i32,
+                        &s.menu_items
+                    )
+                    .len()
+                    > 1,
+            "Native Start submenu did not open"
+        );
+    }
     let bytes = boot
         .checkpoint
         .take()

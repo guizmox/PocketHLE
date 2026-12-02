@@ -112,10 +112,20 @@ the same owners on Desktop, Android and CLI, including snapshots. See
 for explicit unavailable-provider behavior; importing an image does not implement
 all Windows CE services.
 
-### Current menu rendering limit
+### Shell menus and application launch
 
-Native owner-drawn menu rows (`MF_OWNERDRAW`) retain their borrowed item data,
-but popup rendering does not yet invoke the owner's `WM_MEASUREITEM` and
-`WM_DRAWITEM` handlers. Such a popup can open with separators and selection
-highlighting while its labels remain blank. Starting Explorer and restoring its
-snapshot therefore does not establish that its complete shell UI is usable.
+Owner-drawn menus use the application's `WM_MEASUREITEM` and `WM_DRAWITEM`
+handlers, including cascading submenus. Drawing uses temporary memory DCs and
+bitmaps; the compositor overlays them without changing application pixels.
+Callbacks retain their owning guest thread and use the shared continuation and
+exception cleanup machinery. Their state is included in snapshots.
+
+Shell launching resolves CE shortcuts and registered file associations through
+the private VFS and registry. Folder requests use a registered native shell
+provider when available, otherwise the image's Explorer executable. It never
+opens a host application. Native list controls support callback-provided labels
+and icons, and file dialogs provide navigation and filter selection.
+
+Image application defaults and embedded type-library registrations are seeded
+once into the private device registry. Imported values and later user changes
+win. None of these operations writes to the original filesystem image.

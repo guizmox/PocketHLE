@@ -559,6 +559,7 @@ pub(crate) mod tests {
             com: Default::default(),
             console: Default::default(),
             device_settings: Default::default(),
+            system_sounds: Default::default(),
             control_panel: None,
             timed_send: Default::default(),
             ce_runtime: Default::default(),

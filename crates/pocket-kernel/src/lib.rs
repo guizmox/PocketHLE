@@ -104,6 +104,7 @@ pub mod shell_keyboard;
 pub mod shell_menu;
 pub mod stylus_stick;
 pub mod text;
+mod text_input;
 mod tls;
 pub mod touch_steering;
 pub mod tracker;
@@ -1042,7 +1043,7 @@ pub struct ControlNotifyFrame {
 /// in the `WM_SIZE` arm, so a title that draws immediately after
 /// `CreateWindowExW` — before it ever reaches its message pump — sees a
 /// zeroed layout and refuses to paint.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MenuItem {
     pub id: u32,
     pub kind: u32,
@@ -1315,6 +1316,7 @@ pub struct KernelState {
     pub com: com::State,
     pub console: console::State,
     pub device_settings: device_settings::Settings,
+    pub system_sounds: system_sound::SoundState,
     pub control_panel: Option<device_settings::ControlPanel>,
     pub timed_send: timed_send::State,
     pub ce_runtime: ce_runtime::State,
@@ -2108,7 +2110,8 @@ impl KernelState {
 
     /// Allocator APIs must not recycle a block whose lifetime belongs to USER.
     pub fn owns_system_block(&self, pointer: u32) -> bool {
-        self.com.owns(pointer)
+        self.gdi.resource_strings.values().any(|p| *p == pointer)
+            || self.com.owns(pointer)
             || self.clipboard.owns(pointer)
             || self.window_aux.owns(pointer)
             || self.controls.owns_updown_scratch(pointer)
@@ -2170,6 +2173,8 @@ impl KernelState {
         {
             callback_frame::retire(cpu, &mut self.heap, &mut self.dynamic_exports, finished)?;
         }
+        self.gdi.reap_popup(&self.heap, finished);
+        self.system_sounds.waits.retain(|w| !finished(w.thread));
         self.ce_runtime
             .power_calls
             .retain(|(t, _, _), _| !finished(*t));
@@ -5327,6 +5332,7 @@ impl Process {
                 com: Default::default(),
                 console: Default::default(),
                 device_settings: Default::default(),
+                system_sounds: Default::default(),
                 control_panel: None,
                 timed_send: Default::default(),
                 ce_runtime: Default::default(),

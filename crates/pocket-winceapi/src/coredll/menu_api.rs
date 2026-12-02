@@ -482,6 +482,27 @@ pub(crate) fn destroy_owned(k: &mut KernelState, handle: u32) -> bool {
         k.menus.remove(&h);
     }
     k.window_menus.retain(|_, v| !seen.contains(v));
+    k.gdi
+        .shell_menus
+        .measurements
+        .retain(|(h, _), _| !seen.contains(h));
+    if let Some(t) = k.gdi.shell_menus.tracking.as_mut() {
+        if t.drawing
+            .paints
+            .iter()
+            .any(|p| seen.contains(&p.layout.menu))
+        {
+            t.result = Some(0);
+        }
+    }
+    if k.gdi
+        .shell_menus
+        .active_popup()
+        .is_some_and(|(h, _, _)| seen.contains(&h))
+    {
+        k.gdi.shell_menus.close();
+    }
+    k.framebuffer.mark_dirty();
     existed
 }
 pub(super) fn destroy(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -500,6 +521,48 @@ pub(super) fn set_menu(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
     }
     ctx.kernel.window_menus.insert(h, m);
     ret(1)
+}
+
+pub(super) fn radio(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let (menu, first, last, check, flags) = (
+        ctx.arg_u32(0)?,
+        ctx.arg_u32(1)?,
+        ctx.arg_u32(2)?,
+        ctx.arg_u32(3)?,
+        ctx.arg_u32(4)?,
+    );
+    if flags & !0x400 != 0 || first > last || check < first || check > last {
+        return ret(0);
+    }
+    let by_position = flags & 0x400 != 0;
+    let Some((menu, selected)) = find(ctx.kernel, menu, check, by_position, 0) else {
+        return ret(0);
+    };
+    let items = ctx.kernel.menu_items.get_mut(&menu).unwrap();
+    if by_position && last as usize >= items.len() {
+        return ret(0);
+    }
+    let states = ctx.kernel.menus.entry(menu).or_default();
+    for (index, item) in items.iter_mut().enumerate() {
+        let value = if by_position { index as u32 } else { item.id };
+        if (first..=last).contains(&value) {
+            let state = states.entry(item.id).or_default();
+            *state = (*state & !8) | if index == selected { 8 } else { 0 };
+            if index == selected {
+                item.kind |= 0x200;
+            }
+        }
+    }
+    changed(ctx.kernel, menu);
+    ret(1)
+}
+
+fn changed(k: &mut KernelState, menu: u32) {
+    k.gdi
+        .shell_menus
+        .measurements
+        .retain(|(h, _), _| *h != menu);
+    k.framebuffer.mark_dirty();
 }
 
 #[cfg(test)]
@@ -555,42 +618,4 @@ mod tests {
         assert_eq!(items[2].item.kind & 0x800, 0);
         assert_eq!(items[2].item.id, 123);
     }
-}
-
-pub(super) fn radio(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let (menu, first, last, check, flags) = (
-        ctx.arg_u32(0)?,
-        ctx.arg_u32(1)?,
-        ctx.arg_u32(2)?,
-        ctx.arg_u32(3)?,
-        ctx.arg_u32(4)?,
-    );
-    if flags & !0x400 != 0 || first > last || check < first || check > last {
-        return ret(0);
-    }
-    let by_position = flags & 0x400 != 0;
-    let Some((menu, selected)) = find(ctx.kernel, menu, check, by_position, 0) else {
-        return ret(0);
-    };
-    let items = ctx.kernel.menu_items.get_mut(&menu).unwrap();
-    if by_position && last as usize >= items.len() {
-        return ret(0);
-    }
-    let states = ctx.kernel.menus.entry(menu).or_default();
-    for (index, item) in items.iter_mut().enumerate() {
-        let value = if by_position { index as u32 } else { item.id };
-        if (first..=last).contains(&value) {
-            let state = states.entry(item.id).or_default();
-            *state = (*state & !8) | if index == selected { 8 } else { 0 };
-            if index == selected {
-                item.kind |= 0x200;
-            }
-        }
-    }
-    changed(ctx.kernel, menu);
-    ret(1)
-}
-
-fn changed(k: &mut KernelState, _menu: u32) {
-    k.framebuffer.mark_dirty();
 }

@@ -178,7 +178,7 @@ mod tests {
             if remove {
                 assert!(gdi.remove_fonts(&path));
             }
-            let (saved, fonts, _) = gdi.capture_checkpoint().unwrap();
+            let (saved, fonts, _, _) = gdi.capture_checkpoint().unwrap();
             let saved: GdiSnapshot =
                 serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
             let fonts: FontSources =
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn malformed_sources_are_rejected_before_publishing_resources() {
         let (gdi, handle, _) = installed();
-        let (_, mut fonts, _) = gdi.capture_checkpoint().unwrap();
+        let (_, mut fonts, _, _) = gdi.capture_checkpoint().unwrap();
         fonts.objects.push((handle, usize::MAX));
         let mut fresh = GdiState::new();
         assert!(fonts.restore(&mut fresh).is_err());

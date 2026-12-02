@@ -129,11 +129,7 @@ pub(super) fn message(
             .map_or(u32::MAX, |i| i as u32),
         7 => {
             let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            c.list_selected = if (wp as usize) < c.list_items.len() {
-                Some(wp as usize)
-            } else {
-                None
-            };
+            c.select_choice(Some(wp as usize));
             redraw = true;
             c.list_selected.map_or(u32::MAX, |i| i as u32)
         }

@@ -366,6 +366,8 @@ pub struct ListPaintFrame {
     pub item: usize,
     pub flags: u32,
     pub item_flags: u32,
+    #[serde(skip)]
+    pub display_column: usize,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -430,6 +432,8 @@ pub struct GdiState {
     pub class_values: HashMap<(String, i32), u32>,
     pub regions: HashMap<u32, Vec<[i32; 4]>>,
     pub scroll_erases: HashMap<u32, Vec<[i32; 4]>>,
+    #[serde(skip)]
+    pub resource_strings: HashMap<u32, u32>,
     pub icons: HashMap<u32, crate::imaging::Image>,
     pub image_lists: HashMap<u32, crate::imaging::ImageList>,
     #[serde(skip)]
@@ -475,6 +479,12 @@ pub use snapshot_fonts::FontSources;
 #[path = "gdi_snapshot_images.rs"]
 mod snapshot_images;
 pub use snapshot_images::ImageState;
+#[path = "gdi_snapshot_menus.rs"]
+mod snapshot_menus;
+pub use snapshot_menus::MenuDrawingSnapshot;
+#[path = "gdi_snapshot_strings.rs"]
+mod snapshot_strings;
+pub(crate) use snapshot_strings::validate as validate_resource_strings;
 
 #[path = "gdi_snapshot_v1.rs"]
 mod snapshot_v1;
@@ -491,6 +501,15 @@ pub(crate) fn read_snapshot_record(
 }
 
 impl GdiSnapshot {
+    pub(crate) fn validate_list_callbacks(
+        &self,
+        saved: &crate::controls::list_callbacks::Snapshot,
+        controls: &crate::controls::Controls,
+        heap: &crate::HeapSnapshot,
+    ) -> Result<(), String> {
+        saved.validate(controls, &self.0, |p, n| heap.has_allocation_at_least(p, n))
+    }
+
     pub(crate) fn validate_shell_layouts(
         &self,
         layouts: &crate::shell_menu::Layouts,
@@ -613,18 +632,64 @@ impl GdiState {
     }
 }
 impl GdiState {
+    /// Reap a popup whose callback was abandoned by a nonlocal return or
+    /// whose GUI thread has terminated. Generic callback frames own scratch.
+    pub fn reap_popup(&mut self, heap: &crate::Heap, finished: impl Fn(usize) -> bool) {
+        let abandoned = self.shell_menus.tracking.as_ref().is_some_and(|t| {
+            finished(t.thread)
+                || t.drawing.callback.is_some()
+                    && t.drawing
+                        .scratch
+                        .checked_sub(48)
+                        .and_then(|base| heap.msize(base))
+                        .is_none_or(|n| n < crate::callback_frame::BYTES)
+        });
+        if !abandoned {
+            return;
+        }
+        if let Some(tracking) = self.shell_menus.tracking.take() {
+            for paint in tracking.drawing.paints {
+                self.delete(paint.dc);
+                self.delete(paint.bitmap);
+            }
+        }
+        self.shell_menus.close();
+        self.shell_menus
+            .bars
+            .remove(&crate::shell_menu::TRACKING_HANDLE);
+        self.shell_menus.measurements.clear();
+    }
+
     pub(crate) fn capture_checkpoint(
         &self,
-    ) -> Result<(GdiSnapshot, FontSources, ImageState), String> {
+    ) -> Result<(GdiSnapshot, FontSources, ImageState, MenuDrawingSnapshot), String> {
         let fonts = FontSources::capture(self)?;
         let images = ImageState::capture(self)?;
-        Ok((GdiSnapshot(self.clone()), fonts, images))
+        let mut saved = self.clone();
+        saved.resource_strings.clear();
+        saved.shell_menus.measurements.clear();
+        if let Some(t) = saved.shell_menus.tracking.as_mut() {
+            t.drawing = Default::default();
+        }
+        Ok((
+            GdiSnapshot(saved),
+            fonts,
+            images,
+            MenuDrawingSnapshot::capture(self),
+        ))
     }
 
     /// A standalone GDI archive cannot carry loaded font sources. Kernel
     /// checkpoints use capture_checkpoint and the independent font-source record.
     pub fn capture_snapshot(&self) -> Result<GdiSnapshot, String> {
-        if self.image_drag.is_some()
+        if !self.resource_strings.is_empty()
+            || !self.shell_menus.measurements.is_empty()
+            || self
+                .shell_menus
+                .tracking
+                .as_ref()
+                .is_some_and(|t| t.drawing.callback.is_some() || !t.drawing.paints.is_empty())
+            || self.image_drag.is_some()
             || self
                 .image_lists
                 .values()
@@ -640,7 +705,8 @@ impl GdiState {
         {
             return Err("snapshot contains installed host font resources".into());
         }
-        self.capture_checkpoint().map(|(snapshot, _, _)| snapshot)
+        self.capture_checkpoint()
+            .map(|(snapshot, _, _, _)| snapshot)
     }
 
     pub fn new() -> Self {
@@ -660,6 +726,7 @@ impl GdiState {
             class_values: HashMap::new(),
             regions: HashMap::new(),
             scroll_erases: HashMap::new(),
+            resource_strings: HashMap::new(),
             icons: HashMap::new(),
             image_lists: HashMap::new(),
             image_drag: None,

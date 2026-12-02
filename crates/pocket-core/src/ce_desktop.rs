@@ -113,14 +113,14 @@ impl ProcessFrame {
                 });
             }
         }
-        if let Some((menu, bounds)) = state.gdi.shell_menus.popup_bounds(
+        for popup in state.gdi.shell_menus.popup_layouts(
             logical[0] as i32,
             logical[1] as i32,
             &state.menu_items,
         ) {
             layers.push(Layer {
-                id: (1 << 32) | u64::from(menu),
-                bounds,
+                id: (1 << 32) | u64::from(popup.menu),
+                bounds: (popup.left, popup.top, popup.width, popup.height),
                 kind: LayerKind::Overlay,
                 image: None,
             });

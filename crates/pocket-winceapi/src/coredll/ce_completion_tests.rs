@@ -617,3 +617,79 @@ fn menu_insertion_preserves_borrowed_owner_draw_data_and_bitmap_handles() {
     assert_eq!(k.menu_items[&menu][1].bitmap, 0xabcdef);
     assert_eq!(k.menu_items[&menu][1].data, 0);
 }
+#[test]
+fn direct_resource_strings_are_terminated_cached_and_independently_restored() {
+    let (mut cpu, mut k, mut d) = setup();
+    cpu.map_region(0x50000000, 0x10000, Prot::READ | Prot::WRITE)
+        .unwrap();
+    k.image_base = 0x10000;
+    k.image_size = 0x1000;
+    cpu.map_region(0x10000, 0x1000, Prot::READ | Prot::WRITE)
+        .unwrap();
+    // Resource string 0 has no terminator and is followed by another length.
+    let mut block = Vec::new();
+    for value in ["Menu", "Next"] {
+        block.extend((value.encode_utf16().count() as u16).to_le_bytes());
+        block.extend(value.encode_utf16().flat_map(u16::to_le_bytes));
+    }
+    k.resources.push(pocket_pe::ResourceEntry {
+        ty: ResourceKey::Id(6),
+        name: ResourceKey::Id(1),
+        native_leaves: vec![],
+        codepage: 0,
+        data_rva: 0x100,
+        size: block.len() as u32,
+    });
+    cpu.write_mem(0x10100, &block).unwrap();
+    let pointer = api(&mut cpu, &mut k, &mut d, "LoadStringW", &[0, 0, 0, 0]);
+    assert_ne!(
+        pointer,
+        0,
+        "resource={:?} errors={:?} bytes={:?}",
+        lookup_resource(&k, 0, &ResourceKey::Id(6), &ResourceKey::Id(1)),
+        k.thread_last_errors,
+        cpu.read_mem(0x10100, 20)
+    );
+    assert_eq!(
+        cpu.read_mem(pointer, 10).unwrap(),
+        wide_to_bytes(&[77, 101, 110, 117, 0])
+    );
+    let free = k.heap.free_bytes();
+    for _ in 0..32 {
+        assert_eq!(
+            api(&mut cpu, &mut k, &mut d, "LoadStringW", &[0, 0, 0, 0]),
+            pointer
+        );
+    }
+    assert_eq!(k.heap.free_bytes(), free);
+    let source = 0x10102;
+    assert_eq!(k.gdi.resource_strings.get(&source), Some(&pointer));
+    let restored = cold(&mut k);
+    assert_eq!(restored.gdi.resource_strings.get(&source), Some(&pointer));
+    assert!(restored.heap.msize(pointer).is_some());
+}
+#[test]
+fn native_list_cache_survives_cold_restore_and_deleted_rows_release_cache_owners() {
+    let (_, mut k, _) = setup();
+    let hwnd = k.controls.create(
+        FAKE_HWND,
+        ControlClass::ListView,
+        7,
+        String::new(),
+        0x50000000,
+        0,
+        0,
+        100,
+        100,
+    );
+    let c = k.controls.get_mut(hwnd).unwrap();
+    c.list_items.push(("Label".into(), 99));
+    c.list_text_callbacks.push(true);
+    c.list_cached_text.push([0, 2].into_iter().collect());
+    c.list_image_callbacks.push(false);
+    let restored = cold(&mut k);
+    let c = restored.controls.get(hwnd).unwrap();
+    assert_eq!(c.list_items[0], ("Label".into(), 99));
+    assert_eq!(c.list_text_callbacks, [true]);
+    assert_eq!(c.list_cached_text[0], [0, 2].into_iter().collect());
+}

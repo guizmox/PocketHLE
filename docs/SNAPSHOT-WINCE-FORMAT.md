@@ -111,6 +111,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0311` | 1 | Optional | Process services | `ce_version` |
 | `0x0312` | 1 | Optional | Process services | `shell_registration` |
 | `0x0313` | 1 | Optional | Process services | `dialog_units` |
+| `0x0314` | 1 | Optional | Process services | `system_sounds` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
 | `0x0501` | 2 | Required | Graphics | `gdi` |
@@ -130,6 +131,8 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x050f` | 1 | Optional | Graphics | `shell_toolbars` |
 | `0x0510` | 1 | Optional | Graphics | `font_sources` |
 | `0x0511` | 1 | Optional | Graphics | `image_state` |
+| `0x0512` | 1 | Optional | Graphics | `menu_drawing` |
+| `0x0513` | 1 | Optional | Graphics | `resource_strings` |
 | `0x0601` | 1 | Required | Scheduler and continuations | `schedule` |
 | `0x0602` | 1 | Optional | Scheduler and continuations | `timed_send` |
 | `0x0701` | 1 | Required | Process and modules | `module_path` |
@@ -226,6 +229,8 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0844` | 1 | Optional | Windows and shell | `control_panel` |
 | `0x0845` | 1 | Optional | Windows and shell | `sip_default_rect` |
 | `0x0846` | 1 | Optional | Windows and shell | `list_states` |
+| `0x0847` | 1 | Optional | Windows and shell | `list_callbacks` |
+| `0x0848` | 1 | Optional | Windows and shell | `modal_interaction` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |
@@ -297,3 +302,28 @@ Ending the drag, destroying that list or retiring its window releases this owner
 Capture and restore validate image planes, slot indices, resource namespaces and
 live window references. The presentation image is derived; it is not another
 snapshot backing store. Neither presentation nor capture modifies guest pixels.
+
+### Native menu drawing, lists and resource strings
+
+Record `0x0512` retains measured popup rows, cascade paint metadata and pending
+initialize/measure/draw callbacks. Bitmap pixels and memory DCs remain in `0x0501`;
+the shared guest callback frame owns scratch memory. Restore checks live owners,
+canonical continuation keys, heap extents, saved DC levels and a shared 4 Mi-pixel
+paint quota before mutating the destination. Closing a menu releases its DCs and
+bitmaps; exception and thread retirement reclaim abandoned paints.
+
+Record `0x0513` records borrowed, NUL-terminated copies for length-prefixed image
+strings. It validates image/module provenance, unique heap owners and an 8 MiB
+aggregate quota. DLL unload frees its copies. The existing heap and ARM memory
+records own their bytes; no host pointer or second string payload is serialized.
+
+Record `0x0847` retains native list callback flags, explicitly cached subitems,
+in-flight display columns and file-dialog filter/image-list ownership. It validates
+row extents, continuation storage and resource owners against the ordinary control
+and GDI records. Record `0x0848` holds modal caption-drag and close-button state;
+modal pixels and geometry keep their existing owner.
+
+Record `0x0314` holds synchronous PlaySound continuations and stream generations.
+PCM data and playback cursors stay in the shared audio record. Waiting, stopping,
+nonlocal returns and thread retirement use guest thread ownership; stopping a
+system clip does not flush a game's waveOut stream.

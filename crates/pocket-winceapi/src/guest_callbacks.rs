@@ -416,6 +416,7 @@ pub(crate) fn discard(
         release_temporary(ctx, p)?;
         ctx.kernel.heap.free(p);
     }
+    ctx.kernel.gdi.reap_popup(&ctx.kernel.heap, |_| false);
     Ok(())
 }
 
@@ -522,6 +523,7 @@ impl UnwindPlan {
             release_temporary(ctx, p)?;
             ctx.kernel.heap.free(p);
         }
+        ctx.kernel.gdi.reap_popup(&ctx.kernel.heap, |_| false);
         Ok(())
     }
 }

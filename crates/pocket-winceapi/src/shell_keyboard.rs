@@ -31,6 +31,15 @@ pub(crate) fn find(ctx: &mut CallCtx<'_>) -> Result<bool, KernelError> {
     Ok(title.is_empty() || title.eq_ignore_ascii_case("GMSHELL"))
 }
 fn edit_target(ctx: &CallCtx<'_>) -> u32 {
+    if ctx.kernel.ce_version.is_some()
+        || ctx
+            .kernel
+            .controls
+            .get(ctx.kernel.controls.focus)
+            .is_some_and(|c| c.has_combo_edit())
+    {
+        return ctx.kernel.text_input_target().unwrap_or(0);
+    }
     let focus = ctx.kernel.controls.focus;
     if ctx.kernel.shell_keyboard.sip {
         if ctx.kernel.gapi_action_key != pocket_kernel::gapi::VK_RETURN {
@@ -403,16 +412,16 @@ pub(crate) fn preference(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
 }
 
 pub(crate) fn accepts_text(ctx: &CallCtx<'_>) -> bool {
-    ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
-        && ((ctx.kernel.shell_keyboard.sip
-            && ctx.kernel.shell_keyboard.visible
-            && edit_target(ctx) != 0)
-            || ctx.kernel.controls.get(edit_target(ctx)).is_some_and(|c| {
-                c.class == ControlClass::Edit
-                    && c.enabled
-                    && c.style & 0x800 == 0
-                    && crate::coredll::window_is_visible(ctx.kernel, c.hwnd)
-            }))
+    ctx.kernel.accepts_text_input()
+        || ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
+            && ((ctx.kernel.shell_keyboard.sip
+                && ctx.kernel.shell_keyboard.visible
+                && edit_target(ctx) != 0)
+                || ctx.kernel.controls.get(edit_target(ctx)).is_some_and(|c| {
+                    c.is_text_editable()
+                        && c.enabled
+                        && crate::coredll::window_is_visible(ctx.kernel, c.hwnd)
+                }))
 }
 
 #[cfg(test)]

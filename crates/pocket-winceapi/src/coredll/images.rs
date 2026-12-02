@@ -70,6 +70,24 @@ pub(super) fn shell_file_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
         attributes
     };
     let folder = attributes & 0x10 != 0;
+    let size = if flags & SHGFI_SMALLICON != 0 { 16 } else { 32 };
+    let icon = if flags & SHGFI_USEFILEATTRIBUTES == 0 {
+        file_icon(ctx.kernel, &path, attributes, size)
+    } else {
+        default_file_icon(folder, size)
+    };
+    let handle = ctx.kernel.gdi.register_icon(icon);
+    let mut data = [0u8; SHFILEINFO_BYTES as usize];
+    data[..4].copy_from_slice(&handle.to_le_bytes());
+    data[4..8].copy_from_slice(&u32::from(folder).to_le_bytes());
+    if let Err(error) = ctx.cpu.write_mem(out, &data) {
+        ctx.kernel.gdi.icons.remove(&handle);
+        return Err(error.into());
+    }
+    ret(1)
+}
+
+pub(super) fn default_file_icon(folder: bool, size: u32) -> Image {
     let mut icon = Image::new(16, 16).unwrap();
     for y in 0..16 {
         for x in 0..16 {
@@ -95,18 +113,36 @@ pub(super) fn shell_file_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
             icon.alpha[index] = if color == 0 { 0 } else { 255 };
         }
     }
-    if flags & SHGFI_SMALLICON == 0 {
-        icon = icon.scaled(32, 32).unwrap();
+    if size == 16 {
+        icon
+    } else {
+        icon.scaled(size, size).unwrap()
     }
-    let handle = ctx.kernel.gdi.register_icon(icon);
-    let mut data = [0u8; SHFILEINFO_BYTES as usize];
-    data[..4].copy_from_slice(&handle.to_le_bytes());
-    data[4..8].copy_from_slice(&u32::from(folder).to_le_bytes());
-    if let Err(error) = ctx.cpu.write_mem(out, &data) {
-        ctx.kernel.gdi.icons.remove(&handle);
-        return Err(error.into());
+}
+
+/// Browse uses the executable's actual resources without loading its code.
+pub(super) fn file_icon(kernel: &mut KernelState, path: &str, attributes: u32, size: u32) -> Image {
+    if attributes & 0x10 == 0
+        && path
+            .rsplit('.')
+            .next()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll"))
+    {
+        if let Ok(bytes) = kernel.vfs.read_file_bytes(path, 32 * 1024 * 1024) {
+            if let Ok(image) = pocket_pe::load_bytes(&bytes) {
+                for entry in image
+                    .resources
+                    .iter()
+                    .filter(|e| e.ty == ResourceKey::Id(14))
+                {
+                    if let Some(icon) = file_group_icon(&image, &entry.name, size) {
+                        return icon;
+                    }
+                }
+            }
+        }
     }
-    ret(1)
+    default_file_icon(attributes & 0x10 != 0, size)
 }
 
 fn resource(

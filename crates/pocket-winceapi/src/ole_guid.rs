@@ -12,13 +12,7 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("ole32.dll", "StringFromGUID2", string_from_guid2);
 }
 pub(crate) fn guid_string(bytes: &[u8]) -> String {
-    let data1 = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
-    let data2 = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-    let data3 = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
-    format!(
-        "{{{data1:08X}-{data2:04X}-{data3:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
-        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
-    )
+    pocket_pe::typelib::guid_string(bytes.try_into().expect("validated GUID extent"))
 }
 
 fn read_guid_string(ctx: &mut CallCtx<'_>, guid: u32) -> Result<Option<Vec<u8>>, KernelError> {

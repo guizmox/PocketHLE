@@ -9,12 +9,13 @@ use std::{
 
 pub struct WindowsCeImage {
     pub filesystem: PathBuf,
+    pub(crate) windows: PathBuf,
     pub version: (u32, u32, u32),
     pub ordinals: std::sync::Arc<HashMap<String, HashMap<u16, String>>>,
     hives: Vec<Hive>,
     fonts: Vec<(PathBuf, Vec<pocket_kernel::text::InstalledFont>, usize)>,
 }
-fn read(path: &Path) -> Result<Vec<u8>> {
+pub(super) fn read(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(64 * 1024 * 1024 + 1)
@@ -213,6 +214,7 @@ impl WindowsCeImage {
         );
         Ok(Self {
             filesystem,
+            windows,
             version,
             ordinals: std::sync::Arc::new(ordinals),
             hives,
@@ -262,9 +264,11 @@ impl WindowsCeImage {
             );
         }
         state.registry.configure_persistence(&registry_path)?;
+        self.complete_application_defaults(&mut state.registry)?;
         state.registry.flush()?;
         state.vfs.mount_read_only_filesystem("\\", &self.filesystem);
         state.vfs.mount_filesystem("\\", data.join("fs"));
+        state.system_sounds.startup_pending = true;
         Ok(())
     }
 }
@@ -328,6 +332,7 @@ mod tests {
         std::fs::write(source.path().join("Windows/source.dat"), b"original").unwrap();
         let image = WindowsCeImage {
             filesystem: source.path().canonicalize().unwrap(),
+            windows: source.path().canonicalize().unwrap(),
             version: (6, 0, 0),
             ordinals: Default::default(),
             hives: vec![Hive {
@@ -452,5 +457,48 @@ mod tests {
         assert!(prepare_device_directory(Some(image.path()), device.path()).is_err());
         assert!(!image.path().join("Windows").exists());
         assert!(!device.path().join("registry.json").exists());
+    }
+    #[test]
+    fn application_defaults_are_private_case_insensitive_and_never_resurrect_user_deletions() {
+        use pocket_kernel::registry::{Registry, RegistryValue};
+        let root = tempfile::tempdir().unwrap();
+        let windows = root.path().join("Windows");
+        std::fs::create_dir(&windows).unwrap();
+        std::fs::write(windows.join("PWORD.EXE"), []).unwrap();
+        std::fs::write(windows.join("MSHTML.DLL"), []).unwrap();
+        let image = WindowsCeImage {
+            filesystem: root.path().to_owned(),
+            windows,
+            version: (6, 0, 0),
+            ordinals: Default::default(),
+            hives: vec![],
+            fonts: vec![],
+        };
+        let key = r"HKLM\Software\Microsoft\Pocket Word\Directories";
+        let mut a = Registry::new();
+        let b = Registry::new();
+        a.set_value(key, "Templates", RegistryValue::Sz(r"\My Documents".into()));
+        assert!(image.complete_application_defaults(&mut a).unwrap());
+        assert_eq!(
+            a.value(key, "Templates"),
+            Some(RegistryValue::Sz(r"\My Documents".into()))
+        );
+        assert!(b.value(key, "Templates").is_none());
+        assert!(a.delete_value(key, "Templates"));
+        assert!(!image.complete_application_defaults(&mut a).unwrap());
+        assert!(a.value(key, "Templates").is_none());
+        // A separate fresh device is independently seeded.
+        let mut c = Registry::new();
+        image.complete_application_defaults(&mut c).unwrap();
+        assert_eq!(
+            c.value(key, "Templates"),
+            Some(RegistryValue::Sz(r"\Windows".into()))
+        );
+        assert!(c
+            .value(
+                r"HKCR\CLSID\{25336920-03F9-11CF-8FD0-00AA00686F13}\InprocServer32",
+                "default"
+            )
+            .is_some());
     }
 }

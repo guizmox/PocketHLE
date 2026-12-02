@@ -125,7 +125,7 @@ impl SystemEvent {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SoundCategory {
     #[default]
     Application,
@@ -349,5 +349,39 @@ mod tests {
             alias_sound(&registry, "UnknownEvent"),
             SoundSelection::Silent
         );
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SoundWait {
+    pub thread: usize,
+    pub thunk: u32,
+    pub frame: crate::GuestCallFrame,
+    pub generation: u64,
+    pub samples: u64,
+}
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct SoundState {
+    pub startup_pending: bool,
+    pub generation: u64,
+    pub category: SoundCategory,
+    pub waits: Vec<SoundWait>,
+}
+
+impl SoundState {
+    pub(crate) fn validate(&self, thread: impl Fn(usize) -> bool) -> Result<(), String> {
+        let mut keys = std::collections::HashSet::new();
+        if self.waits.len() > 64
+            || self.waits.iter().any(|w| {
+                !thread(w.thread)
+                    || w.thunk == 0
+                    || w.frame.sp == 0
+                    || w.generation > self.generation
+                    || !keys.insert((w.thread, w.thunk, w.frame.sp))
+            })
+        {
+            return Err("Invalid saved synchronous sound continuation".into());
+        }
+        Ok(())
     }
 }

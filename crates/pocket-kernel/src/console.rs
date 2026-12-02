@@ -823,29 +823,3 @@ impl State {
         Ok(())
     }
 }
-
-impl KernelState {
-    pub fn accepts_text_input(&self) -> bool {
-        if self.console.view.as_ref().is_some_and(|v| {
-            self.active_window == v.hwnd
-                && self.modal.is_none()
-                && self.window_tree_visible(v.hwnd, |_| false)
-        }) {
-            return true;
-        }
-        self.gapi_action_key == crate::gapi::VK_RETURN
-            && self
-                .controls
-                .get(if self.shell_keyboard.sip {
-                    self.shell_keyboard.target
-                } else {
-                    self.controls.focus
-                })
-                .is_some_and(|c| {
-                    c.class == crate::controls::ControlClass::Edit
-                        && c.visible
-                        && c.enabled
-                        && c.style & 0x800 == 0
-                })
-    }
-}

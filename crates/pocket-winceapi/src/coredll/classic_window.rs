@@ -170,6 +170,18 @@ pub(super) fn show_state(kernel: &mut KernelState, hwnd: u32, command: u32) -> b
         }
         _ => return false,
     }
+    let after = kernel.window_styles.get(&hwnd).map_or(0, |s| s.0);
+    if style & 0x21000000 != after & 0x21000000 {
+        system_sound::window_event(
+            kernel,
+            hwnd,
+            if after & 0x20000000 != 0 {
+                pocket_kernel::system_sound::SystemEvent::Minimize
+            } else {
+                pocket_kernel::system_sound::SystemEvent::Maximize
+            },
+        );
+    }
     true
 }
 

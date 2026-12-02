@@ -749,6 +749,7 @@ impl Dispatcher for WinCeDispatcher {
             }
             let mut ctx = CallCtx { cpu, thunk, kernel };
             ctx.kernel.sync_device_settings();
+            coredll::system_sound::service_pending(ctx.kernel);
             if let Some(outcome) = coredll::console::service_input(&mut ctx)? {
                 return Ok(outcome);
             }

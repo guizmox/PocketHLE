@@ -26,6 +26,21 @@ fn validate_dialog_units(
     Ok(())
 }
 
+fn resource_source_exists(
+    image_base: u32,
+    image_size: u32,
+    modules: &[LoadedModule],
+    source: u32,
+) -> bool {
+    let contains = |(base, size): (u32, u32)| {
+        source >= base && u64::from(source) + 2 <= u64::from(base) + u64::from(size)
+    };
+    contains((image_base, image_size))
+        || modules
+            .iter()
+            .any(|m| m.resident_regions.iter().copied().any(contains))
+}
+
 fn validate_ce_profile(version: Option<(u32, u32, u32)>, signature_bits: u8) -> Result<(), String> {
     if let Some((major, _, _)) = version {
         if !(4..=6).contains(&major) || signature_bits != if major >= 6 { 64 } else { 32 } {
@@ -66,6 +81,7 @@ pub struct KernelSnapshot {
     0x030c, 1 => automation: crate::automation::Snapshot = crate::automation::Snapshot::default();
     0x030d, 1 => console: crate::console::State = crate::console::State::default();
     0x030f, 1 => ce_services: crate::ce_services::Snapshot = crate::ce_services::Snapshot::default();
+    0x0314, 1 => system_sounds: system_sound::SoundState = system_sound::SoundState::default();
     0x0313, 1 => dialog_units: std::collections::BTreeMap<u32, [i32; 2]> = std::collections::BTreeMap::new();
     0x0312, 1 => shell_registration: crate::windowing::ShellRegistration = crate::windowing::ShellRegistration::default();
     0x0311, 1 => ce_version: Option<(u32, u32, u32)> = None;
@@ -75,6 +91,8 @@ pub struct KernelSnapshot {
     0x0401, 1 => audio: audio::AudioSnapshot;
     0x0402, 1 => gz_files: crate::gz::GzFiles;
     // Graphics.
+    0x0513, 1 => resource_strings: HashMap<u32,u32> = HashMap::new();
+    0x0512, 1 => menu_drawing: gdi::MenuDrawingSnapshot = gdi::MenuDrawingSnapshot::default();
     0x0511, 1 => image_state: gdi::ImageState = gdi::ImageState::default();
     0x0510, 1 => font_sources: gdi::FontSources = gdi::FontSources::default();
     0x0501, 2 => gdi: gdi::GdiSnapshot, decode = gdi::read_snapshot_record;
@@ -188,6 +206,8 @@ pub struct KernelSnapshot {
     0x0840, 1 => carets: crate::caret::Carets = crate::caret::Carets::default();
     0x0841, 1 => classic_windows: crate::windowing::ClassicWindows = crate::windowing::ClassicWindows::default();
     0x0842, 1 => native_bars: controls::bars::Snapshot = controls::bars::Snapshot::default();
+    0x0848, 1 => modal_interaction: Option<msgbox::Interaction> = None;
+    0x0847, 1 => list_callbacks: controls::list_callbacks::Snapshot = controls::list_callbacks::Snapshot::default();
     0x0846, 1 => list_states: HashMap<u32, Vec<u32>> = HashMap::new();
     0x0844, 1 => control_panel: Option<crate::device_settings::ControlPanel> = None;
     0x0843, 1 => shell_layouts: crate::shell_menu::Layouts = crate::shell_menu::Layouts::default();
@@ -272,14 +292,47 @@ impl KernelState {
         validate_dialog_units(&self.window_aux.dialog_units, |hwnd| {
             self.window_rects.contains_key(&hwnd) || self.controls.panel(hwnd).is_some()
         })?;
+        self.system_sounds.validate(|thread| {
+            thread == 0 || self.threads.get(thread - 1).is_some_and(|t| !t.finished)
+        })?;
+        let list_callbacks = controls::list_callbacks::Snapshot::capture(
+            &self.controls,
+            &self.gdi.list_paint_frames,
+        );
+        list_callbacks.validate(&self.controls, &self.gdi, |p, n| {
+            self.heap.msize(p).is_some_and(|s| s >= n)
+        })?;
         let list_states = self.controls.snapshot_list_states();
         self.controls.validate_list_states(&list_states)?;
-        let (gdi, font_sources, image_state) = self.gdi.capture_checkpoint()?;
+        gdi::validate_resource_strings(
+            &self.gdi.resource_strings,
+            |p| self.heap.msize(p),
+            |source| {
+                resource_source_exists(self.image_base, self.image_size, &self.modules, source)
+            },
+        )?;
+        let (gdi, font_sources, image_state, menu_drawing) = self.gdi.capture_checkpoint()?;
         image_state.validate_window(|hwnd| {
             self.window_rects.contains_key(&hwnd)
                 || self.controls.get(hwnd).is_some()
                 || self.controls.panel(hwnd).is_some()
         })?;
+        menu_drawing.validate(
+            &self.gdi,
+            &self.menu_items,
+            |p, n| self.heap.msize(p).is_some_and(|size| size >= n),
+            |thread, hwnd| {
+                (self.window_classes.contains_key(&hwnd)
+                    || self.controls.get(hwnd).is_some()
+                    || self.controls.panel(hwnd).is_some())
+                    && if thread == 0 {
+                        self.main_thread.exit_code.is_none()
+                    } else {
+                        self.threads.get(thread - 1).is_some_and(|t| !t.finished)
+                    }
+            },
+            &self.dynamic_exports,
+        )?;
         let mut private_files = HashMap::new();
         let mappings = self.mapped_views.capture_snapshot(
             &self.vfs,
@@ -339,6 +392,8 @@ impl KernelState {
             gdi,
             font_sources,
             image_state,
+            menu_drawing,
+            resource_strings: self.gdi.resource_strings.clone(),
             shell_toolbars: self.gdi.shell_toolbars.clone(),
             display: self.framebuffer.capture_snapshot()?,
             schedule,
@@ -431,6 +486,8 @@ impl KernelState {
             status_bar: self.status_bar.clone(),
             controls: self.controls.clone(),
             list_states,
+            list_callbacks,
+            system_sounds: self.system_sounds.clone(),
             window_aux: self.window_aux.snapshot(),
             carets: self.window_aux.carets.snapshot(),
             classic_windows: self.window_aux.classic.clone(),
@@ -452,6 +509,7 @@ impl KernelState {
             edit_controls: self.controls.snapshot_edits(),
             indeterminate_checks: self.controls.snapshot_checks(),
             modal: self.modal.clone(),
+            modal_interaction: self.modal.as_ref().map(|m| m.interaction.clone()),
             shell_keyboard: self.shell_keyboard.clone(),
             sip_default_rect: self.shell_keyboard.default_sip_rect,
             message_box_spins: self.message_box_spins,
@@ -716,7 +774,17 @@ impl KernelSnapshot {
         self.controls.validate_bars(&self.native_bars)?;
         self.gdi.validate_shell_layouts(&self.shell_layouts)?;
         self.controls.validate_updown(&self.updown)?;
+        self.system_sounds
+            .validate(|thread| self.schedule.contains_thread(thread))?;
+        if let Some(interaction) = &self.modal_interaction {
+            if self.modal.is_none() {
+                return Err("Missing modal interaction owner".into());
+            }
+            interaction.validate()?;
+        }
         self.controls.validate_list_states(&self.list_states)?;
+        self.gdi
+            .validate_list_callbacks(&self.list_callbacks, &self.controls, &self.heap)?;
         self.controls.validate_common(&self.common_controls)?;
         let mut control_buffers = std::collections::HashSet::new();
         let mut control_keys = std::collections::HashSet::new();
@@ -879,6 +947,27 @@ impl KernelSnapshot {
         self.crypto.validate_snapshot()?;
         self.msxml.validate_snapshot()?;
         self.sdl.validate_snapshot()?;
+        self.menu_drawing.validate_archive(
+            &self.gdi,
+            &self.menu_items,
+            &self.heap,
+            |thread, hwnd| {
+                (self.window_classes.contains_key(&hwnd)
+                    || self.controls.get(hwnd).is_some()
+                    || self.controls.panel(hwnd).is_some())
+                    && self.schedule.contains_thread(thread)
+            },
+            &self.dynamic_exports,
+        )?;
+
+        gdi::validate_resource_strings(
+            &self.resource_strings,
+            |p| self.heap.allocation_size(p),
+            |source| {
+                resource_source_exists(self.image_base, self.image_size, &self.modules, source)
+            },
+        )?;
+
         if self.mappings.is_none()
             && self
                 .handles
@@ -970,6 +1059,8 @@ impl KernelSnapshot {
                 || self.controls.panel(hwnd).is_some()
         })?;
         self.image_state.restore(&mut gdi)?;
+        self.menu_drawing.restore(&mut gdi);
+        gdi.resource_strings = self.resource_strings;
         state.gdi = gdi;
         for (hwnd, toolbar) in &self.shell_toolbars {
             let bar = state
@@ -1094,6 +1185,9 @@ impl KernelSnapshot {
         for (hwnd, states) in self.list_states {
             state.controls.get_mut(hwnd).unwrap().list_states = states;
         }
+        self.list_callbacks
+            .restore(&mut state.controls, &mut state.gdi.list_paint_frames);
+        state.system_sounds = self.system_sounds;
         state.controls.common_frames = self.common_frames;
         state.controls.restore_updown(self.updown);
         state.controls.updown_frames = self.updown_frames;
@@ -1110,6 +1204,9 @@ impl KernelSnapshot {
         state.controls.restore_edits(self.edit_controls);
         state.controls.restore_checks(self.indeterminate_checks);
         state.modal = self.modal;
+        if let (Some(modal), Some(interaction)) = (&mut state.modal, self.modal_interaction) {
+            modal.interaction = interaction;
+        }
         state.shell_keyboard = self.shell_keyboard;
         state.shell_keyboard.default_sip_rect = self.sip_default_rect;
         state.message_box_spins = self.message_box_spins;

@@ -11,87 +11,6 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", "DeregisterService", deregister);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::bluetooth::tests::{call, setup};
-    use pocket_cpu::Cpu;
-    #[test]
-    fn register_service_ordinal_reports_a_missing_service_dll() {
-        let (mut cpu, mut kernel, mut dispatcher) = setup();
-        for (address, text) in [(0x1000, "ABC"), (0x1100, "missing-service.dll")] {
-            let bytes: Vec<_> = text
-                .encode_utf16()
-                .chain(Some(0))
-                .flat_map(u16::to_le_bytes)
-                .collect();
-            cpu.write_mem(address, &bytes).unwrap();
-        }
-        assert_eq!(
-            call(
-                &mut cpu,
-                &mut kernel,
-                &mut dispatcher,
-                "coredll.dll",
-                "#1509",
-                &[0x1000, 0, 0x1100, 1]
-            ),
-            DispatchOutcome::ReturnedR0(0)
-        );
-        assert_eq!(
-            call(
-                &mut cpu,
-                &mut kernel,
-                &mut dispatcher,
-                "coredll.dll",
-                "GetLastError",
-                &[]
-            ),
-            DispatchOutcome::ReturnedR0(126)
-        );
-    }
-
-    #[test]
-    fn ce_services_absent_shell_service_is_invalid_handle_not_stream_driver() {
-        let (mut cpu, mut k, mut d) = setup();
-        cpu.write_mem(
-            0x1000,
-            &"BTS1:"
-                .encode_utf16()
-                .chain(Some(0))
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
-        assert_eq!(
-            call(
-                &mut cpu,
-                &mut k,
-                &mut d,
-                "coredll.dll",
-                "GetServiceHandle",
-                &[0x1000, 0, 0]
-            ),
-            DispatchOutcome::ReturnedR0(u32::MAX)
-        );
-        assert_eq!(
-            call(&mut cpu, &mut k, &mut d, "coredll.dll", "GetLastError", &[]),
-            DispatchOutcome::ReturnedR0(1060)
-        );
-        assert_eq!(
-            call(
-                &mut cpu,
-                &mut k,
-                &mut d,
-                "coredll.dll",
-                "DeregisterService",
-                &[u32::MAX]
-            ),
-            DispatchOutcome::ReturnedR0(0)
-        );
-        assert!(k.vfs.bluetooth.service.is_enabled());
-    }
-}
 fn failed(ctx: &mut CallCtx<'_>, code: u32, value: u32) -> Result<DispatchOutcome, KernelError> {
     crate::coredll::set_thread_error(ctx, code);
     Ok(DispatchOutcome::ReturnedR0(value))
@@ -173,4 +92,86 @@ fn line_initialize(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
     // PegTerm must see the missing telephony provider as an actual TAPI
     // error, never a successful initialization with uninitialized outputs.
     Ok(DispatchOutcome::ReturnedR0(0x8000_0043)) // LINEERR_NODRIVER
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bluetooth::tests::{call, setup};
+    use pocket_cpu::Cpu;
+    #[test]
+    fn register_service_ordinal_reports_a_missing_service_dll() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        for (address, text) in [(0x1000, "ABC"), (0x1100, "missing-service.dll")] {
+            let bytes: Vec<_> = text
+                .encode_utf16()
+                .chain(Some(0))
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            cpu.write_mem(address, &bytes).unwrap();
+        }
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "#1509",
+                &[0x1000, 0, 0x1100, 1]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "GetLastError",
+                &[]
+            ),
+            DispatchOutcome::ReturnedR0(126)
+        );
+    }
+
+    #[test]
+    fn ce_services_absent_shell_service_is_invalid_handle_not_stream_driver() {
+        let (mut cpu, mut k, mut d) = setup();
+        cpu.write_mem(
+            0x1000,
+            &"BTS1:"
+                .encode_utf16()
+                .chain(Some(0))
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "GetServiceHandle",
+                &[0x1000, 0, 0]
+            ),
+            DispatchOutcome::ReturnedR0(u32::MAX)
+        );
+        assert_eq!(
+            call(&mut cpu, &mut k, &mut d, "coredll.dll", "GetLastError", &[]),
+            DispatchOutcome::ReturnedR0(1060)
+        );
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "DeregisterService",
+                &[u32::MAX]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert!(k.vfs.bluetooth.service.is_enabled());
+    }
 }

@@ -68,6 +68,7 @@ mod nonlocal_return;
 pub(crate) mod paint_unwind;
 #[path = "coredll/palette.rs"]
 mod palette;
+mod popup_menu;
 mod progress;
 #[cfg(test)]
 mod recovery_tests;
@@ -159,7 +160,7 @@ mod image_drag;
 pub(crate) mod images;
 mod message_queue;
 mod paint_presentation;
-mod system_sound;
+pub(crate) mod system_sound;
 mod text_draw;
 mod window_graphics;
 
@@ -734,7 +735,7 @@ pub fn register(d: &mut WinCeDispatcher) {
         msg_wait_for_multiple_objects_legacy,
     );
 
-    d.register_constant(dll, "MessageBeep", 1, one_returning);
+    d.register_handler(dll, "MessageBeep", system_sound::message_beep);
     d.register_handler(dll, "PlaySoundW", play_sound_w);
     d.register_handler(dll, "PlaySoundA", play_sound_a);
     d.register_handler(dll, "sndPlaySoundW", snd_play_sound_w);
@@ -12236,6 +12237,10 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
 }
 
 fn activate_visible_created_window(kernel: &mut KernelState, hwnd: u32) {
+    if window_is_visible(kernel, hwnd) {
+        system_sound::window_event(kernel, hwnd, pocket_kernel::system_sound::SystemEvent::Open);
+    }
+
     const WS_CHILD: u32 = 0x4000_0000;
     const WS_VISIBLE: u32 = 0x1000_0000;
     const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
@@ -12329,6 +12334,14 @@ fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // Time and Score readouts this way.
     let cmd_show = ctx.arg_u32(1).unwrap_or(1);
     let show = cmd_show != SW_HIDE;
+    if show && !window_is_visible(ctx.kernel, hwnd) {
+        system_sound::window_event(
+            ctx.kernel,
+            hwnd,
+            pocket_kernel::system_sound::SystemEvent::Open,
+        );
+    }
+
     if let Some((style, _)) = ctx.kernel.window_styles.get_mut(&hwnd) {
         if show {
             *style |= 0x1000_0000;
@@ -13372,7 +13385,13 @@ fn list_view_message(
                 read_cstr_string(ctx, ptr, 1024)?
             };
             let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            u32::from(c.set_list_text(index, subitem, text))
+            let changed = c.set_list_text(index, subitem, text);
+            if changed {
+                c.list_cached_text
+                    .resize_with(c.list_items.len(), Default::default);
+                c.list_cached_text[index].insert(subitem);
+            }
+            u32::from(changed)
         }
         0x1007 | 0x104d | 0x1006 | 0x104c => {
             // insert/set LVITEMA/W
@@ -13385,7 +13404,9 @@ fn list_view_message(
             if insert && subitem != 0 {
                 return Ok(u32::MAX);
             }
-            let text = if mask & 1 != 0 && field(20) != 0 {
+            let text_callback = mask & 1 != 0 && field(20) == u32::MAX;
+            let image_callback = mask & 2 != 0 && field(28) == u32::MAX;
+            let text = if mask & 1 != 0 && field(20) != 0 && !text_callback {
                 if message == 0x104d || message == 0x104c {
                     String::from_utf16_lossy(&read_wstr(ctx, field(20), 1024)?)
                 } else {
@@ -13395,6 +13416,7 @@ fn list_view_message(
                 String::new()
             };
             let control = ctx.kernel.controls.get_mut(hwnd).unwrap();
+            let item_count = control.list_items.len();
             if insert {
                 let index = index.min(control.list_items.len());
                 control
@@ -13402,25 +13424,54 @@ fn list_view_message(
                     .resize_with(control.list_items.len(), Default::default);
                 control.list_subitems.insert(index, Default::default());
                 control
+                    .list_cached_text
+                    .resize_with(control.list_items.len(), Default::default);
+                control.list_cached_text.insert(index, Default::default());
+                control
                     .list_positions
                     .resize(control.list_items.len(), None);
                 control.list_positions.insert(index, None);
                 control.list_images.resize(control.list_items.len(), -1);
+                control.list_states.resize(control.list_items.len(), 0);
+                control
+                    .list_text_callbacks
+                    .resize(control.list_items.len(), false);
+                control
+                    .list_image_callbacks
+                    .resize(control.list_items.len(), false);
+                control.list_states.insert(index, 0);
+                control.list_text_callbacks.insert(index, text_callback);
+                control.list_image_callbacks.insert(index, image_callback);
                 control
                     .list_images
                     .insert(index, if mask & 2 != 0 { field(28) as i32 } else { -1 });
-                control.list_states.resize(control.list_items.len(), 0);
-                control.list_states.insert(index, 0);
                 control.list_items.insert(index, (text, field(32)));
                 if mask & 8 != 0 {
                     control.set_list_item_state(index, field(12), field(16));
                 }
                 index as u32
             } else if subitem != 0 {
-                u32::from(mask & 1 != 0 && control.set_list_text(index, subitem, text))
+                let changed = mask & 1 != 0 && control.set_list_text(index, subitem, text);
+                if changed {
+                    control
+                        .list_cached_text
+                        .resize_with(item_count, Default::default);
+                    if text_callback {
+                        control.list_cached_text[index].remove(&subitem);
+                    } else {
+                        control.list_cached_text[index].insert(subitem);
+                    }
+                }
+                u32::from(changed)
             } else if let Some(item) = control.list_items.get_mut(index) {
                 if mask & 1 != 0 {
                     item.0 = text;
+                    control.list_text_callbacks.resize(item_count, false);
+                    control.list_text_callbacks[index] = text_callback;
+                    control
+                        .list_cached_text
+                        .resize_with(item_count, Default::default);
+                    control.list_cached_text[index].remove(&0);
                 }
                 if mask & 4 != 0 {
                     item.1 = field(32);
@@ -13428,6 +13479,10 @@ fn list_view_message(
                 if mask & 2 != 0 {
                     control.list_images.resize(control.list_items.len(), -1);
                     control.list_images[index] = field(28) as i32;
+                    control
+                        .list_image_callbacks
+                        .resize(control.list_items.len(), false);
+                    control.list_image_callbacks[index] = image_callback;
                 }
                 if mask & 8 != 0 {
                     control.set_list_item_state(index, field(12), field(16));
@@ -13441,9 +13496,6 @@ fn list_view_message(
             let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
             if (wp as usize) < c.list_items.len() {
                 c.list_items.remove(wp as usize);
-                if (wp as usize) < c.list_states.len() {
-                    c.list_states.remove(wp as usize);
-                }
                 if (wp as usize) < c.list_subitems.len() {
                     c.list_subitems.remove(wp as usize);
                 }
@@ -13452,6 +13504,18 @@ fn list_view_message(
                 }
                 if (wp as usize) < c.list_images.len() {
                     c.list_images.remove(wp as usize);
+                }
+                if (wp as usize) < c.list_states.len() {
+                    c.list_states.remove(wp as usize);
+                }
+                if (wp as usize) < c.list_text_callbacks.len() {
+                    c.list_text_callbacks.remove(wp as usize);
+                }
+                if (wp as usize) < c.list_cached_text.len() {
+                    c.list_cached_text.remove(wp as usize);
+                }
+                if (wp as usize) < c.list_image_callbacks.len() {
+                    c.list_image_callbacks.remove(wp as usize);
                 }
                 c.list_selected = None;
                 1
@@ -13465,6 +13529,9 @@ fn list_view_message(
             c.list_subitems.clear();
             c.list_images.clear();
             c.list_states.clear();
+            c.list_text_callbacks.clear();
+            c.list_cached_text.clear();
+            c.list_image_callbacks.clear();
             c.list_positions.clear();
             c.list_scroll_y = 0;
             c.list_selected = None;
@@ -13738,7 +13805,9 @@ fn control_message(
             | ControlClass::StatusBar
             | ControlClass::Rebar => 0x100,
             ControlClass::ComboBox => {
-                0x81 | if wparam == 0x0d || (wparam == 0x1b && c.choice_open) {
+                0x81 | if (!c.has_combo_edit() && wparam == 0x0d)
+                    || (c.choice_open && matches!(wparam, 0x0d | 0x1b))
+                {
                     4
                 } else {
                     0
@@ -13758,7 +13827,7 @@ fn control_message(
                 .kernel
                 .controls
                 .get(hwnd)
-                .is_some_and(|c| c.class == ControlClass::Edit)
+                .is_some_and(|c| c.class == ControlClass::Edit || c.has_combo_edit())
     {
         // A subclass calls its saved system procedure to obtain the base
         // control behaviour. The incoming coordinates are client-local.
@@ -13840,7 +13909,7 @@ fn control_message(
             .kernel
             .controls
             .get(hwnd)
-            .is_some_and(|c| c.class == ControlClass::Edit)
+            .is_some_and(|c| c.class == ControlClass::Edit || c.has_combo_edit())
     {
         if let Some(command) = match wparam {
             3 => Some(0x301),
@@ -13863,7 +13932,7 @@ fn control_message(
             return Ok(0);
         }
         let mut changed = false;
-        if child.enabled && child.style & 0x800 == 0 {
+        if child.enabled && child.is_text_editable() {
             if wparam == 8 {
                 changed = child.edit_delete(true, face.as_ref());
             } else if matches!(wparam, 9 | 13) && child.style & 4 != 0 {
@@ -13879,6 +13948,9 @@ fn control_message(
             }
         }
         if changed {
+            if child.has_combo_edit() {
+                child.list_selected = None;
+            }
             child.edit_scroll_caret(face.as_ref());
             repaint_controls(ctx);
         }
@@ -13900,7 +13972,7 @@ fn control_message(
         .kernel
         .controls
         .get(hwnd)
-        .is_some_and(|c| c.class == ControlClass::Edit)
+        .is_some_and(|c| c.class == ControlClass::Edit || c.has_combo_edit())
     {
         return Ok(0);
     }
@@ -13911,7 +13983,7 @@ fn control_message(
                 .kernel
                 .controls
                 .get(hwnd)
-                .filter(|c| c.class == ControlClass::Edit)
+                .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
             else {
                 return Ok(0);
             };
@@ -13981,7 +14053,7 @@ fn control_message(
                 .kernel
                 .controls
                 .get_mut(hwnd)
-                .filter(|c| c.class == ControlClass::Edit)
+                .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
             {
                 child.edit.select(&child.text, 0, 0);
             }
@@ -14101,7 +14173,7 @@ fn control_message(
                 .kernel
                 .controls
                 .get_mut(hwnd)
-                .filter(|c| c.class == ControlClass::Edit)
+                .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
                 .is_some_and(|c| c.edit.undo(&mut c.text));
             if changed {
                 repaint_controls(ctx);
@@ -14143,7 +14215,7 @@ fn control_message(
                 .kernel
                 .controls
                 .get_mut(hwnd)
-                .filter(|c| c.class == ControlClass::Edit)
+                .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
             {
                 child.edit.tab_stops = stops;
                 return Ok(1);
@@ -16206,6 +16278,15 @@ fn addressed_input_for_thread(
 /// game can use the GAPI direction table and still bind Enter explicitly
 /// (COD2 binds it to Fire). Apply the same device choice in both queue paths.
 fn take_pending_input(ctx: &mut CallCtx<'_>) -> Option<InputEvent> {
+    if ctx
+        .kernel
+        .controls
+        .file_dialog
+        .as_ref()
+        .is_some_and(|f| f.thread != ctx.kernel.current_thread)
+    {
+        return None;
+    }
     if let Some(up) = ctx.kernel.touch_steering.take_release() {
         ctx.kernel.async_keys.observe(up);
         return Some(up);
@@ -16454,6 +16535,10 @@ fn take_posted_message(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u32)> {
 }
 
 fn input_window_thread(kernel: &KernelState) -> usize {
+    if let Some(dialog) = kernel.controls.file_dialog.as_ref() {
+        return dialog.thread;
+    }
+
     let focus = input_window(kernel);
     let focused_thread = window_thread(kernel, focus);
     if let Some(menu) = kernel.gdi.shell_menus.tracking.as_ref() {
@@ -17390,6 +17475,26 @@ fn reg_enum_key_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 fn get_system_metrics(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let n = ctx.arg_u32(0)?;
     let (w, h) = screen_dims(ctx);
+    if ctx.kernel.window_aux.classic.enabled {
+        let value = match n {
+            0 | 16 | 61 | 78 => w,
+            1 | 17 | 62 | 79 => h,
+            2 | 3 | 9 | 10 | 20 | 21 => pocket_kernel::windowing::SCROLLBAR as u32,
+            4 => pocket_kernel::windowing::CAPTION_HEIGHT as u32,
+            5 | 6 => 1,
+            7 | 8 => 3,
+            11 | 12 => 32,
+            15 => pocket_kernel::windowing::MENU_HEIGHT as u32,
+            28 | 29 | 34 | 35 => 112,
+            // Explorer measures Start labels and icons with SM_CX/CYSMICON
+            // (49/50); zero drops the icon column from owner-draw widths.
+            30 | 31 | 49 | 50 | 51 | 52 | 53 | 55 => 16,
+            32 | 33 | 68 | 69 => 4,
+            45 => 2,
+            _ => 0,
+        };
+        return Ok(DispatchOutcome::ReturnedR0(value));
+    }
     // SM_CXSCREEN=0 / SM_CYSCREEN=1, and the SM_*FULLSCREEN /
     // SM_CX*MAXIMIZED aliases Pocket PC games use to size a
     // full-screen window. All of them follow the live panel so a
@@ -17591,7 +17696,22 @@ fn advance_control_notify(
             .copied()
             .filter(|p| *p != 0)
         {
-            let code = if state.stage == 0 { 0x400 } else { 0x300 };
+            let combo = ctx
+                .kernel
+                .controls
+                .get(state.hwnd)
+                .is_some_and(|c| c.has_combo_edit());
+            let code = if combo {
+                if state.stage == 0 {
+                    6
+                } else {
+                    5
+                }
+            } else if state.stage == 0 {
+                0x400
+            } else {
+                0x300
+            };
             state.stage += 1;
             ctx.cpu.write_reg(ArmReg::R0, state.parent)?;
             ctx.cpu.write_reg(ArmReg::R1, WM_COMMAND)?;
@@ -17930,7 +18050,7 @@ fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
             .kernel
             .controls
             .get(hwnd)
-            .filter(|c| c.class == ControlClass::Edit)
+            .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
         {
             if before
                 .as_ref()
@@ -17946,7 +18066,7 @@ fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
             }
         }
         let control = ctx.kernel.controls.get(hwnd).unwrap();
-        let notify = control.class == ControlClass::Edit
+        let notify = (control.class == ControlClass::Edit || control.has_combo_edit())
             && ((message == 0xc && control.style & 4 == 0)
                 || before
                     .as_ref()
@@ -20261,52 +20381,136 @@ fn read_resource_string(ctx: &mut CallCtx<'_>, hinst: u32, id: u32, strict: bool
 
 /// Decode one slot of a standard 16-entry UTF-16 STRINGTABLE resource.
 /// Module lookup and guest image access remain with the caller's resource owner.
-pub(crate) fn decode_resource_string(bytes: &[u8], id: u32) -> Vec<u16> {
+fn resource_string_span(bytes: &[u8], id: u32) -> Option<std::ops::Range<usize>> {
     let mut position = 0usize;
     for slot in 0..=id & 15 {
-        let Some(raw) = bytes.get(position..position + 2) else {
-            return Vec::new();
-        };
-        let length = u16::from_le_bytes(raw.try_into().unwrap()) as usize;
+        let raw = bytes.get(position..position.checked_add(2)?)?;
+        let length = usize::from(u16::from_le_bytes(raw.try_into().ok()?));
         position += 2;
+        let end = position.checked_add(length.checked_mul(2)?)?;
+        bytes.get(position..end)?;
         if slot == id & 15 {
-            let end = (position + length * 2).min(bytes.len());
-            return bytes[position..end]
+            return Some(position..end);
+        }
+        position = end;
+    }
+    None
+}
+
+pub(crate) fn decode_resource_string(bytes: &[u8], id: u32) -> Vec<u16> {
+    resource_string_span(bytes, id)
+        .map(|range| {
+            bytes[range]
                 .chunks_exact(2)
                 .map(|w| u16::from_le_bytes([w[0], w[1]]))
-                .collect();
-        }
-        position += length * 2;
-    }
-    Vec::new()
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn load_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let hinst = ctx.arg_u32(0)?;
-    let id = ctx.arg_u32(1)? & 0xFFFF;
-    let buf = ctx.arg_u32(2)?;
-    let cch = ctx.arg_u32(3)? as usize;
-
-    let wide = resource_string(ctx, hinst, id);
-
-    if buf != 0 && cch > 0 {
-        // Always at least NUL-terminate so the caller's buffer is
-        // safe even when the string is missing or truncated.
-        let copy = wide.len().min(cch.saturating_sub(1));
-        let mut out = Vec::with_capacity((copy + 1) * 2);
-        for &w in &wide[..copy] {
-            out.extend_from_slice(&w.to_le_bytes());
-        }
-        out.extend_from_slice(&0u16.to_le_bytes());
-        ctx.cpu.write_mem(buf, &out)?;
-        log::trace!(
-            "LoadStringW(id={id}) -> {} chars from block {}",
-            copy,
-            (id >> 4) + 1
-        );
-        return Ok(DispatchOutcome::ReturnedR0(copy as u32));
+    let id = ctx.arg_u32(1)? & 0xffff;
+    let buffer = ctx.arg_u32(2)?;
+    let capacity = ctx.arg_u32(3)? as i32;
+    if capacity < 0 {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    Ok(DispatchOutcome::ReturnedR0(wide.len() as u32))
+    let mut source = 0;
+    let mut units = Vec::new();
+    if let Some((entry, base)) = lookup_resource(
+        ctx.kernel,
+        hinst,
+        &ResourceKey::Id(6),
+        &ResourceKey::Id((id >> 4) + 1),
+    ) {
+        if entry.size > 1048576 {
+            set_thread_error(ctx, 13);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        let Some(address) = base.checked_add(entry.data_rva) else {
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        };
+        if !crate::guest_memory::access(ctx, address, entry.size, Prot::READ)? {
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        let bytes = ctx.cpu.read_mem(address, entry.size)?;
+        if let Some(range) = resource_string_span(&bytes, id) {
+            source = address.checked_add(range.start as u32).unwrap_or(0);
+            units.extend(
+                bytes[range]
+                    .chunks_exact(2)
+                    .map(|w| u16::from_le_bytes([w[0], w[1]])),
+            );
+        }
+    }
+    if capacity == 0 {
+        if buffer != 0 {
+            if !crate::guest_memory::access(ctx, buffer, 4, Prot::WRITE)? {
+                return Ok(DispatchOutcome::ReturnedR0(0));
+            }
+            ctx.cpu.write_mem(buffer, &source.to_le_bytes())?;
+            return Ok(DispatchOutcome::ReturnedR0(
+                units.iter().position(|u| *u == 0).unwrap_or(units.len()) as u32,
+            ));
+        }
+        // CE's direct-pointer mode returns a borrowed, terminated string.
+        // STRINGTABLE payloads are length-prefixed and need not contain NUL.
+        if source == 0 || units.is_empty() {
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        if units.last() == Some(&0) {
+            return Ok(DispatchOutcome::ReturnedR0(source));
+        }
+        if let Some(&copy) = ctx.kernel.gdi.resource_strings.get(&source) {
+            return Ok(DispatchOutcome::ReturnedR0(copy));
+        }
+        let size = (units.len() as u32 + 1) * 2;
+        let total: u64 = ctx
+            .kernel
+            .gdi
+            .resource_strings
+            .values()
+            .map(|p| u64::from(ctx.kernel.heap.msize(*p).unwrap_or(0)))
+            .sum();
+        if ctx.kernel.gdi.resource_strings.len() >= 4096 || total + u64::from(size) > 8388608 {
+            set_thread_error(ctx, 8);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        let DispatchOutcome::ReturnedR0(copy) = do_alloc(ctx, size)? else {
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        };
+        if copy == 0 {
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        let bytes: Vec<_> = units
+            .into_iter()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        if let Err(error) = ctx.cpu.write_mem(copy, &bytes) {
+            do_free(ctx, copy);
+            return Err(error.into());
+        }
+        ctx.kernel.gdi.resource_strings.insert(source, copy);
+        return Ok(DispatchOutcome::ReturnedR0(copy));
+    }
+    if let Some(end) = units.iter().position(|u| *u == 0) {
+        units.truncate(end);
+    }
+    let copied = units.len().min(capacity as usize - 1);
+    if !crate::guest_memory::access(ctx, buffer, (copied as u32 + 1) * 2, Prot::WRITE)? {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let bytes: Vec<_> = units[..copied]
+        .iter()
+        .copied()
+        .chain(Some(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    ctx.cpu.write_mem(buffer, &bytes)?;
+    Ok(DispatchOutcome::ReturnedR0(copied as u32))
 }
 
 /// `int GetObjectW(HGDIOBJ h, int cb, LPVOID p)` — return the selected
@@ -20733,12 +20937,30 @@ pub(crate) fn apply_destroy_unwind(
 }
 
 fn retire_window_system_owners(ctx: &mut CallCtx<'_>, windows: &[u32]) -> Result<(), KernelError> {
+    if ctx
+        .kernel
+        .controls
+        .file_dialog
+        .as_ref()
+        .is_some_and(|f| windows.contains(&f.hwnd))
+    {
+        let dialog = ctx.kernel.controls.file_dialog.take().unwrap();
+        ctx.kernel.gdi.image_lists.remove(&dialog.image_list);
+        ctx.kernel.active_window = dialog.previous_active;
+        ctx.kernel.controls.focus = dialog.previous_focus;
+    }
+
     ctx.kernel.object_handles.with_clipboard(|clipboard, pid| {
         for &hwnd in windows {
             clipboard.release_window(pid, hwnd);
         }
     })?;
     for &hwnd in windows {
+        if let Some(tracking) = ctx.kernel.gdi.shell_menus.tracking.as_mut() {
+            if tracking.owner == hwnd {
+                tracking.result = Some(0);
+            }
+        }
         if ctx
             .kernel
             .gdi
@@ -20761,9 +20983,53 @@ fn retire_window_system_owners(ctx: &mut CallCtx<'_>, windows: &[u32]) -> Result
 }
 
 fn discard_window_metadata(ctx: &mut CallCtx<'_>, hwnd: &u32) -> Result<(), KernelError> {
-    let mut retired = ctx.kernel.controls.children_of(*hwnd);
-    retired.push(*hwnd);
+    let mut retired = vec![*hwnd];
+    let mut seen = std::collections::HashSet::from([*hwnd]);
+    let mut cursor = 0;
+    while cursor < retired.len() {
+        let owner = retired[cursor];
+        cursor += 1;
+        let children = ctx
+            .kernel
+            .controls
+            .children_of(owner)
+            .into_iter()
+            .chain(
+                ctx.kernel
+                    .window_parents
+                    .iter()
+                    .filter_map(|(&child, &parent)| {
+                        (parent == owner
+                            && ctx
+                                .kernel
+                                .window_styles
+                                .get(&child)
+                                .is_some_and(|s| s.0 & 0x40000000 != 0))
+                        .then_some(child)
+                    }),
+            )
+            .collect::<Vec<_>>();
+        for child in children {
+            if seen.insert(child) {
+                retired.push(child);
+            }
+        }
+    }
     retire_window_system_owners(ctx, &retired)?;
+    for child in retired.into_iter().rev() {
+        discard_one_window_metadata(ctx, &child)?;
+    }
+    Ok(())
+}
+fn discard_one_window_metadata(ctx: &mut CallCtx<'_>, hwnd: &u32) -> Result<(), KernelError> {
+    if window_is_visible(ctx.kernel, *hwnd) {
+        system_sound::window_event(
+            ctx.kernel,
+            *hwnd,
+            pocket_kernel::system_sound::SystemEvent::Close,
+        );
+    }
+
     let directdraw = &mut ctx.kernel.framebuffer.directdraw;
     if directdraw
         .fullscreen_owner
@@ -20834,6 +21100,54 @@ fn find_window_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
         return Ok(DispatchOutcome::ReturnedR0(
             pocket_kernel::shell_keyboard::HWND,
         ));
+    }
+
+    if ctx.kernel.window_aux.classic.enabled {
+        let class = ctx.arg_u32(0)?;
+        let title = ctx.arg_u32(1)?;
+        let class = if class == 0 {
+            None
+        } else if class <= 0xffff {
+            let Some(class) = registered_class_atom_name(ctx.kernel, class) else {
+                return Ok(DispatchOutcome::ReturnedR0(0));
+            };
+            Some(class)
+        } else {
+            Some(String::from_utf16_lossy(&read_wstr(ctx, class, 256)?))
+        };
+        let title = if title == 0 {
+            None
+        } else {
+            Some(String::from_utf16_lossy(&read_wstr(ctx, title, 1024)?))
+        };
+        let mut windows: Vec<_> = ctx
+            .kernel
+            .window_classes
+            .keys()
+            .copied()
+            .filter(|hwnd| {
+                ctx.kernel
+                    .window_styles
+                    .get(hwnd)
+                    .is_none_or(|s| s.0 & 0x4000_0000 == 0)
+            })
+            .collect();
+        windows.sort_unstable();
+        let hwnd = windows
+            .into_iter()
+            .find(|hwnd| {
+                class
+                    .as_ref()
+                    .is_none_or(|class| ctx.kernel.window_classes[hwnd].eq_ignore_ascii_case(class))
+                    && title.as_ref().is_none_or(|title| {
+                        ctx.kernel
+                            .window_titles
+                            .get(hwnd)
+                            .is_some_and(|text| text.to_lowercase() == title.to_lowercase())
+                    })
+            })
+            .unwrap_or(0);
+        return Ok(DispatchOutcome::ReturnedR0(hwnd));
     }
 
     // Pocket PC games call FindWindowW on their own class to detect a
@@ -21195,93 +21509,11 @@ fn play_sound_impl(
     flags: u32,
     wide: bool,
 ) -> Result<DispatchOutcome, KernelError> {
-    const SND_ASYNC: u32 = 0x0001;
-    const SND_LOOP: u32 = 0x0008;
-    const SND_NOSTOP: u32 = 0x0010;
-    const SND_RESOURCE: u32 = 0x0004_0004;
-    const SND_MEMORY: u32 = 0x0004;
-
-    if sound == 0 {
-        // NULL is the stop request for both PlaySound and sndPlaySound.
-        // Playback flags (including SND_NODEFAULT) do not turn it into a no-op.
-        // Fade's script STOP command uses sndPlaySoundW(NULL, SND_NODEFAULT).
-        ctx.kernel.audio.flush();
-        log::debug!("PlaySoundW(NULL, flags=0x{flags:08x}) -> stopped");
-        return Ok(DispatchOutcome::ReturnedR0(1));
-    }
-    if flags & SND_RESOURCE == SND_RESOURCE {
-        let name = if wide {
-            read_wide_resource_key(ctx, sound)?
-        } else {
-            if sound <= 0xffff {
-                ResourceKey::Id(sound)
-            } else {
-                ResourceKey::Name(crate::crt_ansi::decode(&read_cstr(ctx, sound, 260)?))
-            }
-        };
-        if let Some((resource, base)) =
-            lookup_resource(ctx.kernel, module, &ResourceKey::Name("WAVE".into()), &name)
-                .or_else(|| lookup_resource(ctx.kernel, module, &ResourceKey::Id(10), &name))
-        {
-            let va = base.wrapping_add(resource.data_rva);
-            let bytes = ctx.cpu.read_mem(va, resource.size)?;
-            let ok = submit_wave_bytes(ctx, &bytes, flags, "resource")?;
-            log::debug!(
-                "PlaySoundW(resource={name:?}, bytes={}, async={}, loop={}) -> {ok}",
-                bytes.len(),
-                flags & SND_ASYNC != 0,
-                flags & SND_LOOP != 0
-            );
-            return Ok(DispatchOutcome::ReturnedR0(ok as u32));
-        }
-        log::debug!("PlaySoundW(resource={name:?}) -> missing");
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    let bytes = if flags & SND_MEMORY != 0 {
-        // SND_MEMORY points at a RIFF/WAVE image, not a resource-table entry.
-        let header = ctx.cpu.read_mem(sound, 12)?;
-        if &header[..4] != b"RIFF" || &header[8..12] != b"WAVE" {
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        }
-        let Some(size) = u32::from_le_bytes(header[4..8].try_into().unwrap())
-            .checked_add(8)
-            .filter(|n| (12..=64 * 1024 * 1024).contains(n))
-        else {
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        };
-        ctx.cpu.read_mem(sound, size)?
-    } else {
-        let path = if wide {
-            String::from_utf16_lossy(&read_wstr(ctx, sound, 260)?)
-        } else {
-            crate::crt_ansi::decode(&read_cstr(ctx, sound, 260)?)
-        };
-        read_guest_file(ctx, &path).unwrap_or_default()
-    };
-    let ok = if bytes.is_empty() {
-        false
-    } else {
-        submit_wave_bytes(ctx, &bytes, flags, "file")?
-    };
-    log::debug!(
-        "PlaySoundW(sound=0x{sound:08x}, bytes={}, async={}, loop={}, nostop={}) -> {ok}",
-        bytes.len(),
-        flags & SND_ASYNC != 0,
-        flags & SND_LOOP != 0,
-        flags & SND_NOSTOP != 0
-    );
-    Ok(DispatchOutcome::ReturnedR0(ok as u32))
+    system_sound::play(ctx, sound, module, flags, wide)
 }
 
 fn read_guest_file(ctx: &mut CallCtx<'_>, path: &str) -> Option<Vec<u8>> {
-    use pocket_kernel::vfs::Access;
-    let handle = ctx.kernel.vfs.open(path, Access::Read, false)?;
-    let size = ctx.kernel.vfs.size(handle)? as usize;
-    let mut bytes = vec![0u8; size];
-    let n = ctx.kernel.vfs.read(handle, &mut bytes)?;
-    let _ = ctx.kernel.vfs.close(handle);
-    bytes.truncate(n);
-    Some(bytes)
+    ctx.kernel.vfs.read_file_bytes(path, 64 * 1024 * 1024).ok()
 }
 
 /// Read a guest file by path. Shared with `hss.dll`, which loads its
@@ -21300,31 +21532,6 @@ pub(crate) fn read_guest_wstr_lossy(
 }
 
 use pocket_kernel::audio::decode_pcm_wave;
-
-fn submit_wave_bytes(
-    ctx: &mut CallCtx<'_>,
-    bytes: &[u8],
-    flags: u32,
-    source: &str,
-) -> Result<bool, KernelError> {
-    let Some((fmt, samples)) = decode_pcm_wave(bytes) else {
-        log::debug!(
-            "PlaySoundW {source}: unsupported/non-PCM WAV ({} bytes)",
-            bytes.len()
-        );
-        return Ok(false);
-    };
-    ctx.kernel.wave_out_format = fmt;
-    ctx.kernel.audio.set_guest_format(fmt);
-    if flags & 0x0040 != 0 {
-        ctx.kernel.audio.flush();
-    }
-    ctx.kernel
-        .audio
-        .play_voice(&samples, fmt, flags & 0x0008 != 0);
-    ctx.kernel.audio.start();
-    Ok(true)
-}
 
 const OSVERSIONINFOW_BYTES: u32 = 4 + 4 * 4 + 128 * 2;
 
@@ -22361,7 +22568,16 @@ pub(crate) fn message_box_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
             ctx.kernel.framebuffer.height as i32,
         );
         log::debug!("MessageBoxW(text={text:?}, caption={caption:?}, type=0x{u_type:08x})");
-        ctx.kernel.modal = Some(MessageBox::new(&text, &caption, u_type, sw, sh));
+        if u_type & 0xf0 != 0 {
+            if let Some(event) =
+                pocket_kernel::system_sound::SystemEvent::from_message_beep(u_type & 0xf0)
+            {
+                system_sound::play_event(ctx.kernel, event);
+            }
+        }
+        let mut modal = MessageBox::new(&text, &caption, u_type, sw, sh);
+        modal.set_movable(ctx.kernel.window_aux.classic.enabled);
+        ctx.kernel.modal = Some(modal);
         ctx.kernel.message_box_spins = 0;
         ctx.kernel.framebuffer.mark_dirty();
     }
@@ -22377,6 +22593,9 @@ pub(crate) fn message_box_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
         match ev {
             InputEvent::PointerDown { x, y } => modal.pointer_down(x as i32, y as i32),
             InputEvent::PointerUp { x, y } => modal.pointer_up(x as i32, y as i32),
+            InputEvent::PointerMove { x, y } => {
+                modal.pointer_move(x as i32, y as i32);
+            }
             InputEvent::KeyDown { vk } => modal.key_down(vk),
             _ => {}
         }
@@ -23919,22 +24138,74 @@ fn change_display_settings_ex(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
 fn sh_get_special_folder_path(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let path = ctx.arg_u32(1)?;
     let csidl = ctx.arg_u32(2)? & 0xff;
+    let create = ctx.arg_u32(3)? != 0;
     if path == 0 {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let folder = match csidl {
-        0x00 | 0x10 => "\\Windows\\Desktop", // DESKTOP / DESKTOPDIRECTORY
-        0x02 => "\\Windows\\Start Menu\\Programs", // PROGRAMS
-        0x08 => "\\Windows\\Recent",         // RECENT
-        0x0b => "\\Windows\\Start Menu",     // STARTMENU
-        0x14 => "\\Windows\\Fonts",          // FONTS
-        0x1a | 0x1c => "\\Application Data", // APPDATA / LOCAL_APPDATA
-        0x24 | 0x25 => "\\Windows",          // WINDOWS / SYSTEM
-        0x26 => "\\Program Files",           // PROGRAM_FILES
-        0x27 => "\\My Documents\\My Pictures", // MYPICTURES
-        _ => "\\My Documents",               // PERSONAL and friends
+    let (name, fallback) = match csidl {
+        0x00 | 0x10 => ("Desktop", "\\Windows\\Desktop"),
+        0x02 => ("Programs", "\\Windows\\Start Menu\\Programs"),
+        0x06 => ("Favorites", "\\Windows\\Favorites"),
+        0x07 => ("StartUp", "\\Windows\\StartUp"),
+        0x08 => ("Recent", "\\Windows\\Recent"),
+        0x0b => ("Start Menu", "\\Windows\\Start Menu"),
+        0x14 => ("Fonts", "\\Windows\\Fonts"),
+        0x1a | 0x1c => ("Application Data", "\\Application Data"),
+        0x24 | 0x25 => ("Windows", "\\Windows"),
+        0x26 => ("Program Files", "\\Program Files"),
+        0x27 => ("My Pictures", "\\My Documents\\My Pictures"),
+        0x28 => ("Profile", "\\My Documents"),
+        _ => ("My Documents", "\\My Documents"),
     };
-    write_wide_str(ctx.cpu, path, 260, folder)?;
+    let folder = match ctx
+        .kernel
+        .registry
+        .value(r"HKLM\System\Explorer\Shell Folders", name)
+    {
+        Some(pocket_kernel::registry::RegistryValue::Sz(value)) if !value.is_empty() => value,
+        _ => fallback.to_string(),
+    };
+    if folder.encode_utf16().count() >= 260 {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if !folder.starts_with('\\')
+        || folder.contains('\0')
+        || folder.contains(':')
+        || folder
+            .split(['\\', '/'])
+            .any(|part| matches!(part, "." | ".."))
+        || !crate::guest_memory::access(
+            ctx,
+            path,
+            ((folder.encode_utf16().count() + 1) * 2) as u32,
+            Prot::WRITE,
+        )?
+    {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if create {
+        let mut directory = String::new();
+        for component in folder.split(['\\', '/']).filter(|part| !part.is_empty()) {
+            directory.push('\\');
+            directory.push_str(component);
+            match ctx.kernel.vfs.attributes(&directory) {
+                Ok(attributes) if attributes & 0x10 != 0 => (),
+                Ok(_) => {
+                    set_thread_error(ctx, 267);
+                    return Ok(DispatchOutcome::ReturnedR0(0));
+                }
+                Err(_) => {
+                    if let Err(error) = ctx.kernel.vfs.create_directory(&directory) {
+                        set_thread_error(ctx, error);
+                        return Ok(DispatchOutcome::ReturnedR0(0));
+                    }
+                }
+            }
+        }
+    }
+    write_wide_str(ctx.cpu, path, 260, &folder)?;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -28600,138 +28871,7 @@ fn track_popup_menu_ex(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
     track_popup_menu_impl(ctx, true)
 }
 fn track_popup_menu_impl(ctx: &mut CallCtx<'_>, ex: bool) -> Result<DispatchOutcome, KernelError> {
-    use pocket_kernel::shell_menu::{Action, TrackingMenu, TRACKING_HANDLE};
-    let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
-    let thunk = ctx.thunk.thunk_va;
-    let thread = ctx.kernel.current_thread;
-    if let Some(t) = ctx.kernel.gdi.shell_menus.tracking.as_mut() {
-        if t.thread != thread || t.thunk != thunk || t.frame.sp != sp {
-            set_thread_error(ctx, 1446);
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        }
-        if t.callback {
-            t.callback = false;
-            let frame = t.frame;
-            for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-                .into_iter()
-                .zip(frame.args)
-            {
-                ctx.cpu.write_reg(reg, value)?;
-            }
-            ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
-        }
-    } else {
-        let menu = ctx.arg_u32(0)?;
-        let flags = ctx.arg_u32(1)?;
-        let x = ctx.arg_u32(2)? as i32;
-        let y = ctx.arg_u32(3)? as i32;
-        let owner = ctx.arg_u32(if ex { 4 } else { 5 })?;
-        if !ctx.kernel.menu_items.contains_key(&menu) || !window_is_visible(ctx.kernel, owner) {
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        }
-        let frame = GuestCallFrame {
-            args: [menu, flags, x as u32, y as u32],
-            sp,
-            lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-        };
-        let proc = ctx.kernel.window_procs.get(&owner).copied().unwrap_or(0);
-        ctx.kernel.gdi.shell_menus.begin_tracking(
-            TrackingMenu {
-                thread,
-                thunk,
-                frame,
-                owner,
-                flags,
-                point: (x, y),
-                result: None,
-                callback: proc != 0 && flags & 0x80 == 0,
-            },
-            menu,
-        );
-        ctx.kernel.framebuffer.mark_dirty();
-        if proc != 0 && flags & 0x80 == 0 {
-            ctx.cpu.write_reg(ArmReg::R0, owner)?;
-            ctx.cpu.write_reg(ArmReg::R1, 0x117)?;
-            ctx.cpu.write_reg(ArmReg::R2, menu)?;
-            ctx.cpu.write_reg(ArmReg::R3, 0)?;
-            ctx.cpu.write_reg(ArmReg::Lr, thunk)?;
-            return Ok(DispatchOutcome::JumpTo(proc));
-        }
-    }
-    while let Some(event) = take_pending_input(ctx) {
-        update_key_state(ctx, event);
-        let action = ctx.kernel.gdi.shell_menus.input(
-            TRACKING_HANDLE,
-            event,
-            ctx.kernel.framebuffer.width as i32,
-            ctx.kernel.framebuffer.height as i32,
-            &ctx.kernel.menu_items,
-            &ctx.kernel.menus,
-            &ctx.kernel.gdi.shell_toolbars,
-        );
-        ctx.kernel.framebuffer.mark_dirty();
-        match action {
-            Some(Action::Command(_, id)) => {
-                ctx.kernel.gdi.shell_menus.tracking.as_mut().unwrap().result = Some(id);
-            }
-            Some(Action::Open(owner, menu)) => {
-                let t = ctx.kernel.gdi.shell_menus.tracking.as_mut().unwrap();
-                let proc = ctx.kernel.window_procs.get(&owner).copied().unwrap_or(0);
-                if proc != 0 && t.flags & 0x80 == 0 {
-                    t.callback = true;
-                    ctx.cpu.write_reg(ArmReg::R0, owner)?;
-                    ctx.cpu.write_reg(ArmReg::R1, 0x117)?;
-                    ctx.cpu.write_reg(ArmReg::R2, menu)?;
-                    ctx.cpu.write_reg(ArmReg::R3, 0)?;
-                    ctx.cpu.write_reg(ArmReg::Lr, thunk)?;
-                    return Ok(DispatchOutcome::JumpTo(proc));
-                }
-            }
-            _ => {}
-        }
-        if ctx
-            .kernel
-            .gdi
-            .shell_menus
-            .tracking
-            .as_ref()
-            .unwrap()
-            .result
-            .is_some()
-        {
-            break;
-        }
-    }
-    if let Some(result) = ctx
-        .kernel
-        .gdi
-        .shell_menus
-        .tracking
-        .as_ref()
-        .and_then(|t| t.result)
-    {
-        let t = ctx.kernel.gdi.shell_menus.tracking.take().unwrap();
-        ctx.kernel.gdi.shell_menus.close();
-        ctx.kernel.gdi.shell_menus.bars.remove(&TRACKING_HANDLE);
-        ctx.kernel.framebuffer.mark_dirty();
-        if result != 0 && t.flags & (0x100 | 0x80) == 0 {
-            ctx.kernel
-                .posted_messages
-                .push_back((t.owner, WM_COMMAND, result, 0));
-        }
-        return Ok(DispatchOutcome::ReturnedR0(if t.flags & 0x100 != 0 {
-            result
-        } else {
-            u32::from(result != 0)
-        }));
-    }
-    if let Some(outcome) = wait_display_until(
-        ctx,
-        std::time::Instant::now() + std::time::Duration::from_millis(1),
-    )? {
-        return Ok(outcome);
-    }
-    Ok(DispatchOutcome::JumpTo(thunk))
+    popup_menu::track(ctx, ex)
 }
 
 fn modify_menu_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -34796,6 +34936,7 @@ mod tests {
             com: Default::default(),
             console: Default::default(),
             device_settings: Default::default(),
+            system_sounds: Default::default(),
             control_panel: None,
             timed_send: Default::default(),
             ce_runtime: Default::default(),
@@ -45237,7 +45378,16 @@ mod pointer_capture_tests {
         let (mut cpu, mut k, mut d) = setup();
         for api in ["sndPlaySoundW", "sndPlaySoundA", "PlaySoundW", "PlaySoundA"] {
             for flags in [0, 1, 2, 3, 0x0b, 0x40] {
-                k.audio.push_samples(&[1234; 8]);
+                let stream = pocket_kernel::system_sound::PLAY_SOUND_STREAM;
+                k.audio.open_wave_stream(
+                    stream,
+                    pocket_kernel::audio::GuestFormat {
+                        sample_rate: 8000,
+                        channels: 1,
+                        bits_per_sample: 16,
+                    },
+                );
+                k.audio.push_wave_samples(stream, &[1234; 8]);
                 let args = if api.starts_with("snd") {
                     vec![0, flags, 0xdeadbeef]
                 } else {
@@ -45248,7 +45398,7 @@ mod pointer_capture_tests {
                     DispatchOutcome::ReturnedR0(1)
                 ));
                 assert_eq!(
-                    k.audio.tap().drain_into(&mut [0; 8]),
+                    k.audio.wave_written_samples(stream),
                     0,
                     "{api}, flags={flags:#x}"
                 );
@@ -47421,3 +47571,6 @@ fn open_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     };
     Ok(DispatchOutcome::ReturnedR0(handle))
 }
+
+#[cfg(test)]
+mod combo_edit_tests;

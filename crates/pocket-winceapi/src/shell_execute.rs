@@ -5,6 +5,335 @@ const SIZE: usize = 60;
 const NOCLOSEPROCESS: u32 = 0x40;
 const NO_UI: u32 = 0x400;
 
+fn namespace_path(file: &str) -> bool {
+    file.starts_with("::{")
+}
+
+fn registry_text(kernel: &KernelState, key: &str) -> Option<String> {
+    use pocket_kernel::registry::RegistryValue;
+    match kernel
+        .registry
+        .value(key, "")
+        .or_else(|| kernel.registry.value(key, "default"))
+    {
+        Some(RegistryValue::Sz(text)) if !text.is_empty() => Some(text),
+        _ => None,
+    }
+}
+
+fn command_parts(command: &str) -> Result<(String, String), u32> {
+    let command = command.trim();
+    let (file, rest) = if let Some(quoted) = command.strip_prefix('"') {
+        let end = quoted.find('"').ok_or(13u32)?;
+        (&quoted[..end], &quoted[end + 1..])
+    } else {
+        let end = command.find(char::is_whitespace).unwrap_or(command.len());
+        (&command[..end], &command[end..])
+    };
+    if file.is_empty() {
+        return Err(2);
+    }
+    Ok((file.to_owned(), rest.trim_start().to_owned()))
+}
+
+fn existing_path(kernel: &KernelState, file: &str) -> Result<Option<String>, u32> {
+    let bare = !file.contains(['\\', '/']);
+    let mut candidates = vec![file.to_owned()];
+    if bare {
+        candidates.push(format!(r"\Windows\{file}"));
+    }
+    if bare && !file.contains('.') {
+        candidates.push(format!("{file}.exe"));
+        candidates.push(format!(r"\Windows\{file}.exe"));
+    }
+    for name in candidates {
+        match kernel.vfs.attributes(&name) {
+            Ok(_) => return Ok(Some(name)),
+            Err(2 | 3) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+fn read_shortcut(kernel: &mut KernelState, file: &str) -> Result<String, u32> {
+    let bytes = kernel.vfs.read_file_bytes(file, 32768)?;
+    let split = bytes.iter().position(|&b| b == b'#').ok_or(13u32)?;
+    let size: usize = std::str::from_utf8(&bytes[..split])
+        .map_err(|_| 13u32)?
+        .parse()
+        .map_err(|_| 13u32)?;
+    if size == 0 || size > 32768 {
+        return Err(13);
+    }
+    let body = &bytes[split + 1..];
+    let body = &body[..size.min(body.len())];
+    let body = body.split(|b| *b == 0).next().unwrap_or_default();
+    // The CE6 ROM's Messenger/RDP links count two trailing bytes omitted
+    // from the extracted files. Bound by both the declared length and EOF;
+    // never read beyond the VFS snapshot or rewrite the supplied shortcut.
+    // SHCreateShortcut uses guest CP_ACP (Latin-1), not UTF-8.
+    Ok(crate::crt_ansi::decode(body))
+}
+
+fn association_command(
+    command: &str,
+    file: &str,
+    parameters: &str,
+) -> Result<(String, bool, bool), u32> {
+    if command.encode_utf16().count() > 32767 {
+        return Err(87);
+    }
+    let mut expanded = String::new();
+    let mut quoted = false;
+    let mut file_placeholder = false;
+    let mut args_placeholder = false;
+    let mut chars = command.chars().peekable();
+    while let Some(character) = chars.next() {
+        if expanded.len() > 131072 {
+            return Err(87);
+        }
+        if character == '%' {
+            match chars.peek().copied() {
+                Some('1' | 'L' | 'l') => {
+                    chars.next();
+                    file_placeholder = true;
+                    if !quoted {
+                        expanded.push('"');
+                    }
+                    expanded.push_str(file);
+                    if !quoted {
+                        expanded.push('"');
+                    }
+                    continue;
+                }
+                Some('*') => {
+                    chars.next();
+                    args_placeholder = true;
+                    expanded.push_str(parameters);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if character == '"' {
+            quoted = !quoted;
+        }
+        expanded.push(character);
+    }
+    if expanded.encode_utf16().count() > 32767 {
+        return Err(87);
+    }
+    Ok((expanded, file_placeholder, args_placeholder))
+}
+
+fn resolve_launch(
+    kernel: &mut KernelState,
+    file: &str,
+    parameters: &str,
+    verb: &str,
+) -> Result<(String, String), u32> {
+    let mut file = file.trim().trim_matches('"').to_owned();
+    let mut parameters = parameters.to_owned();
+    let mut associated = false;
+    let mut visited = std::collections::HashSet::new();
+    for _ in 0..16 {
+        if file.encode_utf16().count() > 32767 || parameters.encode_utf16().count() > 32767 {
+            return Err(87);
+        }
+        // My Device and Recycle Bin are shell namespace objects, not VFS
+        // files. The original CE6 Explorer opens them through its SHEL set.
+        if namespace_path(&file) {
+            if !verb.is_empty()
+                && !verb.eq_ignore_ascii_case("open")
+                && !verb.eq_ignore_ascii_case("explore")
+            {
+                return Err(1155);
+            }
+            return Ok((file, parameters));
+        }
+        file = existing_path(kernel, &file)?.ok_or(2u32)?;
+        if !visited.insert(file.replace('/', "\\").to_ascii_lowercase()) {
+            return Err(13);
+        }
+        if file.to_ascii_lowercase().ends_with(".lnk") {
+            let command = read_shortcut(kernel, &file)?;
+            let (target, mut embedded) = command_parts(&command)?;
+            if !parameters.is_empty() {
+                if !embedded.is_empty() {
+                    embedded.push(' ');
+                }
+                embedded.push_str(&parameters);
+            }
+            file = target;
+            parameters = embedded;
+            continue;
+        }
+        if file.to_ascii_lowercase().ends_with(".exe") {
+            if !associated && !verb.is_empty() && !verb.eq_ignore_ascii_case("open") {
+                return Err(1155);
+            }
+            return Ok((file, parameters));
+        }
+        let directory = kernel.vfs.attributes(&file).is_ok_and(|a| a & 0x10 != 0);
+        let class = if directory {
+            Some("Directory".to_owned())
+        } else {
+            file.rsplit(['\\', '/'])
+                .next()
+                .and_then(|name| name.rfind('.').map(|pos| &name[pos..]))
+                .and_then(|extension| registry_text(kernel, &format!("HKCR\\{extension}")))
+        };
+        let operation = if verb.is_empty() {
+            class
+                .as_ref()
+                .and_then(|class| registry_text(kernel, &format!(r"HKCR\{class}\shell")))
+                .unwrap_or_else(|| "open".into())
+        } else {
+            verb.to_owned()
+        };
+        if directory
+            && (operation.eq_ignore_ascii_case("open") || operation.eq_ignore_ascii_case("explore"))
+        {
+            return Ok((file, parameters));
+        }
+        let command = class.as_ref().and_then(|class| {
+            registry_text(kernel, &format!(r"HKCR\{class}\shell\{operation}\command"))
+        });
+        if let Some(command) = command {
+            // Expand once: inserted filenames/arguments can themselves contain
+            // literal %1 or %L and must never be treated as new placeholders.
+            let (command, file_placeholder, args_placeholder) =
+                association_command(&command, &file, &parameters)?;
+            let (target, mut args) = command_parts(&command)?;
+            if !file_placeholder {
+                if !args.is_empty() {
+                    args.push(' ');
+                }
+                args.push_str(&format!("\"{file}\""));
+            }
+            if !args_placeholder && !parameters.is_empty() {
+                args.push(' ');
+                args.push_str(&parameters);
+            }
+            file = target;
+            parameters = args;
+            associated = true;
+        } else {
+            return Err(1155);
+        }
+    }
+    Err(13)
+}
+
+fn native_folder_method(ctx: &mut CallCtx<'_>) -> Result<Option<u32>, KernelError> {
+    let Some(id) = ctx
+        .kernel
+        .object_handles
+        .query_api_set(*b"SHEL")
+        .map_err(|_| KernelError::SharedState("CE shell provider metadata"))?
+    else {
+        return Ok(None);
+    };
+    let Some(provider) = ctx
+        .kernel
+        .object_handles
+        .api_set_provider(id)
+        .map_err(|_| KernelError::SharedState("CE shell provider metadata"))?
+    else {
+        return Ok(None);
+    };
+    if provider.owner != ctx.kernel.object_handles.process_id()
+        || provider.signatures.get(9) != Some(&0x52)
+    {
+        return Ok(None);
+    }
+    let Some(&method) = provider.methods.get(9) else {
+        return Ok(None);
+    };
+    if method == 0 || !crate::guest_memory::access(ctx, method & !1, 2, Prot::EXEC)? {
+        return Ok(None);
+    }
+    Ok(Some(method))
+}
+fn open_native_folder(
+    ctx: &mut CallCtx<'_>,
+    ptr: u32,
+    path: &str,
+    method: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    use crate::guest_callbacks::{self, Frame, WINCE};
+    let suffix = format!(":{:08x}", ctx.thunk.thunk_va);
+    if ctx
+        .kernel
+        .dynamic_exports
+        .values()
+        .flat_map(|e| e.keys())
+        .filter(|key| key.starts_with(WINCE.root) && key.ends_with(&suffix))
+        .count()
+        >= 64
+    {
+        return failed(ctx, ptr, 8);
+    }
+    let module = guest_callbacks::owner(ctx, WINCE.continue_name)?;
+    let frame = Frame::enter(ctx, WINCE, module)?;
+    let bytes: Vec<_> = path
+        .encode_utf16()
+        .chain(Some(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let DispatchOutcome::ReturnedR0(buffer) = do_alloc(ctx, bytes.len() as u32)? else {
+        return frame.finish(ctx, 0);
+    };
+    if buffer == 0 {
+        frame.finish(ctx, 0)?;
+        return failed(ctx, ptr, 8);
+    }
+    if let Err(error) = frame.own(ctx, buffer) {
+        do_free(ctx, buffer);
+        frame.finish(ctx, 0)?;
+        return Err(error);
+    }
+    if let Err(error) = ctx.cpu.write_mem(buffer, &bytes) {
+        frame.finish(ctx, 0)?;
+        return Err(error.into());
+    }
+    frame.call(ctx, 1, method, [buffer, 4, 0, 0])
+}
+fn finish_native_folder(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
+    use crate::guest_callbacks::{self, Frame, WINCE};
+    if !Frame::pending(ctx, WINCE)? {
+        return Ok(None);
+    }
+    let module = guest_callbacks::owner(ctx, WINCE.continue_name)?;
+    let frame = Frame::enter(ctx, WINCE, module)?;
+    if frame.phase(ctx)? != 1 {
+        return Err(KernelError::Dispatch(
+            "invalid shell folder continuation".into(),
+        ));
+    }
+    let ptr = frame.arg(ctx, 0)?;
+    let result = ctx.arg_u32(0)?;
+    frame.finish(ctx, 0)?;
+    if !crate::guest_memory::access(ctx, ptr, SIZE as u32, Prot::WRITE)? {
+        set_thread_error(ctx, 87);
+        return Ok(Some(DispatchOutcome::ReturnedR0(0)));
+    }
+    if result == 0 {
+        let error = ctx
+            .kernel
+            .thread_last_errors
+            .get(&ctx.kernel.current_thread)
+            .copied()
+            .filter(|e| *e != 0)
+            .unwrap_or(2);
+        return failed(ctx, ptr, error).map(Some);
+    }
+    ctx.cpu.write_mem(ptr + 32, &33u32.to_le_bytes())?;
+    ctx.cpu.write_mem(ptr + 56, &0u32.to_le_bytes())?;
+    Ok(Some(DispatchOutcome::ReturnedR0(1)))
+}
+
 fn failed(ctx: &mut CallCtx<'_>, ptr: u32, error: u32) -> Result<DispatchOutcome, KernelError> {
     let shell_error: u32 = match error {
         2 | 3 | 5 | 8 => error,
@@ -12,20 +341,22 @@ fn failed(ctx: &mut CallCtx<'_>, ptr: u32, error: u32) -> Result<DispatchOutcome
         1155 => 31,
         _ => 5,
     };
-    let _ = ctx
-        .cpu
-        .write_mem(ptr.wrapping_add(32), &shell_error.to_le_bytes());
-    let _ = ctx.cpu.write_mem(ptr.wrapping_add(56), &0u32.to_le_bytes());
+    ctx.cpu.write_mem(ptr + 32, &shell_error.to_le_bytes())?;
+    ctx.cpu.write_mem(ptr + 56, &0u32.to_le_bytes())?;
     set_thread_error(ctx, error);
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
 pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(result) = finish_native_folder(ctx)? {
+        return Ok(result);
+    }
     let ptr = ctx.arg_u32(0)?;
-    let Ok(info) = ctx.cpu.read_mem(ptr, SIZE as u32) else {
-        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+    if !crate::guest_memory::access(ctx, ptr, SIZE as u32, Prot::READ | Prot::WRITE)? {
+        set_thread_error(ctx, 87);
         return Ok(DispatchOutcome::ReturnedR0(0));
-    };
+    }
+    let info = ctx.cpu.read_mem(ptr, SIZE as u32)?;
     let word = |off: usize| u32::from_le_bytes(info[off..off + 4].try_into().unwrap());
     if ptr == 0
         || word(0) != SIZE as u32
@@ -102,15 +433,19 @@ pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     if file.is_empty() {
         return failed(ctx, ptr, 2);
     }
-    if !verb.is_empty() && !verb.eq_ignore_ascii_case("open") {
-        return failed(ctx, ptr, 1155);
-    }
     // The ROM player is exposed as a system command. An explicit path to a
     // different executable still uses the ordinary guest process launcher.
-    if file.eq_ignore_ascii_case("ceplayer")
+    if (file.eq_ignore_ascii_case("ceplayer")
         || file.eq_ignore_ascii_case("ceplayer.exe")
-        || file.eq_ignore_ascii_case(r"\Windows\ceplayer.exe")
+        || file.eq_ignore_ascii_case(r"\Windows\ceplayer.exe"))
+        && match existing_path(ctx.kernel, r"\Windows\ceplayer.exe") {
+            Ok(path) => path.is_none(),
+            Err(error) => return failed(ctx, ptr, error),
+        }
     {
+        if !verb.is_empty() && !verb.eq_ignore_ascii_case("open") {
+            return failed(ctx, ptr, 1155);
+        }
         let path = parameters.trim();
         let path = path
             .strip_prefix('"')
@@ -127,10 +462,29 @@ pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         ctx.cpu.write_mem(ptr + 32, &33u32.to_le_bytes())?;
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
-    // Unknown document classes must fail honestly; an executable must actually
-    // be loaded by the guest runner before reporting success.
-    if !file.to_ascii_lowercase().ends_with(".exe") {
-        return failed(ctx, ptr, 1155);
+    let (mut file, mut parameters) = match resolve_launch(ctx.kernel, &file, &parameters, &verb) {
+        Ok(v) => v,
+        Err(e) => return failed(ctx, ptr, e),
+    };
+    if namespace_path(&file)
+        || ctx
+            .kernel
+            .vfs
+            .attributes(&file)
+            .is_ok_and(|a| a & 0x10 != 0)
+    {
+        if let Some(method) = native_folder_method(ctx)? {
+            return open_native_folder(ctx, ptr, &file, method);
+        }
+        if namespace_path(&file) {
+            return failed(ctx, ptr, ERROR_NOT_SUPPORTED);
+        }
+        parameters = format!("\"{file}\" {parameters}").trim_end().to_owned();
+        file = match existing_path(ctx.kernel, r"\Windows\explorer.exe") {
+            Ok(Some(file)) => file,
+            Ok(None) => return failed(ctx, ptr, 2),
+            Err(error) => return failed(ctx, ptr, error),
+        };
     }
     if !ctx.kernel.process_launch_enabled
         || ctx.kernel.dll_notification_frame.is_some()
@@ -253,6 +607,58 @@ mod tests {
         assert_eq!(cpu.read_mem(0x2020, 4).unwrap(), 2u32.to_le_bytes());
         assert_eq!(cpu.read_mem(0x2038, 4).unwrap(), 0u32.to_le_bytes());
         assert_eq!(kernel.thread_last_errors.get(&0), Some(&2));
+        assert!(kernel.pending_process_launch.is_none());
+    }
+}
+#[cfg(test)]
+mod resolution_tests {
+    use super::*;
+    use pocket_kernel::registry::RegistryValue;
+    #[test]
+    fn shortcuts_associations_and_private_overrides_preserve_arguments() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("viewer.exe"), b"guest").unwrap();
+        std::fs::write(root.path().join("file%1.dat"), b"payload").unwrap();
+        let command = r#""\Data\file%1.dat" -inside"#;
+        std::fs::write(
+            root.path().join("open.lnk"),
+            format!("{}#{command}", command.len()),
+        )
+        .unwrap();
+        let mut kernel = super::super::tests::fresh_kernel();
+        kernel.vfs.mount_save_dir(r"\Data\", root.path());
+        kernel.registry.set_value(
+            r"HKCR\.dat",
+            "default",
+            RegistryValue::Sz("Document".into()),
+        );
+        kernel.registry.set_value(
+            r"HKCR\Document\shell\open\command",
+            "default",
+            RegistryValue::Sz(r#""\Data\viewer.exe" "%1" %*"#.into()),
+        );
+        let (file, args) = resolve_launch(&mut kernel, r"\Data\open.lnk", "-outside", "").unwrap();
+        assert_eq!(file, r"\Data\viewer.exe");
+        assert_eq!(args, r#""\Data\file%1.dat" -inside -outside"#);
+        assert_eq!(
+            std::fs::read(root.path().join("file%1.dat")).unwrap(),
+            b"payload"
+        );
+        let (expanded, _, _) =
+            association_command(r#"viewer.exe %1 %*"#, r"\Data\%L.dat", "literal%1").unwrap();
+        assert_eq!(expanded, r#"viewer.exe "\Data\%L.dat" literal%1"#);
+    }
+    #[test]
+    fn recursive_shortcuts_and_overlong_commands_fail_without_launching() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("loop.lnk"), b"14#\\Data\\loop.lnk").unwrap();
+        let mut kernel = super::super::tests::fresh_kernel();
+        kernel.vfs.mount_save_dir(r"\Data\", root.path());
+        assert_eq!(
+            resolve_launch(&mut kernel, r"\Data\loop.lnk", "", ""),
+            Err(13)
+        );
+        assert_eq!(association_command("%1", &"a".repeat(32768), ""), Err(87));
         assert!(kernel.pending_process_launch.is_none());
     }
 }

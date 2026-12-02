@@ -333,3 +333,14 @@ mod tests {
         assert!(parse(&oversized).is_err());
     }
 }
+
+/// Format the COM in-memory byte order as a canonical registry GUID.
+pub fn guid_string(bytes: &[u8; 16]) -> String {
+    let data1 = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    let data2 = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
+    let data3 = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
+    format!(
+        "{{{data1:08X}-{data2:04X}-{data3:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+    )
+}

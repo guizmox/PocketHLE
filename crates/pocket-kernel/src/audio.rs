@@ -1228,7 +1228,13 @@ impl AudioEngine {
     /// (for example Gizmondo MAS1 playback) keep running.
     pub fn flush_wave_out(&self) {
         if let Ok(mut s) = self.shared.lock() {
-            s.wave_streams.clear();
+            s.wave_streams.retain(|handle, _| {
+                matches!(
+                    *handle,
+                    crate::system_sound::PLAY_SOUND_STREAM
+                        | crate::system_sound::EVENT_SOUND_STREAM
+                )
+            });
             s.len = 0;
             s.read = 0;
             s.write = 0;

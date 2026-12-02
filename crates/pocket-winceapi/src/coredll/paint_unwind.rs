@@ -137,6 +137,7 @@ mod tests {
         let other_owned = k.gdi.create_memory_dc();
         let scratch = k.heap.alloc_cpp(80).unwrap();
         k.gdi.list_paint_frames.push(ListPaintFrame {
+            display_column: 0,
             thread: 0,
             thunk: 0,
             frame: frame(0x3000, 7),

@@ -1694,6 +1694,7 @@ impl Vfs {
         let normalised = self.normalise_guest_path(guest_dir);
         let mut merged = std::collections::BTreeMap::new();
         let mut ram_directory = false;
+        let mut host_directory = false;
         if self.is_ram_path(guest_dir) {
             if let Some(ram) = &self.ram {
                 if let Ok(store) = ram.files.lock() {
@@ -1731,6 +1732,7 @@ impl Vfs {
             let Ok(entries) = std::fs::read_dir(host) else {
                 continue;
             };
+            host_directory = true;
             for entry in entries.flatten() {
                 if self.hidden_backing(mount, &entry.path()) {
                     continue;
@@ -1778,7 +1780,8 @@ impl Vfs {
                 .entry(child.to_string())
                 .or_insert((display.to_string(), 0, true));
         }
-        (ram_directory || !merged.is_empty()).then(|| merged.into_values().collect())
+        (ram_directory || host_directory || !merged.is_empty())
+            .then(|| merged.into_values().collect())
     }
 
     /// Create a guest directory through the writable mount that owns it.

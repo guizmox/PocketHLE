@@ -43,6 +43,9 @@ pub(crate) fn to_stack(ctx: &mut CallCtx<'_>, sp: u32) -> Result<(), KernelError
     callbacks.apply(ctx)?;
     crate::coredll::apply_destroy_unwind(ctx, windows)?;
     let k = &mut ctx.kernel;
+    k.system_sounds
+        .waits
+        .retain(|w| !younger(w.thread, w.frame.sp));
     k.window_aux
         .retire_frames(&mut k.heap, |f| !younger(f.thread, f.sp));
     k.controls

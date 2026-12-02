@@ -73,7 +73,7 @@ impl crate::KernelState {
             );
             self.audio.set_wave_volume(
                 crate::system_sound::PLAY_SOUND_STREAM,
-                crate::system_sound::SoundCategory::Application.volume(&self.registry),
+                self.system_sounds.category.volume(&self.registry),
             );
             self.device_settings.audio = Some(audio);
         }

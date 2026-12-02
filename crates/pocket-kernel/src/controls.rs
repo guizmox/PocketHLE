@@ -26,6 +26,7 @@ pub mod doc_list;
 pub mod edit;
 mod edit_control;
 pub mod edit_layout;
+pub(crate) mod list_callbacks;
 pub mod updown;
 pub use cursor::{system_cursor, system_cursor_handle, SystemCursor};
 
@@ -437,6 +438,12 @@ pub struct ChildWindow {
     #[serde(skip)]
     pub indeterminate: bool,
     pub list_items: Vec<(String, u32)>,
+    #[serde(skip)]
+    pub list_text_callbacks: Vec<bool>,
+    #[serde(skip)]
+    pub list_cached_text: Vec<std::collections::BTreeSet<u32>>,
+    #[serde(skip)]
+    pub list_image_callbacks: Vec<bool>,
     pub list_images: Vec<i32>,
     #[serde(skip)]
     pub list_states: Vec<u32>,
@@ -613,6 +620,23 @@ impl ChildWindow {
         }
         true
     }
+    pub fn has_combo_edit(&self) -> bool {
+        self.class == ControlClass::ComboBox && matches!(self.style & 3, 1 | 2)
+    }
+
+    pub fn is_text_editable(&self) -> bool {
+        (self.class == ControlClass::Edit && self.style & 0x800 == 0) || self.has_combo_edit()
+    }
+
+    pub fn select_choice(&mut self, index: Option<usize>) {
+        self.list_selected = index.filter(|&i| i < self.list_items.len());
+        if self.has_combo_edit() {
+            self.text = self
+                .list_selected
+                .map_or_else(String::new, |i| self.list_items[i].0.clone());
+        }
+    }
+
     /// A drop-down list has no editable text buffer: its window text is the
     /// selected item's label (WM_GETTEXT / GetWindowText), or empty if unset.
     pub fn window_text(&self) -> &str {
@@ -1277,6 +1301,14 @@ impl ChildWindow {
                     (Self::LIGHT, Self::SHADOW)
                 };
                 draw_edge(surf, x, self.y, width, self.toolbar.button_size.1, tl, br);
+                if b[1] == 0xf060 {
+                    crate::windowing::draw_frame_control(
+                        surf,
+                        [x, self.y, x + width, self.y + self.toolbar.button_size.1],
+                        1,
+                        if pressed { 0x200 } else { 0 },
+                    );
+                }
                 if let Some(gdi) = gdi {
                     let (iw, ih) = self.toolbar.bitmap_size;
                     self.toolbar.draw_image(
@@ -1495,11 +1527,14 @@ impl ChildWindow {
         surf.fill_rect(self.x, self.y, self.w, height, Self::WINDOW);
         stroke(surf, self.x, self.y, self.w, height, Self::SHADOW);
         if combo {
-            let value = self
-                .list_selected
-                .and_then(|i| self.list_items.get(i))
-                .map(|i| i.0.as_str())
-                .unwrap_or(&self.text);
+            let value = if self.has_combo_edit() {
+                self.text.as_str()
+            } else {
+                self.list_selected
+                    .and_then(|i| self.list_items.get(i))
+                    .map(|i| i.0.as_str())
+                    .unwrap_or(&self.text)
+            };
             let line = crate::text::layout(face, &value.encode_utf16().collect::<Vec<_>>());
             line.draw(
                 surf,
@@ -2084,6 +2119,12 @@ pub struct FileDialog {
     pub previous_focus: u32,
     pub directory: String,
     pub entries: Vec<(String, bool)>,
+    #[serde(skip)]
+    pub filter_choices: Vec<(String, Vec<String>)>,
+    #[serde(skip)]
+    pub filter_combo: u32,
+    #[serde(skip)]
+    pub image_list: u32,
     pub filters: Vec<String>,
     pub extension: String,
     pub flags: u32,
@@ -2238,6 +2279,9 @@ impl Controls {
             checked: false,
             indeterminate: false,
             list_items: Vec::new(),
+            list_text_callbacks: Vec::new(),
+            list_cached_text: Vec::new(),
+            list_image_callbacks: Vec::new(),
             list_images: Vec::new(),
             list_states: Vec::new(),
             list_image_lists: [0; 3],
@@ -2811,7 +2855,7 @@ impl Controls {
                 / child.choice_row_height
                 + child.list_scroll_y.max(0)) as usize;
             if index < child.list_items.len() {
-                child.list_selected = Some(index);
+                child.select_choice(Some(index));
                 child.choice_open = false;
                 return Some(ControlAction::Notify {
                     parent: child.parent,
@@ -3109,6 +3153,17 @@ impl Controls {
 
     /// [`Self::key_down`] restricted to the children of `parent`.
     pub fn key_down_in(&mut self, parent: u32, vk: u16) -> Option<ControlAction> {
+        if matches!(vk, 0x0d | 0x1b)
+            && self.get(self.focus).is_some_and(|c| {
+                c.parent == parent
+                    && c.class == ControlClass::ComboBox
+                    && c.choice_open
+                    && c.enabled
+                    && self.is_showing(c)
+            })
+        {
+            return self.key_down(vk);
+        }
         // Dialog-manager keys apply even when WM_INITDIALOG left no child
         // focused. Never borrow a default button from the window underneath.
         if vk == 0x1B {
@@ -3298,7 +3353,7 @@ impl Controls {
                     Some(i) => (i + 1).min(child.list_items.len() - 1),
                     None => 0,
                 };
-                child.list_selected = Some(next);
+                child.select_choice(Some(next));
                 Some(ControlAction::Notify {
                     parent: child.parent,
                     id: child.id,
@@ -3307,6 +3362,16 @@ impl Controls {
                     index: next as i32,
                 })
             }
+            ControlClass::ListView if vk == 0x0d => Some(child.list_selected.map_or(
+                ControlAction::Consumed,
+                |index| ControlAction::Notify {
+                    parent: child.parent,
+                    id: child.id,
+                    hwnd: child.hwnd,
+                    code: (-4i32) as u32,
+                    index: index as i32,
+                },
+            )),
             ControlClass::ListView if matches!(vk, 0x25..=0x28) => {
                 if child.list_items.is_empty() {
                     return Some(ControlAction::Consumed);
