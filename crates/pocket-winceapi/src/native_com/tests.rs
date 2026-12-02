@@ -627,3 +627,219 @@ fn a_native_ole_call_resumes_after_cold_archive_restore_and_releases_exactly_onc
     }
     assert_eq!(k.heap.free_bytes(), before_objects);
 }
+
+#[test]
+fn window_and_application_memory_dcs_keep_distinct_public_types() {
+    let (mut cpu, mut k, mut d) = fixture();
+    let hwnd = 0x111;
+    k.window_rects.insert(hwnd, (0, 0, 32, 32));
+    k.window_classes.insert(hwnd, "Frame".into());
+    k.window_threads.insert(hwnd, 0);
+    k.window_styles.insert(hwnd, (0x10000000, 0));
+    k.window_visibility.insert(hwnd, true);
+    let DispatchOutcome::ReturnedR0(window) =
+        call(&mut cpu, &mut k, &mut d, "coredll.dll", "GetDC", &[hwnd])
+    else {
+        panic!("GetDC")
+    };
+    let DispatchOutcome::ReturnedR0(memory) = call(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "coredll.dll",
+        "CreateCompatibleDC",
+        &[window],
+    ) else {
+        panic!("CreateCompatibleDC")
+    };
+    assert_ne!(window, 0);
+    assert_ne!(memory, 0);
+    assert_eq!(
+        call(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "coredll.dll",
+            "GetObjectType",
+            &[window]
+        ),
+        DispatchOutcome::ReturnedR0(3)
+    );
+    assert_eq!(
+        call(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "coredll.dll",
+            "GetObjectType",
+            &[memory]
+        ),
+        DispatchOutcome::ReturnedR0(10)
+    );
+    assert_eq!(
+        call(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "coredll.dll",
+            "DeleteDC",
+            &[memory]
+        ),
+        DispatchOutcome::ReturnedR0(1)
+    );
+}
+
+#[test]
+fn explicit_input_contexts_require_detachment_and_their_owning_thread() {
+    let (mut cpu, mut k, mut d) = fixture();
+    k.window_classes.insert(0x111, "Frame".into());
+    k.window_threads.insert(0x111, 0);
+    let DispatchOutcome::ReturnedR0(context) = call(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "coredll.dll",
+        "ImmCreateContext",
+        &[],
+    ) else {
+        panic!("ImmCreateContext")
+    };
+    assert_ne!(context, 0);
+    call(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "coredll.dll",
+        "ImmAssociateContext",
+        &[0x111, context],
+    );
+    assert_eq!(
+        call(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "coredll.dll",
+            "ImmDestroyContext",
+            &[context]
+        ),
+        DispatchOutcome::ReturnedR0(0)
+    );
+    call(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "coredll.dll",
+        "ImmAssociateContext",
+        &[0x111, 0],
+    );
+    k.current_thread = 1;
+    assert_eq!(
+        call(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "coredll.dll",
+            "ImmDestroyContext",
+            &[context]
+        ),
+        DispatchOutcome::ReturnedR0(0)
+    );
+    k.current_thread = 0;
+    assert_eq!(
+        call(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "coredll.dll",
+            "ImmDestroyContext",
+            &[context]
+        ),
+        DispatchOutcome::ReturnedR0(1)
+    );
+    assert!(k.input_contexts.is_empty());
+}
+
+#[test]
+fn storage_medium_frees_owned_memory_once_and_clears_the_public_medium() {
+    let (mut cpu, mut k, mut d) = fixture();
+    let DispatchOutcome::ReturnedR0(allocation) = call(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "ole32.dll",
+        "CoTaskMemAlloc",
+        &[64],
+    ) else {
+        panic!("allocation")
+    };
+    assert_ne!(allocation, 0);
+    for (i, v) in [1u32, allocation, 0].into_iter().enumerate() {
+        cpu.write_mem(0x2000 + i as u32 * 4, &v.to_le_bytes())
+            .unwrap();
+    }
+    call(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "ole32.dll",
+        "ReleaseStgMedium",
+        &[0x2000],
+    );
+    assert_eq!(cpu.read_mem(0x2000, 12).unwrap(), [0; 12]);
+    assert_eq!(k.heap.msize(allocation), None);
+    call(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "ole32.dll",
+        "ReleaseStgMedium",
+        &[0x2000],
+    );
+}
+
+#[test]
+fn zero_region_payload_size_is_valid_and_short_output_does_not_publish() {
+    let (mut cpu, mut k, mut d) = fixture();
+    for (i, v) in [32u32, 1, 1, 0, 0, 0, 8, 9, 0, 0, 8, 9]
+        .into_iter()
+        .enumerate()
+    {
+        cpu.write_mem(0x2000 + i as u32 * 4, &v.to_le_bytes())
+            .unwrap();
+    }
+    let DispatchOutcome::ReturnedR0(region) = call(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "coredll.dll",
+        "ExtCreateRegion",
+        &[0, 48, 0x2000],
+    ) else {
+        panic!("region")
+    };
+    assert_ne!(region, 0);
+    cpu.write_mem(0x2100, &[0xab; 48]).unwrap();
+    assert_eq!(
+        call(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "coredll.dll",
+            "GetRegionData",
+            &[region, 47, 0x2100]
+        ),
+        DispatchOutcome::ReturnedR0(0)
+    );
+    assert_eq!(cpu.read_mem(0x2100, 48).unwrap(), [0xab; 48]);
+    assert_eq!(
+        call(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "coredll.dll",
+            "GetRegionData",
+            &[region, 48, 0x2100]
+        ),
+        DispatchOutcome::ReturnedR0(48)
+    );
+}

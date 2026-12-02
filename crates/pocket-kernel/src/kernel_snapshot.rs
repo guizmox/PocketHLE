@@ -73,6 +73,7 @@ pub struct KernelSnapshot {
     0x0304, 1 => sdl: sdl::SdlState;
     0x0305, 1 => cedb: cedb::ContactSnapshot;
     0x0306, 1 => internet: internet::InternetSnapshot;
+    0x0317, 1 => internet_notifications: HashMap<u32, internet::Notification> = HashMap::new();
     0x0307, 1 => zlib: zlib::ZlibStreams;
     0x0308, 1 => native_com: crate::com::NativeState = crate::com::NativeState::default();
     0x0309, 1 => com_streams: crate::com::Streams = crate::com::Streams::default();
@@ -157,6 +158,8 @@ pub struct KernelSnapshot {
     0x080e, 1 => window_parents: HashMap<u32, u32>;
     0x080f, 1 => window_threads: HashMap<u32, usize>;
     0x0810, 1 => window_input_contexts: HashMap<u32, u32>;
+    0x084b, 1 => input_contexts: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    0x084a, 1 => paint_regions: HashMap<(usize, u32, u32), u32> = HashMap::new();
     0x0811, 1 => window_rects: HashMap<u32, (i32, i32, i32, i32)>;
     0x0812, 1 => window_dcs: HashMap<u32, u32>;
     0x0813, 1 => window_visibility: HashMap<u32, bool>;
@@ -364,6 +367,8 @@ impl KernelState {
             .object_handles
             .capture_process_handles_with_mappings(mappings.is_some(), coordinated)?;
         let schedule = self.capture_schedule();
+        let internet = self.internet.capture_checkpoint()?;
+        internet.validate_notifications(&self.internet.notifications)?;
         Ok(KernelSnapshot {
             heap: self.heap.capture_snapshot(),
             vfs: self.vfs.capture_file_snapshot_with_mappings(
@@ -388,7 +393,8 @@ impl KernelState {
             registry: self.registry.capture_process_snapshot()?,
             cedb: self.cedb.capture_checkpoint()?,
             typed_cedb: self.cedb.generic.capture_checkpoint(&mut self.vfs)?,
-            internet: self.internet.capture_checkpoint()?,
+            internet,
+            internet_notifications: self.internet.notifications.clone(),
             timed_send: self.timed_send.clone(),
             native_com: self.com.native.clone(),
             com_errors: self.com.errors.clone(),
@@ -468,6 +474,8 @@ impl KernelState {
             window_parents: self.window_parents.clone(),
             window_threads: self.window_threads.clone(),
             window_input_contexts: self.window_input_contexts.clone(),
+            input_contexts: self.input_contexts.clone(),
+            paint_regions: self.paint_regions.clone(),
             window_rects: self.window_rects.clone(),
             window_dcs: self.window_dcs.clone(),
             window_visibility: self.window_visibility.clone(),
@@ -654,6 +662,24 @@ impl KernelSnapshot {
         domain: Option<&DeviceRestoreDomain>,
     ) -> Result<Option<file_mapping::MappingSnapshot>, String> {
         validate_ce_profile(self.ce_version, self.ce_services.api_set_signature_bits())?;
+        self.internet
+            .validate_notifications(&self.internet_notifications)?;
+        if self.input_contexts.len() > 4096
+            || self.input_contexts.iter().any(|(&id, &t)| {
+                !(0x494e0000..0x494f0000).contains(&id) || !self.schedule.contains_thread(t)
+            })
+        {
+            return Err("invalid checkpoint input-context owner".into());
+        }
+
+        if self
+            .internet_notifications
+            .values()
+            .any(|n| !self.schedule.contains_thread(n.thread))
+        {
+            return Err("saved WinINet callback has no owning thread".into());
+        }
+
         if state.ce_version.is_some() && self.ce_version != state.ce_version {
             return Err("Snapshot belongs to another Windows CE profile".into());
         }
@@ -785,6 +811,24 @@ impl KernelSnapshot {
         self.bar_extensions
             .validate(&self.controls, &self.shell_toolbars)?;
         self.gdi.validate_shell_layouts(&self.shell_layouts)?;
+        let mut paint_handles = std::collections::HashSet::new();
+        if self.paint_regions.len() > 1024
+            || self
+                .paint_regions
+                .iter()
+                .any(|(&(thread, hwnd, p), &region)| {
+                    !self.schedule.contains_thread(thread)
+                        || p == 0
+                        || !self.gdi.has_region(region)
+                        || !paint_handles.insert(region)
+                        || self
+                            .window_threads
+                            .get(&hwnd)
+                            .is_some_and(|&owner| owner != thread)
+                })
+        {
+            return Err("invalid checkpoint USER paint-region owner".into());
+        }
         self.controls.validate_updown(&self.updown)?;
         self.system_sounds
             .validate(|thread| self.schedule.contains_thread(thread))?;
@@ -1038,6 +1082,7 @@ impl KernelSnapshot {
         self.typed_cedb
             .restore(&mut state.cedb.generic, &mut state.vfs)?;
         self.internet.restore(&mut state.internet)?;
+        state.internet.notifications = self.internet_notifications;
         state.registry.restore_process_snapshot(self.registry);
         state.com.native = self.native_com;
         state.com.errors = self.com_errors;
@@ -1183,6 +1228,8 @@ impl KernelSnapshot {
         state.window_parents = self.window_parents;
         state.window_threads = self.window_threads;
         state.window_input_contexts = self.window_input_contexts;
+        state.input_contexts = self.input_contexts;
+        state.paint_regions = self.paint_regions;
         state.window_rects = self.window_rects;
         state.window_dcs = self.window_dcs;
         state.window_visibility = self.window_visibility;

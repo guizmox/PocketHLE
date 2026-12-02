@@ -130,6 +130,16 @@ fn co_create_instance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     if crate::directshow::is_class(&clsid_bytes) {
         return crate::directshow::create(ctx, &iid_bytes, out);
     }
+    if clsid_bytes == crate::shell_document::CLASS
+        && crate::native_com::registered(ctx, &clsid_bytes).is_none()
+    {
+        let context = ctx.arg_u32(2)?;
+        if context & 1 == 0 || context & !0x17 != 0 {
+            ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
+            return Ok(DispatchOutcome::ReturnedR0(0x80004001));
+        }
+        return crate::shell_document::create(ctx, &iid_bytes, out);
+    }
     if let Some(outcome) = crate::msxml::try_co_create(ctx, &clsid_bytes, &iid_bytes, out)? {
         return Ok(outcome);
     }

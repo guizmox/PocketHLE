@@ -326,9 +326,30 @@ when the server exists. These defaults are private, transactional, applied once,
 and preserve supplied values. They do not execute registration DLLs. Native
 playback uses the same decoder and media checkpoint state as other profiles.
 
-Native HTML navigation is not working on the tested CE6 image path. In the
-supplied CE6 SHDOCVW build,
-the tested folder-view path reaches a local routine that returns E_FAIL without
-calling an imported API. Alternative protocol registrations tried in private
-fixtures are not installed as production defaults. No native binary or internal
-instruction is patched to bypass this result.
+### Experimental native document hosting
+
+The shared ShellDocObjectView fallback is selected only when no native server is
+registered for its class. Shell namespace and host-site interfaces have separate
+COM identities, with shared guest-owned storage. It delegates parsing, binding
+and drawing to the supplied MSHTML/URLMON DLLs, never a host browser. Native
+class registrations retain priority. Automatic browser protocol defaults are
+not installed: the first HTTP page renders in the explicit test configuration,
+but later navigation still has an unresolved blank-page issue.
+
+Document references use the existing COM leases and callback continuations.
+Closing deactivates and hides the view, detaches its site, closes the document,
+then releases references; URLMON uses process-lifetime server pins. STGMEDIUM
+cleanup honors pUnkForRelease, stream/storage ownership, heap/GDI allocations and
+private-VFS file deletion. Unsupported medium types fail explicitly.
+
+ANSI and Unicode WinINet calls share handles and host transports. Async send
+completion is delivered once on the owning guest thread through the shared
+callback frames; close and thread retirement cancel its metadata. Other status
+notifications and a disk request cache are not implemented. InternetLockRequestFile
+reports an unavailable cache file rather than fabricating a lock.
+
+USER paint regions remain owned until EndPaint, window destruction or thread
+retirement. A bitmap-backed window DC still reports OBJ_DC; an application
+memory DC reports OBJ_MEMDC. Explicit input contexts own logical per-thread
+association/open state, not an IME composition engine. These resources use the
+existing GDI, USER and snapshot owners across frontends.

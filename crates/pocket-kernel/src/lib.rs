@@ -1516,6 +1516,9 @@ pub struct KernelState {
     /// Explicit IMM associations; absent means the owning thread's default context.
     /// A stored zero means ImmAssociateContext detached the window.
     pub window_input_contexts: HashMap<u32, u32>,
+    pub input_contexts: std::collections::BTreeMap<u32, usize>,
+    /// USER-owned update regions live until the paired EndPaint or owner exit.
+    pub paint_regions: HashMap<(usize, u32, u32), u32>,
     pub window_rects: HashMap<u32, (i32, i32, i32, i32)>,
     pub window_dcs: HashMap<u32, u32>,
     /// Visibility of real top-level window instances.
@@ -5441,6 +5444,8 @@ impl Process {
                 window_parents: HashMap::new(),
                 window_threads: HashMap::new(),
                 window_input_contexts: HashMap::new(),
+                input_contexts: std::collections::BTreeMap::new(),
+                paint_regions: HashMap::new(),
                 window_rects: HashMap::new(),
                 window_dcs: HashMap::new(),
                 window_visibility: HashMap::new(),

@@ -21,24 +21,61 @@ pub(super) fn window_at(kernel: &KernelState, x: i32, y: i32) -> Option<u32> {
     missing.sort_unstable();
     order.extend(missing);
     order.sort_by_key(|hwnd| !kernel.is_desktop_window(*hwnd));
-    order.into_iter().rev().find(|&hwnd| {
-        // Explorer's taskbar still receives input when classic frames are
-        // disabled; decoration policy must not select the mouse recipient.
-        if kernel.controls.get(hwnd).is_some()
-            || kernel.controls.panel(hwnd).is_some()
-            || !window_is_visible(kernel, hwnd)
-        {
-            return false;
-        }
-        let Some(r) = kernel.native_window_screen_rect(hwnd) else {
-            return false;
-        };
-        windowing::contains(
-            [r.0, r.1, r.0.saturating_add(r.2), r.1.saturating_add(r.3)],
-            x,
-            y,
-        )
-    })
+    order
+        .iter()
+        .copied()
+        .filter(|&hwnd| {
+            // Explorer's taskbar still receives input when classic frames are
+            // disabled; decoration policy must not select the mouse recipient.
+            if kernel.controls.get(hwnd).is_some()
+                || kernel.controls.panel(hwnd).is_some()
+                || !window_is_visible(kernel, hwnd)
+            {
+                return false;
+            }
+            let Some(r) = kernel.native_window_screen_rect(hwnd) else {
+                return false;
+            };
+            windowing::contains(
+                [r.0, r.1, r.0.saturating_add(r.2), r.1.saturating_add(r.3)],
+                x,
+                y,
+            )
+        })
+        .filter_map(|hwnd| {
+            // Child z-order is local to its parent. Activating a top-level window
+            // must never put its entire client area in front of its native children.
+            let mut path = Vec::new();
+            let mut current = hwnd;
+            let mut seen = std::collections::HashSet::new();
+            loop {
+                if path.len() >= 64 || !seen.insert(current) {
+                    return None;
+                }
+                path.push(order.iter().position(|&h| h == current).unwrap_or(0));
+                if !kernel
+                    .window_styles
+                    .get(&current)
+                    .is_some_and(|s| s.0 & 0x40000000 != 0)
+                {
+                    break;
+                }
+                current = *kernel.window_parents.get(&current)?;
+                let (px, py) = kernel.window_client_origin(current)?;
+                let (pw, ph) = kernel.window_client_size(current)?;
+                if !windowing::contains(
+                    [px, py, px.saturating_add(pw), py.saturating_add(ph)],
+                    x,
+                    y,
+                ) {
+                    return None;
+                }
+            }
+            path.reverse();
+            Some((path, hwnd))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, h)| h)
 }
 
 fn activate(kernel: &mut KernelState, hwnd: u32) {

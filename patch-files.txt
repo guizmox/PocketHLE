@@ -11,6 +11,8 @@ crates/pocket-kernel/src/controls/bars.rs
 crates/pocket-kernel/src/device_settings.rs
 crates/pocket-kernel/src/gdi.rs
 crates/pocket-kernel/src/handles.rs
+crates/pocket-kernel/src/internet.rs
+crates/pocket-kernel/src/internet_snapshot.rs
 crates/pocket-kernel/src/kernel_snapshot.rs
 crates/pocket-kernel/src/lib.rs
 crates/pocket-kernel/src/property_sheets.rs
@@ -26,6 +28,7 @@ crates/pocket-winceapi/src/ce_crypto.rs
 crates/pocket-winceapi/src/ce_indirect.rs
 crates/pocket-winceapi/src/ce_phonebook.rs
 crates/pocket-winceapi/src/coredll.rs
+crates/pocket-winceapi/src/coredll/classic_window.rs
 crates/pocket-winceapi/src/coredll/command_bar.rs
 crates/pocket-winceapi/src/coredll/control_color.rs
 crates/pocket-winceapi/src/coredll/control_panel.rs
@@ -33,6 +36,7 @@ crates/pocket-winceapi/src/coredll/file_dialog.rs
 crates/pocket-winceapi/src/coredll/graphics_tests.rs
 crates/pocket-winceapi/src/coredll/image_loader.rs
 crates/pocket-winceapi/src/coredll/images.rs
+crates/pocket-winceapi/src/coredll/imm_contexts.rs
 crates/pocket-winceapi/src/coredll/list_paint.rs
 crates/pocket-winceapi/src/coredll/menu_api.rs
 crates/pocket-winceapi/src/coredll/message_queue.rs
@@ -40,12 +44,15 @@ crates/pocket-winceapi/src/coredll/send_timeout.rs
 crates/pocket-winceapi/src/coredll/thread_callbacks_tests.rs
 crates/pocket-winceapi/src/coredll/toolbar.rs
 crates/pocket-winceapi/src/coredll/window_aux/tests.rs
+crates/pocket-winceapi/src/coredll/window_graphics.rs
+crates/pocket-winceapi/src/coredll/window_parent.rs
 crates/pocket-winceapi/src/coredll/window_services_tests.rs
 crates/pocket-winceapi/src/directshow.rs
 crates/pocket-winceapi/src/directshow_audio.rs
 crates/pocket-winceapi/src/directshow_enumeration.rs
 crates/pocket-winceapi/src/directshow_events.rs
 crates/pocket-winceapi/src/directshow_snapshot.rs
+crates/pocket-winceapi/src/guest_callbacks.rs
 crates/pocket-winceapi/src/gx.rs
 crates/pocket-winceapi/src/lib.rs
 crates/pocket-winceapi/src/msxml.rs
@@ -55,9 +62,14 @@ crates/pocket-winceapi/src/ole32.rs
 crates/pocket-winceapi/src/ole_automation.rs
 crates/pocket-winceapi/src/ole_error.rs
 crates/pocket-winceapi/src/ole_invoke.rs
+crates/pocket-winceapi/src/ole_medium.rs
 crates/pocket-winceapi/src/ole_variant.rs
 crates/pocket-winceapi/src/property_sheets.rs
+crates/pocket-winceapi/src/shell_document.rs
 crates/pocket-winceapi/src/window_enable.rs
+crates/pocket-winceapi/src/wininet.rs
+crates/pocket-winceapi/src/wininet/notifications.rs
+crates/pocket-winceapi/src/wininet/url.rs
 docs/AGENTS.md
 docs/FRONTENDS.md
 docs/GPU.md

@@ -647,6 +647,8 @@ pub(crate) mod tests {
             window_parents: std::collections::HashMap::new(),
             window_threads: std::collections::HashMap::new(),
             window_input_contexts: std::collections::HashMap::new(),
+            input_contexts: Default::default(),
+            paint_regions: Default::default(),
             window_rects: std::collections::HashMap::new(),
             window_dcs: std::collections::HashMap::new(),
             window_visibility: std::collections::HashMap::new(),

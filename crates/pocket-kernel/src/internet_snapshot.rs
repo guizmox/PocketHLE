@@ -57,6 +57,28 @@ impl State {
     }
 }
 impl InternetSnapshot {
+    pub(crate) fn validate_notifications(
+        &self,
+        notifications: &HashMap<u32, Notification>,
+    ) -> std::result::Result<(), String> {
+        if notifications.len() > self.handles.len()
+            || notifications.iter().any(|(id, n)| {
+                !self.handles.contains_key(id)
+                    || n.pending_send
+                        && (!n.asynchronous
+                            || !matches!(
+                                self.handles.get(id),
+                                Some(SavedHandle::Request {
+                                    transfer: Some(_),
+                                    ..
+                                })
+                            ))
+            })
+        {
+            return Err("invalid saved WinINet notification ownership".into());
+        }
+        Ok(())
+    }
     fn validate(&self) -> std::result::Result<(), String> {
         if self.next < 0xb7300000
             || self.handles.len() > 512
@@ -170,6 +192,7 @@ impl InternetSnapshot {
         // The current endpoint routing and host access policy remain supplied
         // by launch configuration. No network request is sent during restore.
         state.handles = handles;
+        state.notifications.clear();
         state.next = self.next;
         state.gprs_connected = self.connected;
         Ok(())

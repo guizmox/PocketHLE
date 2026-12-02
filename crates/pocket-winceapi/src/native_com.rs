@@ -220,7 +220,7 @@ fn complete(ctx: &mut CallCtx<'_>, f: Frame) -> Result<DispatchOutcome, KernelEr
     scope(ctx, &f)?.references.clear();
     finish(ctx, f, result)
 }
-fn registered(ctx: &CallCtx<'_>, guid: &[u8]) -> Option<String> {
+pub(crate) fn registered(ctx: &CallCtx<'_>, guid: &[u8]) -> Option<String> {
     let key = format!(
         r"HKCR\CLSID\{}\InprocServer32",
         crate::ole_guid::guid_string(guid)

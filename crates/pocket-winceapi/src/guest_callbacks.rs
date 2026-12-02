@@ -101,11 +101,22 @@ impl Frame {
         namespace: Namespace,
         owner: u32,
     ) -> Result<Self, KernelError> {
+        Self::enter_at(ctx, namespace, owner, ctx.thunk.thunk_va)
+    }
+    /// Enter a shared frame returning through an internal service, while
+    /// preserving the interrupted API registers and stack without a second
+    /// callback registry. Its continuation uses the supplied thunk identity.
+    pub(crate) fn enter_at(
+        ctx: &mut CallCtx<'_>,
+        namespace: Namespace,
+        owner: u32,
+        parent_thunk: u32,
+    ) -> Result<Self, KernelError> {
         let root = namespace.root;
         let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
         let key = format!(
             "{root}{}:{sp:08x}:{:08x}",
-            ctx.kernel.current_thread, ctx.thunk.thunk_va
+            ctx.kernel.current_thread, parent_thunk
         );
         if let Some(&p) = ctx.kernel.dynamic_exports[&owner].get(&key) {
             ctx.cpu.check_guest_access(
@@ -116,7 +127,7 @@ impl Frame {
             if word(ctx, p)? != namespace.magic
                 || word(ctx, p + 24)? != sp
                 || word(ctx, p + 32)? != 0
-                || word(ctx, p + 36)? != ctx.thunk.thunk_va
+                || word(ctx, p + 36)? != parent_thunk
             {
                 return Err(KernelError::Dispatch("guest callback frame invalid".into()));
             }
@@ -135,7 +146,7 @@ impl Frame {
             // pages separately for every saved argument.
             let mut header = [0u8; 40];
             header[..4].copy_from_slice(&namespace.magic.to_le_bytes());
-            header[36..40].copy_from_slice(&ctx.thunk.thunk_va.to_le_bytes());
+            header[36..40].copy_from_slice(&parent_thunk.to_le_bytes());
             for (i, r) in [
                 ArmReg::R0,
                 ArmReg::R1,

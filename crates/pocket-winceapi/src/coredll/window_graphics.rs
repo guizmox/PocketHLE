@@ -14,6 +14,13 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
         ("CreateRectRgn", create_region),
         ("CreateRectRgnIndirect", create_region_indirect),
         ("SetRectRgn", set_region),
+        ("CombineRgn", combine_region),
+        ("OffsetRgn", offset_region),
+        ("GetCharWidth32", char_widths),
+        ("GetCharWidth32W", char_widths),
+        ("GetObjectType", object_type),
+        ("GetCurrentPositionEx", current_position),
+        ("ExtCreateRegion", ext_create_region),
         ("GetRgnBox", get_region_box),
         ("GetRegionData", get_region_data),
     ] {
@@ -241,6 +248,274 @@ fn create_rect_region(ctx: &mut CallCtx<'_>, r: [i32; 4]) -> Result<DispatchOutc
     };
     ret(ctx.kernel.gdi.create_region(rects))
 }
+fn object_type(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let h = ctx.arg_u32(0)?;
+    // USER window DCs use private bitmaps internally, but remain display DCs
+    // in the guest ABI. Only application-created memory DCs report OBJ_MEMDC.
+    if ctx.kernel.owned_window_dcs().any(|dc| dc == h) {
+        return ret(3);
+    }
+    match ctx.kernel.gdi.object_type(h) {
+        Some(kind) => ret(kind),
+        None => fail(ctx, 6),
+    }
+}
+
+fn current_position(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let h = ctx.arg_u32(0)?;
+    let out = ctx.arg_u32(1)?;
+    let Some(dc) = ctx.kernel.gdi.dc(h) else {
+        return fail(ctx, 6);
+    };
+    let point = dc.current_position;
+    if !access(ctx, out, 8, Prot::WRITE)? {
+        return fail(ctx, 87);
+    }
+    ctx.cpu.write_mem(
+        out,
+        &[point.0, point.1]
+            .into_iter()
+            .flat_map(i32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )?;
+    ret(1)
+}
+fn ext_create_region(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let transform = ctx.arg_u32(0)?;
+    let size = ctx.arg_u32(1)?;
+    let data = ctx.arg_u32(2)?;
+    if size < 32 || !access(ctx, data, 32, Prot::READ)? {
+        return fail(ctx, 87);
+    }
+    let header = ctx.cpu.read_mem(data, 32)?;
+    let fields: [u32; 4] =
+        std::array::from_fn(|i| u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap()));
+    let [header_size, kind, count, bytes] = fields;
+    if header_size != 32
+        || kind != 1
+        || count > 4096
+        || bytes != 0 && bytes < count * 16
+        || size < 32 + count * 16
+        || !access(ctx, data, 32 + count * 16, Prot::READ)?
+    {
+        return fail(ctx, 87);
+    }
+    let mut matrix = [1i32, 0, 0, 1, 0, 0];
+    if transform != 0 {
+        if !access(ctx, transform, 24, Prot::READ)? {
+            return fail(ctx, 87);
+        }
+        let raw = ctx.cpu.read_mem(transform, 24)?;
+        for (i, w) in raw.chunks_exact(4).enumerate() {
+            let f = f32::from_le_bytes(w.try_into().unwrap());
+            // Rectangular regions represent exact integral axis transforms;
+            // shear/rotation and fractional coverage need a polygon region.
+            if !f.is_finite()
+                || f.fract() != 0.0
+                || f64::from(f) < i32::MIN as f64
+                || f64::from(f) > i32::MAX as f64
+            {
+                return fail(ctx, 50);
+            }
+            matrix[i] = f as i32;
+        }
+        if matrix[1] != 0 || matrix[2] != 0 {
+            return fail(ctx, 50);
+        }
+    }
+    let raw = ctx.cpu.read_mem(data + 32, count * 16)?;
+    let mut rects = Vec::new();
+    for r in raw.chunks_exact(16) {
+        let p: [i32; 4] =
+            std::array::from_fn(|i| i32::from_le_bytes(r[i * 4..i * 4 + 4].try_into().unwrap()));
+        if p[0] >= p[2] || p[1] >= p[3] {
+            continue;
+        }
+        let next: Option<Vec<_>> = p
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                v.checked_mul(matrix[if i % 2 == 0 { 0 } else { 3 }])?
+                    .checked_add(matrix[if i % 2 == 0 { 4 } else { 5 }])
+            })
+            .collect();
+        let Some(p) = next else {
+            return fail(ctx, 87);
+        };
+        let r = [
+            p[0].min(p[2]),
+            p[1].min(p[3]),
+            p[0].max(p[2]),
+            p[1].max(p[3]),
+        ];
+        if r[0] < r[2] && r[1] < r[3] {
+            rects.push(r);
+        }
+    }
+    ret(ctx.kernel.gdi.create_region(rects))
+}
+
+fn char_widths(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let dc = ctx.arg_u32(0)?;
+    let first = ctx.arg_u32(1)?;
+    let last = ctx.arg_u32(2)?;
+    let out = ctx.arg_u32(3)?;
+    let Some(dc) = ctx.kernel.gdi.dc(dc) else {
+        return fail(ctx, 6);
+    };
+    let font = pocket_kernel::text::selected(&ctx.kernel.gdi, dc.selected_font);
+    if first > last || last > u16::MAX as u32 {
+        return fail(ctx, 87);
+    }
+    let bytes = (last - first + 1) * 4;
+    if !access(ctx, out, bytes, Prot::WRITE)? {
+        return fail(ctx, 87);
+    }
+    let widths: Vec<_> = (first..=last)
+        .flat_map(|c| {
+            pocket_kernel::text::layout(font.as_ref(), &[c as u16])
+                .width
+                .to_le_bytes()
+        })
+        .collect();
+    ctx.cpu.write_mem(out, &widths)?;
+    ret(1)
+}
+fn offset_region(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let h = ctx.arg_u32(0)?;
+    let (dx, dy) = (ctx.arg_u32(1)? as i32, ctx.arg_u32(2)? as i32);
+    let Some(region) = ctx.kernel.gdi.regions.get(&h) else {
+        return fail(ctx, 6);
+    };
+    let moved: Option<Vec<[i32; 4]>> = region
+        .iter()
+        .map(|r| {
+            Some([
+                r[0].checked_add(dx)?,
+                r[1].checked_add(dy)?,
+                r[2].checked_add(dx)?,
+                r[3].checked_add(dy)?,
+            ])
+        })
+        .collect();
+    let Some(moved) = moved else {
+        return fail(ctx, 87);
+    };
+    let kind = complexity(&moved);
+    ctx.kernel.gdi.regions.insert(h, moved);
+    ret(kind)
+}
+fn region_difference(a: &[[i32; 4]], b: &[[i32; 4]], budget: &mut usize) -> Option<Vec<[i32; 4]>> {
+    let mut result = a.to_vec();
+    for &cut in b {
+        let mut next = Vec::new();
+        for r in result {
+            *budget = budget.checked_sub(1)?;
+            next.extend(subtract(r, cut));
+            if next.len() > 4096 {
+                return None;
+            }
+        }
+        result = next;
+    }
+    Some(result)
+}
+fn region_boolean(a: &[[i32; 4]], b: &[[i32; 4]], mode: u32) -> Option<Vec<[i32; 4]>> {
+    let mut budget = 1_000_000usize;
+    let mut result = match mode {
+        1 => {
+            let mut out = Vec::new();
+            for &a in a {
+                for &b in b {
+                    budget = budget.checked_sub(1)?;
+                    let r = intersection(a, b);
+                    if r != [0; 4] {
+                        out.push(r);
+                        if out.len() > 4096 {
+                            return None;
+                        }
+                    }
+                }
+            }
+            out
+        }
+        2 => {
+            let mut out = a.to_vec();
+            out.extend(region_difference(b, a, &mut budget)?);
+            out
+        }
+        3 => {
+            let mut out = region_difference(a, b, &mut budget)?;
+            out.extend(region_difference(b, a, &mut budget)?);
+            out
+        }
+        4 => region_difference(a, b, &mut budget)?,
+        5 => a.to_vec(),
+        _ => return None,
+    };
+    if result.len() > 4096 {
+        return None;
+    }
+    // Coalesce adjacent bands; pixels and holes remain exact. The same shared
+    // rectangle representation is already saved with GDI's regions and clips.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        'pairs: for i in 0..result.len() {
+            for j in i + 1..result.len() {
+                budget = budget.checked_sub(1)?;
+                let (a, b) = (result[i], result[j]);
+                if a[0] == b[0] && a[2] == b[2] && (a[3] == b[1] || b[3] == a[1])
+                    || a[1] == b[1] && a[3] == b[3] && (a[2] == b[0] || b[2] == a[0])
+                {
+                    result[i] = [
+                        a[0].min(b[0]),
+                        a[1].min(b[1]),
+                        a[2].max(b[2]),
+                        a[3].max(b[3]),
+                    ];
+                    result.swap_remove(j);
+                    changed = true;
+                    break 'pairs;
+                }
+            }
+        }
+    }
+    result.sort_unstable_by_key(|r| (r[1], r[0], r[3], r[2]));
+    Some(result)
+}
+fn combine_region(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let (dest, a, b, mode) = (
+        ctx.arg_u32(0)?,
+        ctx.arg_u32(1)?,
+        ctx.arg_u32(2)?,
+        ctx.arg_u32(3)?,
+    );
+    if !(1..=5).contains(&mode) {
+        return fail(ctx, 87);
+    }
+    let (Some(a), true) = (
+        ctx.kernel.gdi.regions.get(&a),
+        ctx.kernel.gdi.regions.contains_key(&dest),
+    ) else {
+        return fail(ctx, 6);
+    };
+    let b = if mode == 5 {
+        &[][..]
+    } else {
+        let Some(b) = ctx.kernel.gdi.regions.get(&b) else {
+            return fail(ctx, 6);
+        };
+        b.as_slice()
+    };
+    let Some(result) = region_boolean(a, b, mode) else {
+        return fail(ctx, 8);
+    };
+    let kind = complexity(&result);
+    ctx.kernel.gdi.regions.insert(dest, result);
+    ret(kind)
+}
+
 fn set_region(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
     let r = [
@@ -282,8 +557,11 @@ pub(super) fn get_region_data(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
     let count = rects.len() as u32;
     let payload_bytes = count * RECT_BYTES;
     let size = HEADER_BYTES + payload_bytes;
-    if out == 0 || capacity < size {
+    if out == 0 {
         return ret(size);
+    }
+    if capacity < size {
+        return fail(ctx, ERROR_INVALID_PARAMETER);
     }
     let mut bytes = Vec::with_capacity(size as usize);
     for field in [HEADER_BYTES, 1, count, payload_bytes] {

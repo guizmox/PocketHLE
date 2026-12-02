@@ -14,6 +14,38 @@ impl KernelState {
         &mut self,
         finished: impl Fn(usize) -> bool,
     ) -> Result<(), KernelError> {
+        let paint_handles: Vec<_> = self
+            .paint_regions
+            .iter()
+            .filter(|((thread, _, _), _)| finished(*thread))
+            .map(|(_, h)| *h)
+            .collect();
+        self.paint_regions
+            .retain(|(thread, _, _), _| !finished(*thread));
+        for h in paint_handles {
+            self.gdi.delete(h);
+        }
+        let requests: Vec<_> = self
+            .internet
+            .notifications
+            .iter()
+            .filter(|(_, n)| finished(n.thread) && n.pending_send)
+            .map(|(&h, _)| h)
+            .collect();
+        for h in requests {
+            self.internet.close(h);
+        }
+        let contexts: Vec<_> = self
+            .input_contexts
+            .iter()
+            .filter_map(|(&h, &t)| finished(t).then_some(h))
+            .collect();
+        for h in contexts {
+            self.input_contexts.remove(&h);
+            self.controls.ime_open_contexts.remove(&h);
+            self.window_input_contexts
+                .retain(|_, context| *context != h);
+        }
         let roots: Vec<_> = self
             .window_threads
             .iter()
@@ -146,6 +178,16 @@ impl KernelState {
         Ok(())
     }
     pub fn discard_one_window_metadata(&mut self, hwnd: &u32) {
+        let paint_handles: Vec<_> = self
+            .paint_regions
+            .iter()
+            .filter(|((_, owner, _), _)| owner == hwnd)
+            .map(|(_, h)| *h)
+            .collect();
+        self.paint_regions.retain(|(_, owner, _), _| owner != hwnd);
+        for h in paint_handles {
+            self.gdi.delete(h);
+        }
         self.property_sheets.discard_window(&mut self.heap, *hwnd);
         if self.console.view.as_ref().is_some_and(|v| v.hwnd == *hwnd) {
             self.release_console_window();

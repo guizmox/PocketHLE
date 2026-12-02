@@ -501,6 +501,10 @@ pub(crate) fn read_snapshot_record(
 }
 
 impl GdiSnapshot {
+    pub(crate) fn has_region(&self, handle: u32) -> bool {
+        self.0.regions.contains_key(&handle)
+    }
+
     pub(crate) fn validate_list_callbacks(
         &self,
         saved: &crate::controls::list_callbacks::Snapshot,
@@ -1014,6 +1018,25 @@ impl GdiState {
         h
     }
 
+    pub fn object_type(&self, handle: u32) -> Option<u32> {
+        if self.regions.contains_key(&handle) {
+            return Some(8);
+        }
+        Some(match self.objects.get(&handle)? {
+            GdiObject::Dc(d) => {
+                if matches!(d.surface, DcSurface::Memory) {
+                    10
+                } else {
+                    3
+                }
+            }
+            GdiObject::Bitmap(_) => 7,
+            GdiObject::Brush(_) | GdiObject::PatternBrush(_) => 2,
+            GdiObject::Pen(_) => 1,
+            GdiObject::Font(_) => 6,
+            GdiObject::Palette(_) => 5,
+        })
+    }
     pub fn delete(&mut self, handle: u32) -> bool {
         // Stock objects are immortal.
         if is_stock_handle(handle) || self.system_brushes.values().any(|h| *h == handle) {

@@ -4032,7 +4032,8 @@ fn region_data_reports_required_size_and_serializes_rectangles() {
     assert_eq!(call(&mut ctx, handler, &[region, 0, 0]), 64);
     let output = ctx.cpu.read_reg(ArmReg::Sp).unwrap();
     ctx.cpu.write_mem(output, &[0xa5; 68]).unwrap();
-    assert_eq!(call(&mut ctx, handler, &[region, 63, output]), 64);
+    assert_eq!(call(&mut ctx, handler, &[region, 63, output]), 0);
+    assert_eq!(ctx.kernel.thread_last_errors.get(&0), Some(&87));
     assert_eq!(ctx.cpu.read_mem(output, 68).unwrap(), [0xa5; 68]);
     assert_eq!(call(&mut ctx, handler, &[region, 64, output]), 64);
     let fields = [32u32, 1, 2, 32, 0, 3, 10, 20, 2, 3, 10, 12, 0, 18, 4, 20];

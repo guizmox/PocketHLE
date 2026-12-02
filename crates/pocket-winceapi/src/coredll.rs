@@ -150,7 +150,7 @@ fn is_live_hwnd(hwnd: u32) -> bool {
         || (0xDEAD_1000..0xDEAD_2000).contains(&hwnd)
         || Controls::is_child_hwnd(hwnd)
 }
-const PAINTSTRUCT_BYTES: u32 = 32;
+const PAINTSTRUCT_BYTES: u32 = 64;
 
 pub(crate) mod console;
 mod control_panel;
@@ -158,11 +158,14 @@ mod control_panel;
 mod graphics_tests;
 mod image_drag;
 pub(crate) mod images;
+mod imm_contexts;
 mod message_queue;
 mod paint_presentation;
 pub(crate) mod system_sound;
 mod text_draw;
 mod window_graphics;
+mod window_parent;
+use imm_contexts::*;
 
 mod pattern_brush;
 
@@ -936,6 +939,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "GetForegroundWindow", get_foreground_window);
     d.register_handler(dll, "GetActiveWindow", get_active_window);
     d.register_handler(dll, "GetParent", get_parent);
+    d.register_handler(dll, "SetParent", window_parent::set);
     d.register_handler(dll, "IsChild", is_child_window);
     d.register_handler(dll, "GetWindow", get_window);
     d.register_handler(dll, "GetDlgCtrlID", get_dlg_ctrl_id);
@@ -1016,6 +1020,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     // Keep a detached window distinct from one still using that default;
     // applications save the old HIMC and restore it after their game UI.
     d.register_handler(dll, "ImmAssociateContext", imm_associate_context);
+    d.register_handler(dll, "ImmCreateContext", imm_create_context);
+    d.register_handler(dll, "ImmDestroyContext", imm_destroy_context);
     d.register_handler(dll, "ImmGetContext", imm_get_context);
     // The built-in input context has no IME-specific escape provider.
     d.register_constant(dll, "ImmEscapeW", 0, zero_returning);
@@ -1464,6 +1470,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "GetThreadLocale", get_thread_locale);
     d.register_handler(dll, "GetLocaleInfoW", get_locale_info_w);
     d.register_handler(dll, "GetACP", get_acp);
+    d.register_handler(dll, "IsValidCodePage", is_valid_code_page);
+    d.register_handler(dll, "GetCPInfo", get_cp_info);
     d.register_handler(dll, "ShowCursor", show_cursor);
     d.register_handler(dll, "CreateCursor", create_cursor);
     d.register_handler(dll, "DestroyCursor", destroy_cursor);
@@ -2542,7 +2550,10 @@ fn worker_is_ready(
     if thread.sleep_until_ms > now && !(thread.parked_in_pump && (sent || message)) {
         return false;
     }
-    if !thread.parked_in_pump || worker_wait_expired(kernel, index, thread, now) {
+    if !thread.parked_in_pump
+        || worker_wait_expired(kernel, index, thread, now)
+        || kernel.internet.pending_notification(index + 1)
+    {
         return true;
     }
     if sent {
@@ -3015,6 +3026,9 @@ fn leave_critical_section(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
 /// too. Blocking single-object waits also deliver callbacks so a worker
 /// can receive its final buffer notification while the caller joins it.
 pub(crate) fn sleep(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = crate::wininet::service(ctx)? {
+        return Ok(out);
+    }
     // Must come first: when `waveOutProc` returns, the thunk re-fires
     // this handler with R0..R3 holding the callback's result rather than
     // the sleep duration, and `wave_out_enter_callback` is what puts the
@@ -16769,6 +16783,9 @@ fn get_message_pos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 }
 
 fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = crate::wininet::service(ctx)? {
+        return Ok(out);
+    }
     if let Some(out) = send_timeout::service(ctx)? {
         return Ok(out);
     }
@@ -16846,6 +16863,15 @@ fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
                 thread.sleep_until_ms = next;
             }
         }
+        if ctx
+            .kernel
+            .internet
+            .pending_notification(ctx.kernel.current_thread)
+        {
+            if let Some(outcome) = park_worker_for_retry(ctx, monotonic_ms().saturating_add(5))? {
+                return Ok(outcome);
+            }
+        }
         if let Some(outcome) = park_worker_and_reevaluate(ctx)? {
             return Ok(outcome);
         }
@@ -16911,6 +16937,9 @@ fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
 }
 
 fn peek_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = crate::wininet::service(ctx)? {
+        return Ok(out);
+    }
     if let Some(out) = send_timeout::service(ctx)? {
         return Ok(out);
     }
@@ -18426,6 +18455,12 @@ fn begin_paint(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // class-brush erase, then fill the PAINTSTRUCT fields games read.
     let hwnd = ctx.arg_u32(0)?;
     let lp_paint = ctx.arg_u32(1)?;
+    if lp_paint != 0 && !crate::guest_memory::access(ctx, lp_paint, PAINTSTRUCT_BYTES, Prot::WRITE)?
+    {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let region_rects = ctx.kernel.gdi.pending_window_updates.get(&hwnd).cloned();
     let update = resumed_update.or_else(|| {
         ctx.kernel
             .gdi
@@ -18437,6 +18472,34 @@ fn begin_paint(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         validate_window_paint(ctx.kernel, hwnd);
     }
     let dc = window_dc(ctx, hwnd);
+    if lp_paint != 0 && resumed.is_none() {
+        let key = (ctx.kernel.current_thread, hwnd, lp_paint);
+        if !ctx.kernel.paint_regions.contains_key(&key) {
+            if ctx.kernel.paint_regions.len() >= 1024 {
+                set_thread_error(ctx, 8);
+                return Ok(DispatchOutcome::ReturnedR0(0));
+            }
+            let (w, h) = window_client_size(ctx.kernel, hwnd).unwrap_or_else(|| {
+                let (w, h) = screen_dims(ctx);
+                (w as i32, h as i32)
+            });
+            let (x, y) = ctx.kernel.window_client_origin(hwnd).unwrap_or((0, 0));
+            let rects = region_rects
+                .unwrap_or_else(|| vec![[0, 0, w, h]])
+                .into_iter()
+                .map(|r| {
+                    [
+                        r[0].saturating_add(x),
+                        r[1].saturating_add(y),
+                        r[2].saturating_add(x),
+                        r[3].saturating_add(y),
+                    ]
+                })
+                .collect();
+            let region = ctx.kernel.gdi.create_region(rects);
+            ctx.kernel.paint_regions.insert(key, region);
+        }
+    }
     if resumed.is_none() {
         paint_presentation::begin(ctx, hwnd, dc);
     }
@@ -18500,6 +18563,16 @@ fn begin_paint(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         for (i, value) in rect.into_iter().enumerate() {
             buf[8 + i * 4..12 + i * 4].copy_from_slice(&value.to_le_bytes());
         }
+        // Native CE USER clients use the first reserved DWORD as an update
+        // HRGN in screen coordinates. Keep it alive across the whole paint;
+        // applications still receive the public 64-byte PAINTSTRUCT ABI.
+        if let Some(region) =
+            ctx.kernel
+                .paint_regions
+                .get(&(ctx.kernel.current_thread, hwnd, lp_paint))
+        {
+            buf[32..36].copy_from_slice(&region.to_le_bytes());
+        }
         ctx.cpu.write_mem(lp_paint, &buf)?;
     }
     Ok(DispatchOutcome::ReturnedR0(dc))
@@ -18508,6 +18581,15 @@ fn begin_paint(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 fn end_paint(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if let Some(outcome) = paint_presentation::finish(ctx)? {
         return Ok(outcome);
+    }
+    let hwnd = ctx.arg_u32(0)?;
+    let ps = ctx.arg_u32(1)?;
+    if let Some(region) = ctx
+        .kernel
+        .paint_regions
+        .remove(&(ctx.kernel.current_thread, hwnd, ps))
+    {
+        ctx.kernel.gdi.delete(region);
     }
     // Mapping GAPI display memory does not disable GDI: an application can
     // use GAPI for one screen and native WM_PAINT for the next. Publish real
@@ -18814,6 +18896,15 @@ fn get_current_object(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
 
 pub(crate) fn delete_object(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;
+    delete_gdi_object(ctx, h)
+}
+pub(crate) fn delete_gdi_object(
+    ctx: &mut CallCtx<'_>,
+    h: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    if ctx.kernel.paint_regions.values().any(|&region| region == h) {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     // A DirectDraw DC borrows its bitmap and surface pixels until ReleaseDC.
     if ctx
         .kernel
@@ -21989,8 +22080,10 @@ fn screen_dims(ctx: &CallCtx<'_>) -> (u32, u32) {
 }
 
 fn window_from_point(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let _point = ctx.arg_u32(0)?;
-    Ok(DispatchOutcome::ReturnedR0(FAKE_HWND))
+    let (x, y) = (ctx.arg_u32(0)? as i32, ctx.arg_u32(1)? as i32);
+    Ok(DispatchOutcome::ReturnedR0(
+        pointer_window_at(ctx.kernel, x, y).unwrap_or(0),
+    ))
 }
 
 fn window_client_size(kernel: &KernelState, hwnd: u32) -> Option<(i32, i32)> {
@@ -22868,6 +22961,9 @@ fn event_modify(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 /// HLE runs one guest thread at a time, so the caller is parked and
 /// the other side of the ping-pong gets the CPU.
 fn wait_for_single_object(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = crate::wininet::service(ctx)? {
+        return Ok(out);
+    }
     const WAIT_OBJECT_0: u32 = 0;
 
     service_mas_audio(ctx.kernel);
@@ -25553,6 +25649,41 @@ fn get_acp(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(1252))
 }
 
+// Describe only encodings available to the shared conversion functions. A
+// UTF-8 code point occupies at most four bytes; single-byte pages have no lead
+// bytes. Unknown pages fail without changing the caller's CPINFO structure.
+fn code_page_width(page: u32) -> Option<u32> {
+    match page {
+        0 | 1 | 3 | 1252 | 28591 | 20127 => Some(1),
+        65001 => Some(4),
+        _ => None,
+    }
+}
+fn is_valid_code_page(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let page = ctx.arg_u32(0)?;
+    Ok(DispatchOutcome::ReturnedR0(u32::from(matches!(
+        page,
+        1252 | 28591 | 20127 | 65001
+    ))))
+}
+fn get_cp_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let page = ctx.arg_u32(0)?;
+    let out = ctx.arg_u32(1)?;
+    let Some(width) = code_page_width(page) else {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    if !crate::guest_memory::access(ctx, out, 20, pocket_cpu::Prot::WRITE)? {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let mut info = [0u8; 20];
+    info[..4].copy_from_slice(&width.to_le_bytes());
+    info[4] = b'?';
+    ctx.cpu.write_mem(out, &info)?;
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
+
 /// WinCE ShowCursor returns the new signed display count, not a BOOL.
 /// https://learn.microsoft.com/en-us/previous-versions/windows/embedded/aa453730(v=msdn.10)
 fn show_cursor(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -26663,117 +26794,6 @@ fn create_dialog_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
     }
     log::debug!("CreateDialogIndirectParamW -> WM_INITDIALOG trampoline at 0x{dialog_proc:08x}");
     Ok(DispatchOutcome::JumpTo(dialog_proc))
-}
-
-fn imm_thread_context(thread: usize) -> Option<u32> {
-    u32::try_from(thread).ok()?.checked_add(0x494d_0001)
-}
-
-/// CE supports only the window thread's default HIMC or NULL, not arbitrary
-/// application-created contexts. HIMCs are opaque tokens, never guest pointers.
-/// https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms905984(v=msdn.10)
-fn imm_default_context(kernel: &KernelState, hwnd: u32) -> Option<u32> {
-    if !kernel.window_classes.contains_key(&hwnd)
-        && !kernel.window_procs.contains_key(&hwnd)
-        && kernel.controls.get(hwnd).is_none()
-    {
-        return None;
-    }
-    let mut owner = hwnd;
-    // Controls constructed from dialog templates inherit their parent's thread.
-    for _ in 0..64 {
-        if let Some(thread) = kernel.window_threads.get(&owner) {
-            return imm_thread_context(*thread);
-        }
-        let parent = kernel
-            .controls
-            .get(owner)
-            .map(|c| c.parent)
-            .or_else(|| kernel.window_parents.get(&owner).copied());
-        match parent {
-            Some(parent) if parent != 0 && parent != owner => owner = parent,
-            _ => break,
-        }
-    }
-    imm_thread_context(0) // legacy main-thread dialogs
-}
-
-fn imm_get_context(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let hwnd = ctx.arg_u32(0)?;
-    let Some(default) = imm_default_context(ctx.kernel, hwnd) else {
-        set_thread_error(ctx, 1400); // ERROR_INVALID_WINDOW_HANDLE
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    };
-    let context = ctx
-        .kernel
-        .window_input_contexts
-        .get(&hwnd)
-        .copied()
-        .unwrap_or(default);
-    Ok(DispatchOutcome::ReturnedR0(context))
-}
-
-fn imm_associate_context(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let hwnd = ctx.arg_u32(0)?;
-    let context = ctx.arg_u32(1)?;
-    let Some(default) = imm_default_context(ctx.kernel, hwnd) else {
-        set_thread_error(ctx, 1400);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    };
-    if context != 0 && context != default {
-        set_thread_error(ctx, ERROR_INVALID_HANDLE);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    let previous = ctx
-        .kernel
-        .window_input_contexts
-        .insert(hwnd, context)
-        .unwrap_or(default);
-    Ok(DispatchOutcome::ReturnedR0(previous))
-}
-
-fn imm_get_open_status(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let context = ctx.arg_u32(0)?;
-    let open = Some(context) == imm_thread_context(ctx.kernel.current_thread)
-        && ctx.kernel.controls.ime_open_contexts.contains(&context);
-    Ok(DispatchOutcome::ReturnedR0(u32::from(open)))
-}
-
-fn imm_set_open_status(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let context = ctx.arg_u32(0)?;
-    if Some(context) != imm_thread_context(ctx.kernel.current_thread) {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    let open = ctx.arg_u32(1)? != 0;
-    let contexts = &mut ctx.kernel.controls.ime_open_contexts;
-    let changed = if open {
-        contexts.insert(context)
-    } else {
-        contexts.remove(&context)
-    };
-    if changed {
-        let hwnd = input_window(ctx.kernel);
-        let associated = ctx
-            .kernel
-            .window_input_contexts
-            .get(&hwnd)
-            .copied()
-            .or_else(|| imm_default_context(ctx.kernel, hwnd));
-        if associated == Some(context) && ctx.kernel.posted_messages.len() < 256 {
-            // WM_IME_NOTIFY, IMN_SETOPENSTATUS
-            ctx.kernel.posted_messages.push_back((hwnd, 0x0282, 8, 0));
-        }
-    }
-    Ok(DispatchOutcome::ReturnedR0(1))
-}
-
-fn imm_release_context(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let hwnd = ctx.arg_u32(0)?;
-    let context = ctx.arg_u32(1)?;
-    // Releasing an acquired default context does not destroy it or detach it.
-    let valid = imm_default_context(ctx.kernel, hwnd)
-        .is_some_and(|default| context != 0 && context == default);
-    Ok(DispatchOutcome::ReturnedR0(u32::from(valid)))
 }
 
 /// Shared modeled HWND identity, including legacy system/primary window IDs.
@@ -35042,6 +35062,8 @@ mod tests {
             window_parents: std::collections::HashMap::new(),
             window_threads: std::collections::HashMap::new(),
             window_input_contexts: std::collections::HashMap::new(),
+            input_contexts: Default::default(),
+            paint_regions: Default::default(),
             window_rects: std::collections::HashMap::new(),
             window_dcs: std::collections::HashMap::new(),
             window_visibility: std::collections::HashMap::new(),

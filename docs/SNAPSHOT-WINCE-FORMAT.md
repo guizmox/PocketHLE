@@ -114,6 +114,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0314` | 1 | Optional | Process services | `system_sounds` |
 | `0x0315` | 1 | Optional | Process services | `property_sheets` |
 | `0x0316` | 1 | Optional | Process services | `com_errors` |
+| `0x0317` | 1 | Optional | Process services | `internet_notifications` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
 | `0x0501` | 2 | Required | Graphics | `gdi` |
@@ -234,6 +235,8 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0847` | 1 | Optional | Windows and shell | `list_callbacks` |
 | `0x0848` | 1 | Optional | Windows and shell | `modal_interaction` |
 | `0x0849` | 1 | Optional | Windows and shell | `bar_extensions` |
+| `0x084a` | 1 | Optional | Windows and shell | `paint_regions` |
+| `0x084b` | 1 | Optional | Windows and shell | `input_contexts` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |
@@ -398,3 +401,15 @@ volume field unchanged. An absent section means centered balance. Values outside
 -10000 to 10000, unknown graph IDs and more than 256 entries are rejected before
 WinCE restoration. Restored controls feed the same mixer as live IBasicAudio
 calls; no decoder thread, PCM copy or second audio engine is serialized here.
+
+Record `0x0317` stores async WinINet send completion ownership, context and callback
+metadata separately from the stable Internet handle record. Restoration checks
+owner threads and request/transfer identity. Existing transport restore rules
+apply; a callback record never permits replaying a request.
+
+Records `0x084a` and `0x084b` retain USER-owned paint regions and explicit logical
+input contexts. Region handles must exist in the restored GDI table and have
+unique owners; context tokens have bounded identity and a live owner thread.
+Window/thread retirement releases these resources through shared USER cleanup.
+Native document adapters keep their state in guest heap objects and existing COM
+continuations, requiring no parallel host-object snapshot registry.

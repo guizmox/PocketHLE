@@ -120,11 +120,11 @@ use the shared USER/GDI backend. WordPad can edit, save and reopen files in the
 private overlay. The original media player uses the shared DirectShow decoder
 for audio/video playback, seeking and transport. Media decoding requires the
 `video-static` build feature and a supported format. Required native media
-classes are registered privately when their original DLL is present. Browser
-startup and its menus work; native HTML navigation is not working on the tested
-CE6 image path.
-The tested folder-view path in the supplied SHDOCVW build returns E_FAIL inside
-the original DLL, before an imported API call. Opening Explorer or an application window does not establish
+classes are registered privately when their original DLL is present. Browser startup and menus work. An experimental shared document-view adapter
+can host native MSHTML and load an HTTP page through URLMON/WinINet. Subsequent
+hyperlink navigation still has an unresolved blank-page issue; this path is not
+enabled through automatic image defaults. The original SHDOCVW folder-view path
+returns E_FAIL inside the supplied DLL before an imported API call. Opening Explorer or an application window does not establish
 compatibility with every feature of that image. The HLE control panel supplies
 the applets listed in [console and control panel](WINCE-METADATA-AND-STORES.md#console-and-control-panel); its System page uses
 the selected CE version.
