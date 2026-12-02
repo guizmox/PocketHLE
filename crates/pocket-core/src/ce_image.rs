@@ -500,5 +500,29 @@ mod tests {
                 "default"
             )
             .is_some());
+        let extension = r"HKCR\.pwd";
+        let command = r"HKCR\PocketHLE.WordPad\shell\open\command";
+        assert_eq!(c.value(extension, "default"), Some(RegistryValue::Sz("PocketHLE.WordPad".into())));
+        assert_eq!(c.value(command, "default"), Some(RegistryValue::Sz(r#""\Windows\pword.exe" "%1""#.into())));
+        assert!(b.value(extension, "default").is_none());
+        c.delete_value(extension, "default");
+        c.delete_value(command, "default");
+        assert!(!image.complete_application_defaults(&mut c).unwrap());
+        assert!(c.value(extension, "default").is_none());
+        assert!(c.value(command, "default").is_none());
+        let mut custom = Registry::new();
+        custom.set_value(extension, "", RegistryValue::Sz("User.Editor".into()));
+        image.complete_application_defaults(&mut custom).unwrap();
+        assert_eq!(custom.value(extension, ""), Some(RegistryValue::Sz("User.Editor".into())));
+        assert!(custom.value(command, "default").is_none());
+        // Upgrading an existing private device adds the new defaults once.
+        a.delete_value(r"HKLM\Software\PocketHLE\ImageDefaults", "WordPadAssociation");
+        a.delete_value(extension, "default");
+        assert!(image.complete_application_defaults(&mut a).unwrap());
+        assert!(a.value(extension, "default").is_some());
+        std::fs::remove_file(image.windows.join("PWORD.EXE")).unwrap();
+        let mut absent = Registry::new();
+        image.complete_application_defaults(&mut absent).unwrap();
+        assert!(absent.value(extension, "default").is_none());
     }
 }

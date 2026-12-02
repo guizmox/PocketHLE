@@ -15,6 +15,7 @@ mod tests {
     #[test]
     fn accented_command_uses_guest_ansi_and_unrepresentable_text_fails() {
         let encoded = encode_command("\\Jeux\\Été.exe").unwrap();
+        assert_eq!(decode_command(&encoded).unwrap(), "\\Jeux\\Été.exe");
         let split = encoded.iter().position(|b| *b == b'#').unwrap();
         assert_eq!(
             std::str::from_utf8(&encoded[..split])
@@ -26,6 +27,22 @@ mod tests {
         assert!(encoded.contains(&0xe9));
         assert!(!encoded.windows(2).any(|b| b == [0xc3, 0xa9]));
         assert_eq!(encode_command("\\新.exe"), Err(1113));
+    }
+    #[test]
+    fn marked_utf8_shortcuts_count_utf16_units_and_reject_invalid_unicode() {
+        let command = "\"\\My Documents\\Été 新.pwd\" -open";
+        let bytes = format!("\u{feff}{}#{command}", command.encode_utf16().count()).into_bytes();
+        assert_eq!(decode_command(&bytes).unwrap(), command);
+        assert_eq!(decode_command(b"\xef\xbb\xbf1#\xc3\xa9").unwrap(), "é");
+        assert_eq!(decode_command("\u{feff}2#😀ignored".as_bytes()).unwrap(), "😀");
+        assert_eq!(decode_command("\u{feff}1#😀".as_bytes()), Err(13));
+        assert_eq!(decode_command(b"\xef\xbb\xbf2#\xff\xff"), Err(13));
+        assert_eq!(decode_command(b"\xef\xbb\xbf2#okignored").unwrap(), "ok");
+        assert_eq!(decode_command(b"4#ok\0x").unwrap(), "ok");
+        assert_eq!(decode_command(b"4#ok").unwrap(), "ok");
+        for bytes in [b"#x".as_slice(), b"+1#x", b"0#x", b"32769#x", b"9x#x", b"no header"] {
+            assert_eq!(decode_command(bytes), Err(13));
+        }
     }
     #[test]
     fn ce_shortcut_creates_real_file_without_overwriting_or_creating_parents() {
@@ -137,9 +154,55 @@ fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
 }
 
+pub(crate) fn decode_command(bytes: &[u8]) -> Result<String, u32> {
+    // Native CE6 CESHELL writes recent-document links with a UTF-8 BOM.
+    // Unmarked links retain the legacy CP_ACP encoding used by our writer.
+    let (bytes, utf8) = match bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
+        Some(body) => (body, true),
+        None => (bytes, false),
+    };
+    let split = bytes.iter().position(|&b| b == b'#').ok_or(13u32)?;
+    let header = &bytes[..split];
+    if header.is_empty() || !header.iter().all(u8::is_ascii_digit) {
+        return Err(13);
+    }
+    let size: usize = std::str::from_utf8(header)
+        .map_err(|_| 13u32)?
+        .parse()
+        .map_err(|_| 13u32)?;
+    if size == 0 || size > 32768 {
+        return Err(13);
+    }
+    let body = &bytes[split + 1..];
+    if utf8 {
+        // CESHELL's UTF-8 header counts the original UTF-16 code units, not
+        // encoded bytes (e.g. the native Été.pwd recent link is 23# / 25 bytes).
+        let body = body.split(|b| *b == 0).next().unwrap_or_default();
+        let text = std::str::from_utf8(body).map_err(|_| 13u32)?;
+        let (mut units, mut end) = (0, 0);
+        for character in text.chars() {
+            if units == size {
+                break;
+            }
+            units += character.len_utf16();
+            if units > size {
+                return Err(13);
+            }
+            end += character.len_utf8();
+        }
+        Ok(text[..end].to_owned())
+    } else {
+        // Some extracted ANSI ROM links count two trailing bytes absent from
+        // the file. Bound by both the declared length and EOF, without writes.
+        let body = &body[..size.min(body.len())];
+        let body = body.split(|b| *b == 0).next().unwrap_or_default();
+        Ok(crate::crt_ansi::decode(body))
+    }
+}
+
 fn encode_command(command: &str) -> Result<Vec<u8>, u32> {
-    // CE shortcuts are narrow text files, not UTF-8 or UTF-16 files. Match
-    // the emulator's CP_ACP conversion (Latin-1) without lossy '?' replacement.
+    // Legacy SHCreateShortcut uses the emulator's CP_ACP conversion (Latin-1)
+    // without lossy '?' replacement. BOM-marked native links are read separately.
     let body: Vec<u8> = command
         .chars()
         .map(|c| u8::try_from(u32::from(c)).map_err(|_| 1113u32))

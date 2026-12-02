@@ -58,22 +58,7 @@ fn existing_path(kernel: &KernelState, file: &str) -> Result<Option<String>, u32
 
 fn read_shortcut(kernel: &mut KernelState, file: &str) -> Result<String, u32> {
     let bytes = kernel.vfs.read_file_bytes(file, 32768)?;
-    let split = bytes.iter().position(|&b| b == b'#').ok_or(13u32)?;
-    let size: usize = std::str::from_utf8(&bytes[..split])
-        .map_err(|_| 13u32)?
-        .parse()
-        .map_err(|_| 13u32)?;
-    if size == 0 || size > 32768 {
-        return Err(13);
-    }
-    let body = &bytes[split + 1..];
-    let body = &body[..size.min(body.len())];
-    let body = body.split(|b| *b == 0).next().unwrap_or_default();
-    // The CE6 ROM's Messenger/RDP links count two trailing bytes omitted
-    // from the extracted files. Bound by both the declared length and EOF;
-    // never read beyond the VFS snapshot or rewrite the supplied shortcut.
-    // SHCreateShortcut uses guest CP_ACP (Latin-1), not UTF-8.
-    Ok(crate::crt_ansi::decode(body))
+    crate::ce_shortcut::decode_command(&bytes)
 }
 
 fn association_command(
@@ -660,5 +645,27 @@ mod resolution_tests {
         );
         assert_eq!(association_command("%1", &"a".repeat(32768), ""), Err(87));
         assert!(kernel.pending_process_launch.is_none());
+    }
+    #[test]
+    fn native_recent_document_link_uses_the_same_vfs_and_association_resolution() {
+        let root = tempfile::tempdir().unwrap();
+        let command = "\"\\Data\\Été.pwd\"";
+        let link = format!("\u{feff}{}#{command}", command.encode_utf16().count()).into_bytes();
+        std::fs::write(root.path().join("viewer.exe"), b"guest").unwrap();
+        std::fs::write(root.path().join("Été.pwd"), b"document").unwrap();
+        std::fs::write(root.path().join("Recent.lnk"), &link).unwrap();
+        let mut kernel = super::super::tests::fresh_kernel();
+        kernel.vfs.mount_save_dir(r"\Data\", root.path());
+        kernel.registry.set_value(r"HKCR\.pwd", "default", RegistryValue::Sz("Document".into()));
+        kernel.registry.set_value(
+            r"HKCR\Document\shell\open\command", "default",
+            RegistryValue::Sz(r#""\Data\viewer.exe" "%1""#.into()),
+        );
+        assert_eq!(
+            resolve_launch(&mut kernel, r"\Data\Recent.lnk", "", "").unwrap(),
+            (r"\Data\viewer.exe".into(), command.into())
+        );
+        assert_eq!(std::fs::read(root.path().join("Recent.lnk")).unwrap(), link);
+        assert!(kernel.vfs.open_handles().is_empty());
     }
 }

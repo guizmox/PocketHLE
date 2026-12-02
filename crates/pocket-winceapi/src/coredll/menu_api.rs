@@ -430,8 +430,16 @@ pub(super) fn insert(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     );
     let at = if n == u32::MAX {
         ctx.kernel.menu_items.get(&h).map(|v| (h, v.len()))
+    } else if f & 0x400 != 0 {
+        // Insertion addresses the gaps between items, including the end of
+        // an empty menu. Lookup/removal still require an existing item.
+        ctx.kernel
+            .menu_items
+            .get(&h)
+            .filter(|v| n as usize <= v.len())
+            .map(|_| (h, n as usize))
     } else {
-        find(ctx.kernel, h, n, f & 0x400 != 0, 0)
+        find(ctx.kernel, h, n, false, 0)
     };
     let Some((h, i)) = at else {
         return ret(0);

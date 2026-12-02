@@ -16,7 +16,9 @@ impl WindowsCeImage {
             registry.value(MARKER, "EmbeddedTypeLibraries") == Some(RegistryValue::Dword(1));
         let media_done =
             registry.value(MARKER, "MediaTransportClasses") == Some(RegistryValue::Dword(1));
-        if word_done && com_done && types_done && media_done {
+        let word_link_done =
+            registry.value(MARKER, "WordPadAssociation") == Some(RegistryValue::Dword(1));
+        if word_done && com_done && types_done && media_done && word_link_done {
             return Ok(false);
         }
         let files = std::fs::read_dir(&self.windows)?
@@ -51,6 +53,33 @@ impl WindowsCeImage {
             staged.set_value(MARKER, "BuiltInApplications", RegistryValue::Dword(1)),
             "CE application defaults allocation failed"
         );
+        if !word_link_done {
+            // PWORD's native format is .pwd (also described by its supplied
+            // help). Some extracted hives omit the association entirely. Seed
+            // a private ProgID only when the image actually supplies PWORD;
+            // do not claim support for formats requiring absent converters.
+            let extension = r"HKCR\.pwd";
+            if system_file("pword.exe").is_some()
+                && staged.value(extension, "").is_none()
+                && staged.value(extension, "default").is_none()
+            {
+                for (key, value) in [
+                    (r"HKCR\PocketHLE.WordPad\shell\open\command", r#""\Windows\pword.exe" "%1""#),
+                    (extension, "PocketHLE.WordPad"),
+                ] {
+                    if staged.value(key, "").is_none() && staged.value(key, "default").is_none() {
+                        anyhow::ensure!(
+                            staged.set_value(key, "default", RegistryValue::Sz(value.into())),
+                            "CE WordPad association allocation failed"
+                        );
+                    }
+                }
+            }
+            anyhow::ensure!(
+                staged.set_value(MARKER, "WordPadAssociation", RegistryValue::Dword(1)),
+                "CE WordPad association marker failed"
+            );
+        }
         if !com_done {
             // The extracted CE6 hive names HTMLDocument in file associations
             // but omits its server registration. The SDK class IDs select

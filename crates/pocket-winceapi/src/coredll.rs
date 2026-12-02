@@ -15243,7 +15243,7 @@ fn keybd_event(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 fn get_focus(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let focus = ctx.kernel.controls.focus;
     Ok(DispatchOutcome::ReturnedR0(if focus != 0 {
-        focus
+        focus::current(ctx.kernel)
     } else if ctx.kernel.window_aux.classic.enabled {
         0
     } else {

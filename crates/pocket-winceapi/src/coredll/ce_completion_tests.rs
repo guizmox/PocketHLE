@@ -589,6 +589,42 @@ fn pointer_input_wakes_the_window_owner_without_moving_keyboard_or_capture_owner
 }
 
 #[test]
+fn menu_insertion_accepts_empty_and_end_positions_without_relaxing_item_lookup() {
+    let (mut cpu, mut k, mut d) = setup();
+    let baseline = k.heap.free_bytes();
+    let menu = api(&mut cpu, &mut k, &mut d, "CreatePopupMenu", &[]);
+    assert_ne!(menu, 0);
+    for (position, id) in [(0, 17), (1, 18), (0, 19), (u32::MAX, 20)] {
+        assert_eq!(
+            api(
+                &mut cpu, &mut k, &mut d, "InsertMenuW",
+                &[menu, position, 0x500, id, 0x12345678],
+            ),
+            1
+        );
+    }
+    assert_eq!(
+        k.menu_items[&menu].iter().map(|v| v.id).collect::<Vec<_>>(),
+        [19, 17, 18, 20]
+    );
+    assert!(k.menu_items[&menu].iter().all(|v| v.data == 0x12345678 && v.text.is_empty()));
+    for args in [
+        [0, 0, 0x500, 21, 0],
+        [menu, 5, 0x500, 21, 0],
+        [menu, 99, 0x100, 21, 0],
+    ] {
+        assert_eq!(api(&mut cpu, &mut k, &mut d, "InsertMenuW", &args), 0);
+    }
+    assert_eq!(api(&mut cpu, &mut k, &mut d, "GetMenuItemID", &[menu, 4]), u32::MAX);
+    assert_eq!(api(&mut cpu, &mut k, &mut d, "RemoveMenu", &[menu, 4, 0x400]), 0);
+    assert_eq!(k.menu_items[&menu].len(), 4);
+    assert_eq!(api(&mut cpu, &mut k, &mut d, "DestroyMenu", &[menu]), 1);
+    assert!(!k.menu_items.contains_key(&menu));
+    assert!(!k.menus.contains_key(&menu));
+    assert_eq!(k.heap.free_bytes(), baseline);
+}
+
+#[test]
 fn menu_insertion_preserves_borrowed_owner_draw_data_and_bitmap_handles() {
     let (mut cpu, mut k, mut d) = setup();
     let menu = super::menu_api::alloc(&mut k, vec![]);

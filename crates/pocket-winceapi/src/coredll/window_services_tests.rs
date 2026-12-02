@@ -971,3 +971,41 @@ fn background_attributes_return_previous_values_and_reject_invalid_modes_without
     assert_eq!(restored.gdi.dc(dc).unwrap().bk_color, 0x654321);
     assert!(!restored.gdi.dc(dc).unwrap().bk_transparent);
 }
+
+#[test]
+fn a_gui_thread_does_not_query_or_notify_another_queues_focus() {
+    use crate::mfc::tests::framework_setup;
+    let (mut cpu, mut k, mut d) = framework_setup();
+    for (hwnd, proc, owner) in [(7, 0x6100, 0), (8, 0x6200, 1)] {
+        k.window_classes.insert(hwnd, "Window".into());
+        k.window_procs.insert(hwnd, proc);
+        k.window_threads.insert(hwnd, owner);
+    }
+    k.controls.focus = 7;
+    k.current_thread = 1;
+    assert_eq!(value(&mut cpu, &mut k, &mut d, "GetFocus", &[]), 0);
+    assert_eq!(value(&mut cpu, &mut k, &mut d, "SetFocus", &[0]), 0);
+    assert_eq!(k.controls.focus, 7);
+    let baseline = k.heap.free_bytes();
+    let entry = pocket_kernel::Thunk {
+        thunk_va: 0x70000000, iat_va: 0, dll: "coredll.dll".into(),
+        binding: pocket_pe::ImportBinding::Name("SetFocus".into()), friendly_name: None,
+    };
+    cpu.write_arg(0, 8).unwrap();
+    let mut messages = Vec::new();
+    let result = crate::mfc::tests::drive_with(
+        &mut cpu, &mut k, &mut d, entry, 64,
+        |pc, cpu, _, _| {
+            messages.push((pc, cpu.read_arg(0).unwrap(), cpu.read_arg(1).unwrap(), cpu.read_arg(2).unwrap()));
+            0
+        },
+    );
+    assert_eq!(result, 0);
+    assert_eq!(messages, [(0x6200, 8, 7, 0)]);
+    assert_eq!(k.controls.focus, 8);
+    assert!(k.timed_send.pending.is_empty());
+    assert_eq!(k.heap.free_bytes(), baseline);
+    assert_eq!(value(&mut cpu, &mut k, &mut d, "GetFocus", &[]), 8);
+    k.current_thread = 0;
+    assert_eq!(value(&mut cpu, &mut k, &mut d, "GetFocus", &[]), 0);
+}

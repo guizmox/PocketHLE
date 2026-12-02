@@ -85,6 +85,17 @@ that thread. Process exit drops process-owned COM storage and module pins.
 This does not promise C++ destruction or recovery from a native method that
 violates COM's reference/exception contract.
 
+## Focus and GUI queues
+
+GetFocus and SetFocus's previous-focus notifications use the calling GUI
+thread's focus. The current foreground control must not be reported as another
+thread's previous focus. Original CE6 Explorer initializes its taskbar on a
+worker while its desktop thread waits for that startup to finish; sending the
+desktop a synchronous WM_KILLFOCUS at this point deadlocks initialization.
+Same-thread WM_KILLFOCUS/WM_SETFOCUS callbacks retain their synchronous, nested
+continuation behavior. Ordinary object waits still do not pump sent messages.
+See [GetFocus, CE 5](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms929240(v=msdn.10)).
+
 ## Synchronous window sends and waits
 
 `SendMessageTimeout` accepts CE's `SMTO_NORMAL`. Same-thread sends call the actual

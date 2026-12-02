@@ -2,6 +2,20 @@
 //! atomic focus changes remain available to EnableWindow's own notification chain.
 use super::*;
 use crate::guest_callbacks::{self, Frame, WINCE};
+
+// Focus belongs to the calling GUI queue. Explorer builds its taskbar on a
+// worker while the desktop thread waits for that worker's startup event.
+// Borrowing the desktop's focus here sends it a synchronous WM_KILLFOCUS,
+// deadlocking both threads before the taskbar can finish initializing.
+pub(super) fn current(kernel: &KernelState) -> u32 {
+    let hwnd = kernel.controls.focus;
+    if hwnd != 0 && window_thread(kernel, hwnd) == kernel.current_thread {
+        hwnd
+    } else {
+        0
+    }
+}
+
 fn changed(ctx: &mut CallCtx<'_>, f: Frame) -> Result<DispatchOutcome, KernelError> {
     let target = f.arg(ctx, 0)?;
     let previous = f.get(ctx, 0)?;
@@ -13,9 +27,13 @@ fn changed(ctx: &mut CallCtx<'_>, f: Frame) -> Result<DispatchOutcome, KernelErr
 }
 pub(super) fn set(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let hwnd = ctx.arg_u32(0)?;
-    let previous = ctx.kernel.controls.focus;
+    let previous = current(ctx.kernel);
     let pending = guest_callbacks::Frame::pending(ctx, WINCE)?;
     if !pending {
+        // Clearing an empty calling queue must not clear another queue's focus.
+        if hwnd == 0 && previous == 0 {
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
         if ctx
             .kernel
             .window_threads
@@ -29,7 +47,13 @@ pub(super) fn set(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
             .into_iter()
             .any(|h| ctx.kernel.window_procs.get(&h).is_some_and(|p| *p != 0))
         {
-            return set_focus_value(ctx, hwnd);
+            let result = set_focus_value(ctx, hwnd)?;
+            return Ok(match result {
+                DispatchOutcome::ReturnedR0(old)
+                    if old != 0 && window_thread(ctx.kernel, old) != ctx.kernel.current_thread =>
+                        DispatchOutcome::ReturnedR0(0),
+                other => other,
+            });
         }
     }
     let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
@@ -45,7 +69,7 @@ pub(super) fn set(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         };
     }
     let hwnd = f.arg(ctx, 0)?;
-    let previous = ctx.kernel.controls.focus;
+    let previous = current(ctx.kernel);
     if hwnd != 0
         && (!window_exists(ctx.kernel, hwnd)
             || !crate::window_enable::input_enabled(ctx.kernel, hwnd)

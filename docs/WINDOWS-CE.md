@@ -123,8 +123,10 @@ for audio/video playback, seeking and transport. Media decoding requires the
 classes are registered privately when their original DLL is present. Browser startup and menus work. An experimental shared document-view adapter
 can host native MSHTML and load an HTTP page through URLMON/WinINet. Subsequent
 hyperlink navigation still has an unresolved blank-page issue; this path is not
-enabled through automatic image defaults. The original SHDOCVW folder-view path
-returns E_FAIL inside the supplied DLL before an imported API call. Opening Explorer or an application window does not establish
+enabled through automatic image defaults. Native Explorer folder navigation
+has been exercised with the supplied CE6 image, including My Device and
+My Documents. Its initial view can take several seconds to populate.
+Opening Explorer or an application window does not establish
 compatibility with every feature of that image. The HLE control panel supplies
 the applets listed in [console and control panel](WINCE-METADATA-AND-STORES.md#console-and-control-panel); its System page uses
 the selected CE version.
@@ -156,18 +158,28 @@ all Windows CE services.
 Owner-drawn menus use the application's `WM_MEASUREITEM` and `WM_DRAWITEM`
 handlers, including cascading submenus. Drawing uses temporary memory DCs and
 bitmaps; the compositor overlays them without changing application pixels.
+Positional insertion accepts the end of a menu, including position zero in an
+empty menu. The native shell uses this to build lazy Programs, Favorites and
+Documents submenus; failed insertion must not silently discard their contents.
 Callbacks retain their owning guest thread and use the shared continuation and
 exception cleanup machinery. Their state is included in snapshots.
 
 Shell launching resolves CE shortcuts and registered file associations through
-the private VFS and registry. Folder requests use a registered native shell
+the private VFS and registry. Shortcut reading accepts legacy ANSI text and
+BOM-marked UTF-8 links produced by native CE6 recent-document handling. The
+latter count UTF-16 units in their length header; decoding preserves character
+boundaries and stays within the file. Invalid UTF-8 fails without launching.
+Folder requests use a registered native shell
 provider when available, otherwise the image's Explorer executable. It never
 opens a host application. Native list controls support callback-provided labels
 and icons, and file dialogs provide navigation and filter selection.
 
 Image application defaults and embedded type-library registrations are seeded
 once into the private device registry. Imported values and later user changes
-win. None of these operations writes to the original filesystem image.
+win. When PWORD is present and `.pwd` has no imported association, its native
+document format receives a private WordPad association. Other formats are not
+assigned converters by this default. None of these operations writes to the
+original filesystem image.
 
 Window metadata has one release path shared by `DestroyWindow` and GUI-thread
 termination. It retires child windows, clipboard and drag ownership, controls,
