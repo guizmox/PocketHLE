@@ -6,6 +6,9 @@ use std::sync::{
     Arc, Mutex,
 };
 
+#[path = "handle_services.rs"]
+mod services;
+
 #[path = "handle_snapshot.rs"]
 mod snapshot;
 pub use snapshot::HandleSnapshot;
@@ -30,6 +33,7 @@ pub enum HandleObject {
     RemoteProcess(u32),
     RemoteFile(u32, u32),
     RemoteDevice(u32, u32),
+    ApiSet(u32),
 }
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct ThreadUpdate {
@@ -60,6 +64,7 @@ pub struct ToolhelpSnapshot {
 #[derive(Default)]
 struct Domain {
     api_gate: Arc<Mutex<()>>,
+    clipboard: crate::clipboard::SharedClipboard,
     next_tid: u32,
     threads: HashMap<(u32, usize), ThreadControl>,
     updates: HashMap<(u32, usize), ThreadUpdate>,
@@ -71,6 +76,8 @@ struct Domain {
     next_pid: u32,
     active: HashSet<u32>,
     process_images: HashMap<u32, (String, u32)>,
+    // Derived from each process's separately archived image_metadata record.
+    process_versions: HashMap<u32, u32>,
     toolhelp_snapshots: HashMap<(u32, u32), ToolhelpSnapshot>,
     exits: HashMap<(u32, Option<usize>), u32>,
     deferred_process_exits: HashSet<u32>,
@@ -87,10 +94,11 @@ pub struct HandleTable {
     domain: Arc<Mutex<Domain>>,
     pid: u32,
     files_synced: AtomicU64,
+    pub services: crate::ce_services::Context,
 }
 impl Clone for HandleTable {
     fn clone(&self) -> Self {
-        Self::from_domain(self.domain.clone(), self.pid)
+        Self::from_domain(self.domain.clone(), self.pid, self.services.clone())
     }
 }
 impl Default for HandleTable {
@@ -110,15 +118,20 @@ impl Default for HandleTable {
                 suspend_count: 0,
             },
         );
-        Self::from_domain(Arc::new(Mutex::new(domain)), 1)
+        Self::from_domain(Arc::new(Mutex::new(domain)), 1, Default::default())
     }
 }
 impl HandleTable {
-    fn from_domain(domain: Arc<Mutex<Domain>>, pid: u32) -> Self {
+    fn from_domain(
+        domain: Arc<Mutex<Domain>>,
+        pid: u32,
+        services: crate::ce_services::Context,
+    ) -> Self {
         Self {
             domain,
             pid,
             files_synced: AtomicU64::new(u64::MAX),
+            services,
         }
     }
     /// One VFS reconciliation per namespace change, not per WinCE call.
@@ -128,8 +141,54 @@ impl HandleTable {
         let epoch = self.domain.lock().unwrap().file_changes;
         self.files_synced.swap(epoch, Ordering::Relaxed) != epoch
     }
+    pub fn with_clipboard<T>(
+        &self,
+        apply: impl FnOnce(&mut crate::clipboard::SharedClipboard, u32) -> T,
+    ) -> Result<T, crate::KernelError> {
+        let mut domain = self
+            .domain
+            .lock()
+            .map_err(|_| crate::KernelError::SharedState("clipboard domain poisoned"))?;
+        Ok(apply(&mut domain.clipboard, self.pid))
+    }
+    pub fn capture_clipboard(&self) -> Result<crate::clipboard::SharedSnapshot, String> {
+        let domain = self
+            .domain
+            .lock()
+            .map_err(|_| "clipboard domain poisoned")?;
+        Ok(domain.clipboard.capture())
+    }
+    pub fn restore_clipboard(&self, saved: crate::clipboard::SharedSnapshot) -> Result<(), String> {
+        let mut domain = self
+            .domain
+            .lock()
+            .map_err(|_| "clipboard domain poisoned")?;
+        let clipboard = saved.restore(
+            |pid, thread| {
+                domain.active.contains(&pid)
+                    && domain.threads.contains_key(&(pid, thread))
+                    && !domain.exits.contains_key(&(pid, Some(thread)))
+            },
+            |pid| domain.active.contains(&pid),
+        )?;
+        domain.clipboard = clipboard;
+        Ok(())
+    }
     pub fn process_id(&self) -> u32 {
         self.pid
+    }
+    pub fn set_process_version(&self, version: u32) -> Result<(), String> {
+        let mut domain = self.domain.lock().map_err(|_| "process domain poisoned")?;
+        domain.process_versions.insert(self.pid, version);
+        Ok(())
+    }
+    pub fn process_version(&self, pid: u32) -> Result<Option<u32>, String> {
+        let domain = self.domain.lock().map_err(|_| "process domain poisoned")?;
+        Ok(domain
+            .active
+            .contains(&pid)
+            .then(|| domain.process_versions.get(&pid).copied())
+            .flatten())
     }
     pub fn set_process_image(&self, path: &str, image_base: u32) {
         self.domain
@@ -240,6 +299,16 @@ impl HandleTable {
         Some(thread.ce_priority)
     }
 
+    pub fn thread_by_id(&self, tid: u32) -> Option<(u32, usize)> {
+        let domain = self.domain.lock().unwrap();
+        domain.threads.iter().find_map(|(&(pid, index), thread)| {
+            (thread.tid == tid
+                && domain.active.contains(&pid)
+                && !domain.exits.contains_key(&(pid, Some(index)))
+                && !domain.exits.contains_key(&(pid, None)))
+            .then_some((pid, index))
+        })
+    }
     pub fn thread_id(&self, index: usize) -> Option<u32> {
         self.domain
             .lock()
@@ -453,17 +522,42 @@ impl HandleTable {
         self.close_in(self.pid, handle)
     }
     pub fn close_in(&mut self, pid: u32, handle: u32) -> Option<(HandleObject, bool)> {
-        let mut d = self.domain.lock().unwrap();
-        let object = d.entries.get_mut(&(pid, handle))?.take()?;
+        self.close_in_checked(pid, handle).ok().flatten()
+    }
+    pub fn close_checked(&mut self, handle: u32) -> Result<Option<(HandleObject, bool)>, u32> {
+        self.close_in_checked(self.pid, handle)
+    }
+    fn close_in_checked(
+        &mut self,
+        pid: u32,
+        handle: u32,
+    ) -> Result<Option<(HandleObject, bool)>, u32> {
+        let mut d = self.domain.lock().map_err(|_| 29u32)?;
+        let Some(object) = d.entries.get(&(pid, handle)).copied().flatten() else {
+            return Ok(None);
+        };
+        let last = !d
+            .entries
+            .iter()
+            .any(|(slot, o)| *slot != (pid, handle) && *o == Some(object));
+        // Metadata publication must succeed before the owned reference closes.
+        if last {
+            if let HandleObject::ApiSet(key) = object {
+                self.services.with(|s| {
+                    s.sets.remove(&key);
+                    Ok(())
+                })?;
+            }
+        }
+        *d.entries.get_mut(&(pid, handle)).unwrap() = None;
         d.file_changes = d.file_changes.wrapping_add(1);
         d.imports.remove(&(pid, handle));
         d.mapping_refs.remove(&(pid, handle));
-        let last = !d.entries.values().any(|o| *o == Some(object));
         if last {
             d.names.retain(|_, o| *o != object);
             d.files.remove(&object);
         }
-        Some((self.local(object), last))
+        Ok(Some((self.local(object), last)))
     }
     pub fn invalidate_files(&mut self) {
         let handles: Vec<_> = self
@@ -510,11 +604,18 @@ impl HandleTable {
         );
         d.active.insert(pid);
         d.child_ids.insert(handle, pid);
-        Some((handle, Self::from_domain(self.domain.clone(), pid)))
+        Some((
+            handle,
+            Self::from_domain(self.domain.clone(), pid, self.services.clone()),
+        ))
     }
     pub fn child(&self, handle: u32) -> Option<Self> {
         let pid = *self.domain.lock().unwrap().child_ids.get(&handle)?;
-        Some(Self::from_domain(self.domain.clone(), pid))
+        Some(Self::from_domain(
+            self.domain.clone(),
+            pid,
+            self.services.clone(),
+        ))
     }
     pub fn child_id(&self, handle: u32) -> Option<u32> {
         self.domain.lock().unwrap().child_ids.get(&handle).copied()
@@ -530,12 +631,24 @@ impl HandleTable {
     pub fn is_active(&self, pid: u32) -> bool {
         self.domain.lock().unwrap().active.contains(&pid)
     }
+    fn retire_ce_services(&self, d: &mut Domain) {
+        match self.services.release(self.pid) {
+            Ok(removed) => {
+                for e in d.entries.values_mut() {
+                    if matches!(e,Some(HandleObject::ApiSet(k)) if removed.contains(k)) {
+                        *e = None;
+                    }
+                }
+            }
+            Err(e) => log::error!("CE process service cleanup failed: {e}"),
+        }
+    }
     pub fn set_exit(&self, thread: Option<usize>, code: u32) {
-        self.domain
-            .lock()
-            .unwrap()
-            .exits
-            .insert((self.pid, thread), code);
+        let mut d = self.domain.lock().unwrap();
+        d.exits.insert((self.pid, thread), code);
+        if thread.is_none() {
+            self.retire_ce_services(&mut d);
+        }
     }
     pub fn exit_code(&self, pid: u32, thread: Option<usize>) -> Option<u32> {
         let d = self.domain.lock().unwrap();
@@ -561,8 +674,11 @@ impl HandleTable {
     }
     pub fn mark_inactive(&self) {
         let mut d = self.domain.lock().unwrap();
+        self.retire_ce_services(&mut d);
+        d.clipboard.release(self.pid, None);
         d.active.remove(&self.pid);
         d.process_images.remove(&self.pid);
+        d.process_versions.remove(&self.pid);
         d.toolhelp_snapshots.retain(|&(pid, _), _| pid != self.pid);
         d.held_start.remove(&self.pid);
         d.process_kills.remove(&self.pid);
@@ -828,5 +944,28 @@ mod tests {
         assert!(other.poll_file_changes());
         assert!(!metadata.poll_file_changes());
         assert!(!other.poll_file_changes());
+    }
+}
+
+#[cfg(test)]
+mod clipboard_failure_tests {
+    use super::*;
+    #[test]
+    fn poisoned_clipboard_domain_is_a_typed_error_instead_of_recovered_state() {
+        let table = HandleTable::default();
+        let domain = table.domain.clone();
+        assert!(std::thread::spawn(move || {
+            let _guard = domain.lock().unwrap();
+            panic!("injected shared-owner failure");
+        })
+        .join()
+        .is_err());
+        assert!(matches!(
+            table.with_clipboard(|_, _| ()),
+            Err(crate::KernelError::SharedState(_))
+        ));
+        assert!(table.capture_clipboard().is_err());
+        assert!(table.process_version(table.process_id()).is_err());
+        assert!(table.set_process_version(0x0006_0000).is_err());
     }
 }

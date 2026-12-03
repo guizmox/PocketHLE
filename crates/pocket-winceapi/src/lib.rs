@@ -26,15 +26,22 @@ pub mod aygshell;
 mod backlight_tests;
 mod bluetooth;
 mod camera;
+mod ce_api_sets;
+mod ce_app_events;
 mod ce_crypto;
 mod ce_database;
+mod ce_debug;
+mod ce_devices;
+mod ce_exceptions;
 mod ce_fonts;
+mod ce_indirect;
 #[cfg(all(test, feature = "unicorn-tests"))]
 mod ce_native_tests;
 mod ce_notify;
 mod ce_phonebook;
 mod ce_services;
 mod ce_shortcut;
+mod ce_sip;
 pub mod commctrl;
 mod copilot;
 pub mod coredll;
@@ -45,6 +52,11 @@ mod dc_state;
 pub mod ddraw;
 mod dialog_keys;
 mod directshow;
+pub use directshow::{
+    capture_snapshot_media_balance, capture_snapshot_media_events, restore_snapshot_media_balance,
+    restore_snapshot_media_events, MediaBalanceSnapshot, MediaEventSnapshot,
+};
+mod property_sheets;
 mod toolhelp;
 pub use directshow::{
     system_media_command, system_media_status, SystemMediaCommand, SystemMediaInput,
@@ -58,23 +70,35 @@ pub mod gles2;
 pub mod gles_exports;
 mod gps;
 mod guest_callbacks;
+mod guest_memory;
 pub mod gx;
 pub mod hss;
 mod htcsensor;
 mod imgdecmp;
+mod iphlpapi;
 mod legacy_services;
 #[cfg(feature = "video-static")]
 pub mod media_static;
 mod mfc;
 mod msxml;
+mod native_com;
 mod number_format;
 pub mod ole32;
+mod ole_automation;
+mod ole_bind;
+mod ole_error;
+mod ole_guid;
+mod ole_medium;
+mod ole_stream;
+mod ole_variant;
 pub mod ordinals;
 pub mod recording_encoder;
 mod scroll;
 mod sdl;
+mod security;
 mod serial;
 mod shell;
+mod shell_document;
 mod shell_keyboard;
 mod vibration;
 mod wave_alias;
@@ -247,6 +271,8 @@ type CallFilter = fn(&mut CallCtx<'_>, &str) -> Result<bool, KernelError>;
 pub struct WinCeDispatcher {
     /// Key is `(dll_lowercased, friendly_name)`.
     by_name: HashMap<(String, String), Handler>,
+    /// Image-owned export metadata is shared with the loader and child processes.
+    system_ordinals: std::sync::Arc<HashMap<String, HashMap<u16, String>>>,
     /// Names that have been registered as constant-returning stubs.
     /// The kernel queries this at load time and patches the IAT with
     /// a `mov r0, #imm; bx lr` native thunk for matching imports,
@@ -272,6 +298,9 @@ pub struct WinCeDispatcher {
     unimplemented_sink: Option<Box<dyn UnimplementedApiSink>>,
     dependency_notice: Option<Box<dyn FnMut(String) + Send>>,
     dependency_reported: std::collections::HashSet<String>,
+    /// Host scheduling policy, not guest snapshot state. A resumed thread must
+    /// dispatch at least one API before another expired quantum can preempt it.
+    last_api_thread: Option<usize>,
 }
 
 impl Default for WinCeDispatcher {
@@ -290,6 +319,7 @@ impl WinCeDispatcher {
     pub fn capability_registry() -> Self {
         let mut d = Self {
             by_name: HashMap::new(),
+            system_ordinals: Default::default(),
             by_name_constant: HashMap::new(),
             by_thunk_va: HashMap::new(),
             halt_on_unimplemented: false,
@@ -298,6 +328,7 @@ impl WinCeDispatcher {
             unimplemented_sink: None,
             dependency_notice: None,
             dependency_reported: Default::default(),
+            last_api_thread: None,
         };
         coredll::register(&mut d);
         acm::register(&mut d);
@@ -309,11 +340,30 @@ impl WinCeDispatcher {
         ce_shortcut::register(&mut d);
         ce_fonts::register(&mut d);
         ce_crypto::register(&mut d);
+        property_sheets::register(&mut d);
+        security::register(&mut d);
+        iphlpapi::register(&mut d);
         ce_database::register(&mut d);
         ce_notify::register(&mut d);
         guest_callbacks::register(&mut d);
+        native_com::register(&mut d);
+        ole_stream::register(&mut d);
+        ole_bind::register(&mut d);
+        ole_automation::register(&mut d);
+        ole_error::register(&mut d);
+        shell_document::register(&mut d);
+        ole_variant::register(&mut d);
+        ole_medium::register(&mut d);
+        ole_guid::register(&mut d);
         window_enable::register(&mut d);
         ce_services::register(&mut d);
+        ce_api_sets::register(&mut d);
+        ce_app_events::register(&mut d);
+        ce_debug::register(&mut d);
+        ce_devices::register(&mut d);
+        ce_exceptions::register(&mut d);
+        ce_indirect::register(&mut d);
+        ce_sip::register(&mut d);
         ws2::register(&mut d);
         legacy_services::register(&mut d);
         ddraw::register(&mut d);
@@ -359,6 +409,40 @@ impl WinCeDispatcher {
         self.dependency_reported.clear();
     }
 
+    pub fn set_system_ordinals(
+        &mut self,
+        tables: std::sync::Arc<HashMap<String, HashMap<u16, String>>>,
+    ) {
+        self.by_name.retain(|(dll, name), _| {
+            !tables.contains_key(dll) || !(name.starts_with("ord:") || name.starts_with('#'))
+        });
+        self.by_name_constant.retain(|(dll, name), _| {
+            !tables.contains_key(dll) || !(name.starts_with("ord:") || name.starts_with('#'))
+        });
+        self.system_ordinals = tables;
+        self.by_thunk_va.clear();
+    }
+
+    fn profile_import_name(&self, thunk: &Thunk) -> String {
+        let ordinal = match &thunk.binding {
+            ImportBinding::Ordinal(ordinal) => Some(*ordinal),
+            ImportBinding::Name(name) => name
+                .strip_prefix("ord:")
+                .or_else(|| name.strip_prefix('#'))
+                .and_then(|n| n.parse().ok()),
+        };
+        if let (Some(ordinal), Some(table)) = (
+            ordinal,
+            self.system_ordinals.get(&thunk.dll.to_ascii_lowercase()),
+        ) {
+            return table
+                .get(&ordinal)
+                .cloned()
+                .unwrap_or_else(|| format!("ord:{ordinal}"));
+        }
+        import_name(thunk).into_owned()
+    }
+
     /// Query the same registered handlers and ordinal resolution as dispatch.
     /// Blanket ignored-library fallbacks are deliberately not implementations.
     pub fn supports_import(&self, dll: &str, binding: &ImportBinding) -> bool {
@@ -382,7 +466,7 @@ impl WinCeDispatcher {
             },
         };
         self.by_name
-            .contains_key(&(dll.to_ascii_lowercase(), import_name(&thunk).into_owned()))
+            .contains_key(&(dll.to_ascii_lowercase(), self.profile_import_name(&thunk)))
     }
 
     pub fn register_handler(&mut self, dll: &str, name: &str, handler: Handler) {
@@ -455,7 +539,7 @@ impl WinCeDispatcher {
         // The HashMap key is `(String, String)`, so we still have to
         // build owned strings for the lookup itself — but we only do
         // it once per unique thunk_va, not once per call.
-        let key = (dll_key, import_name(thunk).into_owned());
+        let key = (dll_key, self.profile_import_name(thunk));
         let resolved = self
             .by_name
             .get(&key)
@@ -476,7 +560,12 @@ impl Dispatcher for WinCeDispatcher {
         cpu: &mut dyn Cpu,
         kernel: &mut KernelState,
     ) -> Result<Option<u32>, KernelError> {
-        coredll::schedule_audio_cpu_slice(cpu, kernel)
+        let owner = kernel.current_thread;
+        let result = coredll::schedule_audio_cpu_slice(cpu, kernel);
+        if owner != kernel.current_thread {
+            self.last_api_thread = None;
+        }
+        result
     }
 
     fn schedule_idle(
@@ -492,11 +581,16 @@ impl Dispatcher for WinCeDispatcher {
             friendly_name: None,
         };
         kernel.sync_transferred_handles();
-        coredll::schedule_idle(&mut CallCtx {
+        let owner = kernel.current_thread;
+        let result = coredll::schedule_idle(&mut CallCtx {
             cpu,
             kernel,
             thunk: &thunk,
-        })
+        });
+        if owner != kernel.current_thread {
+            self.last_api_thread = None;
+        }
+        result
     }
 
     fn constant_for(&self, thunk: &Thunk) -> Option<u32> {
@@ -508,7 +602,7 @@ impl Dispatcher for WinCeDispatcher {
         // in release builds. An explicit table sidesteps that.
         let dll_key = thunk.dll.to_ascii_lowercase();
         self.by_name_constant
-            .get(&(dll_key, import_name(thunk).into_owned()))
+            .get(&(dll_key, self.profile_import_name(thunk)))
             .copied()
         // Ignored libraries deliberately stay out of this. Answering
         // here would let the loader patch the IAT with a native
@@ -532,7 +626,15 @@ impl Dispatcher for WinCeDispatcher {
             .filter(|(registered_dll, _)| registered_dll == &dll_key)
             .map(|(_, name)| name.clone())
             .collect();
-        if dll_key == "coredll.dll"
+        if let Some(table) = self.system_ordinals.get(&dll_key) {
+            for (&ordinal, name) in table {
+                names.extend([
+                    name.clone(),
+                    format!("ord:{ordinal}"),
+                    format!("#{ordinal}"),
+                ]);
+            }
+        } else if dll_key == "coredll.dll"
             || dll_key == "aygshell.dll"
             || dll_key == "ws2.dll"
             || pocket_gles::ordinals::is_gles_dll(&dll_key)
@@ -589,8 +691,12 @@ impl Dispatcher for WinCeDispatcher {
     ) -> Result<DispatchOutcome, KernelError> {
         kernel.reclaim_finished_stacks(cpu)?;
         kernel.sync_transferred_handles();
-        if let Some(outcome) = coredll::wake_due_worker(&mut CallCtx { cpu, thunk, kernel })? {
-            return Ok(outcome);
+        let had_turn =
+            self.last_api_thread.replace(kernel.current_thread) == Some(kernel.current_thread);
+        if had_turn {
+            if let Some(outcome) = coredll::wake_due_worker(&mut CallCtx { cpu, thunk, kernel })? {
+                return Ok(outcome);
+            }
         }
         let adjusted;
         let thunk = if cpu.arch() == pocket_cpu::Arch::Mips
@@ -674,6 +780,12 @@ impl Dispatcher for WinCeDispatcher {
                 log::trace!("call {}", thunk.label());
             }
             let mut ctx = CallCtx { cpu, thunk, kernel };
+            ctx.kernel.sync_device_settings();
+            coredll::system_sound::service_pending(ctx.kernel);
+            if let Some(outcome) = coredll::console::service_input(&mut ctx)? {
+                return Ok(outcome);
+            }
+
             if programmable_handler.is_none()
                 && gles::needs_thread_switch(ctx.kernel.current_thread)
                 && ["libgles_cm.dll", "libgles_cl.dll", "libegl.dll"]
@@ -690,6 +802,7 @@ impl Dispatcher for WinCeDispatcher {
                     gles::enter_thread(ctx.kernel.current_thread);
                 }
             }
+            let timed_send_call = coredll::send_timeout::pending_call(&ctx);
             match handler(&mut ctx) {
                 Ok(o) => Ok(o),
                 Err(KernelError::RuntimeException {
@@ -698,11 +811,37 @@ impl Dispatcher for WinCeDispatcher {
                     os_error,
                     path,
                 }) => mfc::raise_runtime_exception(&mut ctx, runtime, cause, os_error, &path),
+                // Page-in OOM is device resource exhaustion, not a bad caller
+                // pointer. Preserve it for the shared session diagnostic; a zero
+                // result would hide the failure and resume partially loaded data.
+                Err(error @ KernelError::Cpu(pocket_cpu::CpuError::ImageOutOfMemory { .. }))
+                | Err(error @ KernelError::SharedState(_)) => Err(error),
                 // C++ bridge failures cannot be converted to a valid-looking
                 // null object or successful void method. Preserve the error for
                 // the shared session diagnostic rather than resuming bad state.
                 Err(e)
                     if mfc::owns_thunk(thunk)
+                        || timed_send_call
+                        || coredll::send_timeout::owns_call(&ctx)
+                        || std::ptr::fn_addr_eq(
+                            handler,
+                            guest_callbacks::resume_wince as Handler,
+                        )
+                        || thunk.dll.eq_ignore_ascii_case("ole32.dll")
+                        || thunk.dll.eq_ignore_ascii_case("oleaut32.dll")
+                        || matches!(
+                            crate::import_name(thunk).as_ref(),
+                            "LoadTypeLib"
+                                | "LoadTypeLibEx"
+                                | "LoadRegTypeLib"
+                                | "RegisterTypeLib"
+                                | "DispGetIDsOfNames"
+                                | "SipEnumIM"
+                                | "PowerOffSystem"
+                        )
+                        || std::ptr::fn_addr_eq(handler, coredll::close_handle as Handler)
+                        || std::ptr::fn_addr_eq(handler, coredll::free_library as Handler)
+                        || std::ptr::fn_addr_eq(handler, native_com::unwind as Handler)
                         || std::ptr::fn_addr_eq(handler, coredll::longjmp as Handler)
                         || std::ptr::fn_addr_eq(handler, coredll::setjmp as Handler) =>
                 {
@@ -878,6 +1017,41 @@ mod tests {
             .dispatch(&mut cpu, &fake_thunk("future.dll", "FixedAPI"), &mut kernel)
             .unwrap();
         assert_eq!(records.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn image_ordinals_replace_legacy_aliases_and_dynamic_exports_together() {
+        let mut dispatcher = WinCeDispatcher::capability_registry();
+        let legacy = (0..=4095u16)
+            .find(|ordinal| {
+                ordinals::lookup("coredll.dll", *ordinal).as_deref() == Some("GetTickCount")
+            })
+            .unwrap();
+        assert!(dispatcher.supports_import("coredll.dll", &ImportBinding::Ordinal(legacy)));
+        dispatcher.set_system_ordinals(std::sync::Arc::new(HashMap::from([(
+            "coredll.dll".into(),
+            HashMap::from([
+                (legacy, "UnimplementedImageExport".into()),
+                (0x7ffe, "GetTickCount".into()),
+            ]),
+        )])));
+        for binding in [
+            ImportBinding::Ordinal(legacy),
+            ImportBinding::Name(format!("ord:{legacy}")),
+            ImportBinding::Name(format!("#{legacy}")),
+        ] {
+            assert!(!dispatcher.supports_import("coredll.dll", &binding));
+        }
+        for binding in [
+            ImportBinding::Ordinal(0x7ffe),
+            ImportBinding::Name("ord:32766".into()),
+            ImportBinding::Name("#32766".into()),
+        ] {
+            assert!(dispatcher.supports_import("coredll.dll", &binding));
+        }
+        let names = dispatcher.dynamic_names("coredll.dll");
+        assert!(names.contains(&"ord:32766".into()));
+        assert!(!names.contains(&"ord:4095".into()));
     }
 
     #[test]
@@ -1205,6 +1379,12 @@ pub fn capture_snapshot_media(at: std::time::Instant) -> Result<MediaSnapshot, S
 }
 
 impl MediaSnapshot {
+    pub fn validate_balance(&self, balance: &MediaBalanceSnapshot) -> Result<(), String> {
+        directshow::validate_media_balance(balance, |id| self.graphs.contains_key(id))
+    }
+    pub fn validate_events(&self, events: &MediaEventSnapshot) -> Result<(), String> {
+        directshow::validate_media_events(events, |id| self.graphs.contains_key(id))
+    }
     pub fn restore(self, kernel: &mut pocket_kernel::KernelState) -> Result<(), String> {
         directshow::restore_graphs(self.graphs, kernel)?;
         self.inputs.restore()

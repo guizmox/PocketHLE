@@ -25,6 +25,11 @@ pub(crate) fn to_stack(ctx: &mut CallCtx<'_>, sp: u32) -> Result<(), KernelError
             "DLL exceptional rollback is still pending".into(),
         ));
     }
+    if crate::native_com::pending(ctx, sp) {
+        return Err(KernelError::Dispatch(
+            "native COM exceptional cleanup is pending".into(),
+        ));
+    }
     let windows = crate::coredll::prepare_destroy_unwind(ctx, sp)?;
     // Preflight every owner before freeing any callback or resource. Plans are
     // immediate host temporaries, not a second persistent snapshot registry.
@@ -34,9 +39,19 @@ pub(crate) fn to_stack(ctx: &mut CallCtx<'_>, sp: u32) -> Result<(), KernelError
     paints.flush(ctx)?;
     paints.apply(ctx);
     images.apply(ctx);
+    crate::native_com::retire_scopes(ctx, sp)?;
     callbacks.apply(ctx)?;
-    crate::coredll::apply_destroy_unwind(ctx, windows);
+    crate::coredll::apply_destroy_unwind(ctx, windows)?;
     let k = &mut ctx.kernel;
+    k.system_sounds
+        .waits
+        .retain(|w| !younger(w.thread, w.frame.sp));
+    k.window_aux
+        .retire_frames(&mut k.heap, |f| !younger(f.thread, f.sp));
+    k.controls
+        .retire_updown_frames(&mut k.heap, |f| !younger(f.thread, f.frame.sp));
+    k.controls
+        .retire_common_frames(&mut k.heap, |f| !younger(f.thread, f.frame.sp));
     while k.dialog_frame.is_some_and(|f| f.sp <= sp) {
         if let Some((f, hwnd)) = k.dialog_frame_stack.pop() {
             k.dialog_frame = Some(f);
@@ -66,6 +81,19 @@ pub(crate) fn to_stack(ctx: &mut CallCtx<'_>, sp: u32) -> Result<(), KernelError
     k.dialog_key_frames
         .retain(|f| !younger(f.thread, f.frame.sp));
     k.accelerator_frames.retain(|(t, _, f)| !younger(*t, f.sp));
+    k.ce_runtime
+        .power_calls
+        .retain(|(t, _, p), _| !younger(*t, *p));
+    let wake = k.timed_send.retire(younger, |_| false);
+    k.wait_deadlines.retain(|key, _| !younger(key.0, key.2));
+    for key in wake {
+        if let Some(t) = key.0.checked_sub(1).and_then(|i| k.threads.get_mut(i)) {
+            t.sleep_until_ms = 0;
+        }
+        if let Some(d) = k.wait_deadlines.get_mut(&key) {
+            *d = 0;
+        }
+    }
     k.notify_message_frames
         .retain(|f| !younger(f.thread, f.frame.sp));
     if let Some(frames) = k.message_frames.get_mut(&thread) {

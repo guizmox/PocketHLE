@@ -46,6 +46,23 @@ class GameSettingsActivity : HostKeyActivity() {
             gameId = arguments?.getString(EXTRA_GAME_ID).orEmpty()
             current = readGameSettings() ?: GameSettings.default()
             setPreferencesFromResource(R.xml.preferences_game, rootKey)
+            if (current.windowsCe != null) {
+                preferenceScreen.addPreference(ListPreference(requireContext()).apply {
+                    key = "windows_ce_profile"
+                    title = "Windows CE profile"
+                    entries = arrayOf("Windows CE 4", "Windows CE 5", "Windows CE 6")
+                    entryValues = arrayOf("ce4", "ce5", "ce6")
+                    isPersistent = false
+                    order = -1
+                    value = current.windowsCe
+                    summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
+                    setOnPreferenceChangeListener { _, selected ->
+                        current = current.copy(windowsCe = selected.toString())
+                        writeGameSettings()
+                        true
+                    }
+                })
+            }
             findPreference<ListPreference>("screen")?.isVisible =
                 !NativeBridge.isGizmondoGame(rootDir, gameId)
             findPreference<androidx.preference.PreferenceCategory>("device_identity_category")?.isVisible =

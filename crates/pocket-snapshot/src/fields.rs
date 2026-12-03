@@ -161,6 +161,22 @@ pub fn version(id: u16, name: &str, actual: u16) -> io::Error {
 macro_rules! snapshot_fields {
     ($vis:vis struct $name:ident { $( $id:literal, $version:literal => $field:ident : $ty:ty $(, decode = $decoder:path)? $(= $default:expr)? ; )* }) => {
         $vis struct $name { $( $field: $ty, )* }
+        // Fail schema mistakes at compilation, before any player can save an
+        // unreadable checkpoint. Runtime validation still protects imported data.
+        const _: () = {
+            let records: &[(u16,u16)] = &[$(($id,$version)),*];
+            let mut i = 0;
+            while i < records.len() {
+                assert!(records[i].0 != 0 && records[i].0 & $crate::fields::REQUIRED == 0, "invalid state record ID");
+                assert!(records[i].1 != 0, "invalid state record version");
+                let mut j = 0;
+                while j < i {
+                    assert!(records[i].0 != records[j].0, "duplicate state record ID");
+                    j += 1;
+                }
+                i += 1;
+            }
+        };
         impl $crate::fields::FieldSet for $name {
             fn layout(&self) -> std::io::Result<Vec<$crate::fields::Header>> {
                 Ok(vec![$($crate::fields::field($crate::snapshot_fields!(@tag $id $(, $default)?), $version, &self.$field)?,)*])

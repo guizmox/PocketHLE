@@ -366,6 +366,8 @@ pub struct ListPaintFrame {
     pub item: usize,
     pub flags: u32,
     pub item_flags: u32,
+    #[serde(skip)]
+    pub display_column: usize,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -430,8 +432,12 @@ pub struct GdiState {
     pub class_values: HashMap<(String, i32), u32>,
     pub regions: HashMap<u32, Vec<[i32; 4]>>,
     pub scroll_erases: HashMap<u32, Vec<[i32; 4]>>,
+    #[serde(skip)]
+    pub resource_strings: HashMap<u32, u32>,
     pub icons: HashMap<u32, crate::imaging::Image>,
     pub image_lists: HashMap<u32, crate::imaging::ImageList>,
+    #[serde(skip)]
+    pub image_drag: Option<crate::imaging::ImageDrag>,
     pub system_brushes: HashMap<i32, u32>,
     pub dialog_bitmaps: HashMap<(u32, u32), u32>,
     pub owner_draw_frames: Vec<OwnerDrawFrame>,
@@ -467,6 +473,19 @@ pub struct PaintPresentation {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct GdiSnapshot(GdiState);
 
+#[path = "gdi_snapshot_fonts.rs"]
+mod snapshot_fonts;
+pub use snapshot_fonts::FontSources;
+#[path = "gdi_snapshot_images.rs"]
+mod snapshot_images;
+pub use snapshot_images::ImageState;
+#[path = "gdi_snapshot_menus.rs"]
+mod snapshot_menus;
+pub use snapshot_menus::MenuDrawingSnapshot;
+#[path = "gdi_snapshot_strings.rs"]
+mod snapshot_strings;
+pub(crate) use snapshot_strings::validate as validate_resource_strings;
+
 #[path = "gdi_snapshot_v1.rs"]
 mod snapshot_v1;
 /// Preserve the WinCE record envelope while upgrading just its GDI payload.
@@ -482,10 +501,79 @@ pub(crate) fn read_snapshot_record(
 }
 
 impl GdiSnapshot {
+    pub(crate) fn has_region(&self, handle: u32) -> bool {
+        self.0.regions.contains_key(&handle)
+    }
+
+    pub(crate) fn validate_list_callbacks(
+        &self,
+        saved: &crate::controls::list_callbacks::Snapshot,
+        controls: &crate::controls::Controls,
+        heap: &crate::HeapSnapshot,
+    ) -> Result<(), String> {
+        saved.validate(controls, &self.0, |p, n| heap.has_allocation_at_least(p, n))
+    }
+
+    pub(crate) fn validate_shell_layouts(
+        &self,
+        layouts: &crate::shell_menu::Layouts,
+    ) -> Result<(), String> {
+        self.0.shell_menus.validate_layouts(layouts)
+    }
+    pub(crate) fn has_shell_bar(&self, handle: u32, owner: u32) -> bool {
+        self.0
+            .shell_menus
+            .bars
+            .get(&handle)
+            .is_some_and(|b| b.owner == owner)
+    }
+    pub(crate) fn validate_window_bitmap_owners(
+        &self,
+        owners: &std::collections::HashSet<u32>,
+        bitmaps: &std::collections::HashSet<u32>,
+    ) -> Result<(), String> {
+        let foreign = |handle: u32, dc: &Dc| {
+            dc.selected_bitmap.is_some_and(|bitmap| {
+                bitmaps.contains(&bitmap)
+                    && (!owners.contains(&handle)
+                        || self
+                            .0
+                            .dc(handle)
+                            .is_none_or(|current| current.selected_bitmap != Some(bitmap)))
+            })
+        };
+        if self
+            .0
+            .objects
+            .iter()
+            .any(|(&h, object)| matches!(object, GdiObject::Dc(dc) if foreign(h, dc)))
+            || self
+                .0
+                .saved_dcs
+                .iter()
+                .any(|(&h, levels)| levels.iter().any(|dc| foreign(h, dc)))
+        {
+            return Err("checkpoint window bitmap has a foreign current or saved owner".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn window_backing_bitmap(&self, dc: u32) -> Option<u32> {
+        self.0
+            .dc(dc)
+            .and_then(|d| {
+                matches!(d.surface, DcSurface::Memory)
+                    .then_some(d.selected_bitmap)
+                    .flatten()
+            })
+            .filter(|b| {
+                !is_stock_handle(*b) && self.0.bitmap(*b).is_some_and(|b| b.dib_bits_va.is_none())
+            })
+    }
     pub fn restore(mut self) -> Result<GdiState, String> {
         // In-memory checkpoints also restart host clocks, without serializing
         // first. An unfinished paint must not retain its old pacing anchor.
         self.0.paint_presentations.clear();
+        snapshot_images::validate_images(&self.0)?;
         if self
             .0
             .pending_bitmap_deletes
@@ -523,7 +611,118 @@ impl GdiSnapshot {
 }
 
 impl GdiState {
+    /// A window DC and a client DC address the same client pixels. Transfer only
+    /// explicit window-DC writes, then release that part of its ownership mask.
+    pub fn commit_window_client(&mut self, window_dc: u32, client_dc: u32, offset: (i32, i32)) {
+        let Some(src) = self.dc(window_dc).and_then(|d| d.selected_bitmap) else {
+            return;
+        };
+        let Some(dst) = self.dc(client_dc).and_then(|d| d.selected_bitmap) else {
+            return;
+        };
+        if src == dst || offset.0 < 0 || offset.1 < 0 {
+            return;
+        }
+        let [Some(GdiObject::Bitmap(src)), Some(GdiObject::Bitmap(dst))] =
+            self.objects.get_disjoint_mut([&src, &dst])
+        else {
+            return;
+        };
+        let Some(mask) = src.painted.as_mut() else {
+            return;
+        };
+        let (ox, oy) = (offset.0 as u32, offset.1 as u32);
+        let (w, h) = (
+            dst.width.min(src.width.saturating_sub(ox)),
+            dst.height.min(src.height.saturating_sub(oy)),
+        );
+        let mut changed = false;
+        for y in 0..h {
+            for x in 0..w {
+                let a = ((y + oy) * src.width + x + ox) as usize;
+                if mask[a] == 0 {
+                    continue;
+                }
+                let b = (y * dst.width + x) as usize;
+                dst.pixels[b * 2..b * 2 + 2].copy_from_slice(&src.pixels[a * 2..a * 2 + 2]);
+                if let Some(m) = dst.painted.as_mut() {
+                    m[b] = 1;
+                }
+                mask[a] = 0;
+                changed = true;
+            }
+        }
+        if changed {
+            dst.mark_painted();
+        }
+    }
+}
+impl GdiState {
+    /// Reap a popup whose callback was abandoned by a nonlocal return or
+    /// whose GUI thread has terminated. Generic callback frames own scratch.
+    pub fn reap_popup(&mut self, heap: &crate::Heap, finished: impl Fn(usize) -> bool) {
+        let abandoned = self.shell_menus.tracking.as_ref().is_some_and(|t| {
+            finished(t.thread)
+                || t.drawing.callback.is_some()
+                    && t.drawing
+                        .scratch
+                        .checked_sub(48)
+                        .and_then(|base| heap.msize(base))
+                        .is_none_or(|n| n < crate::callback_frame::BYTES)
+        });
+        if !abandoned {
+            return;
+        }
+        if let Some(tracking) = self.shell_menus.tracking.take() {
+            for paint in tracking.drawing.paints {
+                self.delete(paint.dc);
+                self.delete(paint.bitmap);
+            }
+        }
+        self.shell_menus.close();
+        self.shell_menus
+            .bars
+            .remove(&crate::shell_menu::TRACKING_HANDLE);
+        self.shell_menus.measurements.clear();
+    }
+
+    pub(crate) fn capture_checkpoint(
+        &self,
+    ) -> Result<(GdiSnapshot, FontSources, ImageState, MenuDrawingSnapshot), String> {
+        let fonts = FontSources::capture(self)?;
+        let images = ImageState::capture(self)?;
+        let mut saved = self.clone();
+        saved.resource_strings.clear();
+        saved.shell_menus.measurements.clear();
+        if let Some(t) = saved.shell_menus.tracking.as_mut() {
+            t.drawing = Default::default();
+        }
+        Ok((
+            GdiSnapshot(saved),
+            fonts,
+            images,
+            MenuDrawingSnapshot::capture(self),
+        ))
+    }
+
+    /// A standalone GDI archive cannot carry loaded font sources. Kernel
+    /// checkpoints use capture_checkpoint and the independent font-source record.
     pub fn capture_snapshot(&self) -> Result<GdiSnapshot, String> {
+        if !self.resource_strings.is_empty()
+            || !self.shell_menus.measurements.is_empty()
+            || self
+                .shell_menus
+                .tracking
+                .as_ref()
+                .is_some_and(|t| t.drawing.callback.is_some() || !t.drawing.paints.is_empty())
+            || self.image_drag.is_some()
+            || self
+                .image_lists
+                .values()
+                .any(|list| list.overlays.iter().any(Option::is_some))
+        {
+            return Err("GDI image extensions require a kernel checkpoint".into());
+        }
         if !self.installed_fonts.is_empty()
             || self
                 .objects
@@ -532,7 +731,8 @@ impl GdiState {
         {
             return Err("snapshot contains installed host font resources".into());
         }
-        Ok(GdiSnapshot(self.clone()))
+        self.capture_checkpoint()
+            .map(|(snapshot, _, _, _)| snapshot)
     }
 
     pub fn new() -> Self {
@@ -552,8 +752,10 @@ impl GdiState {
             class_values: HashMap::new(),
             regions: HashMap::new(),
             scroll_erases: HashMap::new(),
+            resource_strings: HashMap::new(),
             icons: HashMap::new(),
             image_lists: HashMap::new(),
+            image_drag: None,
             system_brushes: HashMap::new(),
             dialog_bitmaps: HashMap::new(),
             owner_draw_frames: Vec::new(),
@@ -681,6 +883,8 @@ impl GdiState {
                 && !is_stock_handle(h)
                 && !self.objects.contains_key(&h)
                 && !self.icons.contains_key(&h)
+                && !self.image_lists.contains_key(&h)
+                && !self.regions.contains_key(&h)
             {
                 return h;
             }
@@ -761,6 +965,7 @@ impl GdiState {
         h
     }
 
+    /// Registration keys are normalized guest paths, independent of host relocation.
     pub fn install_fonts(
         &mut self,
         path: std::path::PathBuf,
@@ -813,6 +1018,25 @@ impl GdiState {
         h
     }
 
+    pub fn object_type(&self, handle: u32) -> Option<u32> {
+        if self.regions.contains_key(&handle) {
+            return Some(8);
+        }
+        Some(match self.objects.get(&handle)? {
+            GdiObject::Dc(d) => {
+                if matches!(d.surface, DcSurface::Memory) {
+                    10
+                } else {
+                    3
+                }
+            }
+            GdiObject::Bitmap(_) => 7,
+            GdiObject::Brush(_) | GdiObject::PatternBrush(_) => 2,
+            GdiObject::Pen(_) => 1,
+            GdiObject::Font(_) => 6,
+            GdiObject::Palette(_) => 5,
+        })
+    }
     pub fn delete(&mut self, handle: u32) -> bool {
         // Stock objects are immortal.
         if is_stock_handle(handle) || self.system_brushes.values().any(|h| *h == handle) {
@@ -1691,6 +1915,17 @@ pub mod rop3 {
                 }
                 out
             }
+        }
+    }
+}
+
+impl GdiState {
+    pub fn end_image_drag(&mut self) -> bool {
+        if let Some(drag) = self.image_drag.take() {
+            self.image_lists.remove(&drag.list_handle);
+            drag.visible
+        } else {
+            false
         }
     }
 }

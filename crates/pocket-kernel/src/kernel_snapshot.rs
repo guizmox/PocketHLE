@@ -12,6 +12,44 @@ struct ProcessFamily {
     results: HashMap<(usize, u32, u32), Result<u32, u32>>,
 }
 
+fn validate_dialog_units(
+    units: &std::collections::BTreeMap<u32, [i32; 2]>,
+    owner: impl Fn(u32) -> bool,
+) -> Result<(), String> {
+    if units.len() > 4096
+        || units.iter().any(|(hwnd, units)| {
+            !owner(*hwnd) || units.iter().any(|unit| !(1..=4096).contains(unit))
+        })
+    {
+        return Err("Invalid saved dialog units".into());
+    }
+    Ok(())
+}
+
+fn resource_source_exists(
+    image_base: u32,
+    image_size: u32,
+    modules: &[LoadedModule],
+    source: u32,
+) -> bool {
+    let contains = |(base, size): (u32, u32)| {
+        source >= base && u64::from(source) + 2 <= u64::from(base) + u64::from(size)
+    };
+    contains((image_base, image_size))
+        || modules
+            .iter()
+            .any(|m| m.resident_regions.iter().copied().any(contains))
+}
+
+fn validate_ce_profile(version: Option<(u32, u32, u32)>, signature_bits: u8) -> Result<(), String> {
+    if let Some((major, _, _)) = version {
+        if !(4..=6).contains(&major) || signature_bits != if major >= 6 { 64 } else { 32 } {
+            return Err("Windows CE profile and API-set ABI do not match".into());
+        }
+    }
+    Ok(())
+}
+
 // Stable IDs: high byte is the domain, low byte the field. Never renumber or
 // reuse an ID; bump only the affected record version when its payload changes.
 pocket_snapshot::snapshot_fields! {
@@ -23,9 +61,11 @@ pub struct KernelSnapshot {
     0x0201, 1 => vfs: vfs::VfsFileSnapshot;
     0x0202, 1 => mappings: Option<file_mapping::MappingSnapshot>;
     0x0203, 1 => handles: handles::HandleSnapshot;
-    0x0204, 1 => find_handles: HashMap<u32, std::collections::VecDeque<(String, u64, bool, u32)>>;
+    0x0204, 2 => find_handles: HashMap<u32, std::collections::VecDeque<vfs::FindEntry>>;
     0x0205, 1 => next_find_handle: u32;
     0x0206, 1 => temporary_files: vfs::TemporaryFiles = vfs::TemporaryFiles::default();
+    0x0207, 1 => file_metadata: vfs::MetadataSnapshot = vfs::MetadataSnapshot::default();
+    0x0208, 1 => console_devices: vfs::ConsoleSnapshot = vfs::ConsoleSnapshot::default();
     // Process services.
     0x0301, 1 => registry: registry::RegistryProcessSnapshot;
     0x0302, 1 => crypto: crypto::CryptoState;
@@ -33,11 +73,31 @@ pub struct KernelSnapshot {
     0x0304, 1 => sdl: sdl::SdlState;
     0x0305, 1 => cedb: cedb::ContactSnapshot;
     0x0306, 1 => internet: internet::InternetSnapshot;
+    0x0317, 1 => internet_notifications: HashMap<u32, internet::Notification> = HashMap::new();
     0x0307, 1 => zlib: zlib::ZlibStreams;
+    0x0308, 1 => native_com: crate::com::NativeState = crate::com::NativeState::default();
+    0x0309, 1 => com_streams: crate::com::Streams = crate::com::Streams::default();
+    0x030b, 1 => typed_cedb: cedb::generic::Snapshot = cedb::generic::Snapshot::default();
+    0x030a, 1 => com_bindings: crate::com::Bindings = crate::com::Bindings::default();
+    0x030c, 1 => automation: crate::automation::Snapshot = crate::automation::Snapshot::default();
+    0x030d, 1 => console: crate::console::State = crate::console::State::default();
+    0x030f, 1 => ce_services: crate::ce_services::Snapshot = crate::ce_services::Snapshot::default();
+    0x0314, 1 => system_sounds: system_sound::SoundState = system_sound::SoundState::default();
+    0x0316, 1 => com_errors: crate::com_error::State = crate::com_error::State::default();
+    0x0315, 1 => property_sheets: crate::property_sheets::State = crate::property_sheets::State::default();
+    0x0313, 1 => dialog_units: std::collections::BTreeMap<u32, [i32; 2]> = std::collections::BTreeMap::new();
+    0x0312, 1 => shell_registration: crate::windowing::ShellRegistration = crate::windowing::ShellRegistration::default();
+    0x0311, 1 => ce_version: Option<(u32, u32, u32)> = None;
+    0x0310, 1 => ce_runtime: crate::ce_runtime::State = crate::ce_runtime::State::default();
+    0x030e, 1 => device_settings: crate::device_settings::Settings = crate::device_settings::Settings::default();
     // Media.
     0x0401, 1 => audio: audio::AudioSnapshot;
     0x0402, 1 => gz_files: crate::gz::GzFiles;
     // Graphics.
+    0x0513, 1 => resource_strings: HashMap<u32,u32> = HashMap::new();
+    0x0512, 1 => menu_drawing: gdi::MenuDrawingSnapshot = gdi::MenuDrawingSnapshot::default();
+    0x0511, 1 => image_state: gdi::ImageState = gdi::ImageState::default();
+    0x0510, 1 => font_sources: gdi::FontSources = gdi::FontSources::default();
     0x0501, 2 => gdi: gdi::GdiSnapshot, decode = gdi::read_snapshot_record;
     0x0502, 1 => display: framebuffer::DisplaySnapshot;
     0x0503, 1 => fb_mapped: bool;
@@ -55,6 +115,7 @@ pub struct KernelSnapshot {
     0x050f, 1 => shell_toolbars: HashMap<u32, shell_menu::Toolbar> = HashMap::new();
     // Scheduler and continuations.
     0x0601, 1 => schedule: ScheduleSnapshot;
+    0x0602, 1 => timed_send: crate::timed_send::State = crate::timed_send::State::default();
     // Process and modules.
     0x0701, 1 => module_path: String;
     0x0702, 1 => process_launch_enabled: bool;
@@ -79,6 +140,7 @@ pub struct KernelSnapshot {
     0x0715, 1 => next_module_base: u32;
     0x0716, 1 => free_module_bases: Vec<u32>;
     0x0717, 1 => disabled_dll_thread_notifications: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    0x0718, 1 => image_metadata: crate::image_metadata::State = crate::image_metadata::State::default();
     // Windows and shell.
     0x0801, 1 => wnd_proc: u32;
     0x0802, 1 => window_class_procs: HashMap<String, u32>;
@@ -96,6 +158,8 @@ pub struct KernelSnapshot {
     0x080e, 1 => window_parents: HashMap<u32, u32>;
     0x080f, 1 => window_threads: HashMap<u32, usize>;
     0x0810, 1 => window_input_contexts: HashMap<u32, u32>;
+    0x084b, 1 => input_contexts: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    0x084a, 1 => paint_regions: HashMap<(usize, u32, u32), u32> = HashMap::new();
     0x0811, 1 => window_rects: HashMap<u32, (i32, i32, i32, i32)>;
     0x0812, 1 => window_dcs: HashMap<u32, u32>;
     0x0813, 1 => window_visibility: HashMap<u32, bool>;
@@ -125,6 +189,7 @@ pub struct KernelSnapshot {
     0x082b, 1 => controls: controls::Controls;
     0x082c, 1 => modal: Option<msgbox::MessageBox>;
     0x082d, 1 => shell_keyboard: shell_keyboard::ShellKeyboard;
+    0x0845, 1 => sip_default_rect: Option<[i32;4]> = None;
     0x082e, 1 => message_box_spins: u32;
     0x082f, 1 => modal_dialog: Option<ModalDialog>;
     0x0830, 1 => notification_icons: HashMap<(u32, u32), desktop_services::NotificationIcon>;
@@ -136,8 +201,22 @@ pub struct KernelSnapshot {
     0x0836, 3 => edit_controls: HashMap<u32, controls::edit::EditState> = HashMap::new();
     0x0837, 1 => indeterminate_checks: std::collections::HashSet<u32> = std::collections::HashSet::new();
     0x0838, 1 => window_create_scratch: HashMap<(usize, u32, u32), u32> = HashMap::new();
-    0x0839, 1 => clipboard: crate::clipboard::Clipboard = crate::clipboard::Clipboard::default();
+    0x0839, 2 => clipboard: crate::clipboard::Snapshot = crate::clipboard::Snapshot::default();
     0x083a, 1 => document_lists: HashMap<u32, controls::doc_list::DocList> = HashMap::new();
+    0x083b, 1 => window_aux: crate::window_aux::WindowAux = crate::window_aux::WindowAux::default();
+    0x083c, 1 => updown: std::collections::BTreeMap<u32, controls::updown::UpDownState> = std::collections::BTreeMap::new();
+    0x083d, 1 => updown_frames: Vec<controls::updown::UpDownFrame> = Vec::new();
+    0x083e, 1 => common_controls: controls::common::Snapshot = controls::common::Snapshot::default();
+    0x083f, 1 => common_frames: Vec<controls::common::NotifyFrame> = Vec::new();
+    0x0840, 1 => carets: crate::caret::Carets = crate::caret::Carets::default();
+    0x0841, 1 => classic_windows: crate::windowing::ClassicWindows = crate::windowing::ClassicWindows::default();
+    0x0842, 1 => native_bars: controls::bars::Snapshot = controls::bars::Snapshot::default();
+    0x0848, 1 => modal_interaction: Option<msgbox::Interaction> = None;
+    0x0847, 1 => list_callbacks: controls::list_callbacks::Snapshot = controls::list_callbacks::Snapshot::default();
+    0x0846, 1 => list_states: HashMap<u32, Vec<u32>> = HashMap::new();
+    0x0844, 1 => control_panel: Option<crate::device_settings::ControlPanel> = None;
+    0x0843, 1 => shell_layouts: crate::shell_menu::Layouts = crate::shell_menu::Layouts::default();
+    0x0849, 1 => bar_extensions: controls::bars::Extensions = controls::bars::Extensions::default();
     // Devices and notifications.
     0x0901, 1 => serial: serial::SerialSnapshot;
     0x0902, 1 => pocketpc_processor: Option<processor_info::PocketPcProcessor>;
@@ -172,6 +251,13 @@ impl KernelState {
         coordinated: bool,
         at: Instant,
     ) -> Result<KernelSnapshot, String> {
+        validate_ce_profile(
+            self.ce_version,
+            self.object_handles
+                .services
+                .api_set_signature_bits()
+                .map_err(|error| format!("Cannot query CE ABI: {error}"))?,
+        )?;
         for (active, resource) in [
             (
                 self.process_exit_code.is_some() || self.should_stop,
@@ -193,6 +279,14 @@ impl KernelState {
                 ));
             }
         }
+        self.ce_runtime.validate(
+            |t| t <= self.threads.len(),
+            |m| {
+                m == self.image_base
+                    || self.modules.iter().any(|x| x.base == m)
+                    || self.dynamic_exports.contains_key(&m)
+            },
+        )?;
         self.crypto.validate_snapshot()?;
         self.msxml.validate_snapshot()?;
         self.sdl.validate_snapshot()?;
@@ -200,6 +294,58 @@ impl KernelState {
             let ram = ram.snapshot();
             (ram.total_pages, ram.store_pages)
         });
+        self.shell_registration.validate(&self.window_classes)?;
+        if self.controls.window_handles().any(|h| {
+            self.controls
+                .get(h)
+                .is_some_and(|c| !c.toolbar.valid_help())
+        }) {
+            return Err("invalid checkpoint toolbar help text".into());
+        }
+        validate_dialog_units(&self.window_aux.dialog_units, |hwnd| {
+            self.window_rects.contains_key(&hwnd) || self.controls.panel(hwnd).is_some()
+        })?;
+        self.system_sounds.validate(|thread| {
+            thread == 0 || self.threads.get(thread - 1).is_some_and(|t| !t.finished)
+        })?;
+        let list_callbacks = controls::list_callbacks::Snapshot::capture(
+            &self.controls,
+            &self.gdi.list_paint_frames,
+        );
+        list_callbacks.validate(&self.controls, &self.gdi, |p, n| {
+            self.heap.msize(p).is_some_and(|s| s >= n)
+        })?;
+        let list_states = self.controls.snapshot_list_states();
+        self.controls.validate_list_states(&list_states)?;
+        gdi::validate_resource_strings(
+            &self.gdi.resource_strings,
+            |p| self.heap.msize(p),
+            |source| {
+                resource_source_exists(self.image_base, self.image_size, &self.modules, source)
+            },
+        )?;
+        let (gdi, font_sources, image_state, menu_drawing) = self.gdi.capture_checkpoint()?;
+        image_state.validate_window(|hwnd| {
+            self.window_rects.contains_key(&hwnd)
+                || self.controls.get(hwnd).is_some()
+                || self.controls.panel(hwnd).is_some()
+        })?;
+        menu_drawing.validate(
+            &self.gdi,
+            &self.menu_items,
+            |p, n| self.heap.msize(p).is_some_and(|size| size >= n),
+            |thread, hwnd| {
+                (self.window_classes.contains_key(&hwnd)
+                    || self.controls.get(hwnd).is_some()
+                    || self.controls.panel(hwnd).is_some())
+                    && if thread == 0 {
+                        self.main_thread.exit_code.is_none()
+                    } else {
+                        self.threads.get(thread - 1).is_some_and(|t| !t.finished)
+                    }
+            },
+            &self.dynamic_exports,
+        )?;
         let mut private_files = HashMap::new();
         let mappings = self.mapped_views.capture_snapshot(
             &self.vfs,
@@ -221,6 +367,8 @@ impl KernelState {
             .object_handles
             .capture_process_handles_with_mappings(mappings.is_some(), coordinated)?;
         let schedule = self.capture_schedule();
+        let internet = self.internet.capture_checkpoint()?;
+        internet.validate_notifications(&self.internet.notifications)?;
         Ok(KernelSnapshot {
             heap: self.heap.capture_snapshot(),
             vfs: self.vfs.capture_file_snapshot_with_mappings(
@@ -230,17 +378,39 @@ impl KernelState {
                 at,
             )?,
             temporary_files: self.vfs.capture_temporary_files()?,
+            file_metadata: self.vfs.capture_metadata(&private_files)?,
+            console_devices: self.vfs.capture_console(&private_files)?,
+            console: self.console.clone(),
+            ce_services: self.object_handles.services.capture()?,
+            ce_runtime: self.ce_runtime.clone(),
+            ce_version: self.ce_version,
+            dialog_units: self.window_aux.dialog_units.clone(),
+            shell_registration: self.shell_registration.clone(),
+            control_panel: self.control_panel.clone(),
+            device_settings: self.device_settings.clone(),
             mappings,
             handles,
             registry: self.registry.capture_process_snapshot()?,
             cedb: self.cedb.capture_checkpoint()?,
-            internet: self.internet.capture_checkpoint()?,
+            typed_cedb: self.cedb.generic.capture_checkpoint(&mut self.vfs)?,
+            internet,
+            internet_notifications: self.internet.notifications.clone(),
+            timed_send: self.timed_send.clone(),
+            native_com: self.com.native.clone(),
+            com_errors: self.com.errors.clone(),
+            com_streams: self.com.streams.clone(),
+            com_bindings: self.com.bindings.clone(),
+            automation: self.com.automation.capture(&self.heap.capture_snapshot())?,
             crypto: self.crypto.clone(),
             msxml: self.msxml.clone(),
             sdl: self.sdl.clone(),
             serial: serial::SerialSnapshot::capture(&self.serial_ports, at)?,
             audio: self.audio.capture_snapshot_at(at)?,
-            gdi: self.gdi.capture_snapshot()?,
+            gdi,
+            font_sources,
+            image_state,
+            menu_drawing,
+            resource_strings: self.gdi.resource_strings.clone(),
             shell_toolbars: self.gdi.shell_toolbars.clone(),
             display: self.framebuffer.capture_snapshot()?,
             schedule,
@@ -275,6 +445,7 @@ impl KernelState {
             modules: self.modules.clone(),
             next_module_base: self.next_module_base,
             free_module_bases: self.free_module_bases.clone(),
+            image_metadata: self.image_metadata.clone(),
             fb_mapped: self.fb_mapped,
             guest_fb_pitch: self.guest_fb_pitch,
             direct_fb_frames: self.direct_fb_frames,
@@ -303,6 +474,8 @@ impl KernelState {
             window_parents: self.window_parents.clone(),
             window_threads: self.window_threads.clone(),
             window_input_contexts: self.window_input_contexts.clone(),
+            input_contexts: self.input_contexts.clone(),
+            paint_regions: self.paint_regions.clone(),
             window_rects: self.window_rects.clone(),
             window_dcs: self.window_dcs.clone(),
             window_visibility: self.window_visibility.clone(),
@@ -330,13 +503,36 @@ impl KernelState {
             accelerator_frames: self.accelerator_frames.clone(),
             shell_status: self.shell_status,
             status_bar: self.status_bar.clone(),
-            controls: self.controls.clone(),
-            clipboard: self.clipboard.clone(),
+            controls: self.controls.snapshot_copy(),
+            list_states,
+            list_callbacks,
+            system_sounds: self.system_sounds.clone(),
+            window_aux: self.window_aux.snapshot(),
+            property_sheets: self.property_sheets.clone(),
+            carets: self.window_aux.carets.snapshot(),
+            classic_windows: self.window_aux.classic.clone(),
+            native_bars: self.controls.snapshot_bars(),
+            bar_extensions: controls::bars::Extensions::capture(&self.controls, &self.gdi),
+            shell_layouts: self.gdi.shell_menus.snapshot_layouts(),
+            common_controls: self.controls.snapshot_common(),
+            common_frames: self.controls.common_frames.clone(),
+            updown: self.controls.snapshot_updown(),
+            updown_frames: self.controls.updown_frames.clone(),
+            clipboard: crate::clipboard::Snapshot {
+                client: self.clipboard.clone(),
+                shared: if coordinated {
+                    None
+                } else {
+                    Some(self.object_handles.capture_clipboard()?)
+                },
+            },
             document_lists: self.controls.doc_lists.clone(),
             edit_controls: self.controls.snapshot_edits(),
             indeterminate_checks: self.controls.snapshot_checks(),
             modal: self.modal.clone(),
+            modal_interaction: self.modal.as_ref().map(|m| m.interaction.clone()),
             shell_keyboard: self.shell_keyboard.clone(),
+            sip_default_rect: self.shell_keyboard.default_sip_rect,
             message_box_spins: self.message_box_spins,
             modal_dialog: self.modal_dialog.clone(),
             gapi_keys_queried: self.gapi_keys_queried,
@@ -465,6 +661,28 @@ impl KernelSnapshot {
         state: &mut KernelState,
         domain: Option<&DeviceRestoreDomain>,
     ) -> Result<Option<file_mapping::MappingSnapshot>, String> {
+        validate_ce_profile(self.ce_version, self.ce_services.api_set_signature_bits())?;
+        self.internet
+            .validate_notifications(&self.internet_notifications)?;
+        if self.input_contexts.len() > 4096
+            || self.input_contexts.iter().any(|(&id, &t)| {
+                !(0x494e0000..0x494f0000).contains(&id) || !self.schedule.contains_thread(t)
+            })
+        {
+            return Err("invalid checkpoint input-context owner".into());
+        }
+
+        if self
+            .internet_notifications
+            .values()
+            .any(|n| !self.schedule.contains_thread(n.thread))
+        {
+            return Err("saved WinINet callback has no owning thread".into());
+        }
+
+        if state.ce_version.is_some() && self.ce_version != state.ce_version {
+            return Err("Snapshot belongs to another Windows CE profile".into());
+        }
         if self
             .disabled_dll_thread_notifications
             .iter()
@@ -499,13 +717,179 @@ impl KernelSnapshot {
                 return Err("checkpoint document list exceeds its supported extent".into());
             }
         }
-        self.clipboard.validate(&self.heap)?;
+        validate_dialog_units(&self.dialog_units, |hwnd| {
+            self.window_rects.contains_key(&hwnd) || self.controls.panel(hwnd).is_some()
+        })?;
+        self.shell_registration.validate(&self.window_classes)?;
+        self.window_aux.validate(
+            &self.heap,
+            |hwnd| {
+                (self.window_rects.contains_key(&hwnd)
+                    || self.window_classes.contains_key(&hwnd)
+                    || self.controls.get(hwnd).is_some()
+                    || self.controls.panel(hwnd).is_some())
+                .then(|| {
+                    (
+                        self.window_threads.get(&hwnd).copied().unwrap_or(0),
+                        self.window_parents
+                            .get(&hwnd)
+                            .copied()
+                            .or_else(|| self.controls.get(hwnd).map(|c| c.parent))
+                            .unwrap_or(0),
+                    )
+                })
+            },
+            |thread| self.schedule.contains_thread(thread),
+            |thread, thunk, sp| self.schedule.has_window_notify(thread, thunk, sp),
+        )?;
         if self
             .clipboard
-            .opened_by
-            .is_some_and(|thread| !self.schedule.contains_thread(thread))
+            .client
+            .entries
+            .values()
+            .any(|entry| self.window_aux.owns(entry.pointer))
         {
-            return Err("checkpoint clipboard lock has no matching thread".into());
+            return Err("checkpoint global-memory block has multiple system owners".into());
+        }
+        let owner = |h: u32| {
+            (self.window_rects.contains_key(&h)
+                || self.window_classes.contains_key(&h)
+                || self.controls.get(h).is_some()
+                || self.controls.panel(h).is_some())
+            .then(|| self.window_threads.get(&h).copied().unwrap_or(0))
+        };
+        self.carets
+            .validate(owner, |t| self.schedule.contains_thread(t))?;
+        self.property_sheets.validate(
+            &self.heap,
+            |h| owner(h).is_some(),
+            |t| self.schedule.contains_thread(t),
+        )?;
+        let c = &self.classic_windows;
+        let mut backing_dcs = std::collections::HashSet::new();
+        let mut backing_bitmaps = std::collections::HashSet::new();
+        for (&hwnd, &dc) in c.window_dcs.iter().chain(self.window_dcs.iter()) {
+            let bitmap = self
+                .gdi
+                .window_backing_bitmap(dc)
+                .ok_or("invalid checkpoint window DC")?;
+            if owner(hwnd).is_none() || !backing_dcs.insert(dc) || !backing_bitmaps.insert(bitmap) {
+                return Err("checkpoint window backing has multiple owners".into());
+            }
+        }
+        self.gdi
+            .validate_window_bitmap_owners(&backing_dcs, &backing_bitmaps)?;
+        let mut unique = std::collections::HashSet::new();
+        if c.menu_bars.len() > 4096
+            || c.menu_bars.iter().any(|(h, b)| {
+                owner(*h).is_none()
+                    || !(0xfffc0000..0xfffd0000).contains(b)
+                    || !self.gdi.has_shell_bar(*b, *h)
+            })
+            || c.z_order.len() > 4096
+            || c.window_dcs.len() > 4096
+            || self.window_dcs.len() > 4096
+            || c.restored.len() > 4096
+            || c.z_order
+                .iter()
+                .any(|h| owner(*h).is_none() || !unique.insert(*h))
+            || c.restored
+                .iter()
+                .any(|(h, r)| owner(*h).is_none() || r.2 < 0 || r.3 < 0)
+            || c.window_dcs
+                .iter()
+                .any(|(h, dc)| owner(*h).is_none() || self.gdi.window_backing_bitmap(*dc).is_none())
+            || c.pressed
+                .is_some_and(|(h, hit)| owner(h).is_none() || !matches!(hit, 3 | 8 | 9 | 20))
+            || c.drag
+                .is_some_and(|d| owner(d.hwnd).is_none() || !matches!(d.hit, 2 | 10..=17))
+            || c.system_menu.is_some_and(|h| owner(h).is_none())
+        {
+            return Err("invalid checkpoint classic-window owner or state".into());
+        }
+        self.controls.validate_bars(&self.native_bars)?;
+        self.bar_extensions
+            .validate(&self.controls, &self.shell_toolbars)?;
+        self.gdi.validate_shell_layouts(&self.shell_layouts)?;
+        let mut paint_handles = std::collections::HashSet::new();
+        if self.paint_regions.len() > 1024
+            || self
+                .paint_regions
+                .iter()
+                .any(|(&(thread, hwnd, p), &region)| {
+                    !self.schedule.contains_thread(thread)
+                        || p == 0
+                        || !self.gdi.has_region(region)
+                        || !paint_handles.insert(region)
+                        || self
+                            .window_threads
+                            .get(&hwnd)
+                            .is_some_and(|&owner| owner != thread)
+                })
+        {
+            return Err("invalid checkpoint USER paint-region owner".into());
+        }
+        self.controls.validate_updown(&self.updown)?;
+        self.system_sounds
+            .validate(|thread| self.schedule.contains_thread(thread))?;
+        if let Some(interaction) = &self.modal_interaction {
+            if self.modal.is_none() {
+                return Err("Missing modal interaction owner".into());
+            }
+            interaction.validate()?;
+        }
+        self.controls.validate_list_states(&self.list_states)?;
+        self.gdi
+            .validate_list_callbacks(&self.list_callbacks, &self.controls, &self.heap)?;
+        self.controls.validate_common(&self.common_controls)?;
+        let mut control_buffers = std::collections::HashSet::new();
+        let mut control_keys = std::collections::HashSet::new();
+        if self.updown_frames.len() > controls::updown::MAX_FRAMES {
+            return Err("checkpoint numeric callback quota exceeded".into());
+        }
+        for f in &self.updown_frames {
+            if !self.schedule.contains_thread(f.thread)
+                || !self
+                    .heap
+                    .has_allocation(f.scratch, controls::updown::SCRATCH_BYTES)
+                || !control_buffers.insert(f.scratch)
+                || self.window_aux.owns(f.scratch)
+                || self.clipboard.client.owns(f.scratch)
+                || !control_keys.insert((f.thread, f.thunk, f.frame.sp))
+                || f.resize.len() > 2
+                || (f.stage == controls::updown::Stage::Resize
+                    && !self
+                        .schedule
+                        .has_window_notify(f.thread, f.thunk, f.frame.sp))
+            {
+                return Err("invalid checkpoint numeric-control continuation".into());
+            }
+        }
+        if self.common_frames.len() > controls::common::MAX_FRAMES {
+            return Err("checkpoint common-control callback quota exceeded".into());
+        }
+        for f in &self.common_frames {
+            if !self.schedule.contains_thread(f.thread)
+                || !self
+                    .heap
+                    .has_allocation(f.scratch, controls::common::SCRATCH_BYTES)
+                || !control_buffers.insert(f.scratch)
+                || self.window_aux.owns(f.scratch)
+                || self.clipboard.client.owns(f.scratch)
+                || !control_keys.insert((f.thread, f.thunk, f.frame.sp))
+                || f.stage > 1
+                || f.pending.len() > 4096
+                || f.old_item
+                    .iter()
+                    .chain(f.pending.iter())
+                    .any(|i| i.handle == 0 || i.handle >= controls::common::TREE_ROOT)
+            {
+                return Err("invalid checkpoint common-control continuation".into());
+            }
+        }
+        self.clipboard.client.validate(&self.heap)?;
+        if self.clipboard.shared.is_some() != domain.is_none() {
+            return Err("checkpoint clipboard domain does not match restore mode".into());
         }
         self.controls.validate_edits(&self.edit_controls)?;
         self.controls.validate_checks(&self.indeterminate_checks)?;
@@ -527,9 +911,136 @@ impl KernelSnapshot {
             }
         }
 
+        self.timed_send.validate(&self.schedule)?;
+        self.com_errors.validate(
+            &self.heap,
+            |t| self.schedule.contains_thread(t),
+            |p| {
+                self.com_streams.objects.contains_key(&p)
+                    || self.com_streams.backings.values().any(|b| b.handle == p)
+                    || self.com_bindings.objects.contains_key(&p)
+                    || self.native_com.scopes.contains_key(&p)
+                    || self.native_com.scopes.values().any(|s| s.temporary == p)
+                    || self.window_aux.owns(p)
+                    || self.clipboard.client.owns(p)
+                    || control_buffers.contains(&p)
+                    || creation_buffers.contains(&p)
+            },
+        )?;
+        self.com_streams.validate(&self.heap)?;
+        self.com_bindings.validate(&self.heap)?;
+        self.native_com.validate(
+            &self.heap,
+            |t| self.schedule.contains_thread(t),
+            |m| self.modules.iter().any(|x| x.handle == m && x.attached),
+            |p, t, sp| {
+                self.dynamic_exports.values().any(|e| {
+                    e.iter().any(|(k, v)| {
+                        k.starts_with(&format!("__PocketHLE_WinCE_Frame:{t}:{sp:08x}:")) && *v == p
+                    })
+                })
+            },
+        )?;
+        crate::com::validate_owners(
+            &self.native_com,
+            &self.com_streams,
+            &self.com_bindings,
+            |p| {
+                self.com_errors.owns(p)
+                    || self.window_aux.owns(p)
+                    || self.clipboard.client.owns(p)
+                    || control_buffers.contains(&p)
+                    || creation_buffers.contains(&p)
+            },
+        )?;
+        self.automation.validate(&self.heap, |p| {
+            self.com_errors.owns(p)
+                || (self.com_streams.objects.contains_key(&p)
+                    || self.com_streams.backings.values().any(|b| b.handle == p))
+                || self.com_bindings.objects.contains_key(&p)
+                || self.native_com.scopes.contains_key(&p)
+                || self.native_com.scopes.values().any(|s| s.temporary == p)
+                || self.window_aux.owns(p)
+                || self.clipboard.client.owns(p)
+                || control_buffers.contains(&p)
+                || creation_buffers.contains(&p)
+        })?;
+        self.console
+            .validate(&self.schedule, &self.window_classes)?;
+        crate::device_settings::validate_checkpoint(
+            &self.device_settings,
+            &self.control_panel,
+            &self.schedule,
+            &self.controls,
+            &self.window_classes,
+        )?;
+        if let Some((thread, thunk, sp, frame)) = self.console.callback {
+            let root = format!("__PocketHLE_WinCE_Frame:{thread}:{sp:08x}:{thunk:08x}");
+            if !self.heap.has_allocation(frame, 256)
+                || !self
+                    .dynamic_exports
+                    .values()
+                    .any(|e| e.get(&root) == Some(&frame))
+            {
+                return Err("console callback has no canonical WinCE frame".into());
+            }
+        }
+        if self
+            .image_metadata
+            .slots
+            .values()
+            .any(|slot| self.free_module_bases.contains(slot))
+        {
+            return Err("saved module slot is both allocated and free".into());
+        }
+        self.image_metadata.validate(&self.modules)?;
+        self.typed_cedb.validate()?;
+        if self.sip_default_rect.is_some_and(|[l, t, r, b]| {
+            l < 0 || t < 0 || r <= l || b <= t || r > 16384 || b > 16384
+        }) {
+            return Err("invalid saved SIP default rectangle".into());
+        }
+        self.ce_services.validate()?;
+        if self
+            .ce_runtime
+            .power_calls
+            .values()
+            .any(|g| !self.ce_services.valid_power_generation(*g))
+        {
+            return Err("invalid saved power-call generation".into());
+        }
+        self.ce_runtime.validate(
+            |t| self.schedule.contains_thread(t),
+            |m| {
+                m == self.image_base
+                    || self.modules.iter().any(|x| x.base == m)
+                    || self.dynamic_exports.contains_key(&m)
+            },
+        )?;
         self.crypto.validate_snapshot()?;
         self.msxml.validate_snapshot()?;
         self.sdl.validate_snapshot()?;
+        self.menu_drawing.validate_archive(
+            &self.gdi,
+            &self.menu_items,
+            &self.heap,
+            |thread, hwnd| {
+                (self.window_classes.contains_key(&hwnd)
+                    || self.controls.get(hwnd).is_some()
+                    || self.controls.panel(hwnd).is_some())
+                    && self.schedule.contains_thread(thread)
+            },
+            &self.dynamic_exports,
+        )?;
+
+        gdi::validate_resource_strings(
+            &self.resource_strings,
+            |p| self.heap.allocation_size(p),
+            |source| {
+                resource_source_exists(self.image_base, self.image_size, &self.modules, source)
+            },
+        )?;
+
         if self.mappings.is_none()
             && self
                 .handles
@@ -562,12 +1073,26 @@ impl KernelSnapshot {
             }
         }
         state.heap = self.heap.restore(ram).map_err(|error| error.to_string())?;
+        state.vfs.prepare_metadata(self.file_metadata)?;
+        state.vfs.prepare_console(self.console_devices);
         state
             .vfs
             .restore_file_snapshot_with_mappings(self.vfs, &mapping_files)?;
         self.cedb.restore(&mut state.cedb, &mut state.vfs)?;
+        self.typed_cedb
+            .restore(&mut state.cedb.generic, &mut state.vfs)?;
         self.internet.restore(&mut state.internet)?;
+        state.internet.notifications = self.internet_notifications;
         state.registry.restore_process_snapshot(self.registry);
+        state.com.native = self.native_com;
+        state.com.errors = self.com_errors;
+        state.com.streams = self.com_streams;
+        state.com.bindings = self.com_bindings;
+        state.com.automation = self.automation.restore()?;
+        state.console = self.console;
+        state.control_panel = self.control_panel;
+        state.device_settings = self.device_settings;
+        state.timed_send = self.timed_send;
         state.crypto = self.crypto;
         state.msxml = self.msxml;
         state.sdl = self.sdl;
@@ -575,8 +1100,43 @@ impl KernelSnapshot {
         state.audio = self
             .audio
             .restore_with_shared_mas(domain.map(|domain| &domain.mas))?;
+        let coordinated = self.handles.is_device_process();
         state.object_handles = self.handles.restore(&state.vfs, &state.audio)?;
-        state.gdi = self.gdi.restore()?;
+        if !coordinated {
+            state.object_handles.validate_services(&self.ce_services)?;
+        }
+        state.object_handles.services.restore(self.ce_services)?;
+        if !coordinated {
+            state.object_handles.services.finish_restore()?;
+        }
+        state.ce_runtime = self.ce_runtime;
+        state.ce_version = self.ce_version;
+        state.shell_registration = self.shell_registration;
+        if let Some(shared) = self.clipboard.shared {
+            state.object_handles.restore_clipboard(shared)?;
+            state
+                .object_handles
+                .with_clipboard(|clipboard, pid| {
+                    clipboard.validate_process_threads(pid, |thread| {
+                        self.schedule.contains_thread(thread)
+                    })?;
+                    self.clipboard
+                        .client
+                        .validate_revision(clipboard.revision())
+                })
+                .map_err(|error| error.to_string())??;
+        }
+        let mut gdi = self.gdi.restore()?;
+        self.font_sources.restore(&mut gdi)?;
+        self.image_state.validate_window(|hwnd| {
+            self.window_rects.contains_key(&hwnd)
+                || self.controls.get(hwnd).is_some()
+                || self.controls.panel(hwnd).is_some()
+        })?;
+        self.image_state.restore(&mut gdi)?;
+        self.menu_drawing.restore(&mut gdi);
+        gdi.resource_strings = self.resource_strings;
+        state.gdi = gdi;
         for (hwnd, toolbar) in &self.shell_toolbars {
             let bar = state
                 .gdi
@@ -631,6 +1191,10 @@ impl KernelSnapshot {
         state.dll_notification_frame = self.dll_notification_frame;
         state.next_module_handle = self.next_module_handle;
         state.modules = self.modules;
+        state.image_metadata = self.image_metadata;
+        state
+            .object_handles
+            .set_process_version(state.image_metadata.process_version)?;
         state.next_module_base = self.next_module_base;
         state.free_module_bases = self.free_module_bases;
         state.fb_mapped = self.fb_mapped;
@@ -664,6 +1228,8 @@ impl KernelSnapshot {
         state.window_parents = self.window_parents;
         state.window_threads = self.window_threads;
         state.window_input_contexts = self.window_input_contexts;
+        state.input_contexts = self.input_contexts;
+        state.paint_regions = self.paint_regions;
         state.window_rects = self.window_rects;
         state.window_dcs = self.window_dcs;
         state.window_visibility = self.window_visibility;
@@ -692,12 +1258,41 @@ impl KernelSnapshot {
         state.shell_status = self.shell_status;
         state.status_bar = self.status_bar;
         state.controls = self.controls;
+        state.refresh_double_click_time();
         state.controls.doc_lists = self.document_lists;
-        state.clipboard = self.clipboard;
+        state.controls.restore_bars(self.native_bars);
+        self.bar_extensions
+            .restore(&mut state.controls, &mut state.gdi);
+        state.gdi.shell_menus.restore_layouts(self.shell_layouts);
+        state.controls.restore_common(self.common_controls);
+        for (hwnd, states) in self.list_states {
+            state.controls.get_mut(hwnd).unwrap().list_states = states;
+        }
+        self.list_callbacks
+            .restore(&mut state.controls, &mut state.gdi.list_paint_frames);
+        state.system_sounds = self.system_sounds;
+        state.controls.common_frames = self.common_frames;
+        state.controls.restore_updown(self.updown);
+        state.controls.updown_frames = self.updown_frames;
+        state.clipboard = self.clipboard.client;
+        state.window_aux = self.window_aux;
+        state.property_sheets = self.property_sheets;
+        state.window_aux.dialog_units = self.dialog_units;
+        state.window_aux.carets = self.carets;
+        for c in state.window_aux.carets.threads.values_mut() {
+            c.epoch = std::time::Instant::now();
+        }
+        state.window_aux.classic = self.classic_windows;
+        state.window_aux.classic.last_stamp = None;
+        state.window_aux.classic.checked_at = None;
         state.controls.restore_edits(self.edit_controls);
         state.controls.restore_checks(self.indeterminate_checks);
         state.modal = self.modal;
+        if let (Some(modal), Some(interaction)) = (&mut state.modal, self.modal_interaction) {
+            modal.interaction = interaction;
+        }
         state.shell_keyboard = self.shell_keyboard;
+        state.shell_keyboard.default_sip_rect = self.sip_default_rect;
         state.message_box_spins = self.message_box_spins;
         state.modal_dialog = self.modal_dialog;
         state.gapi_keys_queried = self.gapi_keys_queried;

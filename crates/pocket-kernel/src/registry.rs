@@ -29,6 +29,8 @@ pub enum RegistryValue {
     Dword(u32),
     /// `REG_BINARY`.
     Binary(Vec<u8>),
+    /// Registry types whose payload is kept in its original CE wire form.
+    Raw { kind: u32, bytes: Vec<u8> },
 }
 
 impl RegistryValue {
@@ -38,6 +40,7 @@ impl RegistryValue {
             RegistryValue::Sz(_) => 1,
             RegistryValue::Binary(_) => 3,
             RegistryValue::Dword(_) => 4,
+            RegistryValue::Raw { kind, .. } => *kind,
         }
     }
 
@@ -51,6 +54,7 @@ impl RegistryValue {
                 .collect(),
             RegistryValue::Dword(value) => value.to_le_bytes().to_vec(),
             RegistryValue::Binary(bytes) => bytes.clone(),
+            RegistryValue::Raw { bytes, .. } => bytes.clone(),
         }
     }
 }
@@ -178,15 +182,29 @@ impl Registry {
     /// Commit only the setup's delta, atomically, preserving concurrent device
     /// values. A conflicting write or quota failure leaves the live store intact.
     pub fn commit_isolated(&mut self, baseline: &Self, staged: &Self) -> bool {
+        self.commit_isolated_inner(baseline, staged, false)
+    }
+    /// Keep the device lock and both old/new RAM charges until durable publication.
+    /// Disk/quota/conflict failure leaves the live values and storage unchanged.
+    pub fn commit_isolated_persistent(&mut self, baseline: &Self, staged: &Self) -> bool {
+        self.commit_isolated_inner(baseline, staged, true)
+    }
+    fn commit_isolated_inner(&mut self, baseline: &Self, staged: &Self, persist: bool) -> bool {
         if Arc::ptr_eq(&self.store, &staged.store)
             || Arc::ptr_eq(&self.store, &baseline.store)
             || Arc::ptr_eq(&baseline.store, &staged.store)
         {
             return false;
         }
-        let baseline = baseline.store.lock().unwrap_or_else(|e| e.into_inner());
-        let staged = staged.store.lock().unwrap_or_else(|e| e.into_inner());
-        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(baseline) = baseline.store.lock() else {
+            return false;
+        };
+        let Ok(staged) = staged.store.lock() else {
+            return false;
+        };
+        let Ok(mut store) = self.store.lock() else {
+            return false;
+        };
         let mut keys = store.keys.clone();
         for key in baseline.keys.keys().chain(staged.keys.keys()) {
             let before = baseline.keys.get(key);
@@ -218,11 +236,22 @@ impl Registry {
                 }
             }
         }
-        if store
-            .charge
-            .as_mut()
-            .is_some_and(|charge| !charge.resize(Self::stored_pages(&keys)))
-        {
+        let old_pages = Self::stored_pages(&store.keys);
+        let new_pages = Self::stored_pages(&keys);
+        let previous = persist.then(|| {
+            (
+                store.keys.clone(),
+                store.display.clone(),
+                store.value_display.clone(),
+            )
+        });
+        if store.charge.as_mut().is_some_and(|charge| {
+            !charge.resize(if persist {
+                new_pages.max(old_pages)
+            } else {
+                new_pages
+            })
+        }) {
             return false;
         }
         store.keys = keys;
@@ -248,6 +277,24 @@ impl Registry {
                 .display
                 .entry(key.clone())
                 .or_insert_with(|| display.clone());
+        }
+        if persist {
+            if let Err(error) = persist_store(&store) {
+                log::error!("CE registry transaction publication failed: {error}");
+                let (keys, display, values) = previous.expect("persistent registry backup");
+                store.keys = keys;
+                store.display = display;
+                store.value_display = values;
+                if let Some(charge) = store.charge.as_mut() {
+                    let resized = charge.resize(old_pages);
+                    debug_assert!(resized);
+                }
+                return false;
+            }
+            if let Some(charge) = store.charge.as_mut() {
+                let resized = charge.resize(new_pages);
+                debug_assert!(resized);
+            }
         }
         true
     }
@@ -404,38 +451,11 @@ impl Registry {
     /// Publish a complete snapshot using a temporary file on the same volume.
     /// Keep the previous snapshot intact if writing or renaming fails.
     pub fn flush(&self) -> std::io::Result<()> {
-        use std::io::Write;
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(path) = &store.persistence else {
-            return Ok(());
-        };
-        let snapshot = RegistrySnapshot {
-            version: 1,
-            keys: store.keys.clone(),
-            display: store.display.clone(),
-            value_display: store.value_display.clone(),
-        };
-        let bytes = serde_json::to_vec(&snapshot).map_err(std::io::Error::other)?;
-        let temp = path.with_extension(format!(
-            "tmp-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        let result = (|| {
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&temp, path)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
-        result
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| std::io::Error::other("registry lock poisoned"))?;
+        persist_store(&store)
     }
 
     pub fn new() -> Self {
@@ -1558,5 +1578,65 @@ impl QueueNotifications {
             queue.messages.push_back(message);
             subscription.previous = value;
         }
+    }
+}
+
+fn persist_store(store: &RegistryStore) -> std::io::Result<()> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let Some(path) = &store.persistence else {
+        return Ok(());
+    };
+    let snapshot = RegistrySnapshot {
+        version: 1,
+        keys: store.keys.clone(),
+        display: store.display.clone(),
+        value_display: store.value_display.clone(),
+    };
+    let bytes = serde_json::to_vec(&snapshot).map_err(std::io::Error::other)?;
+    let temp = path.with_extension(format!(
+        "tmp-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+#[cfg(test)]
+mod persistent_transaction_tests {
+    use super::*;
+    #[test]
+    fn failed_durable_delta_leaves_the_device_values_and_ram_charge_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("registry.json");
+        let mut live = Registry::new();
+        live.configure_persistence(&path).unwrap();
+        live.set_value("HKCU\\Settings", "Value", RegistryValue::Dword(1));
+        live.flush().unwrap();
+        let baseline = live.isolated_copy();
+        let mut staged = baseline.isolated_copy();
+        staged.set_value("HKCU\\Settings", "Value", RegistryValue::Dword(2));
+        // A directory cannot be atomically replaced by a registry file on any host.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(!live.commit_isolated_persistent(&baseline, &staged));
+        assert_eq!(
+            live.value("HKCU\\Settings", "Value"),
+            Some(RegistryValue::Dword(1))
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

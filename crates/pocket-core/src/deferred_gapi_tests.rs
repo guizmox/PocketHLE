@@ -36,6 +36,8 @@ fn image() -> LoadedImage {
         source_path: "deferred-memory-test".into(),
         machine: pe::machine::ARM,
         subsystem: pe::subsystem::WINDOWS_CE_GUI,
+        subsystem_version: (4, 0),
+        ce_entry_thumb: None,
         image_base: 0x10000,
         stack_reserve: 0x10000,
         size_of_image: 0x2000,

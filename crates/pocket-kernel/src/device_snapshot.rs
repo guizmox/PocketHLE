@@ -6,6 +6,7 @@ use std::sync::Mutex;
 #[derive(Serialize, Deserialize)]
 pub struct DeviceSnapshot {
     handles: handles::DeviceHandleSnapshot,
+    clipboard: clipboard::SharedSnapshot,
     mas: std::collections::BTreeMap<u32, audio::MasSnapshot>,
     events: HashMap<u32, EventObject>,
     semaphores: HashMap<u32, SemaphoreObject>,
@@ -39,6 +40,7 @@ impl KernelState {
         }
         Ok(DeviceSnapshot {
             mas,
+            clipboard: self.object_handles.capture_clipboard()?,
             handles: self.object_handles.capture_device_handles()?,
             events: self.events.copy_objects(),
             semaphores: self.semaphores.copy_objects(),
@@ -77,6 +79,7 @@ impl DeviceRestoreDomain {
         }
         let processes = snapshot.process_ids();
         let table = snapshot.handles.restore_namespace()?;
+        table.restore_clipboard(snapshot.clipboard)?;
         let mas = snapshot
             .mas
             .into_iter()
@@ -139,19 +142,34 @@ impl DeviceRestoreDomain {
             .table
             .for_process(pid)
             .ok_or("saved process is missing from device")?;
-        state.attach_handle_context(ProcessHandleContext {
-            display_turns: state.async_keys.display_turns,
-            table,
-            vfs_shared: self.vfs_shared.clone(),
-            registry_store: self.registry.clone(),
-            events: self.events.clone(),
-            semaphores: self.semaphores.clone(),
-            mutexes: self.mutexes.clone(),
-        });
+        let services = state.object_handles.services.capture()?;
+        table.validate_services(&services)?;
+        table.services.restore(services)?;
+        state
+            .attach_handle_context(ProcessHandleContext {
+                console: None,
+                display_turns: state.async_keys.display_turns,
+                table,
+                vfs_shared: self.vfs_shared.clone(),
+                registry_store: self.registry.clone(),
+                events: self.events.clone(),
+                semaphores: self.semaphores.clone(),
+                mutexes: self.mutexes.clone(),
+            })
+            .map_err(|e| e.to_string())?;
+        state.clipboard.validate_live(&state.heap)?;
+        state
+            .object_handles
+            .with_clipboard(|clipboard, pid| {
+                clipboard.validate_process_threads(pid, |thread| thread <= state.threads.len())?;
+                state.clipboard.validate_revision(clipboard.revision())
+            })
+            .map_err(|error| error.to_string())??;
         state.vfs.finish_snapshot_restore()?;
         Ok(())
     }
     pub fn release_reconstruction_references(&self) -> Result<(), String> {
+        self.table.services.finish_restore()?;
         self.files
             .lock()
             .map_err(|_| "VFS restore domain poisoned")?

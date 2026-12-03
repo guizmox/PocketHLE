@@ -2,6 +2,18 @@
 use crate::{Cpu, KernelError, KernelState, TLS_SLOT_COUNT, USER_KDATA_TLS_ARRAY_VA};
 
 impl KernelState {
+    pub fn current_guest_thread_id(&self) -> u32 {
+        match self.current_thread.checked_sub(1) {
+            None => self.object_handles.thread_id(0).unwrap_or(1),
+            Some(i) => self
+                .threads
+                .get(i)
+                .map(|t| t.id)
+                .filter(|id| *id != 0)
+                .unwrap_or(2 + i as u32),
+        }
+    }
+
     fn tls_thread_finished(&self, thread: usize) -> bool {
         if thread == 0 {
             self.main_thread.exit_code.is_some()
@@ -11,6 +23,21 @@ impl KernelState {
     }
 
     pub fn sync_thread_tls(&mut self, cpu: &mut dyn Cpu) -> Result<(), KernelError> {
+        if self.window_aux.classic.enabled {
+            let ids = (
+                self.object_handles.process_id(),
+                self.current_guest_thread_id(),
+            );
+            if self.inline_kernel_ids != Some(ids) {
+                // CE SDK inline accessors read these KData slots instead of
+                // entering coredll. Publish the exact same process/thread IDs.
+                let mut bytes = [0u8; 8];
+                bytes[..4].copy_from_slice(&ids.1.to_le_bytes());
+                bytes[4..].copy_from_slice(&ids.0.to_le_bytes());
+                cpu.write_mem(crate::USER_KDATA_STRUCT_VA + 8, &bytes)?;
+                self.inline_kernel_ids = Some(ids);
+            }
+        }
         if self.tls_owner == self.current_thread {
             return Ok(());
         }

@@ -6,6 +6,8 @@ checkpoint internals, and [Build and release](BUILD.md) for installation/builds.
 Deck setup is covered in the [Steam Deck guide](STEAMDECK.md).
 Unless a heading or paragraph specifies a host platform, workflows apply to both
 Desktop and Android. PocketPC/Gizmondo labels refer to the emulated device.
+Windows CE filesystem import, profiles and private device storage are covered in
+the [Windows CE guide](WINDOWS-CE.md).
 
 - [Import and launch](#desktop-focus-and-import-launch-settings-prompt)
 - [Add data](#adding-data-to-an-installed-game) and [remove games](#removing-library-games)
@@ -43,10 +45,11 @@ a game or import.
 
 ## First-import setup
 
-The first import for each platform offers a one-time assistant for global
-defaults. A multi-game import opens it once. **Keep current settings** leaves
-those defaults unchanged. Android also previews its control layout and size;
-Big controls can reduce the space available for the game image.
+The first Gizmondo import offers global defaults. Android also previews
+Gizmondo and PocketPC control layouts and sizes on their first import. **Keep current settings** leaves defaults
+unchanged. A multi-game import opens the assistant once. Windows CE instead
+shows a brief introduction to the required filesystem, profile and private device
+storage; it does not change emulation settings. See [Windows CE images](WINDOWS-CE.md).
 
 ## Desktop focus and import launch-settings prompt
 
@@ -62,7 +65,7 @@ FPS advice and a GPU selector when the OpenGL ES profile is ambiguous:
 - **Save profile** applies the selected profile.
 - **Open game settings** applies it and opens the full settings page.
 
-PocketPC's **Switch Launch Executable**, below **Add/Replace Data** in the game
+PocketPC and Windows CE's **Switch Launch Executable**, below **Add/Replace Data** in the game
 menu, changes the selection later. Adding data can also offer a newly installed
 EXE. Both paths reuse the same launch advice when needed, without a permanent
 library rescan. File pickers, choices and confirmations support controller

@@ -87,7 +87,7 @@ impl PocketLauncher {
         self.controller_ui.stop_repeat();
         match (prompt, choice) {
             (_, DataChoice::Cancel) => self.status = "Add/Replace Data closed.".into(),
-            (DataPrompt::Destination { id, path }, DataChoice::Destination(destination)) => {
+            (DataPrompt::Destination { id, path, .. }, DataChoice::Destination(destination)) => {
                 if add_data::is_zip(&path.to_string_lossy()) {
                     self.add_data = Some(DataPrompt::Zip {
                         id,

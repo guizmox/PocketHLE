@@ -60,6 +60,68 @@ pub(super) fn set_origin(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
+/// Packed DIBs use the same owned bitmap-brush representation as HBITMAPs.
+pub(super) fn create_dib(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let pointer = ctx.arg_u32(0)?;
+    let usage = ctx.arg_u32(1)?;
+    let fail = |ctx: &mut CallCtx<'_>, error| {
+        set_thread_error(ctx, error);
+        Ok(DispatchOutcome::ReturnedR0(0))
+    };
+    if usage != 0 {
+        return fail(ctx, 50);
+    }
+    if !crate::guest_memory::access(ctx, pointer, 40, Prot::READ)? {
+        return fail(ctx, 87);
+    }
+    let head = ctx.cpu.read_mem(pointer, 40)?;
+    let field = |i| u32::from_le_bytes(head[i..i + 4].try_into().unwrap());
+    let (width, height) = (field(4) as i32, field(8) as i32);
+    let bpp = u16::from_le_bytes([head[14], head[15]]);
+    if !(40..=124).contains(&field(0))
+        || width <= 0
+        || height == 0
+        || u16::from_le_bytes([head[12], head[13]]) != 1
+        || field(16) != 0
+        || !matches!(bpp, 1 | 4 | 8 | 16 | 24 | 32)
+        || u64::from(width as u32) * u64::from(height.unsigned_abs())
+            > pocket_kernel::imaging::MAX_IMAGE_PIXELS
+    {
+        return fail(ctx, 87);
+    }
+    let colors = if bpp <= 8 {
+        if field(32) == 0 {
+            1 << bpp
+        } else {
+            field(32)
+        }
+    } else {
+        0
+    };
+    if bpp <= 8 && colors > 1 << bpp {
+        return fail(ctx, 87);
+    }
+    let stride = (u64::from(width as u32) * u64::from(bpp)).div_ceil(32) * 4;
+    let length =
+        u64::from(field(0)) + u64::from(colors) * 4 + stride * u64::from(height.unsigned_abs());
+    let Ok(length) = u32::try_from(length) else {
+        return fail(ctx, 87);
+    };
+    if !crate::guest_memory::access(ctx, pointer, length, Prot::READ)? {
+        return fail(ctx, 87);
+    }
+    let raw = ctx.cpu.read_mem(pointer, length)?;
+    let Some(decoded) = decode_dib_to_rgb565(&raw) else {
+        return fail(ctx, 87);
+    };
+    let mut bitmap = pocket_kernel::gdi::Bitmap::new(decoded.dims.0, decoded.dims.1);
+    bitmap.pixels = decoded.bytes;
+    match ctx.kernel.gdi.create_pattern_brush(&bitmap) {
+        Some(handle) => Ok(DispatchOutcome::ReturnedR0(handle)),
+        None => fail(ctx, 8),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

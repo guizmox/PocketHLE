@@ -33,10 +33,14 @@ the writer starts.
 | Native stream | Little-endian 16-bit section count, then each section's 16-bit tag, 16-bit version, 64-bit byte length and owner-defined payload. WinCE uses the record envelope below; typed record and other section payloads use fixed-integer bincode. |
 | Managed stream | Little-endian 64-bit payload length and a versioned fixed-integer bincode document, using the same bounded codec, zlib and buffered I/O implementation. |
 
+`FormatMessageA/W` allocated strings use the ordinary process heap: ownership is
+covered by WinCE heap record `0x0101`, and the bytes by ARM memory. No extra handle
+or snapshot record is required; restored strings remain releasable with LocalFree.
+
 Session identity and continuation, ARM execution, WinCE kernel (including mapped sections), fixed-function
 EGL and media are always present. Programmable EGL, HSS and pending input
 releases are emitted when applicable. Coordinated sessions also include the
-required device-domain section (tag 9, version 1): shared object metadata and
+required device-domain section (tag 9, version 2): shared object metadata and
 other processes encoded with the same uncompressed section codec inside the one
 outer zlib stream. The high bit of the tag marks a required
 section. The reader checks for duplicate tags, bounds each section read and
@@ -123,7 +127,7 @@ use this interpreter and snapshot path.
 
 The managed and native payload versions evolve separately. Legacy development
 containers are not retained; new WinCE record payloads can use scoped migrations. Current native session identity is section version 3,
-WinCE 12, fixed EGL 2, programmable EGL 6 and media 2. Managed payload version is 1.
+WinCE 12, fixed EGL 2, programmable EGL 6, media 2 and device domain 2. Managed payload version is 1.
 Recreate development slots after this change.
 
 ## Restore and ARM block reads
@@ -237,6 +241,47 @@ intact.
 [Section objects and views](../crates/pocket-kernel/src/file_mapping.rs) ·
 [VFS mapping leases](../crates/pocket-kernel/src/vfs_mapping.rs)
 
+## Deferred window layouts
+
+WinCE record `0x083b` version 1 owns window properties, unfinished HDWP batches
+and deferred-layout callback continuations. Its empty default is valid for
+snapshots captured before these APIs existed. Property values are borrowed guest
+values; their pointees, when any, remain owned by their original subsystem.
+The ordinary heap and ARM records retain each system-owned 28-byte WINDOWPOS
+block. The existing scheduler record retains callback registers and return state.
+
+Restore validates window/thread references, sibling grouping, property and queue
+limits, unique allocation owners and the matching synchronous notification frame.
+A block cannot simultaneously belong to the clipboard and a deferred layout.
+Pending callbacks retain their remaining stage; restore does not reapply committed
+geometry or redeliver completed notifications. Destruction, thread retirement and
+nonlocal callback unwind use the same release paths as ordinary execution.
+This state is per-process in coordinated captures and uses the common WinCE codec
+on Desktop and Android. The clipboard/device and graphics section versions are
+unchanged by this record.
+
+## Common-control continuations
+
+Records `0x083c`–`0x083f` version 1 retain numeric-control values and callbacks,
+then tree/header state and their callbacks. Each defaults to an empty collection;
+a snapshot containing one of these controls must include its corresponding state.
+The ordinary control record keeps its layout; these new fields are skipped there.
+No device-specific or graphics section version changes for these controls.
+
+Numeric callbacks own a 52-byte packet/text block; tree/header callbacks own a
+104-byte notification block. Restore checks live thread identities, unique heap
+owners across these records, clipboard and deferred layouts, frame quotas, tree
+reachability/cycles, label bounds and header order permutations. Resize stages
+must match the existing scheduler's synchronous window continuation. A control
+may already have been destroyed by its parent callback; the packet remains valid
+until the saved continuation finishes. Detached delete notifications retain item
+data needed by the parent without retaining guest pointers to label buffers.
+
+The shared [control implementation](WINCE-CONTROLS.md) owns normal completion,
+thread/process cleanup and nonlocal unwind. Restore resumes the pending stage
+instead of replaying an already-applied mutation. These records apply equally to
+standalone and coordinated Desktop/Android sessions.
+
 ## Coordinated processes
 
 [Checkpoint rendezvous](../crates/pocket-core/src/checkpoint_domain.rs) registers
@@ -250,10 +295,24 @@ One common guest/native clock epoch defines all captured timer delays.
 
 Each owning host thread captures and restores its own thread-local GLES/media
 runtime. The device section stores the handle namespace, waitable objects,
-transfers, process relationships and genuinely shared MAS transports once.
+transfers, process relationships, shared clipboard contents/format names/lock
+and genuinely shared MAS transports once.
 Process-local DirectShow/mixer voices stay private even if guest addresses match.
 Per-process CPU/kernel/graphics sections use the existing codec rather than an
 independent second snapshot format.
+
+Clipboard record `0x0839` version 2 stores each process's cached global-memory
+handles and source revisions. A standalone process also stores the shared bytes
+in that record; a coordinated capture stores them only once in device section 9.
+ARM memory and heap record `0x0101` retain local buffer bytes and allocations,
+including independent caller-owned GetClipboardDataAlloc copies. Restore validates
+live process/thread ownership, local global-memory handles, format registry IDs,
+revision bounds and total data extent. Stale local caches remain valid allocations
+until retired on that CPU; pointers are never borrowed across address spaces.
+Binding reconstructed file/section handles preserves this independently restored
+clipboard service. Other WinCE records and graphics sections keep their versions.
+Development snapshots using clipboard record version 1 or device section version
+1 must be recreated; no legacy reader is retained for these representations.
 
 [Device reconstruction](../crates/pocket-core/src/device_snapshot.rs) first checks
 all executable fingerprints and current mounts. A shared VFS/section cache
@@ -496,3 +555,13 @@ continuations remain saved. This host-only bookkeeping does not change section
 12 or require new snapshots by itself.
 As with earlier development section changes, no legacy kernel-section reader
 is retained; recreate development slots written with older kernel versions.
+
+### Window presentation state
+
+Optional WinCE records `0x0840`–`0x0843` preserve native caret masks/blink phase,
+classic z-order/restoration/non-client state, native rebar/status state and bound
+shell bar layouts. Caret host clocks and compositor stamps restart on restore.
+Public focus callbacks use the existing WinCE continuation records. Ownership and
+quotas are checked before reconstruction; window backings remain GDI resources.
+See [WinCE windows and controls](WINCE-CONTROLS.md) and the
+[record catalogue](SNAPSHOT-WINCE-FORMAT.md).

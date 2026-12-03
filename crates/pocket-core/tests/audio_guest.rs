@@ -24,7 +24,12 @@ impl Dispatcher for ApiOnlyDispatcher {
     }
 }
 
-fn run_mixer(dispatcher: &mut dyn Dispatcher, thumb: bool) -> [i16; 4] {
+fn run_mixer(
+    dispatcher: &mut dyn Dispatcher,
+    thumb: bool,
+    expected_sample: i16,
+    host_delay: Duration,
+) -> [i16; 4] {
     const DATA: u32 = 0x0050_0000;
     const HANDLE: u32 = 0xdead4100;
     let mut text = vec![0; 0x1000];
@@ -48,6 +53,8 @@ fn run_mixer(dispatcher: &mut dyn Dispatcher, thumb: bool) -> [i16; 4] {
             pe::machine::ARM
         },
         subsystem: pe::subsystem::WINDOWS_CE_GUI,
+        subsystem_version: (4, 0),
+        ce_entry_thumb: None,
         image_base: 0x10000,
         size_of_image: 0x2000,
         stack_reserve: 0x10000,
@@ -131,13 +138,98 @@ fn run_mixer(dispatcher: &mut dyn Dispatcher, thumb: bool) -> [i16; 4] {
     worker.worker_saved = true;
     worker.worker_regs[13] = worker.stack_top;
     worker.worker_regs[15] = worker.entry;
-    worker.worker_regs[16] = 0x10;
+    worker.worker_regs[16] = cpu.read_reg(ArmReg::Cpsr).unwrap() & !0x20;
+    if !host_delay.is_zero() {
+        // A preempted UI worker can resume directly on an API thunk. It must
+        // execute that pending call before returning to guest instructions.
+        worker.worker_regs[0] = 1;
+        worker.worker_regs[14] = worker.entry;
+        worker.worker_regs[15] = sleep;
+    }
     process.state.threads.push(worker);
     let tap = process.state.audio.tap();
     let mut out = [0; 4];
     tap.drain_into(&mut out);
     assert_eq!(out, [1000; 4]);
-    kernel::run_main_loop(&mut cpu, &mut process, dispatcher, 100, 2).unwrap();
+    // Observe the actual CPU scheduling boundary. Frontend polls can always
+    // land in Sleep on the mixer thread, so they cannot prove that the main
+    // continuation has executed. A guessed number of slices is also unreliable
+    // when the first elapsed-time quantum expires before guest execution.
+    struct MixerProbe<'a> {
+        inner: &'a mut dyn Dispatcher,
+        sample: i16,
+        complete: bool,
+        dispatch_delay: Duration,
+    }
+    impl Dispatcher for MixerProbe<'_> {
+        fn dispatch(
+            &mut self,
+            cpu: &mut dyn Cpu,
+            thunk: &Thunk,
+            state: &mut KernelState,
+        ) -> Result<kernel::DispatchOutcome, KernelError> {
+            std::thread::sleep(self.dispatch_delay);
+            self.inner.dispatch(cpu, thunk, state)
+        }
+        fn attach_static_imports(
+            &mut self,
+            cpu: &mut dyn Cpu,
+            state: &mut KernelState,
+        ) -> Result<Option<u32>, KernelError> {
+            self.inner.attach_static_imports(cpu, state)
+        }
+        fn schedule_idle(
+            &mut self,
+            cpu: &mut dyn Cpu,
+            state: &mut KernelState,
+        ) -> Result<kernel::DispatchOutcome, KernelError> {
+            self.inner.schedule_idle(cpu, state)
+        }
+        fn schedule_cpu_slice(
+            &mut self,
+            cpu: &mut dyn Cpu,
+            state: &mut KernelState,
+        ) -> Result<Option<u32>, KernelError> {
+            self.complete = state.current_thread == 0
+                && cpu.read_reg(ArmReg::R5)? == 0x55
+                && cpu.read_reg(ArmReg::R6)? == 0x66
+                && cpu.read_mem(DATA, 2)? == self.sample.to_le_bytes();
+            if self.complete {
+                state.should_stop = true;
+                Ok(None)
+            } else {
+                self.inner.schedule_cpu_slice(cpu, state)
+            }
+        }
+    }
+    let mut probe = MixerProbe {
+        inner: dispatcher,
+        sample: expected_sample,
+        complete: false,
+        dispatch_delay: host_delay,
+    };
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    let mut deadline = |_: &mut KernelState| {
+        std::thread::sleep(host_delay);
+        if std::time::Instant::now() >= until {
+            kernel::FrameAction::Stop
+        } else {
+            kernel::FrameAction::Continue
+        }
+    };
+    kernel::run_main_loop_with_hook(
+        &mut cpu,
+        &mut process,
+        &mut probe,
+        100,
+        0,
+        Some(&mut deadline),
+    )
+    .unwrap();
+    assert!(
+        probe.complete,
+        "mixer did not publish and return to the main continuation"
+    );
     assert_eq!(process.state.current_thread, 0);
     assert_eq!(cpu.read_reg(ArmReg::R5).unwrap(), 0x55);
     assert_eq!(cpu.read_reg(ArmReg::R6).unwrap(), 0x66);
@@ -158,16 +250,42 @@ fn run_mixer(dispatcher: &mut dyn Dispatcher, thumb: bool) -> [i16; 4] {
 fn native_arm_audio_mixer_runs_during_main_cpu_only_unload() {
     // The old API-only policy leaves the last buffer playing indefinitely.
     assert_eq!(
-        run_mixer(&mut ApiOnlyDispatcher(WinCeDispatcher::new()), false),
+        run_mixer(
+            &mut ApiOnlyDispatcher(WinCeDispatcher::new()),
+            false,
+            1000,
+            Duration::ZERO
+        ),
         [1000; 4]
     );
     // Slice scheduling lets the mixer publish silence, preserving main state.
-    assert_eq!(run_mixer(&mut WinCeDispatcher::new(), false), [0; 4]);
+    assert_eq!(
+        run_mixer(&mut WinCeDispatcher::new(), false, 0, Duration::ZERO),
+        [0; 4]
+    );
+}
+
+#[test]
+fn slow_host_presentation_cannot_consume_a_fresh_guest_worker_quantum() {
+    for thumb in [false, true] {
+        assert_eq!(
+            run_mixer(
+                &mut WinCeDispatcher::new(),
+                thumb,
+                0,
+                Duration::from_millis(12)
+            ),
+            [0; 4]
+        );
+    }
 }
 
 #[test]
 fn native_thumb_audio_mixer_preserves_main_mode_and_flags() {
-    assert_eq!(run_mixer(&mut WinCeDispatcher::new(), true), [0; 4]);
+    assert_eq!(
+        run_mixer(&mut WinCeDispatcher::new(), true, 0, Duration::ZERO),
+        [0; 4]
+    );
 }
 
 static SLOW_READS: AtomicU32 = AtomicU32::new(0);
@@ -237,6 +355,8 @@ fn run_io_worker(dispatcher: &mut dyn Dispatcher) -> u32 {
         source_path: "slow_resource_worker".into(),
         machine: pe::machine::ARM,
         subsystem: pe::subsystem::WINDOWS_CE_GUI,
+        subsystem_version: (4, 0),
+        ce_entry_thumb: None,
         image_base: 0x10000,
         size_of_image: 0x2000,
         stack_reserve: 0x10000,

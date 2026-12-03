@@ -21,6 +21,8 @@ const OK: DispatchOutcome = DispatchOutcome::ReturnedR0(1);
 pub fn register(d: &mut WinCeDispatcher) {
     for (name, handler) in [
         ("CryptAcquireContextW", acquire as Handler),
+        ("CeGenRandom", ce_random),
+        ("CryptGenRandom", crypt_random),
         ("CryptReleaseContext", release),
         ("CryptCreateHash", create_hash),
         ("CryptHashData", hash_data),
@@ -41,6 +43,48 @@ pub fn register(d: &mut WinCeDispatcher) {
 fn fail(ctx: &mut CallCtx<'_>, error: u32) -> Result<DispatchOutcome, KernelError> {
     crate::coredll::set_thread_error(ctx, error);
     Ok(DispatchOutcome::ReturnedR0(0))
+}
+
+// Use OS entropy, not the deterministic guest CRT rand() state. No host RNG
+// handle or seed is retained in a checkpoint; bytes already written are RAM.
+fn random_bytes(
+    ctx: &mut CallCtx<'_>,
+    len: u32,
+    output: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    if len > MAX_BYTES {
+        return fail(ctx, 87);
+    }
+    if len == 0 {
+        return Ok(OK);
+    }
+    if !crate::guest_memory::access(ctx, output, len, pocket_cpu::Prot::WRITE)? {
+        return fail(ctx, 998);
+    }
+    let mut bytes = Vec::new();
+    if bytes.try_reserve_exact(len as usize).is_err() {
+        return fail(ctx, 8);
+    }
+    bytes.resize(len as usize, 0);
+    if getrandom::fill(&mut bytes).is_err() {
+        return fail(ctx, 31);
+    }
+    ctx.cpu.write_mem(output, &bytes)?;
+    Ok(OK)
+}
+fn ce_random(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let len = ctx.arg_u32(0)?;
+    let output = ctx.arg_u32(1)?;
+    random_bytes(ctx, len, output)
+}
+fn crypt_random(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let provider = ctx.arg_u32(0)?;
+    if !ctx.kernel.crypto.providers.contains(&provider) {
+        return fail(ctx, BAD_UID);
+    }
+    let len = ctx.arg_u32(1)?;
+    let output = ctx.arg_u32(2)?;
+    random_bytes(ctx, len, output)
 }
 
 fn acquire(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -511,5 +555,61 @@ mod tests {
         assert_eq!(invoke!("CryptDestroyKey", key), OK);
         assert_eq!(invoke!("CryptReleaseContext", provider, 0), OK);
         assert!(kernel.crypto.keys.is_empty() && kernel.crypto.providers.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod entropy_tests {
+    use crate::bluetooth::tests::{call, setup};
+    use pocket_cpu::Cpu;
+    use pocket_kernel::DispatchOutcome;
+    #[test]
+    fn os_entropy_preserves_guards_and_invalid_outputs_do_not_mutate_memory() {
+        let (mut cpu, mut k, mut d) = setup();
+        cpu.write_mem(0x1000, &[0x5a; 258]).unwrap();
+        let before = k.heap.free_bytes();
+        for name in ["CeGenRandom", "#1601"] {
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "coredll.dll",
+                    name,
+                    &[256, 0x1001]
+                ),
+                DispatchOutcome::ReturnedR0(1)
+            );
+            assert_ne!(cpu.read_mem(0x1001, 256).unwrap(), vec![0x5a; 256]);
+            assert_eq!(cpu.read_mem(0x1000, 1).unwrap(), [0x5a]);
+            assert_eq!(cpu.read_mem(0x1101, 1).unwrap(), [0x5a]);
+        }
+        let bytes = cpu.read_mem(0x1000, 258).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "CeGenRandom",
+                &[0, 0]
+            ),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        for (len, p) in [(0xfffffff0, 0x1001), (32, 0xfffffff0), (32, 0)] {
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "coredll.dll",
+                    "CeGenRandom",
+                    &[len, p]
+                ),
+                DispatchOutcome::ReturnedR0(0)
+            );
+            assert_eq!(cpu.read_mem(0x1000, 258).unwrap(), bytes);
+        }
+        assert_eq!(k.heap.free_bytes(), before);
     }
 }

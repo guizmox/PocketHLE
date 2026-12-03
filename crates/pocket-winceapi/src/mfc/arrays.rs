@@ -464,6 +464,11 @@ fn set_string_at_grow(
     Ok(DispatchOutcome::ReturnedR0(o))
 }
 
+pub(super) fn register(d: &mut WinCeDispatcher) {
+    // Alternate SDK spelling, not a second ordinal or a separate destructor.
+    d.register_handler("mfcce300.dll", "??1CByteArray@@QAA@XZ", destruct_byte);
+}
+
 #[cfg(test)]
 mod tests {
     use crate::bluetooth::tests::call;

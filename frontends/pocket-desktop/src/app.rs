@@ -387,6 +387,7 @@ pub struct PocketLauncher {
     config_draft: Option<LauncherConfig>,
     game_settings_draft: Option<(String, GameSettings)>,
     launch_executable_choices: Option<(String, Vec<std::path::PathBuf>)>,
+    executable_picker: crate::executable_picker::Picker,
     last_frame_texture: Option<egui::TextureHandle>,
     loading_logo: Option<egui::TextureHandle>,
     uploaded_image_id: Option<u64>,
@@ -869,7 +870,7 @@ impl ImportedGames {
         let pocketpc_import_options = entries
             .iter()
             .filter(|game| !existing_ids.contains(&game.id) && !library.is_demo_card(&game.id))
-            .filter(|game| !is_gizmondo_game(game, library.root()))
+            .filter(|game| !game.is_windows_ce() && !is_gizmondo_game(game, library.root()))
             .filter_map(|game| {
                 pocket_library::gpu_profile::ImportAdvice::for_game(game, library.root(), true)
                     .map(|advice| (game.id.clone(), advice))
@@ -1092,6 +1093,7 @@ impl PocketLauncher {
             config_draft: None,
             game_settings_draft: None,
             launch_executable_choices: None,
+            executable_picker: Default::default(),
             last_frame_texture: None,
             loading_logo: None,
             uploaded_image_id: None,
@@ -1287,6 +1289,7 @@ impl PocketLauncher {
                 }
                 UiEvent::ReleaseAvailable(update) => self.release_update = Some(update),
                 UiEvent::ImportPrepared(pending) => {
+                    self.executable_picker.reset();
                     self.pending_import = Some(pending);
                     self.deck_library_actions.clear();
                     self.controller_ui.stop_repeat();
@@ -1317,7 +1320,9 @@ impl PocketLauncher {
                     self.game_card_metadata.clear();
                     if let Some(game) = entries.first() {
                         let (id, name) = (game.id.clone(), game.display_name.clone());
-                        self.library_tab = if is_gizmondo_game(game, self.library.root()) {
+                        self.library_tab = if game.is_windows_ce() {
+                            crate::deck_navigation::LibraryTab::WindowsCe
+                        } else if is_gizmondo_game(game, self.library.root()) {
                             crate::deck_navigation::LibraryTab::Gizmondo
                         } else {
                             crate::deck_navigation::LibraryTab::PocketPc
@@ -2158,6 +2163,7 @@ impl PocketLauncher {
 
     fn ui_library(&mut self, ui: &mut egui::Ui) {
         let all: Vec<GameEntry> = self.library.games().to_vec();
+        let (wince, all): (Vec<_>, Vec<_>) = all.into_iter().partition(GameEntry::is_windows_ce);
         let (gizmondo, pocketpc): (Vec<_>, Vec<_>) = all
             .into_iter()
             .partition(|g| self.cached_game_card_metadata(g).0);
@@ -2174,6 +2180,12 @@ impl PocketLauncher {
                 &mut self.library_tab,
                 crate::deck_navigation::LibraryTab::PocketPc,
                 format!("PocketPC ({})", pocketpc.len()),
+            );
+            crate::controller_ui::selectable_value(
+                ui,
+                &mut self.library_tab,
+                crate::deck_navigation::LibraryTab::WindowsCe,
+                format!("Windows CE ({})", wince.len()),
             );
             crate::controller_ui::selectable_value(
                 ui,
@@ -2197,6 +2209,8 @@ impl PocketLauncher {
         }
         let games = if self.library_tab == crate::deck_navigation::LibraryTab::Gizmondo {
             gizmondo
+        } else if self.library_tab == crate::deck_navigation::LibraryTab::WindowsCe {
+            wince
         } else {
             pocketpc
         };
@@ -2226,7 +2240,8 @@ impl PocketLauncher {
                 ui.add_space(8.0);
                 ui.label("Use Import to add a game to this platform.");
                 ui.add_space(20.0);
-                if crate::controller_ui::button(ui, "Import .CAB / .ZIP / .RAR / .VHD...").clicked() {
+                if crate::controller_ui::button(ui, "Import .CAB / .ZIP / .RAR / .VHD...").clicked()
+                {
                     self.spawn_import_dialog();
                 }
             });
@@ -2488,6 +2503,7 @@ impl PocketLauncher {
                     }
                     5 => match self.library.launch_executables(&game.id) {
                         Ok(choices) => {
+                            self.executable_picker.reset();
                             self.launch_executable_choices = Some((game.id.clone(), choices))
                         }
                         Err(error) => {
@@ -2707,11 +2723,18 @@ impl PocketLauncher {
                 .resizable(false)
                 .show(ctx, |ui| {
                     crate::controller_ui::page_scope(ui, "import_platform", |ui| {
-                        ui.label(format!("No Gizmondo marker was found for \"{name}\". Which platform is this game for?"));
+                        ui.label(format!("Which platform is \"{name}\" for?"));
                         ui.horizontal(|ui| {
-                            if crate::controller_ui::button(ui, "Gizmondo").clicked() { choice=Some(pocket_library::GamePlatform::Gizmondo); }
-                            if crate::controller_ui::button(ui, "Pocket PC").clicked() { choice=Some(pocket_library::GamePlatform::PocketPc); }
-                            cancel=crate::controller_ui::button(ui, "Cancel import").clicked();
+                            if crate::controller_ui::button(ui, "Gizmondo").clicked() {
+                                choice = Some(pocket_library::GamePlatform::Gizmondo);
+                            }
+                            if crate::controller_ui::button(ui, "Pocket PC").clicked() {
+                                choice = Some(pocket_library::GamePlatform::PocketPc);
+                            }
+                            if crate::controller_ui::button(ui, "Windows CE").clicked() {
+                                choice = Some(pocket_library::GamePlatform::WindowsCe);
+                            }
+                            cancel = crate::controller_ui::button(ui, "Cancel import").clicked();
                         });
                     });
                 });
@@ -2720,31 +2743,75 @@ impl PocketLauncher {
                 self.library_busy = false;
                 self.status = "Import cancelled.".into();
             } else if let Some(platform) = choice {
+                if !self
+                    .pending_import
+                    .as_mut()
+                    .unwrap()
+                    .choose_platform(&id, platform)
+                {
+                    self.pending_import = None;
+                    self.library_busy = false;
+                    self.status = "Windows CE import requires an extracted ARM filesystem containing Windows/coredll.dll.".into();
+                }
+            }
+            return;
+        }
+        if let Some((id, name)) = pending.ce_profile_choices().first().cloned() {
+            let mut selected = None;
+            let mut cancel = false;
+            egui::Window::new("Choose Windows CE profile")
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    crate::controller_ui::page_scope(ui, "import_ce_profile", |ui| {
+                        ui.label(format!("Select the system version for {name}."));
+                        for profile in pocket_library::windows_ce::Profile::ALL {
+                            if crate::controller_ui::button(ui, profile.label()).clicked() {
+                                selected = Some(profile);
+                            }
+                        }
+                        cancel = crate::controller_ui::button(ui, "Cancel import").clicked();
+                    });
+                });
+            if cancel {
+                self.pending_import = None;
+                self.library_busy = false;
+                self.status = "Import cancelled.".into();
+            } else if let Some(profile) = selected {
                 self.pending_import
                     .as_mut()
                     .unwrap()
-                    .choose_platform(&id, platform);
+                    .choose_ce_profile(&id, profile);
             }
             return;
         }
         if let Some(game) = pending.executable_choices().first() {
             let mut selected = None;
             let mut cancel = false;
-            egui::Window::new("Choose game executable")
+            egui::Window::new("Choose launch executable")
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .collapsible(false)
                 .show(ctx, |ui| {
                     crate::controller_ui::page_scope(ui, "import_executable", |ui| {
                         ui.label(format!("Which executable should PocketHLE-Reborn launch for {}?", game.display_name));
                         ui.label("You can change this later in the game’s ⋯ menu → Switch Launch Executable.");
-                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                            for (index, exe) in game.executables.iter().enumerate() {
-                                let name = exe.strip_prefix("extracted").unwrap_or(exe);
-                                if crate::controller_ui::button(ui, name.display().to_string()).clicked() {
-                                    selected = Some(index);
-                                }
-                            }
-                        });
+                        let windows_ce = pending
+                            .entries()
+                            .iter()
+                            .any(|entry| entry.id == game.id && entry.is_windows_ce());
+                        let recommended = if windows_ce {
+                            game.executables.iter().position(|path| {
+                                path.to_string_lossy()
+                                    .replace('\\', "/")
+                                    .eq_ignore_ascii_case("extracted/Windows/explorer.exe")
+                            })
+                        } else {
+                            None
+                        };
+                        selected = self.executable_picker.show(
+                            ui, &game.executables, recommended, None,
+                        );
                         cancel = crate::controller_ui::button(ui, "Cancel import").clicked();
                     });
                 });
@@ -2756,6 +2823,7 @@ impl PocketLauncher {
                 let id = game.id.clone();
                 if let Some(pending) = self.pending_import.as_mut() {
                     pending.choose_executable(&id, index);
+                    self.executable_picker.reset();
                 }
             }
             return;
@@ -3545,9 +3613,27 @@ impl PocketLauncher {
             .library
             .get(&id)
             .is_some_and(|game| is_gizmondo_game(game, self.library.root()));
+        let is_windows_ce = self.library.get(&id).is_some_and(GameEntry::is_windows_ce);
         let mut save_clicked = false;
         let mut cancel_clicked = false;
         ui.heading(format!("Settings: {display_name}"));
+        if is_windows_ce {
+            ui.horizontal(|ui| {
+                ui.label("Windows CE profile");
+                crate::controller_ui::ComboBox::from_id_source("game_ce_profile")
+                    .selected_text(draft.windows_ce.map_or("Choose a profile", |p| p.label()))
+                    .show_ui(ui, |ui| {
+                        for profile in pocket_library::windows_ce::Profile::ALL {
+                            crate::controller_ui::selectable_value(
+                                ui,
+                                &mut draft.windows_ce,
+                                Some(profile),
+                                profile.label(),
+                            );
+                        }
+                    });
+            });
+        }
         ui.add_space(8.0);
         ui.separator();
         ui.heading("Controls");
@@ -6347,7 +6433,11 @@ impl PocketLauncher {
             }
             Outcome::Selected(Purpose::AddData, path) => {
                 if let Some(id) = self.data_game.take() {
-                    self.add_data = Some(DataPrompt::Destination { id, path });
+                    self.add_data = Some(DataPrompt::Destination {
+                        windows_ce: self.library.get(&id).is_some_and(GameEntry::is_windows_ce),
+                        id,
+                        path,
+                    });
                 }
             }
             Outcome::Selected(Purpose::Import, path) => self.import_selected_file(path),
@@ -7168,11 +7258,7 @@ impl eframe::App for PocketLauncher {
                 egui::CentralPanel::default().show(ctx, |_| {});
                 let mut close = ctx.input(|input| input.key_pressed(egui::Key::Escape));
                 let mut selected = None;
-                let current = self
-                    .library
-                    .get(&id)
-                    .map(|game| game.launch_path(self.library.root()));
-                let directory = self.library.root().join("games").join(&id);
+                let current = self.library.get(&id).map(|game| game.executable.as_path());
                 egui::Window::new("Switch Launch Executable")
                     .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                     .collapsible(false)
@@ -7181,23 +7267,10 @@ impl eframe::App for PocketLauncher {
                             if choices.is_empty() {
                                 ui.label("No launchable executables found.");
                             }
-                            egui::ScrollArea::vertical()
-                                .max_height(320.0)
-                                .show(ui, |ui| {
-                                    for path in &choices {
-                                        let label = path.strip_prefix("extracted").unwrap_or(path);
-                                        let label = if current.as_deref()
-                                            == Some(directory.join(path).as_path())
-                                        {
-                                            format!("{} (current)", label.display())
-                                        } else {
-                                            label.display().to_string()
-                                        };
-                                        if crate::controller_ui::button(ui, label).clicked() {
-                                            selected = Some(path);
-                                        }
-                                    }
-                                });
+                            selected = self
+                                .executable_picker
+                                .show(ui, &choices, None, current)
+                                .map(|index| &choices[index]);
                             close |= crate::controller_ui::button(ui, "Cancel").clicked();
                         });
                     });

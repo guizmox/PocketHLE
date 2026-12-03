@@ -67,7 +67,12 @@ fn after_cancel(ctx: &mut CallCtx<'_>, f: Frame) -> Result<DispatchOutcome, Kern
     }
     notify(ctx, f)
 }
-fn enable(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+pub(crate) fn enable(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if !Frame::pending(ctx, WINCE)? {
+        if let Some(outcome) = crate::coredll::send_timeout::enable_on_owner(ctx)? {
+            return Ok(outcome);
+        }
+    }
     let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
     let f = Frame::enter(ctx, WINCE, owner)?;
     let hwnd = f.arg(ctx, 0)?;
@@ -100,16 +105,6 @@ fn enable(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if !crate::coredll::window_exists(ctx.kernel, hwnd) {
         crate::coredll::set_thread_error(ctx, 1400);
         return f.finish(ctx, 0);
-    }
-    if ctx
-        .kernel
-        .window_threads
-        .get(&hwnd)
-        .is_some_and(|t| *t != ctx.kernel.current_thread)
-    {
-        return Err(KernelError::Dispatch(
-            "Cross-thread synchronous EnableWindow callbacks are not implemented".into(),
-        ));
     }
     let enabled = f.arg(ctx, 1)? != 0;
     let was_enabled = locally_enabled(ctx.kernel, hwnd);
@@ -181,6 +176,91 @@ mod tests {
             friendly_name: None,
         }
     }
+    #[test]
+    fn foreign_enable_runs_on_the_window_thread_and_survives_a_checkpoint() {
+        use crate::mfc::tests::drive_with;
+        use crate::CallCtx;
+        use pocket_kernel::{DispatchOutcome, GuestThread};
+        use pocket_snapshot::fields::{FieldSet, Plan};
+        let (mut cpu, mut k, mut d) = framework_setup();
+        k.window_rects.insert(0x111, (0, 0, 100, 100));
+        k.window_classes.insert(0x111, "Native UI".into());
+        k.window_styles.insert(0x111, (0x10000000, 0));
+        k.window_procs.insert(0x111, 0x6100);
+        k.window_threads.insert(0x111, 1);
+        k.threads.push(GuestThread::new(
+            0x6100, 0, 0x9000, 0x1000, 0x6200, 0, 0xdead7c00, [0; 17],
+        ));
+        cpu.write_arg(0, 0x111).unwrap();
+        cpu.write_arg(1, 0).unwrap();
+        let thunk = entry();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut k,
+            thunk: &thunk,
+        };
+        assert_eq!(
+            super::enable(&mut ctx).unwrap(),
+            DispatchOutcome::JumpTo(thunk.thunk_va)
+        );
+        let saved = ctx.kernel.capture_snapshot().unwrap();
+        let mut archive = Vec::new();
+        Plan::new(&saved).unwrap().write(&mut archive).unwrap();
+        pocket_kernel::KernelSnapshot::read_archive(&mut archive.as_slice())
+            .unwrap()
+            .restore(ctx.kernel)
+            .unwrap();
+        assert_eq!(k.timed_send.pending.len(), 1);
+        assert_eq!(k.timed_send.pending[0].recipient, 1);
+        assert_eq!(
+            k.timed_send.pending[0].operation,
+            pocket_kernel::timed_send::Operation::EnableWindow
+        );
+        assert_eq!(k.window_threads.get(&0x111), Some(&1));
+        assert_eq!(k.window_procs.get(&0x111), Some(&0x6100));
+        assert!(super::locally_enabled(&k, 0x111));
+        k.current_thread = 1;
+        let mut receiver = entry();
+        receiver.thunk_va += 32;
+        receiver.binding = ImportBinding::Name("PeekMessageW".into());
+        for (i, value) in [0x1800, 0, 0, 0, 1].into_iter().enumerate() {
+            if i < 4 {
+                cpu.write_arg(i as u8, value).unwrap();
+            } else {
+                let sp = cpu.read_reg(ArmReg::Sp).unwrap();
+                cpu.write_mem(sp + (i as u32 - 4) * 4, &value.to_le_bytes())
+                    .unwrap();
+            }
+        }
+        k.posted_messages.push_back((0x111, 0x8001, 0, 0));
+        let mut messages = Vec::new();
+        drive_with(&mut cpu, &mut k, &mut d, receiver, 1024, |pc, cpu, k, _| {
+            assert_eq!(pc, 0x6100, "unexpected jump after {messages:?}");
+            assert_eq!(k.current_thread, 1);
+            messages.push(cpu.read_arg(1).unwrap());
+            0
+        });
+        assert_eq!(
+            messages,
+            [0x1f, 0xa],
+            "pending={:?} callbacks={:?}",
+            k.timed_send.pending,
+            k.timed_send.callbacks
+        );
+        k.current_thread = 0;
+        cpu.write_arg(0, 0x111).unwrap();
+        cpu.write_arg(1, 0).unwrap();
+        assert_eq!(
+            drive_with(&mut cpu, &mut k, &mut d, thunk, 256, |_, _, _, _| panic!(
+                "Sender must not execute the receiver's procedure"
+            )),
+            0
+        );
+        assert!(!super::locally_enabled(&k, 0x111));
+        assert!(k.timed_send.pending.is_empty());
+        assert!(k.timed_send.callbacks.is_empty());
+    }
+
     #[test]
     fn modal_owner_without_a_procedure_never_enters_another_windows_dispatcher() {
         let (mut cpu, mut k, mut d) = framework_setup();

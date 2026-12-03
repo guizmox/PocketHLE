@@ -400,6 +400,8 @@ fn make_item(ctx: &mut CallCtx<'_>, flags: u32, id: u32, p: u32) -> Result<MenuI
         } else {
             Vec::new()
         },
+        data: if flags & 0x100 != 0 { p } else { 0 },
+        bitmap: if flags & 4 != 0 { p } else { 0 },
         ..Default::default()
     })
 }
@@ -428,8 +430,16 @@ pub(super) fn insert(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     );
     let at = if n == u32::MAX {
         ctx.kernel.menu_items.get(&h).map(|v| (h, v.len()))
+    } else if f & 0x400 != 0 {
+        // Insertion addresses the gaps between items, including the end of
+        // an empty menu. Lookup/removal still require an existing item.
+        ctx.kernel
+            .menu_items
+            .get(&h)
+            .filter(|v| n as usize <= v.len())
+            .map(|_| (h, n as usize))
     } else {
-        find(ctx.kernel, h, n, f & 0x400 != 0, 0)
+        find(ctx.kernel, h, n, false, 0)
     };
     let Some((h, i)) = at else {
         return ret(0);
@@ -467,21 +477,9 @@ pub(super) fn remove(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     ret(1)
 }
 pub(crate) fn destroy_owned(k: &mut KernelState, handle: u32) -> bool {
-    let existed = k.menus.contains_key(&handle);
-    let mut todo = vec![handle];
-    let mut seen = std::collections::HashSet::new();
-    while let Some(h) = todo.pop() {
-        if !seen.insert(h) {
-            continue;
-        }
-        if let Some(items) = k.menu_items.remove(&h) {
-            todo.extend(items.into_iter().map(|i| i.submenu).filter(|h| *h != 0));
-        }
-        k.menus.remove(&h);
-    }
-    k.window_menus.retain(|_, v| !seen.contains(v));
-    existed
+    k.destroy_owned_menu(handle)
 }
+
 pub(super) fn destroy(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
     ret(u32::from(destroy_owned(ctx.kernel, handle)))
@@ -498,6 +496,48 @@ pub(super) fn set_menu(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
     }
     ctx.kernel.window_menus.insert(h, m);
     ret(1)
+}
+
+pub(super) fn radio(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let (menu, first, last, check, flags) = (
+        ctx.arg_u32(0)?,
+        ctx.arg_u32(1)?,
+        ctx.arg_u32(2)?,
+        ctx.arg_u32(3)?,
+        ctx.arg_u32(4)?,
+    );
+    if flags & !0x400 != 0 || first > last || check < first || check > last {
+        return ret(0);
+    }
+    let by_position = flags & 0x400 != 0;
+    let Some((menu, selected)) = find(ctx.kernel, menu, check, by_position, 0) else {
+        return ret(0);
+    };
+    let items = ctx.kernel.menu_items.get_mut(&menu).unwrap();
+    if by_position && last as usize >= items.len() {
+        return ret(0);
+    }
+    let states = ctx.kernel.menus.entry(menu).or_default();
+    for (index, item) in items.iter_mut().enumerate() {
+        let value = if by_position { index as u32 } else { item.id };
+        if (first..=last).contains(&value) {
+            let state = states.entry(item.id).or_default();
+            *state = (*state & !8) | if index == selected { 8 } else { 0 };
+            if index == selected {
+                item.kind |= 0x200;
+            }
+        }
+    }
+    changed(ctx.kernel, menu);
+    ret(1)
+}
+
+fn changed(k: &mut KernelState, menu: u32) {
+    k.gdi
+        .shell_menus
+        .measurements
+        .retain(|(h, _), _| *h != menu);
+    k.framebuffer.mark_dirty();
 }
 
 #[cfg(test)]

@@ -1,6 +1,20 @@
 //! DirectShow playback through statically linked FFmpeg. Guest memory is
 //! accessed only by the emulator thread; decoder workers own host buffers.
 use crate::{CallCtx, WinCeDispatcher};
+#[path = "directshow_audio.rs"]
+mod audio;
+pub(crate) use audio::validate as validate_media_balance;
+pub use audio::{
+    capture_snapshot_media_balance, restore_snapshot_media_balance, MediaBalanceSnapshot,
+};
+#[path = "directshow_enumeration.rs"]
+mod enumeration;
+#[path = "directshow_events.rs"]
+mod events;
+pub(crate) use events::validate as validate_media_events;
+pub use events::{
+    capture_snapshot_media_events, restore_snapshot_media_events, MediaEventSnapshot,
+};
 #[path = "directshow_extended.rs"]
 mod extended;
 use extended::{extended, present, render_video};
@@ -16,14 +30,22 @@ use std::{
 pub(crate) const CLASS: [u8; 16] = [
     0xb3, 0xeb, 0x36, 0xe4, 0x4f, 0x52, 0xce, 0x11, 0x9f, 0x53, 0, 0x20, 0xaf, 0x0b, 0xa7, 0x70,
 ];
+/// Both graph managers execute interface calls on their guest caller. Decoder
+/// workers own host buffers, independently of COM's optional manager thread.
+pub(crate) fn is_class(class: &[u8]) -> bool {
+    class == CLASS || (class.len() == 16 && class[0] == 0xb8 && class[1..] == CLASS[1..])
+}
 const UNKNOWN: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
 const TAIL: [u8; 12] = [
     0xd4, 0x0a, 0xce, 0x11, 0xb0, 0x3a, 0, 0x20, 0xaf, 0x0b, 0xa7, 0x70,
 ];
-const KINDS: [(&str, u32, usize); 11] = [
+const KINDS: [(&str, u32, usize); 14] = [
     ("graph", 0x56a868a9, 18),
+    ("enum", 0x56a86893, 7),
+    ("decoder", 0x56a86895, 15),
     ("control", 0x56a868b1, 16),
     ("event", 0x56a868b6, 13),
+    ("sink", 0x56a868a2, 4),
     ("eventex", 0x56a868c0, 16),
     ("filter", 0x56a86899, 15),
     ("window", 0x56a868b4, 46),
@@ -51,7 +73,7 @@ fn kind(iid: &[u8]) -> Option<&'static str> {
     let id = u32::from_le_bytes(iid[..4].try_into().ok()?);
     KINDS
         .iter()
-        .find(|(k, n, _)| *k != "seeking" && *n == id)
+        .find(|(k, n, _)| !matches!(*k, "seeking" | "enum" | "decoder") && *n == id)
         .map(|(k, _, _)| *k)
 }
 // Only the static FFmpeg worker constructs packets in production builds.
@@ -110,6 +132,8 @@ struct Movie {
     notify_param: u32,
     notify_flags: u32,
     volume: i32,
+    balance: i32,
+    events: std::collections::VecDeque<[u32; 3]>,
 }
 impl Movie {
     fn new() -> Self {
@@ -158,6 +182,8 @@ impl Movie {
             notify_param: 0,
             notify_flags: 0,
             volume: 0,
+            balance: 0,
+            events: Default::default(),
         }
     }
 }
@@ -190,7 +216,11 @@ fn allocate(ctx: &mut CallCtx<'_>, root: u32, k: &str) -> Result<Option<(u32, u3
         return Ok(None);
     }
     let table = ctx.kernel.heap.alloc(slots as u32 * 4).unwrap_or(0);
-    let object = ctx.kernel.heap.alloc(12).unwrap_or(0);
+    let object = ctx
+        .kernel
+        .heap
+        .alloc(if k == "enum" { 20 } else { 12 })
+        .unwrap_or(0);
     if table == 0 || object == 0 {
         if table != 0 {
             ctx.kernel.heap.free(table);
@@ -200,15 +230,23 @@ fn allocate(ctx: &mut CallCtx<'_>, root: u32, k: &str) -> Result<Option<(u32, u3
         }
         return Ok(None);
     }
-    for (i, v) in addresses.iter().enumerate() {
-        ctx.cpu.write_mem(table + i as u32 * 4, &v.to_le_bytes())?;
+    let initialized = (|| -> Result<(), KernelError> {
+        for (i, v) in addresses.iter().enumerate() {
+            ctx.cpu.write_mem(table + i as u32 * 4, &v.to_le_bytes())?;
+        }
+        ctx.cpu.write_mem(object, &table.to_le_bytes())?;
+        ctx.cpu.write_mem(object + 4, &1u32.to_le_bytes())?;
+        ctx.cpu.write_mem(
+            object + 8,
+            &(if root == 0 { object } else { root }).to_le_bytes(),
+        )?;
+        Ok(())
+    })();
+    if let Err(error) = initialized {
+        ctx.kernel.heap.free(object);
+        ctx.kernel.heap.free(table);
+        return Err(error);
     }
-    ctx.cpu.write_mem(object, &table.to_le_bytes())?;
-    ctx.cpu.write_mem(object + 4, &1u32.to_le_bytes())?;
-    ctx.cpu.write_mem(
-        object + 8,
-        &(if root == 0 { object } else { root }).to_le_bytes(),
-    )?;
     Ok(Some((object, table)))
 }
 pub(crate) fn create(
@@ -237,16 +275,25 @@ pub(crate) fn create(
         let object = if k == "graph" {
             root
         } else {
-            let Some(pair) = allocate(ctx, root, k)? else {
-                ctx.kernel.heap.free(root);
-                ctx.kernel.heap.free(table);
-                return Ok(DispatchOutcome::ReturnedR0(0x8007000e));
+            let pair = match allocate(ctx, root, k) {
+                Ok(Some(pair)) => pair,
+                Ok(None) => {
+                    movie.release_objects(&mut ctx.kernel.heap);
+                    return Ok(DispatchOutcome::ReturnedR0(0x8007000e));
+                }
+                Err(error) => {
+                    movie.release_objects(&mut ctx.kernel.heap);
+                    return Err(error);
+                }
             };
             movie.objects.insert(k.into(), pair);
             pair.0
         };
+        if let Err(error) = ctx.cpu.write_mem(out, &object.to_le_bytes()) {
+            movie.release_objects(&mut ctx.kernel.heap);
+            return Err(error.into());
+        }
         registry.lock().unwrap().insert(root, movie);
-        ctx.cpu.write_mem(out, &object.to_le_bytes())?;
         log::info!("DirectShow FilterGraph created at 0x{root:08x}");
         Ok(DispatchOutcome::ReturnedR0(0))
     })
@@ -372,6 +419,12 @@ fn decode(path: std::path::PathBuf, start: f64, stop: f64) -> Result<Decoded, St
     Ok((rx, info, cancel, worker))
 }
 impl Movie {
+    fn release_objects(&mut self, heap: &mut pocket_kernel::Heap) {
+        for (_, (object, table)) in self.objects.drain() {
+            heap.free(object);
+            heap.free(table);
+        }
+    }
     fn cancel_decode(&mut self) {
         if let Some(c) = self.cancel.take() {
             c.store(true, Ordering::Release);
@@ -474,6 +527,14 @@ fn auto_show(m: &mut Movie) {
 }
 
 fn update(ctx: &mut CallCtx<'_>, id: u32, m: &mut Movie) -> Result<(), KernelError> {
+    update_with_preroll(ctx, id, m, false)
+}
+fn update_with_preroll(
+    ctx: &mut CallCtx<'_>,
+    id: u32,
+    m: &mut Movie,
+    preroll: bool,
+) -> Result<(), KernelError> {
     if let Some(waits) = m.snapshot_waits.take() {
         let now = Instant::now();
         m.completion_waits = waits
@@ -484,7 +545,7 @@ fn update(ctx: &mut CallCtx<'_>, id: u32, m: &mut Movie) -> Result<(), KernelErr
     if std::mem::take(&mut m.snapshot_resume_clock) && m.playing {
         m.start = Some(Instant::now());
     }
-    let preview = id == SYSTEM_PLAYER && m.is_paused && m.frame.is_none() && !m.ended;
+    let preview = (id == SYSTEM_PLAYER || preroll) && m.is_paused && m.frame.is_none() && !m.ended;
     if !m.playing && !preview {
         return Ok(());
     }
@@ -558,11 +619,7 @@ fn update(ctx: &mut CallCtx<'_>, id: u32, m: &mut Movie) -> Result<(), KernelErr
     if m.start.is_some() && !m.audio_queued {
         if let Some(samples) = m.audio.take() {
             ctx.kernel.audio.start();
-            let gain = 10f64.powf(m.volume as f64 / 2000.0);
-            let samples: Vec<i16> = samples
-                .into_iter()
-                .map(|v| (v as f64 * gain).round() as i16)
-                .collect();
+            audio::apply(&ctx.kernel.audio, id, m);
             m.audio_end = ctx.kernel.audio.queue_mas_samples(
                 id,
                 GuestFormat {
@@ -852,7 +909,13 @@ fn method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         let Some(m) = movies.get_mut(&id) else {
             return Ok(DispatchOutcome::ReturnedR0(0x80004003));
         };
+        if matches!(k, "enum" | "decoder") && !m.objects.values().any(|pair| pair.0 == this) {
+            return Ok(DispatchOutcome::ReturnedR0(0x80004003));
+        }
         if slot == 0 {
+            if let Some(code) = enumeration::query(ctx, id, this, k)? {
+                return Ok(DispatchOutcome::ReturnedR0(code));
+            }
             let iid = ctx.arg_u32(1)?;
             let out = ctx.arg_u32(2)?;
             if out == 0
@@ -872,9 +935,17 @@ fn method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             let Some(k) = kind(&bytes) else {
                 return Ok(DispatchOutcome::ReturnedR0(0x80004002));
             };
+            // The native player uses QI to select its audio/video setup path.
+            // A loaded audio-only stream must not advertise a video renderer.
+            if matches!(k, "video" | "window") && m.path.is_some() && m.info.width == 0 {
+                return Ok(DispatchOutcome::ReturnedR0(0x80004002));
+            }
             let pair = if let Some(p) = m.objects.get(k) {
                 *p
             } else {
+                if m.objects.len() >= enumeration::MAX_OBJECTS {
+                    return Ok(DispatchOutcome::ReturnedR0(0x8007000e));
+                }
                 let Some(pair) = allocate(ctx, id, k)? else {
                     return Ok(DispatchOutcome::ReturnedR0(0x8007000e));
                 };
@@ -894,16 +965,35 @@ fn method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                 refs.saturating_sub(1)
             };
             ctx.cpu.write_mem(id + 4, &refs.to_le_bytes())?;
-            if refs == 0 {
-                ctx.kernel.audio.stop_mas_stream(id);
-                let m = movies.remove(&id).unwrap();
-                for (_, (object, table)) in &m.objects {
-                    ctx.kernel.heap.free(*object);
-                    ctx.kernel.heap.free(*table);
+            let result = if k == "enum" {
+                let own = ctx.cpu.read_u32_le(this + 4)?;
+                let own = if slot == 1 {
+                    own.saturating_add(1)
+                } else {
+                    own.saturating_sub(1)
+                };
+                ctx.cpu.write_mem(this + 4, &own.to_le_bytes())?;
+                if own == 0 {
+                    if let Some((object, table)) = m.objects.remove(&enumeration::enum_key(this)) {
+                        ctx.kernel.heap.free(object);
+                        ctx.kernel.heap.free(table);
+                    }
                 }
+                own
+            } else {
+                refs
+            };
+            if refs == 0 {
+                ctx.kernel.audio.detach_mas_stream(id);
+                let mut m = movies.remove(&id).unwrap();
+                m.release_objects(&mut ctx.kernel.heap);
             }
-            return Ok(DispatchOutcome::ReturnedR0(refs));
+            return Ok(DispatchOutcome::ReturnedR0(result));
         }
+        if let Some(code) = enumeration::method(ctx, id, m, this, k, slot)? {
+            return Ok(DispatchOutcome::ReturnedR0(code));
+        }
+        let k = if k == "decoder" { "filter" } else { k };
         // IMediaEventEx inherits all IMediaEvent slots. Keep its own vtable and
         // IID for QueryInterface, but share the graph's event queue and state.
         let k = if k == "eventex" { "event" } else { k };
@@ -1001,6 +1091,47 @@ fn method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                 m.pending = None;
                 ctx.kernel.audio.stop_mas_stream(id);
             }
+            ("control", 15) => {
+                // StopWhenReady prerolls the same decoder, then retains its first
+                // image without advancing the clock or submitting sound. Yield
+                // through the existing guest call until the bounded worker is ready.
+                if m.path.is_none() {
+                    return Ok(DispatchOutcome::ReturnedR0(0x80040227));
+                }
+                let thread = ctx.kernel.current_thread;
+                if !m.is_paused {
+                    m.paused = elapsed(m);
+                    m.start = None;
+                    m.playing = false;
+                    m.is_paused = true;
+                    ctx.kernel.audio.pause_mas_stream(id, true);
+                }
+                if m.receiver.is_none() && !m.ended && m.frame.is_none() {
+                    let code = restart(ctx.kernel, id, m, m.position(), m.stop)?;
+                    if code != 0 {
+                        return Ok(DispatchOutcome::ReturnedR0(code));
+                    }
+                }
+                update_with_preroll(ctx, id, m, true)?;
+                if m.frame.is_none() && !m.ended {
+                    let started = *m
+                        .completion_waits
+                        .entry(thread)
+                        .or_insert_with(Instant::now);
+                    if started.elapsed() < Duration::from_secs(30) {
+                        return Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va));
+                    }
+                    result = 0x80004004;
+                } else if m.completion_code == 3 && m.completed {
+                    result = 0x80004005;
+                }
+                m.completion_waits.remove(&thread);
+                m.is_paused = false;
+                m.playing = false;
+                m.start = None;
+                m.cancel_decode();
+                ctx.kernel.audio.stop_mas_stream(id);
+            }
             ("control", 10) | ("filter", 7) => {
                 let p = ctx.arg_u32(2)?;
                 if p != 0 {
@@ -1017,8 +1148,22 @@ fn method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                     )?;
                 }
             }
+            ("sink", 3) => result = events::notify(ctx, m)?,
             ("event", 8) => {
+                let outputs = [ctx.arg_u32(1)?, ctx.arg_u32(2)?, ctx.arg_u32(3)?];
+                if outputs.iter().any(|&p| {
+                    p == 0
+                        || ctx
+                            .cpu
+                            .check_guest_access(p, 4, pocket_cpu::Prot::WRITE)
+                            .is_err()
+                }) {
+                    return Ok(DispatchOutcome::ReturnedR0(0x80004003));
+                }
                 update(ctx, id, m)?;
+                if events::receive(ctx, m)? {
+                    return Ok(DispatchOutcome::ReturnedR0(0));
+                }
                 if m.frame_ready_pending {
                     for (p, v) in [
                         (ctx.arg_u32(1)?, 0x49u32),
@@ -1110,11 +1255,7 @@ fn method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                     ctx.cpu.write_mem(p, &m.notify_flags.to_le_bytes())?;
                 }
             }
-            ("audio", 7) => m.volume = (ctx.arg_u32(1)? as i32).clamp(-10000, 0),
-            ("audio", 8) => {
-                let p = ctx.arg_u32(1)?;
-                ctx.cpu.write_mem(p, &m.volume.to_le_bytes())?;
-            }
+            ("audio", 7..=10) => result = audio::control(ctx, id, m, slot)?,
             ("seeking", _) | ("position", _) | ("video", _) | ("window", _) => {
                 result = extended(ctx, id, m, k, slot)?;
             }
@@ -1380,6 +1521,54 @@ mod tests {
         })
     }
 
+    #[test]
+    fn stop_when_ready_prerolls_without_running_clock_or_audio_and_retains_the_picture() {
+        let _gate = TEST_GRAPH_GATE.lock().unwrap_or_else(|e| e.into_inner());
+        reset();
+        let mut cpu = StubCpu::new();
+        cpu.map_region(0x1000, 0x1000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        cpu.write_mem(0x1008, &1u32.to_le_bytes()).unwrap();
+        let mut k = crate::gx::tests::fresh_kernel();
+        let mut movie = Movie::new();
+        movie.path = Some("preroll-fixture".into());
+        movie.info.width = 2;
+        movie.info.height = 2;
+        movie.pending = Some(vec![0x55; 8]);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        movie.receiver = Some(receiver);
+        MOVIES.with(|r| r.lock().unwrap().insert(1, movie));
+        // A normal guest Pause keeps its previous behavior; only the explicit
+        // StopWhenReady request is allowed to consume a preroll picture here.
+        call(&mut cpu, &mut k, "ds_control_8", [0x1000, 0, 0]);
+        let t = thunk("Sleep");
+        service(&mut CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut k,
+            thunk: &t,
+        })
+        .unwrap();
+        MOVIES.with(|r| assert!(r.lock().unwrap()[&1].frame.is_none()));
+        assert!(matches!(
+            call(&mut cpu, &mut k, "ds_control_15", [0x1000, 0, 0]),
+            DispatchOutcome::ReturnedR0(0)
+        ));
+        MOVIES.with(|r| {
+            let r = r.lock().unwrap();
+            let m = &r[&1];
+            assert_eq!(m.frame.as_deref(), Some([0x55; 8].as_slice()));
+            assert!(!m.playing && !m.is_paused && m.start.is_none());
+            assert!(!m.audio_queued);
+            assert!(m.receiver.is_none() && m.completion_waits.is_empty());
+        });
+        assert!(sender.send(Packet::End).is_err());
+        assert!(matches!(
+            call(&mut cpu, &mut k, "ds_control_10", [0x1000, 0, 0x1100]),
+            DispatchOutcome::ReturnedR0(0)
+        ));
+        assert_eq!(cpu.read_u32_le(0x1100).unwrap(), 0);
+        reset();
+    }
     #[test]
     fn directshow_graph_identity_interfaces_and_reference_lifetime() {
         MOVIES.with(|registry| {
@@ -1755,29 +1944,29 @@ mod lifetime_tests {
             let mut iid = [0u8; 16];
             iid[..4].copy_from_slice(&0x56a868a9u32.to_le_bytes());
             iid[4..].copy_from_slice(&TAIL);
-            let t = pocket_kernel::Thunk {
-                thunk_va: 0x70000000,
-                iat_va: 0,
-                dll: "ole32.dll".into(),
-                binding: pocket_pe::ImportBinding::Name("CoCreateInstance".into()),
-                friendly_name: Some("CoCreateInstance".into()),
-            };
-            for _ in 0..100 {
+            cpu.write_mem(0x1500, &iid).unwrap();
+            for index in 0..100 {
+                let mut class = CLASS;
+                if index % 2 == 1 {
+                    class[0] = 0xb8;
+                }
+                cpu.write_mem(0x1400, &class).unwrap();
                 assert_eq!(
-                    create(
-                        &mut CallCtx {
-                            cpu: &mut cpu,
-                            kernel: &mut k,
-                            thunk: &t
-                        },
-                        &iid,
-                        0x1100
-                    )
-                    .unwrap(),
+                    crate::bluetooth::tests::call(
+                        &mut cpu,
+                        &mut k,
+                        &mut d,
+                        "ole32.dll",
+                        "CoCreateInstance",
+                        &[0x1400, 0, 1, 0x1500, 0x1100]
+                    ),
                     DispatchOutcome::ReturnedR0(0)
                 );
                 let root = cpu.read_u32_le(0x1100).unwrap();
-                for (name, id, _) in KINDS {
+                for (name, id, _) in KINDS
+                    .into_iter()
+                    .filter(|(k, _, _)| !matches!(*k, "enum" | "decoder"))
+                {
                     let mut requested = iid;
                     requested[..4].copy_from_slice(&id.to_le_bytes());
                     if name == "seeking" {

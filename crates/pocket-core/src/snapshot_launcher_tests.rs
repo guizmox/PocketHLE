@@ -19,6 +19,8 @@ fn fixture(initial_value: u32) -> Emulator {
         source_path: "checkpoint-fixture".into(),
         machine: pe::machine::ARM,
         subsystem: pe::subsystem::WINDOWS_CE_GUI,
+        subsystem_version: (4, 0),
+        ce_entry_thumb: None,
         image_base: 0x10000,
         stack_reserve: 0x10000,
         size_of_image: 0x2000,
@@ -84,10 +86,37 @@ fn suspend(parent: &mut Emulator, child: &mut Emulator, directory: &std::path::P
         .as_mut()
         .unwrap()
         .state
-        .attach_handle_context(state.child_handle_context(handle).unwrap());
+        .attach_handle_context(state.child_handle_context(handle).unwrap())
+        .unwrap();
     child.process.as_mut().unwrap().state.module_path = r"\SD Card\child.exe".into();
     table.process_id()
 }
+fn clipboard_api(emulator: &mut Emulator, name: &str, args: &[u32]) -> u32 {
+    use pocket_kernel::Dispatcher;
+    for (index, &value) in args.iter().enumerate() {
+        emulator.cpu.write_arg(index as u8, value).unwrap();
+    }
+    let thunk = pocket_kernel::Thunk {
+        thunk_va: 0x70000000,
+        iat_va: 0x20000,
+        dll: "coredll.dll".into(),
+        binding: pocket_pe::ImportBinding::Name(name.into()),
+        friendly_name: Some(name.into()),
+    };
+    let pocket_kernel::DispatchOutcome::ReturnedR0(value) = emulator
+        .dispatcher
+        .dispatch(
+            emulator.cpu.as_mut(),
+            &thunk,
+            &mut emulator.process.as_mut().unwrap().state,
+        )
+        .unwrap()
+    else {
+        panic!("clipboard API did not return");
+    };
+    value
+}
+
 #[test]
 fn cold_restore_waits_for_the_saved_child_before_executing_any_parent_instruction() {
     let directory = tempfile::tempdir().unwrap();
@@ -97,6 +126,27 @@ fn cold_restore_waits_for_the_saved_child_before_executing_any_parent_instructio
     let mut parent = fixture(3);
     let mut child = fixture(3);
     let child_pid = suspend(&mut parent, &mut child, directory.path());
+    let packet = [1, 0, 0xff, 42, 0, 12];
+    assert_eq!(
+        parent
+            .process
+            .as_ref()
+            .unwrap()
+            .state
+            .object_handles
+            .with_clipboard(|clipboard, _| clipboard.register("Pocket packet").unwrap())
+            .unwrap(),
+        0xc000
+    );
+    let supplied = clipboard_api(&mut parent, "LocalAlloc", &[0, packet.len() as u32]);
+    parent.cpu.write_mem(supplied, &packet).unwrap();
+    clipboard_api(&mut parent, "OpenClipboard", &[0]);
+    clipboard_api(&mut parent, "EmptyClipboard", &[]);
+    clipboard_api(&mut parent, "SetClipboardData", &[0xc000, supplied]);
+    clipboard_api(&mut parent, "CloseClipboard", &[]);
+    clipboard_api(&mut child, "OpenClipboard", &[0]);
+    let reader_cache = clipboard_api(&mut child, "GetClipboardData", &[0xc000]);
+    assert_eq!(child.cpu.read_mem(reader_cache, 6).unwrap(), packet);
     parent.cpu.write_reg(ArmReg::R0, 40).unwrap();
     child.cpu.write_reg(ArmReg::R0, 80).unwrap();
     let at = crate::checkpoint_domain::CheckpointTime::now();
@@ -160,6 +210,25 @@ fn cold_restore_waits_for_the_saved_child_before_executing_any_parent_instructio
             .vfs
             .mount_read_only(r"\SD Card\", path);
         let restored = remote.restore_process(&mut child, child_saved).unwrap();
+        assert_eq!(
+            child
+                .process
+                .as_ref()
+                .unwrap()
+                .state
+                .object_handles
+                .with_clipboard(|clipboard, _| clipboard.register("POCKET PACKET").unwrap())
+                .unwrap(),
+            0xc000
+        );
+        assert_eq!(
+            clipboard_api(&mut child, "GetClipboardData", &[0xc000]),
+            reader_cache
+        );
+        assert_eq!(child.cpu.read_mem(reader_cache, 6).unwrap(), packet);
+        assert_eq!(clipboard_api(&mut child, "CloseClipboard", &[]), 1);
+        // These explicit test API calls used R0; restore the saved ARM fixture input.
+        child.cpu.write_reg(ArmReg::R0, 80).unwrap();
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
         child
             .run_restored(restored, &mut |_: &mut KernelState| FrameAction::Continue)
@@ -195,6 +264,23 @@ fn cold_restore_waits_for_the_saved_child_before_executing_any_parent_instructio
                 assert!(std::time::Instant::now() < until);
                 std::thread::yield_now();
             }
+            process
+                .state
+                .object_handles
+                .with_clipboard(|clipboard, pid| {
+                    clipboard.open(pid, 0, 0).unwrap();
+                    assert_eq!(
+                        clipboard
+                            .get(pid, 0, 0xc000)
+                            .unwrap()
+                            .unwrap()
+                            .bytes
+                            .as_ref(),
+                        [1, 0, 0xff, 42, 0, 12]
+                    );
+                    clipboard.close(pid, 0).unwrap();
+                })
+                .unwrap();
             process.state.suspended_process_launch = None;
         }
     }

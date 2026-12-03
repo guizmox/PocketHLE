@@ -19,6 +19,7 @@ audio-cpal = ["pocket-kernel/audio-cpal", "dep:cpal"]
 video-static = []
 
 [dependencies]
+getrandom = "0.3"
 des = "0.9"
 crc32fast = "1"
 rsa = { version = "0.9", default-features = false }
@@ -39,6 +40,7 @@ pocket-kernel = { path = "../pocket-kernel", default-features = false }
 pocket-pe = { path = "../pocket-pe" }
 
 [dev-dependencies]
+pocket-snapshot = { path = "../pocket-snapshot" }
 tempfile = "3"
 
 [build-dependencies]

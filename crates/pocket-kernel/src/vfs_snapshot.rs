@@ -292,7 +292,10 @@ impl Vfs {
                 VfsObjectInner::Bluetooth(v) => {
                     bluetooth_handles.insert(handle, v.clone());
                 }
-                VfsObjectInner::File(_) | VfsObjectInner::Ram(_) => {}
+                VfsObjectInner::Console(_)
+                | VfsObjectInner::Null(_)
+                | VfsObjectInner::File(_)
+                | VfsObjectInner::Ram(_) => {}
             }
         }
         let mut decoder_aliases = HashMap::<_, Vec<_>>::new();
@@ -1050,6 +1053,7 @@ impl Vfs {
                 return Err("could not attach shared VFS object".into());
             }
         }
+        self.restore_console_checkpoint(&identities)?;
         if let Some(registry) = &self.snapshot_restore_domain {
             let mut registry = registry.lock().map_err(|_| "VFS restore domain poisoned")?;
             for (handle, identity) in identities {

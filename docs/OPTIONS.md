@@ -247,3 +247,13 @@ Import assistants configure the same settings listed here; they are not a
 second set of options. A diagnostic dialog offers details, copy and return to
 library, plus Continue when the current session can still run. See
 [session diagnostics](FRONTENDS.md#session-diagnostics) for error classification.
+
+## Windows CE entries — Desktop and Android
+
+**Windows CE profile** selects CE 4, 5 or 6 explicitly. It determines system
+version and API-set ABI; export names come from the imported image. Changing it
+can invalidate a snapshot captured with the previous profile. Screen, rotation,
+input and presentation settings reuse the existing per-entry controls.
+
+The [Windows CE guide](WINDOWS-CE.md) owns import requirements, storage isolation,
+Add/Replace Data destinations and launch-executable selection.

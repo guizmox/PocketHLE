@@ -14,6 +14,7 @@ pub(super) fn register(d: &mut WinCeDispatcher) {
         ("connect", connect),
         ("accept", accept),
         ("send", send),
+        ("sendto", send),
         ("recv", recv),
         ("closesocket", close),
         ("shutdown", shutdown),

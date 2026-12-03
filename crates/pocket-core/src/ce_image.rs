@@ -1,0 +1,572 @@
+//! Read-only CE system metadata and a private writable device, shared by hosts.
+use anyhow::{Context, Result};
+use pocket_kernel::{ce_hive::Hive, KernelState};
+use std::{
+    collections::HashMap,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+pub struct WindowsCeImage {
+    pub filesystem: PathBuf,
+    pub(crate) windows: PathBuf,
+    pub version: (u32, u32, u32),
+    pub ordinals: std::sync::Arc<HashMap<String, HashMap<u16, String>>>,
+    hives: Vec<Hive>,
+    fonts: Vec<(PathBuf, Vec<pocket_kernel::text::InstalledFont>, usize)>,
+}
+pub(super) fn read(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(64 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() <= 64 * 1024 * 1024,
+        "CE metadata file exceeds 64 MiB: {}",
+        path.display()
+    );
+    Ok(bytes)
+}
+/// Resolve existing ancestors before creating a directory. In particular a
+/// missing leaf below a Windows junction must not bypass the image boundary.
+fn resolve_pending_path(path: &Path) -> Result<PathBuf> {
+    let mut ancestor = std::path::absolute(path)?;
+    let mut missing = Vec::new();
+    loop {
+        match ancestor.canonicalize() {
+            Ok(mut resolved) => {
+                for component in missing.into_iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // A dangling link is still an existing path, not a directory
+                // which this launcher may replace or descend through.
+                anyhow::ensure!(
+                    ancestor.symlink_metadata().is_err(),
+                    "Cannot resolve {}",
+                    ancestor.display()
+                );
+                missing.push(
+                    ancestor
+                        .file_name()
+                        .context("path has no existing ancestor")?
+                        .to_os_string(),
+                );
+                anyhow::ensure!(ancestor.pop(), "path has no existing ancestor");
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("resolving {}", ancestor.display()))
+            }
+        }
+    }
+}
+
+fn path_contains(parent: &Path, child: &Path) -> bool {
+    #[cfg(windows)]
+    fn key(path: &Path) -> String {
+        let text = path.to_string_lossy().replace('/', "\\");
+        let text = if let Some(unc) = text.strip_prefix("\\\\?\\UNC\\") {
+            format!("\\\\{unc}")
+        } else {
+            text.strip_prefix("\\\\?\\").unwrap_or(&text).to_owned()
+        };
+        text.trim_end_matches('\\').to_lowercase()
+    }
+    #[cfg(windows)]
+    {
+        let parent = key(parent);
+        let child = key(child);
+        child == parent || child.starts_with(&format!("{parent}\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        child.starts_with(parent)
+    }
+}
+
+fn prepare_device_directory(image: Option<&Path>, data: &Path) -> Result<PathBuf> {
+    let data = resolve_pending_path(data)?;
+    let filesystem = resolve_pending_path(&data.join("fs"))?;
+    let directories: Vec<_> = ["Windows", "Temp", "My Documents", "Program Files"]
+        .into_iter()
+        .map(|name| resolve_pending_path(&filesystem.join(name)))
+        .collect::<Result<_>>()?;
+    let registry = resolve_pending_path(&data.join("registry.json"))?;
+    anyhow::ensure!(
+        path_contains(&data, &filesystem) && path_contains(&data, &registry),
+        "CE device data escapes its selected folder"
+    );
+    for directory in &directories {
+        anyhow::ensure!(
+            path_contains(&filesystem, directory),
+            "CE writable directory escapes the device filesystem"
+        );
+    }
+    if let Some(image) = image {
+        let image = image.canonicalize()?;
+        for path in [&data, &filesystem, &registry]
+            .into_iter()
+            .chain(directories.iter())
+        {
+            anyhow::ensure!(
+                !path_contains(&image, path),
+                "CE writable data must be outside the original image: {}",
+                path.display()
+            );
+        }
+        anyhow::ensure!(
+            !path_contains(&filesystem, &image),
+            "CE writable filesystem must not contain the original image"
+        );
+    }
+    // Validate the complete layout first. No rejected configuration should
+    // leave newly created directories in the supplied CE image.
+    std::fs::create_dir_all(&data)?;
+    for directory in directories {
+        std::fs::create_dir_all(directory)?;
+    }
+    Ok(data)
+}
+
+impl WindowsCeImage {
+    pub fn load(filesystem: &Path, version: (u32, u32, u32)) -> Result<Self> {
+        anyhow::ensure!(
+            (4..=6).contains(&version.0),
+            "Choose a Windows CE 4, 5 or 6 profile"
+        );
+        let filesystem = filesystem.canonicalize()?;
+        let mut windows = std::fs::read_dir(&filesystem)?
+            .collect::<std::io::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|entry| entry.file_name().eq_ignore_ascii_case("Windows"));
+        let windows_dir = windows.next().context("Image has no Windows directory")?;
+        anyhow::ensure!(
+            windows.next().is_none(),
+            "Image has ambiguous Windows directories"
+        );
+        let windows = windows_dir.path();
+        anyhow::ensure!(
+            pocket_cab::plain_path_below(&filesystem, &windows, true),
+            "CE Windows directory cannot be a link"
+        );
+        let mut entries = std::fs::read_dir(&windows)?.collect::<std::io::Result<Vec<_>>>()?;
+        // Stable file order gives the registry its documented boot/default/user precedence.
+        entries.sort_by_key(|e| e.file_name().to_ascii_lowercase());
+        let mut ordinals = HashMap::new();
+        let mut hives = Vec::new();
+        let mut fonts = Vec::new();
+        let mut font_bytes = 0usize;
+        for entry in entries {
+            anyhow::ensure!(
+                pocket_cab::plain_path_below(
+                    &filesystem,
+                    &entry.path(),
+                    entry.file_type()?.is_dir()
+                ),
+                "CE system files cannot be links"
+            );
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let path = entry.path();
+            if [
+                "coredll.dll",
+                "commctrl.dll",
+                "aygshell.dll",
+                "commdlg.dll",
+                "toolhelp.dll",
+                "gx.dll",
+                "ddraw.dll",
+                "ole32.dll",
+                "oleaut32.dll",
+            ]
+            .contains(&name.as_str())
+            {
+                ordinals.insert(name, pocket_pe::export_ordinals(&read(&path)?)?);
+            } else if ["boot.hv", "default.hv", "user.hv"].contains(&name.as_str()) {
+                hives.push(
+                    pocket_kernel::ce_hive::parse(&read(&path)?).map_err(anyhow::Error::msg)?,
+                );
+            } else if name.ends_with(".ttf") {
+                anyhow::ensure!(fonts.len() < 128, "Too many system fonts");
+                let bytes = read(&path)?;
+                anyhow::ensure!(bytes.len() <= 8 * 1024 * 1024, "CE font exceeds 8 MiB");
+                let faces = pocket_kernel::text::parse_resources(bytes.clone())
+                    .with_context(|| format!("Invalid CE font: {}", path.display()))?;
+                let outlines = bytes
+                    .len()
+                    .checked_mul(faces.len())
+                    .context("CE font size overflow")?;
+                font_bytes = font_bytes
+                    .checked_add(outlines)
+                    .context("CE font size overflow")?;
+                anyhow::ensure!(font_bytes <= 32 * 1024 * 1024, "CE fonts exceed 32 MiB");
+                // FontArc faces are shared by child processes, with per-process GDI ownership.
+                fonts.push((PathBuf::from(format!("/windows/{name}")), faces, outlines));
+            }
+        }
+        anyhow::ensure!(
+            ordinals.contains_key("coredll.dll"),
+            "Image has no coredll.dll metadata"
+        );
+        Ok(Self {
+            filesystem,
+            windows,
+            version,
+            ordinals: std::sync::Arc::new(ordinals),
+            hives,
+            fonts,
+        })
+    }
+    pub fn configure_process(&self, state: &mut KernelState) -> Result<()> {
+        state.ce_version = Some(self.version);
+        state
+            .object_handles
+            .services
+            .configure_api_set_abi(if self.version.0 >= 6 {
+                pocket_kernel::ce_services::ApiSetAbi::Ce6
+            } else {
+                pocket_kernel::ce_services::ApiSetAbi::Ce5
+            })
+            .map_err(|e| anyhow::anyhow!("Cannot configure CE ABI: {e}"))?;
+        state.set_classic_windows(true);
+        state.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
+        state.device_settings.enabled = true;
+        for (path, fonts, bytes) in &self.fonts {
+            state.gdi.install_fonts(path.clone(), fonts.clone(), *bytes);
+        }
+        Ok(())
+    }
+    /// Root-only initialization. Children inherit the already-live registry/VFS.
+    pub fn configure_device(&self, state: &mut KernelState, data: &Path) -> Result<()> {
+        let data = prepare_device_directory(Some(&self.filesystem), data)?;
+        let registry_path = data.join("registry.json");
+        if !registry_path.exists() {
+            let baseline = state.registry.isolated_copy();
+            let mut staged = baseline.isolated_copy();
+            for hive in &self.hives {
+                for key in &hive.keys {
+                    anyhow::ensure!(staged.create_key(key), "Registry allocation failed");
+                }
+                for (key, name, value) in &hive.values {
+                    anyhow::ensure!(
+                        staged.set_value(key, name, value.clone()),
+                        "Registry allocation failed"
+                    );
+                }
+            }
+            anyhow::ensure!(
+                state.registry.commit_isolated(&baseline, &staged),
+                "Registry publication failed"
+            );
+        }
+        state.registry.configure_persistence(&registry_path)?;
+        self.complete_application_defaults(&mut state.registry)?;
+        state.registry.flush()?;
+        state.vfs.mount_read_only_filesystem("\\", &self.filesystem);
+        state.vfs.mount_filesystem("\\", data.join("fs"));
+        state.system_sounds.startup_pending = true;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn state() -> KernelState {
+        let mut cpu = pocket_cpu::stub::StubCpu::new();
+        let loaded = pocket_pe::LoadedImage {
+            source_path: "control-fixture.exe".into(),
+            machine: pocket_pe::machine::ARM,
+            ce_entry_thumb: None,
+            subsystem: pocket_pe::subsystem::WINDOWS_CE_GUI,
+            subsystem_version: (4, 0),
+            image_base: 0x10000,
+            size_of_image: 0x2000,
+            stack_reserve: 0x4000,
+            entry_point: 0x1000,
+            sections: vec![pocket_pe::LoadedSection {
+                name: ".text".into(),
+                virtual_address: 0x1000,
+                virtual_size: 0x1000,
+                characteristics: 0x60000020,
+                data: 0xe12fff1eu32.to_le_bytes().to_vec(),
+            }],
+            imports: Vec::new(),
+            exports: Default::default(),
+            resources: Vec::new(),
+            managed_runtime: None,
+        };
+        let dispatcher = pocket_winceapi::WinCeDispatcher::new();
+        let process = pocket_kernel::Process::map_into(
+            loaded,
+            &mut cpu,
+            &pocket_winceapi::resolve_ordinal,
+            &dispatcher,
+        )
+        .unwrap();
+        process.state
+    }
+
+    #[test]
+    fn navigation_title_covers_the_desktop_and_releases_its_layer_when_hidden() {
+        use crate::ce_desktop::{Desktop, ProcessFrame};
+        let mut root = state();
+        root.set_classic_windows(true);
+        let hwnd = 0xdead0001;
+        let (w, h) = (root.framebuffer.width as i32, root.framebuffer.height as i32);
+        root.window_rects.insert(hwnd, (0, 0, w, h));
+        root.window_styles.insert(hwnd, (0x10000000, 0));
+        root.window_visibility.insert(hwnd, true);
+        root.shell_registration.desktop = Some(hwnd);
+        root.framebuffer.fill(0x001f);
+        let root_frame = ProcessFrame::capture(&mut root).unwrap();
+        let desktop_pixel = root_frame.rgba[..4].to_vec();
+        let mut child = state();
+        child.set_classic_windows(true);
+        child.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
+        let top = pocket_kernel::shell_menu::HEIGHT;
+        child.window_rects.insert(hwnd, (0, top, w, h - top));
+        child.window_styles.insert(hwnd, (0x12800000, 0));
+        child.window_visibility.insert(hwnd, true);
+        child.window_titles.insert(hwnd, "Document".into());
+        child.active_window = hwnd;
+        child.framebuffer.fill(0x07e0);
+        child.composite_controls();
+        let guest_pixels = child.framebuffer.resident_cpu().unwrap().pixels.clone();
+        let child_frame = ProcessFrame::capture(&mut child).unwrap();
+        let title_pixel = child_frame.rgba[..4].to_vec();
+        assert_ne!(title_pixel, desktop_pixel);
+        assert_ne!(title_pixel, [0, 255, 0, 255], "title strip contains the game background");
+        assert_eq!(child.framebuffer.resident_cpu().unwrap().pixels, guest_pixels);
+        let mut desktop = Desktop::default();
+        desktop.publish(1, root_frame).unwrap();
+        desktop.publish(2, child_frame).unwrap();
+        desktop.activate(2);
+        assert_eq!(&desktop.compose().unwrap().unwrap().rgba[..4], title_pixel);
+        assert_eq!(desktop.queue(pocket_kernel::InputEvent::PointerDown { x: 10, y: 10 }, 2), 2);
+        child.gdi.shell_menus.taskbar_visibility = pocket_kernel::shell_menu::TaskbarVisibility::Hidden;
+        desktop.publish(2, ProcessFrame::capture(&mut child).unwrap()).unwrap();
+        assert_eq!(&desktop.compose().unwrap().unwrap().rgba[..4], desktop_pixel);
+        desktop.remove(2, 1);
+        assert_eq!(&desktop.compose().unwrap().unwrap().rgba[..4], desktop_pixel);
+    }
+
+    #[test]
+    fn checkpoint_rejects_mismatched_ce_api_set_abi_before_serialization() {
+        let mut kernel = state();
+        kernel.ce_version = Some((6, 0, 0));
+        assert!(matches!(kernel.capture_snapshot(),Err(error) if error.contains("API-set ABI")));
+        kernel
+            .object_handles
+            .services
+            .configure_api_set_abi(pocket_kernel::ce_services::ApiSetAbi::Ce6)
+            .unwrap();
+        assert!(kernel.capture_snapshot().is_ok());
+    }
+
+    #[test]
+    fn private_devices_share_only_with_their_own_children() {
+        use pocket_kernel::{registry::RegistryValue, vfs::Access};
+        let source = tempfile::tempdir().unwrap();
+        std::fs::create_dir(source.path().join("Windows")).unwrap();
+        std::fs::write(source.path().join("Windows/source.dat"), b"original").unwrap();
+        let image = WindowsCeImage {
+            filesystem: source.path().canonicalize().unwrap(),
+            windows: source.path().canonicalize().unwrap(),
+            version: (6, 0, 0),
+            ordinals: Default::default(),
+            hives: vec![Hive {
+                keys: vec!["HKCU\\Private".into()],
+                values: vec![(
+                    "HKCU\\Private".into(),
+                    "value".into(),
+                    RegistryValue::Dword(1),
+                )],
+            }],
+            fonts: vec![],
+        };
+        let devices = tempfile::tempdir().unwrap();
+        let first_data = devices.path().join("first/saves");
+        let second_data = devices.path().join("second/saves");
+        let mut first = state();
+        let mut second = state();
+        image.configure_device(&mut first, &first_data).unwrap();
+        image.configure_device(&mut second, &second_data).unwrap();
+        let handle = first
+            .vfs
+            .open("\\Windows\\source.dat", Access::Write, false)
+            .unwrap();
+        assert_eq!(first.vfs.write(handle, b"modified"), Some(8));
+        assert!(first.vfs.close(handle));
+        assert!(first
+            .registry
+            .set_value("HKCU\\Private", "value", RegistryValue::Dword(42)));
+        first.registry.flush().unwrap();
+        assert_eq!(
+            second.registry.value("HKCU\\Private", "value"),
+            Some(RegistryValue::Dword(1))
+        );
+        assert_eq!(
+            second
+                .vfs
+                .read_file_bytes("\\Windows\\source.dat", 32)
+                .unwrap(),
+            b"original"
+        );
+        assert_eq!(
+            std::fs::read(source.path().join("Windows/source.dat")).unwrap(),
+            b"original"
+        );
+        assert!(!second_data.join("fs/Windows/source.dat").exists());
+        let mut child = pocket_kernel::vfs::Vfs::new();
+        child.inherit_namespace(&first.vfs.namespace_snapshot());
+        assert_eq!(
+            child.read_file_bytes("\\Windows\\source.dat", 32).unwrap(),
+            b"modified"
+        );
+        assert!(child.delete_file("\\Windows\\source.dat"));
+        assert!(first
+            .vfs
+            .read_file_bytes("\\Windows\\source.dat", 32)
+            .is_err());
+        assert_eq!(
+            second
+                .vfs
+                .read_file_bytes("\\Windows\\source.dat", 32)
+                .unwrap(),
+            b"original"
+        );
+        assert!(first
+            .vfs
+            .open("\\..\\second\\saves\\registry.json", Access::Read, false)
+            .is_none());
+        let mut reopened = state();
+        image.configure_device(&mut reopened, &first_data).unwrap();
+        assert_eq!(
+            reopened.registry.value("HKCU\\Private", "value"),
+            Some(RegistryValue::Dword(42))
+        );
+        assert!(reopened
+            .vfs
+            .read_file_bytes("\\Windows\\source.dat", 32)
+            .is_err());
+    }
+
+    #[test]
+    fn rejected_device_paths_do_not_create_directories_in_the_image() {
+        let image = tempfile::tempdir().unwrap();
+        let data = image.path().join("new/device");
+        assert!(prepare_device_directory(Some(image.path()), &data).is_err());
+        assert!(!image.path().join("new").exists());
+
+        let container = tempfile::tempdir().unwrap();
+        let filesystem = container.path().join("fs");
+        std::fs::create_dir(&filesystem).unwrap();
+        assert!(prepare_device_directory(Some(&filesystem), container.path()).is_err());
+        assert!(!filesystem.join("Windows").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_device_path_below_a_junction_is_checked_before_creation() {
+        let image = tempfile::tempdir().unwrap();
+        let links = tempfile::tempdir().unwrap();
+        let junction = links.path().join("image-link");
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "New-Item -ItemType Junction -Path $env:POCKETHLE_TEST_LINK -Target $env:POCKETHLE_TEST_TARGET -ErrorAction Stop | Out-Null"])
+            .env("POCKETHLE_TEST_LINK", &junction).env("POCKETHLE_TEST_TARGET", image.path())
+            .output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let rejected = prepare_device_directory(Some(image.path()), &junction.join("new/device"));
+        std::fs::remove_dir(&junction).unwrap();
+        assert!(rejected.is_err());
+        assert!(!image.path().join("new").exists());
+        assert!(path_contains(image.path(), &image.path().to_path_buf()));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn linked_device_overlay_is_rejected_before_creating_image_directories() {
+        let image = tempfile::tempdir().unwrap();
+        let device = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(image.path(), device.path().join("fs")).unwrap();
+        assert!(prepare_device_directory(Some(image.path()), device.path()).is_err());
+        assert!(!image.path().join("Windows").exists());
+        assert!(!device.path().join("registry.json").exists());
+    }
+    #[test]
+    fn application_defaults_are_private_case_insensitive_and_never_resurrect_user_deletions() {
+        use pocket_kernel::registry::{Registry, RegistryValue};
+        let root = tempfile::tempdir().unwrap();
+        let windows = root.path().join("Windows");
+        std::fs::create_dir(&windows).unwrap();
+        std::fs::write(windows.join("PWORD.EXE"), []).unwrap();
+        std::fs::write(windows.join("MSHTML.DLL"), []).unwrap();
+        let image = WindowsCeImage {
+            filesystem: root.path().to_owned(),
+            windows,
+            version: (6, 0, 0),
+            ordinals: Default::default(),
+            hives: vec![],
+            fonts: vec![],
+        };
+        let key = r"HKLM\Software\Microsoft\Pocket Word\Directories";
+        let mut a = Registry::new();
+        let b = Registry::new();
+        a.set_value(key, "Templates", RegistryValue::Sz(r"\My Documents".into()));
+        assert!(image.complete_application_defaults(&mut a).unwrap());
+        assert_eq!(
+            a.value(key, "Templates"),
+            Some(RegistryValue::Sz(r"\My Documents".into()))
+        );
+        assert!(b.value(key, "Templates").is_none());
+        assert!(a.delete_value(key, "Templates"));
+        assert!(!image.complete_application_defaults(&mut a).unwrap());
+        assert!(a.value(key, "Templates").is_none());
+        // A separate fresh device is independently seeded.
+        let mut c = Registry::new();
+        image.complete_application_defaults(&mut c).unwrap();
+        assert_eq!(
+            c.value(key, "Templates"),
+            Some(RegistryValue::Sz(r"\Windows".into()))
+        );
+        assert!(c
+            .value(
+                r"HKCR\CLSID\{25336920-03F9-11CF-8FD0-00AA00686F13}\InprocServer32",
+                "default"
+            )
+            .is_some());
+        let extension = r"HKCR\.pwd";
+        let command = r"HKCR\PocketHLE.WordPad\shell\open\command";
+        assert_eq!(c.value(extension, "default"), Some(RegistryValue::Sz("PocketHLE.WordPad".into())));
+        assert_eq!(c.value(command, "default"), Some(RegistryValue::Sz(r#""\Windows\pword.exe" "%1""#.into())));
+        assert!(b.value(extension, "default").is_none());
+        c.delete_value(extension, "default");
+        c.delete_value(command, "default");
+        assert!(!image.complete_application_defaults(&mut c).unwrap());
+        assert!(c.value(extension, "default").is_none());
+        assert!(c.value(command, "default").is_none());
+        let mut custom = Registry::new();
+        custom.set_value(extension, "", RegistryValue::Sz("User.Editor".into()));
+        image.complete_application_defaults(&mut custom).unwrap();
+        assert_eq!(custom.value(extension, ""), Some(RegistryValue::Sz("User.Editor".into())));
+        assert!(custom.value(command, "default").is_none());
+        // Upgrading an existing private device adds the new defaults once.
+        a.delete_value(r"HKLM\Software\PocketHLE\ImageDefaults", "WordPadAssociation");
+        a.delete_value(extension, "default");
+        assert!(image.complete_application_defaults(&mut a).unwrap());
+        assert!(a.value(extension, "default").is_some());
+        std::fs::remove_file(image.windows.join("PWORD.EXE")).unwrap();
+        let mut absent = Registry::new();
+        image.complete_application_defaults(&mut absent).unwrap();
+        assert!(absent.value(extension, "default").is_none());
+    }
+}

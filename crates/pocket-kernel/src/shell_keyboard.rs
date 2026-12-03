@@ -8,6 +8,9 @@ pub struct ShellKeyboard {
     pub visible: bool,
     /// WinCE SIP request, independent of the Gizmondo shell protocol.
     pub sip: bool,
+    /// Original CE6 Explorer reserves a panel rectangle above its taskbar.
+    #[serde(skip)]
+    pub default_sip_rect: Option<[i32; 4]>,
     pub pointer_captured: bool,
     /// Touch highlight, independent of the controller selection.
     pub pressed_key: Option<usize>,
@@ -27,6 +30,7 @@ impl Default for ShellKeyboard {
         Self {
             visible: false,
             sip: false,
+            default_sip_rect: None,
             pointer_captured: false,
             pressed_key: None,
             rotation: 0,
@@ -97,6 +101,24 @@ impl ShellKeyboard {
     pub fn panel_height(h: i32) -> i32 {
         (h / 2).clamp(1, 128)
     }
+    pub fn display_bounds(&self, w: i32, h: i32) -> (i32, i32, i32, i32) {
+        if !self.sip {
+            let height = Self::panel_height(h);
+            return (0, h - height, w, height);
+        }
+        let (_, _, dw, dh) = self.display_point(0, 0, w, h);
+        let [left, top, right, mut bottom] = crate::classic_sip::rect(self, dw, dh);
+        if self.default_sip_rect.is_none() {
+            bottom = dh;
+        }
+        let (left, top, right, bottom) = match self.rotation % 4 {
+            1 => (top, h - right, bottom, h - left),
+            2 => (w - right, h - bottom, w - left, h - top),
+            3 => (w - bottom, left, w - top, right),
+            _ => (left, top, right, bottom),
+        };
+        (left, top, (right - left).max(0), (bottom - top).max(0))
+    }
     pub fn display_point(&self, x: i32, y: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
         match self.rotation % 4 {
             1 => (h - 1 - y, x, h, w),
@@ -117,8 +139,12 @@ impl ShellKeyboard {
         let (_, _, dw, dh) = self.display_point(0, 0, w as i32, h as i32);
         let mut bitmap = crate::gdi::Bitmap::new(dw as u32, dh as u32);
         self.render_panel(&mut Surface::Bitmap(&mut bitmap));
-        for y in crate::classic_sip::top(dw, dh)..dh {
-            for x in 0..dw {
+        let [left, top, right, mut bottom] = crate::classic_sip::rect(self, dw, dh);
+        if self.default_sip_rect.is_none() {
+            bottom = dh;
+        }
+        for y in top..bottom {
+            for x in left..right {
                 let (gx, gy) = match self.rotation % 4 {
                     1 => (y, h as i32 - 1 - x),
                     2 => (w as i32 - 1 - x, h as i32 - 1 - y),

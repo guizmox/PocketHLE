@@ -9,7 +9,9 @@ use clap::{Parser, Subcommand};
 use pocket_core::Emulator;
 
 mod archive;
+mod live_input;
 mod managed;
+mod session;
 mod xvfb;
 
 #[derive(Parser, Debug)]
@@ -54,6 +56,9 @@ enum Command {
         /// `<documents>/PocketHLE-Reborn`.
         #[arg(long)]
         library: Option<PathBuf>,
+        /// Explicit image profile when importing a Windows CE filesystem.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(4..=6))]
+        ce_version: Option<u32>,
     },
     /// Render a deterministic test pattern through the framebuffer
     /// and GDI subsystems and write the result as a PPM. This proves
@@ -73,6 +78,8 @@ enum Command {
     /// `--cpu stub` is available for trace-only analysis.
     Run {
         path: PathBuf,
+        #[command(flatten)]
+        ce: CeOptions,
         /// Use the Generic OpenGL ES (2.0, Common) profile.
         #[arg(long = "gles2", visible_alias = "adreno200")]
         adreno200: bool,
@@ -218,7 +225,24 @@ enum Command {
     },
 }
 
-#[derive(Clone, Debug, clap::ValueEnum)]
+/// Advanced CLI image launch; library imports supply these paths automatically in GUIs.
+#[derive(clap::Args, Debug)]
+struct CeOptions {
+    /// Extracted ARM Windows CE filesystem (not a ROM image).
+    #[arg(long, requires_all = ["ce_data", "ce_version"])]
+    ce_root: Option<PathBuf>,
+    /// Private writable device directory; never shared with another image.
+    #[arg(long, requires = "ce_root")]
+    ce_data: Option<PathBuf>,
+    /// Explicit device ABI/version: 4, 5 or 6.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(4..=6), requires = "ce_root")]
+    ce_version: Option<u32>,
+    /// Command line passed to the CE application.
+    #[arg(long, requires = "ce_root")]
+    app_args: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
 enum CpuBackend {
     Stub,
     #[cfg(feature = "unicorn")]
@@ -236,6 +260,18 @@ const DEFAULT_CPU_BACKEND: &str = "unicorn";
 #[cfg(not(feature = "unicorn"))]
 const DEFAULT_CPU_BACKEND: &str = "stub";
 
+/// The CLI's opt-in read-only trace applies to ordinary and CE desktop launches.
+fn install_register_traces(emu: &mut Emulator) -> Result<()> {
+    if let Ok(addresses) = std::env::var("POCKETHLE_TRACE_VAS") {
+        for address in addresses.split(',').filter(|s| !s.trim().is_empty()) {
+            let va = u32::from_str_radix(address.trim().trim_start_matches("0x"), 16)
+                .with_context(|| format!("invalid POCKETHLE_TRACE_VAS address {address:?}"))?;
+            emu.add_register_trace(va, "cli")?;
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let level = match cli.verbose {
@@ -250,10 +286,15 @@ fn main() -> Result<()> {
         Command::PeInfo { path } => cmd_pe_info(&path),
         Command::UnpackCab { cab, out_dir } => cmd_unpack_cab(&cab, &out_dir),
         Command::InspectCab { cab, out_dir } => cmd_inspect_cab(&cab, out_dir.as_deref()),
-        Command::Import { path, library } => cmd_import(&path, library),
+        Command::Import {
+            path,
+            library,
+            ce_version,
+        } => cmd_import(&path, library, ce_version),
         Command::RenderDemo { out } => cmd_render_demo(&out),
         Command::Run {
             path,
+            ce,
             adreno200,
             cpu,
             halt_on_unimplemented,
@@ -280,6 +321,7 @@ fn main() -> Result<()> {
             managed_duration,
         } => cmd_run(
             &path,
+            &ce,
             cpu,
             adreno200,
             halt_on_unimplemented,
@@ -426,20 +468,58 @@ fn cmd_inspect_cab(cab: &std::path::Path, out_dir: Option<&std::path::Path>) -> 
 }
 
 /// Add a game to the launcher library used by the GUI frontends.
-fn cmd_import(path: &std::path::Path, library: Option<PathBuf>) -> Result<()> {
+fn cmd_import(
+    path: &std::path::Path,
+    library: Option<PathBuf>,
+    ce_version: Option<u32>,
+) -> Result<()> {
     let root = library.unwrap_or_else(pocket_library::default_library_root);
     let mut lib = pocket_library::Library::open(&root)
         .with_context(|| format!("opening library at {}", root.display()))?;
-    let entry = lib
-        .import_any(path)
+    let mut pending = lib
+        .prepare_import(path)
         .with_context(|| format!("importing {}", path.display()))?;
-    println!(
-        "Imported \"{}\" as id {} into {}",
-        entry.display_name,
-        entry.id,
-        root.display()
+    let profiles = pending.ce_profile_choices();
+    anyhow::ensure!(
+        ce_version.is_none() || !profiles.is_empty(),
+        "--ce-version applies only to a Windows CE filesystem"
     );
-    println!("  executable: {}", entry.executable.display());
+    for (id, _) in profiles {
+        let profile =
+            match ce_version.context("Windows CE import requires --ce-version 4, 5 or 6")? {
+                4 => pocket_library::windows_ce::Profile::Ce4,
+                5 => pocket_library::windows_ce::Profile::Ce5,
+                6 => pocket_library::windows_ce::Profile::Ce6,
+                _ => anyhow::bail!("Invalid CE version"),
+            };
+        anyhow::ensure!(
+            pending.choose_ce_profile(&id, profile),
+            "Cannot select CE profile"
+        );
+    }
+    anyhow::ensure!(
+        pending.cabinet_choices().is_empty(),
+        "This installer contains multiple CABs; select one in the graphical importer"
+    );
+    for (id, _) in pending.platform_choices() {
+        pending.choose_platform(&id, pocket_library::GamePlatform::PocketPc);
+    }
+    while let Some(choice) = pending.executable_choices().first() {
+        let id = choice.id.clone();
+        anyhow::ensure!(
+            pending.choose_executable(&id, 0),
+            "No launchable executable"
+        );
+    }
+    for entry in lib.apply_prepared_import(pending, true)? {
+        println!(
+            "Imported \"{}\" as id {} into {}",
+            entry.display_name,
+            entry.id,
+            root.display()
+        );
+        println!("  executable: {}", entry.executable.display());
+    }
     Ok(())
 }
 
@@ -556,6 +636,7 @@ fn resolve_message_budget(
 #[allow(clippy::too_many_arguments)]
 fn cmd_run(
     path: &std::path::Path,
+    ce: &CeOptions,
     backend: CpuBackend,
     adreno200: bool,
     halt_on_unimplemented: bool,
@@ -598,6 +679,28 @@ fn cmd_run(
         emu.set_trace_sink(Box::new(std::io::BufWriter::new(f)));
         println!("Tracing API calls to {} (JSON lines)", p.display());
     }
+
+    let ce_image = ce
+        .ce_root
+        .as_ref()
+        .map(|root| {
+            anyhow::ensure!(
+                rom_dir.is_none() && module_path.is_none(),
+                "CE images use their own filesystem and module path; --rom-dir/--module-path cannot override it"
+            );
+            let version = (ce.ce_version.context("Choose --ce-version")?, 0, 0);
+            let image = std::sync::Arc::new(pocket_core::ce_image::WindowsCeImage::load(
+                root, version,
+            )?);
+            let executable = path.canonicalize()?;
+            anyhow::ensure!(
+                pocket_core::cab::plain_path_below(&image.filesystem, &executable, false),
+                "CE executable must be inside the selected filesystem"
+            );
+            emu.set_windows_ce_image(image.clone())?;
+            Ok::<_, anyhow::Error>(image)
+        })
+        .transpose()?;
 
     // Resolve `path` into the actual PE to load. For `.cab` / `.zip`
     // archives this auto-extracts into a temp dir held alive by
@@ -653,7 +756,10 @@ fn cmd_run(
     ) {
         anyhow::bail!("Insufficient device RAM to load process");
     }
-    if let Some((w, h)) = screen.or(_launcher.native_screen) {
+    if let Some((w, h)) = screen
+        .or(_launcher.native_screen)
+        .or(ce_image.as_ref().map(|_| (640, 480)))
+    {
         emu.set_screen_size(w, h);
         println!("Emulated display set to {w}x{h}");
     }
@@ -662,96 +768,116 @@ fn cmd_run(
             .with_context(|| format!("opening audio capture {}", path.display()))?;
         println!("Recording guest audio to {}", path.display());
     }
-    if let Some(dir) = rom_dir {
-        emu.mount_dir(rom_prefix, dir);
-        println!(
-            "Mounted host directory {} at guest prefix {:?}",
-            dir.display(),
-            rom_prefix
-        );
-    } else if let Some(dir) = _launcher.mount_dir.as_deref() {
-        emu.mount_dir(rom_prefix, dir);
-        println!(
-            "Auto-mounted extracted dir {} at guest prefix {:?}",
-            dir.display(),
-            rom_prefix
-        );
-    }
-    for (prefix, dir) in &_launcher.extra_mounts {
-        emu.mount_dir(prefix, dir);
-        println!(
-            "Auto-mounted extracted dir {} at guest prefix {:?}",
-            dir.display(),
-            prefix
-        );
-    }
-    if let Some(save_prefix) = &_launcher.save_prefix {
-        let save_dir = pocket_library::save_data::save_dir_for(
-            &pocket_library::default_library_root(),
-            &archive::save_id(path),
-        );
-        emu.mount_save_dir(save_prefix, &save_dir);
-        println!(
-            "Persistent save data: {} -> {save_prefix:?}",
-            save_dir.display()
-        );
-    }
-    let effective_module_path = module_path.or(_launcher.guest_exe_path.as_deref());
-    let message_budget = resolve_message_budget(message_budget, path, effective_module_path);
-    println!("Synthetic message budget: {message_budget} (0 = unlimited)");
-    if let Some(path) = effective_module_path {
-        emu.set_module_path(path);
-        println!("GetModuleFileNameW will report {path:?}");
-        // Relative guest paths resolve against the executable's
-        // directory: Astraware titles enumerate `.\*.pdb` next to the
-        // binary, and a bare `\` default sends the search to the
-        // device root where nothing is mounted.
-        if let Some(cut) = path.rfind('\\') {
-            let dir = &path[..cut + 1];
-            emu.set_default_dir(dir);
-            println!("Relative guest paths resolve against {dir:?}");
+    let message_budget = if let Some(image) = &ce_image {
+        let data = ce.ce_data.as_deref().context("Choose --ce-data")?;
+        image.configure_device(
+            &mut emu.process_mut().context("CE process missing")?.state,
+            data,
+        )?;
+        let executable = path.canonicalize()?;
+        let relative = executable.strip_prefix(&image.filesystem)?;
+        let guest = format!("\\{}", relative.to_string_lossy().replace('/', "\\"));
+        emu.set_module_path(&guest);
+        let directory = guest
+            .rsplit_once('\\')
+            .map(|(d, _)| format!("{d}\\"))
+            .unwrap_or_else(|| "\\".into());
+        emu.set_default_dir(&directory);
+        emu.set_startup_command_line(ce.app_args.as_deref().unwrap_or(""))?;
+        message_budget.unwrap_or(0)
+    } else {
+        if let Some(dir) = rom_dir {
+            emu.mount_dir(rom_prefix, dir);
+            println!(
+                "Mounted host directory {} at guest prefix {:?}",
+                dir.display(),
+                rom_prefix
+            );
+        } else if let Some(dir) = _launcher.mount_dir.as_deref() {
+            emu.mount_dir(rom_prefix, dir);
+            println!(
+                "Auto-mounted extracted dir {} at guest prefix {:?}",
+                dir.display(),
+                rom_prefix
+            );
         }
-    }
-    // Replay the cabinet's `_setup.xml` registry section. A real
-    // Pocket PC installer writes these values before the game's first
-    // launch, and titles read them back to locate their own data —
-    // Astraware Bejeweled calls `ExitProcess(0x42)` when
-    // `HKLM\SOFTWARE\Apps\Astraware Bejeweled\SaveDir` is missing.
-    for entry in &_launcher.registry {
-        let value = if let Some(text) = entry.string.as_deref() {
-            pocket_core::kernel::registry::RegistryValue::Sz(text.to_string())
-        } else if let Some(number) = entry.dword {
-            pocket_core::kernel::registry::RegistryValue::Dword(number)
-        } else {
-            continue;
-        };
-        println!(
-            "Installed registry value {}\\{} from the cabinet's install script",
-            entry.key, entry.name
-        );
-        emu.set_registry_value(&entry.key, &entry.name, value);
-    }
-    let has_save_dir = _launcher
-        .registry
-        .iter()
-        .any(|entry| entry.name.eq_ignore_ascii_case("SaveDir"));
-    if !has_save_dir {
-        if let Some(install_dir) = _launcher
+        for (prefix, dir) in &_launcher.extra_mounts {
+            emu.mount_dir(prefix, dir);
+            println!(
+                "Auto-mounted extracted dir {} at guest prefix {:?}",
+                dir.display(),
+                prefix
+            );
+        }
+        if let Some(save_prefix) = &_launcher.save_prefix {
+            let save_dir = pocket_library::save_data::save_dir_for(
+                &pocket_library::default_library_root(),
+                &archive::save_id(path),
+            );
+            emu.mount_save_dir(save_prefix, &save_dir);
+            println!(
+                "Persistent save data: {} -> {save_prefix:?}",
+                save_dir.display()
+            );
+        }
+        let effective_module_path = module_path.or(_launcher.guest_exe_path.as_deref());
+        let message_budget = resolve_message_budget(message_budget, path, effective_module_path);
+        println!("Synthetic message budget: {message_budget} (0 = unlimited)");
+        if let Some(path) = effective_module_path {
+            emu.set_module_path(path);
+            println!("GetModuleFileNameW will report {path:?}");
+            // Relative guest paths resolve against the executable's
+            // directory: Astraware titles enumerate `.\*.pdb` next to the
+            // binary, and a bare `\` default sends the search to the
+            // device root where nothing is mounted.
+            if let Some(cut) = path.rfind('\\') {
+                let dir = &path[..cut + 1];
+                emu.set_default_dir(dir);
+                println!("Relative guest paths resolve against {dir:?}");
+            }
+        }
+        // Replay the cabinet's `_setup.xml` registry section. A real
+        // Pocket PC installer writes these values before the game's first
+        // launch, and titles read them back to locate their own data —
+        // Astraware Bejeweled calls `ExitProcess(0x42)` when
+        // `HKLM\SOFTWARE\Apps\Astraware Bejeweled\SaveDir` is missing.
+        for entry in &_launcher.registry {
+            let value = if let Some(text) = entry.string.as_deref() {
+                pocket_core::kernel::registry::RegistryValue::Sz(text.to_string())
+            } else if let Some(number) = entry.dword {
+                pocket_core::kernel::registry::RegistryValue::Dword(number)
+            } else {
+                continue;
+            };
+            println!(
+                "Installed registry value {}\\{} from the cabinet's install script",
+                entry.key, entry.name
+            );
+            emu.set_registry_value(&entry.key, &entry.name, value);
+        }
+        let has_save_dir = _launcher
             .registry
             .iter()
-            .find(|entry| entry.name.eq_ignore_ascii_case("InstallDir"))
-            .and_then(|entry| entry.string.clone())
-        {
-            println!(
+            .any(|entry| entry.name.eq_ignore_ascii_case("SaveDir"));
+        if !has_save_dir {
+            if let Some(install_dir) = _launcher
+                .registry
+                .iter()
+                .find(|entry| entry.name.eq_ignore_ascii_case("InstallDir"))
+                .and_then(|entry| entry.string.clone())
+            {
+                println!(
                 "CAB has no SaveDir; using InstallDir {install_dir:?} for the app registry fallback"
             );
-            emu.set_registry_value(
-                r"HKLM\SOFTWARE\Apps\Astraware Cubis",
-                "SaveDir",
-                pocket_core::kernel::registry::RegistryValue::Sz(install_dir),
-            );
+                emu.set_registry_value(
+                    r"HKLM\SOFTWARE\Apps\Astraware Cubis",
+                    "SaveDir",
+                    pocket_core::kernel::registry::RegistryValue::Sz(install_dir),
+                );
+            }
         }
-    }
+        message_budget
+    };
     emu.set_synthetic_message_budget(message_budget);
     let (fb_w, fb_h) = emu
         .process()
@@ -860,14 +986,7 @@ fn cmd_run(
             .with_context(|| format!("applying --patch {spec:?}"))?;
         println!("Patched {} bytes at guest VA 0x{:08x}", bytes.len(), addr);
     }
-    // Opt-in observation only: leave the guest instructions and state intact.
-    if let Ok(addresses) = std::env::var("POCKETHLE_TRACE_VAS") {
-        for address in addresses.split(',').filter(|s| !s.trim().is_empty()) {
-            let va = u32::from_str_radix(address.trim().trim_start_matches("0x"), 16)
-                .with_context(|| format!("invalid POCKETHLE_TRACE_VAS address {address:?}"))?;
-            emu.add_register_trace(va, "cli")?;
-        }
-    }
+    install_register_traces(&mut emu)?;
     for spec in watches {
         let s = spec.trim_start_matches("0x");
         let va = u32::from_str_radix(s, 16)
@@ -877,16 +996,35 @@ fn cmd_run(
         println!("Installed watch breakpoint at guest VA 0x{:08x}", va);
     }
     println!(
-        "Registered API stubs: {}",
+        "Registered API handlers: {}",
         emu.dispatcher().registered_count()
     );
+
+    if let Some(image) = ce_image {
+        return session::run(
+            emu,
+            session::Config {
+                backend,
+                image,
+                screen: (fb_w, fb_h),
+                message_budget,
+                max_slices,
+                instructions_per_slice,
+                halt_on_unimplemented,
+                trace: trace_json.map(std::path::Path::to_path_buf),
+                display,
+                dump_dir: dump_frames_to.map(std::path::Path::to_path_buf),
+                dump_stride: dump_frame_stride,
+                max_frames,
+                scheduled,
+            },
+        );
+    }
 
     let mut hooks: Vec<Box<dyn pocket_core::kernel::FrameHook>> = Vec::new();
     if let Some(path) = std::env::var_os("POCKETHLE_INPUT_FILE") {
         hooks.push(Box::new(LiveInputHook {
-            path: PathBuf::from(path),
-            offset: 0,
-            last_poll: std::time::Instant::now(),
+            source: live_input::CommandFile::new(PathBuf::from(path)),
             scheduled: ScheduledInputHook::new(Vec::new()),
         }));
     }
@@ -1264,9 +1402,7 @@ fn scheduled_input_due(
 /// Optional, append-only host command file for interactive headless debugging.
 /// Commands are `key TOKEN`, `tap X,Y`, or `quit`, terminated by a newline.
 struct LiveInputHook {
-    path: PathBuf,
-    offset: usize,
-    last_poll: std::time::Instant,
+    source: live_input::CommandFile,
     scheduled: ScheduledInputHook,
 }
 impl pocket_core::kernel::FrameHook for LiveInputHook {
@@ -1275,157 +1411,135 @@ impl pocket_core::kernel::FrameHook for LiveInputHook {
         state: &mut pocket_core::kernel::KernelState,
     ) -> pocket_core::kernel::FrameAction {
         use pocket_core::kernel::{FrameAction, InputEvent};
-        if self.last_poll.elapsed() >= std::time::Duration::from_millis(50) {
-            self.last_poll = std::time::Instant::now();
-            // Keep diagnostics bounded and ignore incomplete appended lines.
-            if std::fs::metadata(&self.path).is_ok_and(|m| m.len() <= 65536) {
-                if let Ok(text) = std::fs::read_to_string(&self.path) {
-                    if text.len() < self.offset {
-                        self.offset = 0;
-                    }
-                    if let Some(tail) = text.get(self.offset..) {
-                        for line in tail.split_inclusive('\n') {
-                            if !line.ends_with('\n') {
-                                break;
-                            }
-                            self.offset += line.len();
-                            let line = line.trim();
-                            if line.is_empty() || line.starts_with('#') {
-                                continue;
-                            }
-                            if line == "quit" {
-                                return FrameAction::Stop;
-                            }
-                            if let Some((down, key)) = line
-                                .strip_prefix("keydown ")
-                                .map(|k| (true, k))
-                                .or_else(|| line.strip_prefix("keyup ").map(|k| (false, k)))
-                            {
-                                if let Ok(vk) = parse_virtual_key(key) {
-                                    if state.pending_input.len() < 256 {
-                                        state.pending_input.push_back(if down {
-                                            InputEvent::KeyDown { vk }
-                                        } else {
-                                            InputEvent::KeyUp { vk }
-                                        });
-                                    }
-                                }
-                                continue;
-                            }
-                            if line == "surfaces" {
-                                for (hwnd, dc) in &state.window_dcs {
-                                    if let Some(bitmap) = state
-                                        .gdi
-                                        .dc(*dc)
-                                        .and_then(|d| d.selected_bitmap)
-                                        .and_then(|b| state.gdi.bitmap(b))
-                                    {
-                                        log::info!("surface: hwnd=0x{hwnd:08x} dc=0x{dc:08x} dims={}x{} nonzero={} visible={:?} class={:?}",bitmap.width,bitmap.height, bitmap.pixels.chunks_exact(2).filter(|p|p[0]!=0 || p[1]!=0).count(),state.window_visibility.get(hwnd),state.window_classes.get(hwnd));
-                                    }
-                                }
-                                continue;
-                            }
-                            if let Some(hwnd) = line.strip_prefix("paint ").and_then(|s| {
-                                u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
-                            }) {
-                                if state.window_procs.contains_key(&hwnd)
-                                    && state.posted_messages.len() < 256
-                                {
-                                    state.posted_messages.push_back((hwnd, 0xf, 0, 0));
-                                }
-                                continue;
-                            }
-                            if let Some(path) = line.strip_prefix("snapshot ") {
-                                match state
-                                    .presentation_framebuffer()
-                                    .map_err(std::io::Error::other)
-                                    .and_then(|frame| {
-                                        std::fs::write(
-                                            path.trim(),
-                                            frame.snapshot_presentation_ppm(),
-                                        )
-                                    }) {
-                                    Ok(()) => {
-                                        log::info!("live framebuffer snapshot: {}", path.trim())
-                                    }
-                                    Err(error) => {
-                                        log::warn!("live framebuffer snapshot failed: {error}")
-                                    }
-                                }
-                                continue;
-                            }
-                            if line == "windows" {
-                                log::info!("window snapshot: active=0x{:08x} focus=0x{:08x} classes={:?} parents={:?} styles={:?} rects={:?} controls={:#?}",
-                                    state.active_window, state.controls.focus, state.window_classes,
-                                    state.window_parents, state.window_styles, state.window_rects, state.controls);
-                                continue;
-                            }
-                            if let Some(position) = line.strip_prefix("gps ") {
-                                let service = state.vfs.gps_service();
-                                let position = position.split_once(',').and_then(|(lat, lon)| {
-                                    Some((
-                                        lat.trim().parse::<f64>().ok()?,
-                                        lon.trim().parse::<f64>().ok()?,
-                                    ))
-                                });
-                                if let Some(position) = position.filter(|_| service.is_enabled()) {
-                                    match service.set_fixed_position(Some(position)) {
-                                        Ok(()) => log::info!(
-                                            "live GPS simulator position: {},{}",
-                                            position.0,
-                                            position.1
-                                        ),
-                                        Err(e) => {
-                                            log::warn!("invalid live GPS position: error {e}")
-                                        }
-                                    }
-                                } else {
-                                    log::warn!("live gps expects LAT,LON and an explicitly enabled GPS service");
-                                }
-                                continue;
-                            }
-                            let at = self
-                                .scheduled
-                                .pending
-                                .back()
-                                .map_or(self.scheduled.frames_seen + 1, |(at, _)| at + 20);
-                            let events = if let Some(key) = line.strip_prefix("key ") {
-                                parse_virtual_key(key.trim()).ok().map(|vk| {
-                                    vec![
-                                        (at, InputEvent::KeyDown { vk }),
-                                        (at + INPUT_HOLD_FRAMES, InputEvent::KeyUp { vk }),
-                                    ]
-                                })
-                            } else if let Some(tap) = line.strip_prefix("tap ") {
-                                tap.split_once(',')
-                                    .and_then(|(x, y)| {
-                                        Some((
-                                            x.trim().parse::<u16>().ok()?,
-                                            y.trim().parse::<u16>().ok()?,
-                                        ))
-                                    })
-                                    .map(|(x, y)| {
-                                        vec![
-                                            (at, InputEvent::PointerDown { x, y }),
-                                            (at + 1, InputEvent::PointerMove { x, y }),
-                                            (
-                                                at + INPUT_HOLD_FRAMES,
-                                                InputEvent::PointerUp { x, y },
-                                            ),
-                                        ]
-                                    })
-                            } else {
-                                None
-                            };
-                            if let Some(events) = events {
-                                log::info!("live input: {line}");
-                                self.scheduled.pending.extend(events);
-                            } else {
-                                log::warn!("invalid live input command: {line:?}");
-                            }
-                        }
+        let lines = match self.source.lines() {
+            Ok(lines) => lines,
+            Err(error) => {
+                log::warn!("diagnostic input unavailable: {error}");
+                Vec::new()
+            }
+        };
+        for line in lines {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line == "quit" {
+                return FrameAction::Stop;
+            }
+            if let Some((down, key)) = line
+                .strip_prefix("keydown ")
+                .map(|k| (true, k))
+                .or_else(|| line.strip_prefix("keyup ").map(|k| (false, k)))
+            {
+                if let Ok(vk) = parse_virtual_key(key) {
+                    if state.pending_input.len() < 256 {
+                        state.pending_input.push_back(if down {
+                            InputEvent::KeyDown { vk }
+                        } else {
+                            InputEvent::KeyUp { vk }
+                        });
                     }
                 }
+                continue;
+            }
+            if line == "surfaces" {
+                for (hwnd, dc) in &state.window_dcs {
+                    if let Some(bitmap) = state
+                        .gdi
+                        .dc(*dc)
+                        .and_then(|d| d.selected_bitmap)
+                        .and_then(|b| state.gdi.bitmap(b))
+                    {
+                        log::info!("surface: hwnd=0x{hwnd:08x} dc=0x{dc:08x} dims={}x{} nonzero={} visible={:?} class={:?}",bitmap.width,bitmap.height, bitmap.pixels.chunks_exact(2).filter(|p|p[0]!=0 || p[1]!=0).count(),state.window_visibility.get(hwnd),state.window_classes.get(hwnd));
+                    }
+                }
+                continue;
+            }
+            if let Some(hwnd) = line
+                .strip_prefix("paint ")
+                .and_then(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok())
+            {
+                if state.window_procs.contains_key(&hwnd) && state.posted_messages.len() < 256 {
+                    state.posted_messages.push_back((hwnd, 0xf, 0, 0));
+                }
+                continue;
+            }
+            if let Some(path) = line.strip_prefix("snapshot ") {
+                match state
+                    .presentation_framebuffer()
+                    .map_err(std::io::Error::other)
+                    .and_then(|frame| {
+                        std::fs::write(path.trim(), frame.snapshot_presentation_ppm())
+                    }) {
+                    Ok(()) => {
+                        log::info!("live framebuffer snapshot: {}", path.trim())
+                    }
+                    Err(error) => {
+                        log::warn!("live framebuffer snapshot failed: {error}")
+                    }
+                }
+                continue;
+            }
+            if line == "windows" {
+                log::info!("window snapshot: active=0x{:08x} focus=0x{:08x} classes={:?} parents={:?} styles={:?} rects={:?} controls={:#?}",
+                                    state.active_window, state.controls.focus, state.window_classes,
+                                    state.window_parents, state.window_styles, state.window_rects, state.controls);
+                continue;
+            }
+            if let Some(position) = line.strip_prefix("gps ") {
+                let service = state.vfs.gps_service();
+                let position = position.split_once(',').and_then(|(lat, lon)| {
+                    Some((
+                        lat.trim().parse::<f64>().ok()?,
+                        lon.trim().parse::<f64>().ok()?,
+                    ))
+                });
+                if let Some(position) = position.filter(|_| service.is_enabled()) {
+                    match service.set_fixed_position(Some(position)) {
+                        Ok(()) => {
+                            log::info!("live GPS simulator position: {},{}", position.0, position.1)
+                        }
+                        Err(e) => {
+                            log::warn!("invalid live GPS position: error {e}")
+                        }
+                    }
+                } else {
+                    log::warn!("live gps expects LAT,LON and an explicitly enabled GPS service");
+                }
+                continue;
+            }
+            let at = self
+                .scheduled
+                .pending
+                .back()
+                .map_or(self.scheduled.frames_seen + 1, |(at, _)| at + 20);
+            let events = if let Some(key) = line.strip_prefix("key ") {
+                parse_virtual_key(key.trim()).ok().map(|vk| {
+                    vec![
+                        (at, InputEvent::KeyDown { vk }),
+                        (at + INPUT_HOLD_FRAMES, InputEvent::KeyUp { vk }),
+                    ]
+                })
+            } else if let Some(tap) = line.strip_prefix("tap ") {
+                tap.split_once(',')
+                    .and_then(|(x, y)| {
+                        Some((x.trim().parse::<u16>().ok()?, y.trim().parse::<u16>().ok()?))
+                    })
+                    .map(|(x, y)| {
+                        vec![
+                            (at, InputEvent::PointerDown { x, y }),
+                            (at + 1, InputEvent::PointerMove { x, y }),
+                            (at + INPUT_HOLD_FRAMES, InputEvent::PointerUp { x, y }),
+                        ]
+                    })
+            } else {
+                None
+            };
+            if let Some(events) = events {
+                log::info!("live input: {line}");
+                self.scheduled.pending.extend(events);
+            } else {
+                log::warn!("invalid live input command: {line:?}");
             }
         }
         self.scheduled.on_frame(state)
@@ -1497,12 +1611,12 @@ impl ScheduledInputHook {
     }
 }
 
-impl pocket_core::kernel::FrameHook for ScheduledInputHook {
-    fn on_frame(
+impl ScheduledInputHook {
+    fn poll(
         &mut self,
-        state: &mut pocket_core::kernel::KernelState,
-    ) -> pocket_core::kernel::FrameAction {
-        let counter = state.framebuffer.frame_counter;
+        counter: u64,
+        output: &mut std::collections::VecDeque<pocket_core::kernel::InputEvent>,
+    ) {
         if counter != self.last_counter {
             self.last_counter = counter;
             self.frames_seen += 1;
@@ -1529,7 +1643,7 @@ impl pocket_core::kernel::FrameHook for ScheduledInputHook {
                 "delivering scheduled input {ev:?} at frame {}",
                 self.frames_seen
             );
-            state.pending_input.push_back(ev);
+            output.push_back(ev);
             if at > self.frames_seen {
                 // Released early because of a stall: hand over one
                 // event per stall window so menu keys don't all land
@@ -1537,6 +1651,14 @@ impl pocket_core::kernel::FrameHook for ScheduledInputHook {
                 break;
             }
         }
+    }
+}
+impl pocket_core::kernel::FrameHook for ScheduledInputHook {
+    fn on_frame(
+        &mut self,
+        state: &mut pocket_core::kernel::KernelState,
+    ) -> pocket_core::kernel::FrameAction {
+        self.poll(state.framebuffer.frame_counter, &mut state.pending_input);
         pocket_core::kernel::FrameAction::Continue
     }
 }
@@ -1658,108 +1780,4 @@ impl pocket_core::kernel::FrameHook for DumpFrameHook {
 }
 
 #[cfg(feature = "display")]
-mod display_window {
-    use std::time::{Duration, Instant};
-
-    use anyhow::{Context, Result};
-    use minifb::{Window, WindowOptions};
-    use pocket_core::kernel::{FrameAction, FrameHook, KernelState};
-
-    const DISPLAY_UPDATE_INTERVAL: Duration = Duration::from_millis(16);
-    const EVENT_POLL_INTERVAL_SLICES: u64 = 100_000;
-
-    pub struct DisplayHook {
-        window: Window,
-        buffer: Vec<u32>,
-        width: usize,
-        height: usize,
-        last_frame: u64,
-        last_emit_at: Option<Instant>,
-        ticks_since_poll: u64,
-    }
-
-    impl DisplayHook {
-        pub fn new(width: u32, height: u32) -> Result<Self> {
-            let w = width as usize;
-            let h = height as usize;
-            let window = Window::new(
-                "PocketHLE-Reborn",
-                w,
-                h,
-                WindowOptions {
-                    resize: true,
-                    scale: minifb::Scale::X2,
-                    ..WindowOptions::default()
-                },
-            )
-            .context("opening minifb window")?;
-            // No `set_target_fps`: minifb's FPS cap blocks every
-            // `update_with_buffer` call to ~16 ms, but `on_frame`
-            // is invoked *per emulator slice*. With the cap on,
-            // the entire run loop gets throttled to ~60 slices/s,
-            // which is several orders of magnitude below what a
-            // real PPC2003 game needs to reach its first WM_PAINT.
-            // Frame pacing comes from the guest's own GAPI flips.
-            Ok(Self {
-                window,
-                buffer: vec![0; w * h],
-                width: w,
-                height: h,
-                last_frame: 0,
-                last_emit_at: None,
-                ticks_since_poll: 0,
-            })
-        }
-    }
-
-    impl FrameHook for DisplayHook {
-        fn on_frame(&mut self, state: &mut KernelState) -> FrameAction {
-            if !self.window.is_open() {
-                return FrameAction::Stop;
-            }
-
-            let counter = state.framebuffer.frame_counter;
-            let dirty = counter != self.last_frame;
-            let due = self
-                .last_emit_at
-                .map(|t| t.elapsed() >= DISPLAY_UPDATE_INTERVAL)
-                .unwrap_or(true);
-
-            if dirty && due {
-                self.last_frame = counter;
-                self.last_emit_at = Some(Instant::now());
-                let frame = match state.presentation_framebuffer() {
-                    Ok(frame) => frame,
-                    Err(error) => {
-                        log::error!("window presentation failed: {error}");
-                        return pocket_core::kernel::FrameAction::Stop;
-                    }
-                };
-                for (src, px) in frame.pixels.chunks_exact(2).zip(self.buffer.iter_mut()) {
-                    *px = rgb565_to_minifb(u16::from_le_bytes([src[0], src[1]]));
-                }
-                let w = self.width;
-                let h = self.height;
-                let _ = self.window.update_with_buffer(&self.buffer, w, h);
-                self.ticks_since_poll = 0;
-            } else {
-                self.ticks_since_poll = self.ticks_since_poll.saturating_add(1);
-                if self.ticks_since_poll >= EVENT_POLL_INTERVAL_SLICES {
-                    self.ticks_since_poll = 0;
-                    self.window.update();
-                }
-            }
-            FrameAction::Continue
-        }
-    }
-
-    fn rgb565_to_minifb(p: u16) -> u32 {
-        let r5 = ((p >> 11) & 0x1f) as u32;
-        let g6 = ((p >> 5) & 0x3f) as u32;
-        let b5 = (p & 0x1f) as u32;
-        let r = (r5 << 3) | (r5 >> 2);
-        let g = (g6 << 2) | (g6 >> 4);
-        let b = (b5 << 3) | (b5 >> 2);
-        (r << 16) | (g << 8) | b
-    }
-}
+mod display_window;

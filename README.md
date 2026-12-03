@@ -60,7 +60,8 @@ j92580498-max, to make the two projects easy to distinguish.
 
 Native ARM/MIPS games run through the CPU backend; supported .NET Compact
 Framework games use the managed interpreter. Windows CE API calls are implemented
-on the host.
+on the host. Extracted ARM Windows CE filesystems can also launch their original
+Explorer; see the [Windows CE import guide](docs/WINDOWS-CE.md).
 
 The project is inspired by [touchHLE](https://github.com/touchHLE/touchHLE) and [EKA2L1](https://github.com/EKA2L1/EKA2L1), with a launcher and library workflow influenced by [j2me-loader](https://github.com/nikita36078/j2me-loader).
 

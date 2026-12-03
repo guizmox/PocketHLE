@@ -78,9 +78,10 @@ class MainActivity : HostKeyActivity() {
             }
             is AddDataModel.Step.Destination -> {
                 dialog.setTitle("Choose data destination")
-                dialog.setButton(android.content.DialogInterface.BUTTON_POSITIVE, "Application Folder") { _, _ -> addDataModel.chooseDestination(false) }
-                dialog.setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "My Documents") { _, _ -> addDataModel.chooseDestination(true) }
+                val options = if (libraryGames.any { it.id == step.gameId && it.isWindowsCe }) arrayOf("Application Folder", "My Documents", "Device Root") else arrayOf("Application Folder", "My Documents")
+                dialog.setChoices(options.toList()) { index -> addDataModel.chooseDestination(index) }
                 dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel") { _, _ -> addDataModel.cancel() }
+
             }
             is AddDataModel.Step.Zip -> {
                 dialog.setTitle("Add/Replace Data — ZIP archive")
@@ -92,16 +93,8 @@ class MainActivity : HostKeyActivity() {
             is AddDataModel.Step.Executable -> {
                 dialog.setTitle("Choose game executable")
                 val choices = listOf("Keep current executable") + step.paths
-                val list = android.widget.ListView(this).apply {
-                    adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_list_item_1, choices)
-                    setOnItemClickListener { _, _, position, _ -> addDataModel.chooseExecutable(if (position == 0) null else step.paths[position - 1]) }
-                }
-                val container = android.widget.FrameLayout(this).apply {
-                    addView(list, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.45f).toInt()))
-                }
-                dialog.setView(container)
+                dialog.setChoices(choices) { position -> addDataModel.chooseExecutable(if (position == 0) null else step.paths[position - 1]) }
                 dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel") { _, _ -> addDataModel.cancel() }
-                dialog.setOnShowListener { list.requestFocus(); list.setSelection(0) }
             }
             is AddDataModel.Step.Overwrite -> {
                 dialog.setTitle("Replace existing data?")
@@ -125,6 +118,7 @@ class MainActivity : HostKeyActivity() {
 
 
     private lateinit var adapter: GameAdapter
+    private var ceTab = false
     private var gizmondoTab = true
     private var libraryGames: List<GameEntry> = emptyList()
     private var libraryLoad: Job? = null
@@ -226,7 +220,7 @@ class MainActivity : HostKeyActivity() {
         rootDir = LibraryPaths.root(this)
         savedInstanceState?.getString("first_import_queue")?.let { raw ->
             runCatching { JSONArray(raw) }.getOrNull()?.let { queue ->
-                for (i in 0 until queue.length()) queue.optString(i).takeIf { it in listOf("gizmondo", "pocket_pc") }?.let { firstImportQueue.addLast(it) }
+                for (i in 0 until queue.length()) queue.optString(i).takeIf { it in listOf("gizmondo", "pocket_pc", "windows_ce") }?.let { firstImportQueue.addLast(it) }
             }
         }
         restoredFirstImport = savedInstanceState?.getString("first_import_draft")?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -260,11 +254,13 @@ class MainActivity : HostKeyActivity() {
         recycler.adapter = adapter
         addDataModel.step.observe(this) { showDataStep(it) }
         gizmondoTab = savedInstanceState?.getBoolean("gizmondo_tab", true) ?: true
+        ceTab = savedInstanceState?.getBoolean("ce_tab", false) ?: false
         val tabs = findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs)
-        tabs.addTab(tabs.newTab().setText("Gizmondo"), gizmondoTab)
-        tabs.addTab(tabs.newTab().setText("Pocket PC"), !gizmondoTab)
+        tabs.addTab(tabs.newTab().setText("Gizmondo"), gizmondoTab && !ceTab)
+        tabs.addTab(tabs.newTab().setText("Pocket PC"), !gizmondoTab && !ceTab)
+        tabs.addTab(tabs.newTab().setText("Windows CE"), ceTab)
         tabs.addOnTabSelectedListener(object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
-            override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab) { gizmondoTab = tab.position == 0; showLibraryTab() }
+            override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab) { gizmondoTab = tab.position == 0; ceTab = tab.position == 2; showLibraryTab() }
             override fun onTabUnselected(tab: com.google.android.material.tabs.TabLayout.Tab) {}
             override fun onTabReselected(tab: com.google.android.material.tabs.TabLayout.Tab) {}
         })
@@ -299,11 +295,7 @@ class MainActivity : HostKeyActivity() {
                 return@launch
             }
             val paths = Array(entries.length()) { entries.getString(it) }
-            val labels = Array(paths.size) { paths[it].removePrefix("extracted/") }
-            AlertDialog.Builder(this@MainActivity)
-                .setTitle("Switch Launch Executable")
-                .setSingleChoiceItems(labels, paths.indexOf(body?.optString("current").orEmpty())) { dialog, index ->
-                    dialog.dismiss()
+            showExecutablePicker("Switch Launch Executable", paths.toList()) { index ->
                     lifecycleScope.launch {
                         val result = withContext(Dispatchers.IO) {
                             runCatching {
@@ -327,8 +319,7 @@ class MainActivity : HostKeyActivity() {
                         }
                     }
                 }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
+
         }
     }
 
@@ -395,6 +386,7 @@ class MainActivity : HostKeyActivity() {
         out.putString("import_options_queue", JSONArray(importOptionsQueue.toList()).toString())
         out.putBoolean("waiting_import_settings", waitingForImportSettings)
         out.putString("add_data_game_id", pendingDataGameId)
+        out.putBoolean("ce_tab", ceTab)
         out.putBoolean("gizmondo_tab", gizmondoTab); super.onSaveInstanceState(out)
     }
 
@@ -457,7 +449,7 @@ class MainActivity : HostKeyActivity() {
     }
 
     private fun showLibraryTab() {
-        val visible = libraryGames.filter { it.isGizmondo == gizmondoTab }
+        val visible = libraryGames.filter { if (ceTab) it.isWindowsCe else !it.isWindowsCe && it.isGizmondo == gizmondoTab }
         adapter.submit(visible)
         recycler.visibility = if (visible.isEmpty()) View.GONE else View.VISIBLE
         emptyState.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
@@ -537,6 +529,33 @@ class MainActivity : HostKeyActivity() {
         }
     }
 
+    /** Import and later switching use the same filtered, controller-aware picker. */
+    private fun showExecutablePicker(
+        title: CharSequence,
+        paths: List<String>,
+        cancelLabel: String = "Cancel",
+        recommended: Int? = null,
+        onCancel: () -> Unit = {},
+        choose: (Int) -> Unit,
+    ) {
+        val dialog = AddDataDialog(this, ::handleHostKeyEvent)
+        dialog.setTitle(title)
+        dialog.setCanceledOnTouchOutside(false)
+        if (recommended != null && recommended in paths.indices) {
+            dialog.setChoices(listOf("Windows CE desktop (Windows/explorer.exe)", "Choose another executable…")) { index ->
+                dialog.dismiss()
+                if (index == 0) choose(recommended)
+                else showExecutablePicker(title, paths, cancelLabel, onCancel = onCancel, choose = choose)
+            }
+        } else {
+            val labels = paths.map { it.removePrefix("extracted/").removePrefix("saves/fs/") }
+            dialog.setChoices(labels, searchable = true) { index -> dialog.dismiss(); choose(index) }
+        }
+        dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, cancelLabel) { _, _ -> dialog.cancel() }
+        dialog.setOnCancelListener { onCancel() }
+        dialog.show()
+    }
+
     private fun showPreparedImport(raw: String) {
         val obj = JSONObject(raw)
         val token = obj.getString("token").toLong()
@@ -583,9 +602,9 @@ class MainActivity : HostKeyActivity() {
             setLibraryBusy("Waiting for platform selection…")
             busyDialog?.dismiss()
             busyDialog = null
-            fun choose(gizmondo: Boolean) {
+            fun choose(platform: Int) {
                 runCatching {
-                    val next = NativeBridge.choosePreparedImportPlatform(rootDir, token, game.getString("id"), gizmondo)
+                    val next = NativeBridge.choosePreparedImportPlatform(rootDir, token, game.getString("id"), platform)
                     val result = JSONObject(next)
                     if (!result.optBoolean("ok", false)) error(result.optString("error"))
                     next
@@ -596,16 +615,48 @@ class MainActivity : HostKeyActivity() {
                     showImportError(error.message ?: "Unknown error")
                 }
             }
-            AlertDialog.Builder(this).setTitle("Choose game platform")
-                .setMessage("No Gizmondo marker was found for ${game.getString("display_name")}. Which platform is this game for?")
-                .setCancelable(false)
-                .setPositiveButton("Gizmondo") { _, _ -> choose(true) }
-                .setNeutralButton("Pocket PC") { _, _ -> choose(false) }
-                .setNegativeButton("Cancel import") { _, _ ->
+            val dialog = AddDataDialog(this, ::handleHostKeyEvent)
+            dialog.setTitle("Choose platform for ${game.getString("display_name")}")
+            dialog.setCanceledOnTouchOutside(false)
+            dialog.setChoices(listOf("Gizmondo", "Pocket PC", "Windows CE")) { index -> dialog.dismiss(); choose(index) }
+            dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel import") { _, _ -> dialog.cancel() }
+            dialog.setOnCancelListener {
+                NativeBridge.cancelPreparedImport(rootDir, token)
+                pendingImportToken = null
+                setLibraryBusy(null)
+            }
+            dialog.show()
+            return
+        }
+        val ceChoices = obj.optJSONArray("ce_profile_choices")
+        if (ceChoices != null && ceChoices.length() > 0) {
+            val game = ceChoices.getJSONArray(0)
+            val profiles = obj.getJSONArray("ce_profiles")
+            busyDialog?.dismiss(); busyDialog = null
+            val dialog = AddDataDialog(this, ::handleHostKeyEvent)
+            dialog.setTitle("Choose Windows CE profile")
+            dialog.setCanceledOnTouchOutside(false)
+            dialog.setChoices((0 until profiles.length()).map { profiles.getJSONObject(it).getString("label") }) { index ->
+                dialog.dismiss()
+                runCatching {
+                    val next = NativeBridge.choosePreparedImportCeProfile(rootDir, token, game.getString(0), profiles.getJSONObject(index).getString("value"))
+                    val result = JSONObject(next)
+                    if (!result.optBoolean("ok", false)) error(result.optString("error"))
+                    next
+                }.onSuccess { showPreparedImport(it) }.onFailure { error ->
                     NativeBridge.cancelPreparedImport(rootDir, token)
                     pendingImportToken = null
                     setLibraryBusy(null)
-                }.show()
+                    showImportError(error.message ?: "Cannot select CE profile")
+                }
+            }
+            dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel import") { _, _ -> dialog.cancel() }
+            dialog.setOnCancelListener {
+                NativeBridge.cancelPreparedImport(rootDir, token)
+                pendingImportToken = null
+                setLibraryBusy(null)
+            }
+            dialog.show()
             return
         }
         val executableChoices = obj.optJSONArray("executable_choices")
@@ -615,7 +666,7 @@ class MainActivity : HostKeyActivity() {
             setLibraryBusy("Waiting for executable selection…")
             busyDialog?.dismiss()
             busyDialog = null
-            val labels = Array(executables.length()) { executables.getString(it).removePrefix("extracted/") }
+            val paths = (0 until executables.length()).map { executables.getString(it) }
             fun cancelImport() {
                 NativeBridge.cancelPreparedImport(rootDir, token)
                 pendingImportToken = null
@@ -626,10 +677,8 @@ class MainActivity : HostKeyActivity() {
             val heading = android.text.SpannableString("$title\n$hint").apply {
                 setSpan(android.text.style.RelativeSizeSpan(0.75f), title.length + 1, length, 0)
             }
-            AlertDialog.Builder(this)
-                .setTitle(heading)
-                .setCancelable(false)
-                .setItems(labels) { _, index ->
+            val recommended = paths.indexOfFirst { it.replace('\\', '/').equals("extracted/Windows/explorer.exe", ignoreCase = true) }.takeIf { it >= 0 }
+            showExecutablePicker(heading, paths, "Cancel import", recommended, ::cancelImport) { index ->
                     runCatching {
                         val next = NativeBridge.choosePreparedImportExecutable(rootDir, token, game.getString("id"), index)
                         val response = JSONObject(next)
@@ -640,8 +689,7 @@ class MainActivity : HostKeyActivity() {
                         showImportError(error.message ?: "Unknown error")
                     }
                 }
-                .setNegativeButton("Cancel import") { _, _ -> cancelImport() }
-                .show()
+
             return
         }
         val updates = obj.getJSONArray("updates")
@@ -694,7 +742,7 @@ class MainActivity : HostKeyActivity() {
             entry.optJSONArray("first_import_setup")?.let { platforms ->
                 for (i in 0 until platforms.length()) {
                     val platform = platforms.optString(i)
-                    if (platform in listOf("gizmondo", "pocket_pc") && !firstImportQueue.contains(platform)) firstImportQueue.addLast(platform)
+                    if (platform in listOf("gizmondo", "pocket_pc", "windows_ce") && !firstImportQueue.contains(platform)) firstImportQueue.addLast(platform)
                 }
             }
             entry.optJSONObject("launch_options")?.let { options ->
@@ -851,8 +899,9 @@ class MainActivity : HostKeyActivity() {
                 val entries = GameEntry.listFromJson(raw)
                 val imported = JSONArray(raw)
                 enqueueImportOptions((0 until imported.length()).map { imported.getJSONObject(it) })
+                ceTab = entries.firstOrNull()?.isWindowsCe ?: false
                 gizmondoTab = entries.firstOrNull()?.isGizmondo ?: true
-                findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs).getTabAt(if (gizmondoTab) 0 else 1)?.select()
+                findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs).getTabAt(if (ceTab) 2 else if (gizmondoTab) 0 else 1)?.select()
                 Snackbar.make(recycler, if (confirmName) "Imported ${entries.size} separate games." else "Imported or updated ${entries.size} games. Saves and settings kept.", Snackbar.LENGTH_LONG).show()
                 return
             }

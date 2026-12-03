@@ -18,12 +18,16 @@
 //! itself after the parent's `WM_PAINT` — the same "control owns its
 //! pixels" reasoning as [`crate::StatusBar`].
 
+pub mod bars;
 mod checks;
+pub mod common;
 mod cursor;
 pub mod doc_list;
 pub mod edit;
 mod edit_control;
 pub mod edit_layout;
+pub(crate) mod list_callbacks;
+pub mod updown;
 pub use cursor::{system_cursor, system_cursor_handle, SystemCursor};
 
 use crate::font;
@@ -44,6 +48,11 @@ pub enum ControlClass {
     Tab,
     Toolbar,
     ScrollBar,
+    UpDown,
+    TreeView,
+    Header,
+    StatusBar,
+    Rebar,
 }
 
 impl ControlClass {
@@ -70,6 +79,16 @@ impl ControlClass {
             Some(Self::Toolbar)
         } else if name.eq_ignore_ascii_case("SCROLLBAR") {
             Some(Self::ScrollBar)
+        } else if name.eq_ignore_ascii_case("msctls_statusbar32") {
+            Some(Self::StatusBar)
+        } else if name.eq_ignore_ascii_case("ReBarWindow32") {
+            Some(Self::Rebar)
+        } else if name.eq_ignore_ascii_case("SysTreeView32") {
+            Some(Self::TreeView)
+        } else if name.eq_ignore_ascii_case("SysHeader32") {
+            Some(Self::Header)
+        } else if name.eq_ignore_ascii_case("msctls_updown32") {
+            Some(Self::UpDown)
         } else if name.eq_ignore_ascii_case("SysTabControl32") {
             Some(Self::Tab)
         } else if name.eq_ignore_ascii_case("SysListView32") {
@@ -273,7 +292,7 @@ impl DialogPanel {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
 
-    fn render(&self, surf: &mut Surface<'_>) {
+    pub(crate) fn render(&self, surf: &mut Surface<'_>) {
         if !self.visible || self.w <= 0 || self.h <= 0 {
             return;
         }
@@ -419,7 +438,15 @@ pub struct ChildWindow {
     #[serde(skip)]
     pub indeterminate: bool,
     pub list_items: Vec<(String, u32)>,
+    #[serde(skip)]
+    pub list_text_callbacks: Vec<bool>,
+    #[serde(skip)]
+    pub list_cached_text: Vec<std::collections::BTreeSet<u32>>,
+    #[serde(skip)]
+    pub list_image_callbacks: Vec<bool>,
     pub list_images: Vec<i32>,
+    #[serde(skip)]
+    pub list_states: Vec<u32>,
     pub list_image_lists: [u32; 3],
     pub list_image_sizes: [(u32, u32); 3],
     /// Cached selected-font cell height, shared by row layout and hit testing.
@@ -449,6 +476,16 @@ pub struct ChildWindow {
     pub tab: TabState,
     #[serde(skip)]
     pub edit: EditState,
+    #[serde(skip)]
+    pub updown: updown::UpDownState,
+    #[serde(skip)]
+    pub tree: common::TreeState,
+    #[serde(skip)]
+    pub header: common::HeaderState,
+    #[serde(skip)]
+    pub status_bar: bars::NativeStatus,
+    #[serde(skip)]
+    pub rebar: bars::RebarState,
 }
 
 /// Native tab items keep guest application data separate from their labels.
@@ -506,6 +543,8 @@ pub struct ToolbarState {
     pub bitmap_size: (i32, i32),
     pub bitmaps: Vec<(u32, u32)>,
     pub native_paint: bool,
+    #[serde(skip)]
+    pub tooltips: Vec<Vec<u16>>,
     pub pressed: Option<usize>,
 }
 impl Default for ToolbarState {
@@ -516,11 +555,25 @@ impl Default for ToolbarState {
             bitmap_size: (16, 15),
             bitmaps: Vec::new(),
             native_paint: false,
+            tooltips: Vec::new(),
             pressed: None,
         }
     }
 }
 impl ToolbarState {
+    pub fn valid_help(&self) -> bool {
+        self.tooltips.len() <= 4096
+            && self.tooltips.iter().all(|t| t.len() <= 4096)
+            && self.tooltips.iter().map(Vec::len).sum::<usize>() <= 65536
+    }
+    fn cancel_press(&mut self) {
+        if let Some(i) = self.pressed.take() {
+            if let Some(button) = self.buttons.get_mut(i) {
+                button[2] &= !2;
+            }
+        }
+    }
+
     pub fn draw_image(
         &self,
         surface: &mut Surface<'_>,
@@ -560,6 +613,46 @@ impl ToolbarState {
 const LIST_VIEW_ROW_HEIGHT: i32 = 14;
 
 impl ChildWindow {
+    pub fn list_item_state(&self, index: usize) -> u32 {
+        (self.list_states.get(index).copied().unwrap_or(0) & !3)
+            | if self.list_selected == Some(index) {
+                3
+            } else {
+                0
+            }
+    }
+    pub fn set_list_item_state(&mut self, index: usize, state: u32, mask: u32) -> bool {
+        if index >= self.list_items.len() {
+            return false;
+        }
+        self.list_states.resize(self.list_items.len(), 0);
+        self.list_states[index] = (self.list_states[index] & !mask) | (state & mask);
+        if mask & 2 != 0 {
+            if state & 2 != 0 {
+                self.list_selected = Some(index);
+            } else if self.list_selected == Some(index) {
+                self.list_selected = None;
+            }
+        }
+        true
+    }
+    pub fn has_combo_edit(&self) -> bool {
+        self.class == ControlClass::ComboBox && matches!(self.style & 3, 1 | 2)
+    }
+
+    pub fn is_text_editable(&self) -> bool {
+        (self.class == ControlClass::Edit && self.style & 0x800 == 0) || self.has_combo_edit()
+    }
+
+    pub fn select_choice(&mut self, index: Option<usize>) {
+        self.list_selected = index.filter(|&i| i < self.list_items.len());
+        if self.has_combo_edit() {
+            self.text = self
+                .list_selected
+                .map_or_else(String::new, |i| self.list_items[i].0.clone());
+        }
+    }
+
     /// A drop-down list has no editable text buffer: its window text is the
     /// selected item's label (WM_GETTEXT / GetWindowText), or empty if unset.
     pub fn window_text(&self) -> &str {
@@ -806,7 +899,7 @@ impl ChildWindow {
                 self.list_images
                     .get(index)
                     .and_then(|i| usize::try_from(*i).ok())
-                    .and_then(|i| l.images.get(i))
+                    .and_then(|i| l.image(i, self.list_item_state(index)))
             }) {
                 image.draw(
                     surf,
@@ -891,6 +984,7 @@ impl ChildWindow {
             let mut item = self.clone();
             item.list_items = self.list_items.get(index).cloned().into_iter().collect();
             item.list_images = self.list_images.get(index).copied().into_iter().collect();
+            item.list_states = self.list_states.get(index).copied().into_iter().collect();
             item.list_subitems = self.list_subitems.get(index).cloned().into_iter().collect();
             item.style |= 0x4000; // The header belongs to the full control paint.
             item.list_selected = (self.list_selected == Some(index)).then_some(0);
@@ -959,7 +1053,7 @@ impl ChildWindow {
                 self.list_images
                     .get(index)
                     .and_then(|i| usize::try_from(*i).ok())
-                    .and_then(|i| l.images.get(i))
+                    .and_then(|i| l.image(i, self.list_item_state(index)))
             }) {
                 image.draw(
                     surf,
@@ -1223,6 +1317,14 @@ impl ChildWindow {
                     (Self::LIGHT, Self::SHADOW)
                 };
                 draw_edge(surf, x, self.y, width, self.toolbar.button_size.1, tl, br);
+                if b[1] == 0xf060 {
+                    crate::windowing::draw_frame_control(
+                        surf,
+                        [x, self.y, x + width, self.y + self.toolbar.button_size.1],
+                        1,
+                        if pressed { 0x200 } else { 0 },
+                    );
+                }
                 if let Some(gdi) = gdi {
                     let (iw, ih) = self.toolbar.bitmap_size;
                     self.toolbar.draw_image(
@@ -1441,11 +1543,14 @@ impl ChildWindow {
         surf.fill_rect(self.x, self.y, self.w, height, Self::WINDOW);
         stroke(surf, self.x, self.y, self.w, height, Self::SHADOW);
         if combo {
-            let value = self
-                .list_selected
-                .and_then(|i| self.list_items.get(i))
-                .map(|i| i.0.as_str())
-                .unwrap_or(&self.text);
+            let value = if self.has_combo_edit() {
+                self.text.as_str()
+            } else {
+                self.list_selected
+                    .and_then(|i| self.list_items.get(i))
+                    .map(|i| i.0.as_str())
+                    .unwrap_or(&self.text)
+            };
             let line = crate::text::layout(face, &value.encode_utf16().collect::<Vec<_>>());
             line.draw(
                 surf,
@@ -1589,7 +1694,7 @@ impl ChildWindow {
     pub fn render(&self, surf: &mut Surface<'_>, focused: bool) {
         self.render_with_images(surf, focused, None);
     }
-    fn render_with_images(
+    pub(crate) fn render_with_images(
         &self,
         surf: &mut Surface<'_>,
         focused: bool,
@@ -1626,6 +1731,11 @@ impl ChildWindow {
             ControlClass::Tab => self.render_tabs(surf),
             ControlClass::Toolbar => self.render_toolbar(surf, gdi),
             ControlClass::ScrollBar => self.render_scrollbar(surf),
+            ControlClass::UpDown => self.render_updown(surf),
+            ControlClass::TreeView => self.render_tree(surf, gdi),
+            ControlClass::Header => self.render_header(surf, gdi),
+            ControlClass::StatusBar => self.render_native_status(surf),
+            ControlClass::Rebar => self.render_rebar(surf, gdi),
             ControlClass::TrackBar => self.render_track(surf, focused),
             ControlClass::Progress => self.render_progress(surf),
             ControlClass::Button => self.render_button(surf, focused, face.as_ref()),
@@ -2025,6 +2135,12 @@ pub struct FileDialog {
     pub previous_focus: u32,
     pub directory: String,
     pub entries: Vec<(String, bool)>,
+    #[serde(skip)]
+    pub filter_choices: Vec<(String, Vec<String>)>,
+    #[serde(skip)]
+    pub filter_combo: u32,
+    #[serde(skip)]
+    pub image_list: u32,
     pub filters: Vec<String>,
     pub extension: String,
     pub flags: u32,
@@ -2039,6 +2155,12 @@ pub struct FileDialog {
 /// Every built-in control the guest has created, plus the focus.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Controls {
+    /// Registry-derived device setting, recomputed at API boundaries.
+    #[serde(skip, default = "default_double_click_time")]
+    pub double_click_time_ms: u64,
+    /// Host gesture history is intentionally not restored with a snapshot.
+    #[serde(skip)]
+    last_list_click: Option<(u32, usize, i32, i32, std::time::Instant)>,
     #[serde(skip)]
     pub doc_lists: std::collections::HashMap<u32, doc_list::DocList>,
     /// Latest consumed stylus position in screen coordinates.
@@ -2058,6 +2180,10 @@ pub struct Controls {
     pub recognized_holds: std::collections::HashSet<(usize, u32, i32, i32)>,
     pub capture_frames: Vec<(usize, u32, crate::GuestCallFrame, u32)>,
     pub tab_notify_frames: Vec<TabNotifyFrame>,
+    #[serde(skip)]
+    pub updown_frames: Vec<updown::UpDownFrame>,
+    #[serde(skip)]
+    pub common_frames: Vec<common::NotifyFrame>,
     children: Vec<ChildWindow>,
     inherited_hidden: std::collections::HashSet<u32>,
     native_origins: std::collections::HashMap<u32, (i32, i32)>,
@@ -2078,9 +2204,15 @@ pub struct Controls {
     capture: u32,
 }
 
+fn default_double_click_time() -> u64 {
+    500
+}
+
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            double_click_time_ms: default_double_click_time(),
+            last_list_click: None,
             doc_lists: Default::default(),
             cursor_position: (0, 0),
             cursor_handle: 0,
@@ -2091,6 +2223,8 @@ impl Default for Controls {
             recognized_holds: Default::default(),
             capture_frames: Vec::new(),
             tab_notify_frames: Vec::new(),
+            updown_frames: Vec::new(),
+            common_frames: Vec::new(),
             children: Vec::new(),
             inherited_hidden: Default::default(),
             native_origins: Default::default(),
@@ -2105,6 +2239,26 @@ impl Default for Controls {
     }
 }
 
+impl Controls {
+    pub(crate) fn snapshot_copy(&self) -> Self {
+        let mut saved = self.clone();
+        saved.last_list_click = None;
+        saved
+    }
+
+    pub(crate) fn visual_stamp(&self, h: &mut impl std::hash::Hasher) -> Result<(), String> {
+        pocket_snapshot::write_value(crate::window_compositor::HashWriter(h), self)
+            .map_err(|e| e.to_string())?;
+        for c in &self.children {
+            pocket_snapshot::write_value(
+                crate::window_compositor::HashWriter(h),
+                &(&c.updown, &c.tree, &c.header, &c.status_bar, &c.rebar),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
 impl Controls {
     /// First handle handed out to a control. Kept in the same
     /// `0xDEAD_xxxx` space as the other synthetic window handles, in a
@@ -2159,7 +2313,11 @@ impl Controls {
             checked: false,
             indeterminate: false,
             list_items: Vec::new(),
+            list_text_callbacks: Vec::new(),
+            list_cached_text: Vec::new(),
+            list_image_callbacks: Vec::new(),
             list_images: Vec::new(),
+            list_states: Vec::new(),
             list_image_lists: [0; 3],
             list_image_sizes: [(0, 0); 3],
             list_font_height: 0,
@@ -2189,6 +2347,11 @@ impl Controls {
             track_tick_freq: 1,
             track_ticks: Vec::new(),
             toolbar: ToolbarState::default(),
+            updown: Default::default(),
+            tree: Default::default(),
+            header: Default::default(),
+            status_bar: Default::default(),
+            rebar: Default::default(),
             tab: TabState::default(),
             edit: EditState::default(),
         });
@@ -2335,7 +2498,30 @@ impl Controls {
         self.children.iter_mut().find(|c| c.hwnd == hwnd)
     }
 
-    /// `GetDlgItem`: find a control by its parent and id.
+    pub(crate) fn snapshot_list_states(&self) -> std::collections::HashMap<u32, Vec<u32>> {
+        self.children
+            .iter()
+            .filter(|control| !control.list_states.is_empty())
+            .map(|control| (control.hwnd, control.list_states.clone()))
+            .collect()
+    }
+    pub(crate) fn validate_list_states(
+        &self,
+        rows: &std::collections::HashMap<u32, Vec<u32>>,
+    ) -> Result<(), String> {
+        if rows.len() > 4096
+            || rows.values().map(Vec::len).sum::<usize>() > 0x100000
+            || rows.iter().any(|(hwnd, states)| {
+                self.get(*hwnd).is_none_or(|control| {
+                    control.class != ControlClass::ListView
+                        || states.len() != control.list_items.len()
+                })
+            })
+        {
+            return Err("Invalid saved list-view row state".into());
+        }
+        Ok(())
+    }
     pub fn snapshot_edits(&self) -> std::collections::HashMap<u32, EditState> {
         self.children
             .iter()
@@ -2384,6 +2570,11 @@ impl Controls {
             }
         }
     }
+    /// Native modal pumps retain the original recipient through pointer-up.
+    pub fn captured_control_parent(&self) -> Option<u32> {
+        self.get(self.capture).map(|c| c.parent)
+    }
+
     pub fn children_of(&self, parent: u32) -> Vec<u32> {
         self.children
             .iter()
@@ -2439,6 +2630,20 @@ impl Controls {
 
     /// Drop a control and anything that referred to it.
     pub fn destroy(&mut self, hwnd: u32) {
+        if self
+            .last_list_click
+            .is_some_and(|(owner, _, _, _, _)| owner == hwnd)
+        {
+            self.last_list_click = None;
+        }
+
+        for c in &mut self.children {
+            if c.class == ControlClass::UpDown && c.updown.buddy == hwnd {
+                c.updown.buddy = 0;
+                c.updown.aligned_buddy = 0;
+            }
+        }
+
         self.doc_lists.remove(&hwnd);
         self.recognized_holds
             .retain(|(_, owner, _, _)| *owner != hwnd);
@@ -2478,17 +2683,24 @@ impl Controls {
         if self.inherited_hidden.contains(&self.capture) {
             if let Some(child) = self.get_mut(self.capture) {
                 child.pressed = false;
+                child.header.pressed = None;
+                child.toolbar.cancel_press();
             }
             self.capture = 0;
         }
     }
     /// Cancel transient control input without changing its persistent value.
+    pub fn cancel_capture(&mut self) {
+        self.cancel_input(self.capture);
+    }
     pub fn cancel_input(&mut self, hwnd: u32) {
         if self.capture == hwnd {
             self.capture = 0;
         }
         if let Some(c) = self.get_mut(hwnd) {
             c.pressed = false;
+            c.header.pressed = None;
+            c.toolbar.cancel_press();
             c.choice_open = false;
         }
     }
@@ -2608,7 +2820,18 @@ impl Controls {
         y: i32,
         gdi: Option<&crate::gdi::GdiState>,
     ) -> Option<ControlAction> {
-        let hwnd = self.hit_test(x, y)?;
+        let hit = self.hit_test(x, y);
+        let same_item = self.last_list_click.is_some_and(|(owner, index, _, _, _)| {
+            hit == Some(owner)
+                && self.get(owner).is_some_and(|c| {
+                    let (ox, oy) = self.parent_origin(c.parent);
+                    c.enabled && c.list_item_at_point(x - ox - c.x, y - oy - c.y) == Some(index)
+                })
+        });
+        if !same_item {
+            self.last_list_click = None;
+        }
+        let hwnd = hit?;
         let origin = self
             .get(hwnd)
             .map(|c| self.parent_origin(c.parent))
@@ -2630,6 +2853,34 @@ impl Controls {
                 self.capture = hwnd;
             }
             return Some(ControlAction::Consumed);
+        }
+        if matches!(child.class, ControlClass::TreeView | ControlClass::Header) {
+            if !child.enabled {
+                return Some(ControlAction::Consumed);
+            }
+            let result = child.common_pointer(
+                x.saturating_sub(origin.0).saturating_sub(child.x),
+                y.saturating_sub(origin.1).saturating_sub(child.y),
+            );
+            if child.class == ControlClass::Header && child.header.pressed.is_some() {
+                self.capture = hwnd;
+            }
+            self.focus = hwnd;
+            return result.or(Some(ControlAction::Consumed));
+        }
+        if child.class == ControlClass::UpDown {
+            if !child.enabled {
+                return Some(ControlAction::Consumed);
+            }
+            let (cx, cy) = (x - origin.0 - child.x, y - origin.1 - child.y);
+            let forward = if child.style & 0x40 != 0 {
+                cx >= child.w / 2
+            } else {
+                cy < child.h / 2
+            };
+            let action = child.updown_action(forward);
+            self.focus = hwnd;
+            return Some(action);
         }
         if child.class == ControlClass::Tab {
             if !child.enabled {
@@ -2666,7 +2917,7 @@ impl Controls {
                 / child.choice_row_height
                 + child.list_scroll_y.max(0)) as usize;
             if index < child.list_items.len() {
-                child.list_selected = Some(index);
+                child.select_choice(Some(index));
                 child.choice_open = false;
                 return Some(ControlAction::Notify {
                     parent: child.parent,
@@ -2781,17 +3032,37 @@ impl Controls {
         if let Some(c) = self.get(hwnd).filter(|c| c.class == ControlClass::ListView) {
             let (ox, oy) = self.parent_origin(c.parent);
             let row = c.list_item_at_point(x - ox - c.x, y - oy - c.y);
-            let action = match row {
+            let click = match row {
                 Some(index) if c.enabled && c.list_selected == Some(index) => {
-                    ControlAction::Notify {
-                        parent: c.parent,
-                        id: c.id,
-                        hwnd,
-                        code: (-2i32) as u32,
-                        index: index as i32,
-                    }
+                    Some((index, c.parent, c.id))
                 }
-                _ => ControlAction::Consumed,
+                _ => None,
+            };
+            let previous = self.last_list_click.take();
+            let action = if let Some((index, parent, id)) = click {
+                let now = std::time::Instant::now();
+                // Portable Explorer opens folders on NM_DBLCLK, while NM_CLICK
+                // only selects. Frontends supply raw down/up edges to both.
+                let double = previous.is_some_and(|(owner, row, px, py, at)| {
+                    owner == hwnd
+                        && row == index
+                        && x.abs_diff(px) <= 4
+                        && y.abs_diff(py) <= 4
+                        && now.duration_since(at)
+                            <= std::time::Duration::from_millis(self.double_click_time_ms)
+                });
+                if !double {
+                    self.last_list_click = Some((hwnd, index, x, y, now));
+                }
+                ControlAction::Notify {
+                    parent,
+                    id,
+                    hwnd,
+                    code: (if double { -3i32 } else { -2i32 }) as u32,
+                    index: index as i32,
+                }
+            } else {
+                ControlAction::Consumed
             };
             self.capture = 0;
             return Some(action);
@@ -2813,6 +3084,28 @@ impl Controls {
             .unwrap_or((0, 0));
         let child = self.get_mut(captured)?;
         child.pressed = false;
+        if child.class == ControlClass::Header {
+            let pressed = child.header.pressed.take();
+            return Some(match pressed {
+                Some(i)
+                    if child.enabled
+                        && child.header.hit(
+                            x.saturating_sub(ox).saturating_sub(child.x),
+                            y.saturating_sub(oy).saturating_sub(child.y),
+                            child.h,
+                        ) == Some(i) =>
+                {
+                    ControlAction::Notify {
+                        parent: child.parent,
+                        id: child.id,
+                        hwnd: captured,
+                        code: (-322i32) as u32,
+                        index: i as i32,
+                    }
+                }
+                _ => ControlAction::Consumed,
+            });
+        }
         if child.class == ControlClass::Tab {
             return Some(match child.tab_hit(x - ox - child.x, y - oy - child.y) {
                 Some(index) => ControlAction::Notify {
@@ -2942,6 +3235,17 @@ impl Controls {
 
     /// [`Self::key_down`] restricted to the children of `parent`.
     pub fn key_down_in(&mut self, parent: u32, vk: u16) -> Option<ControlAction> {
+        if matches!(vk, 0x0d | 0x1b)
+            && self.get(self.focus).is_some_and(|c| {
+                c.parent == parent
+                    && c.class == ControlClass::ComboBox
+                    && c.choice_open
+                    && c.enabled
+                    && self.is_showing(c)
+            })
+        {
+            return self.key_down(vk);
+        }
         // Dialog-manager keys apply even when WM_INITDIALOG left no child
         // focused. Never borrow a default button from the window underneath.
         if vk == 0x1B {
@@ -3038,7 +3342,23 @@ impl Controls {
         const VK_RETURN: u16 = 0x0D;
         const VK_SPACE: u16 = 0x20;
 
+        self.last_list_click = None;
         let focus = self.focus;
+        if matches!(vk, 0x26 | 0x28)
+            && self
+                .get(focus)
+                .is_some_and(|c| c.class == ControlClass::Edit && c.enabled && self.is_showing(c))
+        {
+            if let Some(c) = self.children.iter().find(|c| {
+                c.class == ControlClass::UpDown
+                    && c.updown.buddy == focus
+                    && c.style & 0x20 != 0
+                    && c.enabled
+                    && self.is_showing(c)
+            }) {
+                return Some(c.updown_action(vk == 0x26));
+            }
+        }
         if !self.get(focus).is_some_and(|c| self.is_showing(c)) {
             return None;
         }
@@ -3054,6 +3374,10 @@ impl Controls {
             return Some(ControlAction::Consumed);
         }
         match child.class {
+            ControlClass::TreeView => child.common_key(vk),
+            ControlClass::UpDown if matches!(vk, 0x26 | 0x28) && child.style & 0x20 != 0 => {
+                Some(child.updown_action(vk == 0x26))
+            }
             ControlClass::Tab if matches!(vk, 0x25..=0x28 | 0x24 | 0x23 | 0x20 | 0x0d) => {
                 let len = child.tab.items.len();
                 if len == 0 {
@@ -3112,7 +3436,7 @@ impl Controls {
                     Some(i) => (i + 1).min(child.list_items.len() - 1),
                     None => 0,
                 };
-                child.list_selected = Some(next);
+                child.select_choice(Some(next));
                 Some(ControlAction::Notify {
                     parent: child.parent,
                     id: child.id,
@@ -3121,6 +3445,16 @@ impl Controls {
                     index: next as i32,
                 })
             }
+            ControlClass::ListView if vk == 0x0d => Some(child.list_selected.map_or(
+                ControlAction::Consumed,
+                |index| ControlAction::Notify {
+                    parent: child.parent,
+                    id: child.id,
+                    hwnd: child.hwnd,
+                    code: (-4i32) as u32,
+                    index: index as i32,
+                },
+            )),
             ControlClass::ListView if matches!(vk, 0x25..=0x28) => {
                 if child.list_items.is_empty() {
                     return Some(ControlAction::Consumed);
@@ -3272,6 +3606,38 @@ impl Controls {
             self.render_children_of(surf, |parent| parent == panel.hwnd, gdi, layer);
             self.render_open_choices(surf, |parent| parent == panel.hwnd, gdi);
         }
+        self.render_toolbar_help(surf, gdi);
+    }
+
+    /// A stylus-held toolbar button exposes its copied help text above the
+    /// existing control layers; there is no native host tooltip window.
+    fn render_toolbar_help(&self, surf: &mut Surface<'_>, gdi: Option<&crate::gdi::GdiState>) {
+        let Some(child) = self
+            .get(self.capture)
+            .filter(|c| c.class == ControlClass::Toolbar && self.is_showing(c))
+        else {
+            return;
+        };
+        let Some(text) = child
+            .toolbar
+            .pressed
+            .and_then(|i| child.toolbar.buttons.get(i))
+            .and_then(|b| child.toolbar.tooltips.get(b[0] as usize))
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let face = gdi.and_then(|g| crate::text::selected(g, child.font));
+        let layout = crate::text::layout(face.as_ref(), text);
+        let (sw, sh) = surf.dimensions();
+        let (ox, oy) = self.parent_origin(child.parent);
+        let width = (layout.width + 8).min(sw as i32).max(1);
+        let height = (layout.height + 6).min(sh as i32).max(1);
+        let x = (child.x + ox).clamp(0, (sw as i32 - width).max(0));
+        let y = (child.y + oy + child.h + 2).clamp(0, (sh as i32 - height).max(0));
+        surf.fill_rect(x, y, width, height, 0xffe1);
+        stroke(surf, x, y, width, height, 0);
+        layout.draw(surf, x + 4, y + 3, 0, [x, y, x + width, y + height]);
     }
 
     fn render_open_choices(
@@ -4722,5 +5088,61 @@ mod tests {
         c.render(&mut Surface::Bitmap(&mut bitmap), false);
         assert_eq!(bitmap.pixels[2 * (60 * 160 + 70)], 0x7b);
         assert_ne!(bitmap.pixels[2 * (5 * 160 + 5)], 0x7b);
+    }
+    #[test]
+    fn list_activation_requires_two_matching_clicks_or_enter() {
+        let mut controls = Controls::default();
+        let list = controls.create(
+            PARENT,
+            ControlClass::ListView,
+            7,
+            String::new(),
+            WS_VISIBLE | 1,
+            0,
+            0,
+            120,
+            100,
+        );
+        controls.get_mut(list).unwrap().list_items =
+            vec![("Folder".into(), 11), ("File".into(), 22)];
+        button(&mut controls, 8, 160, 0);
+        let tap = |controls: &mut Controls, x, y| {
+            controls.pointer_down(x, y);
+            controls.pointer_up(x, y)
+        };
+        let notification = |index, code| {
+            Some(ControlAction::Notify {
+                parent: PARENT,
+                id: 7,
+                hwnd: list,
+                index,
+                code: code as u32,
+            })
+        };
+        assert_eq!(tap(&mut controls, 10, 8), notification(0, -2i32));
+        assert!(controls.snapshot_copy().last_list_click.is_none());
+        assert!(controls.last_list_click.is_some());
+        assert_eq!(tap(&mut controls, 10, 8), notification(0, -3i32));
+        assert_eq!(tap(&mut controls, 10, 8), notification(0, -2i32));
+        tap(&mut controls, 170, 8);
+        assert_eq!(tap(&mut controls, 10, 8), notification(0, -2i32));
+        let second_y = controls.get(list).unwrap().list_row_height() + 8;
+        assert_eq!(tap(&mut controls, 10, second_y), notification(1, -2i32));
+        assert_eq!(tap(&mut controls, 10, second_y), notification(1, -3i32));
+        assert_eq!(tap(&mut controls, 10, second_y), notification(1, -2i32));
+        tap(&mut controls, 350, 140);
+        assert_eq!(tap(&mut controls, 10, second_y), notification(1, -2i32));
+        controls.last_list_click.as_mut().unwrap().4 =
+            std::time::Instant::now() - std::time::Duration::from_millis(600);
+        assert_eq!(tap(&mut controls, 10, second_y), notification(1, -2i32));
+        assert_eq!(tap(&mut controls, 16, second_y), notification(1, -2i32));
+        assert_eq!(controls.key_down(13), notification(1, -4i32));
+        assert_eq!(controls.key_down_in(PARENT, 13), notification(1, -4i32));
+        assert_eq!(tap(&mut controls, 16, second_y), notification(1, -2i32));
+        controls.pointer_down(10, 8);
+        assert_eq!(controls.pointer_up(10, 90), Some(ControlAction::Consumed));
+        assert_eq!(tap(&mut controls, 10, 8), notification(0, -2i32));
+        controls.destroy(list);
+        assert!(controls.last_list_click.is_none());
     }
 }

@@ -73,7 +73,11 @@ Closing a popup therefore reveals the existing game image even when the guest
 has no new paint pending (Springer's static title screen exercises this case).
 `KernelState::presentation_menu_handle` is the shared visibility decision used
 by Desktop and Android to suspend shared-texture handoff while a popup is shown.
-No popup-specific backing cache or additional snapshot state is required.
+Ordinary text popups need no retained backing copy. Native owner-drawn menus
+use bounded memory DCs and bitmaps for `WM_MEASUREITEM` / `WM_DRAWITEM`; the guest's
+item data remains borrowed. Their measurements and pending callbacks are carried
+by the independent `menu_drawing` snapshot record. Closing a menu or retiring its
+GUI thread releases these presentation resources.
 
 ## PocketPC graphics compatibility options
 
@@ -864,3 +868,32 @@ retain their own index copy and sample the destination DC palette. No global
 palette or application-specific colour correction is used. This distinction is
 required by V-Rally's full-frame pattern brushes. `SetBitmapBits` preserves
 WORD-aligned DDB rows and palette-relative indices.
+
+
+## GDI frame primitives
+
+DrawEdge, DrawFrameControl and DrawFocusRect draw through the requested DC and
+its existing clip/DIB synchronization path. Rectangular raised/sunken edges and
+common caption, menu, scroll and button symbols use the same system palette as
+GetSysColor. Focus outlines XOR destination pixels, so drawing twice restores
+the original image. Unsupported diagonal edges and unknown symbol/flag combinations
+fail instead of returning a successful no-op. The rasterizer is shared with both
+frontends; it does not select a classic-desktop profile or change window geometry.
+
+BF_ADJUST outputs are checked before drawing. Empty or fully clipped work returns without acquiring CPU write authority. IntersectClipRect, ExcludeClipRect
+and GetClipBox operate on DC metadata without materializing screen pixels;
+SaveDC/RestoreDC and existing GDI snapshots retain that clip state. No new graphics
+snapshot representation is needed. The rectangular frame rasterizer is reusable
+by future classic-window controls without importing a second renderer.
+
+References: [DrawEdge (CE5)](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/aa452968(v=msdn.10))
+and [EndDeferWindowPos (CE5)](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/aa453037(v=msdn.10)).
+
+## System image-list drag presentation
+
+Image-list overlays share one resolver for API drawing and native controls. A drag
+copies its source into one temporary system-owned list. The frame compositor draws
+the transparent drag image after application windows, using the destination pixels
+for alpha and invert masks. In a multi-process CE desktop this happens in the shared
+compositor, so transparency reveals the final desktop rather than the source
+window's background. Ordinary game rendering keeps its existing presentation path.

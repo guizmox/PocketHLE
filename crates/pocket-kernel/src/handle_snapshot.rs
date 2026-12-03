@@ -182,7 +182,7 @@ impl HandleSnapshot {
                 .collect(),
             ..Default::default()
         };
-        let table = HandleTable::from_domain(Default::default(), self.pid);
+        let table = HandleTable::from_domain(Default::default(), self.pid, Default::default());
         for (id, object) in self.entries {
             let value = object.map(|object| {
                 if self.coordinated {
@@ -225,7 +225,8 @@ impl HandleSnapshot {
             self.coordinated
                 || matches!(
                     object,
-                    HandleObject::Thread(_)
+                    HandleObject::ApiSet(_)
+                        | HandleObject::Thread(_)
                         | HandleObject::CurrentProcess
                         | HandleObject::Event(_)
                         | HandleObject::Semaphore(_)

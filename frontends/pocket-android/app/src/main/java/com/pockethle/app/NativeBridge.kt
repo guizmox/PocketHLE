@@ -72,7 +72,8 @@ object NativeBridge {
     @JvmStatic external fun prepareImport(libraryRoot: String, source: String): String
     @JvmStatic external fun choosePreparedImportCabinet(libraryRoot: String, token: Long, index: Int): String
     @JvmStatic external fun choosePreparedImportExecutable(libraryRoot: String, token: Long, gameId: String, index: Int): String
-    @JvmStatic external fun choosePreparedImportPlatform(libraryRoot: String, token: Long, gameId: String, gizmondo: Boolean): String
+    @JvmStatic external fun choosePreparedImportCeProfile(libraryRoot: String, token: Long, gameId: String, profile: String): String
+    @JvmStatic external fun choosePreparedImportPlatform(libraryRoot: String, token: Long, gameId: String, platform: Int): String
     @JvmStatic external fun commitPreparedImport(libraryRoot: String, token: Long, allowUpdates: Boolean): String
     @JvmStatic external fun cancelPreparedImport(libraryRoot: String, token: Long)
 
@@ -81,7 +82,7 @@ object NativeBridge {
 
     /** Returns `{"ok":true}` on success or `{"ok":false,"error":...}`. */
     /** Stage only; commit requires explicit overwrite consent if conflicts is nonempty. */
-    @JvmStatic external fun prepareGameData(libraryRoot: String, id: String, source: String, name: String, extract: Boolean, myDocuments: Boolean): String
+    @JvmStatic external fun prepareGameData(libraryRoot: String, id: String, source: String, name: String, extract: Boolean, destination: Int): String
     @JvmStatic external fun commitGameData(libraryRoot: String, token: Long, overwrite: Boolean, executable: String): String
     @JvmStatic external fun cancelGameData(libraryRoot: String, token: Long)
 

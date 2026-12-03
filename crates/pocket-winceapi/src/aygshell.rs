@@ -240,7 +240,7 @@ pub(crate) fn menu_input(
     ctx: &mut CallCtx<'_>,
     ev: pocket_kernel::InputEvent,
 ) -> Option<Option<(u32, u32, u32, u32)>> {
-    let Some(handle) = ctx.kernel.active_shell_bar() else {
+    let Some(handle) = ctx.kernel.shell_bar_for_input(ev) else {
         ctx.kernel.gdi.shell_menus.close();
         return None;
     };
@@ -260,6 +260,7 @@ pub(crate) fn menu_input(
     match action {
         Action::Command(owner, id) => Some(Some((owner, 0x111, id, 0))),
         Action::Open(owner, menu) => Some(Some((owner, 0x117, menu, 0))),
+        Action::Close(owner) => Some(Some((owner, 0x10, 0, 0))),
         Action::Sip => {
             crate::shell_keyboard::sip_show(ctx, !ctx.kernel.shell_keyboard.visible);
             Some(None)

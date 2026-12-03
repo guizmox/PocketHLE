@@ -10,11 +10,11 @@ pub(crate) struct Namespace {
     pub root: &'static str,
     pub continue_name: &'static str,
 }
-const BYTES: u32 = 256;
+const BYTES: u32 = pocket_kernel::callback_frame::BYTES;
 pub(crate) const WINCE: Namespace = Namespace {
-    magic: 0x57434501,
-    root: "__PocketHLE_WinCE_Frame:",
-    continue_name: "__PocketHLE_WinCE_Continue",
+    magic: pocket_kernel::callback_frame::WINCE_MAGIC,
+    root: pocket_kernel::callback_frame::WINCE_ROOT,
+    continue_name: pocket_kernel::callback_frame::WINCE_CONTINUE,
 };
 pub(crate) fn owner(ctx: &CallCtx<'_>, marker: &str) -> Result<u32, KernelError> {
     ctx.kernel
@@ -49,7 +49,7 @@ fn alloc(ctx: &mut CallCtx<'_>, bytes: u32) -> Result<u32, KernelError> {
 pub(crate) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", WINCE.continue_name, resume_wince);
 }
-fn resume_wince(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+pub(crate) fn resume_wince(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let owner = owner(ctx, WINCE.continue_name)?;
     resume(ctx, WINCE, owner)
 }
@@ -57,7 +57,21 @@ pub(crate) fn discard_wince_thread(ctx: &mut CallCtx<'_>) -> Result<(), KernelEr
     let Ok(owner) = owner(ctx, WINCE.continue_name) else {
         return Ok(());
     };
-    discard(ctx, WINCE, owner, 0)
+    discard(ctx, WINCE, owner, 0)?;
+    // Explicit ExitThread abandons the native stack rather than unwinding it.
+    // Remove lease metadata immediately: DllMain callbacks may allocate again
+    // before the scheduler finally reclaims this thread's stack.
+    let thread = ctx.kernel.current_thread;
+    ctx.kernel
+        .ce_runtime
+        .power_calls
+        .retain(|(t, _, _), _| *t != thread);
+    ctx.kernel
+        .com
+        .native
+        .scopes
+        .retain(|_, scope| scope.thread != thread);
+    Ok(())
 }
 pub(crate) struct Frame {
     namespace: Namespace,
@@ -67,16 +81,42 @@ pub(crate) struct Frame {
     pub fresh: bool,
 }
 impl Frame {
+    pub(crate) fn pending(
+        ctx: &mut CallCtx<'_>,
+        namespace: Namespace,
+    ) -> Result<bool, KernelError> {
+        let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
+        let key = format!(
+            "{}{}:{sp:08x}:{:08x}",
+            namespace.root, ctx.kernel.current_thread, ctx.thunk.thunk_va
+        );
+        Ok(ctx
+            .kernel
+            .dynamic_exports
+            .values()
+            .any(|e| e.contains_key(&key)))
+    }
     pub fn enter(
         ctx: &mut CallCtx<'_>,
         namespace: Namespace,
         owner: u32,
     ) -> Result<Self, KernelError> {
+        Self::enter_at(ctx, namespace, owner, ctx.thunk.thunk_va)
+    }
+    /// Enter a shared frame returning through an internal service, while
+    /// preserving the interrupted API registers and stack without a second
+    /// callback registry. Its continuation uses the supplied thunk identity.
+    pub(crate) fn enter_at(
+        ctx: &mut CallCtx<'_>,
+        namespace: Namespace,
+        owner: u32,
+        parent_thunk: u32,
+    ) -> Result<Self, KernelError> {
         let root = namespace.root;
         let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
         let key = format!(
             "{root}{}:{sp:08x}:{:08x}",
-            ctx.kernel.current_thread, ctx.thunk.thunk_va
+            ctx.kernel.current_thread, parent_thunk
         );
         if let Some(&p) = ctx.kernel.dynamic_exports[&owner].get(&key) {
             ctx.cpu.check_guest_access(
@@ -87,7 +127,7 @@ impl Frame {
             if word(ctx, p)? != namespace.magic
                 || word(ctx, p + 24)? != sp
                 || word(ctx, p + 32)? != 0
-                || word(ctx, p + 36)? != ctx.thunk.thunk_va
+                || word(ctx, p + 36)? != parent_thunk
             {
                 return Err(KernelError::Dispatch("guest callback frame invalid".into()));
             }
@@ -106,7 +146,7 @@ impl Frame {
             // pages separately for every saved argument.
             let mut header = [0u8; 40];
             header[..4].copy_from_slice(&namespace.magic.to_le_bytes());
-            header[36..40].copy_from_slice(&ctx.thunk.thunk_va.to_le_bytes());
+            header[36..40].copy_from_slice(&parent_thunk.to_le_bytes());
             for (i, r) in [
                 ArmReg::R0,
                 ArmReg::R1,
@@ -387,6 +427,7 @@ pub(crate) fn discard(
         release_temporary(ctx, p)?;
         ctx.kernel.heap.free(p);
     }
+    ctx.kernel.gdi.reap_popup(&ctx.kernel.heap, |_| false);
     Ok(())
 }
 
@@ -462,22 +503,8 @@ pub(crate) fn prepare_unwind(
     }
     let mut selected = std::collections::HashSet::new();
     for &(_, _, p) in &abandoned {
-        ctx.cpu
-            .check_guest_access(p, BYTES, pocket_cpu::Prot::READ)?;
-        if ctx.kernel.heap.msize(p).is_none_or(|n| n < BYTES)
-            || !matches!(word(ctx, p)?, 0x4d464303 | 0x57434501)
-        {
-            return Err(KernelError::Dispatch(
-                "Invalid nonlocal callback frame".into(),
-            ));
-        }
-        if word(ctx, p + 24)? <= target_sp {
-            let owned = word(ctx, p + 40)?;
-            if owned != 0 && ctx.kernel.heap.msize(owned).is_none() {
-                return Err(KernelError::Dispatch(
-                    "Invalid nonlocal callback temporary".into(),
-                ));
-            }
+        let storage = pocket_kernel::callback_frame::inspect(ctx.cpu, &ctx.kernel.heap, p)?;
+        if storage.sp <= target_sp {
             saved_region(ctx, p)?;
             selected.insert(p);
         }
@@ -507,6 +534,7 @@ impl UnwindPlan {
             release_temporary(ctx, p)?;
             ctx.kernel.heap.free(p);
         }
+        ctx.kernel.gdi.reap_popup(&ctx.kernel.heap, |_| false);
         Ok(())
     }
 }

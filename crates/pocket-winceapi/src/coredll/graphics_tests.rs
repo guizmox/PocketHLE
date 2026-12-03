@@ -2,6 +2,7 @@ use super::tests::{fresh_kernel, lifecycle_test_module, scanf_cpu, thunk_at};
 use super::*;
 use pocket_cpu::Cpu;
 use pocket_kernel::{imaging::Image, Framebuffer, Heap};
+use pocket_snapshot::fields::FieldSet;
 
 fn call(ctx: &mut CallCtx<'_>, handler: crate::Handler, args: &[u32]) -> u32 {
     let regs = [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3];
@@ -69,6 +70,172 @@ fn selected_dib_deletion_reclaims_pixels_after_dc_release_or_deselection() {
         assert_eq!(ctx.kernel.heap.msize(bits), None);
     }
 }
+fn window_backing_fixture(classic: bool) -> (pocket_cpu::stub::StubCpu, KernelState) {
+    let mut cpu = scanf_cpu();
+    cpu.map_region(0x5000_0000, 0x10000, Prot::READ | Prot::WRITE)
+        .unwrap();
+    let mut kernel = fresh_kernel();
+    kernel.window_aux.classic.enabled = classic;
+    kernel.window_rects.insert(0x111, (0, 0, 32, 32));
+    kernel.window_classes.insert(0x111, "Frame".into());
+    kernel.window_threads.insert(0x111, 0);
+    kernel.window_styles.insert(0x111, (0x1000_0000, 0));
+    kernel.window_visibility.insert(0x111, true);
+    (cpu, kernel)
+}
+
+#[test]
+fn window_backings_preserve_ownership_through_cold_restore_and_window_destruction() {
+    for classic in [false, true] {
+        let (mut cpu, mut kernel) = window_backing_fixture(classic);
+        let thunk = thunk_at(0x70000100);
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        let mut dcs = vec![call(&mut ctx, get_dc, &[0x111])];
+        if classic {
+            dcs.push(call(&mut ctx, classic_gdi::window_dc, &[0x111]));
+        }
+        let backings: Vec<_> = dcs
+            .iter()
+            .map(|dc| ctx.kernel.gdi.dc(*dc).unwrap().selected_bitmap.unwrap())
+            .collect();
+        let mut header = [0u8; 40];
+        header[..4].copy_from_slice(&40u32.to_le_bytes());
+        header[4..8].copy_from_slice(&8i32.to_le_bytes());
+        header[8..12].copy_from_slice(&(-8i32).to_le_bytes());
+        header[12..14].copy_from_slice(&1u16.to_le_bytes());
+        header[14..16].copy_from_slice(&16u16.to_le_bytes());
+        ctx.cpu.write_mem(0x2000, &header).unwrap();
+        let guest = call(&mut ctx, create_dib_section, &[0, 0x2000, 0, 0x2100, 0, 0]);
+        let bits = ctx.cpu.read_u32_le(0x2100).unwrap();
+        let memory = call(&mut ctx, create_compatible_dc, &[0]);
+        for (&dc, &bitmap) in dcs.iter().zip(&backings) {
+            assert_eq!(call(&mut ctx, select_object, &[dc, guest]), 0);
+            assert_eq!(call(&mut ctx, select_object, &[memory, bitmap]), 0);
+            assert_eq!(call(&mut ctx, delete_object, &[bitmap]), 0);
+            assert_eq!(call(&mut ctx, delete_dc, &[dc]), 0);
+            assert_eq!(call(&mut ctx, delete_object, &[dc]), 0);
+            assert_eq!(ctx.kernel.gdi.dc(dc).unwrap().selected_bitmap, Some(bitmap));
+            // SaveDC on the owning DC remains legal, including across restore.
+            ctx.kernel.gdi.save_dc(dc).unwrap();
+        }
+        assert_ne!(call(&mut ctx, select_object, &[memory, guest]), 0);
+        let saved = ctx.kernel.capture_snapshot().unwrap();
+        let mut bytes = Vec::new();
+        pocket_snapshot::fields::Plan::new(&saved)
+            .unwrap()
+            .write(&mut bytes)
+            .unwrap();
+        let mut target = fresh_kernel();
+        pocket_kernel::KernelSnapshot::read_archive(&mut bytes.as_slice())
+            .unwrap()
+            .restore(&mut target)
+            .unwrap();
+        let retired = target.window_retirement_tree(&[0x111]);
+        target.retire_window_system_owners(&retired).unwrap();
+        for hwnd in retired.iter().rev() {
+            target.discard_one_window_metadata(hwnd);
+        }
+        for (&dc, &bitmap) in dcs.iter().zip(&backings) {
+            assert!(target.gdi.dc(dc).is_none());
+            assert!(target.gdi.bitmap(bitmap).is_none());
+            assert!(!target.gdi.restore_dc(dc, -1));
+        }
+        assert_eq!(target.heap.msize(bits), Some(128));
+        assert!(target.gdi.bitmap(guest).is_some());
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut target,
+            thunk: &thunk,
+        };
+        assert_eq!(call(&mut ctx, delete_dc, &[memory]), 1);
+        assert_eq!(call(&mut ctx, delete_object, &[guest]), 1);
+        assert_eq!(ctx.kernel.heap.msize(bits), None);
+    }
+}
+
+#[test]
+fn opaque_console_backing_remains_valid_across_snapshot_restore() {
+    let mut kernel = fresh_kernel();
+    kernel.ensure_console_window().unwrap();
+    assert!(!kernel.window_dcs.is_empty());
+    kernel
+        .capture_snapshot()
+        .unwrap()
+        .restore(&mut fresh_kernel())
+        .unwrap();
+}
+
+#[test]
+fn window_backing_snapshots_reject_duplicate_and_foreign_saved_owners() {
+    for classic in [false, true] {
+        for corruption in 0..5 {
+            let (mut cpu, mut kernel) = window_backing_fixture(classic);
+            let thunk = thunk_at(0x70000100);
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &thunk,
+            };
+            let dc = call(
+                &mut ctx,
+                if classic {
+                    classic_gdi::window_dc
+                } else {
+                    get_dc
+                },
+                &[0x111],
+            );
+            let bitmap = ctx.kernel.gdi.dc(dc).unwrap().selected_bitmap.unwrap();
+            assert!(ctx.kernel.capture_snapshot().is_ok());
+            if corruption == 0 {
+                // Two HWNDs cannot own the same DC, in either namespace.
+                ctx.kernel.window_rects.insert(0x112, (0, 0, 32, 32));
+                ctx.kernel.window_dcs.insert(0x112, dc);
+            } else if corruption == 4 {
+                // A window backing cannot take ownership of application DIB bits.
+                let bits = ctx.kernel.heap.alloc(32 * 32 * 2).unwrap();
+                let backing = ctx.kernel.gdi.bitmap_mut(bitmap).unwrap();
+                backing.dib_bits_va = Some(bits);
+                backing.dib_row_stride = 64;
+            } else if corruption == 3 {
+                // A second legitimate window cannot retain another window's
+                // bitmap in one of its saved DC levels either.
+                ctx.kernel.window_rects.insert(0x112, (0, 0, 32, 32));
+                let second = call(&mut ctx, get_dc, &[0x112]);
+                let own = ctx.kernel.gdi.dc(second).unwrap().selected_bitmap.unwrap();
+                ctx.kernel.gdi.select_into(second, bitmap);
+                ctx.kernel.gdi.save_dc(second).unwrap();
+                ctx.kernel.gdi.select_into(second, own);
+            } else {
+                let foreign = ctx.kernel.gdi.create_memory_dc();
+                ctx.kernel.gdi.select_into(foreign, bitmap);
+                if corruption == 1 {
+                    ctx.kernel.window_rects.insert(0x112, (0, 0, 32, 32));
+                    ctx.kernel.window_dcs.insert(0x112, foreign);
+                } else {
+                    // A saved foreign selection is just as live as its current one.
+                    ctx.kernel.gdi.save_dc(foreign).unwrap();
+                    ctx.kernel
+                        .gdi
+                        .select_into(foreign, pocket_kernel::gdi::STOCK_DEFAULT_BITMAP);
+                }
+            }
+            assert!(
+                ctx.kernel
+                    .capture_snapshot()
+                    .unwrap()
+                    .restore(&mut fresh_kernel())
+                    .is_err(),
+                "classic={classic}, corruption={corruption}"
+            );
+        }
+    }
+}
+
 fn entry(ty: u32, id: u32, address: u32, raw: &[u8]) -> ResourceEntry {
     ResourceEntry {
         ty: ResourceKey::Id(ty),
@@ -873,7 +1040,9 @@ fn nested_popup_keyboard_ignores_its_owners_focus_and_keeps_native_child_focus()
         thunk: &thunk,
     };
     assert!(controls_take_input(&mut ctx, InputEvent::KeyDown { vk: 0x27 }).is_none());
-    call(&mut ctx, set_focus, &[map]);
+    // This routing check uses the internal atomic transition; public SetFocus
+    // callbacks are covered with a complete guest export owner separately.
+    set_focus_value(&mut ctx, map).unwrap();
     assert_eq!(ctx.kernel.controls.focus, map);
     assert_eq!(input_window(ctx.kernel), map);
     ctx.kernel.window_visibility.insert(map, false);
@@ -3504,7 +3673,7 @@ fn gizmondo_dialog_idle_does_not_repaint_but_real_invalidations_still_do() {
         kernel: &mut kernel,
         thunk: &thunk,
     };
-    build_dialog_from_template_for(&mut ctx, 0x2000, hwnd, false);
+    build_dialog_from_template_for(&mut ctx, 0x2000, hwnd, false).unwrap();
     // This fixture represents an initialized, visible modeless dialog.
     finish_modeless_dialog_show(&mut ctx, hwnd);
     ctx.kernel.window_procs.insert(hwnd, 0x2300);
@@ -3863,7 +4032,8 @@ fn region_data_reports_required_size_and_serializes_rectangles() {
     assert_eq!(call(&mut ctx, handler, &[region, 0, 0]), 64);
     let output = ctx.cpu.read_reg(ArmReg::Sp).unwrap();
     ctx.cpu.write_mem(output, &[0xa5; 68]).unwrap();
-    assert_eq!(call(&mut ctx, handler, &[region, 63, output]), 64);
+    assert_eq!(call(&mut ctx, handler, &[region, 63, output]), 0);
+    assert_eq!(ctx.kernel.thread_last_errors.get(&0), Some(&87));
     assert_eq!(ctx.cpu.read_mem(output, 68).unwrap(), [0xa5; 68]);
     assert_eq!(call(&mut ctx, handler, &[region, 64, output]), 64);
     let fields = [32u32, 1, 2, 32, 0, 3, 10, 20, 2, 3, 10, 12, 0, 18, 4, 20];

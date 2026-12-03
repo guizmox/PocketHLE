@@ -147,8 +147,19 @@ impl Handle {
         }
     }
 }
+/// Guest callback addresses and contexts are values, never host closures. A
+/// completed send is delivered once on its initiating thread's safe boundary.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Notification {
+    pub asynchronous: bool,
+    pub callback: u32,
+    pub context: u32,
+    pub thread: usize,
+    pub pending_send: bool,
+}
 pub struct State {
     pub handles: HashMap<u32, Handle>,
+    pub notifications: HashMap<u32, Notification>,
     next: u32,
     backend: Option<Arc<dyn Backend>>,
     colors_endpoint: Option<ColorsEndpoint>,
@@ -164,6 +175,7 @@ impl State {
     fn new(backend: Option<Arc<dyn Backend>>) -> Self {
         Self {
             handles: HashMap::new(),
+            notifications: HashMap::new(),
             next: 0xb7300000,
             backend,
             colors_endpoint: None,
@@ -211,6 +223,7 @@ impl State {
             self.close(child);
         }
         self.handles.remove(&id);
+        self.notifications.remove(&id);
         true
     }
     pub fn request(&mut self, id: u32) -> Result<&mut Request> {
@@ -230,6 +243,15 @@ impl State {
     }
     /// The Gizmondo shell's GPRS gate represents access to the host HTTP
     /// transport, not proof that the configured server is reachable.
+    pub fn connected_state(&self) -> u32 {
+        if self.gprs_enabled == Some(false) {
+            0x12 // INTERNET_STATE_DISCONNECTED | DISCONNECTED_BY_USER
+        } else if self.backend.is_none() {
+            2 // INTERNET_STATE_DISCONNECTED
+        } else {
+            1 // INTERNET_STATE_CONNECTED
+        }
+    }
     pub fn gprs_shell_network_available(&self) -> Option<bool> {
         self.gprs_enabled
             .map(|enabled| enabled && self.backend.is_some())
@@ -259,8 +281,14 @@ impl State {
         }
         spec
     }
+    pub fn pending_notification(&self, thread: usize) -> bool {
+        self.notifications
+            .values()
+            .any(|n| n.thread == thread && n.pending_send)
+    }
     pub fn close_all(&mut self) {
         self.handles.clear();
+        self.notifications.clear();
     }
 }
 

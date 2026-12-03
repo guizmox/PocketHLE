@@ -18,13 +18,13 @@ fn clipboard_oom_preserves_previous_formats_and_does_not_cut_selection() {
     };
     let baseline = ctx.kernel.heap.free_bytes();
     assert!(clipboard::copy_text(&mut ctx, 0, "previous").unwrap());
-    let pointer = ctx.kernel.clipboard.formats[&13];
+    let pointer = ctx.kernel.clipboard.entries[&13].pointer;
     let mut exhausted = Vec::new();
     while let Some(p) = ctx.kernel.heap.alloc(1) {
         exhausted.push(p);
     }
     assert!(!clipboard::copy_text(&mut ctx, 0, "replacement").unwrap());
-    assert_eq!(ctx.kernel.clipboard.formats[&13], pointer);
+    assert_eq!(ctx.kernel.clipboard.entries[&13].pointer, pointer);
     assert_eq!(
         clipboard::text(&mut ctx).unwrap().as_deref(),
         Some("previous")
@@ -57,7 +57,7 @@ fn clipboard_oom_preserves_previous_formats_and_does_not_cut_selection() {
         clipboard::get_clipboard_data(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(0)
     );
-    assert!(!ctx.kernel.clipboard.formats.contains_key(&1));
+    assert!(!ctx.kernel.clipboard.entries.contains_key(&1));
     assert_eq!(
         get_last_error(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(8)

@@ -2,7 +2,7 @@
 
 use pocket_kernel::{DispatchOutcome, KernelError};
 
-use crate::{CallCtx, WinCeDispatcher};
+use crate::{coredll, CallCtx, WinCeDispatcher};
 
 const WMP_METHODS: [&str; 38] = [
     "wmp_query_interface",
@@ -53,13 +53,9 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "CoTaskMemAlloc", co_task_mem_alloc);
     d.register_handler(dll, "CoTaskMemFree", co_task_mem_free);
     d.register_handler(dll, "CoTaskMemRealloc", co_task_mem_realloc);
-    d.register_handler(dll, "CoInitialize", s_ok);
-    d.register_handler(dll, "CoInitializeEx", s_ok);
-    d.register_handler(dll, "CoUninitialize", void_returning);
+
     d.register_handler(dll, "CoCreateGuid", co_create_guid);
-    d.register_handler(dll, "StringFromGUID2", string_from_guid2);
-    d.register_handler(dll, "OleInitialize", s_ok);
-    d.register_handler(dll, "OleUninitialize", void_returning);
+
     d.register_handler(dll, "CoCreateInstance", co_create_instance);
     for &name in &WMP_METHODS {
         d.register_handler(dll, name, wmp_method);
@@ -67,14 +63,6 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, WMP_CHILD_METHOD, wmp_child_method);
     crate::directshow::register(d);
     d.register_constant(dll, "CoGetMalloc", 0, zero_returning);
-}
-
-fn s_ok(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(0))
-}
-
-fn void_returning(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(0))
 }
 
 fn zero_returning(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -109,6 +97,11 @@ fn alloc_child(ctx: &mut CallCtx<'_>) -> Result<u32, KernelError> {
 }
 
 fn co_create_instance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if crate::native_com::active(ctx)? {
+        return crate::native_com::activate(ctx, true)?
+            .ok_or_else(|| KernelError::Dispatch("native COM continuation lost".into()));
+    }
+
     const CLSID_WMP: [u8; 16] = [
         0x52, 0x2a, 0xf5, 0x6b, 0x4a, 0x39, 0xd3, 0x11, 0xb1, 0x53, 0x00, 0xc0, 0x4f, 0x79, 0xfa,
         0xa6,
@@ -121,21 +114,39 @@ fn co_create_instance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     let outer = ctx.arg_u32(1)?;
     let iid = ctx.arg_u32(3)?;
     let out = ctx.arg_u32(4)?;
-    if outer != 0 || clsid == 0 || iid == 0 || out == 0 {
+    if clsid == 0 || iid == 0 || out == 0 {
         if out != 0 {
             ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
         }
         return Ok(DispatchOutcome::ReturnedR0(0x8000_4002));
     }
+    if outer != 0 {
+        return Ok(crate::native_com::activate(ctx, true)?
+            .unwrap_or(DispatchOutcome::ReturnedR0(0x80040110)));
+    }
     let clsid_bytes = ctx.cpu.read_mem(clsid, 16)?;
     let iid_bytes = ctx.cpu.read_mem(iid, 16)?;
-    if clsid_bytes == crate::directshow::CLASS {
+    log::debug!("CoCreateInstance class={clsid_bytes:02x?} interface={iid_bytes:02x?}");
+    if crate::directshow::is_class(&clsid_bytes) {
         return crate::directshow::create(ctx, &iid_bytes, out);
+    }
+    if clsid_bytes == crate::shell_document::CLASS
+        && crate::native_com::registered(ctx, &clsid_bytes).is_none()
+    {
+        let context = ctx.arg_u32(2)?;
+        if context & 1 == 0 || context & !0x17 != 0 {
+            ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
+            return Ok(DispatchOutcome::ReturnedR0(0x80004001));
+        }
+        return crate::shell_document::create(ctx, &iid_bytes, out);
     }
     if let Some(outcome) = crate::msxml::try_co_create(ctx, &clsid_bytes, &iid_bytes, out)? {
         return Ok(outcome);
     }
     if clsid_bytes != CLSID_WMP || iid_bytes != IID_WMP_PLAYER {
+        if let Some(result) = crate::native_com::activate(ctx, true)? {
+            return Ok(result);
+        }
         ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
         return Ok(DispatchOutcome::ReturnedR0(0x8000_4002));
     }
@@ -227,84 +238,21 @@ fn wmp_child_method(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 
 fn co_task_mem_alloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let size = ctx.arg_u32(0)?;
-    let user_ptr = ctx.kernel.heap.alloc(size).unwrap_or(0);
-    Ok(DispatchOutcome::ReturnedR0(user_ptr))
+    coredll::do_alloc(ctx, size)
 }
 
 fn co_task_mem_free(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let p = ctx.arg_u32(0)?;
-    if p != 0 {
-        ctx.kernel.heap.free(p);
+    let pointer = ctx.arg_u32(0)?;
+    if pointer != 0 && !ctx.kernel.owns_system_block(pointer) {
+        coredll::do_free(ctx, pointer);
     }
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
 fn co_task_mem_realloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let p = ctx.arg_u32(0)?;
+    let pointer = ctx.arg_u32(0)?;
     let size = ctx.arg_u32(1)?;
-    if p == 0 {
-        let v = ctx.kernel.heap.alloc(size).unwrap_or(0);
-        return Ok(DispatchOutcome::ReturnedR0(v));
-    }
-    if size == 0 {
-        ctx.kernel.heap.free(p);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    let old_size = ctx.kernel.heap.msize(p).unwrap_or(0);
-    let new_p = match ctx.kernel.heap.alloc(size) {
-        Some(np) => np,
-        None => return Ok(DispatchOutcome::ReturnedR0(0)),
-    };
-    let to_copy = old_size.min(size);
-    if to_copy > 0 {
-        let bytes = ctx.cpu.read_mem(p, to_copy)?;
-        ctx.cpu.write_mem(new_p, &bytes)?;
-    }
-    ctx.kernel.heap.free(p);
-    Ok(DispatchOutcome::ReturnedR0(new_p))
-}
-
-fn string_from_guid2(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    // 38 characters including braces, plus the terminator.
-    const LENGTH: u32 = 39;
-    let guid = ctx.arg_u32(0)?;
-    let out = ctx.arg_u32(1)?;
-    if guid == 0
-        || out == 0
-        || (ctx.arg_u32(2)? as i32) < LENGTH as i32
-        || ctx
-            .cpu
-            .check_guest_access(guid, 16, pocket_cpu::Prot::READ)
-            .is_err()
-        || ctx
-            .cpu
-            .check_guest_access(out, LENGTH * 2, pocket_cpu::Prot::WRITE)
-            .is_err()
-    {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    let bytes = ctx.cpu.read_mem(guid, 16)?;
-    let text = format!(
-        "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
-        u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-        u16::from_le_bytes(bytes[4..6].try_into().unwrap()),
-        u16::from_le_bytes(bytes[6..8].try_into().unwrap()),
-        bytes[8],
-        bytes[9],
-        bytes[10],
-        bytes[11],
-        bytes[12],
-        bytes[13],
-        bytes[14],
-        bytes[15],
-    );
-    let encoded: Vec<_> = text
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    ctx.cpu.write_mem(out, &encoded)?;
-    Ok(DispatchOutcome::ReturnedR0(LENGTH))
+    coredll::do_realloc(ctx, pointer, size)
 }
 
 fn co_create_guid(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

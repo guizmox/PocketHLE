@@ -3,16 +3,15 @@
 pub enum LibraryTab {
     Gizmondo,
     PocketPc,
+    WindowsCe,
     Recordings,
 }
 impl LibraryTab {
     pub fn step(self, forward: bool) -> Self {
         use LibraryTab::*;
-        match (self, forward) {
-            (Gizmondo, true) | (Recordings, false) => PocketPc,
-            (PocketPc, true) | (Gizmondo, false) => Recordings,
-            (Recordings, true) | (PocketPc, false) => Gizmondo,
-        }
+        let tabs = [Gizmondo, PocketPc, WindowsCe, Recordings];
+        let i = tabs.iter().position(|tab| *tab == self).unwrap();
+        tabs[(i + if forward { 1 } else { tabs.len() - 1 }) % tabs.len()]
     }
 }
 pub fn tab_direction(control: &str) -> Option<bool> {
@@ -181,17 +180,19 @@ mod tests {
 mod catalogue_tests {
     use super::*;
     #[test]
-    fn shoulders_wrap_the_three_tabs_in_both_directions() {
+    fn shoulders_wrap_the_four_tabs_in_both_directions() {
         for control in ["RightTrigger", "RightTrigger2"] {
             let dir = tab_direction(control).unwrap();
             assert_eq!(LibraryTab::Gizmondo.step(dir), LibraryTab::PocketPc);
-            assert_eq!(LibraryTab::PocketPc.step(dir), LibraryTab::Recordings);
+            assert_eq!(LibraryTab::PocketPc.step(dir), LibraryTab::WindowsCe);
+            assert_eq!(LibraryTab::WindowsCe.step(dir), LibraryTab::Recordings);
             assert_eq!(LibraryTab::Recordings.step(dir), LibraryTab::Gizmondo);
         }
         for control in ["LeftTrigger", "LeftTrigger2"] {
             let dir = tab_direction(control).unwrap();
             assert_eq!(LibraryTab::Gizmondo.step(dir), LibraryTab::Recordings);
-            assert_eq!(LibraryTab::Recordings.step(dir), LibraryTab::PocketPc);
+            assert_eq!(LibraryTab::Recordings.step(dir), LibraryTab::WindowsCe);
+            assert_eq!(LibraryTab::WindowsCe.step(dir), LibraryTab::PocketPc);
             assert_eq!(LibraryTab::PocketPc.step(dir), LibraryTab::Gizmondo);
         }
         assert_eq!(tab_direction("South"), None);

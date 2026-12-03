@@ -10,6 +10,12 @@ pub fn codec() -> impl Options {
         .with_fixint_encoding()
         .with_limit(PAYLOAD_LIMIT)
 }
+/// Stream bounded metadata without constructing a temporary document or archive.
+pub fn write_value(output: impl Write, value: &impl serde::Serialize) -> io::Result<()> {
+    codec()
+        .serialize_into(output, value)
+        .map_err(io::Error::other)
+}
 pub fn write_stream<W: Write>(
     mut output: W,
     magic: &[u8; 8],

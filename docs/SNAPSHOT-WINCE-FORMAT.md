@@ -87,9 +87,11 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0201` | 1 | Required | Files and handles | `vfs` |
 | `0x0202` | 1 | Required | Files and handles | `mappings` |
 | `0x0203` | 1 | Required | Files and handles | `handles` |
-| `0x0204` | 1 | Required | Files and handles | `find_handles` |
+| `0x0204` | 2 | Required | Files and handles | `find_handles` |
 | `0x0205` | 1 | Required | Files and handles | `next_find_handle` |
 | `0x0206` | 1 | Optional | Files and handles | `temporary_files` |
+| `0x0207` | 1 | Optional | Files and handles | `file_metadata` |
+| `0x0208` | 1 | Optional | Files and handles | `console_devices` |
 | `0x0301` | 1 | Required | Process services | `registry` |
 | `0x0302` | 1 | Required | Process services | `crypto` |
 | `0x0303` | 1 | Required | Process services | `msxml` |
@@ -97,9 +99,25 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0305` | 1 | Required | Process services | `cedb` |
 | `0x0306` | 1 | Required | Process services | `internet` |
 | `0x0307` | 1 | Required | Process services | `zlib` |
+| `0x0308` | 1 | Optional | Process services | `native_com` |
+| `0x0309` | 1 | Optional | Process services | `com_streams` |
+| `0x030a` | 1 | Optional | Process services | `com_bindings` |
+| `0x030b` | 1 | Optional | Process services | `typed_cedb` |
+| `0x030c` | 1 | Optional | Process services | `automation` |
+| `0x030d` | 1 | Optional | Process services | `console` |
+| `0x030e` | 1 | Optional | Process services | `device_settings` |
+| `0x030f` | 1 | Optional | Process services | `ce_services` |
+| `0x0310` | 1 | Optional | Process services | `ce_runtime` |
+| `0x0311` | 1 | Optional | Process services | `ce_version` |
+| `0x0312` | 1 | Optional | Process services | `shell_registration` |
+| `0x0313` | 1 | Optional | Process services | `dialog_units` |
+| `0x0314` | 1 | Optional | Process services | `system_sounds` |
+| `0x0315` | 1 | Optional | Process services | `property_sheets` |
+| `0x0316` | 1 | Optional | Process services | `com_errors` |
+| `0x0317` | 1 | Optional | Process services | `internet_notifications` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
-| `0x0501` | 2 | Optional | Graphics | `gdi` |
+| `0x0501` | 2 | Required | Graphics | `gdi` |
 | `0x0502` | 1 | Required | Graphics | `display` |
 | `0x0503` | 1 | Required | Graphics | `fb_mapped` |
 | `0x0504` | 1 | Required | Graphics | `guest_fb_pitch` |
@@ -114,7 +132,12 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x050d` | 1 | Required | Graphics | `gapi_keys_queried` |
 | `0x050e` | 1 | Required | Graphics | `gapi_action_key` |
 | `0x050f` | 1 | Optional | Graphics | `shell_toolbars` |
+| `0x0510` | 1 | Optional | Graphics | `font_sources` |
+| `0x0511` | 1 | Optional | Graphics | `image_state` |
+| `0x0512` | 1 | Optional | Graphics | `menu_drawing` |
+| `0x0513` | 1 | Optional | Graphics | `resource_strings` |
 | `0x0601` | 1 | Required | Scheduler and continuations | `schedule` |
+| `0x0602` | 1 | Optional | Scheduler and continuations | `timed_send` |
 | `0x0701` | 1 | Required | Process and modules | `module_path` |
 | `0x0702` | 1 | Required | Process and modules | `process_launch_enabled` |
 | `0x0703` | 1 | Required | Process and modules | `family` |
@@ -138,6 +161,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0715` | 1 | Required | Process and modules | `next_module_base` |
 | `0x0716` | 1 | Required | Process and modules | `free_module_bases` |
 | `0x0717` | 1 | Optional | Process and modules | `disabled_dll_thread_notifications` (empty when absent) |
+| `0x0718` | 1 | Optional | Process and modules | `image_metadata` |
 | `0x0801` | 1 | Required | Windows and shell | `wnd_proc` |
 | `0x0802` | 1 | Required | Windows and shell | `window_class_procs` |
 | `0x0803` | 1 | Required | Windows and shell | `window_background` |
@@ -194,8 +218,25 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0836` | 3 | Optional | Windows and shell | `edit_controls` |
 | `0x0837` | 1 | Optional | Windows and shell | `indeterminate_checks` |
 | `0x0838` | 1 | Optional | Windows and shell | `window_create_scratch` |
-| `0x0839` | 1 | Optional | Windows and shell | `clipboard` |
+| `0x0839` | 2 | Optional | Windows and shell | `clipboard` |
 | `0x083a` | 1 | Optional | Windows and shell | `document_lists` |
+| `0x083b` | 1 | Optional | Windows and shell | `window_aux` |
+| `0x083c` | 1 | Optional | Windows and shell | `updown` |
+| `0x083d` | 1 | Optional | Windows and shell | `updown_frames` |
+| `0x083e` | 1 | Optional | Windows and shell | `common_controls` |
+| `0x083f` | 1 | Optional | Windows and shell | `common_frames` |
+| `0x0840` | 1 | Optional | Windows and shell | `carets` |
+| `0x0841` | 1 | Optional | Windows and shell | `classic_windows` |
+| `0x0842` | 1 | Optional | Windows and shell | `native_bars` |
+| `0x0843` | 1 | Optional | Windows and shell | `shell_layouts` |
+| `0x0844` | 1 | Optional | Windows and shell | `control_panel` |
+| `0x0845` | 1 | Optional | Windows and shell | `sip_default_rect` |
+| `0x0846` | 1 | Optional | Windows and shell | `list_states` |
+| `0x0847` | 1 | Optional | Windows and shell | `list_callbacks` |
+| `0x0848` | 1 | Optional | Windows and shell | `modal_interaction` |
+| `0x0849` | 1 | Optional | Windows and shell | `bar_extensions` |
+| `0x084a` | 1 | Optional | Windows and shell | `paint_regions` |
+| `0x084b` | 1 | Optional | Windows and shell | `input_contexts` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |
@@ -223,3 +264,152 @@ retains them independently of the module layout; absence preserves the previous
 behavior of delivering thread callbacks to all native DLLs. An opted-out DLL still
 receives process teardown. Unloading removes its opt-out before a module slot can
 be reused. Desktop and Android use the same policy and checkpoint record.
+
+## Native COM and synchronous sends
+
+The independent process-service records retain native server pins, reference
+leases, memory-stream backings and binding contexts. Continuation register/frame
+bytes remain in the shared guest WinCE frames and existing scheduler records.
+Timed sends refer to the scheduler's guest-clock deadlines and NotifyMessageFrame;
+there are no persisted host Instants or duplicated register stacks. Restore checks
+cross-record owners before mutation. See [the lifecycle contract](WINCE-LIFECYCLE.md)
+for resource ownership, cancellation and explicit API limits.
+
+CE metadata, databases, console descriptions and applet state use independent
+extensions. See [Metadata and stores](WINCE-METADATA-AND-STORES.md#snapshot-records)
+for their resource owners and validation rules.
+
+### Image fonts and shell registration
+
+Record `0x0510` carries bounded, deduplicated font source bytes, installation
+registrations keyed by normalized guest paths and selected GDI font ownership.
+It includes a removed font still selected by a live object. Restore validates source extents, collection faces,
+handles and LOGFONT matching before publishing the rebuilt GDI state. Host font
+pointers and image-file reads are not part of the archive. Record `0x0312` holds
+registered desktop/taskbar HWNDs and startup signals; every referenced window is
+validated and ordinary window destruction removes its registration. Record `0x0311`
+retains the explicit CE version; capture and restore check it against the API-set
+signature width, and restore rejects a differently configured CE profile.
+
+The schema macro rejects duplicate/zero IDs and zero versions at compilation;
+the streaming reader retains its independent validation of imported records.
+
+### Dialog metrics, image lists and row state
+
+Record `0x0313` retains the creation-font dialog units used by `MapDialogRect`.
+Record `0x0846` retains list-view row flags, including overlay indices. Capture
+and restore share the owner and extent checks; absent records mean no custom
+metrics or row flags. These extensions do not change the existing control payload.
+
+Record `0x0511` retains image-list overlay slots and active drag metadata. Image
+pixels remain owned once by the existing GDI record: an active drag owns one
+temporary image list, and its borrowed `GetDragImage` handle allocates nothing.
+Ending the drag, destroying that list or retiring its window releases this owner.
+Capture and restore validate image planes, slot indices, resource namespaces and
+live window references. The presentation image is derived; it is not another
+snapshot backing store. Neither presentation nor capture modifies guest pixels.
+
+### Native menu drawing, lists and resource strings
+
+Record `0x0512` retains measured popup rows, cascade paint metadata and pending
+initialize/measure/draw callbacks. Bitmap pixels and memory DCs remain in `0x0501`;
+the shared guest callback frame owns scratch memory. Restore checks live owners,
+canonical continuation keys, heap extents, saved DC levels and a shared 4 Mi-pixel
+paint quota before mutating the destination. Closing a menu releases its DCs and
+bitmaps; exception and thread retirement reclaim abandoned paints.
+
+Client and non-client window backing DCs and bitmaps have unique owners. Restore
+rejects duplicate owners, guest DIB storage masquerading as a window backing, and
+foreign current or saved DC selections of these bitmaps. This validation uses the
+existing GDI and window records; it adds no payload or format version.
+
+Record `0x0513` records borrowed, NUL-terminated copies for length-prefixed image
+strings. It validates image/module provenance, unique heap owners and an 8 MiB
+aggregate quota. DLL unload frees its copies. The existing heap and ARM memory
+records own their bytes; no host pointer or second string payload is serialized.
+
+Record `0x0847` retains native list callback flags, explicitly cached subitems,
+in-flight display columns and file-dialog filter/image-list ownership. It validates
+row extents, continuation storage and resource owners against the ordinary control
+and GDI records. Record `0x0848` holds modal caption-drag and close-button state;
+modal pixels and geometry keep their existing owner.
+
+Record `0x0314` holds synchronous PlaySound continuations and stream generations.
+PCM data and playback cursors stay in the shared audio record. Waiting, stopping,
+nonlocal returns and thread retirement use guest thread ownership; stopping a
+system clip does not flush a game's waveOut stream.
+
+List-view double-tap timing is derived from the mounted device registry. The preceding
+host click and its wall-clock timestamp are transient and are omitted from both
+in-memory captures and the control record; restoring never completes a gesture
+that started before the snapshot. GUI-thread retirement removes its windows and
+pending drawing owners before they can become stale snapshot references.
+
+The shared process-version lookup table is rebuilt from each restored process's
+`image_metadata` record (`0x0718`) when it joins the device domain. It is not a
+second serialized copy. Exiting a process removes its published version.
+
+The dispatcher's per-turn progress guard is transient host scheduling policy,
+not an additional saved thread record. CPU registers and guest waits remain in
+their existing records; frontend work does not consume guest scheduling quanta.
+
+### Property sheets and window enabling
+
+Record `0x0315` owns copied property-page descriptors, generated sheet templates,
+page/window associations, selected pages, dirty state and wizard buttons. Restore
+validates allocation extents, quotas, live windows/threads and reciprocal page
+ownership before publication. Page dialogs, controls and GDI resources remain in
+the existing window records; native callbacks and notification scratch blocks use
+the shared guest callback frames. A modal root allocation survives window
+retirement until its original caller returns. Modeless roots transfer ownership
+to the created window and end with normal destruction.
+
+Cross-thread `EnableWindow` uses the existing synchronous-send record `0x0602`
+with an enable operation. The owning thread performs focus/capture cancellation
+and notifications; the sender receives the result through the same bounded wait,
+reply and thread-cancellation machinery as synchronous sends. No host closure is
+stored in the snapshot.
+
+Record `0x0849` stores borrowed rebar image-list identities and copied CE toolbar
+help strings. The image pixels remain in GDI records. Restoring validates control
+owners and bounded text before publishing the metadata. These additions do not
+change the existing controls, native-bars or shell-toolbar record schemas.
+Pressed toolbar state and capture are cleared when foreground input is reset.
+
+### Automation errors and media notifications
+
+Record `0x0316` owns ICreateErrorInfo/IErrorInfo heads, their shared references,
+bounded GUID/string/help metadata and per-thread transferred error references.
+Restoration checks live threads, reference counts, allocation sizes and exclusive
+ownership against streams, binding contexts, callback frames, descriptors and
+USER buffers. Native AddRef/Release still use record `0x0308` continuations;
+there is no second callback stack. An active Invoke retains its native arguments
+and temporary retval in that same frame, including after TypeInfo destruction.
+
+Session section `SECTION_REQUIRED | 10`, version 1, stores pending scalar
+DirectShow notifications only when nonempty. It is separate from the existing
+media graph schema. The section validates graph identities, event codes and
+queue quotas against the saved graphs before any WinCE state is restored.
+Graph-owned filter enumerators keep their
+cursors in guest memory and their object/vtable allocations in the existing
+media object map. Unsupported pointer-owning events are never serialized as
+untracked addresses.
+
+Session section `SECTION_REQUIRED | 11`, version 1, stores non-default DirectShow
+stereo balance by graph identity. It leaves the existing media graph schema and
+volume field unchanged. An absent section means centered balance. Values outside
+-10000 to 10000, unknown graph IDs and more than 256 entries are rejected before
+WinCE restoration. Restored controls feed the same mixer as live IBasicAudio
+calls; no decoder thread, PCM copy or second audio engine is serialized here.
+
+Record `0x0317` stores async WinINet send completion ownership, context and callback
+metadata separately from the stable Internet handle record. Restoration checks
+owner threads and request/transfer identity. Existing transport restore rules
+apply; a callback record never permits replaying a request.
+
+Records `0x084a` and `0x084b` retain USER-owned paint regions and explicit logical
+input contexts. Region handles must exist in the restored GDI table and have
+unique owners; context tokens have bounded identity and a live owner thread.
+Window/thread retirement releases these resources through shared USER cleanup.
+Native document adapters keep their state in guest heap objects and existing COM
+continuations, requiring no parallel host-object snapshot registry.

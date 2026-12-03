@@ -854,6 +854,79 @@ and device profiles explicit; never add a game-name bypass for passing a test.
 checks reports and teardown. Follow the unified tool README to rebuild fixtures
 when guest C or imports change; old standalone-tool build paths are obsolete.
 
+`FormatMessageA/W` formats guest strings, PE message resources and supported
+system errors through the existing ANSI/printf helpers. Allocated results belong
+to the process heap and are freed with LocalFree; unsuccessful publication refunds
+the allocation. Unknown system messages, unsupported explicit languages and
+64-bit/float inserts and unsupported format qualifiers fail explicitly. Resource messages require neutral language
+and use the loader's selected leaf; system messages support neutral/US English.
+No complete multilingual catalogue is provided. Message text is bounded to
+32,767 UTF-16 units and each source resource to 1 MiB. No host files or extra
+resource arena are involved. Narrow
+StringCch/StringCb copy, append and length APIs preserve guest bytes and return
+bounded-buffer HRESULTs; existing wide-string handlers retain their behavior.
+
+The guest clipboard belongs to the existing shared handle domain. Its canonical
+bytes and registered format names are independent of any CPU lifetime; no host
+clipboard or host filesystem is consulted. Each process caches its own HLOCALs,
+identified by source format and publication revision. SetClipboardData transfers
+its supplied global block to that local clipboard owner. GetClipboardData returns
+a borrowed cached block; LocalFree/HeapFree and realloc reject those owned blocks.
+GetClipboardDataAlloc instead returns a caller-owned copy, released with LocalFree.
+Emptying/replacing content invalidates other processes' caches; each process frees
+its stale blocks on its next clipboard operation. Process teardown releases its
+lock and owner window while shared bytes survive for other processes. Thread exit
+releases its lock; window destruction clears its ownership.
+
+Text retains the existing ANSI/Unicode conversion, shared with EDIT copy/paste.
+EDIT copy allocates and writes before publishing, so OOM leaves the old clipboard
+and the selected text intact. Canonical data is bounded to 32 MiB in total;
+registered names are case-insensitive and limited to 255 UTF-16 units. Opaque
+global-memory formats are copied byte-for-byte; delayed rendering and GDI object
+formats are explicitly rejected. Poisoned shared ownership is a typed SharedState
+error, propagated to the session diagnostic instead of synthesized API success.
+See [clipboard ownership](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms929216(v=msdn.10))
+and [snapshot ownership](SNAPSHOTS.md#coordinated-processes).
+
+Typed image-page OOM propagates through the dispatcher to the session diagnostic,
+including ordinary HLE handlers. It must not be downgraded to a generic zero result.
+API-level allocation failures still return their documented error codes.
+
+Window properties and deferred geometry use the process-owned `window_aux`
+service, not a second window registry. Property keys copy UTF-16 names or retain
+atom identifiers; values remain opaque borrowed guest handles. Window destruction
+removes its properties without freeing those values. Begin/Defer/EndDeferWindowPos
+share the existing SetWindowPos geometry, DC resize and repaint path. All requested
+geometry is applied before entering guest notifications. Same-thread WM_SIZE and
+WM_WINDOWPOSCHANGED callbacks remain synchronous and use `ce_notify` continuations;
+HDWP scratch storage survives nested callbacks, scheduling and checkpoints.
+
+HDWP blocks belong to USER until completion, cancellation, destruction of a
+referenced window, thread exit or nonlocal unwind. Allocator APIs and clipboard
+transfer reject these owned blocks. Quotas bound property names, batches and
+positions. Unsupported cross-thread deferred layouts and asynchronous positioning
+fail explicitly before committing geometry. They do not change the existing
+standalone SetWindowPos behavior. See [snapshot owners](SNAPSHOTS.md#deferred-window-layouts)
+and [GDI frame primitives](GPU.md#gdi-frame-primitives).
+
+Numeric, tree and header controls share the existing input, text, geometry and
+GDI services. Their guest notification packets are system-owned until callback
+completion or unwind, including when a callback destroys its control. Preserve
+scoped snapshot records and typed memory errors. See [Windows and common controls](WINCE-CONTROLS.md)
+for supported messages, quotas and explicit exclusions.
+
+Native carets and optional classic CE window decoration compose onto presentation
+copies, never the guest framebuffer. Both GUI adapters and the CLI use the common
+overlay stamp. Blink updates do not advance guest frame/IPS accounting. Classic
+window geometry is explicitly enabled by an embedding; legacy game profiles keep
+their current layout. Focus callbacks reuse WinCE guest continuation frames.
+Command/rebar/status bars reuse existing controls, toolbar ownership and shell menu
+services. Their caret/layout state lives in separate optional snapshot records;
+never add it to the old GDI/control payloads. Client and non-client window DCs own
+their backing bitmaps. Applications cannot replace, borrow or delete these
+backings, or delete the DCs; window retirement releases them. A non-client DC merges
+client-area writes back to the existing client DC at ReleaseDC.
+
 LocalFree failure returns its input handle; HeapFree failure returns zero.
 Size queries and realloc failures must set the calling thread's error and
 preserve the original allocation. A failed realloc copy releases the new
@@ -1100,8 +1173,9 @@ exit signals the appropriate object and releases stacks/TLS/abandoned mutexes.
 A child may outlive its parent: drop the parent's emulator before joining
 children, while shared handles/RAM remain alive through child references.
 
-The desktop session shares stop/input but only its foreground process submits
-frames. All process jobs must finish before completing the session. API state
+Game sessions share stop/input and only their foreground process submits frames.
+Imported Windows CE environments instead compose process-owned window layers
+through the shared CE desktop, retaining taskbars, popups and input ownership. All process jobs must finish before completing the session. API state
 is per process; thread-local multimedia stays on the owning host thread.
 Coordinated desktop checkpoints rendezvous every participating CPU without
 holding the execution gate. Capture/restore each graphics/media runtime on its
@@ -1595,3 +1669,26 @@ This is required by NFS Shift's Maestro plug-in: its DllMain requests the opt-ou
 on process attach and frees shared synthesis lookup tables on other reasons.
 Reporting success without applying the opt-out frees live audio tables during
 worker-thread creation/exit and corrupts resampling lengths and playback steps.
+
+### Native COM and synchronous window sends
+
+[The lifecycle contract](WINCE-LIFECYCLE.md) is the implementation reference for
+native class factories, real IUnknown reference cleanup, HGLOBAL streams,
+binding contexts, owner-thread sends and combined message/object waits. Reuse
+the shared guest callback frames and loader/VFS services. COM metadata holds
+resource leases only; send metadata refers to existing NotifyMessageFrame and
+guest-clock wait deadlines. Their independent snapshot records are `0x0308`–
+`0x030a` and `0x0602`. Never replace callback/loader errors with successful null
+results or add a second continuation/clock registry. Active DLL callbacks and
+COM-owned servers pin their images until their owning lifetime ends.
+
+CE image/resource loading, typed CEDB, MIKE hives, Automation metadata, console
+and standard applet ownership are specified in
+[Metadata and stores](WINCE-METADATA-AND-STORES.md). Keep those services in the
+shared backend and their extension records separate from existing game state.
+
+[CE device services](WINCE-SERVICES.md) defines shared provider registrations,
+notification delivery, virtual RTC, suspension and SIP ownership. Device ABI
+selection is explicit; a PE minimum subsystem version does not prove its OS ABI.
+Forced thread teardown uses the existing callback heap/export roots, with no
+second continuation stack.

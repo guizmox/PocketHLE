@@ -15,6 +15,7 @@ retain their spelling.
 | Run supported managed Pocket PC games | [.NET Compact Framework](FRONTENDS.md#net-compact-framework-games) |
 | Find tested titles and reported compatibility | [Compatibility](COMPATIBILITY.md) |
 | Import Gizmondo cards/VHDs, use hardware, GTShell and Colors | [Gizmondo](GIZMONDO.md) |
+| Import an extracted Windows CE filesystem and launch its desktop | [Windows CE](WINDOWS-CE.md) |
 | Build Linux/Windows/Android, sign an APK or publish an update | [Build and release](BUILD.md) |
 | Collect Android graphics/NV logs | [Graphics diagnostics](ANDROID-GRAPHICS-DIAGNOSTICS.md) |
 
@@ -24,6 +25,8 @@ retain their spelling.
 | --- | --- |
 | Architecture, ABI/memory/scheduler contracts, CPU optimizations and primary sources | [Architecture](AGENTS.md) |
 | Rendering, EGL/NV execution, pixel ownership, resolution, filters and pacing | [Graphics](GPU.md) |
+| WinCE windows, carets, common controls, bars and callback ownership | [Windows and controls](WINCE-CONTROLS.md) |
+| CE image metadata, VFS stores, type libraries, console and standard applets | [Metadata and stores](WINCE-METADATA-AND-STORES.md) |
 | Windows CE 3 ARM MFC object ABI and ownership | [MFC bridge](MFC.md) |
 | Shared Desktop/Android snapshot format, restore pipeline and handle coverage | [Snapshot internals](SNAPSHOTS.md) |
 | WinCE record IDs, required/optional fields and format evolution | [WinCE snapshot records](SNAPSHOT-WINCE-FORMAT.md) |
@@ -67,3 +70,6 @@ Preserve binary version, platform, renderer, internal resolution, power state an
 workload for performance comparisons. A benchmark or diagnostic PASS is not
 exhaustive CPU/API/hardware conformance. Catalogue membership is not a completed
 playthrough or a new cross-platform compatibility campaign.
+
+[CE device services](WINCE-SERVICES.md) specifies API-set ownership, notifications,
+virtual RTC, suspension, SIP callbacks and their independent snapshot records.

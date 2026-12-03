@@ -10,6 +10,7 @@ use std::{io::Write, path::Path};
 pub enum Platform {
     Gizmondo,
     PocketPc,
+    WindowsCe,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -18,18 +19,22 @@ pub struct Completed {
     pub gizmondo: bool,
     #[serde(default)]
     pub pocket_pc: bool,
+    #[serde(default)]
+    pub windows_ce: bool,
 }
 impl Completed {
     pub fn contains(&self, platform: Platform) -> bool {
         match platform {
             Platform::Gizmondo => self.gizmondo,
             Platform::PocketPc => self.pocket_pc,
+            Platform::WindowsCe => self.windows_ce,
         }
     }
     pub fn requests(&self, before: Presence, imported: Presence) -> Vec<Platform> {
         [
             (Platform::Gizmondo, before.gizmondo, imported.gizmondo),
             (Platform::PocketPc, before.pocket_pc, imported.pocket_pc),
+            (Platform::WindowsCe, before.windows_ce, imported.windows_ce),
         ]
         .into_iter()
         .filter_map(|(p, had, added)| (!had && added && !self.contains(p)).then_some(p))
@@ -41,11 +46,16 @@ impl Completed {
 pub struct Presence {
     pub gizmondo: bool,
     pub pocket_pc: bool,
+    pub windows_ce: bool,
 }
 impl Presence {
     pub fn read(entries: &[GameEntry], root: &Path) -> Self {
         let mut result = Self::default();
         for entry in entries {
+            if entry.is_windows_ce() {
+                result.windows_ce = true;
+                continue;
+            }
             if crate::is_gizmondo_game(entry, root) {
                 result.gizmondo = true;
             } else {
@@ -61,6 +71,7 @@ impl Presence {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "platform", rename_all = "snake_case")]
 pub enum Choices {
+    WindowsCe,
     Gizmondo {
         #[serde(default)]
         supersampling: Option<bool>,
@@ -89,10 +100,12 @@ impl Choices {
         match self {
             Self::Gizmondo { .. } => Platform::Gizmondo,
             Self::PocketPc { .. } => Platform::PocketPc,
+            Self::WindowsCe => Platform::WindowsCe,
         }
     }
     fn apply(&self, config: &mut LauncherConfig) {
         match self {
+            Self::WindowsCe => config.first_import_setup.windows_ce = true,
             Self::Gizmondo {
                 supersampling,
                 camera,
@@ -176,6 +189,7 @@ pub fn save(
     let field = match choice.platform() {
         Platform::Gizmondo => "gizmondo",
         Platform::PocketPc => "pocket_pc",
+        Platform::WindowsCe => "windows_ce",
     };
     if !raw["first_import_setup"].is_object() {
         raw["first_import_setup"] = serde_json::json!({});
@@ -198,10 +212,11 @@ mod tests {
         let both = Presence {
             gizmondo: true,
             pocket_pc: true,
+            windows_ce: true,
         };
         assert_eq!(
             done.requests(Presence::default(), both),
-            vec![Platform::Gizmondo, Platform::PocketPc]
+            vec![Platform::Gizmondo, Platform::PocketPc, Platform::WindowsCe]
         );
         assert!(
             done.requests(both, both).is_empty(),
@@ -215,10 +230,11 @@ mod tests {
         let done = Completed {
             gizmondo: true,
             pocket_pc: false,
+            windows_ce: false,
         };
         assert_eq!(
             done.requests(Presence::default(), both),
-            vec![Platform::PocketPc]
+            vec![Platform::PocketPc, Platform::WindowsCe]
         );
     }
     #[test]
@@ -259,6 +275,32 @@ mod tests {
                 .camera_enabled
         );
     }
+    #[test]
+    fn ce_notice_only_records_completion_and_keeps_settings_and_catalogue() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = crate::Library::open(dir.path()).unwrap();
+        let mut expected = serde_json::to_value(library.config()).unwrap();
+        let catalogue = std::fs::read(dir.path().join("library.json")).unwrap();
+        let choice: Choices = serde_json::from_str(r#"{"platform":"windows_ce"}"#).unwrap();
+        let saved = save(dir.path(), LauncherProfile::Standard, &choice).unwrap();
+        expected["first_import_setup"]["windows_ce"] = true.into();
+        assert_eq!(serde_json::to_value(saved).unwrap(), expected);
+        assert_eq!(
+            std::fs::read(dir.path().join("library.json")).unwrap(),
+            catalogue
+        );
+        let presence = Presence {
+            windows_ce: true,
+            ..Presence::default()
+        };
+        assert!(Completed {
+            windows_ce: true,
+            ..Completed::default()
+        }
+        .requests(Presence::default(), presence)
+        .is_empty());
+    }
+
     #[test]
     fn keep_current_and_android_choices_are_profile_scoped() {
         let dir = tempfile::tempdir().unwrap();

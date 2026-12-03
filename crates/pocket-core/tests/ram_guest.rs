@@ -329,7 +329,8 @@ fn launch_pending(
             emu.process_mut()
                 .unwrap()
                 .state
-                .attach_handle_context(context);
+                .attach_handle_context(context)
+                .unwrap();
             anyhow::ensure!(emu.set_memory_division(ram), "child RAM exhausted");
             emu.set_startup_command_line(&request.command_line)?;
             let state = &mut emu.process_mut().unwrap().state;

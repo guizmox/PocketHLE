@@ -19,7 +19,7 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
         data object Idle : Step()
         data object Busy : Step()
         data class Destination(val uri: Uri, val name: String, val gameId: String) : Step()
-        data class Zip(val source: Destination, val myDocuments: Boolean) : Step()
+        data class Zip(val source: Destination, val destination: Int) : Step()
         data class Executable(val paths: List<String>) : Step()
         data class Overwrite(val paths: List<String>) : Step()
         data class Notice(val success: Boolean, val message: String, val launchOptions: JSONObject? = null) : Step()
@@ -53,21 +53,21 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun chooseDestination(myDocuments: Boolean) {
+    fun chooseDestination(destination: Int) {
         val source = step.value as? Step.Destination ?: return
         if (source.name.endsWith(".zip", ignoreCase = true)) {
-            step.value = Step.Zip(source, myDocuments)
+            step.value = Step.Zip(source, destination)
         } else {
-            prepare(source, false, myDocuments)
+            prepare(source, false, destination)
         }
     }
 
     fun chooseZip(extract: Boolean) {
         val choice = step.value as? Step.Zip ?: return
-        prepare(choice.source, extract, choice.myDocuments)
+        prepare(choice.source, extract, choice.destination)
     }
 
-    private fun prepare(source: Step.Destination, extract: Boolean, myDocuments: Boolean) {
+    private fun prepare(source: Step.Destination, extract: Boolean, destination: Int) {
         step.value = Step.Busy
         viewModelScope.launch {
             // Finish native staging even if the Activity is closed, then release
@@ -80,7 +80,7 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
                         ctx.contentResolver.openInputStream(source.uri)?.use { input ->
                             cache.outputStream().use { input.copyTo(it) }
                         } ?: error("Could not open the selected file")
-                        val json = checked(NativeBridge.prepareGameData(root, source.gameId, cache.absolutePath, source.name, extract, myDocuments))
+                        val json = checked(NativeBridge.prepareGameData(root, source.gameId, cache.absolutePath, source.name, extract, destination))
                         val prepared = json.getString("token").toLong()
                         token = prepared
                         if (cleared) { NativeBridge.cancelGameData(root, prepared); token = null }

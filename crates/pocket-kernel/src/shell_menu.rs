@@ -1,10 +1,43 @@
 //! Pocket PC shell command bars. Resource ownership and commands stay with the guest.
+pub const MAX_POPUP_PIXELS: u64 = 4 * 1024 * 1024;
 use crate::{
     gdi::{GdiState, Surface, STOCK_SYSTEM_FONT},
     text, InputEvent, MenuItem,
 };
 use std::collections::HashMap;
 pub const TRACKING_HANDLE: u32 = 0xfffffff0;
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub enum MenuCallback {
+    Initialize,
+    Measure { menu: u32, index: usize },
+    Draw { dc: u32, saved: u32 },
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PopupLayout {
+    pub menu: u32,
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    pub selected: usize,
+    pub rows: Vec<(usize, [i32; 4])>,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MenuPaint {
+    pub layout: PopupLayout,
+    pub items: Vec<MenuItem>,
+    pub states: Vec<u32>,
+    pub dc: u32,
+    pub bitmap: u32,
+    pub next: usize,
+    pub ready: bool,
+}
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct MenuDrawing {
+    pub callback: Option<MenuCallback>,
+    pub scratch: u32,
+    pub paints: Vec<MenuPaint>,
+}
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TrackingMenu {
     pub thread: usize,
@@ -15,11 +48,17 @@ pub struct TrackingMenu {
     pub point: (i32, i32),
     pub result: Option<u32>,
     pub callback: bool,
+    #[serde(skip)]
+    pub drawing: MenuDrawing,
 }
 
 pub const HEIGHT: i32 = 26;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Bar {
+    #[serde(skip)]
+    pub bounds: Option<[i32; 4]>,
+    #[serde(skip)]
+    pub close_button: bool,
     pub owner: u32,
     pub menu: u32,
     pub sip: bool,
@@ -51,6 +90,9 @@ impl Toolbar {
             state.bitmap_size.0,
             state.bitmap_size.1,
         ];
+        if !state.valid_help() {
+            return Err("invalid saved toolbar help text".into());
+        }
         if state.buttons.len() != projected_items
             || state.buttons.len() > 4096
             || state.bitmaps.len() > 4096
@@ -99,16 +141,21 @@ pub struct ShellMenus {
     pub taskbar_captured: bool,
     pub start_icon_hidden: bool,
     pub sip_button_hidden: bool,
+    #[serde(skip)]
+    pub measurements: HashMap<(u32, usize), (u32, u32)>,
     active: u32,
     column: usize,
     path: Vec<Popup>,
     captured: bool,
+    #[serde(skip)]
+    pub close_capture: Option<u32>,
 }
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Consumed,
     Command(u32, u32),
     Sip,
+    Close(u32),
     Open(u32, u32),
 }
 fn label(item: &MenuItem) -> Vec<u16> {
@@ -130,6 +177,22 @@ fn enabled(item: &MenuItem, menu: u32, states: &HashMap<u32, HashMap<u32, u32>>)
             == 0
 }
 impl ShellMenus {
+    pub fn bounds(&self, handle: u32, width: i32, height: i32) -> [i32; 4] {
+        self.bars
+            .get(&handle)
+            .and_then(|b| b.bounds)
+            .unwrap_or([0, height - HEIGHT, width, height])
+    }
+    fn close_rect(&self, handle: u32) -> Option<[i32; 4]> {
+        let b = self.bars.get(&handle)?;
+        let r = b.bounds?;
+        if !b.close_button {
+            return None;
+        }
+        let n = (r[3] - r[1] - 6).min(18).min(r[2] - r[0] - 6);
+        (n > 0).then_some([r[2] - n - 3, r[1] + 3, r[2] - 3, r[1] + 3 + n])
+    }
+
     pub fn render_taskbar(
         &self,
         surface: &mut Surface<'_>,
@@ -209,13 +272,14 @@ impl ShellMenus {
 
     /// End only this bar's popup tracking before its owned menu state disappears.
     pub fn remove_bar(&mut self, handle: u32) -> Option<Bar> {
-        if self.active == handle {
+        if self.active == handle || self.close_capture == Some(handle) {
             self.close();
             self.captured = false;
         }
         self.bars.remove(&handle)
     }
     pub fn close(&mut self) {
+        self.close_capture = None;
         if let Some(t) = self.tracking.as_mut() {
             t.result.get_or_insert(0);
         }
@@ -224,9 +288,12 @@ impl ShellMenus {
     }
     pub fn begin_tracking(&mut self, tracking: TrackingMenu, menu: u32) {
         self.close();
+        self.measurements.clear();
         self.bars.insert(
             TRACKING_HANDLE,
             Bar {
+                bounds: None,
+                close_button: false,
                 owner: tracking.owner,
                 menu: 0,
                 sip: false,
@@ -242,44 +309,219 @@ impl ShellMenus {
             first: 0,
         });
     }
-    fn popup_rect(&self, width: i32, height: i32, count: usize) -> (i32, i32, i32, usize) {
-        let rows =
-            ((height - if self.tracking.is_some() { 0 } else { HEIGHT }) / 20).max(1) as usize;
-        let shown = count.min(rows);
-        if let Some(t) = &self.tracking {
-            let w = width.min(220);
-            let mut x = t.point.0;
-            let mut y = t.point.1;
-            if t.flags & 8 != 0 {
-                x -= w;
-            } else if t.flags & 4 != 0 {
-                x -= w / 2;
-            }
-            if t.flags & 0x20 != 0 {
-                y -= shown as i32 * 20;
-            } else if t.flags & 0x10 != 0 {
-                y -= shown as i32 * 10;
-            }
-            (
-                x.clamp(0, (width - w).max(0)),
-                y.clamp(0, (height - shown as i32 * 20).max(0)),
-                w,
-                shown,
-            )
-        } else {
-            (0, height - HEIGHT - shown as i32 * 20, width, shown)
-        }
-    }
-    fn titles(
+    /// The same currently displayed popup rectangle used by render and hit testing.
+    pub fn popup_bounds(
         &self,
-        bar: &Bar,
-        menus: &HashMap<u32, Vec<MenuItem>>,
         width: i32,
-        toolbar: Option<&Toolbar>,
-    ) -> Vec<(i32, i32)> {
+        height: i32,
+        menus: &HashMap<u32, Vec<MenuItem>>,
+    ) -> Option<(u32, (i32, i32, i32, i32))> {
+        self.popup_layout(width, height, menus)
+            .map(|p| (p.menu, (p.left, p.top, p.width, p.height)))
+    }
+    pub fn active_popup(&self) -> Option<(u32, usize, usize)> {
+        self.path.last().map(|p| (p.menu, p.selected, p.first))
+    }
+    pub fn active_handle(&self) -> Option<u32> {
+        (!self.path.is_empty()).then_some(self.active)
+    }
+    pub fn popup_layout(
+        &self,
+        width: i32,
+        height: i32,
+        menus: &HashMap<u32, Vec<MenuItem>>,
+    ) -> Option<PopupLayout> {
+        self.popup_layouts(width, height, menus).pop()
+    }
+    pub fn popup_layouts(
+        &self,
+        width: i32,
+        height: i32,
+        menus: &HashMap<u32, Vec<MenuItem>>,
+    ) -> Vec<PopupLayout> {
+        let mut layouts: Vec<PopupLayout> = Vec::new();
+        for (depth, p) in self.path.iter().enumerate() {
+            let Some(items) = menus.get(&p.menu) else {
+                break;
+            };
+            let border = if self.tracking.is_some() { 2 } else { 0 };
+            let available =
+                (height - if self.tracking.is_some() { 0 } else { HEIGHT } - border * 2).max(1);
+            let custom = self.tracking.is_some() && items.iter().any(|item| item.kind & 0x100 != 0);
+            let w = if custom {
+                (items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| {
+                        self.measurements.get(&(p.menu, i)).map_or_else(
+                            || (label(item).len() as i32 * 6 + 32).max(64),
+                            |m| m.0 as i32,
+                        )
+                    })
+                    .max()
+                    .unwrap_or(64)
+                    + border * 2)
+                    .clamp(1, width.max(1))
+            } else if self.tracking.is_some()
+                || self
+                    .bars
+                    .get(&self.active)
+                    .is_some_and(|b| b.bounds.is_some())
+            {
+                (items
+                    .iter()
+                    .map(|item| text::layout(None, &label(item)).width + 32)
+                    .max()
+                    .unwrap_or(64)
+                    + border * 2)
+                    .clamp(1, width.max(1))
+            } else {
+                width.max(1)
+            };
+            let mut rows = Vec::new();
+            let mut used = 0;
+            for (index, _) in items.iter().enumerate().skip(p.first) {
+                let row_height = if custom {
+                    self.measurements
+                        .get(&(p.menu, index))
+                        .map_or(20, |m| m.1 as i32)
+                        .clamp(1, available)
+                } else {
+                    20
+                };
+                if used + row_height > available && !rows.is_empty() {
+                    break;
+                }
+                rows.push((
+                    index,
+                    [
+                        border,
+                        border + used,
+                        w - border,
+                        border + used + row_height,
+                    ],
+                ));
+                used += row_height;
+            }
+            let total_height = used + border * 2;
+            let (left, top) = if depth > 0 {
+                let parent = layouts.last().unwrap();
+                let row_top = parent
+                    .rows
+                    .iter()
+                    .find(|(index, _)| *index == parent.selected)
+                    .map_or(parent.top, |(_, row)| row[1]);
+                let right = parent.left + parent.width - border;
+                let x = if right + w <= width {
+                    right
+                } else {
+                    parent.left - w + border
+                };
+                (
+                    x.clamp(0, (width - w).max(0)),
+                    row_top.clamp(0, (height - total_height).max(0)),
+                )
+            } else if let Some(t) = &self.tracking {
+                let mut x = t.point.0;
+                let mut y = t.point.1;
+                if t.flags & 8 != 0 {
+                    x -= w;
+                } else if t.flags & 4 != 0 {
+                    x -= w / 2;
+                }
+                if t.flags & 0x20 != 0 {
+                    y -= total_height;
+                } else if t.flags & 0x10 != 0 {
+                    y -= total_height / 2;
+                }
+                (
+                    x.clamp(0, (width - w).max(0)),
+                    y.clamp(0, (height - total_height).max(0)),
+                )
+            } else if let Some(r) = self.bars.get(&self.active).and_then(|b| b.bounds) {
+                let offset = self
+                    .titles(&self.bars[&self.active], menus, r[2] - r[0], None)
+                    .get(self.column)
+                    .map_or(0, |t| t.0);
+                (
+                    offset.clamp(0, (width - w).max(0)),
+                    r[3].min((height - total_height).max(0)).max(0),
+                )
+            } else {
+                (0, height - HEIGHT - total_height)
+            };
+            for (_, r) in &mut rows {
+                r[0] += left;
+                r[2] += left;
+                r[1] += top;
+                r[3] += top;
+            }
+            layouts.push(PopupLayout {
+                menu: p.menu,
+                left,
+                top,
+                width: w,
+                height: total_height,
+                selected: p.selected,
+                rows,
+            });
+        }
+        layouts
+    }
+    fn point_row(
+        &self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        menus: &HashMap<u32, Vec<MenuItem>>,
+    ) -> Option<(usize, usize)> {
+        self.popup_layouts(width, height, menus)
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(depth, layout)| {
+                layout
+                    .rows
+                    .iter()
+                    .find(|(_, r)| x >= r[0] && x < r[2] && y >= r[1] && y < r[3])
+                    .map(|(index, _)| (depth, *index))
+            })
+    }
+    fn select_row(&mut self, depth: usize, index: usize, menus: &HashMap<u32, Vec<MenuItem>>) {
+        let p = &self.path[depth];
+        let submenu = menus
+            .get(&p.menu)
+            .and_then(|items| items.get(index))
+            .map_or(0, |i| i.submenu);
+        if p.selected != index || self.path.get(depth + 1).is_none_or(|p| p.menu != submenu) {
+            self.path.truncate(depth + 1);
+        }
+        self.path[depth].selected = index;
+    }
+    fn choose_row(
+        &mut self,
+        depth: usize,
+        menus: &HashMap<u32, Vec<MenuItem>>,
+        states: &HashMap<u32, HashMap<u32, u32>>,
+    ) -> Action {
+        if self.path.len() > depth + 1 {
+            self.path.truncate(depth + 2);
+            return Action::Consumed;
+        }
+        self.choose(menus, states)
+    }
+    pub fn preferred_width(&self, handle: u32, menus: &HashMap<u32, Vec<MenuItem>>) -> i32 {
+        let Some(bar) = self.bars.get(&handle) else {
+            return 0;
+        };
         let items = menus.get(&bar.menu).map(Vec::as_slice).unwrap_or(&[]);
-        let available = (width - if bar.sip { 26 } else { 0 }).max(0);
-        let desired: Vec<i32> = items
+        Self::title_widths(items, None).iter().sum::<i32>()
+            + if bar.sip { 26 } else { 0 }
+            + if bar.close_button { 24 } else { 0 }
+    }
+    fn title_widths(items: &[MenuItem], toolbar: Option<&Toolbar>) -> Vec<i32> {
+        items
             .iter()
             .enumerate()
             .map(|(index, i)| {
@@ -293,7 +535,21 @@ impl ShellMenus {
                 }
                 (label(i).len() as i32 * 6 + 10).max(24)
             })
-            .collect();
+            .collect()
+    }
+    fn titles(
+        &self,
+        bar: &Bar,
+        menus: &HashMap<u32, Vec<MenuItem>>,
+        width: i32,
+        toolbar: Option<&Toolbar>,
+    ) -> Vec<(i32, i32)> {
+        let items = menus.get(&bar.menu).map(Vec::as_slice).unwrap_or(&[]);
+        let offset = bar.bounds.map_or(0, |r| r[0]);
+        let width = bar.bounds.map_or(width, |r| r[2] - r[0]);
+        let available =
+            (width - if bar.sip { 26 } else { 0 } - if bar.close_button { 24 } else { 0 }).max(0);
+        let desired = Self::title_widths(items, toolbar);
         let total: i32 = desired.iter().sum();
         let mut x = 0;
         desired
@@ -307,7 +563,7 @@ impl ShellMenus {
                 } else {
                     x + d
                 };
-                let result = (x, end - x);
+                let result = (offset.saturating_add(x), end - x);
                 x = end;
                 result
             })
@@ -325,7 +581,13 @@ impl ShellMenus {
         let (x, w) = *self
             .titles(bar, menus, width, toolbars.get(&handle))
             .get(index)?;
-        (w > 0).then_some([x, 0, x + w, HEIGHT])
+        let offset = bar.bounds.map_or(0, |r| r[0]);
+        (w > 0).then_some([
+            x - offset,
+            0,
+            x + w - offset,
+            bar.bounds.map_or(HEIGHT, |r| r[3] - r[1]),
+        ])
     }
     fn activate(
         &mut self,
@@ -375,6 +637,9 @@ impl ShellMenus {
         }
         let owner = self.bars.get(&self.active).map(|b| b.owner).unwrap_or(0);
         if i.submenu != 0 {
+            if self.path.len() >= 16 {
+                return Action::Consumed;
+            }
             let menu = i.submenu;
             self.path.push(Popup {
                 menu,
@@ -402,22 +667,65 @@ impl ShellMenus {
             self.close();
             return None;
         }
-        if self.active != handle {
+        if self.active != handle && self.close_capture != Some(handle) {
             self.close();
         }
         let rows = ((height - HEIGHT) / 20).max(1) as usize;
+        let bar_rect = self.bars[&handle]
+            .bounds
+            .unwrap_or([0, height - HEIGHT, width, height]);
+        let in_bar = |x: i32, y: i32| {
+            x >= bar_rect[0] && y >= bar_rect[1] && x < bar_rect[2] && y < bar_rect[3]
+        };
+        let close_rect = self.close_rect(handle);
+        let in_close = |x: u16, y: u16| {
+            close_rect.is_some_and(|r| {
+                i32::from(x) >= r[0]
+                    && i32::from(y) >= r[1]
+                    && i32::from(x) < r[2]
+                    && i32::from(y) < r[3]
+            })
+        };
+        if matches!(ev, InputEvent::PointerDown { x, y } if in_close(x, y))
+            && self.tracking.is_none()
+        {
+            self.close();
+            self.captured = false;
+            self.close_capture = Some(handle);
+            return Some(Action::Consumed);
+        }
+        if self.close_capture == Some(handle) {
+            match ev {
+                InputEvent::PointerUp { x, y } => {
+                    self.close_capture = None;
+                    return Some(if in_close(x, y) {
+                        Action::Close(self.bars[&handle].owner)
+                    } else {
+                        Action::Consumed
+                    });
+                }
+                InputEvent::PointerMove { .. } => return Some(Action::Consumed),
+                InputEvent::PointerDown { .. } => self.close_capture = None,
+                _ => {}
+            }
+        }
         match ev {
             InputEvent::PointerDown { x, y } => {
                 let (x, y) = (x as i32, y as i32);
-                if self.tracking.is_none() && y >= height - HEIGHT {
+                if self.tracking.is_none() && in_bar(x, y) {
                     self.captured = true;
                     let bar = &self.bars[&handle];
-                    if bar.sip && x >= width - 26 {
+                    if bar.sip && x >= bar_rect[2] - 26 {
                         self.close();
                         return Some(Action::Sip);
                     }
                     let index = self
-                        .titles(bar, menus, width, toolbars.get(&handle))
+                        .titles(
+                            bar,
+                            menus,
+                            close_rect.map_or(bar_rect[2], |r| r[0]) - bar_rect[0],
+                            toolbars.get(&handle),
+                        )
                         .iter()
                         .position(|(a, w)| x >= *a && x < *a + *w);
                     if index.is_some_and(|i| {
@@ -432,20 +740,10 @@ impl ShellMenus {
                             .unwrap_or(Action::Consumed),
                     );
                 }
-                if let Some(p) = self.path.last() {
+                if !self.path.is_empty() {
                     self.captured = true;
-                    let count = menus
-                        .get(&p.menu)
-                        .map_or(0, Vec::len)
-                        .saturating_sub(p.first);
-                    let (left, top, popup_width, shown) = self.popup_rect(width, height, count);
-                    if x >= left
-                        && x < left + popup_width
-                        && y >= top
-                        && y < top + shown as i32 * 20
-                    {
-                        let p = self.path.last_mut().unwrap();
-                        p.selected = p.first + ((y - top) / 20) as usize;
+                    if let Some((depth, index)) = self.point_row(x, y, width, height, menus) {
+                        self.select_row(depth, index, menus);
                         return Some(Action::Consumed);
                     }
                     self.close();
@@ -454,29 +752,39 @@ impl ShellMenus {
             }
             InputEvent::PointerUp { x, y } if self.captured => {
                 self.captured = false;
-                if (self.tracking.is_some() || (y as i32) < height - HEIGHT)
+                if (self.tracking.is_some() || !in_bar(i32::from(x), i32::from(y)))
                     && !self.path.is_empty()
                 {
-                    let p = self.path.last().unwrap();
-                    let count = menus
-                        .get(&p.menu)
-                        .map_or(0, Vec::len)
-                        .saturating_sub(p.first);
-                    let (left, top, popup_width, shown) = self.popup_rect(width, height, count);
-                    if i32::from(x) >= left
-                        && i32::from(x) < left + popup_width
-                        && i32::from(y) >= top
-                        && i32::from(y) < top + shown as i32 * 20
+                    if let Some((depth, index)) =
+                        self.point_row(i32::from(x), i32::from(y), width, height, menus)
                     {
-                        return Some(self.choose(menus, states));
+                        self.select_row(depth, index, menus);
+                        return Some(self.choose_row(depth, menus, states));
                     }
                     self.close();
                 }
                 return Some(Action::Consumed);
             }
-            InputEvent::PointerMove { .. } if self.captured => return Some(Action::Consumed),
+            InputEvent::PointerMove { x, y } if !self.path.is_empty() => {
+                if let Some((depth, index)) =
+                    self.point_row(i32::from(x), i32::from(y), width, height, menus)
+                {
+                    self.select_row(depth, index, menus);
+                    if menus
+                        .get(&self.path[depth].menu)
+                        .and_then(|items| items.get(index))
+                        .is_some_and(|item| item.submenu != 0)
+                    {
+                        return Some(self.choose_row(depth, menus, states));
+                    }
+                }
+                return Some(Action::Consumed);
+            }
             InputEvent::KeyDown { vk } if !self.path.is_empty() => {
                 match vk {
+                    0x1b if self.path.len() > 1 => {
+                        self.path.pop();
+                    }
                     0x1b => {
                         self.close();
                     }
@@ -484,7 +792,16 @@ impl ShellMenus {
                     0x25 if self.path.len() > 1 => {
                         self.path.pop();
                     }
-                    0x27 if self.tracking.is_some() => return Some(self.choose(menus, states)),
+                    0x27 if self.tracking.is_some() => {
+                        let p = self.path.last().unwrap();
+                        if menus
+                            .get(&p.menu)
+                            .and_then(|items| items.get(p.selected))
+                            .is_some_and(|item| item.submenu != 0)
+                        {
+                            return Some(self.choose(menus, states));
+                        }
+                    }
                     0x25 | 0x27 if self.tracking.is_none() => {
                         let count = menus.get(&self.bars[&handle].menu).map_or(0, Vec::len);
                         if count > 0 {
@@ -540,22 +857,39 @@ impl ShellMenus {
         gdi: &GdiState,
         menus: &HashMap<u32, Vec<MenuItem>>,
     ) {
+        self.render_bar_in(handle, surface, gdi, menus, (0, 0));
+    }
+    pub fn render_bar_in(
+        &self,
+        handle: u32,
+        surface: &mut Surface<'_>,
+        gdi: &GdiState,
+        menus: &HashMap<u32, Vec<MenuItem>>,
+        origin: (i32, i32),
+    ) {
         let Some(bar) = self.bars.get(&handle) else {
             return;
         };
         let (w, h) = surface.dimensions();
         let (w, h) = (w as i32, h as i32);
-        let y = h - HEIGHT;
+        let bounds = self.bounds(handle, w, h);
+        let x0 = bounds[0] - origin.0;
+        let y = bounds[1] - origin.1;
+        let bar_height = bounds[3] - bounds[1];
+        let bar_width = bounds[2] - bounds[0];
         let font = text::selected(gdi, STOCK_SYSTEM_FONT);
         if handle != TRACKING_HANDLE {
-            surface.fill_rect(0, y, w, HEIGHT, bar.background);
-            surface.fill_rect(0, y, w, 1, 0x8410);
+            if bar.menu != 0 || bar.bounds.is_none() {
+                surface.fill_rect(x0, y, bar_width, bar_height, bar.background);
+            }
+            surface.fill_rect(x0, y, bar_width, 1, 0x8410);
             if let Some(items) = menus.get(&bar.menu) {
                 for (index, (item, (x, width))) in items
                     .iter()
                     .zip(self.titles(bar, menus, w, gdi.shell_toolbars.get(&handle)))
                     .enumerate()
                 {
+                    let x = x - origin.0;
                     if width <= 0 {
                         continue;
                     }
@@ -569,7 +903,7 @@ impl ShellMenus {
                     let active =
                         self.active == handle && self.column == index && !self.path.is_empty();
                     if active {
-                        surface.fill_rect(x, y + 1, width, HEIGHT - 1, 0x0010);
+                        surface.fill_rect(x, y + 1, width, bar_height - 1, 0x0010);
                     }
                     if let (Some(toolbar), Some(button)) = (gdi.shell_toolbars.get(&handle), button)
                     {
@@ -582,9 +916,18 @@ impl ShellMenus {
                         x + 5,
                         y + 7,
                         if active { 0xffff } else { 0 },
-                        [x, y, x + width, h],
+                        [x, y, x + width, y + bar_height],
                     );
                 }
+            }
+            if let Some(mut close) = self.close_rect(handle) {
+                for i in [0, 2] {
+                    close[i] -= origin.0;
+                }
+                for i in [1, 3] {
+                    close[i] -= origin.1;
+                }
+                crate::gdi_frame::draw_frame_control(surface, close, 1, 0);
             }
             if bar.sip {
                 // A keyboard glyph, with a separate real SIP hit target.
@@ -613,39 +956,72 @@ impl ShellMenus {
         if self.active != handle {
             return;
         }
-        if let Some(p) = self.path.last() {
-            let Some(items) = menus.get(&p.menu) else {
-                return;
+        for layout in self.popup_layouts(w, h, menus) {
+            let Some(items) = menus.get(&layout.menu) else {
+                continue;
             };
-            let (left, top, w, shown) = self.popup_rect(w, h, items.len().saturating_sub(p.first));
-            surface.fill_rect(left, top, w, shown as i32 * 20, 0xffff);
-            surface.fill_rect(left, top, w, 1, 0);
-            for (row, item) in items.iter().enumerate().skip(p.first).take(shown) {
-                let yy = top + (row - p.first) as i32 * 20;
-                if item.kind & 0x800 != 0 {
-                    surface.fill_rect(left + 4, yy + 10, w - 8, 1, 0x8410);
+            let (left, top, w) = (layout.left, layout.top, layout.width);
+            surface.fill_rect(
+                left,
+                top,
+                w,
+                layout.height,
+                if self.tracking.is_some() {
+                    0xc618
+                } else {
+                    0xffff
+                },
+            );
+            if let Some(paint) = self.tracking.as_ref().and_then(|t| {
+                t.drawing
+                    .paints
+                    .iter()
+                    .find(|paint| paint.ready && paint.layout == layout && paint.items == *items)
+            }) {
+                if let Some(bitmap) = gdi.bitmap(paint.bitmap) {
+                    surface.blit_from_bytes(
+                        left,
+                        top,
+                        0,
+                        0,
+                        bitmap.width as i32,
+                        bitmap.height as i32,
+                        &bitmap.pixels,
+                        bitmap.width,
+                        bitmap.height,
+                    );
+                }
+            }
+            for &(row, r) in &layout.rows {
+                let item = &items[row];
+                let yy = r[1];
+                let row_height = r[3] - r[1];
+                if item.kind & 0x800 != 0 && item.kind & 0x100 == 0 {
+                    surface.fill_rect(left + 4, yy + row_height / 2, w - 8, 1, 0x8410);
                     continue;
                 }
-                let selected = row == p.selected;
-                if selected {
-                    surface.fill_rect(left + 1, yy + 1, w - 2, 19, 0x0010);
+                let selected = row == layout.selected;
+                if selected && item.kind & 0x100 == 0 {
+                    surface.fill_rect(r[0], yy, r[2] - r[0], row_height, 0x0010);
                 }
-                let color = if !enabled(item, p.menu, states) {
+                let color = if !enabled(item, layout.menu, states) {
                     0x8410
                 } else if selected {
                     0xffff
                 } else {
                     0
                 };
-                text::layout(font.as_ref(), &label(item)).draw(
-                    surface,
-                    left + 16,
-                    yy + 4,
-                    color,
-                    [left + 1, yy, left + w - 12, yy + 20],
-                );
+                if item.kind & 0x100 == 0 {
+                    text::layout(font.as_ref(), &label(item)).draw(
+                        surface,
+                        left + 16,
+                        yy + (row_height - text::layout(font.as_ref(), &[]).height) / 2,
+                        color,
+                        [left + 1, yy, left + w - 12, r[3]],
+                    );
+                }
                 if states
-                    .get(&p.menu)
+                    .get(&layout.menu)
                     .and_then(|m| m.get(&item.id))
                     .copied()
                     .unwrap_or(0)
@@ -658,11 +1034,21 @@ impl ShellMenus {
                     text::layout(font.as_ref(), &[62]).draw(
                         surface,
                         left + w - 10,
-                        yy + 4,
+                        yy + (row_height - text::layout(font.as_ref(), &[]).height) / 2,
                         color,
-                        [left, yy, left + w, yy + 20],
+                        [left, yy, left + w, r[3]],
                     );
                 }
+            }
+            if self.tracking.is_some() {
+                crate::windowing::draw_edge(
+                    surface,
+                    [left, top, left + w, top + layout.height],
+                    5,
+                    0xf,
+                );
+            } else {
+                surface.fill_rect(left, top, w, 1, 0);
             }
         }
     }
@@ -680,6 +1066,8 @@ mod tests {
         shell.bars.insert(
             1,
             Bar {
+                bounds: None,
+                close_button: false,
                 owner: 7,
                 menu: 10,
                 sip: true,
@@ -706,6 +1094,8 @@ mod tests {
         shell.bars.insert(
             2,
             Bar {
+                bounds: None,
+                close_button: false,
                 owner: 8,
                 menu: 10,
                 sip: false,
@@ -810,6 +1200,7 @@ mod tests {
                 point: (20, 17),
                 result: None,
                 callback: false,
+                drawing: Default::default(),
             },
             12,
         );
@@ -941,5 +1332,53 @@ mod tests {
             Some(Action::Consumed)
         );
         assert!(!shell.path.is_empty());
+    }
+}
+
+/// Scoped layout state keeps legacy shell/GDI snapshot records unchanged.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Layouts {
+    pub bars: std::collections::BTreeMap<u32, ([i32; 4], bool)>,
+    pub close_capture: Option<u32>,
+}
+impl ShellMenus {
+    pub fn popup_handle(&self) -> Option<u32> {
+        (!self.path.is_empty()).then_some(self.active)
+    }
+    pub fn snapshot_layouts(&self) -> Layouts {
+        Layouts {
+            bars: self
+                .bars
+                .iter()
+                .filter_map(|(&h, b)| b.bounds.map(|r| (h, (r, b.close_button))))
+                .collect(),
+            close_capture: self.close_capture,
+        }
+    }
+    pub fn validate_layouts(&self, layouts: &Layouts) -> Result<(), String> {
+        if layouts.bars.len() > 4096
+            || layouts.bars.iter().any(|(h, (r, _))| {
+                !self.bars.contains_key(h)
+                    || r[2] < r[0]
+                    || r[3] < r[1]
+                    || i64::from(r[2]) - i64::from(r[0]) > 65536
+                    || i64::from(r[3]) - i64::from(r[1]) > 65536
+            })
+            || layouts
+                .close_capture
+                .is_some_and(|h| !layouts.bars.get(&h).is_some_and(|(_, close)| *close))
+        {
+            return Err("invalid checkpoint shell-bar layout".into());
+        }
+        Ok(())
+    }
+    pub fn restore_layouts(&mut self, layouts: Layouts) {
+        for (h, (r, close)) in layouts.bars {
+            if let Some(b) = self.bars.get_mut(&h) {
+                b.bounds = Some(r);
+                b.close_button = close;
+            }
+        }
+        self.close_capture = layouts.close_capture;
     }
 }

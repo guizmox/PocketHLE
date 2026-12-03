@@ -224,7 +224,20 @@ fn prepared_import_json(token: u64, pending: &pocket_library::PreparedImport) ->
         .into_iter()
         .map(|(id, display_name)| serde_json::json!({"id":id,"display_name":display_name}))
         .collect();
-    serde_json::json!({"ok":true,"token":token.to_string(),"count":pending.entries().len(),"updates":pending.updates(),"platform_choices":choices,"cabinet_choices":pending.cabinet_choices(),"executable_choices":pending.executable_choices()}).to_string()
+    serde_json::json!({
+        "ok": true,
+        "token": token.to_string(),
+        "count": pending.entries().len(),
+        "updates": pending.updates(),
+        "ce_profile_choices": pending.ce_profile_choices(),
+        "ce_profiles": pocket_library::windows_ce::Profile::ALL.map(|profile| {
+            serde_json::json!({"value": profile, "label": profile.label()})
+        }),
+        "platform_choices": choices,
+        "cabinet_choices": pending.cabinet_choices(),
+        "executable_choices": pending.executable_choices()
+    })
+    .to_string()
 }
 #[no_mangle]
 pub extern "system" fn Java_com_pockethle_app_NativeBridge_choosePreparedImportCabinet<'local>(
@@ -259,7 +272,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_choosePreparedImportP
     library_root: JString<'local>,
     token: jlong,
     game_id: JString<'local>,
-    gizmondo: jni::sys::jboolean,
+    platform: jint,
 ) -> jstring {
     let result = (|| -> anyhow::Result<String> {
         let root = jstring_to_path(&mut env, library_root).context("missing library root")?;
@@ -269,14 +282,15 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_choosePreparedImportP
             .get_mut(&(token as u64))
             .context("import no longer pending")?;
         anyhow::ensure!(*owner == root, "import belongs to another library");
-        let platform = if gizmondo != 0 {
-            pocket_library::GamePlatform::Gizmondo
-        } else {
-            pocket_library::GamePlatform::PocketPc
+        let platform = match platform {
+            0 => pocket_library::GamePlatform::Gizmondo,
+            1 => pocket_library::GamePlatform::PocketPc,
+            2 => pocket_library::GamePlatform::WindowsCe,
+            _ => anyhow::bail!("Invalid import platform"),
         };
         anyhow::ensure!(
             pending.choose_platform(&id, platform),
-            "game does not need a platform choice"
+            "Windows CE requires an extracted ARM filesystem containing Windows/coredll.dll; otherwise choose the game platform"
         );
         Ok(prepared_import_json(token as u64, pending))
     })();
@@ -433,7 +447,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_prepareGameData<'loca
     source: JString<'local>,
     name: JString<'local>,
     extract: jni::sys::jboolean,
-    my_documents: jni::sys::jboolean,
+    destination: jint,
 ) -> jstring {
     let result = (|| -> anyhow::Result<String> {
         let root = jstring_to_path(&mut env, library_root).context("Missing library root")?;
@@ -445,10 +459,11 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_prepareGameData<'loca
             .map_err(|_| anyhow::anyhow!("Library lock unavailable"))?;
         anyhow::ensure!(*sessions == 0, "Stop the running game before adding data");
         use pocket_library::add_data::{self, Destination};
-        let destination = if my_documents != 0 {
-            Destination::MyDocuments
-        } else {
-            Destination::ApplicationFolder
+        let destination = match destination {
+            0 => Destination::ApplicationFolder,
+            1 => Destination::MyDocuments,
+            2 => Destination::DeviceRoot,
+            _ => anyhow::bail!("Invalid data destination"),
         };
         let pending = add_data::prepare_at(
             &Library::open(&root)?,
@@ -681,6 +696,9 @@ fn pocketpc_launch_options(
     root: &std::path::Path,
     display_advice: bool,
 ) -> anyhow::Result<Option<serde_json::Value>> {
+    if game.is_windows_ce() {
+        return Ok(None);
+    }
     let Some(advice) =
         pocket_library::gpu_profile::ImportAdvice::for_game(game, root, display_advice)
     else {
@@ -1513,4 +1531,39 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativePollSnapshotNot
         Some(notice) => new_jstring(&env, notice),
         None => std::ptr::null_mut(),
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_choosePreparedImportCeProfile<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    library_root: JString<'local>,
+    token: jlong,
+    game_id: JString<'local>,
+    profile: JString<'local>,
+) -> jstring {
+    let result = (|| -> anyhow::Result<String> {
+        let root = jstring_to_path(&mut env, library_root).context("missing library root")?;
+        let id: String = env.get_string(&game_id)?.into();
+        let profile: String = env.get_string(&profile)?.into();
+        let profile: pocket_library::windows_ce::Profile =
+            serde_json::from_value(serde_json::Value::String(profile))?;
+        let mut imports = PREPARED_IMPORTS
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Import state unavailable"))?;
+        let (owner, pending) = imports
+            .get_mut(&(token as u64))
+            .context("Import no longer pending")?;
+        anyhow::ensure!(*owner == root, "Import belongs to another library");
+        anyhow::ensure!(
+            pending.choose_ce_profile(&id, profile),
+            "Invalid CE profile selection"
+        );
+        Ok(prepared_import_json(token as u64, pending))
+    })();
+    new_jstring(
+        &env,
+        result
+            .unwrap_or_else(|e| serde_json::json!({"ok":false,"error":e.to_string()}).to_string()),
+    )
 }

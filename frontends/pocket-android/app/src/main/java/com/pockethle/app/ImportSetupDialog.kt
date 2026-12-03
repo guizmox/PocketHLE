@@ -19,6 +19,7 @@ internal class ImportSetupDialog(
     private val finish: (JSONObject) -> Unit,
 ) {
     private val gizmondo = platform == "gizmondo"
+    private val windowsCe = platform == "windows_ce"
     private var step = restored?.optInt("step", 0)?.coerceIn(0, if (gizmondo) 2 else 0) ?: 0
     private val initialSupersampling = base.gpuRenderer && base.glesInternalResolution > 1
     private var supersampling = restored?.optBoolean("supersampling", initialSupersampling) ?: initialSupersampling
@@ -47,7 +48,7 @@ internal class ImportSetupDialog(
         .put("overlap", overlap).put("portrait", portrait)
 
     fun show() {
-        dialog.setTitle(if (gizmondo) "Welcome to Gizmondo" else "PocketPC touch controls")
+        dialog.setTitle(if (windowsCe) "Welcome to Windows CE" else if (gizmondo) "Welcome to Gizmondo" else "PocketPC touch controls")
         dialog.setView(scroll)
         dialog.setButton(AlertDialog.BUTTON_NEGATIVE, "Keep current settings") { _, _ -> }
         dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "Back") { _, _ -> }
@@ -98,6 +99,12 @@ internal class ImportSetupDialog(
     private fun rebuild() {
         content.removeAllViews(); preview = null
         when {
+            windowsCe -> {
+                text("What to import", true)
+                text("Use a ZIP containing one extracted ARM Windows CE filesystem, with a Windows folder containing coredll.dll, Explorer and its companion system DLLs, resources, fonts and registry hives when supplied. A containing folder is accepted. Raw ROM images (.bin / .nb0) cannot be imported.")
+                text("Choose the actual Windows CE version (4, 5 or 6), then Explorer for the desktop or another executable. You can change both later in the entry's settings and Switch Launch Executable.")
+                text("Each imported image has its own writable files, registry and snapshots. Keep the complete filesystem; PocketHLE runs its applications without booting its kernel or OEM drivers.")
+            }
             gizmondo && step == 0 -> {
                 text("Sharper graphics", true)
                 checkbox("Enable supersampling (2x to start)", supersampling) { supersampling = it }
@@ -138,14 +145,15 @@ internal class ImportSetupDialog(
             }
         }
         status = TextView(context).also { content.addView(it) }
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).visibility = if (step > 0) View.VISIBLE else View.GONE
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).text = if (gizmondo && step < 2) "Next" else "Save choices"
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).visibility = if (windowsCe) View.GONE else View.VISIBLE
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).visibility = if (!windowsCe && step > 0) View.VISIBLE else View.GONE
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).text = if (windowsCe) "Continue" else if (gizmondo && step < 2) "Next" else "Save choices"
         scroll.scrollTo(0, 0)
     }
     private fun requestFinish(keep: Boolean) {
         if (busy) return
         val value = JSONObject().put("platform", platform)
-        if (!keep) {
+        if (!keep && !windowsCe) {
             if (gizmondo) {
                 if (supersampling != initialSupersampling) value.put("supersampling", supersampling)
                 value.put("camera", camera).put("bluetooth", bluetooth).put("location", location).put("data", data)

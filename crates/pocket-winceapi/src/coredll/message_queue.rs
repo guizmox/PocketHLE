@@ -166,6 +166,7 @@ fn find(ctx: &mut CallCtx<'_>, window: u32, low: u32, high: u32, remove: bool) -
     }
     let paint = (FAKE_HWND, WM_PAINT, 0, 0);
     if ctx.kernel.current_thread == 0
+        && !ctx.kernel.window_aux.classic.enabled
         && now >= ctx.kernel.synthetic_paint_next_ms
         && accepts(ctx.kernel, paint)
     {
@@ -188,7 +189,9 @@ fn find_host_input(
     high: u32,
     remove: bool,
 ) -> Option<Message> {
-    if input_window_thread(ctx.kernel) != ctx.kernel.current_thread {
+    if !pending_input_is_available(ctx)
+        || input_window_thread(ctx.kernel) != ctx.kernel.current_thread
+    {
         return None;
     }
     let accepts = |kernel: &KernelState, message| matches(kernel, message, window, low, high);

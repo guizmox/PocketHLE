@@ -6,12 +6,19 @@ use pocket_kernel::{registry::RegistryValue, DispatchOutcome, KernelError};
 const ENTRY_SIZE: u32 = 3472;
 const DIAL_SIZE: u32 = 1464;
 const CONN_SIZE: u32 = 52;
+const NAME_SIZE: u32 = 48;
 const MAX_BYTES: u32 = 65536;
 type Result<T> = std::result::Result<T, u32>;
 
 pub fn register(d: &mut WinCeDispatcher) {
     for (name, handler) in [
         ("RasEnumConnections", enumerate as Handler),
+        ("RasEnumDevices", enumerate_devices),
+        ("RasEnumDevicesW", enumerate_devices),
+        ("RasValidateEntryName", validate_name),
+        ("RasValidateEntryNameW", validate_name),
+        ("RasEnumEntries", enumerate_entries),
+        ("RasEnumEntriesW", enumerate_entries),
         ("RasGetEntryProperties", get),
         ("RasSetEntryProperties", set),
         ("RasSetEntryDialParams", set_dial),
@@ -34,6 +41,82 @@ mod tests {
                 .collect::<Vec<_>>(),
         )
         .unwrap();
+    }
+    #[test]
+    fn absent_ras_devices_publish_zero_counts_without_fabricating_hardware() {
+        let (mut cpu, mut k, mut d) = setup();
+        put_word(&mut cpu, 0x1400, 0);
+        put_word(&mut cpu, 0x1404, 99);
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "RasEnumDevicesW",
+                &[0, 0x1400, 0x1404]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_u32_le(0x1400).unwrap(), 0);
+        assert_eq!(cpu.read_u32_le(0x1404).unwrap(), 0);
+        cpu.write_mem(0x1800, &[0xcc; 296]).unwrap();
+        put_word(&mut cpu, 0x1800, 296);
+        put_word(&mut cpu, 0x1400, 296);
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "RasEnumDevices",
+                &[0x1800, 0x1400, 0x1404]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_mem(0x1804, 292).unwrap(), vec![0xcc; 292]);
+    }
+    fn put_word(cpu: &mut StubCpu, pointer: u32, value: u32) {
+        cpu.write_mem(pointer, &value.to_le_bytes()).unwrap();
+    }
+    #[test]
+    fn validation_is_case_insensitive_and_never_mutates_the_phonebook() {
+        let (mut cpu, mut k, mut d) = setup();
+        let before = k.registry.subkeys("HKCU\\Comm\\RasBook");
+        for (value, expected) in [
+            ("Work link", 0),
+            ("   ", 123),
+            ("bad:name", 123),
+            ("bad?name", 123),
+            ("/root", 123),
+        ] {
+            wide(&mut cpu, 0x1000, value);
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "coredll.dll",
+                    "RasValidateEntryName",
+                    &[0, 0x1000]
+                ),
+                DispatchOutcome::ReturnedR0(expected)
+            );
+        }
+        assert_eq!(k.registry.subkeys("HKCU\\Comm\\RasBook"), before);
+        k.registry.create_key("HKCU\\Comm\\RasBook\\Work link");
+        wide(&mut cpu, 0x1000, "WORK LINK");
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "RasValidateEntryNameW",
+                &[0, 0x1000]
+            ),
+            DispatchOutcome::ReturnedR0(183)
+        );
     }
     #[test]
     fn ce_phonebook_round_trip_sizes_devices_and_registry_persistence() {
@@ -250,11 +333,23 @@ fn key(name: &str) -> Result<String> {
         || !name.chars().any(char::is_alphanumeric)
         || name
             .chars()
-            .any(|c| c.is_control() || ['\\', '/'].contains(&c))
+            .any(|c| c.is_control() || ['|', '>', '<', '?', '*', '\\', '/', ':'].contains(&c))
     {
         return Err(123);
     }
     Ok(format!("HKCU\\Comm\\RasBook\\{name}"))
+}
+/// CE stores its phone book in the per-image registry, never in a host file.
+fn validate_name(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelError> {
+    let pointer = ctx.arg_u32(1)?;
+    finish((|| {
+        let entry = name(ctx, pointer)?;
+        let key = key(&entry)?;
+        if ctx.kernel.registry.contains_key(&key) {
+            return Err(183);
+        }
+        Ok(())
+    })())
 }
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Entry {
@@ -311,6 +406,34 @@ fn enumerate(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, Kern
         }
         // No RasDial transport is installed. WinINet/GPRS host routing is not
         // an HRASCONN and must not manufacture an active dial-up connection.
+        ctx.cpu
+            .write_mem(size, &0u32.to_le_bytes())
+            .map_err(|_| 610u32)?;
+        ctx.cpu
+            .write_mem(count, &0u32.to_le_bytes())
+            .map_err(|_| 610u32)?;
+        Ok(())
+    })())
+}
+/// No RAS modem/direct/VPN device driver is installed. Host WinINet and
+/// RFCOMM providers are different transports, not fictional RASDEVINFO devices.
+fn enumerate_devices(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelError> {
+    const DEVICE_SIZE: u32 = 296;
+    let buffer = ctx.arg_u32(0)?;
+    let size = ctx.arg_u32(1)?;
+    let count = ctx.arg_u32(2)?;
+    finish((|| {
+        access(ctx, size, 4, Prot::READ | Prot::WRITE)?;
+        access(ctx, count, 4, Prot::WRITE)?;
+        let capacity = word(ctx, size)?;
+        if buffer != 0 && capacity != 0 {
+            if capacity < DEVICE_SIZE {
+                return Err(603);
+            }
+            if word(ctx, buffer)? != DEVICE_SIZE {
+                return Err(632);
+            }
+        }
         ctx.cpu
             .write_mem(size, &0u32.to_le_bytes())
             .map_err(|_| 610u32)?;
@@ -467,4 +590,65 @@ fn set_dial(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, Kerne
         );
         Ok(())
     })())
+}
+
+fn enumerate_entries(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelError> {
+    let (reserved, phonebook, output, size, count) = (
+        ctx.arg_u32(0)?,
+        ctx.arg_u32(1)?,
+        ctx.arg_u32(2)?,
+        ctx.arg_u32(3)?,
+        ctx.arg_u32(4)?,
+    );
+    if reserved != 0 || phonebook != 0 {
+        return finish(Err(87));
+    }
+    if !crate::guest_memory::access(ctx, size, 4, Prot::READ | Prot::WRITE)?
+        || !crate::guest_memory::access(ctx, count, 4, Prot::WRITE)?
+    {
+        return finish(Err(610));
+    }
+    let capacity = ctx.cpu.read_u32_le(size)?;
+    if output != 0 {
+        if !crate::guest_memory::access(ctx, output, 4, Prot::READ)? {
+            return finish(Err(610));
+        }
+        if ctx.cpu.read_u32_le(output)? != NAME_SIZE {
+            return finish(Err(632));
+        }
+    }
+    let names = ctx.kernel.registry.subkeys("HKCU\\Comm\\RasBook");
+    let Some(needed) = u32::try_from(names.len())
+        .ok()
+        .and_then(|n| n.checked_mul(NAME_SIZE))
+        .filter(|n| *n <= MAX_BYTES)
+    else {
+        return finish(Err(8));
+    };
+    let mut data = vec![0; needed as usize];
+    for (record, name) in data.chunks_exact_mut(NAME_SIZE as usize).zip(&names) {
+        if key(name).is_err() || name.encode_utf16().count() > 20 {
+            return finish(Err(621));
+        }
+        record[..4].copy_from_slice(&NAME_SIZE.to_le_bytes());
+        for (index, unit) in name.encode_utf16().enumerate() {
+            record[4 + 2 * index..6 + 2 * index].copy_from_slice(&unit.to_le_bytes());
+        }
+    }
+    if needed != 0
+        && capacity >= needed
+        && !crate::guest_memory::access(ctx, output, needed, Prot::WRITE)?
+    {
+        return finish(Err(610));
+    }
+    ctx.cpu.write_mem(size, &needed.to_le_bytes())?;
+    ctx.cpu
+        .write_mem(count, &(names.len() as u32).to_le_bytes())?;
+    if capacity < needed {
+        return finish(Err(603));
+    }
+    if needed != 0 {
+        ctx.cpu.write_mem(output, &data)?;
+    }
+    finish(Ok(()))
 }

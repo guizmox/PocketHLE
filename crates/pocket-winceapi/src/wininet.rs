@@ -5,20 +5,37 @@ use pocket_kernel::{
     internet::{self as net, Connection, Handle, Request, RequestSpec, SessionSpec},
     DispatchOutcome, KernelError,
 };
+mod notifications;
+mod url;
+pub(crate) use notifications::service;
+
 const MAX_TEXT: u32 = 32768;
 const MAX_BODY: u32 = 8 * 1024 * 1024;
 pub fn register(d: &mut WinCeDispatcher) {
+    notifications::register(d);
     for (name, f) in [
         ("InternetOpenW", open as crate::Handler),
+        ("InternetOpenA", open),
         ("InternetSetOptionW", set_option),
+        ("InternetSetOptionA", set_option),
+        ("InternetQueryOptionW", query_option),
+        ("InternetQueryOptionA", query_option),
         ("InternetConnectW", connect),
+        ("InternetConnectA", connect),
         ("HttpOpenRequestW", open_request),
+        ("HttpOpenRequestA", open_request),
         ("HttpAddRequestHeadersW", add_headers),
+        ("HttpAddRequestHeadersA", add_headers),
         ("HttpSendRequestW", send),
+        ("HttpSendRequestA", send),
         ("HttpQueryInfoW", query),
+        ("HttpQueryInfoA", query),
         ("InternetQueryDataAvailable", available),
         ("InternetReadFile", read),
         ("InternetCloseHandle", close),
+        ("InternetLockRequestFile", lock_request_file),
+        ("InternetCrackUrlA", url::crack),
+        ("InternetCrackUrlW", url::crack),
     ] {
         d.register_handler("wininet.dll", name, f);
     }
@@ -136,11 +153,36 @@ fn wide(ctx: &mut CallCtx<'_>, p: u32, n: Option<u32>) -> net::Result<String> {
     }
     String::from_utf16(&data).map_err(|_| 87)
 }
+fn ansi(ctx: &CallCtx<'_>) -> bool {
+    crate::import_name(ctx.thunk).ends_with('A')
+}
+fn text(ctx: &mut CallCtx<'_>, p: u32, n: Option<u32>) -> net::Result<String> {
+    if !ansi(ctx) {
+        return wide(ctx, p, n);
+    }
+    let bytes = url::input(ctx, p, n)?;
+    Ok(bytes.into_iter().map(char::from).collect())
+}
+fn encoded(ctx: &CallCtx<'_>, value: &str) -> Vec<u8> {
+    if ansi(ctx) {
+        value
+            .chars()
+            .chain(Some('\0'))
+            .map(|c| u8::try_from(c as u32).unwrap_or(b'?'))
+            .collect()
+    } else {
+        value
+            .encode_utf16()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+}
 fn headers(ctx: &mut CallCtx<'_>, p: u32, n: u32) -> net::Result<String> {
     if n == 0 {
         Ok(String::new())
     } else {
-        wide(ctx, p, if n == u32::MAX { None } else { Some(n) })
+        text(ctx, p, if n == u32::MAX { None } else { Some(n) })
     }
 }
 fn valid_token(s: &str) -> bool {
@@ -199,7 +241,7 @@ fn open(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let proxy = ctx.arg_u32(2)?;
     let bypass = ctx.arg_u32(3)?;
     let flags = ctx.arg_u32(4)?;
-    if flags != 0 {
+    if flags & !0x10000000 != 0 {
         return fail(ctx, 50);
     }
     if ![0, 1, 3].contains(&access) {
@@ -210,11 +252,11 @@ fn open(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             agent: if agent == 0 {
                 "PocketHLE".into()
             } else {
-                wide(ctx, agent, None)?
+                text(ctx, agent, None)?
             },
             access,
-            proxy: wide(ctx, proxy, None)?,
-            bypass: wide(ctx, bypass, None)?,
+            proxy: text(ctx, proxy, None)?,
+            bypass: text(ctx, bypass, None)?,
         })
     })();
     let spec = match spec {
@@ -225,7 +267,17 @@ fn open(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return fail(ctx, 87);
     }
     match ctx.kernel.internet.open(spec) {
-        Ok(h) => done(ctx, h),
+        Ok(h) => {
+            ctx.kernel.internet.notifications.insert(
+                h,
+                net::Notification {
+                    asynchronous: flags & 0x10000000 != 0,
+                    thread: ctx.kernel.current_thread,
+                    ..Default::default()
+                },
+            );
+            done(ctx, h)
+        }
         Err(e) => fail(ctx, e),
     }
 }
@@ -254,10 +306,10 @@ fn connect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let params = (|| {
         Ok(Connection {
             parent,
-            server: wide(ctx, server, None)?,
+            server: text(ctx, server, None)?,
             port: port as u16,
-            user: wide(ctx, user, None)?,
-            password: wide(ctx, password, None)?,
+            user: text(ctx, user, None)?,
+            password: text(ctx, password, None)?,
         })
     })();
     let params = match params {
@@ -271,8 +323,12 @@ fn connect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     {
         return fail(ctx, 12005);
     }
+    let context = ctx.arg_u32(7)?;
     match ctx.kernel.internet.insert(Handle::Connection(params)) {
-        Ok(h) => done(ctx, h),
+        Ok(h) => {
+            notifications::inherit(ctx, parent, h, context);
+            done(ctx, h)
+        }
         Err(e) => fail(ctx, e),
     }
 }
@@ -306,19 +362,19 @@ fn open_request(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             if method == 0 {
                 "GET".into()
             } else {
-                wide(ctx, method, None)?
+                text(ctx, method, None)?
             },
             if path == 0 {
                 "/".into()
             } else {
-                wide(ctx, path, None)?
+                text(ctx, path, None)?
             },
             if version == 0 {
                 "HTTP/1.0".into()
             } else {
-                wide(ctx, version, None)?
+                text(ctx, version, None)?
             },
-            wide(ctx, referrer, None)?,
+            text(ctx, referrer, None)?,
         ))
     })();
     let (method, path, version, referrer) = match strings {
@@ -354,7 +410,7 @@ fn open_request(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                 ended = true;
                 break;
             }
-            match wide(ctx, p, None) {
+            match text(ctx, p, None) {
                 Ok(v) => {
                     if v.contains(['\r', '\n']) {
                         return fail(ctx, 87);
@@ -399,7 +455,11 @@ fn open_request(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         transfer: None,
         sending: None,
     })) {
-        Ok(h) => done(ctx, h),
+        Ok(h) => {
+            let context = ctx.arg_u32(7)?;
+            notifications::inherit(ctx, parent, h, context);
+            done(ctx, h)
+        }
         Err(e) => fail(ctx, e),
     }
 }
@@ -436,6 +496,21 @@ fn send(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         ctx.thunk.thunk_va,
         ctx.cpu.read_reg(ArmReg::Sp)?,
     );
+    if ctx
+        .kernel
+        .internet
+        .notifications
+        .get(&h)
+        .is_some_and(|n| n.pending_send)
+    {
+        return fail(ctx, 12019);
+    }
+    let asynchronous = ctx
+        .kernel
+        .internet
+        .notifications
+        .get(&h)
+        .is_some_and(|n| n.asynchronous && n.callback != 0 && n.context != 0);
     let request = match ctx.kernel.internet.request(h) {
         Ok(r) => r,
         Err(e) => return fail(ctx, e),
@@ -476,6 +551,16 @@ fn send(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             }
             Err(e) => return fail(ctx, e),
         }
+    }
+    if asynchronous {
+        ctx.kernel.internet.request(h).unwrap().sending = None;
+        ctx.kernel
+            .internet
+            .notifications
+            .get_mut(&h)
+            .unwrap()
+            .pending_send = true;
+        return fail(ctx, 997);
     }
     let r = ctx.kernel.internet.request(h).unwrap();
     let head = r.transfer.as_mut().unwrap().head();
@@ -569,7 +654,7 @@ fn query(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     };
     let kind = info & 0xffff;
     let custom = if kind == 65535 {
-        match wide(ctx, out, None) {
+        match text(ctx, out, None) {
             Ok(v) => Some(v),
             Err(e) => return fail(ctx, e),
         }
@@ -662,11 +747,7 @@ fn query(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             Err(_) => return fail(ctx, 12150),
         }
     } else {
-        value
-            .encode_utf16()
-            .chain(Some(0))
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>()
+        encoded(ctx, &value)
     };
     if capacity < bytes.len() as u32 || out == 0 {
         ctx.cpu
@@ -679,7 +760,12 @@ fn query(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     ctx.cpu.write_mem(out, &bytes)?;
     ctx.cpu.write_mem(
         length,
-        &(if number { 4 } else { bytes.len() as u32 - 2 }).to_le_bytes(),
+        &(if number {
+            4
+        } else {
+            bytes.len() as u32 - if ansi(ctx) { 1 } else { 2 }
+        })
+        .to_le_bytes(),
     )?;
     if index != 0 && named.is_some() {
         ctx.cpu
@@ -892,4 +978,63 @@ mod tests {
         change_headers(&mut h, "accept: x", 0x40000000).unwrap();
         assert_eq!(h[0].1, "text/plain, x");
     }
+}
+
+fn query_option(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let handle = ctx.arg_u32(0)?;
+    let option = ctx.arg_u32(1)?;
+    let buffer = ctx.arg_u32(2)?;
+    let length = ctx.arg_u32(3)?;
+    if handle != 0 && !ctx.kernel.internet.handles.contains_key(&handle) {
+        return fail(ctx, 6);
+    }
+    let value = match option {
+        // IESample queries the global state before enabling Work Offline in
+        // its File menu. The state comes from the real transport/gate above.
+        50 if handle == 0 => ctx.kernel.internet.connected_state(),
+        50 => return fail(ctx, 12018), // ERROR_INTERNET_INCORRECT_HANDLE_TYPE
+        9 => match ctx.kernel.internet.handles.get(&handle) {
+            Some(Handle::Session(_)) => 1,
+            Some(Handle::Connection(_)) => 4,
+            Some(Handle::Request(_)) => 13,
+            None => return fail(ctx, 6),
+        },
+        21 => match ctx.kernel.internet.handles.get(&handle) {
+            Some(Handle::Session(_)) => 0,
+            Some(Handle::Connection(connection)) => connection.parent,
+            Some(Handle::Request(request)) => request.parent,
+            None => return fail(ctx, 6),
+        },
+        _ => return fail(ctx, 12009), // ERROR_INTERNET_INVALID_OPTION
+    };
+    if !crate::guest_memory::access(ctx, length, 4, Prot::READ | Prot::WRITE)? {
+        return fail(ctx, 87);
+    }
+    let capacity = ctx.cpu.read_u32_le(length)?;
+    if buffer == 0 || capacity < 4 {
+        ctx.cpu.write_mem(length, &4u32.to_le_bytes())?;
+        return fail(ctx, 122); // ERROR_INSUFFICIENT_BUFFER
+    }
+    if !crate::guest_memory::access(ctx, buffer, 4, Prot::WRITE)? {
+        return fail(ctx, 87);
+    }
+    ctx.cpu.write_mem(buffer, &value.to_le_bytes())?;
+    ctx.cpu.write_mem(length, &4u32.to_le_bytes())?;
+    done(ctx, 1)
+}
+
+fn lock_request_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let handle = ctx.arg_u32(0)?;
+    let out = ctx.arg_u32(1)?;
+    if !crate::guest_memory::access(ctx, out, 4, Prot::WRITE)? {
+        return fail(ctx, 87);
+    }
+    ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
+    if let Err(e) = ctx.kernel.internet.request(handle) {
+        return fail(ctx, e);
+    }
+    // The transport owns a bounded response stream, not a disk-cache entry.
+    // A missing cache file cannot produce a lock handle or inherit stale error
+    // state from an unrelated optional header query.
+    fail(ctx, 2)
 }

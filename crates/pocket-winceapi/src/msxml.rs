@@ -108,13 +108,14 @@ pub fn register(d: &mut WinCeDispatcher) {
     for name in METHOD_NAMES {
         d.register_handler("ole32.dll", name, msxml_method);
     }
-    // BSTR primitives GTShell calls around `load`; stubbed to 0 otherwise.
+    // Shared BSTR primitives use the ordinary guest heap and preserve binary payloads.
     for dll in ["oleaut32.dll", "coredll.dll"] {
         d.register_handler(dll, "SysAllocString", sys_alloc_string);
+        d.register_handler(dll, "SysAllocStringLen", sys_alloc_string_len);
+        d.register_handler(dll, "SysAllocStringByteLen", sys_alloc_string_byte_len);
+        d.register_handler(dll, "SysStringByteLen", sys_string_byte_len);
         d.register_handler(dll, "SysFreeString", sys_free_string);
         d.register_handler(dll, "SysStringLen", sys_string_len);
-        d.register_handler(dll, "VariantInit", variant_init);
-        d.register_handler(dll, "VariantClear", variant_clear);
     }
 }
 
@@ -277,25 +278,27 @@ fn wrap_node(ctx: &mut CallCtx<'_>, doc: u32, id: usize) -> Result<u32, KernelEr
 
 /// Allocate a BSTR (4-byte byte-length prefix, UTF-16, null-terminated) and
 /// return the pointer to its first character, as `SysAllocString` would.
-fn alloc_bstr(ctx: &mut CallCtx<'_>, s: &str) -> Result<u32, KernelError> {
+pub(crate) fn alloc_bstr(ctx: &mut CallCtx<'_>, s: &str) -> Result<u32, KernelError> {
     let u: Vec<u16> = s.encode_utf16().collect();
     alloc_bstr_units(ctx, &u)
 }
 
-fn alloc_bstr_units(ctx: &mut CallCtx<'_>, u: &[u16]) -> Result<u32, KernelError> {
-    let byte_len = (u.len() * 2) as u32;
-    let p = allocate(ctx, byte_len + 6)?;
-    if p == 0 {
+fn alloc_bstr_units(ctx: &mut CallCtx<'_>, units: &[u16]) -> Result<u32, KernelError> {
+    let Some(length) = u32::try_from(units.len())
+        .ok()
+        .and_then(|n| n.checked_mul(2))
+    else {
         return Ok(0);
-    }
-    ctx.cpu.write_mem(p, &byte_len.to_le_bytes())?;
-    let mut buf = Vec::with_capacity(u.len() * 2 + 2);
-    for c in u {
-        buf.extend_from_slice(&c.to_le_bytes());
-    }
-    buf.extend_from_slice(&[0, 0]);
-    ctx.cpu.write_mem(p + 4, &buf)?;
-    Ok(p + 4)
+    };
+    alloc_bstr_payload(ctx, length, |ctx, destination| {
+        for (index, chunk) in units.chunks(2048).enumerate() {
+            ctx.cpu.write_mem(
+                destination + (index * 4096) as u32,
+                &crate::coredll::wide_to_bytes(chunk),
+            )?;
+        }
+        Ok(())
+    })
 }
 
 fn write_u32(ctx: &mut CallCtx<'_>, ptr: u32, v: u32) -> Result<(), KernelError> {
@@ -310,12 +313,42 @@ fn allocated_output(
     out: u32,
     pointer: u32,
 ) -> Result<DispatchOutcome, KernelError> {
-    write_u32(ctx, out, pointer)?;
-    Ok(DispatchOutcome::ReturnedR0(if pointer == 0 {
-        E_OUTOFMEMORY
-    } else {
-        S_OK
-    }))
+    let result = (|| {
+        if !crate::guest_memory::access(ctx, out, 4, Prot::WRITE)? {
+            return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
+        }
+        write_u32(ctx, out, pointer)?;
+        Ok(DispatchOutcome::ReturnedR0(if pointer == 0 {
+            E_OUTOFMEMORY
+        } else {
+            S_OK
+        }))
+    })();
+    if !matches!(result, Ok(DispatchOutcome::ReturnedR0(S_OK))) && pointer != 0 {
+        if ctx.kernel.msxml.objects.contains_key(&pointer) {
+            release_object(ctx, pointer);
+        } else {
+            free_bstr(ctx, pointer)?;
+        }
+    }
+    result
+}
+
+/// Release exactly the reference acquired for the caller, including a failed
+/// output publication. Objects and BSTRs keep their existing separate owners.
+fn release_object(ctx: &mut CallCtx<'_>, pointer: u32) -> u32 {
+    let Some(object) = ctx.kernel.msxml.objects.get(&pointer).copied() else {
+        return 0;
+    };
+    if object.refs > 1 {
+        ctx.kernel.msxml.objects.get_mut(&pointer).unwrap().refs -= 1;
+        return object.refs - 1;
+    }
+    ctx.kernel.msxml.objects.remove(&pointer);
+    ctx.kernel.heap.free(pointer);
+    ctx.kernel.msxml.collect_document(object.doc);
+    clear_unused_vtables(ctx);
+    0
 }
 
 fn sys_alloc_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -329,10 +362,8 @@ fn sys_alloc_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
 }
 
 fn sys_free_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let bstr = ctx.arg_u32(0)?;
-    if bstr >= 4 {
-        ctx.kernel.heap.free(bstr - 4);
-    }
+    let pointer = ctx.arg_u32(0)?;
+    free_bstr(ctx, pointer)?;
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
@@ -420,43 +451,9 @@ fn clear_unused_vtables(ctx: &mut CallCtx<'_>) {
 
 fn sys_string_len(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let pointer = ctx.arg_u32(0)?;
-    let length = if pointer == 0 {
-        0
-    } else {
-        ctx.cpu.read_u32_le(pointer - 4)? / 2
-    };
-    Ok(DispatchOutcome::ReturnedR0(length))
-}
-
-fn variant_init(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let pointer = ctx.arg_u32(0)?;
-    if pointer != 0 {
-        ctx.cpu.write_mem(pointer, &[0; 16])?;
-    }
-    Ok(DispatchOutcome::ReturnedR0(0))
-}
-
-fn variant_clear(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let pointer = ctx.arg_u32(0)?;
-    if pointer == 0
-        || ctx
-            .cpu
-            .check_guest_access(pointer, 16, Prot::WRITE)
-            .is_err()
-    {
-        return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
-    }
-    let kind = ctx.cpu.read_u16_le(pointer)?;
-    if kind == 8 {
-        let string = ctx.cpu.read_u32_le(pointer + 8)?;
-        if string >= 4 {
-            ctx.kernel.heap.free(string - 4);
-        }
-    } else if kind != 0 && kind != 1 {
-        return Ok(DispatchOutcome::ReturnedR0(E_NOTIMPL));
-    }
-    ctx.cpu.write_mem(pointer, &[0; 16])?;
-    Ok(DispatchOutcome::ReturnedR0(S_OK))
+    Ok(DispatchOutcome::ReturnedR0(
+        bstr_byte_length(ctx, pointer)?.unwrap_or(0) / 2,
+    ))
 }
 
 /// Resolve the arena node id a COM object stands for (the `#document` node is
@@ -532,17 +529,8 @@ fn msxml_method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             return Ok(DispatchOutcome::ReturnedR0(count));
         }
         "msxml_release" => {
-            if let Some(c) = co {
-                if c.refs > 1 {
-                    ctx.kernel.msxml.objects.get_mut(&this).unwrap().refs -= 1;
-                    return Ok(DispatchOutcome::ReturnedR0(c.refs - 1));
-                }
-                ctx.kernel.msxml.objects.remove(&this);
-                ctx.kernel.heap.free(this);
-                ctx.kernel.msxml.collect_document(c.doc);
-                clear_unused_vtables(ctx);
-            }
-            return Ok(DispatchOutcome::ReturnedR0(0));
+            let remaining = release_object(ctx, this);
+            return Ok(DispatchOutcome::ReturnedR0(remaining));
         }
         "msxml_node_qi" | "msxml_doc_qi" => {
             let ppv = ctx.arg_u32(2)?;
@@ -901,6 +889,137 @@ fn node_or_list_method(
     }
 }
 
+/// child/attribute members of the list/map object `co`.
+fn members(ctx: &CallCtx<'_>, co: ComObject) -> Vec<usize> {
+    let doc = co.doc;
+    let pid = match co.kind {
+        ComKind::ChildList(p) => Some((p, false)),
+        ComKind::AttrList(p) => Some((p, true)),
+        _ => None,
+    };
+    match pid.and_then(|(p, attr)| ctx.kernel.msxml.node(doc, p).map(|n| (n, attr))) {
+        Some((n, true)) => n.attributes.clone(),
+        Some((n, false)) => n.children.clone(),
+        None => Vec::new(),
+    }
+}
+
+/// Resolve parentNode / firstChild / lastChild / nextSibling for `nid`.
+fn relative_node(ctx: &CallCtx<'_>, doc: u32, nid: Option<usize>, which: &str) -> Option<usize> {
+    let id = nid?;
+    let n = ctx.kernel.msxml.node(doc, id)?;
+    match which {
+        "msxml_node_parent" => n.parent,
+        "msxml_node_first" => n.children.first().copied(),
+        "msxml_node_last" => n.children.last().copied(),
+        "msxml_node_next" => {
+            let parent = n.parent?;
+            let p = ctx.kernel.msxml.node(doc, parent)?;
+            let pos = p.children.iter().position(|&c| c == id)?;
+            p.children.get(pos + 1).copied()
+        }
+        "msxml_node_previous" => {
+            let parent = n.parent?;
+            let p = ctx.kernel.msxml.node(doc, parent)?;
+            let pos = p.children.iter().position(|&c| c == id)?;
+            p.children.get(pos.checked_sub(1)?).copied()
+        }
+        _ => None,
+    }
+}
+
+// Resource bounds apply before allocation or reading a guest-supplied extent.
+const MAX_BSTR_BYTES: u32 = 32 * 1024 * 1024;
+fn alloc_bstr_payload(
+    ctx: &mut CallCtx<'_>,
+    length: u32,
+    copy: impl FnOnce(&mut CallCtx<'_>, u32) -> Result<(), KernelError>,
+) -> Result<u32, KernelError> {
+    if length > MAX_BSTR_BYTES {
+        return Ok(0);
+    }
+    let base = allocate(ctx, length + 6)?;
+    if base == 0 {
+        return Ok(0);
+    }
+    let result = (|| {
+        ctx.cpu.write_mem(base, &length.to_le_bytes())?;
+        copy(ctx, base + 4)?;
+        ctx.cpu.write_mem(base + 4 + length, &[0, 0])?;
+        Ok::<(), KernelError>(())
+    })();
+    if let Err(error) = result {
+        crate::coredll::do_free(ctx, base);
+        return Err(error);
+    }
+    Ok(base + 4)
+}
+fn alloc_bstr_bytes(ctx: &mut CallCtx<'_>, source: u32, length: u32) -> Result<u32, KernelError> {
+    if length > MAX_BSTR_BYTES
+        || (source != 0
+            && length != 0
+            && !crate::guest_memory::access(ctx, source, length, Prot::READ)?)
+    {
+        return Ok(0);
+    }
+    alloc_bstr_payload(ctx, length, |ctx, destination| {
+        if source != 0 {
+            let mut offset = 0;
+            while offset < length {
+                let size = (length - offset).min(4096);
+                let bytes = ctx.cpu.read_mem(source + offset, size)?;
+                ctx.cpu.write_mem(destination + offset, &bytes)?;
+                offset += size;
+            }
+        }
+        Ok(())
+    })
+}
+fn bstr_byte_length(ctx: &mut CallCtx<'_>, pointer: u32) -> Result<Option<u32>, KernelError> {
+    if pointer == 0 {
+        return Ok(Some(0));
+    }
+    let Some(base) = pointer.checked_sub(4) else {
+        return Ok(None);
+    };
+    let Some(capacity) = ctx.kernel.heap.msize(base).filter(|n| *n >= 6) else {
+        return Ok(None);
+    };
+    let length = ctx.cpu.read_u32_le(base)?;
+    Ok((length <= capacity - 6 && length <= MAX_BSTR_BYTES).then_some(length))
+}
+
+fn sys_alloc_string_len(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let source = ctx.arg_u32(0)?;
+    let length = ctx.arg_u32(1)?;
+    let Some(bytes) = length.checked_mul(2) else {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    alloc_bstr_bytes(ctx, source, bytes).map(DispatchOutcome::ReturnedR0)
+}
+
+fn sys_alloc_string_byte_len(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    // Shdocvw uses binary BSTRs as well as UTF-16 strings. The size prefix is
+    // always a byte count; preserve embedded zeroes and odd-length payloads.
+    let source = ctx.arg_u32(0)?;
+    let length = ctx.arg_u32(1)?;
+    alloc_bstr_bytes(ctx, source, length).map(DispatchOutcome::ReturnedR0)
+}
+
+fn sys_string_byte_len(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let pointer = ctx.arg_u32(0)?;
+    Ok(DispatchOutcome::ReturnedR0(
+        bstr_byte_length(ctx, pointer)?.unwrap_or(0),
+    ))
+}
+
+pub(crate) fn free_bstr(ctx: &mut CallCtx<'_>, pointer: u32) -> Result<(), KernelError> {
+    if pointer != 0 && bstr_byte_length(ctx, pointer)?.is_some() {
+        crate::coredll::do_free(ctx, pointer - 4);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1045,6 +1164,52 @@ mod tests {
             .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
             .collect();
         assert_eq!(String::from_utf16(&units).unwrap(), "Меню 🙂");
+    }
+
+    #[test]
+    fn invalid_outputs_release_acquired_strings_and_node_references() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let doc = document(&mut cpu, &mut kernel, &mut dispatcher);
+        assert!(kernel.msxml.load_document(doc, "<root/>"));
+        assert_eq!(
+            invoke(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "msxml_doc_docelem",
+                &[doc, 0x1040]
+            ),
+            S_OK
+        );
+        let root = cpu.read_u32_le(0x1040).unwrap();
+        let free = kernel.heap.free_bytes();
+        let references = kernel.msxml.objects[&root].refs;
+        for out in [0, 0xfffffff0] {
+            for _ in 0..10 {
+                assert_eq!(
+                    invoke(
+                        &mut cpu,
+                        &mut kernel,
+                        &mut dispatcher,
+                        "msxml_node_name",
+                        &[root, out]
+                    ),
+                    E_POINTER
+                );
+                assert_eq!(
+                    invoke(
+                        &mut cpu,
+                        &mut kernel,
+                        &mut dispatcher,
+                        "msxml_doc_docelem",
+                        &[doc, out]
+                    ),
+                    E_POINTER
+                );
+                assert_eq!(kernel.heap.free_bytes(), free);
+                assert_eq!(kernel.msxml.objects[&root].refs, references);
+            }
+        }
     }
 
     #[test]
@@ -1249,44 +1414,5 @@ mod tests {
             .unwrap()
             .handle;
         assert!(vfs.close(exclusive));
-    }
-}
-
-/// child/attribute members of the list/map object `co`.
-fn members(ctx: &CallCtx<'_>, co: ComObject) -> Vec<usize> {
-    let doc = co.doc;
-    let pid = match co.kind {
-        ComKind::ChildList(p) => Some((p, false)),
-        ComKind::AttrList(p) => Some((p, true)),
-        _ => None,
-    };
-    match pid.and_then(|(p, attr)| ctx.kernel.msxml.node(doc, p).map(|n| (n, attr))) {
-        Some((n, true)) => n.attributes.clone(),
-        Some((n, false)) => n.children.clone(),
-        None => Vec::new(),
-    }
-}
-
-/// Resolve parentNode / firstChild / lastChild / nextSibling for `nid`.
-fn relative_node(ctx: &CallCtx<'_>, doc: u32, nid: Option<usize>, which: &str) -> Option<usize> {
-    let id = nid?;
-    let n = ctx.kernel.msxml.node(doc, id)?;
-    match which {
-        "msxml_node_parent" => n.parent,
-        "msxml_node_first" => n.children.first().copied(),
-        "msxml_node_last" => n.children.last().copied(),
-        "msxml_node_next" => {
-            let parent = n.parent?;
-            let p = ctx.kernel.msxml.node(doc, parent)?;
-            let pos = p.children.iter().position(|&c| c == id)?;
-            p.children.get(pos + 1).copied()
-        }
-        "msxml_node_previous" => {
-            let parent = n.parent?;
-            let p = ctx.kernel.msxml.node(doc, parent)?;
-            let pos = p.children.iter().position(|&c| c == id)?;
-            p.children.get(pos.checked_sub(1)?).copied()
-        }
-        _ => None,
     }
 }

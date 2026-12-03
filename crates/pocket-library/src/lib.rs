@@ -48,6 +48,7 @@ use thiserror::Error;
 pub mod analysis;
 mod installer;
 mod vhd;
+pub mod windows_ce;
 pub use analysis::{analyze_game, detect_gizmondo_title_id, game_gizmondo_title_id, GameAnalysis};
 
 mod gizmondo_card;
@@ -109,6 +110,7 @@ fn default_schema_version() -> u32 {
 pub enum GamePlatform {
     Gizmondo,
     PocketPc,
+    WindowsCe,
 }
 
 /// Guest filesystem layout used by GUI launchers, including portable archives.
@@ -281,7 +283,19 @@ impl GameEntry {
 
     /// Path to this game's directory, relative to the library root.
     pub fn relative_dir(&self) -> PathBuf {
-        PathBuf::from("games").join(&self.id)
+        PathBuf::from(self.storage_category()).join(&self.id)
+    }
+
+    pub fn storage_category(&self) -> &'static str {
+        if self.platform == Some(GamePlatform::WindowsCe) {
+            "winceos"
+        } else {
+            "games"
+        }
+    }
+
+    pub fn is_windows_ce(&self) -> bool {
+        self.platform == Some(GamePlatform::WindowsCe)
     }
 
     /// Absolute path of the extracted launcher icon, if the executable
@@ -487,7 +501,9 @@ impl GameEntry {
     }
 
     pub fn save_dir(&self, library_root: &Path) -> PathBuf {
-        save_data::save_dir_for(library_root, &self.id)
+        library_root
+            .join(self.relative_dir())
+            .join(save_data::SAVE_DIR_NAME)
     }
 
     /// Alternative builds retain the original SDK's Flash Disk paths, but
@@ -527,7 +543,16 @@ impl GameEntry {
     /// [`accelerated_renderer_build`].
     pub fn launch_path(&self, library_root: &Path) -> PathBuf {
         let exe = self.executable_path(library_root);
-        if self.settings.import_executable_selected {
+        if self.is_windows_ce() {
+            if let Ok(relative) = self.executable.strip_prefix("extracted") {
+                let overlay = self.save_dir(library_root).join("fs").join(relative);
+                if overlay.is_file() && pocket_cab::plain_path_below(library_root, &overlay, false)
+                {
+                    return overlay;
+                }
+            }
+        }
+        if self.is_windows_ce() || self.settings.import_executable_selected {
             return exe;
         }
         accelerated_renderer_build(&exe).unwrap_or(exe)
@@ -560,10 +585,13 @@ impl GameEntry {
     }
 
     fn executable_under_prefix(&self, prefix: &str) -> Option<String> {
-        let relative = self
-            .executable
-            .strip_prefix("extracted")
-            .unwrap_or(&self.executable);
+        let relative = if self.is_windows_ce() {
+            self.executable.strip_prefix("saves/fs").ok()
+        } else {
+            None
+        }
+        .or_else(|| self.executable.strip_prefix("extracted").ok())
+        .unwrap_or(&self.executable);
         let parts: Vec<_> = relative
             .components()
             .map(|component| match component {
@@ -582,7 +610,12 @@ impl GameEntry {
     /// installed applications. Preserve the archive-relative executable path.
     /// Gizmondo cards without a CAB keep their existing SD/Flash Disk layout.
     pub fn guest_launch_paths(&self, library_root: &Path) -> Option<GuestLaunchPaths> {
-        let install_prefix = self.guest_install_prefix().or_else(|| {
+        let install_prefix = if self.is_windows_ce() {
+            Some("\\".to_owned())
+        } else {
+            self.guest_install_prefix()
+        }
+        .or_else(|| {
             (self.install_dir.is_none() && !is_gizmondo_game(self, library_root))
                 .then(|| "\\Program Files\\Game\\".to_string())
         })?;
@@ -734,6 +767,8 @@ where
 pub struct GameSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executable_heap: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_ce: Option<windows_ce::Profile>,
     /// Optional Gizmondo SD Card/Storage Card host directory for both frontends.
     /// Relative paths resolve against the library root; None keeps the imported card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -975,6 +1010,7 @@ impl Default for GameSettings {
     fn default() -> Self {
         Self {
             executable_heap: None,
+            windows_ce: None,
             storage_card_dir: None,
             frame_rate_limit: None,
             pocketpc_touch_steering: false,
@@ -1850,6 +1886,12 @@ impl PreparedImport {
             .collect()
     }
     pub fn choose_platform(&mut self, id: &str, platform: GamePlatform) -> bool {
+        // Complete CE filesystems are staged by windows_ce::prepare before this
+        // prompt. Relabelling an arbitrary EXE would create an unbootable device
+        // and move no files into its owned namespace.
+        if platform == GamePlatform::WindowsCe {
+            return false;
+        }
         if !self.platform_choices().iter().any(|(key, _)| key == id) {
             return false;
         }
@@ -1861,6 +1903,27 @@ impl PreparedImport {
             return true;
         }
         false
+    }
+
+    pub fn ce_profile_choices(&self) -> Vec<(String, String)> {
+        self.entries
+            .iter()
+            .filter(|e| e.is_windows_ce() && e.settings.windows_ce.is_none())
+            .map(|e| (e.id.clone(), e.display_name.clone()))
+            .collect()
+    }
+
+    pub fn choose_ce_profile(&mut self, id: &str, profile: windows_ce::Profile) -> bool {
+        let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && e.is_windows_ce())
+        else {
+            return false;
+        };
+        e.settings.windows_ce = Some(profile);
+        e.display_name = profile.label().into();
+        true
     }
 
     pub fn entries(&self) -> &[GameEntry] {
@@ -1973,6 +2036,9 @@ impl Library {
     pub fn prepare_import(&self, path: impl AsRef<Path>) -> Result<PreparedImport, LibraryError> {
         use std::io::Read;
         let path = path.as_ref();
+        if let Some(pending) = windows_ce::prepare(self, path)? {
+            return Ok(pending);
+        }
         let staging = tempfile::Builder::new()
             .prefix(".pending-import-")
             .tempdir_in(self.root.join("games"))?;
@@ -2062,6 +2128,11 @@ impl Library {
         pending: PreparedImport,
         allow_updates: bool,
     ) -> Result<Vec<GameEntry>, LibraryError> {
+        if !pending.ce_profile_choices().is_empty() {
+            return Err(LibraryError::InvalidSettings(
+                "Choose a Windows CE profile before importing".into(),
+            ));
+        }
         if !pending.cabinet_choices.is_empty() {
             return Err(LibraryError::NoPocketPcCab(
                 "Choose an installer cabinet before importing".into(),
@@ -2078,7 +2149,11 @@ impl Library {
                 .source_cab
                 .strip_prefix("gzga-collection:")
                 .unwrap_or(&entry.source_cab);
-            let previous = self.previous_import(&entry.id, source)?;
+            let previous = if entry.is_windows_ce() {
+                None
+            } else {
+                self.previous_import(&entry.id, source)?
+            };
             if let Some(previous) = &previous {
                 if !allow_updates || !pending.updates.iter().any(|game| game.id == previous.id) {
                     return Err(LibraryError::InvalidId(format!(
@@ -2087,7 +2162,7 @@ impl Library {
                     )));
                 }
             }
-            let directory = pending.staging.path().join("games").join(&entry.id);
+            let directory = pending.staging.path().join(entry.relative_dir());
             if previous.is_some() {
                 let incoming_saves = directory.join(save_data::SAVE_DIR_NAME);
                 if incoming_saves.exists() {
@@ -2230,7 +2305,7 @@ impl Library {
             }
             if migrated {
                 library_changed = true;
-                let manifest = self.root.join("games").join(&game.id).join("game.json");
+                let manifest = self.root.join(game.relative_dir()).join("game.json");
                 if let Err(e) = write_json(&manifest, game) {
                     log::warn!("could not migrate {}: {e}", manifest.display());
                 }
@@ -3263,6 +3338,7 @@ impl Library {
                     next.games.retain(|game| game.id != previous.id);
                 }
                 let destination = self.root.join(entry.relative_dir());
+                fs::create_dir_all(destination.parent().unwrap())?;
                 fs::rename(directory, &destination)?;
                 installed.push(destination);
                 next.games.retain(|game| game.id != entry.id);
@@ -3470,7 +3546,7 @@ impl Library {
     /// Persist `entry` and return a stable reference. Replaces any
     /// existing game with the same id.
     fn commit_entry(&mut self, id: &str, mut entry: GameEntry) -> Result<&GameEntry, LibraryError> {
-        let game_dir = self.root.join("games").join(id);
+        let game_dir = self.root.join(entry.relative_dir());
         if let Some(previous) = self.library.games.iter().find(|game| game.id == id) {
             entry.settings.gpu_compatibility_profile = previous.settings.gpu_compatibility_profile;
         } else {
@@ -3522,7 +3598,10 @@ impl Library {
 
     /// Remove a game and its on-disk files.
     pub fn remove(&mut self, id: &str) -> Result<(), LibraryError> {
-        let game_dir = self.root.join("games").join(id);
+        let game = self
+            .get(id)
+            .ok_or_else(|| LibraryError::NotFound(id.into()))?;
+        let game_dir = self.root.join(game.relative_dir());
         if game_dir.exists() {
             fs::remove_dir_all(&game_dir)?;
         }
@@ -3547,7 +3626,7 @@ impl Library {
         let renamed = game.clone();
         next.games
             .sort_by(|a, b| a.display_name.cmp(&b.display_name));
-        let manifest = self.root.join("games").join(id).join("game.json");
+        let manifest = self.root.join(original.relative_dir()).join("game.json");
         write_json(&manifest, &renamed)?;
         if let Err(error) = write_json(&self.root.join("library.json"), &next) {
             let _ = write_json(&manifest, &original);
@@ -3573,7 +3652,7 @@ impl Library {
         game.settings = settings;
         game.settings.import_executable_selected = selected_executable;
         let cloned = game.clone();
-        let game_dir = self.root.join("games").join(id);
+        let game_dir = self.root.join(cloned.relative_dir());
         write_json(&game_dir.join("game.json"), &cloned)?;
         self.save()
     }
@@ -3587,7 +3666,31 @@ impl Library {
                 "This option is for Pocket PC games.".into(),
             ));
         }
-        Ok(launch_executables_in(&self.root.join(game.relative_dir()))?)
+        let directory = self.root.join(game.relative_dir());
+        let mut files = launch_executables_in(&directory)?;
+        if game.is_windows_ce() {
+            let overlay = game.save_dir(&self.root).join("fs");
+            if overlay.is_dir() {
+                for path in import_tree_files(&overlay)? {
+                    if path
+                        .extension()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+                        && is_guest_exe(&path)
+                        && pocket_cab::plain_path_below(&directory, &path, false)
+                    {
+                        let relative = path.strip_prefix(&overlay).unwrap();
+                        files.retain(|p| {
+                            !p.strip_prefix("extracted").is_ok_and(|p| {
+                                p.to_string_lossy()
+                                    .eq_ignore_ascii_case(&relative.to_string_lossy())
+                            })
+                        });
+                        files.push(path.strip_prefix(&directory).unwrap().to_path_buf());
+                    }
+                }
+            }
+        }
+        Ok(files)
     }
 
     pub fn switch_launch_executable(&mut self, id: &str, path: &Path) -> Result<(), LibraryError> {
@@ -3603,7 +3706,8 @@ impl Library {
         }
         let directory = self.root.join(original.relative_dir());
         let absolute = directory.join(path);
-        if !absolute.starts_with(directory.join("extracted"))
+        if !(absolute.starts_with(directory.join("extracted"))
+            || original.is_windows_ce() && absolute.starts_with(directory.join("saves/fs")))
             || !pocket_cab::plain_path_below(&self.root, &absolute, false)
             || !path
                 .extension()
@@ -4769,7 +4873,8 @@ pub fn uses_programmable_gles(image: &pocket_pe::LoadedImage) -> bool {
 fn apply_import_gpu_default(entry: &mut GameEntry, game_dir: &Path) {
     use gpu_profile::GpuCompatibilityProfile;
 
-    if entry.settings.gpu_compatibility_profile != GpuCompatibilityProfile::Generic
+    if entry.is_windows_ce()
+        || entry.settings.gpu_compatibility_profile != GpuCompatibilityProfile::Generic
         || is_gizmondo_at(entry, &game_dir.join("extracted"))
     {
         return;
@@ -5913,7 +6018,7 @@ mod tests {
     /// and `characteristics`. No sections, no optional header — the
     /// importer's accept/reject decision is made entirely from these
     /// two fields.
-    fn write_stub_pe(path: &Path, machine: u16, characteristics: u16) {
+    pub(super) fn write_stub_pe(path: &Path, machine: u16, characteristics: u16) {
         let mut buf = vec![0u8; 0x40];
         buf[0..2].copy_from_slice(b"MZ");
         buf[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
@@ -7765,11 +7870,20 @@ fn cartridge_artwork(game_dir: &Path, exe: &Path) -> Option<PathBuf> {
 fn import_tree_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     fn visit(root: &Path, depth: usize, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
         if depth > 32 {
-            return Ok(());
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Import directory nesting exceeds 32 levels",
+            ));
         }
         for item in fs::read_dir(root)? {
             let item = item?;
             let kind = item.file_type()?;
+            if !pocket_cab::plain_path_below(root, &item.path(), kind.is_dir()) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Import contains a link or special file",
+                ));
+            }
             if kind.is_dir() {
                 visit(&item.path(), depth + 1, files)?;
             } else if kind.is_file() {

@@ -31,6 +31,15 @@ pub(crate) fn find(ctx: &mut CallCtx<'_>) -> Result<bool, KernelError> {
     Ok(title.is_empty() || title.eq_ignore_ascii_case("GMSHELL"))
 }
 fn edit_target(ctx: &CallCtx<'_>) -> u32 {
+    if ctx.kernel.ce_version.is_some()
+        || ctx
+            .kernel
+            .controls
+            .get(ctx.kernel.controls.focus)
+            .is_some_and(|c| c.has_combo_edit())
+    {
+        return ctx.kernel.text_input_target().unwrap_or(0);
+    }
     let focus = ctx.kernel.controls.focus;
     if ctx.kernel.shell_keyboard.sip {
         if ctx.kernel.gapi_action_key != pocket_kernel::gapi::VK_RETURN {
@@ -352,16 +361,20 @@ pub(crate) fn sip_info(ctx: &mut CallCtx<'_>, p: u32) -> Result<DispatchOutcome,
     } else {
         (h, w)
     };
-    let top = pocket_kernel::classic_sip::top(dw as i32, dh as i32).max(0) as u32;
-    let bottom = dh.saturating_sub(26);
+    let [left, top, right, bottom] =
+        pocket_kernel::classic_sip::rect(&ctx.kernel.shell_keyboard, dw as i32, dh as i32)
+            .map(|v| v.max(0) as u32);
     let (mut desktop, panel) = if !on {
         ([0, 0, w, h], [0, 0, 0, 0])
     } else {
         match ctx.kernel.shell_keyboard.rotation % 4 {
-            1 => ([0, 0, top, h], [top, 0, bottom, h]),
-            2 => ([0, h - top, w, h], [0, h - bottom, w, h - top]),
-            3 => ([w - top, 0, w, h], [w - bottom, 0, w - top, h]),
-            _ => ([0, 0, w, top], [0, top, w, bottom]),
+            1 => ([0, 0, top, h], [top, h - right, bottom, h - left]),
+            2 => (
+                [0, h - top, w, h],
+                [w - right, h - bottom, w - left, h - top],
+            ),
+            3 => ([w - top, 0, w, h], [w - bottom, left, w - top, right]),
+            _ => ([0, 0, w, top], [left, top, right, bottom]),
         }
     };
     if ctx.kernel.pocket_pc_taskbar_visible() {
@@ -399,16 +412,16 @@ pub(crate) fn preference(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
 }
 
 pub(crate) fn accepts_text(ctx: &CallCtx<'_>) -> bool {
-    ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
-        && ((ctx.kernel.shell_keyboard.sip
-            && ctx.kernel.shell_keyboard.visible
-            && edit_target(ctx) != 0)
-            || ctx.kernel.controls.get(edit_target(ctx)).is_some_and(|c| {
-                c.class == ControlClass::Edit
-                    && c.enabled
-                    && c.style & 0x800 == 0
-                    && crate::coredll::window_is_visible(ctx.kernel, c.hwnd)
-            }))
+    ctx.kernel.accepts_text_input()
+        || ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
+            && ((ctx.kernel.shell_keyboard.sip
+                && ctx.kernel.shell_keyboard.visible
+                && edit_target(ctx) != 0)
+                || ctx.kernel.controls.get(edit_target(ctx)).is_some_and(|c| {
+                    c.is_text_editable()
+                        && c.enabled
+                        && crate::coredll::window_is_visible(ctx.kernel, c.hwnd)
+                }))
 }
 
 #[cfg(test)]
@@ -721,4 +734,41 @@ mod sip_tests {
             vec![(edit, 0x102, 'A' as u32, 1)]
         );
     }
+}
+
+pub(crate) fn sip_default_rect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let pointer = ctx.arg_u32(0)?;
+    let failed = |ctx: &mut CallCtx<'_>| {
+        crate::coredll::set_thread_error(ctx, 87);
+        Ok(DispatchOutcome::ReturnedR0(0))
+    };
+    if !crate::guest_memory::access(ctx, pointer, 16, pocket_cpu::Prot::READ)? {
+        return failed(ctx);
+    }
+    let raw = ctx.cpu.read_mem(pointer, 16)?;
+    let rect: [i32; 4] =
+        std::array::from_fn(|i| i32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap()));
+    let (w, h) = if ctx.kernel.shell_keyboard.rotation % 2 == 0 {
+        (ctx.kernel.framebuffer.width, ctx.kernel.framebuffer.height)
+    } else {
+        (ctx.kernel.framebuffer.height, ctx.kernel.framebuffer.width)
+    };
+    let [left, top, right, bottom] = rect;
+    if left < 0
+        || top < 0
+        || right <= left
+        || bottom <= top
+        || right as u32 > w
+        || bottom as u32 > h
+    {
+        return failed(ctx);
+    }
+    if ctx.kernel.shell_keyboard.default_sip_rect != Some(rect) {
+        ctx.kernel.shell_keyboard.default_sip_rect = Some(rect);
+        if ctx.kernel.shell_keyboard.visible {
+            notify(ctx);
+            ctx.kernel.invalidate_presentation();
+        }
+    }
+    Ok(DispatchOutcome::ReturnedR0(1))
 }
