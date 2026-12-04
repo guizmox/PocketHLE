@@ -3,15 +3,15 @@ use crate::{framebuffer::colorref_to_rgb565 as rgb, gdi::Surface};
 
 pub fn system_color(idx: i32) -> u32 {
     match idx & !0x4000_0000 {
-        // COLOR_SCROLLBAR / COLOR_BACKGROUND / COLOR_INACTIVECAPTION
-        0..=2 => 0x00C8C8C8,
-        // COLOR_ACTIVECAPTION / COLOR_MENU
-        3 | 4 => 0x00FFFFFF,
+        // COLOR_SCROLLBAR / COLOR_BACKGROUND / COLOR_INACTIVECAPTION /
+        // COLOR_MENU. Menus share BTNFACE; active titles retain the shell blue.
+        0 | 1 | 3 | 4 => 0x00C8C8C8,
+        2 => 0x00800000, // COLOR_ACTIVECAPTION, same blue as CE Run dialogs
         // COLOR_WINDOW
         5 => 0x00FFFFFF,
-        // COLOR_WINDOWFRAME / COLOR_MENUTEXT / COLOR_WINDOWTEXT /
-        // COLOR_CAPTIONTEXT / COLOR_BTNTEXT
-        6 | 7 | 8 | 9 | 18 => 0x00000000,
+        // COLOR_WINDOWFRAME / COLOR_MENUTEXT / COLOR_WINDOWTEXT / COLOR_BTNTEXT
+        6 | 7 | 8 | 18 => 0x00000000,
+        9 => 0x00FFFFFF, // COLOR_CAPTIONTEXT
         // COLOR_ACTIVEBORDER / COLOR_INACTIVEBORDER
         10 | 11 => 0x00808080,
         // COLOR_APPWORKSPACE / COLOR_HIGHLIGHT
@@ -23,7 +23,7 @@ pub fn system_color(idx: i32) -> u32 {
         // COLOR_BTNSHADOW / COLOR_GRAYTEXT
         16 => 0x00808080,
         17 => 0x00808080,
-        19 => 0x00C8C8C8, // COLOR_INACTIVECAPTIONTEXT
+        19 => 0x00000000, // COLOR_INACTIVECAPTIONTEXT
         20 => 0x00FFFFFF, // COLOR_3DHILIGHT
         21 => 0x00404040, // COLOR_3DDKSHADOW
         22 => 0x00DFDFDF, // COLOR_3DLIGHT

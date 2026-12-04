@@ -199,6 +199,7 @@ pub(super) fn resolve_graph_export(
 mod tests {
     use super::super::tests::{dummy_thunk, fresh_kernel, loader_fixture_dll, scanf_cpu};
     use super::*;
+    use pocket_cpu::Cpu;
     fn set32(bytes: &mut [u8], at: usize, value: u32) {
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
@@ -306,6 +307,52 @@ mod tests {
         ctx.kernel.unload_runtime_module(ctx.cpu, base).unwrap();
         assert!(ctx.kernel.free_module_bases.contains(&slot));
     }
+    #[test]
+    fn fixed_rom_globals_lease_free_arena_bytes_and_return_them_on_unload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("split.dll");
+        let mut bytes = loader_fixture_dll(None);
+        let base = 0x02fd0000;
+        let data: u32 = 0x01f24000;
+        set32(&mut bytes, 0x98 + 28, base);
+        set32(&mut bytes, 0x98 + 56, 0x4000);
+        set32(&mut bytes, 0x98 + 136, 0);
+        set32(&mut bytes, 0x98 + 140, 0);
+        set32(&mut bytes, 0x178 + 40 + 8, 0x1000);
+        set32(&mut bytes, 0x178 + 40 + 12, data.wrapping_sub(base));
+        std::fs::write(&path, &bytes).unwrap();
+        let mut cpu = scanf_cpu();
+        let mut kernel = fresh_kernel();
+        cpu.map_region(0x01f20000, 0x10000, Prot::READ | Prot::WRITE).unwrap();
+        kernel.heap.add_region(0x01f20000, 0x10000);
+        let free = kernel.heap.free_bytes();
+        let pages = kernel.heap.program_pages();
+        let thunk = dummy_thunk();
+        let mut ctx = CallCtx { cpu: &mut cpu, kernel: &mut kernel, thunk: &thunk };
+        for _ in 0..3 {
+            let handle = map_resource_module(&mut ctx, &path, "split.dll").unwrap().unwrap();
+            assert_eq!(handle, base);
+            assert_eq!(ctx.kernel.heap.free_bytes(), free - 0x1000);
+            assert_eq!(ctx.cpu.read_u32_le(data).unwrap(), 0);
+            assert!(!ctx.kernel.heap.reserve_arena_region(data, 0x1000));
+            ctx.cpu.write_mem(data, &123u32.to_le_bytes()).unwrap();
+            let saved = ctx.kernel.heap.capture_snapshot();
+            assert!(saved.restore(None).is_ok());
+            ctx.kernel.unload_runtime_module(ctx.cpu, handle).unwrap();
+            assert_eq!(ctx.kernel.heap.free_bytes(), free);
+            assert_eq!(ctx.kernel.heap.program_pages(), pages);
+            assert!(ctx.cpu.check_guest_access(data, 4, Prot::WRITE).is_ok());
+            assert!(ctx.cpu.check_guest_access(base + 0x1000, 4, Prot::READ).is_err());
+        }
+        assert!(ctx.kernel.heap.reserve_arena_region(data, 0x1000));
+        ctx.cpu.write_mem(data, &456u32.to_le_bytes()).unwrap();
+        assert!(map_resource_module(&mut ctx, &path, "split.dll").unwrap().is_none());
+        assert_eq!(ctx.cpu.read_u32_le(data).unwrap(), 456);
+        assert_eq!(ctx.kernel.heap.free_bytes(), free - 0x1000);
+        assert!(ctx.kernel.modules.is_empty());
+        ctx.kernel.heap.release_stack(data, 0x1000);
+    }
+
     #[test]
     fn api_provider_keeps_resident_code_until_the_last_handle_closes() {
         let dir = tempfile::tempdir().unwrap();

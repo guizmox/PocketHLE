@@ -259,10 +259,16 @@ impl KernelState {
             })
             .collect();
         while let Some(&(start, size)) = self.modules[index].resident_regions.last() {
-            if size != 0 {
-                cpu.unmap_region(start, size)?;
+            if self.heap.contains_range(start, size) {
+                // Fixed ROM globals leased free arena bytes; the mapping still
+                // belongs to the arena and must survive FreeLibrary.
+                self.heap.release_arena_region(start, size);
+            } else {
+                if size != 0 {
+                    cpu.unmap_region(start, size)?;
+                }
+                self.heap.release_resident(start, size);
             }
-            self.heap.release_resident(start, size);
             self.modules[index].resident_regions.pop();
         }
         for (resource, copy) in strings {

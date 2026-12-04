@@ -91,6 +91,8 @@ pub enum LibraryError {
     InvalidId(String),
     #[error("file `{0}` is not an ARM PE32 executable")]
     NotArmPe(String),
+    #[error("Cannot identify ARM system code in `{file}`; PE header declares {architecture} ({machine:#06x})")]
+    WindowsCeSystemArchitecture { file: String, machine: u16, architecture: &'static str },
     #[error("Windows installer `{0}` contains no Pocket PC CAB")]
     NoPocketPcCab(String),
     #[error(
@@ -4685,7 +4687,16 @@ fn sniff_pe(path: &Path) -> std::io::Result<Option<PeSniff>> {
     if &coff[0..4] != b"PE\0\0" {
         return Ok(None);
     }
-    let machine = u16::from_le_bytes([coff[4], coff[5]]);
+    let declared = u16::from_le_bytes([coff[4], coff[5]]);
+    // ROM extractors can leave a stale MIPS tag on ARM CE modules. Share the
+    // loader's structural recognition; never rewrite installed guest files.
+    let machine = if declared == pocket_pe::machine::MIPS_R4000
+        && f.metadata()?.len() <= 32 * 1024 * 1024
+    {
+        pocket_pe::file_machine(&fs::read(path)?).unwrap_or(declared)
+    } else {
+        declared
+    };
     let managed = if machine == pocket_pe::machine::I386 {
         let mut optional = [0u8; 216];
         u16::from_le_bytes([coff[20], coff[21]]) >= 216
@@ -7181,7 +7192,7 @@ mod tests {
         }
     }
 
-    fn write_pe_importing(path: &Path, dlls: &[&str]) {
+    pub(super) fn write_pe_importing(path: &Path, dlls: &[&str]) {
         const LFANEW: u32 = 0x80;
         const OPTIONAL_HEADER_SIZE: u16 = 0xe0;
         const SECTION_RVA: u32 = 0x1000;

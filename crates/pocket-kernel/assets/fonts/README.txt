@@ -27,3 +27,11 @@ cour.ttf / courbd.ttf / couri.ttf / courbi.ttf.
 Sans cette variable, les substitutions embarquées sont identiques sous
 Windows et Android. Leurs métriques ne garantissent pas un rendu identique
 au pixel près à WinCE. Le moteur utilise ab_glyph sans hinting TrueType.
+
+Unicode fallback: GNU Unifont 16.0.04, original unmodified OTF.
+Selected under SIL OFL 1.1; see LICENSE-Unifont.txt and the font name table
+for copyright notices. Source and upstream binary:
+https://ftp.gnu.org/gnu/unifont/unifont-16.0.04/
+SHA-256: 0e3981ab552231b5a2a870f2b61741903a4bf25c23ef5aeb05fdced1b3c7af4d
+Only missing glyphs use this fallback; existing ASCII stock text is unchanged.
+This does not implement complex-script shaping.

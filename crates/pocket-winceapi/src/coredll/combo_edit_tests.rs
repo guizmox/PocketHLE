@@ -3,6 +3,88 @@ use super::*;
 use pocket_cpu::Cpu;
 
 #[test]
+fn combo_focus_and_acceptance_notifications_are_ordered_and_sender_owned() {
+    for kind in [1, 2, 3] {
+        let mut cpu = scanf_cpu();
+        let mut kernel = fresh_kernel();
+        let thunk = dummy_thunk();
+        let parent = 0xdead1000;
+        kernel.window_styles.insert(parent, (0x10000000, 0));
+        kernel.active_window = parent;
+        let hwnd = kernel.controls.create(
+            parent,
+            ControlClass::ComboBox,
+            112,
+            String::new(),
+            0x50010000 | kind,
+            10,
+            20,
+            120,
+            120,
+        );
+        kernel.controls.get_mut(hwnd).unwrap().list_items =
+            vec![("11".into(), 220), ("24".into(), 480)];
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        set_focus_value(&mut ctx, hwnd).unwrap();
+        assert_eq!(
+            take_posted_message_at(ctx.kernel, 0),
+            Some((parent, WM_COMMAND, (3 << 16) | 112, hwnd))
+        );
+        set_focus_value(&mut ctx, hwnd).unwrap();
+        assert!(ctx.kernel.posted_messages.is_empty());
+        // Programmatic selection does not commit or notify the parent.
+        control_message(&mut ctx, hwnd, 0x14e, 1, 0).unwrap();
+        assert!(ctx.kernel.posted_messages.is_empty());
+        assert_eq!(
+            control_action_message(
+                &mut ctx,
+                ControlAction::Notify {
+                    parent,
+                    id: 112,
+                    hwnd,
+                    code: 9,
+                    index: 1,
+                }
+            ),
+            Some(None)
+        );
+        let expected = if kind == 1 { vec![9, 1] } else { vec![9, 1, 8] };
+        for code in expected {
+            assert_eq!(ctx.kernel.posted_messages.len(), 1);
+            assert_eq!(
+                take_posted_message_at(ctx.kernel, 0),
+                Some((parent, WM_COMMAND, (code << 16) | 112, hwnd))
+            );
+        }
+        assert!(ctx.kernel.posted_messages.is_empty());
+        set_focus_value(&mut ctx, 0).unwrap();
+        assert_eq!(
+            take_posted_message_at(ctx.kernel, 0),
+            Some((parent, WM_COMMAND, (4 << 16) | 112, hwnd))
+        );
+        // Enter commits an open dropdown through the same notification path.
+        ctx.kernel.controls.focus = hwnd;
+        ctx.kernel.controls.get_mut(hwnd).unwrap().choice_open = true;
+        let action = ctx.kernel.controls.key_down(13).unwrap();
+        assert!(matches!(action, ControlAction::Notify { code: 9, .. }));
+        control_action_message(&mut ctx, action);
+        assert_eq!(
+            take_posted_message_at(ctx.kernel, 0),
+            Some((parent, WM_COMMAND, (9 << 16) | 112, hwnd))
+        );
+        assert_eq!(ctx.kernel.posted_messages.front().unwrap().0, hwnd);
+        ctx.kernel.controls.destroy(hwnd);
+        // No callback with a stale sender after the acceptance handler retires it.
+        assert_eq!(take_posted_message_at(ctx.kernel, 0), Some((0, 0, 0, 0)));
+        assert!(ctx.kernel.posted_messages.is_empty());
+    }
+}
+
+#[test]
 fn run_combo_committed_text_reaches_the_edit_and_notifies_its_native_dialog() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();

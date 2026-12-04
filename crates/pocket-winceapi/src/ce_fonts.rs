@@ -11,6 +11,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", "RemoveFontResourceW", remove);
     d.register_handler("coredll.dll", "EnumFontFamiliesW", enumerate);
     d.register_handler("coredll.dll", "EnumFontsW", enumerate);
+    d.register_handler("coredll.dll", "EnumFontFamiliesExW", enumerate);
 }
 
 #[cfg(test)]
@@ -18,6 +19,82 @@ mod tests {
     use super::*;
     use crate::bluetooth::tests::{call, setup};
     use pocket_cpu::Cpu;
+    #[test]
+    fn extended_enumeration_filters_charset_and_returns_real_extended_records() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        cpu.map_region(0x50000000, 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        cpu.map_region(0x6000, 0x1000, Prot::READ | Prot::EXEC)
+            .unwrap();
+        cpu.write_mem(0x1000, &[0; 92]).unwrap();
+        let mut logical = Font::new(-16).logfont;
+        put_text(&mut logical[28..], "Arial");
+        cpu.write_mem(0x1000, &logical).unwrap();
+        cpu.write_reg(ArmReg::Lr, 0x1234).unwrap();
+        let result = call(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "coredll.dll",
+            "EnumFontFamiliesExW",
+            &[pocket_kernel::gdi::GDI_SCREEN_DC, 0x1000, 0x6000, 0x9876, 0],
+        );
+        assert_eq!(result, DispatchOutcome::JumpTo(0x6000));
+        let pointer = cpu.read_reg(ArmReg::R0).unwrap();
+        assert_eq!(cpu.read_reg(ArmReg::R1).unwrap(), pointer + 348);
+        assert_eq!(cpu.read_reg(ArmReg::R3).unwrap(), 0x9876);
+        assert_eq!(cpu.read_mem(pointer + 23, 1).unwrap(), [0]);
+        assert_eq!(cpu.read_u32_le(pointer + 284).unwrap(), 0x00650057); // Western
+        assert_ne!(cpu.read_u32_le(pointer + 440).unwrap() & 1, 0);
+        assert!(kernel.gdi.font_enum_frames[0]
+            .records
+            .iter()
+            .all(|record| record.len() == 448 && record[23] == 0));
+        assert_eq!(kernel.gdi.font_enum_frames[0].records.len(), 4);
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "EnumFontFamiliesExW",
+                &[0]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert!(kernel.gdi.font_enum_frames.is_empty());
+        assert_eq!(cpu.read_reg(ArmReg::Lr).unwrap(), 0x1234);
+        assert_eq!(kernel.heap.alloc(448), Some(pointer));
+        kernel.heap.free(pointer);
+        for (pointer, flags) in [(0, 0), (0x1000, 1)] {
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    "EnumFontFamiliesExW",
+                    &[pocket_kernel::gdi::GDI_SCREEN_DC, pointer, 0x6000, 0, flags]
+                ),
+                DispatchOutcome::ReturnedR0(0)
+            );
+            assert!(kernel.gdi.font_enum_frames.is_empty());
+        }
+        logical[23] = 250; // No fabricated coverage for an unsupported charset.
+        cpu.write_mem(0x1000, &logical).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "EnumFontFamiliesExW",
+                &[pocket_kernel::gdi::GDI_SCREEN_DC, 0x1000, 0x6000, 0, 0]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+    }
+
     #[test]
     fn registration_uses_guest_identity_and_can_be_removed_after_source_deletion() {
         let (mut cpu, mut kernel, mut dispatcher) = setup();
@@ -289,6 +366,52 @@ fn record(font: Font, full: &str, style: &str) -> Vec<u8> {
     out[284..].copy_from_slice(&text::new_metrics_w(&font));
     out
 }
+// OS/2 ulCodePageRange1 bits and their WinCE charset identities.
+const CHARSETS: &[(u8, u8, &str)] = &[
+    (0, 0, "Western"),
+    (1, 238, "Central European"),
+    (2, 204, "Cyrillic"),
+    (3, 161, "Greek"),
+    (4, 162, "Turkish"),
+    (5, 177, "Hebrew"),
+    (6, 178, "Arabic"),
+    (7, 186, "Baltic"),
+    (8, 163, "Vietnamese"),
+    (16, 222, "Thai"),
+    (17, 128, "Japanese"),
+    (18, 134, "Chinese GB2312"),
+    (19, 129, "Hangul"),
+    (20, 136, "Chinese Big5"),
+    (21, 130, "Johab"),
+    (29, 77, "Macintosh"),
+    (30, 255, "OEM"),
+    (31, 2, "Symbol"),
+];
+fn extended_records(
+    records: &mut Vec<Vec<u8>>,
+    mut font: Font,
+    full: &str,
+    style: &str,
+    signature: [u32; 6],
+    charset: u8,
+) {
+    for &(bit, identity, script) in CHARSETS {
+        if (charset != 1 && charset != identity) || signature[4] & (1 << bit) == 0 {
+            continue;
+        }
+        font.logfont[23] = identity;
+        let basic = record(font.clone(), full, style);
+        let mut extended = vec![0; 448]; // ENUMLOGFONTEXW + NEWTEXTMETRICEXW
+        extended[..284].copy_from_slice(&basic[..284]);
+        put_text(&mut extended[284..348], script);
+        extended[348..424].copy_from_slice(&basic[284..]);
+        for (bytes, value) in extended[424..].chunks_exact_mut(4).zip(signature) {
+            bytes.copy_from_slice(&value.to_le_bytes());
+        }
+        records.push(extended);
+    }
+}
+
 fn advance(
     ctx: &mut CallCtx<'_>,
     mut state: FontEnumFrame,
@@ -298,11 +421,17 @@ fn advance(
         ctx.kernel.heap.free(state.scratch);
         return Ok(DispatchOutcome::ReturnedR0(last));
     }
+    let metrics_offset = if state.records[state.next].len() == 448 {
+        348
+    } else {
+        284
+    };
     ctx.cpu
         .write_mem(state.scratch, &state.records[state.next])?;
     state.next += 1;
     ctx.cpu.write_reg(ArmReg::R0, state.scratch)?;
-    ctx.cpu.write_reg(ArmReg::R1, state.scratch + 284)?;
+    ctx.cpu
+        .write_reg(ArmReg::R1, state.scratch + metrics_offset)?;
     ctx.cpu.write_reg(ArmReg::R2, 4)?; // TRUETYPE_FONTTYPE
     ctx.cpu.write_reg(ArmReg::R3, state.parameter)?;
     ctx.cpu.write_reg(ArmReg::Lr, state.thunk)?;
@@ -341,12 +470,43 @@ fn enumerate(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     {
         return fail(ctx, 87);
     }
+    let extended = crate::import_name(ctx.thunk) == "EnumFontFamiliesExW";
+    let charset = if extended {
+        if family == 0 || ctx.arg_u32(4)? != 0 {
+            return fail(ctx, 87);
+        }
+        let raw = match ctx.cpu.read_mem(family, 92) {
+            Ok(raw) => raw,
+            Err(error @ pocket_cpu::CpuError::ImageOutOfMemory { .. }) => return Err(error.into()),
+            Err(_) => return fail(ctx, 87),
+        };
+        log::debug!(
+            "EnumFontFamiliesExW charset={} pitch_family={} face={:?}",
+            raw[23],
+            raw[27],
+            String::from_utf16_lossy(
+                &raw[28..]
+                    .chunks_exact(2)
+                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                    .take_while(|&c| c != 0)
+                    .collect::<Vec<_>>()
+            )
+        );
+        if raw[27] != 0 {
+            return fail(ctx, 87);
+        }
+        raw[23]
+    } else {
+        1
+    };
     let family = if family == 0 {
         None
     } else {
-        match crate::ce_shortcut::text(ctx, family, 32) {
-            Ok(n) => Some(n),
-            Err(e) => return fail(ctx, e),
+        let face = family.checked_add(if extended { 28 } else { 0 });
+        match face.map(|p| crate::ce_shortcut::text(ctx, p, 32)) {
+            Some(Ok(n)) => (!n.is_empty()).then_some(n),
+            Some(Err(e)) => return fail(ctx, e),
+            None => return fail(ctx, 87),
         }
     };
     let mut records = Vec::new();
@@ -358,7 +518,7 @@ fn enumerate(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         {
             continue;
         }
-        if family.is_none() && !seen.insert(resource.family.to_lowercase()) {
+        if !extended && family.is_none() && !seen.insert(resource.family.to_lowercase()) {
             continue;
         }
         let mut font = Font::new(-16);
@@ -366,9 +526,21 @@ fn enumerate(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         font.logfont[16..20].copy_from_slice(&u32::from(resource.weight).to_le_bytes());
         font.logfont[20] = u8::from(resource.italic);
         font.resource = Some(resource.font.clone());
-        records.push(record(font, &resource.full_name, &resource.style));
+        if extended {
+            extended_records(
+                &mut records,
+                font,
+                &resource.full_name,
+                &resource.style,
+                resource.signature,
+                charset,
+            );
+        } else {
+            records.push(record(font, &resource.full_name, &resource.style));
+        }
+        seen.insert(resource.family.to_lowercase());
     }
-    for name in ["Arial", "Tahoma", "Times New Roman", "Courier New"] {
+    for name in text::builtin_families() {
         if family
             .as_ref()
             .is_some_and(|f| !name.eq_ignore_ascii_case(f))
@@ -383,32 +555,34 @@ fn enumerate(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             ("Bold Italic", 700),
         ];
         for (index, (style, weight)) in styles.into_iter().enumerate() {
-            if family.is_none() && index != 0 {
+            if !extended && family.is_none() && index != 0 {
                 continue;
             }
             let mut font = Font::new(-16);
             put_text(&mut font.logfont[28..], name);
             font.logfont[16..20].copy_from_slice(&weight.to_le_bytes());
             font.logfont[20] = u8::from(index >= 2);
-            records.push(record(font, name, style));
+            if extended {
+                let signature = text::builtin_signature(&font);
+                extended_records(&mut records, font, name, style, signature, charset);
+            } else {
+                records.push(record(font, name, style));
+            }
         }
     }
     if records.is_empty() {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let DispatchOutcome::ReturnedR0(scratch) = crate::coredll::do_alloc(ctx, RECORD_SIZE)? else {
+    let DispatchOutcome::ReturnedR0(scratch) =
+        crate::coredll::do_alloc(ctx, if extended { 448 } else { RECORD_SIZE })?
+    else {
         unreachable!()
     };
     if scratch == 0 {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let frame = GuestCallFrame {
-        args: [
-            dc,
-            if family.is_none() { 0 } else { ctx.arg_u32(1)? },
-            callback,
-            parameter,
-        ],
+        args: [dc, ctx.arg_u32(1)?, callback, parameter],
         lr: ctx.cpu.read_reg(ArmReg::Lr)?,
         sp,
     };

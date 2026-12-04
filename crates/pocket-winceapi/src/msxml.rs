@@ -975,7 +975,7 @@ fn alloc_bstr_bytes(ctx: &mut CallCtx<'_>, source: u32, length: u32) -> Result<u
         Ok(())
     })
 }
-fn bstr_byte_length(ctx: &mut CallCtx<'_>, pointer: u32) -> Result<Option<u32>, KernelError> {
+pub(crate) fn bstr_byte_length(ctx: &mut CallCtx<'_>, pointer: u32) -> Result<Option<u32>, KernelError> {
     if pointer == 0 {
         return Ok(Some(0));
     }

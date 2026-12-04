@@ -58,6 +58,7 @@ pub mod device_identity;
 pub mod device_settings;
 pub mod device_status;
 pub mod dll_lifecycle;
+pub mod fibers;
 pub mod file_mapping;
 pub mod font;
 pub mod framebuffer;
@@ -1322,6 +1323,7 @@ pub struct KernelState {
     pub system_sounds: system_sound::SoundState,
     pub control_panel: Option<device_settings::ControlPanel>,
     pub timed_send: timed_send::State,
+    pub fibers: fibers::State,
     pub ce_runtime: ce_runtime::State,
     pub ce_version: Option<(u32, u32, u32)>,
     pub shell_registration: windowing::ShellRegistration,
@@ -1688,6 +1690,7 @@ pub struct KernelState {
     /// Yield the host thread after dropping the shared execution gate.
     pub wait_retry_delay: Option<std::time::Duration>,
     pub guest_fpscr: HashMap<usize, u32>,
+    pub guest_nonvolatile_vfp: HashMap<usize,[u64;8]>,
     pub timer_period_requests: std::collections::BTreeMap<u32, u32>,
     /// Critical section address -> (owning guest thread index, recursion depth).
     pub critical_sections: HashMap<u32, (usize, u32)>,
@@ -2185,7 +2188,9 @@ impl KernelState {
             .with_clipboard(|clipboard, pid| clipboard.reap_threads(pid, finished))?;
         // Only a newly terminated thread can own abandoned callbacks. Avoid
         // scanning export tables on ordinary CPU slices or allocator calls.
-        if (main_finished && self.main_thread.stack_region.is_some())
+        let finished_fibers: std::collections::HashSet<_> = self.fibers.active.keys().copied().filter(|thread| finished(*thread)).collect();
+        let process_finished = main_finished && self.threads.iter().all(|thread| thread.finished);
+        if !finished_fibers.is_empty() || (main_finished && self.main_thread.stack_region.is_some())
             || self
                 .threads
                 .iter()
@@ -2193,6 +2198,7 @@ impl KernelState {
         {
             callback_frame::retire(cpu, &mut self.heap, &mut self.dynamic_exports, finished)?;
         }
+        self.fibers.retire(&mut self.heap,cpu,|thread| finished_fibers.contains(&thread),process_finished)?;
         self.gdi.reap_popup(&self.heap, finished);
         self.system_sounds.waits.retain(|w| !finished(w.thread));
         self.ce_runtime
@@ -2586,6 +2592,7 @@ impl KernelState {
             && menu.is_none()
             && self.native_caret().is_none()
             && !self.window_aux.classic.enabled
+            && !self.controls.has_list_marquee()
             && !(drag
                 && self
                     .gdi
@@ -2605,6 +2612,7 @@ impl KernelState {
             self.render_classic_windows(&mut gdi::Surface::Screen(&mut frame))?;
         }
         if !self.window_aux.classic.enabled {
+            self.controls.render_list_marquee_on_screen(&mut gdi::Surface::Screen(&mut frame));
             self.render_native_caret(&mut gdi::Surface::Screen(&mut frame));
         }
         if let Some(handle) = menu {
@@ -2687,7 +2695,15 @@ impl KernelState {
         let mut current = hwnd;
         let mut visited = std::collections::HashSet::new();
         loop {
-            if !visited.insert(current) {
+            if !visited.insert(current)
+                || self
+                    .window_destroy_frames
+                    .iter()
+                    .any(|frame| frame.windows.contains(&current))
+            {
+                // DestroyWindow removes the window from the display before
+                // WM_DESTROY. Its metadata remains valid for native callbacks,
+                // but partially dismantled children must never be presented.
                 return false;
             }
             let visible = self
@@ -2766,7 +2782,7 @@ impl KernelState {
             return Some((
                 c.w.max(0),
                 if c.class == controls::ControlClass::ComboBox {
-                    c.choice_closed_height()
+                    c.choice_window_height()
                 } else {
                     c.h
                 }
@@ -2888,10 +2904,11 @@ impl KernelState {
     pub fn presentation_overlay_stamp(&mut self) -> Result<u64, String> {
         use std::hash::{Hash, Hasher};
         self.sync_window_bars()?;
-        if self.native_caret().is_none() && !self.window_aux.classic.enabled {
+        if self.native_caret().is_none() && !self.window_aux.classic.enabled && !self.controls.has_list_marquee() {
             return Ok(0);
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.controls.list_marquee_stamp().hash(&mut h);
         if let Some(c) = self.native_caret() {
             (
                 c.hwnd,
@@ -2951,14 +2968,16 @@ impl KernelState {
     pub fn window_client_origin(&self, mut hwnd: u32) -> Option<(i32, i32)> {
         let (mut x, mut y) = (0i32, 0i32);
         for _ in 0..64 {
+            // Dialog allocation can reuse the legacy canvas handle. A live
+            // panel still owns client coordinates (SimCity's Info dialog).
+            if let Some(p) = self.controls.panel(hwnd) {
+                let (a, b) = p.client_origin();
+                return Some((x.saturating_add(a), y.saturating_add(b)));
+            }
             if matches!(hwnd, 0 | 0xdeadde5c)
                 || (hwnd == 0xdead0001 && !self.window_rects.contains_key(&hwnd))
             {
                 return Some((x, y));
-            }
-            if let Some(p) = self.controls.panel(hwnd) {
-                let (a, b) = p.client_origin();
-                return Some((x.saturating_add(a), y.saturating_add(b)));
             }
             if let Some(c) = self.controls.get(hwnd) {
                 x = x.saturating_add(c.x);
@@ -3148,6 +3167,8 @@ impl KernelState {
             c.list_images.hash(&mut hash);
             c.list_image_lists.hash(&mut hash);
             c.list_positions.hash(&mut hash);
+            c.list_selection.hash(&mut hash);
+            c.list_states.hash(&mut hash);
             let stamp = hash.finish();
             if self.gdi.list_paint_stamps.get(&c.hwnd) != Some(&stamp)
                 && self.posted_messages.len() < 256
@@ -3330,18 +3351,20 @@ impl KernelState {
                     visible = false;
                     break;
                 }
-                if current == 0
-                    || current == 0xdead0000
-                    || (current == 0xdead0001 && !self.window_rects.contains_key(&current))
-                {
-                    break;
-                }
+                // Match window_client_origin: a real panel takes precedence
+                // over the implicit canvas alias and owns its backing layer.
                 if let Some(panel) = controls.panel(current) {
                     visible &= panel.visible;
                     let (ox, oy) = panel.client_origin();
                     x = x.saturating_add(ox);
                     y = y.saturating_add(oy);
                     owner = current;
+                    break;
+                }
+                if current == 0
+                    || current == 0xdead0000
+                    || (current == 0xdead0001 && !self.window_rects.contains_key(&current))
+                {
                     break;
                 }
                 let child = controls.get(current);
@@ -3920,8 +3943,34 @@ impl Heap {
         None
     }
 
+    /// Claim page-aligned storage at its fixed address in an existing arena.
+    /// ROM DLL globals share the process slot with heaps and thread stacks;
+    /// claiming only wholly free bytes prevents either owner from reusing them.
+    /// The arena's CPU mapping remains in place. Return this lease through
+    /// `release_arena_region`, shared with thread stack teardown.
+    pub fn reserve_arena_region(&mut self, base: u32, size: u32) -> bool {
+        if base & 0xfff != 0 || size == 0 || size & 0xfff != 0 {
+            return false;
+        }
+        let Some(end) = base.checked_add(size) else { return false; };
+        let Some(index) = self.free.iter().position(|&(start, len)| {
+            base >= start && start.checked_add(len).is_some_and(|limit| end <= limit)
+        }) else { return false; };
+        if !self.retain_resident(base, size) { return false; }
+        let (start, len) = self.free.remove(index);
+        if base > start { self.free.push((start, base - start)); }
+        if end < start + len { self.free.push((end, start + len - end)); }
+        self.free.sort_unstable_by_key(|region| region.0);
+        true
+    }
+
     /// Return a private stack reservation to the normal allocation arena.
     pub fn release_stack(&mut self, base: u32, size: u32) {
+        self.release_arena_region(base, size);
+    }
+
+    /// Release storage leased from an arena without destroying its CPU mapping.
+    pub fn release_arena_region(&mut self, base: u32, size: u32) {
         if !self.resident.contains(&(base, size)) {
             return;
         }
@@ -4651,6 +4700,17 @@ impl Heap {
     }
 }
 
+/// Shared thread handoff for floating-point control and callee-preserved data.
+pub fn switch_thread_fp(cpu: &mut dyn Cpu, statuses: &mut HashMap<usize,u32>, values: &mut HashMap<usize,[u64;8]>, current: usize, next: usize) -> Result<(),KernelError> {
+    let status = cpu.read_fpscr()?;
+    let data = cpu.read_nonvolatile_vfp()?;
+    cpu.write_fpscr(statuses.get(&next).copied().unwrap_or(0))?;
+    cpu.write_nonvolatile_vfp(&values.get(&next).copied().unwrap_or([0;8]))?;
+    statuses.insert(current,status);
+    values.insert(current,data);
+    Ok(())
+}
+
 /// Fake `HMODULE` for the resident `ole32.dll` compatibility module.
 pub const SDLAUNCH_MODULE_HANDLE: u32 = 0x1000_0009;
 pub const OLE32_MODULE_HANDLE: u32 = 0x1000_0007;
@@ -5350,6 +5410,7 @@ impl Process {
                 system_sounds: Default::default(),
                 control_panel: None,
                 timed_send: Default::default(),
+            fibers: fibers::State { default_stack_size: stack_size,..Default::default() },
                 ce_runtime: Default::default(),
                 ce_version: None,
                 shell_registration: Default::default(),
@@ -5514,6 +5575,7 @@ impl Process {
                 wait_deadlines: HashMap::new(),
                 wait_retry_delay: None,
                 guest_fpscr: std::collections::HashMap::new(),
+                guest_nonvolatile_vfp: Default::default(),
                 timer_period_requests: std::collections::BTreeMap::new(),
                 critical_sections: HashMap::new(),
                 pressed_keys: [false; 256],
@@ -6205,13 +6267,9 @@ pub fn resume_main_loop(
                             || process.state.main_thread.suspend_count != 0
                             || process.state.main_thread.saved_regs.is_some()
                         {
-                            let fpscr = cpu.read_fpscr()?;
-                            process.state.guest_fpscr.insert(thread_index + 1, fpscr);
+                            switch_thread_fp(cpu,&mut process.state.guest_fpscr,&mut process.state.guest_nonvolatile_vfp,thread_index+1,0)?;
                             process.state.switch_dialog_callbacks(0);
                             process.state.current_thread = 0;
-                            cpu.write_fpscr(
-                                process.state.guest_fpscr.get(&0).copied().unwrap_or(0),
-                            )?;
                             pc = THREAD_SCHEDULER_IDLE_VA;
                             continue;
                         }
@@ -6244,14 +6302,7 @@ pub fn resume_main_loop(
                             }
                             cpu.write_reg(ArmReg::R0, thread.handle)?;
                             process.state.threads[thread_index].finished = true;
-                            let fpscr = cpu.read_fpscr()?;
-                            process
-                                .state
-                                .guest_fpscr
-                                .insert(process.state.current_thread, fpscr);
-                            cpu.write_fpscr(
-                                process.state.guest_fpscr.get(&0).copied().unwrap_or(0),
-                            )?;
+                            switch_thread_fp(cpu,&mut process.state.guest_fpscr,&mut process.state.guest_nonvolatile_vfp,process.state.current_thread,0)?;
                             process.state.switch_dialog_callbacks(0);
                             process.state.current_thread = 0;
                             pc = thread.resume_pc;
@@ -6282,14 +6333,7 @@ pub fn resume_main_loop(
                                     *value,
                                 )?;
                             }
-                            let fpscr = cpu.read_fpscr()?;
-                            process
-                                .state
-                                .guest_fpscr
-                                .insert(process.state.current_thread, fpscr);
-                            cpu.write_fpscr(
-                                process.state.guest_fpscr.get(&0).copied().unwrap_or(0),
-                            )?;
+                            switch_thread_fp(cpu,&mut process.state.guest_fpscr,&mut process.state.guest_nonvolatile_vfp,process.state.current_thread,0)?;
                             process.state.switch_dialog_callbacks(0);
                             process.state.current_thread = 0;
                             pc = thread.resume_pc;
@@ -7205,6 +7249,84 @@ mod tests {
     }
 
     #[test]
+    fn dialog_backing_at_legacy_canvas_handle_follows_its_client_origin() {
+        for hwnd in [0xdead0001, 0xdead4100] {
+            let mut cpu = StubCpu::new();
+            let mut process = Process::map_into(
+                image_based_at(0x10000, 0x1000),
+                &mut cpu,
+                &|_, _| None,
+                &NullDispatcher,
+            )
+            .unwrap();
+            let state = &mut process.state;
+            assert_eq!(state.window_client_origin(0xdead0001), Some((0, 0)));
+            state.controls.add_panel(controls::DialogPanel {
+                hwnd,
+                x: 20,
+                y: 94,
+                w: 180,
+                h: 106,
+                visible: true,
+                border: true,
+                caption: Some(String::new()),
+                ok_pressed: false,
+                caption_height: None,
+                caption_command: Some(2),
+                caption_help: false,
+            });
+            let child = state.controls.create(
+                hwnd,
+                controls::ControlClass::Static,
+                1,
+                String::new(),
+                0x50000000,
+                7,
+                9,
+                20,
+                10,
+            );
+            let dc = state.gdi.create_memory_dc();
+            let bm = state.gdi.create_compatible_bitmap(178, 90);
+            state.gdi.select_into(dc, bm);
+            state.gdi.bitmap_mut(bm).unwrap().painted = Some(vec![0; 178 * 90]);
+            gdi::Surface::Bitmap(state.gdi.bitmap_mut(bm).unwrap()).fill_rect(3, 4, 4, 4, 0xf800);
+            state.window_dcs.insert(hwnd, dc);
+            assert!(!state.window_rects.contains_key(&hwnd));
+            let painted = state.gdi.bitmap(bm).unwrap().pixels.clone();
+            for y in [94, 140] {
+                state.controls.panel_mut(hwnd).unwrap().y = y;
+                assert_eq!(state.window_client_origin(hwnd), Some((21, y + 15)));
+                assert_eq!(state.window_client_origin(child), Some((28, y + 24)));
+                state.framebuffer.fill(0x07e0);
+                state.composite_controls();
+                let pixels = &state.framebuffer.resident_cpu().unwrap().pixels;
+                let pixel = |x: usize, y: usize| {
+                    let offset = (y * state.framebuffer.width as usize + x) * 2;
+                    u16::from_le_bytes([pixels[offset], pixels[offset + 1]])
+                };
+                assert_eq!(pixel(24, y as usize + 19), 0xf800);
+                assert_eq!(
+                    pixel(3, 4),
+                    0x07e0,
+                    "dialog paint leaked to the screen origin"
+                );
+                assert_ne!(pixel(20, y as usize + 19), 0xf800);
+                assert_eq!(state.gdi.bitmap(bm).unwrap().pixels, painted);
+            }
+            state.controls.panel_mut(hwnd).unwrap().visible = false;
+            state.framebuffer.fill(0x07e0);
+            state.composite_controls();
+            assert!(state
+                .framebuffer
+                .resident_cpu()
+                .unwrap()
+                .pixels
+                .chunks_exact(2)
+                .all(|p| p == 0x07e0u16.to_le_bytes()));
+        }
+    }
+    #[test]
     fn dialog_native_layers_use_client_origin_clip_and_preserve_list_frame() {
         use crate::controls::{ControlClass, DialogPanel};
         let mut cpu = StubCpu::new();
@@ -7331,6 +7453,28 @@ mod tests {
         assert_eq!(heap.free_bytes(), free);
         let next = heap.virtual_alloc(0, 8 * 4096, true, true).unwrap();
         assert!(heap.virtual_free(next, 0, true));
+    }
+
+    #[test]
+    fn fixed_arena_leases_are_exclusive_accounted_and_reversible() {
+        let mut heap = Heap::new(0x10000, 0x10000);
+        let available = heap.free_bytes();
+        assert!(heap.reserve_arena_region(0x18000, 0x2000));
+        assert_eq!(heap.free_bytes(), available - 0x2000);
+        assert_eq!(heap.program_pages(), 2);
+        assert!(!heap.reserve_arena_region(0x19000, 0x2000));
+        assert!(!heap.reserve_arena_region(0x18001, 0x1000));
+        assert!(!heap.reserve_arena_region(0xfffff000, 0x2000));
+        let saved = heap.capture_snapshot();
+        let mut restored = saved.restore(None).unwrap();
+        assert_eq!(restored.free_bytes(), heap.free_bytes());
+        let allocation = restored.alloc(0x7000).unwrap();
+        assert!(allocation >= 0x1a000 || allocation + 0x7000 <= 0x18000);
+        restored.free(allocation);
+        restored.release_stack(0x18000, 0x2000);
+        assert_eq!(restored.free_bytes(), available);
+        assert_eq!(restored.program_pages(), 0);
+        assert!(restored.alloc(available - 8).is_some());
     }
 
     #[test]

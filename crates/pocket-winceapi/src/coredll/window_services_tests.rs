@@ -312,6 +312,95 @@ fn classic_publications_count_completed_gdi_writes_but_never_overlay_animation()
     assert_eq!(k.framebuffer.frame_counter, before + 1);
 }
 #[test]
+fn right_click_notification_result_controls_context_fallback_and_releases_callback_storage() {
+    use crate::mfc::tests::{drive_with, framework_setup};
+    use pocket_kernel::Thunk;
+    use pocket_pe::ImportBinding;
+    for (handled, retire) in [(false, false), (true, false), (false, true)] {
+        let (mut cpu, mut k, mut d) = framework_setup();
+        parent(&mut k);
+        k.window_procs.insert(0x111, 0x6100);
+        let child = k.controls.create(
+            0x111,
+            ControlClass::ListView,
+            101,
+            String::new(),
+            0x50000001,
+            5,
+            10,
+            120,
+            90,
+        );
+        k.controls.get_mut(child).unwrap().list_items = vec![("Item".into(), 0x1234)];
+        k.window_classes.insert(child, "SysListView32".into());
+        let origin = k.window_client_origin(child).unwrap();
+        k.controls
+            .list_view_right_down(origin.0 + 5, origin.1 + 5, &k.gdi);
+        assert_eq!(k.controls.get(child).unwrap().list_selected, Some(0));
+        assert!(matches!(
+            k.controls.pointer_up(origin.0 + 5, origin.1 + 5),
+            None | Some(ControlAction::Consumed)
+        ));
+        let entry = Thunk {
+            thunk_va: 0x70000000,
+            iat_va: 0,
+            dll: "coredll.dll".into(),
+            binding: ImportBinding::Name("DefWindowProcW".into()),
+            friendly_name: None,
+        };
+        for (i, v) in [child, 0x205, 0, (5 << 16) | 5].into_iter().enumerate() {
+            cpu.write_arg(i as u8, v).unwrap();
+        }
+        let baseline = k.heap.free_bytes();
+        let mut messages = Vec::new();
+        let result = drive_with(&mut cpu, &mut k, &mut d, entry, 128, |pc, cpu, k, _| {
+            assert_eq!(pc, 0x6100);
+            let (message, wp, lp) = (
+                cpu.read_arg(1).unwrap(),
+                cpu.read_arg(2).unwrap(),
+                cpu.read_arg(3).unwrap(),
+            );
+            messages.push(message);
+            if message == 0x4e {
+                assert_eq!(wp, 101);
+                assert_eq!(cpu.read_u32_le(lp).unwrap(), child);
+                assert_eq!(cpu.read_u32_le(lp + 8).unwrap(), (-5i32) as u32);
+                assert_eq!(cpu.read_u32_le(lp + 12).unwrap(), 0);
+                assert_eq!(cpu.read_u32_le(lp + 32).unwrap(), 5);
+                assert_eq!(cpu.read_u32_le(lp + 36).unwrap(), 5);
+                assert_eq!(cpu.read_u32_le(lp + 40).unwrap(), 0x1234);
+                if retire {
+                    k.controls.destroy(child);
+                    k.window_classes.remove(&child);
+                }
+            } else {
+                assert_eq!(message, 0x7b);
+                assert_eq!(wp, child);
+                assert_eq!(
+                    lp,
+                    (((origin.1 + 5) as u32) << 16) | ((origin.0 + 5) as u32)
+                );
+            }
+            u32::from(handled)
+        });
+        assert_eq!(result, 0);
+        assert_eq!(
+            messages,
+            if handled || retire {
+                vec![0x4e]
+            } else {
+                vec![0x4e, 0x7b]
+            }
+        );
+        assert_eq!(k.heap.free_bytes(), baseline);
+        assert!(!k
+            .dynamic_exports
+            .values()
+            .any(|e| e.keys().any(|k| k.starts_with("__PocketHLE_WinCE_Frame:"))));
+    }
+}
+
+#[test]
 fn native_focus_callbacks_are_synchronous_nested_safe_and_heap_neutral() {
     use crate::mfc::{drive, tests::framework_setup};
     use pocket_kernel::Thunk;
@@ -981,16 +1070,46 @@ fn classic_queues_repaint_only_real_invalidations_and_keep_legacy_game_ticks_sep
     k.pending_startup.clear();
     k.synthetic_paint_next_ms = 0;
     for (window, low, high) in [(0, 0, 0), (0x111, WM_PAINT, WM_PAINT)] {
-        assert_eq!(value(&mut cpu, &mut k, &mut d, "PeekMessageW", &[0x1000, window, low, high, 1]), 0);
+        assert_eq!(
+            value(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "PeekMessageW",
+                &[0x1000, window, low, high, 1]
+            ),
+            0
+        );
     }
-    assert_eq!(value(&mut cpu, &mut k, &mut d, "InvalidateRect", &[0x111, 0, 0]), 1);
-    assert_eq!(value(&mut cpu, &mut k, &mut d, "PeekMessageW", &[0x1000, 0x111, WM_PAINT, WM_PAINT, 1]), 1);
+    assert_eq!(
+        value(&mut cpu, &mut k, &mut d, "InvalidateRect", &[0x111, 0, 0]),
+        1
+    );
+    assert_eq!(
+        value(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "PeekMessageW",
+            &[0x1000, 0x111, WM_PAINT, WM_PAINT, 1]
+        ),
+        1
+    );
     assert_eq!(cpu.read_u32_le(0x1000).unwrap(), 0x111);
     assert_eq!(cpu.read_u32_le(0x1004).unwrap(), WM_PAINT);
     validate_window_paint(&mut k, 0x111);
     k.set_classic_windows(false);
     k.synthetic_paint_next_ms = 0;
-    assert_eq!(value(&mut cpu, &mut k, &mut d, "PeekMessageW", &[0x1000, 0, 0, 0, 1]), 1);
+    assert_eq!(
+        value(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "PeekMessageW",
+            &[0x1000, 0, 0, 0, 1]
+        ),
+        1
+    );
     assert_eq!(cpu.read_u32_le(0x1004).unwrap(), WM_PAINT);
 }
 
@@ -1010,18 +1129,24 @@ fn a_gui_thread_does_not_query_or_notify_another_queues_focus() {
     assert_eq!(k.controls.focus, 7);
     let baseline = k.heap.free_bytes();
     let entry = pocket_kernel::Thunk {
-        thunk_va: 0x70000000, iat_va: 0, dll: "coredll.dll".into(),
-        binding: pocket_pe::ImportBinding::Name("SetFocus".into()), friendly_name: None,
+        thunk_va: 0x70000000,
+        iat_va: 0,
+        dll: "coredll.dll".into(),
+        binding: pocket_pe::ImportBinding::Name("SetFocus".into()),
+        friendly_name: None,
     };
     cpu.write_arg(0, 8).unwrap();
     let mut messages = Vec::new();
-    let result = crate::mfc::tests::drive_with(
-        &mut cpu, &mut k, &mut d, entry, 64,
-        |pc, cpu, _, _| {
-            messages.push((pc, cpu.read_arg(0).unwrap(), cpu.read_arg(1).unwrap(), cpu.read_arg(2).unwrap()));
+    let result =
+        crate::mfc::tests::drive_with(&mut cpu, &mut k, &mut d, entry, 64, |pc, cpu, _, _| {
+            messages.push((
+                pc,
+                cpu.read_arg(0).unwrap(),
+                cpu.read_arg(1).unwrap(),
+                cpu.read_arg(2).unwrap(),
+            ));
             0
-        },
-    );
+        });
     assert_eq!(result, 0);
     assert_eq!(messages, [(0x6200, 8, 7, 0)]);
     assert_eq!(k.controls.focus, 8);
@@ -1030,4 +1155,243 @@ fn a_gui_thread_does_not_query_or_notify_another_queues_focus() {
     assert_eq!(value(&mut cpu, &mut k, &mut d, "GetFocus", &[]), 8);
     k.current_thread = 0;
     assert_eq!(value(&mut cpu, &mut k, &mut d, "GetFocus", &[]), 0);
+}
+
+#[test]
+fn implicit_combo_geometry_and_resizable_rebar_rows_exclude_the_popup() {
+    let (mut cpu, mut k, mut d) = fixture();
+    parent(&mut k);
+    let combo = k.controls.create(
+        0x111,
+        ControlClass::ComboBox,
+        7,
+        String::new(),
+        0x50010040,
+        0,
+        0,
+        20,
+        110,
+    );
+    let rebar = control(&mut k, ControlClass::Rebar, 0);
+    k.controls.get_mut(rebar).unwrap().w = 300;
+    assert_eq!(
+        value(&mut cpu, &mut k, &mut d, "GetWindowRect", &[combo, 0x1400]),
+        1
+    );
+    let height = cpu.read_u32_le(0x140c).unwrap() - cpu.read_u32_le(0x1404).unwrap();
+    assert_eq!(height, 20);
+    assert_eq!(
+        value(&mut cpu, &mut k, &mut d, "GetClientRect", &[combo, 0x1400]),
+        1
+    );
+    assert_eq!(cpu.read_u32_le(0x140c).unwrap(), height);
+    let fixed = k.controls.create(
+        0x111,
+        ControlClass::Static,
+        8,
+        String::new(),
+        0x50000000,
+        0,
+        0,
+        30,
+        20,
+    );
+    for (index, child, style, width) in [(0, combo, 1, 80), (1, fixed, 2, 40)] {
+        words(
+            &mut cpu,
+            0x1100,
+            &[
+                76, 0x71, style, 0, 0, 0, 0, 0, child, 0, height, width, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        );
+        assert_eq!(
+            value(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "SendMessageW",
+                &[rebar, 0x40a, index, 0x1100]
+            ),
+            1
+        );
+    }
+    let bands = &k.controls.get(rebar).unwrap().rebar.bands;
+    assert_eq!(bands[0].rect, [0, 0, 260, 20]);
+    assert_eq!(bands[1].rect, [260, 0, 300, 20]);
+    assert_eq!(k.controls.get(rebar).unwrap().h, 20);
+    assert_eq!(k.controls.get(combo).unwrap().w, 254);
+    let mut frame = pocket_kernel::Framebuffer::new(300, 40);
+    k.controls.render(&mut Surface::Screen(&mut frame));
+    let offset = (10 * 300 + 100) * 2;
+    assert_eq!(
+        &frame.pixels[offset..offset + 2],
+        &0xffffu16.to_le_bytes(),
+        "adopted combo must paint above its rebar"
+    );
+    let restored = cold(&mut k);
+    assert_eq!(
+        restored.controls.get(rebar).unwrap().rebar.bands[1].rect,
+        [260, 0, 300, 20]
+    );
+    assert_eq!(
+        command(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "CommandBands_AddAdornments",
+            &[rebar, 0, 0]
+        ),
+        1
+    );
+    let bands = &k.controls.get(rebar).unwrap().rebar.bands;
+    let close = bands.last().unwrap();
+    assert_ne!(close.info[2] & 2, 0);
+    assert_eq!(close.rect[2] - close.rect[0], 24);
+    assert_eq!(close.rect[2], 300);
+    assert!(k.controls.get(combo).unwrap().w > 200);
+    let simple = k.controls.create(
+        0x111,
+        ControlClass::ComboBox,
+        9,
+        String::new(),
+        0x50000001,
+        0,
+        0,
+        20,
+        110,
+    );
+    assert_eq!(k.window_client_size(simple), Some((20, 110)));
+}
+
+#[test]
+fn list_selection_queries_index_changes_and_cold_restore_share_item_state() {
+    let (mut cpu, mut k, mut d) = fixture();
+    parent(&mut k);
+    let h = control(&mut k, ControlClass::ListView, 0);
+    k.controls.get_mut(h).unwrap().list_items = (0..5).map(|i| (format!("Item {i}"), i)).collect();
+    let send = |cpu: &mut _, k: &mut _, d: &mut _, m, wp, lp| {
+        value(cpu, k, d, "SendMessageW", &[h, m, wp, lp])
+    };
+    words(&mut cpu, 0x1100, &[0, 0, 0, 2, 2]);
+    assert_eq!(send(&mut cpu, &mut k, &mut d, 0x102b, 1, 0x1100), 1);
+    assert_eq!(send(&mut cpu, &mut k, &mut d, 0x102b, 3, 0x1100), 1);
+    assert_eq!(send(&mut cpu, &mut k, &mut d, 0x1032, 0, 0), 2);
+    assert_eq!(send(&mut cpu, &mut k, &mut d, 0x100c, u32::MAX, 2), 1);
+    assert_eq!(send(&mut cpu, &mut k, &mut d, 0x100c, 1, 2), 3);
+    assert_eq!(send(&mut cpu, &mut k, &mut d, 0x100c, 3, 2), u32::MAX);
+    let mut restored = cold(&mut k);
+    assert_eq!(send(&mut cpu, &mut restored, &mut d, 0x1032, 0, 0), 2);
+    assert_eq!(send(&mut cpu, &mut restored, &mut d, 0x102c, 3, 3), 2);
+    assert_eq!(send(&mut cpu, &mut restored, &mut d, 0x1008, 0, 0), 1);
+    assert_eq!(
+        send(&mut cpu, &mut restored, &mut d, 0x100c, u32::MAX, 2),
+        0
+    );
+    assert_eq!(send(&mut cpu, &mut restored, &mut d, 0x100c, 0, 2), 2);
+    words(&mut cpu, 0x1100, &[0, 0, 0, 0, 2]);
+    send(&mut cpu, &mut restored, &mut d, 0x102b, u32::MAX, 0x1100);
+    assert_eq!(send(&mut cpu, &mut restored, &mut d, 0x1032, 0, 0), 0);
+    words(&mut cpu, 0x1100, &[0, 0, 0, 2, 2]);
+    send(&mut cpu, &mut restored, &mut d, 0x102b, u32::MAX, 0x1100);
+    assert_eq!(send(&mut cpu, &mut restored, &mut d, 0x1032, 0, 0), 4);
+    restored
+        .controls
+        .get_mut(h)
+        .unwrap()
+        .list_selection
+        .as_mut()
+        .unwrap()
+        .selected
+        .insert(999);
+    assert!(restored.capture_snapshot().is_err());
+}
+
+#[test]
+fn list_selection_notification_owns_payload_until_parent_returns_and_releases_storage() {
+    use crate::mfc::tests::{drive_with, framework_setup};
+    use pocket_kernel::Thunk;
+    use pocket_pe::ImportBinding;
+    for retire in [false, true] {
+        let (mut cpu, mut k, mut d) = framework_setup();
+        parent(&mut k);
+        k.window_procs.insert(0x111, 0x6100);
+        let h = control(&mut k, ControlClass::ListView, 0);
+        k.controls.get_mut(h).unwrap().list_items = vec![("One".into(), 0x1234)];
+        k.controls.get_mut(h).unwrap().set_list_item_state(0, 3, 3);
+        queue_list_selection_changes(&mut k);
+        let (_, _, index, packed) = k
+            .posted_messages
+            .iter()
+            .copied()
+            .find(|m| m.1 == LIST_SELECTION_NOTIFY)
+            .unwrap();
+        if retire {
+            k.controls.destroy(h);
+        }
+        for (i, v) in [h, LIST_SELECTION_NOTIFY, index, packed]
+            .into_iter()
+            .enumerate()
+        {
+            cpu.write_arg(i as u8, v).unwrap();
+        }
+        let entry = Thunk {
+            thunk_va: 0x70000000,
+            iat_va: 0,
+            dll: "coredll.dll".into(),
+            binding: ImportBinding::Name("DefWindowProcW".into()),
+            friendly_name: None,
+        };
+        let baseline = k.heap.free_bytes();
+        let mut calls = 0;
+        let result = drive_with(&mut cpu, &mut k, &mut d, entry, 128, |pc, cpu, k, _| {
+            calls += 1;
+            assert_eq!(pc, 0x6100);
+            assert_eq!(cpu.read_arg(1).unwrap(), 0x4e);
+            let p = cpu.read_arg(3).unwrap();
+            assert_eq!(cpu.read_u32_le(p).unwrap(), h);
+            assert_eq!(cpu.read_u32_le(p + 8).unwrap(), (-101i32) as u32);
+            assert_eq!(cpu.read_u32_le(p + 12).unwrap(), 0);
+            assert_eq!(cpu.read_u32_le(p + 20).unwrap(), 3);
+            assert_eq!(cpu.read_u32_le(p + 24).unwrap(), 0);
+            assert_eq!(cpu.read_u32_le(p + 28).unwrap(), 8);
+            assert_eq!(cpu.read_u32_le(p + 40).unwrap(), 0x1234);
+            k.controls.destroy(h);
+            assert_eq!(cpu.read_u32_le(p + 20).unwrap(), 3);
+            0
+        });
+        assert_eq!(result, 0);
+        assert_eq!(calls, usize::from(!retire));
+        assert_eq!(k.heap.free_bytes(), baseline);
+    }
+}
+
+#[test]
+fn classic_dialog_controls_never_burn_their_pixels_into_guest_screen_memory() {
+    let (mut cpu, mut k, _) = fixture();
+    parent(&mut k);
+    k.set_classic_windows(true);
+    let h = control(&mut k, ControlClass::Button, 0);
+    k.controls.get_mut(h).unwrap().text = "Browse".into();
+    k.framebuffer.cpu_mut().unwrap().pixels.fill(0x39);
+    let before = k.framebuffer.resident_cpu().unwrap().pixels.clone();
+    let thunk = tests::thunk_at(0x70000100);
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut k,
+        thunk: &thunk,
+    };
+    repaint_controls(&mut ctx);
+    assert_eq!(
+        ctx.kernel.framebuffer.resident_cpu().unwrap().pixels,
+        before
+    );
+    assert_ne!(
+        ctx.kernel.presentation_framebuffer().unwrap().pixels,
+        before
+    );
+    ctx.kernel.controls.destroy(h);
+    assert_eq!(
+        ctx.kernel.framebuffer.resident_cpu().unwrap().pixels,
+        before
+    );
 }

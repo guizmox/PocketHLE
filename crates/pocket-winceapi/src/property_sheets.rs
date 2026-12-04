@@ -84,32 +84,17 @@ fn text(ctx: &mut CallCtx<'_>, instance: u32, p: u32) -> Result<String, KernelEr
             .ok_or_else(|| KernelError::Dispatch("Resource address overflow".into()))?,
         entry.size,
     )?;
-    let mut at = 0usize;
-    for i in 0..=p % 16 {
-        let n = u16::from_le_bytes(
-            bytes
-                .get(at..at + 2)
-                .ok_or_else(|| KernelError::Dispatch("Invalid string resource".into()))?
-                .try_into()
-                .unwrap(),
-        ) as usize;
-        at += 2;
-        let end = at
-            .checked_add(n * 2)
-            .ok_or_else(|| KernelError::Dispatch("String resource overflow".into()))?;
-        let b = bytes
-            .get(at..end)
-            .ok_or_else(|| KernelError::Dispatch("Truncated string resource".into()))?;
-        if i == p % 16 {
-            return Ok(String::from_utf16_lossy(
-                &b.chunks_exact(2)
-                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
-                    .collect::<Vec<_>>(),
-            ));
-        }
-        at = end;
-    }
-    unreachable!()
+    let range = crate::coredll::resource_string_span(&bytes, p)
+        .ok_or_else(|| KernelError::Dispatch("Invalid string resource".into()))?;
+    // CE6 Explorer's sheet caption includes NUL in its counted resource.
+    // UI strings end there; carrying it into a template shifts the font data.
+    Ok(String::from_utf16_lossy(
+        &bytes[range]
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .take_while(|unit| *unit != 0)
+            .collect::<Vec<_>>(),
+    ))
 }
 fn descriptor(ctx: &mut CallCtx<'_>, source: u32) -> Result<u32, KernelError> {
     if !crate::guest_memory::access(ctx, source, 40, Prot::READ)? {
@@ -297,7 +282,7 @@ fn template(
             .iter()
             .any(|id| ctx.kernel.property_sheets.pages[id].flags & 0x20 != 0);
     let mut root = DialogTemplate {
-        style: 0x90c80040,
+        style: 0x90c80840, // DS_CENTER also applies to modeless property sheets.
         ex_style: 0,
         x: 0,
         y: 0,
@@ -1068,10 +1053,10 @@ fn procedure(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         let from = u32_at(ctx, lp)?;
         let code = u32_at(ctx, lp + 8)?;
         if from == ctx.kernel.property_sheets.sheets[&token].tab {
-            if code == (-551i32) as u32 {
+            if code == (-552i32) as u32 { // TCN_SELCHANGING
                 return notify(ctx, &f, 11, current, PSN_KILLACTIVE, 0);
             }
-            if code == (-552i32) as u32 {
+            if code == (-551i32) as u32 { // TCN_SELCHANGE
                 let tab = ctx.kernel.property_sheets.sheets[&token].tab;
                 let i = ctx
                     .kernel
@@ -1079,7 +1064,11 @@ fn procedure(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                     .get(tab)
                     .and_then(|c| c.tab.selected)
                     .unwrap_or(selected);
-                action = Some((1, i as u32));
+                // The tab has already accepted the changing notification.
+                // Activate its new page without asking the old page twice.
+                f.set(ctx, 3, 1)?;
+                f.set(ctx, 4, i as u32)?;
+                return next_action(ctx, f, token);
             }
         }
     }
@@ -1229,7 +1218,7 @@ mod tests {
         let mut b = Vec::new();
         b.extend(0x50000400u32.to_le_bytes());
         b.extend(0u32.to_le_bytes());
-        for x in [0u16, 0, 0, 0, 150, 90] {
+        for x in [0u16, 0, 0, 150, 90] {
             b.extend(x.to_le_bytes());
         }
         b.extend([0u8; 4]);
@@ -1477,14 +1466,32 @@ mod tests {
     #[test]
     fn modeless_sheet_transfers_ownership_until_normal_window_destruction() {
         let (mut cpu, mut k, mut d) = framework_setup();
+        k.framebuffer.resize(640, 480);
         cpu.map_region(0x6000, 0x1000, Prot::READ | Prot::WRITE | Prot::EXEC)
             .unwrap();
         page(&mut cpu, 0x1200, 0x1300);
+        page(&mut cpu, 0x1228, 0x1300);
         put(&mut cpu, 0x1300, &[5]);
+        // The CE6 shell stores its caption with a counted trailing NUL.
+        k.image_base = 0x1000;
+        let title: Vec<_> = "Taskbar and Start Menu\0".encode_utf16().collect();
+        let mut strings = vec![0u8; 2]; // slot zero
+        strings.extend((title.len() as u16).to_le_bytes());
+        strings.extend(title.into_iter().flat_map(u16::to_le_bytes));
+        strings.extend([0u8; 28]);
+        cpu.write_mem(0x1800, &strings).unwrap();
+        k.resources.push(pocket_pe::ResourceEntry {
+            ty: ResourceKey::Id(6),
+            name: ResourceKey::Id(1),
+            data_rva: 0x800,
+            size: strings.len() as u32,
+            codepage: 0,
+            native_leaves: Vec::new(),
+        });
         put(
             &mut cpu,
             0x1100,
-            &[40, 8 | MODELESS, 0, 0, 0, 0, 1, 0, 0x1200, 0],
+            &[40, 8 | MODELESS, 0, 0, 0, 1, 2, 0, 0x1200, 0],
         );
         let before = k.heap.free_bytes();
         cpu.write_arg(0, 0x1100).unwrap();
@@ -1498,7 +1505,42 @@ mod tests {
         );
         assert_ne!(hwnd, 0);
         assert_ne!(hwnd, u32::MAX);
+        let panel = k.controls.panel(hwnd).unwrap();
+        assert_eq!(panel.caption.as_deref(), Some("Taskbar and Start Menu"));
+        assert!(panel.w >= 264 && panel.h >= 268, "sheet bounds: {panel:?}");
+        assert!(panel.x > 0 && panel.y > 0);
+        assert!(panel.x + panel.w <= 640 && panel.y + panel.h <= 480);
         assert_eq!(k.property_sheets.sheets.len(), 1);
+        let token = *k.property_sheets.sheets.keys().next().unwrap();
+        let tab = k.property_sheets.sheets[&token].tab;
+        let first = k.property_sheets.sheets[&token].pages[0];
+        let mut killed = 0;
+        for code in [-552i32, -551] {
+            if code == -551 {
+                k.controls.get_mut(tab).unwrap().tab.selected = Some(1);
+            }
+            put(&mut cpu, 0x1900, &[tab, TAB, code as u32]);
+            for (i, value) in [hwnd, 0x4e, TAB, 0x1900].into_iter().enumerate() {
+                cpu.write_arg(i as u8, value).unwrap();
+            }
+            let mut message = entry("SendMessageW");
+            message.dll = "coredll.dll".into();
+            drive_with(&mut cpu, &mut k, &mut d, message, 2000, |pc, cpu, k, _| {
+                if pc == 0x6100 && cpu.read_arg(1).unwrap() == 0x4e {
+                    let notification = cpu.read_arg(3).unwrap();
+                    if cpu.read_u32_le(notification + 8).unwrap() == PSN_KILLACTIVE {
+                        killed += 1;
+                    }
+                    k.window_extra.insert((cpu.read_arg(0).unwrap(), 0), 0);
+                }
+                1
+            });
+        }
+        assert_eq!(killed, 1);
+        let sheet = &k.property_sheets.sheets[&token];
+        assert_eq!(sheet.selected, 1);
+        assert!(!k.controls.panel(k.property_sheets.pages[&first].hwnd).unwrap().visible);
+        assert!(k.controls.panel(k.property_sheets.pages[&sheet.pages[1]].hwnd).unwrap().visible);
         cpu.write_arg(0, hwnd).unwrap();
         let mut destroy = entry("DestroyWindow");
         destroy.dll = "coredll.dll".into();
@@ -1512,7 +1554,7 @@ mod tests {
             }),
             1
         );
-        assert_eq!(release, 1);
+        assert_eq!(release, 2);
         assert_eq!(cpu.read_u32_le(0x1300).unwrap(), 5);
         assert!(k.property_sheets.pages.is_empty());
         assert!(k.property_sheets.sheets.is_empty());

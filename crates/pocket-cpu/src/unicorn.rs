@@ -1064,6 +1064,23 @@ impl Cpu for UnicornCpu {
             .map(|v| v as u32)
             .map_err(|e| CpuError::Backend(format!("FPSCR read: {e:?}")))
     }
+    fn read_nonvolatile_vfp(&mut self) -> Result<[u64;8],CpuError> {
+        let mut values = [0;8];
+        if self.arch == Arch::Arm {
+            for (index,value) in values.iter_mut().enumerate() {
+                *value = self.uc.reg_read(RegisterARM::D8 as i32 + index as i32).map_err(|e|CpuError::Backend(format!("VFP context read: {e:?}")))?;
+            }
+        }
+        Ok(values)
+    }
+    fn write_nonvolatile_vfp(&mut self, values: &[u64;8]) -> Result<(),CpuError> {
+        if self.arch == Arch::Arm {
+            for (index,value) in values.iter().enumerate() {
+                self.uc.reg_write(RegisterARM::D8 as i32 + index as i32,*value).map_err(|e|CpuError::Backend(format!("VFP context write: {e:?}")))?;
+            }
+        }
+        Ok(())
+    }
     fn write_fpscr(&mut self, value: u32) -> Result<(), CpuError> {
         if self.arch != Arch::Arm {
             return Ok(());

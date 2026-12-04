@@ -25,6 +25,7 @@ pub struct StubCpu {
     images: crate::image_pages::ImagePages,
     regs: [u32; 17],
     fpscr: u32,
+    nonvolatile_vfp: [u64;8],
     hooks: Vec<u32>,
     /// Inclusive stop-on-execute ranges from [`Cpu::add_code_hook_range`].
     /// The stub never interprets instructions, so these are only
@@ -70,6 +71,8 @@ impl Cpu for StubCpu {
     fn read_fpscr(&mut self) -> Result<u32, CpuError> {
         Ok(self.fpscr)
     }
+    fn read_nonvolatile_vfp(&mut self) -> Result<[u64;8],CpuError> { Ok(self.nonvolatile_vfp) }
+    fn write_nonvolatile_vfp(&mut self, values: &[u64;8]) -> Result<(),CpuError> { self.nonvolatile_vfp = *values; Ok(()) }
     fn write_fpscr(&mut self, value: u32) -> Result<(), CpuError> {
         self.fpscr = value;
         Ok(())

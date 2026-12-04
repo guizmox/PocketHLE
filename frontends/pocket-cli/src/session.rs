@@ -498,6 +498,20 @@ impl Host {
                             InputEvent::PointerDown { x, y },
                             InputEvent::PointerUp { x, y },
                         ]),
+                        "righttap" => events.extend([
+                            InputEvent::MouseMessage {
+                                message: 0x204,
+                                x,
+                                y,
+                                data: 0,
+                            },
+                            InputEvent::MouseMessage {
+                                message: 0x205,
+                                x,
+                                y,
+                                data: 0,
+                            },
+                        ]),
                         "down" => events.push(InputEvent::PointerDown { x, y }),
                         "move" => events.push(InputEvent::PointerMove { x, y }),
                         "up" => events.push(InputEvent::PointerUp { x, y }),

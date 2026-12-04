@@ -112,7 +112,119 @@ in the client region into the existing client backing and releases that part of
 the window-DC paint mask. Window teardown releases the owned DC/bitmap together. Foreground/input reset
 cancels caption drags and held Close adornments, including after snapshot restore.
 
+Classic menu bars, dropdowns and context menus use the shared COLOR_MENU gray,
+matching COLOR_BTNFACE toolbars. Active native captions use the same dark blue
+and white text as Start > Run (COLOR_ACTIVECAPTION / COLOR_CAPTIONTEXT).
+Inactive captions retain gray with black text. Window clients, selection text
+and 3D highlights keep their separate colors; explicit application backgrounds
+remain honored.
+
+Button controls use the shared DrawFrameControl glyphs: BS_RADIOBUTTON and
+BS_AUTORADIOBUTTON are round; actual checkboxes remain square. Checked, pushed,
+disabled and indeterminate states use the same shared glyph path. Activating an
+BS_AUTORADIOBUTTON selects it and clears radio buttons in its WS_GROUP sibling
+group, for both pointer and keyboard input; activating it again keeps it checked.
+Group boundaries are window order and parent, never numeric control IDs. Manual
+radio buttons and checkboxes keep their application-owned state. Snapshots retain
+the existing control state representation. Dropdown combo GetWindowRect excludes the popup's reserved
+height; CBS_SIMPLE retains its full rectangle, since its list is always visible.
+The requested dropdown height is retained for popup layout.
+
+A live template-dialog panel takes precedence over the legacy implicit canvas
+handle. Client-origin queries and backing-layer composition both use its actual
+position, border and caption, including after a move. A panel-only window does
+not require a native rectangle entry. This prevents SimCity's power-plant Info
+text from appearing at the screen origin instead of inside its centered dialog;
+the rule applies to every template dialog and preserves the unbound canvas path.
+
+Native children inside DialogBoxIndirectParam use the same pointer recipient,
+capture, client coordinates and keyboard focus rules as ordinary message pumps,
+restricted to that modal tree. Their messages use the existing native callback
+and teardown paths; the disabled owner receives no input. This includes the
+native RichEdit Symbol grid. HLE buttons and modal Enter/Escape defaults retain
+their existing dialog handling.
+
+GetKeyState and GetAsyncKeyState return signed SHORT values, sign-extended in
+the result register. Native RichEdit uses a signed comparison to keep mouse
+capture during text selection. Existing low-bit history and device key mapping
+policies are unchanged. Toolbar TBSTYLE_CHECKGROUP buttons share one exclusive
+checked state across adjacent group members; separators/non-group buttons bound
+the group, while hidden/disabled members remain members. Pointer activation and
+TB_CHECKBUTTON use the same group service, including shell toolbar projections.
+
+Combo focus changes send CBN_SETFOCUS/CBN_KILLFOCUS, and explicit item acceptance
+sends CBN_SELENDOK followed by selection-change and dropdown-close notifications.
+Programmatic CB_SETCURSEL does not notify. Followups stay addressed to the sender
+until dequeue, so teardown cancels them; the continuation queue does not grow
+per step. Native WordPad uses the focus notifications to own its temporary text
+buffer and acceptance to apply font/size to the selected document text.
+
+Desktop secondary-button input retains native WM_RBUTTONDOWN/WM_RBUTTONUP
+semantics, button masks, client coordinates and process ownership. On CE 4.2+
+DefWindowProc converts an unhandled right-button release to WM_CONTEXTMENU in
+screen coordinates and forwards unhandled child context messages to the parent.
+HLE list views select on right-button down without arming a left click. Their
+synchronous NM_RCLICK uses a shared callback-owned NMITEMACTIVATE; a nonzero
+parent result suppresses default context handling. A retired sender cannot
+receive the fallback. No application names or executable addresses select this
+behavior. TrackPopupMenu accepts secondary selection when TPM_RIGHTBUTTON is set.
+
+CE STRINGTABLE resources can include a counted NUL. Property-sheet captions
+stop at that terminator, using the common bounded string-table reader. Generated
+dialog templates emit exactly one terminator per string so font/item fields stay
+aligned. Property sheets request DS_CENTER for modal and modeless roots; ordinary
+modeless templates retain their authored positions unless they request DS_CENTER.
+Tab changing/changed notifications validate the old page before activating the
+new one, through the existing callback, ownership and teardown path.
+
+SetWindowPos updates the native bottom-to-top order as well as HLE siblings,
+including TOPMOST/NOTOPMOST, BOTTOM and relative placement. WS_EX_TOPMOST is
+retained in existing window styles and follows native popup ownership. The CE
+process compositor honors that flag; registered taskbars are not forcibly pinned
+when the shell turns Always on Top off.
+
+GetWindow walks top-level windows in the stored z-order, including hidden and
+owned popups; WS_CHILD sibling walks retain their parent scope. CE6 Explorer's
+Help command needs this to find the next visible window behind the taskbar.
+PostMessage(NULL, ...) goes to the calling thread queue, including WM_NULL used
+by Explorer to wake its modeless property-sheet loop after Cancel.
+
+Dynamic HWND liveness comes from the registered window, control or dialog, not
+membership in the allocator's address range. Existing finite legacy system
+aliases remain modeled. GetMessage rejects a retired non-NULL filter before
+consuming a message or parking: CE5/6 return FALSE with error 1400 and leave MSG
+untouched; the older CE3 profile retains its documented -1 convention. Completed
+failed calls retire their wait deadline through the existing clock registry. A
+worker's normal exit then signals its thread object through ordinary teardown.
+No automatic WM_QUIT is fabricated when a window is destroyed. Native CE6 branch
+and shutdown evidence is in [thread-close.md](../proof/ce6-shell-dialogs/thread-close.md).
+
+DestroyWindow removes its destruction tree from shared visibility before native
+WM_DESTROY/WM_NCDESTROY callbacks run. HWND metadata and resources remain available
+until the existing ordered teardown completes; the compositor and controls no
+longer present partially dismantled children. Exceptional unwinding uses the same
+checkpointed destruction frames and metadata retirement.
+
+Dropdown rows are popup surfaces independent of the closed combo's HWND/client
+rectangle. Classic composition reuses the list-row renderer on the presentation
+copy after ordinary windows; the shared CE desktop publishes their actual popup
+bounds as overlay layers. Neither toolbar clipping nor a sibling native editor
+can erase them. Closing/dismissing restores underlying presentation pixels without
+writing popup pixels into the guest framebuffer. An outside pointer press closes
+the old list while normal input routing continues; foreground/input reset clears
+open dropdowns without changing their selected value. No extra guest handle or
+snapshot record is allocated for this presentation overlay.
+
 ## Command, rebar and status bars
+
+Rebar rows give unused width to their last resizable band, keeping fixed trailing
+bands at their declared width. Layout uses copied minimum/requested band widths,
+not the width previously assigned to a child by layout itself. Adopting a child
+from another parent raises it through the common sibling-order operation; the
+new container cannot subsequently paint over its adopted combo or steal its hit.
+Window/client measurements share the combo window-height rule, including the
+implicit CE type, while an explicit CBS_SIMPLE retains its full rectangle.
+
 
 `CommandBar_*` and `CommandBands_*` share toolbar resource loading, menu parsing,
 font/image rendering and popup input. Resource-loaded toolbar strips remain owned
@@ -145,3 +257,59 @@ References: [CE5 CreateCaret](https://learn.microsoft.com/en-us/previous-version
 [CE5 SetFocus](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms940023(v=msdn.10)),
 [CE5 CommandBar_AddBitmap](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms908128(v=msdn.10)),
 [CE5 REBARBANDINFO](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/aa453639(v=msdn.10)).
+
+## Font family identity and missing glyphs
+
+Virtual family enumeration, rendering and GetTextFace use the same family map.
+GetObject retains the original LOGFONT request; selected VFS font resources retain
+their identity after registration removal and checkpoint restore. Native document
+formatting can therefore still request a family absent from the image.
+
+Text layout uses embedded GNU Unifont 16.0.04 only for glyphs absent from the
+selected face, including non-ASCII stock text. It reuses the outline rasterizer,
+clipping and UTF-16 spacing path. Existing ASCII stock metrics/pixels are retained.
+The immutable fallback has no guest handles, host font-directory dependency or
+snapshot fields. Font data and SIL OFL license are in kernel assets/fonts.
+This adds glyph coverage, not complex-script shaping or pixel-exact CE metrics.
+
+List views share multi-selection state across rendering, custom-draw flags,
+LVM_GETITEMSTATE/SETITEMSTATE, GETNEXTITEM, GETSELECTEDCOUNT and selection marks.
+LVS_SINGLESEL retains one selected row. Plain pointer selection replaces the set;
+Ctrl toggles, Shift extends from the range anchor, and a drag from empty client
+space selects intersected items in either direction. Ctrl-drag toggles against
+the stroke's initial set; Shift-drag adds. Empty clicks clear selection without
+inventing an item activation. Right-clicking an already selected row preserves
+the selection. Focus can remain on a deselected item. Arrow keys, Space and Ctrl+A
+reuse this state; Escape cancels an active marquee. Capture loss, hidden controls,
+teardown and input restoration retire the transient stroke.
+
+The marquee is clipped and drawn only on the presentation copy, after native
+list backing pixels, using bounded perimeter work. Value-only item-change records
+are coalesced per row while the guest catches up; each dispatched LVN_ITEMCHANGED
+uses its own shared guest callback frame with real old/new selection/focus bits.
+Deleted rows and retired senders cannot target a replacement row/window. The
+optional list-selection snapshot record preserves selection independently of the
+original control payload. Automatic scrolling at a marquee's edge is not added.
+
+Classic CE control repaint uses the existing presentation compositor instead of
+painting a second copy into guest screen pixels. Dismissing a common file or
+modal dialog consequently reveals the original windows instead of retaining the
+closed dialog in the framebuffer. Pocket PC's established direct-control paint
+path remains in use.
+
+Native modal dialog procedures receive pointer messages for their client
+background as well as native child controls. Non-notifying static decorations
+forward that hit to their parent; they do not swallow the dialog's input.
+Caption input and root Enter/Escape handling retain the existing dialog-manager
+path. Captured custom children still receive their own coordinates and releases.
+
+GDI font cells round ascent and descent independently before summing their
+integer height. Dialog units, TEXTMETRIC and text baselines use the same result;
+positive LOGFONT heights still request a cell of exactly that height. This avoids
+rounding a fractional font extent upward into an extra pixel of dialog height.
+References: Microsoft TEXTMETRIC and OpenType Windows metrics; Wine's published
+outline-metrics rounding change:
+https://www.winehq.org/pipermail/wine-cvs/2013-April/094695.html
+
+Classic popup borders share the raised-edge renderer for both command-bar menus
+and tracked context menus. Separators draw system shadow and highlight lines.

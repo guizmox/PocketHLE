@@ -1,6 +1,6 @@
 //! Read-only parser for CE's MIKE hive format, not the desktop REGF format.
-//! The supplied CE 6 boot/default/user hives use indexed allocation cells;
-//! key/value chains run backwards and names are counted UTF-16 strings.
+//! Indexed allocation cells carry backward key/value chains and counted UTF-16
+//! names. Reused key cells can retain unused name storage after the live name.
 use crate::registry::RegistryValue;
 use std::collections::HashSet;
 
@@ -82,8 +82,16 @@ impl Reader<'_> {
                 return Err("cycle or aliased key in CE hive".into());
             }
             let (at, size) = self.cell(handle, 12)?;
-            let chars = self.u32(at + 24)? as usize;
-            if chars == 0 || chars > (size - 28) / 2 {
+            // MIKE keys store an 8-bit UTF-16 name length, an 8-bit unused
+            // character count and 16-bit key flags here, not a DWORD length.
+            // The supplied CE4 hives retain reused name storage; CE6's compact
+            // hives happened to have zero spare counts and flags. Never decode
+            // that storage as part of the name (it can contain stale strings).
+            // Format cross-check: nlitsme/hvtool, tools/hvtool.cpp, class key.
+            let lengths = self.bytes(at + 24, 2)?;
+            let chars = usize::from(lengths[0]);
+            let unused = usize::from(lengths[1]);
+            if chars == 0 || chars + unused > (size - 28) / 2 {
                 return Err("invalid CE hive key length".into());
             }
             let name = self.text(at + 28, chars)?;
@@ -294,10 +302,11 @@ mod tests {
 
         fn key(&mut self, index: usize, name: &str, sibling: u32, child: u32, value: u32) -> usize {
             let text: Vec<_> = name.encode_utf16().collect();
-            let mut payload: Vec<_> = [sibling, child, value, text.len() as u32]
+            let mut payload: Vec<_> = [sibling, child, value]
                 .into_iter()
                 .flat_map(u32::to_le_bytes)
                 .collect();
+            payload.extend([u8::try_from(text.len()).unwrap(), 0, 0, 0]);
             payload.extend(text.into_iter().flat_map(u16::to_le_bytes));
             self.cell(index, 12, &payload)
         }
@@ -367,6 +376,45 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn key_name_length_excludes_unused_storage_and_key_flags() {
+        let mut f = Fixture::new(1, 2);
+        f.root([0, 0, handle(1), 0]);
+        let name: Vec<_> = "Drivers".encode_utf16().collect();
+        // Reused storage is opaque: a separator, NUL or malformed UTF-16 in
+        // that spare region must not become a key name or a decoding error.
+        let spare = [92u16, 0, 0xd800, 65];
+        let mut payload: Vec<_> = [0u32, 0, handle(2)]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        payload.extend([name.len() as u8, spare.len() as u8, 1, 0]);
+        payload.extend(name.into_iter().chain(spare).flat_map(u16::to_le_bytes));
+        let key = f.cell(1, 12, &payload);
+        f.value(2, "Flags", 4, &9u32.to_le_bytes(), 0);
+        let original = f.bytes.clone();
+        let hive = parse(&f.bytes).unwrap();
+        assert_eq!(hive.keys, ["HKLM\\Drivers"]);
+        assert_eq!(
+            hive.values,
+            [(
+                "HKLM\\Drivers".into(),
+                "Flags".into(),
+                RegistryValue::Dword(9)
+            )]
+        );
+        assert_eq!(f.bytes, original);
+
+        f.bytes[key + 25] = u8::MAX;
+        assert!(parse(&f.bytes).unwrap_err().contains("key length"));
+        f.bytes = original.clone();
+        f.bytes[key + 24] = u8::MAX;
+        assert!(parse(&f.bytes).unwrap_err().contains("key length"));
+        f.bytes = original;
+        f.bytes[key + 24] = 0;
+        assert!(parse(&f.bytes).unwrap_err().contains("key length"));
     }
 
     #[test]

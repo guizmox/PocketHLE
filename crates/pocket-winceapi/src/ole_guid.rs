@@ -78,7 +78,7 @@ fn string_from_guid2(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     Ok(DispatchOutcome::ReturnedR0(39))
 }
 
-fn parse_guid(text: &[u16]) -> Option<[u8; 16]> {
+pub(crate) fn parse_guid(text: &[u16]) -> Option<[u8; 16]> {
     if text.len() != 38
         || text[0] != b'{' as u16
         || text[37] != b'}' as u16

@@ -185,10 +185,17 @@ impl WindowsCeImage {
             ]
             .contains(&name.as_str())
             {
-                ordinals.insert(name, pocket_pe::export_ordinals(&read(&path)?)?);
+                let bytes = read(&path)?;
+                let mut names = pocket_pe::export_ordinals(&bytes)?;
+                if name == "coredll.dll" && matches!(pocket_pe::file_machine(&bytes)?, pocket_pe::machine::ARM | pocket_pe::machine::THUMB) {
+                    for (ordinal,name) in pocket_winceapi::ordinals::ARM_CE_FIBERS { names.entry(ordinal).or_insert_with(||name.into()); }
+                }
+                ordinals.insert(name,names);
             } else if ["boot.hv", "default.hv", "user.hv"].contains(&name.as_str()) {
                 hives.push(
-                    pocket_kernel::ce_hive::parse(&read(&path)?).map_err(anyhow::Error::msg)?,
+                    pocket_kernel::ce_hive::parse(&read(&path)?)
+                        .map_err(anyhow::Error::msg)
+                        .with_context(|| format!("Invalid CE registry hive: {}", path.display()))?,
                 );
             } else if name.ends_with(".ttf") {
                 anyhow::ensure!(fonts.len() < 128, "Too many system fonts");
@@ -502,6 +509,74 @@ mod tests {
         assert!(!image.path().join("Windows").exists());
         assert!(!device.path().join("registry.json").exists());
     }
+    #[test]
+    fn help_protocol_defaults_require_reader_components_and_preserve_private_choices() {
+        use pocket_kernel::registry::{Registry, RegistryValue};
+        let root = tempfile::tempdir().unwrap();
+        let windows = root.path().join("Windows");
+        std::fs::create_dir(&windows).unwrap();
+        let image = WindowsCeImage {
+            filesystem: root.path().to_owned(),
+            windows,
+            version: (6, 0, 0),
+            ordinals: Default::default(),
+            hives: vec![],
+            fonts: vec![],
+        };
+        let key = r"HKCR\help";
+        let marker = r"HKLM\Software\PocketHLE\ImageDefaults";
+        for mask in 0..8 {
+            for (index, name) in ["PEGHELP.EXE", "MSHTML.DLL", "SHDOCVW.DLL"]
+                .into_iter()
+                .enumerate()
+            {
+                let file = image.windows.join(name);
+                if mask & (1 << index) != 0 {
+                    std::fs::write(file, []).unwrap();
+                } else if file.exists() {
+                    std::fs::remove_file(file).unwrap();
+                }
+            }
+            let mut registry = Registry::new();
+            assert!(image.complete_application_defaults(&mut registry).unwrap());
+            assert_eq!(registry.value(key, "ShellFolder").is_some(), mask == 7);
+            assert_eq!(registry.value(r"HKCR\file", "ShellFolder").is_some(), mask & 6 == 6);
+        }
+        let expected = RegistryValue::Sz("{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}".into());
+        let mut registry = Registry::new();
+        image.complete_application_defaults(&mut registry).unwrap();
+        assert_eq!(registry.value(key, "ShellFolder"), Some(expected.clone()));
+        assert!(registry.delete_value(key, "ShellFolder"));
+        assert!(!image.complete_application_defaults(&mut registry).unwrap());
+        assert!(registry.value(key, "ShellFolder").is_none());
+        // An existing private profile receives this new defaults generation once.
+        registry.delete_value(marker, "HelpProtocolAssociation");
+        assert!(image.complete_application_defaults(&mut registry).unwrap());
+        assert_eq!(registry.value(key, "ShellFolder"), Some(expected));
+        for custom in [
+            RegistryValue::Sz("User.DocumentHost".into()),
+            RegistryValue::Sz(String::new()),
+            RegistryValue::Dword(0),
+        ] {
+            let mut registry = Registry::new();
+            registry.set_value(key, "ShellFolder", custom.clone());
+            image.complete_application_defaults(&mut registry).unwrap();
+            assert_eq!(registry.value(key, "ShellFolder"), Some(custom));
+            assert_eq!(registry.value(r"HKCR\file", "ShellFolder"), Some(RegistryValue::Sz("{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}".into())));
+            assert!(registry.value(r"HKCR\http", "ShellFolder").is_none());
+        }
+        for custom in [RegistryValue::Sz(String::new()), RegistryValue::Sz("Custom.FileHost".into()), RegistryValue::Dword(0)] {
+            let mut registry = Registry::new();
+            registry.set_value(r"HKCR\file", "ShellFolder", custom.clone());
+            image.complete_application_defaults(&mut registry).unwrap();
+            assert_eq!(registry.value(r"HKCR\file", "ShellFolder"), Some(custom));
+            registry.delete_value(r"HKCR\file", "ShellFolder");
+            assert!(!image.complete_application_defaults(&mut registry).unwrap());
+            assert!(registry.value(r"HKCR\file", "ShellFolder").is_none());
+        }
+        assert_eq!(std::fs::read_dir(&image.windows).unwrap().count(), 3);
+    }
+
     #[test]
     fn application_defaults_are_private_case_insensitive_and_never_resurrect_user_deletions() {
         use pocket_kernel::registry::{Registry, RegistryValue};

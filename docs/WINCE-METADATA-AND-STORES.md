@@ -12,6 +12,33 @@ cached before lazy image sections relinquish their byte buffers. ARMNT retains
 its own instruction-set rules. Subsystem version describes the image's minimum
 OS requirement, not the OS version advertised by the device.
 
+Some reconstructed CE ROM modules contain ARM code but retain a MIPS R4000
+COFF machine tag. Import scanning, launcher metadata and execution share
+`pocket-pe` architecture recovery: a CE GUI PE32 must have a bounded, complete,
+sorted packed exception table whose function ranges lie in executable file data,
+with ARM instruction evidence at the described function starts. A machine tag or
+an isolated opcode alone is insufficient. Unsupported or ambiguous tables keep
+their declared machine; genuine MIPS records are not accepted as ARM. ARM/Thumb
+entry mode follows the recovered function metadata. This uses the documented CE
+4+ IMAGE_CE_RUNTIME_FUNCTION_ENTRY format, not a game/device filename rule:
+https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms879748(v=msdn.10)
+
+The supplied CE 4.2 archive demonstrates this mismatch in coredll.dll,
+explorer.exe and gwes.exe. Recovery changes the in-memory execution metadata,
+never the installed PE headers or original image. Resource-only modules without
+this evidence retain their declared architecture. Unrecognized system-core
+errors name the actual file and describe the declared PE architecture rather
+than reporting the diagnostic sentence as a filename.
+
+System API ordinal-name discovery validates export tables, indices, names and
+forwarders without binding the exported code/data. Direct targets in reserved
+image ranges are metadata only: reconstructed CE4 coredll data exports can retain
+original data RVAs after their RAM section was rebased. The runtime DLL linker
+still requires mapped targets. Both uses share the export validator; discovery
+does not patch guest addresses or turn an unusable native target into executable
+code. Impossible out-of-image/unmapped targets and missing named addresses still
+fail validation.
+
 The runtime loader retains its existing section pager, native arithmetic/copy
 helpers, import policy and attach/detach transactions. Forwarded names and
 ordinals resolve through the same dependency graph before guest code runs.
@@ -31,6 +58,47 @@ not satisfy a subsequent executable DLL lookup.
 associations separately from the existing mapped images and callback records.
 `GetProcessVersion` reports the main image's subsystem version for the current
 process. Other process IDs are rejected.
+
+CreateProcess accepts a NULL PROCESS_INFORMATION, as used by the native CE
+shell to launch Help. The child still goes through the normal VFS validation,
+loader/startup transaction and host process owner. Unreturned process/thread
+handles close through the common handle lifecycle before startup is released.
+Non-NULL outputs are validated before queueing and checked again at commit.
+GetDesktopWindow returns the native desktop recorded by RegisterDesktop when
+present, preserving HWND identity with GetWindow enumeration. Unregister and
+destruction retire the association; a device without a native shell keeps the
+existing synthetic desktop fallback. This prevents a second context Help launch
+when Explorer compares its desktop against GetDesktopWindow.
+The private image defaults also supply a missing `HKCR\help` / `ShellFolder`
+association with ShellDocObjectView when PEGHELP, SHDOCVW and MSHTML are present.
+Without it, the tested CE6 SHDOCVW selects a URL-folder view whose native creation
+unconditionally returns E_FAIL, before activating MSHTML. Existing associations
+and native COM registrations retain priority. The association is installed once,
+transactionally, including on an existing private device; a subsequent user
+deletion is not undone. Other browser protocols are not registered by this fix.
+
+LoadStringW preserves the counted STRINGTABLE payload, including embedded or
+trailing NUL units, in both copy and pointer modes. Resource-to-dialog captions
+still stop at their terminator. This distinction matters to callers that append
+a filename using the returned count.
+
+Shell document navigation keeps IHlink's target moniker and in-document location
+separate. BrowseObject binds the moniker; the active view's IHlinkTarget receives
+the location through Navigate. Locations need not be URL fragments or query
+components, and are not appended to an already canonical moniker. The existing
+checkpointable COM frame owns active-view/target references and temporary data.
+Transferred IHlink strings are freed before reentrant navigation; native errors
+propagate through the common scope cleanup.
+
+See [`help-native-view.md`](../proof/ce6-shell-dialogs/help-native-view.md).
+
+`SHGetShortcutTarget` shares the CE shortcut decoder used by ShellExecute and
+the bounded VFS metadata reader, including share checks and handle cleanup.
+It returns the target with its quotes and arguments in a checked UTF-16 output
+buffer. Invalid input, malformed/missing files and insufficient buffers fail
+without publishing a partial target. PEGHELP uses this API to build its native
+contents links; neither HTML content nor document pixels are synthesized.
+API contract: [SHGetShortcutTarget (Windows CE 5.0)](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/aa453705(v=msdn.10)).
 
 ## Type libraries and Automation
 
@@ -85,7 +153,15 @@ mount-relative creation-date overrides have their own snapshot record.
 The CE MIKE/EKIM hive reader is separate from desktop REGF. It validates indexed
 allocation tables, cell lengths, chains, UTF-16, duplicate names, recursion and
 decoded-size limits. Unsupported registry value types retain their original type
-and bytes. `RegSetValueExW` keeps complete values up to the bounded 1 MiB
+and bytes. Key metadata stores a one-byte UTF-16 name length, one-byte unused
+character count and two-byte flags, not a DWORD character count. Reused name
+storage is range-checked but never decoded or appended to the key name. This is
+shared by CE4/5/6 rather than selected by an image/profile exception. A corrupt
+system hive is reported with its source filename. The field layout is also
+documented by hvtool's key reader:
+https://github.com/nlitsme/hvtool/blob/7093a5c125bdc0d78d23adf9afe6801a8ae25b1d/tools/hvtool.cpp
+
+`RegSetValueExW` keeps complete values up to the bounded 1 MiB
 API limit; invalid buffers or larger values fail before publication instead of
 being silently truncated. Hive installation reads through the VFS, stages a complete isolated
 registry delta and commits with the existing conflict/quota checks.
@@ -332,8 +408,9 @@ The shared ShellDocObjectView fallback is selected only when no native server is
 registered for its class. Shell namespace and host-site interfaces have separate
 COM identities, with shared guest-owned storage. It delegates parsing, binding
 and drawing to the supplied MSHTML/URLMON DLLs, never a host browser. Native
-class registrations retain priority. Automatic browser protocol defaults are
-not installed: the first HTTP page renders in the explicit test configuration,
+class registrations retain priority. Only the `help:` association described
+above is supplied automatically. HTTP and other browser protocols still need
+explicit configuration: the first HTTP page renders in that test configuration,
 but later navigation still has an unresolved blank-page issue.
 
 Document references use the existing COM leases and callback continuations.

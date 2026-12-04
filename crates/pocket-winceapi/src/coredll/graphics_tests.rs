@@ -2320,6 +2320,7 @@ fn plain_edit_does_not_eat_parent_shortcuts_before_native_pretranslation() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
     let parent = 0xdead1001;
+    kernel.window_classes.insert(parent, "EditParent".into());
     kernel.window_procs.insert(parent, 0x3100);
     kernel.active_window = parent;
     let edit = kernel.controls.create(
@@ -2762,6 +2763,180 @@ fn activating_a_child_does_not_replace_the_active_modal_dialog() {
     };
     assert_eq!(call(&mut ctx, set_active_window, &[child]), 0);
     assert_eq!(ctx.kernel.active_window, dialog);
+}
+
+#[test]
+fn right_button_routes_to_the_child_and_default_context_menu_uses_screen_coordinates() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    let thunk = thunk_at(0x70000100);
+    let (parent, child) = (0xdead6100, 0xdead6101);
+    kernel.active_window = parent;
+    kernel.window_rects.insert(parent, (20, 30, 200, 150));
+    kernel.window_styles.insert(parent, (0x10000000, 0));
+    kernel.window_procs.insert(parent, 0x3400);
+    kernel.window_rects.insert(child, (5, 6, 100, 80));
+    kernel.window_styles.insert(child, (0x50000000, 0));
+    kernel.window_parents.insert(child, parent);
+    kernel.window_procs.insert(child, 0x3500);
+    kernel.window_classes.insert(child, "CustomChild".into());
+    kernel.window_aux.classic.z_order = vec![parent, child];
+    kernel.pressed_keys[2] = true;
+    let right = InputEvent::MouseMessage {
+        message: 0x204,
+        x: 30,
+        y: 45,
+        data: 0,
+    };
+    assert_eq!(
+        addressed_input(&kernel, right),
+        Some((child, 0x204, 2, (9 << 16) | 5))
+    );
+    kernel.pressed_keys[2] = false;
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    for (r, v) in [
+        (ArmReg::R0, child),
+        (ArmReg::R1, 0x205),
+        (ArmReg::R2, 0),
+        (ArmReg::R3, (9 << 16) | 5),
+        (ArmReg::Lr, 0x5000),
+    ] {
+        ctx.cpu.write_reg(r, v).unwrap();
+    }
+    assert_eq!(
+        def_window_proc_w(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(0x3500)
+    );
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), 0x7b);
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R2).unwrap(), child);
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R3).unwrap(), (45 << 16) | 30);
+    assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x5000);
+    // An unhandled child context notification propagates without re-converting
+    // screen coordinates or replacing the original source HWND.
+    assert_eq!(
+        def_window_proc_w(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(0x3400)
+    );
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R0).unwrap(), parent);
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R2).unwrap(), child);
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R3).unwrap(), (45 << 16) | 30);
+}
+
+#[test]
+fn modal_native_children_receive_local_input_and_capture_without_owner_leakage() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    let thunk = thunk_at(0x70000100);
+    let (modal, native, owner) = (FAKE_MODAL_HWND, 0xdead6100, 0xdead6200);
+    kernel.modal_dialog = Some(ModalDialog {
+        parent: None,
+        thread: kernel.current_thread,
+        previous_active: owner,
+        previous_focus: owner,
+        frame: GuestCallFrame {
+            args: [0; 4],
+            lr: 0x5000,
+            sp: 0x8000,
+        },
+        hwnd: modal,
+        proc: 0x3100,
+        result: None,
+        initialised: true,
+        dispatched: None,
+        spins: 0,
+    });
+    kernel
+        .controls
+        .add_panel(pocket_kernel::controls::DialogPanel {
+            hwnd: modal,
+            x: 20,
+            y: 30,
+            w: 200,
+            h: 150,
+            visible: true,
+            border: true,
+            caption: Some("Modal".into()),
+            caption_height: None,
+            caption_command: Some(2),
+            caption_help: false,
+            ok_pressed: false,
+        });
+    kernel.active_window = modal;
+    kernel.controls.focus = native;
+    kernel.window_rects.insert(native, (5, 10, 80, 40));
+    kernel.window_styles.insert(native, (0x50000000, 0));
+    kernel.window_parents.insert(native, modal);
+    kernel.window_classes.insert(native, "CustomGrid".into());
+    kernel.window_procs.insert(native, 0x3200);
+    kernel.window_procs.insert(modal, 0x3100);
+    kernel.window_rects.insert(owner, (0, 0, 240, 320));
+    kernel.window_styles.insert(owner, (0x10000000, 0));
+    kernel.window_procs.insert(owner, 0x3300);
+    kernel.window_aux.classic.z_order = vec![owner, modal, native];
+    kernel.posted_messages.push_back((owner, WM_PAINT, 0, 0));
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    let down = InputEvent::PointerDown { x: 30, y: 60 };
+    assert_eq!(
+        modal_native_input(ctx.kernel, modal, down),
+        Some((native, WM_LBUTTONDOWN, MK_LBUTTON, (5 << 16) | 4))
+    );
+    ctx.kernel.pending_input.push_back(down);
+    assert_eq!(
+        dialog_box_indirect_param_w(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(0x3200)
+    );
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R0).unwrap(), native);
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), WM_LBUTTONDOWN);
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R3).unwrap(), (5 << 16) | 4);
+    assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), thunk.thunk_va);
+    // Capture keeps the native recipient even outside the modal rectangle.
+    ctx.kernel.controls.pointer_capture.insert(0, native);
+    let movement = InputEvent::PointerMove { x: 230, y: 250 };
+    assert_eq!(
+        modal_native_input(ctx.kernel, modal, movement),
+        Some((native, WM_MOUSEMOVE, MK_LBUTTON, (195 << 16) | 204))
+    );
+    ctx.kernel.pending_input.push_back(movement);
+    ctx.cpu.write_reg(ArmReg::R0, 0).unwrap();
+    assert_eq!(
+        dialog_box_indirect_param_w(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(0x3200)
+    );
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), WM_MOUSEMOVE);
+    ctx.kernel.controls.pointer_capture.clear();
+    assert_eq!(modal_native_input(ctx.kernel, modal, movement), None);
+    assert_eq!(
+        modal_native_input(ctx.kernel, modal, InputEvent::KeyDown { vk: 0x27 }),
+        Some((native, WM_KEYDOWN, 0x27, 1))
+    );
+    ctx.kernel.controls.focus = owner;
+    assert_eq!(
+        modal_native_input(ctx.kernel, modal, InputEvent::KeyDown { vk: 0x27 }),
+        None
+    );
+    ctx.kernel.controls.focus = modal;
+    assert_eq!(
+        modal_native_input(ctx.kernel, modal, InputEvent::KeyDown { vk: 13 }),
+        None
+    );
+    let decoration = ctx.kernel.controls.create(modal,ControlClass::Static,88,String::new(),0x5000000e,0,0,190,130);
+    let (ox,oy)=ctx.kernel.window_client_origin(modal).unwrap();
+    let client=InputEvent::PointerUp {x:(ox+150) as u16,y:(oy+80) as u16};
+    assert_eq!(modal_native_input(ctx.kernel,modal,client),Some((modal,WM_LBUTTONUP,0,(80<<16)|150)));
+    assert_eq!(modal_native_input(ctx.kernel,modal,InputEvent::PointerDown{x:25,y:33}),None,"caption actions stay with the dialog manager");
+    ctx.kernel.controls.destroy(decoration);
+    assert_eq!(
+        ctx.kernel.posted_messages.front(),
+        Some(&(owner, WM_PAINT, 0, 0))
+    );
 }
 
 #[test]
@@ -3623,13 +3798,21 @@ fn list_selection_notification_reports_focused_item_and_clearing_another_keeps_i
         thunk: &thunk,
     };
     let action = ctx.kernel.controls.key_down(0x27).unwrap();
-    let Some(Some((parent, msg, _, ptr))) = control_action_message(&mut ctx, action) else {
-        panic!("missing list notification")
-    };
-    assert_eq!((parent, msg), (FAKE_HWND, 0x4e));
-    assert_eq!(ctx.cpu.read_u32_le(ptr + 12).unwrap(), 1);
-    assert_eq!(ctx.cpu.read_u32_le(ptr + 20).unwrap(), 3); // selected + focused
-    assert_eq!(ctx.cpu.read_u32_le(ptr + 28).unwrap(), 8); // LVIF_STATE
+    assert_eq!(control_action_message(&mut ctx, action), Some(None));
+    let notifications: Vec<_> = ctx
+        .kernel
+        .posted_messages
+        .iter()
+        .copied()
+        .filter(|m| m.1 == LIST_SELECTION_NOTIFY)
+        .collect();
+    assert_eq!(
+        notifications,
+        vec![
+            (hwnd, LIST_SELECTION_NOTIFY, 0, 3),
+            (hwnd, LIST_SELECTION_NOTIFY, 1, 3 << 16)
+        ]
+    );
     ctx.cpu.write_mem(0x210c, &0u32.to_le_bytes()).unwrap();
     ctx.cpu.write_mem(0x2110, &3u32.to_le_bytes()).unwrap();
     assert_eq!(
@@ -3789,6 +3972,54 @@ fn moving_a_native_child_repaints_its_exposed_parent_but_no_redraw_does_not() {
 }
 
 #[test]
+fn process_launch_without_information_releases_unreturned_handles_and_starts_child() {
+    for output in [0, 0x2000] {
+        let mut cpu = scanf_cpu();
+        let mut kernel = fresh_kernel();
+        let thunk = thunk_at(0x70000100);
+        let (handle, child) = kernel.object_handles.new_child().unwrap();
+        child.hold_start();
+        let key = (
+            kernel.current_thread,
+            thunk.thunk_va,
+            cpu.read_reg(ArmReg::Sp).unwrap(),
+        );
+        kernel.process_launch_results.insert(key, Ok(handle));
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        assert_eq!(
+            call(
+                &mut ctx,
+                create_process_w,
+                &[0, 0, 0, 0, 0, 0, 0, 0, 0, output]
+            ),
+            1
+        );
+        assert!(child.start_allowed());
+        assert!(child.is_active(child.process_id()));
+        let closed = output == 0;
+        assert_eq!(
+            ctx.kernel.child_processes[&handle].process_handle_closed,
+            closed
+        );
+        assert_eq!(
+            ctx.kernel.child_processes[&handle].thread_handle_closed,
+            closed
+        );
+        assert_eq!(ctx.kernel.object_handles.get(handle).is_none(), closed);
+        assert_eq!(ctx.kernel.object_handles.get(handle + 1).is_none(), closed);
+        if output != 0 {
+            assert_eq!(ctx.cpu.read_u32_le(output).unwrap(), handle);
+            assert_eq!(ctx.cpu.read_u32_le(output + 4).unwrap(), handle + 1);
+            assert_eq!(ctx.cpu.read_u32_le(output + 8).unwrap(), child.process_id());
+        }
+    }
+}
+
+#[test]
 fn neutral_startup_info_reaches_process_lookup_and_real_options_are_rejected() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
@@ -3807,6 +4038,15 @@ fn neutral_startup_info_reaches_process_lookup_and_real_options_are_rejected() {
             &mut ctx,
             create_process_w,
             &[0x1000, 0, 0, 0, 0, 0, 0, 0, 0x1800, 0x2000]
+        ),
+        0
+    );
+    assert_eq!(ctx.kernel.thread_last_errors[&0], 2);
+    assert_eq!(
+        call(
+            &mut ctx,
+            create_process_w,
+            &[0x1000, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         ),
         0
     );
@@ -4040,4 +4280,132 @@ fn region_data_reports_required_size_and_serializes_rectangles() {
     let expected: Vec<_> = fields.into_iter().flat_map(u32::to_le_bytes).collect();
     assert_eq!(ctx.cpu.read_mem(output, 64).unwrap(), expected);
     assert_eq!(ctx.cpu.read_mem(output + 64, 4).unwrap(), [0xa5; 4]);
+}
+
+#[test]
+fn classic_combo_popup_escapes_toolbar_clip_and_restores_underlying_native_pixels() {
+    let mut kernel = fresh_kernel();
+    kernel.set_classic_windows(true);
+    kernel.framebuffer.resize(320, 200);
+    kernel.framebuffer.cpu_mut().unwrap().pixels.fill(0x12);
+    let root = 0xdead1000;
+    kernel.window_classes.insert(root, "Frame".into());
+    kernel.window_styles.insert(root, (0x10000000, 0));
+    kernel.window_rects.insert(root, (0, 0, 320, 200));
+    kernel.window_visibility.insert(root, true);
+    kernel.active_window = root;
+    let toolbar = kernel.controls.create(
+        root,
+        ControlClass::Toolbar,
+        1,
+        String::new(),
+        0x50000000,
+        0,
+        0,
+        320,
+        24,
+    );
+    let combo = kernel.controls.create(
+        toolbar,
+        ControlClass::ComboBox,
+        2,
+        String::new(),
+        0x50000003,
+        5,
+        0,
+        100,
+        120,
+    );
+    kernel.controls.get_mut(combo).unwrap().list_items = ["Arial", "Tahoma", "Courier"]
+        .into_iter()
+        .map(|s| (s.into(), 0))
+        .collect();
+    let editor = 0xdead1001;
+    kernel.window_classes.insert(editor, "NativeEditor".into());
+    kernel.window_styles.insert(editor, (0x50000000, 0));
+    kernel.window_rects.insert(editor, (0, 24, 320, 176));
+    kernel.window_visibility.insert(editor, true);
+    kernel.window_parents.insert(editor, root);
+    let dc = kernel.gdi.create_memory_dc();
+    let bitmap = kernel.gdi.create_compatible_bitmap(320, 176);
+    kernel.gdi.select_into(dc, bitmap);
+    for pixel in kernel
+        .gdi
+        .bitmap_mut(bitmap)
+        .unwrap()
+        .pixels
+        .chunks_exact_mut(2)
+    {
+        pixel.copy_from_slice(&0x07e0u16.to_le_bytes());
+    }
+    kernel.window_dcs.insert(editor, dc);
+    kernel.refresh_control_visibility();
+    let source = kernel.framebuffer.resident_cpu().unwrap().pixels.clone();
+    let pixel = |bytes: &[u8], x: usize, y: usize| {
+        u16::from_le_bytes(
+            bytes[(y * 320 + x) * 2..(y * 320 + x) * 2 + 2]
+                .try_into()
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        pixel(
+            &kernel.window_presentation_framebuffer().unwrap().pixels,
+            95,
+            30
+        ),
+        0x07e0
+    );
+    assert_eq!(
+        kernel.controls.pointer_down(95, 10),
+        Some(ControlAction::Consumed)
+    );
+    kernel.controls.pointer_up(95, 10);
+    kernel.controls.layout_choice_popups(200);
+    assert_eq!(kernel.controls.screen_rect(combo), Some((5, 0, 100, 20)));
+    assert_eq!(
+        kernel.controls.choice_popup_rects().next(),
+        Some((combo, (5, 20, 100, 50)))
+    );
+    assert_eq!(
+        pixel(
+            &kernel.window_presentation_framebuffer().unwrap().pixels,
+            95,
+            30
+        ),
+        0xffff
+    );
+    assert_eq!(kernel.framebuffer.resident_cpu().unwrap().pixels, source);
+    assert!(
+        matches!(kernel.controls.pointer_down(20, 55), Some(ControlAction::Notify { hwnd, code: 9, index: 2, .. }) if hwnd == combo)
+    );
+    assert_eq!(kernel.controls.get(combo).unwrap().list_selected, Some(2));
+    assert!(!kernel.controls.get(combo).unwrap().choice_open);
+    assert_eq!(
+        pixel(
+            &kernel.window_presentation_framebuffer().unwrap().pixels,
+            95,
+            30
+        ),
+        0x07e0
+    );
+    kernel.controls.pointer_down(95, 10);
+    assert!(kernel.controls.dismiss_choice_popups_at(200, 80));
+    assert!(kernel.controls.choice_popup_rects().next().is_none());
+    kernel.controls.pointer_down(95, 10);
+    kernel.controls.get_mut(toolbar).unwrap().visible = false;
+    kernel.refresh_control_visibility();
+    assert!(kernel.controls.choice_popup_rects().next().is_none());
+    assert_eq!(
+        pixel(
+            &kernel.window_presentation_framebuffer().unwrap().pixels,
+            95,
+            30
+        ),
+        0x07e0
+    );
+    kernel.reset_foreground_input();
+    assert!(!kernel.controls.get(combo).unwrap().choice_open);
+    assert_eq!(kernel.controls.get(combo).unwrap().list_selected, Some(2));
+    assert_eq!(kernel.framebuffer.resident_cpu().unwrap().pixels, source);
 }

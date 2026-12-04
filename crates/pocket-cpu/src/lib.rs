@@ -166,6 +166,10 @@ pub trait Cpu: std::any::Any {
         Ok(())
     }
 
+    /// Callee-preserved VFP D8-D15, independent of integer call context.
+    fn read_nonvolatile_vfp(&mut self) -> Result<[u64;8],CpuError> { Ok([0;8]) }
+    fn write_nonvolatile_vfp(&mut self, _values: &[u64;8]) -> Result<(),CpuError> { Ok(()) }
+
     /// CE SetKMode uses ARM System mode for privileged application code,
     /// preserving the application stack/LR across banked-register changes.
     /// Returns the previous mode. Other architectures must implement their

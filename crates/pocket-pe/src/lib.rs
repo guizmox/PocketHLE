@@ -25,6 +25,8 @@ pub mod icon;
 pub use icon::{icon_from_pe_bytes, IconImage};
 
 pub mod ansi;
+mod architecture;
+pub use architecture::file_machine;
 pub mod resources;
 pub mod typelib;
 pub use resources::{collect_resources, ResourceEntry, ResourceKey};
@@ -148,6 +150,51 @@ pub struct LoadedImage {
 }
 
 impl LoadedImage {
+    /// Page mappings for a runtime DLL. Fixed CE ROM modules may keep writable
+    /// data below their code base, represented by a wrapping 32-bit RVA. Such
+    /// data retains its preferred VA; relocatable/non-CE images keep ordinary
+    /// SizeOfImage bounds. No virtual hole is allocated between ROM and RAM.
+    pub fn section_mappings_at(
+        &self,
+        base: u32,
+        fixed_rom: bool,
+    ) -> Result<Vec<(u32, u32)>, LoadError> {
+        let invalid = || LoadError::SectionOob("invalid runtime section layout".into());
+        let mut mappings = Vec::with_capacity(self.sections.len());
+        for section in &self.sections {
+            let size = section.virtual_size.max(section.data.len() as u32);
+            let aligned = size.checked_add(0xfff).ok_or_else(invalid)? & !0xfff;
+            let ordinary = section.virtual_address.checked_add(size)
+                .is_some_and(|end| end <= self.size_of_image);
+            let address = if ordinary {
+                base.checked_add(section.virtual_address).ok_or_else(invalid)?
+            } else if fixed_rom && base == self.image_base
+                && self.subsystem == subsystem::WINDOWS_CE_GUI
+                && matches!(self.machine, machine::ARM | machine::THUMB)
+                && section.is_writable() && !section.is_executable()
+                && base.checked_add(section.virtual_address).is_none()
+            {
+                let address = base.wrapping_add(section.virtual_address);
+                if address.checked_add(aligned).is_none_or(|end| end > base) {
+                    return Err(invalid());
+                }
+                address
+            } else {
+                return Err(invalid());
+            };
+            if address < 0x10000 || address & 0xfff != 0 || address.checked_add(aligned).is_none() {
+                return Err(invalid());
+            }
+            mappings.push((address, aligned));
+        }
+        let mut ranges: Vec<_> = mappings.iter().copied().filter(|(_, size)| *size != 0).collect();
+        ranges.sort_unstable_by_key(|&(address, _)| address);
+        if ranges.windows(2).any(|pair| pair[0].0 + pair[0].1 > pair[1].0) {
+            return Err(invalid());
+        }
+        Ok(mappings)
+    }
+
     /// CE's packed `.pdata` records describe the instruction set per function.
     /// CalNot loads a Thumb-tagged pimres.dll whose DllMain is an ARM leaf;
     /// its `cmp r1, #0` entry is not recognizable as a usual ARM prologue.
@@ -303,7 +350,7 @@ pub struct FileMetadata {
 
 pub fn file_metadata(bytes: &[u8]) -> Result<FileMetadata, LoadError> {
     let pe = parse_wince_pe(bytes)?;
-    let machine = pe.header.coff_header.machine;
+    let machine = architecture::effective_machine(bytes, &pe);
     if pe.is_64
         || !matches!(
             machine,
@@ -391,7 +438,10 @@ fn load_bytes_inner(
     if pe.is_64 {
         return Err(LoadError::UnsupportedMachine(pe.header.coff_header.machine));
     }
-    let machine = pe.header.coff_header.machine;
+    let machine = architecture::effective_machine(bytes, &pe);
+    if machine != pe.header.coff_header.machine {
+        log::info!("recovered CE execution machine {machine:#06x} from packed function metadata (COFF declares {:#06x})", pe.header.coff_header.machine);
+    }
     let oh = pe
         .header
         .optional_header
@@ -519,7 +569,13 @@ pub fn prepare_runtime_module(
         .optional_header
         .ok_or_else(|| LoadError::NotPe("missing optional header".into()))?;
     if let Some(dir) = oh.data_directories.get_export_table() {
-        image.exports = runtime_exports(image, dir.virtual_address, dir.size)?.0;
+        image.exports = read_image_exports(
+            image,
+            dir.virtual_address,
+            dir.size,
+            ExportUsage::RuntimeBinding,
+        )?
+        .0;
     }
     let delta = base.wrapping_sub(image.image_base);
     if delta != 0 {
@@ -564,7 +620,13 @@ pub fn export_forwarders(
         .as_ref()
         .and_then(|oh| oh.data_directories.get_export_table())
     {
-        Some(dir) => Ok(runtime_exports(image, dir.virtual_address, dir.size)?.1),
+        Some(dir) => Ok(read_image_exports(
+            image,
+            dir.virtual_address,
+            dir.size,
+            ExportUsage::RuntimeBinding,
+        )?
+        .1),
         None => Ok(BTreeMap::new()),
     }
 }
@@ -618,10 +680,17 @@ fn parse_forwarder(text: &str) -> Result<ExportForwarder, LoadError> {
 
 type RuntimeExports = (IndexMap<String, u32>, BTreeMap<String, ExportForwarder>);
 
-fn runtime_exports(
+#[derive(Clone, Copy)]
+enum ExportUsage {
+    RuntimeBinding,
+    OrdinalMetadata,
+}
+
+fn read_image_exports(
     image: &LoadedImage,
     directory: u32,
     size: u32,
+    usage: ExportUsage,
 ) -> Result<RuntimeExports, LoadError> {
     let end = directory
         .checked_add(size)
@@ -659,7 +728,16 @@ fn runtime_exports(
         if rva >= directory && rva < end {
             forwarded.insert(key, parse_forwarder(&image_ascii(image, rva, end - rva)?)?);
         } else {
-            image_rva_bytes(image, rva & !1, 1)?;
+            // Metadata import needs names/ordinals, not callable addresses.
+            // Reconstructed CE4 coredll data exports can retain RVAs in the
+            // original image's reserved data range after the RAM section was
+            // rebased. Do not execute or repair those addresses. Native DLL
+            // binding still requires an actual mapped target; metadata-only
+            // reads accept reserved image RVAs while keeping all table, name,
+            // index and forwarder validation shared with the runtime path.
+            if matches!(usage, ExportUsage::RuntimeBinding) || rva >= image.size_of_image {
+                image_rva_bytes(image, rva & !1, 1)?;
+            }
             direct.insert(key, rva);
         }
     }
@@ -731,9 +809,15 @@ pub fn export_ordinals(bytes: &[u8]) -> Result<std::collections::HashMap<u16, St
     else {
         return Ok(std::collections::HashMap::new());
     };
-    // Validate the same table used by runtime linking; metadata must not accept
-    // dangling name indices, missing addresses or malformed forwarders.
-    runtime_exports(&image, dir.virtual_address, dir.size)?;
+    // Validate the same table used by runtime linking, without binding or
+    // dereferencing the exported code/data. System API providers use only the
+    // exact name-to-ordinal relation from this read-only metadata operation.
+    read_image_exports(
+        &image,
+        dir.virtual_address,
+        dir.size,
+        ExportUsage::OrdinalMetadata,
+    )?;
     let table = image_rva_bytes(&image, dir.virtual_address, 40)?;
     let base = LittleEndian::read_u32(&table[16..20]);
     let count = LittleEndian::read_u32(&table[24..28]);

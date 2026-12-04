@@ -377,6 +377,7 @@ pub struct PocketLauncher {
     pending_binding_commands: std::cell::RefCell<Vec<u16>>,
     center_tap: std::cell::RefCell<pocket_library::center_tap::CenterTap>,
     pointer_down_at: Option<(u16, u16)>,
+    right_pointer_down_at: Option<(u16, u16)>,
     /// Game currently being launched, used as a status caption
     /// while the run is in progress.
     running_game: Option<String>,
@@ -1085,6 +1086,7 @@ impl PocketLauncher {
             pending_binding_commands: Default::default(),
             center_tap: Default::default(),
             pointer_down_at: None,
+            right_pointer_down_at: None,
             running_game: None,
             status: String::new(),
             import_error: None,
@@ -1391,6 +1393,7 @@ impl PocketLauncher {
                     self.system_media = SystemMediaView::default();
                     self.release_all_keys();
                     self.pointer_down_at = None;
+                    self.right_pointer_down_at = None;
                     self.running_game = None;
                     self.restoring_snapshot = false;
                     if self.game_viewport_active && self.pending_run.is_none() {
@@ -1602,9 +1605,6 @@ impl PocketLauncher {
             return;
         }
         self.release_all_keys();
-        if let Some((x, y)) = self.pointer_down_at.take() {
-            self.send_input(InputEvent::PointerUp { x, y });
-        }
         self.upscale_x2 = enabled;
         self.upscale_window_pending = enabled;
         if let Some(frame) = self.last_frame_snapshot.clone() {
@@ -4044,9 +4044,6 @@ impl PocketLauncher {
 
     fn set_fullscreen(&mut self, ctx: &egui::Context, enabled: bool) {
         self.release_all_keys();
-        if let Some((x, y)) = self.pointer_down_at.take() {
-            self.send_input(InputEvent::PointerUp { x, y });
-        }
         if enabled && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
             self.fullscreen_window_size = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
         }
@@ -4862,6 +4859,20 @@ impl PocketLauncher {
         });
     }
 
+    fn release_pointer_buttons(&mut self) {
+        if let Some((x, y)) = self.pointer_down_at.take() {
+            self.send_input(InputEvent::PointerUp { x, y });
+        }
+        if let Some((x, y)) = self.right_pointer_down_at.take() {
+            self.send_input(InputEvent::MouseMessage {
+                message: 0x205,
+                x,
+                y,
+                data: 0,
+            });
+        }
+    }
+
     fn handle_pointer(&mut self, ctx: &egui::Context, rect: &Rect, size: Vec2) {
         self.handle_pointer_clipped(ctx, rect, size, *rect);
     }
@@ -4876,6 +4887,7 @@ impl PocketLauncher {
         let strokes = crate::desktop_pointer::gestures(
             &events,
             &mut self.pointer_down_at,
+            &mut self.right_pointer_down_at,
             rect.intersect(clip),
             focused,
             |pos| rotated_pointer_to_game(pos - rect.min, rect.size(), size, rotation),
@@ -4892,6 +4904,22 @@ impl PocketLauncher {
                 }
                 crate::desktop_pointer::Stroke::Move(x, y) => InputEvent::PointerMove { x, y },
                 crate::desktop_pointer::Stroke::Up(x, y) => InputEvent::PointerUp { x, y },
+                crate::desktop_pointer::Stroke::RightDown(x, y) => {
+                    self.cancel_grid();
+                    self.stylus_pointer.cancel_click();
+                    InputEvent::MouseMessage {
+                        message: 0x204,
+                        x,
+                        y,
+                        data: 0,
+                    }
+                }
+                crate::desktop_pointer::Stroke::RightUp(x, y) => InputEvent::MouseMessage {
+                    message: 0x205,
+                    x,
+                    y,
+                    data: 0,
+                },
             };
             self.send_input(event);
         }
@@ -4981,6 +5009,7 @@ impl PocketLauncher {
         // stick position when the finger lifts.
         let vector = if active
             && self.pointer_down_at.is_none()
+            && self.right_pointer_down_at.is_none()
             && !self.stylus_grid_router.active()
             && !self.center_tap.borrow().active()
         {
@@ -5011,6 +5040,7 @@ impl PocketLauncher {
         {
             if active
                 && self.pointer_down_at.is_none()
+                && self.right_pointer_down_at.is_none()
                 && !self.stylus_grid_router.active()
                 && !self.center_tap.borrow().active()
             {
@@ -5171,6 +5201,7 @@ impl PocketLauncher {
                 if self.running_is_gizmondo
                     || self.screen != Screen::Run
                     || self.pointer_down_at.is_some()
+                    || self.right_pointer_down_at.is_some()
                     || self.stylus_grid_router.active()
                 {
                     return;
@@ -5295,6 +5326,7 @@ impl PocketLauncher {
         true
     }
     fn release_all_keys(&mut self) {
+        self.release_pointer_buttons();
         self.cancel_center_tap();
         self.input_gestures.clear();
         self.cancel_grid();
@@ -6144,9 +6176,6 @@ impl PocketLauncher {
             return;
         }
         self.release_all_keys();
-        if let Some((x, y)) = self.pointer_down_at.take() {
-            self.send_input(InputEvent::PointerUp { x, y });
-        }
         let next = RotationPref::ALL[(usize::from(rotation_turns(self.game_rotation)) + 1) % 4];
         self.game_rotation = next;
         self.persist_rotation(next);
@@ -6874,6 +6903,7 @@ impl PocketLauncher {
         }
         self.held = HeldButtons::default();
         self.pointer_down_at = None;
+        self.right_pointer_down_at = None;
         let library_root = self.library.root().to_path_buf();
         let game = game.clone();
         let tx = self.events_tx.clone();

@@ -94,7 +94,7 @@ fn refresh(ctx: &mut CallCtx<'_>, state: &mut FileDialog) {
                 )
             })
             .collect();
-        list.list_selected = None;
+        list.clear_list_selection();
         list.list_scroll_y = 0;
         list.list_states.clear();
         list.list_images = (0..entries.len()).map(|i| i as i32).collect();
@@ -237,9 +237,24 @@ fn begin(ctx: &mut CallCtx<'_>, save: bool) -> Result<Option<FileDialog>, Kernel
     ctx.kernel.window_visibility.insert(hwnd, true);
     ctx.kernel.window_styles.insert(hwnd, (0x90000000, 0));
     let mut control = |class, id, text, x, y, cw, ch| {
-        ctx.kernel
-            .controls
-            .create(hwnd, class, id, text, 0x50010000, x, y, cw, ch)
+        ctx.kernel.controls.create(
+            hwnd,
+            class,
+            id,
+            text,
+            0x50010000
+                | if class == ControlClass::ListView {
+                    4
+                } else if class == ControlClass::ListBox {
+                    0x0020_0000 // WS_VSCROLL
+                } else {
+                    0
+                },
+            x,
+            y,
+            cw,
+            ch,
+        )
     };
     let (path_label, list, edit, status_label, filter_combo) = if classic {
         let (cw, ch) = (w - 2, h - 2 - DialogPanel::CAPTION_H);

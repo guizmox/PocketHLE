@@ -46,6 +46,11 @@ const PROVIDER: [u8; 16] = [
 const HLINK: [u8; 16] = [
     0xc5, 0xc9, 0xea, 0x79, 0xf9, 0xba, 0xce, 0x11, 0x8c, 0x82, 0, 0xaa, 0, 0x4b, 0xa9, 0x0b,
 ];
+const HLINK_TARGET: [u8; 16] = [
+    0xc4, 0xc9, 0xea, 0x79, 0xf9, 0xba, 0xce, 0x11, 0x8c, 0x82, 0, 0xaa, 0, 0x4b, 0xa9, 0x0b,
+];
+const NAVIGATION_LOCATION: u32 = 65536 + 128;
+const NAVIGATION_BYTES: u32 = NAVIGATION_LOCATION + 65536;
 const COMMAND: [u8; 16] = [
     0xcb, 0xbc, 0x22, 0xb7, 0x68, 0x4e, 0x1b, 0x10, 0xa2, 0xbc, 0, 0xaa, 0, 0x40, 0x47, 0x70,
 ];
@@ -306,6 +311,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if word(ctx, r + 4)? == 0 {
         return ret(UNEXPECTED);
     }
+    log::debug!("Shell document interface={kind} slot={slot}");
     match (kind, slot) {
         (8, 3) => query_forward(ctx, r, 24, &PROVIDER, slot as u32, 3),
         (9, 5) => navigate(ctx, r),
@@ -660,7 +666,7 @@ fn navigate(ctx: &mut CallCtx<'_>, r: u32) -> Result<DispatchOutcome, KernelErro
     if link == 0 || browser == 0 {
         return ret(POINTER);
     }
-    let Some((f, t)) = com::begin(ctx, 65664)? else {
+    let Some((f, t)) = com::begin(ctx, NAVIGATION_BYTES)? else {
         return ret(MEMORY);
     };
     f.set(ctx, 0, r)?;
@@ -684,27 +690,25 @@ fn navigate_target(
 ) -> Result<DispatchOutcome, KernelError> {
     let target = word(ctx, t + 8)?;
     let location = word(ctx, t + 12)?;
-    let parsed = (|| -> Result<Option<String>, KernelError> {
+    let parsed = (|| -> Result<Option<(String, Option<String>)>, KernelError> {
         if code & 0x80000000 != 0 {
             return Ok(None);
         }
         let base = word(ctx, r + 8)?;
-        let Some(mut text) =
+        let Some(text) =
             crate::guest_memory::text(ctx, if target == 0 { base } else { target }, 32700)?
         else {
             return Ok(None);
         };
-        if location != 0 {
+        let fragment = if location != 0 {
             let Some(fragment) = crate::guest_memory::text(ctx, location, 32700)? else {
                 return Ok(None);
             };
-            if !fragment.is_empty() {
-                text.truncate(text.find('#').unwrap_or(text.len()));
-                text.push('#');
-                text.push_str(fragment.trim_start_matches('#'));
-            }
-        }
-        Ok(Some(text))
+            (!fragment.is_empty()).then_some(fragment)
+        } else {
+            None
+        };
+        Ok(Some((text, fragment)))
     })();
     // IHlink transfers both task-allocated strings to its caller. Release them
     // before navigation re-enters the browser and can destroy the current view.
@@ -713,7 +717,7 @@ fn navigate_target(
             crate::coredll::do_free(ctx, p);
         }
     }
-    let Some(text) = parsed? else {
+    let Some((text, fragment)) = parsed? else {
         return finish(
             ctx,
             f,
@@ -724,29 +728,62 @@ fn navigate_target(
             },
         );
     };
+    if let Some(fragment) = fragment {
+        // IHlink supplies the target moniker and its in-document location
+        // separately. Preserve both; only the target document interprets the
+        // location, which need not be a URI fragment or query component.
+        let bytes: Vec<_> = fragment
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        ctx.cpu.write_mem(t + NAVIGATION_LOCATION, &bytes)?;
+        f.set(ctx, 9, 1)?;
+    }
+    navigate_url(ctx, f, t, &text)
+}
+/// A scheme ends at the first colon and must precede all path/query delimiters.
+pub(crate) fn url_scheme(text: &str) -> Option<&str> {
+    let (scheme, _) = text.split_once(':')?;
+    if scheme.len() > 128
+        || !scheme.as_bytes().first()?.is_ascii_alphabetic()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+    {
+        return None;
+    }
+    Some(scheme)
+}
+fn navigate_url(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    t: u32,
+    text: &str,
+) -> Result<DispatchOutcome, KernelError> {
+    let Some(pidl) = url_pidl(text) else {
+        return finish(ctx, f, INVALID);
+    };
+    ctx.cpu.write_mem(t + 64, &pidl)?;
+    let browser = word(ctx, t + 4)?;
+    let flags = if f.get(ctx, 8)? & 2 != 0 { 2 } else { 1 };
+    call(ctx, &f, 92, browser, 11, &[t + 64, flags])
+}
+
+/// The Internet namespace's bounded, absolute PIDL representation. Both shell
+/// hyperlink and WebBrowser URI navigation use this representation, preserving
+/// the registered protocol's document provider rather than a filesystem view.
+pub(crate) fn url_pidl(text: &str) -> Option<Vec<u8>> {
     let bytes: Vec<_> = text
         .encode_utf16()
         .chain([0])
         .flat_map(u16::to_le_bytes)
         .collect();
-    let Some(scheme) = text.split_once(':').map(|(s, _)| s) else {
-        return finish(ctx, f, INVALID);
-    };
-    if scheme.is_empty()
-        || scheme.len() > 128
-        || !scheme
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
-    {
-        return finish(ctx, f, INVALID);
-    }
-    let Some(size) = bytes
+    let scheme = url_scheme(text)?;
+    let size = bytes
         .len()
         .checked_add(7 + scheme.len())
-        .filter(|&n| n <= u16::MAX as usize)
-    else {
-        return finish(ctx, f, INVALID);
-    };
+        .filter(|&n| n <= u16::MAX as usize)?;
     let mut pidl = vec![0u8; 20 + size + 2];
     pidl[..20].copy_from_slice(&INTERNET_ROOT[..20]);
     pidl[20..22].copy_from_slice(&(size as u16).to_le_bytes());
@@ -754,10 +791,7 @@ fn navigate_target(
     pidl[24..26].copy_from_slice(&(bytes.len() as u16).to_le_bytes());
     pidl[26..26 + bytes.len()].copy_from_slice(&bytes);
     pidl[26 + bytes.len()..26 + bytes.len() + scheme.len()].copy_from_slice(scheme.as_bytes());
-    ctx.cpu.write_mem(t + 64, &pidl)?;
-    let browser = word(ctx, t + 4)?;
-    let flags = if f.get(ctx, 8)? & 2 != 0 { 2 } else { 1 };
-    call(ctx, &f, 92, browser, 11, &[t + 64, flags])
+    Some(pidl)
 }
 
 fn query_forward(
@@ -954,7 +988,7 @@ fn parse_display_name(ctx: &mut CallCtx<'_>, r: u32) -> Result<DispatchOutcome, 
     let Some(text) = crate::guest_memory::text(ctx, text, 32700)? else {
         return ret(POINTER);
     };
-    if !text.contains(':') {
+    if url_scheme(&text).is_none() {
         return ret(INVALID);
     }
     let bytes: Vec<_> = text
@@ -1169,6 +1203,41 @@ fn resume(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let code = ctx.cpu.read_reg(ArmReg::R0)?;
     let r = f.get(ctx, 0)?;
     let t = f.get(ctx, 1)?;
+    log::debug!("Shell document continuation phase={phase} result={code:#010x}");
+    if phase == 99 {
+        log::debug!("Shell document active view result={code:#x}");
+        let view = word(ctx, t + 16)?;
+        if view != 0 {
+            com::own(ctx, &f, view)?;
+        }
+        if code & 0x80000000 != 0 {
+            return finish(ctx, f, code);
+        }
+        if view == 0 {
+            return finish(ctx, f, POINTER);
+        }
+        ctx.cpu.write_mem(t + 64, &HLINK_TARGET)?;
+        put(ctx, t + 24, 0)?;
+        return call(ctx, &f, 100, view, 15, &[0, t + 64, t + 24]);
+    }
+    if phase == 100 {
+        log::debug!("Shell document hyperlink target result={code:#x}");
+        let target = word(ctx, t + 24)?;
+        if target != 0 {
+            com::own(ctx, &f, target)?;
+        }
+        if code & 0x80000000 != 0 {
+            return finish(ctx, f, code);
+        }
+        if target == 0 {
+            return finish(ctx, f, POINTER);
+        }
+        let flags = f.get(ctx, 8)?;
+        return call(ctx, &f, 101, target, 5, &[flags, t + NAVIGATION_LOCATION]);
+    }
+    if phase == 101 {
+        return finish(ctx, f, code);
+    }
     if matches!(phase, 94..=96) {
         if code & 0x80000000 != 0 && f.get(ctx, 3)? & 0x80000000 == 0 {
             f.set(ctx, 3, code)?;
@@ -1231,7 +1300,13 @@ fn resume(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return navigate_target(ctx, f, t, r, code);
     }
     if phase == 92 {
-        return finish(ctx, f, code);
+        log::debug!("Shell document BrowseObject result={code:#x}");
+        if code & 0x80000000 != 0 || f.get(ctx, 9)? == 0 {
+            return finish(ctx, f, code);
+        }
+        let browser = word(ctx, t + 4)?;
+        put(ctx, t + 16, 0)?;
+        return call(ctx, &f, 99, browser, 15, &[t + 16]);
     }
     if phase == 84 {
         let source = word(ctx, t)?;
@@ -1521,5 +1596,164 @@ fn bind_url(
         return finish(ctx, f, 0x8007007f);
     };
     let url = word(ctx, r + 8)?;
+    log::debug!("Shell document binding URL {:?}", crate::guest_memory::text(ctx, url, 32700)?);
     f.call_args(ctx, 15, target, &[0, url, t + 40])
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+    use pocket_cpu::Cpu;
+    use pocket_kernel::Thunk;
+
+    fn start_navigation(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+        if com::active(ctx)? {
+            return resume(ctx);
+        }
+        let (f, t) = com::begin(ctx, NAVIGATION_BYTES)?.unwrap();
+        f.set(ctx, 0, 0x2000)?;
+        f.set(ctx, 1, t)?;
+        put(ctx, t + 4, 0x2500)?;
+        let location = alloc(ctx, 64)?;
+        let fragment: Vec<_> = "chapter"
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        ctx.cpu.write_mem(location, &fragment)?;
+        put(ctx, t + 12, location)?;
+        navigate_target(ctx, f, t, 0x2000, 0)
+    }
+
+    #[test]
+    fn navigation_binds_moniker_then_delegates_location_and_releases_every_lease() {
+        use crate::mfc::tests::{drive_with, framework_setup};
+        for (view_result, target_result, navigation_result, expected) in [
+            (0, 0, 0, 0),
+            (0x80004001, 0, 0, 0x80004001),
+            (0, NO_INTERFACE, 0, NO_INTERFACE),
+            (0, 0, INVALID, INVALID),
+        ] {
+            let (mut cpu, mut kernel, mut dispatcher) = framework_setup();
+            cpu.map_region(0x50010000, 0x70000, Prot::READ | Prot::WRITE)
+                .unwrap();
+            kernel.heap = pocket_kernel::Heap::new(0x50000000, 0x80000);
+            cpu.map_region(0x6000, 0x1000, Prot::READ | Prot::EXEC)
+                .unwrap();
+            cpu.write_mem(0x2008, &0x3000u32.to_le_bytes()).unwrap();
+            for (object, table) in [(0x2500u32, 0x2600u32), (0x2700, 0x2800), (0x2900, 0x2a00)] {
+                cpu.write_mem(object, &table.to_le_bytes()).unwrap();
+                cpu.write_mem(table + 2 * 4, &0x6400u32.to_le_bytes())
+                    .unwrap();
+            }
+            for (table, slot, code) in [
+                (0x2600, 11, 0x6000u32),
+                (0x2600, 15, 0x6100),
+                (0x2800, 15, 0x6200),
+                (0x2a00, 5, 0x6300),
+            ] {
+                cpu.write_mem(table + slot * 4, &code.to_le_bytes())
+                    .unwrap();
+            }
+            let base: Vec<_> = "custom:manual.htm?chapter"
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            cpu.write_mem(0x3000, &base).unwrap();
+            dispatcher.register_handler(
+                "coredll.dll",
+                "__test_document_navigation",
+                start_navigation,
+            );
+            let initial = kernel.heap.free_bytes();
+            let mut navigated = false;
+            let mut released = Vec::new();
+            let result = drive_with(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                Thunk {
+                    thunk_va: 0x70000000,
+                    iat_va: 0,
+                    dll: "coredll.dll".into(),
+                    binding: pocket_pe::ImportBinding::Name("__test_document_navigation".into()),
+                    friendly_name: None,
+                },
+                40,
+                |pc, cpu, _, _| match pc {
+                    0x6000 => {
+                        let pidl = cpu.read_reg(ArmReg::R1).unwrap();
+                        assert_eq!(cpu.read_mem(pidl + 26, base.len() as u32).unwrap(), base);
+                        0
+                    }
+                    0x6100 => {
+                        if view_result == 0 {
+                            let out = cpu.read_reg(ArmReg::R1).unwrap();
+                            cpu.write_mem(out, &0x2700u32.to_le_bytes()).unwrap();
+                        }
+                        view_result
+                    }
+                    0x6200 => {
+                        assert_eq!(cpu.read_reg(ArmReg::R1).unwrap(), 0);
+                        let iid = cpu.read_reg(ArmReg::R2).unwrap();
+                        assert_eq!(cpu.read_mem(iid, 16).unwrap(), HLINK_TARGET);
+                        if target_result == 0 {
+                            let out = cpu.read_reg(ArmReg::R3).unwrap();
+                            cpu.write_mem(out, &0x2900u32.to_le_bytes()).unwrap();
+                        }
+                        target_result
+                    }
+                    0x6300 => {
+                        let location = cpu.read_reg(ArmReg::R2).unwrap();
+                        let text: Vec<_> = "chapter"
+                            .encode_utf16()
+                            .chain([0])
+                            .flat_map(u16::to_le_bytes)
+                            .collect();
+                        assert_eq!(cpu.read_mem(location, text.len() as u32).unwrap(), text);
+                        navigated = true;
+                        navigation_result
+                    }
+                    0x6400 => {
+                        released.push(cpu.read_reg(ArmReg::R0).unwrap());
+                        0
+                    }
+                    _ => panic!("unexpected callback {pc:#x}"),
+                },
+            );
+            assert_eq!(result, expected);
+            assert_eq!(navigated, view_result == 0 && target_result == 0);
+            released.sort_unstable();
+            let expected_releases = if view_result != 0 {
+                vec![]
+            } else if target_result != 0 {
+                vec![0x2700]
+            } else {
+                vec![0x2700, 0x2900]
+            };
+            assert_eq!(released, expected_releases);
+            assert_eq!(kernel.heap.free_bytes(), initial);
+            assert!(kernel.com.native.scopes.is_empty());
+            assert_eq!(cpu.read_reg(ArmReg::Sp).unwrap(), 0x4000);
+        }
+    }
+
+    #[test]
+    fn schemes_do_not_confuse_relative_query_colons_with_absolute_urls() {
+        for (url, scheme) in [
+            ("help:soltr.htm?playing_the_game", Some("help")),
+            ("https://example.test/a#b", Some("https")),
+            ("custom+v1.2-x:topic", Some("custom+v1.2-x")),
+            ("?topic=chapter:one", None),
+            ("relative/path:topic", None),
+            ("#chapter:one", None),
+            ("1bad:topic", None),
+            (":topic", None),
+            ("", None),
+        ] {
+            assert_eq!(url_scheme(url), scheme, "{url}");
+        }
+        assert_eq!(url_scheme(&format!("{}:topic", "a".repeat(129))), None);
+    }
 }

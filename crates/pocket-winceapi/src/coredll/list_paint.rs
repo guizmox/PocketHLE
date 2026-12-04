@@ -144,7 +144,8 @@ fn notify(
         rect[2] as u32,
         rect[3] as u32,
         f.item as u32,
-        u32::from(c.list_selected == Some(f.item)),
+        u32::from(c.list_item_state(f.item) & 2 != 0)
+            | (u32::from(c.list_item_state(f.item) & 1 != 0) << 4),
         c.list_items.get(f.item).map_or(0, |i| i.1),
         c.list_text_color,
         c.list_background,

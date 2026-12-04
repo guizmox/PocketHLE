@@ -297,7 +297,9 @@ impl ShellMenus {
                 owner: tracking.owner,
                 menu: 0,
                 sip: false,
-                background: 0xffff,
+                background: crate::framebuffer::colorref_to_rgb565(crate::gdi_frame::system_color(
+                    4,
+                )),
             },
         );
         self.tracking = Some(tracking);
@@ -344,7 +346,7 @@ impl ShellMenus {
             let Some(items) = menus.get(&p.menu) else {
                 break;
             };
-            let border = if self.tracking.is_some() { 2 } else { 0 };
+            let border = 2;
             let available =
                 (height - if self.tracking.is_some() { 0 } else { HEIGHT } - border * 2).max(1);
             let custom = self.tracking.is_some() && items.iter().any(|item| item.kind & 0x100 != 0);
@@ -663,6 +665,21 @@ impl ShellMenus {
         states: &HashMap<u32, HashMap<u32, u32>>,
         toolbars: &HashMap<u32, Toolbar>,
     ) -> Option<Action> {
+        let ev = match ev {
+            InputEvent::MouseMessage { message, x, y, .. }
+                if matches!(message, 0x204 | 0x205) && self.tracking.is_some() =>
+            {
+                if self.tracking.as_ref().unwrap().flags & 2 == 0 {
+                    return Some(Action::Consumed);
+                }
+                if message == 0x204 {
+                    InputEvent::PointerDown { x, y }
+                } else {
+                    InputEvent::PointerUp { x, y }
+                }
+            }
+            other => other,
+        };
         if !self.bars.contains_key(&handle) {
             self.close();
             return None;
@@ -966,11 +983,7 @@ impl ShellMenus {
                 top,
                 w,
                 layout.height,
-                if self.tracking.is_some() {
-                    0xc618
-                } else {
-                    0xffff
-                },
+                crate::framebuffer::colorref_to_rgb565(crate::gdi_frame::system_color(4)),
             );
             if let Some(paint) = self.tracking.as_ref().and_then(|t| {
                 t.drawing
@@ -997,7 +1010,21 @@ impl ShellMenus {
                 let yy = r[1];
                 let row_height = r[3] - r[1];
                 if item.kind & 0x800 != 0 && item.kind & 0x100 == 0 {
-                    surface.fill_rect(left + 4, yy + row_height / 2, w - 8, 1, 0x8410);
+                    let y = yy + row_height / 2;
+                    surface.fill_rect(
+                        left + 4,
+                        y,
+                        w - 8,
+                        1,
+                        crate::framebuffer::colorref_to_rgb565(crate::gdi_frame::system_color(16)),
+                    );
+                    surface.fill_rect(
+                        left + 4,
+                        y + 1,
+                        w - 8,
+                        1,
+                        crate::framebuffer::colorref_to_rgb565(crate::gdi_frame::system_color(20)),
+                    );
                     continue;
                 }
                 let selected = row == layout.selected;
@@ -1040,16 +1067,12 @@ impl ShellMenus {
                     );
                 }
             }
-            if self.tracking.is_some() {
-                crate::windowing::draw_edge(
-                    surface,
-                    [left, top, left + w, top + layout.height],
-                    5,
-                    0xf,
-                );
-            } else {
-                surface.fill_rect(left, top, w, 1, 0);
-            }
+            crate::windowing::draw_edge(
+                surface,
+                [left, top, left + w, top + layout.height],
+                5,
+                0xf,
+            );
         }
     }
 }
@@ -1184,6 +1207,113 @@ mod tests {
         assert_eq!(pixel(120, 300), 0xc618);
     }
     #[test]
+    fn dropdown_uses_system_gray_without_overwriting_bar_or_guest_pixels() {
+        let (mut shell, menus, states) = fixture();
+        shell.bars.get_mut(&1).unwrap().background = 0x4321;
+        let mut fb = crate::Framebuffer::new(240, 320);
+        fb.fill(0x1234);
+        shell.render_bar(1, &mut Surface::Screen(&mut fb), &GdiState::new(), &menus);
+        shell.active = 1;
+        shell.path.push(Popup {
+            menu: 11,
+            selected: 1,
+            first: 0,
+        });
+        let popup = shell.popup_layout(240, 320, &menus).unwrap();
+        shell.render_popup(
+            1,
+            &mut Surface::Screen(&mut fb),
+            &GdiState::new(),
+            &menus,
+            &states,
+        );
+        let pixel = |x: i32, y: i32| {
+            let offset = (y as usize * 240 + x as usize) * 2;
+            u16::from_le_bytes(fb.pixels[offset..offset + 2].try_into().unwrap())
+        };
+        assert_eq!(pixel(210, 300), 0x4321);
+        assert_eq!(pixel(120, 100), 0x1234);
+        assert_eq!(pixel(popup.left + 2, popup.top + 2), 0xce59);
+        let selected = popup.rows.iter().find(|(row, _)| *row == 1).unwrap().1;
+        assert_eq!(pixel(selected[0] + 1, selected[1] + 1), 0x0010);
+    }
+    #[test]
+    fn tracked_popup_accepts_secondary_selection_only_with_tpm_rightbutton() {
+        for enabled in [false, true] {
+            let (mut shell, menus, states) = fixture();
+            shell.begin_tracking(
+                TrackingMenu {
+                    thread: 0,
+                    thunk: 0,
+                    frame: crate::GuestCallFrame {
+                        args: [0; 4],
+                        sp: 0,
+                        lr: 0,
+                    },
+                    owner: 7,
+                    flags: 0x100 | if enabled { 2 } else { 0 },
+                    point: (20, 17),
+                    result: None,
+                    callback: false,
+                    drawing: Default::default(),
+                },
+                12,
+            );
+            let right = |message| InputEvent::MouseMessage {
+                message,
+                x: 40,
+                y: 25,
+                data: 0,
+            };
+            shell.input(
+                TRACKING_HANDLE,
+                right(0x204),
+                240,
+                320,
+                &menus,
+                &states,
+                &HashMap::new(),
+            );
+            let result = shell.input(
+                TRACKING_HANDLE,
+                right(0x205),
+                240,
+                320,
+                &menus,
+                &states,
+                &HashMap::new(),
+            );
+            if enabled {
+                assert_eq!(result, Some(Action::Command(7, 82)));
+            } else {
+                assert_eq!(result, Some(Action::Consumed));
+                assert!(shell.tracking.as_ref().unwrap().result.is_none());
+                shell.input(
+                    TRACKING_HANDLE,
+                    InputEvent::PointerDown { x: 40, y: 25 },
+                    240,
+                    320,
+                    &menus,
+                    &states,
+                    &HashMap::new(),
+                );
+                assert_eq!(
+                    shell.input(
+                        TRACKING_HANDLE,
+                        InputEvent::PointerUp { x: 40, y: 25 },
+                        240,
+                        320,
+                        &menus,
+                        &states,
+                        &HashMap::new()
+                    ),
+                    Some(Action::Command(7, 82))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn context_menu_ignores_initial_hold_release_and_accepts_next_tap() {
         let (mut shell, menus, states) = fixture();
         shell.begin_tracking(
@@ -1305,11 +1435,16 @@ mod tests {
             &menus,
             &states,
         );
-        let at = (244 * 240 + 30) * 2;
-        assert_eq!(
-            u16::from_le_bytes(fb.pixels[at..at + 2].try_into().unwrap()),
-            0x8410
-        );
+        let layout = shell.popup_layout(240, 320, &menus).unwrap();
+        let row = layout.rows[0].1;
+        let y = row[1] + (row[3] - row[1]) / 2;
+        let pixel = |x: i32, y: i32| {
+            let at = (y as usize * 240 + x as usize) * 2;
+            u16::from_le_bytes(fb.pixels[at..at + 2].try_into().unwrap())
+        };
+        assert_eq!(pixel(layout.left + 6, y), 0x8410);
+        assert_eq!(pixel(layout.left + 6, y + 1), 0xffff);
+        assert_ne!(pixel(layout.left, layout.top), 0);
         shell.input(
             1,
             InputEvent::PointerDown { x: 30, y: 244 },

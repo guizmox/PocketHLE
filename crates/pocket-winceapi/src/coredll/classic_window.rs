@@ -84,6 +84,7 @@ fn activate(kernel: &mut KernelState, hwnd: u32) {
     }
     let old = kernel.active_window;
     if old != hwnd {
+        let previous_focus = kernel.controls.focus;
         if old != 0 && kernel.window_procs.contains_key(&old) {
             kernel
                 .posted_messages
@@ -91,6 +92,7 @@ fn activate(kernel: &mut KernelState, hwnd: u32) {
         }
         kernel.active_window = hwnd;
         kernel.controls.focus = hwnd;
+        notify_combo_focus_change(kernel, previous_focus);
         kernel
             .posted_messages
             .push_back((hwnd, WM_ACTIVATE, 1, old));
@@ -257,6 +259,18 @@ pub(super) fn take_input(
         InputEvent::PointerDown { x, y } => (i32::from(x), i32::from(y), 0xa1),
         InputEvent::PointerUp { x, y } => (i32::from(x), i32::from(y), 0xa2),
         InputEvent::PointerMove { x, y } => (i32::from(x), i32::from(y), 0xa0),
+        InputEvent::MouseMessage {
+            message: 0x204,
+            x,
+            y,
+            ..
+        } => (i32::from(x), i32::from(y), 0xa4),
+        InputEvent::MouseMessage {
+            message: 0x205,
+            x,
+            y,
+            ..
+        } => (i32::from(x), i32::from(y), 0xa5),
         _ => return None,
     };
     let lp = (x as u32 & 65535) | ((y as u32 & 65535) << 16);
@@ -329,7 +343,7 @@ pub(super) fn take_input(
     if !crate::window_enable::input_enabled(ctx.kernel, hwnd) {
         return Some(None);
     }
-    if message == 0xa1 {
+    if matches!(message, 0xa1 | 0xa4) {
         activate(ctx.kernel, hwnd);
     }
     let rect = ctx.kernel.native_window_screen_rect(hwnd)?;

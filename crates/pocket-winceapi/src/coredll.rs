@@ -51,6 +51,7 @@ mod edit_messages;
 #[cfg(test)]
 mod edit_tests;
 mod file_dialog;
+mod fibers;
 #[path = "coredll/file_mapping.rs"]
 mod file_mapping;
 mod focus;
@@ -137,11 +138,10 @@ const FAKE_MODAL_HWND: u32 = 0xDEAD_0003;
 pub const FAKE_STATUSBAR_HWND: u32 = 0xDEAD_0C01;
 const INVALID_HANDLE_VALUE: u32 = 0xFFFF_FFFF;
 
-/// Every window handle we ever hand the guest. Handlers that answer
-/// questions *about* a window (`IsWindow`, `IsWindowVisible`, ...) have
-/// to accept all of them — a check against [`FAKE_HWND`] alone makes the
-/// guest treat its own dialog as destroyed and skip the work it drives.
-fn is_live_hwnd(hwnd: u32) -> bool {
+/// Legacy single-window compatibility paths recognize these address families.
+/// This is a namespace check, not dynamic object liveness. Use `window_exists`
+/// to validate native/control HWNDs against their actual registration.
+fn is_legacy_hwnd_namespace(hwnd: u32) -> bool {
     hwnd == FAKE_HWND
         || hwnd == FAKE_DIALOG_HWND
         || hwnd == FAKE_MODAL_HWND
@@ -185,6 +185,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", "GetStdioPathW", get_stdio_path_w);
     console::register(d);
     control_panel::register(d);
+    fibers::register(d);
     let dll = "coredll.dll";
     crate::wavein::register(d);
 
@@ -4175,7 +4176,7 @@ fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
             info[slot * 4..slot * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
         let output = ctx.arg_u32(9)?;
-        if ctx.cpu.write_mem(output, &info).is_err() {
+        if output != 0 && ctx.cpu.write_mem(output, &info).is_err() {
             table.terminate_remote_process(table.process_id(), 0xc0000001);
             table.allow_start();
             set_thread_error(ctx, ERROR_INVALID_PARAMETER);
@@ -4196,6 +4197,13 @@ fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
                 thread_handle_closed: false,
             },
         );
+        // CE permits a NULL PROCESS_INFORMATION. ceshell's Help command
+        // launches peghelp this way; the runner still owns the live process,
+        // while the caller receives no process/thread handle references.
+        if output == 0 {
+            close_owned_handle(ctx.kernel, handle + 1);
+            close_owned_handle(ctx.kernel, handle);
+        }
         table.allow_start();
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
@@ -4207,11 +4215,15 @@ fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     if app == 0
-        || ctx.arg_u32(9)? == 0
         || [2, 3, 4, 6, 7]
             .iter()
             .any(|&arg| ctx.arg_u32(arg).map_or(true, |v| v != 0))
     {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let output = ctx.arg_u32(9)?;
+    if output != 0 && !crate::guest_memory::access(ctx, output, 16, Prot::WRITE)? {
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -4261,6 +4273,10 @@ fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
             }
         }
     };
+    log::debug!(
+        "CreateProcessW(application={name:?}, command_line={command_line:?}, caller={:#x})",
+        ctx.cpu.read_reg(ArmReg::Lr)?
+    );
     queue_child_launch(ctx, name, command_line, flags, key)
 }
 
@@ -5969,18 +5985,25 @@ fn map_resource_module_inner(
     } else {
         Default::default()
     };
-    if image.size_of_image > MODULE_REGION_STRIDE
-        || image.sections.iter().any(|section| {
-            section
-                .virtual_address
-                .checked_add(section.virtual_size.max(section.data.len() as u32))
-                .is_none_or(|end| end > image.size_of_image)
-        })
-    {
+    if graph.datafile {
+        // Passive handles own resource bytes, not the ROM module's executable
+        // code or its separately addressed RAM globals. Resources may live in
+        // any section, so select by actual resource ranges rather than names.
+        image.sections.retain(|section| image.resources.iter().any(|resource| {
+            resource.data_rva.checked_sub(section.virtual_address).is_some_and(|offset| {
+                offset.checked_add(resource.size).is_some_and(|end| end <= section.data.len() as u32)
+            })
+        }));
+    }
+    let section_mappings = match image.section_mappings_at(base, fixed) {
+        Ok(mappings) if image.size_of_image <= MODULE_REGION_STRIDE
+            && mappings.iter().map(|(_, size)| u64::from(*size)).sum::<u64>() <= u64::from(MODULE_REGION_STRIDE) => mappings,
+        _ => {
         log::warn!("LoadLibraryW({request:?}): invalid image bounds");
         set_thread_error(ctx, 193);
         return Ok(None);
-    }
+        }
+    };
     let hle_imports: Vec<_> = image
         .imports
         .iter()
@@ -6028,22 +6051,16 @@ fn map_resource_module_inner(
             return Ok(None);
         }
     }
-    let mut resident: Vec<(u32, u32)> = image
-        .sections
-        .iter()
-        .map(|section| {
-            (
-                base + section.virtual_address,
-                pocket_cpu::round_up_to_page(section.virtual_size.max(section.data.len() as u32)),
-            )
-        })
-        .collect();
+    let mut resident: Vec<(u32, u32)> = section_mappings.iter().copied().filter(|(_, size)| *size != 0).collect();
     if executable && thunk_size != 0 {
         resident.push((thunk_base, thunk_size));
     }
-    // A fixed ROM address may collide with the EXE, heap, another DLL or
-    // its import thunks. Permission probes do not page in the existing image.
-    if resident.iter().any(|(start, size)| {
+    // ROM globals can occupy free storage in the process arena. Existing
+    // allocations, stacks and other modules still own their ranges exclusively.
+    let arena_regions: Vec<_> = if fixed {
+        resident.iter().copied().filter(|&(start, size)| ctx.kernel.heap.contains_range(start, size)).collect()
+    } else { Vec::new() };
+    if resident.iter().filter(|region| !arena_regions.contains(region)).any(|(start, size)| {
         (0..*size).step_by(0x1000).any(|offset| {
             ctx.cpu
                 .check_guest_access(start + offset, 1, Prot::empty())
@@ -6053,6 +6070,15 @@ fn map_resource_module_inner(
         set_thread_error(ctx, 487);
         return Ok(None);
     }
+    let mut reserved = Vec::new();
+    for &(start, size) in &arena_regions {
+        if !ctx.kernel.heap.reserve_arena_region(start, size) {
+            for (base, bytes) in reserved { ctx.kernel.heap.release_arena_region(base, bytes); }
+            set_thread_error(ctx, 487);
+            return Ok(None);
+        }
+        reserved.push((start, size));
+    }
     let lazy = ctx.cpu.supports_image_paging();
     let charge = if lazy {
         if executable && thunk_size != 0 {
@@ -6061,16 +6087,17 @@ fn map_resource_module_inner(
             vec![]
         }
     } else {
-        resident.clone()
+        resident.iter().copied().filter(|region| !arena_regions.contains(region)).collect()
     };
     if !ctx.kernel.heap.retain_resident_batch(&charge) {
+        for &(start, size) in &arena_regions { ctx.kernel.heap.release_arena_region(start, size); }
         set_thread_error(ctx, 8);
         return Ok(None);
     }
     let mut mapped = Vec::new();
     let mut image_entry = 0;
     let mapping = (|| -> Result<(), KernelError> {
-        for s in &image.sections {
+        for (s, &(address, aligned)) in image.sections.iter().zip(&section_mappings) {
             let prot = if graph.datafile {
                 Prot::READ
             } else {
@@ -6080,13 +6107,19 @@ fn map_resource_module_inner(
                     s,
                 )
             };
-            let aligned = pocket_cpu::round_up_to_page(s.virtual_size.max(s.data.len() as u32));
             if aligned == 0 {
+                continue;
+            }
+            if arena_regions.contains(&(address, aligned)) {
+                // The free arena already supplies a writable mapping. Keep its
+                // original heap permissions and account these pages eagerly.
+                ctx.cpu.write_mem(address, &vec![0; aligned as usize])?;
+                ctx.cpu.write_mem(address, &s.data)?;
                 continue;
             }
             if lazy {
                 ctx.cpu.map_image_region(
-                    base + s.virtual_address,
+                    address,
                     aligned,
                     prot,
                     s.data.clone(),
@@ -6094,11 +6127,11 @@ fn map_resource_module_inner(
                 )?;
             } else {
                 ctx.cpu
-                    .map_region(base + s.virtual_address, aligned, prot)?;
+                    .map_region(address, aligned, prot)?;
             }
-            mapped.push((base + s.virtual_address, aligned));
+            mapped.push((address, aligned));
             if !lazy {
-                ctx.cpu.write_mem(base + s.virtual_address, &s.data)?;
+                ctx.cpu.write_mem(address, &s.data)?;
             }
         }
         if executable {
@@ -6183,7 +6216,7 @@ fn map_resource_module_inner(
             let exports = image
                 .exports
                 .iter()
-                .map(|(name, rva)| (name.clone(), base + *rva))
+                .map(|(name, rva)| (name.clone(), base.wrapping_add(*rva)))
                 .collect();
             ctx.kernel.dynamic_exports.insert(base, exports);
             if image.entry_point != 0 {
@@ -6198,7 +6231,11 @@ fn map_resource_module_inner(
             ctx.cpu.unmap_region(start, size)?;
         }
         for &(start, size) in &resident {
-            ctx.kernel.heap.release_resident(start, size);
+            if arena_regions.contains(&(start, size)) {
+                ctx.kernel.heap.release_arena_region(start, size);
+            } else {
+                ctx.kernel.heap.release_resident(start, size);
+            }
         }
         ctx.kernel
             .runtime_thunks
@@ -9722,6 +9759,7 @@ fn create_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
             return Ok(crate::htcsensor::open_stream(ctx, disposition, stream));
         }
     }
+    log::debug!("CreateFileW path={name:?} access={flags:#x} disposition={disposition}");
     let result = name.and_then(|name| {
         ctx.kernel.vfs.open_file(
             &name,
@@ -12572,6 +12610,19 @@ pub(crate) fn enqueue_window_message(
     wp: u32,
     lp: u32,
 ) -> bool {
+    // PostMessage(NULL, ...) targets the calling thread, not the main GUI
+    // queue. CE6 Explorer wakes its property-sheet pump with WM_NULL after
+    // Cancel; posting it to the desktop leaves the completed sheet open.
+    if hwnd == 0 && kernel.current_thread != 0 {
+        let Some(thread) = kernel.threads.get_mut(kernel.current_thread - 1) else {
+            return false;
+        };
+        if thread.finished || thread.messages.len() >= 256 {
+            return false;
+        }
+        thread.messages.push_back((message, wp, lp));
+        return true;
+    }
     let recipients = notification_recipients(kernel, hwnd);
     if kernel
         .posted_messages
@@ -13146,6 +13197,13 @@ pub(crate) fn repaint_controls(ctx: &mut CallCtx<'_>) {
     if !ctx.kernel.controls.has_visible_content() {
         return;
     }
+    if ctx.kernel.window_aux.classic.enabled {
+        // Classic windows and modal controls already belong to the shared
+        // presentation compositor. Painting them into the guest screen leaves
+        // closed dialogs burned underneath later windows (IE Browse/Open).
+        ctx.kernel.composite_controls();
+        return;
+    }
     let controls = ctx.kernel.controls.clone();
     let Ok(frame) = ctx
         .kernel
@@ -13514,6 +13572,7 @@ fn list_view_message(
                 control
                     .list_images
                     .insert(index, if mask & 2 != 0 { field(28) as i32 } else { -1 });
+                control.list_inserted(index);
                 control.list_items.insert(index, (text, field(32)));
                 if mask & 8 != 0 {
                     control.set_list_item_state(index, field(12), field(16));
@@ -13564,6 +13623,7 @@ fn list_view_message(
         0x1008 => {
             let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
             if (wp as usize) < c.list_items.len() {
+                c.list_deleted(wp as usize);
                 c.list_items.remove(wp as usize);
                 if (wp as usize) < c.list_subitems.len() {
                     c.list_subitems.remove(wp as usize);
@@ -13586,7 +13646,6 @@ fn list_view_message(
                 if (wp as usize) < c.list_image_callbacks.len() {
                     c.list_image_callbacks.remove(wp as usize);
                 }
-                c.list_selected = None;
                 1
             } else {
                 0
@@ -13594,6 +13653,7 @@ fn list_view_message(
         }
         0x1009 => {
             let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
+            c.clear_list_selection();
             c.list_items.clear();
             c.list_subitems.clear();
             c.list_images.clear();
@@ -13619,7 +13679,7 @@ fn list_view_message(
             let state = lp & 0xf;
             (start..c.list_items.len())
                 .find(|i| {
-                    let actual = if c.list_selected == Some(*i) { 3 } else { 0 };
+                    let actual = c.list_item_state(*i);
                     actual & state == state
                 })
                 .map_or(u32::MAX, |i| i as u32)
@@ -13629,24 +13689,21 @@ fn list_view_message(
             .controls
             .get(hwnd)
             .unwrap()
-            .list_selected
-            .map(|i| i as u32)
-            .unwrap_or(u32::MAX),
+            .list_selection_mark()
+            .map_or(u32::MAX, |i| i as u32),
+        0x1043 => ctx
+            .kernel
+            .controls
+            .get_mut(hwnd)
+            .unwrap()
+            .set_list_selection_mark((lp != u32::MAX).then_some(lp as usize))
+            .map_or(u32::MAX, |i| i as u32),
         0x102b => {
             let state = ctx.cpu.read_u32_le(lp + 12)?;
             let mask = ctx.cpu.read_u32_le(lp + 16)?;
             let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
             if wp == u32::MAX {
-                for index in 0..c.list_items.len() {
-                    c.set_list_item_state(index, state, mask & !3);
-                }
-                if mask & 2 != 0 {
-                    c.list_selected = if state & 2 != 0 {
-                        (!c.list_items.is_empty()).then_some(0)
-                    } else {
-                        None
-                    };
-                }
+                c.set_all_list_item_states(state, mask);
                 1
             } else {
                 u32::from(c.set_list_item_state(wp as usize, state, mask))
@@ -13660,14 +13717,12 @@ fn list_view_message(
                 .list_item_state(wp as usize)
                 & lp
         }
-        0x1032 => u32::from(
-            ctx.kernel
-                .controls
-                .get(hwnd)
-                .unwrap()
-                .list_selected
-                .is_some(),
-        ),
+        0x1032 => {
+            let c = ctx.kernel.controls.get(hwnd).unwrap();
+            (0..c.list_items.len())
+                .filter(|&i| c.list_item_state(i) & 2 != 0)
+                .count() as u32
+        }
         0x101b | 0x1061 | 0x101a | 0x1060 => {
             // LVCOLUMN has the same first six fields for ANSI and Unicode.
             let insert = matches!(message, 0x101b | 0x1061);
@@ -13750,6 +13805,27 @@ fn list_view_message(
     ) {
         repaint_controls(ctx);
     }
+    if matches!(message, 0x1007 | 0x104d) && result != u32::MAX {
+        for m in &mut ctx.kernel.posted_messages {
+            if m.0 == hwnd && m.1 == LIST_SELECTION_NOTIFY && m.2 >= result {
+                m.2 = m.2.saturating_add(1);
+            }
+        }
+    } else if message == 0x1008 && result != 0 {
+        ctx.kernel
+            .posted_messages
+            .retain(|m| !(m.0 == hwnd && m.1 == LIST_SELECTION_NOTIFY && m.2 == wp));
+        for m in &mut ctx.kernel.posted_messages {
+            if m.0 == hwnd && m.1 == LIST_SELECTION_NOTIFY && m.2 > wp {
+                m.2 -= 1;
+            }
+        }
+    } else if message == 0x1009 {
+        ctx.kernel
+            .posted_messages
+            .retain(|m| !(m.0 == hwnd && m.1 == LIST_SELECTION_NOTIFY));
+    }
+    queue_list_selection_changes(ctx.kernel);
     Ok(result)
 }
 
@@ -13890,17 +13966,43 @@ fn control_message(
             | ControlClass::TreeView => 0x81,
         });
     }
+    if message == 0x204
+        && ctx
+            .kernel
+            .controls
+            .get(hwnd)
+            .is_some_and(|c| c.class == ControlClass::ListView)
+    {
+        let (x, y) = (
+            lparam as u16 as i16 as i32,
+            (lparam >> 16) as u16 as i16 as i32,
+        );
+        let previous = ctx.kernel.controls.focus;
+        if let Some((ox, oy)) = ctx.kernel.window_client_origin(hwnd) {
+            ctx.kernel.controls.list_view_right_down(
+                ox.saturating_add(x),
+                oy.saturating_add(y),
+                &ctx.kernel.gdi,
+            );
+        }
+        notify_combo_focus_change(ctx.kernel, previous);
+        queue_list_selection_changes(ctx.kernel);
+        repaint_controls(ctx);
+        return Ok(0);
+    }
     if matches!(message, 0x201 | 0x202)
         || message == 0x200
             && ctx
                 .kernel
                 .controls
                 .get(hwnd)
-                .is_some_and(|c| c.class == ControlClass::Edit || c.has_combo_edit())
+                .is_some_and(|c| c.class == ControlClass::Edit || c.has_combo_edit() || c.class == ControlClass::ListView)
     {
         // A subclass calls its saved system procedure to obtain the base
         // control behaviour. The incoming coordinates are client-local.
         if let Some((x, y, _, _)) = ctx.kernel.controls.screen_rect(hwnd) {
+            let previous_focus = ctx.kernel.controls.focus;
+            ctx.kernel.controls.set_list_modifiers(wparam & 4 != 0, wparam & 8 != 0);
             let x = x.saturating_add(lparam as u16 as i16 as i32);
             let y = y.saturating_add((lparam >> 16) as u16 as i16 as i32);
             let action = if message == 0x201 {
@@ -13914,6 +14016,7 @@ fn control_message(
                     .controls
                     .pointer_move_with_fonts(x, y, &ctx.kernel.gdi)
             };
+            notify_combo_focus_change(ctx.kernel, previous_focus);
             if let Some(action) = action {
                 if let Some(Some(msg)) = control_action_message(ctx, action) {
                     if ctx.kernel.posted_messages.len() < 256 {
@@ -13960,7 +14063,8 @@ fn control_message(
         ) {
             let previous = ctx.kernel.controls.focus;
             ctx.kernel.controls.focus = hwnd;
-            let action = ctx.kernel.controls.key_down(wparam as u16);
+            let (shift, control) = edit_messages::modifiers(ctx.kernel);
+            let action = ctx.kernel.controls.key_down_with_modifiers(wparam as u16, shift, control, &ctx.kernel.gdi);
             ctx.kernel.controls.focus = previous;
             if let Some(action) = action {
                 if let Some(Some(msg)) = control_action_message(ctx, action) {
@@ -14331,7 +14435,23 @@ fn resume_stateful_control(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutco
     if let Some(outcome) = common_controls::resume(ctx)? {
         return Ok(Some(outcome));
     }
-    updown::resume(ctx)
+    if let Some(outcome) = updown::resume(ctx)? {
+        return Ok(Some(outcome));
+    }
+    // Wrappers resume before translating arguments: callback returns leave
+    // the parent's registers live, not the original control message.
+    use crate::guest_callbacks::{self, Frame, WINCE};
+    if Frame::pending(ctx, WINCE)? {
+        let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
+        let f = Frame::enter(ctx, WINCE, owner)?;
+        if f.get(ctx, 1)? == LIST_SELECTION_FRAME {
+            return list_selection_notification(ctx, 0, 0, 0).map(Some);
+        }
+        if f.get(ctx, 1)? == LIST_CONTEXT_FRAME {
+            return list_view_context_menu(ctx).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn send_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -14519,6 +14639,9 @@ fn dispatch_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     let message = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
     let wparam = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
     let lparam = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
+    if message == LIST_SELECTION_NOTIFY {
+        return list_selection_notification(ctx, hwnd, wparam, lparam);
+    }
     if message == common_controls::CHANGE {
         if let Some(outcome) = common_controls::dispatch(ctx, hwnd, message, wparam, lparam, false)?
         {
@@ -14668,6 +14791,100 @@ const WM_SHOWWINDOW: u32 = 0x0018;
 const WM_INITDIALOG: u32 = 0x0110;
 const WM_DESTROY: u32 = 0x0002;
 const WM_COMMAND: u32 = 0x0111;
+// Host-generated combo followups stay addressed to their sender until dequeue,
+// so normal window teardown removes them if a parent callback destroys it.
+const COMBO_NOTIFICATION: u32 = 0x7fff_ff04;
+const LIST_SELECTION_NOTIFY: u32 = 0x7fff_ff05;
+const LIST_SELECTION_FRAME: u32 = 0x4c56_5345;
+
+/// Queue value records, not borrowed guest pointers. Each eventual callback
+/// owns its NMLISTVIEW in the shared frame, including nested notifications.
+fn queue_list_selection_changes(kernel: &mut KernelState) {
+    let changes = kernel.controls.take_list_state_changes();
+    let mut pending: std::collections::HashMap<_, _> = kernel
+        .posted_messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.1 == LIST_SELECTION_NOTIFY)
+        .map(|(i, m)| ((m.0, m.2), i))
+        .collect();
+    let mut owners = std::collections::BTreeSet::new();
+    for (hwnd, index, old, new) in changes {
+        let key = (hwnd, index as u32);
+        if let Some(&slot) = pending.get(&key) {
+            // Moves may arrive faster than guest callbacks. Retain the first
+            // old state and latest new state, with at most one pending record
+            // per row rather than an allocation for every pointer sample.
+            let m = &mut kernel.posted_messages[slot];
+            m.3 = (m.3 & 3) | ((new & 3) << 16);
+        } else {
+            pending.insert(key, kernel.posted_messages.len());
+            kernel.posted_messages.push_back((
+                hwnd,
+                LIST_SELECTION_NOTIFY,
+                index as u32,
+                (old & 3) | ((new & 3) << 16),
+            ));
+        }
+        owners.insert(hwnd);
+    }
+    for hwnd in owners {
+        queue_window_paint(kernel, hwnd);
+    }
+}
+
+fn list_selection_notification(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    index: u32,
+    packed: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    use crate::guest_callbacks::{self, Frame, WINCE};
+    let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
+    let f = Frame::enter(ctx, WINCE, owner)?;
+    if !f.fresh {
+        return f.finish(ctx, 0);
+    }
+    f.set(ctx, 1, LIST_SELECTION_FRAME)?;
+    if packed & 3 == packed >> 16 {
+        return f.finish(ctx, 0);
+    }
+    let Some(c) = ctx
+        .kernel
+        .controls
+        .get(hwnd)
+        .filter(|c| c.class == ControlClass::ListView)
+    else {
+        return f.finish(ctx, 0);
+    };
+    let Some(item) = c.list_items.get(index as usize) else {
+        return f.finish(ctx, 0);
+    };
+    let (parent, id, parameter) = (c.parent, c.id, item.1);
+    let words = [
+        hwnd,
+        id,
+        (-101i32) as u32,
+        index,
+        0,
+        packed >> 16,
+        packed & 3,
+        8,
+        0,
+        0,
+        parameter,
+    ];
+    ctx.cpu.write_mem(
+        f.address + 128,
+        &words
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )?;
+    f.call_service(ctx, 1, "SendMessageW", &[parent, 0x4e, id, f.address + 128])
+}
+
+const LIST_CONTEXT_FRAME: u32 = 0x5243_4c4b;
 const MK_LBUTTON: u32 = 0x0001;
 /// `BN_CLICKED` — the notification code a button packs into the high
 /// half of `WM_COMMAND`'s `wParam`. Zero, so `LOWORD(wParam)` is the
@@ -14812,6 +15029,11 @@ fn controls_take_input(
         }
     }
     ctx.kernel.refresh_control_visibility();
+    if let InputEvent::PointerDown { x, y } = ev {
+        if ctx.kernel.controls.dismiss_choice_popups_at(i32::from(x), i32::from(y)) {
+            repaint_controls(ctx);
+        }
+    }
     if matches!(ev, InputEvent::Text { .. }) && !crate::shell_keyboard::accepts_text(ctx) {
         return Some(None);
     }
@@ -14887,6 +15109,8 @@ fn controls_take_input(
         return None;
     }
     let (edit_shift, edit_control) = edit_messages::modifiers(ctx.kernel);
+    let previous_focus = ctx.kernel.controls.focus;
+    ctx.kernel.controls.set_list_modifiers(edit_shift, edit_control);
     let action =
         match ev {
             pocket_kernel::InputEvent::PointerDown { x, y } => ctx
@@ -14907,7 +15131,9 @@ fn controls_take_input(
             // Moves and key releases are not control input; a release only
             // matters through the press that captured it.
             _ => None,
-        }?;
+        };
+    notify_combo_focus_change(ctx.kernel, previous_focus);
+    let action = action?;
     // The control's appearance changed (pressed, focused, new text), and
     // on a device it would have invalidated itself.
     repaint_controls(ctx);
@@ -14918,6 +15144,10 @@ fn control_action_message(
     ctx: &mut CallCtx<'_>,
     action: ControlAction,
 ) -> Option<Option<(u32, u32, u32, u32)>> {
+    queue_list_selection_changes(ctx.kernel);
+    if matches!(action, ControlAction::Notify { hwnd, code, .. } if code == (-101i32) as u32 && ctx.kernel.controls.get(hwnd).is_some_and(|c| c.class == ControlClass::ListView)) {
+        return Some(None);
+    }
     match action {
         ControlAction::Clicked { parent, id, hwnd } => {
             log::debug!("control id={id} clicked -> WM_COMMAND to 0x{parent:08x}");
@@ -15010,6 +15240,23 @@ fn control_action_message(
                 .get(hwnd)
                 .is_some_and(|c| matches!(c.class, ControlClass::ListBox | ControlClass::ComboBox))
             {
+                if code == 9
+                    && ctx
+                        .kernel
+                        .controls
+                        .get(hwnd)
+                        .is_some_and(|c| c.class == ControlClass::ComboBox)
+                {
+                    // Acceptance is distinct from a selection preview. Native
+                    // WordPad applies font/size only on CBN_SELENDOK. Keep the
+                    // sequence on the sender so teardown cancels its remainder.
+                    if ctx.kernel.posted_messages.len() < 256 {
+                        ctx.kernel
+                            .posted_messages
+                            .push_back((hwnd, COMBO_NOTIFICATION, 9, 0));
+                    }
+                    return Some(None);
+                }
                 return Some(Some((parent, WM_COMMAND, (1 << 16) | (id & 0xffff), hwnd)));
             }
             if code == (-2i32) as u32 && ctx.kernel.controls.doc_lists.contains_key(&hwnd) {
@@ -15043,9 +15290,9 @@ fn control_action_message(
                 .kernel
                 .controls
                 .get(hwnd)
-                .and_then(|c| c.list_items.get(index.max(0) as usize))
+                .and_then(|c| usize::try_from(index).ok().and_then(|i| c.list_items.get(i)))
                 .map_or(0, |item| item.1);
-            let words = if new_state == 3 && matches!(code as i32, -2 | -3) {
+            let words = if new_state == 3 && matches!(code as i32, -2 | -3 | -5) {
                 // NMITEMACTIVATE carries the client point and item data,
                 // followed by the key flags appended below.
                 let (x, y) = ctx.kernel.controls.cursor_position;
@@ -15184,7 +15431,9 @@ fn key_state_value(ctx: &mut CallCtx<'_>, vk: u32) -> u32 {
 
 fn get_key_state(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let vk = ctx.arg_u32(0)?;
-    Ok(DispatchOutcome::ReturnedR0(key_state_value(ctx, vk)))
+    Ok(DispatchOutcome::ReturnedR0(
+        key_state_value(ctx, vk) as i16 as i32 as u32,
+    ))
 }
 
 fn get_async_key_state(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -15243,7 +15492,12 @@ fn get_async_key_state(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
     } else {
         pressed
     };
-    Ok(DispatchOutcome::ReturnedR0(held | u32::from(low)))
+    // Both key-state APIs return signed SHORT, sign-extended in the ABI
+    // result register. Native RichEdit tests r0 < 0 while dragging; returning
+    // a positive 0x8000 makes it release capture despite MK_LBUTTON being set.
+    Ok(DispatchOutcome::ReturnedR0(
+        (held | u32::from(low)) as i16 as i32 as u32,
+    ))
 }
 
 fn keybd_event(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -15284,6 +15538,25 @@ fn set_focus(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     focus::set(ctx)
 }
 
+fn notify_combo_focus_change(kernel: &mut KernelState, previous: u32) {
+    let current = kernel.controls.focus;
+    if previous == current {
+        return;
+    }
+    for (hwnd, code) in [(previous, 4), (current, 3)] {
+        if kernel
+            .controls
+            .get(hwnd)
+            .is_some_and(|c| c.class == ControlClass::ComboBox)
+            && kernel.posted_messages.len() < 256
+        {
+            kernel
+                .posted_messages
+                .push_back((hwnd, COMBO_NOTIFICATION, code, 0));
+        }
+    }
+}
+
 pub(crate) fn set_focus_value(
     ctx: &mut CallCtx<'_>,
     hwnd: u32,
@@ -15300,7 +15573,7 @@ pub(crate) fn set_focus_value(
     {
         ctx.kernel.controls.focus = hwnd;
         repaint_controls(ctx);
-    } else if hwnd == 0 || is_live_hwnd(hwnd) || window_exists(ctx.kernel, hwnd) {
+    } else if hwnd == 0 || is_legacy_hwnd_namespace(hwnd) || window_exists(ctx.kernel, hwnd) {
         // Focus moved off the controls onto the top-level window.
         ctx.kernel.controls.focus = if ctx.kernel.window_procs.contains_key(&hwnd) {
             hwnd
@@ -15311,6 +15584,7 @@ pub(crate) fn set_focus_value(
             repaint_controls(ctx);
         }
     }
+    notify_combo_focus_change(ctx.kernel, previous);
     remember_window_focus(ctx.kernel);
     crate::shell_keyboard::service(ctx);
     // No prior focus is NULL, not a fabricated previous window handle.
@@ -15426,6 +15700,11 @@ fn apply_window_pos_values(ctx: &mut CallCtx<'_>, values: [u32; 7]) -> Option<(i
     let was_visible = window_is_visible(ctx.kernel, hwnd);
     if flags & 0x0004 == 0 {
         ctx.kernel.controls.set_child_z_order(hwnd, insert_after);
+        if ctx.kernel.window_aux.classic.enabled {
+            ctx.kernel.window_aux.classic.position(
+                hwnd, insert_after, &mut ctx.kernel.window_styles, &ctx.kernel.window_parents,
+            );
+        }
     }
     log::debug!("SetWindowPos(0x{hwnd:08x}, after=0x{insert_after:08x}, ({x},{y},{w},{h}), flags=0x{flags:04x})");
     let moved = flags & SWP_NOMOVE == 0;
@@ -16238,6 +16517,58 @@ fn native_control_at(kernel: &KernelState, x: i32, y: i32) -> Option<u32> {
 fn addressed_input(kernel: &KernelState, event: InputEvent) -> Option<(u32, u32, u32, u32)> {
     addressed_input_for_thread(kernel, event, kernel.current_thread)
 }
+
+/// Modal loops retain the normal native-child input ABI, but cannot address
+/// windows outside their own tree (including the disabled owner underneath).
+fn modal_native_input(
+    kernel: &KernelState,
+    modal: u32,
+    event: InputEvent,
+) -> Option<(u32, u32, u32, u32)> {
+    let target = match event {
+        InputEvent::PointerDown { x, y }
+        | InputEvent::PointerMove { x, y }
+        | InputEvent::PointerUp { x, y }
+        | InputEvent::MouseMessage { x, y, .. } => kernel
+            .controls
+            .pointer_capture
+            .get(&kernel.current_thread)
+            .copied()
+            .or_else(|| native_control_at(kernel, i32::from(x), i32::from(y)))
+            .or_else(|| {
+                let h = pointer_window_at(kernel, i32::from(x), i32::from(y))?;
+                if let Some(c) = kernel.controls.get(h).filter(|c| c.class == ControlClass::Static && c.style & 0x100 == 0) {
+                    return Some(c.parent);
+                }
+                (matches!(event, InputEvent::MouseMessage { .. }) || kernel.controls.panel(h).is_some()).then_some(h)
+            })?,
+        InputEvent::KeyDown { .. } | InputEvent::KeyUp { .. } => input_window(kernel),
+        _ => return None,
+    };
+    let builtin_mouse =
+        matches!(event, InputEvent::MouseMessage { .. }) && kernel.controls.get(target).is_some();
+    let native = kernel
+        .window_procs
+        .get(&target)
+        .is_some_and(|p| *p != 0 && Some(*p) != builtin_window_proc(kernel, target));
+    if target == modal || kernel.controls.panel(target).is_some() {
+        let (x,y) = match event {
+            InputEvent::PointerDown{x,y} | InputEvent::PointerUp{x,y} | InputEvent::PointerMove{x,y} | InputEvent::MouseMessage{x,y,..} => (i32::from(x),i32::from(y)),
+            _ => return None,
+        };
+        let (ox,oy) = kernel.window_client_origin(target)?;
+        let (w,h) = window_client_size(kernel,target)?;
+        if x < ox || y < oy || x >= ox.saturating_add(w) || y >= oy.saturating_add(h) { return None; }
+    }
+    if !focus_belongs_to_window(kernel, target, modal)
+        || !crate::window_enable::input_enabled(kernel, target)
+        || (!builtin_mouse && !native)
+    {
+        return None;
+    }
+    addressed_input(kernel, event).filter(|m| m.0 == target)
+}
+
 fn addressed_input_for_thread(
     kernel: &KernelState,
     event: InputEvent,
@@ -16274,13 +16605,17 @@ fn addressed_input_for_thread(
     if message == 0x20a {
         return Some((input_window(kernel), message, wp, lp));
     }
-    if let Some(hwnd) = kernel.controls.pointer_capture.get(&thread).copied() {
+    if let Some(hwnd) = kernel.controls.pointer_capture.get(&thread).copied().or_else(|| kernel.controls.captured_list_view().filter(|h| window_thread(kernel, *h) == thread)) {
         let (ox, oy) = coordinates::origin(kernel, hwnd).unwrap_or((0, 0));
         let local = (((y - oy) as u32 & 0xffff) << 16) | ((x - ox) as u32 & 0xffff);
         return Some((hwnd, message, wp, local));
     }
     let active = active_window(kernel);
-    if let Some(hwnd) = native_control_at(kernel, x, y).or_else(|| trackbar::at(kernel, x, y)) {
+    if let Some(hwnd) = native_control_at(kernel, x, y)
+        .or_else(|| trackbar::at(kernel, x, y))
+        .or_else(|| pointer_window_at(kernel, x, y).filter(|h| kernel.controls.get(*h).is_some_and(|c| c.class != ControlClass::Static || c.style & 0x100 != 0)))
+        .filter(|h| crate::window_enable::input_enabled(kernel, *h))
+    {
         let (ox, oy) = coordinates::origin(kernel, hwnd)?;
         let local = (((y - oy) as u32 & 0xffff) << 16) | ((x - ox) as u32 & 0xffff);
         return Some((hwnd, message, wp, local));
@@ -16616,6 +16951,9 @@ fn posted_message_belongs_to(
     message: &(u32, u32, u32, u32),
     owner: usize,
 ) -> bool {
+    if matches!(message.1, COMBO_NOTIFICATION | LIST_SELECTION_NOTIFY) {
+        return window_thread(kernel, message.0) == owner;
+    }
     if message.1 == MM_WOM_DONE {
         let mixer = kernel.threads.iter().any(|t| t.started && !t.finished);
         return !mixer || owner != 0;
@@ -16625,6 +16963,34 @@ fn posted_message_belongs_to(
 
 fn take_posted_message_at(kernel: &mut KernelState, index: usize) -> Option<(u32, u32, u32, u32)> {
     let message = kernel.posted_messages.remove(index)?;
+    if message.1 == COMBO_NOTIFICATION {
+        let Some(c) = kernel
+            .controls
+            .get(message.0)
+            .filter(|c| c.class == ControlClass::ComboBox)
+        else {
+            return Some((0, 0, 0, 0));
+        };
+        let (parent, id, simple) = (c.parent, c.id, c.style & 3 == 1);
+        let next = match message.2 {
+            9 => Some((1, u32::from(!simple))),
+            1 if message.3 != 0 => Some((8, 0)),
+            _ => None,
+        };
+        if let Some((code, close)) = next {
+            // One dequeued element produces at most one continuation: bounded
+            // even when a native callback fills the ordinary message queue.
+            kernel
+                .posted_messages
+                .push_front((message.0, COMBO_NOTIFICATION, code, close));
+        }
+        return Some((
+            parent,
+            WM_COMMAND,
+            (message.2 << 16) | (id & 0xffff),
+            message.0,
+        ));
+    }
     if message.1 == WM_PAINT && !kernel.gdi.pending_window_updates.contains_key(&message.0) {
         kernel.gdi.generated_window_paints.remove(&message.0);
     }
@@ -16835,6 +17201,25 @@ fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
         return Ok(outcome);
     }
     let lp_msg = ctx.arg_u32(0)?;
+    let filter = ctx.arg_u32(1)?;
+    if filter != 0 && !window_exists(ctx.kernel, filter) {
+        // CE 5/6 GetMessage is a BOOL: an invalid HWND returns FALSE and
+        // ERROR_INVALID_WINDOW_HANDLE, without writing a message. The CE 6
+        // GWES supplied with iesample confirms this branch; CE 3 documented
+        // -1 instead. Never park a pump on a retired window or invent WM_QUIT.
+        set_thread_error(ctx, 1400);
+        ctx.kernel.wait_deadlines.remove(&(
+            ctx.kernel.current_thread,
+            ctx.thunk.thunk_va,
+            ctx.cpu.read_reg(ArmReg::Sp)?,
+        ));
+        let result = if ctx.kernel.ce_version.unwrap_or((5, 2, 19208)).0 < 5 {
+            u32::MAX
+        } else {
+            0
+        };
+        return Ok(DispatchOutcome::ReturnedR0(result));
+    }
     let count = ctx.kernel.synthetic_message_count;
     let budget = ctx.kernel.synthetic_message_budget;
     if budget > 0 && count >= budget {
@@ -17801,16 +18186,77 @@ fn create_dc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(handle))
 }
 
-/// `DefWindowProcW(hwnd, msg, wParam, lParam)`.
-///
-/// Default processing for window messages.
-///
-/// Background erasure is a separate `WM_ERASEBKGND` operation, or a
-/// pending erase requested by initial painting / `InvalidateRect(..., TRUE)`.
-/// The synthetic pump also sends periodic `WM_PAINT` messages without an
-/// invalid region. Spider-Man - Toxic City forwards those to this handler
-/// while presenting its own frames; erasing on every synthetic paint made
-/// the screen flash white between its blits.
+fn mouse_screen_lparam(kernel: &KernelState, hwnd: u32, point: u32) -> u32 {
+    let (ox, oy) = kernel.window_client_origin(hwnd).unwrap_or((0, 0));
+    let x = ox.saturating_add(point as u16 as i16 as i32);
+    let y = oy.saturating_add((point >> 16) as u16 as i16 as i32);
+    ((y as u32 & 0xffff) << 16) | (x as u32 & 0xffff)
+}
+
+/// NM_RCLICK is synchronous: its result decides whether default processing
+/// sends WM_CONTEXTMENU. The shared callback frame owns the borrowed structure
+/// across nested calls and releases it on completion, including sender teardown.
+fn list_view_context_menu(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    use crate::guest_callbacks::{self, Frame, WINCE};
+    let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
+    let f = Frame::enter(ctx, WINCE, owner)?;
+    let hwnd = f.arg(ctx, 0)?;
+    if !f.fresh {
+        if f.phase(ctx)? == 1
+            && ctx.cpu.read_reg(ArmReg::R0)? == 0
+            && ctx.kernel.ce_version.unwrap_or((5, 2, 19208)) >= (4, 2, 0)
+            && window_exists(ctx.kernel, hwnd)
+            && ctx.kernel.window_tree_visible(hwnd, |_| false)
+        {
+            let point = f.get(ctx, 0)?;
+            return f.call_service(ctx, 2, "SendMessageW", &[hwnd, 0x7b, hwnd, point]);
+        }
+        return f.finish(ctx, 0);
+    }
+    f.set(ctx, 1, LIST_CONTEXT_FRAME)?;
+    let point = f.arg(ctx, 3)?;
+    let buttons = f.arg(ctx, 2)?;
+    let (x, y) = (
+        point as u16 as i16 as i32,
+        (point >> 16) as u16 as i16 as i32,
+    );
+    let Some(c) = ctx.kernel.controls.get(hwnd) else {
+        return f.finish(ctx, 0);
+    };
+    let index = c.list_item_at_point(x, y);
+    let (parent, id) = (c.parent, c.id);
+    let parameter = index
+        .and_then(|i| c.list_items.get(i))
+        .map_or(0, |item| item.1);
+    let flags = u32::from(ctx.kernel.pressed_keys[0x12])
+        | (u32::from(buttons & 8 != 0) << 1)
+        | (buttons & 4);
+    let words = [
+        hwnd,
+        id,
+        (-5i32) as u32,
+        index.map_or(u32::MAX, |i| i as u32),
+        0,
+        0,
+        0,
+        0,
+        x as u32,
+        y as u32,
+        parameter,
+        flags,
+    ];
+    ctx.cpu.write_mem(
+        f.address + 128,
+        &words
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )?;
+    let screen = mouse_screen_lparam(ctx.kernel, hwnd, point);
+    f.set(ctx, 0, screen)?;
+    f.call_service(ctx, 1, "SendMessageW", &[parent, 0x4e, id, f.address + 128])
+}
+
 fn advance_control_notify(
     ctx: &mut CallCtx<'_>,
     mut state: pocket_kernel::ControlNotifyFrame,
@@ -18013,6 +18459,16 @@ pub(crate) fn resume_notify_builtin(
     finish_control_notify(ctx)
 }
 
+/// `DefWindowProcW(hwnd, msg, wParam, lParam)`.
+///
+/// Default processing for window messages.
+///
+/// Background erasure is a separate `WM_ERASEBKGND` operation, or a
+/// pending erase requested by initial painting / `InvalidateRect(..., TRUE)`.
+/// The synthetic pump also sends periodic `WM_PAINT` messages without an
+/// invalid region. Spider-Man - Toxic City forwards those to this handler
+/// while presenting its own frames; erasing on every synthetic paint made
+/// the screen flash white between its blits.
 fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if let Some(outcome) = resume_stateful_control(ctx)? {
         return Ok(outcome);
@@ -18047,6 +18503,61 @@ fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         return Ok(outcome);
     }
     let hwnd = ctx.arg_u32(0)?;
+    let message = ctx.arg_u32(1)?;
+    if message == LIST_SELECTION_NOTIFY {
+        let index = ctx.arg_u32(2)?;
+        let packed = ctx.arg_u32(3)?;
+        return list_selection_notification(ctx, hwnd, index, packed);
+    }
+    if message == 0x205
+        && ctx
+            .kernel
+            .controls
+            .get(hwnd)
+            .is_some_and(|c| c.class == ControlClass::ListView)
+    {
+        return list_view_context_menu(ctx);
+    }
+    if ctx.kernel.ce_version.unwrap_or((5, 2, 19208)) >= (4, 2, 0) {
+        if matches!(message, 0x205 | 0xa5)
+            && !ctx
+                .kernel
+                .controls
+                .get(hwnd)
+                .is_some_and(|c| c.class == ControlClass::ListView)
+        {
+            let point = ctx.arg_u32(3)?;
+            let screen = if message == 0xa5 {
+                point
+            } else {
+                mouse_screen_lparam(ctx.kernel, hwnd, point)
+            };
+            ctx.cpu.write_reg(ArmReg::R1, 0x7b)?;
+            ctx.cpu.write_reg(ArmReg::R2, hwnd)?;
+            ctx.cpu.write_reg(ArmReg::R3, screen)?;
+            return send_message_w(ctx);
+        }
+        if message == 0x7b {
+            let parent = ctx
+                .kernel
+                .controls
+                .get(hwnd)
+                .map(|c| c.parent)
+                .or_else(|| {
+                    ctx.kernel
+                        .window_styles
+                        .get(&hwnd)
+                        .filter(|s| s.0 & 0x40000000 != 0)
+                        .and_then(|_| ctx.kernel.window_parents.get(&hwnd).copied())
+                })
+                .filter(|h| *h != 0 && *h != hwnd);
+            if let Some(parent) = parent {
+                ctx.cpu.write_reg(ArmReg::R0, parent)?;
+                return send_message_w(ctx);
+            }
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+    }
     if let Some(outcome) = classic_window::default_message(ctx, hwnd)? {
         return Ok(outcome);
     }
@@ -20623,7 +21134,7 @@ fn read_resource_string(ctx: &mut CallCtx<'_>, hinst: u32, id: u32, strict: bool
 
 /// Decode one slot of a standard 16-entry UTF-16 STRINGTABLE resource.
 /// Module lookup and guest image access remain with the caller's resource owner.
-fn resource_string_span(bytes: &[u8], id: u32) -> Option<std::ops::Range<usize>> {
+pub(crate) fn resource_string_span(bytes: &[u8], id: u32) -> Option<std::ops::Range<usize>> {
     let mut position = 0usize;
     for slot in 0..=id & 15 {
         let raw = bytes.get(position..position.checked_add(2)?)?;
@@ -20693,9 +21204,7 @@ fn load_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
                 return Ok(DispatchOutcome::ReturnedR0(0));
             }
             ctx.cpu.write_mem(buffer, &source.to_le_bytes())?;
-            return Ok(DispatchOutcome::ReturnedR0(
-                units.iter().position(|u| *u == 0).unwrap_or(units.len()) as u32,
-            ));
+            return Ok(DispatchOutcome::ReturnedR0(units.len() as u32));
         }
         // CE's direct-pointer mode returns a borrowed, terminated string.
         // STRINGTABLE payloads are length-prefixed and need not contain NUL.
@@ -20738,9 +21247,9 @@ fn load_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
         ctx.kernel.gdi.resource_strings.insert(source, copy);
         return Ok(DispatchOutcome::ReturnedR0(copy));
     }
-    if let Some(end) = units.iter().position(|u| *u == 0) {
-        units.truncate(end);
-    }
+    // STRINGTABLE payloads are counted, so embedded/trailing NULs belong to
+    // the resource. PEGHELP appends shortcut names at returned_length - 1;
+    // dropping its counted NUL makes it overwrite the directory separator.
     let copied = units.len().min(capacity as usize - 1);
     if !crate::guest_memory::access(ctx, buffer, (copied as u32 + 1) * 2, Prot::WRITE)? {
         return Ok(DispatchOutcome::ReturnedR0(0));
@@ -20951,7 +21460,7 @@ fn enum_windows(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 /// probes one at 0x50fe4 during its constructor (caller 0x4d2c0). Reporting
 /// only the child's style enters 0x529a0 before object+0x1b4 is initialized.
 pub(crate) fn window_is_visible(kernel: &KernelState, hwnd: u32) -> bool {
-    kernel.window_tree_visible(hwnd, is_live_hwnd)
+    kernel.window_tree_visible(hwnd, is_legacy_hwnd_namespace)
 }
 
 /// IsWindowVisible includes hidden ancestors without changing the child's
@@ -21819,7 +22328,7 @@ fn redraw_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     let rect = ctx.arg_u32(1)?;
     let region = ctx.arg_u32(2)?;
     let flags = ctx.arg_u32(3)?;
-    if hwnd != 0 && !is_live_hwnd(hwnd) {
+    if hwnd != 0 && !is_legacy_hwnd_namespace(hwnd) {
         set_thread_error(ctx, 1400); // ERROR_INVALID_WINDOW_HANDLE
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -22415,6 +22924,17 @@ fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
             continue;
         }
 
+        // Native custom children are not HLE controls. Use the same recipient,
+        // capture and client-coordinate rules as GetMessage, then dispatch via
+        // this modal tree's existing callback path. RichEdit's Symbol grid
+        // otherwise paints normally but never receives its mouse/key messages.
+        if let Some(message) = modal_native_input(ctx.kernel, modal_hwnd, ev) {
+            if ctx.kernel.posted_messages.len() < 256 {
+                ctx.kernel.posted_messages.push_back(message);
+            }
+            continue;
+        }
+
         // A modal tree may contain modeless child dialogs (property pages).
         // Their controls keep their own parent/procedure; the outer pump only
         // restricts input to descendants, rather than flattening the tree.
@@ -22435,6 +22955,7 @@ fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         let input_parent = candidate
             .filter(|h| focus_belongs_to_window(ctx.kernel, *h, modal_hwnd))
             .unwrap_or(modal_hwnd);
+        let previous_focus = ctx.kernel.controls.focus;
         let action = match ev {
             InputEvent::PointerDown { x, y } => ctx.kernel.controls.pointer_down_in_with_fonts(
                 input_parent,
@@ -22450,6 +22971,7 @@ fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
             InputEvent::KeyDown { vk } => ctx.kernel.controls.key_down_in(input_parent, vk),
             _ => None,
         };
+        notify_combo_focus_change(ctx.kernel, previous_focus);
         log::trace!("modal dialog input {ev:?} -> {action:?}");
         repaint_controls(ctx);
         ctx.kernel.framebuffer.mark_dirty();
@@ -26532,7 +27054,7 @@ fn build_dialog_from_template_for(
     // if an app never does that.
     let (screen_w, screen_h) = screen_dims(ctx);
     let top = dialog_work_area_top(ctx.kernel, owner_hwnd).unwrap_or(0);
-    let (x, y) = if modal {
+    let (x, y) = if modal || tmpl.style & 0x0800 != 0 {
         (
             ((screen_w as i32 - win_w) / 2).max(0),
             ((screen_h as i32 - win_h) / 2).max(top),
@@ -26828,9 +27350,16 @@ fn create_dialog_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
 
 /// Shared modeled HWND identity, including legacy system/primary window IDs.
 pub(crate) fn window_exists(kernel: &KernelState, hwnd: u32) -> bool {
-    is_live_hwnd(hwnd)
+    // Finite legacy system aliases remain modeled windows. An address inside
+    // a dynamic HWND range is only a namespace, not proof of a live object:
+    // retired child/native handles must not keep filtered message pumps alive.
+    matches!(
+        hwnd,
+        FAKE_HWND | FAKE_DIALOG_HWND | FAKE_MODAL_HWND | FAKE_DESKTOP_HWND | FAKE_STATUSBAR_HWND
+    )
         || kernel.window_classes.contains_key(&hwnd)
         || kernel.controls.get(hwnd).is_some()
+        || kernel.controls.panel(hwnd).is_some()
 }
 fn is_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let hwnd = ctx.arg_u32(0)?;
@@ -28212,8 +28741,13 @@ fn get_sys_color_brush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
 
 pub(crate) const FAKE_DESKTOP_HWND: u32 = 0xDEAD_DE5C;
 
-fn get_desktop_window(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(FAKE_DESKTOP_HWND))
+fn get_desktop_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    // The native shell registers its real desktop HWND. Identity comparisons
+    // must agree with GetWindow; a second synthetic desktop breaks shell help
+    // routing and other operations that distinguish the desktop from an app.
+    Ok(DispatchOutcome::ReturnedR0(
+        ctx.kernel.shell_registration.desktop.unwrap_or(FAKE_DESKTOP_HWND),
+    ))
 }
 
 fn active_window(kernel: &KernelState) -> u32 {
@@ -28404,8 +28938,6 @@ fn get_parent(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(parent))
 }
 
-/// `HWND GetWindow(HWND, UINT)` — for synthetic windows we have no
-/// Z-order, so always say "no neighbour" (`NULL`).
 fn get_dlg_ctrl_id(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let hwnd = ctx.arg_u32(0)?;
     Ok(DispatchOutcome::ReturnedR0(
@@ -28464,17 +28996,53 @@ pub(crate) fn related_window(kernel: &pocket_kernel::KernelState, hwnd: u32, com
                 .get(&hwnd)
                 .is_some_and(|s| s.0 & 0x4000_0000 == 0)
         }), // GW_OWNER
-        0..=3 => parent.and_then(|parent| {
-            let siblings = children(parent);
-            let index = siblings.iter().position(|h| *h == hwnd)?;
-            match command {
-                0 => siblings.first().copied(),
-                1 => siblings.last().copied(),
-                2 => siblings.get(index + 1).copied(),
-                3 => index.checked_sub(1).and_then(|i| siblings.get(i).copied()),
-                _ => None,
-            }
-        }),
+        0..=3 => {
+            // CE6 Explorer's Help command walks past the taskbar to the next
+            // visible top-level window. Restricting this to WS_CHILD siblings
+            // returns NULL immediately and strands its native search loop.
+            let top_level = kernel.controls.get(hwnd).is_none()
+                && kernel
+                    .window_styles
+                    .get(&hwnd)
+                    .is_some_and(|s| s.0 & 0x4000_0000 == 0);
+            let siblings = if top_level {
+                let mut order = kernel.window_aux.classic.z_order.clone();
+                let mut missing: Vec<_> = kernel
+                    .window_classes
+                    .keys()
+                    .copied()
+                    .filter(|h| !order.contains(h))
+                    .collect();
+                missing.sort_unstable();
+                order.extend(missing);
+                order.retain(|h| {
+                    kernel.window_classes.contains_key(h)
+                        && kernel.controls.get(*h).is_none()
+                        && kernel
+                            .window_styles
+                            .get(h)
+                            .is_some_and(|s| s.0 & 0x4000_0000 == 0)
+                });
+                // The desktop is the bottom window even when first registered
+                // after a hidden startup helper. Hidden windows remain enumerable.
+                order.sort_by_key(|h| !kernel.is_desktop_window(*h));
+                order.reverse();
+                order
+            } else {
+                parent.map(children).unwrap_or_default()
+            };
+            let neighbour = || {
+                let index = siblings.iter().position(|h| *h == hwnd)?;
+                match command {
+                    0 => siblings.first().copied(),
+                    1 => siblings.last().copied(),
+                    2 => siblings.get(index + 1).copied(),
+                    3 => index.checked_sub(1).and_then(|i| siblings.get(i).copied()),
+                    _ => None,
+                }
+            };
+            neighbour()
+        }
         _ => None,
     }
     .unwrap_or(0);
@@ -28490,12 +29058,7 @@ const TIMER_MAX_PERIOD: u32 = 65535;
 const TIMERR_NOCANDO: u32 = 97;
 
 fn switch_guest_fp(ctx: &mut CallCtx<'_>, next: usize) -> Result<(), KernelError> {
-    let value = ctx.cpu.read_fpscr()?;
-    ctx.kernel
-        .guest_fpscr
-        .insert(ctx.kernel.current_thread, value);
-    let next_value = ctx.kernel.guest_fpscr.get(&next).copied().unwrap_or(0);
-    ctx.cpu.write_fpscr(next_value)?;
+    pocket_kernel::switch_thread_fp(ctx.cpu,&mut ctx.kernel.guest_fpscr,&mut ctx.kernel.guest_nonvolatile_vfp,ctx.kernel.current_thread,next)?;
     ctx.kernel.switch_dialog_callbacks(next);
     Ok(())
 }
@@ -29722,6 +30285,34 @@ mod tests {
     }
 
     #[test]
+    fn top_level_neighbours_follow_z_order_without_treating_owners_as_parents() {
+        let mut kernel = fresh_kernel();
+        for (hwnd, style, parent) in [
+            (0x101, 0x90000000, 0),     // desktop
+            (0x102, 0x80000000, 0),     // hidden helper remains enumerable
+            (0x103, 0x90000000, 0x102), // owned top-level popup
+            (0x104, 0x90000000, 0),     // taskbar
+            (0x105, 0x50000000, 0x103), // child is not a top-level sibling
+        ] {
+            kernel.window_classes.insert(hwnd, "Window".into());
+            kernel.window_styles.insert(hwnd, (style, 0));
+            kernel.window_parents.insert(hwnd, parent);
+        }
+        kernel.shell_registration.desktop = Some(0x101);
+        kernel.window_aux.classic.z_order = vec![0x101, 0x102, 0x103, 0x104];
+        assert_eq!(related_window(&kernel, 0x104, 2), 0x103);
+        assert_eq!(related_window(&kernel, 0x103, 2), 0x102);
+        assert_eq!(related_window(&kernel, 0x102, 2), 0x101);
+        assert_eq!(related_window(&kernel, 0x101, 2), 0);
+        assert_eq!(related_window(&kernel, 0x103, 0), 0x104);
+        assert_eq!(related_window(&kernel, 0x103, 1), 0x101);
+        assert_eq!(related_window(&kernel, 0x103, 3), 0x104);
+        assert_eq!(related_window(&kernel, 0x103, 4), 0x102);
+        assert_eq!(related_window(&kernel, 0x103, 5), 0x105);
+        assert_eq!(related_window(&kernel, 0, 2), 0);
+        assert_eq!(related_window(&kernel, 0x999, 2), 0);
+    }
+    #[test]
     fn navigator_rendering_system_colors_and_cached_brushes_agree() {
         let mut cpu = StubCpu::new();
         let mut kernel = fresh_kernel();
@@ -29732,10 +30323,19 @@ mod tests {
             thunk: &thunk,
         };
         for (index, color) in [
+            (2, 0x00800000),
+            (3, 0x00c8c8c8),
+            (4, 0x00c8c8c8),
+            (5, 0x00ffffff),
             (6, 0),
+            (7, 0),
+            (9, 0x00ffffff),
+            (13, 0x00ff0000),
+            (14, 0x00ffffff),
             (15, 0x00c8c8c8),
             (16, 0x00808080),
             (18, 0),
+            (19, 0),
             (20, 0x00ffffff),
         ] {
             ctx.cpu.write_reg(ArmReg::R0, index | 0x40000000).unwrap();
@@ -30249,6 +30849,7 @@ mod tests {
         let child = 0xDEAD_1005;
         kernel.window_styles.insert(parent, (0, 0));
         kernel.window_visibility.insert(parent, false);
+        kernel.window_classes.insert(child, "ChildWindow".into());
         kernel.window_styles.insert(child, (0x5000_0000, 0));
         kernel.window_visibility.insert(child, true);
         kernel.window_parents.insert(child, parent);
@@ -30519,6 +31120,7 @@ mod tests {
         let mut kernel = fresh_kernel();
         let thunk = dummy_thunk();
         for hwnd in [super::FAKE_HWND, 0xDEAD_1000] {
+            kernel.window_classes.insert(hwnd, "CoPilotWindow".into());
             kernel
                 .window_styles
                 .insert(hwnd, (0x1000_0000, 0x0000_0080));
@@ -32408,6 +33010,7 @@ mod tests {
         let mut kernel = fresh_kernel();
         let thunk = dummy_thunk();
         let parent = 0xdead1000;
+        kernel.window_classes.insert(parent, "EditParent".into());
         let hwnd = kernel.controls.create(
             parent,
             ControlClass::Edit,
@@ -32702,6 +33305,7 @@ mod tests {
         for (hwnd, proc) in [(parent, 0x11000), (child, 0x12000)] {
             kernel.window_classes.insert(hwnd, "Test".into());
             kernel.window_procs.insert(hwnd, proc);
+            kernel.window_visibility.insert(hwnd, true);
         }
         kernel.window_parents.insert(child, parent);
         kernel.posted_messages.push_back((child, 0xf, 0, 0));
@@ -32725,6 +33329,8 @@ mod tests {
             assert_eq!(ctx.cpu.read_reg(ArmReg::R0).unwrap(), hwnd);
             assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), msg);
             assert!(ctx.kernel.window_procs.contains_key(&child));
+            assert!(!window_is_visible(ctx.kernel, parent));
+            assert!(!window_is_visible(ctx.kernel, child));
             ctx.cpu.write_reg(ArmReg::R0, 0).unwrap();
         }
         assert_eq!(
@@ -35005,6 +35611,7 @@ mod tests {
             system_sounds: Default::default(),
             control_panel: None,
             timed_send: Default::default(),
+            fibers: Default::default(),
             ce_runtime: Default::default(),
             ce_version: None,
             shell_registration: Default::default(),
@@ -35158,6 +35765,7 @@ mod tests {
             wait_deadlines: std::collections::HashMap::new(),
             wait_retry_delay: None,
             guest_fpscr: std::collections::HashMap::new(),
+                guest_nonvolatile_vfp: Default::default(),
             timer_period_requests: std::collections::BTreeMap::new(),
             critical_sections: std::collections::HashMap::new(),
             pressed_keys: [false; 256],
@@ -40843,7 +41451,11 @@ mod tests {
         let mut cpu = scanf_cpu();
         let mut kernel = fresh_kernel();
         let thunk = dummy_thunk();
-        let mut ctx = CallCtx { cpu: &mut cpu, kernel: &mut kernel, thunk: &thunk };
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
         const SOURCE: u32 = 0x1100;
         const END: u32 = 0x2004;
         for (text, expected, consumed) in [
@@ -40885,9 +41497,16 @@ mod tests {
             ctx.cpu.write_reg(ArmReg::R2, 0).unwrap();
             ctx.cpu.write_reg(ArmReg::R3, 15).unwrap();
             let bits = expected.to_bits();
-            assert_eq!(strtod_handler(&mut ctx).unwrap(),
-                DispatchOutcome::ReturnedR0R1(bits as u32, (bits >> 32) as u32), "{text:?}");
-            assert_eq!(ctx.cpu.read_u32_le(END).unwrap(), SOURCE + consumed, "{text:?}");
+            assert_eq!(
+                strtod_handler(&mut ctx).unwrap(),
+                DispatchOutcome::ReturnedR0R1(bits as u32, (bits >> 32) as u32),
+                "{text:?}"
+            );
+            assert_eq!(
+                ctx.cpu.read_u32_le(END).unwrap(),
+                SOURCE + consumed,
+                "{text:?}"
+            );
             assert_eq!(ctx.cpu.read_u32_le(END - 4).unwrap(), 0xa5a5a5a5);
             assert_eq!(ctx.cpu.read_u32_le(END + 4).unwrap(), 0xa5a5a5a5);
             assert_eq!(ctx.cpu.read_mem(SOURCE, input.len() as u32).unwrap(), input);
@@ -45964,6 +46583,25 @@ mod broadcast_delivery_tests {
     use pocket_cpu::stub::StubCpu;
 
     #[test]
+    fn null_window_posts_to_calling_worker_and_enforces_its_queue_limit() {
+        let mut kernel = fresh_kernel();
+        kernel.threads.push(pocket_kernel::GuestThread::new(
+            0x10300, 0, 0x9000, 0x1000, 0x10600, 0, 0xdead7c00, [0; 17],
+        ));
+        kernel.current_thread = 1;
+        assert!(enqueue_window_message(&mut kernel, 0, 0, 7, 9));
+        assert!(kernel.posted_messages.is_empty());
+        assert_eq!(kernel.threads[0].messages.pop_front(), Some((0, 7, 9)));
+        for _ in 0..256 {
+            assert!(enqueue_window_message(&mut kernel, 0, 0x400, 1, 2));
+        }
+        assert!(!enqueue_window_message(&mut kernel, 0, 0x401, 3, 4));
+        assert_eq!(kernel.threads[0].messages.len(), 256);
+        kernel.current_thread = 0;
+        assert!(enqueue_window_message(&mut kernel, 0, 0x402, 5, 6));
+        assert_eq!(kernel.posted_messages.pop_front(), Some((0, 0x402, 5, 6)));
+    }
+    #[test]
     fn posted_broadcast_reaches_each_top_level_window_on_its_own_thread() {
         let mut kernel = fresh_kernel();
         kernel.pending_startup.clear();
@@ -46646,7 +47284,7 @@ mod async_press_history_tests {
                 "GetAsyncKeyState",
                 &[0x25]
             ),
-            DispatchOutcome::ReturnedR0(0x8001)
+            DispatchOutcome::ReturnedR0(0xffff8001)
         ));
         assert!(matches!(
             call(
@@ -46657,7 +47295,7 @@ mod async_press_history_tests {
                 "GetAsyncKeyState",
                 &[0x25]
             ),
-            DispatchOutcome::ReturnedR0(0x8000)
+            DispatchOutcome::ReturnedR0(0xffff8000)
         ));
         k.pop_pending_input();
         k.pressed_keys[0x25] = true;
@@ -46670,7 +47308,7 @@ mod async_press_history_tests {
                 "GetAsyncKeyState",
                 &[0x25]
             ),
-            DispatchOutcome::ReturnedR0(0x8000)
+            DispatchOutcome::ReturnedR0(0xffff8000)
         ));
         k.pending_input.push_back(InputEvent::KeyUp { vk: 0x25 });
         k.pending_input.push_back(InputEvent::KeyDown { vk: 0x25 });
@@ -46683,7 +47321,7 @@ mod async_press_history_tests {
                 "GetKeyState",
                 &[0x25]
             ),
-            DispatchOutcome::ReturnedR0(0x8000)
+            DispatchOutcome::ReturnedR0(0xffff8000)
         ));
         assert!(matches!(
             call(
@@ -46694,7 +47332,7 @@ mod async_press_history_tests {
                 "GetAsyncKeyState",
                 &[0x25]
             ),
-            DispatchOutcome::ReturnedR0(0x8001)
+            DispatchOutcome::ReturnedR0(0xffff8001)
         ));
     }
     #[test]
@@ -46750,11 +47388,11 @@ mod async_press_history_tests {
                 "GetAsyncKeyState",
                 &[1]
             ),
-            DispatchOutcome::ReturnedR0(0x8001)
+            DispatchOutcome::ReturnedR0(0xffff8001)
         ));
         assert!(matches!(
             call(&mut cpu, &mut k, &mut d, "coredll.dll", "GetKeyState", &[1]),
-            DispatchOutcome::ReturnedR0(0x8000)
+            DispatchOutcome::ReturnedR0(0xffff8000)
         ));
         k.pending_input
             .push_back(InputEvent::PointerUp { x: 10, y: 20 });
@@ -46796,7 +47434,7 @@ mod async_press_history_tests {
                         "GetAsyncKeyState",
                         &[u32::from(vk)]
                     ),
-                    DispatchOutcome::ReturnedR0(0x8001)
+                    DispatchOutcome::ReturnedR0(0xffff8001)
                 ));
             }
             k.pending_input.push_back(up);
@@ -46835,7 +47473,7 @@ mod async_press_history_tests {
                 "GetAsyncKeyState",
                 &[0x27]
             ),
-            DispatchOutcome::ReturnedR0(0x8000)
+            DispatchOutcome::ReturnedR0(0xffff8000)
         ));
     }
 }

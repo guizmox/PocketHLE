@@ -67,6 +67,115 @@ pub struct Drag {
     pub bounds: (i32, i32, i32, i32),
 }
 impl ClassicWindows {
+    /// SetWindowPos z-order uses the same bottom-to-top sequence as painting
+    /// and GetWindow. Child windows stay within their parent's sibling scope.
+    pub fn position(
+        &mut self,
+        hwnd: u32,
+        after: u32,
+        styles: &mut HashMap<u32, (u32, u32)>,
+        parents: &HashMap<u32, u32>,
+    ) -> bool {
+        let Some(&(style, extended)) = styles.get(&hwnd) else {
+            return false;
+        };
+        if after == hwnd || after == 0xfffffffe && extended & 8 == 0 {
+            return true;
+        }
+        let child = style & 0x40000000 != 0;
+        let parent = parents.get(&hwnd).copied().unwrap_or(0);
+        let sibling = |h: u32| {
+            styles.get(&h).is_some_and(|s| {
+                (s.0 & 0x40000000 != 0) == child
+                    && (!child || parents.get(&h).copied().unwrap_or(0) == parent)
+            })
+        };
+        if !matches!(after, 0 | 1 | 0xffffffff | 0xfffffffe) && !sibling(after) {
+            return false;
+        }
+        let topmost = !child
+            && match after {
+                1 | 0xfffffffe => false,
+                0xffffffff => true,
+                0 => extended & 8 != 0,
+                _ => styles.get(&after).is_some_and(|s| s.1 & 8 != 0),
+            };
+        self.z_order.retain(|&h| h != hwnd);
+        let at = match after {
+            1 => self.z_order.iter().position(|&h| sibling(h)),
+            0 | 0xffffffff | 0xfffffffe if !topmost => self
+                .z_order
+                .iter()
+                .position(|&h| sibling(h) && styles[&h].1 & 8 != 0),
+            0 | 0xffffffff | 0xfffffffe => None,
+            _ => self.z_order.iter().position(|&h| h == after),
+        }
+        .unwrap_or_else(|| {
+            self.z_order
+                .iter()
+                .rposition(|&h| sibling(h))
+                .map_or(self.z_order.len(), |i| i + 1)
+        });
+        self.z_order.insert(at, hwnd);
+        if !child {
+            styles.get_mut(&hwnd).unwrap().1 = (extended & !8) | if topmost { 8 } else { 0 };
+            // Topmost promotion follows owned popups, not WS_CHILD descendants.
+            // Demotion also follows owners, as the native window contract requires.
+            let mut related = std::collections::HashSet::from([hwnd]);
+            loop {
+                let before = related.len();
+                for (&window, &owner) in parents {
+                    if styles.get(&window).is_some_and(|s| s.0 & 0x40000000 == 0) {
+                        if related.contains(&owner) {
+                            related.insert(window);
+                        }
+                        if !topmost && related.contains(&window) && styles.contains_key(&owner) {
+                            related.insert(owner);
+                        }
+                    }
+                }
+                if related.len() == before {
+                    break;
+                }
+            }
+            for &window in &related {
+                if let Some(style) = styles.get_mut(&window) {
+                    style.1 = (style.1 & !8) | if topmost { 8 } else { 0 };
+                }
+            }
+            // Partition by topmost status without reversing either group.
+            self.z_order
+                .sort_by_key(|h| styles.get(h).is_some_and(|s| s.1 & 8 != 0));
+            // Keep each owned popup above its owner while retaining the
+            // relative order of unrelated windows. Ownership has one parent;
+            // bounded stable topological ordering also terminates on bad graphs.
+            let mut pending: Vec<_> = self
+                .z_order
+                .iter()
+                .copied()
+                .filter(|h| related.contains(h))
+                .collect();
+            let mut remaining: std::collections::HashSet<_> = pending.iter().copied().collect();
+            let mut ordered = Vec::with_capacity(pending.len());
+            while !pending.is_empty() {
+                let index = pending
+                    .iter()
+                    .position(|h| !parents.get(h).is_some_and(|p| remaining.contains(p)))
+                    .unwrap_or(0);
+                let window = pending.remove(index);
+                remaining.remove(&window);
+                ordered.push(window);
+            }
+            let mut order = ordered.into_iter();
+            for window in &mut self.z_order {
+                if related.contains(window) {
+                    *window = order.next().unwrap();
+                }
+            }
+        }
+        true
+    }
+
     pub fn raise(&mut self, hwnd: u32, topmost: bool, styles: &HashMap<u32, (u32, u32)>) {
         self.z_order.retain(|&h| h != hwnd);
         let index = if topmost {
@@ -389,7 +498,7 @@ pub fn draw_window_frame(
     if m.caption != 0 {
         let top = y + m.border;
         let cap = [x + m.border, top, x + w - m.border, top + m.caption];
-        fill(s, cap, rgb(system_color(if active { 3 } else { 2 })));
+        fill(s, cap, rgb(system_color(if active { 2 } else { 3 })));
         let buttons = caption_buttons(rect, style, m);
         let text_right = buttons
             .iter()
@@ -448,7 +557,7 @@ pub fn draw_caption_icon(
     let left = rect.0 + m.border + 4;
     let top = rect.1 + m.border + (m.caption - 16) / 2;
     let bounds = [left, top, left + 16, top + 16];
-    fill(s, bounds, rgb(system_color(if active { 3 } else { 2 })));
+    fill(s, bounds, rgb(system_color(if active { 2 } else { 3 })));
     if let Some(icon) = icon {
         icon.draw(s, left, top, 16, 16, bounds);
     }
@@ -527,5 +636,91 @@ impl ShellRegistration {
             return Err("Invalid saved shell window owner".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod caption_tests {
+    use super::*;
+
+    #[test]
+    fn active_caption_and_icon_repaint_use_run_dialog_blue() {
+        let style = WS_CAPTION | WS_SYSMENU;
+        let metrics = Metrics::new(style, 0, false);
+        let rect = (0, 30, 240, 60);
+        let top = rect.1 + metrics.border;
+        let mut frame = crate::Framebuffer::new(240, 100);
+        let pixel = |fb: &crate::Framebuffer, x: usize, y: usize| {
+            u16::from_le_bytes(
+                fb.pixels[(y * 240 + x) * 2..(y * 240 + x) * 2 + 2]
+                    .try_into()
+                    .unwrap(),
+            )
+        };
+        for active in [true, false] {
+            draw_window_frame(
+                &mut Surface::Screen(&mut frame),
+                rect,
+                style,
+                metrics,
+                FrameContent {
+                    title: "",
+                    active,
+                    pressed: None,
+                    face: None,
+                    icon: None,
+                },
+            );
+            for row in 0..metrics.caption {
+                let expected = if active { 0x0010 } else { rgb(system_color(3)) };
+                assert_eq!(pixel(&frame, 100, (top + row) as usize), expected);
+                if (2..18).contains(&row) {
+                    assert_eq!(
+                        pixel(&frame, 8, (top + row) as usize),
+                        expected,
+                        "icon background must match its caption"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod positioning_tests {
+    use super::*;
+
+    #[test]
+    fn native_z_order_retains_topmost_and_handles_relative_placement_and_ownership() {
+        let mut windows = ClassicWindows::default();
+        let mut styles: HashMap<_, _> = [1, 2, 3, 4]
+            .into_iter()
+            .map(|h| (h, (0x90000000, 0)))
+            .collect();
+        let parents = HashMap::from([(4, 2)]);
+        windows.z_order = vec![1, 2, 3, 4];
+        assert!(windows.position(2, 0xffffffff, &mut styles, &parents));
+        assert_eq!(windows.z_order, [1, 3, 2, 4]);
+        assert_eq!(styles[&2].1 & 8, 8);
+        assert_eq!(styles[&4].1 & 8, 8);
+        windows.raise(3, false, &styles);
+        assert_eq!(windows.z_order, [1, 3, 2, 4]);
+        assert!(windows.position(2, 0xfffffffe, &mut styles, &parents));
+        assert_eq!(styles[&2].1 & 8, 0);
+        assert_eq!(styles[&4].1 & 8, 0);
+        assert!(
+            windows.z_order.iter().position(|&h| h == 2).unwrap()
+                < windows.z_order.iter().position(|&h| h == 4).unwrap()
+        );
+        assert!(windows.position(3, 1, &mut styles, &parents));
+        assert_eq!(windows.z_order[0], 3);
+        assert!(windows.position(3, 2, &mut styles, &parents));
+        let at = windows.z_order.iter().position(|&h| h == 2).unwrap();
+        assert_eq!(windows.z_order[at - 1], 3);
+        let before = windows.z_order.clone();
+        assert!(!windows.position(3, 99, &mut styles, &parents));
+        assert_eq!(windows.z_order, before);
+        assert!(windows.position(3, 0xfffffffe, &mut styles, &parents));
+        assert_eq!(windows.z_order, before);
     }
 }

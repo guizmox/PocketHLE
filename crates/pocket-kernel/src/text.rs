@@ -1,5 +1,5 @@
 //! TrueType text for explicit WinCE LOGFONT requests. Stock fonts retain the
-//! historical bitmap renderer, so games that never select a font do not change.
+//! historical ASCII bitmap renderer; missing Unicode glyphs share an embedded fallback.
 use crate::gdi::{Font, GdiObject, GdiState, Surface, STOCK_SYSTEM_FONT};
 use ab_glyph::{point, Font as _, FontArc, Glyph, PxScale, ScaleFont};
 use std::{
@@ -15,6 +15,17 @@ struct Face {
 }
 static FACES: OnceLock<Mutex<HashMap<String, Face>>> = OnceLock::new();
 
+// Immutable host data shared by every layout; no guest path, handle or snapshot
+// dependency. Only use it when the selected face lacks the requested character.
+fn unicode_face() -> &'static Face {
+    static UNICODE: OnceLock<Face> = OnceLock::new();
+    UNICODE.get_or_init(|| Face {
+        font: FontArc::try_from_slice(include_bytes!("../assets/fonts/Unifont-16.0.04.otf"))
+            .expect("embedded Unicode fallback font must be valid"),
+        shear: false,
+    })
+}
+
 pub fn selected(gdi: &GdiState, handle: u32) -> Option<Font> {
     if handle == STOCK_SYSTEM_FONT {
         return None;
@@ -22,6 +33,60 @@ pub fn selected(gdi: &GdiState, handle: u32) -> Option<Font> {
     match gdi.get(handle) {
         Some(GdiObject::Font(f)) => Some(f.clone()),
         _ => None,
+    }
+}
+
+/// Virtual CE families and the outlines implementing them are one mapping.
+/// Keep enumeration and GetTextFace aligned with the renderer's substitution.
+struct BuiltinFace {
+    name: &'static str,
+    outlines: &'static str,
+    files: [&'static str; 4],
+}
+const ARIAL: BuiltinFace = BuiltinFace {
+    name: "Arial",
+    outlines: "Sans",
+    files: ["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"],
+};
+const TAHOMA: BuiltinFace = BuiltinFace {
+    name: "Tahoma",
+    outlines: "Tahoma",
+    files: ["tahoma.ttf", "tahomabd.ttf", "tahoma.ttf", "tahomabd.ttf"],
+};
+const TIMES: BuiltinFace = BuiltinFace {
+    name: "Times New Roman",
+    outlines: "Serif",
+    files: ["times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"],
+};
+const COURIER: BuiltinFace = BuiltinFace {
+    name: "Courier New",
+    outlines: "Mono",
+    files: ["cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"],
+};
+fn builtin_face(name: &str) -> &'static BuiltinFace {
+    match name {
+        "times new roman" | "ms serif" => &TIMES,
+        "courier new" | "courier" => &COURIER,
+        "tahoma" | "ms sans serif" => &TAHOMA,
+        _ => &ARIAL,
+    }
+}
+
+pub fn builtin_families() -> [&'static str; 4] {
+    [ARIAL.name, TAHOMA.name, TIMES.name, COURIER.name]
+}
+
+/// The selected resource keeps its requested identity, including after removal
+/// or snapshot restore. Unbound requests use the same virtual family as resolve.
+/// LOGFONT remains the caller's original request, as GetObject requires.
+pub fn resolved_family_name(font: &Font) -> String {
+    let requested = font.face_name();
+    if font.resource.is_some() {
+        requested
+    } else {
+        builtin_face(&requested.to_ascii_lowercase())
+            .name
+            .to_owned()
     }
 }
 
@@ -44,28 +109,8 @@ fn resolve(request: &Font) -> Face {
         return face.clone();
     }
     // Only known file names are used: a guest face name is never a host path.
-    let (windows, family) = match name.as_str() {
-        "times new roman" => (
-            ["times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"],
-            "Serif",
-        ),
-        "courier new" | "courier" => (
-            ["cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"],
-            "Mono",
-        ),
-        "tahoma" | "ms sans serif" => (
-            ["tahoma.ttf", "tahomabd.ttf", "tahoma.ttf", "tahomabd.ttf"],
-            "Tahoma",
-        ),
-        "ms serif" => (
-            ["times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"],
-            "Serif",
-        ),
-        _ => (
-            ["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"],
-            "Sans",
-        ),
-    };
+    let spec = builtin_face(&name);
+    let (windows, family) = (spec.files, spec.outlines);
     let index = usize::from(bold) + 2 * usize::from(italic);
     let mut roots = Vec::new();
     if let Some(root) = std::env::var_os("POCKETHLE_FONTS_DIR") {
@@ -138,6 +183,8 @@ pub struct InstalledFont {
     pub style: String,
     pub weight: u16,
     pub italic: bool,
+    /// OpenType OS/2 Unicode and code-page ranges for this collection face.
+    pub signature: [u32; 6],
     pub font: FontArc,
 }
 pub fn parse_resources(bytes: Vec<u8>) -> Option<Vec<InstalledFont>> {
@@ -165,6 +212,7 @@ pub fn parse_resources(bytes: Vec<u8>) -> Option<Vec<InstalledFont>> {
         let style = name(2).unwrap_or_else(|| "Regular".into());
         let weight = face.weight().to_number();
         let italic = face.is_italic();
+        let signature = signature_from_face(&face);
         let font = ab_glyph::FontVec::try_from_vec_and_index(bytes.clone(), index).ok()?;
         fonts.push(InstalledFont {
             family,
@@ -172,11 +220,34 @@ pub fn parse_resources(bytes: Vec<u8>) -> Option<Vec<InstalledFont>> {
             style,
             weight,
             italic,
+            signature,
             font: FontArc::new(font),
         });
     }
     Some(fonts)
 }
+/// Coverage comes from the selected face's OS/2 table, including the actual
+/// collection index for installed fonts, rather than guessing from its name.
+fn signature_from_face(face: &ttf_parser::Face<'_>) -> [u32; 6] {
+    let mut signature = [0; 6];
+    if let Some(table) = face.raw_face().table(ttf_parser::Tag::from_bytes(b"OS/2")) {
+        for (index, offset) in [42, 46, 50, 54, 78, 82].into_iter().enumerate() {
+            if let Some(bytes) = table.get(offset..offset + 4) {
+                signature[index] = u32::from_be_bytes(bytes.try_into().unwrap());
+            }
+        }
+    }
+    signature
+}
+
+/// Built-in substitutions resolve the same outlines used for metrics/rendering.
+pub fn builtin_signature(font: &Font) -> [u32; 6] {
+    let face = resolve(font);
+    ttf_parser::Face::parse(face.font.font_data(), 0)
+        .map(|face| signature_from_face(&face))
+        .unwrap_or([0; 6])
+}
+
 pub fn bind_resource(resources: &[InstalledFont], font: &mut Font) {
     let name = font.face_name();
     let weight = font.field(16).max(400);
@@ -201,6 +272,7 @@ pub struct Layout {
     pub advances: Vec<i32>,
     face: Option<Face>,
     glyphs: Vec<Glyph>,
+    fallback: Vec<Glyph>,
     legacy: Vec<(char, i32)>,
     underline: bool,
     strikeout: bool,
@@ -220,6 +292,7 @@ pub fn layout_dx(font: Option<&Font>, text: &[u16], dx: Option<&[i32]>) -> Layou
         advances: Vec::new(),
         face,
         glyphs: Vec::new(),
+        fallback: Vec::new(),
         legacy: Vec::new(),
         underline: false,
         strikeout: false,
@@ -255,8 +328,17 @@ pub fn layout_dx(font: Option<&Font>, text: &[u16], dx: Option<&[i32]>) -> Layou
             scale.x *= (f.field(4).unsigned_abs().clamp(1, 256) as f32) / average.max(1.0);
         }
         let sf = face.font.as_scaled(scale);
-        result.height = sf.height().ceil() as i32;
-        result.ascent = sf.ascent().ceil() as i32;
+        // GDI exposes integer ascent/descent, rounded independently. A ceil
+        // of the combined floating height adds a pixel to ordinary UI fonts
+        // (Tahoma at 11 px EM becomes 14 instead of 11 + 2 = 13), shifting
+        // dialog-unit layouts relative to pixel-positioned child controls.
+        result.ascent = (sf.ascent().round() as i32).max(0);
+        result.height = if f.height > 0 {
+            f.height.clamp(1, 256)
+        } else {
+            result.ascent + ((-sf.descent()).round() as i32).max(0)
+        }
+        .max(1);
         result.underline = f.logfont[21] != 0;
         result.strikeout = f.logfont[22] != 0;
         result.monochrome = f.logfont[26] == 3; // NONANTIALIASED_QUALITY
@@ -265,7 +347,30 @@ pub fn layout_dx(font: Option<&Font>, text: &[u16], dx: Option<&[i32]>) -> Layou
     for decoded in char::decode_utf16(text.iter().copied()) {
         let ch = decoded.unwrap_or(char::REPLACEMENT_CHARACTER);
         let units = ch.len_utf16();
-        let advance = if let (Some(face), Some(scale)) = (result.face.as_ref(), scaled) {
+        let primary = result.face.as_ref().zip(scaled);
+        let missing = primary.map_or(!(' '..='~').contains(&ch), |(face, _)| {
+            face.font.glyph_id(ch).0 == 0
+        });
+        let fallback = missing
+            .then(unicode_face)
+            .filter(|face| face.font.glyph_id(ch).0 != 0);
+        let advance = if let Some(face) = fallback {
+            // Match the selected cell and its baseline, retaining explicit width.
+            let y = result.height as f32;
+            let ratio = scaled.map_or(1.0, |scale| scale.x / scale.y);
+            let scale = PxScale { x: y * ratio, y };
+            let sf = face.font.as_scaled(scale);
+            let id = sf.glyph_id(ch);
+            let baseline = if primary.is_some() {
+                result.ascent as f32
+            } else {
+                sf.ascent()
+            };
+            result
+                .fallback
+                .push(id.with_scale_and_position(scale, point(cursor, baseline)));
+            sf.h_advance(id)
+        } else if let Some((face, scale)) = primary {
             let sf = face.font.as_scaled(scale);
             let id = sf.glyph_id(ch);
             result
@@ -358,8 +463,14 @@ impl Layout {
         turn: Option<TextQuarterTurn>,
     ) {
         let map = |x, y| turn.map_or((x, y), |turn| turn.point(x, y));
-        if let Some(face) = &self.face {
-            for glyph in &self.glyphs {
+        let primary = self
+            .face
+            .as_ref()
+            .map(|face| (face, self.glyphs.as_slice()));
+        let fallback =
+            (!self.fallback.is_empty()).then(|| (unicode_face(), self.fallback.as_slice()));
+        for (face, glyphs) in primary.into_iter().chain(fallback) {
+            for glyph in glyphs {
                 if let Some(outline) = face.font.outline_glyph(glyph.clone()) {
                     let bounds = outline.px_bounds();
                     outline.draw(|gx, gy, mut coverage| {
@@ -382,7 +493,8 @@ impl Layout {
                     });
                 }
             }
-        } else {
+        }
+        {
             for &(ch, advance) in &self.legacy {
                 crate::font::draw_char_sized_clipped(
                     surface,
@@ -450,6 +562,25 @@ fn blend(surface: &mut Surface<'_>, x: i32, y: i32, color: u16, coverage: f32, c
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gdi_integer_cell_metrics_round_ascent_and_descent_before_dialog_layout() {
+        let face =
+            FontArc::try_from_slice(include_bytes!("../assets/fonts/WineTahoma.ttf")).unwrap();
+        let mut f = Font::new(-11);
+        f.resource = Some(face);
+        let line = layout(Some(&f), &[]);
+        assert_eq!((line.ascent, line.height), (11, 13));
+        let metrics = metrics_w(Some(&f));
+        let at = |i| i32::from_le_bytes(metrics[i..i + 4].try_into().unwrap());
+        assert_eq!((at(0), at(4), at(8), at(12)), (13, 11, 2, 2));
+        assert_eq!(at(0), at(4) + at(8));
+        for height in [1, 11, 16, 24] {
+            f.height = height;
+            f.logfont[..4].copy_from_slice(&height.to_le_bytes());
+            assert_eq!(layout(Some(&f), &[]).height, height);
+        }
+    }
+
     #[test]
     fn font_truetype_metrics_unicode_and_clipping() {
         let f = Font::new(-16);
@@ -536,7 +667,7 @@ pub fn metrics_w(font: Option<&Font>) -> [u8; 60] {
             .units_per_em()
             .unwrap_or(face.font.height_unscaled())
             * sf.scale_factor().vertical;
-        internal = (sf.height() - em).ceil().max(0.0) as i32;
+        internal = (m.height as f32 - em).round().max(0.0) as i32;
         external = sf.line_gap().round().max(0.0) as i32;
         max_width = (0..face.font.glyph_count().min(65536))
             .map(|i| sf.h_advance(ab_glyph::GlyphId(i as u16)))
@@ -634,5 +765,106 @@ mod enumeration_metrics_tests {
         large.logfont[21] = 1;
         assert_eq!(new_metrics_w(&small)[60], 0x21);
         assert_eq!(new_metrics_w(&large)[60], 2);
+    }
+}
+
+#[cfg(test)]
+mod resolved_family_tests {
+    use super::*;
+
+    fn requested(name: &str, weight: i32, italic: bool) -> Font {
+        let mut font = Font::new(-16);
+        font.logfont[16..20].copy_from_slice(&weight.to_le_bytes());
+        font.logfont[20] = u8::from(italic);
+        for (out, unit) in font.logfont[28..]
+            .chunks_exact_mut(2)
+            .zip(name.encode_utf16())
+        {
+            out.copy_from_slice(&unit.to_le_bytes());
+        }
+        font
+    }
+
+    #[test]
+    fn reported_substitution_matches_rendered_family_without_rewriting_logfont() {
+        for (name, family) in [
+            ("Unavailable Face", "Arial"),
+            ("字体不存在", "Arial"),
+            ("", "Arial"),
+            ("mS SaNs SeRiF", "Tahoma"),
+            ("MS Serif", "Times New Roman"),
+            ("courier", "Courier New"),
+            ("Times New Roman", "Times New Roman"),
+        ] {
+            for (weight, italic) in [(400, false), (700, false), (400, true), (700, true)] {
+                let request = requested(name, weight, italic);
+                let original = request.logfont;
+                assert_eq!(resolved_family_name(&request), family);
+                assert!(builtin_families().contains(&family));
+                let expected = requested(family, weight, italic);
+                let sample: Vec<_> = "Font mapping 123".encode_utf16().collect();
+                let actual = layout(Some(&request), &sample);
+                let expected = layout(Some(&expected), &sample);
+                assert_eq!(
+                    (actual.width, actual.height, actual.advances),
+                    (expected.width, expected.height, expected.advances)
+                );
+                assert_eq!(request.logfont, original);
+            }
+        }
+    }
+
+    #[test]
+    fn installed_face_identity_survives_resource_registration_removal_and_restore() {
+        let bytes = include_bytes!("../assets/fonts/LiberationSerif-Regular.ttf").to_vec();
+        let fonts = parse_resources(bytes.clone()).unwrap();
+        let family = fonts[0].family.clone();
+        let path = PathBuf::from("/Windows/face.ttf");
+        let mut gdi = GdiState::new();
+        gdi.install_fonts(path.clone(), fonts, bytes.len());
+        let handle = gdi.create_logfont(requested(&family, 400, false));
+        assert!(gdi.remove_fonts(&path));
+        let (saved, resources, _, _) = gdi.capture_checkpoint().unwrap();
+        let mut restored = saved.restore().unwrap();
+        resources.restore(&mut restored).unwrap();
+        for state in [&gdi, &restored] {
+            let Some(GdiObject::Font(font)) = state.get(handle) else {
+                panic!("lost font");
+            };
+            assert!(font.resource.is_some());
+            assert_eq!(resolved_family_name(font), family);
+        }
+    }
+}
+
+#[cfg(test)]
+mod unicode_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn missing_glyphs_use_shared_outlines_preserving_ascii_and_utf16_spacing() {
+        let ascii: Vec<_> = "Font 123".encode_utf16().collect();
+        let stock = layout(None, &ascii);
+        assert_eq!((stock.width, stock.height), (48, 8));
+        assert!(stock.fallback.is_empty());
+        assert_eq!(stock.legacy.len(), 8);
+        let label: Vec<_> = "ＭＳ Ｐゴシック 中文".encode_utf16().collect();
+        let mut font = Font::new(-16);
+        font.logfont[26] = 3;
+        let original = font.logfont;
+        for selected in [None, Some(&font)] {
+            let line = layout_dx(selected, &label, Some(&vec![12; label.len()]));
+            assert_eq!(line.width, label.len() as i32 * 12);
+            assert!(!line.fallback.is_empty());
+            assert!(line.fallback.iter().all(|glyph| glyph.id.0 != 0));
+            let mut frame = crate::Framebuffer::new(200, 30);
+            frame.pixels.fill(0xff);
+            line.draw(&mut Surface::Screen(&mut frame), 0, 0, 0, [0, 0, 12, 24]);
+            assert!(frame.pixels.chunks_exact(2).any(|p| p != [255, 255]));
+            for row in frame.pixels.chunks_exact(400) {
+                assert!(row[24..].iter().all(|&b| b == 255));
+            }
+        }
+        assert_eq!(font.logfont, original);
     }
 }

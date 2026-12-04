@@ -43,6 +43,9 @@ impl KernelState {
         self.window_aux.classic.z_order.hash(&mut h);
         self.window_aux.classic.pressed.hash(&mut h);
         self.window_aux.classic.system_menu.hash(&mut h);
+        for frame in &self.window_destroy_frames {
+            frame.windows.hash(&mut h);
+        }
         for value in [
             &self.window_rects as &dyn ErasedStamp,
             &self.window_styles,
@@ -145,6 +148,10 @@ impl KernelState {
         for hwnd in self.controls.panel_handles() {
             render_node(self, hwnd, s, (0, 0), clip, &mut budget, &mut visited, 0)?;
         }
+        // A combo's list is a popup. Drawing it inside render_node clips it
+        // to the collapsed header (and to enclosing toolbars/rebars). Reuse
+        // the row renderer on the presentation copy after ordinary windows.
+        self.controls.render_choice_popups(s, &self.gdi);
         if let Some(hwnd) = self.window_aux.classic.system_menu {
             if let Some(r) = self.native_window_screen_rect(hwnd) {
                 crate::windowing::draw_system_menu(
@@ -328,6 +335,7 @@ fn render_node(
             );
         }
     }
+    k.controls.render_list_marquee(&mut surface, hwnd, (local.0, local.1));
     if k.gdi
         .shell_menus
         .bars

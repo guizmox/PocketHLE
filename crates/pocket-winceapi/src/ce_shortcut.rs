@@ -5,6 +5,7 @@ use pocket_kernel::{DispatchOutcome, KernelError};
 
 pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", "SHCreateShortcut", create);
+    d.register_handler("coredll.dll", "SHGetShortcutTarget", get_target);
 }
 
 #[cfg(test)]
@@ -12,6 +13,116 @@ mod tests {
     use super::*;
     use crate::bluetooth::tests::{call, setup};
     use pocket_cpu::Cpu;
+    #[test]
+    fn shortcut_target_preserves_command_and_releases_vfs_reads_on_success_and_failure() {
+        let (mut cpu, mut k, mut d) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        k.vfs.mount("\\", dir.path());
+        cpu.write_mem(
+            0x1000,
+            &"\\App.lnk\0"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let command = "\"\\My Documents\\Été 新.pwd\" -open";
+        let bytes = format!("\u{feff}{}#{command}", command.encode_utf16().count()).into_bytes();
+        std::fs::write(dir.path().join("App.lnk"), &bytes).unwrap();
+        let needed = command.encode_utf16().count() as u32 + 1;
+        for (capacity, result, error) in [(needed, 1, 0), (needed - 1, 0, 122)] {
+            cpu.write_mem(0x1800, &[0xcc; 256]).unwrap();
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "coredll.dll",
+                    "SHGetShortcutTarget",
+                    &[0x1000, 0x1800, capacity]
+                ),
+                DispatchOutcome::ReturnedR0(result)
+            );
+            if result == 1 {
+                let expected: Vec<_> = command
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect();
+                assert_eq!(
+                    cpu.read_mem(0x1800, expected.len() as u32).unwrap(),
+                    expected
+                );
+                assert_eq!(cpu.read_mem(0x1800 + needed * 2, 2).unwrap(), [0xcc; 2]);
+            } else {
+                assert_eq!(k.thread_last_errors[&0], error);
+                assert_eq!(cpu.read_mem(0x1800, 256).unwrap(), [0xcc; 256]);
+            }
+            let exclusive = k.vfs.open_file("\\App.lnk", 1, 0, 3, false, 0).unwrap();
+            assert!(k.vfs.close(exclusive.handle));
+        }
+        let exclusive = k.vfs.open_file("\\App.lnk", 1, 0, 3, false, 0).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "SHGetShortcutTarget",
+                &[0x1000, 0x1800, needed]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(k.thread_last_errors[&0], 32);
+        assert!(k.vfs.close(exclusive.handle));
+        std::fs::write(dir.path().join("App.lnk"), b"not a shortcut").unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "SHGetShortcutTarget",
+                &[0x1000, 0x1800, needed]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(k.thread_last_errors[&0], 13);
+        std::fs::remove_file(dir.path().join("App.lnk")).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "SHGetShortcutTarget",
+                &[0x1000, 0x1800, needed]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(k.thread_last_errors[&0], 2);
+        cpu.map_region(0x6000, 0x1000, Prot::READ).unwrap();
+        for (output, capacity) in [
+            (0, needed),
+            (0x6000, needed),
+            (0x1800, 0),
+            (0x1800, u32::MAX),
+        ] {
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "coredll.dll",
+                    "SHGetShortcutTarget",
+                    &[0x1000, output, capacity]
+                ),
+                DispatchOutcome::ReturnedR0(0)
+            );
+            assert_eq!(k.thread_last_errors[&0], 87);
+        }
+    }
+
     #[test]
     fn accented_command_uses_guest_ansi_and_unrepresentable_text_fails() {
         let encoded = encode_command("\\Jeux\\Été.exe").unwrap();
@@ -149,6 +260,50 @@ fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         Ok(()) => Ok(DispatchOutcome::ReturnedR0(1)),
         Err(e) => {
             crate::coredll::set_thread_error(ctx, e);
+            Ok(DispatchOutcome::ReturnedR0(0))
+        }
+    }
+}
+
+fn get_target(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let path = ctx.arg_u32(0)?;
+    let output = ctx.arg_u32(1)?;
+    let capacity = ctx.arg_u32(2)?;
+    let result = (|| {
+        if output == 0 || capacity == 0 || capacity > i32::MAX as u32 {
+            return Err(87);
+        }
+        let bytes = capacity.checked_mul(2).ok_or(87u32)?;
+        if ctx
+            .cpu
+            .check_guest_access(output, bytes, Prot::WRITE)
+            .is_err()
+        {
+            return Err(87);
+        }
+        let path = text(ctx, path, 260)?;
+        if path.is_empty() {
+            return Err(87);
+        }
+        log::debug!("SHGetShortcutTarget({path:?}, capacity={capacity})");
+        // PEGHELP enumerates Help/*.lnk to build its contents page. Preserve
+        // the complete target, quotes and arguments using the same decoder as
+        // ShellExecute; the bounded VFS read closes its handle on every exit.
+        let bytes = ctx.kernel.vfs.read_file_bytes(&path, 32768)?;
+        let target = decode_command(&bytes)?;
+        let units: Vec<_> = target.encode_utf16().chain([0]).collect();
+        if units.len() > capacity as usize {
+            return Err(122);
+        }
+        let bytes: Vec<_> = units.into_iter().flat_map(u16::to_le_bytes).collect();
+        ctx.cpu.write_mem(output, &bytes).map_err(|_| 87u32)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(DispatchOutcome::ReturnedR0(1)),
+        Err(error) => {
+            log::debug!("SHGetShortcutTarget failed: WinCE error {error}");
+            crate::coredll::set_thread_error(ctx, error);
             Ok(DispatchOutcome::ReturnedR0(0))
         }
     }

@@ -1338,21 +1338,42 @@ mod scheduled_input_tests {
     }
 
     #[test]
+    fn an_idle_tap_cannot_leave_its_release_stuck_behind_a_scheduled_move() {
+        let mut hook = super::ScheduledInputHook::new(vec![
+            (11,InputEvent::PointerDown{x:10,y:20}),
+            (12,InputEvent::PointerMove{x:10,y:20}),
+            (15,InputEvent::PointerUp{x:10,y:20}),
+            (100,InputEvent::PointerDown{x:10,y:20}),
+        ]);
+        hook.frames_seen=10;
+        hook.last_counter=7;
+        hook.last_frame_at=std::time::Instant::now()-super::ScheduledInputHook::STALL;
+        let mut delivered=std::collections::VecDeque::new();
+        for expected in 1..=3 {
+            hook.last_frame_at=std::time::Instant::now()-super::ScheduledInputHook::STALL;
+            hook.poll(7,&mut delivered);
+            assert_eq!(delivered.len(),expected);
+        }
+        assert_eq!(hook.pending.len(),1);
+        assert!(hook.held_pointers.is_empty());
+    }
+
+    #[test]
     fn early_release_requires_its_matching_press_to_be_queued() {
         let mut hook = super::ScheduledInputHook::new(Vec::new());
         let key_up = InputEvent::KeyUp { vk: 0x0d };
-        assert!(!hook.release_is_held(key_up));
+        assert!(!hook.continuation_is_held(key_up));
         hook.update_held(InputEvent::KeyDown { vk: 0x0d });
-        assert!(hook.release_is_held(key_up));
+        assert!(hook.continuation_is_held(key_up));
         hook.update_held(key_up);
-        assert!(!hook.release_is_held(key_up));
+        assert!(!hook.continuation_is_held(key_up));
 
         let pointer_up = InputEvent::PointerUp { x: 10, y: 10 };
-        assert!(!hook.release_is_held(pointer_up));
+        assert!(!hook.continuation_is_held(pointer_up));
         hook.update_held(InputEvent::PointerDown { x: 10, y: 10 });
-        assert!(hook.release_is_held(pointer_up));
+        assert!(hook.continuation_is_held(pointer_up));
         hook.update_held(pointer_up);
-        assert!(!hook.release_is_held(pointer_up));
+        assert!(!hook.continuation_is_held(pointer_up));
     }
 }
 
@@ -1387,16 +1408,17 @@ fn scheduled_input_due(
     at_frame: u64,
     frames_seen: u64,
     stalled: bool,
-    release_is_held: bool,
+    continuation_is_held: bool,
 ) -> bool {
-    let held_release = release_is_held
+    let held_continuation = continuation_is_held
         && matches!(
             event,
             pocket_core::kernel::InputEvent::KeyUp { .. }
                 | pocket_core::kernel::InputEvent::PointerUp { .. }
+                | pocket_core::kernel::InputEvent::PointerMove { .. }
         );
     at_frame <= frames_seen
-        || (stalled && (held_release || at_frame == frames_seen.saturating_add(1)))
+        || (stalled && (held_continuation || at_frame == frames_seen.saturating_add(1)))
 }
 
 /// Optional, append-only host command file for interactive headless debugging.
@@ -1577,10 +1599,11 @@ impl ScheduledInputHook {
         }
     }
 
-    fn release_is_held(&self, event: pocket_core::kernel::InputEvent) -> bool {
+    fn continuation_is_held(&self, event: pocket_core::kernel::InputEvent) -> bool {
         match event {
             pocket_core::kernel::InputEvent::KeyUp { vk } => self.held_keys.contains(&vk),
-            pocket_core::kernel::InputEvent::PointerUp { x, y } => {
+            pocket_core::kernel::InputEvent::PointerUp { x, y }
+            | pocket_core::kernel::InputEvent::PointerMove { x, y } => {
                 self.held_pointers.contains(&(x, y))
             }
             _ => false,
@@ -1624,8 +1647,8 @@ impl ScheduledInputHook {
         }
         let stalled = self.frames_seen > 0 && self.last_frame_at.elapsed() >= Self::STALL;
         while let Some((at, event)) = self.pending.front() {
-            let release_is_held = self.release_is_held(*event);
-            if !scheduled_input_due(*event, *at, self.frames_seen, stalled, release_is_held) {
+            let continuation_is_held = self.continuation_is_held(*event);
+            if !scheduled_input_due(*event, *at, self.frames_seen, stalled, continuation_is_held) {
                 break;
             }
             if *at > self.frames_seen {

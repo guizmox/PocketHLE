@@ -18,7 +18,12 @@ impl WindowsCeImage {
             registry.value(MARKER, "MediaTransportClasses") == Some(RegistryValue::Dword(1));
         let word_link_done =
             registry.value(MARKER, "WordPadAssociation") == Some(RegistryValue::Dword(1));
-        if word_done && com_done && types_done && media_done && word_link_done {
+        let help_done =
+            registry.value(MARKER, "HelpProtocolAssociation") == Some(RegistryValue::Dword(1));
+        let file_done =
+            registry.value(MARKER, "FileProtocolAssociation") == Some(RegistryValue::Dword(1));
+        let html_done = registry.value(MARKER,"HtmlContentTypes") == Some(RegistryValue::Dword(1));
+        if word_done && com_done && types_done && media_done && word_link_done && help_done && file_done && html_done {
             return Ok(false);
         }
         let files = std::fs::read_dir(&self.windows)?
@@ -37,6 +42,57 @@ impl WindowsCeImage {
         };
         let baseline = registry.isolated_copy();
         let mut staged = baseline.isolated_copy();
+        if !html_done {
+            if system_file("mshtml.dll").is_some() && system_file("shdocvw.dll").is_some() {
+                for extension in [".htm",".html"] {
+                    let key = format!(r"HKCR\{extension}");
+                    if staged.value(&key,"Content Type").is_none() {
+                        anyhow::ensure!(staged.set_value(&key,"Content Type",RegistryValue::Sz("text/html".into())),"CE HTML content-type allocation failed");
+                    }
+                }
+            }
+            anyhow::ensure!(staged.set_value(MARKER,"HtmlContentTypes",RegistryValue::Dword(1)),"CE HTML content-type marker failed");
+        }
+        if !file_done {
+            // Install the shared document-view component for local URLs only
+            // when the image supplies the actual HTML engine and browser.
+            // Custom protocol providers, including an empty value, win.
+            let key = r"HKCR\file";
+            if ["mshtml.dll", "shdocvw.dll"].iter().all(|name| system_file(name).is_some())
+                && staged.value(key, "ShellFolder").is_none()
+            {
+                anyhow::ensure!(staged.set_value(key, "ShellFolder", RegistryValue::Sz(
+                    "{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}".into()
+                )), "CE file document-view association allocation failed");
+            }
+            anyhow::ensure!(staged.set_value(MARKER, "FileProtocolAssociation", RegistryValue::Dword(1)),
+                "CE file document-view association marker failed");
+        }
+        if !help_done {
+            // CE6 PEGHELP navigates to help: URLs. Without this association,
+            // SHDOCVW chooses its URL-folder view, whose creation returns E_FAIL.
+            // Select the shared document host only for a supplied HTML reader;
+            // imported protocol choices and native COM registrations still win.
+            let key = r"HKCR\help";
+            if ["peghelp.exe", "mshtml.dll", "shdocvw.dll"]
+                .iter()
+                .all(|name| system_file(name).is_some())
+                && staged.value(key, "ShellFolder").is_none()
+            {
+                anyhow::ensure!(
+                    staged.set_value(
+                        key,
+                        "ShellFolder",
+                        RegistryValue::Sz("{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}".into())
+                    ),
+                    "CE Help protocol association allocation failed"
+                );
+            }
+            anyhow::ensure!(
+                staged.set_value(MARKER, "HelpProtocolAssociation", RegistryValue::Dword(1)),
+                "CE Help protocol association marker failed"
+            );
+        }
         // This CE6 filesystem carries letter.pwt/meetnote.pwt in Windows,
         // but omits WordPad's required Templates registry value. Supply its
         // directory in the private profile, preserving imported/saved choices.

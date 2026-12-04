@@ -597,7 +597,10 @@ fn menu_insertion_accepts_empty_and_end_positions_without_relaxing_item_lookup()
     for (position, id) in [(0, 17), (1, 18), (0, 19), (u32::MAX, 20)] {
         assert_eq!(
             api(
-                &mut cpu, &mut k, &mut d, "InsertMenuW",
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "InsertMenuW",
                 &[menu, position, 0x500, id, 0x12345678],
             ),
             1
@@ -607,7 +610,9 @@ fn menu_insertion_accepts_empty_and_end_positions_without_relaxing_item_lookup()
         k.menu_items[&menu].iter().map(|v| v.id).collect::<Vec<_>>(),
         [19, 17, 18, 20]
     );
-    assert!(k.menu_items[&menu].iter().all(|v| v.data == 0x12345678 && v.text.is_empty()));
+    assert!(k.menu_items[&menu]
+        .iter()
+        .all(|v| v.data == 0x12345678 && v.text.is_empty()));
     for args in [
         [0, 0, 0x500, 21, 0],
         [menu, 5, 0x500, 21, 0],
@@ -615,8 +620,14 @@ fn menu_insertion_accepts_empty_and_end_positions_without_relaxing_item_lookup()
     ] {
         assert_eq!(api(&mut cpu, &mut k, &mut d, "InsertMenuW", &args), 0);
     }
-    assert_eq!(api(&mut cpu, &mut k, &mut d, "GetMenuItemID", &[menu, 4]), u32::MAX);
-    assert_eq!(api(&mut cpu, &mut k, &mut d, "RemoveMenu", &[menu, 4, 0x400]), 0);
+    assert_eq!(
+        api(&mut cpu, &mut k, &mut d, "GetMenuItemID", &[menu, 4]),
+        u32::MAX
+    );
+    assert_eq!(
+        api(&mut cpu, &mut k, &mut d, "RemoveMenu", &[menu, 4, 0x400]),
+        0
+    );
     assert_eq!(k.menu_items[&menu].len(), 4);
     assert_eq!(api(&mut cpu, &mut k, &mut d, "DestroyMenu", &[menu]), 1);
     assert!(!k.menu_items.contains_key(&menu));
@@ -653,6 +664,72 @@ fn menu_insertion_preserves_borrowed_owner_draw_data_and_bitmap_handles() {
     assert_eq!(k.menu_items[&menu][1].bitmap, 0xabcdef);
     assert_eq!(k.menu_items[&menu][1].data, 0);
 }
+#[test]
+fn counted_resource_strings_preserve_nuls_lengths_and_truncation() {
+    let (mut cpu, mut k, mut d) = setup();
+    k.image_base = 0x10000;
+    k.image_size = 0x1000;
+    cpu.map_region(0x10000, 0x1000, Prot::READ | Prot::WRITE)
+        .unwrap();
+    let strings = ["\\windows\\help\\\0", "A\0B", "Plain"];
+    let mut block = Vec::new();
+    for text in strings {
+        block.extend((text.encode_utf16().count() as u16).to_le_bytes());
+        block.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    }
+    k.resources.push(pocket_pe::ResourceEntry {
+        ty: ResourceKey::Id(6),
+        name: ResourceKey::Id(1),
+        native_leaves: vec![],
+        codepage: 0,
+        data_rva: 0x100,
+        size: block.len() as u32,
+    });
+    cpu.write_mem(0x10100, &block).unwrap();
+    for (id, text) in strings.into_iter().enumerate() {
+        let units: Vec<_> = text.encode_utf16().collect();
+        for capacity in [1, 3, 32] {
+            cpu.write_mem(0x1800, &[0xcc; 128]).unwrap();
+            let copied = units.len().min(capacity - 1);
+            assert_eq!(
+                api(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "LoadStringW",
+                    &[0, id as u32, 0x1800, capacity as u32]
+                ),
+                copied as u32
+            );
+            let mut expected = units[..copied].to_vec();
+            expected.push(0);
+            assert_eq!(
+                cpu.read_mem(0x1800, expected.len() as u32 * 2).unwrap(),
+                wide_to_bytes(&expected)
+            );
+            assert_eq!(
+                cpu.read_mem(0x1800 + expected.len() as u32 * 2, 2).unwrap(),
+                [0xcc; 2]
+            );
+        }
+        assert_eq!(
+            api(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "LoadStringW",
+                &[0, id as u32, 0x1800, 0]
+            ),
+            units.len() as u32
+        );
+        let source = cpu.read_u32_le(0x1800).unwrap();
+        assert_eq!(
+            cpu.read_mem(source, units.len() as u32 * 2).unwrap(),
+            wide_to_bytes(&units)
+        );
+    }
+}
+
 #[test]
 fn direct_resource_strings_are_terminated_cached_and_independently_restored() {
     let (mut cpu, mut k, mut d) = setup();
@@ -728,4 +805,189 @@ fn native_list_cache_survives_cold_restore_and_deleted_rows_release_cache_owners
     assert_eq!(c.list_items[0], ("Label".into(), 99));
     assert_eq!(c.list_text_callbacks, [true]);
     assert_eq!(c.list_cached_text[0], [0, 2].into_iter().collect());
+}
+
+#[test]
+fn selected_face_reports_substitution_with_bounded_output_and_keeps_requested_logfont() {
+    let (mut cpu, mut k, mut d) = setup();
+    let mut font = pocket_kernel::gdi::Font::new(-16);
+    for (out, unit) in font.logfont[28..]
+        .chunks_exact_mut(2)
+        .zip("Unavailable Face".encode_utf16())
+    {
+        out.copy_from_slice(&unit.to_le_bytes());
+    }
+    cpu.write_mem(0x1800, &font.logfont).unwrap();
+    let handle = api(&mut cpu, &mut k, &mut d, "CreateFontIndirectW", &[0x1800]);
+    let dc = api(&mut cpu, &mut k, &mut d, "GetDC", &[0]);
+    api(&mut cpu, &mut k, &mut d, "SelectObject", &[dc, handle]);
+    assert_eq!(
+        api(&mut cpu, &mut k, &mut d, "GetTextFaceW", &[dc, 0, 0]),
+        6
+    );
+    for (capacity, count, text) in [(1, 1, ""), (4, 4, "Ari"), (32, 6, "Arial")] {
+        cpu.write_mem(0x2000, &[0xa5; 68]).unwrap();
+        assert_eq!(
+            api(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "GetTextFaceW",
+                &[dc, capacity, 0x2000]
+            ),
+            count
+        );
+        let expected: Vec<_> = text
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(
+            cpu.read_mem(0x2000, expected.len() as u32).unwrap(),
+            expected
+        );
+        assert_eq!(cpu.read_mem(0x2000 + count * 2, 2).unwrap(), [0xa5; 2]);
+    }
+    assert_eq!(
+        api(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "GetObjectW",
+            &[handle, 92, 0x2200]
+        ),
+        92
+    );
+    assert_eq!(cpu.read_mem(0x2200, 92).unwrap(), font.logfont);
+    assert_eq!(
+        api(&mut cpu, &mut k, &mut d, "GetTextFaceW", &[dc, 0, 0x2000]),
+        0
+    );
+    assert_eq!(api(&mut cpu, &mut k, &mut d, "GetLastError", &[]), 87);
+    cpu.map_region(0x9000, 0x1000, pocket_cpu::Prot::READ)
+        .unwrap();
+    assert_eq!(
+        api(&mut cpu, &mut k, &mut d, "GetTextFaceW", &[dc, 32, 0x9000]),
+        0
+    );
+    assert_eq!(cpu.read_mem(0x9000, 12).unwrap(), [0; 12]);
+    assert_eq!(
+        api(&mut cpu, &mut k, &mut d, "GetTextFaceW", &[0, 32, 0x2000]),
+        0
+    );
+    assert_eq!(api(&mut cpu, &mut k, &mut d, "GetLastError", &[]), 6);
+}
+
+#[test]
+fn filtered_get_message_rejects_retired_windows_without_consuming_or_fabricating_messages() {
+    for (version, result) in [(3, u32::MAX), (5, 0), (6, 0)] {
+        for (owner, control) in [(0, true), (1, true), (0, false), (1, false)] {
+            let (mut cpu, mut kernel, mut dispatcher) = setup();
+            kernel.ce_version = Some((version, 0, 0));
+            kernel.synthetic_message_budget = 0;
+            if owner != 0 {
+                kernel.threads.push(pocket_kernel::GuestThread::new(
+                    0x11000, 0, 0x9000, 0x1000, 0x12000, 0, 0xdead7c00, [0; 17],
+                ));
+                kernel.threads[0].started = true;
+            }
+            kernel.current_thread = owner;
+            let hwnd = if control {
+                kernel.controls.create(
+                    FAKE_HWND,
+                    ControlClass::Static,
+                    7,
+                    String::new(),
+                    0x50000000,
+                    0,
+                    0,
+                    20,
+                    20,
+                )
+            } else {
+                let hwnd = 0xdead100a;
+                kernel.window_classes.insert(hwnd, "WorkerWindow".into());
+                kernel.window_rects.insert(hwnd, (0, 0, 20, 20));
+                hwnd
+            };
+            kernel.window_threads.insert(hwnd, owner);
+            assert_eq!(
+                api(&mut cpu, &mut kernel, &mut dispatcher, "IsWindow", &[hwnd]),
+                1
+            );
+            kernel.posted_messages.push_back((hwnd, 0x401, 12, 34));
+            assert_eq!(
+                api(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "GetMessageW",
+                    &[0x1200, hwnd, 0, 0]
+                ),
+                1
+            );
+            assert_eq!(cpu.read_u32_le(0x1204).unwrap(), 0x401);
+            assert_eq!(
+                api(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "DestroyWindow",
+                    &[hwnd]
+                ),
+                1
+            );
+            assert_eq!(
+                api(&mut cpu, &mut kernel, &mut dispatcher, "IsWindow", &[hwnd]),
+                0
+            );
+            let untouched = vec![0xa5; 36];
+            cpu.write_mem(0x11fc, &untouched).unwrap();
+            kernel.posted_messages.push_back((0, WM_QUIT, 91, 0));
+            if owner != 0 {
+                kernel.threads[0].messages.push_back((WM_QUIT, 92, 0));
+            }
+            let posted = kernel.posted_messages.clone();
+            let sp = cpu.read_reg(ArmReg::Sp).unwrap();
+            let waiting = (owner, 0x70000000, sp);
+            kernel.wait_deadlines.insert(waiting, 123);
+            let allocation = kernel.heap.free_bytes();
+            assert_eq!(
+                api(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "GetMessageW",
+                    &[0x1200, hwnd, 0, 0]
+                ),
+                result
+            );
+            assert_eq!(
+                api(&mut cpu, &mut kernel, &mut dispatcher, "GetLastError", &[]),
+                1400
+            );
+            assert_eq!(cpu.read_mem(0x11fc, 36).unwrap(), untouched);
+            assert_eq!(kernel.posted_messages, posted);
+            if owner != 0 {
+                assert_eq!(kernel.threads[0].messages.front(), Some(&(WM_QUIT, 92, 0)));
+            }
+            assert_eq!(kernel.heap.free_bytes(), allocation);
+            assert!(!kernel.wait_deadlines.contains_key(&waiting));
+            assert_eq!(
+                api(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "GetMessageW",
+                    &[0x1200, 0, 0, 0]
+                ),
+                0
+            );
+            assert_eq!(cpu.read_u32_le(0x1204).unwrap(), WM_QUIT);
+            assert_eq!(
+                cpu.read_u32_le(0x1208).unwrap(),
+                if owner == 0 { 91 } else { 92 }
+            );
+        }
+    }
 }

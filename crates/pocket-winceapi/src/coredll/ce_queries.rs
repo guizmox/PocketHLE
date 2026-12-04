@@ -72,24 +72,15 @@ fn get_text_face_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
         set_thread_error(ctx, 6);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
-    // Pocket Word queries the selected face while initializing its font combo.
-    // Stock System uses the bitmap renderer; unnamed explicit LOGFONTs use
-    // the same Arial-family default as text::resolve.
-    let mut name: Vec<u16> = font.logfont[28..]
-        .chunks_exact(2)
-        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
-        .take_while(|&unit| unit != 0)
-        .collect();
-    if name.is_empty() {
-        name.extend(
-            if dc.selected_font == STOCK_SYSTEM_FONT {
-                "System"
-            } else {
-                "Arial"
-            }
-            .encode_utf16(),
-        );
-    }
+    // Stock System uses the bitmap renderer. Explicit fonts share the
+    // renderer's family mapping; a missing requested face must not survive as
+    // the reported selected face after substitution (WordPad's font selector).
+    let resolved = if dc.selected_font == STOCK_SYSTEM_FONT {
+        "System".to_owned()
+    } else {
+        pocket_kernel::text::resolved_family_name(font)
+    };
+    let mut name: Vec<u16> = resolved.encode_utf16().collect();
     name.push(0);
     if output == 0 {
         return Ok(DispatchOutcome::ReturnedR0(name.len() as u32));

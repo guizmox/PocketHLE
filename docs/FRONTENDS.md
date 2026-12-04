@@ -246,6 +246,13 @@ remain available without launching a game.
 
 ## PocketPC right-stick stylus modes
 
+On Desktop, the left mouse button acts as the stylus. The right mouse button
+delivers native right-button messages to the guest window under the pointer,
+using the same scaling, clipping and rotation as left-button input. Both buttons
+retain their releases outside the image; focus loss releases each held button.
+Windows CE applications decide which context menu to display. Stylus tap-and-hold
+remains a separate guest gesture, not a synthetic left click on right-button input.
+
 The controller right stick is fixed to the stylus. **Double-click R3** within
 200 ms to switch mode; keyboard **P** defaults to the same gesture and can be
 reassigned. Keyboard stylus directions and the Android aim pad use the current mode.

@@ -240,7 +240,10 @@ pub(super) fn layout(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<bool, KernelErr
                     })
                     .sum::<i32>()
             } else {
-                c.w
+                // The rebar itself resizes this child. Feeding that assigned
+                // width back as its preferred size prevents later bands from
+                // sharing the row. The band's copied minimum is authoritative.
+                b.info[9].min(4096) as i32
             }
         });
         let w = (b.info[11].min(4096) as i32)
@@ -252,7 +255,7 @@ pub(super) fn layout(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<bool, KernelErr
         let h =
             (b.info[10].min(4096) as i32).max(ctx.kernel.controls.get(b.info[8]).map_or(24, |c| {
                 if c.class == ControlClass::ComboBox {
-                    c.choice_closed_height()
+                    c.choice_window_height()
                 } else {
                     c.h.max(1)
                 }
@@ -265,6 +268,25 @@ pub(super) fn layout(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<bool, KernelErr
         b.rect = [x, y, x.saturating_add(w), y.saturating_add(h)];
         x = x.saturating_add(w);
         row = row.max(h);
+    }
+    // Each row assigns spare width to its last resizable band. Fixed trailing
+    // bands (for example adornments) keep their width and move to the row edge.
+    let mut rows = std::collections::BTreeMap::<i32, Vec<usize>>::new();
+    for (index, band) in planned.iter().enumerate() {
+        if band.info[2] & 8 == 0 {
+            rows.entry(band.rect[1]).or_default().push(index);
+        }
+    }
+    for indices in rows.values() {
+        let last = *indices.last().unwrap();
+        let spare = width.saturating_sub(planned[last].rect[2]).max(0);
+        if let Some(position) = indices.iter().rposition(|&i| planned[i].info[2] & 2 == 0) {
+            planned[indices[position]].rect[2] += spare;
+            for &i in &indices[position + 1..] {
+                planned[i].rect[0] += spare;
+                planned[i].rect[2] += spare;
+            }
+        }
     }
     let height = y.saturating_add(row);
     let native = planned
@@ -292,6 +314,7 @@ pub(super) fn layout(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<bool, KernelErr
     for b in planned {
         let h = b.info[8];
         let previous = window_client_size(ctx.kernel, h);
+        let reparented = ctx.kernel.controls.get(h).is_some_and(|c| c.parent != hwnd);
         if let Some(c) = ctx.kernel.controls.get_mut(h) {
             c.parent = hwnd;
             let header = b
@@ -303,6 +326,12 @@ pub(super) fn layout(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<bool, KernelErr
             c.w = b.rect[2].saturating_sub(c.x);
             c.h = b.rect[3] - b.rect[1];
             c.visible = b.info[2] & 8 == 0;
+        }
+        if reparented {
+            // Adopted controls may predate their new container. Raise them in
+            // its sibling order, so painting and hit testing agree after the
+            // parent transition instead of the rebar covering its own child.
+            ctx.kernel.controls.set_child_z_order(h, 0);
         }
         if ctx.kernel.window_parents.contains_key(&h) {
             ctx.kernel.window_parents.insert(h, hwnd);
@@ -707,7 +736,8 @@ fn adorn_bands(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let mut b = RebarBand::default();
     b.info[0] = 76;
     b.info[1] = 0x151;
-    b.info[2] = 0x100;
+    // The Close adornment is a fixed-width band, not the row's stretch target.
+    b.info[2] = 0x102; // RBBS_NOGRIPPER | RBBS_FIXEDSIZE
     b.info[8] = bar;
     b.info[11] = 24;
     ctx.kernel.controls.get_mut(h).unwrap().rebar.bands.push(b);

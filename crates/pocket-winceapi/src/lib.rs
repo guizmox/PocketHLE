@@ -99,6 +99,7 @@ mod security;
 mod serial;
 mod shell;
 mod shell_document;
+mod web_browser;
 mod shell_keyboard;
 mod vibration;
 mod wave_alias;
@@ -352,6 +353,7 @@ impl WinCeDispatcher {
         ole_automation::register(&mut d);
         ole_error::register(&mut d);
         shell_document::register(&mut d);
+        web_browser::register(&mut d);
         ole_variant::register(&mut d);
         ole_medium::register(&mut d);
         ole_guid::register(&mut d);

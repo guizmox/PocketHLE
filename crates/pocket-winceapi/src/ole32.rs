@@ -97,6 +97,9 @@ fn alloc_child(ctx: &mut CallCtx<'_>) -> Result<u32, KernelError> {
 }
 
 fn co_create_instance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if crate::web_browser::pending(ctx)? {
+        return crate::web_browser::resume(ctx);
+    }
     if crate::native_com::active(ctx)? {
         return crate::native_com::activate(ctx, true)?
             .ok_or_else(|| KernelError::Dispatch("native COM continuation lost".into()));
@@ -141,6 +144,9 @@ fn co_create_instance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         return crate::shell_document::create(ctx, &iid_bytes, out);
     }
     if let Some(outcome) = crate::msxml::try_co_create(ctx, &clsid_bytes, &iid_bytes, out)? {
+        return Ok(outcome);
+    }
+    if let Some(outcome) = crate::web_browser::try_create(ctx, &clsid_bytes, &iid_bytes, out)? {
         return Ok(outcome);
     }
     if clsid_bytes != CLSID_WMP || iid_bytes != IID_WMP_PLAYER {

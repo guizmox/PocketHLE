@@ -116,6 +116,8 @@ pub struct KernelSnapshot {
     // Scheduler and continuations.
     0x0601, 1 => schedule: ScheduleSnapshot;
     0x0602, 1 => timed_send: crate::timed_send::State = crate::timed_send::State::default();
+    0x0603, 1 => fibers: crate::fibers::State = crate::fibers::State::default();
+    0x0604, 1 => nonvolatile_vfp: HashMap<usize,[u64;8]> = HashMap::new();
     // Process and modules.
     0x0701, 1 => module_path: String;
     0x0702, 1 => process_launch_enabled: bool;
@@ -216,6 +218,7 @@ pub struct KernelSnapshot {
     0x0846, 1 => list_states: HashMap<u32, Vec<u32>> = HashMap::new();
     0x0844, 1 => control_panel: Option<crate::device_settings::ControlPanel> = None;
     0x0843, 1 => shell_layouts: crate::shell_menu::Layouts = crate::shell_menu::Layouts::default();
+    0x084c, 1 => list_selections: HashMap<u32, controls::ListSelection> = HashMap::new();
     0x0849, 1 => bar_extensions: controls::bars::Extensions = controls::bars::Extensions::default();
     // Devices and notifications.
     0x0901, 1 => serial: serial::SerialSnapshot;
@@ -315,6 +318,8 @@ impl KernelState {
         list_callbacks.validate(&self.controls, &self.gdi, |p, n| {
             self.heap.msize(p).is_some_and(|s| s >= n)
         })?;
+        let list_selections = self.controls.snapshot_list_selections();
+        self.controls.validate_list_selections(&list_selections)?;
         let list_states = self.controls.snapshot_list_states();
         self.controls.validate_list_states(&list_states)?;
         gdi::validate_resource_strings(
@@ -396,6 +401,8 @@ impl KernelState {
             internet,
             internet_notifications: self.internet.notifications.clone(),
             timed_send: self.timed_send.clone(),
+            fibers: self.fibers.clone(),
+            nonvolatile_vfp: self.guest_nonvolatile_vfp.clone(),
             native_com: self.com.native.clone(),
             com_errors: self.com.errors.clone(),
             com_streams: self.com.streams.clone(),
@@ -505,6 +512,7 @@ impl KernelState {
             status_bar: self.status_bar.clone(),
             controls: self.controls.snapshot_copy(),
             list_states,
+            list_selections,
             list_callbacks,
             system_sounds: self.system_sounds.clone(),
             window_aux: self.window_aux.snapshot(),
@@ -839,6 +847,7 @@ impl KernelSnapshot {
             interaction.validate()?;
         }
         self.controls.validate_list_states(&self.list_states)?;
+        self.controls.validate_list_selections(&self.list_selections)?;
         self.gdi
             .validate_list_callbacks(&self.list_callbacks, &self.controls, &self.heap)?;
         self.controls.validate_common(&self.common_controls)?;
@@ -912,6 +921,8 @@ impl KernelSnapshot {
         }
 
         self.timed_send.validate(&self.schedule)?;
+        self.fibers.validate(&self.heap,&self.schedule)?;
+        if self.nonvolatile_vfp.keys().any(|&thread| !self.schedule.contains_thread(thread)) { return Err("Invalid saved floating-point owner".into()); }
         self.com_errors.validate(
             &self.heap,
             |t| self.schedule.contains_thread(t),
@@ -1093,6 +1104,8 @@ impl KernelSnapshot {
         state.control_panel = self.control_panel;
         state.device_settings = self.device_settings;
         state.timed_send = self.timed_send;
+        state.fibers = self.fibers;
+        state.guest_nonvolatile_vfp = self.nonvolatile_vfp;
         state.crypto = self.crypto;
         state.msxml = self.msxml;
         state.sdl = self.sdl;
@@ -1265,6 +1278,9 @@ impl KernelSnapshot {
             .restore(&mut state.controls, &mut state.gdi);
         state.gdi.shell_menus.restore_layouts(self.shell_layouts);
         state.controls.restore_common(self.common_controls);
+        for (hwnd, selection) in self.list_selections {
+            state.controls.get_mut(hwnd).unwrap().list_selection = Some(selection);
+        }
         for (hwnd, states) in self.list_states {
             state.controls.get_mut(hwnd).unwrap().list_states = states;
         }

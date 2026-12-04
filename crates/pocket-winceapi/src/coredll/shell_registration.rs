@@ -1,5 +1,5 @@
 //! Native CE6 Explorer registers its desktop/taskbar with GWES during startup.
-//! They remain guest windows; the OS desktop sentinel remains their parent.
+//! They remain guest windows; registration does not rewrite their parent or style.
 use super::*;
 
 pub(super) fn register(d: &mut WinCeDispatcher) {
@@ -89,6 +89,17 @@ mod tests {
         k.window_rects.insert(0x202, (0, 220, 320, 20));
         k.window_styles.insert(0x202, (0x90000000, 0));
         k.window_parents.insert(0x202, FAKE_DESKTOP_HWND);
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "GetDesktopWindow",
+                &[]
+            ),
+            DispatchOutcome::ReturnedR0(FAKE_DESKTOP_HWND)
+        );
         assert!(!k.is_desktop_window(0x201));
         assert!(k.pocket_pc_taskbar_visible());
         assert_eq!(
@@ -113,7 +124,7 @@ mod tests {
                 "GetDesktopWindow",
                 &[]
             ),
-            DispatchOutcome::ReturnedR0(FAKE_DESKTOP_HWND)
+            DispatchOutcome::ReturnedR0(0x201)
         );
         assert_eq!(
             call(
@@ -147,5 +158,16 @@ mod tests {
         k.shell_registration.remove(0x201);
         k.window_classes.remove(&0x201);
         assert!(k.shell_registration.desktop.is_none());
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "GetDesktopWindow",
+                &[]
+            ),
+            DispatchOutcome::ReturnedR0(FAKE_DESKTOP_HWND)
+        );
     }
 }

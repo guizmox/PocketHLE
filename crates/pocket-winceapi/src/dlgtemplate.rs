@@ -635,7 +635,11 @@ mod extended_tests {
 pub fn encode(template: &DialogTemplate) -> Option<Vec<u8>> {
     fn string(out: &mut Vec<u8>, text: &str) {
         out.extend(
+            // CE STRINGTABLE entries may include a terminator. A template
+            // field has exactly one: a second one becomes the font size or
+            // the next field (CE6 Explorer's Taskbar property sheet).
             text.encode_utf16()
+                .take_while(|unit| *unit != 0)
                 .chain(Some(0))
                 .flat_map(u16::to_le_bytes),
         );
@@ -688,4 +692,44 @@ pub fn encode(template: &DialogTemplate) -> Option<Vec<u8>> {
         out.extend(0u16.to_le_bytes());
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::*;
+
+    #[test]
+    fn terminated_resource_titles_do_not_shift_font_or_control_fields() {
+        let source = DialogTemplate {
+            style: 0x90c80840,
+            ex_style: 0,
+            x: 0,
+            y: 0,
+            cx: 176,
+            cy: 156,
+            title: "Taskbar and Start Menu\0".into(),
+            font: Some((8, "Tahoma\0".into())),
+            font_weight: 400,
+            font_italic: false,
+            items: vec![DialogItem {
+                style: 0x50010000,
+                ex_style: 0,
+                x: 6,
+                y: 6,
+                cx: 52,
+                cy: 15,
+                id: 1,
+                class: ItemClass::Ordinal(class_ordinal::BUTTON),
+                title: "OK\0".into(),
+                title_resource: None,
+                creation_data: Vec::new(),
+            }],
+        };
+        let decoded = parse(&encode(&source).unwrap()).unwrap();
+        assert_eq!(decoded.title, "Taskbar and Start Menu");
+        assert_eq!(decoded.font, Some((8, "Tahoma".into())));
+        assert_eq!(decoded.items[0].title, "OK");
+        assert_eq!((decoded.cx, decoded.cy), (176, 156));
+        assert_eq!(decoded.items[0].id, 1);
+    }
 }

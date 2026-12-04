@@ -20,6 +20,7 @@
 
 pub mod bars;
 mod checks;
+mod list_scroll;
 pub mod common;
 mod cursor;
 pub mod doc_list;
@@ -458,6 +459,10 @@ pub struct ChildWindow {
     pub list_text_color: u32,
     pub image: u32,
     pub list_selected: Option<usize>,
+    #[serde(skip)]
+    pub list_selection: Option<ListSelection>,
+    #[serde(skip)]
+    list_state_changes: Vec<(usize, u32, u32)>,
     pub list_report_columns: Vec<ListColumn>,
     pub list_subitems: Vec<std::collections::BTreeMap<u32, String>>,
     pub font: u32,
@@ -561,6 +566,29 @@ impl Default for ToolbarState {
     }
 }
 impl ToolbarState {
+    /// TBSTYLE_GROUP joins adjacent buttons into an exclusive check group.
+    /// Hidden/disabled members remain members; a separator ends the group.
+    pub fn set_checked(&mut self, index: usize, checked: bool) {
+        let Some(button) = self.buttons.get(index) else {
+            return;
+        };
+        if checked && button[2] & 0x500 == 0x400 {
+            let member = |b: &[u32; 5]| b[2] & 0x500 == 0x400;
+            let mut first = index;
+            let mut end = index + 1;
+            while first > 0 && member(&self.buttons[first - 1]) {
+                first -= 1;
+            }
+            while end < self.buttons.len() && member(&self.buttons[end]) {
+                end += 1;
+            }
+            for button in &mut self.buttons[first..end] {
+                button[2] &= !1;
+            }
+        }
+        self.buttons[index][2] = (self.buttons[index][2] & !1) | u32::from(checked);
+    }
+
     pub fn valid_help(&self) -> bool {
         self.tooltips.len() <= 4096
             && self.tooltips.iter().all(|t| t.len() <= 4096)
@@ -614,27 +642,187 @@ const LIST_VIEW_ROW_HEIGHT: i32 = 14;
 
 impl ChildWindow {
     pub fn list_item_state(&self, index: usize) -> u32 {
-        (self.list_states.get(index).copied().unwrap_or(0) & !3)
-            | if self.list_selected == Some(index) {
-                3
-            } else {
-                0
+        if index >= self.list_items.len() {
+            return 0;
+        }
+        let flags = self.list_states.get(index).copied().unwrap_or(0);
+        let Some(selection) = &self.list_selection else {
+            return (flags & !3)
+                | if self.list_selected == Some(index) {
+                    3
+                } else {
+                    0
+                };
+        };
+        (flags & !3)
+            | u32::from(selection.focused == Some(index))
+            | (u32::from(selection.selected.contains(&index)) << 1)
+    }
+    fn current_list_selection(&self) -> ListSelection {
+        self.list_selection
+            .clone()
+            .unwrap_or_else(|| ListSelection {
+                selected: (0..self.list_items.len())
+                    .filter(|&i| self.list_item_state(i) & 2 != 0)
+                    .collect(),
+                focused: self.list_selected,
+                anchor: self.list_selected,
+            })
+    }
+    fn change_list_selection(&mut self, update: impl FnOnce(&mut ListSelection)) {
+        let mut next = self.current_list_selection();
+        update(&mut next);
+        for i in 0..self.list_items.len() {
+            let old = self.list_item_state(i);
+            let new = (old & !3)
+                | u32::from(next.focused == Some(i))
+                | (u32::from(next.selected.contains(&i)) << 1);
+            if old != new {
+                self.list_state_changes.push((i, old, new));
             }
+        }
+        self.list_selected = next.focused;
+        self.list_selection = Some(next);
     }
     pub fn set_list_item_state(&mut self, index: usize, state: u32, mask: u32) -> bool {
         if index >= self.list_items.len() {
             return false;
         }
+        let single = self.style & 4 != 0;
+        self.change_list_selection(|s| {
+            if mask & 2 != 0 {
+                if state & 2 != 0 {
+                    if single {
+                        s.selected.clear();
+                    }
+                    s.selected.insert(index);
+                } else {
+                    s.selected.remove(&index);
+                }
+            }
+            if mask & 1 != 0 {
+                if state & 1 != 0 {
+                    s.focused = Some(index);
+                } else if s.focused == Some(index) {
+                    s.focused = None;
+                }
+            }
+        });
         self.list_states.resize(self.list_items.len(), 0);
+        let mask = mask & !3;
         self.list_states[index] = (self.list_states[index] & !mask) | (state & mask);
-        if mask & 2 != 0 {
-            if state & 2 != 0 {
-                self.list_selected = Some(index);
-            } else if self.list_selected == Some(index) {
-                self.list_selected = None;
+        true
+    }
+    pub fn set_all_list_item_states(&mut self, state: u32, mask: u32) {
+        let count = self.list_items.len();
+        let single = self.style & 4 != 0;
+        self.change_list_selection(|s| {
+            if mask & 2 != 0 {
+                s.selected = if state & 2 == 0 {
+                    Default::default()
+                } else {
+                    (0..if single { count.min(1) } else { count }).collect()
+                };
+            }
+            // There can never be more than one focused item.
+            if mask & 1 != 0 {
+                s.focused = (state & 1 != 0 && count != 0).then_some(0);
+            }
+        });
+        self.list_states.resize(count, 0);
+        for flags in &mut self.list_states {
+            *flags = (*flags & !(mask & !3)) | (state & mask & !3);
+        }
+    }
+    fn select_list_item(&mut self, index: usize, shift: bool, control: bool) {
+        let single = self.style & 4 != 0;
+        self.change_list_selection(|s| {
+            if single || !shift && !control {
+                s.selected.clear();
+            }
+            if shift && !single {
+                let anchor = s.anchor.or(s.focused).unwrap_or(index);
+                if !control {
+                    s.selected.clear();
+                }
+                s.selected.extend(anchor.min(index)..=anchor.max(index));
+            } else if control && !single {
+                if !s.selected.remove(&index) {
+                    s.selected.insert(index);
+                }
+                s.anchor = Some(index);
+            } else {
+                s.selected.insert(index);
+                s.anchor = Some(index);
+            }
+            s.focused = Some(index);
+        });
+    }
+    pub fn list_selection_mark(&self) -> Option<usize> {
+        self.list_selection
+            .as_ref()
+            .map_or(self.list_selected, |s| s.anchor)
+    }
+    pub fn set_list_selection_mark(&mut self, mark: Option<usize>) -> Option<usize> {
+        let old = self.list_selection_mark();
+        let mark = mark.filter(|&i| i < self.list_items.len());
+        self.change_list_selection(|s| s.anchor = mark);
+        old
+    }
+    pub fn clear_list_selection(&mut self) {
+        self.list_selected = None;
+        self.list_selection = None;
+        self.list_state_changes.clear();
+    }
+    pub fn list_inserted(&mut self, index: usize) {
+        if let Some(s) = &mut self.list_selection {
+            s.selected = s
+                .selected
+                .iter()
+                .map(|&i| if i >= index { i + 1 } else { i })
+                .collect();
+            for i in [&mut s.focused, &mut s.anchor] {
+                if let Some(v) = i {
+                    if *v >= index {
+                        *v += 1;
+                    }
+                }
+            }
+            self.list_selected = s.focused;
+        } else if let Some(i) = &mut self.list_selected {
+            if *i >= index {
+                *i += 1;
             }
         }
-        true
+    }
+    pub fn list_deleted(&mut self, index: usize) {
+        if let Some(s) = &mut self.list_selection {
+            s.selected = s
+                .selected
+                .iter()
+                .filter(|&&i| i != index)
+                .map(|&i| if i > index { i - 1 } else { i })
+                .collect();
+            for i in [&mut s.focused, &mut s.anchor] {
+                *i = i.and_then(|v| {
+                    if v == index {
+                        None
+                    } else {
+                        Some(if v > index { v - 1 } else { v })
+                    }
+                });
+            }
+            self.list_selected = s.focused;
+        } else {
+            self.list_selected = self.list_selected.and_then(|i| {
+                if i == index {
+                    None
+                } else {
+                    Some(if i > index { i - 1 } else { i })
+                }
+            });
+        }
+        self.list_state_changes.clear();
     }
     pub fn has_combo_edit(&self) -> bool {
         self.class == ControlClass::ComboBox && matches!(self.style & 3, 1 | 2)
@@ -834,7 +1022,7 @@ impl ChildWindow {
             })
     }
     pub fn list_item_at_point(&self, x: i32, y: i32) -> Option<usize> {
-        if x < 0 || x >= self.w || y < 0 || y >= self.h {
+        if x < 0 || x >= self.w - self.list_scrollbar_width() || y < 0 || y >= self.h {
             return None;
         }
         if !self.list_icon_view() {
@@ -932,7 +1120,7 @@ impl ChildWindow {
                     line.push_str(word);
                 }
             }
-            let selected = self.list_selected == Some(index);
+            let selected = self.list_item_state(index) & 2 != 0;
             for (row, line) in lines.iter().enumerate() {
                 let text_width =
                     crate::text::layout(face, &line.encode_utf16().collect::<Vec<_>>())
@@ -984,10 +1172,19 @@ impl ChildWindow {
             let mut item = self.clone();
             item.list_items = self.list_items.get(index).cloned().into_iter().collect();
             item.list_images = self.list_images.get(index).copied().into_iter().collect();
-            item.list_states = self.list_states.get(index).copied().into_iter().collect();
+            item.list_states = vec![self.list_item_state(index)];
+            item.list_selection = Some(ListSelection {
+                selected: if self.list_item_state(index) & 2 != 0 {
+                    [0].into_iter().collect()
+                } else {
+                    Default::default()
+                },
+                focused: (self.list_item_state(index) & 1 != 0).then_some(0),
+                anchor: None,
+            });
             item.list_subitems = self.list_subitems.get(index).cloned().into_iter().collect();
             item.style |= 0x4000; // The header belongs to the full control paint.
-            item.list_selected = (self.list_selected == Some(index)).then_some(0);
+            item.list_selected = (self.list_item_state(index) & 1 != 0).then_some(0);
             let y = i64::from(self.list_item_position(index).1) - i64::from(self.list_scroll_y);
             item.y = self
                 .y
@@ -1045,7 +1242,7 @@ impl ChildWindow {
             let y = y as i32;
             let top = y.max(body_top);
             let bottom = y.saturating_add(row_height).min(bottom_edge);
-            let selected = self.list_selected == Some(index);
+            let selected = self.list_item_state(index) & 2 != 0;
             if selected {
                 surf.fill_rect(self.x, top, self.w, bottom - top, 0x001f);
             }
@@ -1225,6 +1422,17 @@ impl ChildWindow {
     /// marks the button `VK_RETURN` would activate.
     fn is_default(&self) -> bool {
         self.button_type() == Some(BS_DEFPUSHBUTTON)
+    }
+
+    /// Window geometry excludes a dropdown's reserved list, including the
+    /// implicit (zero) type accepted by CE controls. Explicit CBS_SIMPLE keeps
+    /// its permanently visible list.
+    pub fn choice_window_height(&self) -> i32 {
+        if self.style & 3 == 1 {
+            self.h
+        } else {
+            self.choice_closed_height()
+        }
     }
 
     pub fn choice_closed_height(&self) -> i32 {
@@ -1586,42 +1794,7 @@ impl ChildWindow {
             }
         }
         if !combo || self.choice_open {
-            let (top, bottom) = if combo {
-                let y = self.y + self.choice_popup_y;
-                surf.fill_rect(self.x, y, self.w, self.choice_popup_h, Self::WINDOW);
-                stroke(surf, self.x, y, self.w, self.choice_popup_h, Self::SHADOW);
-                (y + 1, y + self.choice_popup_h - 1)
-            } else {
-                (self.y + 1, self.y + height - 1)
-            };
-            for (i, (text, _)) in self
-                .list_items
-                .iter()
-                .enumerate()
-                .skip(self.list_scroll_y.max(0) as usize)
-            {
-                let y = top + (i as i32 - self.list_scroll_y.max(0)) * self.choice_row_height;
-                if y + self.choice_row_height > bottom {
-                    break;
-                }
-                let selected = self.list_selected == Some(i);
-                if selected {
-                    surf.fill_rect(self.x + 1, y, self.w - 2, self.choice_row_height, 0x001f);
-                }
-                let line = crate::text::layout(face, &text.encode_utf16().collect::<Vec<_>>());
-                line.draw(
-                    surf,
-                    self.x + 3,
-                    y + (self.choice_row_height - line.height).max(0) / 2,
-                    if selected { Self::WINDOW } else { Self::TEXT },
-                    [
-                        self.x + 2,
-                        y,
-                        self.x + self.w - 2,
-                        (y + self.choice_row_height).min(bottom),
-                    ],
-                );
-            }
+            self.render_choice_items(surf, face);
         }
         if focused {
             stroke(
@@ -1631,6 +1804,49 @@ impl ChildWindow {
                 self.w - 2,
                 height - 2,
                 Self::TEXT,
+            );
+        }
+    }
+
+    /// One renderer for list-box rows and dropdown overlays. Popup rows are
+    /// drawn separately from the closed header so native header painting stays
+    /// intact when the list escapes its parent's client clipping.
+    fn render_choice_items(&self, surf: &mut Surface<'_>, face: Option<&crate::gdi::Font>) {
+        let combo = self.class == ControlClass::ComboBox;
+        let (top, bottom) = if combo {
+            let y = self.y + self.choice_popup_y;
+            surf.fill_rect(self.x, y, self.w, self.choice_popup_h, Self::WINDOW);
+            stroke(surf, self.x, y, self.w, self.choice_popup_h, Self::SHADOW);
+            (y + 1, y + self.choice_popup_h - 1)
+        } else {
+            (self.y + 1, self.y + self.h - 1)
+        };
+        for (i, (text, _)) in self
+            .list_items
+            .iter()
+            .enumerate()
+            .skip(self.list_scroll_y.max(0) as usize)
+        {
+            let y = top + (i as i32 - self.list_scroll_y.max(0)) * self.choice_row_height;
+            if y + self.choice_row_height > bottom {
+                break;
+            }
+            let selected = self.list_selected == Some(i);
+            if selected {
+                surf.fill_rect(self.x + 1, y, self.w - 2, self.choice_row_height, 0x001f);
+            }
+            let line = crate::text::layout(face, &text.encode_utf16().collect::<Vec<_>>());
+            line.draw(
+                surf,
+                self.x + 3,
+                y + (self.choice_row_height - line.height).max(0) / 2,
+                if selected { Self::WINDOW } else { Self::TEXT },
+                [
+                    self.x + 2,
+                    y,
+                    self.x + self.w - 2,
+                    (y + self.choice_row_height).min(bottom),
+                ],
             );
         }
     }
@@ -1746,6 +1962,7 @@ impl ChildWindow {
                 self.render_choice(surf, focused, face.as_ref())
             }
         }
+        self.render_list_scrollbar(surf);
         if self.image != 0 {
             if let Some(gdi) = gdi {
                 let bitmap_image = gdi
@@ -1880,23 +2097,31 @@ impl ChildWindow {
     fn render_check(&self, surf: &mut Surface<'_>, focused: bool, face: Option<&crate::gdi::Font>) {
         let box_y = self.y + ((self.h - Self::CHECK_BOX) / 2).max(0);
         let side = Self::CHECK_BOX.min(self.h);
-        surf.fill_rect(self.x, box_y, side, side, Self::WINDOW);
-        draw_edge(surf, self.x, box_y, side, side, Self::SHADOW, Self::LIGHT);
-        if self.checked {
-            // A filled core rather than a literal tick: at 12 px with a
-            // 6x8 font there is no room for a convincing check glyph.
-            surf.fill_rect(
-                self.x + 3,
-                box_y + 3,
-                side - 6,
-                side - 6,
-                if self.indeterminate {
-                    Self::SHADOW
-                } else {
-                    Self::TEXT
-                },
-            );
-        }
+        // Use the shared DrawFrameControl glyphs: radio styles are round,
+        // check styles remain square, with the same state and input owners.
+        let code = if matches!(
+            self.button_type(),
+            Some(BS_RADIOBUTTON | BS_AUTORADIOBUTTON)
+        ) {
+            4
+        } else if self.indeterminate {
+            8
+        } else {
+            0
+        };
+        let state =
+            code | if self.checked || self.indeterminate {
+                0x400
+            } else {
+                0
+            } | if self.pressed { 0x200 } else { 0 }
+                | if self.enabled { 0 } else { 0x100 };
+        crate::gdi_frame::draw_frame_control(
+            surf,
+            [self.x, box_y, self.x + side, box_y + side],
+            4,
+            state,
+        );
         let tx = self.x + side + 4;
         let ty = self.y + ((self.h - crate::text::layout(face, &[]).height) / 2).max(0);
         self.draw_caption(surf, tx, ty, self.x + self.w, face);
@@ -2152,6 +2377,26 @@ pub struct FileDialog {
     pub overwrite: Option<String>,
 }
 
+/// Independent list-view selection, keyboard focus and range anchor. Kept in
+/// an optional snapshot record so historical control payloads remain readable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct ListSelection {
+    pub selected: std::collections::BTreeSet<usize>,
+    pub focused: Option<usize>,
+    pub anchor: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct ListMarquee {
+    hwnd: u32,
+    start: (i32, i32),
+    end: (i32, i32),
+    baseline: std::collections::BTreeSet<usize>,
+    additive: bool,
+    toggle: bool,
+    started: bool,
+}
+
 /// Every built-in control the guest has created, plus the focus.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Controls {
@@ -2161,6 +2406,12 @@ pub struct Controls {
     /// Host gesture history is intentionally not restored with a snapshot.
     #[serde(skip)]
     last_list_click: Option<(u32, usize, i32, i32, std::time::Instant)>,
+    #[serde(skip)]
+    list_marquee: Option<ListMarquee>,
+    #[serde(skip)]
+    list_scroll_drag: Option<list_scroll::ScrollDrag>,
+    #[serde(skip)]
+    list_modifiers: (bool, bool),
     #[serde(skip)]
     pub doc_lists: std::collections::HashMap<u32, doc_list::DocList>,
     /// Latest consumed stylus position in screen coordinates.
@@ -2213,6 +2464,9 @@ impl Default for Controls {
         Self {
             double_click_time_ms: default_double_click_time(),
             last_list_click: None,
+            list_marquee: None,
+            list_scroll_drag: None,
+            list_modifiers: (false, false),
             doc_lists: Default::default(),
             cursor_position: (0, 0),
             cursor_handle: 0,
@@ -2243,16 +2497,34 @@ impl Controls {
     pub(crate) fn snapshot_copy(&self) -> Self {
         let mut saved = self.clone();
         saved.last_list_click = None;
+        saved.list_scroll_drag = None;
+        if saved.list_marquee.is_some() {
+            saved.capture = 0;
+        }
+        saved.list_marquee = None;
+        for c in &mut saved.children {
+            c.list_state_changes.clear();
+        }
         saved
     }
 
     pub(crate) fn visual_stamp(&self, h: &mut impl std::hash::Hasher) -> Result<(), String> {
         pocket_snapshot::write_value(crate::window_compositor::HashWriter(h), self)
             .map_err(|e| e.to_string())?;
+        if let Some(m) = &self.list_marquee {
+            std::hash::Hash::hash(&(m.hwnd, m.start, m.end, m.started), h);
+        }
         for c in &self.children {
             pocket_snapshot::write_value(
                 crate::window_compositor::HashWriter(h),
-                &(&c.updown, &c.tree, &c.header, &c.status_bar, &c.rebar),
+                &(
+                    &c.updown,
+                    &c.tree,
+                    &c.header,
+                    &c.status_bar,
+                    &c.rebar,
+                    &c.list_selection,
+                ),
             )
             .map_err(|e| e.to_string())?;
         }
@@ -2328,6 +2600,8 @@ impl Controls {
             list_text_color: 0,
             image: 0,
             list_selected: None,
+            list_selection: None,
+            list_state_changes: Vec::new(),
             list_report_columns: Vec::new(),
             list_subitems: Vec::new(),
             font: crate::gdi::STOCK_SYSTEM_FONT,
@@ -2443,6 +2717,60 @@ impl Controls {
         }
     }
 
+    /// Dropdown lists are popup surfaces, not part of their header's HWND rect.
+    pub fn choice_popup_rects(&self) -> impl Iterator<Item = (u32, (i32, i32, i32, i32))> + '_ {
+        self.children.iter().filter_map(|child| {
+            if child.class != ControlClass::ComboBox
+                || !child.choice_open
+                || child.w <= 0
+                || child.choice_popup_h <= 0
+                || !self.is_showing(child)
+            {
+                return None;
+            }
+            let (ox, oy) = self.parent_origin(child.parent);
+            Some((
+                child.hwnd,
+                (
+                    child.x.saturating_add(ox),
+                    child
+                        .y
+                        .saturating_add(oy)
+                        .saturating_add(child.choice_popup_y),
+                    child.w,
+                    child.choice_popup_h,
+                ),
+            ))
+        })
+    }
+
+    pub(crate) fn render_choice_popups(&self, surf: &mut Surface<'_>, gdi: &crate::gdi::GdiState) {
+        for (hwnd, _) in self.choice_popup_rects() {
+            let child = self.get(hwnd).unwrap();
+            let (ox, oy) = self.parent_origin(child.parent);
+            let mut moved = child.clone();
+            moved.x = moved.x.saturating_add(ox);
+            moved.y = moved.y.saturating_add(oy);
+            let face = crate::text::selected(gdi, child.font);
+            moved.render_choice_items(surf, face.as_ref());
+        }
+    }
+
+    /// Clicking another control or the client dismisses the old dropdown.
+    /// Keep a click inside its header/list for normal toggle/selection handling.
+    pub fn dismiss_choice_popups_at(&mut self, x: i32, y: i32) -> bool {
+        let hit = self.hit_test(x, y);
+        let mut changed = false;
+        for child in &mut self.children {
+            if child.class == ControlClass::ComboBox && child.choice_open && hit != Some(child.hwnd)
+            {
+                child.choice_open = false;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Panel handles in compositing order, bottom to top.
     pub fn panel_handles(&self) -> impl Iterator<Item = u32> + '_ {
         self.panels.iter().map(|panel| panel.hwnd)
@@ -2487,7 +2815,20 @@ impl Controls {
     pub fn screen_rect(&self, hwnd: u32) -> Option<(i32, i32, i32, i32)> {
         let child = self.get(hwnd)?;
         let (ox, oy) = self.parent_origin(child.parent);
-        Some((child.x + ox, child.y + oy, child.w, child.h))
+        // A dropdown's requested height reserves room for its popup. The
+        // closed control has only the header's height, even while the separate
+        // list is open. Native rebars use this rectangle to measure their band.
+        let height = if child.class == ControlClass::ComboBox {
+            child.choice_window_height()
+        } else {
+            child.h
+        };
+        Some((
+            child.x.saturating_add(ox),
+            child.y.saturating_add(oy),
+            child.w,
+            height,
+        ))
     }
 
     pub fn get(&self, hwnd: u32) -> Option<&ChildWindow> {
@@ -2498,6 +2839,122 @@ impl Controls {
         self.children.iter_mut().find(|c| c.hwnd == hwnd)
     }
 
+    pub fn has_list_marquee(&self) -> bool {
+        self.list_marquee.as_ref().is_some_and(|m| m.started)
+    }
+    pub(crate) fn list_marquee_stamp(&self) -> Option<(u32, (i32, i32), (i32, i32), bool)> {
+        self.list_marquee
+            .as_ref()
+            .map(|m| (m.hwnd, m.start, m.end, m.started))
+    }
+    pub(crate) fn render_list_marquee(
+        &self,
+        surf: &mut Surface<'_>,
+        hwnd: u32,
+        origin: (i32, i32),
+    ) {
+        let Some(child) = self.get(hwnd).filter(|c| self.is_showing(c)) else {
+            return;
+        };
+        if let Some(m) = self
+            .list_marquee
+            .as_ref()
+            .filter(|m| m.hwnd == hwnd && m.started)
+        {
+            let r = [
+                m.start.0.min(m.end.0),
+                m.start.1.min(m.end.1) - child.list_scroll_y,
+                m.start.0.max(m.end.0),
+                m.start.1.max(m.end.1) - child.list_scroll_y,
+            ];
+            let (sw, sh) = surf.dimensions();
+            let clip = [
+                origin.0.saturating_neg().max(0),
+                origin.1.saturating_neg().max(child.list_header_height()),
+                (sw as i32).saturating_sub(origin.0).min(child.w),
+                (sh as i32).saturating_sub(origin.1).min(child.h),
+            ];
+            let mut dot = |xx: i32, yy: i32| {
+                if xx >= clip[0]
+                    && xx < clip[2]
+                    && yy >= clip[1]
+                    && yy < clip[3]
+                    && (xx ^ yy) & 1 == 0
+                {
+                    let (sx, sy) = (origin.0 + xx, origin.1 + yy);
+                    let (sw, sh) = surf.dimensions();
+                    if sx >= 0 && sy >= 0 && sx < sw as i32 && sy < sh as i32 {
+                        let offset = (sy as usize * sw as usize + sx as usize) * 2;
+                        let pixel = u16::from_le_bytes(
+                            surf.pixels()[offset..offset + 2].try_into().unwrap(),
+                        );
+                        surf.put_pixel(sx, sy, pixel ^ 0xffff);
+                    }
+                }
+            };
+            for xx in r[0].max(clip[0])..r[2].min(clip[2]) {
+                dot(xx, r[1]);
+                if r[3] - 1 != r[1] {
+                    dot(xx, r[3] - 1);
+                }
+            }
+            for yy in r[1].saturating_add(1).max(clip[1])..r[3].saturating_sub(1).min(clip[3]) {
+                dot(r[0], yy);
+                if r[2] - 1 != r[0] {
+                    dot(r[2] - 1, yy);
+                }
+            }
+        }
+    }
+    pub(crate) fn render_list_marquee_on_screen(&self, surf: &mut Surface<'_>) {
+        if let Some(m) = &self.list_marquee {
+            if let Some((x, y, _, _)) = self.screen_rect(m.hwnd) {
+                self.render_list_marquee(surf, m.hwnd, (x, y));
+            }
+        }
+    }
+    pub fn set_list_modifiers(&mut self, shift: bool, control: bool) {
+        self.list_modifiers = (shift, control);
+    }
+    pub fn take_list_state_changes(&mut self) -> Vec<(u32, usize, u32, u32)> {
+        self.children
+            .iter_mut()
+            .flat_map(|c| {
+                let hwnd = c.hwnd;
+                std::mem::take(&mut c.list_state_changes)
+                    .into_iter()
+                    .map(move |(i, old, new)| (hwnd, i, old, new))
+            })
+            .collect()
+    }
+    pub(crate) fn snapshot_list_selections(&self) -> std::collections::HashMap<u32, ListSelection> {
+        self.children
+            .iter()
+            .filter_map(|c| c.list_selection.clone().map(|s| (c.hwnd, s)))
+            .collect()
+    }
+    pub(crate) fn validate_list_selections(
+        &self,
+        rows: &std::collections::HashMap<u32, ListSelection>,
+    ) -> Result<(), String> {
+        if rows.len() > 4096
+            || rows.values().map(|s| s.selected.len()).sum::<usize>() > 0x100000
+            || rows.iter().any(|(hwnd, s)| {
+                self.get(*hwnd).is_none_or(|c| {
+                    c.class != ControlClass::ListView
+                        || s.selected.iter().any(|&i| i >= c.list_items.len())
+                        || [s.focused, s.anchor]
+                            .into_iter()
+                            .flatten()
+                            .any(|i| i >= c.list_items.len())
+                        || c.style & 4 != 0 && s.selected.len() > 1
+                })
+            })
+        {
+            return Err("Invalid saved list-view selection".into());
+        }
+        Ok(())
+    }
     pub(crate) fn snapshot_list_states(&self) -> std::collections::HashMap<u32, Vec<u32>> {
         self.children
             .iter()
@@ -2571,6 +3028,12 @@ impl Controls {
         }
     }
     /// Native modal pumps retain the original recipient through pointer-up.
+    pub fn captured_list_view(&self) -> Option<u32> {
+        self.get(self.capture)
+            .filter(|c| c.class == ControlClass::ListView && c.enabled && self.is_showing(c))
+            .map(|c| c.hwnd)
+    }
+
     pub fn captured_control_parent(&self) -> Option<u32> {
         self.get(self.capture).map(|c| c.parent)
     }
@@ -2630,6 +3093,7 @@ impl Controls {
 
     /// Drop a control and anything that referred to it.
     pub fn destroy(&mut self, hwnd: u32) {
+        if self.list_scroll_drag.is_some_and(|drag| drag.hwnd == hwnd) { self.list_scroll_drag = None; }
         if self
             .last_list_click
             .is_some_and(|(owner, _, _, _, _)| owner == hwnd)
@@ -2644,6 +3108,9 @@ impl Controls {
             }
         }
 
+        if self.list_marquee.as_ref().is_some_and(|m| m.hwnd == hwnd) {
+            self.list_marquee = None;
+        }
         self.doc_lists.remove(&hwnd);
         self.recognized_holds
             .retain(|(_, owner, _, _)| *owner != hwnd);
@@ -2681,6 +3148,8 @@ impl Controls {
     pub fn set_inherited_hidden(&mut self, hidden: std::collections::HashSet<u32>) {
         self.inherited_hidden = hidden;
         if self.inherited_hidden.contains(&self.capture) {
+            self.list_marquee = None;
+            self.list_scroll_drag = None;
             if let Some(child) = self.get_mut(self.capture) {
                 child.pressed = false;
                 child.header.pressed = None;
@@ -2692,8 +3161,19 @@ impl Controls {
     /// Cancel transient control input without changing its persistent value.
     pub fn cancel_capture(&mut self) {
         self.cancel_input(self.capture);
+        // A foreground/snapshot input reset also dismisses popup windows,
+        // including combos which did not leave a button press captured.
+        for child in &mut self.children {
+            if child.class == ControlClass::ComboBox {
+                child.choice_open = false;
+            }
+        }
     }
     pub fn cancel_input(&mut self, hwnd: u32) {
+        if self.list_scroll_drag.is_some_and(|drag| drag.hwnd == hwnd) { self.list_scroll_drag = None; }
+        if self.list_marquee.as_ref().is_some_and(|m| m.hwnd == hwnd) {
+            self.list_marquee = None;
+        }
         if self.capture == hwnd {
             self.capture = 0;
         }
@@ -2814,12 +3294,37 @@ impl Controls {
     ) -> Option<ControlAction> {
         self.pointer_down_impl(x, y, Some(gdi))
     }
+    /// Select a list-view row with the secondary button without arming a
+    /// primary click or changing a primary drag's existing capture.
+    pub fn list_view_right_down(&mut self, x: i32, y: i32, _gdi: &crate::gdi::GdiState) {
+        if !self.hit_test(x, y).is_some_and(|h| {
+            self.get(h)
+                .is_some_and(|c| c.class == ControlClass::ListView && c.enabled)
+        }) {
+            return;
+        }
+        let hwnd = self.hit_test(x, y).unwrap();
+        let (ox, oy) = self.parent_origin(self.get(hwnd).unwrap().parent);
+        let child = self.get_mut(hwnd).unwrap();
+        if let Some(i) = child.list_item_at_point(x - ox - child.x, y - oy - child.y) {
+            if child.list_item_state(i) & 2 == 0 {
+                child.select_list_item(i, false, false);
+            } else {
+                child.change_list_selection(|s| s.focused = Some(i));
+            }
+        }
+        self.focus = hwnd;
+        self.last_list_click = None;
+    }
     fn pointer_down_impl(
         &mut self,
         x: i32,
         y: i32,
         gdi: Option<&crate::gdi::GdiState>,
     ) -> Option<ControlAction> {
+        self.list_marquee = None;
+        let (shift, control) = self.list_modifiers;
+        self.dismiss_choice_popups_at(x, y);
         let hit = self.hit_test(x, y);
         let same_item = self.last_list_click.is_some_and(|(owner, index, _, _, _)| {
             hit == Some(owner)
@@ -2840,6 +3345,7 @@ impl Controls {
             self.get(hwnd)
                 .and_then(|c| crate::text::selected(g, c.font))
         });
+        if self.list_scroll_down(hwnd, x, y) { return Some(ControlAction::Consumed); }
         let child = self.get_mut(hwnd)?;
         if child.class == ControlClass::Edit {
             if child.enabled {
@@ -2923,7 +3429,7 @@ impl Controls {
                     parent: child.parent,
                     id: child.id,
                     hwnd,
-                    code: 1,
+                    code: if combo { 9 } else { 1 }, // CBN_SELENDOK / LBN_SELCHANGE
                     index: index as i32,
                 });
             }
@@ -2968,11 +3474,34 @@ impl Controls {
             if let Some(index) =
                 child.list_item_at_point(x - origin.0 - child.x, y - origin.1 - child.y)
             {
-                child.list_selected = Some(index);
+                child.select_list_item(index, shift, control);
                 self.capture = hwnd;
                 self.focus = hwnd;
                 return Some(ControlAction::Consumed);
             }
+            let start = (
+                x - origin.0 - child.x,
+                y - origin.1 - child.y + child.list_scroll_y,
+            );
+            let baseline = child.current_list_selection().selected;
+            let multi = child.style & 4 == 0;
+            if !control && !shift {
+                child.change_list_selection(|s| s.selected.clear());
+            }
+            self.capture = hwnd;
+            self.focus = hwnd;
+            if multi {
+                self.list_marquee = Some(ListMarquee {
+                    hwnd,
+                    start,
+                    end: start,
+                    baseline,
+                    additive: control || shift,
+                    toggle: control,
+                    started: false,
+                });
+            }
+            return Some(ControlAction::Consumed);
         }
         if child.class == ControlClass::Static {
             // STATIC is transparent to stylus input unless SS_NOTIFY is set.
@@ -2995,6 +3524,62 @@ impl Controls {
         Some(ControlAction::Consumed)
     }
 
+    fn move_list_marquee(&mut self, x: i32, y: i32) -> Option<ControlAction> {
+        let hwnd = self.capture;
+        if self.list_marquee.as_ref().is_some_and(|m| m.hwnd == hwnd) {
+            let mut m = self.list_marquee.take().unwrap();
+            let child = self.get(hwnd)?;
+            if !child.enabled || !self.is_showing(child) {
+                self.capture = 0;
+                return Some(ControlAction::Consumed);
+            }
+            let (ox, oy) = self.parent_origin(child.parent);
+            let local = (
+                (x - ox - child.x).clamp(0, child.w.max(0)),
+                (y - oy - child.y).clamp(
+                    child.list_header_height(),
+                    child.h.max(child.list_header_height()),
+                ) + child.list_scroll_y,
+            );
+            m.end = local;
+            m.started |= local.0.abs_diff(m.start.0) >= 4 || local.1.abs_diff(m.start.1) >= 4;
+            if m.started {
+                let r = [
+                    m.start.0.min(local.0),
+                    m.start.1.min(local.1),
+                    m.start.0.max(local.0),
+                    m.start.1.max(local.1),
+                ];
+                let hits: std::collections::BTreeSet<_> = (0..child.list_items.len())
+                    .filter(|&i| {
+                        let (a, b) = child.list_item_position(i);
+                        let (w, h) = if child.list_icon_view() {
+                            child.list_spacing
+                        } else {
+                            (child.w, child.list_row_height())
+                        };
+                        a < r[2]
+                            && a.saturating_add(w) > r[0]
+                            && b < r[3]
+                            && b.saturating_add(h) > r[1]
+                    })
+                    .collect();
+                self.get_mut(hwnd)?.change_list_selection(|s| {
+                    s.selected = if m.toggle {
+                        m.baseline.symmetric_difference(&hits).copied().collect()
+                    } else if m.additive {
+                        m.baseline.union(&hits).copied().collect()
+                    } else {
+                        hits
+                    };
+                });
+            }
+            self.list_marquee = Some(m);
+            return Some(ControlAction::Consumed);
+        }
+        None
+    }
+
     pub fn pointer_move_with_fonts(
         &mut self,
         x: i32,
@@ -3002,6 +3587,10 @@ impl Controls {
         gdi: &crate::gdi::GdiState,
     ) -> Option<ControlAction> {
         let hwnd = self.capture;
+        if self.list_scroll_drag.is_some() { return self.move_list_scroll(y); }
+        if self.list_marquee.as_ref().is_some_and(|m| m.hwnd == hwnd) {
+            return self.move_list_marquee(x, y);
+        }
         let child = self
             .get(hwnd)
             .filter(|c| c.class == ControlClass::Edit && c.enabled)?;
@@ -3021,6 +3610,20 @@ impl Controls {
     /// lands back inside the rectangle the press started in.
     pub fn pointer_up(&mut self, x: i32, y: i32) -> Option<ControlAction> {
         let hwnd = self.capture;
+        if self.list_scroll_drag.is_some() {
+            self.move_list_scroll(y);
+            self.list_scroll_drag = None;
+            self.capture = 0;
+            return Some(ControlAction::Consumed);
+        }
+        if self.list_marquee.as_ref().is_some_and(|m| m.hwnd == hwnd) {
+            // Account for a release with no preceding host move event.
+            self.move_list_marquee(x, y);
+            self.list_marquee = None;
+            self.capture = 0;
+            self.last_list_click = None;
+            return Some(ControlAction::Consumed);
+        }
         if self
             .get(hwnd)
             .is_some_and(|c| c.class == ControlClass::Edit)
@@ -3124,10 +3727,13 @@ impl Controls {
                     b[2] &= !2;
                 }
                 if child.toolbar_item_at(x - ox - child.x, y - oy - child.y) == Some(i) {
-                    let b = &mut child.toolbar.buttons[i];
-                    if b[2] & 0x200 != 0 {
-                        b[2] ^= 1;
+                    let state = child.toolbar.buttons[i][2];
+                    if state & 0x200 != 0 {
+                        child
+                            .toolbar
+                            .set_checked(i, state & 0x400 != 0 || state & 1 == 0);
                     }
+                    let b = &child.toolbar.buttons[i];
                     return Some(ControlAction::Clicked {
                         parent: child.parent,
                         id: b[1],
@@ -3140,14 +3746,14 @@ impl Controls {
         if !child.contains(x - ox, y - oy) {
             return Some(ControlAction::Consumed);
         }
-        if child.is_auto_check() {
-            child.advance_check();
-        }
-        Some(ControlAction::Clicked {
+        let hwnd = child.hwnd;
+        let action = ControlAction::Clicked {
             parent: child.parent,
             id: child.id,
-            hwnd: child.hwnd,
-        })
+            hwnd,
+        };
+        self.activate_auto_check(hwnd);
+        Some(action)
     }
 
     /// [`Self::pointer_down`] restricted to the children of `parent`.
@@ -3343,6 +3949,15 @@ impl Controls {
         const VK_SPACE: u16 = 0x20;
 
         self.last_list_click = None;
+        if vk == 0x1b {
+            if let Some(m) = self.list_marquee.take() {
+                if let Some(c) = self.get_mut(m.hwnd) {
+                    c.change_list_selection(|s| s.selected = m.baseline);
+                }
+                self.capture = 0;
+                return Some(ControlAction::Consumed);
+            }
+        }
         let focus = self.focus;
         if matches!(vk, 0x26 | 0x28)
             && self
@@ -3406,8 +4021,19 @@ impl Controls {
             ControlClass::ComboBox
                 if vk == 0x0d || (vk == 0x1b && child.choice_open) || vk == 0x73 =>
             {
+                let accepted = vk == 0x0d && child.choice_open;
                 child.choice_open = vk != 0x1b && !child.choice_open;
-                Some(ControlAction::Consumed)
+                if accepted && child.list_selected.is_some() {
+                    Some(ControlAction::Notify {
+                        parent: child.parent,
+                        id: child.id,
+                        hwnd: child.hwnd,
+                        code: 9,
+                        index: child.list_selected.unwrap() as i32,
+                    })
+                } else {
+                    Some(ControlAction::Consumed)
+                }
             }
             ControlClass::TrackBar if matches!(vk, 0x21..=0x28) => {
                 let (value, code) = match vk {
@@ -3445,6 +4071,16 @@ impl Controls {
                     index: next as i32,
                 })
             }
+            ControlClass::ListView if control && vk == 0x41 => {
+                child.set_all_list_item_states(2, 2);
+                Some(ControlAction::Consumed)
+            }
+            ControlClass::ListView if vk == 0x20 => {
+                if let Some(i) = child.list_selected {
+                    child.select_list_item(i, shift, control);
+                }
+                Some(ControlAction::Consumed)
+            }
             ControlClass::ListView if vk == 0x0d => Some(child.list_selected.map_or(
                 ControlAction::Consumed,
                 |index| ControlAction::Notify {
@@ -3472,7 +4108,11 @@ impl Controls {
                     Some(i) => i.saturating_add(step).min(child.list_items.len() - 1),
                     None => 0,
                 };
-                child.list_selected = Some(next);
+                if control && !shift && child.style & 4 == 0 {
+                    child.change_list_selection(|s| s.focused = Some(next));
+                } else {
+                    child.select_list_item(next, shift, false);
+                }
                 child.list_ensure_visible(next);
                 Some(ControlAction::Notify {
                     parent: child.parent,
@@ -3512,14 +4152,14 @@ impl Controls {
                 })
             }
             ControlClass::Button if vk == VK_SPACE || vk == VK_RETURN => {
-                if child.is_auto_check() {
-                    child.advance_check();
-                }
-                Some(ControlAction::Clicked {
+                let hwnd = child.hwnd;
+                let action = ControlAction::Clicked {
                     parent: child.parent,
                     id: child.id,
-                    hwnd: child.hwnd,
-                })
+                    hwnd,
+                };
+                self.activate_auto_check(hwnd);
+                Some(action)
             }
             _ => None,
         }
@@ -3730,6 +4370,62 @@ fn vk_to_char(vk: u16) -> Option<char> {
 mod tests {
     use super::*;
     use crate::gdi::Bitmap;
+
+    #[test]
+    fn toolbar_check_groups_are_exclusive_and_keep_independent_toggles() {
+        let mut controls = Controls::default();
+        let hwnd = controls.create(
+            0,
+            ControlClass::Toolbar,
+            1,
+            String::new(),
+            0x10000000,
+            0,
+            0,
+            240,
+            22,
+        );
+        controls.get_mut(hwnd).unwrap().toolbar.buttons = vec![
+            [0, 10, 0x205, 0, 0], // independent checked toggle
+            [0, 80, 0x605, 0, 0],
+            [0, 12, 0x614, 0, 0], // disabled group member
+            [0, 91, 0x604, 0, 0],
+            [0, 11, 0x60c, 0, 0], // hidden group member
+            [8, 0, 0x100, 0, 0],  // separator
+            [0, 13, 0x605, 0, 0],
+        ];
+        // A disabled member is still part of the same contiguous group.
+        controls.get_mut(hwnd).unwrap().toolbar.set_checked(2, true);
+        let click = |controls: &mut Controls, x| {
+            controls.pointer_down(x, 10);
+            controls.pointer_up(x, 10)
+        };
+        assert!(matches!(
+            click(&mut controls, 80),
+            Some(ControlAction::Clicked { id: 91, .. })
+        ));
+        let states = || {
+            controls
+                .get(hwnd)
+                .unwrap()
+                .toolbar
+                .buttons
+                .iter()
+                .map(|b| b[2] & 1 != 0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(states(), [true, false, false, true, false, false, true]);
+        click(&mut controls, 80);
+        assert_ne!(controls.get(hwnd).unwrap().toolbar.buttons[3][2] & 1, 0);
+        click(&mut controls, 10);
+        assert_eq!(controls.get(hwnd).unwrap().toolbar.buttons[0][2] & 1, 0);
+        controls
+            .get_mut(hwnd)
+            .unwrap()
+            .toolbar
+            .set_checked(3, false);
+        assert_eq!(controls.get(hwnd).unwrap().toolbar.buttons[3][2] & 1, 0);
+    }
 
     #[test]
     fn combo_parent_brush_does_not_erase_buttons_created_before_it() {
@@ -4445,6 +5141,53 @@ mod tests {
     }
 
     #[test]
+    fn radio_glyphs_are_round_without_changing_checkbox_shape_or_selection() {
+        let mut controls = Controls::default();
+        for (index, style) in [
+            BS_RADIOBUTTON,
+            BS_AUTORADIOBUTTON,
+            BS_CHECKBOX,
+            BS_AUTOCHECKBOX,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let hwnd = controls.create(
+                PARENT,
+                ControlClass::Button,
+                index as u32,
+                String::new(),
+                WS_VISIBLE | style,
+                2,
+                2,
+                30,
+                12,
+            );
+            for checked in [false, true] {
+                let control = controls.get_mut(hwnd).unwrap();
+                control.checked = checked;
+                let mut frame = crate::Framebuffer::new(40, 20);
+                frame.fill(0x1234);
+                control.render(&mut Surface::Screen(&mut frame), false);
+                let pixel = |x: usize, y: usize| {
+                    u16::from_le_bytes(
+                        frame.pixels[(y * 40 + x) * 2..(y * 40 + x) * 2 + 2]
+                            .try_into()
+                            .unwrap(),
+                    )
+                };
+                if matches!(style, BS_RADIOBUTTON | BS_AUTORADIOBUTTON) {
+                    assert_eq!(pixel(2, 2), 0x1234, "radio corner stays outside the circle");
+                    assert_eq!(pixel(8, 8), if checked { 0 } else { 0xffff });
+                } else {
+                    assert_ne!(pixel(2, 2), 0x1234, "checkbox retains its square edge");
+                }
+                assert_eq!(control.checked, checked);
+            }
+        }
+    }
+
+    #[test]
     fn an_auto_checkbox_latches_on_click() {
         let mut ctrls = Controls::default();
         let cb = ctrls.create(
@@ -5144,5 +5887,145 @@ mod tests {
         assert_eq!(tap(&mut controls, 10, 8), notification(0, -2i32));
         controls.destroy(list);
         assert!(controls.last_list_click.is_none());
+    }
+}
+
+#[cfg(test)]
+mod dropdown_rectangle_tests {
+    use super::*;
+
+    #[test]
+    fn dropdown_window_rect_excludes_popup_while_simple_combo_keeps_its_list() {
+        let mut controls = Controls::default();
+        for (style, expected_height) in [(0, 20), (1, 150), (2, 20), (3, 20)] {
+            let hwnd = controls.create(
+                0,
+                ControlClass::ComboBox,
+                1,
+                String::new(),
+                style,
+                13,
+                27,
+                180,
+                150,
+            );
+            for open in [false, true] {
+                controls.get_mut(hwnd).unwrap().choice_open = open;
+                assert_eq!(
+                    controls.screen_rect(hwnd),
+                    Some((13, 27, 180, expected_height))
+                );
+                assert_eq!(controls.get(hwnd).unwrap().h, 150);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod list_selection_tests {
+    use super::*;
+    const PARENT: u32 = 0xDEAD_0001;
+
+    #[test]
+    fn list_marquee_tracks_selection_in_both_directions_and_cancels_without_activation() {
+        let mut controls = Controls::default();
+        let h = controls.create(
+            PARENT,
+            ControlClass::ListView,
+            9,
+            String::new(),
+            WS_VISIBLE,
+            0,
+            0,
+            220,
+            180,
+        );
+        let c = controls.get_mut(h).unwrap();
+        c.list_items = (0..4).map(|i| (format!("Item {i}"), i)).collect();
+        c.list_image_lists[0] = 123;
+        c.list_image_sizes[0] = (16, 16);
+        c.list_spacing = (60, 60);
+        let gdi = crate::gdi::GdiState::new();
+        controls.pointer_down_with_fonts(200, 150, &gdi);
+        controls.pointer_move_with_fonts(0, 0, &gdi);
+        assert_eq!(
+            (0..4)
+                .filter(|&i| controls.get(h).unwrap().list_item_state(i) & 2 != 0)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+        controls.pointer_move_with_fonts(65, 1, &gdi);
+        assert_eq!(
+            (0..4)
+                .filter(|&i| controls.get(h).unwrap().list_item_state(i) & 2 != 0)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(controls.pointer_up(65, 1), Some(ControlAction::Consumed));
+        assert!(controls.list_marquee.is_none());
+        assert_eq!(controls.capture, 0);
+        controls.list_view_right_down(65, 1, &gdi);
+        assert_eq!(
+            (0..4)
+                .filter(|&i| controls.get(h).unwrap().list_item_state(i) & 2 != 0)
+                .count(),
+            2
+        );
+        controls.pointer_down(200, 150);
+        assert!((0..4).all(|i| controls.get(h).unwrap().list_item_state(i) & 2 == 0));
+        controls.pointer_move_with_fonts(0, 0, &gdi);
+        let saved = controls.snapshot_copy();
+        assert!(saved.list_marquee.is_none());
+        assert_eq!(saved.capture, 0);
+        controls.cancel_capture();
+        assert!(controls.list_marquee.is_none());
+        assert_eq!(controls.pointer_up(0, 0), Some(ControlAction::Consumed));
+        assert!(controls.last_list_click.is_none());
+    }
+
+    #[test]
+    fn list_selection_keeps_focus_independent_and_honors_single_and_modifier_styles() {
+        for single in [false, true] {
+            let mut controls = Controls::default();
+            let h = controls.create(
+                PARENT,
+                ControlClass::ListView,
+                9,
+                String::new(),
+                WS_VISIBLE | 1 | if single { 4 } else { 0 },
+                0,
+                0,
+                180,
+                180,
+            );
+            let c = controls.get_mut(h).unwrap();
+            c.list_items = (0..5).map(|i| (i.to_string(), i)).collect();
+            c.select_list_item(1, false, false);
+            c.select_list_item(3, false, true);
+            assert_eq!(c.list_item_state(1) & 2, if single { 0 } else { 2 });
+            assert_eq!(c.list_item_state(3) & 3, 3);
+            c.select_list_item(4, true, false);
+            assert_eq!(c.list_item_state(3) & 2, if single { 0 } else { 2 });
+            c.set_list_item_state(4, 0, 2);
+            assert_eq!(
+                c.list_item_state(4) & 3,
+                1,
+                "deselecting must not clear keyboard focus"
+            );
+            c.set_all_list_item_states(2, 2);
+            assert_eq!(
+                (0..5).filter(|&i| c.list_item_state(i) & 2 != 0).count(),
+                if single { 1 } else { 5 }
+            );
+            assert_eq!(c.list_item_state(4) & 1, 1);
+            controls.focus = h;
+            controls.key_down_with_modifiers(0x25, false, true, &crate::gdi::GdiState::new());
+            controls.set_list_modifiers(false, false);
+            controls.pointer_down(170, 170);
+            controls.pointer_move_with_fonts(0, 0, &crate::gdi::GdiState::new());
+            if single {
+                assert!(controls.list_marquee.is_none());
+            }
+        }
     }
 }

@@ -185,3 +185,12 @@ mod architecture_tests {
         );
     }
 }
+
+/// Optional ARM CE fiber exports: verified against the supplied CE4 COREDLL
+/// export directory. CE6's browser imports this ABI even when its core image
+/// was built without the optional fiber feature. These are names, not claims
+/// that executable code exists at a hole in the original export directory.
+pub const ARM_CE_FIBERS: [(u16,&str);6] = [
+    (1480,"ConvertThreadToFiber"),(1481,"GetCurrentFiber"),(1482,"GetFiberData"),
+    (1483,"CreateFiber"),(1484,"DeleteFiber"),(1485,"SwitchToFiber"),
+];

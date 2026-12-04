@@ -142,9 +142,21 @@ pub(crate) fn prepare(
             | crate::IMAGE_FILE_MACHINE_THUMB
             | crate::IMAGE_FILE_MACHINE_ARMNT
     ) {
-        return Err(LibraryError::NotArmPe(
-            "Windows CE image requires ARM system files".into(),
-        ));
+        return Err(LibraryError::WindowsCeSystemArchitecture {
+            file: core
+                .strip_prefix(&extracted)
+                .unwrap_or(core)
+                .display()
+                .to_string(),
+            machine: header.machine,
+            architecture: match header.machine {
+                0x0166 => "MIPS R4000",
+                0x014c => "x86",
+                0x01a2 => "SH-3",
+                0x01a6 => "SH-4",
+                _ => "an unsupported architecture",
+            },
+        });
     }
     let mut executables = crate::launch_executables_in(&directory)?;
     let index = executables.iter().position(|p| {
@@ -258,6 +270,85 @@ mod tests {
             .unwrap()
             .remove(0)
     }
+    #[test]
+    fn mixed_image_rejects_non_arm_system_core_with_a_real_filename_and_atomic_cleanup() {
+        let source = tempfile::tempdir().unwrap();
+        let windows = source.path().join("Windows");
+        fs::create_dir(&windows).unwrap();
+        crate::tests::write_stub_pe(&windows.join("coredll.dll"), 0x0166, 2);
+        crate::tests::write_stub_pe(
+            &windows.join("explorer.exe"),
+            crate::IMAGE_FILE_MACHINE_ARM,
+            2,
+        );
+        let original = fs::read(windows.join("coredll.dll")).unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let library = Library::open(destination.path()).unwrap();
+        let error = match library.prepare_import(source.path()) {
+            Err(e) => e,
+            Ok(_) => panic!("a mixed image with a MIPS system core must be rejected"),
+        };
+        assert!(
+            matches!(&error,LibraryError::WindowsCeSystemArchitecture {file,machine:0x0166,architecture:"MIPS R4000"} if Path::new(file)==Path::new("Windows/coredll.dll"))
+        );
+        assert!(!error
+            .to_string()
+            .contains("file `Windows CE image requires"));
+        assert!(library.games().is_empty());
+        assert_eq!(fs::read(windows.join("coredll.dll")).unwrap(), original);
+    }
+
+    #[test]
+    fn reconstructed_arm_image_import_preserves_stale_headers_and_original_bytes() {
+        let source = tempfile::tempdir().unwrap();
+        let core = source.path().join("Windows/coredll.dll");
+        crate::tests::write_pe_importing(&core, &[]);
+        let mut bytes = fs::read(&core).unwrap();
+        bytes.resize(0x400, 0);
+        bytes[0x84..0x86].copy_from_slice(&0x0166u16.to_le_bytes());
+        bytes[0x96..0x98].copy_from_slice(&0x2102u16.to_le_bytes());
+        for (offset, value) in [
+            (0x98 + 104, 0u32),
+            (0x98 + 108, 0), // No imports.
+            (0x98 + 120, 0x1020),
+            (0x98 + 124, 8), // Packed ARM table.
+            (0x178 + 8, 0x200),
+            (0x178 + 16, 0x200),
+            (0x178 + 36, 0x6000_0020),
+            (0x200, 0xe3a0_0001),
+            (0x204, 0xe12f_ff1e),
+            (0x220, 0x11000),
+            (0x224, 0x4000_0200),
+        ] {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        fs::write(&core, &bytes).unwrap();
+        let explorer = core.with_file_name("explorer.exe");
+        let mut executable = bytes.clone();
+        executable[0x96..0x98].copy_from_slice(&0x0102u16.to_le_bytes());
+        fs::write(&explorer, &executable).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut library = Library::open(root.path()).unwrap();
+        let mut pending = library.prepare_import(source.path()).unwrap();
+        let id = pending.entries()[0].id.clone();
+        assert!(pending.choose_ce_profile(&id, Profile::Ce4));
+        assert!(pending.choose_executable(&id, 0));
+        let installed = library
+            .apply_prepared_import(pending, false)
+            .unwrap()
+            .remove(0);
+        let installed_core = installed
+            .extracted_dir(root.path())
+            .join("Windows/coredll.dll");
+        assert_eq!(fs::read(installed_core).unwrap(), bytes);
+        assert_eq!(fs::read(core).unwrap(), bytes);
+        assert_eq!(fs::read(explorer).unwrap(), executable);
+        assert_eq!(
+            pocket_pe::load_bytes(&executable).unwrap().machine,
+            pocket_pe::machine::ARM
+        );
+    }
+
     #[test]
     fn backup_import_retains_only_the_image_and_requires_an_explicit_profile() {
         let source = tempfile::tempdir().unwrap();

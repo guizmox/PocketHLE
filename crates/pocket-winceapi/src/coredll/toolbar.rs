@@ -533,8 +533,12 @@ pub(crate) fn message(
                 _ => 16,
             };
             if let Some(i) = id {
-                bar.buttons[i][2] =
-                    (bar.buttons[i][2] & !mask) | if lp & 65535 != 0 { mask } else { 0 };
+                if msg == 0x402 {
+                    bar.set_checked(i, lp & 65535 != 0);
+                } else {
+                    bar.buttons[i][2] =
+                        (bar.buttons[i][2] & !mask) | if lp & 65535 != 0 { mask } else { 0 };
+                }
                 1
             } else {
                 0
@@ -812,6 +816,104 @@ mod tests {
         };
         v
     }
+    #[test]
+    fn checkbutton_updates_exclusive_group_records_and_shell_projection() {
+        for shell in [false, true] {
+            let (mut cpu, mut k, mut d) = setup();
+            let hwnd = if shell {
+                k.window_classes.insert(7, "Frame".into());
+                let info = [32u32, 7, 1, 0, 0, 0, 0, 0];
+                cpu.write_mem(
+                    0x2000,
+                    &info
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes)
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap();
+                assert_eq!(
+                    value(call(
+                        &mut cpu,
+                        &mut k,
+                        &mut d,
+                        "aygshell.dll",
+                        "SHCreateMenuBar",
+                        &[0x2000]
+                    )),
+                    1
+                );
+                cpu.read_u32_le(0x201c).unwrap()
+            } else {
+                k.controls.create(
+                    7,
+                    ControlClass::Toolbar,
+                    1,
+                    String::new(),
+                    0x50000000,
+                    0,
+                    0,
+                    120,
+                    22,
+                )
+            };
+            let records = [
+                [0u32, 81, 0x605, 0, 0],
+                [1, 42, 0x604, 0, 0],
+                [2, 19, 0x604, 0, 0],
+            ];
+            cpu.write_mem(
+                0x2200,
+                &records
+                    .into_iter()
+                    .flatten()
+                    .flat_map(u32::to_le_bytes)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            assert_eq!(
+                value(call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "coredll.dll",
+                    "SendMessageW",
+                    &[hwnd, 0x414, 3, 0x2200]
+                )),
+                1
+            );
+            for selected in [42, 19, 81, 81] {
+                assert_eq!(
+                    value(call(
+                        &mut cpu,
+                        &mut k,
+                        &mut d,
+                        "coredll.dll",
+                        "SendMessageW",
+                        &[hwnd, 0x402, selected, 1]
+                    )),
+                    1
+                );
+                for id in [81, 42, 19] {
+                    assert_eq!(
+                        value(call(
+                            &mut cpu,
+                            &mut k,
+                            &mut d,
+                            "coredll.dll",
+                            "SendMessageW",
+                            &[hwnd, 0x40a, id, 0]
+                        )),
+                        u32::from(id == selected)
+                    );
+                    if shell {
+                        let menu = k.gdi.shell_menus.bars[&hwnd].menu;
+                        assert_eq!(k.menus[&menu][&id] & 8, if id == selected { 8 } else { 0 });
+                    }
+                }
+            }
+        }
+    }
+
     fn resource(cpu: &mut dyn Cpu, k: &mut pocket_kernel::KernelState) {
         let mut dib = vec![0u8; 40 + 32 * 16 * 3];
         dib[..4].copy_from_slice(&40u32.to_le_bytes());

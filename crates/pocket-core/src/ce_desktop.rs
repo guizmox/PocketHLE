@@ -80,12 +80,9 @@ impl ProcessFrame {
                 || windowing::is_desktop_layer(style, bounds, (logical[0], logical[1]))
             {
                 LayerKind::Desktop
-            } else if state
-                .shell_registration
-                .taskbar
-                .is_some_and(|(h, _)| h == hwnd)
-                || extended & 8 != 0
-                || style & 0x8000_0000 != 0
+            } else if extended & 8 != 0
+                || state.shell_registration.taskbar.is_none()
+                    && style & 0x8000_0000 != 0
                     && style & windowing::WS_CAPTION == 0
                     && bounds.0 <= 0
                     && bounds.2 >= logical[0] as i32
@@ -125,6 +122,14 @@ impl ProcessFrame {
                     image: None,
                 });
             }
+        }
+        for (hwnd, bounds) in state.controls.choice_popup_rects() {
+            layers.push(Layer {
+                id: (6 << 32) | u64::from(hwnd),
+                bounds,
+                kind: LayerKind::Overlay,
+                image: None,
+            });
         }
         for popup in state.gdi.shell_menus.popup_layouts(
             logical[0] as i32,
@@ -235,6 +240,7 @@ pub struct Desktop {
     input: VecDeque<(u32, InputEvent)>,
     key_owners: HashMap<u16, u32>,
     pointer_owner: Option<u32>,
+    pointer_buttons: u8,
     focus: u32,
     revision: u64,
     composed_revision: u64,
@@ -367,6 +373,7 @@ impl Desktop {
         self.key_owners.retain(|_, owner| *owner != pid);
         if self.pointer_owner == Some(pid) {
             self.pointer_owner = None;
+            self.pointer_buttons = 0;
         }
         if self.focus == pid {
             let next = if self.frames.contains_key(&next) {
@@ -420,13 +427,28 @@ impl Desktop {
             fallback
         };
         let owner = match event {
-            InputEvent::PointerDown { x, y } => {
+            InputEvent::PointerDown { x, y }
+            | InputEvent::MouseMessage {
+                message: 0x204,
+                x,
+                y,
+                ..
+            } => {
                 let key = self.at(x, y);
-                if let Some(key) = key {
-                    self.raise(key);
+                if self.pointer_owner.is_none() {
+                    if let Some(key) = key {
+                        self.raise(key);
+                    }
                 }
-                let owner = key.map_or(focused, |k| k.0);
+                let owner = self
+                    .pointer_owner
+                    .unwrap_or_else(|| key.map_or(focused, |k| k.0));
                 self.pointer_owner = Some(owner);
+                self.pointer_buttons |= if matches!(event, InputEvent::PointerDown { .. }) {
+                    1
+                } else {
+                    2
+                };
                 self.activate(owner);
                 owner
             }
@@ -434,7 +456,18 @@ impl Desktop {
                 .pointer_owner
                 .or_else(|| self.at(x, y).map(|k| k.0))
                 .unwrap_or(focused),
-            InputEvent::PointerUp { .. } => self.pointer_owner.take().unwrap_or(focused),
+            InputEvent::PointerUp { .. } | InputEvent::MouseMessage { message: 0x205, .. } => {
+                let owner = self.pointer_owner.unwrap_or(focused);
+                self.pointer_buttons &= if matches!(event, InputEvent::PointerUp { .. }) {
+                    !1
+                } else {
+                    !2
+                };
+                if self.pointer_buttons == 0 {
+                    self.pointer_owner = None;
+                }
+                owner
+            }
             InputEvent::KeyDown { vk } => *self.key_owners.entry(vk).or_insert(focused),
             InputEvent::KeyUp { vk } => self.key_owners.remove(&vk).unwrap_or(focused),
             _ => focused,
@@ -642,6 +675,31 @@ mod tests {
         d.publish(1, explorer).unwrap();
         assert_eq!(d.compose().unwrap().unwrap().rgba[(2 * 8 + 3) * 4], 200);
     }
+    #[test]
+    fn right_click_targets_the_hit_process_and_keeps_mixed_button_capture() {
+        let mut d = Desktop::default();
+        d.publish(1, frame(20, &[(1, (0, 0, 8, 6), LayerKind::Window)]))
+            .unwrap();
+        d.publish(2, frame(200, &[(1, (2, 1, 4, 4), LayerKind::Window)]))
+            .unwrap();
+        d.activate(1);
+        let right = |message, x, y| InputEvent::MouseMessage {
+            message,
+            x,
+            y,
+            data: 0,
+        };
+        assert_eq!(d.queue(right(0x204, 3, 2), 1), 2);
+        assert_eq!(d.queue(InputEvent::PointerDown { x: 0, y: 0 }, 1), 2);
+        assert_eq!(d.queue(right(0x205, 0, 0), 1), 2);
+        assert_eq!(d.queue(InputEvent::PointerMove { x: 0, y: 0 }, 1), 2);
+        assert_eq!(d.queue(InputEvent::PointerUp { x: 0, y: 0 }, 1), 2);
+        assert_eq!(d.queue(right(0x204, 0, 0), 2), 1);
+        assert_eq!(d.queue(right(0x205, 0, 0), 2), 1);
+        assert_eq!(d.pointer_buttons, 0);
+        assert!(d.pointer_owner.is_none());
+    }
+
     #[test]
     fn drag_and_key_releases_stay_with_their_original_process() {
         let mut d = Desktop::default();

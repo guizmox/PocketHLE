@@ -237,6 +237,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0849` | 1 | Optional | Windows and shell | `bar_extensions` |
 | `0x084a` | 1 | Optional | Windows and shell | `paint_regions` |
 | `0x084b` | 1 | Optional | Windows and shell | `input_contexts` |
+| `0x084c` | 1 | Optional | Windows and shell | `list_selections` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |
@@ -413,3 +414,8 @@ unique owners; context tokens have bounded identity and a live owner thread.
 Window/thread retirement releases these resources through shared USER cleanup.
 Native document adapters keep their state in guest heap objects and existing COM
 continuations, requiring no parallel host-object snapshot registry.
+
+Record `0x084c` keeps list-view selected rows, independent keyboard focus and the
+range anchor. Owner, extent and single-selection style checks apply at capture
+and restore. Missing records retain the historical single-selection payload.
+Marquee strokes and pointer samples are transient and are cancelled on restore.
