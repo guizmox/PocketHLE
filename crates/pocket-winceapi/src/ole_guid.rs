@@ -9,6 +9,7 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
     for name in ["CLSIDFromString", "IIDFromString"] {
         d.register_handler("ole32.dll", name, clsid_from_string);
     }
+    d.register_handler("ole32.dll", "CLSIDFromProgID", clsid_from_prog_id);
     d.register_handler("ole32.dll", "StringFromGUID2", string_from_guid2);
 }
 pub(crate) fn guid_string(bytes: &[u8]) -> String {
@@ -101,6 +102,28 @@ pub(crate) fn parse_guid(text: &[u16]) -> Option<[u8; 16]> {
     bytes[4..6].reverse();
     bytes[6..8].reverse();
     Some(bytes)
+}
+
+fn clsid_from_prog_id(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    use pocket_kernel::registry::RegistryValue;
+    let input = ctx.arg_u32(0)?;
+    let output = ctx.arg_u32(1)?;
+    if !crate::guest_memory::access(ctx, output, 16, Prot::WRITE)? {
+        return Ok(DispatchOutcome::ReturnedR0(0x8007_0057));
+    }
+    let guid = if let Some(name) = crate::guest_memory::text(ctx, input, 256)?
+        .filter(|name| !name.is_empty() && !name.contains(['\\', '/']))
+    {
+        let key = format!(r"HKCR\{name}\CLSID");
+        match ctx.kernel.registry.value(&key, "default").or_else(|| ctx.kernel.registry.value(&key, "")) {
+            Some(RegistryValue::Sz(text)) => parse_guid(&text.encode_utf16().collect::<Vec<_>>()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    ctx.cpu.write_mem(output, &guid.unwrap_or([0; 16]))?;
+    Ok(DispatchOutcome::ReturnedR0(if guid.is_some() { 0 } else { 0x8004_01f3 }))
 }
 
 fn clsid_from_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

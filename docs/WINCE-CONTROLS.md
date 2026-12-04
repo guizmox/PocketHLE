@@ -196,8 +196,7 @@ consuming a message or parking: CE5/6 return FALSE with error 1400 and leave MSG
 untouched; the older CE3 profile retains its documented -1 convention. Completed
 failed calls retire their wait deadline through the existing clock registry. A
 worker's normal exit then signals its thread object through ordinary teardown.
-No automatic WM_QUIT is fabricated when a window is destroyed. Native CE6 branch
-and shutdown evidence is in [thread-close.md](../proof/ce6-shell-dialogs/thread-close.md).
+Destroying a window leaves the thread's quit state unchanged.
 
 DestroyWindow removes its destruction tree from shared visibility before native
 WM_DESTROY/WM_NCDESTROY callbacks run. HWND metadata and resources remain available

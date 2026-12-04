@@ -43,49 +43,121 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
 fn ret(value: u32) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(value))
 }
-/// Return a caller-owned shell icon for a file or directory.
+/// Return a caller-owned icon or an index in the borrowed shell image list.
 pub(super) fn shell_file_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    const SHGFI_SMALLICON: u32 = 0x0001;
-    const SHGFI_USEFILEATTRIBUTES: u32 = 0x0010;
-    const SHGFI_ICON: u32 = 0x0100;
+    const SMALL: u32 = 0x0001;
+    const USE_ATTRIBUTES: u32 = 0x0010;
+    const ICON: u32 = 0x0100;
+    const ATTRIBUTES: u32 = 0x0800;
+    const SYSICONINDEX: u32 = 0x4000;
     const SHFILEINFO_BYTES: u32 = 12 + 2 * (260 + 80);
+
     let flags = ctx.arg_u32(4)?;
     let out = ctx.arg_u32(2)?;
-    if flags & SHGFI_ICON == 0
-        || flags & !(SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) != 0
-        || ctx.arg_u32(3)? < SHFILEINFO_BYTES
+    let pointer = ctx.arg_u32(0)?;
+    let system_list = flags & SYSICONINDEX != 0;
+    let small = flags & SMALL != 0;
+    if flags & (ICON | SYSICONINDEX) == 0
+        || flags & !(ICON | SMALL | USE_ATTRIBUTES | ATTRIBUTES | SYSICONINDEX) != 0
+    {
+        return ret(0);
+    }
+    if pointer == 0 && flags & !SMALL == SYSICONINDEX {
+        return ret(ctx.kernel.gdi.shell_image_list(small));
+    }
+    if ctx.arg_u32(3)? < SHFILEINFO_BYTES
         || !crate::guest_memory::access(ctx, out, SHFILEINFO_BYTES, Prot::WRITE)?
     {
         return ret(0);
     }
-    let pointer = ctx.arg_u32(0)?;
     let Some(path) = crate::guest_memory::text(ctx, pointer, 260)?.filter(|s| !s.is_empty()) else {
         return ret(0);
     };
-    let attributes = if flags & SHGFI_USEFILEATTRIBUTES != 0 {
+    let association = shell_icon_location(ctx.kernel, &path);
+    let supplied_attributes = flags & USE_ATTRIBUTES != 0;
+    let attributes = if supplied_attributes {
         ctx.arg_u32(1)?
     } else {
-        let Ok(attributes) = ctx.kernel.vfs.attributes(&path) else {
-            return ret(0);
-        };
-        attributes
+        match ctx.kernel.vfs.attributes(&path) {
+            Ok(attributes) => attributes,
+            Err(_) if association.is_some() => 0,
+            Err(_) => return ret(0),
+        }
     };
     let folder = attributes & 0x10 != 0;
-    let size = if flags & SHGFI_SMALLICON != 0 { 16 } else { 32 };
-    let icon = if flags & SHGFI_USEFILEATTRIBUTES == 0 {
-        file_icon(ctx.kernel, &path, attributes, size)
-    } else {
-        default_file_icon(folder, size)
+    let icon_for = |kernel: &mut KernelState, size| {
+        if let Some((file, index)) = &association {
+            if let Some(icon) = associated_icon(kernel, file, *index, size) {
+                return icon;
+            }
+        }
+        if supplied_attributes {
+            default_file_icon(folder, size)
+        } else {
+            file_icon(kernel, &path, attributes, size)
+        }
     };
-    let handle = ctx.kernel.gdi.register_icon(icon);
+    let index = if system_list {
+        let large = icon_for(ctx.kernel, 32);
+        let small_icon = icon_for(ctx.kernel, 16);
+        let Some(index) = ctx.kernel.gdi.shell_image_index(&large, &small_icon) else {
+            return ret(0);
+        };
+        index as u32
+    } else {
+        u32::from(folder)
+    };
+    let handle = if flags & ICON != 0 {
+        let icon = icon_for(ctx.kernel, if small { 16 } else { 32 });
+        ctx.kernel.gdi.register_icon(icon)
+    } else {
+        0
+    };
     let mut data = [0u8; SHFILEINFO_BYTES as usize];
     data[..4].copy_from_slice(&handle.to_le_bytes());
-    data[4..8].copy_from_slice(&u32::from(folder).to_le_bytes());
+    data[4..8].copy_from_slice(&index.to_le_bytes());
+    if flags & ATTRIBUTES != 0 && folder {
+        data[8..12].copy_from_slice(&0x2000_0000u32.to_le_bytes()); // SFGAO_FOLDER
+    }
     if let Err(error) = ctx.cpu.write_mem(out, &data) {
         ctx.kernel.gdi.icons.remove(&handle);
         return Err(error.into());
     }
-    ret(1)
+    ret(if system_list { ctx.kernel.gdi.shell_image_list(small) } else { 1 })
+}
+
+fn shell_icon_location(kernel: &KernelState, path: &str) -> Option<(String, i32)> {
+    use pocket_kernel::registry::RegistryValue::Sz;
+    let value = |key: &str, name: &str| match kernel.registry.value(key, name) {
+        Some(Sz(text)) => Some(text),
+        _ => None,
+    };
+    let path = path.trim_start_matches(':');
+    let location = if crate::ole_guid::parse_guid(&path.encode_utf16().collect::<Vec<_>>()).is_some() {
+        let key = format!(r"HKCR\CLSID\{path}");
+        value(&key, "DefaultIcon").or_else(|| value(&format!(r"{key}\DefaultIcon"), "default"))?
+    } else {
+        let filename = path.rsplit(['\\', '/']).next()?;
+        let (_, ext) = filename.rsplit_once('.')?;
+        let class = value(&format!("HKCR\\.{ext}"), "default")?;
+        value(&format!(r"HKCR\{class}\DefaultIcon"), "default")?
+    };
+    let (file, index) = location.rsplit_once(',')?;
+    let file = file.trim().trim_matches('"');
+    let index = index.trim().parse().ok()?;
+    (!file.is_empty()).then(|| (file.to_owned(), index))
+}
+
+fn associated_icon(kernel: &mut KernelState, file: &str, index: i32, size: u32) -> Option<Image> {
+    let path = if file.contains(['\\', '/']) { file.to_owned() } else { format!(r"\Windows\{file}") };
+    let bytes = kernel.vfs.read_file_bytes(&path, 32 * 1024 * 1024).ok()?;
+    let image = pocket_pe::load_bytes(&bytes).ok()?;
+    let name = if index < 0 {
+        ResourceKey::Id(index.unsigned_abs())
+    } else {
+        image.resources.iter().filter(|e| e.ty == ResourceKey::Id(14)).nth(index as usize)?.name.clone()
+    };
+    file_group_icon(&image, &name, size)
 }
 
 pub(super) fn default_file_icon(folder: bool, size: u32) -> Image {
@@ -480,6 +552,9 @@ pub(super) fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 }
 pub(super) fn destroy(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
+    if pocket_kernel::gdi::GdiState::SHELL_IMAGE_LISTS.contains(&handle) {
+        return ret(0);
+    }
     if ctx
         .kernel
         .gdi
@@ -565,8 +640,7 @@ fn add_impl(ctx: &mut CallCtx<'_>, color_mask: bool) -> Result<DispatchOutcome, 
     ret(ctx
         .kernel
         .gdi
-        .image_lists
-        .get_mut(&handle)
+        .owned_image_list_mut(handle)
         .and_then(|l| l.add_strip(&image, key))
         .map_or(u32::MAX, |i| i as u32))
 }
@@ -580,8 +654,7 @@ pub(super) fn replace_icon(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
     ret(ctx
         .kernel
         .gdi
-        .image_lists
-        .get_mut(&handle)
+        .owned_image_list_mut(handle)
         .and_then(|l| l.replace(index, &image))
         .map_or(u32::MAX, |i| i as u32))
 }
@@ -612,8 +685,7 @@ pub(super) fn replace(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     ret(u32::from(
         ctx.kernel
             .gdi
-            .image_lists
-            .get_mut(&handle)
+            .owned_image_list_mut(handle)
             .and_then(|l| l.replace(index, &image))
             .is_some(),
     ))
@@ -637,7 +709,7 @@ pub(super) fn get_icon(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
 pub(super) fn remove(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
     let index = ctx.arg_u32(1)?;
-    let Some(list) = ctx.kernel.gdi.image_lists.get_mut(&handle) else {
+    let Some(list) = ctx.kernel.gdi.owned_image_list_mut(handle) else {
         return ret(0);
     };
     ret(u32::from(list.remove(index as i32)))
@@ -664,7 +736,7 @@ pub(super) fn set_size(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
     if pocket_kernel::imaging::ImageList::new(w, h).is_none() {
         return ret(0);
     }
-    let Some(list) = ctx.kernel.gdi.image_lists.get_mut(&handle) else {
+    let Some(list) = ctx.kernel.gdi.owned_image_list_mut(handle) else {
         return ret(0);
     };
     list.width = w;

@@ -47,9 +47,11 @@ images. Published HLE exports remain HLE providers; unknown functions are not
 replaced with successful callbacks. Native providers and module-local thunks
 retain dependency ownership.
 
-A DLL without relocations must occupy its preferred address. Its image and thunk
-pages must be free. It still consumes a normal loader pool slot; unloading
-returns that slot rather than inserting the ROM address into the pool.
+A DLL without relocations uses its fixed section addresses. Extracted ROM DLLs
+can place writable sections inside the low process slot. The image loader bounds
+the initial private heap and thread-stack arena below the first such section.
+Each DLL's actual sections are mapped and charged when it loads. It still
+consumes a normal loader pool slot, which unloading returns to the pool.
 `LOAD_LIBRARY_AS_DATAFILE` maps read-only resource sections without binding
 imports, publishing executable exports or calling DllMain. Resource handles do
 not satisfy a subsequent executable DLL lookup.
@@ -64,6 +66,9 @@ shell to launch Help. The child still goes through the normal VFS validation,
 loader/startup transaction and host process owner. Unreturned process/thread
 handles close through the common handle lifecycle before startup is released.
 Non-NULL outputs are validated before queueing and checked again at commit.
+The VFS-resolved executable and the WinMain command line are separate. A NULL
+command line reaches the child as an empty string, keeping launchers' default
+profiles usable.
 GetDesktopWindow returns the native desktop recorded by RegisterDesktop when
 present, preserving HWND identity with GetWindow enumeration. Unregister and
 destruction retire the association; a device without a native shell keeps the
@@ -89,8 +94,6 @@ components, and are not appended to an already canonical moniker. The existing
 checkpointable COM frame owns active-view/target references and temporary data.
 Transferred IHlink strings are freed before reentrant navigation; native errors
 propagate through the common scope cleanup.
-
-See [`help-native-view.md`](../proof/ce6-shell-dialogs/help-native-view.md).
 
 `SHGetShortcutTarget` shares the CE shortcut decoder used by ShellExecute and
 the bounded VFS metadata reader, including share checks and handle cleanup.
@@ -223,10 +226,12 @@ backend additions do not change the default game graphics or input profile.
 
 ## Additional CE API contracts
 
-BSTR allocation uses the ordinary guest heap with the byte-length prefix and
-UTF-16 terminator. Length-based allocation preserves embedded zeros and odd byte
-lengths. Copies are bounded and chunked; failed publication releases the acquired
-BSTR or COM reference through its existing owner. There is no second string table.
+BSTR allocation uses the ordinary guest heap and the CE header, with the byte
+length immediately before the payload. Reads validate the length and readable
+extent of module-static strings. Only heap-owned strings can be freed. The
+allocator also recognizes the older checkpoint header with only a length word.
+Length-based calls preserve embedded zeros and odd byte lengths. Bounded copies
+release their allocations if publication fails.
 
 `CeOidGetInfo` resolves existing Contacts and typed database objects. It returns
 legacy database or record metadata; host files do not acquire object-store OIDs.
@@ -254,13 +259,15 @@ every operating-system service is implemented.
 | `0x0208` | Shared console devices and VFS descriptions |
 | `0x030b` | Typed CEDB mounts, contents and cursors |
 | `0x030c` | Automation source metadata, interfaces and descriptors |
+| `0x0318` | Guest SAFEARRAY allocation ownership |
 | `0x030d` | Process console streams, view and callback association |
 | `0x030e` | Applied device settings and synchronization caches |
 | `0x0718` | Image versions, passive-image identities and loader slots |
 | `0x0844` | Active standard control-panel form and continuation |
 
-All are version 1 extensions. Permanent IDs and ownership rules are documented
-in [the WinCE record registry](SNAPSHOT-WINCE-FORMAT.md).
+The SAFEARRAY record is version 2. Its scoped decoder also accepts the
+version 1 vector representation. The other records in this table are version 1.
+See [the WinCE record registry](SNAPSHOT-WINCE-FORMAT.md).
 The [lifecycle contract](WINCE-LIFECYCLE.md) owns DLL/COM callback semantics.
 
 Primary references: [PE/COFF](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format),
@@ -356,9 +363,13 @@ oleaut32. Scalar and borrowed variants do not release their pointees; owned BSTR
 use the existing string allocator. Owned interface variants transfer their
 reference to the native COM continuation before invoking guest `Release`, so
 reentrance, exceptions and checkpoints use the existing lifetime machinery.
-Owned SAFEARRAYs remain explicitly unsupported and are not silently discarded.
-Native class factories receive validated aggregation pointers unchanged; the
-factory decides whether aggregation is supported. The broker owns the factory
+The shared SAFEARRAY implementation supports scalar and string elements and
+VARIANT elements containing scalars, BSTRs or borrowed values. Bounds follow
+the CE descriptor order. Copy operations duplicate owned strings and preserve
+the source, while destruction releases owned strings and respects array locks.
+Deep copies of nested owned arrays, records and interface elements remain
+unsupported. Native class factories receive validated aggregation pointers and
+decide whether their server supports aggregation. The broker owns the factory
 reference but borrows the outer unknown during construction.
 
 `FreeLibraryAndExitThread` completes the existing DLL detach transaction before
@@ -408,10 +419,12 @@ The shared ShellDocObjectView fallback is selected only when no native server is
 registered for its class. Shell namespace and host-site interfaces have separate
 COM identities, with shared guest-owned storage. It delegates parsing, binding
 and drawing to the supplied MSHTML/URLMON DLLs, never a host browser. Native
-class registrations retain priority. Only the `help:` association described
-above is supplied automatically. HTTP and other browser protocols still need
-explicit configuration: the first HTTP page renders in that test configuration,
-but later navigation still has an unresolved blank-page issue.
+class registrations retain priority. Private defaults can fill absent `help:`
+and `file:` ShellFolder values, the local HTML content types, the browser zone
+records and the ActiveX Compatibility root. Existing image/user values and
+policy zones take priority. The compatibility root permits native per-class
+lookup without setting compatibility flags. HTTP and other schemes retain
+their configured associations. See [current browser limits](WINDOWS-CE.md#connectivity-and-current-limits).
 
 Document references use the existing COM leases and callback continuations.
 Closing deactivates and hides the view, detaches its site, closes the document,
@@ -424,6 +437,12 @@ completion is delivered once on the owning guest thread through the shared
 callback frames; close and thread retirement cancel its metadata. Other status
 notifications and a disk request cache are not implemented. InternetLockRequestFile
 reports an unavailable cache file rather than fabricating a lock.
+
+Shell system image lists use the existing GDI image lists, with paired small
+and large indices. File metadata and DefaultIcon entries select resources
+through the guest VFS. Their lists and referenced images travel with the GDI
+snapshot. GDI text output honors TA_UPDATECP through the existing DC current
+position, which is already saved with the DC.
 
 USER paint regions remain owned until EndPaint, window destruction or thread
 retirement. A bitmap-backed window DC still reports OBJ_DC; an application

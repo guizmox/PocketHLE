@@ -115,6 +115,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0315` | 1 | Optional | Process services | `property_sheets` |
 | `0x0316` | 1 | Optional | Process services | `com_errors` |
 | `0x0317` | 1 | Optional | Process services | `internet_notifications` |
+| `0x0318` | 2 | Optional | Process services | `automation_arrays` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
 | `0x0501` | 2 | Required | Graphics | `gdi` |
@@ -138,6 +139,8 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0513` | 1 | Optional | Graphics | `resource_strings` |
 | `0x0601` | 1 | Required | Scheduler and continuations | `schedule` |
 | `0x0602` | 1 | Optional | Scheduler and continuations | `timed_send` |
+| `0x0603` | 1 | Optional | Scheduler and continuations | `fibers` |
+| `0x0604` | 1 | Optional | Scheduler and continuations | `nonvolatile_vfp` |
 | `0x0701` | 1 | Required | Process and modules | `module_path` |
 | `0x0702` | 1 | Required | Process and modules | `process_launch_enabled` |
 | `0x0703` | 1 | Required | Process and modules | `family` |
@@ -407,6 +410,13 @@ Record `0x0317` stores async WinINet send completion ownership, context and call
 metadata separately from the stable Internet handle record. Restoration checks
 owner threads and request/transfer identity. Existing transport restore rules
 apply; a callback record never permits replaying a request.
+
+Record `0x0318` tracks guest SAFEARRAY allocation owners and their dimensions,
+element type and count. The descriptor, lock count, data and strings use the
+existing heap and CPU memory records. The version 1 reader restores each
+historical vector with one dimension. A missing record defaults to an empty
+array map. Restore validates each array's backing allocation and rejects
+conflicting ownership with Automation metadata and other COM allocations.
 
 Records `0x084a` and `0x084b` retain USER-owned paint regions and explicit logical
 input contexts. Region handles must exist in the restored GDI table and have

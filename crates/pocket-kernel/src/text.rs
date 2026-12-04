@@ -410,7 +410,7 @@ impl TextQuarterTurn {
         })
     }
 
-    fn point(self, x: i32, y: i32) -> (i32, i32) {
+    pub fn point(self, x: i32, y: i32) -> (i32, i32) {
         let dx = x.saturating_sub(self.anchor.0);
         let dy = y.saturating_sub(self.anchor.1);
         let (dx, dy) = match self.turns {

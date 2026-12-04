@@ -32,6 +32,8 @@ once_cell.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_bytes.workspace = true
+unicode-normalization = "0.1"
+unicode-general-category = "1"
 image = { version = "0.24", default-features = false, features = ["bmp", "gif", "jpeg", "png"] }
 
 pocket-cpu = { path = "../pocket-cpu" }

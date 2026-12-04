@@ -619,7 +619,7 @@ fn document(ctx: &mut CallCtx<'_>, name: &str) -> Result<DispatchOutcome, Kernel
             return ret(NO_MEMORY);
         }
         if let Err(error) = ctx.cpu.write_mem(name_out, &bstr.to_le_bytes()) {
-            crate::coredll::do_free(ctx, bstr - 4);
+            crate::msxml::free_bstr(ctx, bstr)?;
             return Err(error.into());
         }
     }

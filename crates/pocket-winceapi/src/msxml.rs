@@ -930,6 +930,10 @@ fn relative_node(ctx: &CallCtx<'_>, doc: u32, nid: Option<usize>, which: &str) -
 
 // Resource bounds apply before allocation or reading a guest-supplied extent.
 const MAX_BSTR_BYTES: u32 = 32 * 1024 * 1024;
+const BSTR_HEADER_BYTES: u32 = 8;
+// Both CE4 and CE6 Automation put this word before the byte length.
+// Native SysFreeString passes the start of this header to CoTaskMemFree.
+const BSTR_HEADER_TAG: u32 = 0x6273_7472;
 fn alloc_bstr_payload(
     ctx: &mut CallCtx<'_>,
     length: u32,
@@ -938,23 +942,27 @@ fn alloc_bstr_payload(
     if length > MAX_BSTR_BYTES {
         return Ok(0);
     }
-    let base = allocate(ctx, length + 6)?;
+    let capacity = (BSTR_HEADER_BYTES + length + 3 + 15) & !15;
+    let base = allocate(ctx, capacity)?;
     if base == 0 {
         return Ok(0);
     }
     let result = (|| {
-        ctx.cpu.write_mem(base, &length.to_le_bytes())?;
-        copy(ctx, base + 4)?;
-        ctx.cpu.write_mem(base + 4 + length, &[0, 0])?;
+        ctx.cpu.write_mem(base, &BSTR_HEADER_TAG.to_le_bytes())?;
+        ctx.cpu.write_mem(base + 4, &length.to_le_bytes())?;
+        let data = base + BSTR_HEADER_BYTES;
+        copy(ctx, data)?;
+        // CE also writes a wide terminator at the next even byte for binary BSTRs.
+        ctx.cpu.write_mem(data + length, &[0; 3][..2 + (length & 1) as usize])?;
         Ok::<(), KernelError>(())
     })();
     if let Err(error) = result {
         crate::coredll::do_free(ctx, base);
         return Err(error);
     }
-    Ok(base + 4)
+    Ok(base + BSTR_HEADER_BYTES)
 }
-fn alloc_bstr_bytes(ctx: &mut CallCtx<'_>, source: u32, length: u32) -> Result<u32, KernelError> {
+pub(crate) fn alloc_bstr_bytes(ctx: &mut CallCtx<'_>, source: u32, length: u32) -> Result<u32, KernelError> {
     if length > MAX_BSTR_BYTES
         || (source != 0
             && length != 0
@@ -975,18 +983,54 @@ fn alloc_bstr_bytes(ctx: &mut CallCtx<'_>, source: u32, length: u32) -> Result<u
         Ok(())
     })
 }
-pub(crate) fn bstr_byte_length(ctx: &mut CallCtx<'_>, pointer: u32) -> Result<Option<u32>, KernelError> {
+fn bstr_allocation(ctx: &mut CallCtx<'_>, pointer: u32) -> Result<Option<(u32, u32)>, KernelError> {
+    // Older checkpoints have only the length word. Allocation addresses are
+    // aligned, so only one header size can identify a live allocation.
+    for header in [BSTR_HEADER_BYTES, 4] {
+        let Some(base) = pointer.checked_sub(header) else {
+            continue;
+        };
+        let Some(capacity) = ctx.kernel.heap.msize(base).filter(|&n| n >= header + 2) else {
+            continue;
+        };
+        if !ctx.kernel.heap.owns_global_block(base)
+            || (header == BSTR_HEADER_BYTES && ctx.cpu.read_u32_le(base)? != BSTR_HEADER_TAG)
+        {
+            continue;
+        }
+        let length = ctx.cpu.read_u32_le(pointer - 4)?;
+        return Ok((length <= capacity - header - 2 && length <= MAX_BSTR_BYTES)
+            .then_some((base, length)));
+    }
+    Ok(None)
+}
+
+pub(crate) fn bstr_byte_length(
+    ctx: &mut CallCtx<'_>,
+    pointer: u32,
+) -> Result<Option<u32>, KernelError> {
     if pointer == 0 {
         return Ok(Some(0));
     }
-    let Some(base) = pointer.checked_sub(4) else {
+    if let Some((_, length)) = bstr_allocation(ctx, pointer)? {
+        return Ok(Some(length));
+    }
+    // Automation also accepts constant BSTRs embedded in a client module.
+    // Validate the readable payload independently of heap ownership, which
+    // remains mandatory in SysFreeString.
+    let Some(header) = pointer.checked_sub(4) else {
         return Ok(None);
     };
-    let Some(capacity) = ctx.kernel.heap.msize(base).filter(|n| *n >= 6) else {
+    if !crate::guest_memory::access(ctx, header, 4, Prot::READ)? {
         return Ok(None);
-    };
-    let length = ctx.cpu.read_u32_le(base)?;
-    Ok((length <= capacity - 6 && length <= MAX_BSTR_BYTES).then_some(length))
+    }
+    let length = ctx.cpu.read_u32_le(header)?;
+    if length > MAX_BSTR_BYTES
+        || !crate::guest_memory::access(ctx, pointer, length + 2, Prot::READ)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(length))
 }
 
 fn sys_alloc_string_len(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -1014,8 +1058,8 @@ fn sys_string_byte_len(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
 }
 
 pub(crate) fn free_bstr(ctx: &mut CallCtx<'_>, pointer: u32) -> Result<(), KernelError> {
-    if pointer != 0 && bstr_byte_length(ctx, pointer)?.is_some() {
-        crate::coredll::do_free(ctx, pointer - 4);
+    if let Some((base, _)) = bstr_allocation(ctx, pointer)? {
+        crate::coredll::do_free(ctx, base);
     }
     Ok(())
 }
@@ -1336,6 +1380,25 @@ mod tests {
             &[0x1180],
         );
         assert_eq!(cpu.read_mem(0x1180, 16).unwrap(), [0; 16]);
+        assert_eq!(kernel.heap.free_bytes(), before);
+    }
+
+    #[test]
+    fn bstr_can_be_freed_by_native_automation_through_task_allocator() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let before = kernel.heap.free_bytes();
+        let bstr = string(&mut cpu, &mut kernel, &mut dispatcher, &[0x0041]);
+        let base = bstr - BSTR_HEADER_BYTES;
+        assert_eq!(cpu.read_u32_le(base).unwrap(), BSTR_HEADER_TAG);
+        assert_eq!(cpu.read_u32_le(bstr - 4).unwrap(), 2);
+        crate::bluetooth::tests::call(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "ole32.dll",
+            "CoTaskMemFree",
+            &[base],
+        );
         assert_eq!(kernel.heap.free_bytes(), before);
     }
 

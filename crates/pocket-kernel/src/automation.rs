@@ -6,6 +6,66 @@ use std::{
     sync::Arc,
 };
 pub const MAX_OBJECTS: usize = 4096;
+/// Allocation backing an Automation array.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ArrayVector {
+    pub vartype: u16,
+    pub elements: u32,
+    pub dimensions: u16,
+}
+
+impl ArrayVector {
+    pub const HEADER_BYTES: u32 = 16;
+    pub const BOUND_BYTES: u32 = 8;
+
+    pub fn data_offset(self) -> u32 {
+        Self::HEADER_BYTES + u32::from(self.dimensions) * Self::BOUND_BYTES
+    }
+    pub const MAX_BYTES: u32 = 16 * 1024 * 1024;
+
+    pub fn element_size(self) -> Option<u32> {
+        match self.vartype {
+            16 | 17 => Some(1),             // I1, UI1
+            2 | 11 | 18 => Some(2),         // I2, BOOL, UI2
+            3 | 4 | 8 | 10 | 19 | 22 | 23 => Some(4),
+            5 | 6 | 7 | 20 | 21 => Some(8),
+            12 | 14 => Some(16),            // VARIANT, DECIMAL
+            _ => None,
+        }
+    }
+
+    pub fn allocation_size(self) -> Option<u32> {
+        if self.dimensions == 0 {
+            return None;
+        }
+        self.elements.checked_mul(self.element_size()?)
+            .filter(|&bytes| bytes <= Self::MAX_BYTES)?
+            .checked_add(self.data_offset())
+    }
+}
+
+pub(crate) fn read_array_record(
+    header: pocket_snapshot::fields::Header,
+    input: &mut dyn std::io::Read,
+) -> std::io::Result<HashMap<u32, ArrayVector>> {
+    use pocket_snapshot::fields;
+    match header.version {
+        1 => {
+            #[derive(Deserialize)]
+            struct Vector {
+                vartype: u16,
+                elements: u32,
+            }
+            let old: HashMap<u32, Vector> = fields::read_value(header, input)?;
+            Ok(old.into_iter().map(|(pointer, v)| {
+                (pointer, ArrayVector { vartype: v.vartype, elements: v.elements, dimensions: 1 })
+            }).collect())
+        }
+        2 => fields::read_value(header, input),
+        version => Err(fields::version(0x0318, "automation_arrays", version)),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Library,
@@ -26,6 +86,7 @@ pub struct Descriptor {
 }
 #[derive(Debug, Default, Clone)]
 pub struct State {
+    pub arrays: HashMap<u32, ArrayVector>,
     pub parsed: HashMap<String, Arc<Library>>,
     pub raw: HashMap<String, Vec<u8>>,
     pub objects: HashMap<u32, Object>,
@@ -36,7 +97,7 @@ pub struct State {
 }
 impl State {
     pub fn owns(&self, p: u32) -> bool {
-        self.objects.contains_key(&p)
+        self.arrays.contains_key(&p) || self.objects.contains_key(&p)
             || self
                 .descriptors
                 .values()
@@ -191,6 +252,7 @@ impl Snapshot {
             })
             .collect();
         Ok(State {
+            arrays: HashMap::new(),
             parsed,
             raw: self.raw,
             objects,

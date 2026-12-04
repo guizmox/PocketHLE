@@ -100,6 +100,20 @@ outlive their launcher. `--app-args` passes a command line to the initial applic
 Use a different `--ce-data` directory for each image. Direct CE launches reject
 `--rom-dir` and `--module-path` overrides; guest paths come from the selected image.
 
+## Gizmondo SD-card launchers
+
+For a ZIP imported as Gizmondo, an ARM `Autorun.exe` at the archive root
+takes priority, followed by one in a top-level directory. The explicit
+launch-executable setting still wins. The number of items displayed by an
+`Autorun.exe` menu comes from the card's launcher configuration.
+
+An SD-card pack can depend on the original device's system files. WinCE MM
+Revolution starts `Windows_CE.exe` from its menu, then reads `LocknLoad.ini`
+and requests `\Windows\explorer.exe`. The card pack omits that file. A launch
+with the supplied CE4 image mounted separately exercised the Explorer path, and
+the card-only test reached the child processes without an Explorer desktop.
+The standalone Gizmondo profile has no system-image mount for that executable.
+
 ## Connectivity and current limits
 
 Supported WinINet HTTP requests use WinHTTP on Windows or the Java HTTP provider
@@ -120,10 +134,18 @@ use the shared USER/GDI backend. WordPad can edit, save and reopen files in the
 private overlay. The original media player uses the shared DirectShow decoder
 for audio/video playback, seeking and transport. Media decoding requires the
 `video-static` build feature and a supported format. Required native media
-classes are registered privately when their original DLL is present. Browser startup and menus work. An experimental shared document-view adapter
-can host native MSHTML and load an HTTP page through URLMON/WinINet. Subsequent
-hyperlink navigation still has an unresolved blank-page issue; this path is not
-enabled through automatic image defaults. Native Explorer folder navigation
+classes are registered privately when their original DLL is present.
+
+Internet Explorer and Help use the native MSHTML document engine. The device
+defaults fill missing local document associations and browser registry keys
+when the image supplies the corresponding DLLs. Local pages with links and
+JScript output have been exercised in the supplied CE6 image. On
+`file:///Windows/about.htm`, the supplied logo, background and JScript text
+render when the pointer enters or moves within the document. The initial paint
+with no input remains unresolved. HTTP still requires a supported provider and
+configured browser associations.
+
+Native Explorer folder navigation
 has been exercised with the supplied CE6 image, including My Device and
 My Documents. Its initial view can take several seconds to populate.
 Opening Explorer or an application window does not establish

@@ -26,8 +26,10 @@ restored. PocketPC and Gizmondo retain their existing KData publication policy.
 `CoCreateInstance` retains the existing DirectShow, MSXML and media-player class
 providers. Other registered classes and `CoGetClassObject` resolve
 `HKCR\CLSID\{guid}\InprocServer32`, load the guest DLL through LoadLibraryW and
-call its real `DllGetClassObject`. Only `CLSCTX_INPROC_SERVER` is accepted.
-Aggregation, remote activation and out-of-process servers are unsupported.
+call its real `DllGetClassObject`. The native broker activates in-process
+servers. Native factories decide whether to accept the caller's validated
+aggregation pointer. Remote activation and out-of-process servers remain
+unsupported.
 Successfully resolved native servers have a process-lifetime loader pin.
 
 `CoInitialize`/`CoInitializeEx`/`OleInitialize` track per-thread initialization

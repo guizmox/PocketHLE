@@ -12,6 +12,7 @@ pub struct WindowsCeImage {
     pub(crate) windows: PathBuf,
     pub version: (u32, u32, u32),
     pub ordinals: std::sync::Arc<HashMap<String, HashMap<u16, String>>>,
+    pub(crate) rom_data_start: Option<u32>,
     hives: Vec<Hive>,
     fonts: Vec<(PathBuf, Vec<pocket_kernel::text::InstalledFont>, usize)>,
 }
@@ -130,6 +131,27 @@ fn prepare_device_directory(image: Option<&Path>, data: &Path) -> Result<PathBuf
     Ok(data)
 }
 
+/// Keep the ROM writable section range outside both the arena and the
+/// thread stacks. The module loader can then map each section on demand
+/// without reserving or charging guest RAM for unused DLLs.
+fn rom_data_start_in(path: &Path) -> Option<u32> {
+    let bytes = read(path).ok()?;
+    if pocket_pe::runtime_module_has_relocations(&bytes).ok()? {
+        return None;
+    }
+    let image = pocket_pe::load_bytes(&bytes).ok()?;
+    if image.image_base < 0x0200_0000 {
+        return None;
+    }
+    image
+        .section_mappings_at(image.image_base, true)
+        .ok()?
+        .into_iter()
+        .filter(|&(base, size)| base < 0x0200_0000 && size != 0)
+        .map(|(base, _)| base)
+        .min()
+}
+
 impl WindowsCeImage {
     pub fn load(filesystem: &Path, version: (u32, u32, u32)) -> Result<Self> {
         anyhow::ensure!(
@@ -156,6 +178,7 @@ impl WindowsCeImage {
         entries.sort_by_key(|e| e.file_name().to_ascii_lowercase());
         let mut ordinals = HashMap::new();
         let mut hives = Vec::new();
+        let mut rom_data_start = None;
         let mut fonts = Vec::new();
         let mut font_bytes = 0usize;
         for entry in entries {
@@ -172,6 +195,11 @@ impl WindowsCeImage {
             }
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             let path = entry.path();
+            if name.ends_with(".dll") {
+                if let Some(start) = rom_data_start_in(&path) {
+                    rom_data_start = Some(rom_data_start.map_or(start, |old: u32| old.min(start)));
+                }
+            }
             if [
                 "coredll.dll",
                 "commctrl.dll",
@@ -224,6 +252,7 @@ impl WindowsCeImage {
             windows,
             version,
             ordinals: std::sync::Arc::new(ordinals),
+            rom_data_start,
             hives,
             fonts,
         })
@@ -386,6 +415,7 @@ mod tests {
             windows: source.path().canonicalize().unwrap(),
             version: (6, 0, 0),
             ordinals: Default::default(),
+            rom_data_start: None,
             hives: vec![Hive {
                 keys: vec!["HKCU\\Private".into()],
                 values: vec![(
@@ -520,6 +550,7 @@ mod tests {
             windows,
             version: (6, 0, 0),
             ordinals: Default::default(),
+            rom_data_start: None,
             hives: vec![],
             fonts: vec![],
         };
@@ -590,6 +621,7 @@ mod tests {
             windows,
             version: (6, 0, 0),
             ordinals: Default::default(),
+            rom_data_start: None,
             hives: vec![],
             fonts: vec![],
         };

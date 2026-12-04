@@ -80,6 +80,7 @@ pub struct KernelSnapshot {
     0x030b, 1 => typed_cedb: cedb::generic::Snapshot = cedb::generic::Snapshot::default();
     0x030a, 1 => com_bindings: crate::com::Bindings = crate::com::Bindings::default();
     0x030c, 1 => automation: crate::automation::Snapshot = crate::automation::Snapshot::default();
+    0x0318, 2 => automation_arrays: HashMap<u32, crate::automation::ArrayVector>, decode = crate::automation::read_array_record = HashMap::new();
     0x030d, 1 => console: crate::console::State = crate::console::State::default();
     0x030f, 1 => ce_services: crate::ce_services::Snapshot = crate::ce_services::Snapshot::default();
     0x0314, 1 => system_sounds: system_sound::SoundState = system_sound::SoundState::default();
@@ -408,6 +409,7 @@ impl KernelState {
             com_streams: self.com.streams.clone(),
             com_bindings: self.com.bindings.clone(),
             automation: self.com.automation.capture(&self.heap.capture_snapshot())?,
+            automation_arrays: self.com.automation.arrays.clone(),
             crypto: self.crypto.clone(),
             msxml: self.msxml.clone(),
             sdl: self.sdl.clone(),
@@ -964,7 +966,7 @@ impl KernelSnapshot {
                     || creation_buffers.contains(&p)
             },
         )?;
-        self.automation.validate(&self.heap, |p| {
+        let other_com_owner = |p| {
             self.com_errors.owns(p)
                 || (self.com_streams.objects.contains_key(&p)
                     || self.com_streams.backings.values().any(|b| b.handle == p))
@@ -975,7 +977,18 @@ impl KernelSnapshot {
                 || self.clipboard.client.owns(p)
                 || control_buffers.contains(&p)
                 || creation_buffers.contains(&p)
+        };
+        self.automation.validate(&self.heap, |p| {
+            other_com_owner(p) || self.automation_arrays.contains_key(&p)
         })?;
+        if self.automation_arrays.len() > crate::automation::MAX_OBJECTS
+            || self.automation_arrays.iter().any(|(&pointer, array)| {
+                other_com_owner(pointer)
+                    || array.allocation_size().is_none_or(|size| !self.heap.has_allocation(pointer, size))
+            })
+        {
+            return Err("invalid Automation array allocation".into());
+        }
         self.console
             .validate(&self.schedule, &self.window_classes)?;
         crate::device_settings::validate_checkpoint(
@@ -1100,6 +1113,7 @@ impl KernelSnapshot {
         state.com.streams = self.com_streams;
         state.com.bindings = self.com_bindings;
         state.com.automation = self.automation.restore()?;
+        state.com.automation.arrays = self.automation_arrays;
         state.console = self.console;
         state.control_panel = self.control_panel;
         state.device_settings = self.device_settings;

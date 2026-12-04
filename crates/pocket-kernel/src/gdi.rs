@@ -883,12 +883,66 @@ impl GdiState {
                 && !is_stock_handle(h)
                 && !self.objects.contains_key(&h)
                 && !self.icons.contains_key(&h)
+                && !Self::SHELL_IMAGE_LISTS.contains(&h)
                 && !self.image_lists.contains_key(&h)
                 && !self.regions.contains_key(&h)
             {
                 return h;
             }
         }
+    }
+
+    pub const SHELL_IMAGE_LISTS: [u32; 2] = [0x5348_0001, 0x5348_0002];
+
+    pub fn shell_image_list(&mut self, small: bool) -> u32 {
+        for (handle, size) in Self::SHELL_IMAGE_LISTS.into_iter().zip([32, 16]) {
+            self.image_lists.entry(handle).or_insert_with(|| {
+                crate::imaging::ImageList::new(size, size).expect("fixed shell image dimensions")
+            });
+        }
+        Self::SHELL_IMAGE_LISTS[usize::from(small)]
+    }
+
+    /// The shell owns the slots in its borrowed lists. Callers can draw
+    /// images and configure drawing options without changing their indices.
+    pub fn owned_image_list_mut(&mut self, handle: u32) -> Option<&mut crate::imaging::ImageList> {
+        if Self::SHELL_IMAGE_LISTS.contains(&handle) {
+            return None;
+        }
+        self.image_lists.get_mut(&handle)
+    }
+
+    pub fn shell_image_index(
+        &mut self,
+        large: &crate::imaging::Image,
+        small: &crate::imaging::Image,
+    ) -> Option<usize> {
+        if !large.valid() || (large.width, large.height) != (32, 32)
+            || !small.valid() || (small.width, small.height) != (16, 16)
+        {
+            return None;
+        }
+        self.shell_image_list(false);
+        let [large_list, small_list] = Self::SHELL_IMAGE_LISTS;
+        let large_images = &self.image_lists[&large_list].images;
+        let small_images = &self.image_lists[&small_list].images;
+        let index = large_images.len();
+        if index != small_images.len() {
+            return None;
+        }
+        if let Some(index) = large_images
+            .iter()
+            .zip(small_images)
+            .position(|(a, b)| a == large && b == small)
+        {
+            return Some(index);
+        }
+        if index >= 4096 {
+            return None;
+        }
+        self.image_lists.get_mut(&large_list)?.images.push(large.clone());
+        self.image_lists.get_mut(&small_list)?.images.push(small.clone());
+        Some(index)
     }
 
     pub fn register_icon(&mut self, image: crate::imaging::Image) -> u32 {

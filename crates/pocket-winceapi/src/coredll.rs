@@ -1453,6 +1453,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "lstrcmpW", lstrcmp_w);
     d.register_handler(dll, "lstrcmpA", lstrcmp_a);
     d.register_handler(dll, "CompareStringW", compare_string_w);
+    d.register_handler(dll, "LCMapStringW", lc_map_string_w);
+    d.register_handler(dll, "GetStringTypeW", get_string_type_w);
     d.register_handler(dll, "lstrcmpiW", lstrcmpi_w);
     d.register_handler(dll, "lstrcmpiA", lstrcmpi_a);
 
@@ -4263,7 +4265,7 @@ fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
         }
     };
     let command_line = if command == 0 {
-        name.clone()
+        String::new()
     } else {
         match read_wstr(ctx, command, 1024) {
             Ok(v) => String::from_utf16_lossy(&v),
@@ -4288,6 +4290,10 @@ fn queue_child_launch(
     key: (usize, u32, u32),
 ) -> Result<DispatchOutcome, KernelError> {
     let Some(path) = ctx.kernel.vfs.resolve(&name).filter(|p| p.is_file()) else {
+        log::debug!(
+            "CreateProcess target {name:?} is absent from the guest filesystem (caller {:?})",
+            ctx.kernel.module_path,
+        );
         set_thread_error(ctx, 2);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
@@ -24411,10 +24417,28 @@ fn blit_text_at(
     let color = colorref_to_rgb565(dc_meta.text_color);
     let bk_color = colorref_to_rgb565(dc_meta.bk_color);
     let selected_font = selected_text_font(ctx.kernel, hdc);
+    const TA_UPDATECP: u32 = 1;
+    let update_position = dc_meta.text_align & TA_UPDATECP != 0;
+    let (x, y) = if update_position {
+        dc_meta.current_position
+    } else {
+        (x, y)
+    };
     let turn = selected_font
         .as_ref()
         .and_then(|font| pocket_kernel::text::TextQuarterTurn::new(x, y, font.field(8)));
     let layout = pocket_kernel::text::layout_dx(selected_font.as_ref(), &chars, dx);
+    let next_position = if update_position {
+        let advance = match dc_meta.text_align & 0x6 {
+            0x6 => 0,
+            0x2 => layout.width.saturating_neg(),
+            _ => layout.width,
+        };
+        let next_x = x.saturating_add(advance);
+        Some(turn.map_or((next_x, y), |turn| turn.point(next_x, y)))
+    } else {
+        None
+    };
     let (x, mut y) = aligned_text_origin(&dc_meta, x, y, layout.width, layout.height);
     // TA_BASELINE uses ascent, TA_BOTTOM uses the complete cell.
     if dc_meta.text_align & 0x18 == 0x18 {
@@ -24471,6 +24495,11 @@ fn blit_text_at(
         surf.mark_dirty();
     }
     sync_dst_dib_to_guest(ctx, hdc)?;
+    if let Some(position) = next_position {
+        if let Some(dc) = ctx.kernel.gdi.dc_mut(hdc) {
+            dc.current_position = position;
+        }
+    }
     Ok(())
 }
 
@@ -25892,51 +25921,145 @@ fn lstrcmp_a(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(cmp_to_winapi(sa.cmp(&sb))))
 }
 
+fn nls_failure(ctx: &mut CallCtx<'_>, error: u32) -> Result<DispatchOutcome, KernelError> {
+    set_thread_error(ctx, error);
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
+
+fn nls_input(ctx: &mut CallCtx<'_>, pointer: u32, count: u32) -> Result<Option<Vec<u16>>, KernelError> {
+    if count == u32::MAX {
+        return crate::guest_memory::wide(ctx, pointer, 0x10000);
+    }
+    if count == 0 || count > 0x10000
+        || !crate::guest_memory::access(ctx, pointer, count * 2, Prot::READ)?
+    {
+        return Ok(None);
+    }
+    let bytes = ctx.cpu.read_mem(pointer, count * 2)?;
+    Ok(Some(bytes.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect()))
+}
+
+fn lc_map_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let flags = ctx.arg_u32(1)?;
+    if !matches!(flags, 0x100 | 0x200) {
+        return nls_failure(ctx, 1004);
+    }
+    let (source, count) = (ctx.arg_u32(2)?, ctx.arg_u32(3)?);
+    let Some(units) = nls_input(ctx, source, count)? else {
+        return nls_failure(ctx, ERROR_INVALID_PARAMETER);
+    };
+    let mut mapped: Vec<u16> = units.into_iter().map(|unit| {
+        case_wide_unit(unit, flags == 0x200)
+    }).collect();
+    if count == u32::MAX {
+        mapped.push(0);
+    }
+    let (out, capacity) = (ctx.arg_u32(4)?, ctx.arg_u32(5)?);
+    let length = mapped.len() as u32;
+    if capacity != 0 {
+        if (capacity as i32) < 0 || !crate::guest_memory::access(ctx, out, length * 2, Prot::WRITE)? {
+            return nls_failure(ctx, ERROR_INVALID_PARAMETER);
+        }
+        if capacity < length {
+            return nls_failure(ctx, 122);
+        }
+        let bytes: Vec<_> = mapped.into_iter().flat_map(u16::to_le_bytes).collect();
+        ctx.cpu.write_mem(out, &bytes)?;
+    }
+    Ok(DispatchOutcome::ReturnedR0(length))
+}
+
+fn get_string_type_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    use unicode_general_category::{get_general_category, GeneralCategory::*};
+    if ctx.arg_u32(0)? != 1 {
+        return nls_failure(ctx, ERROR_INVALID_PARAMETER);
+    }
+    let (source, count, out) = (ctx.arg_u32(1)?, ctx.arg_u32(2)?, ctx.arg_u32(3)?);
+    let Some(mut units) = nls_input(ctx, source, count)? else {
+        return nls_failure(ctx, ERROR_INVALID_PARAMETER);
+    };
+    if count == u32::MAX {
+        units.push(0);
+    }
+    if !crate::guest_memory::access(ctx, out, units.len() as u32 * 2, Prot::WRITE)? {
+        return nls_failure(ctx, ERROR_INVALID_PARAMETER);
+    }
+    let types: Vec<_> = units.into_iter().flat_map(|unit| {
+        let Some(ch) = char::from_u32(u32::from(unit)) else {
+            return 0u16.to_le_bytes();
+        };
+        let category = get_general_category(ch);
+        let mut flags: u16 = match category {
+            Unassigned => 0,
+            UppercaseLetter => 0x201,
+            LowercaseLetter => 0x202,
+            DecimalNumber => 0x204,
+            Control | Format => 0x220,
+            ConnectorPunctuation | DashPunctuation | OpenPunctuation | ClosePunctuation
+            | InitialPunctuation | FinalPunctuation | OtherPunctuation => 0x210,
+            _ => 0x200,
+        };
+        if ch.is_alphabetic() { flags |= 0x100; }
+        if ch.is_whitespace() { flags |= 0x08; }
+        if ch == '\t' || category == SpaceSeparator { flags |= 0x40; }
+        if ch.is_ascii_hexdigit() || matches!(ch, '０'..='９' | 'Ａ'..='Ｆ' | 'ａ'..='ｆ') { flags |= 0x80; }
+        flags.to_le_bytes()
+    }).collect();
+    ctx.cpu.write_mem(out, &types)?;
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
+
 fn compare_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     const NORM_IGNORECASE: u32 = 1;
+    const NORM_IGNOREKANATYPE: u32 = 0x10000;
+    const NORM_IGNOREWIDTH: u32 = 0x20000;
     const ERROR_INVALID_FLAGS: u32 = 1004;
-    const MAX_UNITS: u32 = 0x10000;
 
     let flags = ctx.arg_u32(1)?;
-    if flags & !NORM_IGNORECASE != 0 {
+    if flags & !(NORM_IGNORECASE | NORM_IGNOREKANATYPE | NORM_IGNOREWIDTH) != 0 {
         set_thread_error(ctx, ERROR_INVALID_FLAGS);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let first = (ctx.arg_u32(2)?, ctx.arg_u32(3)?);
     let second = (ctx.arg_u32(4)?, ctx.arg_u32(5)?);
-    let mut read = |pointer: u32, count: u32| -> Option<Vec<u16>> {
-        if pointer == 0 || count == 0 {
-            return None;
-        }
-        let available = (u64::from(u32::MAX) + 1 - u64::from(pointer)) / 2;
-        if count == u32::MAX {
-            let max = u64::from(MAX_UNITS).min(available) as u32;
-            let units = read_wstr(ctx, pointer, max).ok()?;
-            return (units.len() < max as usize).then_some(units);
-        }
-        if count > MAX_UNITS || u64::from(count) > available {
-            return None;
-        }
-        let bytes = ctx.cpu.read_mem(pointer, count * 2).ok()?;
-        Some(
-            bytes
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                .collect(),
-        )
+    let (Some(first), Some(second)) = (
+        nls_input(ctx, first.0, first.1)?,
+        nls_input(ctx, second.0, second.1)?,
+    ) else {
+        return nls_failure(ctx, ERROR_INVALID_PARAMETER);
     };
-    let (Some(first), Some(second)) = (read(first.0, first.1), read(second.0, second.1)) else {
-        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-        return Ok(DispatchOutcome::ReturnedR0(0));
+    // Without locale collation tables, preserve deterministic Unicode ordering.
+    let fold = |units: &[u16]| {
+        use unicode_normalization::UnicodeNormalization;
+        let mut text = String::new();
+        for ch in char::decode_utf16(units.iter().copied()) {
+            let ch = ch.unwrap_or(char::REPLACEMENT_CHARACTER);
+            if flags & NORM_IGNOREWIDTH != 0 && matches!(ch, '\u{3000}' | '\u{ff00}'..='\u{ffef}') {
+                text.extend(std::iter::once(ch).nfkc());
+            } else {
+                text.push(ch);
+            }
+        }
+        if flags & NORM_IGNOREWIDTH != 0 {
+            text = text.nfc().collect();
+        }
+        if flags & NORM_IGNOREKANATYPE != 0 {
+            text = text.chars().map(|ch| match ch {
+                '\u{30a1}'..='\u{30f6}' | '\u{30fd}'..='\u{30fe}' => {
+                    char::from_u32(u32::from(ch) - 0x60).unwrap_or(ch)
+                }
+                _ => ch,
+            }).collect();
+        }
+        if flags & NORM_IGNORECASE != 0 {
+            text = text.to_lowercase();
+        }
+        text
     };
-    // PocketHLE has no locale collation tables. Use a deterministic Unicode
-    // fallback, retaining the WinCE return convention and counted lengths.
-    let order = if flags == NORM_IGNORECASE {
-        String::from_utf16_lossy(&first)
-            .to_lowercase()
-            .cmp(&String::from_utf16_lossy(&second).to_lowercase())
-    } else {
+    let order = if flags == 0 {
         first.cmp(&second)
+    } else {
+        fold(&first).encode_utf16().cmp(fold(&second).encode_utf16())
     };
     Ok(DispatchOutcome::ReturnedR0(match order {
         std::cmp::Ordering::Less => 1,

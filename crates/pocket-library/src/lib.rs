@@ -1800,6 +1800,21 @@ fn launch_executables_in(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
         .collect())
 }
 
+/// A Gizmondo card's Autorun takes priority over the generic largest-EXE
+/// rule. The root wins over a first-level card directory.
+fn gizmondo_autorun(directory: &Path) -> Option<PathBuf> {
+    launch_executables_in(directory)
+        .ok()?
+        .into_iter()
+        .filter(|path| {
+            path.components().count() <= 3
+                && path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("autorun.exe"))
+        })
+        .min_by(|left, right| {
+            left.components().count().cmp(&right.components().count()).then_with(|| left.cmp(right))
+        })
+}
+
 /// A CPU cabinet offered by an installer, with matching CPU-neutral resources.
 #[derive(Debug, Clone, Serialize)]
 pub struct InstallerCabinetChoice {
@@ -1897,14 +1912,14 @@ impl PreparedImport {
         if !self.platform_choices().iter().any(|(key, _)| key == id) {
             return false;
         }
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
-            entry.platform = Some(platform);
-            if platform == GamePlatform::Gizmondo {
-                self.executable_choices.retain(|choice| choice.id != id);
-            }
-            return true;
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+            return false;
+        };
+        entry.platform = Some(platform);
+        if platform == GamePlatform::Gizmondo {
+            self.executable_choices.retain(|choice| choice.id != id);
         }
-        false
+        true
     }
 
     pub fn ce_profile_choices(&self) -> Vec<(String, String)> {
@@ -2177,6 +2192,28 @@ impl Library {
             }
             self.preserve_import_preferences(&mut entry, previous.as_ref(), &directory)?;
             entry.settings.import_executable_selected |= selected;
+            if pending.zip_source
+                && entry.platform == Some(GamePlatform::Gizmondo)
+                && !selected
+                && !entry.source_cab.starts_with("gzga-collection:")
+            {
+                let prior_choice = previous.as_ref().filter(|old| {
+                    let path = directory.join(&old.executable);
+                    old.settings.import_executable_selected
+                        && pocket_cab::plain_path_below(&directory, &path, false)
+                        && is_guest_exe(&path)
+                });
+                let executable = if let Some(old) = prior_choice {
+                    Some(old.executable.clone())
+                } else {
+                    entry.settings.import_executable_selected = false;
+                    gizmondo_autorun(&directory)
+                };
+                if let Some(executable) = executable.filter(|path| *path != entry.executable) {
+                    entry.executable = executable;
+                    entry.icon = extract_icon_png(&directory, &directory.join(&entry.executable));
+                }
+            }
             if selected {
                 entry.icon =
                     extract_icon_png(&directory, &directory.join(&entry.executable)).or(entry.icon);
@@ -7145,6 +7182,40 @@ mod tests {
     /// one ordinal import — enough for `pocket_pe` to report the DLL,
     /// which is what tells a hardware-renderer build from a software
     /// one.
+    #[test]
+    fn gizmondo_zip_prefers_shallow_autorun_to_the_largest_executable() {
+        use std::io::Write;
+        for launcher in ["AuToRuN.ExE", "Card/AuToRuN.ExE", "Card/Tools/AuToRuN.ExE"] {
+            let root = tempfile::tempdir().unwrap();
+            let pe = root.path().join("fixture.exe");
+            write_pe_importing(&pe, &[]);
+            let image = fs::read(pe).unwrap();
+            let archive = root.path().join("unmarked.zip");
+            let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+            zip.start_file("Bundle/Reader.exe", zip::write::FileOptions::default()).unwrap();
+            zip.write_all(&image).unwrap();
+            zip.write_all(&[0; 128]).unwrap();
+            zip.start_file(launcher, zip::write::FileOptions::default()).unwrap();
+            zip.write_all(&image).unwrap();
+            zip.finish().unwrap();
+            for platform in [GamePlatform::Gizmondo, GamePlatform::PocketPc] {
+                let mut library = Library::open(root.path().join(format!("{platform:?}"))).unwrap();
+                let mut pending = library.prepare_import(&archive).unwrap();
+                let id = pending.platform_choices()[0].0.clone();
+                assert!(pending.choose_platform(&id, platform));
+                let games = library.apply_prepared_import(pending, false).unwrap();
+                let expected = if platform == GamePlatform::Gizmondo
+                    && Path::new(launcher).components().count() <= 2
+                {
+                    launcher
+                } else {
+                    "Bundle/Reader.exe"
+                };
+                assert_eq!(games[0].executable, Path::new("extracted").join(expected));
+            }
+        }
+    }
+
     #[test]
     fn compatibility_update_zip_platform_choice_persists_and_known_cards_skip_the_question() {
         use std::io::Write;

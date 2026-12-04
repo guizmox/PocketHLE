@@ -1,7 +1,11 @@
 //! Shared Automation variant lifetime; DOM and native components use one ABI.
 use crate::{guest_memory::access, native_com as com, CallCtx, WinCeDispatcher};
 use pocket_cpu::Prot;
-use pocket_kernel::{DispatchOutcome, KernelError};
+use pocket_kernel::{automation::ArrayVector, DispatchOutcome, KernelError};
+const INVALID: u32 = 0x80070057;
+const OUT_OF_MEMORY: u32 = 0x8007000e;
+const NOT_IMPLEMENTED: u32 = 0x80004001;
+const BAD_INDEX: u32 = 0x8002000b;
 const POINTER: u32 = 0x80004003;
 fn ret(code: u32) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(code))
@@ -10,8 +14,350 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
     for dll in ["oleaut32.dll", "coredll.dll"] {
         d.register_handler(dll, "VariantInit", init);
         d.register_handler(dll, "VariantClear", clear);
+        d.register_handler(dll, "VariantCopy", copy_variant);
+        d.register_handler(dll, "VariantCopyInd", copy_variant_indirect);
+        d.register_handler(dll, "SafeArrayCreateVector", create_vector);
+        d.register_handler(dll, "SafeArrayCreate", create_array);
+        d.register_handler(dll, "SafeArrayGetDim", get_dimensions);
+        d.register_handler(dll, "SafeArrayGetElement", get_element);
+        d.register_handler(dll, "SafeArrayPutElement", put_element);
+        d.register_handler(dll, "SafeArrayDestroy", destroy_array);
     }
 }
+fn create_vector(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let vartype = ctx.arg_u32(0)? as u16;
+    let bound = (ctx.arg_u32(2)?, ctx.arg_u32(1)? as i32);
+    create_array_with_bounds(ctx, vartype, &[bound], 0x2010)
+}
+
+fn create_array(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let vartype = ctx.arg_u32(0)? as u16;
+    let dimensions = ctx.arg_u32(1)?;
+    let address = ctx.arg_u32(2)?;
+    if dimensions == 0 || dimensions > u32::from(u16::MAX)
+        || !access(ctx, address, dimensions * ArrayVector::BOUND_BYTES, Prot::READ)?
+    {
+        return ret(0);
+    }
+    let bytes = ctx.cpu.read_mem(address, dimensions * ArrayVector::BOUND_BYTES)?;
+    let bounds: Vec<_> = bytes.chunks_exact(8).rev().map(|b| {
+        (u32::from_le_bytes(b[..4].try_into().unwrap()), i32::from_le_bytes(b[4..].try_into().unwrap()))
+    }).collect();
+    create_array_with_bounds(ctx, vartype, &bounds, 0)
+}
+
+fn create_array_with_bounds(
+    ctx: &mut CallCtx<'_>,
+    vartype: u16,
+    bounds: &[(u32, i32)],
+    mut features: u16,
+) -> Result<DispatchOutcome, KernelError> {
+    if ctx.kernel.com.automation.arrays.len() >= pocket_kernel::automation::MAX_OBJECTS
+        || bounds.iter().any(|&(n, lower)| i64::from(lower) + i64::from(n) - 1 > i64::from(i32::MAX))
+    {
+        return ret(0);
+    }
+    let elements = if bounds.iter().any(|&(count, _)| count == 0) {
+        0
+    } else {
+        let Some(count) = bounds.iter().try_fold(1u32, |total, &(count, _)| total.checked_mul(count)) else {
+            return ret(0);
+        };
+        count
+    };
+    let array = ArrayVector { vartype, elements, dimensions: bounds.len() as u16 };
+    let (Some(size), Some(element_size)) = (array.allocation_size(), array.element_size()) else {
+        return ret(0);
+    };
+    features |= match vartype {
+        8 => 0x0100, // FADF_BSTR
+        12 => 0x0800, // FADF_VARIANT
+        _ => 0,
+    };
+    let DispatchOutcome::ReturnedR0(pointer) = crate::coredll::do_alloc(ctx, size)? else {
+        return ret(0);
+    };
+    if pointer == 0 {
+        return ret(0);
+    }
+
+    let mut descriptor = Vec::with_capacity(array.data_offset() as usize);
+    descriptor.extend_from_slice(&array.dimensions.to_le_bytes());
+    descriptor.extend_from_slice(&features.to_le_bytes());
+    descriptor.extend_from_slice(&element_size.to_le_bytes());
+    descriptor.extend_from_slice(&0u32.to_le_bytes()); // cLocks
+    descriptor.extend_from_slice(&(pointer + array.data_offset()).to_le_bytes());
+    for &(count, lower) in bounds {
+        descriptor.extend_from_slice(&count.to_le_bytes());
+        descriptor.extend_from_slice(&lower.to_le_bytes());
+    }
+    if let Err(error) = ctx.cpu.write_mem(pointer, &descriptor) {
+        ctx.kernel.heap.free(pointer);
+        return Err(error.into());
+    }
+    ctx.kernel.com.automation.arrays.insert(pointer, array);
+    ret(pointer)
+}
+
+fn copyable_variant_bstr(raw: &[u8]) -> Result<u32, u32> {
+    let vartype = u16::from_le_bytes(raw[..2].try_into().unwrap());
+    // Scalar and BYREF values need no additional ownership. Deep copy of
+    // nested arrays and interface references requires Automation callbacks.
+    match vartype {
+        8 => Ok(u32::from_le_bytes(raw[8..12].try_into().unwrap())),
+        0..=7 | 10 | 11 | 14 | 16..=23 | 0x4002..=0x400e | 0x4010..=0x4017 | 0x6002..=0x6017 => Ok(0),
+        _ => Err(NOT_IMPLEMENTED),
+    }
+}
+
+fn get_dimensions(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let pointer = ctx.arg_u32(0)?;
+    if !access(ctx, pointer, 2, Prot::READ)? {
+        return ret(0);
+    }
+    ret(u32::from(ctx.cpu.read_u16_le(pointer)?))
+}
+
+fn element_address(
+    ctx: &mut CallCtx<'_>,
+    pointer: u32,
+    indices: u32,
+    array: ArrayVector,
+) -> Result<Result<u32, u32>, KernelError> {
+    if !access(ctx, indices, u32::from(array.dimensions) * 4, Prot::READ)?
+        || !access(ctx, pointer, array.data_offset(), Prot::READ)?
+    {
+        return Ok(Err(INVALID));
+    }
+    // CE stores bounds in reverse order and walks the indices from last to first.
+    let mut offset = 0u32;
+    for bound in 0..u32::from(array.dimensions) {
+        let address = pointer + ArrayVector::HEADER_BYTES + bound * ArrayVector::BOUND_BYTES;
+        let count = ctx.cpu.read_u32_le(address)?;
+        let lower = ctx.cpu.read_u32_le(address + 4)? as i32;
+        let index_slot = u32::from(array.dimensions) - 1 - bound;
+        let index = ctx.cpu.read_u32_le(indices + index_slot * 4)? as i32;
+        let relative = i64::from(index) - i64::from(lower);
+        if !(0..i64::from(count)).contains(&relative) {
+            return Ok(Err(BAD_INDEX));
+        }
+        let next = u64::from(offset) * u64::from(count) + relative as u64;
+        if next >= u64::from(array.elements) {
+            return Ok(Err(INVALID));
+        }
+        offset = next as u32;
+    }
+    Ok(Ok(pointer + array.data_offset() + offset * array.element_size().unwrap()))
+}
+
+fn element_string(vartype: u16, raw: &[u8]) -> Result<(usize, u32), u32> {
+    match vartype {
+        8 => Ok((0, u32::from_le_bytes(raw[..4].try_into().unwrap()))),
+        12 => copyable_variant_bstr(raw).map(|string| (8, string)),
+        _ => Ok((0, 0)),
+    }
+}
+
+fn write_element(
+    ctx: &mut CallCtx<'_>,
+    destination: u32,
+    vartype: u16,
+    mut value: Vec<u8>,
+) -> Result<u32, KernelError> {
+    let (offset, source) = match element_string(vartype, &value) {
+        Ok(pair) => pair,
+        Err(error) => return Ok(error),
+    };
+    let mut copy = 0;
+    if source != 0 {
+        let Some(length) = crate::msxml::bstr_byte_length(ctx, source)? else {
+            return Ok(INVALID);
+        };
+        copy = crate::msxml::alloc_bstr_bytes(ctx, source, length)?;
+        if copy == 0 {
+            return Ok(OUT_OF_MEMORY);
+        }
+        value[offset..offset + 4].copy_from_slice(&copy.to_le_bytes());
+    }
+    if let Err(error) = ctx.cpu.write_mem(destination, &value) {
+        if copy != 0 {
+            crate::msxml::free_bstr(ctx, copy)?;
+        }
+        return Err(error.into());
+    }
+    Ok(0)
+}
+
+fn get_element(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let (pointer, indices, output) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?, ctx.arg_u32(2)?);
+    let Some(array) = ctx.kernel.com.automation.arrays.get(&pointer).copied() else {
+        return ret(INVALID);
+    };
+    let source = match element_address(ctx, pointer, indices, array)? {
+        Ok(source) => source,
+        Err(error) => return ret(error),
+    };
+    let size = array.element_size().unwrap();
+    if !access(ctx, source, size, Prot::READ)? || !access(ctx, output, size, Prot::WRITE)? {
+        return ret(INVALID);
+    }
+    let raw = ctx.cpu.read_mem(source, size)?;
+    ret(write_element(ctx, output, array.vartype, raw)?)
+}
+
+fn put_element(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let (pointer, indices, source) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?, ctx.arg_u32(2)?);
+    let Some(array) = ctx.kernel.com.automation.arrays.get(&pointer).copied() else {
+        return ret(INVALID);
+    };
+    let destination = match element_address(ctx, pointer, indices, array)? {
+        Ok(destination) => destination,
+        Err(error) => return ret(error),
+    };
+    let size = array.element_size().unwrap();
+    if !access(ctx, destination, size, Prot::READ | Prot::WRITE)? {
+        return ret(INVALID);
+    }
+    let value = if array.vartype == 8 {
+        source.to_le_bytes().to_vec()
+    } else {
+        if !access(ctx, source, size, Prot::READ)? {
+            return ret(INVALID);
+        }
+        ctx.cpu.read_mem(source, size)?
+    };
+    let old = ctx.cpu.read_mem(destination, size)?;
+    let (_, old_string) = match element_string(array.vartype, &old) {
+        Ok(pair) => pair,
+        Err(error) => return ret(error),
+    };
+    let code = write_element(ctx, destination, array.vartype, value)?;
+    if code == 0 && old_string != 0 {
+        crate::msxml::free_bstr(ctx, old_string)?;
+    }
+    ret(code)
+}
+
+fn release_array(ctx: &mut CallCtx<'_>, pointer: u32, vartype: Option<u16>) -> Result<u32, KernelError> {
+    if pointer == 0 {
+        return Ok(0);
+    }
+    let Some(array) = ctx.kernel.com.automation.arrays.get(&pointer).copied() else {
+        return Ok(0x80004001); // Unowned descriptors are not ours to destroy.
+    };
+    if vartype.is_some_and(|vartype| vartype != array.vartype) {
+        return Ok(0x80020008); // DISP_E_BADVARTYPE
+    }
+    if !access(ctx, pointer, array.data_offset(), Prot::READ)? {
+        return Ok(POINTER);
+    }
+    if ctx.cpu.read_u32_le(pointer + 8)? != 0 {
+        return Ok(0x8002000d); // DISP_E_ARRAYISLOCKED
+    }
+    if matches!(array.vartype, 8 | 12) {
+        let size = array.element_size().unwrap();
+        let data = pointer + array.data_offset();
+        if array.elements != 0 && !access(ctx, data, array.elements * size, Prot::READ)? {
+            return Ok(POINTER);
+        }
+        let mut strings = Vec::new();
+        for element in 0..array.elements {
+            let slot = data + element * size;
+            let value = if array.vartype == 8 {
+                ctx.cpu.read_u32_le(slot)?
+            } else {
+                let raw = ctx.cpu.read_mem(slot, size)?;
+                match copyable_variant_bstr(&raw) {
+                    Ok(string) => string,
+                    Err(error) => return Ok(error),
+                }
+            };
+            if value != 0 {
+                strings.push(value);
+            }
+        }
+        for string in strings {
+            crate::msxml::free_bstr(ctx, string)?;
+        }
+    }
+    ctx.kernel.com.automation.arrays.remove(&pointer);
+    ctx.kernel.heap.free(pointer);
+    Ok(0)
+}
+
+fn destroy_array(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let pointer = ctx.arg_u32(0)?;
+    ret(release_array(ctx, pointer, None)?)
+}
+
+fn copy_variant(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    copy_variant_value(ctx, false)
+}
+
+fn copy_variant_indirect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    copy_variant_value(ctx, true)
+}
+
+fn copy_variant_value(
+    ctx: &mut CallCtx<'_>,
+    indirect: bool,
+) -> Result<DispatchOutcome, KernelError> {
+    let destination = ctx.arg_u32(0)?;
+    let source = ctx.arg_u32(1)?;
+    if !access(ctx, source, 16, Prot::READ)?
+        || !access(ctx, destination, 16, Prot::READ | Prot::WRITE)?
+    {
+        return ret(INVALID);
+    }
+    if source == destination && !indirect {
+        return ret(0);
+    }
+    let mut value = ctx.cpu.read_mem(source, 16)?;
+    if indirect {
+        // VT_VARIANT|VT_BYREF may wrap a second VARIANT, including a scalar
+        // reference. Bound traversal so a malformed chain cannot loop.
+        for _ in 0..32 {
+            if u16::from_le_bytes(value[..2].try_into().unwrap()) != 0x400c {
+                break;
+            }
+            let reference = u32::from_le_bytes(value[8..12].try_into().unwrap());
+            if !access(ctx, reference, 16, Prot::READ)? {
+                return ret(INVALID);
+            }
+            value = ctx.cpu.read_mem(reference, 16)?;
+        }
+        let vartype = u16::from_le_bytes(value[..2].try_into().unwrap());
+        if vartype & 0x4000 != 0 {
+            let base = vartype & !0x4000;
+            let size = match base {
+                16 | 17 => 1,
+                2 | 11 | 18 => 2,
+                3 | 4 | 8 | 10 | 19 | 22 | 23 => 4,
+                5 | 6 | 7 | 20 | 21 => 8,
+                _ => return ret(NOT_IMPLEMENTED),
+            };
+            let reference = u32::from_le_bytes(value[8..12].try_into().unwrap());
+            if !access(ctx, reference, size, Prot::READ)? {
+                return ret(INVALID);
+            }
+            let data = ctx.cpu.read_mem(reference, size)?;
+            value.fill(0);
+            value[..2].copy_from_slice(&base.to_le_bytes());
+            value[8..8 + size as usize].copy_from_slice(&data);
+        }
+    }
+    let old = ctx.cpu.read_mem(destination, 16)?;
+    let old_string = match copyable_variant_bstr(&old) {
+        Ok(string) => string,
+        Err(error) => return ret(error),
+    };
+    let code = write_element(ctx, destination, 12, value)?;
+    if code == 0 && old_string != 0 {
+        crate::msxml::free_bstr(ctx, old_string)?;
+    }
+    ret(code)
+}
+
 fn init(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let pointer = ctx.arg_u32(0)?;
     if access(ctx, pointer, 16, Prot::WRITE)? {
@@ -41,12 +387,16 @@ fn clear(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return ret(0x80020008); // DISP_E_BADVARTYPE
     }
     if array && !byref {
-        return ret(0x80004001); // SAFEARRAY ownership is not implemented.
+        let descriptor = ctx.cpu.read_u32_le(pointer + 8)?;
+        let result = release_array(ctx, descriptor, Some(base))?;
+        if result != 0 {
+            return ret(result);
+        }
     }
-    if !byref && base == 8 {
+    if !array && !byref && base == 8 {
         let string = ctx.cpu.read_u32_le(pointer + 8)?;
         crate::msxml::free_bstr(ctx, string)?;
-    } else if !byref && matches!(base, 9 | 13) {
+    } else if !array && !byref && matches!(base, 9 | 13) {
         let object = ctx.cpu.read_u32_le(pointer + 8)?;
         if object != 0 {
             if com::method(ctx, object, 2)?.is_none() {
@@ -77,6 +427,107 @@ mod tests {
     use pocket_cpu::{regs::ArmReg, Cpu};
     use pocket_kernel::Dispatcher;
     use pocket_snapshot::fields::FieldSet;
+    #[test]
+    fn variant_array_copies_elements_and_releases_owned_strings() {
+        let (mut cpu, mut kernel, mut dispatcher) = framework_setup();
+        let before = kernel.heap.free_bytes();
+        let mut invoke = |cpu: &mut _, kernel: &mut _, name, args: &[u32]| {
+            call(cpu, kernel, &mut dispatcher, "oleaut32.dll", name, args)
+        };
+        let bounds: Vec<_> = [2i32, -1, 3, 10].into_iter()
+            .flat_map(i32::to_le_bytes)
+            .collect();
+        cpu.write_mem(0x1400, &bounds).unwrap();
+        let DispatchOutcome::ReturnedR0(array) = invoke(&mut cpu, &mut kernel, "SafeArrayCreate", &[12, 2, 0x1400]) else {
+            panic!("expected array pointer");
+        };
+        assert_ne!(array, 0);
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, "SafeArrayGetDim", &[array]),
+            DispatchOutcome::ReturnedR0(2)
+        );
+        let bstr: Vec<_> = "guest".encode_utf16().chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        cpu.write_mem(0x1480, &bstr).unwrap();
+        let DispatchOutcome::ReturnedR0(string) = invoke(&mut cpu, &mut kernel, "SysAllocString", &[0x1480]) else {
+            panic!("expected BSTR pointer");
+        };
+        assert_ne!(string, 0);
+        cpu.write_mem(0x1430, &[0; 16]).unwrap();
+        cpu.write_mem(0x1430, &8u16.to_le_bytes()).unwrap();
+        cpu.write_mem(0x1438, &string.to_le_bytes()).unwrap();
+        cpu.write_mem(0x1410, &0i32.to_le_bytes()).unwrap();
+        cpu.write_mem(0x1414, &11i32.to_le_bytes()).unwrap();
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, "SafeArrayPutElement", &[array, 0x1410, 0x1430]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, "VariantClear", &[0x1430]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        let saved = kernel.capture_snapshot().unwrap();
+        let mut archive = Vec::new();
+        pocket_snapshot::fields::Plan::new(&saved)
+            .unwrap()
+            .write(&mut archive)
+            .unwrap();
+        pocket_kernel::KernelSnapshot::read_archive(&mut archive.as_slice())
+            .unwrap()
+            .restore(&mut kernel)
+            .unwrap();
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, "SafeArrayGetElement", &[array, 0x1410, 0x1450]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        let copied = cpu.read_u32_le(0x1458).unwrap();
+        assert_eq!(cpu.read_mem(copied, bstr.len() as u32).unwrap(), bstr);
+        let data = cpu.read_u32_le(array + 12).unwrap();
+        let stored = cpu.read_u32_le(data + 3 * 16 + 8).unwrap();
+        assert_ne!(copied, stored);
+        assert_eq!(cpu.read_mem(stored, bstr.len() as u32).unwrap(), bstr);
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, "SafeArrayDestroy", &[array]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, "VariantClear", &[0x1450]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(kernel.heap.free_bytes(), before);
+    }
+
+    #[test]
+    fn byte_vector_is_owned_until_variant_clear_and_respects_locks() {
+        let (mut cpu, mut kernel, mut dispatcher) = framework_setup();
+        let before = kernel.heap.free_bytes();
+        let DispatchOutcome::ReturnedR0(array) = call(
+            &mut cpu, &mut kernel, &mut dispatcher, "oleaut32.dll",
+            "SafeArrayCreateVector", &[17, 0, 7],
+        ) else { panic!("expected array pointer") };
+        assert_ne!(array, 0);
+        let data = cpu.read_u32_le(array + 12).unwrap();
+        assert_eq!(cpu.read_mem(data, 7).unwrap(), [0; 7]);
+        let mut variant = [0; 16];
+        variant[..2].copy_from_slice(&0x2011u16.to_le_bytes());
+        variant[8..12].copy_from_slice(&array.to_le_bytes());
+        cpu.write_mem(0x1400, &variant).unwrap();
+        cpu.write_mem(array + 8, &1u32.to_le_bytes()).unwrap();
+        assert_eq!(
+            call(&mut cpu, &mut kernel, &mut dispatcher, "oleaut32.dll", "VariantClear", &[0x1400]),
+            DispatchOutcome::ReturnedR0(0x8002000d)
+        );
+        assert_eq!(cpu.read_mem(0x1400, 16).unwrap(), variant);
+        cpu.write_mem(array + 8, &0u32.to_le_bytes()).unwrap();
+        assert_eq!(
+            call(&mut cpu, &mut kernel, &mut dispatcher, "oleaut32.dll", "VariantClear", &[0x1400]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_mem(0x1400, 16).unwrap(), [0; 16]);
+        assert_eq!(kernel.heap.free_bytes(), before);
+    }
+
     #[test]
     fn scalar_and_borrowed_variants_clear_without_touching_the_pointee() {
         let (mut cpu, mut kernel, mut d) = framework_setup();

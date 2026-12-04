@@ -246,12 +246,13 @@ impl Emulator {
             );
         }
         let nv_combiner_client = pocket_winceapi::gles::uses_nv_combiner(&image);
-        let mut process = Process::map_into_with_executable_heap(
+        let mut process = Process::map_into_with_ce_layout(
             image,
             self.cpu.as_mut(),
             &|dll, ord| pocket_winceapi::gles_exports::resolve(&gles_tables, dll, ord, arch),
             &self.dispatcher,
             executable_heap,
+            self.ce_image.as_ref().and_then(|image| image.rom_data_start),
         )
         .context("mapping image into CPU")?;
         #[cfg(feature = "unicorn")]

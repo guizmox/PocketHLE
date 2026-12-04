@@ -39,6 +39,15 @@ pub(super) fn validate_images(gdi: &GdiState) -> Result<(), String> {
     {
         return Err("Invalid saved GDI image geometry".into());
     }
+    let [large, small] = GdiState::SHELL_IMAGE_LISTS.map(|handle| gdi.image_lists.get(&handle));
+    match (large, small) {
+        (None, None) => {}
+        (Some(large), Some(small))
+            if (large.width, large.height) == (32, 32)
+                && (small.width, small.height) == (16, 16)
+                && large.images.len() == small.images.len() => {}
+        _ => return Err("Invalid saved shell image-list pair".into()),
+    }
     Ok(())
 }
 impl ImageState {

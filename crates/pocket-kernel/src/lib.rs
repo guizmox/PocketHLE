@@ -2476,6 +2476,9 @@ impl KernelState {
         for &p in self.com.bindings.objects.keys() {
             self.heap.free(p);
         }
+        for &p in self.com.automation.arrays.keys() {
+            self.heap.free(p);
+        }
         for &p in self.com.automation.objects.keys() {
             self.heap.free(p);
         }
@@ -4907,11 +4910,24 @@ impl Process {
     }
 
     pub fn map_into_with_executable_heap(
+        image: LoadedImage,
+        cpu: &mut dyn Cpu,
+        ordinal_resolver: &dyn Fn(&str, u16) -> Option<String>,
+        dispatcher: &dyn Dispatcher,
+        executable_heap: bool,
+    ) -> Result<Self, KernelError> {
+        Self::map_into_with_ce_layout(
+            image, cpu, ordinal_resolver, dispatcher, executable_heap, None,
+        )
+    }
+
+    pub fn map_into_with_ce_layout(
         mut image: LoadedImage,
         cpu: &mut dyn Cpu,
         ordinal_resolver: &dyn Fn(&str, u16) -> Option<String>,
         dispatcher: &dyn Dispatcher,
         executable_heap: bool,
+        rom_data_start: Option<u32>,
     ) -> Result<Self, KernelError> {
         image.ce_entry_thumb = image.ce_pdata_entry_uses_thumb();
         if let Some(runtime) = image.managed_runtime.as_deref() {
@@ -5272,7 +5288,10 @@ impl Process {
         }
         cpu.map_region(HEAP_BASE, HEAP_SIZE, heap_prot)?;
         let mut heap = if let Some((_, _, heap_base)) = private_layout {
-            let heap_size = 0x0200_0000 - heap_base;
+            let heap_size = rom_data_start.unwrap_or(0x0200_0000)
+                .checked_sub(heap_base)
+                .filter(|&size| size != 0 && size & 0xfff == 0)
+                .ok_or_else(|| KernelError::Loader("CE process stack overlaps ROM data".into()))?;
             cpu.map_region(heap_base, heap_size, heap_prot)?;
             let mut heap = Heap::new(heap_base, heap_size);
             heap.add_region(HEAP_BASE, HEAP_SIZE);

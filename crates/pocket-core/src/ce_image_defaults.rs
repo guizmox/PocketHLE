@@ -23,7 +23,10 @@ impl WindowsCeImage {
         let file_done =
             registry.value(MARKER, "FileProtocolAssociation") == Some(RegistryValue::Dword(1));
         let html_done = registry.value(MARKER,"HtmlContentTypes") == Some(RegistryValue::Dword(1));
-        if word_done && com_done && types_done && media_done && word_link_done && help_done && file_done && html_done {
+        let zones_done = registry.value(MARKER, "BrowserZoneDefaults") == Some(RegistryValue::Dword(1));
+        let compatibility_done = registry.value(MARKER, "BrowserCompatibilityDefaults")
+            == Some(RegistryValue::Dword(1));
+        if compatibility_done && word_done && com_done && types_done && media_done && word_link_done && help_done && file_done && html_done && zones_done {
             return Ok(false);
         }
         let files = std::fs::read_dir(&self.windows)?
@@ -42,6 +45,30 @@ impl WindowsCeImage {
         };
         let baseline = registry.isolated_copy();
         let mut staged = baseline.isolated_copy();
+        if !compatibility_done {
+            if system_file("mshtml.dll").is_some() {
+                // MSHTML treats an absent compatibility root as failure even
+                // for its built-in script engines. An empty root permits the
+                // ordinary per-class lookup without setting compatibility flags.
+                anyhow::ensure!(
+                    staged.create_key(r"HKLM\Software\Microsoft\Internet Explorer\ActiveX Compatibility"),
+                    "CE browser compatibility key allocation failed"
+                );
+            }
+            anyhow::ensure!(
+                staged.set_value(MARKER, "BrowserCompatibilityDefaults", RegistryValue::Dword(1)),
+                "CE browser compatibility marker allocation failed"
+            );
+        }
+        if !zones_done {
+            if system_file("urlmon.dll").is_some() && system_file("mshtml.dll").is_some() {
+                complete_browser_zones(&mut staged)?;
+            }
+            anyhow::ensure!(
+                staged.set_value(MARKER, "BrowserZoneDefaults", RegistryValue::Dword(1)),
+                "CE browser zone marker allocation failed"
+            );
+        }
         if !html_done {
             if system_file("mshtml.dll").is_some() && system_file("shdocvw.dll").is_some() {
                 for extension in [".htm",".html"] {
@@ -270,6 +297,40 @@ fn seed_library_registration(
                 registry.set_value(&key, "default", RegistryValue::Sz(value)),
                 "CE TypeLib defaults allocation failed"
             );
+        }
+    }
+    Ok(())
+}
+
+/// A partial ROM extraction may omit the entire zone registry. URLMON
+/// requires a zone record before it can apply any policy to a local document.
+/// Populate a private baseline only when neither the image nor the user has
+/// configured zones. Keep remote scripting and unsafe controls disabled.
+fn complete_browser_zones(registry: &mut Registry) -> Result<()> {
+    use pocket_kernel::registry::RegistryValue::{Dword, Sz};
+    const ZONES: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings\Zones";
+    for root in ["HKLM", "HKCU"] {
+        if [format!(r"{root}\{ZONES}"), format!(r"{root}\Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings\Zones")]
+            .iter().any(|key| registry.contains_key(key))
+        {
+            return Ok(());
+        }
+    }
+    for (zone, name, flags) in [
+        (0, "My Computer", 33),
+        (1, "Local intranet", 219),
+        (2, "Trusted sites", 71),
+        (3, "Internet", 1),
+        (4, "Restricted sites", 3),
+    ] {
+        let key = format!(r"HKLM\{ZONES}\{zone}");
+        for (name, value) in [
+            ("DisplayName", Sz(name.into())),
+            ("Flags", Dword(flags)),
+            ("1400", Dword(if zone <= 1 { 0 } else { 3 })),
+            ("1201", Dword(3)),
+        ] {
+            anyhow::ensure!(registry.set_value(&key, name, value), "CE browser zone allocation failed");
         }
     }
     Ok(())
