@@ -126,7 +126,14 @@ impl HandleTable {
             Ok(())
         })?;
         let key = self.reserve().ok_or(8u32)?;
-        self.bind(key, HandleObject::ApiObject { key, provider, data });
+        self.bind(
+            key,
+            HandleObject::ApiObject {
+                key,
+                provider,
+                data,
+            },
+        );
         Ok(key)
     }
 
@@ -153,7 +160,9 @@ impl HandleTable {
             return Ok(None);
         };
         self.services.with(|state| {
-            Ok(state.sets.get(&provider)
+            Ok(state
+                .sets
+                .get(&provider)
                 .filter(|set| {
                     set.owner == self.pid
                         && class.is_none_or(|class| set.id == Some(0x8000_0000 | class))
@@ -217,9 +226,10 @@ impl HandleTable {
         for object in d.entries.values().flatten() {
             let provider = match object {
                 HandleObject::ApiSet(key) => s.sets.get(key),
-                HandleObject::ApiObject { provider, .. } => s.sets.get(provider).filter(|set| {
-                    set.id.is_some_and(|id| id & 0x8000_0000 != 0)
-                }),
+                HandleObject::ApiObject { provider, .. } => s
+                    .sets
+                    .get(provider)
+                    .filter(|set| set.id.is_some_and(|id| id & 0x8000_0000 != 0)),
                 _ => continue,
             };
             if provider.is_none() {
@@ -279,8 +289,14 @@ mod tests {
         out.validate_services(&service).unwrap();
         out.services.restore(service).unwrap();
         let provider = out.api_set_provider(55).unwrap().unwrap();
-        assert_eq!(out.local_api_set_entry(55, 0), Ok(Some((Some(0x10000), Some(0x23001)))));
-        assert_eq!(out.local_api_set_entry(55, 1), Ok(Some((None, Some(0x23001)))));
+        assert_eq!(
+            out.local_api_set_entry(55, 0),
+            Ok(Some((Some(0x10000), Some(0x23001))))
+        );
+        assert_eq!(
+            out.local_api_set_entry(55, 1),
+            Ok(Some((None, Some(0x23001))))
+        );
         assert_eq!(provider.signature_bits, 64);
         assert_eq!(provider.signatures, [0x1234567887654321]);
         assert_eq!(
@@ -292,13 +308,26 @@ mod tests {
     #[test]
     fn ce6_handle_class_is_distinct_from_implicit_service_and_process_scoped() {
         let mut table = HandleTable::default();
-        table.services.configure_api_set_abi(crate::ce_services::ApiSetAbi::Ce6).unwrap();
-        let class = table.create_api_set(*b"SOCK", vec![0x10000], vec![0], 64).unwrap();
-        let implicit = table.create_api_set(*b"NET\0", vec![0x20000], vec![0], 64).unwrap();
+        table
+            .services
+            .configure_api_set_abi(crate::ce_services::ApiSetAbi::Ce6)
+            .unwrap();
+        let class = table
+            .create_api_set(*b"SOCK", vec![0x10000], vec![0], 64)
+            .unwrap();
+        let implicit = table
+            .create_api_set(*b"NET\0", vec![0x20000], vec![0], 64)
+            .unwrap();
         table.register_api_set(class, 0x8000_000b).unwrap();
         table.register_api_set(implicit, 11).unwrap();
-        assert_eq!(table.local_api_set_entry(11, 0), Ok(Some((Some(0x20000), None))));
-        assert_eq!(table.local_api_set_entry(0x8000_000b, 0), Ok(Some((Some(0x10000), None))));
+        assert_eq!(
+            table.local_api_set_entry(11, 0),
+            Ok(Some((Some(0x20000), None)))
+        );
+        assert_eq!(
+            table.local_api_set_entry(0x8000_000b, 0),
+            Ok(Some((Some(0x10000), None)))
+        );
         let (_, child) = table.new_child().unwrap();
         assert_eq!(child.local_api_set_entry(11, 0), Ok(None));
         table.services.capture().unwrap().validate().unwrap();
@@ -307,15 +336,23 @@ mod tests {
     #[test]
     fn api_objects_retain_their_provider_and_are_independent_even_with_equal_data() {
         let mut table = HandleTable::default();
-        table.services.configure_api_set_abi(crate::ce_services::ApiSetAbi::Ce6).unwrap();
-        let class = table.create_api_set(*b"SOCK", vec![0x10000], vec![0], 64).unwrap();
+        table
+            .services
+            .configure_api_set_abi(crate::ce_services::ApiSetAbi::Ce6)
+            .unwrap();
+        let class = table
+            .create_api_set(*b"SOCK", vec![0x10000], vec![0], 64)
+            .unwrap();
         table.register_api_set(class, 0x8000_000b).unwrap();
         let first = table.create_api_object(class, 1).unwrap();
         let second = table.create_api_object(class, 1).unwrap();
         assert_ne!(table.get(first), table.get(second));
         let alias = table.duplicate(table.get(first).unwrap()).unwrap();
         assert_eq!(table.local_api_object_entry(first, Some(12), 0), Ok(None));
-        assert_eq!(table.local_api_object_entry(alias, Some(11), 0), Ok(Some((Some(0x10000), None, 1))));
+        assert_eq!(
+            table.local_api_object_entry(alias, Some(11), 0),
+            Ok(Some((Some(0x10000), None, 1)))
+        );
         assert!(table.close(class).unwrap().1);
         assert!(!table.close(first).unwrap().1);
         assert!(table.close(alias).unwrap().1);
@@ -327,7 +364,9 @@ mod tests {
     #[test]
     fn legacy_handle_class_accepts_32_bit_signatures_and_rejects_foreign_objects() {
         let mut table = HandleTable::default();
-        let class = table.create_api_set(*b"SOC\0", vec![0x10000], vec![0], 32).unwrap();
+        let class = table
+            .create_api_set(*b"SOC\0", vec![0x10000], vec![0], 32)
+            .unwrap();
         table.register_api_set(class, 0x8000_000b).unwrap();
         let handle = table.create_api_object(class, 0x1234).unwrap();
         let (_, mut child) = table.new_child().unwrap();

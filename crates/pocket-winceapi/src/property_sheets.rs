@@ -1053,10 +1053,12 @@ fn procedure(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         let from = u32_at(ctx, lp)?;
         let code = u32_at(ctx, lp + 8)?;
         if from == ctx.kernel.property_sheets.sheets[&token].tab {
-            if code == (-552i32) as u32 { // TCN_SELCHANGING
+            if code == (-552i32) as u32 {
+                // TCN_SELCHANGING
                 return notify(ctx, &f, 11, current, PSN_KILLACTIVE, 0);
             }
-            if code == (-551i32) as u32 { // TCN_SELCHANGE
+            if code == (-551i32) as u32 {
+                // TCN_SELCHANGE
                 let tab = ctx.kernel.property_sheets.sheets[&token].tab;
                 let i = ctx
                     .kernel
@@ -1539,8 +1541,18 @@ mod tests {
         assert_eq!(killed, 1);
         let sheet = &k.property_sheets.sheets[&token];
         assert_eq!(sheet.selected, 1);
-        assert!(!k.controls.panel(k.property_sheets.pages[&first].hwnd).unwrap().visible);
-        assert!(k.controls.panel(k.property_sheets.pages[&sheet.pages[1]].hwnd).unwrap().visible);
+        assert!(
+            !k.controls
+                .panel(k.property_sheets.pages[&first].hwnd)
+                .unwrap()
+                .visible
+        );
+        assert!(
+            k.controls
+                .panel(k.property_sheets.pages[&sheet.pages[1]].hwnd)
+                .unwrap()
+                .visible
+        );
         cpu.write_arg(0, hwnd).unwrap();
         let mut destroy = entry("DestroyWindow");
         destroy.dll = "coredll.dll".into();

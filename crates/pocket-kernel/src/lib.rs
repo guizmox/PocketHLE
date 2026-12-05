@@ -1719,7 +1719,7 @@ pub struct KernelState {
     /// Yield the host thread after dropping the shared execution gate.
     pub wait_retry_delay: Option<std::time::Duration>,
     pub guest_fpscr: HashMap<usize, u32>,
-    pub guest_nonvolatile_vfp: HashMap<usize,[u64;8]>,
+    pub guest_nonvolatile_vfp: HashMap<usize, [u64; 8]>,
     pub timer_period_requests: std::collections::BTreeMap<u32, u32>,
     /// Critical section address -> (owning guest thread index, recursion depth).
     pub critical_sections: HashMap<u32, (usize, u32)>,
@@ -2225,9 +2225,16 @@ impl KernelState {
             .with_clipboard(|clipboard, pid| clipboard.reap_threads(pid, finished))?;
         // Only a newly terminated thread can own abandoned callbacks. Avoid
         // scanning export tables on ordinary CPU slices or allocator calls.
-        let finished_fibers: std::collections::HashSet<_> = self.fibers.active.keys().copied().filter(|thread| finished(*thread)).collect();
+        let finished_fibers: std::collections::HashSet<_> = self
+            .fibers
+            .active
+            .keys()
+            .copied()
+            .filter(|thread| finished(*thread))
+            .collect();
         let process_finished = main_finished && self.threads.iter().all(|thread| thread.finished);
-        if !finished_fibers.is_empty() || (main_finished && self.main_thread.stack_region.is_some())
+        if !finished_fibers.is_empty()
+            || (main_finished && self.main_thread.stack_region.is_some())
             || self
                 .threads
                 .iter()
@@ -2235,7 +2242,12 @@ impl KernelState {
         {
             callback_frame::retire(cpu, &mut self.heap, &mut self.dynamic_exports, finished)?;
         }
-        self.fibers.retire(&mut self.heap,cpu,|thread| finished_fibers.contains(&thread),process_finished)?;
+        self.fibers.retire(
+            &mut self.heap,
+            cpu,
+            |thread| finished_fibers.contains(&thread),
+            process_finished,
+        )?;
         self.gdi.reap_popup(&self.heap, finished);
         self.system_sounds.waits.retain(|w| !finished(w.thread));
         self.ce_runtime
@@ -2652,7 +2664,8 @@ impl KernelState {
             self.render_classic_windows(&mut gdi::Surface::Screen(&mut frame))?;
         }
         if !self.window_aux.classic.enabled {
-            self.controls.render_list_marquee_on_screen(&mut gdi::Surface::Screen(&mut frame));
+            self.controls
+                .render_list_marquee_on_screen(&mut gdi::Surface::Screen(&mut frame));
             self.render_native_caret(&mut gdi::Surface::Screen(&mut frame));
         }
         if let Some(handle) = menu {
@@ -2944,7 +2957,10 @@ impl KernelState {
     pub fn presentation_overlay_stamp(&mut self) -> Result<u64, String> {
         use std::hash::{Hash, Hasher};
         self.sync_window_bars()?;
-        if self.native_caret().is_none() && !self.window_aux.classic.enabled && !self.controls.has_list_marquee() {
+        if self.native_caret().is_none()
+            && !self.window_aux.classic.enabled
+            && !self.controls.has_list_marquee()
+        {
             return Ok(0);
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -3667,8 +3683,12 @@ fn host_module_file(dir: &Path, name: &str) -> Option<PathBuf> {
     }
     std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
         let path = entry.path();
-        (entry.file_name().to_string_lossy().eq_ignore_ascii_case(name) && path.is_file())
-            .then_some(path)
+        (entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(name)
+            && path.is_file())
+        .then_some(path)
     })
 }
 
@@ -4048,14 +4068,24 @@ impl Heap {
         if base & 0xfff != 0 || size == 0 || size & 0xfff != 0 {
             return false;
         }
-        let Some(end) = base.checked_add(size) else { return false; };
+        let Some(end) = base.checked_add(size) else {
+            return false;
+        };
         let Some(index) = self.free.iter().position(|&(start, len)| {
             base >= start && start.checked_add(len).is_some_and(|limit| end <= limit)
-        }) else { return false; };
-        if !self.retain_resident(base, size) { return false; }
+        }) else {
+            return false;
+        };
+        if !self.retain_resident(base, size) {
+            return false;
+        }
         let (start, len) = self.free.remove(index);
-        if base > start { self.free.push((start, base - start)); }
-        if end < start + len { self.free.push((end, start + len - end)); }
+        if base > start {
+            self.free.push((start, base - start));
+        }
+        if end < start + len {
+            self.free.push((end, start + len - end));
+        }
         self.free.sort_unstable_by_key(|region| region.0);
         true
     }
@@ -4797,13 +4827,19 @@ impl Heap {
 }
 
 /// Shared thread handoff for floating-point control and callee-preserved data.
-pub fn switch_thread_fp(cpu: &mut dyn Cpu, statuses: &mut HashMap<usize,u32>, values: &mut HashMap<usize,[u64;8]>, current: usize, next: usize) -> Result<(),KernelError> {
+pub fn switch_thread_fp(
+    cpu: &mut dyn Cpu,
+    statuses: &mut HashMap<usize, u32>,
+    values: &mut HashMap<usize, [u64; 8]>,
+    current: usize,
+    next: usize,
+) -> Result<(), KernelError> {
     let status = cpu.read_fpscr()?;
     let data = cpu.read_nonvolatile_vfp()?;
     cpu.write_fpscr(statuses.get(&next).copied().unwrap_or(0))?;
-    cpu.write_nonvolatile_vfp(&values.get(&next).copied().unwrap_or([0;8]))?;
-    statuses.insert(current,status);
-    values.insert(current,data);
+    cpu.write_nonvolatile_vfp(&values.get(&next).copied().unwrap_or([0; 8]))?;
+    statuses.insert(current, status);
+    values.insert(current, data);
     Ok(())
 }
 
@@ -5010,7 +5046,12 @@ impl Process {
         executable_heap: bool,
     ) -> Result<Self, KernelError> {
         Self::map_into_with_ce_layout(
-            image, cpu, ordinal_resolver, dispatcher, executable_heap, None,
+            image,
+            cpu,
+            ordinal_resolver,
+            dispatcher,
+            executable_heap,
+            None,
         )
     }
 
@@ -5381,7 +5422,8 @@ impl Process {
         }
         cpu.map_region(HEAP_BASE, HEAP_SIZE, heap_prot)?;
         let mut heap = if let Some((_, _, heap_base)) = private_layout {
-            let heap_size = rom_data_start.unwrap_or(0x0200_0000)
+            let heap_size = rom_data_start
+                .unwrap_or(0x0200_0000)
                 .checked_sub(heap_base)
                 .filter(|&size| size != 0 && size & 0xfff == 0)
                 .ok_or_else(|| KernelError::Loader("CE process stack overlaps ROM data".into()))?;
@@ -5448,9 +5490,7 @@ impl Process {
         for &trap_va in &[CE_TERMINATE_PROCESS_TRAP, 0xF000_F7FC, 0xF000_FFFC] {
             cpu.add_code_hook(trap_va)?;
         }
-        if cpu.arch() == pocket_cpu::Arch::Arm
-            && ce_runtime::native_api_sets_requested()
-        {
+        if cpu.arch() == pocket_cpu::Arch::Arm && ce_runtime::native_api_sets_requested() {
             cpu.map_region(
                 CE6_METHOD_BASE,
                 CE6_FIRST_METHOD - CE6_METHOD_BASE,
@@ -5533,7 +5573,10 @@ impl Process {
                 system_sounds: Default::default(),
                 control_panel: None,
                 timed_send: Default::default(),
-            fibers: fibers::State { default_stack_size: stack_size,..Default::default() },
+                fibers: fibers::State {
+                    default_stack_size: stack_size,
+                    ..Default::default()
+                },
                 ce_runtime: Default::default(),
                 ce_version: None,
                 shell_registration: Default::default(),
@@ -6220,13 +6263,19 @@ pub fn resume_main_loop(
         let stop = match stop {
             Ok(s) => s,
             Err(e) => {
-                if let CpuError::GuestAccess { address, access, .. } = &e {
+                if let CpuError::GuestAccess {
+                    address, access, ..
+                } = &e
+                {
                     if process.state.ce_runtime.exception_filter != 0
                         || !process.state.image_metadata.ce_function_tables.is_empty()
                     {
                         let _guard = process_gate.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(target) = dispatcher.handle_guest_access(
-                            cpu, &mut process.state, *address, *access,
+                            cpu,
+                            &mut process.state,
+                            *address,
+                            *access,
                         )? {
                             pc = target;
                             continue;
@@ -6308,21 +6357,34 @@ pub fn resume_main_loop(
                 }
                 StopReason::Hook(addr) => {
                     let method_call = match process.state.ce_version {
-                        Some((6, _, _)) => decode_ce_method(addr, CE6_METHOD_BASE, CE6_FIRST_METHOD),
-                        Some((4, _, _)) if (CE4_NATIVE_TRAPS_START..CE4_NATIVE_TRAPS_END).contains(&addr) => {
+                        Some((6, _, _)) => {
+                            decode_ce_method(addr, CE6_METHOD_BASE, CE6_FIRST_METHOD)
+                        }
+                        Some((4, _, _))
+                            if (CE4_NATIVE_TRAPS_START..CE4_NATIVE_TRAPS_END).contains(&addr) =>
+                        {
                             decode_ce_method(addr, KERNEL_TRAP_BASE, CE_FIRST_METHOD)
                         }
                         _ => None,
                     };
                     if let Some((id, method)) = method_call {
                         let handles = &process.state.object_handles;
-                        let object = handles.local_api_object_entry(cpu.read_reg(ArmReg::R0)?, Some(id), method as usize);
-                        let registration = object.ok().flatten().map(|(entry, handler, data)| {
-                            (entry, handler, Some(data))
-                        }).or_else(|| {
-                            handles.local_api_set_entry(id, method as usize).ok().flatten()
-                                .map(|(entry, handler)| (entry, handler, None))
-                        });
+                        let object = handles.local_api_object_entry(
+                            cpu.read_reg(ArmReg::R0)?,
+                            Some(id),
+                            method as usize,
+                        );
+                        let registration = object
+                            .ok()
+                            .flatten()
+                            .map(|(entry, handler, data)| (entry, handler, Some(data)))
+                            .or_else(|| {
+                                handles
+                                    .local_api_set_entry(id, method as usize)
+                                    .ok()
+                                    .flatten()
+                                    .map(|(entry, handler)| (entry, handler, None))
+                            });
                         // Legacy code also targets soft-return slots. Calls into
                         // these slots keep their original fallback unless a
                         // native service has claimed them.
@@ -6337,13 +6399,20 @@ pub fn resume_main_loop(
                             }
                             pc = entry;
                             continue;
-                        } else if let Some(handler) = error_handler.filter(|target| executable(cpu, *target)) {
+                        } else if let Some(handler) =
+                            error_handler.filter(|target| executable(cpu, *target))
+                        {
                             cpu.write_reg(ArmReg::R0, method)?;
                             pc = handler;
                             continue;
-                        } else if registration.is_some() || matches!(process.state.ce_version, Some((6, _, _))) {
+                        } else if registration.is_some()
+                            || matches!(process.state.ce_version, Some((6, _, _)))
+                        {
                             log::warn!("Unavailable CE API set {id:#x}, method {method:#x}");
-                            process.state.thread_last_errors.insert(process.state.current_thread, 120);
+                            process
+                                .state
+                                .thread_last_errors
+                                .insert(process.state.current_thread, 120);
                             cpu.write_reg(ArmReg::R0, 120)?;
                             pc = cpu.read_reg(ArmReg::Lr)?;
                             continue;
@@ -6454,7 +6523,13 @@ pub fn resume_main_loop(
                             || process.state.main_thread.suspend_count != 0
                             || process.state.main_thread.saved_regs.is_some()
                         {
-                            switch_thread_fp(cpu,&mut process.state.guest_fpscr,&mut process.state.guest_nonvolatile_vfp,thread_index+1,0)?;
+                            switch_thread_fp(
+                                cpu,
+                                &mut process.state.guest_fpscr,
+                                &mut process.state.guest_nonvolatile_vfp,
+                                thread_index + 1,
+                                0,
+                            )?;
                             process.state.switch_dialog_callbacks(0);
                             process.state.current_thread = 0;
                             pc = THREAD_SCHEDULER_IDLE_VA;
@@ -6489,7 +6564,13 @@ pub fn resume_main_loop(
                             }
                             cpu.write_reg(ArmReg::R0, thread.handle)?;
                             process.state.threads[thread_index].finished = true;
-                            switch_thread_fp(cpu,&mut process.state.guest_fpscr,&mut process.state.guest_nonvolatile_vfp,process.state.current_thread,0)?;
+                            switch_thread_fp(
+                                cpu,
+                                &mut process.state.guest_fpscr,
+                                &mut process.state.guest_nonvolatile_vfp,
+                                process.state.current_thread,
+                                0,
+                            )?;
                             process.state.switch_dialog_callbacks(0);
                             process.state.current_thread = 0;
                             pc = thread.resume_pc;
@@ -6520,7 +6601,13 @@ pub fn resume_main_loop(
                                     *value,
                                 )?;
                             }
-                            switch_thread_fp(cpu,&mut process.state.guest_fpscr,&mut process.state.guest_nonvolatile_vfp,process.state.current_thread,0)?;
+                            switch_thread_fp(
+                                cpu,
+                                &mut process.state.guest_fpscr,
+                                &mut process.state.guest_nonvolatile_vfp,
+                                process.state.current_thread,
+                                0,
+                            )?;
                             process.state.switch_dialog_callbacks(0);
                             process.state.current_thread = 0;
                             pc = thread.resume_pc;

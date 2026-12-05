@@ -252,7 +252,9 @@ impl Emulator {
             &|dll, ord| pocket_winceapi::gles_exports::resolve(&gles_tables, dll, ord, arch),
             &self.dispatcher,
             executable_heap,
-            self.ce_image.as_ref().and_then(|image| image.rom_data_start),
+            self.ce_image
+                .as_ref()
+                .and_then(|image| image.rom_data_start),
         )
         .context("mapping image into CPU")?;
         #[cfg(feature = "unicorn")]

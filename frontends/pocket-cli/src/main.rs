@@ -746,7 +746,10 @@ fn cmd_run(
     emu.set_programmable_gles(adreno200);
     let gizmondo = ce_image.is_none()
         && (_launcher.native_screen.is_some()
-            || image.imports.iter().any(|import| import.dll.eq_ignore_ascii_case("KGSDK.dll")));
+            || image
+                .imports
+                .iter()
+                .any(|import| import.dll.eq_ignore_ascii_case("KGSDK.dll")));
     if gizmondo {
         emu.set_gizmondo_platform_identity();
     }
@@ -1342,21 +1345,21 @@ mod scheduled_input_tests {
     #[test]
     fn an_idle_tap_cannot_leave_its_release_stuck_behind_a_scheduled_move() {
         let mut hook = super::ScheduledInputHook::new(vec![
-            (11,InputEvent::PointerDown{x:10,y:20}),
-            (12,InputEvent::PointerMove{x:10,y:20}),
-            (15,InputEvent::PointerUp{x:10,y:20}),
-            (100,InputEvent::PointerDown{x:10,y:20}),
+            (11, InputEvent::PointerDown { x: 10, y: 20 }),
+            (12, InputEvent::PointerMove { x: 10, y: 20 }),
+            (15, InputEvent::PointerUp { x: 10, y: 20 }),
+            (100, InputEvent::PointerDown { x: 10, y: 20 }),
         ]);
-        hook.frames_seen=10;
-        hook.last_counter=7;
-        hook.last_frame_at=std::time::Instant::now()-super::ScheduledInputHook::STALL;
-        let mut delivered=std::collections::VecDeque::new();
+        hook.frames_seen = 10;
+        hook.last_counter = 7;
+        hook.last_frame_at = std::time::Instant::now() - super::ScheduledInputHook::STALL;
+        let mut delivered = std::collections::VecDeque::new();
         for expected in 1..=3 {
-            hook.last_frame_at=std::time::Instant::now()-super::ScheduledInputHook::STALL;
-            hook.poll(7,&mut delivered);
-            assert_eq!(delivered.len(),expected);
+            hook.last_frame_at = std::time::Instant::now() - super::ScheduledInputHook::STALL;
+            hook.poll(7, &mut delivered);
+            assert_eq!(delivered.len(), expected);
         }
-        assert_eq!(hook.pending.len(),1);
+        assert_eq!(hook.pending.len(), 1);
         assert!(hook.held_pointers.is_empty());
     }
 

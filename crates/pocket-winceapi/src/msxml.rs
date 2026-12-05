@@ -953,7 +953,8 @@ fn alloc_bstr_payload(
         let data = base + BSTR_HEADER_BYTES;
         copy(ctx, data)?;
         // CE also writes a wide terminator at the next even byte for binary BSTRs.
-        ctx.cpu.write_mem(data + length, &[0; 3][..2 + (length & 1) as usize])?;
+        ctx.cpu
+            .write_mem(data + length, &[0; 3][..2 + (length & 1) as usize])?;
         Ok::<(), KernelError>(())
     })();
     if let Err(error) = result {
@@ -962,7 +963,11 @@ fn alloc_bstr_payload(
     }
     Ok(base + BSTR_HEADER_BYTES)
 }
-pub(crate) fn alloc_bstr_bytes(ctx: &mut CallCtx<'_>, source: u32, length: u32) -> Result<u32, KernelError> {
+pub(crate) fn alloc_bstr_bytes(
+    ctx: &mut CallCtx<'_>,
+    source: u32,
+    length: u32,
+) -> Result<u32, KernelError> {
     if length > MAX_BSTR_BYTES
         || (source != 0
             && length != 0
@@ -999,8 +1004,9 @@ fn bstr_allocation(ctx: &mut CallCtx<'_>, pointer: u32) -> Result<Option<(u32, u
             continue;
         }
         let length = ctx.cpu.read_u32_le(pointer - 4)?;
-        return Ok((length <= capacity - header - 2 && length <= MAX_BSTR_BYTES)
-            .then_some((base, length)));
+        return Ok(
+            (length <= capacity - header - 2 && length <= MAX_BSTR_BYTES).then_some((base, length)),
+        );
     }
     Ok(None)
 }

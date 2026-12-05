@@ -75,11 +75,9 @@ pub struct ProbeInterrupt {
     pub event: Option<u32>,
 }
 
-
 pub trait ProbeFramePump: Send + Sync {
     fn service_input(&self);
 }
-
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ProbeCallerBuffer {
@@ -88,7 +86,6 @@ pub struct ProbeCallerBuffer {
     pub flags: u32,
     pub asynchronous: bool,
 }
-
 
 #[cfg(test)]
 mod tests {

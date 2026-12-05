@@ -22,7 +22,11 @@ fn allocate(ctx: &mut CallCtx<'_>, asynchronous: bool) -> Result<DispatchOutcome
     let size = ctx.arg_u32(2)?;
     let flags = ctx.arg_u32(3)?;
     let alias = asynchronous && flags & MARSHAL_FORCE_ALIAS != 0;
-    let direction = if alias { flags & !MARSHAL_FORCE_ALIAS } else { flags };
+    let direction = if alias {
+        flags & !MARSHAL_FORCE_ALIAS
+    } else {
+        flags
+    };
     if output == 0 || source == 0 || size == 0 || !matches!(direction, 4 | 8 | 12) {
         return Ok(DispatchOutcome::ReturnedR0(INVALID_ARG));
     }
@@ -44,7 +48,12 @@ fn allocate(ctx: &mut CallCtx<'_>, asynchronous: bool) -> Result<DispatchOutcome
         // the buffer back on release.
         let aliases = &mut ctx.kernel.ce_runtime.probe_caller_aliases;
         let key = (source, size, flags);
-        let Some(count) = aliases.get(&key).copied().unwrap_or_default().checked_add(1) else {
+        let Some(count) = aliases
+            .get(&key)
+            .copied()
+            .unwrap_or_default()
+            .checked_add(1)
+        else {
             return Ok(DispatchOutcome::ReturnedR0(OUT_OF_MEMORY));
         };
         ctx.cpu.write_mem(output, &source.to_le_bytes())?;

@@ -328,16 +328,23 @@ impl HostDirectoryNames {
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 names.exact.insert(name.clone());
-                names.folded.entry(name.to_string_lossy().to_ascii_lowercase()).or_insert(name);
+                names
+                    .folded
+                    .entry(name.to_string_lossy().to_ascii_lowercase())
+                    .or_insert(name);
             }
         }
         names
     }
 
     fn lookup<'a>(&'a self, name: &'a std::ffi::OsStr) -> &'a std::ffi::OsStr {
-        self.exact.get(name).or_else(|| {
-            self.folded.get(&name.to_string_lossy().to_ascii_lowercase())
-        }).map_or(name, |stored| stored)
+        self.exact
+            .get(name)
+            .or_else(|| {
+                self.folded
+                    .get(&name.to_string_lossy().to_ascii_lowercase())
+            })
+            .map_or(name, |stored| stored)
     }
 }
 

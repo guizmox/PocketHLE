@@ -29,7 +29,10 @@ pub(crate) fn wide_prefix(
     let mut bytes = [0; 128];
     let mut offset = 0u32;
     while offset < max {
-        let Some(address) = offset.checked_mul(2).and_then(|offset| p.checked_add(offset)) else {
+        let Some(address) = offset
+            .checked_mul(2)
+            .and_then(|offset| p.checked_add(offset))
+        else {
             return Ok(None);
         };
         let page_units = ((4096 - address % 4096) / 2).max(1);

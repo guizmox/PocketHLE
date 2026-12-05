@@ -1,47 +1,52 @@
-# Base 9b2a428e0c88008a9a023a6c247527866db41b90
-# Files added or modified
+# Base 77cf7d88a9403a3d716eb76805f50c1db749f5f7
+crates/pocket-core/Cargo.toml
+crates/pocket-core/src/ce_image.rs
+crates/pocket-core/src/ce_image_defaults.rs
+crates/pocket-core/src/lib.rs
 crates/pocket-core/tests/exception_guest.rs
 crates/pocket-cpu/src/lib.rs
+crates/pocket-cpu/src/stub.rs
 crates/pocket-cpu/src/unicorn.rs
-crates/pocket-cpu/src/unicorn_memory_snapshot.rs
+crates/pocket-kernel/src/automation.rs
 crates/pocket-kernel/src/ce_runtime.rs
 crates/pocket-kernel/src/controls.rs
 crates/pocket-kernel/src/controls/list_callbacks.rs
-crates/pocket-kernel/src/controls/list_scroll.rs
-crates/pocket-kernel/src/dll_lifecycle.rs
-crates/pocket-kernel/src/image_metadata.rs
+crates/pocket-kernel/src/gdi.rs
+crates/pocket-kernel/src/handle_services.rs
+crates/pocket-kernel/src/handles.rs
+crates/pocket-kernel/src/heap_snapshot.rs
 crates/pocket-kernel/src/kernel_snapshot.rs
 crates/pocket-kernel/src/lib.rs
 crates/pocket-kernel/src/vfs.rs
 crates/pocket-kernel/src/vfs_contract.rs
 crates/pocket-kernel/src/vfs_io.rs
 crates/pocket-kernel/src/window_compositor.rs
-crates/pocket-kernel/src/windowing.rs
+crates/pocket-library/src/lib.rs
 crates/pocket-pe/src/lib.rs
+crates/pocket-winceapi/src/ce_api_sets.rs
 crates/pocket-winceapi/src/ce_exceptions.rs
 crates/pocket-winceapi/src/ce_exceptions/cpp.rs
 crates/pocket-winceapi/src/ce_exceptions/unwind.rs
 crates/pocket-winceapi/src/ce_exceptions/walk.rs
+crates/pocket-winceapi/src/ce_shortcut.rs
 crates/pocket-winceapi/src/coredll.rs
+crates/pocket-winceapi/src/coredll/control_panel.rs
+crates/pocket-winceapi/src/coredll/focus.rs
+crates/pocket-winceapi/src/coredll/graphics_tests.rs
 crates/pocket-winceapi/src/coredll/image_loader.rs
 crates/pocket-winceapi/src/coredll/images.rs
 crates/pocket-winceapi/src/coredll/list_paint.rs
-crates/pocket-winceapi/src/coredll/strsafe.rs
+crates/pocket-winceapi/src/coredll/ne2000_probe/buffer.rs
+crates/pocket-winceapi/src/coredll/ne2000_probe/device.rs
+crates/pocket-winceapi/src/ddraw.rs
 crates/pocket-winceapi/src/guest_memory.rs
+crates/pocket-winceapi/src/gx.rs
 crates/pocket-winceapi/src/lib.rs
-docs/AGENTS.md
-docs/GIZMONDO.md
-docs/README.md
-docs/SNAPSHOT-WINCE-FORMAT.md
-docs/WINCE-CONTROLS.md
-docs/WINCE-RUNTIME.md
-docs/WINDOWS-CE.md
-repro/ce-network/REPRODUCTION.md
-vendor/unicorn-engine-sys/include/uc_priv.h
-vendor/unicorn-engine-sys/qemu/softmmu/unicorn_vtlb.c
-vendor/unicorn-engine-sys/uc.c
-
-# Files to remove (the companion .patch applies these deletions)
-# DELETE docs/WINCE-LIFECYCLE.md
-# DELETE docs/WINCE-METADATA-AND-STORES.md
-# DELETE docs/WINCE-SERVICES.md
+crates/pocket-winceapi/src/msxml.rs
+crates/pocket-winceapi/src/ole_guid.rs
+crates/pocket-winceapi/src/ole_variant.rs
+crates/pocket-winceapi/src/ordinals.rs
+crates/pocket-winceapi/src/property_sheets.rs
+crates/pocket-winceapi/src/shell_document.rs
+crates/pocket-winceapi/src/shell_execute.rs
+frontends/pocket-cli/src/main.rs

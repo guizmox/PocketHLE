@@ -714,7 +714,7 @@ pub(crate) mod tests {
             wait_deadlines: std::collections::HashMap::new(),
             wait_retry_delay: None,
             guest_fpscr: std::collections::HashMap::new(),
-                guest_nonvolatile_vfp: Default::default(),
+            guest_nonvolatile_vfp: Default::default(),
             timer_period_requests: std::collections::BTreeMap::new(),
             critical_sections: std::collections::HashMap::new(),
             pressed_keys: [false; 256],

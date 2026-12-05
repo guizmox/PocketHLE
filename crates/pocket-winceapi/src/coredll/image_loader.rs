@@ -32,10 +32,7 @@ pub(super) fn load_library_datafile(ctx: &mut CallCtx<'_>) -> Result<DispatchOut
         set_thread_error(ctx, 87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    if let Some(module) = ctx
-        .kernel
-        .module_by_name_including_datafiles(&name)
-    {
+    if let Some(module) = ctx.kernel.module_by_name_including_datafiles(&name) {
         let h = module.handle;
         let module = ctx
             .kernel
@@ -161,7 +158,10 @@ pub(super) fn resolve_graph_export(
             let Some(owner) = ctx.kernel.module_by_handle(base) else {
                 return Ok(None);
             };
-            let Some(file) = ctx.kernel.find_module_dependency(&target.dll, &path, &owner.guest_path) else {
+            let Some(file) =
+                ctx.kernel
+                    .find_module_dependency(&target.dll, &path, &owner.guest_path)
+            else {
                 return Ok(None);
             };
             let Some(h) = map_resource_module_inner(ctx, &file, &target.dll, false, graph)? else {
@@ -324,14 +324,21 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let mut cpu = scanf_cpu();
         let mut kernel = fresh_kernel();
-        cpu.map_region(0x01f20000, 0x10000, Prot::READ | Prot::WRITE).unwrap();
+        cpu.map_region(0x01f20000, 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
         kernel.heap.add_region(0x01f20000, 0x10000);
         let free = kernel.heap.free_bytes();
         let pages = kernel.heap.program_pages();
         let thunk = dummy_thunk();
-        let mut ctx = CallCtx { cpu: &mut cpu, kernel: &mut kernel, thunk: &thunk };
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
         for _ in 0..3 {
-            let handle = map_resource_module(&mut ctx, &path, "split.dll").unwrap().unwrap();
+            let handle = map_resource_module(&mut ctx, &path, "split.dll")
+                .unwrap()
+                .unwrap();
             assert_eq!(handle, base);
             assert_eq!(ctx.kernel.heap.free_bytes(), free - 0x1000);
             assert_eq!(ctx.cpu.read_u32_le(data).unwrap(), 0);
@@ -343,11 +350,16 @@ mod tests {
             assert_eq!(ctx.kernel.heap.free_bytes(), free);
             assert_eq!(ctx.kernel.heap.program_pages(), pages);
             assert!(ctx.cpu.check_guest_access(data, 4, Prot::WRITE).is_ok());
-            assert!(ctx.cpu.check_guest_access(base + 0x1000, 4, Prot::READ).is_err());
+            assert!(ctx
+                .cpu
+                .check_guest_access(base + 0x1000, 4, Prot::READ)
+                .is_err());
         }
         assert!(ctx.kernel.heap.reserve_arena_region(data, 0x1000));
         ctx.cpu.write_mem(data, &456u32.to_le_bytes()).unwrap();
-        assert!(map_resource_module(&mut ctx, &path, "split.dll").unwrap().is_none());
+        assert!(map_resource_module(&mut ctx, &path, "split.dll")
+            .unwrap()
+            .is_none());
         assert_eq!(ctx.cpu.read_u32_le(data).unwrap(), 456);
         assert_eq!(ctx.kernel.heap.free_bytes(), free - 0x1000);
         assert!(ctx.kernel.modules.is_empty());

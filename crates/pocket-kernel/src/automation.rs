@@ -25,11 +25,11 @@ impl ArrayVector {
 
     pub fn element_size(self) -> Option<u32> {
         match self.vartype {
-            16 | 17 => Some(1),             // I1, UI1
-            2 | 11 | 18 => Some(2),         // I2, BOOL, UI2
+            16 | 17 => Some(1),     // I1, UI1
+            2 | 11 | 18 => Some(2), // I2, BOOL, UI2
             3 | 4 | 8 | 10 | 19 | 22 | 23 => Some(4),
             5 | 6 | 7 | 20 | 21 => Some(8),
-            12 | 14 => Some(16),            // VARIANT, DECIMAL
+            12 | 14 => Some(16), // VARIANT, DECIMAL
             _ => None,
         }
     }
@@ -38,7 +38,8 @@ impl ArrayVector {
         if self.dimensions == 0 {
             return None;
         }
-        self.elements.checked_mul(self.element_size()?)
+        self.elements
+            .checked_mul(self.element_size()?)
             .filter(|&bytes| bytes <= Self::MAX_BYTES)?
             .checked_add(self.data_offset())
     }
@@ -57,9 +58,19 @@ pub(crate) fn read_array_record(
                 elements: u32,
             }
             let old: HashMap<u32, Vector> = fields::read_value(header, input)?;
-            Ok(old.into_iter().map(|(pointer, v)| {
-                (pointer, ArrayVector { vartype: v.vartype, elements: v.elements, dimensions: 1 })
-            }).collect())
+            Ok(old
+                .into_iter()
+                .map(|(pointer, v)| {
+                    (
+                        pointer,
+                        ArrayVector {
+                            vartype: v.vartype,
+                            elements: v.elements,
+                            dimensions: 1,
+                        },
+                    )
+                })
+                .collect())
         }
         2 => fields::read_value(header, input),
         version => Err(fields::version(0x0318, "automation_arrays", version)),
@@ -97,7 +108,8 @@ pub struct State {
 }
 impl State {
     pub fn owns(&self, p: u32) -> bool {
-        self.arrays.contains_key(&p) || self.objects.contains_key(&p)
+        self.arrays.contains_key(&p)
+            || self.objects.contains_key(&p)
             || self
                 .descriptors
                 .values()

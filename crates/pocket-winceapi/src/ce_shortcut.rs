@@ -145,13 +145,23 @@ mod tests {
         let bytes = format!("\u{feff}{}#{command}", command.encode_utf16().count()).into_bytes();
         assert_eq!(decode_command(&bytes).unwrap(), command);
         assert_eq!(decode_command(b"\xef\xbb\xbf1#\xc3\xa9").unwrap(), "é");
-        assert_eq!(decode_command("\u{feff}2#😀ignored".as_bytes()).unwrap(), "😀");
+        assert_eq!(
+            decode_command("\u{feff}2#😀ignored".as_bytes()).unwrap(),
+            "😀"
+        );
         assert_eq!(decode_command("\u{feff}1#😀".as_bytes()), Err(13));
         assert_eq!(decode_command(b"\xef\xbb\xbf2#\xff\xff"), Err(13));
         assert_eq!(decode_command(b"\xef\xbb\xbf2#okignored").unwrap(), "ok");
         assert_eq!(decode_command(b"4#ok\0x").unwrap(), "ok");
         assert_eq!(decode_command(b"4#ok").unwrap(), "ok");
-        for bytes in [b"#x".as_slice(), b"+1#x", b"0#x", b"32769#x", b"9x#x", b"no header"] {
+        for bytes in [
+            b"#x".as_slice(),
+            b"+1#x",
+            b"0#x",
+            b"32769#x",
+            b"9x#x",
+            b"no header",
+        ] {
             assert_eq!(decode_command(bytes), Err(13));
         }
     }

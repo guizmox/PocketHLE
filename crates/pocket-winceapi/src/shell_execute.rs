@@ -80,7 +80,10 @@ pub(crate) fn shortcut_icon_target(kernel: &mut KernelState, file: &str) -> Opti
         }
         path = existing_path(kernel, &target).ok()??;
         if !is_shortcut(&path)
-            || kernel.vfs.attributes(&path).is_ok_and(|flags| flags & 0x10 != 0)
+            || kernel
+                .vfs
+                .attributes(&path)
+                .is_ok_and(|flags| flags & 0x10 != 0)
         {
             return Some(path);
         }
@@ -735,9 +738,14 @@ mod resolution_tests {
         std::fs::write(root.path().join("Recent.lnk"), &link).unwrap();
         let mut kernel = super::super::tests::fresh_kernel();
         kernel.vfs.mount_save_dir(r"\Data\", root.path());
-        kernel.registry.set_value(r"HKCR\.pwd", "default", RegistryValue::Sz("Document".into()));
         kernel.registry.set_value(
-            r"HKCR\Document\shell\open\command", "default",
+            r"HKCR\.pwd",
+            "default",
+            RegistryValue::Sz("Document".into()),
+        );
+        kernel.registry.set_value(
+            r"HKCR\Document\shell\open\command",
+            "default",
             RegistryValue::Sz(r#""\Data\viewer.exe" "%1""#.into()),
         );
         assert_eq!(

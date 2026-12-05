@@ -1,6 +1,9 @@
 //! Guest software exceptions and the process unhandled-exception filter.
 //! MFC HLE exceptions retain their own runtime unwinder.
-use crate::{guest_callbacks::{self, Frame, WINCE}, CallCtx, WinCeDispatcher};
+use crate::{
+    guest_callbacks::{self, Frame, WINCE},
+    CallCtx, WinCeDispatcher,
+};
 use pocket_cpu::regs::ArmReg;
 use pocket_cpu::{Cpu, CpuError, Prot};
 use pocket_kernel::{DispatchOutcome, KernelError};
@@ -84,9 +87,23 @@ const CONTEXT_OFFSET: u32 = RECORD_OFFSET + 80;
 const CONTEXT_ARM_FULL: u32 = 0x43;
 const CONTEXT_BYTES: u32 = 512;
 const REGISTERS: [ArmReg; 17] = [
-    ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3, ArmReg::R4, ArmReg::R5,
-    ArmReg::R6, ArmReg::R7, ArmReg::R8, ArmReg::R9, ArmReg::R10, ArmReg::R11,
-    ArmReg::R12, ArmReg::Sp, ArmReg::Lr, ArmReg::Pc, ArmReg::Cpsr,
+    ArmReg::R0,
+    ArmReg::R1,
+    ArmReg::R2,
+    ArmReg::R3,
+    ArmReg::R4,
+    ArmReg::R5,
+    ArmReg::R6,
+    ArmReg::R7,
+    ArmReg::R8,
+    ArmReg::R9,
+    ArmReg::R10,
+    ArmReg::R11,
+    ArmReg::R12,
+    ArmReg::Sp,
+    ArmReg::Lr,
+    ArmReg::Pc,
+    ArmReg::Cpsr,
 ];
 
 fn stop(ctx: &mut CallCtx<'_>, code: u32) -> DispatchOutcome {
@@ -121,7 +138,8 @@ fn active_filter(ctx: &mut CallCtx<'_>) -> Result<bool, KernelError> {
 
 fn filter_target(ctx: &mut CallCtx<'_>) -> Result<Option<u32>, KernelError> {
     let target = ctx.kernel.ce_runtime.exception_filter;
-    if ctx.cpu.arch() != pocket_cpu::Arch::Arm || target == 0
+    if ctx.cpu.arch() != pocket_cpu::Arch::Arm
+        || target == 0
         || !crate::guest_memory::access(ctx, target & !1, 2, Prot::EXEC)?
         || active_filter(ctx)?
     {
@@ -143,7 +161,8 @@ fn dispatch_exception(
     fault: bool,
 ) -> Result<Option<DispatchOutcome>, KernelError> {
     if ctx.cpu.arch() != pocket_cpu::Arch::Arm
-        || (ctx.kernel.image_metadata.ce_function_tables.is_empty() && filter_target(ctx)?.is_none())
+        || (ctx.kernel.image_metadata.ce_function_tables.is_empty()
+            && filter_target(ctx)?.is_none())
     {
         return Ok(None);
     }
@@ -211,10 +230,7 @@ fn dispatch_exception(
     }
 }
 
-fn finish_exception(
-    ctx: &mut CallCtx<'_>,
-    frame: Frame,
-) -> Result<DispatchOutcome, KernelError> {
+fn finish_exception(ctx: &mut CallCtx<'_>, frame: Frame) -> Result<DispatchOutcome, KernelError> {
     if walk::is_walking(frame.phase(ctx)?) {
         return walk::resume(ctx, frame);
     }
@@ -226,11 +242,20 @@ fn finish_exception(
     let original_cpsr = frame.get(ctx, 4)?;
     if result != u32::MAX || flags & 1 != 0 {
         frame.finish(ctx, 0)?;
-        return Ok(stop(ctx, if result == u32::MAX { NONCONTINUABLE } else { code }));
+        return Ok(stop(
+            ctx,
+            if result == u32::MAX {
+                NONCONTINUABLE
+            } else {
+                code
+            },
+        ));
     }
     let mut values = [0; REGISTERS.len()];
     let read = (|| {
-        let Some(context) = context else { return Ok(false); };
+        let Some(context) = context else {
+            return Ok(false);
+        };
         if !crate::guest_memory::access(ctx, context, 72, Prot::READ)? {
             return Ok(false);
         }
@@ -257,7 +282,8 @@ fn restore_context(
     let cpsr = original_cpsr & !USER_CPSR | values[16] & USER_CPSR;
     let thumb = (cpsr >> 5) & 1;
     let pc = (values[15] & !1) | thumb;
-    if pc & !1 < 0x1000 || (thumb == 0 && pc & 3 != 0)
+    if pc & !1 < 0x1000
+        || (thumb == 0 && pc & 3 != 0)
         || (values[13] & 3 != 0)
         || !crate::guest_memory::access(ctx, values[13].saturating_sub(4), 4, Prot::WRITE)?
         || (!fault && !crate::guest_memory::access(ctx, pc & !1, 2, Prot::EXEC)?)
@@ -297,7 +323,11 @@ fn raise_exception(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
         }
     }
     let address = ctx.cpu.read_reg(ArmReg::Lr)?;
-    let params = if pointer == 0 { &[][..] } else { &params[..count] };
+    let params = if pointer == 0 {
+        &[][..]
+    } else {
+        &params[..count]
+    };
     match dispatch_exception(ctx, code, flags, address, params, false)? {
         Some(outcome) => Ok(outcome),
         None => Ok(stop(ctx, code)),
@@ -333,7 +363,9 @@ pub(crate) fn handle_guest_access(
     address: u32,
     access: pocket_cpu::GuestAccess,
 ) -> Result<Option<u32>, KernelError> {
-    let Some(thunk_va) = kernel.dynamic_exports.values()
+    let Some(thunk_va) = kernel
+        .dynamic_exports
+        .values()
         .find_map(|exports| exports.get(FAULT_RETURN).copied())
     else {
         return Ok(None);
@@ -351,7 +383,11 @@ pub(crate) fn handle_guest_access(
         pocket_cpu::GuestAccess::Write => 1,
         pocket_cpu::GuestAccess::Execute => 8,
     };
-    let mut ctx = CallCtx { cpu, kernel, thunk: &thunk };
+    let mut ctx = CallCtx {
+        cpu,
+        kernel,
+        thunk: &thunk,
+    };
     match dispatch_exception(&mut ctx, AV, 0, pc, &[access, address], true)? {
         Some(DispatchOutcome::JumpTo(target)) => Ok(Some(target)),
         _ => Ok(None),
@@ -373,7 +409,14 @@ fn throw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let info = ctx.arg_u32(1)?;
     let name = exception_type(ctx.cpu, info)?.unwrap_or_else(|| "unknown type".into());
     let address = ctx.cpu.read_reg(ArmReg::Lr)?;
-    if let Some(outcome) = dispatch_exception(ctx, CPP_EXCEPTION, 1, address, &[0x19930520, object, info], false)? {
+    if let Some(outcome) = dispatch_exception(
+        ctx,
+        CPP_EXCEPTION,
+        1,
+        address,
+        &[0x19930520, object, info],
+        false,
+    )? {
         return Ok(outcome);
     }
     log::error!("Unhandled native C++ exception 0x{CPP_EXCEPTION:08x}: {name} (object=0x{object:08x}, ThrowInfo=0x{info:08x})");
@@ -387,34 +430,81 @@ mod tests {
     fn software_filter_can_continue_and_noncontinuable_cpp_throws_cannot() {
         let (mut cpu, mut kernel, mut dispatcher) = setup();
         cpu.map_region(0x6000, 0x2000, Prot::ALL).unwrap();
-        cpu.map_region(0x50000000, 0x20000, Prot::READ | Prot::WRITE).unwrap();
+        cpu.map_region(0x50000000, 0x20000, Prot::READ | Prot::WRITE)
+            .unwrap();
         cpu.write_reg(ArmReg::Lr, 0x6000).unwrap();
         let owner = pocket_kernel::PROCESS_INSTANCE_HANDLE;
-        kernel.dynamic_exports.entry(owner).or_default().insert(WINCE.continue_name.into(), 0x70000020);
+        kernel
+            .dynamic_exports
+            .entry(owner)
+            .or_default()
+            .insert(WINCE.continue_name.into(), 0x70000020);
         assert_eq!(
-            call(&mut cpu, &mut kernel, &mut dispatcher, "coredll.dll",
-                "SetUnhandledExceptionFilter", &[0x6004]),
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "SetUnhandledExceptionFilter",
+                &[0x6004]
+            ),
             DispatchOutcome::ReturnedR0(0)
         );
         let make_thunk = |name: &str, address| pocket_kernel::Thunk {
-            thunk_va: address, iat_va: 0, dll: "coredll.dll".into(),
-            binding: pocket_pe::ImportBinding::Name(name.into()), friendly_name: Some(name.into()),
+            thunk_va: address,
+            iat_va: 0,
+            dll: "coredll.dll".into(),
+            binding: pocket_pe::ImportBinding::Name(name.into()),
+            friendly_name: Some(name.into()),
         };
         use pocket_kernel::Dispatcher;
         let free = kernel.heap.free_bytes();
         for (name, args, expected) in [
-            ("RaiseException", [0xe1234567, 0, 0, 0], DispatchOutcome::JumpTo(0x6000)),
+            (
+                "RaiseException",
+                [0xe1234567, 0, 0, 0],
+                DispatchOutcome::JumpTo(0x6000),
+            ),
             ("__CxxThrowException", [0, 0, 0, 0], DispatchOutcome::Halt),
         ] {
-            assert_eq!(call(&mut cpu, &mut kernel, &mut dispatcher, "coredll.dll", name, &args),
-                DispatchOutcome::JumpTo(0x6004));
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    name,
+                    &args
+                ),
+                DispatchOutcome::JumpTo(0x6004)
+            );
             let pointer = cpu.read_reg(ArmReg::R0).unwrap();
             let record = cpu.read_u32_le(pointer).unwrap();
-            assert_eq!(cpu.read_u32_le(record).unwrap(), if name == "RaiseException" { args[0] } else { CPP_EXCEPTION });
+            assert_eq!(
+                cpu.read_u32_le(record).unwrap(),
+                if name == "RaiseException" {
+                    args[0]
+                } else {
+                    CPP_EXCEPTION
+                }
+            );
             cpu.write_reg(ArmReg::R0, u32::MAX).unwrap();
-            assert_eq!(dispatcher.dispatch(&mut cpu, &make_thunk(WINCE.continue_name, 0x70000020), &mut kernel).unwrap(),
-                DispatchOutcome::JumpTo(0x70000000));
-            assert_eq!(dispatcher.dispatch(&mut cpu, &make_thunk(name, 0x70000000), &mut kernel).unwrap(), expected);
+            assert_eq!(
+                dispatcher
+                    .dispatch(
+                        &mut cpu,
+                        &make_thunk(WINCE.continue_name, 0x70000020),
+                        &mut kernel
+                    )
+                    .unwrap(),
+                DispatchOutcome::JumpTo(0x70000000)
+            );
+            assert_eq!(
+                dispatcher
+                    .dispatch(&mut cpu, &make_thunk(name, 0x70000000), &mut kernel)
+                    .unwrap(),
+                expected
+            );
             assert_eq!(kernel.heap.free_bytes(), free);
         }
         assert_eq!(kernel.process_exit_code, Some(NONCONTINUABLE));

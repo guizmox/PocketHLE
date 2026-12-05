@@ -48,8 +48,14 @@ pub(crate) fn close_api_handle(
     ctx: &mut CallCtx<'_>,
     handle: u32,
 ) -> Result<DispatchOutcome, KernelError> {
-    let target = match ctx.kernel.object_handles.local_api_object_entry(handle, None, 0) {
-        Ok(Some((Some(entry), _, data))) if crate::guest_memory::access(ctx, entry & !1, 2, Prot::EXEC)? => {
+    let target = match ctx
+        .kernel
+        .object_handles
+        .local_api_object_entry(handle, None, 0)
+    {
+        Ok(Some((Some(entry), _, data)))
+            if crate::guest_memory::access(ctx, entry & !1, 2, Prot::EXEC)? =>
+        {
             (entry, data)
         }
         Ok(_) => return fail(ctx, 6, 0),
@@ -70,7 +76,8 @@ fn afd_socket(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     const SOCKET_METHOD: u8 = 2;
     if matches!(ctx.kernel.ce_version, Some((6, _, _))) {
         return Ok(DispatchOutcome::JumpTo(pocket_kernel::ce6_method_address(
-            AFD_API_SET, SOCKET_METHOD,
+            AFD_API_SET,
+            SOCKET_METHOD,
         )));
     }
     fail(ctx, 120, u32::MAX)
@@ -82,7 +89,11 @@ fn set_error_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         return fail(ctx, 87, 0);
     }
     let handler = (entry != 0).then_some(entry);
-    match ctx.kernel.object_handles.set_api_error_handler(handle, handler) {
+    match ctx
+        .kernel
+        .object_handles
+        .set_api_error_handler(handle, handler)
+    {
         Ok(()) => Ok(DispatchOutcome::ReturnedR0(1)),
         Err(error) => fail(ctx, error, 0),
     }

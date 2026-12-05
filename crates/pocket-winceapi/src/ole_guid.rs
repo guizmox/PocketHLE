@@ -115,7 +115,12 @@ fn clsid_from_prog_id(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         .filter(|name| !name.is_empty() && !name.contains(['\\', '/']))
     {
         let key = format!(r"HKCR\{name}\CLSID");
-        match ctx.kernel.registry.value(&key, "default").or_else(|| ctx.kernel.registry.value(&key, "")) {
+        match ctx
+            .kernel
+            .registry
+            .value(&key, "default")
+            .or_else(|| ctx.kernel.registry.value(&key, ""))
+        {
             Some(RegistryValue::Sz(text)) => parse_guid(&text.encode_utf16().collect::<Vec<_>>()),
             _ => None,
         }
@@ -123,7 +128,11 @@ fn clsid_from_prog_id(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         None
     };
     ctx.cpu.write_mem(output, &guid.unwrap_or([0; 16]))?;
-    Ok(DispatchOutcome::ReturnedR0(if guid.is_some() { 0 } else { 0x8004_01f3 }))
+    Ok(DispatchOutcome::ReturnedR0(if guid.is_some() {
+        0
+    } else {
+        0x8004_01f3
+    }))
 }
 
 fn clsid_from_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

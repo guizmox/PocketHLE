@@ -22,11 +22,22 @@ impl WindowsCeImage {
             registry.value(MARKER, "HelpProtocolAssociation") == Some(RegistryValue::Dword(1));
         let file_done =
             registry.value(MARKER, "FileProtocolAssociation") == Some(RegistryValue::Dword(1));
-        let html_done = registry.value(MARKER,"HtmlContentTypes") == Some(RegistryValue::Dword(1));
-        let zones_done = registry.value(MARKER, "BrowserZoneDefaults") == Some(RegistryValue::Dword(1));
-        let compatibility_done = registry.value(MARKER, "BrowserCompatibilityDefaults")
-            == Some(RegistryValue::Dword(1));
-        if compatibility_done && word_done && com_done && types_done && media_done && word_link_done && help_done && file_done && html_done && zones_done {
+        let html_done = registry.value(MARKER, "HtmlContentTypes") == Some(RegistryValue::Dword(1));
+        let zones_done =
+            registry.value(MARKER, "BrowserZoneDefaults") == Some(RegistryValue::Dword(1));
+        let compatibility_done =
+            registry.value(MARKER, "BrowserCompatibilityDefaults") == Some(RegistryValue::Dword(1));
+        if compatibility_done
+            && word_done
+            && com_done
+            && types_done
+            && media_done
+            && word_link_done
+            && help_done
+            && file_done
+            && html_done
+            && zones_done
+        {
             return Ok(false);
         }
         let files = std::fs::read_dir(&self.windows)?
@@ -51,12 +62,18 @@ impl WindowsCeImage {
                 // for its built-in script engines. An empty root permits the
                 // ordinary per-class lookup without setting compatibility flags.
                 anyhow::ensure!(
-                    staged.create_key(r"HKLM\Software\Microsoft\Internet Explorer\ActiveX Compatibility"),
+                    staged.create_key(
+                        r"HKLM\Software\Microsoft\Internet Explorer\ActiveX Compatibility"
+                    ),
                     "CE browser compatibility key allocation failed"
                 );
             }
             anyhow::ensure!(
-                staged.set_value(MARKER, "BrowserCompatibilityDefaults", RegistryValue::Dword(1)),
+                staged.set_value(
+                    MARKER,
+                    "BrowserCompatibilityDefaults",
+                    RegistryValue::Dword(1)
+                ),
                 "CE browser compatibility marker allocation failed"
             );
         }
@@ -71,29 +88,48 @@ impl WindowsCeImage {
         }
         if !html_done {
             if system_file("mshtml.dll").is_some() && system_file("shdocvw.dll").is_some() {
-                for extension in [".htm",".html"] {
+                for extension in [".htm", ".html"] {
                     let key = format!(r"HKCR\{extension}");
-                    if staged.value(&key,"Content Type").is_none() {
-                        anyhow::ensure!(staged.set_value(&key,"Content Type",RegistryValue::Sz("text/html".into())),"CE HTML content-type allocation failed");
+                    if staged.value(&key, "Content Type").is_none() {
+                        anyhow::ensure!(
+                            staged.set_value(
+                                &key,
+                                "Content Type",
+                                RegistryValue::Sz("text/html".into())
+                            ),
+                            "CE HTML content-type allocation failed"
+                        );
                     }
                 }
             }
-            anyhow::ensure!(staged.set_value(MARKER,"HtmlContentTypes",RegistryValue::Dword(1)),"CE HTML content-type marker failed");
+            anyhow::ensure!(
+                staged.set_value(MARKER, "HtmlContentTypes", RegistryValue::Dword(1)),
+                "CE HTML content-type marker failed"
+            );
         }
         if !file_done {
             // Install the shared document-view component for local URLs only
             // when the image supplies the actual HTML engine and browser.
             // Custom protocol providers, including an empty value, win.
             let key = r"HKCR\file";
-            if ["mshtml.dll", "shdocvw.dll"].iter().all(|name| system_file(name).is_some())
+            if ["mshtml.dll", "shdocvw.dll"]
+                .iter()
+                .all(|name| system_file(name).is_some())
                 && staged.value(key, "ShellFolder").is_none()
             {
-                anyhow::ensure!(staged.set_value(key, "ShellFolder", RegistryValue::Sz(
-                    "{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}".into()
-                )), "CE file document-view association allocation failed");
+                anyhow::ensure!(
+                    staged.set_value(
+                        key,
+                        "ShellFolder",
+                        RegistryValue::Sz("{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}".into())
+                    ),
+                    "CE file document-view association allocation failed"
+                );
             }
-            anyhow::ensure!(staged.set_value(MARKER, "FileProtocolAssociation", RegistryValue::Dword(1)),
-                "CE file document-view association marker failed");
+            anyhow::ensure!(
+                staged.set_value(MARKER, "FileProtocolAssociation", RegistryValue::Dword(1)),
+                "CE file document-view association marker failed"
+            );
         }
         if !help_done {
             // CE6 PEGHELP navigates to help: URLs. Without this association,
@@ -147,7 +183,10 @@ impl WindowsCeImage {
                 && staged.value(extension, "default").is_none()
             {
                 for (key, value) in [
-                    (r"HKCR\PocketHLE.WordPad\shell\open\command", r#""\Windows\pword.exe" "%1""#),
+                    (
+                        r"HKCR\PocketHLE.WordPad\shell\open\command",
+                        r#""\Windows\pword.exe" "%1""#,
+                    ),
                     (extension, "PocketHLE.WordPad"),
                 ] {
                     if staged.value(key, "").is_none() && staged.value(key, "default").is_none() {
@@ -310,8 +349,14 @@ fn complete_browser_zones(registry: &mut Registry) -> Result<()> {
     use pocket_kernel::registry::RegistryValue::{Dword, Sz};
     const ZONES: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings\Zones";
     for root in ["HKLM", "HKCU"] {
-        if [format!(r"{root}\{ZONES}"), format!(r"{root}\Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings\Zones")]
-            .iter().any(|key| registry.contains_key(key))
+        if [
+            format!(r"{root}\{ZONES}"),
+            format!(
+                r"{root}\Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings\Zones"
+            ),
+        ]
+        .iter()
+        .any(|key| registry.contains_key(key))
         {
             return Ok(());
         }
@@ -330,7 +375,10 @@ fn complete_browser_zones(registry: &mut Registry) -> Result<()> {
             ("1400", Dword(if zone <= 1 { 0 } else { 3 })),
             ("1201", Dword(3)),
         ] {
-            anyhow::ensure!(registry.set_value(&key, name, value), "CE browser zone allocation failed");
+            anyhow::ensure!(
+                registry.set_value(&key, name, value),
+                "CE browser zone allocation failed"
+            );
         }
     }
     Ok(())

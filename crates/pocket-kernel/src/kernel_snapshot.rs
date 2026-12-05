@@ -857,7 +857,8 @@ impl KernelSnapshot {
             interaction.validate()?;
         }
         self.controls.validate_list_states(&self.list_states)?;
-        self.controls.validate_list_selections(&self.list_selections)?;
+        self.controls
+            .validate_list_selections(&self.list_selections)?;
         self.gdi
             .validate_list_callbacks(&self.list_callbacks, &self.controls, &self.heap)?;
         self.controls.validate_common(&self.common_controls)?;
@@ -931,8 +932,14 @@ impl KernelSnapshot {
         }
 
         self.timed_send.validate(&self.schedule)?;
-        self.fibers.validate(&self.heap,&self.schedule)?;
-        if self.nonvolatile_vfp.keys().any(|&thread| !self.schedule.contains_thread(thread)) { return Err("Invalid saved floating-point owner".into()); }
+        self.fibers.validate(&self.heap, &self.schedule)?;
+        if self
+            .nonvolatile_vfp
+            .keys()
+            .any(|&thread| !self.schedule.contains_thread(thread))
+        {
+            return Err("Invalid saved floating-point owner".into());
+        }
         self.com_errors.validate(
             &self.heap,
             |t| self.schedule.contains_thread(t),
@@ -992,7 +999,9 @@ impl KernelSnapshot {
         if self.automation_arrays.len() > crate::automation::MAX_OBJECTS
             || self.automation_arrays.iter().any(|(&pointer, array)| {
                 other_com_owner(pointer)
-                    || array.allocation_size().is_none_or(|size| !self.heap.has_allocation(pointer, size))
+                    || array
+                        .allocation_size()
+                        .is_none_or(|size| !self.heap.has_allocation(pointer, size))
             })
         {
             return Err("invalid Automation array allocation".into());
@@ -1027,20 +1036,29 @@ impl KernelSnapshot {
         }
         self.image_metadata.validate(&self.modules)?;
         let contains = |(base, size): (u32, u32), address: u32, length: u32| {
-            address >= base && u64::from(address) + u64::from(length)
-                <= u64::from(base) + u64::from(size)
+            address >= base
+                && u64::from(address) + u64::from(length) <= u64::from(base) + u64::from(size)
         };
         if self.ce_function_tables.len() > self.modules.len() + 1
-            || self.ce_function_tables.iter().any(|(&owner, &(table, size))| {
-                table & 3 != 0 || size == 0 || size & 7 != 0
-                    || if owner == self.image_base {
-                        !contains((self.image_base, self.image_size), table, size)
-                    } else {
-                        !self.modules.iter().any(|m| m.base == owner
-                            && !self.image_metadata.datafiles.contains(&owner)
-                            && m.resident_regions.iter().any(|&range| contains(range, table, size)))
-                    }
-            })
+            || self
+                .ce_function_tables
+                .iter()
+                .any(|(&owner, &(table, size))| {
+                    table & 3 != 0
+                        || size == 0
+                        || size & 7 != 0
+                        || if owner == self.image_base {
+                            !contains((self.image_base, self.image_size), table, size)
+                        } else {
+                            !self.modules.iter().any(|m| {
+                                m.base == owner
+                                    && !self.image_metadata.datafiles.contains(&owner)
+                                    && m.resident_regions
+                                        .iter()
+                                        .any(|&range| contains(range, table, size))
+                            })
+                        }
+                })
         {
             return Err("invalid CE exception function table range".into());
         }

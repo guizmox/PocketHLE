@@ -543,7 +543,9 @@ impl HandleTable {
             .any(|(slot, o)| *slot != (pid, handle) && *o == Some(object));
         // Metadata publication must succeed before the owned reference closes.
         if last {
-            if let HandleObject::ApiSet(provider) | HandleObject::ApiObject { provider, .. } = object {
+            if let HandleObject::ApiSet(provider) | HandleObject::ApiObject { provider, .. } =
+                object
+            {
                 let referenced = d.entries.iter().any(|(slot, entry)| {
                     *slot != (pid, handle)
                         && matches!(entry, Some(HandleObject::ApiSet(key) | HandleObject::ApiObject { provider: key, .. }) if *key == provider)

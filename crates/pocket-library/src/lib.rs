@@ -92,7 +92,11 @@ pub enum LibraryError {
     #[error("file `{0}` is not an ARM PE32 executable")]
     NotArmPe(String),
     #[error("Cannot identify ARM system code in `{file}`; PE header declares {architecture} ({machine:#06x})")]
-    WindowsCeSystemArchitecture { file: String, machine: u16, architecture: &'static str },
+    WindowsCeSystemArchitecture {
+        file: String,
+        machine: u16,
+        architecture: &'static str,
+    },
     #[error("Windows installer `{0}` contains no Pocket PC CAB")]
     NoPocketPcCab(String),
     #[error(
@@ -1808,10 +1812,15 @@ fn gizmondo_autorun(directory: &Path) -> Option<PathBuf> {
         .into_iter()
         .filter(|path| {
             path.components().count() <= 3
-                && path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("autorun.exe"))
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("autorun.exe"))
         })
         .min_by(|left, right| {
-            left.components().count().cmp(&right.components().count()).then_with(|| left.cmp(right))
+            left.components()
+                .count()
+                .cmp(&right.components().count())
+                .then_with(|| left.cmp(right))
         })
 }
 
@@ -4727,13 +4736,12 @@ fn sniff_pe(path: &Path) -> std::io::Result<Option<PeSniff>> {
     let declared = u16::from_le_bytes([coff[4], coff[5]]);
     // ROM extractors can leave a stale MIPS tag on ARM CE modules. Share the
     // loader's structural recognition; never rewrite installed guest files.
-    let machine = if declared == pocket_pe::machine::MIPS_R4000
-        && f.metadata()?.len() <= 32 * 1024 * 1024
-    {
-        pocket_pe::file_machine(&fs::read(path)?).unwrap_or(declared)
-    } else {
-        declared
-    };
+    let machine =
+        if declared == pocket_pe::machine::MIPS_R4000 && f.metadata()?.len() <= 32 * 1024 * 1024 {
+            pocket_pe::file_machine(&fs::read(path)?).unwrap_or(declared)
+        } else {
+            declared
+        };
     let managed = if machine == pocket_pe::machine::I386 {
         let mut optional = [0u8; 216];
         u16::from_le_bytes([coff[20], coff[21]]) >= 216
@@ -7192,10 +7200,12 @@ mod tests {
             let image = fs::read(pe).unwrap();
             let archive = root.path().join("unmarked.zip");
             let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
-            zip.start_file("Bundle/Reader.exe", zip::write::FileOptions::default()).unwrap();
+            zip.start_file("Bundle/Reader.exe", zip::write::FileOptions::default())
+                .unwrap();
             zip.write_all(&image).unwrap();
             zip.write_all(&[0; 128]).unwrap();
-            zip.start_file(launcher, zip::write::FileOptions::default()).unwrap();
+            zip.start_file(launcher, zip::write::FileOptions::default())
+                .unwrap();
             zip.write_all(&image).unwrap();
             zip.finish().unwrap();
             for platform in [GamePlatform::Gizmondo, GamePlatform::PocketPc] {

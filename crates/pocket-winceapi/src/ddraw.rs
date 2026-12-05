@@ -394,7 +394,8 @@ fn alloc_object_with(
         write_vtable(ctx, table, vtable)?;
         ctx.cpu.write_mem(object, &table.to_le_bytes())?;
         for (i, word) in private.iter().enumerate() {
-            ctx.cpu.write_mem(object + 4 + i as u32 * 4, &word.to_le_bytes())?;
+            ctx.cpu
+                .write_mem(object + 4 + i as u32 * 4, &word.to_le_bytes())?;
         }
         Ok::<(), KernelError>(())
     })();
@@ -419,9 +420,9 @@ const SURFACE_REFCOUNT: u32 = 28;
 const SURFACE_BACKBUFFER: u32 = 32;
 
 fn flip_surface(ctx: &mut CallCtx<'_>, object: u32) -> bool {
-    object.checked_add(4).is_some_and(|tag| {
-        object != 0 && ctx.cpu.read_u32_le(tag).ok() == Some(FLIP_SURFACE_MAGIC)
-    })
+    object
+        .checked_add(4)
+        .is_some_and(|tag| object != 0 && ctx.cpu.read_u32_le(tag).ok() == Some(FLIP_SURFACE_MAGIC))
 }
 
 fn flip_backbuffer(ctx: &mut CallCtx<'_>, object: u32) -> Option<u32> {
@@ -742,9 +743,14 @@ fn alloc_flip_member(
     backbuffer: u32,
 ) -> Result<u32, KernelError> {
     let owned = !primary || pitch != panel.pitch;
-    let mut record = SurfaceRecord { primary, pitch, ..panel };
+    let mut record = SurfaceRecord {
+        primary,
+        pitch,
+        ..panel
+    };
     if owned {
-        let Some(pixels) = pitch.checked_mul(panel.height)
+        let Some(pixels) = pitch
+            .checked_mul(panel.height)
             .and_then(|bytes| ctx.kernel.heap.alloc(bytes))
         else {
             return Ok(0);
@@ -1124,27 +1130,45 @@ fn surface_add_ref(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
     if !flip_surface(ctx, object) {
         return add_ref(ctx);
     }
-    Ok(DispatchOutcome::ReturnedR0(retain_flip_surface(ctx, object)?))
+    Ok(DispatchOutcome::ReturnedR0(retain_flip_surface(
+        ctx, object,
+    )?))
 }
 
 fn retain_flip_surface(ctx: &mut CallCtx<'_>, object: u32) -> Result<u32, KernelError> {
-    let count = ctx.cpu.read_u32_le(object + SURFACE_REFCOUNT)?.saturating_add(1);
-    ctx.cpu.write_mem(object + SURFACE_REFCOUNT, &count.to_le_bytes())?;
+    let count = ctx
+        .cpu
+        .read_u32_le(object + SURFACE_REFCOUNT)?
+        .saturating_add(1);
+    ctx.cpu
+        .write_mem(object + SURFACE_REFCOUNT, &count.to_le_bytes())?;
     Ok(count)
 }
 
 fn release_flip_surface(ctx: &mut CallCtx<'_>, object: u32) -> Result<u32, KernelError> {
-    let count = ctx.cpu.read_u32_le(object + SURFACE_REFCOUNT)?.saturating_sub(1);
+    let count = ctx
+        .cpu
+        .read_u32_le(object + SURFACE_REFCOUNT)?
+        .saturating_sub(1);
     if count != 0 {
-        ctx.cpu.write_mem(object + SURFACE_REFCOUNT, &count.to_le_bytes())?;
+        ctx.cpu
+            .write_mem(object + SURFACE_REFCOUNT, &count.to_le_bytes())?;
         return Ok(count);
     }
     close_surface_dc(ctx, object)?;
     let table = ctx.cpu.read_u32_le(object)?;
     if let Some(record) = surface_record(ctx, object) {
         if record.primary {
-            ctx.kernel.framebuffer.directdraw.primary_locks.remove(&record.pixels);
-            ctx.kernel.framebuffer.directdraw.paced_primary_locks.remove(&record.pixels);
+            ctx.kernel
+                .framebuffer
+                .directdraw
+                .primary_locks
+                .remove(&record.pixels);
+            ctx.kernel
+                .framebuffer
+                .directdraw
+                .paced_primary_locks
+                .remove(&record.pixels);
             if let Some(back) = flip_backbuffer(ctx, object) {
                 release_flip_surface(ctx, back)?;
             }
@@ -1185,13 +1209,20 @@ fn surface_get_attached(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
 fn surface_release(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let object = ctx.arg_u32(0)?;
     if flip_surface(ctx, object) {
-        if ctx.kernel.framebuffer.directdraw.overlay.is_some_and(|overlay| overlay.surface == object)
+        if ctx
+            .kernel
+            .framebuffer
+            .directdraw
+            .overlay
+            .is_some_and(|overlay| overlay.surface == object)
             && ctx.cpu.read_u32_le(object + SURFACE_REFCOUNT)? == 1
         {
             ctx.kernel.framebuffer.directdraw.overlay = None;
             publish_framebuffer(ctx)?;
         }
-        return Ok(DispatchOutcome::ReturnedR0(release_flip_surface(ctx, object)?));
+        return Ok(DispatchOutcome::ReturnedR0(release_flip_surface(
+            ctx, object,
+        )?));
     }
     close_surface_dc(ctx, object)?;
     if ctx
@@ -1477,8 +1508,13 @@ fn close_surface_dc(ctx: &mut CallCtx<'_>, object: u32) -> Result<(), KernelErro
         ctx.kernel.gdi.delete(dc);
         ctx.kernel.gdi.delete(bitmap);
         if let Some(record) = surface_record(ctx, object) {
-            if record.primary || ctx.kernel.framebuffer.directdraw.overlay
-                .is_some_and(|overlay| overlay.surface == object)
+            if record.primary
+                || ctx
+                    .kernel
+                    .framebuffer
+                    .directdraw
+                    .overlay
+                    .is_some_and(|overlay| overlay.surface == object)
             {
                 publish_surface(ctx, record)?;
             }
@@ -1687,9 +1723,7 @@ fn surface_unlock(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         ctx.kernel.framebuffer.presentation_stats.record_present();
         let clock = &mut ctx.kernel.framebuffer.directdraw;
         clock.primary_locks.remove(&record.pixels);
-        clock
-            .paced_primary_locks
-            .remove(&record.pixels);
+        clock.paced_primary_locks.remove(&record.pixels);
         if paced {
             clock.last_present = Some(std::time::Instant::now());
         }
@@ -2412,13 +2446,18 @@ mod tests {
             binding: pocket_pe::ImportBinding::Name("surface_flip".into()),
             friendly_name: None,
         };
-        cpu.map_region(0x1000, 0x1000, Prot::READ | Prot::WRITE).unwrap();
-        cpu.map_region(0x5000_0000, 0x100000, Prot::READ | Prot::WRITE).unwrap();
+        cpu.map_region(0x1000, 0x1000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        cpu.map_region(0x5000_0000, 0x100000, Prot::READ | Prot::WRITE)
+            .unwrap();
         kernel.heap = pocket_kernel::Heap::new(0x5000_0000, 0x100000);
         kernel.dynamic_exports.insert(
             FAKE_MODULE_HANDLE,
-            SURFACE5_METHODS.iter().enumerate()
-                .map(|(i, name)| (name.to_string(), 0x70001000 + i as u32 * 16)).collect(),
+            SURFACE5_METHODS
+                .iter()
+                .enumerate()
+                .map(|(i, name)| (name.to_string(), 0x70001000 + i as u32 * 16))
+                .collect(),
         );
         let invoke = |cpu: &mut StubCpu,
                       kernel: &mut pocket_kernel::KernelState,
@@ -2430,7 +2469,12 @@ mod tests {
             {
                 cpu.write_reg(reg, value).unwrap();
             }
-            handler(&mut CallCtx { cpu, kernel, thunk: &thunk }).unwrap()
+            handler(&mut CallCtx {
+                cpu,
+                kernel,
+                thunk: &thunk,
+            })
+            .unwrap()
         };
         let free = kernel.heap.free_bytes();
         let mut desc = [0u8; 124];
@@ -2444,13 +2488,23 @@ mod tests {
         }
         cpu.write_mem(0x1100, &desc).unwrap();
         assert_eq!(
-            invoke(&mut cpu, &mut kernel, ddraw4_create_surface, [0, 0x1100, 0x1000, 0]),
+            invoke(
+                &mut cpu,
+                &mut kernel,
+                ddraw4_create_surface,
+                [0, 0x1100, 0x1000, 0]
+            ),
             DispatchOutcome::ReturnedR0(0)
         );
         let front = cpu.read_u32_le(0x1000).unwrap();
         cpu.write_mem(0x1200, &IID_SURFACE_CE).unwrap();
         assert_eq!(
-            invoke(&mut cpu, &mut kernel, surface_qi, [front, 0x1200, 0x1004, 0]),
+            invoke(
+                &mut cpu,
+                &mut kernel,
+                surface_qi,
+                [front, 0x1200, 0x1004, 0]
+            ),
             DispatchOutcome::ReturnedR0(0)
         );
         assert_eq!(cpu.read_u32_le(0x1004).unwrap(), front);
@@ -2463,9 +2517,15 @@ mod tests {
             invoke(&mut cpu, &mut kernel, surface_release, [front, 0, 0, 0]),
             DispatchOutcome::ReturnedR0(1)
         );
-        cpu.write_mem(0x1210, &DDSCAPS_BACKBUFFER.to_le_bytes()).unwrap();
+        cpu.write_mem(0x1210, &DDSCAPS_BACKBUFFER.to_le_bytes())
+            .unwrap();
         assert_eq!(
-            invoke(&mut cpu, &mut kernel, surface_get_attached, [front, 0x1210, 0x1008, 0]),
+            invoke(
+                &mut cpu,
+                &mut kernel,
+                surface_get_attached,
+                [front, 0x1210, 0x1008, 0]
+            ),
             DispatchOutcome::ReturnedR0(0)
         );
         let back = cpu.read_u32_le(0x1008).unwrap();

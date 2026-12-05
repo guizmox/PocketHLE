@@ -134,7 +134,11 @@ pub enum CpuError {
     #[error("backend error: {0}")]
     Backend(String),
     #[error("backend error: {details}")]
-    GuestAccess { address: u32, access: GuestAccess, details: String },
+    GuestAccess {
+        address: u32,
+        access: GuestAccess,
+        details: String,
+    },
 }
 
 /// Reason `run_until_hook` returned to the host.
@@ -182,8 +186,12 @@ pub trait Cpu: std::any::Any {
     }
 
     /// Callee-preserved VFP D8-D15, independent of integer call context.
-    fn read_nonvolatile_vfp(&mut self) -> Result<[u64;8],CpuError> { Ok([0;8]) }
-    fn write_nonvolatile_vfp(&mut self, _values: &[u64;8]) -> Result<(),CpuError> { Ok(()) }
+    fn read_nonvolatile_vfp(&mut self) -> Result<[u64; 8], CpuError> {
+        Ok([0; 8])
+    }
+    fn write_nonvolatile_vfp(&mut self, _values: &[u64; 8]) -> Result<(), CpuError> {
+        Ok(())
+    }
 
     /// CE SetKMode uses ARM System mode for privileged application code,
     /// preserving the application stack/LR across banked-register changes.

@@ -250,7 +250,9 @@ impl Vfs {
 
     pub(super) fn write_file_contents(&mut self, handle: u32, mut bytes: &[u8]) -> Result<(), u32> {
         while !bytes.is_empty() {
-            let count = self.write(handle, bytes).ok_or_else(|| self.write_failure_error(handle))?;
+            let count = self
+                .write(handle, bytes)
+                .ok_or_else(|| self.write_failure_error(handle))?;
             if count == 0 {
                 return Err(29);
             }
@@ -284,10 +286,11 @@ impl Vfs {
             }
         }
         let (temporary, handle) = temporary.ok_or(80u32)?;
-        let result = write(self, handle)
-            .and_then(|_| self.flush(handle).map_err(|error| io_error(&error)));
+        let result =
+            write(self, handle).and_then(|_| self.flush(handle).map_err(|error| io_error(&error)));
         self.close(handle);
-        let result = result.and_then(|_| self.publish_file(&path, &temporary, create_new, attributes));
+        let result =
+            result.and_then(|_| self.publish_file(&path, &temporary, create_new, attributes));
         if result.is_err() {
             if let Err(code) = self.delete(&temporary) {
                 if code != 2 {

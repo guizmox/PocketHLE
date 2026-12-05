@@ -215,10 +215,17 @@ impl WindowsCeImage {
             {
                 let bytes = read(&path)?;
                 let mut names = pocket_pe::export_ordinals(&bytes)?;
-                if name == "coredll.dll" && matches!(pocket_pe::file_machine(&bytes)?, pocket_pe::machine::ARM | pocket_pe::machine::THUMB) {
-                    for (ordinal,name) in pocket_winceapi::ordinals::ARM_CE_FIBERS { names.entry(ordinal).or_insert_with(||name.into()); }
+                if name == "coredll.dll"
+                    && matches!(
+                        pocket_pe::file_machine(&bytes)?,
+                        pocket_pe::machine::ARM | pocket_pe::machine::THUMB
+                    )
+                {
+                    for (ordinal, name) in pocket_winceapi::ordinals::ARM_CE_FIBERS {
+                        names.entry(ordinal).or_insert_with(|| name.into());
+                    }
                 }
-                ordinals.insert(name,names);
+                ordinals.insert(name, names);
             } else if ["boot.hv", "default.hv", "user.hv"].contains(&name.as_str()) {
                 hives.push(
                     pocket_kernel::ce_hive::parse(&read(&path)?)
@@ -353,7 +360,10 @@ mod tests {
         let mut root = state();
         root.set_classic_windows(true);
         let hwnd = 0xdead0001;
-        let (w, h) = (root.framebuffer.width as i32, root.framebuffer.height as i32);
+        let (w, h) = (
+            root.framebuffer.width as i32,
+            root.framebuffer.height as i32,
+        );
         root.window_rects.insert(hwnd, (0, 0, w, h));
         root.window_styles.insert(hwnd, (0x10000000, 0));
         root.window_visibility.insert(hwnd, true);
@@ -376,19 +386,38 @@ mod tests {
         let child_frame = ProcessFrame::capture(&mut child).unwrap();
         let title_pixel = child_frame.rgba[..4].to_vec();
         assert_ne!(title_pixel, desktop_pixel);
-        assert_ne!(title_pixel, [0, 255, 0, 255], "title strip contains the game background");
-        assert_eq!(child.framebuffer.resident_cpu().unwrap().pixels, guest_pixels);
+        assert_ne!(
+            title_pixel,
+            [0, 255, 0, 255],
+            "title strip contains the game background"
+        );
+        assert_eq!(
+            child.framebuffer.resident_cpu().unwrap().pixels,
+            guest_pixels
+        );
         let mut desktop = Desktop::default();
         desktop.publish(1, root_frame).unwrap();
         desktop.publish(2, child_frame).unwrap();
         desktop.activate(2);
         assert_eq!(&desktop.compose().unwrap().unwrap().rgba[..4], title_pixel);
-        assert_eq!(desktop.queue(pocket_kernel::InputEvent::PointerDown { x: 10, y: 10 }, 2), 2);
-        child.gdi.shell_menus.taskbar_visibility = pocket_kernel::shell_menu::TaskbarVisibility::Hidden;
-        desktop.publish(2, ProcessFrame::capture(&mut child).unwrap()).unwrap();
-        assert_eq!(&desktop.compose().unwrap().unwrap().rgba[..4], desktop_pixel);
+        assert_eq!(
+            desktop.queue(pocket_kernel::InputEvent::PointerDown { x: 10, y: 10 }, 2),
+            2
+        );
+        child.gdi.shell_menus.taskbar_visibility =
+            pocket_kernel::shell_menu::TaskbarVisibility::Hidden;
+        desktop
+            .publish(2, ProcessFrame::capture(&mut child).unwrap())
+            .unwrap();
+        assert_eq!(
+            &desktop.compose().unwrap().unwrap().rgba[..4],
+            desktop_pixel
+        );
         desktop.remove(2, 1);
-        assert_eq!(&desktop.compose().unwrap().unwrap().rgba[..4], desktop_pixel);
+        assert_eq!(
+            &desktop.compose().unwrap().unwrap().rgba[..4],
+            desktop_pixel
+        );
     }
 
     #[test]
@@ -571,7 +600,10 @@ mod tests {
             let mut registry = Registry::new();
             assert!(image.complete_application_defaults(&mut registry).unwrap());
             assert_eq!(registry.value(key, "ShellFolder").is_some(), mask == 7);
-            assert_eq!(registry.value(r"HKCR\file", "ShellFolder").is_some(), mask & 6 == 6);
+            assert_eq!(
+                registry.value(r"HKCR\file", "ShellFolder").is_some(),
+                mask & 6 == 6
+            );
         }
         let expected = RegistryValue::Sz("{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}".into());
         let mut registry = Registry::new();
@@ -593,10 +625,19 @@ mod tests {
             registry.set_value(key, "ShellFolder", custom.clone());
             image.complete_application_defaults(&mut registry).unwrap();
             assert_eq!(registry.value(key, "ShellFolder"), Some(custom));
-            assert_eq!(registry.value(r"HKCR\file", "ShellFolder"), Some(RegistryValue::Sz("{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}".into())));
+            assert_eq!(
+                registry.value(r"HKCR\file", "ShellFolder"),
+                Some(RegistryValue::Sz(
+                    "{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}".into()
+                ))
+            );
             assert!(registry.value(r"HKCR\http", "ShellFolder").is_none());
         }
-        for custom in [RegistryValue::Sz(String::new()), RegistryValue::Sz("Custom.FileHost".into()), RegistryValue::Dword(0)] {
+        for custom in [
+            RegistryValue::Sz(String::new()),
+            RegistryValue::Sz("Custom.FileHost".into()),
+            RegistryValue::Dword(0),
+        ] {
             let mut registry = Registry::new();
             registry.set_value(r"HKCR\file", "ShellFolder", custom.clone());
             image.complete_application_defaults(&mut registry).unwrap();
@@ -653,8 +694,14 @@ mod tests {
             .is_some());
         let extension = r"HKCR\.pwd";
         let command = r"HKCR\PocketHLE.WordPad\shell\open\command";
-        assert_eq!(c.value(extension, "default"), Some(RegistryValue::Sz("PocketHLE.WordPad".into())));
-        assert_eq!(c.value(command, "default"), Some(RegistryValue::Sz(r#""\Windows\pword.exe" "%1""#.into())));
+        assert_eq!(
+            c.value(extension, "default"),
+            Some(RegistryValue::Sz("PocketHLE.WordPad".into()))
+        );
+        assert_eq!(
+            c.value(command, "default"),
+            Some(RegistryValue::Sz(r#""\Windows\pword.exe" "%1""#.into()))
+        );
         assert!(b.value(extension, "default").is_none());
         c.delete_value(extension, "default");
         c.delete_value(command, "default");
@@ -664,10 +711,16 @@ mod tests {
         let mut custom = Registry::new();
         custom.set_value(extension, "", RegistryValue::Sz("User.Editor".into()));
         image.complete_application_defaults(&mut custom).unwrap();
-        assert_eq!(custom.value(extension, ""), Some(RegistryValue::Sz("User.Editor".into())));
+        assert_eq!(
+            custom.value(extension, ""),
+            Some(RegistryValue::Sz("User.Editor".into()))
+        );
         assert!(custom.value(command, "default").is_none());
         // Upgrading an existing private device adds the new defaults once.
-        a.delete_value(r"HKLM\Software\PocketHLE\ImageDefaults", "WordPadAssociation");
+        a.delete_value(
+            r"HKLM\Software\PocketHLE\ImageDefaults",
+            "WordPadAssociation",
+        );
         a.delete_value(extension, "default");
         assert!(image.complete_application_defaults(&mut a).unwrap());
         assert!(a.value(extension, "default").is_some());

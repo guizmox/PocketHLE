@@ -20,7 +20,6 @@
 
 pub mod bars;
 mod checks;
-mod list_scroll;
 pub mod common;
 mod cursor;
 pub mod doc_list;
@@ -28,6 +27,7 @@ pub mod edit;
 mod edit_control;
 pub mod edit_layout;
 pub(crate) mod list_callbacks;
+mod list_scroll;
 pub mod updown;
 pub use cursor::{system_cursor, system_cursor_handle, SystemCursor};
 
@@ -923,7 +923,15 @@ impl ChildWindow {
             } else {
                 (self.y + height - 1, self.h - height + 1)
             };
-            draw_edge(surf, self.x, page_y, self.w, page_h, Self::LIGHT, Self::SHADOW);
+            draw_edge(
+                surf,
+                self.x,
+                page_y,
+                self.w,
+                page_h,
+                Self::LIGHT,
+                Self::SHADOW,
+            );
         }
 
         let paint = |surf: &mut Surface<'_>, index: usize, (x, y, w, h): (i32, i32, i32, i32)| {
@@ -964,7 +972,11 @@ impl ChildWindow {
                     if bottom { top } else { lower },
                     w - 2,
                     1,
-                    if selected && adjacent { face_color } else { Self::SHADOW },
+                    if selected && adjacent {
+                        face_color
+                    } else {
+                        Self::SHADOW
+                    },
                 );
             }
             let label = &self.tab.items[index].text;
@@ -1141,7 +1153,9 @@ impl ChildWindow {
             let text = &self.list_items[index].0;
             let (left, top) = self.list_item_position(index);
             let x = self.x.saturating_add(left);
-            let y = self.y.saturating_add(top.saturating_sub(self.list_scroll_y));
+            let y = self
+                .y
+                .saturating_add(top.saturating_sub(self.list_scroll_y));
             let cell = self.list_spacing.0;
             if let Some(image) = gdi.and_then(|g| g.image_lists.get(&handle)).and_then(|l| {
                 self.list_images
@@ -3166,7 +3180,9 @@ impl Controls {
         if self.native_click.is_some_and(|click| click.hwnd == hwnd) {
             self.native_click = None;
         }
-        if self.list_scroll_drag.is_some_and(|drag| drag.hwnd == hwnd) { self.list_scroll_drag = None; }
+        if self.list_scroll_drag.is_some_and(|drag| drag.hwnd == hwnd) {
+            self.list_scroll_drag = None;
+        }
         if self
             .last_list_click
             .is_some_and(|(owner, _, _, _, _)| owner == hwnd)
@@ -3301,7 +3317,9 @@ impl Controls {
     }
 
     pub fn cancel_input(&mut self, hwnd: u32) {
-        if self.list_scroll_drag.is_some_and(|drag| drag.hwnd == hwnd) { self.list_scroll_drag = None; }
+        if self.list_scroll_drag.is_some_and(|drag| drag.hwnd == hwnd) {
+            self.list_scroll_drag = None;
+        }
         if self.list_marquee.as_ref().is_some_and(|m| m.hwnd == hwnd) {
             self.list_marquee = None;
         }
@@ -3476,7 +3494,9 @@ impl Controls {
             self.get(hwnd)
                 .and_then(|c| crate::text::selected(g, c.font))
         });
-        if self.list_scroll_down(hwnd, x, y) { return Some(ControlAction::Consumed); }
+        if self.list_scroll_down(hwnd, x, y) {
+            return Some(ControlAction::Consumed);
+        }
         let child = self.get_mut(hwnd)?;
         if child.class == ControlClass::Edit {
             if child.enabled {
@@ -3718,7 +3738,9 @@ impl Controls {
         gdi: &crate::gdi::GdiState,
     ) -> Option<ControlAction> {
         let hwnd = self.capture;
-        if self.list_scroll_drag.is_some() { return self.move_list_scroll(y); }
+        if self.list_scroll_drag.is_some() {
+            return self.move_list_scroll(y);
+        }
         if self.list_marquee.as_ref().is_some_and(|m| m.hwnd == hwnd) {
             return self.move_list_marquee(x, y);
         }
@@ -5952,7 +5974,9 @@ mod tests {
         assert!(!controls.native_left_click(down, window, now));
         assert!(!controls.native_left_click(down, window, now));
         assert!(!controls.native_left_click(up, window, now));
-        assert!(!controls.snapshot_copy().native_left_click(down, window, soon));
+        assert!(!controls
+            .snapshot_copy()
+            .native_left_click(down, window, soon));
         assert!(controls.native_left_click(down, window, soon));
         assert!(!controls.native_left_click(up, window, soon));
         assert!(!controls.native_left_click(down, window, soon));
@@ -6013,7 +6037,11 @@ mod tests {
             );
             assert_eq!(
                 pixel(80, seam),
-                if bottom { ChildWindow::SHADOW } else { ChildWindow::LIGHT }
+                if bottom {
+                    ChildWindow::SHADOW
+                } else {
+                    ChildWindow::LIGHT
+                }
             );
         }
     }

@@ -164,14 +164,19 @@ impl LoadedImage {
         for section in &self.sections {
             let size = section.virtual_size.max(section.data.len() as u32);
             let aligned = size.checked_add(0xfff).ok_or_else(invalid)? & !0xfff;
-            let ordinary = section.virtual_address.checked_add(size)
+            let ordinary = section
+                .virtual_address
+                .checked_add(size)
                 .is_some_and(|end| end <= self.size_of_image);
             let address = if ordinary {
-                base.checked_add(section.virtual_address).ok_or_else(invalid)?
-            } else if fixed_rom && base == self.image_base
+                base.checked_add(section.virtual_address)
+                    .ok_or_else(invalid)?
+            } else if fixed_rom
+                && base == self.image_base
                 && self.subsystem == subsystem::WINDOWS_CE_GUI
                 && matches!(self.machine, machine::ARM | machine::THUMB)
-                && section.is_writable() && !section.is_executable()
+                && section.is_writable()
+                && !section.is_executable()
                 && base.checked_add(section.virtual_address).is_none()
             {
                 let address = base.wrapping_add(section.virtual_address);
@@ -187,9 +192,16 @@ impl LoadedImage {
             }
             mappings.push((address, aligned));
         }
-        let mut ranges: Vec<_> = mappings.iter().copied().filter(|(_, size)| *size != 0).collect();
+        let mut ranges: Vec<_> = mappings
+            .iter()
+            .copied()
+            .filter(|(_, size)| *size != 0)
+            .collect();
         ranges.sort_unstable_by_key(|&(address, _)| address);
-        if ranges.windows(2).any(|pair| pair[0].0 + pair[0].1 > pair[1].0) {
+        if ranges
+            .windows(2)
+            .any(|pair| pair[0].0 + pair[0].1 > pair[1].0)
+        {
             return Err(invalid());
         }
         Ok(mappings)
@@ -202,9 +214,15 @@ impl LoadedImage {
         {
             return None;
         }
-        let section = self.sections.iter().find(|section| section.name == ".pdata")?;
-        let bytes = section.virtual_size.min(u32::try_from(section.data.len()).ok()?) as usize;
-        let size = section.data[..bytes].chunks_exact(8)
+        let section = self
+            .sections
+            .iter()
+            .find(|section| section.name == ".pdata")?;
+        let bytes = section
+            .virtual_size
+            .min(u32::try_from(section.data.len()).ok()?) as usize;
+        let size = section.data[..bytes]
+            .chunks_exact(8)
             .rposition(|record| record[..4] != [0; 4])?
             .checked_add(1)?
             .checked_mul(8)? as u32;
@@ -314,11 +332,15 @@ impl<'a> FileResources<'a> {
     }
 
     pub fn names(&self, ty: ResourceKey) -> impl Iterator<Item = &ResourceKey> {
-        self.entries.iter().filter(move |entry| entry.ty == ty).map(|entry| &entry.name)
+        self.entries
+            .iter()
+            .filter(move |entry| entry.ty == ty)
+            .map(|entry| &entry.name)
     }
 
     pub fn get(&self, ty: &ResourceKey, name: &ResourceKey) -> Result<Option<&'a [u8]>, LoadError> {
-        self.entries.iter()
+        self.entries
+            .iter()
             .find(|entry| entry.ty == *ty && entry.name == *name)
             .map(|entry| resource_bytes(self.bytes, &self.pe, entry))
             .transpose()
@@ -340,9 +362,13 @@ pub fn file_resources<'a>(
     ty: &ResourceKey,
 ) -> Result<Vec<(ResourceKey, &'a [u8])>, LoadError> {
     let resources = FileResources::parse(bytes)?;
-    resources.entries.iter()
+    resources
+        .entries
+        .iter()
         .filter(|entry| entry.ty == *ty)
-        .map(|entry| resource_bytes(bytes, &resources.pe, entry).map(|data| (entry.name.clone(), data)))
+        .map(|entry| {
+            resource_bytes(bytes, &resources.pe, entry).map(|data| (entry.name.clone(), data))
+        })
         .collect()
 }
 

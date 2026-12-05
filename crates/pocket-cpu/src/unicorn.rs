@@ -205,8 +205,12 @@ impl UnicornCpu {
                     if guest_fault {
                         let operation = match kind {
                             MemType::READ_UNMAPPED | MemType::READ_PROT => Some(GuestAccess::Read),
-                            MemType::WRITE_UNMAPPED | MemType::WRITE_PROT => Some(GuestAccess::Write),
-                            MemType::FETCH_UNMAPPED | MemType::FETCH_PROT => Some(GuestAccess::Execute),
+                            MemType::WRITE_UNMAPPED | MemType::WRITE_PROT => {
+                                Some(GuestAccess::Write)
+                            }
+                            MemType::FETCH_UNMAPPED | MemType::FETCH_PROT => {
+                                Some(GuestAccess::Execute)
+                            }
                             _ => None,
                         };
                         if let (Ok(address), Some(operation)) = (u32::try_from(addr), operation) {
@@ -645,7 +649,11 @@ impl UnicornCpu {
                         self.read_reg(ArmReg::R3).unwrap_or(0),
                     );
                     if let Some((address, access)) = access {
-                        return Err(CpuError::GuestAccess { address, access, details });
+                        return Err(CpuError::GuestAccess {
+                            address,
+                            access,
+                            details,
+                        });
                     }
                     Err(CpuError::Backend(details))
                 } else {
@@ -792,7 +800,8 @@ impl Cpu for UnicornCpu {
         if let Some(map) = &self.guest_map {
             let mut map = map.borrow_mut();
             map.insert(u64::from(va), u64::from(size), false);
-            map.protected.push((u64::from(va), u64::from(end), Prot::READ | Prot::WRITE));
+            map.protected
+                .push((u64::from(va), u64::from(end), Prot::READ | Prot::WRITE));
         }
         let _ = self.uc.ctl_flush_tlb();
         Ok(())
@@ -989,7 +998,11 @@ impl Cpu for UnicornCpu {
         let denied = CpuError::BadMemory { va, size: len };
         if let Some((begin, end, prot)) = self.guest_access_region.get() {
             if begin <= u64::from(va) && last <= end {
-                return if prot & permissions == permissions { Ok(()) } else { Err(denied) };
+                return if prot & permissions == permissions {
+                    Ok(())
+                } else {
+                    Err(denied)
+                };
             }
         }
         let regions = self
@@ -1175,19 +1188,24 @@ impl Cpu for UnicornCpu {
             .map(|v| v as u32)
             .map_err(|e| CpuError::Backend(format!("FPSCR read: {e:?}")))
     }
-    fn read_nonvolatile_vfp(&mut self) -> Result<[u64;8],CpuError> {
-        let mut values = [0;8];
+    fn read_nonvolatile_vfp(&mut self) -> Result<[u64; 8], CpuError> {
+        let mut values = [0; 8];
         if self.arch == Arch::Arm {
-            for (index,value) in values.iter_mut().enumerate() {
-                *value = self.uc.reg_read(RegisterARM::D8 as i32 + index as i32).map_err(|e|CpuError::Backend(format!("VFP context read: {e:?}")))?;
+            for (index, value) in values.iter_mut().enumerate() {
+                *value = self
+                    .uc
+                    .reg_read(RegisterARM::D8 as i32 + index as i32)
+                    .map_err(|e| CpuError::Backend(format!("VFP context read: {e:?}")))?;
             }
         }
         Ok(values)
     }
-    fn write_nonvolatile_vfp(&mut self, values: &[u64;8]) -> Result<(),CpuError> {
+    fn write_nonvolatile_vfp(&mut self, values: &[u64; 8]) -> Result<(), CpuError> {
         if self.arch == Arch::Arm {
-            for (index,value) in values.iter().enumerate() {
-                self.uc.reg_write(RegisterARM::D8 as i32 + index as i32,*value).map_err(|e|CpuError::Backend(format!("VFP context write: {e:?}")))?;
+            for (index, value) in values.iter().enumerate() {
+                self.uc
+                    .reg_write(RegisterARM::D8 as i32 + index as i32, *value)
+                    .map_err(|e| CpuError::Backend(format!("VFP context write: {e:?}")))?;
             }
         }
         Ok(())
@@ -1668,14 +1686,19 @@ mod tests {
         cpu.write_reg(ArmReg::R1, 0x3804).unwrap();
         assert!(matches!(
             cpu.run_until_hook(0x1000, 1),
-            Err(CpuError::GuestAccess { address: 0x3804, access: crate::GuestAccess::Read, .. })
+            Err(CpuError::GuestAccess {
+                address: 0x3804,
+                access: crate::GuestAccess::Read,
+                ..
+            })
         ));
     }
 
     #[test]
     fn guest_permission_cache_tracks_protect_and_unmap() {
         let mut cpu = UnicornCpu::new().unwrap();
-        cpu.map_region(0x1000, 0x2000, Prot::READ | Prot::WRITE).unwrap();
+        cpu.map_region(0x1000, 0x2000, Prot::READ | Prot::WRITE)
+            .unwrap();
         assert!(cpu.check_guest_access(0x1fff, 2, Prot::WRITE).is_ok());
         cpu.protect_region(0x2000, 0x1000, Prot::READ).unwrap();
         assert!(cpu.check_guest_access(0x1fff, 2, Prot::WRITE).is_err());

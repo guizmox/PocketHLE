@@ -195,7 +195,11 @@ impl Ne2000 {
         }
         let address = usize::from(self.remote_address);
         let value = self.prom.get(address).copied().unwrap_or_else(|| {
-            address.checked_sub(RAM_START).and_then(|offset| self.ram.get(offset)).copied().unwrap_or(0xff)
+            address
+                .checked_sub(RAM_START)
+                .and_then(|offset| self.ram.get(offset))
+                .copied()
+                .unwrap_or(0xff)
         });
         self.advance_remote_dma();
         value
@@ -205,8 +209,10 @@ impl Ne2000 {
         if self.command & DMA_MODE != DMA_WRITE || self.remote_count == 0 {
             return;
         }
-        if let Some(byte) = usize::from(self.remote_address).checked_sub(RAM_START)
-            .and_then(|offset| self.ram.get_mut(offset)) {
+        if let Some(byte) = usize::from(self.remote_address)
+            .checked_sub(RAM_START)
+            .and_then(|offset| self.ram.get_mut(offset))
+        {
             *byte = value;
         }
         self.advance_remote_dma();
@@ -214,11 +220,12 @@ impl Ne2000 {
 
     fn advance_remote_dma(&mut self) {
         let next = self.remote_address.wrapping_add(1);
-        self.remote_address = if self.ring_start < self.ring_end && next == u16::from(self.ring_end) << 8 {
-            u16::from(self.ring_start) << 8
-        } else {
-            next
-        };
+        self.remote_address =
+            if self.ring_start < self.ring_end && next == u16::from(self.ring_end) << 8 {
+                u16::from(self.ring_start) << 8
+            } else {
+                next
+            };
         self.remote_count -= 1;
         if self.remote_count == 0 {
             self.interrupt_status |= ISR_DMA_DONE;
@@ -228,7 +235,8 @@ impl Ne2000 {
     fn transmit(&mut self) -> Option<Vec<u8>> {
         let start = usize::from(self.transmit_page) * RING_PAGE_SIZE;
         let size = usize::from(self.transmit_count);
-        let packet = start.checked_sub(RAM_START)
+        let packet = start
+            .checked_sub(RAM_START)
             .and_then(|offset| self.ram.get(offset..offset + size))
             .filter(|_| (14..=MAX_ETHERNET_FRAME).contains(&size));
         let Some(packet) = packet else {
@@ -416,7 +424,10 @@ mod tests {
         let data: Vec<_> = (0..308).map(|_| nic.read8(DATA_PORT)).collect();
         assert_eq!(&data[..4], &[1, 0x47, 0x30, 0x01]);
         assert_eq!(data[4..304], frame);
-        assert_eq!(&data[304..], &(!ethernet_crc(frame.into_iter())).to_le_bytes());
+        assert_eq!(
+            &data[304..],
+            &(!ethernet_crc(frame.into_iter())).to_le_bytes()
+        );
         nic.write8(7, ISR_RX);
         assert!(!nic.irq_asserted());
     }

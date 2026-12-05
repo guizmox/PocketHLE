@@ -34,15 +34,30 @@ fn create_array(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let vartype = ctx.arg_u32(0)? as u16;
     let dimensions = ctx.arg_u32(1)?;
     let address = ctx.arg_u32(2)?;
-    if dimensions == 0 || dimensions > u32::from(u16::MAX)
-        || !access(ctx, address, dimensions * ArrayVector::BOUND_BYTES, Prot::READ)?
+    if dimensions == 0
+        || dimensions > u32::from(u16::MAX)
+        || !access(
+            ctx,
+            address,
+            dimensions * ArrayVector::BOUND_BYTES,
+            Prot::READ,
+        )?
     {
         return ret(0);
     }
-    let bytes = ctx.cpu.read_mem(address, dimensions * ArrayVector::BOUND_BYTES)?;
-    let bounds: Vec<_> = bytes.chunks_exact(8).rev().map(|b| {
-        (u32::from_le_bytes(b[..4].try_into().unwrap()), i32::from_le_bytes(b[4..].try_into().unwrap()))
-    }).collect();
+    let bytes = ctx
+        .cpu
+        .read_mem(address, dimensions * ArrayVector::BOUND_BYTES)?;
+    let bounds: Vec<_> = bytes
+        .chunks_exact(8)
+        .rev()
+        .map(|b| {
+            (
+                u32::from_le_bytes(b[..4].try_into().unwrap()),
+                i32::from_le_bytes(b[4..].try_into().unwrap()),
+            )
+        })
+        .collect();
     create_array_with_bounds(ctx, vartype, &bounds, 0)
 }
 
@@ -53,24 +68,33 @@ fn create_array_with_bounds(
     mut features: u16,
 ) -> Result<DispatchOutcome, KernelError> {
     if ctx.kernel.com.automation.arrays.len() >= pocket_kernel::automation::MAX_OBJECTS
-        || bounds.iter().any(|&(n, lower)| i64::from(lower) + i64::from(n) - 1 > i64::from(i32::MAX))
+        || bounds
+            .iter()
+            .any(|&(n, lower)| i64::from(lower) + i64::from(n) - 1 > i64::from(i32::MAX))
     {
         return ret(0);
     }
     let elements = if bounds.iter().any(|&(count, _)| count == 0) {
         0
     } else {
-        let Some(count) = bounds.iter().try_fold(1u32, |total, &(count, _)| total.checked_mul(count)) else {
+        let Some(count) = bounds
+            .iter()
+            .try_fold(1u32, |total, &(count, _)| total.checked_mul(count))
+        else {
             return ret(0);
         };
         count
     };
-    let array = ArrayVector { vartype, elements, dimensions: bounds.len() as u16 };
+    let array = ArrayVector {
+        vartype,
+        elements,
+        dimensions: bounds.len() as u16,
+    };
     let (Some(size), Some(element_size)) = (array.allocation_size(), array.element_size()) else {
         return ret(0);
     };
     features |= match vartype {
-        8 => 0x0100, // FADF_BSTR
+        8 => 0x0100,  // FADF_BSTR
         12 => 0x0800, // FADF_VARIANT
         _ => 0,
     };
@@ -105,7 +129,9 @@ fn copyable_variant_bstr(raw: &[u8]) -> Result<u32, u32> {
     // nested arrays and interface references requires Automation callbacks.
     match vartype {
         8 => Ok(u32::from_le_bytes(raw[8..12].try_into().unwrap())),
-        0..=7 | 10 | 11 | 14 | 16..=23 | 0x4002..=0x400e | 0x4010..=0x4017 | 0x6002..=0x6017 => Ok(0),
+        0..=7 | 10 | 11 | 14 | 16..=23 | 0x4002..=0x400e | 0x4010..=0x4017 | 0x6002..=0x6017 => {
+            Ok(0)
+        }
         _ => Err(NOT_IMPLEMENTED),
     }
 }
@@ -147,7 +173,9 @@ fn element_address(
         }
         offset = next as u32;
     }
-    Ok(Ok(pointer + array.data_offset() + offset * array.element_size().unwrap()))
+    Ok(Ok(pointer
+        + array.data_offset()
+        + offset * array.element_size().unwrap()))
 }
 
 fn element_string(vartype: u16, raw: &[u8]) -> Result<(usize, u32), u32> {
@@ -238,7 +266,11 @@ fn put_element(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     ret(code)
 }
 
-fn release_array(ctx: &mut CallCtx<'_>, pointer: u32, vartype: Option<u16>) -> Result<u32, KernelError> {
+fn release_array(
+    ctx: &mut CallCtx<'_>,
+    pointer: u32,
+    vartype: Option<u16>,
+) -> Result<u32, KernelError> {
     if pointer == 0 {
         return Ok(0);
     }
@@ -434,11 +466,14 @@ mod tests {
         let mut invoke = |cpu: &mut _, kernel: &mut _, name, args: &[u32]| {
             call(cpu, kernel, &mut dispatcher, "oleaut32.dll", name, args)
         };
-        let bounds: Vec<_> = [2i32, -1, 3, 10].into_iter()
+        let bounds: Vec<_> = [2i32, -1, 3, 10]
+            .into_iter()
             .flat_map(i32::to_le_bytes)
             .collect();
         cpu.write_mem(0x1400, &bounds).unwrap();
-        let DispatchOutcome::ReturnedR0(array) = invoke(&mut cpu, &mut kernel, "SafeArrayCreate", &[12, 2, 0x1400]) else {
+        let DispatchOutcome::ReturnedR0(array) =
+            invoke(&mut cpu, &mut kernel, "SafeArrayCreate", &[12, 2, 0x1400])
+        else {
             panic!("expected array pointer");
         };
         assert_ne!(array, 0);
@@ -446,11 +481,15 @@ mod tests {
             invoke(&mut cpu, &mut kernel, "SafeArrayGetDim", &[array]),
             DispatchOutcome::ReturnedR0(2)
         );
-        let bstr: Vec<_> = "guest".encode_utf16().chain([0])
+        let bstr: Vec<_> = "guest"
+            .encode_utf16()
+            .chain([0])
             .flat_map(u16::to_le_bytes)
             .collect();
         cpu.write_mem(0x1480, &bstr).unwrap();
-        let DispatchOutcome::ReturnedR0(string) = invoke(&mut cpu, &mut kernel, "SysAllocString", &[0x1480]) else {
+        let DispatchOutcome::ReturnedR0(string) =
+            invoke(&mut cpu, &mut kernel, "SysAllocString", &[0x1480])
+        else {
             panic!("expected BSTR pointer");
         };
         assert_ne!(string, 0);
@@ -460,7 +499,12 @@ mod tests {
         cpu.write_mem(0x1410, &0i32.to_le_bytes()).unwrap();
         cpu.write_mem(0x1414, &11i32.to_le_bytes()).unwrap();
         assert_eq!(
-            invoke(&mut cpu, &mut kernel, "SafeArrayPutElement", &[array, 0x1410, 0x1430]),
+            invoke(
+                &mut cpu,
+                &mut kernel,
+                "SafeArrayPutElement",
+                &[array, 0x1410, 0x1430]
+            ),
             DispatchOutcome::ReturnedR0(0)
         );
         assert_eq!(
@@ -478,7 +522,12 @@ mod tests {
             .restore(&mut kernel)
             .unwrap();
         assert_eq!(
-            invoke(&mut cpu, &mut kernel, "SafeArrayGetElement", &[array, 0x1410, 0x1450]),
+            invoke(
+                &mut cpu,
+                &mut kernel,
+                "SafeArrayGetElement",
+                &[array, 0x1410, 0x1450]
+            ),
             DispatchOutcome::ReturnedR0(0)
         );
         let copied = cpu.read_u32_le(0x1458).unwrap();
@@ -503,9 +552,15 @@ mod tests {
         let (mut cpu, mut kernel, mut dispatcher) = framework_setup();
         let before = kernel.heap.free_bytes();
         let DispatchOutcome::ReturnedR0(array) = call(
-            &mut cpu, &mut kernel, &mut dispatcher, "oleaut32.dll",
-            "SafeArrayCreateVector", &[17, 0, 7],
-        ) else { panic!("expected array pointer") };
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "oleaut32.dll",
+            "SafeArrayCreateVector",
+            &[17, 0, 7],
+        ) else {
+            panic!("expected array pointer")
+        };
         assert_ne!(array, 0);
         let data = cpu.read_u32_le(array + 12).unwrap();
         assert_eq!(cpu.read_mem(data, 7).unwrap(), [0; 7]);
@@ -515,13 +570,27 @@ mod tests {
         cpu.write_mem(0x1400, &variant).unwrap();
         cpu.write_mem(array + 8, &1u32.to_le_bytes()).unwrap();
         assert_eq!(
-            call(&mut cpu, &mut kernel, &mut dispatcher, "oleaut32.dll", "VariantClear", &[0x1400]),
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "oleaut32.dll",
+                "VariantClear",
+                &[0x1400]
+            ),
             DispatchOutcome::ReturnedR0(0x8002000d)
         );
         assert_eq!(cpu.read_mem(0x1400, 16).unwrap(), variant);
         cpu.write_mem(array + 8, &0u32.to_le_bytes()).unwrap();
         assert_eq!(
-            call(&mut cpu, &mut kernel, &mut dispatcher, "oleaut32.dll", "VariantClear", &[0x1400]),
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "oleaut32.dll",
+                "VariantClear",
+                &[0x1400]
+            ),
             DispatchOutcome::ReturnedR0(0)
         );
         assert_eq!(cpu.read_mem(0x1400, 16).unwrap(), [0; 16]);

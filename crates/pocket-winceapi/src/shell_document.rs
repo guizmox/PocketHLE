@@ -1639,7 +1639,10 @@ fn bind_url(
         return finish(ctx, f, 0x8007007f);
     };
     let url = word(ctx, r + 8)?;
-    log::debug!("Shell document binding URL {:?}", crate::guest_memory::text(ctx, url, 32700)?);
+    log::debug!(
+        "Shell document binding URL {:?}",
+        crate::guest_memory::text(ctx, url, 32700)?
+    );
     f.call_args(ctx, 15, target, &[0, url, t + 40])
 }
 

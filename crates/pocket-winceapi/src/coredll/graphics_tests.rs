@@ -2927,11 +2927,31 @@ fn modal_native_children_receive_local_input_and_capture_without_owner_leakage()
         modal_native_input(ctx.kernel, modal, InputEvent::KeyDown { vk: 13 }),
         None
     );
-    let decoration = ctx.kernel.controls.create(modal,ControlClass::Static,88,String::new(),0x5000000e,0,0,190,130);
-    let (ox,oy)=ctx.kernel.window_client_origin(modal).unwrap();
-    let client=InputEvent::PointerUp {x:(ox+150) as u16,y:(oy+80) as u16};
-    assert_eq!(modal_native_input(ctx.kernel,modal,client),Some((modal,WM_LBUTTONUP,0,(80<<16)|150)));
-    assert_eq!(modal_native_input(ctx.kernel,modal,InputEvent::PointerDown{x:25,y:33}),None,"caption actions stay with the dialog manager");
+    let decoration = ctx.kernel.controls.create(
+        modal,
+        ControlClass::Static,
+        88,
+        String::new(),
+        0x5000000e,
+        0,
+        0,
+        190,
+        130,
+    );
+    let (ox, oy) = ctx.kernel.window_client_origin(modal).unwrap();
+    let client = InputEvent::PointerUp {
+        x: (ox + 150) as u16,
+        y: (oy + 80) as u16,
+    };
+    assert_eq!(
+        modal_native_input(ctx.kernel, modal, client),
+        Some((modal, WM_LBUTTONUP, 0, (80 << 16) | 150))
+    );
+    assert_eq!(
+        modal_native_input(ctx.kernel, modal, InputEvent::PointerDown { x: 25, y: 33 }),
+        None,
+        "caption actions stay with the dialog manager"
+    );
     ctx.kernel.controls.destroy(decoration);
     assert_eq!(
         ctx.kernel.posted_messages.front(),

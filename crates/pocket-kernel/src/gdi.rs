@@ -917,8 +917,10 @@ impl GdiState {
         large: &crate::imaging::Image,
         small: &crate::imaging::Image,
     ) -> Option<usize> {
-        if !large.valid() || (large.width, large.height) != (32, 32)
-            || !small.valid() || (small.width, small.height) != (16, 16)
+        if !large.valid()
+            || (large.width, large.height) != (32, 32)
+            || !small.valid()
+            || (small.width, small.height) != (16, 16)
         {
             return None;
         }
@@ -940,8 +942,14 @@ impl GdiState {
         if index >= 4096 {
             return None;
         }
-        self.image_lists.get_mut(&large_list)?.images.push(large.clone());
-        self.image_lists.get_mut(&small_list)?.images.push(small.clone());
+        self.image_lists
+            .get_mut(&large_list)?
+            .images
+            .push(large.clone());
+        self.image_lists
+            .get_mut(&small_list)?
+            .images
+            .push(small.clone());
         Some(index)
     }
 

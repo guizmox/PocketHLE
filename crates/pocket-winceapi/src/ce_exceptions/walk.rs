@@ -1,8 +1,8 @@
 //! Two-pass exception dispatch. All pending state lives in a shared WinCE
 //! frame and its owned guest allocation, including across checkpoints.
 use super::{
-    filter_target, guest_callbacks, read, restore_context, stop, unwind, CallCtx, DispatchOutcome,
-    Frame, KernelError, ArmReg, Prot, CONTEXT_BYTES, CONTEXT_OFFSET, FILTER_PHASE,
+    filter_target, guest_callbacks, read, restore_context, stop, unwind, ArmReg, CallCtx,
+    DispatchOutcome, Frame, KernelError, Prot, CONTEXT_BYTES, CONTEXT_OFFSET, FILTER_PHASE,
     NONCONTINUABLE, RECORD_OFFSET, WINCE,
 };
 
@@ -34,7 +34,8 @@ pub(super) fn get(ctx: &mut CallCtx<'_>, address: u32) -> Result<u32, KernelErro
 
 pub(super) fn put(ctx: &mut CallCtx<'_>, address: u32, values: &[u32]) -> Result<(), KernelError> {
     for (offset, value) in values.iter().enumerate() {
-        ctx.cpu.write_mem(address + offset as u32 * 4, &value.to_le_bytes())?;
+        ctx.cpu
+            .write_mem(address + offset as u32 * 4, &value.to_le_bytes())?;
     }
     Ok(())
 }
@@ -77,7 +78,11 @@ fn filter(
 
 fn reset(ctx: &mut CallCtx<'_>, frame: &Frame, buffer: u32) -> Result<(), KernelError> {
     let first = registers(ctx, buffer + CONTEXT_OFFSET)?;
-    let pc = if frame.get(ctx, 3)? == 0 { callsite(&first) } else { first[15] };
+    let pc = if frame.get(ctx, 3)? == 0 {
+        callsite(&first)
+    } else {
+        first[15]
+    };
     put(ctx, buffer + VIRTUAL, &[super::CONTEXT_ARM_FULL])?;
     put(ctx, buffer + VIRTUAL + 4, &first)?;
     frame.set(ctx, LOCATION, pc)?;
@@ -112,9 +117,14 @@ fn step(
                 if !crate::guest_memory::access(ctx, function.handler & !1, 2, Prot::EXEC)? {
                     return Ok(None);
                 }
-                let context = if phase == SEARCH { buffer + CONTEXT_OFFSET } else { buffer + HANDLER_CONTEXT };
+                let context = if phase == SEARCH {
+                    buffer + CONTEXT_OFFSET
+                } else {
+                    buffer + HANDLER_CONTEXT
+                };
                 if phase == UNWIND {
-                    let flags = frame.get(ctx, 1)? | UNWINDING | if target { TARGET_UNWIND } else { 0 };
+                    let flags =
+                        frame.get(ctx, 1)? | UNWINDING | if target { TARGET_UNWIND } else { 0 };
                     put(ctx, buffer + RECORD_OFFSET + 4, &[flags])?;
                     // The termination handler sees the target IP, while the
                     // dispatcher context retains the frame's control PC.
@@ -123,13 +133,37 @@ fn step(
                     let pc = frame.get(ctx, TARGET_PC)?;
                     put(ctx, context + 64, &[pc])?;
                 }
-                put(ctx, buffer + FUNCTION, &[function.start, function.end, function.handler, function.data, function.prologue])?;
-                put(ctx, buffer + DISPATCHER, &[location, buffer + FUNCTION, establisher, context])?;
+                put(
+                    ctx,
+                    buffer + FUNCTION,
+                    &[
+                        function.start,
+                        function.end,
+                        function.handler,
+                        function.data,
+                        function.prologue,
+                    ],
+                )?;
+                put(
+                    ctx,
+                    buffer + DISPATCHER,
+                    &[location, buffer + FUNCTION, establisher, context],
+                )?;
                 frame.set(ctx, LOCATION, location)?;
                 frame.set(ctx, STEPS, index)?;
-                return frame.call(ctx, phase, function.handler, [
-                    buffer + RECORD_OFFSET, establisher, context, buffer + DISPATCHER,
-                ]).map(Some);
+                return frame
+                    .call(
+                        ctx,
+                        phase,
+                        function.handler,
+                        [
+                            buffer + RECORD_OFFSET,
+                            establisher,
+                            context,
+                            buffer + DISPATCHER,
+                        ],
+                    )
+                    .map(Some);
             }
         }
         current = next.registers;
@@ -183,7 +217,9 @@ fn resume_inner(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<Action, KernelEr
         frame.set(ctx, TARGET_LOCATION, location)?;
         frame.set(ctx, TARGET_PC, target)?;
         reset(ctx, frame, buffer)?;
-        return Ok(step(ctx, frame, buffer, UNWIND, false)?.map_or(Action::Halt(code), Action::Call));
+        return Ok(
+            step(ctx, frame, buffer, UNWIND, false)?.map_or(Action::Halt(code), Action::Call)
+        );
     }
     if (phase == SEARCH && result == CONTINUE_EXECUTION) || (target && result == CONTINUE_SEARCH) {
         let psr = frame.get(ctx, 4)?;
@@ -233,7 +269,7 @@ pub(super) fn c_specific(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
         Ok(None) => {
             let disposition = frame.get(ctx, C_DISPOSITION)?;
             frame.finish(ctx, disposition)
-        },
+        }
         Err(error) => {
             frame.finish(ctx, 0)?;
             Err(error)
@@ -257,7 +293,9 @@ fn c_scope(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<Option<DispatchOutcom
         }
     }
     let function = get(ctx, dispatcher + 4)?;
-    let Some(entry) = read(ctx.cpu, function, 20)? else { return Ok(None) };
+    let Some(entry) = read(ctx.cpu, function, 20)? else {
+        return Ok(None);
+    };
     let table = u32::from_le_bytes(entry[12..16].try_into().unwrap());
     if !crate::guest_memory::access(ctx, table, 4, Prot::READ)? {
         return Ok(None);
@@ -292,9 +330,15 @@ fn c_scope(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<Option<DispatchOutcom
         }
     }
     for i in start..count {
-        let Some(address) = table.checked_add(4 + i * 16) else { break };
-        let Some(bytes) = read(ctx.cpu, address, 16)? else { break };
-        let mut words = bytes.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap()));
+        let Some(address) = table.checked_add(4 + i * 16) else {
+            break;
+        };
+        let Some(bytes) = read(ctx.cpu, address, 16)? else {
+            break;
+        };
+        let mut words = bytes
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()));
         let begin = words.next().unwrap();
         let end = words.next().unwrap();
         let handler = words.next().unwrap();
@@ -310,7 +354,8 @@ fn c_scope(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<Option<DispatchOutcom
             if jump == 0 && crate::guest_memory::access(ctx, handler & !1, 2, Prot::EXEC)? {
                 frame.set(ctx, 1, i + 1)?;
                 put(ctx, dispatcher, &[end.saturating_add(4)])?;
-                return call_funclet(ctx, frame, C_TERMINATION, handler, base, [1, base, 0, 0]).map(Some);
+                return call_funclet(ctx, frame, C_TERMINATION, handler, base, [1, base, 0, 0])
+                    .map(Some);
             }
         } else if jump != 0 {
             if handler == 1 {
@@ -321,7 +366,10 @@ fn c_scope(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<Option<DispatchOutcom
             if crate::guest_memory::access(ctx, handler & !1, 2, Prot::EXEC)? {
                 let mut pointers = frame.get(ctx, C_POINTERS)?;
                 if pointers == 0 {
-                    let DispatchOutcome::ReturnedR0(allocated) = crate::coredll::do_alloc(ctx, 8)? else { break };
+                    let DispatchOutcome::ReturnedR0(allocated) = crate::coredll::do_alloc(ctx, 8)?
+                    else {
+                        break;
+                    };
                     if allocated == 0 {
                         break;
                     }
@@ -335,7 +383,8 @@ fn c_scope(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<Option<DispatchOutcom
                 put(ctx, pointers, &[record, context])?;
                 frame.set(ctx, 1, i + 1)?;
                 frame.set(ctx, 2, jump)?;
-                return call_funclet(ctx, frame, C_FILTER, handler, base, [pointers, base, 0, 0]).map(Some);
+                return call_funclet(ctx, frame, C_FILTER, handler, base, [pointers, base, 0, 0])
+                    .map(Some);
             }
         }
     }
@@ -363,8 +412,15 @@ pub(super) fn call_funclet(
     Ok(outcome)
 }
 
-pub(super) fn restore_funclet_register(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<(), KernelError> {
-    let register = if frame.get(ctx, FRAME_REGISTER)? != 0 { ArmReg::R7 } else { ArmReg::R11 };
+pub(super) fn restore_funclet_register(
+    ctx: &mut CallCtx<'_>,
+    frame: &Frame,
+) -> Result<(), KernelError> {
+    let register = if frame.get(ctx, FRAME_REGISTER)? != 0 {
+        ArmReg::R7
+    } else {
+        ArmReg::R11
+    };
     let original = frame.get(ctx, FRAME_REGISTER_VALUE)?;
     ctx.cpu.write_reg(register, original)?;
     Ok(())

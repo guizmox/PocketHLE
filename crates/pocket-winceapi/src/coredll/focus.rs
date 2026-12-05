@@ -51,7 +51,9 @@ pub(super) fn set(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
             return Ok(match result {
                 DispatchOutcome::ReturnedR0(old)
                     if old != 0 && window_thread(ctx.kernel, old) != ctx.kernel.current_thread =>
-                        DispatchOutcome::ReturnedR0(0),
+                {
+                    DispatchOutcome::ReturnedR0(0)
+                }
                 other => other,
             });
         }

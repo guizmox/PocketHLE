@@ -114,9 +114,16 @@ impl KernelState {
         // bounds. Render that shared strip on the presentation copy before
         // native frames; real windows/popups still cover it in normal z-order.
         if self.pocket_pc_taskbar_visible() && !self.window_rects.is_empty() {
-            let owner = if self.active_window == 0 { 0xdead0001 } else { self.active_window };
+            let owner = if self.active_window == 0 {
+                0xdead0001
+            } else {
+                self.active_window
+            };
             let title = self.window_titles.get(&owner).map_or("", String::as_str);
-            let dialog = self.controls.panel(owner).filter(|p| p.visible && p.uses_navigation_bar());
+            let dialog = self
+                .controls
+                .panel(owner)
+                .filter(|p| p.visible && p.uses_navigation_bar());
             self.gdi.shell_menus.render_taskbar(s, title, dialog);
         }
         let mut roots: Vec<_> = self
@@ -336,12 +343,16 @@ fn render_node(
         }
         // The native DC contains client pixels. List scrollbars use the
         // control's non-client bounds and remain visible over that bitmap.
-        control.render_list_scrollbar(&mut surface, (
-            local.0.saturating_sub(control.x),
-            local.1.saturating_sub(control.y),
-        ));
+        control.render_list_scrollbar(
+            &mut surface,
+            (
+                local.0.saturating_sub(control.x),
+                local.1.saturating_sub(control.y),
+            ),
+        );
     }
-    k.controls.render_list_marquee(&mut surface, hwnd, (local.0, local.1));
+    k.controls
+        .render_list_marquee(&mut surface, hwnd, (local.0, local.1));
     if k.gdi
         .shell_menus
         .bars

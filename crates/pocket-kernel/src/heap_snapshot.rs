@@ -34,7 +34,9 @@ impl Heap {
 }
 
 impl HeapSnapshot {
-    pub(crate) fn has_resident_region(&self, base: u32, size: u32) -> bool { self.resident.contains(&(base,size)) }
+    pub(crate) fn has_resident_region(&self, base: u32, size: u32) -> bool {
+        self.resident.contains(&(base, size))
+    }
 
     pub(crate) fn allocation_size(&self, address: u32) -> Option<u32> {
         self.live.get(&address).filter(|a| !a.cpp).map(|a| a.size)
@@ -172,7 +174,12 @@ impl HeapSnapshot {
         }
         // Stacks and fixed ROM globals leased from an arena must remain
         // excluded from its free list and from ordinary/virtual allocations.
-        occupied.extend(self.resident.iter().copied().filter(|&(start, size)| within(start, size)));
+        occupied.extend(
+            self.resident
+                .iter()
+                .copied()
+                .filter(|&(start, size)| within(start, size)),
+        );
         occupied.sort_unstable();
         if !disjoint(&occupied)
             || self

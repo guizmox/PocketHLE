@@ -88,20 +88,32 @@ pub(super) fn shell_file_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
     let size = if small { 16 } else { 32 };
     let (index, handle) = if system_list {
         let [large, small_icon] = file_icons(
-            ctx.kernel, &path, attributes, association.as_ref(), supplied_attributes, [32, 16],
+            ctx.kernel,
+            &path,
+            attributes,
+            association.as_ref(),
+            supplied_attributes,
+            [32, 16],
         );
         let Some(index) = ctx.kernel.gdi.shell_image_index(&large, &small_icon) else {
             return ret(0);
         };
         let handle = if flags & ICON != 0 {
-            ctx.kernel.gdi.register_icon(if small { small_icon } else { large })
+            ctx.kernel
+                .gdi
+                .register_icon(if small { small_icon } else { large })
         } else {
             0
         };
         (index as u32, handle)
     } else {
         let [icon] = file_icons(
-            ctx.kernel, &path, attributes, association.as_ref(), supplied_attributes, [size],
+            ctx.kernel,
+            &path,
+            attributes,
+            association.as_ref(),
+            supplied_attributes,
+            [size],
         );
         (u32::from(folder), ctx.kernel.gdi.register_icon(icon))
     };
@@ -115,7 +127,11 @@ pub(super) fn shell_file_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
         ctx.kernel.gdi.icons.remove(&handle);
         return Err(error.into());
     }
-    ret(if system_list { ctx.kernel.gdi.shell_image_list(small) } else { 1 })
+    ret(if system_list {
+        ctx.kernel.gdi.shell_image_list(small)
+    } else {
+        1
+    })
 }
 
 fn shell_icon_location(kernel: &KernelState, path: &str) -> Option<(String, i32)> {
@@ -125,7 +141,9 @@ fn shell_icon_location(kernel: &KernelState, path: &str) -> Option<(String, i32)
         _ => None,
     };
     let path = path.trim_start_matches(':');
-    let location = if crate::ole_guid::parse_guid(&path.encode_utf16().collect::<Vec<_>>()).is_some() {
+    let location = if crate::ole_guid::parse_guid(&path.encode_utf16().collect::<Vec<_>>())
+        .is_some()
+    {
         let key = format!(r"HKCR\CLSID\{path}");
         value(&key, "DefaultIcon").or_else(|| value(&format!(r"{key}\DefaultIcon"), "default"))?
     } else {
@@ -156,7 +174,9 @@ fn read_icon_source<const N: usize>(
     let Ok(resources) = pocket_pe::FileResources::parse(&bytes) else {
         return;
     };
-    let named = group.filter(|&index| index < 0).map(|index| ResourceKey::Id(index.unsigned_abs()));
+    let named = group
+        .filter(|&index| index < 0)
+        .map(|index| ResourceKey::Id(index.unsigned_abs()));
     for (icon, size) in icons.iter_mut().zip(sizes) {
         if icon.is_some() {
             continue;
@@ -165,7 +185,9 @@ fn read_icon_source<const N: usize>(
         *icon = if let Some(name) = named.as_ref() {
             file_group_icon(&resources, name, size)
         } else if let Some(index) = group {
-            groups.nth(index as usize).and_then(|name| file_group_icon(&resources, name, size))
+            groups
+                .nth(index as usize)
+                .and_then(|name| file_group_icon(&resources, name, size))
         } else {
             groups.find_map(|name| file_group_icon(&resources, name, size))
         };
@@ -182,7 +204,13 @@ fn read_associated_icons<const N: usize>(
     if file.contains(['\\', '/']) {
         read_icon_source(kernel, file, Some(group), sizes, icons);
     } else {
-        read_icon_source(kernel, &format!(r"\Windows\{file}"), Some(group), sizes, icons);
+        read_icon_source(
+            kernel,
+            &format!(r"\Windows\{file}"),
+            Some(group),
+            sizes,
+            icons,
+        );
     }
 }
 
@@ -244,18 +272,27 @@ fn file_icons<const N: usize>(
             .flatten();
         let resolved = target.as_deref().unwrap_or(path);
         if target.is_some() {
-            folder = kernel.vfs.attributes(resolved).is_ok_and(|flags| flags & 0x10 != 0);
+            folder = kernel
+                .vfs
+                .attributes(resolved)
+                .is_ok_and(|flags| flags & 0x10 != 0);
             if let Some((file, group)) = shell_icon_location(kernel, resolved) {
                 read_associated_icons(kernel, &file, group, sizes, &mut icons);
             }
         }
-        if !folder && resolved.rsplit_once('.').is_some_and(|(_, ext)| {
-            ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll")
-        }) {
+        if !folder
+            && resolved.rsplit_once('.').is_some_and(|(_, ext)| {
+                ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll")
+            })
+        {
             read_icon_source(kernel, resolved, None, sizes, &mut icons);
         }
     }
-    std::array::from_fn(|i| icons[i].take().unwrap_or_else(|| default_file_icon(folder, sizes[i])))
+    std::array::from_fn(|i| {
+        icons[i]
+            .take()
+            .unwrap_or_else(|| default_file_icon(folder, sizes[i]))
+    })
 }
 
 fn resource(
@@ -1100,7 +1137,9 @@ fn file_group_icon(
     choices.sort();
     choices.into_iter().find_map(|(_, _, at)| {
         let id = u16::from_le_bytes([group[at + 12], group[at + 13]]);
-        let data = resources.get(&ResourceKey::Id(3), &ResourceKey::Id(u32::from(id))).ok()??;
+        let data = resources
+            .get(&ResourceKey::Id(3), &ResourceKey::Id(u32::from(id)))
+            .ok()??;
         decode_icon(data)?.scaled(size, size)
     })
 }

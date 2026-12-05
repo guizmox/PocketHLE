@@ -29,7 +29,10 @@ struct Stack {
 impl Stack {
     fn current(ctx: &CallCtx<'_>) -> Option<Self> {
         let kernel = &ctx.kernel;
-        let fiber = kernel.fibers.active.get(&kernel.current_thread)
+        let fiber = kernel
+            .fibers
+            .active
+            .get(&kernel.current_thread)
             .and_then(|pointer| kernel.fibers.objects.get(pointer))
             .and_then(|fiber| fiber.stack)
             .map(pocket_kernel::fibers::Stack::bounds);
@@ -38,7 +41,10 @@ impl Stack {
             None if kernel.current_thread == 0 => kernel.main_thread.stack_region?,
             None => {
                 let thread = kernel.threads.get(kernel.current_thread - 1)?;
-                (thread.stack_top.checked_sub(thread.stack_size)?, thread.stack_size)
+                (
+                    thread.stack_top.checked_sub(thread.stack_size)?,
+                    thread.stack_size,
+                )
             }
         };
         let end = base.checked_add(size)?;
@@ -68,7 +74,11 @@ pub(super) fn function(
         .kernel
         .modules
         .iter()
-        .find(|m| m.resident_regions.iter().any(|&(base, size)| address.wrapping_sub(base) < size))
+        .find(|m| {
+            m.resident_regions
+                .iter()
+                .any(|&(base, size)| address.wrapping_sub(base) < size)
+        })
         .map_or(ctx.kernel.image_base, |m| m.base);
     let Some(&(table, bytes)) = ctx.kernel.image_metadata.ce_function_tables.get(&owner) else {
         return Ok(None);
@@ -103,11 +113,21 @@ pub(super) fn function(
             return Ok(None);
         }
         let (handler, data) = if packed & (1 << 31) != 0 {
-            (word(ctx, start - 8)?.unwrap_or(0), word(ctx, start - 4)?.unwrap_or(0))
+            (
+                word(ctx, start - 8)?.unwrap_or(0),
+                word(ctx, start - 4)?.unwrap_or(0),
+            )
         } else {
             (0, 0)
         };
-        return Ok(Some(Function { start, end, prologue: start + prologue_bytes, handler, data, thumb }));
+        return Ok(Some(Function {
+            start,
+            end,
+            prologue: start + prologue_bytes,
+            handler,
+            data,
+            thumb,
+        }));
     }
     Ok(None)
 }
@@ -135,7 +155,9 @@ fn arm(word: u32) -> Option<Operation> {
             Operation::SaveAt(rd, x & 0xfff)
         }
         x if x & 0x0fff_0fff == 0x01a0_000d && (4..=11).contains(&rd) => Operation::SetFrame(rd, 0),
-        x if x & 0x0fff_0000 == 0x028d_0000 && (4..=11).contains(&rd) => Operation::SetFrame(rd, imm),
+        x if x & 0x0fff_0000 == 0x028d_0000 && (4..=11).contains(&rd) => {
+            Operation::SetFrame(rd, imm)
+        }
         // MOV of an argument into a previously saved register, and NOP.
         x if x & 0x0fff_0ffc == 0x01a0_0000 && rd < SP => Operation::None,
         0x01a0_c00d => Operation::None, // mov ip, sp in the ARM frame chain prologue
@@ -165,7 +187,12 @@ pub(super) struct Unwound {
 
 enum ReturnOperation {
     AssignSp(usize, i32),
-    LoadMultiple { register: usize, mask: u16, decrement_before: bool, writeback: bool },
+    LoadMultiple {
+        register: usize,
+        mask: u16,
+        decrement_before: bool,
+        writeback: bool,
+    },
     LoadStack(usize),
     BranchLr,
 }
@@ -240,28 +267,43 @@ fn epilogue(
     let width = if function.thumb { 2 } else { 4 };
     let end = function.end.min(location.saturating_add(width * 16));
     for address in (location..end).step_by(width as usize) {
-        let Some(bytes) = read(ctx.cpu, address, width)? else { return Ok(None) };
+        let Some(bytes) = read(ctx.cpu, address, width)? else {
+            return Ok(None);
+        };
         let operation = if function.thumb {
             thumb_return(u16::from_le_bytes(bytes.try_into().unwrap()))
         } else {
             arm_return(u32::from_le_bytes(bytes.try_into().unwrap()))
         };
-        let Some(operation) = operation else { return Ok(None) };
+        let Some(operation) = operation else {
+            return Ok(None);
+        };
         match operation {
             ReturnOperation::AssignSp(register, delta) => {
-                let Some(sp) = registers[register].checked_add_signed(delta) else { return Ok(None) };
+                let Some(sp) = registers[register].checked_add_signed(delta) else {
+                    return Ok(None);
+                };
                 registers[SP] = sp;
             }
             ReturnOperation::LoadStack(register) => {
-                let Some(value) = stack.word(ctx, registers[SP])? else { return Ok(None) };
-                let Some(sp) = registers[SP].checked_add(4) else { return Ok(None) };
+                let Some(value) = stack.word(ctx, registers[SP])? else {
+                    return Ok(None);
+                };
+                let Some(sp) = registers[SP].checked_add(4) else {
+                    return Ok(None);
+                };
                 registers[SP] = sp;
                 if register == PC {
                     return Ok(Some((registers, value)));
                 }
                 registers[register] = value;
             }
-            ReturnOperation::LoadMultiple { register, mask, decrement_before, writeback } => {
+            ReturnOperation::LoadMultiple {
+                register,
+                mask,
+                decrement_before,
+                writeback,
+            } => {
                 let bytes = mask.count_ones() * 4;
                 let start = if decrement_before {
                     registers[register].checked_sub(bytes)
@@ -274,8 +316,12 @@ fn epilogue(
                     if mask & (1 << register) == 0 {
                         continue;
                     }
-                    let Some(saved) = stack.word(ctx, address)? else { return Ok(None) };
-                    let Some(next) = address.checked_add(4) else { return Ok(None) };
+                    let Some(saved) = stack.word(ctx, address)? else {
+                        return Ok(None);
+                    };
+                    let Some(next) = address.checked_add(4) else {
+                        return Ok(None);
+                    };
                     *value = saved;
                     address = next;
                 }
@@ -293,11 +339,16 @@ fn epilogue(
 }
 
 fn finish(
-    mut registers: [u32; 17], return_address: u32, initial: [u32; 17], in_body: bool,
+    mut registers: [u32; 17],
+    return_address: u32,
+    initial: [u32; 17],
+    in_body: bool,
 ) -> Option<Unwound> {
     let next_pc = return_address & !1;
     let thumb = return_address & 1;
-    if registers[SP] < initial[SP] || registers[SP] & 3 != 0 || next_pc < 0x1000
+    if registers[SP] < initial[SP]
+        || registers[SP] & 3 != 0
+        || next_pc < 0x1000
         || (registers[SP] == initial[SP] && next_pc == initial[PC])
     {
         return None;
@@ -313,7 +364,9 @@ pub(super) fn caller(
     location: u32,
     function: Option<Function>,
 ) -> Result<Option<Unwound>, KernelError> {
-    let Some(stack) = Stack::current(ctx) else { return Ok(None) };
+    let Some(stack) = Stack::current(ctx) else {
+        return Ok(None);
+    };
     if !stack.contains(registers[SP], 0) {
         return Ok(None);
     }
@@ -329,16 +382,22 @@ pub(super) fn caller(
             return Ok(None);
         }
         for address in (function.start..executed).step_by(width as usize).rev() {
-            let Some(bytes) = read(ctx.cpu, address, width)? else { return Ok(None) };
+            let Some(bytes) = read(ctx.cpu, address, width)? else {
+                return Ok(None);
+            };
             let operation = if function.thumb {
                 thumb(u16::from_le_bytes(bytes.try_into().unwrap()))
             } else {
                 arm(u32::from_le_bytes(bytes.try_into().unwrap()))
             };
-            let Some(operation) = operation else { return Ok(None) };
+            let Some(operation) = operation else {
+                return Ok(None);
+            };
             match operation {
                 Operation::Allocate(bytes) => {
-                    let Some(sp) = registers[SP].checked_add(bytes) else { return Ok(None) };
+                    let Some(sp) = registers[SP].checked_add(bytes) else {
+                        return Ok(None);
+                    };
                     registers[SP] = sp;
                 }
                 Operation::Save(mask) => {
@@ -346,21 +405,31 @@ pub(super) fn caller(
                         if mask & (1 << reg) == 0 {
                             continue;
                         }
-                        let Some(value) = stack.word(ctx, registers[SP])? else { return Ok(None) };
-                        let Some(sp) = registers[SP].checked_add(4) else { return Ok(None) };
+                        let Some(value) = stack.word(ctx, registers[SP])? else {
+                            return Ok(None);
+                        };
+                        let Some(sp) = registers[SP].checked_add(4) else {
+                            return Ok(None);
+                        };
                         registers[reg] = value;
                         registers[SP] = sp;
                     }
                 }
                 Operation::SaveAt(reg, offset) => {
-                    let Some(address) = registers[SP].checked_add(offset) else { return Ok(None) };
-                    let Some(value) = stack.word(ctx, address)? else { return Ok(None) };
+                    let Some(address) = registers[SP].checked_add(offset) else {
+                        return Ok(None);
+                    };
+                    let Some(value) = stack.word(ctx, address)? else {
+                        return Ok(None);
+                    };
                     registers[reg] = value;
                 }
                 // Restore SP from the established frame for functions which
                 // have adjusted SP again since the prologue (for example alloca).
                 Operation::SetFrame(reg, offset) => {
-                    let Some(sp) = registers[reg].checked_sub(offset) else { return Ok(None) };
+                    let Some(sp) = registers[reg].checked_sub(offset) else {
+                        return Ok(None);
+                    };
                     registers[SP] = sp;
                 }
                 Operation::None => {}

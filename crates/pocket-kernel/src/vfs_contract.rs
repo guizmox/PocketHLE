@@ -227,13 +227,19 @@ impl Vfs {
                 .into_iter()
                 .find(|m| m.prefix == first.prefix && !m.read_only)
                 .ok_or(5u32)?;
-            let host = self.host_path_for_mount_with(mount, &spelling, child).ok_or(5u32)?;
+            let host = self
+                .host_path_for_mount_with(mount, &spelling, child)
+                .ok_or(5u32)?;
             (host, mount)
         } else {
             // Private backing must not hide installed assets or expose private files.
-            mounts.into_iter().find_map(|mount| {
-                self.host_path_for_mount_with(mount, &spelling, child).map(|host| (host, mount))
-            }).ok_or(5u32)?
+            mounts
+                .into_iter()
+                .find_map(|mount| {
+                    self.host_path_for_mount_with(mount, &spelling, child)
+                        .map(|host| (host, mount))
+                })
+                .ok_or(5u32)?
         };
         let root = mount.host_dir.canonicalize().map_err(|e| io_error(&e))?;
         let ancestor = host
@@ -1048,7 +1054,8 @@ impl Vfs {
         let entries = self.list_dir(dir).ok_or(3u32)?;
         let mut names = HashMap::<PathBuf, HostDirectoryNames>::new();
         let mut child = |parent: &Path, name: &std::ffi::OsStr| {
-            let index = names.entry(parent.to_path_buf())
+            let index = names
+                .entry(parent.to_path_buf())
                 .or_insert_with(|| HostDirectoryNames::read(parent));
             parent.join(index.lookup(name))
         };
@@ -1131,15 +1138,20 @@ impl Vfs {
         child: &mut impl FnMut(&Path, &std::ffi::OsStr) -> PathBuf,
     ) -> Result<(std::fs::Metadata, String, bool), u32> {
         let (exact, mount) = self.exact_path_with(path, false, child)?;
-        let host = self.resolve_original_with(path, child).map(|p| self.resolve_language(p)).unwrap_or(exact);
+        let host = self
+            .resolve_original_with(path, child)
+            .map(|p| self.resolve_language(p))
+            .unwrap_or(exact);
         let meta = host.metadata().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound && !host.parent().is_some_and(Path::is_dir) {
+            if e.kind() == std::io::ErrorKind::NotFound && !host.parent().is_some_and(Path::is_dir)
+            {
                 3
             } else {
                 io_error(&e)
             }
         })?;
-        let key = host.canonicalize()
+        let key = host
+            .canonicalize()
             .map_err(|e| io_error(&e))?
             .to_string_lossy()
             .to_ascii_lowercase();
@@ -1154,16 +1166,25 @@ impl Vfs {
         read_only: bool,
         shared: &Shared,
     ) -> u32 {
-        let flags = shared.attributes.get(key).copied().unwrap_or(if meta.is_dir() { 0x10 } else { 0x80 });
+        let flags = shared
+            .attributes
+            .get(key)
+            .copied()
+            .unwrap_or(if meta.is_dir() { 0x10 } else { 0x80 });
         // Only the root of a removable card has the TEMPORARY attribute.
-        let card_root = meta.is_dir() && self.mounts.iter().any(|mount| {
-            mount.storage_card
-                && mount.prefix.trim_end_matches('/')
-                    == self.normalise_guest_path(path).trim_end_matches('/')
-        });
+        let card_root = meta.is_dir()
+            && self.mounts.iter().any(|mount| {
+                mount.storage_card
+                    && mount.prefix.trim_end_matches('/')
+                        == self.normalise_guest_path(path).trim_end_matches('/')
+            });
         flags
             | if card_root { 0x100 } else { 0 }
-            | if read_only || meta.permissions().readonly() { 1 } else { 0 }
+            | if read_only || meta.permissions().readonly() {
+                1
+            } else {
+                0
+            }
             | if meta.is_dir() { 0x10 } else { 0 }
     }
     pub fn set_attributes(&self, path: &str, flags: u32) -> Result<(), u32> {
@@ -1380,13 +1401,18 @@ mod tests {
             ["Case.TXT", "Only.TXT", "SD Card"]
         );
         for entry in &entries {
-            assert_eq!(entry.info, vfs.file_information(&format!("/{}", entry.name)).unwrap());
+            assert_eq!(
+                entry.info,
+                vfs.file_information(&format!("/{}", entry.name)).unwrap()
+            );
         }
         assert_eq!(entries[0].info.size, 8);
         assert_eq!(entries[1].info.attributes, 0x22);
         assert_ne!(entries[2].info.attributes & 0x100, 0);
         vfs.rename("/only.txt", "/next.txt").unwrap();
-        let renamed = vfs.find_directory_entries("/", |name| name.starts_with("next")).unwrap();
+        let renamed = vfs
+            .find_directory_entries("/", |name| name.starts_with("next"))
+            .unwrap();
         assert_eq!(renamed.len(), 1);
         assert_eq!(renamed[0].info, vfs.file_information("/next.txt").unwrap());
     }

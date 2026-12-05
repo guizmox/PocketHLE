@@ -105,7 +105,8 @@ pub(super) fn load(
         set_thread_error(ctx, 126);
         return Ok(Some(DispatchOutcome::ReturnedR0(0)));
     };
-    let Some(base) = map_resource_module_mode(ctx, &path, request, ModuleLoadMode::DataFile)? else {
+    let Some(base) = map_resource_module_mode(ctx, &path, request, ModuleLoadMode::DataFile)?
+    else {
         return Ok(Some(DispatchOutcome::ReturnedR0(0)));
     };
     let module = ctx
