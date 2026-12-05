@@ -1603,6 +1603,27 @@ impl Vfs {
         Some(self.resolve_language(english))
     }
 
+    /// Locate an existing file in the exact mounted namespace. A loader must
+    /// obey overlays and whiteouts without the asset suffix search.
+    pub fn resolve_mounted_file(&self, guest_path: &str) -> Option<PathBuf> {
+        let spelling = self.spelled_guest_path(guest_path);
+        for mount in self.matching_mounts(&spelling) {
+            let Some(path) = self.host_path_for_mount(mount, &spelling) else {
+                continue;
+            };
+            match path.metadata() {
+                Ok(metadata) if metadata.is_file() => {
+                    let root = mount.host_dir.canonicalize().ok()?;
+                    let resolved = path.canonicalize().ok()?;
+                    return resolved.starts_with(root).then_some(path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                _ => return None,
+            }
+        }
+        None
+    }
+
     fn resolve_language(&self, english: PathBuf) -> PathBuf {
         if self.colors_language_extensions.is_empty()
             || !english
@@ -3872,6 +3893,25 @@ mod tests {
         assert_eq!(
             v.normalise_guest_path(r"\Progra~1\INTROD~1.WAV"),
             "/progra~1/introd~1.wav"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mounted_file_lookup_rejects_external_aliases_and_suffix_matches() {
+        let root = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("nested")).unwrap();
+        std::fs::write(root.path().join("nested/Library.dll"), b"library").unwrap();
+        std::fs::write(external.path().join("External.dll"), b"outside").unwrap();
+        std::os::unix::fs::symlink(external.path(), root.path().join("outside")).unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount_read_only(r"\", root.path());
+        assert!(vfs.resolve_mounted_file(r"\outside\External.dll").is_none());
+        assert!(vfs.resolve_mounted_file(r"\Library.dll").is_none());
+        assert_eq!(
+            vfs.resolve_mounted_file(r"\NESTED\library.dll"),
+            Some(root.path().join("nested/Library.dll"))
         );
     }
 

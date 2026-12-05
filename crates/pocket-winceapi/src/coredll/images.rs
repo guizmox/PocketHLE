@@ -1106,7 +1106,7 @@ fn file_group_icon(
 }
 
 pub(super) fn extract_icon_ex(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let path = match vfs_api_path(ctx, 0) {
+    let path = match vfs_api_path(ctx, 0)? {
         Ok(path) => path,
         Err(_) => return ret(0),
     };

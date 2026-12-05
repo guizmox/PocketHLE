@@ -7,6 +7,9 @@ pub struct State {
     /// A fixed ROM address consumes a normal loader slot for its lifetime.
     pub slots: BTreeMap<u32, u32>,
     pub datafiles: BTreeSet<u32>,
+    /// Mapped legacy ARM function tables, keyed by executable image base.
+    #[serde(skip)]
+    pub ce_function_tables: BTreeMap<u32, (u32, u32)>,
 }
 impl State {
     pub(crate) fn validate(&self, modules: &[crate::LoadedModule]) -> Result<(), String> {

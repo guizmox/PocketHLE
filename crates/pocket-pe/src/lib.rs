@@ -195,6 +195,23 @@ impl LoadedImage {
         Ok(mappings)
     }
 
+    /// Address and size of the legacy CE ARM function table after mapping.
+    pub fn ce_function_table(&self, mapped_base: u32) -> Option<(u32, u32)> {
+        if self.subsystem != subsystem::WINDOWS_CE_GUI
+            || !matches!(self.machine, machine::ARM | machine::THUMB)
+        {
+            return None;
+        }
+        let section = self.sections.iter().find(|section| section.name == ".pdata")?;
+        let bytes = section.virtual_size.min(u32::try_from(section.data.len()).ok()?) as usize;
+        let size = section.data[..bytes].chunks_exact(8)
+            .rposition(|record| record[..4] != [0; 4])?
+            .checked_add(1)?
+            .checked_mul(8)? as u32;
+        let address = mapped_base.checked_add(section.virtual_address)?;
+        (size != 0 && address.checked_add(size).is_some()).then_some((address, size))
+    }
+
     /// CE's packed `.pdata` records describe the instruction set per function.
     /// CalNot loads a Thumb-tagged pimres.dll whose DllMain is an ARM leaf;
     /// its `cmp r1, #0` entry is not recognizable as a usual ARM prologue.

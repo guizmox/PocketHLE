@@ -86,6 +86,15 @@ Carets are clipped presentation overlays. Their blink never changes game pixels
 or advances the guest FPS/IPS counters. Desktop, Android JNI and the CLI display
 adapter use the same presentation invalidation service.
 
+## List-view painting and scrollbars
+
+Display-info and item custom-draw notifications run for items intersecting
+the viewport. Scrolling schedules the normal control paint, which requests
+data for newly visible rows. The last visible row may be partially clipped.
+The compositor draws the scrollbar after the native client bitmap. The
+offset belongs to the control, while drag capture is transient. Classic CE
+reserves the registered taskbar's screen edge when reporting the work area.
+
 ## Classic CE window presentation
 
 `KernelState::set_classic_windows` selects classic non-client geometry and

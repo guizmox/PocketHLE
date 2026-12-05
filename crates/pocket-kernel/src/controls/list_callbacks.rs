@@ -130,12 +130,18 @@ impl Snapshot {
                 .iter()
                 .find(|f| (f.thread, f.thunk, f.frame.sp) == (thread, thunk, sp))
                 .ok_or("Missing native list continuation")?;
-            let c = controls.get(f.hwnd).ok_or("Missing native list control")?;
+            let control = controls.get(f.hwnd);
             if !keys.insert((thread, thunk, sp))
                 || column > 1024
-                || c.list_report_columns.len() > 1024
-                || f.stage > 4
-                || f.stage == 4 && !allocation(f.scratch, 2108)
+                || (f.stage != 5 && control.is_none())
+                || control.is_some_and(|c| c.list_report_columns.len() > 1024)
+                || f.stage > 5
+                || matches!(f.stage, 4 | 5) && !allocation(f.scratch, 2108)
+                || f.stage == 5 && (f.dc != 0
+                    || f.frame.args[0] != f.hwnd
+                    || !matches!(f.frame.args[1], 0x1005 | 0x104b | 0x102d | 0x1073)
+                    || f.item_flags == 0
+                    || f.item_flags & !3 != 0)
             {
                 return Err("Invalid native list continuation storage".into());
             }

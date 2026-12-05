@@ -24,6 +24,18 @@ their save locations. A BMP beside the executable can supply card artwork.
 **Information** shows detected graphics and hardware use; dynamically loaded
 features may not appear in this list.
 
+### SD-card launchers
+
+A Gizmondo ZIP prefers an ARM `Autorun.exe` at the archive root, followed
+by one in a top-level folder. An explicitly selected executable takes
+precedence. Launcher menu items come from the card's configuration.
+
+Some launcher packs require system files. WinCE MM Revolution's single
+menu item starts `Windows_CE.exe`, reads `LocknLoad.ini` and requests
+`\Windows\explorer.exe`. The card pack does not supply Explorer. The
+standalone Gizmondo profile has no system-image mount for that executable.
+[Windows CE image import](WINDOWS-CE.md)
+
 ### GZGA collection ZIP imports
 
 A ZIP containing runnable `GZGA######` directories can import several games at

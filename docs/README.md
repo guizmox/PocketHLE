@@ -26,7 +26,8 @@ retain their spelling.
 | Architecture, ABI/memory/scheduler contracts, CPU optimizations and primary sources | [Architecture](AGENTS.md) |
 | Rendering, EGL/NV execution, pixel ownership, resolution, filters and pacing | [Graphics](GPU.md) |
 | WinCE windows, carets, common controls, bars and callback ownership | [Windows and controls](WINCE-CONTROLS.md) |
-| CE image metadata, VFS stores, type libraries, console and standard applets | [Metadata and stores](WINCE-METADATA-AND-STORES.md) |
+| CE image loading, memory and exceptions, VFS, native COM and device services | [WinCE image runtime](WINCE-RUNTIME.md) |
+| Native AFD and NE2000 experiments | [WinCE network test bench](../repro/ce-network/REPRODUCTION.md) |
 | Windows CE 3 ARM MFC object ABI and ownership | [MFC bridge](MFC.md) |
 | Shared Desktop/Android snapshot format, restore pipeline and handle coverage | [Snapshot internals](SNAPSHOTS.md) |
 | WinCE record IDs, required/optional fields and format evolution | [WinCE snapshot records](SNAPSHOT-WINCE-FORMAT.md) |
@@ -70,6 +71,3 @@ Preserve binary version, platform, renderer, internal resolution, power state an
 workload for performance comparisons. A benchmark or diagnostic PASS is not
 exhaustive CPU/API/hardware conformance. Catalogue membership is not a completed
 playthrough or a new cross-platform compatibility campaign.
-
-[CE device services](WINCE-SERVICES.md) specifies API-set ownership, notifications,
-virtual RTC, suspension, SIP callbacks and their independent snapshot records.

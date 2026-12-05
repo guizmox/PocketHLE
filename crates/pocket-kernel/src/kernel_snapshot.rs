@@ -89,6 +89,8 @@ pub struct KernelSnapshot {
     0x0313, 1 => dialog_units: std::collections::BTreeMap<u32, [i32; 2]> = std::collections::BTreeMap::new();
     0x0312, 1 => shell_registration: crate::windowing::ShellRegistration = crate::windowing::ShellRegistration::default();
     0x0311, 1 => ce_version: Option<(u32, u32, u32)> = None;
+    0x0319, 1 => ce_exception_filter: u32 = 0;
+    0x031a, 1 => ce_function_tables: std::collections::BTreeMap<u32, (u32, u32)> = Default::default();
     0x0310, 1 => ce_runtime: crate::ce_runtime::State = crate::ce_runtime::State::default();
     0x030e, 1 => device_settings: crate::device_settings::Settings = crate::device_settings::Settings::default();
     // Media.
@@ -264,6 +266,10 @@ impl KernelState {
         )?;
         for (active, resource) in [
             (
+                self.ce_version.is_some() && crate::ce_runtime::native_api_sets_requested(),
+                "experimental native CE networking",
+            ),
+            (
                 self.process_exit_code.is_some() || self.should_stop,
                 "process shutdown",
             ),
@@ -389,6 +395,8 @@ impl KernelState {
             console: self.console.clone(),
             ce_services: self.object_handles.services.capture()?,
             ce_runtime: self.ce_runtime.clone(),
+            ce_exception_filter: self.ce_runtime.exception_filter,
+            ce_function_tables: self.image_metadata.ce_function_tables.clone(),
             ce_version: self.ce_version,
             dialog_units: self.window_aux.dialog_units.clone(),
             shell_registration: self.shell_registration.clone(),
@@ -1018,6 +1026,25 @@ impl KernelSnapshot {
             return Err("saved module slot is both allocated and free".into());
         }
         self.image_metadata.validate(&self.modules)?;
+        let contains = |(base, size): (u32, u32), address: u32, length: u32| {
+            address >= base && u64::from(address) + u64::from(length)
+                <= u64::from(base) + u64::from(size)
+        };
+        if self.ce_function_tables.len() > self.modules.len() + 1
+            || self.ce_function_tables.iter().any(|(&owner, &(table, size))| {
+                table & 3 != 0 || size == 0 || size & 7 != 0
+                    || if owner == self.image_base {
+                        !contains((self.image_base, self.image_size), table, size)
+                    } else {
+                        !self.modules.iter().any(|m| m.base == owner
+                            && !self.image_metadata.datafiles.contains(&owner)
+                            && m.resident_regions.iter().any(|&range| contains(range, table, size)))
+                    }
+            })
+        {
+            return Err("invalid CE exception function table range".into());
+        }
+
         self.typed_cedb.validate()?;
         if self.sip_default_rect.is_some_and(|[l, t, r, b]| {
             l < 0 || t < 0 || r <= l || b <= t || r > 16384 || b > 16384
@@ -1137,6 +1164,7 @@ impl KernelSnapshot {
             state.object_handles.services.finish_restore()?;
         }
         state.ce_runtime = self.ce_runtime;
+        state.ce_runtime.exception_filter = self.ce_exception_filter;
         state.ce_version = self.ce_version;
         state.shell_registration = self.shell_registration;
         if let Some(shared) = self.clipboard.shared {
@@ -1219,6 +1247,7 @@ impl KernelSnapshot {
         state.next_module_handle = self.next_module_handle;
         state.modules = self.modules;
         state.image_metadata = self.image_metadata;
+        state.image_metadata.ce_function_tables = self.ce_function_tables;
         state
             .object_handles
             .set_process_version(state.image_metadata.process_version)?;

@@ -16,6 +16,8 @@ pub struct State {
     pub probe_caller_buffers: BTreeMap<u32, ProbeCallerBuffer>,
     #[serde(skip)]
     pub probe_caller_aliases: BTreeMap<(u32, u32, u32), u32>,
+    #[serde(skip)]
+    pub exception_filter: u32,
     pub debug_zones: BTreeMap<u32, DebugZones>,
     pub power_calls: BTreeMap<(usize, u32, u32), u64>,
     #[serde(skip)]
@@ -29,11 +31,21 @@ pub struct DebugZones {
     pub mask: u32,
 }
 impl State {
+    pub(crate) fn checkpoint_supported(&self) -> bool {
+        self.ne2000_probe.is_none()
+            && self.probe_frames.is_none()
+            && self.probe_caller_buffers.is_empty()
+            && self.probe_caller_aliases.is_empty()
+    }
+
     pub fn validate(
         &self,
         threads: impl Fn(usize) -> bool,
         modules: impl Fn(u32) -> bool,
     ) -> Result<(), String> {
+        if !self.checkpoint_supported() {
+            return Err("unsupported live WinCE native network resources".into());
+        }
         if self.debug_zones.len() > 256
             || self.power_calls.len() > 128
             || self.debug_zones.iter().any(|(m, d)| {
@@ -75,4 +87,20 @@ pub struct ProbeCallerBuffer {
     pub size: u32,
     pub flags: u32,
     pub asynchronous: bool,
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_network_resources_cannot_enter_a_checkpoint() {
+        let mut state = State::default();
+        assert!(state.validate(|_| true, |_| true).is_ok());
+        state.ne2000_probe = Some(Default::default());
+        assert!(state.validate(|_| true, |_| true).is_err());
+        state.ne2000_probe = None;
+        state.probe_caller_aliases.insert((1, 2, 3), 4);
+        assert!(state.validate(|_| true, |_| true).is_err());
+    }
 }

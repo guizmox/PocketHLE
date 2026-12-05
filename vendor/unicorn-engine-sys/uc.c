@@ -1093,6 +1093,7 @@ uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until,
     // reset the counter
     uc->emu_counter = 0;
     uc->invalid_error = UC_ERR_OK;
+    uc->ph_vtlb_fault_access = 0;
     uc->emulation_done = false;
     uc->size_recur_mem = 0;
     uc->timed_out = false;
@@ -3046,6 +3047,20 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
             }
         }
         restore_jit_state(uc);
+        break;
+    }
+
+    /* Read the last non-probe virtual TLB fault without enabling
+     * hooks on ordinary memory accesses. */
+    case 0x504B: {
+        if (rw != UC_CTL_IO_READ || uc->ph_vtlb_fault_access == 0) {
+            err = UC_ERR_ARG;
+        } else {
+            uint64_t *address = va_arg(args, uint64_t *);
+            unsigned int *access = va_arg(args, unsigned int *);
+            *address = uc->invalid_addr;
+            *access = uc->ph_vtlb_fault_access;
+        }
         break;
     }
 

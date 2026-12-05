@@ -57,6 +57,14 @@ fn restore(ctx: &mut CallCtx<'_>, f: &ListPaintFrame) -> Result<DispatchOutcome,
                 .map(|b| b.pixels[..2].to_vec())
         );
     }
+    finish_frame(ctx, f, 0)
+}
+
+fn finish_frame(
+    ctx: &mut CallCtx<'_>,
+    f: &ListPaintFrame,
+    result: u32,
+) -> Result<DispatchOutcome, KernelError> {
     do_free(ctx, f.scratch);
     for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
         .into_iter()
@@ -66,8 +74,10 @@ fn restore(ctx: &mut CallCtx<'_>, f: &ListPaintFrame) -> Result<DispatchOutcome,
     }
     ctx.cpu.write_reg(ArmReg::Sp, f.frame.sp)?;
     ctx.cpu.write_reg(ArmReg::Lr, f.frame.lr)?;
-    ctx.kernel.framebuffer.mark_dirty();
-    Ok(DispatchOutcome::ReturnedR0(0))
+    if f.stage != DISPLAY_QUERY {
+        ctx.kernel.framebuffer.mark_dirty();
+    }
+    Ok(DispatchOutcome::ReturnedR0(result))
 }
 
 fn local_control(ctx: &CallCtx<'_>, hwnd: u32) -> Option<pocket_kernel::controls::ChildWindow> {
@@ -109,7 +119,7 @@ fn notify(
     f: ListPaintFrame,
     stage: u32,
 ) -> Result<DispatchOutcome, KernelError> {
-    let Some(c) = local_control(ctx, f.hwnd) else {
+    let Some(c) = ctx.kernel.controls.get(f.hwnd) else {
         return restore(ctx, &f);
     };
     let proc = ctx.kernel.window_procs.get(&c.parent).copied().unwrap_or(0);
@@ -164,7 +174,7 @@ fn notify(
     ctx.cpu.write_reg(ArmReg::R3, f.scratch)?;
     ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
     ctx.kernel.gdi.list_paint_frames.push(f);
-    Ok(DispatchOutcome::JumpTo(proc & !1))
+    Ok(DispatchOutcome::JumpTo(proc))
 }
 
 fn next_display_info(
@@ -172,7 +182,7 @@ fn next_display_info(
     mut f: ListPaintFrame,
 ) -> Result<DispatchOutcome, KernelError> {
     loop {
-        let Some(c) = local_control(ctx, f.hwnd) else {
+        let Some(c) = ctx.kernel.controls.get(f.hwnd) else {
             return restore(ctx, &f);
         };
         if f.item >= c.list_items.len() {
@@ -181,16 +191,20 @@ fn next_display_info(
             f.stage = 0;
             return notify(ctx, f, 1);
         }
-        let mut columns = vec![0];
-        if c.style & 3 == 1 {
-            columns.extend(
-                c.list_report_columns
-                    .iter()
-                    .map(|column| column.subitem)
-                    .filter(|&subitem| subitem != 0),
-            );
+        if !c.list_item_in_view(f.item) {
+            f.item += 1;
+            f.display_column = 0;
+            continue;
         }
-        let Some(&subitem) = columns.get(f.display_column) else {
+        let subitem = match f.display_column {
+            0 => Some(0),
+            column if c.style & 3 == 1 => c.list_report_columns.iter()
+                .map(|column| column.subitem)
+                .filter(|&subitem| subitem != 0)
+                .nth(column - 1),
+            _ => None,
+        };
+        let Some(subitem) = subitem else {
             f.item += 1;
             f.display_column = 0;
             continue;
@@ -206,62 +220,184 @@ fn next_display_info(
             f.display_column += 1;
             continue;
         }
-        let proc = ctx.kernel.window_procs.get(&c.parent).copied().unwrap_or(0);
-        if proc == 0 {
-            return restore(ctx, &f);
+        if let Some(proc) = ctx.kernel.window_procs.get(&c.parent).copied().filter(|p| *p != 0) {
+            f.stage = 4;
+            return notify_display_info(ctx, f, subitem, mask, proc);
         }
-        // Portable Explorer inserts LPSTR_TEXTCALLBACK / I_IMAGECALLBACK.
-        // NMLVDISPINFOW is NMHDR followed by the CE LVITEM layout, with
-        // lParam retaining the guest's PIDL and writable text scratch.
-        let fields: [u32; 12] = [
-            c.hwnd,
-            c.id,
-            (-177i32) as u32,
-            mask,
-            f.item as u32,
-            subitem,
-            c.list_item_state(f.item),
-            0xff00,
-            f.scratch + 60,
-            1024,
-            c.list_images.get(f.item).copied().unwrap_or(-1) as u32,
-            c.list_items[f.item].1,
-        ];
-        ctx.cpu.write_mem(
-            f.scratch,
-            &fields
-                .into_iter()
-                .flat_map(u32::to_le_bytes)
-                .collect::<Vec<_>>(),
-        )?;
-        ctx.cpu.write_mem(f.scratch + 60, &[0; 2048])?;
-        ctx.cpu.write_reg(ArmReg::R0, c.parent)?;
-        ctx.cpu.write_reg(ArmReg::R1, 0x4e)?;
-        ctx.cpu.write_reg(ArmReg::R2, c.id)?;
-        ctx.cpu.write_reg(ArmReg::R3, f.scratch)?;
-        ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
-        f.stage = 4;
-        f.item_flags = mask;
-        ctx.kernel.gdi.list_paint_frames.push(f);
-        return Ok(DispatchOutcome::JumpTo(proc & !1));
+        return restore(ctx, &f);
+    }
+}
+
+const DISPLAY_QUERY: u32 = 5;
+
+fn notify_display_info(
+    ctx: &mut CallCtx<'_>,
+    mut f: ListPaintFrame,
+    subitem: u32,
+    mask: u32,
+    proc: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    let c = ctx.kernel.controls.get(f.hwnd)
+        .ok_or_else(|| KernelError::Dispatch("List view disappeared".into()))?;
+    // Portable Explorer inserts LPSTR_TEXTCALLBACK / I_IMAGECALLBACK.
+    // NMLVDISPINFOW is NMHDR followed by the CE LVITEM layout, with
+    // lParam retaining the guest's PIDL and writable text scratch.
+    let fields: [u32; 12] = [
+        c.hwnd,
+        c.id,
+        (-177i32) as u32,
+        mask,
+        f.item as u32,
+        subitem,
+        c.list_item_state(f.item),
+        0xff00,
+        f.scratch + 60,
+        1024,
+        c.list_images.get(f.item).copied().unwrap_or(-1) as u32,
+        c.list_items[f.item].1,
+    ];
+    ctx.cpu.write_mem(
+        f.scratch,
+        &fields
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )?;
+    ctx.cpu.write_mem(f.scratch + 60, &[0; 2048])?;
+    ctx.cpu.write_reg(ArmReg::R0, c.parent)?;
+    ctx.cpu.write_reg(ArmReg::R1, 0x4e)?;
+    ctx.cpu.write_reg(ArmReg::R2, c.id)?;
+    ctx.cpu.write_reg(ArmReg::R3, f.scratch)?;
+    ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
+    f.item_flags = mask;
+    ctx.kernel.gdi.list_paint_frames.push(f);
+    Ok(DispatchOutcome::JumpTo(proc))
+}
+
+pub(super) fn query_item(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    if !matches!(message, 0x1005 | 0x104b | 0x102d | 0x1073) {
+        return Ok(None);
+    }
+    if !ctx.kernel.controls.get(hwnd).is_some_and(|c| c.class == ControlClass::ListView) {
+        return Ok(None);
+    }
+    if !crate::guest_memory::access(ctx, lp, 36, Prot::READ)? {
+        return Ok(Some(DispatchOutcome::ReturnedR0(0)));
+    }
+    let c = ctx.kernel.controls.get(hwnd).unwrap();
+    let Some(proc) = ctx.kernel.window_procs.get(&c.parent).copied().filter(|p| *p != 0) else {
+        return Ok(None);
+    };
+    let text_only = matches!(message, 0x102d | 0x1073);
+    let item = if text_only { wp } else { ctx.cpu.read_u32_le(lp + 4)? } as usize;
+    let subitem = ctx.cpu.read_u32_le(lp + 8)?;
+    let requested = if text_only { 1 } else { ctx.cpu.read_u32_le(lp)? };
+    if item >= c.list_items.len() {
+        return Ok(None);
+    }
+    let text = requested & 1 != 0 && c.list_text_callbacks.get(item).copied().unwrap_or(false)
+        && !c.list_cached_text.get(item).is_some_and(|columns| columns.contains(&subitem));
+    let image = requested & 2 != 0 && subitem == 0
+        && c.list_image_callbacks.get(item).copied().unwrap_or(false);
+    let mask = u32::from(text) | if image { 2 } else { 0 };
+    if mask == 0 {
+        return Ok(None);
+    }
+    let frame = GuestCallFrame {
+        args: [hwnd, message, wp, lp],
+        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
+        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
+    };
+    let DispatchOutcome::ReturnedR0(scratch) = do_alloc(ctx, 2108)? else {
+        return Ok(Some(DispatchOutcome::ReturnedR0(0)));
+    };
+    if scratch == 0 {
+        return Ok(Some(DispatchOutcome::ReturnedR0(0)));
+    }
+    let pending = ListPaintFrame {
+        thread: ctx.kernel.current_thread,
+        thunk: ctx.thunk.thunk_va,
+        frame,
+        hwnd, dc: 0, scratch, stage: DISPLAY_QUERY, item, flags: 0, item_flags: mask,
+        display_column: 0,
+    };
+    match notify_display_info(ctx, pending.clone(), subitem, mask, proc) {
+        Ok(outcome) => Ok(Some(outcome)),
+        Err(error) => {
+            finish_frame(ctx, &pending, 0)?;
+            Err(error)
+        }
     }
 }
 
 fn next_item(ctx: &mut CallCtx<'_>, mut f: ListPaintFrame) -> Result<DispatchOutcome, KernelError> {
-    let count = ctx
-        .kernel
-        .controls
-        .get(f.hwnd)
-        .map_or(0, |c| c.list_items.len());
-    if f.item < count {
-        f.stage = 1;
-        return notify(ctx, f, 0x10001);
+    if let Some(c) = ctx.kernel.controls.get(f.hwnd) {
+        if let Some(index) = (f.item..c.list_items.len()).find(|&index| c.list_item_in_view(index)) {
+            f.item = index;
+            f.stage = 1;
+            return notify(ctx, f, 0x10001);
+        }
     }
     if f.flags & 0x10 != 0 {
         f.stage = 3;
         return notify(ctx, f, 2);
     }
     restore(ctx, &f)
+}
+
+fn accept_display_info(ctx: &mut CallCtx<'_>, f: &ListPaintFrame) -> Result<(), KernelError> {
+    let returned_mask = ctx.cpu.read_u32_le(f.scratch + 12)?;
+    let fields = f.item_flags & returned_mask;
+    let text = if fields & 1 != 0 {
+        let pointer = ctx.cpu.read_u32_le(f.scratch + 32)?;
+        Some(if pointer == 0 || pointer == u32::MAX {
+            String::new()
+        } else {
+            String::from_utf16_lossy(&read_wstr(ctx, pointer, 1024)?)
+        })
+    } else {
+        None
+    };
+    let subitem = ctx.cpu.read_u32_le(f.scratch + 20)?;
+    let image = ctx.cpu.read_u32_le(f.scratch + 40)? as i32;
+    let state = ctx.cpu.read_u32_le(f.scratch + 24)?;
+    let state_mask = ctx.cpu.read_u32_le(f.scratch + 28)? & 0xff00;
+    if let Some(c) = ctx
+        .kernel
+        .controls
+        .get_mut(f.hwnd)
+        .filter(|c| f.item < c.list_items.len())
+    {
+        if let Some(text) = text {
+            c.set_list_text(f.item, subitem, text);
+            if returned_mask & 0x1000 != 0 {
+                c.list_cached_text
+                    .resize_with(c.list_items.len(), Default::default);
+                c.list_cached_text[f.item].insert(subitem);
+            }
+        }
+        if fields & 2 != 0 {
+            c.list_images.resize(c.list_items.len(), -1);
+            c.list_images[f.item] = image;
+            // Original CE6 Explorer sets LVIF_DI_SETITEM after resolving
+            // an icon. Repeating those native metadata callbacks during
+            // selection repaint delayed the second tap past 500 ms.
+            if returned_mask & 0x1000 != 0 {
+                c.list_image_callbacks.resize(c.list_items.len(), false);
+                c.list_image_callbacks[f.item] = false;
+            }
+        }
+        if fields & 8 != 0 {
+            c.set_list_item_state(f.item, state, state_mask);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn resume(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
@@ -278,51 +414,23 @@ pub(super) fn resume(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, K
     let mut f = ctx.kernel.gdi.list_paint_frames.remove(index);
     let result = ctx.cpu.read_reg(ArmReg::R0)?;
     let outcome = match f.stage {
-        4 => {
-            let returned_mask = ctx.cpu.read_u32_le(f.scratch + 12)?;
-            let fields = f.item_flags & returned_mask;
-            let text = if fields & 1 != 0 {
-                let pointer = ctx.cpu.read_u32_le(f.scratch + 32)?;
-                Some(if pointer == 0 || pointer == u32::MAX {
-                    String::new()
+        4 | DISPLAY_QUERY => {
+            if let Err(error) = accept_display_info(ctx, &f) {
+                finish_frame(ctx, &f, 0)?;
+                return Err(error);
+            }
+            if f.stage == DISPLAY_QUERY {
+                // A notification may destroy the list or invalidate the caller's output.
+                let [hwnd, message, wp, lp] = f.frame.args;
+                finish_frame(ctx, &f, 0)?;
+                let result = if ctx.kernel.controls.get(hwnd).is_some()
+                    && crate::guest_memory::access(ctx, lp, 36, Prot::READ)?
+                {
+                    list_view_message(ctx, hwnd, message, wp, lp)?
                 } else {
-                    String::from_utf16_lossy(&read_wstr(ctx, pointer, 1024)?)
-                })
-            } else {
-                None
-            };
-            let subitem = ctx.cpu.read_u32_le(f.scratch + 20)?;
-            let image = ctx.cpu.read_u32_le(f.scratch + 40)? as i32;
-            let state = ctx.cpu.read_u32_le(f.scratch + 24)?;
-            let state_mask = ctx.cpu.read_u32_le(f.scratch + 28)? & 0xff00;
-            if let Some(c) = ctx
-                .kernel
-                .controls
-                .get_mut(f.hwnd)
-                .filter(|c| f.item < c.list_items.len())
-            {
-                if let Some(text) = text {
-                    c.set_list_text(f.item, subitem, text);
-                    if returned_mask & 0x1000 != 0 {
-                        c.list_cached_text
-                            .resize_with(c.list_items.len(), Default::default);
-                        c.list_cached_text[f.item].insert(subitem);
-                    }
-                }
-                if fields & 2 != 0 {
-                    c.list_images.resize(c.list_items.len(), -1);
-                    c.list_images[f.item] = image;
-                    // Original CE6 Explorer sets LVIF_DI_SETITEM after resolving
-                    // an icon. Repeating those native metadata callbacks during
-                    // selection repaint delayed the second tap past 500 ms.
-                    if returned_mask & 0x1000 != 0 {
-                        c.list_image_callbacks.resize(c.list_items.len(), false);
-                        c.list_image_callbacks[f.item] = false;
-                    }
-                }
-                if fields & 8 != 0 {
-                    c.set_list_item_state(f.item, state, state_mask);
-                }
+                    0
+                };
+                return Ok(Some(DispatchOutcome::ReturnedR0(result)));
             }
             f.display_column += 1;
             next_display_info(ctx, f)?
@@ -341,8 +449,10 @@ pub(super) fn resume(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, K
                     .map_or(0, |c| c.list_items.len());
                 f.item_flags = result;
                 for i in 0..count {
-                    f.item = i;
-                    default_item(ctx, &f)?;
+                    if ctx.kernel.controls.get(f.hwnd).is_some_and(|c| c.list_item_in_view(i)) {
+                        f.item = i;
+                        default_item(ctx, &f)?;
+                    }
                 }
                 f.item = count;
                 next_item(ctx, f)?
@@ -440,6 +550,57 @@ pub(super) fn paint(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<DispatchOutcome,
 mod tests {
     use super::*;
     use pocket_cpu::{stub::StubCpu, Cpu};
+
+    #[test]
+    fn direct_item_read_resolves_the_offscreen_callback() {
+        let mut cpu = super::super::tests::scanf_cpu();
+        cpu.map_region(0x50000000, 0x10000, Prot::READ | Prot::WRITE).unwrap();
+        let mut kernel = super::super::tests::fresh_kernel();
+        let hwnd = kernel.controls.create(
+            FAKE_HWND, ControlClass::ListView, 3, String::new(), 0x50000001, 0, 0, 320, 32,
+        );
+        let list = kernel.controls.get_mut(hwnd).unwrap();
+        list.list_items = vec![(String::new(), 0); 12];
+        list.list_text_callbacks = vec![true; 12];
+        kernel.window_procs.insert(FAKE_HWND, 0x6001);
+        let thunk = super::super::tests::dummy_thunk();
+        let mut ctx = CallCtx { cpu: &mut cpu, kernel: &mut kernel, thunk: &thunk };
+        ctx.cpu.write_mem(0x1800 + 20, &0x1900u32.to_le_bytes()).unwrap();
+        ctx.cpu.write_mem(0x1800 + 24, &16u32.to_le_bytes()).unwrap();
+        assert_eq!(query_item(&mut ctx, hwnd, 0x1073, 10, 0x1800).unwrap(),
+            Some(DispatchOutcome::JumpTo(0x6001)));
+        let info = ctx.cpu.read_reg(ArmReg::R3).unwrap();
+        let text = ctx.cpu.read_u32_le(info + 32).unwrap();
+        assert_eq!(ctx.cpu.read_u32_le(info + 16).unwrap(), 10);
+        write_wide_str(ctx.cpu, text, 16, "Offscreen").unwrap();
+        assert_eq!(resume(&mut ctx).unwrap(), Some(DispatchOutcome::ReturnedR0(9)));
+        assert_eq!(read_wstr(&mut ctx, 0x1900, 16).unwrap(), "Offscreen".encode_utf16().collect::<Vec<_>>());
+        assert!(ctx.kernel.gdi.list_paint_frames.is_empty());
+    }
+
+    #[test]
+    fn list_paint_queries_only_rows_intersecting_the_viewport() {
+        let mut cpu = super::super::tests::scanf_cpu();
+        cpu.map_region(0x50000000, 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        let mut kernel = super::super::tests::fresh_kernel();
+        let hwnd = kernel.controls.create(
+            FAKE_HWND, ControlClass::ListView, 3, String::new(), 0x50000001, 0, 0, 320, 32,
+        );
+        let list = kernel.controls.get_mut(hwnd).unwrap();
+        list.list_scroll_y = list.list_row_height() * 4;
+        list.list_items = vec![(String::new(), 0); 12];
+        list.list_text_callbacks = vec![true; 12];
+        kernel.window_procs.insert(FAKE_HWND, 0x6000);
+        let thunk = super::super::tests::dummy_thunk();
+        cpu.write_reg(ArmReg::R0, hwnd).unwrap();
+        cpu.write_reg(ArmReg::R1, WM_PAINT).unwrap();
+        let mut ctx = CallCtx { cpu: &mut cpu, kernel: &mut kernel, thunk: &thunk };
+        assert_eq!(paint(&mut ctx, hwnd).unwrap(), DispatchOutcome::JumpTo(0x6000));
+        let info = ctx.cpu.read_reg(ArmReg::R3).unwrap();
+        assert_eq!(ctx.cpu.read_u32_le(info + 8).unwrap(), (-177i32) as u32);
+        assert_eq!(ctx.cpu.read_u32_le(info + 16).unwrap(), 4);
+    }
 
     #[test]
     fn shell_display_info_caches_only_requested_fields_and_requeries_after_callback_reset() {

@@ -768,8 +768,8 @@ fn char_next(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     ctx.cpu.check_guest_access(p, 2, Prot::READ)?;
-    let unit = ctx.cpu.read_mem(p, 2)?;
-    let next = if unit == [0, 0] {
+    let unit = ctx.cpu.read_u16_le(p)?;
+    let next = if unit == 0 {
         p
     } else {
         p.checked_add(2)

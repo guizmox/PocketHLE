@@ -685,6 +685,16 @@ impl Dispatcher for WinCeDispatcher {
         Ok(next)
     }
 
+    fn handle_guest_access(
+        &mut self,
+        cpu: &mut dyn Cpu,
+        state: &mut KernelState,
+        address: u32,
+        access: pocket_cpu::GuestAccess,
+    ) -> Result<Option<u32>, KernelError> {
+        ce_exceptions::handle_guest_access(cpu, state, address, access)
+    }
+
     fn dispatch(
         &mut self,
         cpu: &mut dyn Cpu,

@@ -11,6 +11,8 @@ static void raise_mmu_exception(CPUState *cs, target_ulong address,
 {
     cs->uc->invalid_error = UC_ERR_EXCEPTION;
     cs->uc->invalid_addr = address;
+    cs->uc->ph_vtlb_fault_access = rw == MMU_DATA_LOAD ? 1 :
+                                  rw == MMU_DATA_STORE ? 2 : 3;
     cpu_exit(cs->uc->cpu);
     cpu_loop_exit_restore(cs, retaddr);
 }

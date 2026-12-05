@@ -116,6 +116,8 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0316` | 1 | Optional | Process services | `com_errors` |
 | `0x0317` | 1 | Optional | Process services | `internet_notifications` |
 | `0x0318` | 2 | Optional | Process services | `automation_arrays` |
+| `0x0319` | 1 | Optional | Process services | `exception_filter` |
+| `0x031a` | 1 | Optional | Process services | `ce_function_tables` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
 | `0x0501` | 2 | Required | Graphics | `gdi` |
@@ -276,12 +278,12 @@ leases, memory-stream backings and binding contexts. Continuation register/frame
 bytes remain in the shared guest WinCE frames and existing scheduler records.
 Timed sends refer to the scheduler's guest-clock deadlines and NotifyMessageFrame;
 there are no persisted host Instants or duplicated register stacks. Restore checks
-cross-record owners before mutation. See [the lifecycle contract](WINCE-LIFECYCLE.md)
+cross-record owners before mutation. See [WinCE image runtime](WINCE-RUNTIME.md#com-automation-and-local-documents)
 for resource ownership, cancellation and explicit API limits.
 
 CE metadata, databases, console descriptions and applet state use independent
-extensions. See [Metadata and stores](WINCE-METADATA-AND-STORES.md#snapshot-records)
-for their resource owners and validation rules.
+extensions. See [VFS and stores](WINCE-RUNTIME.md#vfs-and-stores) for their
+resource owners.
 
 ### Image fonts and shell registration
 
@@ -419,6 +421,17 @@ existing heap and CPU memory records. The version 1 reader restores each
 historical vector with one dimension. A missing record defaults to an empty
 array map. Restore validates each array's backing allocation and rejects
 conflicting ownership with Automation metadata and other COM allocations.
+
+Record `0x0319` stores the registered process exception-filter address,
+including the ARM/Thumb state bit. Older snapshots default to no registered
+filter. In-flight filters use the existing thread callback records.
+
+Record `0x031a` stores mapped legacy CE ARM function table ranges by image
+base. Restore validates each range against the executable or DLL that owns
+it. Older records default to an empty table index. A frame search, unwind,
+or language handler suspended at a checkpoint uses the saved WinCE
+callback frame and its owned guest allocation. The snapshot contains the
+data needed to resume the pending phase without restarting guest callbacks.
 
 Records `0x084a` and `0x084b` retain USER-owned paint regions and explicit logical
 input contexts. Region handles must exist in the restored GDI table and have

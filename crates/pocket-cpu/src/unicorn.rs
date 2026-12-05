@@ -119,6 +119,8 @@ impl GuestMap {
     }
 }
 
+type FaultDiagnostic = (String, u64, bool);
+
 pub struct UnicornCpu {
     // Field drop order matters: join the stop timer before closing Unicorn.
     scheduler_timer: Option<slice_timer::SliceTimer>,
@@ -127,7 +129,8 @@ pub struct UnicornCpu {
     /// Address of the last invalid memory access, recorded so crash
     /// reports can name the faulting address instead of just the
     /// access kind.
-    last_fault: Rc<RefCell<Option<(String, u64)>>>,
+    last_fault: Rc<RefCell<Option<FaultDiagnostic>>>,
+    last_access: Rc<Cell<Option<(u32, crate::GuestAccess)>>>,
     stop_requested: Rc<RefCell<bool>>,
     /// Mapping table backing the virtual-TLB hook; `None` when the
     /// architectural TLB is in use and Unicorn resolves pages itself.
@@ -139,6 +142,9 @@ pub struct UnicornCpu {
     inline_error: Rc<RefCell<Option<String>>>,
     #[cfg(test)]
     backend_runs: u64,
+    // Last resident region returned by Unicorn's permission query. Cold
+    // image pages are omitted and never cache a negative lookup.
+    guest_access_region: Cell<Option<(u64, u64, u32)>>,
     images: Rc<RefCell<crate::image_pages::ImagePages>>,
     deferred_memory: Rc<RefCell<crate::deferred_memory::PendingMemory>>,
     scheduler_timeout_us: u64,
@@ -162,7 +168,7 @@ impl UnicornCpu {
             let _ = uc.reg_write(RegisterARM::FPEXC, 0x4000_0000);
             let _ = uc.reg_write(RegisterARM::C1_C0_2, 0x00F0_0000);
         }
-        let last_fault: Rc<RefCell<Option<(String, u64)>>> = Rc::new(RefCell::new(None));
+        let last_fault: Rc<RefCell<Option<FaultDiagnostic>>> = Rc::new(RefCell::new(None));
         let images = Rc::new(RefCell::new(crate::image_pages::ImagePages {
             ..Default::default()
         }));
@@ -170,17 +176,17 @@ impl UnicornCpu {
             crate::deferred_memory::PendingMemory::default(),
         ));
         let guest_map = install_virtual_tlb(&mut uc, arch, &last_fault, &images, &deferred_memory);
+        let last_access = Rc::new(Cell::new(None));
+        let access = last_access.clone();
+        let sink = last_fault.clone();
+        let pending = images.clone();
         if guest_map.is_none() {
-            // Architectural TLB: Unicorn resolves pages itself, so the
-            // only way to learn the faulting address is the
-            // invalid-access hook.
-            let sink = last_fault.clone();
-            let pending = images.clone();
             let _ = uc.add_mem_hook(
                 ::unicorn_engine::unicorn_const::HookType::MEM_INVALID,
                 0,
                 u64::MAX,
                 move |uc, kind, addr, size, _value| {
+                    use crate::GuestAccess;
                     if matches!(
                         kind,
                         MemType::READ_UNMAPPED | MemType::WRITE_UNMAPPED | MemType::FETCH_UNMAPPED
@@ -188,13 +194,26 @@ impl UnicornCpu {
                         match materialize_images(uc, &pending, addr as u32, size as u32) {
                             Ok(true) => return true,
                             Err(error) => {
-                                *sink.borrow_mut() = Some((error.to_string(), addr));
+                                *sink.borrow_mut() = Some((error.to_string(), addr, false));
                                 return false;
                             }
                             Ok(false) => {}
                         }
                     }
-                    *sink.borrow_mut() = Some((format!("{kind:?} size={size}"), addr));
+                    let mut fault = sink.borrow_mut();
+                    let guest_fault = fault.as_ref().is_none_or(|(_, _, guest)| *guest);
+                    if guest_fault {
+                        let operation = match kind {
+                            MemType::READ_UNMAPPED | MemType::READ_PROT => Some(GuestAccess::Read),
+                            MemType::WRITE_UNMAPPED | MemType::WRITE_PROT => Some(GuestAccess::Write),
+                            MemType::FETCH_UNMAPPED | MemType::FETCH_PROT => Some(GuestAccess::Execute),
+                            _ => None,
+                        };
+                        if let (Ok(address), Some(operation)) = (u32::try_from(addr), operation) {
+                            access.set(Some((address, operation)));
+                        }
+                        *fault = Some((format!("{kind:?} size={size}"), addr, true));
+                    }
                     false
                 },
             );
@@ -203,6 +222,7 @@ impl UnicornCpu {
             uc,
             arch,
             last_fault,
+            last_access,
             guest_map,
             last_hook: Rc::new(RefCell::new(None)),
             stop_requested: Rc::new(RefCell::new(false)),
@@ -212,6 +232,7 @@ impl UnicornCpu {
             inline_error: Rc::new(RefCell::new(None)),
             #[cfg(test)]
             backend_runs: 0,
+            guest_access_region: Cell::new(None),
             images,
             deferred_memory,
             scheduler_timeout_us: 0,
@@ -252,7 +273,7 @@ impl UnicornCpu {
 fn install_virtual_tlb(
     uc: &mut Unicorn<'static, ()>,
     arch: Arch,
-    last_fault: &Rc<RefCell<Option<(String, u64)>>>,
+    last_fault: &Rc<RefCell<Option<FaultDiagnostic>>>,
     images: &Rc<RefCell<crate::image_pages::ImagePages>>,
     deferred_memory: &Rc<RefCell<crate::deferred_memory::PendingMemory>>,
 ) -> Option<Rc<RefCell<GuestMap>>> {
@@ -286,7 +307,7 @@ fn install_virtual_tlb(
     let deferred = deferred_memory.clone();
     let installed = uc.add_tlb_hook(1, 0, move |uc, page, kind| {
         if let Err(error) = materialize_images(uc, &pending, page as u32, 1) {
-            *sink.borrow_mut() = Some((error.to_string(), page));
+            *sink.borrow_mut() = Some((error.to_string(), page, false));
             return None;
         }
         // Native protect/unmap invalidates code with FETCH translations too.
@@ -295,7 +316,7 @@ fn install_virtual_tlb(
         let deferred_fetch = kind == MemType::FETCH && deferred.borrow().pending(page as u32);
         let mut map = regions.borrow_mut();
         let Some(_) = map.region_for(page) else {
-            *sink.borrow_mut() = Some((format!("{kind:?} unmapped"), page));
+            *sink.borrow_mut() = Some((format!("{kind:?} unmapped"), page, true));
             return None;
         };
         if let Some(&(_, _, prot)) = map
@@ -310,7 +331,7 @@ fn install_virtual_tlb(
                 _ => Prot::READ,
             };
             if !prot.contains(required) {
-                *sink.borrow_mut() = Some((format!("{kind:?} protected"), page));
+                *sink.borrow_mut() = Some((format!("{kind:?} protected"), page, true));
                 return None;
             }
             if deferred_fetch {
@@ -321,7 +342,7 @@ fn install_virtual_tlb(
             }
             drop(map);
             if let Err(error) = materialize_deferred(uc, &deferred, page as u32, 1) {
-                *sink.borrow_mut() = Some((error.to_string(), page));
+                *sink.borrow_mut() = Some((error.to_string(), page, false));
                 return None;
             }
             return Some(TlbEntry {
@@ -352,7 +373,7 @@ fn install_virtual_tlb(
         }
         drop(map);
         if let Err(error) = materialize_deferred(uc, &deferred, page as u32, 1) {
-            *sink.borrow_mut() = Some((error.to_string(), page));
+            *sink.borrow_mut() = Some((error.to_string(), page, false));
             return None;
         }
         Some(TlbEntry { paddr: page, perms })
@@ -561,6 +582,8 @@ impl UnicornCpu {
             self.backend_runs += 1;
         }
         *self.last_hook.borrow_mut() = None;
+        *self.last_fault.borrow_mut() = None;
+        self.last_access.set(None);
         *self.stop_requested.borrow_mut() = false;
         *self.inline_error.borrow_mut() = None;
         // IMPORTANT: run with `count = 0` (no instruction limit) so the
@@ -604,8 +627,14 @@ impl UnicornCpu {
             }
             Err(e) => {
                 let fault = self.last_fault.borrow().clone();
-                if let Some((kind, addr)) = fault {
-                    Err(CpuError::Backend(format!(
+                if let Some((kind, fallback_addr, guest)) = fault {
+                    let access = self.last_access.get().or_else(|| {
+                        (guest && self.guest_map.is_some())
+                            .then(|| self.virtual_tlb_fault())
+                            .flatten()
+                    });
+                    let addr = access.map_or(fallback_addr, |(address, _)| u64::from(address));
+                    let details = format!(
                         "emu_start: {e:?} ({kind}) at guest address 0x{addr:08x}; pc=0x{:08x} lr=0x{:08x} sp=0x{:08x} r0=0x{:08x} r1=0x{:08x} r2=0x{:08x} r3=0x{:08x}",
                         self.read_reg(ArmReg::Pc).unwrap_or(0),
                         self.read_reg(ArmReg::Lr).unwrap_or(0),
@@ -614,12 +643,43 @@ impl UnicornCpu {
                         self.read_reg(ArmReg::R1).unwrap_or(0),
                         self.read_reg(ArmReg::R2).unwrap_or(0),
                         self.read_reg(ArmReg::R3).unwrap_or(0),
-                    )))
+                    );
+                    if let Some((address, access)) = access {
+                        return Err(CpuError::GuestAccess { address, access, details });
+                    }
+                    Err(CpuError::Backend(details))
                 } else {
                     Err(CpuError::Backend(format!("emu_start: {e:?}")))
                 }
             }
         }
+    }
+}
+
+impl UnicornCpu {
+    fn virtual_tlb_fault(&self) -> Option<(u32, crate::GuestAccess)> {
+        let mut address = 0u64;
+        let mut operation = 0u32;
+        // The bundled backend reports the unaligned address of the actual
+        // access. External Unicorn builds may only provide our page diagnostic.
+        let result = unsafe {
+            ::unicorn_engine::uc_ctl(
+                self.uc.get_handle(),
+                ::unicorn_engine::ControlType(0x8800504b_u32 as _),
+                &mut address as *mut u64,
+                &mut operation as *mut u32,
+            )
+        };
+        if result as u32 != 0 {
+            return None;
+        }
+        let access = match operation {
+            1 => crate::GuestAccess::Read,
+            2 => crate::GuestAccess::Write,
+            3 => crate::GuestAccess::Execute,
+            _ => return None,
+        };
+        Some((u32::try_from(address).ok()?, access))
     }
 }
 
@@ -810,6 +870,7 @@ impl Cpu for UnicornCpu {
         Ok(())
     }
     fn unmap_region(&mut self, va: u32, size: u32) -> Result<(), CpuError> {
+        self.guest_access_region.set(None);
         let end = u64::from(va) + u64::from(size);
         let pending_regions = self.deferred_memory.borrow().overlapping(va, size);
         for r in pending_regions {
@@ -893,6 +954,7 @@ impl Cpu for UnicornCpu {
     }
 
     fn protect_region(&mut self, va: u32, size: u32, prot: Prot) -> Result<(), CpuError> {
+        self.guest_access_region.set(None);
         if prot.contains(Prot::WRITE)
             && self.shared_regions.iter().any(|(&base, (len, region))| {
                 u64::from(base) < u64::from(va) + u64::from(size)
@@ -917,19 +979,32 @@ impl Cpu for UnicornCpu {
     }
 
     fn check_guest_access(&self, va: u32, len: u32, required: Prot) -> Result<(), CpuError> {
+        let pages = crate::image_pages::ImagePages::range(va, len)?;
+        if len == 0 {
+            return Ok(());
+        }
+        let last = u64::from(va) + u64::from(len) - 1;
+        // Bindgen's C enum underlying type differs between Windows and Unix.
+        let permissions = map_prot(required).0 as u32;
+        let denied = CpuError::BadMemory { va, size: len };
+        if let Some((begin, end, prot)) = self.guest_access_region.get() {
+            if begin <= u64::from(va) && last <= end {
+                return if prot & permissions == permissions { Ok(()) } else { Err(denied) };
+            }
+        }
         let regions = self
             .uc
             .mem_regions()
             .map_err(|e| CpuError::Backend(format!("mem_regions: {e:?}")))?;
-        // Bindgen's C enum underlying type differs between Windows and Unix.
         let images = self.images.borrow();
-        let permissions = map_prot(required).0 as u32;
-        for page in crate::image_pages::ImagePages::range(va, len)? {
+        for page in pages {
             let allowed = if let Some(r) = regions
                 .iter()
-                .find(|r| r.begin <= page as u64 && r.end >= page as u64)
+                .find(|r| r.begin <= u64::from(page) && r.end >= u64::from(page))
             {
-                (r.perms as u32) & permissions == permissions
+                let prot = r.perms as u32;
+                self.guest_access_region.set(Some((r.begin, r.end, prot)));
+                prot & permissions == permissions
             } else {
                 images
                     .pages
@@ -937,7 +1012,7 @@ impl Cpu for UnicornCpu {
                     .is_some_and(|p| !p.resident && p.prot.contains(required))
             };
             if !allowed {
-                return Err(CpuError::BadMemory { va, size: len });
+                return Err(denied);
             }
         }
         Ok(())
@@ -1583,6 +1658,33 @@ mod tests {
         cpu.add_code_hook(0x1008).unwrap();
         cpu.run_until_hook(0x1000, 100).unwrap();
         assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 42);
+    }
+
+    #[test]
+    fn guest_fault_reports_the_exact_byte_address_and_operation() {
+        let mut cpu = UnicornCpu::new().unwrap();
+        cpu.map_region(0x1000, 0x1000, Prot::ALL).unwrap();
+        cpu.write_mem(0x1000, &0xe5910000u32.to_le_bytes()).unwrap(); // ldr r0, [r1]
+        cpu.write_reg(ArmReg::R1, 0x3804).unwrap();
+        assert!(matches!(
+            cpu.run_until_hook(0x1000, 1),
+            Err(CpuError::GuestAccess { address: 0x3804, access: crate::GuestAccess::Read, .. })
+        ));
+    }
+
+    #[test]
+    fn guest_permission_cache_tracks_protect_and_unmap() {
+        let mut cpu = UnicornCpu::new().unwrap();
+        cpu.map_region(0x1000, 0x2000, Prot::READ | Prot::WRITE).unwrap();
+        assert!(cpu.check_guest_access(0x1fff, 2, Prot::WRITE).is_ok());
+        cpu.protect_region(0x2000, 0x1000, Prot::READ).unwrap();
+        assert!(cpu.check_guest_access(0x1fff, 2, Prot::WRITE).is_err());
+        assert!(cpu.check_guest_access(0x1fff, 2, Prot::READ).is_ok());
+        cpu.unmap_region(0x2000, 0x1000).unwrap();
+        assert!(cpu.check_guest_access(0x2000, 1, Prot::READ).is_err());
+        cpu.map_region(0x2000, 0x1000, Prot::WRITE).unwrap();
+        assert!(cpu.check_guest_access(0x2000, 1, Prot::WRITE).is_ok());
+        assert!(cpu.check_guest_access(0x2000, 1, Prot::READ).is_err());
     }
 
     #[test]

@@ -1159,6 +1159,16 @@ pub trait Dispatcher {
         kernel: &mut KernelState,
     ) -> Result<DispatchOutcome, KernelError>;
 
+    fn handle_guest_access(
+        &mut self,
+        _cpu: &mut dyn Cpu,
+        _state: &mut KernelState,
+        _address: u32,
+        _access: pocket_cpu::GuestAccess,
+    ) -> Result<Option<u32>, KernelError> {
+        Ok(None)
+    }
+
     /// Bind native data imports and schedule their process-attach callbacks.
     fn attach_static_imports(
         &mut self,
@@ -3534,14 +3544,28 @@ impl KernelState {
         self.modules.iter().find(|m| m.handle == handle)
     }
 
-    /// Look up an already-loaded runtime module by file name. `name` may
-    /// carry a directory and/or mixed case; only the file stem+extension
-    /// is compared, case-insensitively.
-    pub fn module_by_name(&self, name: &str) -> Option<&LoadedModule> {
-        let key = module_file_name(name);
-        self.modules
-            .iter()
-            .find(|m| m.name == key && !self.image_metadata.datafiles.contains(&m.handle))
+    /// Look up an executable module. CE image requests with an explicit
+    /// path also match its guest namespace identity.
+    pub fn module_by_name(&self, request: &str) -> Option<&LoadedModule> {
+        self.find_loaded_module(request, false)
+    }
+
+    /// Passive PE resources may reuse an executable mapping of the same file.
+    pub fn module_by_name_including_datafiles(&self, request: &str) -> Option<&LoadedModule> {
+        self.find_loaded_module(request, true)
+    }
+
+    fn find_loaded_module(&self, request: &str, include_datafiles: bool) -> Option<&LoadedModule> {
+        let name = module_file_name(request);
+        let path = (self.ce_version.is_some() && request.contains(['\\', '/']))
+            .then(|| self.vfs.guest_path_key(&module_request_path(request)));
+        self.modules.iter().find(|module| {
+            (include_datafiles || !self.image_metadata.datafiles.contains(&module.handle))
+                && path.as_ref().map_or_else(
+                    || module.name == name,
+                    |path| self.vfs.guest_path_key(&module.guest_path) == *path,
+                )
+        })
     }
 
     /// Resources and image base to search for a given `hModule`.
@@ -3571,39 +3595,81 @@ impl KernelState {
         )
     }
 
-    /// Find the host file backing a guest `LoadLibraryW` request.
-    ///
-    /// Tries the VFS first (so a CAB-mounted absolute path such as
-    /// `\Program Files\Solitaire\pegcards.dll` resolves exactly), then
-    /// falls back to a case-insensitive scan of [`Self::module_search_dirs`]
-    /// for the bare file name — which is how a bare-EXE run finds the
-    /// satellite DLLs sitting next to the executable.
+    /// Find the file backing a guest module request. CE image profiles use
+    /// the device namespace; standalone games retain their host search roots.
     pub fn find_module_file(&self, request: &str) -> Option<PathBuf> {
-        if request.contains('\\') || request.contains('/') {
-            if let Some(p) = self.vfs.resolve(request) {
-                if p.is_file() {
-                    return Some(p);
-                }
+        if self.ce_version.is_some() {
+            return self.find_ce_module_file(request, None);
+        }
+        if request.contains(['\\', '/']) {
+            if let Some(path) = self.vfs.resolve(request).filter(|path| path.is_file()) {
+                return Some(path);
             }
         }
-        let want = module_file_name(request);
-        for dir in &self.module_search_dirs {
-            let direct = dir.join(&want);
-            if direct.is_file() {
-                return Some(direct);
-            }
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if name == want && entry.path().is_file() {
-                    return Some(entry.path());
-                }
-            }
-        }
-        None
+        let name = module_file_name(request);
+        self.module_search_dirs
+            .iter()
+            .find_map(|dir| host_module_file(dir, &name))
     }
+
+    /// The importing module's directory has precedence for its dependencies.
+    /// Both that directory and the application path are guest paths.
+    pub fn find_module_dependency(
+        &self,
+        request: &str,
+        importer_host: &Path,
+        importer_guest: &str,
+    ) -> Option<PathBuf> {
+        if self.ce_version.is_some() {
+            return self.find_ce_module_file(request, module_directory(importer_guest));
+        }
+        importer_host
+            .parent()
+            .and_then(|dir| host_module_file(dir, &module_file_name(request)))
+            .or_else(|| self.find_module_file(request))
+    }
+
+    fn find_ce_module_file(&self, request: &str, importer_dir: Option<&str>) -> Option<PathBuf> {
+        let request = module_request_path(request);
+        if request.contains(['\\', '/']) {
+            return self.vfs.resolve_mounted_file(&request);
+        }
+        importer_dir
+            .into_iter()
+            .chain(std::iter::once(
+                module_directory(&self.module_path).unwrap_or_else(|| self.vfs.default_dir()),
+            ))
+            .chain([r"\Windows", r"\"])
+            .find_map(|dir| {
+                let dir = dir.trim_end_matches(['\\', '/']);
+                self.vfs.resolve_mounted_file(&format!(r"{dir}\{request}"))
+            })
+    }
+}
+
+fn module_directory(path: &str) -> Option<&str> {
+    path.rsplit_once(['\\', '/']).map(|(dir, _)| dir)
+}
+
+fn module_request_path(request: &str) -> std::borrow::Cow<'_, str> {
+    let name = request.rsplit(['\\', '/']).next().unwrap_or(request);
+    if name.contains('.') {
+        request.into()
+    } else {
+        format!("{request}.dll").into()
+    }
+}
+
+fn host_module_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    let direct = dir.join(name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        (entry.file_name().to_string_lossy().eq_ignore_ascii_case(name) && path.is_file())
+            .then_some(path)
+    })
 }
 
 /// Normalise a guest module request to a lower-cased bare file name with
@@ -5436,6 +5502,7 @@ impl Process {
 
         let resources = std::mem::take(&mut image.resources);
         let img_base = image.image_base;
+        let ce_function_table = image.ce_function_table(img_base);
         let img_size = image.size_of_image;
         let subsystem_version = image.subsystem_version;
         let img_entry = image.entry_va();
@@ -5516,6 +5583,10 @@ impl Process {
                 image_metadata: image_metadata::State {
                     process_version: (u32::from(subsystem_version.0) << 16)
                         | u32::from(subsystem_version.1),
+                    ce_function_tables: ce_function_table
+                        .map(|table| (img_base, table))
+                        .into_iter()
+                        .collect(),
                     ..Default::default()
                 },
                 module_search_dirs,
@@ -6149,6 +6220,19 @@ pub fn resume_main_loop(
         let stop = match stop {
             Ok(s) => s,
             Err(e) => {
+                if let CpuError::GuestAccess { address, access, .. } = &e {
+                    if process.state.ce_runtime.exception_filter != 0
+                        || !process.state.image_metadata.ce_function_tables.is_empty()
+                    {
+                        let _guard = process_gate.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(target) = dispatcher.handle_guest_access(
+                            cpu, &mut process.state, *address, *access,
+                        )? {
+                            pc = target;
+                            continue;
+                        }
+                    }
+                }
                 let pc_now = cpu.read_reg(ArmReg::Pc).unwrap_or(pc);
                 let sp_now = cpu.read_reg(ArmReg::Sp).unwrap_or(0);
                 let image_base = process.image.image_base;

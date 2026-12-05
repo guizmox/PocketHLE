@@ -1070,6 +1070,21 @@ impl ChildWindow {
                 }
             })
     }
+    /// The client viewport used by native ListView drawing and item callbacks.
+    pub fn list_item_in_view(&self, index: usize) -> bool {
+        let (x, y) = self.list_item_position(index);
+        let y = y.saturating_sub(self.list_scroll_y);
+        let (width, height) = if self.list_icon_view() {
+            self.list_spacing
+        } else {
+            (self.w, self.list_row_height())
+        };
+        x < self.w
+            && x.saturating_add(width) > 0
+            && y < self.h
+            && y.saturating_add(height) > self.list_header_height()
+    }
+
     pub fn list_item_at_point(&self, x: i32, y: i32) -> Option<usize> {
         if x < 0 || x >= self.w - self.list_scrollbar_width() || y < 0 || y >= self.h {
             return None;
@@ -1116,21 +1131,17 @@ impl ChildWindow {
             self.x.saturating_add(self.w),
             self.y.saturating_add(self.h),
         ];
-        for (index, (text, _)) in self.list_items.iter().enumerate() {
-            if only.is_some_and(|i| i != index) {
+        let count = self.list_items.len();
+        let indices = only.map_or(0..count, |index| index..index.saturating_add(1).min(count));
+        let height = crate::text::layout(face, &[]).height;
+        for index in indices {
+            if !self.list_item_in_view(index) {
                 continue;
             }
+            let text = &self.list_items[index].0;
             let (left, top) = self.list_item_position(index);
             let x = self.x.saturating_add(left);
-            let y = self
-                .y
-                .saturating_add(top)
-                .saturating_sub(self.list_scroll_y);
-            if y < self.y
-                || y.saturating_add(ih as i32 + crate::text::layout(face, &[]).height + 6) > clip[3]
-            {
-                continue;
-            }
+            let y = self.y.saturating_add(top.saturating_sub(self.list_scroll_y));
             let cell = self.list_spacing.0;
             if let Some(image) = gdi.and_then(|g| g.image_lists.get(&handle)).and_then(|l| {
                 self.list_images
@@ -1171,39 +1182,27 @@ impl ChildWindow {
             }
             let selected = self.list_item_state(index) & 2 != 0;
             for (row, line) in lines.iter().enumerate() {
-                let text_width =
-                    crate::text::layout(face, &line.encode_utf16().collect::<Vec<_>>())
-                        .width
-                        .min(cell - 4);
-                let tx = x.saturating_add((cell - text_width) / 2).max(self.x);
-                let ty = y.saturating_add(
-                    ih as i32 + 5 + row as i32 * (crate::text::layout(face, &[]).height + 1),
-                );
-                if ty < self.y || ty + crate::text::layout(face, &[]).height > clip[3] {
+                let text = crate::text::layout(face, &line.encode_utf16().collect::<Vec<_>>());
+                let text_width = text.width.min(cell - 4);
+                let tx = x.saturating_add((cell - text_width) / 2).max(clip[0]);
+                let ty = y.saturating_add(ih as i32 + 5 + row as i32 * (height + 1));
+                let right = x.saturating_add(cell - 2).min(clip[2]);
+                let top = ty.saturating_sub(1).max(clip[1]);
+                let bottom = ty.saturating_add(height + 1).min(clip[3]);
+                if top >= bottom || tx >= right {
                     continue;
                 }
                 if selected {
-                    surf.fill_rect(
-                        tx - 1,
-                        ty - 1,
-                        (text_width + 2).min(clip[2] - tx + 1).max(0),
-                        crate::text::layout(face, &[]).height + 2,
-                        0x001f,
-                    );
+                    let left = tx.saturating_sub(1).max(clip[0]);
+                    let end = tx.saturating_add(text_width + 1).min(clip[2]);
+                    surf.fill_rect(left, top, end - left, bottom - top, 0x001f);
                 }
-                draw_clipped_font(
-                    surf,
-                    tx,
-                    ty,
-                    line,
-                    if selected {
-                        Self::WINDOW
-                    } else {
-                        crate::framebuffer::colorref_to_rgb565(self.list_text_color)
-                    },
-                    x.saturating_add(cell - 2).min(clip[2]),
-                    face,
-                );
+                let color = if selected {
+                    Self::WINDOW
+                } else {
+                    crate::framebuffer::colorref_to_rgb565(self.list_text_color)
+                };
+                text.draw(surf, tx, ty, color, [tx, clip[1], right, clip[3]]);
             }
         }
     }
@@ -1958,6 +1957,9 @@ impl ChildWindow {
     /// edit caret; the caller knows which control holds the focus.
     pub fn render(&self, surf: &mut Surface<'_>, focused: bool) {
         self.render_with_images(surf, focused, None);
+        if self.visible {
+            self.render_list_scrollbar(surf, (0, 0));
+        }
     }
     pub(crate) fn render_with_images(
         &self,
@@ -2011,7 +2013,6 @@ impl ChildWindow {
                 self.render_choice(surf, focused, face.as_ref())
             }
         }
-        self.render_list_scrollbar(surf);
         if self.image != 0 {
             if let Some(gdi) = gdi {
                 let bitmap_image = gdi
@@ -4466,6 +4467,7 @@ impl Controls {
                 // A sibling is one compositing unit: its native backing pixels
                 // must not be replayed after all later siblings have painted.
                 layer(child.hwnd, surf);
+                child.render_list_scrollbar(surf, (ox, oy));
                 // WS_BORDER is non-client decoration, outside the guest's
                 // ListView paint. Replay it after the native client bitmap.
                 if child.class == ControlClass::ListView && child.style & 0x0080_0000 != 0 {

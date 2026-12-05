@@ -91,10 +91,12 @@ impl ChildWindow {
             0
         }
     }
-    pub(super) fn render_list_scrollbar(&self, surf: &mut Surface<'_>) {
-        let Some(g) = self.list_scroll_geometry() else {
+    pub(crate) fn render_list_scrollbar(&self, surf: &mut Surface<'_>, offset: (i32, i32)) {
+        let Some(mut g) = self.list_scroll_geometry() else {
             return;
         };
+        g.x = g.x.saturating_add(offset.0);
+        g.y = g.y.saturating_add(offset.1);
         surf.fill_rect(g.x, g.y, 16, g.height, Self::SHADOW);
         for (offset, height) in [
             (0, g.arrow),

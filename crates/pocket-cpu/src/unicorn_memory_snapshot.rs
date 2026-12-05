@@ -180,6 +180,7 @@ impl UnicornCpu {
             ));
         }
         snapshot.validate()?;
+        self.guest_access_region.set(None);
 
         for mapping in snapshot.mapped {
             let base = u64::from(mapping.base);

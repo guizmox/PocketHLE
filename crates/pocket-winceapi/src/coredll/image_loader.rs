@@ -34,9 +34,7 @@ pub(super) fn load_library_datafile(ctx: &mut CallCtx<'_>) -> Result<DispatchOut
     }
     if let Some(module) = ctx
         .kernel
-        .modules
-        .iter()
-        .find(|m| m.name == module_file_name(&name))
+        .module_by_name_including_datafiles(&name)
     {
         let h = module.handle;
         let module = ctx
@@ -160,7 +158,10 @@ pub(super) fn resolve_graph_export(
         let dependency = if let Some(m) = ctx.kernel.module_by_name(&target.dll) {
             m.base
         } else {
-            let Some(file) = native_dependency_file(ctx.kernel, &path, &target.dll) else {
+            let Some(owner) = ctx.kernel.module_by_handle(base) else {
+                return Ok(None);
+            };
+            let Some(file) = ctx.kernel.find_module_dependency(&target.dll, &path, &owner.guest_path) else {
                 return Ok(None);
             };
             let Some(h) = map_resource_module_inner(ctx, &file, &target.dll, false, graph)? else {

@@ -4441,7 +4441,7 @@ fn ce_get_volume_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let (name, attributes) =
-        match vfs_api_path(ctx, 0).and_then(|path| ctx.kernel.vfs.volume_info(&path)) {
+        match vfs_api_path(ctx, 0)?.and_then(|path| ctx.kernel.vfs.volume_info(&path)) {
             Ok(info) => info,
             Err(error) => {
                 set_thread_error(ctx, error);
@@ -4469,7 +4469,7 @@ fn get_disk_free_space_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
     let path = if ptr == 0 {
         Ok("\\".to_string())
     } else {
-        vfs_api_path(ctx, 0)
+        vfs_api_path(ctx, 0)?
     };
     let result = path.and_then(|p| ctx.kernel.vfs.disk_space(&p));
     match result {
@@ -5097,11 +5097,32 @@ fn load_library(ctx: &mut CallCtx<'_>, mode: ModuleLoadMode) -> Result<DispatchO
         }
     };
     let requested = String::from_utf16_lossy(&path);
+    let ce_image = ctx.kernel.ce_version.is_some();
+    let basename = module_file_name(&requested);
+    let mut name = requested.to_ascii_lowercase();
+    if ce_image {
+        if requested.contains(['\\', '/']) {
+            let path = ctx.kernel.vfs.guest_path_key(&requested);
+            let name_has_extension = requested
+                .rsplit(['\\', '/'])
+                .next()
+                .is_some_and(|leaf| leaf.contains('.'));
+            let system_path = format!("/windows/{basename}");
+            let in_windows = if name_has_extension {
+                path == system_path
+            } else {
+                system_path.strip_suffix(".dll") == Some(path.as_str())
+            };
+            if !in_windows {
+                return load_native_library(ctx, &requested, mode);
+            }
+        }
+        name = basename.clone();
+    }
     if let Some(result) = control_panel::load(ctx, &requested)? {
         return Ok(result);
     }
-    let mut name = String::from_utf16_lossy(&path).to_ascii_lowercase();
-    if module_file_name(&name) == "note_prj.dll" || name == "note_prj" {
+    if basename == "note_prj.dll" {
         let handle = pocket_kernel::NOTE_PRJ_MODULE_HANDLE;
         if ctx.kernel.dynamic_exports.contains_key(&handle) {
             return Ok(DispatchOutcome::ReturnedR0(handle));
@@ -5109,7 +5130,7 @@ fn load_library(ctx: &mut CallCtx<'_>, mode: ModuleLoadMode) -> Result<DispatchO
         set_thread_error(ctx, 126);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    if name.ends_with("sdlaunch.dll") || name == "sdlaunch" {
+    if basename == "sdlaunch.dll" {
         let handle = if ctx.kernel.process_launch_enabled
             && ctx
                 .kernel
@@ -5126,7 +5147,7 @@ fn load_library(ctx: &mut CallCtx<'_>, mode: ModuleLoadMode) -> Result<DispatchO
         }
         return Ok(DispatchOutcome::ReturnedR0(handle));
     }
-    if name.ends_with("coredll.dll") || name == "coredll" {
+    if basename == "coredll.dll" {
         log::debug!("LoadLibraryW({name:?}) -> 0x{FAKE_MODULE_HANDLE:08x}");
         return Ok(DispatchOutcome::ReturnedR0(FAKE_MODULE_HANDLE));
     }
@@ -5135,7 +5156,7 @@ fn load_library(ctx: &mut CallCtx<'_>, mode: ModuleLoadMode) -> Result<DispatchO
             pocket_kernel::TOOLHELP_MODULE_HANDLE,
         ));
     }
-    if name.ends_with("aygshell.dll") || name == "aygshell" {
+    if basename == "aygshell.dll" {
         let handle = if ctx
             .kernel
             .dynamic_exports
@@ -5151,7 +5172,7 @@ fn load_library(ctx: &mut CallCtx<'_>, mode: ModuleLoadMode) -> Result<DispatchO
         }
         return Ok(DispatchOutcome::ReturnedR0(handle));
     }
-    if name.ends_with("gx.dll") || name == "gx" {
+    if basename == "gx.dll" {
         let handle = if ctx.kernel.dynamic_exports.contains_key(&0x1000_0001) {
             0x1000_0001
         } else {
@@ -5163,7 +5184,7 @@ fn load_library(ctx: &mut CallCtx<'_>, mode: ModuleLoadMode) -> Result<DispatchO
         }
         return Ok(DispatchOutcome::ReturnedR0(handle));
     }
-    if module_file_name(&name) == "ddraw.dll" {
+    if basename == "ddraw.dll" {
         let handle = pocket_kernel::DDRAW_MODULE_HANDLE;
         if ctx.kernel.dynamic_exports.contains_key(&handle) {
             return Ok(DispatchOutcome::ReturnedR0(handle));
@@ -5171,7 +5192,7 @@ fn load_library(ctx: &mut CallCtx<'_>, mode: ModuleLoadMode) -> Result<DispatchO
         set_thread_error(ctx, 126);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    if name.ends_with("commctrl.dll") || name == "commctrl" {
+    if basename == "commctrl.dll" {
         let handle = if ctx.kernel.dynamic_exports.contains_key(&0x1000_0002) {
             0x1000_0002
         } else {
@@ -5196,7 +5217,7 @@ fn load_library(ctx: &mut CallCtx<'_>, mode: ModuleLoadMode) -> Result<DispatchO
             name.push_str(".dll");
         }
     }
-    if name.ends_with("hss.dll") || name == "hss" {
+    if basename == "hss.dll" {
         let handle = if ctx.kernel.dynamic_exports.contains_key(&HSS_MODULE_HANDLE) {
             HSS_MODULE_HANDLE
         } else {
@@ -5208,17 +5229,17 @@ fn load_library(ctx: &mut CallCtx<'_>, mode: ModuleLoadMode) -> Result<DispatchO
         }
         return Ok(DispatchOutcome::ReturnedR0(handle));
     }
-    if name.ends_with("wininet.dll") || name == "wininet" {
+    if basename == "wininet.dll" {
         return Ok(DispatchOutcome::ReturnedR0(
             pocket_kernel::WININET_MODULE_HANDLE,
         ));
     }
-    if (name.ends_with("ws2.dll") || name == "ws2") && !legacy_native_winsock(ctx.kernel, &name) {
+    if basename == "ws2.dll" && !legacy_native_winsock(ctx.kernel, &name) {
         return Ok(DispatchOutcome::ReturnedR0(
             pocket_kernel::WS2_MODULE_HANDLE,
         ));
     }
-    if name.ends_with("ole32.dll") || name == "ole32" {
+    if basename == "ole32.dll" {
         let handle = if ctx
             .kernel
             .dynamic_exports
@@ -5234,7 +5255,7 @@ fn load_library(ctx: &mut CallCtx<'_>, mode: ModuleLoadMode) -> Result<DispatchO
         }
         return Ok(DispatchOutcome::ReturnedR0(handle));
     }
-    if name.ends_with("imgdecmp.dll") || name == "imgdecmp" {
+    if basename == "imgdecmp.dll" {
         let handle = if ctx.kernel.dynamic_exports.contains_key(&FAKE_MODULE_HANDLE) {
             FAKE_MODULE_HANDLE
         } else {
@@ -5262,16 +5283,25 @@ fn load_library(ctx: &mut CallCtx<'_>, mode: ModuleLoadMode) -> Result<DispatchO
         }
         return Ok(DispatchOutcome::ReturnedR0(handle));
     }
+    let request = if ce_image { &requested } else { &name };
+    load_native_library(ctx, request, mode)
+}
+
+fn load_native_library(
+    ctx: &mut CallCtx<'_>,
+    name: &str,
+    mode: ModuleLoadMode,
+) -> Result<DispatchOutcome, KernelError> {
     // Already resident? CE hands back the same base and bumps the
     // reference count.
-    if let Some(existing) = ctx.kernel.module_by_name(&name).map(|m| m.handle) {
+    if let Some(existing) = ctx.kernel.module_by_name(name).map(|m| m.handle) {
         if let Some(m) = ctx.kernel.modules.iter_mut().find(|m| m.handle == existing) {
             m.refcount = m.refcount.saturating_add(1);
         }
         log::debug!("LoadLibraryW({name:?}) -> 0x{existing:08x} (cached)");
         return Ok(DispatchOutcome::ReturnedR0(existing));
     }
-    match load_resource_module_mode(ctx, &name, mode)? {
+    match load_resource_module_mode(ctx, name, mode)? {
         Some(base) => {
             log::info!("LoadLibraryW({name:?}) -> 0x{base:08x}");
             begin_module_attach(ctx, base)
@@ -5861,12 +5891,38 @@ fn load_mui_satellites(ctx: &mut CallCtx<'_>, host_path: &std::path::Path, owner
     let Some(file_name) = host_path.file_name().and_then(|n| n.to_str()) else {
         return;
     };
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return;
+    let guest_directory = if ctx.kernel.ce_version.is_some() {
+        let path = if owner == 0 {
+            &ctx.kernel.module_path
+        } else if let Some(module) = ctx.kernel.module_by_handle(owner) {
+            &module.guest_path
+        } else {
+            return;
+        };
+        let Some((directory, _)) = path.rsplit_once(['\\', '/']) else {
+            return;
+        };
+        Some(directory.to_owned())
+    } else {
+        None
     };
-    let mut satellites: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+    let names = match &guest_directory {
+        Some(directory) => {
+            let path = format!(r"{directory}\");
+            ctx.kernel.vfs.list_dir(&path).unwrap_or_default().into_iter()
+                .filter_map(|(name, _, directory)| (!directory).then_some(name))
+                .collect::<Vec<_>>()
+        }
+        None => {
+            let Ok(entries) = std::fs::read_dir(parent) else {
+                return;
+            };
+            entries.flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .collect()
+        }
+    };
+    let mut satellites: Vec<_> = names.into_iter()
         .filter(|n| {
             n.len() == file_name.len() + 9
                 && n.get(..file_name.len())
@@ -5886,17 +5942,26 @@ fn load_mui_satellites(ctx: &mut CallCtx<'_>, host_path: &std::path::Path, owner
         (lang != NEUTRAL_LANG, lang.to_string())
     });
     for satellite in satellites {
-        let sat_path = parent.join(&satellite);
-        let loaded = if let Some(module) = ctx
-            .kernel
-            .modules
-            .iter_mut()
-            .find(|m| m.name == module_file_name(&satellite))
-        {
-            module.refcount = module.refcount.saturating_add(1);
-            Ok(Some(module.handle))
+        let (sat_path, request) = if let Some(directory) = &guest_directory {
+            let request = format!(r"{directory}\{satellite}");
+            let Some(path) = ctx.kernel.vfs.resolve_mounted_file(&request) else {
+                continue;
+            };
+            (path, request)
         } else {
-            map_resource_module(ctx, &sat_path, &satellite)
+            (parent.join(&satellite), satellite.clone())
+        };
+        let loaded = if let Some(handle) = ctx
+            .kernel
+            .module_by_name_including_datafiles(&request)
+            .map(|m| m.handle)
+        {
+            if let Some(module) = ctx.kernel.modules.iter_mut().find(|m| m.handle == handle) {
+                module.refcount = module.refcount.saturating_add(1);
+            }
+            Ok(Some(handle))
+        } else {
+            map_resource_module(ctx, &sat_path, &request)
         };
         match loaded {
             Ok(Some(handle)) => {
@@ -6007,29 +6072,6 @@ fn map_resource_module_mode(
     result
 }
 
-fn native_dependency_file(
-    kernel: &KernelState,
-    importer: &std::path::Path,
-    dll: &str,
-) -> Option<std::path::PathBuf> {
-    importer
-        .parent()
-        .and_then(|dir| {
-            std::fs::read_dir(dir)
-                .ok()?
-                .flatten()
-                .find(|entry| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case(&module_file_name(dll))
-                        && entry.path().is_file()
-                })
-                .map(|entry| entry.path())
-        })
-        .or_else(|| kernel.find_module_file(dll))
-}
-
 fn map_resource_module_inner(
     ctx: &mut CallCtx<'_>,
     host_path: &std::path::Path,
@@ -6126,6 +6168,7 @@ fn map_resource_module_inner(
         return Ok(None);
         }
     };
+    let guest_path = ctx.kernel.vfs.guest_path_for_file(request, host_path);
     let hle_imports: Vec<_> = image
         .imports
         .iter()
@@ -6135,7 +6178,7 @@ fn map_resource_module_inner(
                     || import.dll.eq_ignore_ascii_case("zlib.dll")
                     || import.dll.eq_ignore_ascii_case("htcsensorsdk.dll"))
                     && (ctx.kernel.module_by_name(&import.dll).is_some()
-                        || native_dependency_file(ctx.kernel, host_path, &import.dll).is_some()))
+                        || ctx.kernel.find_module_dependency(&import.dll, host_path, &guest_path).is_some()))
         })
         .collect();
     let thunk_base = base + pocket_cpu::round_up_to_page(image.size_of_image);
@@ -6378,6 +6421,9 @@ fn map_resource_module_inner(
         image.sections.len(),
         image.resources.len()
     );
+    if let Some(table) = executable.then(|| image.ce_function_table(base)).flatten() {
+        ctx.kernel.image_metadata.ce_function_tables.insert(base, table);
+    }
     ctx.kernel.modules.push(LoadedModule {
         dependencies: Vec::new(),
         attached: false,
@@ -6385,7 +6431,7 @@ fn map_resource_module_inner(
         resident_regions: resident,
         handle: base,
         name,
-        guest_path: ctx.kernel.vfs.guest_path_for_file(request, host_path),
+        guest_path: guest_path.clone(),
         base,
         image_size: image.size_of_image,
         image_entry,
@@ -6417,7 +6463,10 @@ fn map_resource_module_inner(
         let dependency = if let Some(module) = ctx.kernel.module_by_name(&import.dll) {
             module.base
         } else {
-            let Some(path) = native_dependency_file(ctx.kernel, host_path, &import.dll) else {
+            let Some(path) = ctx
+                .kernel
+                .find_module_dependency(&import.dll, host_path, &guest_path)
+            else {
                 set_thread_error(ctx, 126);
                 return Ok(None);
             };
@@ -7250,7 +7299,6 @@ fn compare_memory(
 /// scanning it in-process turns the loop into one syscall per ~64
 /// bytes with zero per-byte allocation.
 const STR_CHUNK: usize = 64;
-const WSTR_CHUNK: usize = 64; // 64 wide chars → 128 bytes per syscall
 
 fn read_cstr(ctx: &mut CallCtx<'_>, p: u32, max: u32) -> Result<Vec<u8>, KernelError> {
     let mut out: Vec<u8> = Vec::new();
@@ -7296,45 +7344,12 @@ fn read_cstr(ctx: &mut CallCtx<'_>, p: u32, max: u32) -> Result<Vec<u8>, KernelE
 }
 
 pub(crate) fn read_wstr(ctx: &mut CallCtx<'_>, p: u32, max: u32) -> Result<Vec<u16>, KernelError> {
-    let mut out: Vec<u16> = Vec::new();
-    let mut buf = [0u8; WSTR_CHUNK * 2];
-    let mut off: u32 = 0;
-    let max = max as u64;
-    while (off as u64) < max {
-        let remaining = max - off as u64;
-        let want_chars = remaining.min(WSTR_CHUNK as u64) as usize;
-        let want_bytes = want_chars * 2;
-        let chunk_ok = ctx
-            .cpu
-            .read_mem_into(p + off * 2, &mut buf[..want_bytes])
-            .is_ok();
-        if chunk_ok {
-            for i in 0..want_chars {
-                let c = u16::from_le_bytes([buf[i * 2], buf[i * 2 + 1]]);
-                if c == 0 {
-                    return Ok(out);
-                }
-                out.push(c);
-                if (off as u64) + i as u64 + 1 >= max {
-                    return Ok(out);
-                }
-            }
-            off += want_chars as u32;
-            continue;
-        }
-        for i in 0..want_chars as u32 {
-            let c = match ctx.cpu.read_u16_le(p + (off + i) * 2) {
-                Ok(c) => c,
-                Err(_) => return Ok(out),
-            };
-            if c == 0 {
-                return Ok(out);
-            }
-            out.push(c);
-        }
-        off += want_chars as u32;
+    if p == 0 {
+        return Ok(Vec::new());
     }
-    Ok(out)
+    crate::guest_memory::wide_prefix(ctx, p, max)?
+        .map(|(units, _)| units)
+        .ok_or_else(|| pocket_cpu::CpuError::BadMemory { va: p, size: 2 }.into())
 }
 
 // Unbounded CRT strings may contain an entire Base64 map response. Do not
@@ -9877,18 +9892,11 @@ fn char_lower_a(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 ///
 /// Open modes, guest access and sharing are enforced by the shared VFS domain.
 fn create_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let ptr = ctx.arg_u32(0)?;
     let flags = ctx.arg_u32(1)?;
     let share = ctx.arg_u32(2)?;
     let disposition = ctx.arg_u32(4)?;
     let attributes = ctx.arg_u32(5)?;
-    let name = if ptr == 0 {
-        Err(ERROR_INVALID_PARAMETER)
-    } else {
-        read_wstr(ctx, ptr, 260)
-            .map(|v| String::from_utf16_lossy(&v))
-            .map_err(|_| ERROR_INVALID_PARAMETER)
-    };
+    let name = vfs_api_path(ctx, 0)?;
     if name
         .as_ref()
         .is_ok_and(|n| n.trim_matches(['\\', '/']).eq_ignore_ascii_case("COM8:"))
@@ -10237,18 +10245,11 @@ fn get_file_size(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
 fn vfs_probe_output(ctx: &mut CallCtx<'_>, ptr: u32, len: u32) -> bool {
     ptr != 0 && ctx.cpu.check_guest_access(ptr, len, Prot::WRITE).is_ok()
 }
-fn vfs_api_path(ctx: &mut CallCtx<'_>, index: u8) -> Result<String, u32> {
-    let p = ctx.arg_u32(index).map_err(|_| 87u32)?;
-    if p == 0 {
-        return Err(87);
-    }
-    let v = read_wstr(ctx, p, 260).map_err(|_| 87u32)?;
-    let s = String::from_utf16_lossy(&v);
-    if s.is_empty() {
-        Err(87)
-    } else {
-        Ok(s)
-    }
+fn vfs_api_path(ctx: &mut CallCtx<'_>, index: u8) -> Result<Result<String, u32>, KernelError> {
+    let pointer = ctx.arg_u32(index)?;
+    Ok(crate::guest_memory::text(ctx, pointer, 260)?
+        .filter(|path| !path.is_empty())
+        .ok_or(ERROR_INVALID_PARAMETER))
 }
 fn vfs_api_bool(
     ctx: &mut CallCtx<'_>,
@@ -10282,36 +10283,39 @@ fn get_temp_path_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 }
 
 fn create_directory_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let result = vfs_api_path(ctx, 0).and_then(|p| ctx.kernel.vfs.create_directory(&p));
+    let result = vfs_api_path(ctx, 0)?.and_then(|p| ctx.kernel.vfs.create_directory(&p));
     vfs_api_bool(ctx, result)
 }
 
 fn delete_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let result = vfs_api_path(ctx, 0).and_then(|p| ctx.kernel.vfs.delete(&p));
+    let result = vfs_api_path(ctx, 0)?.and_then(|p| ctx.kernel.vfs.delete(&p));
     vfs_api_bool(ctx, result)
 }
 
 fn move_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let result = vfs_api_path(ctx, 0)
-        .and_then(|from| vfs_api_path(ctx, 1).and_then(|to| ctx.kernel.vfs.rename(&from, &to)));
+    let from = vfs_api_path(ctx, 0)?;
+    let to = vfs_api_path(ctx, 1)?;
+    let result = from.and_then(|from| to.and_then(|to| ctx.kernel.vfs.rename(&from, &to)));
     vfs_api_bool(ctx, result)
 }
 
 fn copy_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let fail_if_exists = ctx.arg_u32(2)? != 0;
-    let result = vfs_api_path(ctx, 0).and_then(|from| {
-        vfs_api_path(ctx, 1).and_then(|to| ctx.kernel.vfs.copy_file(&from, &to, fail_if_exists))
+    let from = vfs_api_path(ctx, 0)?;
+    let to = vfs_api_path(ctx, 1)?;
+    let result = from.and_then(|from| {
+        to.and_then(|to| ctx.kernel.vfs.copy_file(&from, &to, fail_if_exists))
     });
     vfs_api_bool(ctx, result)
 }
 
 fn remove_directory_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let result = vfs_api_path(ctx, 0).and_then(|p| ctx.kernel.vfs.remove_directory(&p));
+    let result = vfs_api_path(ctx, 0)?.and_then(|p| ctx.kernel.vfs.remove_directory(&p));
     vfs_api_bool(ctx, result)
 }
 
 fn get_file_attributes_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    match vfs_api_path(ctx, 0).and_then(|p| ctx.kernel.vfs.attributes(&p)) {
+    match vfs_api_path(ctx, 0)?.and_then(|p| ctx.kernel.vfs.attributes(&p)) {
         Ok(a) => Ok(DispatchOutcome::ReturnedR0(a)),
         Err(e) => {
             set_thread_error(ctx, e);
@@ -10328,7 +10332,7 @@ fn get_file_attributes_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let info = match vfs_api_path(ctx, 0).and_then(|path| ctx.kernel.vfs.file_information(&path)) {
+    let info = match vfs_api_path(ctx, 0)?.and_then(|path| ctx.kernel.vfs.file_information(&path)) {
         Ok(info) => info,
         Err(error) => {
             set_thread_error(ctx, error);
@@ -11468,39 +11472,60 @@ fn virtual_alloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     let (block_base, block_size, committed) = ctx.kernel.heap.virtual_block(base).unwrap();
     let new_reservation = old_block.is_none();
     let new_ranges = virtual_commit_ranges(committed.difference(&old).copied());
+    const ZEROES: [u8; 16 * 1024] = [0; 16 * 1024];
+    let external = new_reservation && ctx.kernel.heap.external_virtual_block(base);
     let mut mapped_new = false;
     let result = (|| -> Result<(), pocket_cpu::CpuError> {
         if new_reservation {
-            if ctx.kernel.heap.external_virtual_block(base) {
+            if external {
                 ctx.cpu.map_region(block_base, block_size, Prot::NONE)?;
                 mapped_new = true;
             } else {
                 ctx.cpu.protect_region(block_base, block_size, Prot::NONE)?;
             }
         }
-        // Unicorn protection changes flush its TLB. Apply one change per
-        // contiguous range, rather than one flush for each 4 KiB page.
         for &(start, bytes) in &new_ranges {
-            ctx.cpu.write_mem(start, &vec![0; bytes as usize])?;
+            for offset in (0..bytes).step_by(ZEROES.len()) {
+                let count = (bytes - offset).min(ZEROES.len() as u32) as usize;
+                ctx.cpu.write_mem(start + offset, &ZEROES[..count])?;
+            }
+            // One protection change per contiguous commit range.
             ctx.cpu.protect_region(start, bytes, prot)?;
         }
         Ok(())
     })();
-    if result.is_err() {
+    if let Err(error) = result {
+        let mut rollback_error = None;
         if new_reservation {
-            if ctx.kernel.heap.external_virtual_block(base) {
+            let restored = if external {
                 if mapped_new {
-                    ctx.cpu.unmap_region(block_base, block_size)?;
+                    ctx.cpu.unmap_region(block_base, block_size)
+                } else {
+                    Ok(())
                 }
             } else {
-                ctx.cpu.protect_region(block_base, block_size, Prot::ALL)?;
+                ctx.cpu.protect_region(block_base, block_size, Prot::ALL)
+            };
+            match restored {
+                Ok(()) => { ctx.kernel.heap.virtual_free(block_base, 0, true); }
+                Err(error) => rollback_error = Some(error),
             }
-            ctx.kernel.heap.virtual_free(block_base, 0, true);
         } else {
             for &(start, bytes) in &new_ranges {
-                ctx.cpu.protect_region(start, bytes, Prot::NONE)?;
-                ctx.kernel.heap.virtual_free(start, bytes, false);
+                match ctx.cpu.protect_region(start, bytes, Prot::NONE) {
+                    Ok(()) => { ctx.kernel.heap.virtual_free(start, bytes, false); }
+                    Err(error) => { rollback_error.get_or_insert(error); }
+                }
             }
+        }
+        if let Some(rollback) = rollback_error {
+            // Unrepaired regions stay owned until process teardown. Returning
+            // them to the free list could reuse addresses with stale protection.
+            log::error!("VirtualAlloc failed: {error}; rollback failed: {rollback}");
+            return Err(KernelError::SharedState("VirtualAlloc rollback"));
+        }
+        if matches!(error, pocket_cpu::CpuError::ImageOutOfMemory { .. }) {
+            return Err(error.into());
         }
         set_thread_error(ctx, ERROR_NOT_SUPPORTED);
         return Ok(DispatchOutcome::ReturnedR0(0));
@@ -13576,6 +13601,10 @@ fn list_view_message(
         0x1005 | 0x104b | 0x102d | 0x1073 => {
             // MFC GetItemData uses LVIF_PARAM; returning zero without writing
             // LVITEM.lParam leaves Navigator's selected state/city unresolved.
+            if !crate::guest_memory::access(ctx, lp, 36, Prot::READ)? {
+                set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+                return Ok(0);
+            }
             let bytes = ctx.cpu.read_mem(lp, 36)?;
             let field = |i| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
             let text_only = message == 0x102d || message == 0x1073;
@@ -13599,6 +13628,18 @@ fn list_view_message(
                 .list_text(index as usize, field(8))
                 .to_owned();
             let mask = if text_only { 1 } else { field(0) };
+            let unicode = matches!(message, 0x104b | 0x1073);
+            let count = field(24).min(0x10000);
+            if (!text_only && mask & 0x0e != 0
+                && !crate::guest_memory::access(ctx, lp, 36, Prot::WRITE)?)
+                || (mask & 1 != 0 && field(20) != 0 && count != 0
+                    && !crate::guest_memory::access(
+                        ctx, field(20), count * if unicode { 2 } else { 1 }, Prot::WRITE,
+                    )?)
+            {
+                set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+                return Ok(0);
+            }
             if !text_only && mask & 8 != 0 {
                 let state = ctx
                     .kernel
@@ -18090,6 +18131,11 @@ fn system_parameters_info_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
         let (w, h) = screen_dims(ctx);
+        if let Some(area) = ctx.kernel.native_shell_work_area(w, h) {
+            let bytes = area.map(u32::to_le_bytes).concat();
+            ctx.cpu.write_mem(out, &bytes)?;
+            return Ok(DispatchOutcome::ReturnedR0(1));
+        }
         let mut bytes = [0u8; 16];
         let top = if ctx.kernel.pocket_pc_taskbar_visible() {
             pocket_kernel::shell_menu::HEIGHT as u32
@@ -18919,6 +18965,9 @@ fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         let before = mutating.then(|| ctx.kernel.controls.get(hwnd).unwrap().text.clone());
         if message == WM_PAINT {
             return control_color::paint(ctx, hwnd, false);
+        }
+        if let Some(outcome) = list_paint::query_item(ctx, hwnd, message, wp, lp)? {
+            return Ok(outcome);
         }
         let result = control_message(ctx, hwnd, message, wp, lp)?;
         if let Some(control) = ctx
@@ -30028,7 +30077,7 @@ fn find_first_flash_card(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
 
 fn find_first_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let out = ctx.arg_u32(1)?;
-    let pattern = match vfs_api_path(ctx, 0) {
+    let pattern = match vfs_api_path(ctx, 0)? {
         Ok(p) => p,
         Err(e) => {
             set_thread_error(ctx, e);
@@ -34694,6 +34743,68 @@ mod tests {
     }
 
     #[test]
+    fn ce_native_loader_uses_the_mounted_overlay_for_dependency_resolution() {
+        let installed = tempfile::tempdir().unwrap();
+        let overlay = tempfile::tempdir().unwrap();
+        for (root, directory) in [
+            (installed.path(), "Apps"),
+            (installed.path(), "Plugins"),
+            (installed.path(), "Windows"),
+            (overlay.path(), "Plugins"),
+            (overlay.path(), "Windows"),
+        ] {
+            std::fs::create_dir(root.join(directory)).unwrap();
+        }
+        let fixture = loader_fixture_dll(None);
+        std::fs::write(installed.path().join("Windows/System.dll"), &fixture).unwrap();
+        std::fs::write(installed.path().join("Apps/system.dll"), b"shadowed").unwrap();
+        std::fs::write(installed.path().join("Plugins/neighbor.dll"), b"shadowed").unwrap();
+        std::fs::write(overlay.path().join("Plugins/Neighbor.dll"), &fixture).unwrap();
+        std::fs::write(overlay.path().join("Windows/System.dll"), &fixture).unwrap();
+        std::fs::write(
+            installed.path().join("Plugins/Decoder.dll"),
+            loader_fixture_dll(Some(("neighbor.dll", "Value"))),
+        ).unwrap();
+
+        let mut kernel = fresh_kernel();
+        kernel.ce_version = Some((4, 2, 0));
+        kernel.module_path = r"\Apps\Program.exe".into();
+        kernel.vfs.set_default_dir(r"\Apps");
+        kernel.vfs.mount_read_only_filesystem(r"\", installed.path());
+        kernel.vfs.mount_filesystem(r"\", overlay.path());
+        kernel.module_search_dirs.push(installed.path().join("Apps"));
+        kernel.vfs.delete(r"\Apps\system.dll").unwrap();
+        assert_eq!(
+            kernel.find_module_file("system.dll"),
+            Some(overlay.path().join("Windows/System.dll"))
+        );
+        assert!(kernel.find_module_file(r"\Missing\system.dll").is_none());
+
+        let mut cpu = scanf_cpu();
+        let thunk = dummy_thunk();
+        let mut ctx = CallCtx { cpu: &mut cpu, kernel: &mut kernel, thunk: &thunk };
+        let base = load_resource_module(&mut ctx, r"\Plugins\Decoder.dll").unwrap().unwrap();
+        let parent = ctx.kernel.module_by_handle(base).unwrap();
+        assert_eq!(parent.dependencies.len(), 1);
+        let dependency = ctx.kernel.module_by_handle(parent.dependencies[0]).unwrap();
+        assert_eq!(
+            ctx.kernel.vfs.guest_path_key(&dependency.guest_path),
+            "/plugins/neighbor.dll"
+        );
+        assert!(ctx.kernel.module_by_name(r"\Windows\neighbor.dll").is_none());
+        assert_eq!(
+            ctx.kernel.module_by_name(r"\PLUGINS\NEIGHBOR").unwrap().handle,
+            dependency.handle
+        );
+        let dependency_base = dependency.base;
+        ctx.cpu.write_reg(ArmReg::R0, base).unwrap();
+        assert_eq!(free_library(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(1));
+        assert!(ctx.kernel.modules.is_empty());
+        assert!(ctx.cpu.read_mem(base + 0x1000, 1).is_err());
+        assert!(ctx.cpu.read_mem(dependency_base + 0x1000, 1).is_err());
+    }
+
+    #[test]
     fn native_decoder_imports_use_hle_zlib_without_a_host_dll() {
         let mut cpu = StubCpu::new();
         let mut kernel = fresh_kernel();
@@ -38082,6 +38193,23 @@ mod tests {
             remove_directory_w(&mut c).unwrap(),
             DispatchOutcome::ReturnedR0(0)
         );
+    }
+
+    #[test]
+    fn unterminated_path_does_not_delete_a_valid_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("A"), b"keep").unwrap();
+        let mut cpu = scanf_cpu();
+        cpu.map_region(0x6000, 0x1000, Prot::READ).unwrap();
+        cpu.write_mem(0x6ffe, &u16::from(b'A').to_le_bytes()).unwrap();
+        cpu.write_reg(ArmReg::R0, 0x6ffe).unwrap();
+        let mut kernel = fresh_kernel();
+        kernel.vfs.mount_filesystem(r"\", dir.path());
+        let thunk = dummy_thunk();
+        let mut ctx = CallCtx { cpu: &mut cpu, kernel: &mut kernel, thunk: &thunk };
+        assert_eq!(delete_file_w(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(0));
+        assert_eq!(get_last_error(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(ERROR_INVALID_PARAMETER));
+        assert_eq!(std::fs::read(dir.path().join("A")).unwrap(), b"keep");
     }
 
     #[test]
@@ -41650,6 +41778,17 @@ mod tests {
         );
         assert_eq!(ctx.cpu.read_u32_le(0x1800).unwrap(), 0);
         assert_eq!(ctx.cpu.read_u32_le(0x1808).unwrap(), w);
+        assert_eq!(ctx.cpu.read_u32_le(0x180c).unwrap(), h);
+        let taskbar = 0x246;
+        ctx.kernel.set_classic_windows(true);
+        ctx.kernel.shell_registration.taskbar = Some((taskbar, true));
+        ctx.kernel.window_rects.insert(taskbar, (0, h as i32 - 24, w as i32, 24));
+        ctx.kernel.window_styles.insert(taskbar, (0x1000_0000, 0));
+        ctx.kernel.window_visibility.insert(taskbar, true);
+        assert_eq!(system_parameters_info_w(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(1));
+        assert_eq!(ctx.cpu.read_u32_le(0x180c).unwrap(), h - 24);
+        ctx.kernel.window_visibility.insert(taskbar, false);
+        assert_eq!(system_parameters_info_w(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(1));
         assert_eq!(ctx.cpu.read_u32_le(0x180c).unwrap(), h);
         ctx.cpu.write_reg(ArmReg::R2, 0).unwrap();
         assert_eq!(
@@ -46274,7 +46413,7 @@ mod tests {
 
 fn set_file_attributes_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let flags = ctx.arg_u32(1)?;
-    let result = vfs_api_path(ctx, 0).and_then(|p| ctx.kernel.vfs.set_attributes(&p, flags));
+    let result = vfs_api_path(ctx, 0)?.and_then(|p| ctx.kernel.vfs.set_attributes(&p, flags));
     vfs_api_bool(ctx, result)
 }
 
@@ -48738,8 +48877,10 @@ fn get_keyboard_layout_list(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
 
 fn delete_and_rename_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // CE's first argument is the old destination; the second is the new file.
-    let result = vfs_api_path(ctx, 0).and_then(|destination| {
-        vfs_api_path(ctx, 1).and_then(|source| ctx.kernel.vfs.replace_file(&destination, &source))
+    let destination = vfs_api_path(ctx, 0)?;
+    let source = vfs_api_path(ctx, 1)?;
+    let result = destination.and_then(|destination| {
+        source.and_then(|source| ctx.kernel.vfs.replace_file(&destination, &source))
     });
     vfs_api_bool(ctx, result)
 }

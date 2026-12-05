@@ -2,6 +2,16 @@
 use super::*;
 impl Vfs {
     pub fn replace_file(&self, destination: &str, source: &str) -> Result<(), u32> {
+        self.publish_file(destination, source, false, None)
+    }
+
+    fn publish_file(
+        &self,
+        destination: &str,
+        source: &str,
+        create_new: bool,
+        attributes: Option<u32>,
+    ) -> Result<(), u32> {
         let ram_source = self.is_ram_path(source);
         if ram_source != self.is_ram_path(destination) {
             return Err(17); // ERROR_NOT_SAME_DEVICE
@@ -35,6 +45,9 @@ impl Vfs {
             if store.dirs.contains_key(&destination) {
                 return Err(5);
             }
+            if create_new && store.files.contains_key(&destination) {
+                return Err(183);
+            }
             let parent = destination
                 .rsplit_once('/')
                 .map(|pair| pair.0)
@@ -56,7 +69,7 @@ impl Vfs {
             store.files.insert(destination, file);
         } else {
             let (source_host, source_mount) = self.exact_path(source, true)?;
-            let (destination_host, destination_mount) = self.exact_path(destination, true)?;
+            let (mut destination_host, destination_mount) = self.exact_path(destination, true)?;
             if !std::ptr::eq(source_mount, destination_mount) {
                 return Err(17);
             }
@@ -64,16 +77,42 @@ impl Vfs {
             if !source_metadata.is_file() || source_metadata.permissions().readonly() {
                 return Err(5);
             }
+            let destination_normal = self.normalise_guest_path(destination);
+            // Preserve the installed spelling when replacing a visible lower file.
+            if !destination_host.exists() {
+                for mount in self
+                    .matching_mounts(&destination_normal)
+                    .into_iter()
+                    .filter(|mount| mount.read_only && mount.prefix == destination_mount.prefix)
+                {
+                    if let Some(lower) = self.host_path_for_mount(mount, &destination_normal) {
+                        match lower.metadata() {
+                            Ok(_) if create_new => return Err(183),
+                            Ok(metadata) if !metadata.is_file() => return Err(5),
+                            Ok(_) => {
+                                destination_host = self.writable_overlay_path(
+                                    destination_mount,
+                                    &lower,
+                                    &mount.host_dir,
+                                )?;
+                                break;
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) => return Err(io_error(&error)),
+                        }
+                    }
+                }
+            }
             match destination_host.metadata() {
                 Ok(metadata) if !metadata.is_file() || metadata.permissions().readonly() => {
                     return Err(5);
                 }
+                Ok(_) if create_new => return Err(183),
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(io_error(&error)),
             }
             let source_normal = self.normalise_guest_path(source);
-            let destination_normal = self.normalise_guest_path(destination);
             let mut source_marker = None;
             for (normal, host) in [
                 (&source_normal, &source_host),
@@ -159,8 +198,9 @@ impl Vfs {
             state.creation_times.insert(destination_key.clone(), time);
         }
         state.attributes.remove(&destination_key);
-        if let Some(attributes) = state.attributes.remove(&source_key) {
-            state.attributes.insert(destination_key.clone(), attributes);
+        let source_attributes = state.attributes.remove(&source_key);
+        if let Some(attributes) = attributes.or(source_attributes) {
+            state.attributes.insert(destination_key, attributes);
         }
         Ok(())
     }
@@ -203,6 +243,29 @@ impl Vfs {
         bytes: &[u8],
         create_new: bool,
     ) -> Result<(), u32> {
+        self.stage_file(path, create_new, None, |vfs, handle| {
+            vfs.write_file_contents(handle, bytes)
+        })
+    }
+
+    pub(super) fn write_file_contents(&mut self, handle: u32, mut bytes: &[u8]) -> Result<(), u32> {
+        while !bytes.is_empty() {
+            let count = self.write(handle, bytes).ok_or_else(|| self.write_failure_error(handle))?;
+            if count == 0 {
+                return Err(29);
+            }
+            bytes = &bytes[count..];
+        }
+        Ok(())
+    }
+
+    pub(super) fn stage_file(
+        &mut self,
+        path: &str,
+        create_new: bool,
+        attributes: Option<u32>,
+        write: impl FnOnce(&mut Self, u32) -> Result<(), u32>,
+    ) -> Result<(), u32> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = self.full_guest_path(path);
@@ -221,27 +284,10 @@ impl Vfs {
             }
         }
         let (temporary, handle) = temporary.ok_or(80u32)?;
-        let result = (|| {
-            let mut written = 0;
-            while written < bytes.len() {
-                let n = self
-                    .write(handle, &bytes[written..])
-                    .ok_or_else(|| self.write_failure_error(handle))?;
-                if n == 0 {
-                    return Err(29);
-                }
-                written += n;
-            }
-            self.flush(handle).map_err(|e| io_error(&e))
-        })();
+        let result = write(self, handle)
+            .and_then(|_| self.flush(handle).map_err(|error| io_error(&error)));
         self.close(handle);
-        let result = result.and_then(|_| {
-            if create_new {
-                self.rename(&temporary, &path)
-            } else {
-                self.replace_file(&path, &temporary)
-            }
-        });
+        let result = result.and_then(|_| self.publish_file(&path, &temporary, create_new, attributes));
         if result.is_err() {
             if let Err(code) = self.delete(&temporary) {
                 if code != 2 {
@@ -284,6 +330,42 @@ impl Vfs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copy_over_installed_file_keeps_its_spelling() {
+        let installed = tempfile::tempdir().unwrap();
+        let writable = tempfile::tempdir().unwrap();
+        std::fs::write(installed.path().join("Mixed.TXT"), b"original").unwrap();
+        std::fs::write(writable.path().join("source.txt"), b"copy").unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount_read_only_filesystem("/", installed.path());
+        vfs.mount_save_dir("/", writable.path());
+        vfs.copy_file("/source.txt", "/mixed.txt", false).unwrap();
+        assert_eq!(
+            std::fs::read(writable.path().join("Mixed.TXT")).unwrap(),
+            b"copy"
+        );
+        assert_eq!(
+            std::fs::read(installed.path().join("Mixed.TXT")).unwrap(),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn failed_staging_preserves_destination_and_releases_the_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount_filesystem(r"\", dir.path());
+        vfs.write_file_atomic(r"\old", b"existing", true).unwrap();
+        let result = vfs.stage_file(r"\old", false, None, |vfs, handle| {
+            vfs.write_file_contents(handle, b"partial")?;
+            Err(29)
+        });
+        assert_eq!(result, Err(29));
+        assert_eq!(std::fs::read(dir.path().join("old")).unwrap(), b"existing");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(vfs.open_handles().is_empty());
+    }
+
     #[test]
     fn atomic_store_respects_leases_readonly_and_create_new_on_ram_and_host() {
         for ram in [false, true] {

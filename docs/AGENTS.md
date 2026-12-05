@@ -1673,25 +1673,10 @@ on process attach and frees shared synthesis lookup tables on other reasons.
 Reporting success without applying the opt-out frees live audio tables during
 worker-thread creation/exit and corrupts resampling lengths and playback steps.
 
-### Native COM and synchronous window sends
+### WinCE image runtime
 
-[The lifecycle contract](WINCE-LIFECYCLE.md) is the implementation reference for
-native class factories, real IUnknown reference cleanup, HGLOBAL streams,
-binding contexts, owner-thread sends and combined message/object waits. Reuse
-the shared guest callback frames and loader/VFS services. COM metadata holds
-resource leases only; send metadata refers to existing NotifyMessageFrame and
-guest-clock wait deadlines. Their independent snapshot records are `0x0308`–
-`0x030a` and `0x0602`. Never replace callback/loader errors with successful null
-results or add a second continuation/clock registry. Active DLL callbacks and
-COM-owned servers pin their images until their owning lifetime ends.
-
-CE image/resource loading, typed CEDB, MIKE hives, Automation metadata, console
-and standard applet ownership are specified in
-[Metadata and stores](WINCE-METADATA-AND-STORES.md). Keep those services in the
-shared backend and their extension records separate from existing game state.
-
-[CE device services](WINCE-SERVICES.md) defines shared provider registrations,
-notification delivery, virtual RTC, suspension and SIP ownership. Device ABI
-selection is explicit; a PE minimum subsystem version does not prove its OS ABI.
-Forced thread teardown uses the existing callback heap/export roots, with no
-second continuation stack.
+[WinCE image runtime](WINCE-RUNTIME.md) owns the image-loading, memory,
+exception, VFS, native COM and device-service contracts. Use the existing
+guest frames, scheduler deadlines, handle owners and VFS operations.
+Device ABI selection comes from the explicit CE profile. A PE's minimum
+subsystem version does not identify its running OS.

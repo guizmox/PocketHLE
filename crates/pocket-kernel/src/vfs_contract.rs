@@ -151,35 +151,28 @@ impl Vfs {
                 }
             }
             let attrs = self.attributes(from)? & 0x27;
-            let dest = self
-                .open_file(to, 2, 0, if fail_if_exists { 1 } else { 2 }, false, 0)?
-                .handle;
-            let copied = (|| {
-                let mut buffer = [0u8; 16384];
+            let times = self.file_times(source).ok_or(30u32)?;
+            let attrs = if attrs == 0 { 0x80 } else { attrs };
+            self.stage_file(to, fail_if_exists, Some(attrs), |vfs, dest| {
+                let mut buffer = [0u8; 16 * 1024];
                 loop {
-                    let count = self.read(source, &mut buffer).ok_or(30u32)?;
+                    let count = vfs
+                        .read(source, &mut buffer)
+                        .ok_or_else(|| vfs.read_failure_error(source))?;
                     if count == 0 {
                         break;
                     }
-                    let mut written = 0;
-                    while written < count {
-                        let n = self.write(dest, &buffer[written..count]).ok_or(112u32)?;
-                        if n == 0 {
-                            return Err(29);
-                        }
-                        written += n;
-                    }
+                    vfs.write_file_contents(dest, &buffer[..count])?;
                 }
-                self.flush(dest).map_err(|e| io_error(&e))?;
-                let times = self.file_times(source).ok_or(30u32)?;
-                self.set_file_times(dest, times.map(Some))
-            })();
-            self.close(dest);
-            if copied.is_err() && fail_if_exists {
-                let _ = self.delete(to);
-            }
-            copied?;
-            self.set_attributes(to, attrs)
+                vfs.set_file_times(dest, times.map(Some))
+            })
+            .map_err(|error| {
+                if fail_if_exists && error == 183 {
+                    80
+                } else {
+                    error
+                }
+            })
         })();
         self.close(source);
         result
@@ -254,6 +247,21 @@ impl Vfs {
         }
         Ok((host, mount))
     }
+    pub(super) fn writable_overlay_path(
+        &self,
+        mount: &Mount,
+        source: &Path,
+        source_root: &Path,
+    ) -> Result<PathBuf, u32> {
+        let relative = source.strip_prefix(source_root).map_err(|_| 5u32)?;
+        let spelling = format!(
+            "{}{}",
+            mount.prefix,
+            relative.to_string_lossy().replace('\\', "/")
+        );
+        self.host_path_for_mount(mount, &spelling).ok_or(5u32)
+    }
+
     fn file_key(&self, path: &str, write: bool) -> Result<String, u32> {
         if self.is_ram_path(path) {
             return self.ram_key(path).map(|k| format!("ram:{k}")).ok_or(87);
@@ -640,13 +648,7 @@ impl Vfs {
             // lookup key is case folded, but directory enumeration preserves
             // the installed spelling when materializing a writable copy.
             if let Some((source, source_root)) = &lower {
-                let relative = source.strip_prefix(source_root).map_err(|_| 5u32)?;
-                let spelling = format!(
-                    "{}{}",
-                    mount.prefix,
-                    relative.to_string_lossy().replace('\\', "/")
-                );
-                target = self.host_path_for_mount(mount, &spelling).ok_or(5u32)?;
+                target = self.writable_overlay_path(mount, source, source_root)?;
             }
             // Materialize only directories which already exist in the merged
             // guest filesystem. An actually missing parent still fails.

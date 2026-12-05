@@ -114,6 +114,13 @@ bitflags::bitflags! {
     }
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum GuestAccess {
+    Read,
+    Write,
+    Execute,
+}
+
 #[derive(Debug, Error)]
 pub enum CpuError {
     #[error("unsupported feature: {0}")]
@@ -126,6 +133,8 @@ pub enum CpuError {
     Stopped(u32),
     #[error("backend error: {0}")]
     Backend(String),
+    #[error("backend error: {details}")]
+    GuestAccess { address: u32, access: GuestAccess, details: String },
 }
 
 /// Reason `run_until_hook` returned to the host.

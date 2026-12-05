@@ -66,6 +66,43 @@ pub struct Drag {
     pub start: (i32, i32),
     pub bounds: (i32, i32, i32, i32),
 }
+impl crate::KernelState {
+    /// Screen work area left by the registered classic CE taskbar.
+    pub fn native_shell_work_area(&self, width: u32, height: u32) -> Option<[u32; 4]> {
+        if !self.window_aux.classic.enabled {
+            return None;
+        }
+        let (hwnd, _) = self.shell_registration.taskbar?;
+        if !self.window_tree_visible(hwnd, |_| false) {
+            return None;
+        }
+        let (x, y, w, h) = self.native_window_screen_rect(hwnd)?;
+        let (width, height) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
+        let right = x.saturating_add(w);
+        let bottom = y.saturating_add(h);
+        let area = if x <= 0 && right >= width {
+            if (1..height).contains(&y) && bottom >= height {
+                [0, 0, width, y]
+            } else if y <= 0 && (1..height).contains(&bottom) {
+                [0, bottom, width, height]
+            } else {
+                return None;
+            }
+        } else if y <= 0 && bottom >= height {
+            if (1..width).contains(&x) && right >= width {
+                [0, 0, x, height]
+            } else if x <= 0 && (1..width).contains(&right) {
+                [right, 0, width, height]
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        };
+        Some(area.map(|edge| edge as u32))
+    }
+}
+
 impl ClassicWindows {
     /// SetWindowPos z-order uses the same bottom-to-top sequence as painting
     /// and GetWindow. Child windows stay within their parent's sibling scope.

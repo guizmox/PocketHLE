@@ -318,7 +318,7 @@ fn render_node(
             origin.1.saturating_add(size.1),
         ]
     };
-    if k.controls.get(hwnd).is_some() {
+    if let Some(control) = k.controls.get(hwnd) {
         if let Some(b) = k
             .window_dcs
             .get(&hwnd)
@@ -334,6 +334,12 @@ fn render_node(
                 rect.3.max(0) as u32,
             );
         }
+        // The native DC contains client pixels. List scrollbars use the
+        // control's non-client bounds and remain visible over that bitmap.
+        control.render_list_scrollbar(&mut surface, (
+            local.0.saturating_sub(control.x),
+            local.1.saturating_sub(control.y),
+        ));
     }
     k.controls.render_list_marquee(&mut surface, hwnd, (local.0, local.1));
     if k.gdi
