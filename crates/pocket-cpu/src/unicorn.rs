@@ -702,6 +702,42 @@ impl Cpu for UnicornCpu {
         Ok(true)
     }
 
+    fn map_mmio_region(
+        &mut self,
+        va: u32,
+        size: u32,
+        device: Box<dyn crate::MmioDevice>,
+    ) -> Result<(), CpuError> {
+        let end = va
+            .checked_add(size)
+            .filter(|_| va % 4096 == 0 && size != 0 && size % 4096 == 0)
+            .ok_or(CpuError::BadMemory { va, size })?;
+        if self.images.borrow().pages.range(va..end).next().is_some() {
+            return Err(CpuError::BadMemory { va, size });
+        }
+        let device = Rc::new(RefCell::new(device));
+        let input = Rc::clone(&device);
+        self.uc
+            .mmio_map(
+                u64::from(va),
+                u64::from(size),
+                Some(move |_: &mut Unicorn<'_, ()>, offset, width| {
+                    input.borrow_mut().read(offset as u32, width)
+                }),
+                Some(move |_: &mut Unicorn<'_, ()>, offset, width, value| {
+                    device.borrow_mut().write(offset as u32, width, value)
+                }),
+            )
+            .map_err(|error| CpuError::Backend(format!("mmio_map: {error:?}")))?;
+        if let Some(map) = &self.guest_map {
+            let mut map = map.borrow_mut();
+            map.insert(u64::from(va), u64::from(size), false);
+            map.protected.push((u64::from(va), u64::from(end), Prot::READ | Prot::WRITE));
+        }
+        let _ = self.uc.ctl_flush_tlb();
+        Ok(())
+    }
+
     fn map_region(&mut self, va: u32, size: u32, prot: Prot) -> Result<(), CpuError> {
         if self
             .images

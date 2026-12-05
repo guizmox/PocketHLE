@@ -78,10 +78,35 @@ class MainActivity : HostKeyActivity() {
             }
             is AddDataModel.Step.Destination -> {
                 dialog.setTitle("Choose data destination")
-                val options = if (libraryGames.any { it.id == step.gameId && it.isWindowsCe }) arrayOf("Application Folder", "My Documents", "Device Root") else arrayOf("Application Folder", "My Documents")
-                dialog.setChoices(options.toList()) { index -> addDataModel.chooseDestination(index) }
+                val game = libraryGames.firstOrNull { it.id == step.gameId }
+                val options = buildList {
+                    add(AddDataModel.Destination.APPLICATION_FOLDER)
+                    add(AddDataModel.Destination.MY_DOCUMENTS)
+                    if (game?.isWindowsCe == true) add(AddDataModel.Destination.DEVICE_ROOT)
+                    if (game?.isGizmondo == true) add(AddDataModel.Destination.SD_CARD)
+                }
+                dialog.setChoices(options.map { it.label }) { index ->
+                    addDataModel.chooseDestination(options[index])
+                }
                 dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel") { _, _ -> addDataModel.cancel() }
-
+            }
+            is AddDataModel.Step.Folder -> {
+                val location = if (step.path.isEmpty()) step.destination.label
+                    else "${step.destination.label}/${step.path}"
+                dialog.setTitle(location)
+                val parent = if (step.path.isEmpty()) emptyList() else listOf("Up one folder")
+                dialog.setChoices(listOf("Use this folder") + parent + step.children) { index ->
+                    when {
+                        index == 0 -> addDataModel.useFolder()
+                        index <= parent.size -> addDataModel.chooseFolder(step.path.substringBeforeLast('/', ""))
+                        else -> {
+                            val name = step.children[index - parent.size - 1]
+                            val path = if (step.path.isEmpty()) name else "${step.path}/$name"
+                            addDataModel.chooseFolder(path)
+                        }
+                    }
+                }
+                dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel") { _, _ -> addDataModel.cancel() }
             }
             is AddDataModel.Step.Zip -> {
                 dialog.setTitle("Add/Replace Data — ZIP archive")

@@ -295,6 +295,52 @@ impl OpenVolume {
     }
 }
 
+// Host case folding is independent of the guest mount and overlay policy.
+fn host_child(dir: &Path, requested: &std::ffi::OsStr) -> PathBuf {
+    let wanted = requested.to_string_lossy();
+    let mut folded = None;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name == requested {
+                return entry.path();
+            }
+            if folded.is_none() && name.to_string_lossy().eq_ignore_ascii_case(&wanted) {
+                folded = Some(entry.path());
+            }
+        }
+    }
+    folded.unwrap_or_else(|| dir.join(requested))
+}
+
+/// Exact spelling wins on hosts with case collisions. Folded lookups use
+/// the first match in host directory order, just like live resolution.
+#[derive(Default)]
+struct HostDirectoryNames {
+    exact: std::collections::HashSet<std::ffi::OsString>,
+    folded: HashMap<String, std::ffi::OsString>,
+}
+
+impl HostDirectoryNames {
+    fn read(path: &Path) -> Self {
+        let mut names = Self::default();
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                names.exact.insert(name.clone());
+                names.folded.entry(name.to_string_lossy().to_ascii_lowercase()).or_insert(name);
+            }
+        }
+        names
+    }
+
+    fn lookup<'a>(&'a self, name: &'a std::ffi::OsStr) -> &'a std::ffi::OsStr {
+        self.exact.get(name).or_else(|| {
+            self.folded.get(&name.to_string_lossy().to_ascii_lowercase())
+        }).map_or(name, |stored| stored)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Mount {
     storage_card: bool,
@@ -1340,6 +1386,11 @@ impl Vfs {
     // namespace. An upper file always wins, even if a lower file is masked.
     const OVERLAY_DELETIONS: &'static str = ".pockethle-whiteouts";
 
+    /// Host metadata directory that cannot appear as guest data.
+    pub fn is_overlay_storage_component(name: &str) -> bool {
+        name.eq_ignore_ascii_case(Self::OVERLAY_DELETIONS)
+    }
+
     fn overlay_marker(mount: &Mount, normal: &str) -> Option<PathBuf> {
         use sha1::{Digest, Sha1};
         use std::fmt::Write as _;
@@ -1395,6 +1446,15 @@ impl Vfs {
     }
 
     fn host_path_for_mount(&self, mount: &Mount, normalised: &str) -> Option<PathBuf> {
+        self.host_path_for_mount_with(mount, normalised, &mut host_child)
+    }
+
+    fn host_path_for_mount_with(
+        &self,
+        mount: &Mount,
+        normalised: &str,
+        child: &mut impl FnMut(&Path, &std::ffi::OsStr) -> PathBuf,
+    ) -> Option<PathBuf> {
         let root = mount.prefix.trim_end_matches('/');
         if self.masked_lower_path(mount, normalised) {
             return None;
@@ -1408,33 +1468,10 @@ impl Vfs {
             match comp {
                 Component::Normal(n) => {
                     let wanted = n.to_string_lossy();
-                    if wanted.eq_ignore_ascii_case(Self::OVERLAY_DELETIONS) {
+                    if Self::is_overlay_storage_component(&wanted) {
                         return None;
                     }
-                    let exact = p.join(n);
-                    // exists() cannot tell us the stored spelling: on Windows
-                    // it succeeds for "vehicle.dat" when the real name is
-                    // "Vehicle.DAT". Reusing that requested spelling during
-                    // copy-up then changes the name returned by enumeration.
-                    // Use actual directory entries, preferring an exact spelling
-                    // when a case-sensitive host contains colliding names.
-                    let mut folded = None;
-                    let mut stored = None;
-                    if let Ok(entries) = std::fs::read_dir(&p) {
-                        for entry in entries.flatten() {
-                            let name = entry.file_name();
-                            if name == n {
-                                stored = Some(entry.path());
-                                break;
-                            }
-                            if folded.is_none()
-                                && name.to_string_lossy().eq_ignore_ascii_case(&wanted)
-                            {
-                                folded = Some(entry.path());
-                            }
-                        }
-                    }
-                    p = stored.or(folded).unwrap_or(exact);
+                    p = child(&p, n);
                 }
                 Component::CurDir => {}
                 Component::ParentDir => {
@@ -1563,20 +1600,24 @@ impl Vfs {
     /// Translate a guest path to a host path, including the Colors read alias.
     pub fn resolve(&self, guest_path: &str) -> Option<PathBuf> {
         let english = self.resolve_original(guest_path)?;
+        Some(self.resolve_language(english))
+    }
+
+    fn resolve_language(&self, english: PathBuf) -> PathBuf {
         if self.colors_language_extensions.is_empty()
             || !english
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("bstrings.eng"))
         {
-            return Some(english);
+            return english;
         }
         // Stay beside the resolved English resource. Never borrow a translation
         // from another title or another Colors installation via basename fallback.
         let Some(parent) = english.parent() else {
-            return Some(english);
+            return english;
         };
         let Ok(entries) = std::fs::read_dir(parent) else {
-            return Some(english);
+            return english;
         };
         let files: Vec<_> = entries
             .flatten()
@@ -1593,16 +1634,24 @@ impl Vfs {
             if let Some(found) = matches.next() {
                 // Case-colliding resources are ambiguous on case-sensitive hosts.
                 if matches.next().is_none() {
-                    return Some(found.path());
+                    return found.path();
                 }
             }
         }
-        Some(english)
+        english
     }
 
     /// Existing files fall back through broader mounts, allowing a writable
     /// save overlay to sit above a read-only extracted game directory.
     fn resolve_original(&self, guest_path: &str) -> Option<PathBuf> {
+        self.resolve_original_with(guest_path, &mut host_child)
+    }
+
+    fn resolve_original_with(
+        &self,
+        guest_path: &str,
+        child: &mut impl FnMut(&Path, &std::ffi::OsStr) -> PathBuf,
+    ) -> Option<PathBuf> {
         let normalised = self.normalise_guest_path(guest_path);
         let is_device_path = Path::new(&normalised)
             .file_name()
@@ -1619,7 +1668,7 @@ impl Vfs {
         let mut known_parent = false;
         // Exhaust exact paths before considering a fallback from any mount.
         for mount in &mounts {
-            let Some(path) = self.host_path_for_mount(mount, &normalised) else {
+            let Some(path) = self.host_path_for_mount_with(mount, &normalised, child) else {
                 continue;
             };
             if fallback.is_none() {
@@ -1739,7 +1788,7 @@ impl Vfs {
                 }
                 let Ok(meta) = entry.metadata() else { continue };
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.eq_ignore_ascii_case(Self::OVERLAY_DELETIONS)
+                if Self::is_overlay_storage_component(&name)
                     || self.masked_lower_path(
                         mount,
                         &format!("{}/{}", normalised.trim_end_matches('/'), name),

@@ -8,6 +8,17 @@ const FAKE_SURFACE: u32 = 0xDEAD_DD02;
 const FAKE_PALETTE: u32 = 0xDEAD_DD03;
 const FAKE_MODULE_HANDLE: u32 = 0x1000_0003;
 
+const DDERR_INVALIDPARAMS: u32 = 0x8007_0057;
+const DDERR_OUTOFMEMORY: u32 = 0x8007_000e;
+const DDERR_NOTFOUND: u32 = 0x8876_00ff;
+const E_NOINTERFACE: u32 = 0x8000_4002;
+const DDSD_BACKBUFFERCOUNT: u32 = 0x20;
+const DDSCAPS_BACKBUFFER: u32 = 0x4;
+const DDSCAPS_COMPLEX: u32 = 0x8;
+const DDSCAPS_FLIP: u32 = 0x10;
+const DDSCAPS_PRIMARYSURFACE: u32 = 0x200;
+const PRIMARY_FLIP_CAPS: u32 = DDSCAPS_PRIMARYSURFACE | DDSCAPS_COMPLEX | DDSCAPS_FLIP;
+
 /// `sizeof(DDSURFACEDESC)` as Windows CE declares it — 108 bytes, not the
 /// desktop 124. The two headers disagree about the struct as well as the
 /// vtables; see [`surface_desc_bytes`].
@@ -297,7 +308,8 @@ pub fn register(d: &mut WinCeDispatcher) {
             "clipper_set_hwnd" => clipper_set_hwnd,
             _ if name.starts_with("clipper_") => clipper_ok,
             "surface_qi" => surface_qi,
-            "surface_add_ref" => add_ref,
+            "surface_add_ref" => surface_add_ref,
+            "surface_get_attached" => surface_get_attached,
             "surface_release" => surface_release,
             "surface_update_overlay" => surface_update_overlay,
             "surface_get_overlay_position" => surface_get_overlay_position,
@@ -378,11 +390,18 @@ fn alloc_object_with(
         }
         return Ok(0);
     }
-    write_vtable(ctx, table, vtable)?;
-    ctx.cpu.write_mem(object, &table.to_le_bytes())?;
-    for (i, word) in private.iter().enumerate() {
-        ctx.cpu
-            .write_mem(object + 4 + i as u32 * 4, &word.to_le_bytes())?;
+    let initialized = (|| {
+        write_vtable(ctx, table, vtable)?;
+        ctx.cpu.write_mem(object, &table.to_le_bytes())?;
+        for (i, word) in private.iter().enumerate() {
+            ctx.cpu.write_mem(object + 4 + i as u32 * 4, &word.to_le_bytes())?;
+        }
+        Ok::<(), KernelError>(())
+    })();
+    if let Err(error) = initialized {
+        ctx.kernel.heap.free(object);
+        ctx.kernel.heap.free(table);
+        return Err(error);
     }
     log::debug!("allocated DirectDraw object {tag:#x} at {object:#x}");
     Ok(object)
@@ -391,6 +410,26 @@ fn alloc_object_with(
 /// Marks a surface object as ours, so a `Blt` that is handed a pointer
 /// from somewhere else falls back instead of reading garbage geometry.
 const SURFACE_MAGIC: u32 = 0x5048_5346;
+
+// A retained flip chain shares the Surface4/Surface5 prefix. Each member
+// is a real reference-counted surface. Guest-heap state is snapshotted
+// with its vtable and pixels, and the front holds one reference to the back.
+const FLIP_SURFACE_MAGIC: u32 = 0x5048_5343;
+const SURFACE_REFCOUNT: u32 = 28;
+const SURFACE_BACKBUFFER: u32 = 32;
+
+fn flip_surface(ctx: &mut CallCtx<'_>, object: u32) -> bool {
+    object.checked_add(4).is_some_and(|tag| {
+        object != 0 && ctx.cpu.read_u32_le(tag).ok() == Some(FLIP_SURFACE_MAGIC)
+    })
+}
+
+fn flip_backbuffer(ctx: &mut CallCtx<'_>, object: u32) -> Option<u32> {
+    flip_surface(ctx, object)
+        .then(|| ctx.cpu.read_u32_le(object + SURFACE_BACKBUFFER).ok())
+        .flatten()
+        .filter(|&back| back != 0)
+}
 
 /// What a surface object carries past its vtable pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,7 +459,7 @@ fn surface_record(ctx: &mut CallCtx<'_>, object: u32) -> Option<SurfaceRecord> {
         return None;
     }
     let word = |ctx: &mut CallCtx<'_>, i: u32| ctx.cpu.read_u32_le(object + 4 + i * 4).ok();
-    if word(ctx, 0)? != SURFACE_MAGIC {
+    if !matches!(word(ctx, 0)?, SURFACE_MAGIC | FLIP_SURFACE_MAGIC) {
         return None;
     }
     Some(SurfaceRecord {
@@ -646,6 +685,14 @@ fn ddraw4_create_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     let desc = ctx.arg_u32(1)?;
     let out = ctx.arg_u32(2)?;
     ensure_framebuffer(ctx)?;
+    if desc != 0
+        && ctx.cpu.read_u32_le(desc).ok() == Some(124)
+        && ctx.cpu.read_u32_le(desc + 4)? & (1 | DDSD_BACKBUFFERCOUNT) == (1 | DDSD_BACKBUFFERCOUNT)
+        && ctx.cpu.read_u32_le(desc + 104)? & PRIMARY_FLIP_CAPS == PRIMARY_FLIP_CAPS
+    {
+        let count = ctx.cpu.read_u32_le(desc + 20)?;
+        return create_flip_chain(ctx, out, count);
+    }
     let record = match surface_from_desc(ctx, desc) {
         Ok(record) => record,
         Err(error) => {
@@ -672,6 +719,91 @@ fn ddraw4_create_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     } else {
         0
     }))
+}
+
+fn alloc_flip_surface(
+    ctx: &mut CallCtx<'_>,
+    record: SurfaceRecord,
+    backbuffer: u32,
+) -> Result<u32, KernelError> {
+    let mut private = [0; 8];
+    private[..6].copy_from_slice(&record.private_words());
+    private[0] = FLIP_SURFACE_MAGIC;
+    private[6] = 1;
+    private[7] = backbuffer;
+    alloc_object_with(ctx, &SURFACE5_METHODS, FAKE_SURFACE, &private)
+}
+
+fn alloc_flip_member(
+    ctx: &mut CallCtx<'_>,
+    panel: SurfaceRecord,
+    pitch: u32,
+    primary: bool,
+    backbuffer: u32,
+) -> Result<u32, KernelError> {
+    let owned = !primary || pitch != panel.pitch;
+    let mut record = SurfaceRecord { primary, pitch, ..panel };
+    if owned {
+        let Some(pixels) = pitch.checked_mul(panel.height)
+            .and_then(|bytes| ctx.kernel.heap.alloc(bytes))
+        else {
+            return Ok(0);
+        };
+        record.pixels = pixels;
+    }
+    let object = (|| {
+        if primary && owned {
+            let area = (0, 0, panel.width, panel.height);
+            copy_rect(ctx, panel, area, record, area)?;
+        }
+        alloc_flip_surface(ctx, record, backbuffer)
+    })();
+    if owned && !matches!(object, Ok(pointer) if pointer != 0) {
+        ctx.kernel.heap.free(record.pixels);
+    }
+    object
+}
+
+fn create_flip_chain(
+    ctx: &mut CallCtx<'_>,
+    out: u32,
+    count: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    if out == 0 || ctx.cpu.check_guest_access(out, 4, Prot::WRITE).is_err() {
+        return Ok(DispatchOutcome::ReturnedR0(DDERR_INVALIDPARAMS));
+    }
+    ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
+    if count != 1 {
+        return Ok(DispatchOutcome::ReturnedR0(if count == 0 {
+            DDERR_INVALIDPARAMS
+        } else {
+            0x8000_4001 // E_NOTIMPL: only a single back buffer is supported.
+        }));
+    }
+    let panel = panel_record(ctx);
+    // The native Gizmondo flip surfaces have one extra RGB565 word per row.
+    // The visible display still has 320 columns and its own packed storage.
+    let pitch = if (panel.width, panel.height) == (320, 240) && ctx.kernel.is_gizmondo() {
+        panel.pitch + 2
+    } else {
+        panel.pitch
+    };
+    let back = alloc_flip_member(ctx, panel, pitch, false, 0)?;
+    if back == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(DDERR_OUTOFMEMORY));
+    }
+    let front = match alloc_flip_member(ctx, panel, pitch, true, back) {
+        Ok(front) if front != 0 => front,
+        other => {
+            release_flip_surface(ctx, back)?;
+            return other.map(|_| DispatchOutcome::ReturnedR0(DDERR_OUTOFMEMORY));
+        }
+    };
+    if let Err(error) = ctx.cpu.write_mem(out, &front.to_le_bytes()) {
+        release_flip_surface(ctx, front)?;
+        return Err(error.into());
+    }
+    Ok(DispatchOutcome::ReturnedR0(0))
 }
 
 /// Slot 8 is `FlipToGDISurface`, which takes no arguments at all.
@@ -987,8 +1119,80 @@ fn surface_set_overlay_position(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
+fn surface_add_ref(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let object = ctx.arg_u32(0)?;
+    if !flip_surface(ctx, object) {
+        return add_ref(ctx);
+    }
+    Ok(DispatchOutcome::ReturnedR0(retain_flip_surface(ctx, object)?))
+}
+
+fn retain_flip_surface(ctx: &mut CallCtx<'_>, object: u32) -> Result<u32, KernelError> {
+    let count = ctx.cpu.read_u32_le(object + SURFACE_REFCOUNT)?.saturating_add(1);
+    ctx.cpu.write_mem(object + SURFACE_REFCOUNT, &count.to_le_bytes())?;
+    Ok(count)
+}
+
+fn release_flip_surface(ctx: &mut CallCtx<'_>, object: u32) -> Result<u32, KernelError> {
+    let count = ctx.cpu.read_u32_le(object + SURFACE_REFCOUNT)?.saturating_sub(1);
+    if count != 0 {
+        ctx.cpu.write_mem(object + SURFACE_REFCOUNT, &count.to_le_bytes())?;
+        return Ok(count);
+    }
+    close_surface_dc(ctx, object)?;
+    let table = ctx.cpu.read_u32_le(object)?;
+    if let Some(record) = surface_record(ctx, object) {
+        if record.primary {
+            ctx.kernel.framebuffer.directdraw.primary_locks.remove(&record.pixels);
+            ctx.kernel.framebuffer.directdraw.paced_primary_locks.remove(&record.pixels);
+            if let Some(back) = flip_backbuffer(ctx, object) {
+                release_flip_surface(ctx, back)?;
+            }
+        }
+        if record.pixels != SYNTHETIC_FRAMEBUFFER_BASE {
+            ctx.kernel.heap.free(record.pixels);
+        }
+    }
+    ctx.cpu.write_mem(object + 4, &0u32.to_le_bytes())?;
+    ctx.kernel.heap.free(table);
+    ctx.kernel.heap.free(object);
+    Ok(0)
+}
+
+fn surface_get_attached(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let object = ctx.arg_u32(0)?;
+    let caps = ctx.arg_u32(1)?;
+    let out = ctx.arg_u32(2)?;
+    if caps == 0 || out == 0 || ctx.cpu.check_guest_access(out, 4, Prot::WRITE).is_err() {
+        return Ok(DispatchOutcome::ReturnedR0(DDERR_INVALIDPARAMS));
+    }
+    let requested = match ctx.cpu.read_u32_le(caps) {
+        Ok(caps) => caps,
+        Err(_) => return Ok(DispatchOutcome::ReturnedR0(DDERR_INVALIDPARAMS)),
+    };
+    ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
+    let Some(back) = flip_backbuffer(ctx, object).filter(|_| {
+        requested & DDSCAPS_BACKBUFFER != 0
+            && requested & !(DDSCAPS_BACKBUFFER | DDSCAPS_COMPLEX | DDSCAPS_FLIP) == 0
+    }) else {
+        return Ok(DispatchOutcome::ReturnedR0(DDERR_NOTFOUND));
+    };
+    ctx.cpu.write_mem(out, &back.to_le_bytes())?;
+    retain_flip_surface(ctx, back)?;
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
+
 fn surface_release(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let object = ctx.arg_u32(0)?;
+    if flip_surface(ctx, object) {
+        if ctx.kernel.framebuffer.directdraw.overlay.is_some_and(|overlay| overlay.surface == object)
+            && ctx.cpu.read_u32_le(object + SURFACE_REFCOUNT)? == 1
+        {
+            ctx.kernel.framebuffer.directdraw.overlay = None;
+            publish_framebuffer(ctx)?;
+        }
+        return Ok(DispatchOutcome::ReturnedR0(release_flip_surface(ctx, object)?));
+    }
     close_surface_dc(ctx, object)?;
     if ctx
         .kernel
@@ -1024,6 +1228,16 @@ fn surface_qi(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if out != 0 {
         let this = ctx.arg_u32(0)?;
         let iid = requested_iid(ctx)?;
+        if flip_surface(ctx, this) {
+            const IID_IUNKNOWN: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+            if !matches!(iid, IID_SURFACE_CE | IID_SURFACE4 | IID_IUNKNOWN) {
+                ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
+                return Ok(DispatchOutcome::ReturnedR0(E_NOINTERFACE));
+            }
+            ctx.cpu.write_mem(out, &this.to_le_bytes())?;
+            retain_flip_surface(ctx, this)?;
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
         let table = if iid == IID_SURFACE_CE {
             let retained = ctx
                 .cpu
@@ -1262,15 +1476,12 @@ fn close_surface_dc(ctx: &mut CallCtx<'_>, object: u32) -> Result<(), KernelErro
             .remove(&object);
         ctx.kernel.gdi.delete(dc);
         ctx.kernel.gdi.delete(bitmap);
-        if surface_record(ctx, object).is_some_and(|surface| surface.primary)
-            || ctx
-                .kernel
-                .framebuffer
-                .directdraw
-                .overlay
+        if let Some(record) = surface_record(ctx, object) {
+            if record.primary || ctx.kernel.framebuffer.directdraw.overlay
                 .is_some_and(|overlay| overlay.surface == object)
-        {
-            publish_framebuffer(ctx)?;
+            {
+                publish_surface(ctx, record)?;
+            }
         }
     }
     Ok(())
@@ -1436,6 +1647,16 @@ fn publish_framebuffer(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {
     Ok(())
 }
 
+fn publish_surface(ctx: &mut CallCtx<'_>, record: SurfaceRecord) -> Result<(), KernelError> {
+    if record.primary && record.pixels != SYNTHETIC_FRAMEBUFFER_BASE {
+        let panel = panel_record(ctx);
+        let source = (0, 0, record.width, record.height);
+        let visible = (0, 0, panel.width, panel.height);
+        copy_rect(ctx, record, source, panel, visible)?;
+    }
+    publish_framebuffer(ctx)
+}
+
 fn surface_unlock(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let object = ctx.arg_u32(0)?;
     if ctx
@@ -1448,26 +1669,27 @@ fn surface_unlock(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         publish_framebuffer(ctx)?;
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    if this_surface(ctx)?.is_none_or(|record| record.primary) {
+    let record = this_surface(ctx)?.unwrap_or_else(|| panel_record(ctx));
+    if record.primary {
         let paced = ctx
             .kernel
             .framebuffer
             .directdraw
             .paced_primary_locks
-            .contains(&SYNTHETIC_FRAMEBUFFER_BASE)
+            .contains(&record.pixels)
             || ctx.kernel.framebuffer.directdraw.frame_rate_limit.is_some();
         if paced {
             if let Some(outcome) = wait_display(ctx, None)? {
                 return Ok(outcome);
             }
         }
-        publish_framebuffer(ctx)?;
+        publish_surface(ctx, record)?;
         ctx.kernel.framebuffer.presentation_stats.record_present();
         let clock = &mut ctx.kernel.framebuffer.directdraw;
-        clock.primary_locks.remove(&SYNTHETIC_FRAMEBUFFER_BASE);
+        clock.primary_locks.remove(&record.pixels);
         clock
             .paced_primary_locks
-            .remove(&SYNTHETIC_FRAMEBUFFER_BASE);
+            .remove(&record.pixels);
         if paced {
             clock.last_present = Some(std::time::Instant::now());
         }
@@ -1518,7 +1740,7 @@ fn surface_blt(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             .overlay
             .is_some_and(|overlay| overlay.surface == object)
     {
-        publish_framebuffer(ctx)?;
+        publish_surface(ctx, dest)?;
     }
     Ok(DispatchOutcome::ReturnedR0(0))
 }
@@ -1696,14 +1918,30 @@ fn surface_flip(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             return Ok(outcome);
         }
     }
-    if let (Some(dest), Some(src)) = (this_surface(ctx)?, {
-        let other = ctx.arg_u32(1)?;
-        surface_record(ctx, other)
-    }) {
-        let area = (0, 0, dest.width, dest.height);
-        copy_rect(ctx, src, (0, 0, src.width, src.height), dest, area)?;
+    let object = ctx.arg_u32(0)?;
+    let override_surface = ctx.arg_u32(1)?;
+    let back = flip_backbuffer(ctx, object);
+    if let Some(back) = back {
+        if override_surface != 0 && override_surface != back {
+            return Ok(DispatchOutcome::ReturnedR0(DDERR_INVALIDPARAMS));
+        }
     }
-    publish_framebuffer(ctx)?;
+    let dest = this_surface(ctx)?.unwrap_or_else(|| panel_record(ctx));
+    if let Some(src) = surface_record(ctx, back.unwrap_or(override_surface)) {
+        if back.is_some() {
+            let bytes = dest.pitch.checked_mul(dest.height).ok_or_else(|| {
+                KernelError::Dispatch("DirectDraw flip surface size overflow".into())
+            })?;
+            let front_pixels = ctx.cpu.read_mem(dest.pixels, bytes)?;
+            let back_pixels = ctx.cpu.read_mem(src.pixels, bytes)?;
+            ctx.cpu.write_mem(dest.pixels, &back_pixels)?;
+            ctx.cpu.write_mem(src.pixels, &front_pixels)?;
+        } else {
+            let area = (0, 0, dest.width, dest.height);
+            copy_rect(ctx, src, (0, 0, src.width, src.height), dest, area)?;
+        }
+    }
+    publish_surface(ctx, dest)?;
     ctx.kernel.framebuffer.presentation_stats.record_present();
     ctx.kernel.framebuffer.directdraw.last_present = Some(std::time::Instant::now());
     Ok(DispatchOutcome::ReturnedR0(0))
@@ -1753,7 +1991,7 @@ fn surface_blt_fast(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
         );
         copy_rect(ctx, src, area, dest, target)?;
         if dest.primary {
-            publish_framebuffer(ctx)?;
+            publish_surface(ctx, dest)?;
         }
     }
     Ok(DispatchOutcome::ReturnedR0(0))
@@ -2153,6 +2391,118 @@ mod tests {
             .unwrap(),
             DispatchOutcome::ReturnedR0(0x8007_0057)
         );
+    }
+
+    #[test]
+    fn retained_flip_chain_publishes_back_buffer_and_releases_both_surfaces() {
+        use super::*;
+        use pocket_cpu::{regs::ArmReg, stub::StubCpu, Cpu};
+        let mut cpu = StubCpu::new();
+        let mut kernel = crate::gx::tests::fresh_kernel();
+        kernel.framebuffer.resize(320, 240);
+        kernel.registry.set_volatile_value(
+            r"HKLM\System\Platform",
+            "PlatformType",
+            pocket_kernel::registry::RegistryValue::Sz("Gizmondo Terminal".into()),
+        );
+        let thunk = pocket_kernel::Thunk {
+            thunk_va: 0x7000_0000,
+            iat_va: 0,
+            dll: "coredll.dll".into(),
+            binding: pocket_pe::ImportBinding::Name("surface_flip".into()),
+            friendly_name: None,
+        };
+        cpu.map_region(0x1000, 0x1000, Prot::READ | Prot::WRITE).unwrap();
+        cpu.map_region(0x5000_0000, 0x100000, Prot::READ | Prot::WRITE).unwrap();
+        kernel.heap = pocket_kernel::Heap::new(0x5000_0000, 0x100000);
+        kernel.dynamic_exports.insert(
+            FAKE_MODULE_HANDLE,
+            SURFACE5_METHODS.iter().enumerate()
+                .map(|(i, name)| (name.to_string(), 0x70001000 + i as u32 * 16)).collect(),
+        );
+        let invoke = |cpu: &mut StubCpu,
+                      kernel: &mut pocket_kernel::KernelState,
+                      handler: crate::Handler,
+                      args: [u32; 4]| {
+            for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
+                .into_iter()
+                .zip(args)
+            {
+                cpu.write_reg(reg, value).unwrap();
+            }
+            handler(&mut CallCtx { cpu, kernel, thunk: &thunk }).unwrap()
+        };
+        let free = kernel.heap.free_bytes();
+        let mut desc = [0u8; 124];
+        for (offset, value) in [
+            (0, 124u32),
+            (4, 1 | DDSD_BACKBUFFERCOUNT),
+            (20, 1),
+            (104, PRIMARY_FLIP_CAPS),
+        ] {
+            desc[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        cpu.write_mem(0x1100, &desc).unwrap();
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, ddraw4_create_surface, [0, 0x1100, 0x1000, 0]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        let front = cpu.read_u32_le(0x1000).unwrap();
+        cpu.write_mem(0x1200, &IID_SURFACE_CE).unwrap();
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, surface_qi, [front, 0x1200, 0x1004, 0]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_u32_le(0x1004).unwrap(), front);
+        let table = cpu.read_u32_le(front).unwrap();
+        assert_eq!(
+            cpu.read_u32_le(table + 12 * 4).unwrap(),
+            kernel.dynamic_exports[&FAKE_MODULE_HANDLE]["surface_get_attached"]
+        );
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, surface_release, [front, 0, 0, 0]),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        cpu.write_mem(0x1210, &DDSCAPS_BACKBUFFER.to_le_bytes()).unwrap();
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, surface_get_attached, [front, 0x1210, 0x1008, 0]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        let back = cpu.read_u32_le(0x1008).unwrap();
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, surface_lock, [back, 0, 0x1300, 0]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        let back_pixels = cpu.read_u32_le(0x1324).unwrap();
+        assert_eq!(cpu.read_u32_le(0x1310).unwrap(), 642);
+        let front_pixels = cpu.read_u32_le(front + 8).unwrap();
+        assert_ne!(front_pixels, SYNTHETIC_FRAMEBUFFER_BASE);
+        let row_one = [0x00, 0xf8];
+        cpu.write_mem(back_pixels + 640, &[0xff, 0xff]).unwrap();
+        cpu.write_mem(back_pixels + 642, &row_one).unwrap();
+        assert_ne!(back_pixels, SYNTHETIC_FRAMEBUFFER_BASE);
+        let old_front = [0x1f, 0];
+        let new_front = [0xe0, 0x07];
+        cpu.write_mem(front_pixels, &old_front).unwrap();
+        cpu.write_mem(back_pixels, &new_front).unwrap();
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, surface_flip, [front, 0, 8, 0]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_mem(back_pixels, 2).unwrap(), old_front);
+        let pixels = &kernel.framebuffer.resident_cpu().unwrap().pixels;
+        assert_eq!(&pixels[..2], &new_front);
+        assert_eq!(&pixels[640..642], &row_one);
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, surface_release, [front, 0, 0, 0]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_u32_le(back + SURFACE_REFCOUNT).unwrap(), 1);
+        assert_eq!(
+            invoke(&mut cpu, &mut kernel, surface_release, [back, 0, 0, 0]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(kernel.heap.free_bytes(), free);
     }
 
     #[test]

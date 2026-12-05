@@ -210,6 +210,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "GetProcAddress", get_proc_address_a);
     d.register_handler(dll, "GetProcAddressA", get_proc_address_a);
     d.register_handler(dll, "LoadLibraryW", load_library_w);
+    d.register_handler(dll, "LoadDriver", load_driver);
     d.register_handler(dll, "LoadLibraryExW", load_library_ex_w);
     d.register_handler(dll, "GetProcessVersion", image_loader::process_version);
     crate::dc_state::register(d);
@@ -323,6 +324,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "memset", memset);
     d.register_handler(dll, "memcpy", memcpy);
     d.register_handler(dll, "memmove", memcpy);
+    d.register_handler(dll, "CeSafeCopyMemory", ce_safe_copy_memory);
     d.register_handler(dll, "memchr", memchr);
     d.register_handler(dll, "memcmp", memcmp);
     d.register_handler(dll, "_memicmp", memicmp);
@@ -1007,6 +1009,9 @@ pub fn register(d: &mut WinCeDispatcher) {
 
     // ---- Misc kernel/IPC stubs ----
     d.register_handler(dll, "KernelIoControl", kernel_io_control);
+    if std::env::var_os("POCKETHLE_NE2000_PROBE").is_some() {
+        ne2000_probe::register(d);
+    }
     // `SystemIdleTimerReset` tells the power manager the user is still
     // there so the backlight and suspend timers restart. There is no
     // idle timer to reset here, and the documented return is the number
@@ -1059,6 +1064,13 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "ExitThread", exit_thread);
     d.register_handler(dll, "GetCurrentProcessId", get_current_process_id);
     d.register_handler(dll, "GetCurrentProcess", get_current_process);
+    if pocket_kernel::ce_runtime::native_api_sets_requested() {
+        d.register_handler(dll, "GetCallerProcess", get_current_process);
+        d.register_handler(dll, "MapCallerPtr", map_caller_ptr);
+        d.register_handler(dll, "MapPtrToProcess", map_ptr_to_process);
+    }
+    d.register_handler(dll, "CeGetCallerTrust", ce_get_caller_trust);
+    d.register_handler(dll, "CeGetCurrentTrust", ce_get_caller_trust);
     // Guest threads stay in their owning emulated process, including calls
     // serviced by HLE. Reuse its real pseudo-handle and handle resolver.
     d.register_handler(dll, "GetOwnerProcess", get_current_process);
@@ -2471,6 +2483,7 @@ fn waitable_is_signalled_for(kernel: &KernelState, handle: u32, thread: usize) -
             HandleObject::Device(_)
             | HandleObject::RemoteDevice(..)
             | HandleObject::Mapping(_)
+            | HandleObject::ApiObject { .. }
             | HandleObject::ApiSet(_),
         ) => false,
         None if kernel.object_handles.is_closed(handle) => false,
@@ -2482,7 +2495,9 @@ fn waitable_is_signalled_for(kernel: &KernelState, handle: u32, thread: usize) -
                 kernel
                     .critical_sections
                     .get(&handle)
-                    .map(|(_, depth)| *depth == 0)
+                    .map(|&(owner, depth)| {
+                        depth == 0 && critical_section_available(kernel, owner, thread)
+                    })
             })
             .unwrap_or(false),
     }
@@ -2938,17 +2953,28 @@ fn delete_critical_section(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
     ctx.kernel.critical_sections.remove(&key);
     Ok(DispatchOutcome::ReturnedR0(0))
 }
+// A zero-depth lock can be reserved for a worker that was already blocked
+// in EnterCriticalSection. Keep the reservation in the existing snapshot state.
+fn critical_section_available(kernel: &KernelState, owner: usize, current: usize) -> bool {
+    owner == current
+        || !owner
+            .checked_sub(1)
+            .and_then(|index| kernel.threads.get(index))
+            .is_some_and(|thread| thread.started && !thread.finished && thread.suspend_count == 0)
+}
 fn acquire_critical_section(kernel: &mut KernelState, key: u32) -> bool {
     let current = kernel.current_thread;
-    let lock = kernel
+    let (owner, depth) = kernel
         .critical_sections
-        .entry(key)
-        .or_insert((usize::MAX, 0));
-    if lock.1 != 0 && lock.0 != current {
+        .get(&key)
+        .copied()
+        .unwrap_or((usize::MAX, 0));
+    if owner != current && (depth != 0 || !critical_section_available(kernel, owner, current)) {
         return false;
     }
-    lock.0 = current;
-    lock.1 = lock.1.saturating_add(1);
+    kernel
+        .critical_sections
+        .insert(key, (current, depth.saturating_add(1)));
     true
 }
 
@@ -2988,14 +3014,20 @@ fn leave_critical_section(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         }
     }
     if released {
-        for thread in &mut ctx.kernel.threads {
-            if thread.parked_in_pump && thread.parked_wait_handles.as_slice() == [key] {
-                // Keep the saved Enter thunk/arguments: eligibility does not
-                // grant ownership. The resumed caller must acquire it again.
-                thread.parked_in_pump = false;
-                thread.parked_wait_handles.clear();
-                thread.sleep_until_ms = 1;
-            }
+        if let Some((index, thread)) = ctx.kernel.threads.iter_mut().enumerate().find(|(_, thread)| {
+            thread.started
+                && thread.worker_saved
+                && !thread.finished
+                && thread.suspend_count == 0
+                && thread.parked_in_pump
+                && thread.parked_wait_handles.as_slice() == [key]
+        }) {
+            // Reserve the acquisition before the releasing thread can re-enter.
+            // The chosen worker still resumes at its original Enter thunk.
+            ctx.kernel.critical_sections.insert(key, (index + 1, 0));
+            thread.parked_in_pump = false;
+            thread.parked_wait_handles.clear();
+            thread.sleep_until_ms = 1;
         }
     }
     Ok(DispatchOutcome::ReturnedR0(0))
@@ -3501,19 +3533,58 @@ fn close_owned_handle(kernel: &mut KernelState, handle: u32) -> bool {
                 close_owned_handle(kernel, file);
             }
         }
-        HandleObject::CurrentProcess | HandleObject::ApiSet(_) => {}
+        HandleObject::CurrentProcess | HandleObject::ApiSet(_) | HandleObject::ApiObject { .. } => {}
     }
     true
 }
 
 /// Resolve a process handle to its namespace, rather than copying local keys.
 fn process_namespace(kernel: &KernelState, handle: u32) -> Option<u32> {
+    let local = kernel.object_handles.process_id();
+    if matches!(kernel.ce_version, Some((6, _, _)))
+        && kernel.ce_runtime.ne2000_probe.is_some()
+        && handle == local
+    {
+        return Some(local);
+    }
     match handle_object(kernel, handle)? {
         HandleObject::CurrentProcess => Some(kernel.object_handles.process_id()),
         HandleObject::ChildProcess(key) => kernel.object_handles.child_id(key),
         HandleObject::RemoteProcess(pid) => Some(pid),
         _ => None,
     }
+}
+
+fn map_caller_ptr(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let pointer = ctx.arg_u32(0)?;
+    let length = ctx.arg_u32(1)?;
+    validate_legacy_local_pointer(ctx, pointer, length)
+}
+
+fn map_ptr_to_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let pointer = ctx.arg_u32(0)?;
+    let process = ctx.arg_u32(1)?;
+    if process_namespace(ctx.kernel, process) != Some(ctx.kernel.object_handles.process_id()) {
+        set_thread_error(ctx, ERROR_INVALID_HANDLE);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    validate_legacy_local_pointer(ctx, pointer, 1)
+}
+
+fn validate_legacy_local_pointer(
+    ctx: &mut CallCtx<'_>,
+    pointer: u32,
+    length: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    // Implicit native calls are routed only within one guest address space.
+    // Their caller VA is already valid in that space if the range is mapped.
+    if !matches!(ctx.kernel.ce_version, Some((4, _, _)))
+        || !crate::guest_memory::access(ctx, pointer, length.max(1), Prot::READ)?
+    {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    Ok(DispatchOutcome::ReturnedR0(pointer))
 }
 fn close_namespace_handle(kernel: &mut KernelState, pid: u32, handle: u32) {
     if pid == kernel.object_handles.process_id() {
@@ -4675,11 +4746,7 @@ fn device_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         // Gizmondo's writable SD-card overlay must not replace the imported
         // medium's identity: SDK SD protection still checks its original marker.
         // Keep the established PocketPC storage-ID path unchanged.
-        let gizmondo = matches!(
-            ctx.kernel.registry.value(r"HKLM\System\Platform", "PlatformType"),
-            Some(pocket_kernel::registry::RegistryValue::Sz(name)) if name.eq_ignore_ascii_case("Gizmondo Terminal")
-        );
-        let serial = if gizmondo {
+        let serial = if ctx.kernel.is_gizmondo() {
             ctx.kernel
                 .vfs
                 .volume_backing_serial(handle)
@@ -4899,6 +4966,16 @@ fn get_module_handle_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
     }
     let name = String::from_utf16_lossy(&read_wstr(ctx, name_p, 260).unwrap_or_default())
         .to_ascii_lowercase();
+    if legacy_native_winsock(ctx.kernel, &name) {
+        let handle = ctx
+            .kernel
+            .module_by_name("ws2.dll")
+            .map_or(0, |module| module.handle);
+        if handle == 0 {
+            set_thread_error(ctx, 126);
+        }
+        return Ok(DispatchOutcome::ReturnedR0(handle));
+    }
     let handle = if name == "gx.dll" || name == "gx" {
         0x1000_0001
     } else if name == "commctrl.dll" || name == "commctrl" {
@@ -4970,6 +5047,8 @@ fn get_module_information(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
+const LOAD_LIBRARY_NO_PAGING: u32 = 0x0001_0000;
+
 fn load_library_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // A DllMain return reenters this thunk with callback registers.
     if let Some(result) = finish_module_attach(ctx)? {
@@ -4979,25 +5058,36 @@ fn load_library_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let flags = ctx.arg_u32(2)?;
-    if flags == 2 {
-        return load_library_datafile(ctx);
+    match ctx.arg_u32(2)? {
+        0 => load_library(ctx, ModuleLoadMode::Executable),
+        2 => load_library_datafile(ctx),
+        LOAD_LIBRARY_NO_PAGING => load_library(ctx, ModuleLoadMode::Resident),
+        _ => {
+            set_thread_error(ctx, ERROR_NOT_SUPPORTED);
+            Ok(DispatchOutcome::ReturnedR0(0))
+        }
     }
-    if flags != 0 {
-        set_thread_error(ctx, ERROR_NOT_SUPPORTED);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    load_library(ctx)
 }
 
 fn load_library_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    load_library_entry(ctx, ModuleLoadMode::Executable)
+}
+
+fn load_driver(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    load_library_entry(ctx, ModuleLoadMode::Resident)
+}
+
+fn load_library_entry(
+    ctx: &mut CallCtx<'_>,
+    mode: ModuleLoadMode,
+) -> Result<DispatchOutcome, KernelError> {
     if let Some(result) = finish_module_attach(ctx)? {
         return Ok(result);
     }
-    load_library(ctx)
+    load_library(ctx, mode)
 }
 
-fn load_library(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+fn load_library(ctx: &mut CallCtx<'_>, mode: ModuleLoadMode) -> Result<DispatchOutcome, KernelError> {
     let path_p = ctx.arg_u32(0)?;
     let path = match read_wstr(ctx, path_p, 260) {
         Ok(path) if path_p != 0 && !path.is_empty() => path,
@@ -5123,7 +5213,7 @@ fn load_library(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             pocket_kernel::WININET_MODULE_HANDLE,
         ));
     }
-    if name.ends_with("ws2.dll") || name == "ws2" {
+    if (name.ends_with("ws2.dll") || name == "ws2") && !legacy_native_winsock(ctx.kernel, &name) {
         return Ok(DispatchOutcome::ReturnedR0(
             pocket_kernel::WS2_MODULE_HANDLE,
         ));
@@ -5181,7 +5271,7 @@ fn load_library(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         log::debug!("LoadLibraryW({name:?}) -> 0x{existing:08x} (cached)");
         return Ok(DispatchOutcome::ReturnedR0(existing));
     }
-    match load_resource_module(ctx, &name)? {
+    match load_resource_module_mode(ctx, &name, mode)? {
         Some(base) => {
             log::info!("LoadLibraryW({name:?}) -> 0x{base:08x}");
             begin_module_attach(ctx, base)
@@ -5193,6 +5283,13 @@ fn load_library(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
 }
 
+/// The legacy AFD service uses the guest Winsock provider catalogue.
+fn legacy_native_winsock(kernel: &KernelState, request: &str) -> bool {
+    matches!(kernel.ce_version, Some((4, _, _)))
+        && pocket_kernel::ce_runtime::native_api_sets_requested()
+        && module_file_name(request) == "ws2.dll"
+}
+
 // Navigator's map/routing libraries are supplied as native ARM DLLs. Keep
 // registered HLE handlers first, and use native exports only for missing APIs.
 pub(crate) fn native_import_available(kernel: &KernelState, thunk: &pocket_kernel::Thunk) -> bool {
@@ -5202,6 +5299,7 @@ pub(crate) fn native_import_available(kernel: &KernelState, thunk: &pocket_kerne
         return false;
     }
     (!runtime_hle_dll(&thunk.dll)
+        || legacy_native_winsock(kernel, &thunk.dll)
         || thunk.dll.eq_ignore_ascii_case("zlib.dll")
         || thunk.dll.eq_ignore_ascii_case("htcsensorsdk.dll"))
         && kernel.find_module_file(&thunk.dll).is_some()
@@ -5215,6 +5313,7 @@ pub(crate) fn native_import_available(kernel: &KernelState, thunk: &pocket_kerne
 pub(crate) fn native_import_preferred(kernel: &KernelState, thunk: &pocket_kernel::Thunk) -> bool {
     let mfc = thunk.dll.eq_ignore_ascii_case("mfcce300.dll");
     if !mfc
+        && !legacy_native_winsock(kernel, &thunk.dll)
         && !thunk.dll.eq_ignore_ascii_case("zlib.dll")
         && !thunk.dll.eq_ignore_ascii_case("htcsensorsdk.dll")
     {
@@ -5364,7 +5463,7 @@ pub(crate) fn attach_static_imports(
         }
         let mut modules = std::collections::BTreeMap::new();
         for import in &ctx.kernel.image_imports {
-            if !runtime_hle_dll(&import.dll) {
+            if !runtime_hle_dll(&import.dll) || legacy_native_winsock(ctx.kernel, &import.dll) {
                 modules
                     .entry(import.dll.to_ascii_lowercase())
                     .or_insert_with(Vec::new)
@@ -5722,12 +5821,20 @@ fn finish_module_attach(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>
 /// Load a native DLL or a resource satellite from the guest filesystem.
 /// Native DLLs receive relocation, IAT binding and a PROCESS_ATTACH callback.
 fn load_resource_module(ctx: &mut CallCtx<'_>, request: &str) -> Result<Option<u32>, KernelError> {
+    load_resource_module_mode(ctx, request, ModuleLoadMode::Executable)
+}
+
+fn load_resource_module_mode(
+    ctx: &mut CallCtx<'_>,
+    request: &str,
+    mode: ModuleLoadMode,
+) -> Result<Option<u32>, KernelError> {
     let Some(host_path) = ctx.kernel.find_module_file(request) else {
         log::debug!("LoadLibraryW({request:?}): no host file found");
         set_thread_error(ctx, 126);
         return Ok(None);
     };
-    let base = match map_resource_module(ctx, &host_path, request)? {
+    let base = match map_resource_module_mode(ctx, &host_path, request, mode)? {
         Some(base) => base,
         None => return Ok(None),
     };
@@ -5809,11 +5916,17 @@ fn load_mui_satellites(ctx: &mut CallCtx<'_>, host_path: &std::path::Path, owner
 /// Map a runtime image at a fresh module-region slot and record
 /// its resources and, for native DLLs, exports and imports. Returns `None` when the file can't be found
 /// or parsed, or when the module region is exhausted.
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModuleLoadMode {
+    Executable,
+    Resident,
+    DataFile,
+}
+
 struct NativeModuleGraph {
     new: Vec<u32>,
     order: Vec<u32>,
-    datafile: bool,
+    mode: ModuleLoadMode,
     forwarders: std::collections::HashMap<(u32, String), pocket_pe::ExportForwarder>,
     paths: std::collections::HashMap<u32, std::path::PathBuf>,
 }
@@ -5823,17 +5936,20 @@ fn map_resource_module(
     host_path: &std::path::Path,
     request: &str,
 ) -> Result<Option<u32>, KernelError> {
-    map_resource_module_mode(ctx, host_path, request, false)
+    map_resource_module_mode(ctx, host_path, request, ModuleLoadMode::Executable)
 }
 fn map_resource_module_mode(
     ctx: &mut CallCtx<'_>,
     host_path: &std::path::Path,
     request: &str,
-    datafile: bool,
+    mode: ModuleLoadMode,
 ) -> Result<Option<u32>, KernelError> {
     let mut graph = NativeModuleGraph {
-        datafile,
-        ..Default::default()
+        mode,
+        new: Vec::new(),
+        order: Vec::new(),
+        forwarders: Default::default(),
+        paths: Default::default(),
     };
     let next = ctx.kernel.next_module_base;
     let free = ctx.kernel.free_module_bases.clone();
@@ -5939,7 +6055,7 @@ fn map_resource_module_inner(
             return Ok(None);
         }
     };
-    let mut local_gles = if graph.datafile {
+    let mut local_gles = if graph.mode == ModuleLoadMode::DataFile {
         std::collections::HashMap::new()
     } else {
         crate::gles_exports::local_tables(host_path, &image).map_err(KernelError::Loader)?
@@ -5975,7 +6091,7 @@ fn map_resource_module_inner(
         set_thread_error(ctx, 8);
         return Ok(None);
     }
-    let executable = !graph.datafile
+    let executable = graph.mode != ModuleLoadMode::DataFile
         && (image.entry_point != 0 || !image.exports.is_empty() || !image.imports.is_empty());
     let fixed = executable
         && !pocket_pe::runtime_module_has_relocations(&bytes)
@@ -5991,7 +6107,7 @@ fn map_resource_module_inner(
     } else {
         Default::default()
     };
-    if graph.datafile {
+    if graph.mode == ModuleLoadMode::DataFile {
         // Passive handles own resource bytes, not the ROM module's executable
         // code or its separately addressed RAM globals. Resources may live in
         // any section, so select by actual resource ranges rather than names.
@@ -6015,7 +6131,8 @@ fn map_resource_module_inner(
         .iter()
         .map(|import| {
             runtime_hle_dll(&import.dll)
-                && !((import.dll.eq_ignore_ascii_case("zlib.dll")
+                && !((legacy_native_winsock(ctx.kernel, &import.dll)
+                    || import.dll.eq_ignore_ascii_case("zlib.dll")
                     || import.dll.eq_ignore_ascii_case("htcsensorsdk.dll"))
                     && (ctx.kernel.module_by_name(&import.dll).is_some()
                         || native_dependency_file(ctx.kernel, host_path, &import.dll).is_some()))
@@ -6085,7 +6202,7 @@ fn map_resource_module_inner(
         }
         reserved.push((start, size));
     }
-    let lazy = ctx.cpu.supports_image_paging();
+    let lazy = graph.mode != ModuleLoadMode::Resident && ctx.cpu.supports_image_paging();
     let charge = if lazy {
         if executable && thunk_size != 0 {
             vec![(thunk_base, thunk_size)]
@@ -6104,7 +6221,7 @@ fn map_resource_module_inner(
     let mut image_entry = 0;
     let mapping = (|| -> Result<(), KernelError> {
         for (s, &(address, aligned)) in image.sections.iter().zip(&section_mappings) {
-            let prot = if graph.datafile {
+            let prot = if graph.mode == ModuleLoadMode::DataFile {
                 Prot::READ
             } else {
                 pocket_kernel::image_memory::image_section_protection(
@@ -6281,7 +6398,7 @@ fn map_resource_module_inner(
         (u32::from(image.subsystem_version.0) << 16) | u32::from(image.subsystem_version.1),
     );
     ctx.kernel.image_metadata.slots.insert(base, slot);
-    if graph.datafile {
+    if graph.mode == ModuleLoadMode::DataFile {
         ctx.kernel.image_metadata.datafiles.insert(base);
     }
     graph.paths.insert(base, host_path.into());
@@ -6865,6 +6982,33 @@ fn memset(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     fill_memset_scratch(scratch, len, val);
     ctx.cpu.write_mem(dst, &scratch[..len])?;
     Ok(DispatchOutcome::ReturnedR0(dst))
+}
+
+fn ce_safe_copy_memory(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let dest = ctx.arg_u32(0)?;
+    let source = ctx.arg_u32(1)?;
+    let len = ctx.arg_u32(2)?;
+    if len == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(1));
+    }
+    if !crate::guest_memory::access(ctx, source, len, Prot::READ)?
+        || !crate::guest_memory::access(ctx, dest, len, Prot::WRITE)?
+    {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let backward = dest > source && dest - source < len;
+    let mut buffer = [0u8; 4096];
+    let mut copied = 0;
+    while copied < len {
+        let chunk = (len - copied).min(buffer.len() as u32);
+        let offset = if backward { len - copied - chunk } else { copied };
+        let bytes = &mut buffer[..chunk as usize];
+        ctx.cpu.read_mem_into(source + offset, bytes)?;
+        ctx.cpu.write_mem(dest + offset, bytes)?;
+        copied += chunk;
+    }
+    sync_direct_framebuffer_write(ctx, dest, len as usize)?;
+    Ok(DispatchOutcome::ReturnedR0(1))
 }
 
 fn memcpy(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -9998,6 +10142,9 @@ pub(crate) fn close_handle(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
         return Ok(result);
     }
     let handle = ctx.arg_u32(0)?;
+    if matches!(ctx.kernel.object_handles.get(handle), Some(HandleObject::ApiObject { .. })) {
+        return crate::ce_api_sets::close_api_handle(ctx, handle);
+    }
     let provider = matches!(
         handle_object(ctx.kernel, handle),
         Some(HandleObject::ApiSet(_))
@@ -14752,7 +14899,7 @@ fn write_retrieved_message(
         ctx.kernel.peek_idle_observed = false;
     }
     write_synthetic_msg_for_hwnd(ctx.cpu, out, hwnd, message, wp, lp)?;
-    let point = if matches!(message, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP) {
+    let point = if matches!(message, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK) {
         let (ox, oy) = coordinates::origin(ctx.kernel, hwnd).unwrap_or((0, 0));
         (
             ox + i32::from(lp as u16 as i16),
@@ -14780,6 +14927,7 @@ const WM_ERASEBKGND: u32 = 0x0014;
 const WM_TIMER: u32 = 0x0113;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
+const WM_LBUTTONDBLCLK: u32 = 0x0203;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_KEYUP: u32 = 0x0101;
@@ -15899,7 +16047,16 @@ fn ioctl_processor_information(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     vfs_api_bool(ctx, Ok(()))
 }
 
+mod ne2000_probe;
+
 fn kernel_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if std::env::var_os("POCKETHLE_NE2000_PROBE").is_some() {
+        match ctx.arg_u32(0)? {
+            ne2000_probe::IOCTL_HAL_DDK_CALL => return ne2000_probe::translate_bus_address(ctx),
+            ne2000_probe::IOCTL_HAL_REQUEST_SYSINTR => return ne2000_probe::request_sysintr(ctx),
+            _ => {}
+        }
+    }
     const IOCTL_PROCESSOR_INFORMATION: u32 = 0x0101_0064;
     if ctx.arg_u32(0)? == IOCTL_PROCESSOR_INFORMATION {
         return ioctl_processor_information(ctx);
@@ -16460,22 +16617,8 @@ fn timer_message_in_scope_if_due(
 /// queue is empty we fall back to fabricated traffic so games never
 /// see an idle window.
 fn next_message(ctx: &mut CallCtx<'_>) -> (u32, u32, u32, u32) {
-    while let Some(ev) = take_pending_input(ctx) {
-        update_key_state(ctx, ev);
-        // The built-in controls get the event first, exactly as the OS
-        // would hand it to the control's own window procedure.
-        if let Some(handled) = controls_take_input(ctx, ev) {
-            match handled {
-                Some(addressed) => return addressed,
-                // Swallowed by a control: loop round for the next event
-                // rather than handing the application a tap it never
-                // would have seen.
-                None => continue,
-            }
-        }
-        if let Some(addressed) = addressed_input(ctx.kernel, ev) {
-            return addressed;
-        }
+    if let Some(input) = next_routed_input(ctx) {
+        return input;
     }
     // Same ordering as `next_message_if_due`: posted driver / guest
     // messages before the synthetic paint pump.
@@ -16522,6 +16665,40 @@ fn native_control_at(kernel: &KernelState, x: i32, y: i32) -> Option<u32> {
 
 fn addressed_input(kernel: &KernelState, event: InputEvent) -> Option<(u32, u32, u32, u32)> {
     addressed_input_for_thread(kernel, event, kernel.current_thread)
+}
+
+fn translate_native_click(
+    kernel: &mut KernelState,
+    event: InputEvent,
+    addressed: Option<(u32, u32, u32, u32)>,
+) -> Option<(u32, u32, u32, u32)> {
+    const GCL_STYLE: i32 = -26;
+    const CS_DBLCLKS: u32 = 0x0008;
+    if !matches!(
+        event,
+        InputEvent::PointerDown { .. } | InputEvent::PointerUp { .. } | InputEvent::PointerMove { .. }
+    ) {
+        return addressed;
+    }
+    if matches!(event, InputEvent::PointerMove { .. }) {
+        kernel.controls.native_left_click(event, None, std::time::Instant::now());
+        return addressed;
+    }
+    let target = addressed
+        .map(|(hwnd, _, _, _)| hwnd)
+        .filter(|hwnd| {
+            kernel.window_classes.get(hwnd).is_some_and(|name| {
+                kernel
+                    .gdi
+                    .class_values
+                    .get(&(name.to_lowercase(), GCL_STYLE))
+                    .is_some_and(|style| style & CS_DBLCLKS != 0)
+            })
+        });
+    if kernel.controls.native_left_click(event, target, std::time::Instant::now()) {
+        return addressed.map(|(hwnd, _, buttons, point)| (hwnd, WM_LBUTTONDBLCLK, buttons, point));
+    }
+    addressed
 }
 
 /// Modal loops retain the normal native-child input ABI, but cannot address
@@ -17054,15 +17231,21 @@ fn next_host_input_message(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u32)
     if input_window_thread(ctx.kernel) != ctx.kernel.current_thread {
         return None;
     }
+    next_routed_input(ctx)
+}
+
+fn next_routed_input(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u32)> {
     while let Some(ev) = take_pending_input(ctx) {
         update_key_state(ctx, ev);
         if let Some(handled) = controls_take_input(ctx, ev) {
+            translate_native_click(ctx.kernel, ev, None);
             match handled {
                 Some(addressed) => return Some(addressed),
                 None => continue,
             }
         }
-        if let Some(addressed) = addressed_input(ctx.kernel, ev) {
+        let addressed = addressed_input(ctx.kernel, ev);
+        if let Some(addressed) = translate_native_click(ctx.kernel, ev, addressed) {
             return Some(addressed);
         }
     }
@@ -17992,6 +18175,11 @@ fn reg_enum_key_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 
 fn get_system_metrics(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let n = ctx.arg_u32(0)?;
+    if matches!(n, 36 | 37) {
+        return Ok(DispatchOutcome::ReturnedR0(
+            pocket_kernel::controls::DOUBLE_CLICK_EXTENT,
+        ));
+    }
     let (w, h) = screen_dims(ctx);
     if ctx.kernel.window_aux.classic.enabled {
         let value = match n {
@@ -22898,6 +23086,7 @@ fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     while let Some(ev) = take_pending_input(ctx) {
         update_key_state(ctx, ev);
         if crate::shell_keyboard::input(ctx, ev) {
+            translate_native_click(ctx.kernel, ev, None);
             continue;
         }
         // Shell command bars lie outside the dialog's client rectangle.
@@ -22910,6 +23099,7 @@ fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
             .is_some_and(|bar| focus_belongs_to_window(ctx.kernel, bar.owner, modal_hwnd));
         if modal_bar {
             if let Some(message) = crate::aygshell::menu_input(ctx, ev) {
+                translate_native_click(ctx.kernel, ev, None);
                 if let Some(message) = message {
                     ctx.kernel.posted_messages.push_back(message);
                 }
@@ -22934,7 +23124,8 @@ fn dialog_box_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         // capture and client-coordinate rules as GetMessage, then dispatch via
         // this modal tree's existing callback path. RichEdit's Symbol grid
         // otherwise paints normally but never receives its mouse/key messages.
-        if let Some(message) = modal_native_input(ctx.kernel, modal_hwnd, ev) {
+        let addressed = modal_native_input(ctx.kernel, modal_hwnd, ev);
+        if let Some(message) = translate_native_click(ctx.kernel, ev, addressed) {
             if ctx.kernel.posted_messages.len() < 256 {
                 ctx.kernel.posted_messages.push_back(message);
             }
@@ -23519,6 +23710,9 @@ fn event_modify(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 /// HLE runs one guest thread at a time, so the caller is parked and
 /// the other side of the ping-pong gets the CPU.
 fn wait_for_single_object(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(pump) = &ctx.kernel.ce_runtime.probe_frames {
+        pump.service_input();
+    }
     if let Some(out) = crate::wininet::service(ctx)? {
         return Ok(out);
     }
@@ -25498,6 +25692,17 @@ fn open_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 fn get_current_process(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(FAKE_CURRENT_PROCESS_HANDLE))
+}
+
+fn ce_get_caller_trust(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    // Both CE6 COREDLL variants implement the legacy query as OEM_CERTIFY_TRUST.
+    // CE4 uses its OEM's certification policy, which is not modeled here.
+    const OEM_CERTIFY_TRUST: u32 = 2;
+    let trust = match ctx.kernel.ce_version {
+        Some((6, _, _)) => OEM_CERTIFY_TRUST,
+        _ => 0,
+    };
+    Ok(DispatchOutcome::ReturnedR0(trust))
 }
 
 /// `HANDLE GetCurrentThread(void)` — see `get_current_process`.
@@ -29853,28 +30058,14 @@ fn find_first_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         }
     }
     let (dir, mask) = split_search_pattern(&pattern);
-    let entries = match ctx.kernel.vfs.list_dir(&dir) {
-        Some(v) => v,
-        None => {
-            log::debug!("FindFirstFileW({pattern:?}) -> missing directory {dir:?}");
-            set_thread_error(ctx, 3);
+    let mut matches = match ctx.kernel.vfs.find_directory_entries(&dir, |name| wildcard_match(&mask, name)) {
+        Ok(entries) => entries,
+        Err(code) => {
+            log::debug!("FindFirstFileW({pattern:?}) -> error {code} in {dir:?}");
+            set_thread_error(ctx, code);
             return Ok(DispatchOutcome::ReturnedR0(INVALID_HANDLE_VALUE));
         }
     };
-    let mut matches = std::collections::VecDeque::new();
-    for (name, _, _) in entries
-        .into_iter()
-        .filter(|(name, _, _)| wildcard_match(&mask, name))
-    {
-        match ctx.kernel.vfs.file_information(&format!("{dir}\\{name}")) {
-            Ok(info) => matches.push_back(pocket_kernel::vfs::FindEntry { name, info }),
-            Err(2 | 3) => continue,
-            Err(code) => {
-                set_thread_error(ctx, code);
-                return Ok(DispatchOutcome::ReturnedR0(INVALID_HANDLE_VALUE));
-            }
-        }
-    }
     let Some(first) = matches.pop_front() else {
         set_thread_error(ctx, 2);
         log::debug!("FindFirstFileW({pattern:?}) -> INVALID_HANDLE_VALUE");
@@ -30007,6 +30198,26 @@ fn find_close_change_notification(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ce6_caller_trust_preserves_legacy_profile_defaults() {
+        use crate::bluetooth::tests::{call, setup};
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        for (profile, trust) in [(None, 0), (Some((4, 2, 0)), 0), (Some((6, 0, 0)), 2)] {
+            kernel.ce_version = profile;
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    "CeGetCallerTrust",
+                    &[],
+                ),
+                DispatchOutcome::ReturnedR0(trust)
+            );
+        }
+    }
+
     #[test]
     fn registry_writes_keep_complete_typed_values_and_reject_invalid_publication() {
         use crate::bluetooth::tests::{call, setup};
@@ -34592,6 +34803,50 @@ mod tests {
     }
 
     #[test]
+    fn driver_load_requires_resident_ram_and_releases_it_on_unload() {
+        let fixtures = tempfile::tempdir().unwrap();
+        let image = fixtures.path().join("driver.dll");
+        std::fs::write(&image, loader_fixture_dll(None)).unwrap();
+        let mut cpu = StubCpu::new();
+        let mut kernel = fresh_kernel();
+        kernel.heap = Heap::new(0x5000_0000, 0x40000);
+        let ram = pocket_kernel::memory_division::MemoryDivision::new(72 * 4096, 8).unwrap();
+        assert!(kernel.heap.attach_ram(Some(ram.clone())));
+        let allocation = kernel.heap.alloc(40 * 4096).unwrap();
+        let initial_usage = ram.snapshot().program_used;
+        let next = kernel.next_module_base;
+        let thunk = dummy_thunk();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+
+        assert_eq!(
+            map_resource_module_mode(&mut ctx, &image, "driver.dll", ModuleLoadMode::Resident)
+                .unwrap(),
+            None
+        );
+        assert_eq!(ctx.kernel.thread_last_errors[&0], 8);
+        assert!(ctx.kernel.modules.is_empty());
+        assert_eq!(ctx.kernel.next_module_base, next);
+        assert_eq!(ram.snapshot().program_used, initial_usage);
+        assert!(ctx.cpu.read_mem(next + 0x3000, 1).is_err());
+
+        ctx.kernel.heap.free(allocation);
+        let base =
+            map_resource_module_mode(&mut ctx, &image, "driver.dll", ModuleLoadMode::Resident)
+                .unwrap()
+                .unwrap();
+        let resident_usage = ram.snapshot().program_used;
+        assert!(resident_usage > 1);
+        ctx.cpu.read_mem(base + 0x3000, 1).unwrap();
+        assert_eq!(ram.snapshot().program_used, resident_usage);
+        unload_module(&mut ctx, base).unwrap();
+        assert_eq!(ram.snapshot().program_used, 0);
+    }
+
+    #[test]
     fn failed_native_import_preserves_cached_dependency_and_slot_allocator() {
         let mut cpu = StubCpu::new();
         let mut kernel = fresh_kernel();
@@ -36360,6 +36615,47 @@ mod tests {
         );
         assert_eq!(ctx.cpu.read_u32_le(0x2004).unwrap(), 0x400);
         assert_eq!(ctx.kernel.pending_input.len(), 1);
+    }
+
+    #[test]
+    fn get_message_sends_double_click_only_to_registered_classes() {
+        for class_style in [0, 0x0008] {
+            let mut cpu = scanf_cpu();
+            let mut kernel = fresh_kernel();
+            let thunk = dummy_thunk();
+            kernel.pending_startup.clear();
+            kernel.pending_create = None;
+            kernel.window_classes.insert(FAKE_HWND, "ClickTarget".into());
+            kernel
+                .gdi
+                .class_values
+                .insert(("clicktarget".into(), -26), class_style);
+            let down = InputEvent::PointerDown { x: 17, y: 31 };
+            let up = InputEvent::PointerUp { x: 17, y: 31 };
+            kernel.pending_input.extend([down, up, down, up]);
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &thunk,
+            };
+            let second_down = if class_style == 0 { WM_LBUTTONDOWN } else { WM_LBUTTONDBLCLK };
+            for (message, buttons) in [
+                (WM_LBUTTONDOWN, MK_LBUTTON),
+                (WM_LBUTTONUP, 0),
+                (second_down, MK_LBUTTON),
+                (WM_LBUTTONUP, 0),
+            ] {
+                ctx.cpu.write_reg(ArmReg::R0, 0x2000).unwrap();
+                assert_eq!(
+                    get_message_w(&mut ctx).unwrap(),
+                    DispatchOutcome::ReturnedR0(1)
+                );
+                assert_eq!(ctx.cpu.read_u32_le(0x2000).unwrap(), FAKE_HWND);
+                assert_eq!(ctx.cpu.read_u32_le(0x2004).unwrap(), message);
+                assert_eq!(ctx.cpu.read_u32_le(0x2008).unwrap(), buttons);
+                assert_eq!(ctx.cpu.read_u32_le(0x200c).unwrap(), (31 << 16) | 17);
+            }
+        }
     }
 
     #[test]
@@ -42885,6 +43181,11 @@ mod tests {
         assert_eq!(wake_due_worker(&mut ctx).unwrap(), None);
         assert_eq!(ctx.kernel.critical_sections[&key], (0, 1));
         leave_critical_section(&mut ctx).unwrap();
+        assert_eq!(ctx.kernel.critical_sections[&key], (1, 0));
+        assert_eq!(
+            try_enter_critical_section(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(0)
+        );
         ctx.kernel.threads[0].sleep_until_ms = 0;
         ctx.kernel.worker_preempt_after_ms = 0;
         assert_eq!(

@@ -69,7 +69,8 @@ Registry hives seed a new device once; later launches retain its changes and
 deletions. Library backup/restore includes these environments.
 
 **Add/Replace Data** writes into the overlay. Choose **Application Folder**,
-**My Documents** or **Device Root**. ZIP extraction preserves directories. A new
+**My Documents** or **Device Root**, then select the root or browse its
+subfolders. ZIP extraction preserves directories. A new
 application executable can become the launch target through the existing chooser;
 My Documents imports only copy data. This does not run CAB setup programs or
 arbitrary desktop installers inside the CE image.
@@ -122,6 +123,14 @@ emulated network adapter, modem or general TCP/UDP stack. The legacy Winsock
 host database supplies local names; it does not provide external DNS or IPv4
 sockets. Linux has no built-in WinINet or Bluetooth host provider.
 
+The supplied CE4 and CE6 images contain native NDIS. CE6 also contains an
+NE2000 miniport. With an ISA instance configured in a private test profile,
+the miniport reaches the CEDDK bus-address translation request for its I/O
+ports. This path requires an emulated adapter and interrupt routing before
+the native TCP/IP stack can exchange packets with the host. The supplied
+CE4 image has no NE2000 miniport, and the CE6 miniport imports
+`NdisQueryPacket`, which that CE4 image's NDIS does not export.
+
 Bluetooth Classic/RFCOMM uses the same Windows and Android providers as the other
 device profiles, subject to the host hardware permission setting. This does not
 guarantee every original CE applet or radio feature. Native property sheets and
@@ -138,16 +147,19 @@ classes are registered privately when their original DLL is present.
 
 Internet Explorer and Help use the native MSHTML document engine. The device
 defaults fill missing local document associations and browser registry keys
-when the image supplies the corresponding DLLs. Local pages with links and
-JScript output have been exercised in the supplied CE6 image. On
-`file:///Windows/about.htm`, the supplied logo, background and JScript text
-render when the pointer enters or moves within the document. The initial paint
-with no input remains unresolved. HTTP still requires a supported provider and
-configured browser associations.
+when the image supplies the corresponding DLLs. The shell document site
+queues a USER repaint when MSHTML finishes parsing, including when the first
+window paint arrived before the document was ready. In the supplied CE6 image,
+Internet Explorer renders the logo, background and JScript output of
+`file:///Windows/about.htm` without any input. HTTP still requires a supported
+provider and configured browser associations.
 
 Native Explorer folder navigation
 has been exercised with the supplied CE6 image, including My Device and
 My Documents. Its initial view can take several seconds to populate.
+Programs menu shortcuts use the icon of their target when it can be resolved
+through the guest filesystem. Missing targets and invalid links use the
+standard file icon.
 Opening Explorer or an application window does not establish
 compatibility with every feature of that image. The HLE control panel supplies
 the applets listed in [console and control panel](WINCE-METADATA-AND-STORES.md#console-and-control-panel); its System page uses

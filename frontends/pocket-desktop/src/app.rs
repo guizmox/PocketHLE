@@ -8,7 +8,7 @@ mod add_data_ui;
 mod import_setup_ui;
 #[path = "stylus_controls_ui.rs"]
 mod stylus_controls_ui;
-use add_data_prompt::DataPrompt;
+use add_data_prompt::{DataPrompt, FolderRequest};
 #[path = "title_scroll.rs"]
 mod title_scroll;
 use pocket_library::stylus_grid::{ControlsMode, GridRouter, HostInput};
@@ -834,8 +834,9 @@ impl HeldButtons {
 }
 
 #[derive(Debug)]
-pub enum UiEvent {
+enum UiEvent {
     DataPrepared(Result<pocket_library::add_data::PreparedData, String>),
+    DataFolders(FolderRequest, Result<Vec<String>, String>),
     DataFinished(Result<(String, Option<String>), String>),
     BackupFinished(Result<String, String>),
     CabCleanupFinished(Result<String, String>),
@@ -1207,6 +1208,19 @@ impl PocketLauncher {
         }
         while let Ok(ev) = self.events_rx.try_recv() {
             match ev {
+                UiEvent::DataFolders(request, result) => {
+                    self.library_busy = false;
+                    if self.data_game.take().as_deref() != Some(request.id.as_str()) {
+                        continue;
+                    }
+                    self.add_data = Some(match result {
+                        Ok(folders) => DataPrompt::Folder(request, folders),
+                        Err(message) => DataPrompt::Notice {
+                            title: "Cannot open destination folder",
+                            message,
+                        },
+                    });
+                }
                 UiEvent::DataPrepared(result) => {
                     self.controller_ui.stop_repeat();
                     self.deck_library_actions.clear();
@@ -6462,8 +6476,12 @@ impl PocketLauncher {
             }
             Outcome::Selected(Purpose::AddData, path) => {
                 if let Some(id) = self.data_game.take() {
+                    let game = self.library.get(&id);
                     self.add_data = Some(DataPrompt::Destination {
-                        windows_ce: self.library.get(&id).is_some_and(GameEntry::is_windows_ce),
+                        windows_ce: game.is_some_and(GameEntry::is_windows_ce),
+                        gizmondo: game.is_some_and(|game| {
+                            pocket_library::is_gizmondo_game(game, self.library.root())
+                        }),
                         id,
                         path,
                     });

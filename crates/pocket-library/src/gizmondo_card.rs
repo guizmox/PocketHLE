@@ -36,6 +36,16 @@ impl GameEntry {
     /// hide a modified file behind a broader writable overlay. Original card
     /// files remain unchanged; both SD-card spellings share persistent data.
     pub fn gizmondo_card_save_mounts(&self, library_root: &Path) -> Vec<(String, PathBuf)> {
+        self.gizmondo_card_layers(library_root)
+            .into_iter()
+            .map(|(prefix, _, upper)| (prefix, upper))
+            .collect()
+    }
+
+    pub(crate) fn gizmondo_card_layers(
+        &self,
+        library_root: &Path,
+    ) -> Vec<(String, PathBuf, PathBuf)> {
         if !crate::is_gizmondo_game(self, library_root) {
             return Vec::new();
         }
@@ -73,7 +83,7 @@ impl GameEntry {
                     .and_then(|base| lower.strip_prefix(base).ok())
                     .map(|rel| saves.join(rel))
                     .unwrap_or_else(|| overlay.join(lower.strip_prefix(&card).unwrap_or(&suffix)));
-                Some((prefix, upper))
+                Some((prefix, lower, upper))
             })
             .collect()
     }

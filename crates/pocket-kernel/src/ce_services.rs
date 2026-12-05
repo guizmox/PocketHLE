@@ -27,9 +27,16 @@ pub struct ApiSet {
     pub owner: u32,
     pub name: [u8; 4],
     pub methods: Vec<u32>,
+    pub direct_methods: Option<Vec<u32>>,
+    pub error_handler: Option<u32>,
     pub signatures: Vec<u64>,
     pub signature_bits: u8,
     pub id: Option<u32>,
+}
+
+pub(crate) fn valid_api_set_id(id: u32) -> bool {
+    let index = id & !0x8000_0000;
+    (1..128).contains(&index)
 }
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -77,6 +84,16 @@ fn command(event: u32) -> Option<&'static str> {
 fn key(s: &str) -> String {
     s.replace('/', "\\").to_lowercase()
 }
+
+pub(crate) fn valid_api_set_name(name: &[u8; 4]) -> bool {
+    // Three-character system names such as AFD use a trailing NUL.
+    name[0] != 0
+        && name
+            .iter()
+            .skip_while(|&&byte| byte != 0)
+            .all(|&byte| byte == 0)
+}
+
 impl Snapshot {
     pub fn validate(&self) -> Result<(), String> {
         let invalid = || "invalid CE service checkpoint".to_string();
@@ -93,18 +110,23 @@ impl Snapshot {
         for (&h, s) in &self.sets {
             if h == 0
                 || s.owner == 0
-                || s.name.contains(&0)
+                || !valid_api_set_name(&s.name)
                 || s.methods.is_empty()
                 || s.methods.len() > 256
                 || s.methods.len() != s.signatures.len()
                 || s.signature_bits != self.api_set_abi.signature_bits()
                 || (s.signature_bits == 32 && s.signatures.iter().any(|s| *s > u32::MAX as u64))
                 || s.methods.iter().any(|m| *m != 0 && *m < 0x1000)
+                || s.error_handler.is_some_and(|entry| entry < 0x1000)
+                || s.direct_methods.as_ref().is_some_and(|methods| {
+                    methods.len() != s.methods.len()
+                        || methods.iter().any(|m| *m != 0 && *m < 0x1000)
+                })
             {
                 return Err(invalid());
             }
             if let Some(id) = s.id {
-                if !(1..128).contains(&id) || !ids.insert(id) || !names.insert(s.name) {
+                if !valid_api_set_id(id) || !ids.insert(id) || !names.insert(s.name) {
                     return Err(invalid());
                 }
             }

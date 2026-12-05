@@ -54,6 +54,10 @@ const NAVIGATION_BYTES: u32 = NAVIGATION_LOCATION + 65536;
 const COMMAND: [u8; 16] = [
     0xcb, 0xbc, 0x22, 0xb7, 0x68, 0x4e, 0x1b, 0x10, 0xa2, 0xbc, 0, 0xaa, 0, 0x40, 0x47, 0x70,
 ];
+const CGID_MSHTML: [u8; 16] = [
+    0x00, 0xa9, 0x4b, 0xde, 0xca, 0x59, 0xcf, 0x11, 0x95, 0x92, 0x44, 0x45, 0x53, 0x54, 0, 0,
+];
+const IDM_PARSECOMPLETE: u32 = 2315;
 const POINTER: u32 = 0x80004003;
 const INVALID: u32 = 0x80070057;
 const UNEXPECTED: u32 = 0x8000ffff;
@@ -62,7 +66,10 @@ const NOT_IMPLEMENTED: u32 = 0x80004001;
 const MEMORY: u32 = 0x8007000e;
 const MAGIC: u32 = 0x444f4301;
 const BYTES: u32 = 1024;
-const HEADS: [u32; 10] = [128, 140, 152, 164, 176, 188, 200, 212, 224, 236];
+const HEADS: [u32; 11] = [128, 140, 152, 164, 176, 188, 200, 212, 224, 236, 248];
+const COMMAND_KIND: usize = 10;
+const COMMAND_TABLE: u32 = 864;
+const HOST_UI_KIND: usize = 7;
 const TABLES: [u32; 10] = [320, 384, 416, 496, 528, 576, 648, 720, 800, 824];
 const COUNTS: [usize; 10] = [13, 5, 16, 4, 9, 15, 15, 18, 4, 8];
 const NAMES: [&str; 10] = [
@@ -100,6 +107,7 @@ fn iface(iid: &[u8], host: bool) -> Option<usize> {
             (HOST_UI, 7),
             (PROVIDER, 8),
             (HLINK, 9),
+            (COMMAND, COMMAND_KIND),
         ]
         .into_iter()
         .find_map(|(id, k)| (iid == id).then_some(k))
@@ -165,7 +173,7 @@ pub(crate) fn create(
                     .collect::<Result<Vec<_>, _>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
-        for k in 0..HEADS.len() {
+        for k in 0..TABLES.len() {
             put(ctx, root + HEADS[k], root + TABLES[k])?;
             put(ctx, root + HEADS[k] + 4, root)?;
             put(ctx, root + HEADS[k] + 8, k as u32)?;
@@ -290,6 +298,17 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         let Some(k) = iface(&guid, kind >= 4) else {
             return ret(NO_INTERFACE);
         };
+        if k == COMMAND_KIND {
+            // Reuse the slot thunks already installed in saved processes.
+            // Initialize the interface when first requested by a document.
+            put(ctx, r + HEADS[k], r + COMMAND_TABLE)?;
+            put(ctx, r + HEADS[k] + 4, r)?;
+            put(ctx, r + HEADS[k] + 8, k as u32)?;
+            for slot in 0..5 {
+                let target = word(ctx, r + TABLES[HOST_UI_KIND] + slot * 4)?;
+                put(ctx, r + COMMAND_TABLE + slot * 4, target)?;
+            }
+        }
         if add(ctx, r)?.is_none() {
             return ret(UNEXPECTED);
         }
@@ -313,6 +332,8 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
     log::debug!("Shell document interface={kind} slot={slot}");
     match (kind, slot) {
+        (COMMAND_KIND, 3) => query_forward(ctx, r, 32, &COMMAND, 3, 4),
+        (COMMAND_KIND, 4) => exec_host_command(ctx, r),
         (8, 3) => query_forward(ctx, r, 24, &PROVIDER, slot as u32, 3),
         (9, 5) => navigate(ctx, r),
         (9, 3..=7) => query_forward(
@@ -794,6 +815,25 @@ pub(crate) fn url_pidl(text: &str) -> Option<Vec<u8>> {
     Some(pidl)
 }
 
+fn exec_host_command(ctx: &mut CallCtx<'_>, r: u32) -> Result<DispatchOutcome, KernelError> {
+    let group = ctx.arg_u32(1)?;
+    if ctx.arg_u32(2)? == IDM_PARSECOMPLETE && group != 0 {
+        if !com::access(ctx, group, 16, Prot::READ)? {
+            return ret(POINTER);
+        }
+        if ctx.cpu.read_mem(group, 16)? == CGID_MSHTML {
+            // The first paint can precede asynchronous parsing. Invalidate the
+            // hosted view at parse completion and let USER deliver WM_PAINT.
+            if word(ctx, r + 112)? == 0 {
+                let hwnd = word(ctx, r + 36)?;
+                crate::coredll::queue_window_paint(ctx.kernel, hwnd);
+            }
+            return ret(0);
+        }
+    }
+    query_forward(ctx, r, 32, &COMMAND, 4, 5)
+}
+
 fn query_forward(
     ctx: &mut CallCtx<'_>,
     r: u32,
@@ -1048,7 +1088,7 @@ fn finish(ctx: &mut CallCtx<'_>, f: Frame, code: u32) -> Result<DispatchOutcome,
     // Their leases stay in the shared frame until successful publication.
     if f.get(ctx, 14)? != 0 && code & 0x80000000 != 0 {
         let r = f.get(ctx, 0)?;
-        for offset in [16, 20, 24, 28, 32] {
+        for offset in [16, 20, 24, 28, 32, 36] {
             put(ctx, r + offset, 0)?;
         }
     }
@@ -1484,6 +1524,9 @@ fn resume(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             call(ctx, &f, 13, p, 3, &[t + 32])
         }
         13 => {
+            let hwnd = word(ctx, t + 32)?;
+            // Loading may call the client site before returning.
+            put(ctx, r + 36, hwnd)?;
             // Module pins use the same process-owned native COM server table.
             if let Some(&base) = ctx.kernel.com.native.servers.get("urlmon.dll") {
                 put(ctx, t + 36, base)?;

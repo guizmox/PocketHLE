@@ -216,26 +216,32 @@ impl Vfs {
         self.shared.0.lock().unwrap().bluetooth = service;
     }
     fn exact_path(&self, path: &str, write: bool) -> Result<(PathBuf, &Mount), u32> {
-        let normal = self.normalise_guest_path(path);
-        let mounts = self.matching_mounts(&normal);
-        let first = *mounts.first().ok_or(3u32)?;
+        self.exact_path_with(path, write, &mut host_child)
+    }
+
+    fn exact_path_with(
+        &self,
+        path: &str,
+        write: bool,
+        child: &mut impl FnMut(&Path, &std::ffi::OsStr) -> PathBuf,
+    ) -> Result<(PathBuf, &Mount), u32> {
         let spelling = self.spelled_guest_path(path);
+        let mounts = self.matching_mounts(&spelling.to_ascii_lowercase());
+        let first = *mounts.first().ok_or(3u32)?;
         // A more specific read-only mount cannot be bypassed through a broader writable root.
-        let mount = if write {
-            mounts
+        let (host, mount) = if write {
+            let mount = mounts
                 .into_iter()
                 .find(|m| m.prefix == first.prefix && !m.read_only)
-                .ok_or(5u32)?
+                .ok_or(5u32)?;
+            let host = self.host_path_for_mount_with(mount, &spelling, child).ok_or(5u32)?;
+            (host, mount)
         } else {
-            // Private backing inside a save overlay must not hide installed
-            // assets at the same guest path, or expose the private host files.
-            mounts
-                .into_iter()
-                .find(|mount| self.host_path_for_mount(mount, &spelling).is_some())
-                .ok_or(5u32)?
+            // Private backing must not hide installed assets or expose private files.
+            mounts.into_iter().find_map(|mount| {
+                self.host_path_for_mount_with(mount, &spelling, child).map(|host| (host, mount))
+            }).ok_or(5u32)?
         };
-        // Case folding is a lookup key, never the spelling of a newly created file.
-        let host = self.host_path_for_mount(mount, &spelling).ok_or(5u32)?;
         let root = mount.host_dir.canonicalize().map_err(|e| io_error(&e))?;
         let ancestor = host
             .ancestors()
@@ -1027,10 +1033,42 @@ impl Vfs {
         Ok((total, total.saturating_sub(occupied)))
     }
     pub fn file_information(&self, path: &str) -> Result<FileInfo, u32> {
-        let attributes = self.attributes(path)?;
+        self.file_information_with(path, &mut host_child)
+    }
+
+    /// Resolve a directory's matching entries with a case lookup index scoped
+    /// to this enumeration. Namespace validation and metadata stay live.
+    pub fn find_directory_entries(
+        &self,
+        dir: &str,
+        mut matches: impl FnMut(&str) -> bool,
+    ) -> Result<VecDeque<FindEntry>, u32> {
+        let entries = self.list_dir(dir).ok_or(3u32)?;
+        let mut names = HashMap::<PathBuf, HostDirectoryNames>::new();
+        let mut child = |parent: &Path, name: &std::ffi::OsStr| {
+            let index = names.entry(parent.to_path_buf())
+                .or_insert_with(|| HostDirectoryNames::read(parent));
+            parent.join(index.lookup(name))
+        };
+        let mut found = VecDeque::new();
+        for (name, _, _) in entries.into_iter().filter(|(name, _, _)| matches(name)) {
+            match self.file_information_with(&format!("{dir}\\{name}"), &mut child) {
+                Ok(info) => found.push_back(FindEntry { name, info }),
+                Err(2 | 3) => continue,
+                Err(code) => return Err(code),
+            }
+        }
+        Ok(found)
+    }
+
+    fn file_information_with(
+        &self,
+        path: &str,
+        child: &mut impl FnMut(&Path, &std::ffi::OsStr) -> PathBuf,
+    ) -> Result<FileInfo, u32> {
         if self.is_ram_path(path) {
             return Ok(FileInfo {
-                attributes,
+                attributes: self.attributes(path)?,
                 times: self
                     .ram
                     .as_ref()
@@ -1050,29 +1088,17 @@ impl Vfs {
                 size: self.ram_file_size(path).unwrap_or(0),
             });
         }
-        let (exact, _) = self.exact_path(path, false)?;
-        let host = self.resolve(path).unwrap_or(exact);
-        let metadata = host.metadata().map_err(|e| io_error(&e))?;
-        let mut times = timestamps::metadata_times(&metadata);
-        let key = host
-            .canonicalize()
-            .map_err(|e| io_error(&e))?
-            .to_string_lossy()
-            .to_ascii_lowercase();
-        if let Some(time) = self
-            .shared
-            .0
-            .lock()
-            .map_err(|_| 29u32)?
-            .creation_times
-            .get(&key)
-        {
+        let (meta, key, read_only) = self.host_file_metadata(path, child)?;
+        let shared = self.shared.0.lock().map_err(|_| 29u32)?;
+        let attributes = self.host_attributes(path, &meta, &key, read_only, &shared);
+        let mut times = timestamps::metadata_times(&meta);
+        if let Some(time) = shared.creation_times.get(&key) {
             times[0] = *time;
         }
         Ok(FileInfo {
             attributes,
             times,
-            size: if metadata.is_dir() { 0 } else { metadata.len() },
+            size: if meta.is_dir() { 0 } else { meta.len() },
         })
     }
 
@@ -1092,44 +1118,51 @@ impl Vfs {
             }
             return self.list_dir(path).is_some().then_some(0x10).ok_or(2);
         }
-        let (exact, m) = self.exact_path(path, false)?;
-        let p = self.resolve(path).unwrap_or(exact);
-        let meta = p.metadata().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound && !p.parent().is_some_and(Path::is_dir) {
+        let (meta, key, read_only) = self.host_file_metadata(path, &mut host_child)?;
+        let shared = self.shared.0.lock().map_err(|_| 29u32)?;
+        Ok(self.host_attributes(path, &meta, &key, read_only, &shared))
+    }
+
+    fn host_file_metadata(
+        &self,
+        path: &str,
+        child: &mut impl FnMut(&Path, &std::ffi::OsStr) -> PathBuf,
+    ) -> Result<(std::fs::Metadata, String, bool), u32> {
+        let (exact, mount) = self.exact_path_with(path, false, child)?;
+        let host = self.resolve_original_with(path, child).map(|p| self.resolve_language(p)).unwrap_or(exact);
+        let meta = host.metadata().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound && !host.parent().is_some_and(Path::is_dir) {
                 3
             } else {
                 io_error(&e)
             }
         })?;
-        let key = p
-            .canonicalize()
+        let key = host.canonicalize()
             .map_err(|e| io_error(&e))?
             .to_string_lossy()
             .to_ascii_lowercase();
-        let flags = self
-            .shared
-            .0
-            .lock()
-            .unwrap()
-            .attributes
-            .get(&key)
-            .copied()
-            .unwrap_or(if meta.is_dir() { 0x10 } else { 0x80 });
-        // WinCE marks the root directory of a removable card TEMPORARY.
-        // Files and subdirectories on that volume retain their own attributes.
-        let card_root = self.mounts.iter().any(|mount| {
+        Ok((meta, key, mount.read_only))
+    }
+
+    fn host_attributes(
+        &self,
+        path: &str,
+        meta: &std::fs::Metadata,
+        key: &str,
+        read_only: bool,
+        shared: &Shared,
+    ) -> u32 {
+        let flags = shared.attributes.get(key).copied().unwrap_or(if meta.is_dir() { 0x10 } else { 0x80 });
+        // Only the root of a removable card has the TEMPORARY attribute.
+        let card_root = meta.is_dir() && self.mounts.iter().any(|mount| {
             mount.storage_card
                 && mount.prefix.trim_end_matches('/')
                     == self.normalise_guest_path(path).trim_end_matches('/')
         });
-        Ok(flags
-            | if card_root && meta.is_dir() { 0x100 } else { 0 }
-            | if m.read_only || meta.permissions().readonly() {
-                1
-            } else {
-                0
-            }
-            | if meta.is_dir() { 0x10 } else { 0 })
+        flags
+            | if card_root { 0x100 } else { 0 }
+            | if read_only || meta.permissions().readonly() { 1 } else { 0 }
+            | if meta.is_dir() { 0x10 } else { 0 }
     }
     pub fn set_attributes(&self, path: &str, flags: u32) -> Result<(), u32> {
         if flags & !(0x27 | 0x80) != 0 {
@@ -1319,6 +1352,43 @@ impl Vfs {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn directory_metadata_matches_individual_queries_across_mounts_and_renames() {
+        let installed = tempfile::tempdir().unwrap();
+        let saved = tempfile::tempdir().unwrap();
+        let removable = tempfile::tempdir().unwrap();
+        for (root, name, bytes) in [
+            (installed.path(), "Hidden.txt", &b"hidden"[..]),
+            (installed.path(), "Case.TXT", &b"base"[..]),
+            (saved.path(), "case.txt", &b"override"[..]),
+            (saved.path(), "Only.TXT", &b"save"[..]),
+        ] {
+            std::fs::write(root.join(name), bytes).unwrap();
+        }
+        let mut vfs = Vfs::new();
+        vfs.mount_read_only_filesystem("/", installed.path());
+        vfs.mount_save_dir("/", saved.path());
+        vfs.mount_read_only_filesystem("/SD Card/", removable.path());
+        vfs.delete("/hidden.txt").unwrap();
+        vfs.set_attributes("/only.txt", 0x22).unwrap();
+
+        let entries = vfs.find_directory_entries("/", |_| true).unwrap();
+        assert_eq!(
+            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            ["Case.TXT", "Only.TXT", "SD Card"]
+        );
+        for entry in &entries {
+            assert_eq!(entry.info, vfs.file_information(&format!("/{}", entry.name)).unwrap());
+        }
+        assert_eq!(entries[0].info.size, 8);
+        assert_eq!(entries[1].info.attributes, 0x22);
+        assert_ne!(entries[2].info.attributes & 0x100, 0);
+        vfs.rename("/only.txt", "/next.txt").unwrap();
+        let renamed = vfs.find_directory_entries("/", |name| name.starts_with("next")).unwrap();
+        assert_eq!(renamed.len(), 1);
+        assert_eq!(renamed[0].info, vfs.file_information("/next.txt").unwrap());
+    }
+
     #[test]
     fn save_overlay_can_delete_and_replace_an_installed_file() {
         let installed = tempfile::tempdir().unwrap();

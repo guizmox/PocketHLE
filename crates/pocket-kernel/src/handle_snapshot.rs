@@ -226,6 +226,7 @@ impl HandleSnapshot {
                 || matches!(
                     object,
                     HandleObject::ApiSet(_)
+                        | HandleObject::ApiObject { .. }
                         | HandleObject::Thread(_)
                         | HandleObject::CurrentProcess
                         | HandleObject::Event(_)

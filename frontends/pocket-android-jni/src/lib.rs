@@ -438,6 +438,44 @@ fn take_prepared_data(
     Ok(pending.remove(&token).unwrap().1)
 }
 
+fn data_destination(value: jint) -> anyhow::Result<pocket_library::add_data::Destination> {
+    use pocket_library::add_data::Destination;
+    Ok(match value {
+        0 => Destination::ApplicationFolder,
+        1 => Destination::MyDocuments,
+        2 => Destination::DeviceRoot,
+        3 => Destination::SdCard,
+        _ => anyhow::bail!("Invalid data destination"),
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_listGameDataFolders<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    library_root: JString<'local>,
+    id: JString<'local>,
+    destination: jint,
+    folder: JString<'local>,
+) -> jstring {
+    let result = (|| -> anyhow::Result<String> {
+        let root = jstring_to_path(&mut env, library_root).context("Missing library root")?;
+        let id = jstring_to_string(&mut env, id).context("Missing game id")?;
+        let folder = jstring_to_string(&mut env, folder).context("Missing destination folder")?;
+        let folders = pocket_library::add_data::list_folders(
+            &Library::open(&root)?,
+            &id,
+            data_destination(destination)?,
+            &folder,
+        )?;
+        Ok(serde_json::json!({"ok": true, "folders": folders}).to_string())
+    })();
+    new_jstring(
+        &env,
+        result.unwrap_or_else(|e| error_json(&format!("{e:#}"))),
+    )
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_pockethle_app_NativeBridge_prepareGameData<'local>(
     mut env: JNIEnv<'local>,
@@ -448,30 +486,26 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_prepareGameData<'loca
     name: JString<'local>,
     extract: jni::sys::jboolean,
     destination: jint,
+    folder: JString<'local>,
 ) -> jstring {
     let result = (|| -> anyhow::Result<String> {
         let root = jstring_to_path(&mut env, library_root).context("Missing library root")?;
         let id = jstring_to_string(&mut env, id).context("Missing game id")?;
         let source = jstring_to_path(&mut env, source).context("Missing source")?;
         let name = jstring_to_string(&mut env, name).context("Missing filename")?;
+        let folder = jstring_to_string(&mut env, folder).context("Missing destination folder")?;
         let sessions = LIBRARY_SESSIONS
             .lock()
             .map_err(|_| anyhow::anyhow!("Library lock unavailable"))?;
         anyhow::ensure!(*sessions == 0, "Stop the running game before adding data");
-        use pocket_library::add_data::{self, Destination};
-        let destination = match destination {
-            0 => Destination::ApplicationFolder,
-            1 => Destination::MyDocuments,
-            2 => Destination::DeviceRoot,
-            _ => anyhow::bail!("Invalid data destination"),
-        };
-        let pending = add_data::prepare_at(
+        let pending = pocket_library::add_data::prepare_in(
             &Library::open(&root)?,
             &id,
             &source,
             &name,
             extract != 0,
-            destination,
+            data_destination(destination)?,
+            &folder,
         )?;
         let token = NEXT_IMPORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let json = serde_json::json!({"ok": true, "token": token.to_string(), "conflicts": pending.conflicts(), "executables": pending.executables()}).to_string();

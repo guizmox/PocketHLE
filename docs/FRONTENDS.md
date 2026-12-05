@@ -73,15 +73,20 @@ navigation independently of gameplay bindings.
 
 ## Adding data to an installed game
 
-Choose **Add/Replace Data** from a PocketPC or Gizmondo game's menu:
+Open **Add/Replace Data** from a PocketPC, Gizmondo or Windows CE entry's menu.
 
-1. Select a file and its destination: **Application Folder** (`extracted/`) or
-   **My Documents** (normally `saves/my-documents/` inside that game's directory).
-2. For a ZIP, choose **Extract contents** or **Copy ZIP unchanged**. Extraction
+1. Select a file and choose **Application Folder** or **My Documents**.
+   Gizmondo also offers **SD Card**, and Windows CE offers **Device Root**.
+2. Browse the available subfolders and choose **Use this folder**. The
+   destination root can also be selected.
+3. For a ZIP, choose **Extract contents** or **Copy ZIP unchanged**. Extraction
    preserves folders: `test/racer.gba` becomes `my-documents/test/racer.gba`.
-3. Confirm any listed replacements. Cancel abandons the whole addition.
-4. In Application Folder, an added EXE can replace the launch selection.
-   My Documents has no executable-selection step.
+4. Confirm any listed replacements. Cancel abandons the whole addition.
+5. In Application Folder or Device Root, an added EXE can replace the launch
+   selection. My Documents and SD Card only add data.
+
+Gizmondo SD Card additions use the game's writable card backing, which is
+shared by the guest's `\SD Card` and `\Storage Card` aliases.
 
 The final notice shows the destination. Existing directories are merged and
 unrelated files remain. Unsafe archive paths and special files are rejected.

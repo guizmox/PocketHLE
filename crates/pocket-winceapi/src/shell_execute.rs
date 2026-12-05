@@ -56,9 +56,36 @@ fn existing_path(kernel: &KernelState, file: &str) -> Result<Option<String>, u32
     Ok(None)
 }
 
-fn read_shortcut(kernel: &mut KernelState, file: &str) -> Result<String, u32> {
+fn shortcut_parts(kernel: &mut KernelState, file: &str) -> Result<(String, String), u32> {
     let bytes = kernel.vfs.read_file_bytes(file, 32768)?;
-    crate::ce_shortcut::decode_command(&bytes)
+    command_parts(&crate::ce_shortcut::decode_command(&bytes)?)
+}
+
+pub(crate) fn is_shortcut(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("lnk"))
+}
+
+/// Resolve the object named by a shortcut without invoking its open verb.
+pub(crate) fn shortcut_icon_target(kernel: &mut KernelState, file: &str) -> Option<String> {
+    let mut path = file.to_owned();
+    let mut visited = std::collections::HashSet::new();
+    for _ in 0..16 {
+        if !visited.insert(path.replace('/', "\\").to_ascii_lowercase()) {
+            return None;
+        }
+        let (target, _) = shortcut_parts(kernel, &path).ok()?;
+        if namespace_path(&target) {
+            return Some(target);
+        }
+        path = existing_path(kernel, &target).ok()??;
+        if !is_shortcut(&path)
+            || kernel.vfs.attributes(&path).is_ok_and(|flags| flags & 0x10 != 0)
+        {
+            return Some(path);
+        }
+    }
+    None
 }
 
 fn association_command(
@@ -141,9 +168,8 @@ fn resolve_launch(
         if !visited.insert(file.replace('/', "\\").to_ascii_lowercase()) {
             return Err(13);
         }
-        if file.to_ascii_lowercase().ends_with(".lnk") {
-            let command = read_shortcut(kernel, &file)?;
-            let (target, mut embedded) = command_parts(&command)?;
+        if is_shortcut(&file) {
+            let (target, mut embedded) = shortcut_parts(kernel, &file)?;
             if !parameters.is_empty() {
                 if !embedded.is_empty() {
                     embedded.push(' ');
@@ -211,7 +237,9 @@ fn resolve_launch(
     Err(13)
 }
 
-fn native_folder_method(ctx: &mut CallCtx<'_>) -> Result<Option<u32>, KernelError> {
+const SHEL_CREATE_EXPLORER_INSTANCE: usize = 9;
+
+fn native_folder_method(ctx: &mut CallCtx<'_>) -> Result<Option<(u32, u32)>, KernelError> {
     let Some(id) = ctx
         .kernel
         .object_handles
@@ -228,24 +256,32 @@ fn native_folder_method(ctx: &mut CallCtx<'_>) -> Result<Option<u32>, KernelErro
     else {
         return Ok(None);
     };
-    if provider.owner != ctx.kernel.object_handles.process_id()
-        || provider.signatures.get(9) != Some(&0x52)
-    {
+    if provider.owner != ctx.kernel.object_handles.process_id() {
         return Ok(None);
     }
-    let Some(&method) = provider.methods.get(9) else {
+    let flags = match (
+        provider.signature_bits,
+        provider.signatures.get(SHEL_CREATE_EXPLORER_INSTANCE),
+    ) {
+        // The legacy shell service takes only the path.
+        (32, Some(&0x01)) => 0,
+        (64, Some(&0x52)) => 4,
+        _ => return Ok(None),
+    };
+    let Some(&method) = provider.methods.get(SHEL_CREATE_EXPLORER_INSTANCE) else {
         return Ok(None);
     };
     if method == 0 || !crate::guest_memory::access(ctx, method & !1, 2, Prot::EXEC)? {
         return Ok(None);
     }
-    Ok(Some(method))
+    Ok(Some((method, flags)))
 }
 fn open_native_folder(
     ctx: &mut CallCtx<'_>,
     ptr: u32,
     path: &str,
     method: u32,
+    flags: u32,
 ) -> Result<DispatchOutcome, KernelError> {
     use crate::guest_callbacks::{self, Frame, WINCE};
     let suffix = format!(":{:08x}", ctx.thunk.thunk_va);
@@ -283,7 +319,7 @@ fn open_native_folder(
         frame.finish(ctx, 0)?;
         return Err(error.into());
     }
-    frame.call(ctx, 1, method, [buffer, 4, 0, 0])
+    frame.call(ctx, 1, method, [buffer, flags, 0, 0])
 }
 fn finish_native_folder(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
     use crate::guest_callbacks::{self, Frame, WINCE};
@@ -458,8 +494,8 @@ pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
             .attributes(&file)
             .is_ok_and(|a| a & 0x10 != 0)
     {
-        if let Some(method) = native_folder_method(ctx)? {
-            return open_native_folder(ctx, ptr, &file, method);
+        if let Some((method, flags)) = native_folder_method(ctx)? {
+            return open_native_folder(ctx, ptr, &file, method, flags);
         }
         if namespace_path(&file) {
             return failed(ctx, ptr, ERROR_NOT_SUPPORTED);
@@ -496,6 +532,44 @@ pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
 mod tests {
     use super::*;
     use pocket_cpu::{stub::StubCpu, Cpu};
+
+    #[test]
+    fn native_folder_uses_the_registered_shell_signature_and_executable_mapping() {
+        use pocket_kernel::ce_services::ApiSetAbi;
+
+        for (abi, signature, prot, expected) in [
+            (ApiSetAbi::Ce5, 0x01, Prot::EXEC, Some((0x2000, 0))),
+            (ApiSetAbi::Ce6, 0x52, Prot::EXEC, Some((0x2000, 4))),
+            (ApiSetAbi::Ce5, 0x52, Prot::EXEC, None),
+            (ApiSetAbi::Ce6, 0x01, Prot::EXEC, None),
+            (ApiSetAbi::Ce5, 0x01, Prot::READ, None),
+        ] {
+            let mut cpu = StubCpu::new();
+            cpu.map_region(0x2000, 0x1000, prot).unwrap();
+            let mut kernel = super::super::tests::fresh_kernel();
+            let thunk = super::super::tests::dummy_thunk();
+            let slot = SHEL_CREATE_EXPLORER_INSTANCE;
+            let mut methods = vec![0; slot + 1];
+            let mut signatures = vec![0; slot + 1];
+            methods[slot] = 0x2000;
+            signatures[slot] = signature;
+            let handles = &mut kernel.object_handles;
+            handles.services.configure_api_set_abi(abi).unwrap();
+            let set = handles
+                .create_api_set(*b"SHEL", methods, signatures, abi.signature_bits())
+                .unwrap();
+            handles.register_api_set(set, 21).unwrap();
+            assert_eq!(
+                native_folder_method(&mut CallCtx {
+                    cpu: &mut cpu,
+                    kernel: &mut kernel,
+                    thunk: &thunk,
+                })
+                .unwrap(),
+                expected,
+            );
+        }
+    }
 
     #[test]
     fn shell_launch_acknowledgement_preserves_requested_handle_and_closes_temporary_handles() {
@@ -626,6 +700,10 @@ mod resolution_tests {
         assert_eq!(file, r"\Data\viewer.exe");
         assert_eq!(args, r#""\Data\file%1.dat" -inside -outside"#);
         assert_eq!(
+            shortcut_icon_target(&mut kernel, r"\Data\open.lnk").as_deref(),
+            Some(r"\Data\file%1.dat")
+        );
+        assert_eq!(
             std::fs::read(root.path().join("file%1.dat")).unwrap(),
             b"payload"
         );
@@ -643,6 +721,7 @@ mod resolution_tests {
             resolve_launch(&mut kernel, r"\Data\loop.lnk", "", ""),
             Err(13)
         );
+        assert!(shortcut_icon_target(&mut kernel, r"\Data\loop.lnk").is_none());
         assert_eq!(association_command("%1", &"a".repeat(32768), ""), Err(87));
         assert!(kernel.pending_process_launch.is_none());
     }

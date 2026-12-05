@@ -172,6 +172,25 @@ const CE_PROCESS_API_SET: u32 = 2;
 const CE_PROCESS_TERMINATE_METHOD: u32 = 2;
 pub const CE_TERMINATE_PROCESS_TRAP: u32 =
     CE_FIRST_METHOD - ((CE_PROCESS_API_SET << 8) | CE_PROCESS_TERMINATE_METHOD) * 4;
+const CE6_FIRST_METHOD: u32 = 0xF102_0000;
+const CE6_METHOD_BASE: u32 = 0xF100_0000;
+
+pub const fn ce6_method_address(set: u8, method: u8) -> u32 {
+    CE6_FIRST_METHOD - (((set as u32) << 8) | method as u32) * 4
+}
+
+fn decode_ce_method(addr: u32, base: u32, first_method: u32) -> Option<(u32, u32)> {
+    if addr & 3 != 0 || !(base..first_method).contains(&addr) {
+        return None;
+    }
+    let encoding = (first_method - addr) / 4;
+    let set = encoding >> 8;
+    (set < 128).then_some((set, encoding & 0xFF))
+}
+// Slots containing process, thread and synthetic callback trampolines retain
+// their existing hooks. The legacy native service range is mapped already.
+const CE4_NATIVE_TRAPS_START: u32 = KERNEL_TRAP_BASE + 0x404;
+const CE4_NATIVE_TRAPS_END: u32 = CE_FIRST_METHOD - 0xBFF;
 pub const CE_CURRENT_PROCESS_HANDLE: u32 = 64 + CE_PROCESS_API_SET;
 
 /// Synthetic "process exit" trampoline. We install this address as
@@ -1845,6 +1864,14 @@ pub struct MainThreadState {
 }
 
 impl KernelState {
+    /// The selected platform identity is process-local and survives snapshots.
+    pub fn is_gizmondo(&self) -> bool {
+        matches!(
+            self.registry.value(r"HKLM\System\Platform", "PlatformType"),
+            Some(registry::RegistryValue::Sz(name)) if name.eq_ignore_ascii_case("Gizmondo Terminal")
+        )
+    }
+
     /// Host presentation/checkpoint work is not guest CPU time. Otherwise a
     /// worker resumed on an API thunk can lose every turn before dispatching it.
     fn exclude_frontend_time(&mut self, started: std::time::Instant) {
@@ -5355,6 +5382,16 @@ impl Process {
         for &trap_va in &[CE_TERMINATE_PROCESS_TRAP, 0xF000_F7FC, 0xF000_FFFC] {
             cpu.add_code_hook(trap_va)?;
         }
+        if cpu.arch() == pocket_cpu::Arch::Arm
+            && ce_runtime::native_api_sets_requested()
+        {
+            cpu.map_region(
+                CE6_METHOD_BASE,
+                CE6_FIRST_METHOD - CE6_METHOD_BASE,
+                Prot::READ | Prot::EXEC,
+            )?;
+            cpu.add_code_hook_range(CE6_METHOD_BASE, CE6_FIRST_METHOD - 1)?;
+        }
         // Install the dedicated process-exit trampoline. The page is
         // already filled with `bx lr`; the run loop checks for hits
         // on this exact address and treats them as a graceful
@@ -5940,6 +5977,11 @@ pub fn run_main_loop_with_hook(
     );
     let main_entry = pc;
     if cpu.arch() == pocket_cpu::Arch::Arm {
+        if matches!(process.state.ce_version, Some((4, _, _)))
+            && ce_runtime::native_api_sets_requested()
+        {
+            cpu.add_code_hook_range(CE4_NATIVE_TRAPS_START, CE4_NATIVE_TRAPS_END - 1)?;
+        }
         process.state.sync_thread_tls(cpu)?;
         if let Some(entry) = dispatcher.attach_static_imports(cpu, &mut process.state)? {
             pc = entry;
@@ -6181,6 +6223,48 @@ pub fn resume_main_loop(
                     // Native thunks and CPU-only loops may never dispatch an API.
                 }
                 StopReason::Hook(addr) => {
+                    let method_call = match process.state.ce_version {
+                        Some((6, _, _)) => decode_ce_method(addr, CE6_METHOD_BASE, CE6_FIRST_METHOD),
+                        Some((4, _, _)) if (CE4_NATIVE_TRAPS_START..CE4_NATIVE_TRAPS_END).contains(&addr) => {
+                            decode_ce_method(addr, KERNEL_TRAP_BASE, CE_FIRST_METHOD)
+                        }
+                        _ => None,
+                    };
+                    if let Some((id, method)) = method_call {
+                        let handles = &process.state.object_handles;
+                        let object = handles.local_api_object_entry(cpu.read_reg(ArmReg::R0)?, Some(id), method as usize);
+                        let registration = object.ok().flatten().map(|(entry, handler, data)| {
+                            (entry, handler, Some(data))
+                        }).or_else(|| {
+                            handles.local_api_set_entry(id, method as usize).ok().flatten()
+                                .map(|(entry, handler)| (entry, handler, None))
+                        });
+                        // Legacy code also targets soft-return slots. Calls into
+                        // these slots keep their original fallback unless a
+                        // native service has claimed them.
+                        let (entry, error_handler, data) = registration.unwrap_or_default();
+                        let executable = |cpu: &dyn Cpu, target: u32| {
+                            cpu.check_guest_access(target & !1, 2, Prot::EXEC).is_ok()
+                        };
+                        if let Some(entry) = entry.filter(|target| executable(cpu, *target)) {
+                            log::trace!("CE API set {id:#x}, method {method:#x} -> {entry:#x}");
+                            if let Some(data) = data {
+                                cpu.write_reg(ArmReg::R0, data)?;
+                            }
+                            pc = entry;
+                            continue;
+                        } else if let Some(handler) = error_handler.filter(|target| executable(cpu, *target)) {
+                            cpu.write_reg(ArmReg::R0, method)?;
+                            pc = handler;
+                            continue;
+                        } else if registration.is_some() || matches!(process.state.ce_version, Some((6, _, _))) {
+                            log::warn!("Unavailable CE API set {id:#x}, method {method:#x}");
+                            process.state.thread_last_errors.insert(process.state.current_thread, 120);
+                            cpu.write_reg(ArmReg::R0, 120)?;
+                            pc = cpu.read_reg(ArmReg::Lr)?;
+                            continue;
+                        }
+                    }
                     if addr == CE_TERMINATE_PROCESS_TRAP {
                         let handle = cpu.read_reg(ArmReg::R0)?;
                         if handle == CE_CURRENT_PROCESS_HANDLE

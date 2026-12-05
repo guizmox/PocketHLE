@@ -1,8 +1,21 @@
 //! Process-local diagnostic metadata and parked device-suspend associations.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+pub fn native_api_sets_requested() -> bool {
+    std::env::var_os("POCKETHLE_NATIVE_CE_API").is_some()
+        || std::env::var_os("POCKETHLE_NE2000_PROBE").is_some()
+}
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct State {
+    #[serde(skip)]
+    pub ne2000_probe: Option<std::sync::Arc<std::sync::Mutex<ProbeInterrupt>>>,
+    #[serde(skip)]
+    pub probe_frames: Option<std::sync::Arc<dyn ProbeFramePump>>,
+    #[serde(skip)]
+    pub probe_caller_buffers: BTreeMap<u32, ProbeCallerBuffer>,
+    #[serde(skip)]
+    pub probe_caller_aliases: BTreeMap<(u32, u32, u32), u32>,
     pub debug_zones: BTreeMap<u32, DebugZones>,
     pub power_calls: BTreeMap<(usize, u32, u32), u64>,
     #[serde(skip)]
@@ -38,4 +51,28 @@ impl State {
         }
         Ok(())
     }
+}
+
+#[derive(Default)]
+pub struct ProbeInterrupt {
+    pub claimed: bool,
+    pub reserved: bool,
+    pub masked: bool,
+    pub pending_ack: bool,
+    pub asserted: bool,
+    pub event: Option<u32>,
+}
+
+
+pub trait ProbeFramePump: Send + Sync {
+    fn service_input(&self);
+}
+
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ProbeCallerBuffer {
+    pub source: u32,
+    pub size: u32,
+    pub flags: u32,
+    pub asynchronous: bool,
 }

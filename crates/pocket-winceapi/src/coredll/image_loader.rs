@@ -56,7 +56,7 @@ pub(super) fn load_library_datafile(ctx: &mut CallCtx<'_>) -> Result<DispatchOut
         set_thread_error(ctx, 126);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
-    let base = map_resource_module_mode(ctx, &path, &name, true)?;
+    let base = map_resource_module_mode(ctx, &path, &name, ModuleLoadMode::DataFile)?;
     if let Some(base) = base {
         ctx.kernel
             .modules
@@ -282,7 +282,7 @@ mod tests {
             kernel: &mut kernel,
             thunk: &thunk,
         };
-        let base = map_resource_module_mode(&mut ctx, &path, "rom.dll", true)
+        let base = map_resource_module_mode(&mut ctx, &path, "rom.dll", ModuleLoadMode::DataFile)
             .unwrap()
             .unwrap();
         assert_eq!(ctx.kernel.module_by_handle(base).unwrap().image_entry, 0);

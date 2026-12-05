@@ -1122,7 +1122,7 @@ fn prepare_zip(path: &Path) -> Result<Launcher> {
 /// of the display, so at the emulator's 240x320 Pocket PC default it
 /// rendered a portrait slice of a landscape scene with the HUD off the
 /// edge of the screen; Ball Busters lays its menus out the same way.
-const GIZMONDO_SCREEN: (u32, u32) = (320, 240);
+pub(super) const GIZMONDO_SCREEN: (u32, u32) = (320, 240);
 
 /// A Gizmondo card image is recognised by its catalogue-ID pair: a
 /// directory named `GZxx######` holding a file of the *same* name, which

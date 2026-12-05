@@ -700,12 +700,13 @@ static inline void copy_tlb_helper_locked(CPUTLBEntry *d, const CPUTLBEntry *s)
 void tlb_reset_dirty(CPUState *cpu, ram_addr_t start1, ram_addr_t length)
 {
     struct uc_struct *uc = cpu->uc;
-    CPUArchState *env;
+    CPUArchState *env = cpu->env_ptr;
+    uint16_t work = env_tlb(env)->c.dirty;
 
-    int mmu_idx;
-
-    env = cpu->env_ptr;
-    for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+    /* A bank never filled since its last full flush contains no cached
+     * writes. Keep checking both tables in every populated bank for aliases. */
+    for (; work != 0; work &= work - 1) {
+        int mmu_idx = ctz32(work);
         unsigned int i;
         unsigned int n = tlb_n_entries(&env_tlb(env)->f[mmu_idx]);
 
@@ -724,12 +725,11 @@ void tlb_reset_dirty(CPUState *cpu, ram_addr_t start1, ram_addr_t length)
 void tlb_reset_dirty_by_vaddr(CPUState *cpu, target_ulong start1, target_ulong length)
 {
     struct uc_struct *uc = cpu->uc;
-    CPUArchState *env;
+    CPUArchState *env = cpu->env_ptr;
+    uint16_t work = env_tlb(env)->c.dirty;
 
-    int mmu_idx;
-
-    env = cpu->env_ptr;
-    for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+    for (; work != 0; work &= work - 1) {
+        int mmu_idx = ctz32(work);
         unsigned int i;
         unsigned int n = tlb_n_entries(&env_tlb(env)->f[mmu_idx]);
 

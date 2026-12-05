@@ -142,6 +142,12 @@ pub enum StopReason {
 }
 
 /// Common interface to a CPU emulation backend.
+/// Register semantics for a guest memory-mapped peripheral.
+pub trait MmioDevice {
+    fn read(&mut self, offset: u32, width: usize) -> u64;
+    fn write(&mut self, offset: u32, width: usize, value: u64);
+}
+
 pub trait Cpu: std::any::Any {
     fn arch(&self) -> Arch;
 
@@ -189,6 +195,15 @@ pub trait Cpu: std::any::Any {
         self.write_reg(regs::ArmReg::Sp, sp)?;
         self.write_reg(regs::ArmReg::Lr, lr)?;
         Ok(previous)
+    }
+
+    fn map_mmio_region(
+        &mut self,
+        _va: u32,
+        _size: u32,
+        _device: Box<dyn MmioDevice>,
+    ) -> Result<(), CpuError> {
+        Err(CpuError::Unsupported("memory-mapped peripherals"))
     }
 
     fn map_region(&mut self, va: u32, size: u32, prot: Prot) -> Result<(), CpuError>;

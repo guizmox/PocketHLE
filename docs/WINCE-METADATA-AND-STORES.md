@@ -148,10 +148,21 @@ File times use actual host metadata where supported. Hosts without writable
 creation dates keep that field in shared VFS metadata. CE's RAM object store has
 one timestamp per file identity, readable through all three FILETIME outputs.
 `SetFileTime` validates all supplied fields and write access before mutation.
+Wildcard enumeration indexes host names only for the lifetime of the search,
+so sibling metadata queries reuse case resolution without holding a cache across
+calls. Exact spelling takes priority over an ASCII-folded match within a mount.
+Permission checks, saved attributes, creation times, whiteouts and mounted
+volume roots still use the ordinary VFS metadata path.
 Find handles retain each entry’s metadata and only consume it after successful
 output publication. The enumeration record is `0x0204`, version 2.
 Aliases and reopened files observe the same values. RAM identities and portable
 mount-relative creation-date overrides have their own snapshot record.
+
+Shell icon queries resolve shortcuts and read the selected icon groups through
+the VFS. Large and small variants use a single resource directory from each
+source file per query. A caller-owned icon and the borrowed shell image list
+share the decoded source image before their respective ownership is applied.
+
 
 The CE MIKE/EKIM hive reader is separate from desktop REGF. It validates indexed
 allocation tables, cell lengths, chains, UTF-16, duplicate names, recursion and

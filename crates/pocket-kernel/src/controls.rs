@@ -853,13 +853,13 @@ impl ChildWindow {
         }
     }
 
-    /// Tab rectangles are shared by painting, TCM_GETITEMRECT and hit testing.
-    pub fn tab_rect(&self, index: usize) -> Option<(i32, i32, i32, i32)> {
-        self.tab.items.get(index)?;
+    fn tab_rectangles(&self) -> impl Iterator<Item = (i32, i32, i32, i32)> + '_ {
         let multiline = self.style & 0x200 != 0;
+        let bottom = self.style & 2 != 0;
+        let height = self.tab.size.1.max(1);
         let mut x = 2;
         let mut row = 0;
-        for (i, item) in self.tab.items.iter().enumerate() {
+        self.tab.items.iter().map(move |item| {
             let width = if self.tab.size.0 > 0 {
                 self.tab.size.0
             } else {
@@ -872,77 +872,126 @@ impl ChildWindow {
                 x = 2;
                 row += 1;
             }
-            let height = self.tab.size.1.max(1);
-            let y = if self.style & 2 != 0 {
+            let y = if bottom {
                 self.h - (row + 1) * height - 2
             } else {
                 2 + row * height
             };
-            if i == index {
-                return Some((x, y, width, height));
-            }
+            let rect = (x, y, width, height);
             x += width;
-        }
-        None
-    }
-    pub fn tab_rows(&self) -> i32 {
-        if self.tab.items.is_empty() {
-            return 0;
-        }
-        self.tab
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, _)| self.tab_rect(i))
-            .map(|(_, y, _, h)| {
-                if self.style & 2 != 0 {
-                    (self.h - 2 - y) / h
-                } else {
-                    (y - 2) / h + 1
-                }
-            })
-            .max()
-            .unwrap_or(0)
-    }
-    pub fn tab_hit(&self, x: i32, y: i32) -> Option<usize> {
-        (0..self.tab.items.len()).find(|&i| {
-            self.tab_rect(i)
-                .is_some_and(|(a, b, w, h)| x >= a && x < a + w && y >= b && y < b + h)
+            rect
         })
     }
-    fn render_tabs(&self, surf: &mut Surface<'_>) {
-        // The display area belongs to the application's page: do not erase it.
-        let rows = self.tab_rows();
-        let height = rows * self.tab.size.1.max(1) + 2;
-        let y = if self.style & 2 != 0 {
-            self.y + self.h - height
-        } else {
-            self.y
-        };
-        surf.fill_rect(self.x, y, self.w, height, Self::FACE);
-        for (i, item) in self.tab.items.iter().enumerate() {
-            if let Some((x, y, w, h)) = self.tab_rect(i) {
-                let x = self.x + x;
-                let y = self.y + y;
-                surf.fill_rect(
-                    x,
-                    y,
-                    w,
-                    h,
-                    if self.tab.selected == Some(i) {
-                        0xffff
-                    } else {
-                        Self::FACE
-                    },
-                );
-                stroke(surf, x, y, w, h, Self::TEXT);
-                let label: String = item
-                    .text
-                    .chars()
-                    .take(((w - 4).max(0) / font::GLYPH_W) as usize)
-                    .collect();
-                font::draw_str(surf, x + 3, y + (h - font::GLYPH_H) / 2, &label, Self::TEXT);
+
+    /// Tab rectangles are shared by painting, TCM_GETITEMRECT and hit testing.
+    pub fn tab_rect(&self, index: usize) -> Option<(i32, i32, i32, i32)> {
+        self.tab_rectangles().nth(index)
+    }
+
+    pub fn tab_rows(&self) -> i32 {
+        self.tab_rectangles().last().map_or(0, |(_, y, _, h)| {
+            if self.style & 2 != 0 {
+                (self.h - 2 - y) / h
+            } else {
+                (y - 2) / h + 1
             }
+        })
+    }
+
+    pub fn tab_hit(&self, x: i32, y: i32) -> Option<usize> {
+        self.tab_rectangles()
+            .position(|(a, b, w, h)| x >= a && x < a + w && y >= b && y < b + h)
+    }
+
+    fn render_tabs(&self, surf: &mut Surface<'_>, focused: bool, face: Option<&crate::gdi::Font>) {
+        if self.tab.items.is_empty() {
+            return;
+        }
+        let bottom = self.style & 2 != 0;
+        let buttons = self.style & 0x100 != 0;
+        let face_color = self
+            .background_color
+            .map_or(Self::FACE, crate::framebuffer::colorref_to_rgb565);
+        let height = (self.tab_rows() * self.tab.size.1.max(1) + 2).min(self.h);
+        let strip_y = if bottom { self.h - height } else { 0 };
+        surf.fill_rect(self.x, self.y + strip_y, self.w, height, face_color);
+        if !buttons && height < self.h {
+            // Reserve the one-pixel seam at the edge of the strip. The
+            // application owns the page interior and may already have painted it.
+            let (page_y, page_h) = if bottom {
+                (self.y, self.h - height + 1)
+            } else {
+                (self.y + height - 1, self.h - height + 1)
+            };
+            draw_edge(surf, self.x, page_y, self.w, page_h, Self::LIGHT, Self::SHADOW);
+        }
+
+        let paint = |surf: &mut Surface<'_>, index: usize, (x, y, w, h): (i32, i32, i32, i32)| {
+            let w = w.min(self.w - x - 1);
+            if w < 5 || h < 4 || y < 0 || y + h > self.h {
+                return;
+            }
+            let selected = self.tab.selected == Some(index);
+            let (x, y) = (self.x + x, self.y + y);
+            if buttons {
+                let (light, shadow) = if selected {
+                    (Self::SHADOW, Self::LIGHT)
+                } else {
+                    (Self::LIGHT, Self::SHADOW)
+                };
+                draw_edge(surf, x, y + 1, w - 1, h - 2, light, shadow);
+            } else {
+                let adjacent = if bottom {
+                    y == self.y + strip_y
+                } else {
+                    y + h == self.y + height
+                };
+                let inset = i32::from(!selected || !adjacent);
+                let (top, lower) = if bottom {
+                    (y, y + h - 1 - inset)
+                } else {
+                    (y + inset, y + h - 1)
+                };
+                let outer = if bottom { lower } else { top };
+                let outer_color = if bottom { Self::SHADOW } else { Self::LIGHT };
+                surf.fill_rect(x + 2, outer, w - 4, 1, outer_color);
+                let sides_top = top + i32::from(!bottom);
+                let sides_height = lower - top;
+                surf.fill_rect(x, sides_top, 1, sides_height, Self::LIGHT);
+                surf.fill_rect(x + w - 1, sides_top, 1, sides_height, Self::SHADOW);
+                surf.fill_rect(
+                    x + 1,
+                    if bottom { top } else { lower },
+                    w - 2,
+                    1,
+                    if selected && adjacent { face_color } else { Self::SHADOW },
+                );
+            }
+            let label = &self.tab.items[index].text;
+            let layout = crate::text::layout(face, &label.encode_utf16().collect::<Vec<_>>());
+            let text_x = x + ((w - layout.width) / 2).max(3);
+            let text_y = y + ((h - layout.height) / 2).max(1);
+            layout.draw(
+                surf,
+                text_x,
+                text_y,
+                Self::TEXT,
+                [x + 2, y + 1, x + w - 2, y + h - 1],
+            );
+            if focused && self.style & 0x8000 == 0 && self.tab.focus == Some(index) {
+                dotted_rect(surf, x + 2, y + 2, w - 4, h - 4, Self::TEXT);
+            }
+        };
+        let mut selected = None;
+        for (index, rect) in self.tab_rectangles().enumerate() {
+            if self.tab.selected == Some(index) {
+                selected = Some((index, rect));
+            } else {
+                paint(surf, index, rect);
+            }
+        }
+        if let Some((index, rect)) = selected {
+            paint(surf, index, rect);
         }
     }
     pub fn list_image_list(&self) -> (u32, u32, u32) {
@@ -1944,7 +1993,7 @@ impl ChildWindow {
         }
         let face = gdi.and_then(|g| crate::text::selected(g, self.font));
         match self.class {
-            ControlClass::Tab => self.render_tabs(surf),
+            ControlClass::Tab => self.render_tabs(surf, focused, face.as_ref()),
             ControlClass::Toolbar => self.render_toolbar(surf, gdi),
             ControlClass::ScrollBar => self.render_scrollbar(surf),
             ControlClass::UpDown => self.render_updown(surf),
@@ -2397,6 +2446,22 @@ struct ListMarquee {
     started: bool,
 }
 
+const DOUBLE_CLICK_RADIUS: u32 = 4;
+pub const DOUBLE_CLICK_EXTENT: u32 = 2 * DOUBLE_CLICK_RADIUS;
+
+fn within_double_click_bounds(x: i32, y: i32, px: i32, py: i32) -> bool {
+    x.abs_diff(px) <= DOUBLE_CLICK_RADIUS && y.abs_diff(py) <= DOUBLE_CLICK_RADIUS
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NativeClick {
+    hwnd: u32,
+    x: i32,
+    y: i32,
+    pressed_at: std::time::Instant,
+    released: bool,
+}
+
 /// Every built-in control the guest has created, plus the focus.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Controls {
@@ -2406,6 +2471,8 @@ pub struct Controls {
     /// Host gesture history is intentionally not restored with a snapshot.
     #[serde(skip)]
     last_list_click: Option<(u32, usize, i32, i32, std::time::Instant)>,
+    #[serde(skip)]
+    native_click: Option<NativeClick>,
     #[serde(skip)]
     list_marquee: Option<ListMarquee>,
     #[serde(skip)]
@@ -2464,6 +2531,7 @@ impl Default for Controls {
         Self {
             double_click_time_ms: default_double_click_time(),
             last_list_click: None,
+            native_click: None,
             list_marquee: None,
             list_scroll_drag: None,
             list_modifiers: (false, false),
@@ -2497,6 +2565,7 @@ impl Controls {
     pub(crate) fn snapshot_copy(&self) -> Self {
         let mut saved = self.clone();
         saved.last_list_click = None;
+        saved.native_click = None;
         saved.list_scroll_drag = None;
         if saved.list_marquee.is_some() {
             saved.capture = 0;
@@ -3093,6 +3162,9 @@ impl Controls {
 
     /// Drop a control and anything that referred to it.
     pub fn destroy(&mut self, hwnd: u32) {
+        if self.native_click.is_some_and(|click| click.hwnd == hwnd) {
+            self.native_click = None;
+        }
         if self.list_scroll_drag.is_some_and(|drag| drag.hwnd == hwnd) { self.list_scroll_drag = None; }
         if self
             .last_list_click
@@ -3160,6 +3232,7 @@ impl Controls {
     }
     /// Cancel transient control input without changing its persistent value.
     pub fn cancel_capture(&mut self) {
+        self.native_click = None;
         self.cancel_input(self.capture);
         // A foreground/snapshot input reset also dismisses popup windows,
         // including combos which did not leave a button press captured.
@@ -3169,6 +3242,63 @@ impl Controls {
             }
         }
     }
+    /// Track raw client clicks after routing to a double-click-aware window.
+    /// A consumed event has no native target, even if an HLE control handles it.
+    pub fn native_left_click(
+        &mut self,
+        event: crate::InputEvent,
+        target: Option<u32>,
+        now: std::time::Instant,
+    ) -> bool {
+        match event {
+            crate::InputEvent::PointerDown { x, y } => {
+                let previous = self.native_click.take();
+                let Some(hwnd) = target else {
+                    return false;
+                };
+                let (x, y) = (i32::from(x), i32::from(y));
+                if previous.is_some_and(|click| {
+                    click.released
+                        && click.hwnd == hwnd
+                        && within_double_click_bounds(x, y, click.x, click.y)
+                        && now.saturating_duration_since(click.pressed_at)
+                            <= std::time::Duration::from_millis(self.double_click_time_ms)
+                }) {
+                    return true;
+                }
+                self.native_click = Some(NativeClick {
+                    hwnd,
+                    x,
+                    y,
+                    pressed_at: now,
+                    released: false,
+                });
+            }
+            crate::InputEvent::PointerUp { x, y } => {
+                self.native_click = self.native_click.take().and_then(|mut click| {
+                    if click.released
+                        || Some(click.hwnd) != target
+                        || !within_double_click_bounds(i32::from(x), i32::from(y), click.x, click.y)
+                    {
+                        return None;
+                    }
+                    click.released = true;
+                    Some(click)
+                });
+            }
+            crate::InputEvent::PointerMove { x, y } => {
+                if self.native_click.is_some_and(|click| {
+                    !click.released
+                        && !within_double_click_bounds(i32::from(x), i32::from(y), click.x, click.y)
+                }) {
+                    self.native_click = None;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
     pub fn cancel_input(&mut self, hwnd: u32) {
         if self.list_scroll_drag.is_some_and(|drag| drag.hwnd == hwnd) { self.list_scroll_drag = None; }
         if self.list_marquee.as_ref().is_some_and(|m| m.hwnd == hwnd) {
@@ -3649,8 +3779,7 @@ impl Controls {
                 let double = previous.is_some_and(|(owner, row, px, py, at)| {
                     owner == hwnd
                         && row == index
-                        && x.abs_diff(px) <= 4
-                        && y.abs_diff(py) <= 4
+                        && within_double_click_bounds(x, y, px, py)
                         && now.duration_since(at)
                             <= std::time::Duration::from_millis(self.double_click_time_ms)
                 });
@@ -5806,6 +5935,45 @@ mod tests {
         assert_eq!(ControlClass::from_class_name("CerfBlankApp"), None);
     }
     #[test]
+    fn native_double_click_requires_two_presses_and_a_matching_release() {
+        use crate::InputEvent::{PointerDown, PointerMove, PointerUp};
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        let soon = now + Duration::from_millis(100);
+        let late = now + Duration::from_millis(501);
+        let window = Some(PARENT);
+        let other = Some(PARENT + 1);
+        let down = PointerDown { x: 10, y: 10 };
+        let up = PointerUp { x: 10, y: 10 };
+        let mut controls = Controls::default();
+        assert!(!controls.native_left_click(down, window, now));
+        assert!(!controls.native_left_click(down, window, now));
+        assert!(!controls.native_left_click(up, window, now));
+        assert!(!controls.snapshot_copy().native_left_click(down, window, soon));
+        assert!(controls.native_left_click(down, window, soon));
+        assert!(!controls.native_left_click(up, window, soon));
+        assert!(!controls.native_left_click(down, window, soon));
+
+        for (next, target, time) in [
+            (down, other, soon),
+            (PointerDown { x: 15, y: 10 }, window, soon),
+            (down, window, late),
+        ] {
+            controls.cancel_capture();
+            controls.native_left_click(down, window, now);
+            controls.native_left_click(up, window, now);
+            assert!(!controls.native_left_click(next, target, time));
+        }
+
+        controls.cancel_capture();
+        controls.native_left_click(down, window, now);
+        controls.native_left_click(PointerMove { x: 30, y: 10 }, None, now);
+        controls.native_left_click(up, window, now);
+        assert!(!controls.native_left_click(down, window, soon));
+    }
+
+    #[test]
     fn tabs_preserve_application_page_pixels_with_parent_brush() {
         let mut controls = Controls::default();
         let hwnd = controls.create(
@@ -5826,11 +5994,26 @@ mod tests {
             ..Default::default()
         });
         c.tab.selected = Some(0);
-        let mut bitmap = Bitmap::new(160, 100);
-        bitmap.pixels.fill(0x7b);
-        c.render(&mut Surface::Bitmap(&mut bitmap), false);
-        assert_eq!(bitmap.pixels[2 * (60 * 160 + 70)], 0x7b);
-        assert_ne!(bitmap.pixels[2 * (5 * 160 + 5)], 0x7b);
+        for bottom in [false, true] {
+            c.style = (c.style & !2) | if bottom { 2 } else { 0 };
+            let mut bitmap = Bitmap::new(160, 100);
+            bitmap.pixels.fill(0x7b);
+            c.render(&mut Surface::Bitmap(&mut bitmap), false);
+            let pixel = |x: usize, y: usize| {
+                let at = 2 * (y * 160 + x);
+                u16::from_le_bytes(bitmap.pixels[at..at + 2].try_into().unwrap())
+            };
+            let seam = if bottom { 78 } else { 21 };
+            assert_eq!(pixel(70, 60), 0x7b7b);
+            assert_eq!(
+                pixel(10, seam),
+                crate::framebuffer::colorref_to_rgb565(0x0000ff)
+            );
+            assert_eq!(
+                pixel(80, seam),
+                if bottom { ChildWindow::SHADOW } else { ChildWindow::LIGHT }
+            );
+        }
     }
     #[test]
     fn list_activation_requires_two_matching_clicks_or_enter() {

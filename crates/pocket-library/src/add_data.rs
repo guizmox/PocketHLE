@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 use crate::Library;
 
+mod folders;
+pub use folders::list_folders;
+
 const MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 1_000_000;
 
@@ -15,6 +18,18 @@ pub enum Destination {
     ApplicationFolder,
     MyDocuments,
     DeviceRoot,
+    SdCard,
+}
+
+impl Destination {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ApplicationFolder => "Application Folder",
+            Self::MyDocuments => "My Documents",
+            Self::DeviceRoot => "Device Root",
+            Self::SdCard => "SD Card",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -22,6 +37,7 @@ pub struct PreparedData {
     game_id: String,
     target: PathBuf,
     destination: Destination,
+    folder: String,
     staging: tempfile::TempDir,
     conflicts: Vec<String>,
     executables: Vec<String>,
@@ -59,12 +75,13 @@ impl PreparedData {
     /// No game writes occur until this explicit commit. A changed conflict set
     /// invalidates consent rather than silently overwriting additional files.
     pub fn apply(self, library: &mut Library, overwrite: bool) -> Result<()> {
+        let location = folders::resolve(library, &self.game_id, self.destination, &self.folder)?;
         ensure!(
-            target(library, &self.game_id, self.destination)? == self.target,
+            location.target == self.target,
             "Game directory changed; select the data again"
         );
         let content = self.staging.path().join("content");
-        let conflicts = find_conflicts(&content, &self.target)?;
+        let conflicts = location.conflicts(&content)?;
         ensure!(
             conflicts == self.conflicts,
             "Game files changed; select the data again"
@@ -77,7 +94,7 @@ impl PreparedData {
         fs::create_dir(&backup)?;
         let mut journal = Vec::new();
         let result = (|| -> Result<Option<crate::LibraryFile>> {
-            fs::create_dir_all(&self.target)?;
+            create_target(&self.target, &mut journal)?;
             publish(&content, &self.target, &backup, &mut journal)?;
             let Some(selected) = &self.executable else {
                 return Ok(None);
@@ -160,7 +177,19 @@ pub fn prepare_at(
     extract: bool,
     destination: Destination,
 ) -> Result<PreparedData> {
-    let target = target(library, id, destination)?;
+    prepare_in(library, id, source, name, extract, destination, "")
+}
+
+pub fn prepare_in(
+    library: &Library,
+    id: &str,
+    source: &Path,
+    name: &str,
+    extract: bool,
+    destination: Destination,
+    folder: &str,
+) -> Result<PreparedData> {
+    let location = folders::resolve(library, id, destination, folder)?;
     let game = library.get(id).context("Game not found")?;
     let directory = library.root().join(game.relative_dir());
     let staging = tempfile::Builder::new()
@@ -179,7 +208,7 @@ pub fn prepare_at(
         ensure!(fs::metadata(source)?.is_file(), "Select a file");
         fs::copy(source, content.join(relative))?;
     }
-    let conflicts = find_conflicts(&content, &target)?;
+    let conflicts = location.conflicts(&content)?;
     fn collect(dir: &Path, root: &Path, out: &mut Vec<String>) -> Result<()> {
         for entry in sorted_entries(dir)? {
             if entry.file_type()?.is_dir() {
@@ -201,13 +230,17 @@ pub fn prepare_at(
         Ok(())
     }
     let mut executables = Vec::new();
-    if destination != Destination::MyDocuments {
+    if matches!(
+        destination,
+        Destination::ApplicationFolder | Destination::DeviceRoot
+    ) {
         collect(&content, &content, &mut executables)?;
     }
     Ok(PreparedData {
         game_id: id.into(),
-        target,
+        target: location.target,
         destination,
+        folder: folder.into(),
         staging,
         conflicts,
         executables,
@@ -241,18 +274,7 @@ fn target(library: &Library, id: &str, destination: Destination) -> Result<PathB
     if game.is_windows_ce() {
         let mut target = child(&directory, std::ffi::OsStr::new("saves"))?;
         target = child(&target, std::ffi::OsStr::new("fs"))?;
-        let suffix = match destination {
-            Destination::DeviceRoot => PathBuf::new(),
-            Destination::MyDocuments => PathBuf::from("My Documents"),
-            Destination::ApplicationFolder => game
-                .executable
-                .strip_prefix("extracted")
-                .or_else(|_| game.executable.strip_prefix("saves/fs"))
-                .map_err(|_| anyhow::anyhow!("Invalid CE executable"))?
-                .parent()
-                .context("Missing executable folder")?
-                .to_path_buf(),
-        };
+        let suffix = ce_suffix(game, destination)?;
         for part in suffix.components() {
             let std::path::Component::Normal(name) = part else {
                 bail!("Invalid CE destination");
@@ -271,6 +293,13 @@ fn target(library: &Library, id: &str, destination: Destination) -> Result<PathB
     let directory = directory.canonicalize()?;
     let saves = child(&directory, std::ffi::OsStr::new("saves"))?;
     ensure!(!saves.exists() || saves.is_dir(), "Invalid saves directory");
+    if destination == Destination::SdCard {
+        ensure!(
+            crate::is_gizmondo_game(game, library.root()),
+            "SD Card is for Gizmondo games"
+        );
+        return Ok(saves);
+    }
     if !game.my_documents_uses_separate_directory(library.root()) {
         return Ok(saves);
     }
@@ -282,9 +311,29 @@ fn target(library: &Library, id: &str, destination: Destination) -> Result<PathB
     Ok(documents)
 }
 
+fn ce_suffix(game: &crate::GameEntry, destination: Destination) -> Result<PathBuf> {
+    Ok(match destination {
+        Destination::DeviceRoot => PathBuf::new(),
+        Destination::MyDocuments => PathBuf::from("My Documents"),
+        Destination::SdCard => bail!("SD Card is for Gizmondo games"),
+        Destination::ApplicationFolder => game
+            .executable
+            .strip_prefix("extracted")
+            .or_else(|_| game.executable.strip_prefix("saves/fs"))
+            .map_err(|_| anyhow::anyhow!("Invalid CE executable"))?
+            .parent()
+            .context("Missing executable folder")?
+            .to_path_buf(),
+    })
+}
+
 /// Resolve like the guest's case-insensitive filesystem on every host. Refuse
 /// ambiguous host trees and links instead of following them outside the game.
 fn child(parent: &Path, name: &std::ffi::OsStr) -> Result<PathBuf> {
+    ensure!(
+        !pocket_kernel::vfs::Vfs::is_overlay_storage_component(&name.to_string_lossy()),
+        "Reserved filesystem directory"
+    );
     let mut matches = Vec::new();
     if parent.is_dir() {
         for entry in fs::read_dir(parent)? {
@@ -396,9 +445,23 @@ fn find_conflicts(content: &Path, target: &Path) -> Result<Vec<String>> {
     Ok(out)
 }
 
-struct Change {
-    target: PathBuf,
-    backup: Option<PathBuf>,
+enum Change {
+    Directory(PathBuf),
+    Replacement {
+        target: PathBuf,
+        backup: Option<PathBuf>,
+    },
+}
+
+fn create_target(path: &Path, journal: &mut Vec<Change>) -> Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    let parent = path.parent().context("Missing data destination parent")?;
+    create_target(parent, journal)?;
+    fs::create_dir(path)?;
+    journal.push(Change::Directory(path.to_owned()));
+    Ok(())
 }
 
 fn publish(source: &Path, dest: &Path, backups: &Path, journal: &mut Vec<Change>) -> Result<()> {
@@ -421,7 +484,7 @@ fn replace(source: &Path, path: &Path, backups: &Path, journal: &mut Vec<Change>
     } else {
         None
     };
-    journal.push(Change {
+    journal.push(Change::Replacement {
         target: path.to_path_buf(),
         backup,
     });
@@ -431,13 +494,18 @@ fn replace(source: &Path, path: &Path, backups: &Path, journal: &mut Vec<Change>
 
 fn rollback(journal: &mut Vec<Change>) -> Result<()> {
     for change in journal.iter().rev() {
-        if change.target.is_dir() {
-            fs::remove_dir_all(&change.target)?;
-        } else if change.target.exists() {
-            fs::remove_file(&change.target)?;
-        }
-        if let Some(backup) = &change.backup {
-            fs::rename(backup, &change.target)?;
+        match change {
+            Change::Directory(path) => fs::remove_dir(path)?,
+            Change::Replacement { target, backup } => {
+                if target.is_dir() {
+                    fs::remove_dir_all(target)?;
+                } else if target.exists() {
+                    fs::remove_file(target)?;
+                }
+                if let Some(backup) = backup {
+                    fs::rename(backup, target)?;
+                }
+            }
         }
     }
     journal.clear();
@@ -450,10 +518,19 @@ mod tests {
     use std::io::Write;
 
     fn library() -> (tempfile::TempDir, Library, PathBuf) {
+        library_for(crate::GamePlatform::PocketPc)
+    }
+
+    fn library_for(platform: crate::GamePlatform) -> (tempfile::TempDir, Library, PathBuf) {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("games/test/extracted");
+        let category = if platform == crate::GamePlatform::WindowsCe {
+            "winceos"
+        } else {
+            "games"
+        };
+        let dir = root.path().join(category).join("test/extracted");
         fs::create_dir_all(&dir).unwrap();
-        let entry = serde_json::json!({"id":"test", "display_name":"Test", "executable":"extracted/game.exe", "source_cab":"game.cab"});
+        let entry = serde_json::json!({"id":"test", "display_name":"Test", "platform":platform, "executable":"extracted/game.exe", "source_cab":"game.cab"});
         fs::write(
             root.path().join("library.json"),
             serde_json::json!({"games":[entry]}).to_string(),
@@ -537,6 +614,134 @@ mod tests {
         .unwrap();
         assert_eq!(pending.conflicts().len(), 2);
         assert!(pending.apply(&mut lib, false).is_err());
+    }
+
+    #[test]
+    fn selected_subfolder_is_required_and_zip_paths_stay_inside_it() {
+        let (root, mut lib, dir) = library();
+        fs::create_dir_all(dir.join("Assets/Maps")).unwrap();
+        fs::write(dir.join("Assets/ignore.txt"), b"file").unwrap();
+        let destination = Destination::ApplicationFolder;
+        assert_eq!(
+            list_folders(&lib, "test", destination, "").unwrap(),
+            ["Assets"]
+        );
+        assert_eq!(
+            list_folders(&lib, "test", destination, "assets").unwrap(),
+            ["Maps"]
+        );
+        let archive = zip(root.path(), &[("Pack/level.dat", b"level")]);
+        for invalid in ["../outside", "Assets/ignore.txt", "Assets/Missing"] {
+            assert!(prepare_in(
+                &lib,
+                "test",
+                &archive,
+                "data.zip",
+                true,
+                destination,
+                invalid
+            )
+            .is_err());
+        }
+        prepare_in(
+            &lib,
+            "test",
+            &archive,
+            "data.zip",
+            true,
+            destination,
+            "assets/maps",
+        )
+        .unwrap()
+        .apply(&mut lib, false)
+        .unwrap();
+        assert_eq!(
+            fs::read(dir.join("Assets/Maps/Pack/level.dat")).unwrap(),
+            b"level"
+        );
+        assert!(!dir.join("Pack").exists());
+        assert!(list_folders(&lib, "test", Destination::SdCard, "").is_err());
+    }
+
+    #[test]
+    fn gizmondo_card_browse_and_write_share_the_guest_mount() {
+        let (root, mut lib, card) = library_for(crate::GamePlatform::Gizmondo);
+        fs::create_dir(card.join("Levels")).unwrap();
+        fs::write(card.join("Levels/demo.exe"), b"original").unwrap();
+        let dest = Destination::SdCard;
+        assert_eq!(
+            list_folders(&lib, "test", dest, "").unwrap(),
+            ["Game", "Levels"]
+        );
+        assert_eq!(
+            list_folders(&lib, "test", dest, "Game").unwrap(),
+            ["Levels"]
+        );
+        let source = root.path().join("source");
+        fs::write(&source, b"updated").unwrap();
+        let pending = prepare_in(
+            &lib,
+            "test",
+            &source,
+            "demo.exe",
+            false,
+            dest,
+            "game/levels",
+        )
+        .unwrap();
+        assert!(pending.executables().is_empty());
+        assert_eq!(pending.conflicts(), &["demo.exe"]);
+        assert!(pending.apply(&mut lib, false).is_err());
+        prepare_in(
+            &lib,
+            "test",
+            &source,
+            "demo.exe",
+            false,
+            dest,
+            "game/levels",
+        )
+        .unwrap()
+        .apply(&mut lib, true)
+        .unwrap();
+        assert_eq!(fs::read(card.join("Levels/demo.exe")).unwrap(), b"original");
+        let game = lib.get("test").unwrap();
+        let mut vfs = pocket_kernel::vfs::Vfs::default();
+        for (prefix, lower, upper) in game.gizmondo_card_layers(root.path()) {
+            vfs.mount_read_only(&prefix, lower);
+            vfs.mount_save_dir(&prefix, upper);
+        }
+        for alias in ["SD Card", "Storage Card"] {
+            assert_eq!(
+                vfs.read_file_bytes(&format!(r"\{alias}\Game\Levels\demo.exe"), 64)
+                    .unwrap(),
+                b"updated"
+            );
+        }
+    }
+
+    #[test]
+    fn ce_document_browser_merges_image_and_writable_directories() {
+        let (root, mut lib, image) = library_for(crate::GamePlatform::WindowsCe);
+        let saves = lib.get("test").unwrap().save_dir(root.path()).join("fs");
+        fs::create_dir_all(image.join("My Documents/Original")).unwrap();
+        fs::create_dir_all(saves.join("My Documents/Private")).unwrap();
+        let dest = Destination::MyDocuments;
+        assert_eq!(
+            list_folders(&lib, "test", dest, "").unwrap(),
+            ["Original", "Private"]
+        );
+        let source = root.path().join("source");
+        fs::write(&source, b"document").unwrap();
+        prepare_in(&lib, "test", &source, "note.txt", false, dest, "Original")
+            .unwrap()
+            .apply(&mut lib, false)
+            .unwrap();
+        assert_eq!(
+            fs::read(saves.join("My Documents/Original/note.txt")).unwrap(),
+            b"document"
+        );
+        assert!(!image.join("My Documents/Original/note.txt").exists());
     }
 
     #[test]
@@ -636,8 +841,11 @@ mod tests {
         fs::write(source.join("a"), b"new").unwrap();
         let mut journal = Vec::new();
         publish(&source, &dest, &backup, &mut journal).unwrap();
+        let nested = dest.join("new/folder");
+        create_target(&nested, &mut journal).unwrap();
         rollback(&mut journal).unwrap();
         assert_eq!(fs::read(dest.join("a/old")).unwrap(), b"old");
+        assert!(!dest.join("new").exists());
     }
 
     #[test]

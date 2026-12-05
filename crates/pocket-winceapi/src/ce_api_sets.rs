@@ -15,6 +15,77 @@ pub fn register(d: &mut WinCeDispatcher) {
     ] {
         d.register_handler("coredll.dll", name, handler);
     }
+    if pocket_kernel::ce_runtime::native_api_sets_requested() {
+        d.register_handler(
+            "coredll.dll",
+            "RegisterDirectMethods",
+            register_direct_methods,
+        );
+        d.register_handler("coredll.dll", "SetAPIErrorHandler", set_error_handler);
+        d.register_handler("coredll.dll", "AFDSocket", afd_socket);
+        d.register_handler("coredll.dll", "CreateAPIHandle", create_api_handle);
+        d.register_handler("coredll.dll", "VerifyAPIHandle", verify_api_handle);
+    }
+}
+fn verify_api_handle(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let class = ctx.arg_u32(0)?;
+    let object = ctx.arg_u32(1)?;
+    match ctx.kernel.object_handles.verify_api_object(class, object) {
+        Ok(data) => Ok(DispatchOutcome::ReturnedR0(data)),
+        Err(error) => fail(ctx, error, 0),
+    }
+}
+fn create_api_handle(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let provider = ctx.arg_u32(0)?;
+    let data = ctx.arg_u32(1)?;
+    match ctx.kernel.object_handles.create_api_object(provider, data) {
+        Ok(handle) => Ok(DispatchOutcome::ReturnedR0(handle)),
+        Err(error) => fail(ctx, error, 0),
+    }
+}
+
+pub(crate) fn close_api_handle(
+    ctx: &mut CallCtx<'_>,
+    handle: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    let target = match ctx.kernel.object_handles.local_api_object_entry(handle, None, 0) {
+        Ok(Some((Some(entry), _, data))) if crate::guest_memory::access(ctx, entry & !1, 2, Prot::EXEC)? => {
+            (entry, data)
+        }
+        Ok(_) => return fail(ctx, 6, 0),
+        Err(error) => return fail(ctx, error, 0),
+    };
+    match ctx.kernel.object_handles.close_checked(handle) {
+        Ok(Some((_, true))) => {
+            ctx.cpu.write_reg(pocket_cpu::regs::ArmReg::R0, target.1)?;
+            Ok(DispatchOutcome::JumpTo(target.0))
+        }
+        Ok(Some(_)) => Ok(DispatchOutcome::ReturnedR0(1)),
+        Ok(None) => fail(ctx, 6, 0),
+        Err(error) => fail(ctx, error, 0),
+    }
+}
+fn afd_socket(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    const AFD_API_SET: u8 = 0x53;
+    const SOCKET_METHOD: u8 = 2;
+    if matches!(ctx.kernel.ce_version, Some((6, _, _))) {
+        return Ok(DispatchOutcome::JumpTo(pocket_kernel::ce6_method_address(
+            AFD_API_SET, SOCKET_METHOD,
+        )));
+    }
+    fail(ctx, 120, u32::MAX)
+}
+fn set_error_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let handle = ctx.arg_u32(0)?;
+    let entry = ctx.arg_u32(1)?;
+    if entry != 0 && !crate::guest_memory::access(ctx, entry & !1, 2, Prot::EXEC)? {
+        return fail(ctx, 87, 0);
+    }
+    let handler = (entry != 0).then_some(entry);
+    match ctx.kernel.object_handles.set_api_error_handler(handle, handler) {
+        Ok(()) => Ok(DispatchOutcome::ReturnedR0(1)),
+        Err(error) => fail(ctx, error, 0),
+    }
 }
 fn fail(ctx: &mut CallCtx<'_>, error: u32, result: u32) -> Result<DispatchOutcome, KernelError> {
     crate::coredll::set_thread_error(ctx, error);
@@ -26,6 +97,60 @@ fn bytes(ctx: &mut CallCtx<'_>, p: u32, n: u32) -> Result<Option<Vec<u8>>, Kerne
     }
     Ok(Some(ctx.cpu.read_mem(p, n)?))
 }
+fn read_methods(
+    ctx: &mut CallCtx<'_>,
+    pointer: u32,
+    count: u32,
+) -> Result<Option<Vec<u32>>, KernelError> {
+    let Some(raw) = bytes(ctx, pointer, count * 4)? else {
+        return Ok(None);
+    };
+    let methods: Vec<_> = raw
+        .chunks_exact(4)
+        .map(|entry| u32::from_le_bytes(entry.try_into().unwrap()))
+        .collect();
+    for &entry in &methods {
+        if entry != 0 && !crate::guest_memory::access(ctx, entry & !1, 2, Prot::EXEC)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(methods))
+}
+
+fn register_direct_methods(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    const CE6_KERNEL_MODULE_BASE: u32 = 0xc000_0000;
+    let caller = ctx.cpu.read_reg(pocket_cpu::regs::ArmReg::Lr)? & !1;
+    // The test loader identifies its resident kernel modules by their ROM
+    // address range. The user-mode COREDLL export always fails.
+    let kernel_provider = matches!(ctx.kernel.ce_version, Some((6, _, _)))
+        && ctx.kernel.modules.iter().any(|module| {
+            module.base >= CE6_KERNEL_MODULE_BASE
+                && caller
+                    .checked_sub(module.base)
+                    .is_some_and(|offset| offset < module.image_size)
+        });
+    if !kernel_provider {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let handle = ctx.arg_u32(0)?;
+    let pointer = ctx.arg_u32(1)?;
+    let count = match ctx.kernel.object_handles.api_set_method_count(handle) {
+        Ok(count) => count,
+        Err(error) => return fail(ctx, error, 0),
+    };
+    let Some(methods) = read_methods(ctx, pointer, count as u32)? else {
+        return fail(ctx, 87, 0);
+    };
+    match ctx
+        .kernel
+        .object_handles
+        .register_direct_api_methods(handle, methods)
+    {
+        Ok(()) => Ok(DispatchOutcome::ReturnedR0(1)),
+        Err(error) => fail(ctx, error, 0),
+    }
+}
+
 fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let name_ptr = ctx.arg_u32(0)?;
     let count = ctx.arg_u32(1)?;
@@ -38,18 +163,9 @@ fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return fail(ctx, 87, 0);
     };
     let name: [u8; 4] = name.try_into().unwrap();
-    let Some(raw) = bytes(ctx, methods_ptr, count * 4)? else {
+    let Some(methods) = read_methods(ctx, methods_ptr, count)? else {
         return fail(ctx, 87, 0);
     };
-    let methods: Vec<_> = raw
-        .chunks_exact(4)
-        .map(|v| u32::from_le_bytes(v.try_into().unwrap()))
-        .collect();
-    for &m in &methods {
-        if m != 0 && !crate::guest_memory::access(ctx, m & !1, 2, Prot::EXEC)? {
-            return fail(ctx, 87, 0);
-        }
-    }
     let bits = match ctx.kernel.object_handles.services.api_set_signature_bits() {
         Ok(bits) => bits,
         Err(e) => return fail(ctx, e, 0),

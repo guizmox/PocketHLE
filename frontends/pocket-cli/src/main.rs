@@ -744,20 +744,22 @@ fn cmd_run(
     }
     emu.load_pe(&_launcher.exe)?;
     emu.set_programmable_gles(adreno200);
-    emu.set_gizmondo_audio_compatibility(_launcher.native_screen.is_some());
-    // An explicit `--screen` wins; otherwise a launcher that recognised
-    // the device the game shipped on picks the geometry, because the
-    // game reads it during start-up and cannot be told later.
+    let gizmondo = ce_image.is_none()
+        && (_launcher.native_screen.is_some()
+            || image.imports.iter().any(|import| import.dll.eq_ignore_ascii_case("KGSDK.dll")));
+    if gizmondo {
+        emu.set_gizmondo_platform_identity();
+    }
+    emu.set_gizmondo_audio_compatibility(gizmondo);
     if !emu.set_memory_division(
-        _launcher
-            .native_screen
-            .is_some()
-            .then(pocket_core::kernel::memory_division::MemoryDivision::gizmondo_sdk_default),
+        gizmondo.then(pocket_core::kernel::memory_division::MemoryDivision::gizmondo_sdk_default),
     ) {
         anyhow::bail!("Insufficient device RAM to load process");
     }
+    // An explicit screen size takes precedence over the native device size.
     if let Some((w, h)) = screen
         .or(_launcher.native_screen)
+        .or_else(|| gizmondo.then_some(archive::GIZMONDO_SCREEN))
         .or(ce_image.as_ref().map(|_| (640, 480)))
     {
         emu.set_screen_size(w, h);

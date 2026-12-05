@@ -282,35 +282,50 @@ pub fn file_version_resource(bytes: &[u8]) -> Option<&[u8]> {
         .flatten()
 }
 
-/// Read a resource from a PE file without mapping code, resolving imports or
-/// running an entry point. The returned bytes belong only to this file.
+/// A borrowed resource directory for repeated reads from one PE file.
+pub struct FileResources<'a> {
+    bytes: &'a [u8],
+    pe: PE<'a>,
+    entries: Vec<ResourceEntry>,
+}
+
+impl<'a> FileResources<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, LoadError> {
+        let pe = parse_wince_pe(bytes)?;
+        let entries = resources::collect_resources(bytes, &pe)?;
+        Ok(Self { bytes, pe, entries })
+    }
+
+    pub fn names(&self, ty: ResourceKey) -> impl Iterator<Item = &ResourceKey> {
+        self.entries.iter().filter(move |entry| entry.ty == ty).map(|entry| &entry.name)
+    }
+
+    pub fn get(&self, ty: &ResourceKey, name: &ResourceKey) -> Result<Option<&'a [u8]>, LoadError> {
+        self.entries.iter()
+            .find(|entry| entry.ty == *ty && entry.name == *name)
+            .map(|entry| resource_bytes(self.bytes, &self.pe, entry))
+            .transpose()
+    }
+}
+
+/// Read a resource without constructing or loading a guest image.
 pub fn file_resource<'a>(
     bytes: &'a [u8],
     ty: &ResourceKey,
     name: &ResourceKey,
 ) -> Result<Option<&'a [u8]>, LoadError> {
-    let pe = parse_wince_pe(bytes)?;
-    let Some(entry) = resources::collect_resources(bytes, &pe)?
-        .into_iter()
-        .find(|entry| entry.ty == *ty && entry.name == *name)
-    else {
-        return Ok(None);
-    };
-    resource_bytes(bytes, &pe, &entry).map(Some)
+    FileResources::parse(bytes)?.get(ty, name)
 }
 
 /// Read all resources of a named type without constructing a guest image.
-/// CE profile initialization uses embedded TYPELIB metadata to reconstruct
-/// missing registrations in its private registry, including Messenger's /2.
 pub fn file_resources<'a>(
     bytes: &'a [u8],
     ty: &ResourceKey,
 ) -> Result<Vec<(ResourceKey, &'a [u8])>, LoadError> {
-    let pe = parse_wince_pe(bytes)?;
-    resources::collect_resources(bytes, &pe)?
-        .into_iter()
+    let resources = FileResources::parse(bytes)?;
+    resources.entries.iter()
         .filter(|entry| entry.ty == *ty)
-        .map(|entry| resource_bytes(bytes, &pe, &entry).map(|data| (entry.name, data)))
+        .map(|entry| resource_bytes(bytes, &resources.pe, entry).map(|data| (entry.name.clone(), data)))
         .collect()
 }
 

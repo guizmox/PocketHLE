@@ -12,6 +12,11 @@ all loaded images until its continuation returns. This prevents a nested unload
 from unmapping code whose outer callback still needs to return. It does not make
 cross-thread synchronization inside DllMain safe.
 
+`LoadDriver` and `LoadLibraryExW` with the CE no-paging flag use the same
+native module transaction with eager memory accounting for newly loaded images.
+The loader still resolves dependencies and runs process-attach callbacks.
+Device activation and bus-resource ownership are separate operations.
+
 Unloading removes runtime thunks only from that module's actual resident regions.
 The existing slot allocator, dependency rollback, notification opt-outs and VFS
 loader remain authoritative. No alternate module loader is used by COM.
@@ -97,6 +102,35 @@ desktop a synchronous WM_KILLFOCUS at this point deadlocks initialization.
 Same-thread WM_KILLFOCUS/WM_SETFOCUS callbacks retain their synchronous, nested
 continuation behavior. Ordinary object waits still do not pump sent messages.
 See [GetFocus, CE 5](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms929240(v=msdn.10)).
+
+## Opening folders in the native shell
+
+When Explorer opens a file-system folder or shell namespace item, PocketHLE
+can call the same-process `SHEL` API-set provider. Slot 9 takes a path on CE4
+(32-bit signature table) and a path with options on CE6 (64-bit table). The
+registered signature determines the argument layout. The provider address must
+belong to the current process and point to executable guest memory. The shared
+guest callback frame owns the path buffer through normal completion and unwind.
+The provider and its ABI are already part of the CE service snapshot.
+
+
+Explorer's change-notification thread releases a critical section before it
+waits again. On the final release, a runnable guest worker already blocked on
+that section reserves the next acquisition and resumes its original Enter
+call. The zero-depth reservation is stored in the existing critical-section
+owner and recursion fields, so a snapshot retains it without a format change.
+
+## Retained DirectDraw flip surfaces
+
+A retained DirectDraw4 primary surface created with the flip, complex and
+back-buffer flags keeps one attached back buffer. Surface4 and the retained CE
+Surface5 interface share the same identity and method prefix for these surfaces.
+`GetAttachedSurface` returns a reference to the back buffer, and `Flip` exchanges
+the two pixel buffers. The Gizmondo profile has one padding word per row in
+these surfaces. Presentation copies only the visible columns to the packed
+display. The front owns one reference to the back. A caller that retains the
+back can use it after releasing the front. The guest heap holds the objects,
+references and owned pixels, so the flip pair is included in existing snapshots.
 
 ## Synchronous window sends and waits
 

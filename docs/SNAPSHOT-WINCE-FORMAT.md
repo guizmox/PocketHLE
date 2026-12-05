@@ -294,6 +294,8 @@ registered desktop/taskbar HWNDs and startup signals; every referenced window is
 validated and ordinary window destruction removes its registration. Record `0x0311`
 retains the explicit CE version; capture and restore check it against the API-set
 signature width, and restore rejects a differently configured CE profile.
+API-set names retain their four-byte representation, including zero padding
+after a short name such as `AFD`.
 
 The schema macro rejects duplicate/zero IDs and zero versions at compilation;
 the streaming reader retains its independent validation of imported records.
@@ -424,6 +426,9 @@ unique owners; context tokens have bounded identity and a live owner thread.
 Window/thread retirement releases these resources through shared USER cleanup.
 Native document adapters keep their state in guest heap objects and existing COM
 continuations, requiring no parallel host-object snapshot registry.
+The document site's command interface initializes in its existing guest
+allocation and reuses the saved slot thunks. The repaint requested at MSHTML
+parse completion follows the existing USER paint queue across capture and restore.
 
 Record `0x084c` keeps list-view selected rows, independent keyboard focus and the
 range anchor. Owner, extent and single-selection style checks apply at capture

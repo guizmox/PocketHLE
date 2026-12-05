@@ -168,6 +168,11 @@ synchronous NM_RCLICK uses a shared callback-owned NMITEMACTIVATE; a nonzero
 parent result suppresses default context handling. A retired sender cannot
 receive the fallback. No application names or executable addresses select this
 behavior. TrackPopupMenu accepts secondary selection when TPM_RIGHTBUTTON is set.
+Native client windows registered with CS_DBLCLKS receive WM_LBUTTONDBLCLK in
+place of the second left-button press after a matching release. The detector
+uses the guest's configured double-click time and the system click rectangle
+for mouse and stylus input. HLE list views retain their NM_DBLCLK notification.
+Native click history is cleared on foreground reset and snapshot restore.
 
 CE STRINGTABLE resources can include a counted NUL. Property-sheet captions
 stop at that terminator, using the common bounded string-table reader. Generated
@@ -176,6 +181,10 @@ aligned. Property sheets request DS_CENTER for modal and modeless roots; ordinar
 modeless templates retain their authored positions unless they request DS_CENTER.
 Tab changing/changed notifications validate the old page before activating the
 new one, through the existing callback, ownership and teardown path.
+The shared tab renderer uses a beveled strip with a continuous edge between
+the selected tab and the page. It uses the control font, keeps keyboard focus
+visible and leaves the application-owned page interior intact. Painting and
+hit testing use the same item rectangles in top and bottom layouts.
 
 SetWindowPos updates the native bottom-to-top order as well as HLE siblings,
 including TOPMOST/NOTOPMOST, BOTTOM and relative placement. WS_EX_TOPMOST is

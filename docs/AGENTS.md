@@ -1471,6 +1471,9 @@ These are architecture-guarded fast paths, not user switches:
 - Permit inter-page direct ARM chaining only after the identity virtual-TLB
   contract is installed. TLB-mode changes clear the contract and flush blocks.
   CPU-TLB fallback and indirect calls keep their established behavior.
+- When translation re-arms write detection, walk the primary and victim tables
+  for each MMU mode populated since its last full flush. The existing TLB
+  population mask skips empty tables and retains checks for backing aliases.
 - Keep Win64 link/unlink pointer atomics 64-bit. Preserve guest-code store,
   permissions, unmap/remap and explicit host-code invalidation requirements.
 

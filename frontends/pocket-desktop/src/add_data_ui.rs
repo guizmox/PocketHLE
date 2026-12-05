@@ -1,17 +1,33 @@
 //! Shared data workflow, using the launcher file picker and controller widgets.
 use super::add_data_prompt::DataChoice;
 use super::*;
-use pocket_library::add_data::{self, Destination, PreparedData};
-use std::path::PathBuf;
+use pocket_library::add_data::{self, PreparedData};
 
 impl PocketLauncher {
-    pub(super) fn prepare_data(
-        &mut self,
-        id: String,
-        path: PathBuf,
-        extract: bool,
-        destination: Destination,
-    ) {
+    fn browse_data_folders(&mut self, request: FolderRequest) {
+        self.data_game = Some(request.id.clone());
+        self.library_busy = true;
+        self.status = "Reading destination folder…".into();
+        let root = self.library.root().to_path_buf();
+        let profile = self.library.profile();
+        let tx = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> anyhow::Result<Vec<String>> {
+                let library = Library::open_with_profile(root, profile)?;
+                add_data::list_folders(&library, &request.id, request.destination, &request.folder)
+            })()
+            .map_err(|error| format!("{error:#}"));
+            let _ = tx.send(UiEvent::DataFolders(request, result));
+        });
+    }
+
+    fn prepare_data(&mut self, request: FolderRequest, extract: bool) {
+        let FolderRequest {
+            id,
+            path,
+            destination,
+            folder,
+        } = request;
         self.data_game = Some(id.clone());
         self.library_busy = true;
         self.status = "Checking game data…".into();
@@ -24,13 +40,14 @@ impl PocketLauncher {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .ok_or_else(|| anyhow::anyhow!("Invalid filename"))?;
-                add_data::prepare_at(
+                add_data::prepare_in(
                     &Library::open_with_profile(root, profile)?,
                     &id,
                     &path,
                     name,
                     extract,
                     destination,
+                    &folder,
                 )
             })()
             .map_err(|e| format!("{e:#}"));
@@ -88,24 +105,27 @@ impl PocketLauncher {
         match (prompt, choice) {
             (_, DataChoice::Cancel) => self.status = "Add/Replace Data closed.".into(),
             (DataPrompt::Destination { id, path, .. }, DataChoice::Destination(destination)) => {
-                if add_data::is_zip(&path.to_string_lossy()) {
-                    self.add_data = Some(DataPrompt::Zip {
-                        id,
-                        path,
-                        destination,
-                    });
-                } else {
-                    self.prepare_data(id, path, false, destination);
-                }
-            }
-            (
-                DataPrompt::Zip {
+                self.browse_data_folders(FolderRequest {
                     id,
                     path,
                     destination,
-                },
-                DataChoice::Zip(extract),
-            ) => self.prepare_data(id, path, extract, destination),
+                    folder: String::new(),
+                });
+            }
+            (DataPrompt::Folder(mut request, _), DataChoice::Folder(folder)) => {
+                request.folder = folder;
+                self.browse_data_folders(request);
+            }
+            (DataPrompt::Folder(request, _), DataChoice::UseFolder) => {
+                if add_data::is_zip(&request.path.to_string_lossy()) {
+                    self.add_data = Some(DataPrompt::Zip(request));
+                } else {
+                    self.prepare_data(request, false);
+                }
+            }
+            (DataPrompt::Zip(request), DataChoice::Zip(extract)) => {
+                self.prepare_data(request, extract)
+            }
             (DataPrompt::Executable(mut pending), DataChoice::Executable(selected)) => {
                 match pending.choose_executable(selected.as_deref()) {
                     Ok(()) => self.confirm_data(pending),

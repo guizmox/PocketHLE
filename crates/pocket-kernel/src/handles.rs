@@ -34,6 +34,7 @@ pub enum HandleObject {
     RemoteFile(u32, u32),
     RemoteDevice(u32, u32),
     ApiSet(u32),
+    ApiObject { key: u32, provider: u32, data: u32 },
 }
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct ThreadUpdate {
@@ -542,11 +543,17 @@ impl HandleTable {
             .any(|(slot, o)| *slot != (pid, handle) && *o == Some(object));
         // Metadata publication must succeed before the owned reference closes.
         if last {
-            if let HandleObject::ApiSet(key) = object {
-                self.services.with(|s| {
-                    s.sets.remove(&key);
-                    Ok(())
-                })?;
+            if let HandleObject::ApiSet(provider) | HandleObject::ApiObject { provider, .. } = object {
+                let referenced = d.entries.iter().any(|(slot, entry)| {
+                    *slot != (pid, handle)
+                        && matches!(entry, Some(HandleObject::ApiSet(key) | HandleObject::ApiObject { provider: key, .. }) if *key == provider)
+                });
+                if !referenced {
+                    self.services.with(|state| {
+                        state.sets.remove(&provider);
+                        Ok(())
+                    })?;
+                }
             }
         }
         *d.entries.get_mut(&(pid, handle)).unwrap() = None;
@@ -635,7 +642,9 @@ impl HandleTable {
         match self.services.release(self.pid) {
             Ok(removed) => {
                 for e in d.entries.values_mut() {
-                    if matches!(e,Some(HandleObject::ApiSet(k)) if removed.contains(k)) {
+                    if matches!(e, Some(HandleObject::ApiSet(k) | HandleObject::ApiObject { provider: k, .. })
+                        if removed.contains(k))
+                    {
                         *e = None;
                     }
                 }

@@ -60,9 +60,11 @@ Menu remains the reserved filter shortcut, including in the library. L1/L2 move 
 wrapping through Gizmondo, PocketPC and Recordings. Selection stays in view.
 
 The game menu contains Information, Play, Rename, Settings, Add/Replace Data,
-Switch Launch Executable, Remove and Game ID. Add/Replace Data is available for
-both platforms; the executable switch is PocketPC-only. A accepts;
-B returns to the parent menu, then closes it. In settings, up/down moves focus,
+Switch Launch Executable, Remove and Game ID. Add/Replace Data supports
+Gizmondo, PocketPC and Windows CE, with controller navigation through the
+selected destination's folders. Switch Launch Executable is available for
+PocketPC and Windows CE. A accepts a choice. B returns to the parent menu,
+then closes it. In settings, up/down moves focus,
 left/right adjusts sliders and A activates the selected control. Dropdowns use
 up/down, A to accept and B to cancel. Pages scroll to keep focus visible.
 

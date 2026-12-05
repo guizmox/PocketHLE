@@ -15,11 +15,24 @@ import org.json.JSONObject
 
 /** Keeps prepared data and the pending confirmation across Activity recreation. */
 class AddDataModel(application: Application) : AndroidViewModel(application) {
+    enum class Destination(val nativeId: Int, val label: String) {
+        APPLICATION_FOLDER(0, "Application Folder"),
+        MY_DOCUMENTS(1, "My Documents"),
+        DEVICE_ROOT(2, "Device Root"),
+        SD_CARD(3, "SD Card")
+    }
+
     sealed class Step {
         data object Idle : Step()
         data object Busy : Step()
         data class Destination(val uri: Uri, val name: String, val gameId: String) : Step()
-        data class Zip(val source: Destination, val destination: Int) : Step()
+        data class Folder(
+            val source: Destination,
+            val destination: AddDataModel.Destination,
+            val path: String,
+            val children: List<String>
+        ) : Step()
+        data class Zip(val folder: Folder) : Step()
         data class Executable(val paths: List<String>) : Step()
         data class Overwrite(val paths: List<String>) : Step()
         data class Notice(val success: Boolean, val message: String, val launchOptions: JSONObject? = null) : Step()
@@ -53,21 +66,51 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun chooseDestination(destination: Int) {
+    fun chooseDestination(destination: Destination) {
         val source = step.value as? Step.Destination ?: return
-        if (source.name.endsWith(".zip", ignoreCase = true)) {
-            step.value = Step.Zip(source, destination)
+        browse(source, destination, "")
+    }
+
+    fun chooseFolder(path: String) {
+        val folder = step.value as? Step.Folder ?: return
+        browse(folder.source, folder.destination, path)
+    }
+
+    private fun browse(source: Step.Destination, destination: Destination, path: String) {
+        step.value = Step.Busy
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val json = checked(NativeBridge.listGameDataFolders(
+                        root, source.gameId, destination.nativeId, path
+                    ))
+                    val folders = json.getJSONArray("folders")
+                    List(folders.length()) { folders.getString(it) }
+                }
+            }
+            result.fold(
+                onSuccess = { step.value = Step.Folder(source, destination, path, it) },
+                onFailure = { notice(it) }
+            )
+        }
+    }
+
+    fun useFolder() {
+        val folder = step.value as? Step.Folder ?: return
+        if (folder.source.name.endsWith(".zip", ignoreCase = true)) {
+            step.value = Step.Zip(folder)
         } else {
-            prepare(source, false, destination)
+            prepare(folder, false)
         }
     }
 
     fun chooseZip(extract: Boolean) {
         val choice = step.value as? Step.Zip ?: return
-        prepare(choice.source, extract, choice.destination)
+        prepare(choice.folder, extract)
     }
 
-    private fun prepare(source: Step.Destination, extract: Boolean, destination: Int) {
+    private fun prepare(folder: Step.Folder, extract: Boolean) {
+        val source = folder.source
         step.value = Step.Busy
         viewModelScope.launch {
             // Finish native staging even if the Activity is closed, then release
@@ -80,7 +123,10 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
                         ctx.contentResolver.openInputStream(source.uri)?.use { input ->
                             cache.outputStream().use { input.copyTo(it) }
                         } ?: error("Could not open the selected file")
-                        val json = checked(NativeBridge.prepareGameData(root, source.gameId, cache.absolutePath, source.name, extract, destination))
+                        val json = checked(NativeBridge.prepareGameData(
+                            root, source.gameId, cache.absolutePath, source.name, extract,
+                            folder.destination.nativeId, folder.path
+                        ))
                         val prepared = json.getString("token").toLong()
                         token = prepared
                         if (cleared) { NativeBridge.cancelGameData(root, prepared); token = null }
