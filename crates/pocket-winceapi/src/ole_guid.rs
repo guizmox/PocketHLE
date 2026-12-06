@@ -1,6 +1,7 @@
 //! Shared Windows GUID codec and task-allocated OLE strings.
 use crate::{CallCtx, WinCeDispatcher};
 use pocket_cpu::Prot;
+use pocket_kernel::registry::RegistryValue;
 use pocket_kernel::{DispatchOutcome, KernelError};
 pub(crate) fn register(d: &mut WinCeDispatcher) {
     for name in ["StringFromCLSID", "StringFromIID"] {
@@ -10,31 +11,37 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
         d.register_handler("ole32.dll", name, clsid_from_string);
     }
     d.register_handler("ole32.dll", "CLSIDFromProgID", clsid_from_prog_id);
+    d.register_handler("ole32.dll", "ProgIDFromCLSID", prog_id_from_clsid);
     d.register_handler("ole32.dll", "StringFromGUID2", string_from_guid2);
 }
 pub(crate) fn guid_string(bytes: &[u8]) -> String {
     pocket_pe::typelib::guid_string(bytes.try_into().expect("validated GUID extent"))
 }
 
-fn read_guid_string(ctx: &mut CallCtx<'_>, guid: u32) -> Result<Option<Vec<u8>>, KernelError> {
+fn read_guid(ctx: &mut CallCtx<'_>, guid: u32) -> Result<Option<[u8; 16]>, KernelError> {
     if !crate::native_com::access(ctx, guid, 16, Prot::READ)? {
         return Ok(None);
     }
-    let bytes = ctx.cpu.read_mem(guid, 16)?;
-    Ok(Some(
-        guid_string(&bytes)
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes)
-            .collect(),
-    ))
+    let mut bytes = [0; 16];
+    ctx.cpu.read_mem_into(guid, &mut bytes)?;
+    Ok(Some(bytes))
+}
+
+fn wide_string_bytes(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+fn read_guid_string(ctx: &mut CallCtx<'_>, guid: u32) -> Result<Option<Vec<u8>>, KernelError> {
+    Ok(read_guid(ctx, guid)?.map(|bytes| wide_string_bytes(&guid_string(&bytes))))
 }
 
 // Portable Explorer builds shell namespace paths from CLSIDs. Its native
 // idlist code copies this allocated string and releases it with CoTaskMemFree.
 fn string_from_clsid(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     const INVALID: u32 = 0x8007_0057;
-    const OUT_OF_MEMORY: u32 = 0x8007_000e;
     let guid = ctx.arg_u32(0)?;
     let output = ctx.arg_u32(1)?;
     if !crate::native_com::access(ctx, output, 4, Prot::WRITE)? {
@@ -44,6 +51,15 @@ fn string_from_clsid(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     let Some(bytes) = read_guid_string(ctx, guid)? else {
         return Ok(DispatchOutcome::ReturnedR0(INVALID));
     };
+    publish_task_string(ctx, output, &bytes)
+}
+
+fn publish_task_string(
+    ctx: &mut CallCtx<'_>,
+    output: u32,
+    bytes: &[u8],
+) -> Result<DispatchOutcome, KernelError> {
+    const OUT_OF_MEMORY: u32 = 0x8007_000e;
     let DispatchOutcome::ReturnedR0(pointer) = crate::coredll::do_alloc(ctx, bytes.len() as u32)?
     else {
         return Ok(DispatchOutcome::ReturnedR0(OUT_OF_MEMORY));
@@ -53,10 +69,10 @@ fn string_from_clsid(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     }
     let write = ctx
         .cpu
-        .write_mem(pointer, &bytes)
+        .write_mem(pointer, bytes)
         .and_then(|()| ctx.cpu.write_mem(output, &pointer.to_le_bytes()));
     if let Err(error) = write {
-        ctx.kernel.heap.free(pointer);
+        crate::coredll::do_free(ctx, pointer);
         return Err(error.into());
     }
     Ok(DispatchOutcome::ReturnedR0(0))
@@ -105,7 +121,6 @@ pub(crate) fn parse_guid(text: &[u16]) -> Option<[u8; 16]> {
 }
 
 fn clsid_from_prog_id(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    use pocket_kernel::registry::RegistryValue;
     let input = ctx.arg_u32(0)?;
     let output = ctx.arg_u32(1)?;
     if !crate::guest_memory::access(ctx, output, 16, Prot::WRITE)? {
@@ -115,12 +130,7 @@ fn clsid_from_prog_id(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         .filter(|name| !name.is_empty() && !name.contains(['\\', '/']))
     {
         let key = format!(r"HKCR\{name}\CLSID");
-        match ctx
-            .kernel
-            .registry
-            .value(&key, "default")
-            .or_else(|| ctx.kernel.registry.value(&key, ""))
-        {
+        match default_registry_value(ctx, &key) {
             Some(RegistryValue::Sz(text)) => parse_guid(&text.encode_utf16().collect::<Vec<_>>()),
             _ => None,
         }
@@ -133,6 +143,37 @@ fn clsid_from_prog_id(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     } else {
         0x8004_01f3
     }))
+}
+
+fn default_registry_value(ctx: &CallCtx<'_>, key: &str) -> Option<RegistryValue> {
+    let registry = &ctx.kernel.registry;
+    registry
+        .value(key, "default")
+        .or_else(|| registry.value(key, ""))
+}
+
+fn prog_id_from_clsid(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    const INVALID: u32 = 0x8007_0057;
+    const CLASS_NOT_REGISTERED: u32 = 0x8004_0154;
+    const READ_REGISTRY_FAILED: u32 = 0x8004_0150;
+    let guid = ctx.arg_u32(0)?;
+    let output = ctx.arg_u32(1)?;
+    if !crate::native_com::access(ctx, output, 4, Prot::WRITE)? {
+        return Ok(DispatchOutcome::ReturnedR0(INVALID));
+    }
+    let guid = read_guid(ctx, guid)?;
+    ctx.cpu.write_mem(output, &0u32.to_le_bytes())?;
+    let Some(guid) = guid else {
+        return Ok(DispatchOutcome::ReturnedR0(INVALID));
+    };
+    let key = format!(r"HKCR\CLSID\{}\ProgID", guid_string(&guid));
+    match default_registry_value(ctx, &key) {
+        Some(RegistryValue::Sz(name)) if !name.is_empty() && !name.contains('\0') => {
+            publish_task_string(ctx, output, &wide_string_bytes(&name))
+        }
+        Some(_) => Ok(DispatchOutcome::ReturnedR0(READ_REGISTRY_FAILED)),
+        None => Ok(DispatchOutcome::ReturnedR0(CLASS_NOT_REGISTERED)),
+    }
 }
 
 fn clsid_from_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -175,6 +216,73 @@ mod tests {
     use super::*;
     use crate::bluetooth::tests::{call, setup};
     use pocket_cpu::Cpu;
+
+    #[test]
+    fn prog_id_from_clsid_publishes_task_memory_only_on_success() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        cpu.map_region(0x50000000, 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        kernel.heap = pocket_kernel::Heap::new(0x50000000, 0x10000);
+        let clsid = [0x12; 16];
+        let key = format!(r"HKCR\CLSID\{}\ProgID", guid_string(&clsid));
+        cpu.write_mem(0x1100, &clsid).unwrap();
+        let free = kernel.heap.free_bytes();
+
+        for (value, expected) in [
+            (None, 0x8004_0154),
+            (Some(RegistryValue::Dword(1)), 0x8004_0150),
+        ] {
+            if let Some(value) = value {
+                assert!(kernel.registry.set_value(&key, "", value));
+            }
+            cpu.write_mem(0x1200, &[0xff; 4]).unwrap();
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "ole32.dll",
+                    "ProgIDFromCLSID",
+                    &[0x1100, 0x1200],
+                ),
+                DispatchOutcome::ReturnedR0(expected)
+            );
+            assert_eq!(cpu.read_u32_le(0x1200).unwrap(), 0);
+            assert_eq!(kernel.heap.free_bytes(), free);
+        }
+
+        let name = "Test.Document.1";
+        assert!(kernel
+            .registry
+            .set_value(&key, "", RegistryValue::Sz(name.into())));
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "ole32.dll",
+                "ProgIDFromCLSID",
+                &[0x1100, 0x1200],
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        let pointer = cpu.read_u32_le(0x1200).unwrap();
+        let expected = wide_string_bytes(name);
+        assert_eq!(
+            cpu.read_mem(pointer, expected.len() as u32).unwrap(),
+            expected
+        );
+        call(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "ole32.dll",
+            "CoTaskMemFree",
+            &[pointer],
+        );
+        assert_eq!(kernel.heap.free_bytes(), free);
+    }
+
     #[test]
     fn guid_conversion_uses_com_byte_order_and_task_memory_ownership() {
         let (mut cpu, mut k, mut d) = setup();
