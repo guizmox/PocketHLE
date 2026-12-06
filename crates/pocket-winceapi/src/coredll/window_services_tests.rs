@@ -1408,7 +1408,10 @@ fn taskbar_routes_foreign_identity_without_aliasing_local_window_and_restores_re
     kernel.window_classes.insert(taskbar, "Taskbar".into());
     kernel.shell_registration.taskbar = Some((taskbar, false));
     let identity = kernel.taskbar_application_windows()[0].handle;
-    let remote = identity + 2;
+    assert!((identity as i32) > 0);
+    assert_eq!(identity & 1, 0);
+    // A shell restoring an older snapshot can still hold a legacy alias.
+    let remote = 0xe000_0024;
     let view = &mut kernel.shell_registration.taskbar_windows;
     view.foreign.insert(
         remote,
@@ -1460,4 +1463,54 @@ fn taskbar_routes_foreign_identity_without_aliasing_local_window_and_restores_re
         Some(&identity)
     );
     assert!(shell.taskbar_windows.foreign.is_empty());
+}
+
+#[test]
+fn taskbar_routes_a_minimized_explorer_window_through_the_shared_activation() {
+    let (mut cpu, mut kernel, mut dispatcher) = fixture();
+    kernel.set_classic_windows(true);
+    let local = next_top_level_hwnd(
+        &kernel.window_classes,
+        &kernel.window_parents,
+        FAKE_HWND,
+        true,
+    )
+    .unwrap();
+    let taskbar = 0x112;
+    assert!((local as i32) > 0);
+    assert_eq!(local & 1, 0);
+    kernel.window_styles.insert(local, (0x10cf_0000, 0));
+    kernel.window_rects.insert(local, (0, 0, 200, 180));
+    kernel.window_visibility.insert(local, true);
+    kernel.active_window = local;
+    kernel.window_classes.insert(local, "CabinetWClass".into());
+    kernel.window_classes.insert(taskbar, "Taskbar".into());
+    kernel.shell_registration.taskbar = Some((taskbar, false));
+    let identity = kernel.taskbar_application_windows()[0].handle;
+    let request = (kernel.object_handles.process_id(), identity);
+    let bounds = kernel.window_rects[&local];
+    assert!(classic_window::show_state(&mut kernel, local, 0xf020));
+    assert_ne!(kernel.window_rects[&local], bounds);
+    assert_eq!(
+        value(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "SetForegroundWindow",
+            &[local | 1]
+        ),
+        1
+    );
+
+    let mut restored = cold(&mut kernel);
+    assert_eq!(
+        restored.shell_registration.taskbar_notifications.activation,
+        Some(request)
+    );
+    let window = restored.taskbar_application_windows().remove(0);
+    assert_eq!((window.hwnd, window.handle), (local, identity));
+    assert!(activate_taskbar_window(&mut restored, window.hwnd));
+    assert_eq!(restored.window_styles[&local].0 & 0x2000_0000, 0);
+    assert_eq!(restored.window_rects[&local], bounds);
+    assert_eq!(restored.active_window, local);
 }

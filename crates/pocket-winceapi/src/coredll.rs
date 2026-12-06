@@ -138,6 +138,10 @@ const FAKE_MODAL_HWND: u32 = 0xDEAD_0003;
 pub const FAKE_STATUSBAR_HWND: u32 = 0xDEAD_0C01;
 const INVALID_HANDLE_VALUE: u32 = 0xFFFF_FFFF;
 
+// Classic USER handles remain distinct from the interprocess taskbar aliases
+// and leave bit zero free for SetForegroundWindow.
+const CLASSIC_HWND_RANGE: std::ops::Range<u32> = 0x67ff_0000..0x67ff_2000;
+
 /// Legacy single-window compatibility paths recognize these address families.
 /// This is a namespace check, not dynamic object liveness. Use `window_exists`
 /// to validate native/control HWNDs against their actual registration.
@@ -12049,6 +12053,7 @@ fn next_top_level_hwnd(
     existing: &std::collections::HashMap<u32, String>,
     parents: &std::collections::HashMap<u32, u32>,
     owner: u32,
+    classic: bool,
 ) -> Option<u32> {
     // MFC may pass its not-yet-registered frame as a dialog owner. Reusing
     // that HWND for another dialog makes the two windows own each other
@@ -12059,7 +12064,11 @@ fn next_top_level_hwnd(
     if free(&FAKE_HWND) {
         return Some(FAKE_HWND);
     }
-    (0xDEAD_1000..0xDEAD_2000).find(free)
+    if classic {
+        CLASSIC_HWND_RANGE.step_by(2).find(free)
+    } else {
+        (0xDEAD_1000..0xDEAD_2000).find(free)
+    }
 }
 
 /// Enter a synchronous window procedure callback, suspending any WM_CREATE
@@ -12408,6 +12417,7 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
             &ctx.kernel.window_classes,
             &ctx.kernel.window_parents,
             owner,
+            ctx.kernel.window_aux.classic.enabled,
         ) else {
             log::warn!("CreateWindowExW: exhausted synthetic HWND space");
             return Ok(DispatchOutcome::ReturnedR0(0));
@@ -22823,7 +22833,7 @@ fn redraw_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     let rect = ctx.arg_u32(1)?;
     let region = ctx.arg_u32(2)?;
     let flags = ctx.arg_u32(3)?;
-    if hwnd != 0 && !is_legacy_hwnd_namespace(hwnd) {
+    if hwnd != 0 && !is_legacy_hwnd_namespace(hwnd) && !window_exists(ctx.kernel, hwnd) {
         set_thread_error(ctx, 1400); // ERROR_INVALID_WINDOW_HANDLE
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -27948,6 +27958,7 @@ fn create_dialog_indirect_param_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
         &ctx.kernel.window_classes,
         &ctx.kernel.window_parents,
         parent,
+        ctx.kernel.window_aux.classic.enabled,
     ) {
         hwnd
     } else {
@@ -29531,6 +29542,10 @@ fn raise_window_panels(kernel: &mut KernelState, hwnd: u32) {
 
 fn set_active_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let hwnd = ctx.arg_u32(0)?;
+    Ok(DispatchOutcome::ReturnedR0(activate_window(ctx, hwnd)))
+}
+
+fn activate_window(ctx: &mut CallCtx<'_>, hwnd: u32) -> u32 {
     let previous = active_window(ctx.kernel);
     let style = ctx
         .kernel
@@ -29539,7 +29554,7 @@ fn set_active_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         .map(|c| c.style)
         .or_else(|| ctx.kernel.window_styles.get(&hwnd).map(|s| s.0));
     if style.is_some_and(|style| style & 0x4000_0000 != 0) {
-        return Ok(DispatchOutcome::ReturnedR0(0));
+        return 0;
     }
     if hwnd == 0 || ctx.kernel.window_procs.contains_key(&hwnd) {
         ctx.kernel.active_window = hwnd;
@@ -29548,7 +29563,7 @@ fn set_active_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
             repaint_controls(ctx);
         }
     }
-    Ok(DispatchOutcome::ReturnedR0(previous))
+    previous
 }
 
 /// Apply a shell request in the process that owns the USER window.
@@ -29567,24 +29582,39 @@ pub fn activate_taskbar_window(kernel: &mut KernelState, hwnd: u32) -> bool {
 
 fn set_foreground_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let hwnd = ctx.arg_u32(0)?;
-    if let Some((pid, window)) = ctx
-        .kernel
-        .shell_registration
+    let local_hwnd = if CLASSIC_HWND_RANGE.contains(&hwnd) {
+        hwnd & !1
+    } else {
+        hwnd
+    };
+    let shell = &ctx.kernel.shell_registration;
+    let target = shell
         .taskbar_windows
         .foreign
         .get(&(hwnd & !1))
-    {
+        .map(|(pid, window)| (*pid, window.handle))
+        .or_else(|| {
+            // Explorer owns its folder windows itself. A foreground request
+            // for a local taskbar window still needs the desktop compositor
+            // to restore and raise it, just as for a separate process.
+            shell.taskbar?;
+            let identity = *shell.taskbar_notifications.handles.get(&local_hwnd)?;
+            ctx.kernel
+                .is_taskbar_application_window(local_hwnd)
+                .then(|| (ctx.kernel.object_handles.process_id(), identity))
+        });
+    if let Some(target) = target {
         ctx.kernel
             .shell_registration
             .taskbar_notifications
-            .activation = Some((*pid, window.handle));
+            .activation = Some(target);
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
     if pocket_kernel::taskbar::is_foreign_handle(hwnd & !1) {
         set_thread_error(ctx, 1400);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    set_active_window(ctx)?;
+    activate_window(ctx, local_hwnd);
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -31810,12 +31840,13 @@ mod tests {
         classes.insert(super::FAKE_DIALOG_HWND, "#32770".to_string());
         let parents =
             std::collections::HashMap::from([(super::FAKE_DIALOG_HWND, super::FAKE_HWND)]);
-        let next = super::next_top_level_hwnd(&classes, &parents, super::FAKE_DIALOG_HWND).unwrap();
+        let next =
+            super::next_top_level_hwnd(&classes, &parents, super::FAKE_DIALOG_HWND, false).unwrap();
         assert_ne!(next, super::FAKE_HWND);
         assert_ne!(next, super::FAKE_DIALOG_HWND);
         classes.insert(next, "#32770".into());
         assert_ne!(
-            super::next_top_level_hwnd(&classes, &parents, next).unwrap(),
+            super::next_top_level_hwnd(&classes, &parents, next, false).unwrap(),
             next
         );
     }
@@ -31823,13 +31854,13 @@ mod tests {
     #[test]
     fn multiple_application_windows_have_distinct_handles() {
         let mut existing = std::collections::HashMap::new();
-        let first = super::next_top_level_hwnd(&existing, &Default::default(), 0).unwrap();
+        let first = super::next_top_level_hwnd(&existing, &Default::default(), 0, false).unwrap();
         assert_eq!(first, super::FAKE_HWND);
         existing.insert(first, "Main".to_string());
-        let second = super::next_top_level_hwnd(&existing, &Default::default(), 0).unwrap();
+        let second = super::next_top_level_hwnd(&existing, &Default::default(), 0, false).unwrap();
         assert_eq!(second, 0xDEAD_1000);
         existing.insert(second, "CoPilotPanel".to_string());
-        let third = super::next_top_level_hwnd(&existing, &Default::default(), 0).unwrap();
+        let third = super::next_top_level_hwnd(&existing, &Default::default(), 0, false).unwrap();
         assert_eq!(third, 0xDEAD_1001);
         assert_ne!(second, third);
     }

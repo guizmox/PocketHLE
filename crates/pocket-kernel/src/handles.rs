@@ -518,10 +518,7 @@ impl HandleTable {
     /// be confused with a later window reusing its process-local HWND.
     pub(crate) fn allocate_window_alias(&mut self) -> Option<u32> {
         let offset = self.reserve()?.checked_sub(0xd200_0000)?;
-        let alias = offset
-            .checked_mul(2)?
-            .checked_add(crate::taskbar::FOREIGN_BASE)?;
-        crate::taskbar::is_foreign_handle(alias).then_some(alias)
+        crate::taskbar::new_foreign_handle(offset)
     }
     pub fn duplicate(&mut self, object: HandleObject) -> Option<u32> {
         let handle = self.reserve()?;

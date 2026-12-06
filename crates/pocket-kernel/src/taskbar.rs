@@ -3,11 +3,21 @@
 use std::collections::BTreeMap;
 
 pub const SYNTHETIC_DESKTOP: u32 = 0xDEAD_DE5C;
-pub(crate) const FOREIGN_BASE: u32 = 0xe000_0000;
-const FOREIGN_END: u32 = 0xe800_0000;
+// CE's taskbar uses signed comparisons to distinguish window handles
+// from negative sentinel values. Leave bit zero available for activation.
+const FOREIGN_BASE: u32 = 0x6800_0000;
+const FOREIGN_END: u32 = 0x7000_0000;
+// Existing snapshots can still contain these handles in guest USER state.
+const LEGACY_FOREIGN_RANGE: std::ops::Range<u32> = 0xe000_0000..0xe800_0000;
 
 pub fn is_foreign_handle(hwnd: u32) -> bool {
-    (FOREIGN_BASE..FOREIGN_END).contains(&hwnd) && hwnd & 1 == 0
+    hwnd & 1 == 0
+        && ((FOREIGN_BASE..FOREIGN_END).contains(&hwnd) || LEGACY_FOREIGN_RANGE.contains(&hwnd))
+}
+
+pub(crate) fn new_foreign_handle(offset: u32) -> Option<u32> {
+    let hwnd = FOREIGN_BASE.checked_add(offset.checked_mul(2)?)?;
+    (hwnd < FOREIGN_END).then_some(hwnd)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
