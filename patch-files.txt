@@ -1,15 +1,3 @@
 Base: 00280d2182dccd1aae1c101bb0a734d7eb8f156d
-crates/pocket-core/src/ce_desktop.rs
-crates/pocket-kernel/src/handles.rs
-crates/pocket-kernel/src/kernel_snapshot.rs
-crates/pocket-kernel/src/lib.rs
-crates/pocket-kernel/src/taskbar.rs
-crates/pocket-kernel/src/window_cleanup.rs
-crates/pocket-kernel/src/windowing.rs
-crates/pocket-session/src/ce.rs
-crates/pocket-session/src/ce/taskbar.rs
+Requires: PocketHLE-Reborn-00280d2-wince-taskbar.zip
 crates/pocket-winceapi/src/coredll.rs
-crates/pocket-winceapi/src/coredll/send_timeout.rs
-crates/pocket-winceapi/src/coredll/window_services_tests.rs
-docs/WINCE-RUNTIME.md
-frontends/pocket-cli/src/session.rs

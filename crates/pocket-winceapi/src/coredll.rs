@@ -2328,8 +2328,9 @@ pub(crate) fn wait_display_until(
     if let Some(outcome) = resume_worker_reenter(ctx)? {
         return Ok(Some(outcome));
     }
-    // Bound host blocking so input, audio and the run-loop hook keep progressing.
-    std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(1)));
+    // Retry outside the shared execution gate. An idle GUI process must
+    // let the other processes dispatch work while waiting for its deadline.
+    ctx.kernel.wait_retry_delay = Some((deadline - now).min(std::time::Duration::from_millis(1)));
     Ok(Some(DispatchOutcome::JumpTo(ctx.thunk.thunk_va)))
 }
 
@@ -43213,6 +43214,40 @@ mod tests {
             // full-frame transfer and must not enable scanout-poll backoff.
             assert_eq!(ctx.kernel.direct_fb_frames, 0);
         }
+    }
+
+    #[test]
+    fn main_display_wait_defers_retry_to_the_run_loop() {
+        let mut cpu = StubCpu::new();
+        let mut kernel = fresh_kernel();
+        let thunk = dummy_thunk();
+        cpu.write_reg(ArmReg::R0, 0xdeaddd01).unwrap();
+        cpu.write_reg(ArmReg::R1, 1).unwrap();
+        cpu.write_reg(ArmReg::Sp, 0x20500).unwrap();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+
+        assert_eq!(
+            wait_display_until(&mut ctx, deadline).unwrap(),
+            Some(DispatchOutcome::JumpTo(thunk.thunk_va)),
+        );
+        assert_eq!(
+            ctx.kernel.wait_retry_delay.take(),
+            Some(std::time::Duration::from_millis(1)),
+        );
+        assert_eq!(ctx.cpu.read_reg(ArmReg::R0).unwrap(), 0xdeaddd01);
+        assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), 1);
+        assert_eq!(ctx.cpu.read_reg(ArmReg::Sp).unwrap(), 0x20500);
+
+        assert_eq!(
+            wait_display_until(&mut ctx, std::time::Instant::now()).unwrap(),
+            None,
+        );
+        assert!(ctx.kernel.wait_retry_delay.is_none());
     }
 
     #[test]
