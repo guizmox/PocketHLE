@@ -125,6 +125,9 @@ pub struct Connection {
     pub port: u16,
     pub user: String,
     pub password: String,
+    // The WinINet archive encodes this bit in the connection variant.
+    #[serde(skip)]
+    pub secure: bool,
 }
 pub struct Request {
     pub parent: u32,
@@ -693,4 +696,4 @@ mod tests {
 
 #[path = "internet_snapshot.rs"]
 mod snapshot;
-pub(crate) use snapshot::InternetSnapshot;
+pub(crate) use snapshot::{read_snapshot_record, InternetSnapshot};

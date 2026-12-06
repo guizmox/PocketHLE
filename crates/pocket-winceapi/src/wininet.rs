@@ -11,6 +11,7 @@ pub(crate) use notifications::service;
 
 const MAX_TEXT: u32 = 32768;
 const MAX_BODY: u32 = 8 * 1024 * 1024;
+const INTERNET_FLAG_SECURE: u32 = 0x0080_0000;
 pub fn register(d: &mut WinCeDispatcher) {
     notifications::register(d);
     for (name, f) in [
@@ -297,7 +298,7 @@ fn connect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if service != 3 {
         return fail(ctx, 12004);
     }
-    if flags != 0 {
+    if flags & !INTERNET_FLAG_SECURE != 0 {
         return fail(ctx, 50);
     }
     if port > 65535 {
@@ -310,6 +311,7 @@ fn connect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             port: port as u16,
             user: text(ctx, user, None)?,
             password: text(ctx, password, None)?,
+            secure: flags & INTERNET_FLAG_SECURE != 0,
         })
     })();
     let params = match params {
@@ -345,10 +347,7 @@ fn open_request(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             let Some(Handle::Session(s)) = ctx.kernel.internet.handles.get(&c.parent) else {
                 return fail(ctx, 6);
             };
-            (
-                (c.server.clone(), c.port, c.user.clone(), c.password.clone()),
-                s.client.clone(),
-            )
+            (c.clone(), s.client.clone())
         }
         Some(_) => return fail(ctx, 12018),
         None => return fail(ctx, 6),
@@ -427,24 +426,31 @@ fn open_request(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             headers.push(("Accept".into(), values.join(", ")));
         }
     }
-    let secure = flags & 0x00800000 != 0;
+    // CE URLMON supplies the secure flag on the connection as well as the request.
+    let flags = flags
+        | if connection.secure {
+            INTERNET_FLAG_SECURE
+        } else {
+            0
+        };
+    let secure = flags & INTERNET_FLAG_SECURE != 0;
     let spec = RequestSpec {
-        server: connection.0,
-        port: if connection.1 == 0 {
+        server: connection.server,
+        port: if connection.port == 0 {
             if secure {
                 443
             } else {
                 80
             }
         } else {
-            connection.1
+            connection.port
         },
         secure,
         method,
         path,
         version,
-        user: connection.2,
-        password: connection.3,
+        user: connection.user,
+        password: connection.password,
         headers,
         flags,
     };
@@ -812,6 +818,60 @@ mod tests {
         };
         v
     }
+
+    #[test]
+    fn ce_secure_connection_is_inherited_by_the_request_without_ignoring_certificate_flags() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        kernel.internet = net::State::with_backend(Arc::new(Host {
+            channel: net::Channel::default(),
+            sent: Arc::new(Mutex::new(Vec::new())),
+        }));
+        cpu.write_mem(0x1000, b"localhost\0").unwrap();
+        macro_rules! api {
+            ($name:expr, $args:expr) => {
+                value(call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "wininet.dll",
+                    $name,
+                    $args,
+                ))
+            };
+        }
+        let session = api!("InternetOpenA", &[0, 1, 0, 0, 0]);
+        let conn = api!(
+            "InternetConnectA",
+            &[session, 0x1000, 0, 0, 0, 3, INTERNET_FLAG_SECURE, 0]
+        );
+        assert_ne!(conn, 0);
+        assert_eq!(
+            api!(
+                "InternetConnectA",
+                &[
+                    session,
+                    0x1000,
+                    0,
+                    0,
+                    0,
+                    3,
+                    INTERNET_FLAG_SECURE | 0x1000,
+                    0
+                ]
+            ),
+            0
+        );
+        assert_eq!(
+            api!("HttpOpenRequestA", &[conn, 0, 0, 0, 0, 0, 0x1000, 0]),
+            0
+        );
+        let request = api!("HttpOpenRequestA", &[conn, 0, 0, 0, 0, 0, 0, 0]);
+        let spec = &kernel.internet.request(request).unwrap().spec;
+        assert!(spec.secure);
+        assert_eq!(spec.port, 443);
+        assert_eq!(spec.flags, INTERNET_FLAG_SECURE);
+    }
+
     #[test]
     fn colors_post_utf16_queries_binary_fragmented_reads_and_parent_cleanup() {
         let (mut cpu, mut k, mut d) = setup();

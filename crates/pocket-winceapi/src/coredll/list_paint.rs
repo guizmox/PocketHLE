@@ -186,6 +186,13 @@ fn next_display_info(
             return restore(ctx, &f);
         };
         if f.item >= c.list_items.len() {
+            // The window DC is also the compositor's backing store. Keep the
+            // previous contents visible while the parent supplies item data.
+            let (width, height) = (c.w, c.h);
+            let background = colorref_to_rgb565(c.list_background);
+            if let Some(mut surface) = surface_for_dc(ctx.kernel, f.dc) {
+                surface.fill_rect(0, 0, width, height, background);
+            }
             f.item = 0;
             f.display_column = 0;
             f.stage = 0;
@@ -528,9 +535,11 @@ pub(super) fn resume(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, K
 }
 
 pub(super) fn paint(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<DispatchOutcome, KernelError> {
-    let Some(c) = local_control(ctx, hwnd) else {
+    let Some(c) = ctx.kernel.controls.get(hwnd) else {
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
+    let position = (c.x, c.y, c.w, c.h);
+    let (font, background, selected) = (c.font, c.list_background, c.list_selected);
     let frame = GuestCallFrame {
         args: [
             ctx.arg_u32(0)?,
@@ -548,12 +557,6 @@ pub(super) fn paint(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<DispatchOutcome,
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     // Built-in controls keep geometry in Controls, not window_rects.
-    let position = ctx
-        .kernel
-        .controls
-        .get(hwnd)
-        .map(|c| (c.x, c.y, c.w, c.h))
-        .unwrap();
     ctx.kernel.window_rects.insert(hwnd, position);
     // Native subclasses paint through a memory DC and copy it to their
     // window afterwards. Common controls honour that DC in WM_PAINT.wParam.
@@ -566,16 +569,11 @@ pub(super) fn paint(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<DispatchOutcome,
     };
     if std::env::var_os("POCKETHLE_CONTROL_PAINT_TRACE").is_some() {
         log::info!(
-            "List paint start hwnd={hwnd:x} dc={dc:x} bg={:x} selected={:?}",
-            c.list_background,
-            c.list_selected
+            "List paint start hwnd={hwnd:x} dc={dc:x} bg={background:x} selected={selected:?}"
         );
     }
     if let Some(meta) = ctx.kernel.gdi.dc_mut(dc) {
-        meta.selected_font = c.font;
-    }
-    if let Some(mut surface) = surface_for_dc(ctx.kernel, dc) {
-        surface.fill_rect(0, 0, c.w, c.h, colorref_to_rgb565(c.list_background));
+        meta.selected_font = font;
     }
     let f = ListPaintFrame {
         thread: ctx.kernel.current_thread,
@@ -680,6 +678,13 @@ mod tests {
             kernel: &mut kernel,
             thunk: &thunk,
         };
+        ctx.kernel.window_rects.insert(hwnd, (0, 0, 320, 32));
+        let dc = window_dc(&mut ctx, hwnd);
+        let bitmap = ctx.kernel.gdi.dc(dc).unwrap().selected_bitmap.unwrap();
+        let previous = colorref_to_rgb565(0x0000ff);
+        surface_for_dc(ctx.kernel, dc)
+            .unwrap()
+            .fill_rect(0, 0, 320, 32, previous);
         assert_eq!(
             paint(&mut ctx, hwnd).unwrap(),
             DispatchOutcome::JumpTo(0x6000)
@@ -687,6 +692,10 @@ mod tests {
         let info = ctx.cpu.read_reg(ArmReg::R3).unwrap();
         assert_eq!(ctx.cpu.read_u32_le(info + 8).unwrap(), (-177i32) as u32);
         assert_eq!(ctx.cpu.read_u32_le(info + 16).unwrap(), 4);
+        assert_eq!(
+            &ctx.kernel.gdi.bitmap(bitmap).unwrap().pixels[..2],
+            &previous.to_le_bytes()
+        );
     }
 
     #[test]

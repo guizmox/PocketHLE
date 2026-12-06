@@ -18,6 +18,30 @@ enum SavedHandle {
         transfer: Option<BufferedTransfer>,
         sending: Option<(usize, u32, u32)>,
     },
+    SecureConnection(Connection),
+}
+
+pub(crate) fn read_snapshot_record(
+    header: pocket_snapshot::fields::Header,
+    input: &mut dyn std::io::Read,
+) -> std::io::Result<InternetSnapshot> {
+    use pocket_snapshot::fields;
+    if !matches!(header.version, 1 | 2) {
+        return Err(fields::version(0x0306, "internet", header.version));
+    }
+    let saved: InternetSnapshot = fields::read_value(header, input)?;
+    if header.version == 1
+        && saved
+            .handles
+            .values()
+            .any(|handle| matches!(handle, SavedHandle::SecureConnection(_)))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "WinINet record version 1 cannot contain a secure connection",
+        ));
+    }
+    Ok(saved)
 }
 impl State {
     pub(crate) fn capture_checkpoint(&self) -> std::result::Result<InternetSnapshot, String> {
@@ -25,6 +49,9 @@ impl State {
         for (&id, handle) in &self.handles {
             let saved = match handle {
                 Handle::Session(session) => SavedHandle::Session(session.spec.clone()),
+                Handle::Connection(connection) if connection.secure => {
+                    SavedHandle::SecureConnection(connection.clone())
+                }
                 Handle::Connection(connection) => SavedHandle::Connection(connection.clone()),
                 Handle::Request(request) => {
                     let transfer = request
@@ -108,7 +135,7 @@ impl InternetSnapshot {
                 }
             }
             match handle {
-                SavedHandle::Connection(connection)
+                SavedHandle::Connection(connection) | SavedHandle::SecureConnection(connection)
                     if !matches!(
                         self.handles.get(&connection.parent),
                         Some(SavedHandle::Session(_))
@@ -119,10 +146,23 @@ impl InternetSnapshot {
                 SavedHandle::Request { parent, .. }
                     if !matches!(
                         self.handles.get(parent),
-                        Some(SavedHandle::Session(_) | SavedHandle::Connection(_))
+                        Some(
+                            SavedHandle::Session(_)
+                                | SavedHandle::Connection(_)
+                                | SavedHandle::SecureConnection(_)
+                        )
                     ) =>
                 {
                     return Err("invalid saved WinINet request parent".into())
+                }
+                SavedHandle::Request { parent, spec, .. }
+                    if !spec.secure
+                        && matches!(
+                            self.handles.get(parent),
+                            Some(SavedHandle::SecureConnection(_))
+                        ) =>
+                {
+                    return Err("saved WinINet request would downgrade a secure connection".into())
                 }
                 _ => {}
             }
@@ -159,8 +199,10 @@ impl InternetSnapshot {
         for (id, handle) in &self.handles {
             match handle {
                 SavedHandle::Session(_) => {}
-                SavedHandle::Connection(connection) => {
-                    handles.insert(*id, Handle::Connection(connection.clone()));
+                SavedHandle::Connection(connection) | SavedHandle::SecureConnection(connection) => {
+                    let mut connection = connection.clone();
+                    connection.secure = matches!(handle, SavedHandle::SecureConnection(_));
+                    handles.insert(*id, Handle::Connection(connection));
                 }
                 SavedHandle::Request {
                     parent,
@@ -170,7 +212,8 @@ impl InternetSnapshot {
                 } => {
                     let session = match self.handles.get(parent).unwrap() {
                         SavedHandle::Session(_) => *parent,
-                        SavedHandle::Connection(connection) => connection.parent,
+                        SavedHandle::Connection(connection)
+                        | SavedHandle::SecureConnection(connection) => connection.parent,
                         _ => unreachable!(),
                     };
                     handles.insert(
@@ -255,6 +298,7 @@ mod tests {
                 port: 8080,
                 user: String::new(),
                 password: String::new(),
+                secure: false,
             }))
             .unwrap();
         let request = state
@@ -300,6 +344,34 @@ mod tests {
         assert!(destination.close(session));
         assert!(destination.handles.is_empty());
     }
+
+    #[test]
+    fn wininet_record_restores_legacy_connections_and_preserves_secure_connections() {
+        use pocket_snapshot::fields;
+        for (version, secure) in [(1, false), (2, true)] {
+            let (mut source, _, request) = fixture();
+            let request = source.request(request).unwrap();
+            let parent = request.parent;
+            request.spec.secure = secure;
+            let Handle::Connection(connection) = source.handles.get_mut(&parent).unwrap() else {
+                panic!("expected an HTTP connection");
+            };
+            connection.secure = secure;
+            let saved = source.capture_checkpoint().unwrap();
+            let header = fields::field(0x0306, version, &saved).unwrap();
+            let mut wire = Vec::new();
+            fields::write_value(&mut wire, header, &saved).unwrap();
+            let saved = read_snapshot_record(header, &mut &wire[12..]).unwrap();
+            let (backend, _) = provider(false);
+            let mut destination = State::with_backend(backend);
+            saved.restore(&mut destination).unwrap();
+            let Handle::Connection(connection) = &destination.handles[&parent] else {
+                panic!("expected a restored HTTP connection");
+            };
+            assert_eq!(connection.secure, secure);
+        }
+    }
+
     #[test]
     fn pending_post_and_missing_backend_fail_explicitly() {
         let (mut source, _, request) = fixture();

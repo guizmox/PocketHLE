@@ -107,7 +107,13 @@ impl PreparedData {
             let game = library.get(&self.game_id).context("Game not found")?;
             let game_directory = library.root().join(game.relative_dir());
             let game_directory = game_directory.as_path();
-            let relative = executable.strip_prefix(game_directory)?.to_path_buf();
+            // Compare paths in the same form. Windows canonical paths use a
+            // verbatim prefix, and the library root can be reached via an alias.
+            let relative = executable
+                .canonicalize()?
+                .strip_prefix(game_directory.canonicalize()?)
+                .context("Selected executable is outside its game directory")?
+                .to_path_buf();
             let mut catalogue = library.library.clone();
             let game = catalogue
                 .games
@@ -894,6 +900,24 @@ mod tests {
         assert_eq!(
             lib.get("test").unwrap().executable,
             PathBuf::from("extracted/New.EXE")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_choice_is_relative_when_library_root_is_aliased() {
+        let (root, _, _) = library();
+        let alias_dir = tempfile::tempdir().unwrap();
+        let alias = alias_dir.path().join("library");
+        std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+        let mut library = Library::open(&alias).unwrap();
+        let source = zip(root.path(), &[("bin/new.exe", b"exe")]);
+        let mut pending = prepare(&library, "test", &source, "data.zip", true).unwrap();
+        pending.choose_executable(Some("bin/new.exe")).unwrap();
+        pending.apply(&mut library, false).unwrap();
+        assert_eq!(
+            library.get("test").unwrap().executable,
+            PathBuf::from("extracted/bin/new.exe")
         );
     }
 

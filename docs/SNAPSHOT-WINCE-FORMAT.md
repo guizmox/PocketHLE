@@ -97,7 +97,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0303` | 1 | Required | Process services | `msxml` |
 | `0x0304` | 1 | Required | Process services | `sdl` |
 | `0x0305` | 1 | Required | Process services | `cedb` |
-| `0x0306` | 1 | Required | Process services | `internet` |
+| `0x0306` | 2 | Required | Process services | `internet` |
 | `0x0307` | 1 | Required | Process services | `zlib` |
 | `0x0308` | 1 | Optional | Process services | `native_com` |
 | `0x0309` | 1 | Optional | Process services | `com_streams` |
@@ -270,6 +270,10 @@ retains them independently of the module layout; absence preserves the previous
 behavior of delivering thread callbacks to all native DLLs. An opted-out DLL still
 receives process teardown. Unloading removes its opt-out before a module slot can
 be reused. Desktop and Android use the same policy and checkpoint record.
+
+WinINet record `0x0306` version 2 retains connections opened with
+`INTERNET_FLAG_SECURE`. Version 1 connections restore with the default
+connection flags. Their saved requests retain their own security settings.
 
 ## Native COM and synchronous sends
 

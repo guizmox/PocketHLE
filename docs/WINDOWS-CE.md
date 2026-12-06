@@ -81,7 +81,9 @@ logo, background and script output. WordPad saves to the private overlay.
 Native media playback uses the shared decoder and needs a build with
 `video-static` plus a supported format.
 
-WinINet HTTP uses an enabled host provider on Windows or Android.
+HTTP and HTTPS use an enabled WinINet host provider on Windows or Android.
+Image defaults fill missing HTTP and HTTPS document-view registrations in the
+private device registry when the image supplies MSHTML, SHDOCVW and URLMON.
 Bluetooth Classic/RFCOMM also depends on the platform provider and its
 permissions. The default Winsock implementation covers local host
 information. Native AFD and NE2000 testing requires explicit opt-in and

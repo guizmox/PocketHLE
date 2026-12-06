@@ -72,7 +72,7 @@ pub struct KernelSnapshot {
     0x0303, 1 => msxml: msxml::MsxmlState;
     0x0304, 1 => sdl: sdl::SdlState;
     0x0305, 1 => cedb: cedb::ContactSnapshot;
-    0x0306, 1 => internet: internet::InternetSnapshot;
+    0x0306, 2 => internet: internet::InternetSnapshot, decode = internet::read_snapshot_record;
     0x0317, 1 => internet_notifications: HashMap<u32, internet::Notification> = HashMap::new();
     0x0307, 1 => zlib: zlib::ZlibStreams;
     0x0308, 1 => native_com: crate::com::NativeState = crate::com::NativeState::default();

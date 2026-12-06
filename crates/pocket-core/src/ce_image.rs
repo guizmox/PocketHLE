@@ -650,6 +650,48 @@ mod tests {
     }
 
     #[test]
+    fn web_protocol_defaults_upgrade_existing_profiles_and_respect_private_associations() {
+        use pocket_kernel::registry::{Registry, RegistryValue};
+        let root = tempfile::tempdir().unwrap();
+        let windows = root.path().join("Windows");
+        std::fs::create_dir(&windows).unwrap();
+        for dll in ["MSHTML.DLL", "SHDOCVW.DLL", "URLMON.DLL"] {
+            std::fs::write(windows.join(dll), []).unwrap();
+        }
+        let image = WindowsCeImage {
+            filesystem: root.path().to_owned(),
+            windows,
+            version: (6, 0, 0),
+            ordinals: Default::default(),
+            rom_data_start: None,
+            hives: vec![],
+            fonts: vec![],
+        };
+        let marker = r"HKLM\Software\PocketHLE\ImageDefaults";
+        let expected = RegistryValue::Sz("{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}".into());
+        let custom = RegistryValue::Sz(String::new());
+        let mut registry = Registry::new();
+        image.complete_application_defaults(&mut registry).unwrap();
+        assert_eq!(
+            registry.value(r"HKCR\http", "ShellFolder"),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            registry.value(r"HKCR\https", "ShellFolder"),
+            Some(expected.clone())
+        );
+        assert!(registry.set_value(r"HKCR\http", "ShellFolder", custom.clone()));
+        assert!(registry.delete_value(r"HKCR\https", "ShellFolder"));
+        assert!(registry.delete_value(marker, "WebProtocolAssociations"));
+        assert!(image.complete_application_defaults(&mut registry).unwrap());
+        assert_eq!(registry.value(r"HKCR\http", "ShellFolder"), Some(custom));
+        assert_eq!(registry.value(r"HKCR\https", "ShellFolder"), Some(expected));
+        assert!(registry.delete_value(r"HKCR\https", "ShellFolder"));
+        assert!(!image.complete_application_defaults(&mut registry).unwrap());
+        assert!(registry.value(r"HKCR\https", "ShellFolder").is_none());
+    }
+
+    #[test]
     fn application_defaults_are_private_case_insensitive_and_never_resurrect_user_deletions() {
         use pocket_kernel::registry::{Registry, RegistryValue};
         let root = tempfile::tempdir().unwrap();

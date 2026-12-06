@@ -58,6 +58,12 @@ const CGID_MSHTML: [u8; 16] = [
     0x00, 0xa9, 0x4b, 0xde, 0xca, 0x59, 0xcf, 0x11, 0x95, 0x92, 0x44, 0x45, 0x53, 0x54, 0, 0,
 ];
 const IDM_PARSECOMPLETE: u32 = 2315;
+const OLECMDID_SETDOWNLOADSTATE: u32 = 29;
+const SET_NAVIGATE_STATE: u32 = 14; // IBrowserService::SetNavigateState
+const BNS_NORMAL: u32 = 0;
+const DOWNLOAD_COMMAND_RETURN: u32 = 102;
+const DOWNLOAD_BROWSER_SERVICE_RETURN: u32 = 103;
+const DOWNLOAD_NAVIGATE_STATE_RETURN: u32 = 104;
 const POINTER: u32 = 0x80004003;
 const INVALID: u32 = 0x80070057;
 const UNEXPECTED: u32 = 0x8000ffff;
@@ -657,7 +663,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             let active = u32::from(ctx.arg_u32(1)? != 0);
             forward(ctx, r, 20, 10, &[active])
         }
-        (2, 8) => query_call(ctx, r, 16, &COMMAND, 4, &[0, 22, 2, 0, 0]),
+        (2, 8) => query_call(ctx, r, 16, &COMMAND, 4, &[0, 22, 2, 0, 0], 0),
         (2, 9) => initialize(ctx, r),
         (2, 10) => cleanup(ctx, r, false),
         (2, 11) => {
@@ -817,7 +823,8 @@ pub(crate) fn url_pidl(text: &str) -> Option<Vec<u8>> {
 
 fn exec_host_command(ctx: &mut CallCtx<'_>, r: u32) -> Result<DispatchOutcome, KernelError> {
     let group = ctx.arg_u32(1)?;
-    if ctx.arg_u32(2)? == IDM_PARSECOMPLETE && group != 0 {
+    let command = ctx.arg_u32(2)?;
+    if command == IDM_PARSECOMPLETE && group != 0 {
         if !com::access(ctx, group, 16, Prot::READ)? {
             return ret(POINTER);
         }
@@ -831,7 +838,32 @@ fn exec_host_command(ctx: &mut CallCtx<'_>, r: u32) -> Result<DispatchOutcome, K
             return ret(0);
         }
     }
-    query_forward(ctx, r, 32, &COMMAND, 4, 5)
+    let input = ctx.arg_u32(4)?;
+    let completion_phase =
+        if group == 0 && command == OLECMDID_SETDOWNLOADSTATE && download_finished(ctx, input)? {
+            DOWNLOAD_COMMAND_RETURN
+        } else {
+            0
+        };
+    let args = [group, command, ctx.arg_u32(3)?, input, ctx.arg_u32(5)?];
+    query_call(ctx, r, 32, &COMMAND, 4, &args, completion_phase)
+}
+
+fn download_finished(ctx: &mut CallCtx<'_>, input: u32) -> Result<bool, KernelError> {
+    if !com::access(ctx, input, 12, Prot::READ)? {
+        return Ok(false);
+    }
+    let kind = word(ctx, input)? as u16;
+    let value = word(ctx, input + 8)?;
+    Ok(match kind {
+        3 => value == 0,         // VT_I4, used by the CE browser.
+        11 => value as u16 == 0, // VT_BOOL
+        _ => false,
+    })
+}
+
+fn same_live_document(ctx: &mut CallCtx<'_>, r: u32, document: u32) -> Result<bool, KernelError> {
+    Ok(document != 0 && word(ctx, r + 112)? == 0 && word(ctx, r + 16)? == document)
 }
 
 fn query_forward(
@@ -846,7 +878,7 @@ fn query_forward(
     for i in 1..=count {
         args.push(ctx.arg_u32(i)?);
     }
-    query_call(ctx, r, offset, iid, slot, &args)
+    query_call(ctx, r, offset, iid, slot, &args, 0)
 }
 fn query_call(
     ctx: &mut CallCtx<'_>,
@@ -855,6 +887,7 @@ fn query_call(
     iid: &[u8; 16],
     slot: u32,
     args: &[u32],
+    completion_phase: u32,
 ) -> Result<DispatchOutcome, KernelError> {
     let source = word(ctx, r + offset)?;
     if source == 0 {
@@ -868,6 +901,11 @@ fn query_call(
     f.set(ctx, 1, t)?;
     f.set(ctx, 8, slot)?;
     f.set(ctx, 9, u32::from(count))?;
+    f.set(ctx, 18, completion_phase)?;
+    if completion_phase == DOWNLOAD_COMMAND_RETURN {
+        let document = word(ctx, r + 16)?;
+        f.set(ctx, 19, document)?;
+    }
     if add(ctx, r)?.is_none() {
         return com::finish(ctx, f, UNEXPECTED);
     }
@@ -1365,10 +1403,71 @@ fn resume(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         for i in 0..count {
             args.push(word(ctx, t + 32 + i * 4)?);
         }
-        return call(ctx, &f, 86, object, slot, &args);
+        let completion_phase = f.get(ctx, 18)?;
+        return call(
+            ctx,
+            &f,
+            if completion_phase == 0 {
+                86
+            } else {
+                completion_phase
+            },
+            object,
+            slot,
+            &args,
+        );
     }
     if phase == 86 {
         return finish(ctx, f, code);
+    }
+    if phase == DOWNLOAD_COMMAND_RETURN {
+        let document = f.get(ctx, 19)?;
+        if code & 0x80000000 != 0 || !same_live_document(ctx, r, document)? {
+            return finish(ctx, f, code);
+        }
+        let browser = word(ctx, r + 32)?;
+        let Some(target) = com::method(ctx, browser, 0)? else {
+            return finish(ctx, f, code);
+        };
+        // The shell tracks downloads and navigation separately. The document
+        // site bridges the hosted document's completion to its browser.
+        f.set(ctx, 3, code)?;
+        ctx.cpu.write_mem(t + 16, &BROWSER_SERVICE)?;
+        put(ctx, t + 8, 0)?;
+        return f.call_args(
+            ctx,
+            DOWNLOAD_BROWSER_SERVICE_RETURN,
+            target,
+            &[browser, t + 16, t + 8],
+        );
+    }
+    if phase == DOWNLOAD_BROWSER_SERVICE_RETURN {
+        let result = f.get(ctx, 3)?;
+        if code & 0x80000000 != 0 {
+            return finish(ctx, f, result);
+        }
+        let service = word(ctx, t + 8)?;
+        if service == 0 {
+            return finish(ctx, f, result);
+        }
+        com::own(ctx, &f, service)?;
+        let document = f.get(ctx, 19)?;
+        if !same_live_document(ctx, r, document)? {
+            return finish(ctx, f, result);
+        }
+        let Some(target) = com::method(ctx, service, SET_NAVIGATE_STATE)? else {
+            return finish(ctx, f, result);
+        };
+        return f.call_args(
+            ctx,
+            DOWNLOAD_NAVIGATE_STATE_RETURN,
+            target,
+            &[service, BNS_NORMAL],
+        );
+    }
+    if phase == DOWNLOAD_NAVIGATE_STATE_RETURN {
+        let result = f.get(ctx, 3)?;
+        return finish(ctx, f, result);
     }
     if phase == 90 {
         let result = f.get(ctx, 3)?;
@@ -1651,6 +1750,118 @@ mod navigation_tests {
     use super::*;
     use pocket_cpu::Cpu;
     use pocket_kernel::Thunk;
+
+    #[test]
+    fn download_completion_resets_only_the_live_document_and_releases_com_leases() {
+        use crate::mfc::tests::{drive_with, framework_setup};
+
+        const ROOT: u32 = 0x2000;
+        const BROWSER: u32 = 0x2500;
+        const TARGET: u32 = 0x2700;
+        const SERVICE: u32 = 0x2900;
+        fn exec(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+            if com::active(ctx)? {
+                return resume(ctx);
+            }
+            exec_host_command(ctx, ROOT)
+        }
+
+        for (kind, value, result, retire, completed) in [
+            (3, 0, 0, false, true),
+            (11, 0xff00_0000, 0, false, true),
+            (3, 1, 0, false, false),
+            (3, 0, NO_INTERFACE, false, false),
+            (3, 0, 0, true, false),
+        ] {
+            let (mut cpu, mut kernel, mut dispatcher) = framework_setup();
+            cpu.map_region(0x6000, 0x1000, Prot::READ | Prot::EXEC)
+                .unwrap();
+            for (address, value) in [
+                (ROOT + 4, 1),
+                (ROOT + 16, 0x2400),
+                (ROOT + 32, BROWSER),
+                (BROWSER, 0x2600),
+                (TARGET, 0x2800),
+                (SERVICE, 0x2a00),
+                (0x2600, 0x6000), // QueryInterface
+                (0x2604, 0x6100), // AddRef
+                (0x2608, 0x6200), // Release
+                (0x2808, 0x6200),
+                (0x2810, 0x6300), // IOleCommandTarget::Exec
+                (0x2a08, 0x6200),
+                (0x2a00 + SET_NAVIGATE_STATE * 4, 0x6400),
+                (0x3000, kind),
+                (0x3008, value),
+                (0x4000, 0x3000),
+            ] {
+                cpu.write_mem(address, &value.to_le_bytes()).unwrap();
+            }
+            cpu.write_reg(ArmReg::R2, OLECMDID_SETDOWNLOADSTATE)
+                .unwrap();
+            dispatcher.register_handler("coredll.dll", "__test_document_download", exec);
+            let initial = kernel.heap.free_bytes();
+            let mut reset = false;
+            let mut released = Vec::new();
+            let returned = drive_with(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                Thunk {
+                    thunk_va: 0x70000000,
+                    iat_va: 0,
+                    dll: "coredll.dll".into(),
+                    binding: pocket_pe::ImportBinding::Name("__test_document_download".into()),
+                    friendly_name: None,
+                },
+                40,
+                |pc, cpu, _, _| match pc {
+                    0x6000 => {
+                        let iid = cpu.read_reg(ArmReg::R1).unwrap();
+                        let out = cpu.read_reg(ArmReg::R2).unwrap();
+                        let interface = match cpu.read_mem(iid, 16).unwrap().as_slice() {
+                            id if id == COMMAND => TARGET,
+                            id if id == BROWSER_SERVICE => {
+                                if retire {
+                                    cpu.write_mem(ROOT + 16, &0u32.to_le_bytes()).unwrap();
+                                }
+                                SERVICE
+                            }
+                            id => panic!("unexpected interface {id:x?}"),
+                        };
+                        cpu.write_mem(out, &interface.to_le_bytes()).unwrap();
+                        0
+                    }
+                    0x6100 => 2,
+                    0x6200 => {
+                        released.push(cpu.read_reg(ArmReg::R0).unwrap());
+                        0
+                    }
+                    0x6300 => {
+                        assert_eq!(cpu.read_reg(ArmReg::R2).unwrap(), OLECMDID_SETDOWNLOADSTATE);
+                        result
+                    }
+                    0x6400 => {
+                        assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), SERVICE);
+                        assert_eq!(cpu.read_reg(ArmReg::R1).unwrap(), BNS_NORMAL);
+                        reset = true;
+                        0
+                    }
+                    _ => panic!("unexpected callback {pc:#x}"),
+                },
+            );
+            assert_eq!(returned, result);
+            assert_eq!(reset, completed);
+            released.sort_unstable();
+            let expected = if completed || retire {
+                vec![BROWSER, TARGET, SERVICE]
+            } else {
+                vec![BROWSER, TARGET]
+            };
+            assert_eq!(released, expected);
+            assert_eq!(kernel.heap.free_bytes(), initial);
+            assert!(kernel.com.native.scopes.is_empty());
+        }
+    }
 
     fn start_navigation(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         if com::active(ctx)? {
