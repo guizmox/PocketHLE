@@ -211,8 +211,61 @@ fn push_column_framebuffer(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {
     Ok(())
 }
 
+/// Fold this fullscreen window's GDI pixels into the display before granting
+/// direct access. Otherwise its retained background can cover later GX pixels.
+fn merge_fullscreen_window_backing(ctx: &mut CallCtx<'_>) -> Result<bool, KernelError> {
+    let kernel = &mut ctx.kernel;
+    let hwnd = kernel.controls.direct_surface_hwnd;
+    if !kernel.window_aux.classic.enabled
+        || !kernel.gdi.shell_menus.gx_fullscreen
+        || !kernel.window_tree_visible(hwnd, |_| false)
+    {
+        return Ok(false);
+    }
+    let Some((x, y)) = kernel.window_client_origin(hwnd) else {
+        return Ok(false);
+    };
+    let Some((w, h)) = kernel.window_client_size(hwnd) else {
+        return Ok(false);
+    };
+    if x < 0
+        || y < 0
+        || w <= 0
+        || h <= 0
+        || x.saturating_add(w) > kernel.framebuffer.width as i32
+        || y.saturating_add(h) > kernel.framebuffer.height as i32
+    {
+        return Ok(false);
+    }
+    let Some(bitmap) = kernel
+        .window_dcs
+        .get(&hwnd)
+        .and_then(|dc| kernel.gdi.dc(*dc))
+        .and_then(|dc| dc.selected_bitmap)
+        .and_then(|handle| kernel.gdi.bitmap_mut(handle))
+    else {
+        return Ok(false);
+    };
+    if (bitmap.width, bitmap.height) != (w as u32, h as u32)
+        || !bitmap
+            .painted
+            .as_ref()
+            .is_some_and(|mask| mask.iter().any(|&pixel| pixel != 0))
+    {
+        return Ok(false);
+    }
+    let frame = kernel
+        .framebuffer
+        .cpu_mut()
+        .map_err(KernelError::Dispatch)?;
+    pocket_kernel::gdi::Surface::Screen(frame).blit_window(x, y, bitmap);
+    bitmap.painted.as_mut().unwrap().fill(0);
+    Ok(true)
+}
+
 fn gx_begin_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     ensure_fb_mapped(ctx)?;
+    let merged_gdi = merge_fullscreen_window_backing(ctx)?;
     // Push the current host framebuffer state into the guest mapping
     // so the guest sees what was previously painted (e.g. a partial
     // background). Skip the 150 KiB write_mem when nothing on the
@@ -223,13 +276,14 @@ fn gx_begin_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     // `mark_dirty()`, which advances `frame_counter`, so a mismatch
     // here means somebody else dirtied the host fb and we have to
     // re-prime the guest mapping.
-    if ctx.kernel.framebuffer.frame_counter != ctx.kernel.gx_last_pushed_counter
-        && !ctx
-            .kernel
-            .framebuffer
-            .cpu()
-            .map_err(KernelError::Dispatch)?
-            .is_all_black()
+    if merged_gdi
+        || ctx.kernel.framebuffer.frame_counter != ctx.kernel.gx_last_pushed_counter
+            && !ctx
+                .kernel
+                .framebuffer
+                .cpu()
+                .map_err(KernelError::Dispatch)?
+                .is_all_black()
     {
         let pitch = guest_pitch_bytes(ctx) as usize;
         let row_bytes = ctx.kernel.framebuffer.stride_bytes() as usize;
@@ -1264,6 +1318,55 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod taskbar_lifecycle_tests {
     use crate::bluetooth::tests::{call, setup};
+    use pocket_cpu::Cpu;
+
+    #[test]
+    fn fullscreen_ce_draw_inherits_gdi_pixels_without_replaying_the_backing() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let hwnd = 0xdead0001;
+        kernel.set_classic_windows(true);
+        kernel.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
+        kernel.window_styles.insert(hwnd, (0x10000000, 0));
+        kernel.window_rects.insert(hwnd, (0, 0, 2, 1));
+        kernel.window_visibility.insert(hwnd, true);
+        kernel.framebuffer.fill(0xf800);
+        call(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "gx.dll",
+            "?GXOpenDisplay@@YAHPAUHWND__@@K@Z",
+            &[hwnd, 1],
+        );
+        let dc = kernel.gdi.create_memory_dc();
+        let bitmap = kernel.gdi.create_compatible_bitmap(2, 1);
+        kernel.gdi.dc_mut(dc).unwrap().selected_bitmap = Some(bitmap);
+        kernel.window_dcs.insert(hwnd, dc);
+        kernel.gdi.bitmap_mut(bitmap).unwrap().painted = Some(vec![1, 0]);
+
+        call(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "gx.dll",
+            "?GXBeginDraw@@YAPAXXZ",
+            &[],
+        );
+        let pixels = super::SYNTHETIC_FB_BASE;
+        assert_eq!(cpu.read_mem(pixels, 4).unwrap(), [0, 0, 0, 0xf8]);
+        cpu.write_mem(pixels, &0x07e0u16.to_le_bytes()).unwrap();
+        call(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "gx.dll",
+            "?GXEndDraw@@YAHXZ",
+            &[],
+        );
+        let frame = kernel.window_presentation_framebuffer().unwrap();
+        assert_eq!(&frame.pixels[..4], &[0xe0, 0x07, 0, 0xf8]);
+    }
+
     #[test]
     fn gapi_fullscreen_hides_shell_until_close_and_preserves_explicit_hide() {
         let (mut cpu, mut k, mut d) = setup();
