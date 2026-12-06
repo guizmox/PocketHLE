@@ -209,14 +209,14 @@ impl Vfs {
         self.shared.0.lock().unwrap().bluetooth = service;
     }
     fn exact_path(&self, path: &str, write: bool) -> Result<(PathBuf, &Mount), u32> {
-        self.exact_path_with(path, write, &mut host_child)
+        self.exact_path_with(path, write, &mut |_, dir, name| host_child(dir, name))
     }
 
     fn exact_path_with(
         &self,
         path: &str,
         write: bool,
-        child: &mut impl FnMut(&Path, &std::ffi::OsStr) -> PathBuf,
+        child: &mut impl FnMut(&Mount, &Path, &std::ffi::OsStr) -> PathBuf,
     ) -> Result<(PathBuf, &Mount), u32> {
         let spelling = self.spelled_guest_path(path);
         let mounts = self.matching_mounts(&spelling.to_ascii_lowercase());
@@ -1041,7 +1041,9 @@ impl Vfs {
         Ok((total, total.saturating_sub(occupied)))
     }
     pub fn file_information(&self, path: &str) -> Result<FileInfo, u32> {
-        self.file_information_with(path, &mut host_child)
+        self.file_information_with(path, &mut |mount, dir, name| {
+            self.metadata_child(mount, dir, name)
+        })
     }
 
     /// Resolve a directory's matching entries with a case lookup index scoped
@@ -1053,7 +1055,7 @@ impl Vfs {
     ) -> Result<VecDeque<FindEntry>, u32> {
         let entries = self.list_dir(dir).ok_or(3u32)?;
         let mut names = HashMap::<PathBuf, HostDirectoryNames>::new();
-        let mut child = |parent: &Path, name: &std::ffi::OsStr| {
+        let mut child = |_: &Mount, parent: &Path, name: &std::ffi::OsStr| {
             let index = names
                 .entry(parent.to_path_buf())
                 .or_insert_with(|| HostDirectoryNames::read(parent));
@@ -1073,7 +1075,7 @@ impl Vfs {
     fn file_information_with(
         &self,
         path: &str,
-        child: &mut impl FnMut(&Path, &std::ffi::OsStr) -> PathBuf,
+        child: &mut impl FnMut(&Mount, &Path, &std::ffi::OsStr) -> PathBuf,
     ) -> Result<FileInfo, u32> {
         if self.is_ram_path(path) {
             return Ok(FileInfo {
@@ -1127,7 +1129,9 @@ impl Vfs {
             }
             return self.list_dir(path).is_some().then_some(0x10).ok_or(2);
         }
-        let (meta, key, read_only) = self.host_file_metadata(path, &mut host_child)?;
+        let (meta, key, read_only) = self.host_file_metadata(path, &mut |mount, dir, name| {
+            self.metadata_child(mount, dir, name)
+        })?;
         let shared = self.shared.0.lock().map_err(|_| 29u32)?;
         Ok(self.host_attributes(path, &meta, &key, read_only, &shared))
     }
@@ -1135,7 +1139,7 @@ impl Vfs {
     fn host_file_metadata(
         &self,
         path: &str,
-        child: &mut impl FnMut(&Path, &std::ffi::OsStr) -> PathBuf,
+        child: &mut impl FnMut(&Mount, &Path, &std::ffi::OsStr) -> PathBuf,
     ) -> Result<(std::fs::Metadata, String, bool), u32> {
         let (exact, mount) = self.exact_path_with(path, false, child)?;
         let host = self
@@ -1415,6 +1419,42 @@ mod tests {
             .unwrap();
         assert_eq!(renamed.len(), 1);
         assert_eq!(renamed[0].info, vfs.file_information("/next.txt").unwrap());
+    }
+
+    #[test]
+    fn device_metadata_index_observes_directory_changes_and_overlays() {
+        let installed = tempfile::tempdir().unwrap();
+        let saved = tempfile::tempdir().unwrap();
+        let system = installed.path().join("Windows");
+        let override_dir = saved.path().join("Windows");
+        std::fs::create_dir(&system).unwrap();
+        std::fs::create_dir(&override_dir).unwrap();
+        std::fs::write(system.join("Original.DLL"), b"original").unwrap();
+
+        let mut vfs = Vfs::new();
+        vfs.mount_read_only_filesystem("/", installed.path());
+        vfs.mount_filesystem("/", saved.path());
+        assert_eq!(
+            vfs.file_information("/windows/original.dll").unwrap().size,
+            8
+        );
+        assert!(vfs.metadata_names.borrow().entries.contains_key(&system));
+
+        std::fs::rename(system.join("Original.DLL"), system.join("Renamed.DLL")).unwrap();
+        assert_eq!(vfs.attributes("/Windows/Original.dll"), Err(2));
+        assert_eq!(
+            vfs.file_information("/WINDOWS/renamed.dll").unwrap().size,
+            8
+        );
+
+        std::fs::write(override_dir.join("renamed.dll"), b"overlay").unwrap();
+        assert_eq!(
+            vfs.file_information("/windows/renamed.dll").unwrap().size,
+            7
+        );
+        vfs.delete("/windows/renamed.dll").unwrap();
+        assert_eq!(vfs.attributes("/windows/renamed.dll"), Err(2));
+        assert!(system.join("Renamed.DLL").is_file());
     }
 
     #[test]

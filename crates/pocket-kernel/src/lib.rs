@@ -5304,13 +5304,28 @@ impl Process {
             );
         }
         let dynamic_base = THUNK_REGION_BASE + thunk_size + 0x1000;
-        let dynamic_size = pocket_cpu::round_up_to_page(
-            (dynamic_exports_to_add.len() as u32)
-                .saturating_mul(THUNK_STRIDE)
-                .max(0x1000),
-        );
         if !dynamic_exports_to_add.is_empty() {
+            let pool_overflow =
+                || KernelError::Loader("dynamic export thunk pool is too large".into());
+            let code_size = u32::try_from(dynamic_exports_to_add.len())
+                .ok()
+                .and_then(|slots| slots.checked_mul(THUNK_STRIDE))
+                .ok_or_else(pool_overflow)?;
+            let dynamic_size = code_size
+                .checked_next_multiple_of(0x1000)
+                .ok_or_else(pool_overflow)?;
+            dynamic_base
+                .checked_add(dynamic_size)
+                .ok_or_else(pool_overflow)?;
+            // Unicorn temporarily lifts RX protection on host writes. Publish
+            // the contiguous thunk pool together to avoid a protection change
+            // for every export when a CE child process starts.
+            let mut thunk_code = Vec::new();
+            thunk_code.try_reserve_exact(code_size as usize).map_err(|_| {
+                KernelError::Loader("cannot allocate dynamic export thunk code".into())
+            })?;
             cpu.map_region(dynamic_base, dynamic_size, Prot::READ | Prot::EXEC)?;
+            let return_stub = return_stub_bytes(cpu.arch());
             for (index, (dll, name)) in dynamic_exports_to_add.into_iter().enumerate() {
                 let thunk_va = dynamic_base + index as u32 * THUNK_STRIDE;
                 // GetProcAddress can resolve CRT helpers by name or ordinal.
@@ -5353,27 +5368,26 @@ impl Process {
                     None
                 };
                 if let Some((offset, words)) = native {
-                    cpu.write_mem(thunk_va, &native_thunks::thunk_bytes(&words))?;
+                    thunk_code.extend_from_slice(&native_thunks::thunk_bytes(&words));
                     if let Some(offset) = offset {
                         let fallback = thunk_va + offset;
                         cpu.add_code_hook(fallback)?;
                         thunk_by_va.insert(fallback, thunks.len());
                     }
-                } else if native_thunks::install_inline_arithmetic64(
-                    cpu,
-                    thunk_va,
-                    &dll,
-                    inline_name,
-                )? {
-                    // Register-only conversion/arithmetic, no kernel dispatch.
                 } else {
-                    let mut buf = [0u8; THUNK_STRIDE as usize];
-                    let stub = return_stub_bytes(cpu.arch());
-                    for (chunk, bytes) in buf.chunks_exact_mut(8).zip(stub.chunks_exact(8)) {
-                        chunk.copy_from_slice(bytes);
+                    // This is also the byte sequence of an inline arithmetic
+                    // thunk. Its CPU-local hook remains the sole handler.
+                    for _ in 0..THUNK_STRIDE as usize / return_stub.len() {
+                        thunk_code.extend_from_slice(&return_stub);
                     }
-                    cpu.write_mem(thunk_va, &buf)?;
-                    hooked_slots.push(thunk_va);
+                    if !native_thunks::install_inline_arithmetic64(
+                        cpu,
+                        thunk_va,
+                        &dll,
+                        inline_name,
+                    )? {
+                        hooked_slots.push(thunk_va);
+                    }
                 }
                 thunks.push(Thunk {
                     thunk_va,
@@ -5384,6 +5398,7 @@ impl Process {
                 });
                 thunk_by_va.insert(thunk_va, thunks.len() - 1);
             }
+            cpu.write_mem(dynamic_base, &thunk_code)?;
         }
         install_coalesced_code_hooks(cpu, &hooked_slots)?;
 
@@ -6266,6 +6281,10 @@ pub fn resume_main_loop(
         let stop = match stop {
             Ok(s) => s,
             Err(e) => {
+                if let Some(fallback) = native_thunks::char_next_read_fallback(process, cpu, &e) {
+                    pc = fallback;
+                    continue;
+                }
                 if let CpuError::GuestAccess {
                     address, access, ..
                 } = &e
@@ -8204,6 +8223,56 @@ mod tests {
             StopReason::Hook(fallback)
         );
         assert_eq!(cpu.read_u32_le(entry).unwrap(), 0xe3520001);
+    }
+
+    #[cfg(feature = "unicorn-tests")]
+    #[test]
+    fn char_next_w_guest_read_failure_returns_to_the_checked_handler() {
+        struct DispatcherProbe {
+            pointer: u32,
+            called: bool,
+        }
+
+        impl Dispatcher for DispatcherProbe {
+            fn dispatch(
+                &mut self,
+                cpu: &mut dyn Cpu,
+                thunk: &Thunk,
+                _state: &mut KernelState,
+            ) -> Result<DispatchOutcome, KernelError> {
+                assert_eq!(thunk.friendly_name.as_deref(), Some("CharNextW"));
+                assert_eq!(cpu.read_reg(ArmReg::R0)?, self.pointer);
+                self.called = true;
+                Ok(DispatchOutcome::Halt)
+            }
+        }
+
+        let mut cpu = pocket_cpu::unicorn::UnicornCpu::new().unwrap();
+        let mut image = image_based_at(0x10000, 0x1000);
+        image.imports.push(pocket_pe::ImportSymbol {
+            dll: "coredll.dll".into(),
+            binding: pocket_pe::ImportBinding::Name("CharNextW".into()),
+            iat_va: 0x11080,
+        });
+        let mut process = Process::map_into(image, &mut cpu, &|_, _| None, &NullDispatcher).unwrap();
+        let entry = cpu.read_u32_le(0x11080).unwrap();
+        let protected = 0x1200_0000;
+        cpu.map_region(protected, 0x1000, Prot::EXEC).unwrap();
+        for pointer in [protected, protected + 0x1000] {
+            cpu.write_reg(ArmReg::R0, pointer).unwrap();
+            let mut probe = DispatcherProbe { pointer, called: false };
+            resume_main_loop(
+                &mut cpu,
+                &mut process,
+                &mut probe,
+                100,
+                2,
+                None,
+                ResumePoint { main_entry: 0x11000, pc: entry },
+            )
+            .unwrap();
+            assert!(probe.called);
+        }
     }
 
     #[test]

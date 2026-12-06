@@ -77,6 +77,10 @@ and rejects `--rom-dir` and `--module-path`.
 
 Explorer resolves folder views, shortcuts and icons through the device
 filesystem. Large folders show a scrollbar within the work area.
+
+Some CE images use the compact Explorer taskbar with one full-width button.
+Use the stacked-windows icon at the far right to switch to another application.
+
 Internet Explorer and Help use the image's MSHTML/URLMON DLLs.
 The recorded CE6 test renders `file:///Windows/about.htm` with its
 logo, background and script output. WordPad saves to the private overlay.

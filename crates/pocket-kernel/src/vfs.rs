@@ -326,25 +326,124 @@ impl HostDirectoryNames {
         let mut names = Self::default();
         if let Ok(entries) = std::fs::read_dir(path) {
             for entry in entries.flatten() {
-                let name = entry.file_name();
-                names.exact.insert(name.clone());
-                names
-                    .folded
-                    .entry(name.to_string_lossy().to_ascii_lowercase())
-                    .or_insert(name);
+                names.insert(entry.file_name());
             }
         }
         names
     }
 
-    fn lookup<'a>(&'a self, name: &'a std::ffi::OsStr) -> &'a std::ffi::OsStr {
+    fn read_bounded(path: &Path) -> Option<Self> {
+        const MAX_NAMES: usize = 2048;
+        let mut names = Self::default();
+        for entry in std::fs::read_dir(path).ok()? {
+            if names.exact.len() == MAX_NAMES {
+                return None;
+            }
+            names.insert(entry.ok()?.file_name());
+        }
+        Some(names)
+    }
+
+    fn insert(&mut self, name: std::ffi::OsString) {
+        self.exact.insert(name.clone());
+        self.folded
+            .entry(name.to_string_lossy().to_ascii_lowercase())
+            .or_insert(name);
+    }
+
+    fn find(&self, name: &std::ffi::OsStr) -> Option<&std::ffi::OsStr> {
         self.exact
             .get(name)
             .or_else(|| {
                 self.folded
                     .get(&name.to_string_lossy().to_ascii_lowercase())
             })
-            .map_or(name, |stored| stored)
+            .map(std::ffi::OsString::as_os_str)
+    }
+
+    fn lookup<'a>(&'a self, name: &'a std::ffi::OsStr) -> &'a std::ffi::OsStr {
+        self.find(name).unwrap_or(name)
+    }
+}
+
+/// Reuse ASCII-folded names for metadata probes in an installed device image.
+#[derive(Default)]
+struct MetadataDirectoryNames {
+    entries: HashMap<PathBuf, (DirectoryStamp, Option<HostDirectoryNames>)>,
+}
+
+#[derive(PartialEq, Eq)]
+struct DirectoryStamp {
+    modified: std::time::SystemTime,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl DirectoryStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = path.metadata().ok()?;
+        if !metadata.is_dir() {
+            return None;
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            created: metadata.created().ok(),
+            #[cfg(unix)]
+            identity: (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            ),
+        })
+    }
+}
+
+impl MetadataDirectoryNames {
+    fn child(&mut self, dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+        const MAX_DIRECTORIES: usize = 16;
+        let Some(stamp) = DirectoryStamp::read(dir) else {
+            self.entries.remove(dir);
+            return host_child(dir, name);
+        };
+        if let Some((before, names)) = self.entries.get(dir) {
+            if *before == stamp {
+                return Self::lookup(names.as_ref(), dir, name);
+            }
+        }
+        self.entries.remove(dir);
+        let names = HostDirectoryNames::read_bounded(dir);
+        // If a host-side rename raced the scan, keep the same live lookup as
+        // the ordinary resolver and try to index the directory again later.
+        if DirectoryStamp::read(dir).as_ref() != Some(&stamp) {
+            return host_child(dir, name);
+        }
+        if self.entries.len() >= MAX_DIRECTORIES {
+            self.entries.clear();
+        }
+        let path = Self::lookup(names.as_ref(), dir, name);
+        self.entries.insert(dir.to_path_buf(), (stamp, names));
+        path
+    }
+
+    fn lookup(names: Option<&HostDirectoryNames>, dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+        let Some(stored) = names.and_then(|names| names.find(name)) else {
+            return host_child(dir, name);
+        };
+        let path = dir.join(stored);
+        // Keep exact spelling precedence even when a host change is faster
+        // than the filesystem timestamp granularity. Treat misses as live
+        // and recheck the folded hit before using it.
+        if (stored != name && dir.join(name).symlink_metadata().is_ok())
+            || path.symlink_metadata().is_err()
+        {
+            host_child(dir, name)
+        } else {
+            path
+        }
     }
 }
 
@@ -644,6 +743,8 @@ pub struct Vfs {
     vibration_handles: HashMap<u32, Arc<VibrationOpen>>,
     pub camera_deadlines: HashMap<(usize, u32, u32), std::time::Instant>,
     mounts: Vec<Mount>,
+    // Host-only metadata acceleration. A child or restored VFS starts cold.
+    metadata_names: RefCell<MetadataDirectoryNames>,
     section_files: HashMap<u32, u32>,
     shared: VfsShared,
     ram: Option<crate::memory_division::MemoryDivision>,
@@ -694,6 +795,7 @@ impl Vfs {
             vibration_handles: HashMap::new(),
             camera_deadlines: HashMap::new(),
             mounts: Vec::new(),
+            metadata_names: RefCell::default(),
             snapshot_files: Default::default(),
             snapshot_metadata: Default::default(),
             snapshot_restore_domain: None,
@@ -1300,6 +1402,7 @@ impl Vfs {
 
     pub fn inherit_namespace(&mut self, namespace: &VfsNamespace) {
         self.mounts.clone_from(&namespace.mounts);
+        self.metadata_names.get_mut().entries.clear();
     }
 
     fn normalise_guest_path(&self, guest_path: &str) -> String {
@@ -1453,14 +1556,22 @@ impl Vfs {
     }
 
     fn host_path_for_mount(&self, mount: &Mount, normalised: &str) -> Option<PathBuf> {
-        self.host_path_for_mount_with(mount, normalised, &mut host_child)
+        self.host_path_for_mount_with(mount, normalised, &mut |_, dir, name| host_child(dir, name))
+    }
+
+    fn metadata_child(&self, mount: &Mount, dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+        if mount.read_only && !mount.resource_fallback {
+            self.metadata_names.borrow_mut().child(dir, name)
+        } else {
+            host_child(dir, name)
+        }
     }
 
     fn host_path_for_mount_with(
         &self,
         mount: &Mount,
         normalised: &str,
-        child: &mut impl FnMut(&Path, &std::ffi::OsStr) -> PathBuf,
+        child: &mut impl FnMut(&Mount, &Path, &std::ffi::OsStr) -> PathBuf,
     ) -> Option<PathBuf> {
         let root = mount.prefix.trim_end_matches('/');
         if self.masked_lower_path(mount, normalised) {
@@ -1478,7 +1589,7 @@ impl Vfs {
                     if Self::is_overlay_storage_component(&wanted) {
                         return None;
                     }
-                    p = child(&p, n);
+                    p = child(mount, &p, n);
                 }
                 Component::CurDir => {}
                 Component::ParentDir => {
@@ -1672,13 +1783,13 @@ impl Vfs {
     /// Existing files fall back through broader mounts, allowing a writable
     /// save overlay to sit above a read-only extracted game directory.
     fn resolve_original(&self, guest_path: &str) -> Option<PathBuf> {
-        self.resolve_original_with(guest_path, &mut host_child)
+        self.resolve_original_with(guest_path, &mut |_, dir, name| host_child(dir, name))
     }
 
     fn resolve_original_with(
         &self,
         guest_path: &str,
-        child: &mut impl FnMut(&Path, &std::ffi::OsStr) -> PathBuf,
+        child: &mut impl FnMut(&Mount, &Path, &std::ffi::OsStr) -> PathBuf,
     ) -> Option<PathBuf> {
         let normalised = self.normalise_guest_path(guest_path);
         let is_device_path = Path::new(&normalised)

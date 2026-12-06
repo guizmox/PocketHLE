@@ -215,6 +215,23 @@ fn read_associated_icons<const N: usize>(
 }
 
 pub(super) fn default_file_icon(folder: bool, size: u32) -> Image {
+    static ICONS: std::sync::OnceLock<[[Image; 2]; 2]> = std::sync::OnceLock::new();
+    let index = match size {
+        16 => 0,
+        32 => 1,
+        _ => return render_default_file_icon(folder, size),
+    };
+    ICONS.get_or_init(|| {
+        [false, true].map(|folder| {
+            let small = render_default_file_icon(folder, 16);
+            let large = small.scaled(32, 32).unwrap();
+            [small, large]
+        })
+    })[usize::from(folder)][index]
+        .clone()
+}
+
+fn render_default_file_icon(folder: bool, size: u32) -> Image {
     let mut icon = Image::new(16, 16).unwrap();
     for y in 0..16 {
         for x in 0..16 {
@@ -408,7 +425,9 @@ pub(super) fn decode_icon(raw: &[u8]) -> Option<Image> {
         return None;
     }
     let height = doubled.unsigned_abs() / 2;
-    let _ = Image::new(width as u32, height)?;
+    if u64::from(width as u32) * u64::from(height) > pocket_kernel::imaging::MAX_IMAGE_PIXELS {
+        return None;
+    }
     let palette = if bpp <= 8 {
         let used = u32_at(32);
         if used == 0 {
@@ -1140,7 +1159,12 @@ fn file_group_icon(
         let data = resources
             .get(&ResourceKey::Id(3), &ResourceKey::Id(u32::from(id)))
             .ok()??;
-        decode_icon(data)?.scaled(size, size)
+        let icon = decode_icon(data)?;
+        if (icon.width, icon.height) == (size, size) {
+            Some(icon)
+        } else {
+            icon.scaled(size, size)
+        }
     })
 }
 

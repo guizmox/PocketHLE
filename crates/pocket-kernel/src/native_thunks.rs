@@ -126,6 +126,68 @@ const BYTE_COPY: [u32; 8] = [
     BX_LR, // hooked fallback, preserving all original arguments
 ];
 
+// Advance one UTF-16 code unit. The ordinary guest halfword load keeps
+// memory hooks and permissions active. Odd and upper-half addresses take
+// the checked HLE path, including the pointer-overflow case.
+const CHAR_NEXT_W: [u32; 8] = [
+    0xE310_0106, // tst r0,#0x80000001
+    0x1A00_0004, // bne slot+28 (host fallback)
+    0xE350_0000, // cmp r0,#0
+    0x11D0_C0B0, // ldrhne ip,[r0]
+    0x135C_0000, // cmpne ip,#0
+    0x1280_0002, // addne r0,r0,#2
+    BX_LR,
+    BX_LR, // hooked fallback with the original pointer in r0
+];
+const CHAR_NEXT_W_LOAD_OFFSET: u32 = 12;
+const HYBRID_FALLBACK_OFFSET: u32 = 28;
+
+/// The HLE handler owns read failures as well as unusual pointers. Only
+/// recover when the faulting instruction belongs to a registered load thunk.
+pub(crate) fn char_next_read_fallback(
+    process: &crate::Process,
+    cpu: &mut dyn pocket_cpu::Cpu,
+    error: &pocket_cpu::CpuError,
+) -> Option<u32> {
+    use pocket_cpu::{regs::ArmReg, Arch, CpuError, GuestAccess, Prot};
+    if cpu.arch() != Arch::Arm {
+        return None;
+    }
+    let confirm_access = match error {
+        CpuError::GuestAccess {
+            access: GuestAccess::Read,
+            ..
+        } => false,
+        // A region-level Unicorn protection failure can lack a fault address.
+        CpuError::Backend(_) => true,
+        _ => return None,
+    };
+    let entry = cpu
+        .read_reg(ArmReg::Pc)
+        .ok()?
+        .checked_sub(CHAR_NEXT_W_LOAD_OFFSET)?;
+    let fallback = entry.checked_add(HYBRID_FALLBACK_OFFSET)?;
+    let thunk = process
+        .find_thunk(fallback)
+        .or_else(|| process.state.runtime_thunks.get(&fallback))?;
+    if thunk.thunk_va != entry
+        || !thunk.dll.eq_ignore_ascii_case("coredll.dll")
+        || thunk.friendly_name.as_deref() != Some("CharNextW")
+    {
+        return None;
+    }
+    if confirm_access {
+        let pointer = cpu.read_reg(ArmReg::R0).ok()?;
+        if !matches!(
+            cpu.check_guest_access(pointer, 2, Prot::READ),
+            Err(CpuError::BadMemory { .. })
+        ) {
+            return None;
+        }
+    }
+    Some(fallback)
+}
+
 /// Shared bounded-copy helper in the synthetic tick page or a DLL thunk pool.
 /// Aligned 4/16-byte copies load all source words before storing. Other small
 /// copies choose the direction needed for memmove, without touching neighbours.
@@ -307,7 +369,7 @@ pub fn native_thunk_with_helper(
         return Some(pad(&[0xea000000 | (((delta >> 2) as u32) & 0xffffff)]));
     }
     let original = native_thunk_for(dll, name)?;
-    if hybrid_fallback_offset(dll, name).is_none() {
+    if !matches!(name, "memcpy" | "memmove" | "memset") {
         return Some(original);
     }
     if name == "memset" {
@@ -343,10 +405,12 @@ pub fn native_thunk_with_helper(
 }
 
 /// Native/hooked hybrid tail; the loader must hook only this address, never
-/// the entire native slot. R0 stays the destination on both paths.
+/// the entire native slot. The fallback receives the original arguments.
 pub fn hybrid_fallback_offset(dll: &str, name: &str) -> Option<u32> {
-    if dll.eq_ignore_ascii_case("coredll.dll") && matches!(name, "memcpy" | "memmove" | "memset") {
-        Some(28)
+    if dll.eq_ignore_ascii_case("coredll.dll")
+        && matches!(name, "memcpy" | "memmove" | "memset" | "CharNextW")
+    {
+        Some(HYBRID_FALLBACK_OFFSET)
     } else {
         None
     }
@@ -544,6 +608,7 @@ pub fn native_thunk_for(dll: &str, name: &str) -> Option<[u32; 8]> {
     }
     Some(match name {
         "memcpy" | "memmove" => BYTE_COPY,
+        "CharNextW" => CHAR_NEXT_W,
         "memset" => [
             0xe3520001, // cmp r2,#1
             0x1a000004, // bne slot+28 (host fallback)
@@ -680,6 +745,34 @@ pub fn thunk_bytes(words: &[u32; 8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "unicorn-tests")]
+    #[test]
+    fn char_next_w_preserves_nul_and_advances_one_utf16_unit() {
+        use pocket_cpu::{regs::ArmReg, Cpu, Prot, StopReason};
+        let mut cpu = pocket_cpu::unicorn::UnicornCpu::new().unwrap();
+        let entry = 0x1200;
+        let done = 0x1100;
+        let fallback = entry + HYBRID_FALLBACK_OFFSET;
+        cpu.map_region(0x1000, 0x1000, Prot::ALL).unwrap();
+        cpu.write_mem(entry, &thunk_bytes(&CHAR_NEXT_W)).unwrap();
+        cpu.write_mem(0x1ffa, &[b'A', 0, 0, 0xd8, 0, 0]).unwrap();
+        cpu.add_code_hook(done).unwrap();
+        cpu.add_code_hook(fallback).unwrap();
+        for (ptr, result, stop) in [
+            (0, 0, done),
+            (0x1ffa, 0x1ffc, done),
+            (0x1ffc, 0x1ffe, done),
+            (0x1ffe, 0x1ffe, done),
+            (0x1ffb, 0x1ffb, fallback),
+            (0xffff_fffe, 0xffff_fffe, fallback),
+        ] {
+            cpu.write_reg(ArmReg::R0, ptr).unwrap();
+            cpu.write_reg(ArmReg::Lr, done).unwrap();
+            assert_eq!(cpu.run_until_hook(entry, 0).unwrap(), StopReason::Hook(stop));
+            assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), result);
+        }
+    }
 
     #[cfg(feature = "unicorn-tests")]
     #[test]

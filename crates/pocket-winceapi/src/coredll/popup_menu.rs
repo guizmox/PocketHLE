@@ -107,6 +107,24 @@ fn scratch(ctx: &mut CallCtx<'_>) -> Result<u32, KernelError> {
     Ok(pointer)
 }
 
+fn save_menu_draw_dc(gdi: &mut pocket_kernel::gdi::GdiState, dc: u32, state: u32) -> Option<u32> {
+    let saved = gdi.save_dc(dc)?;
+    let dc = gdi.dc_mut(dc)?;
+    // GWES initializes an owner-draw menu HDC for the item state. Explorer's
+    // compact task selector sets the highlight text color and relies on the
+    // supplied background color when drawing the title in OPAQUE mode.
+    let selected = state & 1 != 0;
+    dc.bk_color = sys_color(if selected { 13 } else { 4 });
+    dc.text_color = sys_color(if state & 6 != 0 {
+        17
+    } else if selected {
+        14
+    } else {
+        7
+    });
+    Some(saved)
+}
+
 fn prepare_paint(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
     let shell = &ctx.kernel.gdi.shell_menus;
     let t = shell.tracking.as_ref().unwrap();
@@ -291,13 +309,13 @@ fn prepare_paint(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, Kerne
             item.data,
         ];
         let dc = p.dc;
-        let saved = ctx.kernel.gdi.save_dc(dc).unwrap_or(0);
         let pointer = scratch(ctx)?;
         if pointer == 0 {
             return Ok(None);
         }
         let bytes: Vec<_> = fields.into_iter().flat_map(u32::to_le_bytes).collect();
         ctx.cpu.write_mem(pointer, &bytes)?;
+        let saved = save_menu_draw_dc(&mut ctx.kernel.gdi, dc, state).unwrap_or(0);
         return callback(ctx, 0x2b, 0, pointer, MenuCallback::Draw { dc, saved }).map(Some);
     }
 }
@@ -456,4 +474,25 @@ pub(super) fn track(ctx: &mut CallCtx<'_>, ex: bool) -> Result<DispatchOutcome, 
         return Ok(outcome);
     }
     Ok(DispatchOutcome::JumpTo(thunk))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_draw_menu_dc_uses_each_item_palette_and_restores_its_state() {
+        let mut gdi = pocket_kernel::gdi::GdiState::new();
+        let dc = gdi.create_memory_dc();
+        for (state, background, text) in [(1, 13, 14), (0, 4, 7), (4, 4, 17)] {
+            let saved = save_menu_draw_dc(&mut gdi, dc, state).unwrap();
+            let item = gdi.dc(dc).unwrap();
+            assert_eq!(item.bk_color, sys_color(background));
+            assert_eq!(item.text_color, sys_color(text));
+            assert!(!item.bk_transparent);
+            assert!(gdi.restore_dc(dc, saved as i32));
+            assert_eq!(gdi.dc(dc).unwrap().bk_color, sys_color(5));
+            assert_eq!(gdi.dc(dc).unwrap().text_color, sys_color(7));
+        }
+    }
 }
