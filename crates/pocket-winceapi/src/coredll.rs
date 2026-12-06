@@ -2841,8 +2841,14 @@ pub(crate) fn wake_due_worker(
     // Check queues once per expired quantum, not on every drawing/memory API.
     // A silent rendering worker must yield to queued UI work too: LeoFS starts
     // its worker before main has painted the instrument panel or finished init.
-    if ctx.kernel.current_thread != 0 && !background_drivers && ctx.kernel.pending_input.is_empty()
+    if ctx.kernel.current_thread != 0
+        && !background_drivers
+        && (ctx.kernel.pending_input.is_empty()
+            || (ctx.kernel.window_aux.classic.enabled
+                && input_window_thread(ctx.kernel) == ctx.kernel.current_thread))
     {
+        // A click for the running WinCE window is not a reason to interrupt
+        // its owner and give a different thread the CPU.
         let main_messages_waiting = ctx
             .kernel
             .posted_messages
@@ -16663,6 +16669,13 @@ fn advance_deadline(previous: u64, interval: u64, now: u64) -> u64 {
     }
 }
 
+/// USER coalesces missed window timer ticks. Keep the timer's phase and
+/// schedule its next tick strictly after this poll.
+fn coalesced_timer_deadline(previous: u64, interval: u64, now: u64) -> u64 {
+    let elapsed = now.saturating_sub(previous);
+    now.saturating_add(interval - elapsed % interval)
+}
+
 /// Non-blocking variant of [`synthetic_message_for`]: hand back the
 /// next fabricated message only when it is genuinely *due*, otherwise
 /// `None` to mean "the queue is empty right now".
@@ -16737,7 +16750,12 @@ fn timer_message_in_scope_if_due(
     if let Some(key) = due {
         let timer = ctx.kernel.timers.get_mut(&key).unwrap();
         if remove {
-            timer.1 = advance_deadline(timer.1, timer.0.max(1) as u64, now);
+            let interval = u64::from(timer.0.max(1));
+            timer.1 = if ctx.kernel.window_aux.classic.enabled {
+                coalesced_timer_deadline(timer.1, interval, now)
+            } else {
+                advance_deadline(timer.1, interval, now)
+            };
         }
         return Some((key.1, WM_TIMER, key.2, timer.2));
     }
@@ -17354,7 +17372,12 @@ fn take_posted_message(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u32)> {
         .iter()
         .position(|m| posted_message_belongs_to(ctx.kernel, m, ctx.kernel.current_thread))?;
     let front = ctx.kernel.posted_messages[i];
-    if front.1 == WM_PAINT && !ctx.kernel.pending_input.is_empty() && ctx.kernel.current_thread == 0
+    if front.1 == WM_PAINT
+        && !ctx.kernel.pending_input.is_empty()
+        && (ctx.kernel.current_thread == 0
+            || (ctx.kernel.window_aux.classic.enabled
+                && pending_input_is_available(ctx)
+                && input_window_thread(ctx.kernel) == ctx.kernel.current_thread))
     {
         return None;
     }
@@ -36918,6 +36941,36 @@ mod tests {
     }
 
     #[test]
+    fn classic_worker_moves_input_ahead_of_its_queued_repaint() {
+        let mut cpu = scanf_cpu();
+        let mut kernel = fresh_kernel();
+        kernel.set_classic_windows(true);
+        kernel.current_thread = 1;
+        kernel.active_window = FAKE_HWND;
+        kernel.window_threads.insert(FAKE_HWND, 1);
+        kernel
+            .posted_messages
+            .extend([(FAKE_HWND, 0x400, 0, 0), (FAKE_HWND, WM_PAINT, 0, 0)]);
+        kernel
+            .pending_input
+            .push_back(InputEvent::PointerDown { x: 42, y: 31 });
+        let thunk = dummy_thunk();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        for expected in [0x400, WM_LBUTTONDOWN, WM_PAINT] {
+            ctx.cpu.write_reg(ArmReg::R0, 0x2000).unwrap();
+            assert_eq!(
+                get_message_w(&mut ctx).unwrap(),
+                DispatchOutcome::ReturnedR0(1)
+            );
+            assert_eq!(ctx.cpu.read_u32_le(0x2004).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn get_message_sends_double_click_only_to_registered_classes() {
         for class_style in [0, 0x0008] {
             let mut cpu = scanf_cpu();
@@ -45341,6 +45394,31 @@ mod tests {
     }
 
     #[test]
+    fn classic_worker_keeps_its_turn_for_input_routed_to_its_window() {
+        let mut cpu = StubCpu::new();
+        let mut kernel = fresh_kernel();
+        let thunk = dummy_thunk();
+        kernel.set_classic_windows(true);
+        kernel.current_thread = 1;
+        kernel.active_window = FAKE_HWND;
+        kernel.window_threads.insert(FAKE_HWND, 1);
+        let worker = GuestThread::new(0x10000, 0, 0x20000, 0x1000, 0x30000, 0, 1, [0; 17]);
+        kernel.threads.push(worker);
+        kernel
+            .pending_input
+            .push_back(InputEvent::PointerDown { x: 42, y: 31 });
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        assert_eq!(input_window_thread(ctx.kernel), 1);
+        assert_eq!(wake_due_worker(&mut ctx).unwrap(), None);
+        assert_eq!(ctx.kernel.current_thread, 1);
+        assert_eq!(ctx.kernel.pending_input.len(), 1);
+    }
+
+    #[test]
     fn audio_worker_preemption_retries_api_without_losing_args_flags_or_fp() {
         let mut cpu = StubCpu::new();
         let mut kernel = fresh_kernel();
@@ -46434,6 +46512,13 @@ mod tests {
             timer_message_if_due(&mut ctx, true),
             Some((0, WM_TIMER, 12, 0))
         );
+    }
+
+    #[test]
+    fn classic_window_timer_skips_missed_ticks_and_preserves_phase() {
+        assert_eq!(coalesced_timer_deadline(10, 4, 10), 14);
+        assert_eq!(coalesced_timer_deadline(10, 4, 24), 26);
+        assert_eq!(coalesced_timer_deadline(10, 4, 26), 30);
     }
 
     #[test]

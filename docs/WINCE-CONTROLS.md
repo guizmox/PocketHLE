@@ -108,6 +108,12 @@ conversion, hit testing and rendering. Caption buttons, move/resize and system
 menu requests go through normal window messages. Bounded z-order, restoration
 rectangles and non-client input state belong to the process.
 
+Classic CE can deliver input to the owning thread ahead of a repaint at the
+head of its posted queue. Other messages at the head of the queue retain
+their priority. Input for a running window does not by itself cause its
+owner to yield. Window timers coalesce missed ticks and keep their original
+cadence.
+
 The compositor borrows backing pixels and uses bounded visible work buffers
 (16 Mi pixels per composition, 64 levels of nesting). It renders on a presentation
 copy, preserving the game framebuffer and ordinary GPU handoff policy. Classic
