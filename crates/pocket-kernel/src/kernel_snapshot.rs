@@ -88,6 +88,7 @@ pub struct KernelSnapshot {
     0x0315, 1 => property_sheets: crate::property_sheets::State = crate::property_sheets::State::default();
     0x0313, 1 => dialog_units: std::collections::BTreeMap<u32, [i32; 2]> = std::collections::BTreeMap::new();
     0x0312, 1 => shell_registration: crate::windowing::ShellRegistration = crate::windowing::ShellRegistration::default();
+    0x031b, 1 => taskbar_notifications: crate::taskbar::TaskbarState = Default::default();
     0x0311, 1 => ce_version: Option<(u32, u32, u32)> = None;
     0x0319, 1 => ce_exception_filter: u32 = 0;
     0x031a, 1 => ce_function_tables: std::collections::BTreeMap<u32, (u32, u32)> = Default::default();
@@ -305,6 +306,9 @@ impl KernelState {
             (ram.total_pages, ram.store_pages)
         });
         self.shell_registration.validate(&self.window_classes)?;
+        self.shell_registration
+            .taskbar_notifications
+            .validate(&self.window_classes, self.shell_registration.taskbar)?;
         if self.controls.window_handles().any(|h| {
             self.controls
                 .get(h)
@@ -399,7 +403,8 @@ impl KernelState {
             ce_function_tables: self.image_metadata.ce_function_tables.clone(),
             ce_version: self.ce_version,
             dialog_units: self.window_aux.dialog_units.clone(),
-            shell_registration: self.shell_registration.clone(),
+            shell_registration: self.shell_registration.snapshot(),
+            taskbar_notifications: self.shell_registration.taskbar_notifications.clone(),
             control_panel: self.control_panel.clone(),
             device_settings: self.device_settings.clone(),
             mappings,
@@ -739,6 +744,8 @@ impl KernelSnapshot {
             self.window_rects.contains_key(&hwnd) || self.controls.panel(hwnd).is_some()
         })?;
         self.shell_registration.validate(&self.window_classes)?;
+        self.taskbar_notifications
+            .validate(&self.window_classes, self.shell_registration.taskbar)?;
         self.window_aux.validate(
             &self.heap,
             |hwnd| {
@@ -1185,6 +1192,7 @@ impl KernelSnapshot {
         state.ce_runtime.exception_filter = self.ce_exception_filter;
         state.ce_version = self.ce_version;
         state.shell_registration = self.shell_registration;
+        state.shell_registration.taskbar_notifications = self.taskbar_notifications;
         if let Some(shared) = self.clipboard.shared {
             state.object_handles.restore_clipboard(shared)?;
             state

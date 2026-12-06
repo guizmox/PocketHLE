@@ -652,8 +652,21 @@ pub struct ShellRegistration {
     pub desktop: Option<u32>,
     pub taskbar: Option<(u32, bool)>,
     pub started: std::collections::BTreeSet<u32>,
+    #[serde(skip)]
+    pub taskbar_windows: crate::taskbar::TaskbarWindows,
+    #[serde(skip)]
+    pub taskbar_notifications: crate::taskbar::TaskbarState,
 }
 impl ShellRegistration {
+    pub(crate) fn snapshot(&self) -> Self {
+        Self {
+            desktop: self.desktop,
+            taskbar: self.taskbar,
+            started: self.started.clone(),
+            ..Self::default()
+        }
+    }
+
     pub fn remove(&mut self, hwnd: u32) {
         if self.desktop == Some(hwnd) {
             self.desktop = None;

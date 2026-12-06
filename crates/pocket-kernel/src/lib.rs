@@ -64,6 +64,7 @@ pub mod font;
 pub mod framebuffer;
 pub mod property_sheets;
 pub mod system_sound;
+pub mod taskbar;
 pub mod timed_send;
 pub mod window_aux;
 mod window_bars;

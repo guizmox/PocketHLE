@@ -142,6 +142,13 @@ Folder requests can use the same-process SHEL API set. Slot 9 uses the
 provider's registered signature width to select its argument layout.
 Fallback folder launch uses the image's Explorer executable.
 
+The registered taskbar receives the native GWES window lifecycle and
+activation notifications for the selected CE version. External windows
+have device-unique handles with copied titles, styles and class icons.
+An activation is applied by the process that owns the window. Taskbar
+identities, queued notifications and pending activation survive a
+checkpoint. The desktop rebuilds the cross-process view after restore.
+
 Classic CE pumps actual paint invalidations and posted messages. USER
 retires windows, DCs, menus, clipboard/drag ownership and scratch frames
 on window destruction or owning thread exit. Focus belongs to the calling

@@ -391,6 +391,9 @@ impl Desktop {
         }
         self.revision = self.revision.wrapping_add(1);
     }
+    pub fn raise_window(&mut self, pid: u32, hwnd: u32) {
+        self.raise((pid, u64::from(hwnd)));
+    }
     fn raise(&mut self, key: (u32, u64)) {
         let Some(kind) = self.layer(key).map(|l| l.kind) else {
             return;

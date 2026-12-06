@@ -264,13 +264,15 @@ impl FrameHook for ProcessHook {
         if let Some(request) = state.take_process_launch() {
             self.start_child(state, request);
         }
+        // A pointer press can move focus to Explorer's taskbar. Reset the
+        // old input state before draining that newly addressed press.
+        self.poll_host();
         let foreground = self.shared.control.foreground.load(Ordering::Acquire) == self.pid;
         if foreground != self.was_foreground {
             state.reset_foreground_input();
             self.was_foreground = foreground;
         }
         self.publish(state);
-        self.poll_host();
         if let Err(error) = self
             .shared
             .environment

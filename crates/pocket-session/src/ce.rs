@@ -1,4 +1,7 @@
 //! One image/device adapter for Desktop, Android and CLI; no alternate runner.
+mod taskbar;
+use taskbar::Taskbar;
+
 use anyhow::{Context, Result};
 use pocket_core::{ce_image::WindowsCeImage, Emulator};
 use pocket_library::GameEntry;
@@ -113,6 +116,7 @@ pub struct Environment {
 struct Display {
     desktop: Desktop,
     stamps: HashMap<u32, FrameStamp>,
+    tasks: Taskbar,
 }
 struct FrameStamp {
     source: (u64, u64, u64),
@@ -169,6 +173,7 @@ impl Environment {
         if d.stamps.get(&pid).is_none_or(|stamp| {
             now.saturating_duration_since(stamp.checked_at) >= std::time::Duration::from_millis(16)
         }) {
+            let raise = d.tasks.synchronize(pid, state, foreground);
             let stamp = (
                 state.framebuffer.frame_counter,
                 state.framebuffer.presentation_stats.completed(),
@@ -182,6 +187,9 @@ impl Environment {
             {
                 let frame = ProcessFrame::capture(state).map_err(anyhow::Error::msg)?;
                 d.desktop.publish(pid, frame).map_err(anyhow::Error::msg)?;
+            }
+            if let Some(hwnd) = raise {
+                d.desktop.raise_window(pid, hwnd);
             }
             d.stamps.insert(
                 pid,
@@ -216,6 +224,7 @@ impl Drop for ViewLease {
         if let Ok(mut d) = self.display.lock() {
             d.desktop.remove(self.pid, 0);
             d.stamps.remove(&self.pid);
+            d.tasks.remove_process(self.pid);
             let _ = self.foreground.compare_exchange(
                 self.pid,
                 d.desktop.focused_process(),

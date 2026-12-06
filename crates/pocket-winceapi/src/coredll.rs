@@ -14748,6 +14748,28 @@ fn send_message_local(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     let message = ctx.arg_u32(1)?;
     let wparam = ctx.arg_u32(2)?;
     let lparam = ctx.arg_u32(3)?;
+    if pocket_kernel::taskbar::is_foreign_handle(hwnd) {
+        let value = if message == 0x7f {
+            ctx.kernel.taskbar_window_icon(hwnd).unwrap_or(0)
+        } else {
+            set_thread_error(
+                ctx,
+                if ctx
+                    .kernel
+                    .shell_registration
+                    .taskbar_windows
+                    .foreign
+                    .contains_key(&hwnd)
+                {
+                    50
+                } else {
+                    1400
+                },
+            );
+            0
+        };
+        return Ok(DispatchOutcome::ReturnedR0(value));
+    }
     if hwnd == 0 {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -21869,7 +21891,13 @@ pub(crate) fn window_is_visible(kernel: &KernelState, hwnd: u32) -> bool {
 /// own WS_VISIBLE bit. An owned top-level popup has no child-parent chain.
 fn is_window_visible(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let hwnd = ctx.arg_u32(0)?;
-    let visible = window_is_visible(ctx.kernel, hwnd);
+    let visible = ctx
+        .kernel
+        .shell_registration
+        .taskbar_windows
+        .foreign
+        .contains_key(&hwnd)
+        || window_is_visible(ctx.kernel, hwnd);
     Ok(DispatchOutcome::ReturnedR0(u32::from(visible)))
 }
 
@@ -22301,11 +22329,25 @@ fn set_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 /// every slot we don't track (the documented return when never set).
 fn get_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let hwnd = ctx.arg_u32(0)?;
+    let n_index = ctx.arg_u32(1)? as i32;
+    if let Some((_, window)) = ctx
+        .kernel
+        .shell_registration
+        .taskbar_windows
+        .foreign
+        .get(&hwnd)
+    {
+        let value = match n_index {
+            -16 => window.style,
+            -20 => window.extended_style,
+            _ => 0,
+        };
+        return Ok(DispatchOutcome::ReturnedR0(value));
+    }
     if !window_exists(ctx.kernel, hwnd) && !ctx.kernel.window_rects.contains_key(&hwnd) {
         set_thread_error(ctx, 1400);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let n_index = ctx.arg_u32(1)? as i32;
     let v = if n_index >= 0 {
         ctx.kernel
             .window_extra
@@ -22476,6 +22518,14 @@ fn get_window_text_length_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
         .get(hwnd)
         .map(|c| c.window_text())
         .or_else(|| ctx.kernel.window_titles.get(&hwnd).map(String::as_str))
+        .or_else(|| {
+            ctx.kernel
+                .shell_registration
+                .taskbar_windows
+                .foreign
+                .get(&hwnd)
+                .map(|(_, w)| w.title.as_str())
+        })
         .map_or(0, |text| text.encode_utf16().count());
     Ok(DispatchOutcome::ReturnedR0(length as u32))
 }
@@ -22493,6 +22543,14 @@ fn get_window_text_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         .get(hwnd)
         .map(|c| c.window_text().to_owned())
         .or_else(|| ctx.kernel.window_titles.get(&hwnd).cloned())
+        .or_else(|| {
+            ctx.kernel
+                .shell_registration
+                .taskbar_windows
+                .foreign
+                .get(&hwnd)
+                .map(|(_, w)| w.title.clone())
+        })
         .unwrap_or_default();
     // Reserve one unit for the terminator, as the real API does.
     let room = (n as usize).saturating_sub(1);
@@ -27927,6 +27985,15 @@ pub(crate) fn window_exists(kernel: &KernelState, hwnd: u32) -> bool {
 }
 fn is_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let hwnd = ctx.arg_u32(0)?;
+    if ctx
+        .kernel
+        .shell_registration
+        .taskbar_windows
+        .foreign
+        .contains_key(&hwnd)
+    {
+        return Ok(DispatchOutcome::ReturnedR0(1));
+    }
     Ok(DispatchOutcome::ReturnedR0(u32::from(window_exists(
         ctx.kernel, hwnd,
     ))))
@@ -29303,7 +29370,7 @@ fn get_sys_color_brush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
 
 // ---------- Window helpers -----------------------------------------
 
-pub(crate) const FAKE_DESKTOP_HWND: u32 = 0xDEAD_DE5C;
+pub(crate) const FAKE_DESKTOP_HWND: u32 = pocket_kernel::taskbar::SYNTHETIC_DESKTOP;
 
 fn get_desktop_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // The native shell registers its real desktop HWND. Identity comparisons
@@ -29332,6 +29399,9 @@ fn get_active_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 }
 
 fn get_foreground_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(hwnd) = ctx.kernel.shell_registration.taskbar_windows.foreground {
+        return Ok(DispatchOutcome::ReturnedR0(hwnd));
+    }
     get_active_window(ctx)
 }
 
@@ -29446,7 +29516,39 @@ fn set_active_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     Ok(DispatchOutcome::ReturnedR0(previous))
 }
 
+/// Apply a shell request in the process that owns the USER window.
+pub fn activate_taskbar_window(kernel: &mut KernelState, hwnd: u32) -> bool {
+    if !kernel.is_taskbar_application_window(hwnd) {
+        return false;
+    }
+    if kernel.window_styles[&hwnd].0 & 0x20000000 != 0 {
+        classic_window::show_state(kernel, hwnd, 0xf120);
+    }
+    kernel.active_window = hwnd;
+    raise_window_panels(kernel, hwnd);
+    kernel.composite_controls();
+    true
+}
+
 fn set_foreground_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let hwnd = ctx.arg_u32(0)?;
+    if let Some((pid, window)) = ctx
+        .kernel
+        .shell_registration
+        .taskbar_windows
+        .foreign
+        .get(&(hwnd & !1))
+    {
+        ctx.kernel
+            .shell_registration
+            .taskbar_notifications
+            .activation = Some((*pid, window.handle));
+        return Ok(DispatchOutcome::ReturnedR0(1));
+    }
+    if pocket_kernel::taskbar::is_foreign_handle(hwnd & !1) {
+        set_thread_error(ctx, 1400);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     set_active_window(ctx)?;
     Ok(DispatchOutcome::ReturnedR0(1))
 }

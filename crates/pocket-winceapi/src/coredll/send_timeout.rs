@@ -396,6 +396,27 @@ fn send(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if args[0] == 0xffff {
         return fail(ctx, 50);
     }
+    if pocket_kernel::taskbar::is_foreign_handle(args[0]) {
+        if args[1] == 0x7f {
+            if let Some(icon) = ctx.kernel.taskbar_window_icon(args[0]) {
+                return output(ctx, result_pointer, icon);
+            }
+        }
+        return fail(
+            ctx,
+            if ctx
+                .kernel
+                .shell_registration
+                .taskbar_windows
+                .foreign
+                .contains_key(&args[0])
+            {
+                50
+            } else {
+                1400
+            },
+        );
+    }
     if !live(ctx.kernel, args[0]) {
         return fail(ctx, 1400);
     }

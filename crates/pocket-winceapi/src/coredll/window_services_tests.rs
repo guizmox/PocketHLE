@@ -1395,3 +1395,69 @@ fn classic_dialog_controls_never_burn_their_pixels_into_guest_screen_memory() {
         before
     );
 }
+
+#[test]
+fn taskbar_routes_foreign_identity_without_aliasing_local_window_and_restores_request() {
+    use pocket_kernel::taskbar::{Announcement, ApplicationWindow};
+
+    let (mut cpu, mut kernel, mut dispatcher) = fixture();
+    parent(&mut kernel);
+    let local = 0x111;
+    let taskbar = 0x112;
+    kernel.window_classes.insert(local, "Application".into());
+    kernel.window_classes.insert(taskbar, "Taskbar".into());
+    kernel.shell_registration.taskbar = Some((taskbar, false));
+    let identity = kernel.taskbar_application_windows()[0].handle;
+    let remote = identity + 2;
+    let view = &mut kernel.shell_registration.taskbar_windows;
+    view.foreign.insert(
+        remote,
+        (
+            2,
+            ApplicationWindow {
+                hwnd: local,
+                handle: remote,
+                title: "Other process".into(),
+                style: 0x1000_0000,
+                extended_style: 0,
+                icon: None,
+            },
+        ),
+    );
+    let notifications = &mut kernel.shell_registration.taskbar_notifications;
+    notifications.registered = Some(taskbar);
+    notifications.shown.insert(
+        remote,
+        Announcement {
+            owner: 2,
+            title: "Other process".into(),
+            identity: remote,
+        },
+    );
+    for api in ["IsWindow", "IsWindowVisible"] {
+        assert_eq!(
+            value(&mut cpu, &mut kernel, &mut dispatcher, api, &[remote]),
+            1
+        );
+    }
+    assert_eq!(
+        value(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "SetForegroundWindow",
+            &[remote | 1]
+        ),
+        1,
+    );
+    assert_eq!(kernel.active_window, local);
+
+    let restored = cold(&mut kernel);
+    let shell = &restored.shell_registration;
+    assert_eq!(shell.taskbar_notifications.activation, Some((2, remote)));
+    assert_eq!(
+        shell.taskbar_notifications.handles.get(&local),
+        Some(&identity)
+    );
+    assert!(shell.taskbar_windows.foreign.is_empty());
+}

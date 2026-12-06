@@ -244,6 +244,7 @@ impl KernelState {
             self.heap.free(bits);
         }
         self.shell_registration.remove(*hwnd);
+        self.shell_registration.taskbar_notifications.remove(*hwnd);
         self.window_classes.remove(hwnd);
         self.window_titles.remove(hwnd);
         self.window_ids.remove(hwnd);
