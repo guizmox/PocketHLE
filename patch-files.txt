@@ -1,10 +1,2 @@
-# Base 16c983d70daaa0c0aa7fd503d43a3a0469226bb0
-Cargo.lock
-crates/pocket-kernel/Cargo.toml
-crates/pocket-kernel/src/internet.rs
-crates/pocket-kernel/src/internet/cache.rs
-crates/pocket-kernel/src/internet/windows.rs
-crates/pocket-kernel/src/internet_snapshot.rs
-docs/WINDOWS-CE.md
-frontends/pocket-android-jni/src/internet.rs
-frontends/pocket-android/app/src/main/java/com/pockethle/app/InternetHost.kt
+Base: fd8f9d53972a9abb8333d68c6cb2c86f352670b3
+crates/pocket-winceapi/src/coredll.rs

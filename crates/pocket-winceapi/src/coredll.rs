@@ -10141,8 +10141,7 @@ fn write_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     if (count != 0 && !crate::guest_memory::access(ctx, buf_p, count, Prot::READ)?)
-        || (out_written_p != 0
-            && !crate::guest_memory::access(ctx, out_written_p, 4, Prot::WRITE)?)
+        || (out_written_p != 0 && !crate::guest_memory::access(ctx, out_written_p, 4, Prot::WRITE)?)
     {
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
         return Ok(DispatchOutcome::ReturnedR0(0));
@@ -38543,7 +38542,10 @@ mod tests {
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
         kernel.vfs.mount("\\Save\\", dir.path());
-        let handle = kernel.vfs.open("\\Save\\data", Access::Write, true).unwrap();
+        let handle = kernel
+            .vfs
+            .open("\\Save\\data", Access::Write, true)
+            .unwrap();
         cpu.write_reg(ArmReg::R0, handle).unwrap();
         cpu.write_reg(ArmReg::R1, 0x3000).unwrap();
         cpu.write_reg(ArmReg::R2, 4).unwrap();
