@@ -3,7 +3,7 @@
 use super::callbacks::Frame;
 use super::*;
 use pocket_cpu::Prot;
-const FAIL: &str = "__PocketHLE_MFC_DataExchangeFail";
+pub(super) const FAIL: &str = "__PocketHLE_MFC_DataExchangeFail";
 pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     (1149, "?Fail@CDataExchange@@QAAXXZ", fail),
     (

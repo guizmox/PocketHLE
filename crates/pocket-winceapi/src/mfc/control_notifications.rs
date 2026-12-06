@@ -1,10 +1,46 @@
 //! CE control-color translation and notification reflection preserve real callbacks.
 use super::callbacks::{virtual_function, Frame};
 use super::*;
+
+// Base owner-draw methods leave painting to the application override.
+pub(super) fn owner_draw_default(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
 use pocket_cpu::{regs::ArmReg, Prot};
 pub(super) const CHILD: &str = "__PocketHLE_MFC_ChildNotify";
 const REFLECT: &str = "__PocketHLE_MFC_ReflectChildNotify";
 pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
+    (
+        874,
+        "?CompareItem@CComboBox@@UAAHPAUtagCOMPAREITEMSTRUCT@@@Z",
+        owner_draw_default,
+    ),
+    (
+        1038,
+        "?DeleteItem@CComboBox@@UAAXPAUtagDELETITEMSTRUCT@@@Z",
+        owner_draw_default,
+    ),
+    (
+        1104,
+        "?DrawItem@CComboBox@@UAAXPAUtagDRAWITEMSTRUCT@@@Z",
+        owner_draw_default,
+    ),
+    (
+        1109,
+        "?DrawItem@CMenu@@UAAXPAUtagDRAWITEMSTRUCT@@@Z",
+        owner_draw_default,
+    ),
+    (
+        1756,
+        "?MeasureItem@CComboBox@@UAAXPAUtagMEASUREITEMSTRUCT@@@Z",
+        owner_draw_default,
+    ),
+    (
+        1758,
+        "?MeasureItem@CMenu@@UAAXPAUtagMEASUREITEMSTRUCT@@@Z",
+        owner_draw_default,
+    ),
+    (1815, "?OnChildNotify@CComboBox@@MAAHIIJPAJ@Z", combo_notify),
     (1817, "?OnChildNotify@CListBox@@MAAHIIJPAJ@Z", list_notify),
     (
         1106,
@@ -55,6 +91,41 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     (1823, "?OnChildNotify@CWnd@@MAAHIIJPAJ@Z", child_notify),
     (2161, "?ReflectChildNotify@CWnd@@IAAHIIJPAJ@Z", reflect),
 ];
+
+fn combo_notify(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let frame = Frame::enter(ctx)?;
+    let object = frame.arg(ctx, 0)?;
+    if !frame.fresh {
+        let result = ctx.cpu.read_reg(ArmReg::R0)?;
+        if frame.phase(ctx)? == 2 {
+            return frame.finish(ctx, result);
+        }
+        let out = frame.get(ctx, 0)?;
+        if out != 0 {
+            put(ctx, out, result)?;
+        }
+        return frame.finish(ctx, 1);
+    }
+    let slot = match frame.arg(ctx, 1)? {
+        0x2b => 46,
+        0x2c => 47,
+        0x39 => 48,
+        0x2d => 49,
+        message => {
+            let (wparam, lparam, output) =
+                (frame.arg(ctx, 2)?, frame.arg(ctx, 3)?, ctx.arg_u32(4)?);
+            return frame.call_service(ctx, 2, CHILD, &[object, message, wparam, lparam, output]);
+        }
+    };
+    if slot == 48 {
+        let out = ctx.arg_u32(4)?;
+        ctx.cpu
+            .check_guest_access(out, 4, pocket_cpu::Prot::WRITE)?;
+        frame.set(ctx, 0, out)?;
+    }
+    let payload = frame.arg(ctx, 3)?;
+    frame.call_virtual(ctx, 1, object, slot, &[payload])
+}
 pub(super) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", CHILD, child_notify);
     d.register_handler("coredll.dll", REFLECT, reflect);
@@ -107,7 +178,7 @@ pub(super) fn color(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
     }
     f.finish(ctx, result)
 }
-fn child_notify(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+pub(super) fn child_notify(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let f = Frame::enter(ctx)?;
     let o = f.arg(ctx, 0)?;
     let msg = f.arg(ctx, 1)?;
@@ -363,6 +434,41 @@ mod list_tests {
     use super::super::archive::tests::Fixture;
     use super::super::window_dispatch::tests::{drive_with, entry};
     use pocket_cpu::Cpu;
+
+    #[test]
+    fn unhandled_child_notification_is_left_for_the_parent() {
+        let mut f = Fixture::new(&[]);
+        let object = 0x2400;
+        let header = 0x2800;
+        let output = 0x2900;
+        f.call("ord:206", &[object]);
+        f.cpu.write_mem(header + 8, &(-3i32).to_le_bytes()).unwrap();
+        f.cpu.write_mem(output, &42u32.to_le_bytes()).unwrap();
+        for ordinal in [1815, 1818] {
+            for (index, value) in [object, 0x4e, 1000, header].into_iter().enumerate() {
+                f.cpu.write_arg(index as u8, value).unwrap();
+            }
+            let sp = f.cpu.read_reg(pocket_cpu::regs::ArmReg::Sp).unwrap();
+            let stack_arg = sp + f.cpu.stack_arg_offset();
+            f.cpu.write_mem(stack_arg, &output.to_le_bytes()).unwrap();
+            assert_eq!(
+                drive_with(
+                    &mut f.cpu,
+                    &mut f.kernel,
+                    &mut f.dispatcher,
+                    entry(ordinal),
+                    128,
+                    |pc, _, _, _| panic!("unexpected callback {pc:x}")
+                ),
+                0
+            );
+            assert_eq!(f.word(output), 42);
+            assert!(!f.kernel.dynamic_exports[&1]
+                .keys()
+                .any(|key| key.starts_with("__PocketHLE_MFC_Frame:")));
+        }
+    }
+
     #[test]
     fn list_reflection_calls_real_virtual_slots_and_preserves_the_fifth_argument_across_callbacks()
     {

@@ -2,6 +2,32 @@
 use super::callbacks::service;
 use super::callbacks::Frame;
 use super::*;
+
+fn calc_window_rect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let frame = super::callbacks::Frame::enter(ctx)?;
+    let (object, rect) = (frame.arg(ctx, 0)?, frame.arg(ctx, 1)?);
+    if !frame.fresh {
+        return frame.finish(ctx, 0);
+    }
+    let hwnd = word(ctx, object + 0x20)?;
+    let mode = frame.arg(ctx, 2)?;
+    let (style, mut extended) = ctx
+        .kernel
+        .window_styles
+        .get(&hwnd)
+        .copied()
+        .or_else(|| ctx.kernel.controls.get(hwnd).map(|child| (child.style, 0)))
+        .unwrap_or_default();
+    if mode == 0 {
+        extended &= !0x200;
+    }
+    frame.call_service(
+        ctx,
+        1,
+        "AdjustWindowRectEx",
+        &[rect, style & !0x0030_0000, 0, extended],
+    )
+}
 use pocket_cpu::regs::ArmReg;
 pub(super) const ENABLE: &str = "__PocketHLE_MFC_EnableWindow";
 pub(super) const FOCUS: &str = "__PocketHLE_MFC_SetWindowFocus";
@@ -10,12 +36,29 @@ pub(super) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", ENABLE, enable);
 }
 pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
+    (
+        834,
+        "?CalcWindowRect@CWnd@@UAAXPAUtagRECT@@I@Z",
+        calc_window_rect,
+    ),
+    (844, "?CheckAutoCenter@CWnd@@UAAHXZ", auto_center_default),
+    (
+        2382,
+        "?SetOccDialogInfo@CWnd@@MAAHPAU_AFX_OCC_DIALOG_INFO@@@Z",
+        reject_dialog_site,
+    ),
     (1129, "?EnableWindow@CWnd@@QAAHH@Z", enable),
     (840, "?CenterWindow@CWnd@@QAAXPAV1@@Z", center),
     (2348, "?SetFocus@CWnd@@QAAPAV1@XZ", set_focus),
     (1768, "?MoveWindow@CWnd@@QAAXHHHHH@Z", move_window),
     (2446, "?ShowWindow@CWnd@@QAAHH@Z", show),
 ];
+fn auto_center_default(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
+fn reject_dialog_site(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
 fn target_rect(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<DispatchOutcome, KernelError> {
     let hwnd = frame.get(ctx, 0)?;
     frame.call_service(ctx, 3, "GetWindowRect", &[hwnd, frame.address + 128])

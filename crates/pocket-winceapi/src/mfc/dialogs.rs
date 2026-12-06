@@ -5,12 +5,62 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     (78, "??0CDialog@@QAA@PBGPAVCWnd@@@Z", construct_named),
     (79, "??0CDialog@@QAA@XZ", construct_empty),
     (231, "??1CDialog@@UAA@XZ", destruct),
+    (843, "?CheckAutoCenter@CDialog@@UAAHXZ", check_auto_center),
     (
         1458,
         "?GetRuntimeClass@CDialog@@UBAPAUCRuntimeClass@@XZ",
         runtime,
     ),
 ];
+fn check_auto_center(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    use pocket_pe::ResourceKey;
+    let object = ctx.arg_u32(0)?;
+    let template = word(ctx, object + 0x60)?;
+    let indirect = word(ctx, object + 0x68)?;
+    let handle = word(ctx, object + 0x64)?;
+    let bytes = if template != 0 {
+        let name = crate::coredll::read_wide_resource_key(ctx, template)?;
+        let ty = ResourceKey::Id(5);
+        let module = super::resources::module_for(ctx, &name, &ty)?;
+        if let Some((resource, base)) =
+            crate::coredll::lookup_resource_in_module(ctx.kernel, module, &ty, &name)
+        {
+            let address = base.checked_add(resource.data_rva).ok_or_else(|| {
+                KernelError::Dispatch("MFC dialog template address overflow".into())
+            })?;
+            ctx.cpu.read_mem(address, resource.size.min(26))?
+        } else {
+            Vec::new()
+        }
+    } else if handle != 0 || indirect != 0 {
+        let pointer = if handle != 0 { handle } else { indirect };
+        let signature = ctx.cpu.read_u32_le(pointer)?;
+        let length = if signature >> 16 == 0xffff { 26 } else { 18 };
+        ctx.cpu.read_mem(pointer, length)?
+    } else {
+        Vec::new()
+    };
+    if bytes.is_empty() {
+        return Ok(DispatchOutcome::ReturnedR0(1));
+    }
+    let field16 = |at| {
+        bytes
+            .get(at..at + 2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+    };
+    let field32 = |at| {
+        bytes
+            .get(at..at + 4)
+            .map(|p| u32::from_le_bytes(p.try_into().unwrap()))
+    };
+    let (style, x, y) = if field16(2) == Some(u16::MAX) {
+        (field32(12), field16(18), field16(20))
+    } else {
+        (field32(0), field16(10), field16(12))
+    };
+    let eligible = style.is_some_and(|style| style & 0x1801 == 0) && x == Some(0) && y == Some(0);
+    Ok(DispatchOutcome::ReturnedR0(u32::from(eligible)))
+}
 fn construct_id(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     construct(ctx, 1)
 }

@@ -52,6 +52,9 @@ fn unlock_maps(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             return f.call_service(ctx, 4, super::window_handles::CLEAR_TEMP, &[]);
         }
         if f.phase(ctx)? == 4 {
+            return f.call_service(ctx, 6, super::image_lists::CLEAR_TEMP, &[]);
+        }
+        if f.phase(ctx)? == 6 {
             let state = super::application::module_thread(ctx)?;
             let count = word(ctx, state + 0x10)?;
             return f.finish(ctx, u32::from(count != 0));

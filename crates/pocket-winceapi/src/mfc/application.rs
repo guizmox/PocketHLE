@@ -30,6 +30,12 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     (1622, "?InitApplication@CWinApp@@UAAHXZ", init_application),
     (201, "??0CWinApp@@QAA@PBG@Z", construct),
     (
+        1539,
+        "?GetRuntimeClass@CWinApp@@UBAPAUCRuntimeClass@@XZ",
+        runtime,
+    ),
+    (1863, "?OnDDECommand@CWinApp@@UAAHPAG@Z", dde_command),
+    (
         644,
         "?AfxGetModuleState@@YAPAVAFX_MODULE_STATE@@XZ",
         module_state,
@@ -46,6 +52,26 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
         thread_state,
     ),
 ];
+fn runtime(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(super::classes::runtime(
+        ctx, "CWinApp",
+    )?))
+}
+
+fn dde_command(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let frame = super::callbacks::Frame::enter(ctx)?;
+    if !frame.fresh {
+        let result = ctx.cpu.read_reg(pocket_cpu::regs::ArmReg::R0)?;
+        return frame.finish(ctx, result);
+    }
+    let app = frame.arg(ctx, 0)?;
+    let command = frame.arg(ctx, 1)?;
+    let manager = word(ctx, app + 0x80)?;
+    if manager == 0 {
+        return frame.finish(ctx, 0);
+    }
+    frame.call_virtual(ctx, 1, manager, 13, &[command])
+}
 pub(super) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", PRIVATE, unsupported);
 }

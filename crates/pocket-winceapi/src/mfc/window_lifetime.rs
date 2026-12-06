@@ -3,16 +3,33 @@ use super::callbacks::{virtual_function, Frame};
 use super::*;
 use pocket_cpu::{regs::ArmReg, Prot};
 pub(super) const ON_DESTROY: &str = "__PocketHLE_MFC_OnDestroyWindow";
+pub(super) const ON_NC_DESTROY: &str = "__PocketHLE_MFC_OnNcDestroyWindow";
 pub(super) const DESTROY: &str = "__PocketHLE_MFC_DestroyWindow";
 pub(super) const DESTRUCT: &str = "__PocketHLE_MFC_DestructWindow";
 pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     (1056, "?DestroyWindow@CWnd@@UAAHXZ", destroy),
     (1872, "?OnDestroy@CWnd@@IAAXXZ", on_destroy),
     (1960, "?OnNcDestroy@CWnd@@IAAXXZ", on_nc_destroy),
+    (1910, "?OnFinalRelease@CWnd@@UAAXXZ", final_release),
     (313, "??1CWnd@@UAA@XZ", destruct),
 ];
+
+fn final_release(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let frame = Frame::enter(ctx)?;
+    if frame.fresh {
+        let object = frame.arg(ctx, 0)?;
+        let slot = if word(ctx, object + 0x20)? != 0 {
+            23
+        } else {
+            41
+        };
+        return frame.call_virtual(ctx, 1, object, slot, &[]);
+    }
+    frame.finish(ctx, 0)
+}
 pub(super) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", ON_DESTROY, on_destroy);
+    d.register_handler("coredll.dll", ON_NC_DESTROY, on_nc_destroy);
     d.register_handler("coredll.dll", DESTROY, destroy);
     d.register_handler("coredll.dll", DESTRUCT, destruct);
 }

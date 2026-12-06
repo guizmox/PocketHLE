@@ -128,15 +128,11 @@ fn notify(
     }
     let rect = if stage & 0x10000 != 0 {
         let (x, y) = c.list_item_position(f.item);
-        let height = if c.list_icon_view() {
-            c.list_spacing.1
-        } else {
-            c.list_row_height()
-        };
+        let (width, height) = c.list_item_size();
         [
             x,
             y.saturating_sub(c.list_scroll_y),
-            x.saturating_add(c.list_spacing.0),
+            x.saturating_add(width),
             y.saturating_sub(c.list_scroll_y).saturating_add(height),
         ]
     } else {

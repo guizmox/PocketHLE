@@ -22,6 +22,12 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     ),
     (1003, "?DDX_Check@@YAXPAVCDataExchange@@HAAH@Z", check),
     (
+        1005,
+        "?DDX_LBIndex@@YAXPAVCDataExchange@@HAAH@Z",
+        list_index,
+    ),
+    (1008, "?DDX_Radio@@YAXPAVCDataExchange@@HAAH@Z", radio),
+    (
         1004,
         "?DDX_Control@@YAXPAVCDataExchange@@HAAVCWnd@@@Z",
         control,
@@ -149,6 +155,17 @@ fn prepare_impl(ctx: &mut CallCtx<'_>, edit: bool) -> Result<DispatchOutcome, Ke
     f.finish(ctx, hwnd)
 }
 fn check(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    exchange_selection(ctx, 0x00f0, 0x00f1, true)
+}
+fn list_index(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    exchange_selection(ctx, 0x0188, 0x0186, false)
+}
+fn exchange_selection(
+    ctx: &mut CallCtx<'_>,
+    query: u32,
+    select: u32,
+    checkbox: bool,
+) -> Result<DispatchOutcome, KernelError> {
     let f = Frame::enter(ctx)?;
     let exchange = f.arg(ctx, 0)?;
     let value = f.arg(ctx, 2)?;
@@ -171,14 +188,14 @@ fn check(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         1 => {
             let hwnd = ctx.cpu.read_reg(ArmReg::R0)?;
             if f.get(ctx, 0)? != 0 {
-                return f.call_service(ctx, 2, "SendMessageW", &[hwnd, 0xf0, 0, 0]);
+                return f.call_service(ctx, 2, "SendMessageW", &[hwnd, query, 0, 0]);
             }
             let mut state = word(ctx, value)?;
-            if state > 2 {
+            if checkbox && state > 2 {
                 state = 0;
                 put(ctx, value, state)?;
             }
-            f.call_service(ctx, 3, "SendMessageW", &[hwnd, 0xf1, state, 0])
+            f.call_service(ctx, 3, "SendMessageW", &[hwnd, select, state, 0])
         }
         2 => {
             let state = ctx.cpu.read_reg(ArmReg::R0)?;
@@ -190,6 +207,69 @@ fn check(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             "Invalid MFC checkbox exchange continuation".into(),
         )),
     }
+}
+fn radio(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    const WS_GROUP: u32 = 0x0002_0000;
+    const WM_GETDLGCODE: u32 = 0x0087;
+    const DLGC_RADIOBUTTON: u32 = 0x0040;
+    const BM_GETCHECK: u32 = 0x00f0;
+    const BM_SETCHECK: u32 = 0x00f1;
+    let frame = Frame::enter(ctx)?;
+    let (exchange, value) = (frame.arg(ctx, 0)?, frame.arg(ctx, 2)?);
+    let result = ctx.cpu.read_reg(ArmReg::R0)?;
+    if frame.fresh {
+        ctx.cpu
+            .check_guest_access(value, 4, Prot::READ | Prot::WRITE)?;
+        let save = word(ctx, exchange)?;
+        frame.set(ctx, 0, save)?;
+        let id = frame.arg(ctx, 1)?;
+        return frame.call_service(ctx, 1, PREPARE, &[exchange, id]);
+    }
+    let mut hwnd = frame.get(ctx, 1)?;
+    let mut index = frame.get(ctx, 2)?;
+    match frame.phase(ctx)? {
+        1 => {
+            hwnd = result;
+            if frame.get(ctx, 0)? != 0 {
+                put(ctx, value, u32::MAX)?;
+            }
+        }
+        2 if result & DLGC_RADIOBUTTON != 0 => {
+            if frame.get(ctx, 0)? != 0 {
+                return frame.call_service(ctx, 3, "SendMessageW", &[hwnd, BM_GETCHECK, 0, 0]);
+            }
+            let checked = u32::from(word(ctx, value)? == index);
+            return frame.call_service(ctx, 4, "SendMessageW", &[hwnd, BM_SETCHECK, checked, 0]);
+        }
+        3 | 4 => {
+            if frame.phase(ctx)? == 3 && result != 0 {
+                put(ctx, value, index)?;
+            }
+            index += 1;
+            hwnd = crate::coredll::related_window(ctx.kernel, hwnd, 2);
+        }
+        2 => hwnd = crate::coredll::related_window(ctx.kernel, hwnd, 2),
+        _ => {
+            return Err(KernelError::Dispatch(
+                "Invalid MFC radio exchange continuation".into(),
+            ))
+        }
+    }
+    if hwnd == 0
+        || (frame.phase(ctx)? != 1
+            && ctx
+                .kernel
+                .controls
+                .get(hwnd)
+                .map(|child| child.style)
+                .or_else(|| ctx.kernel.window_styles.get(&hwnd).map(|style| style.0))
+                .is_some_and(|style| style & WS_GROUP != 0))
+    {
+        return frame.finish(ctx, 0);
+    }
+    frame.set(ctx, 1, hwnd)?;
+    frame.set(ctx, 2, index)?;
+    frame.call_service(ctx, 2, "SendMessageW", &[hwnd, WM_GETDLGCODE, 0, 0])
 }
 fn control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let f = Frame::enter(ctx)?;

@@ -14,6 +14,7 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     (2485, "?UnlockBuffer@CString@@QAAXXZ", unlock_buffer),
     (365, "??YCString@@QAAABV0@G@Z", append_character),
     (359, "??H@YA?AVCString@@ABV0@0@Z", concatenate_strings),
+    (360, "??H@YA?AVCString@@ABV0@G@Z", concatenate_character),
     (363, "??H@YA?AVCString@@PBGABV0@@Z", concatenate_prefix),
     (1714, "?Left@CString@@QBA?AV1@H@Z", left),
     (2233, "?Right@CString@@QBA?AV1@H@Z", right),
@@ -35,6 +36,7 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     (1762, "?Mid@CString@@QBA?AV1@HH@Z", mid_count),
     (1753, "?MakeUpper@CString@@QAAXXZ", make_upper),
     (1751, "?MakeLower@CString@@QAAXXZ", make_lower),
+    (1752, "?MakeReverse@CString@@QAAXXZ", make_reverse),
     (179, "??0CString@@QAA@PBG@Z", construct_wide),
     (180, "??0CString@@QAA@PBGH@Z", construct_wide_len),
     (175, "??0CString@@QAA@ABV0@@Z", copy as crate::Handler),
@@ -54,11 +56,19 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
 ];
 
 pub(super) fn wide(ctx: &mut CallCtx<'_>, p: u32) -> Result<Vec<u16>, KernelError> {
+    wide_bounded(ctx, p, 0x100001)
+}
+
+pub(super) fn wide_bounded(
+    ctx: &mut CallCtx<'_>,
+    p: u32,
+    capacity: u32,
+) -> Result<Vec<u16>, KernelError> {
     if p == 0 {
         return Ok(Vec::new());
     }
     let mut text = Vec::new();
-    for i in 0..=0x100000u32 {
+    for i in 0..capacity.min(0x100001) {
         let c = u16::from_le_bytes(
             ctx.cpu
                 .read_mem(
@@ -252,6 +262,13 @@ fn concatenate_parts(
 }
 fn concatenate(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     concatenate_parts(ctx, StringOperand::Counted, StringOperand::Terminated)
+}
+fn concatenate_character(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let (out, left, character) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?, ctx.arg_u32(2)? as u16);
+    let mut text = value(ctx, left)?;
+    text.push(character);
+    new_string(ctx, out, &text)?;
+    Ok(DispatchOutcome::ReturnedR0(out))
 }
 fn concatenate_prefix(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     concatenate_parts(ctx, StringOperand::Terminated, StringOperand::Counted)
@@ -585,6 +602,13 @@ fn make_upper(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 fn make_lower(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     make_case(ctx, false)
+}
+fn make_reverse(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let object = ctx.arg_u32(0)?;
+    let mut text = value(ctx, object)?;
+    text.reverse();
+    replace(ctx, object, &text)?;
+    Ok(DispatchOutcome::ReturnedR0(0))
 }
 
 #[cfg(test)]

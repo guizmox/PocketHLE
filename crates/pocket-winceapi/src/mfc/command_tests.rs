@@ -491,15 +491,22 @@ fn popup_update_rechecks_live_item_count_after_a_handler_removes_its_own_row() {
         "ord:103",
         &[0x2000],
     );
-    let menu = crate::coredll::menu_api::alloc(
+    let submenu = crate::coredll::menu_api::alloc(
         &mut k,
-        (100..=102)
-            .map(|id| pocket_kernel::MenuItem {
-                id,
-                ..Default::default()
-            })
-            .collect(),
+        vec![pocket_kernel::MenuItem {
+            id: 103,
+            ..Default::default()
+        }],
     );
+    let mut items = vec![pocket_kernel::MenuItem {
+        submenu,
+        ..Default::default()
+    }];
+    items.extend((100..=102).map(|id| pocket_kernel::MenuItem {
+        id,
+        ..Default::default()
+    }));
+    let menu = crate::coredll::menu_api::alloc(&mut k, items);
     let wrapper = result(call(
         &mut cpu,
         &mut k,
@@ -522,9 +529,10 @@ fn popup_update_rechecks_live_item_count_after_a_handler_removes_its_own_row() {
     for id in 100..=102 {
         assert!(k.dynamic_exports[&1].contains_key(&format!("__TestPopup:{id}")));
     }
+    assert!(!k.dynamic_exports[&1].contains_key("__TestPopup:103"));
     assert_eq!(
         k.menu_items[&menu].iter().map(|i| i.id).collect::<Vec<_>>(),
-        [101, 102]
+        [0, 101, 102]
     );
     assert!(!k.dynamic_exports[&1]
         .keys()

@@ -2,11 +2,53 @@
 use super::callbacks::Frame;
 use super::*;
 use pocket_cpu::regs::ArmReg;
-pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[(
-    1947,
-    "?OnInitMenuPopup@CFrameWnd@@IAAXPAVCMenu@@IH@Z",
-    popup,
-)];
+pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
+    (
+        1026,
+        "?DelayUpdateFrameMenu@CFrameWnd@@UAAXPAUHMENU__@@@Z",
+        delay_update,
+    ),
+    (
+        1947,
+        "?OnInitMenuPopup@CFrameWnd@@IAAXPAVCMenu@@IH@Z",
+        popup,
+    ),
+    (
+        2044,
+        "?OnUpdateFrameMenu@CFrameWnd@@UAAXPAUHMENU__@@@Z",
+        update_frame,
+    ),
+];
+
+fn delay_update(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let (object, menu) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?);
+    let flags = word(ctx, object + 0xe4)?;
+    put(ctx, object + 0xbc, menu)?;
+    put(ctx, object + 0xe4, flags | 1)?;
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
+
+fn update_frame(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let frame = Frame::enter(ctx)?;
+    let object = frame.arg(ctx, 0)?;
+    let menu = if frame.fresh {
+        let menu = frame.arg(ctx, 1)?;
+        if menu == 0 {
+            return frame.call_virtual(ctx, 1, object, 47, &[]);
+        }
+        menu
+    } else {
+        let result = ctx.cpu.read_reg(ArmReg::R0)?;
+        match frame.phase(ctx)? {
+            1 if result != 0 => return frame.call_virtual(ctx, 2, result, 42, &[]),
+            1 | 2 if result == 0 => word(ctx, object + 0x5c)?,
+            2 => result,
+            _ => return frame.finish(ctx, 0),
+        }
+    };
+    let hwnd = word(ctx, object + 0x20)?;
+    frame.call_service(ctx, 3, "SetMenu", &[hwnd, menu])
+}
 fn handle(ctx: &mut CallCtx<'_>, f: &Frame) -> Result<u32, KernelError> {
     let menu = f.arg(ctx, 1)?;
     word(ctx, menu + 4)
@@ -15,6 +57,30 @@ fn count(ctx: &mut CallCtx<'_>, f: &Frame, phase: u32) -> Result<DispatchOutcome
     let menu = handle(ctx, f)?;
     f.call_service(ctx, phase, "GetMenuItemCount", &[menu])
 }
+const MENU_ITEM_INFO: u32 = 176;
+
+fn query_item_id(
+    ctx: &mut CallCtx<'_>,
+    f: &Frame,
+    phase: u32,
+    menu: u32,
+    index: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    // CE MFC reads MIIM_ID. The actual ID of an ordinary popup is zero;
+    // GetMenuItemID instead returns -1 for any item that owns a submenu.
+    let info = f.address + MENU_ITEM_INFO;
+    put(ctx, info, 44)?;
+    put(ctx, info + 4, 2)?;
+    f.call_service(ctx, phase, "GetMenuItemInfoW", &[menu, index, 1, info])
+}
+
+fn item_id(ctx: &mut CallCtx<'_>, f: &Frame, success: u32) -> Result<u32, KernelError> {
+    if success == 0 {
+        return Ok(0);
+    }
+    word(ctx, f.address + MENU_ITEM_INFO + 16)
+}
+
 fn next(ctx: &mut CallCtx<'_>, f: Frame) -> Result<DispatchOutcome, KernelError> {
     let ui = f.address + 128;
     let index = word(ctx, ui + 8)?;
@@ -29,7 +95,7 @@ fn next(ctx: &mut CallCtx<'_>, f: Frame) -> Result<DispatchOutcome, KernelError>
     }
     f.set(ctx, 2, steps + 1)?;
     let menu = handle(ctx, &f)?;
-    f.call_service(ctx, 6, "GetMenuItemID", &[menu, index])
+    query_item_id(ctx, &f, 6, menu, index)
 }
 fn advance(ctx: &mut CallCtx<'_>, f: Frame) -> Result<DispatchOutcome, KernelError> {
     let ui = f.address + 128;
@@ -119,6 +185,7 @@ fn popup(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             next(ctx, f)
         }
         6 => {
+            let result = item_id(ctx, &f, result)?;
             put(ctx, ui + 4, result)?;
             if result == 0 {
                 return advance(ctx, f);
@@ -138,9 +205,10 @@ fn popup(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             if submenu == 0 {
                 return advance(ctx, f);
             }
-            f.call_service(ctx, 8, "GetMenuItemID", &[result, 0])
+            query_item_id(ctx, &f, 8, result, 0)
         }
         8 => {
+            let result = item_id(ctx, &f, result)?;
             put(ctx, ui + 4, result)?;
             if result == 0 || result == u32::MAX {
                 return advance(ctx, f);
@@ -161,18 +229,18 @@ fn popup(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                 put(ctx, ui + 8, index)?;
                 if index < result {
                     let menu = handle(ctx, &f)?;
-                    return f.call_service(ctx, 12, "GetMenuItemID", &[menu, index]);
+                    return query_item_id(ctx, &f, 12, menu, index);
                 }
             }
             changed(ctx, f)
         }
         12 => {
-            if result == word(ctx, ui + 4)? {
+            if item_id(ctx, &f, result)? == word(ctx, ui + 4)? {
                 let index = word(ctx, ui + 8)?.wrapping_add(1);
                 put(ctx, ui + 8, index)?;
                 if index < f.get(ctx, 0)? {
                     let menu = handle(ctx, &f)?;
-                    return f.call_service(ctx, 12, "GetMenuItemID", &[menu, index]);
+                    return query_item_id(ctx, &f, 12, menu, index);
                 }
             }
             changed(ctx, f)

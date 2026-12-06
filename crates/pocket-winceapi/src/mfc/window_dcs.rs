@@ -11,8 +11,10 @@ pub(super) fn register(d: &mut WinCeDispatcher) {
 }
 pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     (67, "??0CClientDC@@QAA@PAVCWnd@@@Z", client_construct),
+    (202, "??0CWindowDC@@QAA@PAVCWnd@@@Z", window_construct),
     (136, "??0CPaintDC@@QAA@PAVCWnd@@@Z", paint_construct),
     (225, "??1CClientDC@@UAA@XZ", client_destruct),
+    (311, "??1CWindowDC@@UAA@XZ", window_destruct),
     (271, "??1CPaintDC@@UAA@XZ", paint_destruct),
     (
         1449,
@@ -37,12 +39,20 @@ fn paint_runtime(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     )?))
 }
 fn client_construct(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    construct(ctx, false)
+    construct(ctx, "CClientDC", "GetDC", false)
+}
+fn window_construct(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    construct(ctx, "CWindowDC", "GetWindowDC", false)
 }
 fn paint_construct(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    construct(ctx, true)
+    construct(ctx, "CPaintDC", "BeginPaint", true)
 }
-fn construct(ctx: &mut CallCtx<'_>, paint: bool) -> Result<DispatchOutcome, KernelError> {
+fn construct(
+    ctx: &mut CallCtx<'_>,
+    class: &str,
+    service: &str,
+    paint: bool,
+) -> Result<DispatchOutcome, KernelError> {
     let f = Frame::enter(ctx)?;
     let o = f.arg(ctx, 0)?;
     if f.fresh {
@@ -57,15 +67,10 @@ fn construct(ctx: &mut CallCtx<'_>, paint: bool) -> Result<DispatchOutcome, Kern
             word(ctx, window + 0x20)?
         };
         super::device_contexts::construct_base(ctx, o)?;
-        let table = super::classes::vtable(ctx, if paint { "CPaintDC" } else { "CClientDC" })?;
+        let table = super::classes::vtable(ctx, class)?;
         put(ctx, o, table)?;
         put(ctx, o + 0x14, hwnd)?;
-        return f.call_service(
-            ctx,
-            1,
-            if paint { "BeginPaint" } else { "GetDC" },
-            &[hwnd, o + 0x18],
-        );
+        return f.call_service(ctx, 1, service, &[hwnd, o + 0x18]);
     }
     let returned = ctx.cpu.read_reg(ArmReg::R0)?;
     match f.phase(ctx)? {
@@ -93,27 +98,37 @@ fn construct(ctx: &mut CallCtx<'_>, paint: bool) -> Result<DispatchOutcome, Kern
     }
 }
 fn client_destruct(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    destruct(ctx, false, false)
+    destruct(ctx, "CClientDC", false)
+}
+fn window_destruct(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    destruct(ctx, "CWindowDC", false)
 }
 fn paint_destruct(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    destruct(ctx, true, false)
+    destruct(ctx, "CPaintDC", false)
 }
-pub(super) fn deleting(ctx: &mut CallCtx<'_>, paint: bool) -> Result<DispatchOutcome, KernelError> {
-    destruct(ctx, paint, true)
+pub(super) fn deleting(ctx: &mut CallCtx<'_>, class: &str) -> Result<DispatchOutcome, KernelError> {
+    destruct(ctx, class, true)
 }
 fn destruct(
     ctx: &mut CallCtx<'_>,
-    paint: bool,
+    class: &str,
     deleting: bool,
 ) -> Result<DispatchOutcome, KernelError> {
+    let paint = class == "CPaintDC";
     let f = Frame::enter(ctx)?;
     let o = f.arg(ctx, 0)?;
     if f.fresh {
         ctx.cpu
             .check_guest_access(o, if paint { 88 } else { 24 }, Prot::READ | Prot::WRITE)?;
-        let free = deleting && f.arg(ctx, 1)? & 1 != 0;
+        let flags = if deleting { f.arg(ctx, 1)? } else { 0 };
+        if flags & 2 != 0 {
+            return Err(KernelError::Dispatch(
+                "MFC scoped DC vector deletion is not implemented".into(),
+            ));
+        }
+        let free = flags & 1 != 0;
         f.set(ctx, 0, u32::from(free))?;
-        let table = super::classes::vtable(ctx, if paint { "CPaintDC" } else { "CClientDC" })?;
+        let table = super::classes::vtable(ctx, class)?;
         put(ctx, o, table)?;
         if paint {
             let hwnd = word(ctx, o + 0x14)?;

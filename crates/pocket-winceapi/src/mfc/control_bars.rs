@@ -36,6 +36,19 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
         shell_layout,
     ),
     (48, "??0CCeCommandBar@@QAA@XZ", new_command),
+    (562, "?AddAdornments@CCeCommandBar@@QAAHK@Z", add_adornments),
+    (1727, "?LoadToolBar@CToolBar@@UAAHI@Z", load_toolbar),
+    (
+        1799,
+        "?OnBarStyleChange@CControlBar@@UAAXKK@Z",
+        base_style_changed,
+    ),
+    (
+        1801,
+        "?OnBarStyleChange@CToolBar@@UAAXKK@Z",
+        toolbar_style_changed,
+    ),
+    (2313, "?SetBarStyle@CControlBar@@QAAXK@Z", set_bar_style),
     (1055, "?DestroyWindow@CControlBar@@UAAHXZ", destroy_window),
     (2084, "?PostNcDestroy@CControlBar@@UAAXXZ", post_nc_destroy),
     (1865, "?OnDestroy@CControlBar@@QAAXXZ", on_destroy),
@@ -79,6 +92,133 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
         remove_control,
     ),
 ];
+
+// The retail Pocket PC runtime reports success without modifying the bar.
+// The Pocket PC shell owns the adornments on this platform.
+fn add_adornments(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
+
+fn set_bar_style(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let frame = Frame::enter(ctx)?;
+    if !frame.fresh {
+        return frame.finish(ctx, 0);
+    }
+    let (bar, style) = (frame.arg(ctx, 0)?, frame.arg(ctx, 1)?);
+    let previous = word(ctx, bar + 0x70)?;
+    if previous == style {
+        return frame.finish(ctx, 0);
+    }
+    let target = virtual_function(ctx, bar, 53)?;
+    put(ctx, bar + 0x70, style)?;
+    frame.call_args(ctx, 1, target, &[bar, previous, style])
+}
+
+fn base_style_changed(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
+
+fn toolbar_style_changed(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let frame = Frame::enter(ctx)?;
+    let bar = frame.arg(ctx, 0)?;
+    if frame.fresh {
+        let hwnd = word(ctx, bar + 0x20)?;
+        let delta = frame.arg(ctx, 1)? ^ frame.arg(ctx, 2)?;
+        if hwnd != 0 && delta & 0x0f00 != 0 {
+            return frame.call_service(ctx, 1, "SetWindowPos", &[hwnd, 0, 0, 0, 0, 0, 0x33]);
+        }
+    }
+    put(ctx, bar + 0x88, 1)?;
+    frame.finish(ctx, 0)
+}
+
+fn load_toolbar(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    use pocket_pe::ResourceKey;
+    const RT_TOOLBAR: ResourceKey = ResourceKey::Id(241);
+    const RT_BITMAP: ResourceKey = ResourceKey::Id(2);
+    const TB_ADDBUTTONS: u32 = 0x414;
+    const TB_BUTTONCOUNT: u32 = 0x418;
+    const TB_SETBUTTONSIZE: u32 = 0x41f;
+    const TB_SETBITMAPSIZE: u32 = 0x420;
+
+    let object = ctx.arg_u32(0)?;
+    let id = ctx.arg_u32(1)? & 0xffff;
+    let key = ResourceKey::Id(id);
+    let hwnd = word(ctx, object + 0x20)?;
+    let module = super::resources::module_for(ctx, &key, &RT_TOOLBAR)?;
+    let Some((resource, base)) =
+        crate::coredll::lookup_resource_in_module(ctx.kernel, module, &RT_TOOLBAR, &key)
+    else {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    if resource.size < 8 || resource.size > 8 + 4096 * 2 {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let address = base
+        .checked_add(resource.data_rva)
+        .ok_or_else(|| KernelError::Dispatch("MFC toolbar resource address overflow".into()))?;
+    let bytes = ctx.cpu.read_mem(address, resource.size)?;
+    let field = |offset| u16::from_le_bytes([bytes[offset], bytes[offset + 1]]) as u32;
+    let (version, width, height, count) = (field(0), field(2), field(4), field(6));
+    if version != 1
+        || !(1..=4089).contains(&width)
+        || !(1..=4089).contains(&height)
+        || count == 0
+        || count * 2 + 8 > resource.size
+    {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let Some(existing) = crate::coredll::toolbar::message(ctx, hwnd, TB_BUTTONCOUNT, 0, 0)? else {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    if existing > 4096 - count {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let commands = (0..count as usize)
+        .map(|i| field(8 + i * 2))
+        .collect::<Vec<_>>();
+    let images = commands.iter().filter(|&&command| command != 0).count() as u32;
+    let bitmap_module = super::resources::module_for(ctx, &key, &RT_BITMAP)?;
+    let scratch = alloc(ctx, count * 20)?;
+    let result = (|| {
+        let start = if images == 0 {
+            0
+        } else {
+            crate::coredll::toolbar::add_bitmap(ctx, hwnd, bitmap_module, id, images)?
+        };
+        if start == u32::MAX {
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        let mut next = start;
+        let mut buttons = Vec::with_capacity((count * 20) as usize);
+        for command in commands {
+            let record = if command == 0 {
+                [6, 0, 0x104, 0, u32::MAX]
+            } else {
+                let image = next;
+                next += 1;
+                [image, command, 4, 0, u32::MAX]
+            };
+            buttons.extend(record.into_iter().flat_map(u32::to_le_bytes));
+        }
+        ctx.cpu.write_mem(scratch, &buttons)?;
+        let added = crate::coredll::toolbar::message(ctx, hwnd, TB_ADDBUTTONS, count, scratch)?;
+        if added != Some(1) {
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        crate::coredll::toolbar::message(ctx, hwnd, TB_SETBITMAPSIZE, 0, width | (height << 16))?;
+        crate::coredll::toolbar::message(
+            ctx,
+            hwnd,
+            TB_SETBUTTONSIZE,
+            0,
+            (width + 7) | ((height + 7) << 16),
+        )?;
+        Ok(DispatchOutcome::ReturnedR0(1))
+    })();
+    ctx.kernel.heap.free(scratch);
+    result
+}
 pub(super) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", DESTROY_BARS, destroy_bars);
     d.register_handler("coredll.dll", CREATE_BAR, crate::aygshell::menu_bar::create);

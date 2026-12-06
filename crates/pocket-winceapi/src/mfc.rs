@@ -57,7 +57,9 @@ mod exception_links;
 mod exception_tests;
 mod exception_throw;
 mod exception_types;
+mod extension_modules;
 mod file;
+mod file_dialog;
 mod frame_activation;
 mod frame_close;
 mod frame_layout;
@@ -69,7 +71,9 @@ mod gdi;
 mod handle_maps;
 mod hierarchy;
 mod idle;
+mod image_lists;
 mod io_exceptions;
+mod list_controls;
 mod lists;
 mod maps;
 mod menus;
@@ -162,6 +166,7 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
     setting_change::register(d);
     hierarchy::register(d);
     idle::register(d);
+    image_lists::register(d);
     classes::register(d);
     class_queries::register(d);
     documents::register(d);
@@ -240,12 +245,14 @@ const EXPORT_TABLES: &[&[Export]] = &[
     class_queries::EXPORTS,
     classes::EXPORTS,
     file::EXPORTS,
+    file_dialog::EXPORTS,
     mirror_file::EXPORTS,
     archive::EXPORTS,
     archive_graph::EXPORTS,
     documents::EXPORTS,
     views::EXPORTS,
     gdi::EXPORTS,
+    image_lists::EXPORTS,
     device_contexts::EXPORTS,
     window_dcs::EXPORTS,
     dc_drawing::EXPORTS,
@@ -257,6 +264,7 @@ const EXPORT_TABLES: &[&[Export]] = &[
     exception_links::EXPORTS,
     exception_throw::EXPORTS,
     exception_types::EXPORTS,
+    extension_modules::EXPORTS,
     io_exceptions::EXPORTS,
     document_templates::EXPORTS,
     done_button::EXPORTS,
@@ -312,6 +320,7 @@ const EXPORT_TABLES: &[&[Export]] = &[
     frame_menus::EXPORTS,
     descendants::EXPORTS,
     lists::EXPORTS,
+    list_controls::EXPORTS,
     edit_view::EXPORTS,
     edit_find_dialog::EXPORTS,
     doc_list::EXPORTS,

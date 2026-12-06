@@ -848,6 +848,33 @@ const CDIALOG_METHODS: &[&str] = &[
     "?OnCancel@CDialog@@MAAXXZ",
     "?PreInitDialog@CDialog@@MAAXXZ",
 ];
+const CFILEDIALOG_METHODS: [&str; 52] = {
+    let mut methods = [""; 52];
+    let mut index = 0;
+    while index < methods.len() {
+        methods[index] = CDIALOG_METHODS[index];
+        index += 1;
+    }
+    methods[0] = "?GetRuntimeClass@CFileDialog@@UBAPAUCRuntimeClass@@XZ";
+    methods[46] = "?DoModal@CFileDialog@@UAAHXZ";
+    methods
+};
+const CCOMBOBOX_METHODS: [&str; 50] = {
+    let mut methods = [""; 50];
+    let mut index = 0;
+    while index < CWND_METHODS.len() {
+        methods[index] = CWND_METHODS[index];
+        index += 1;
+    }
+    methods[0] = "?GetRuntimeClass@CComboBox@@UBAPAUCRuntimeClass@@XZ";
+    methods[12] = "?GetMessageMap@CComboBox@@MBAPBUAFX_MSGMAP@@XZ";
+    methods[42] = "?OnChildNotify@CComboBox@@MAAHIIJPAJ@Z";
+    methods[46] = "?DrawItem@CComboBox@@UAAXPAUtagDRAWITEMSTRUCT@@@Z";
+    methods[47] = "?MeasureItem@CComboBox@@UAAXPAUtagMEASUREITEMSTRUCT@@@Z";
+    methods[48] = "?CompareItem@CComboBox@@UAAHPAUtagCOMPAREITEMSTRUCT@@@Z";
+    methods[49] = "?DeleteItem@CComboBox@@UAAXPAUtagDELETITEMSTRUCT@@@Z";
+    methods
+};
 const CLISTCTRL_METHODS: &[&str] = &[
     "?GetRuntimeClass@CListCtrl@@UBAPAUCRuntimeClass@@XZ",
     "DeletingDestructor",
@@ -1301,8 +1328,44 @@ const CLASSES: &[Class] = &[
         methods: CWND_METHODS,
     },
     Class {
+        name: "CPen",
+        base: Some("CGdiObject"),
+        runtime_alias: None,
+        size: 8,
+        schema: 0xffff,
+        factory: None,
+        methods: COBJECT_METHODS,
+    },
+    Class {
+        name: "CBitmap",
+        base: Some("CGdiObject"),
+        runtime_alias: None,
+        size: 8,
+        schema: 0xffff,
+        factory: None,
+        methods: COBJECT_METHODS,
+    },
+    Class {
+        name: "CFont",
+        base: Some("CGdiObject"),
+        runtime_alias: None,
+        size: 8,
+        schema: 0xffff,
+        factory: None,
+        methods: COBJECT_METHODS,
+    },
+    Class {
         name: "CBrush",
         base: Some("CGdiObject"),
+        runtime_alias: None,
+        size: 8,
+        schema: 0xffff,
+        factory: None,
+        methods: COBJECT_METHODS,
+    },
+    Class {
+        name: "CImageList",
+        base: Some("CObject"),
         runtime_alias: None,
         size: 8,
         schema: 0xffff,
@@ -1427,6 +1490,42 @@ const CLASSES: &[Class] = &[
         methods: CLISTCTRL_METHODS,
     },
     Class {
+        name: "CFileDialog",
+        base: Some("CCommonDialog"),
+        runtime_alias: None,
+        size: super::file_dialog::OBJECT_SIZE,
+        schema: 0xffff,
+        factory: None,
+        methods: &CFILEDIALOG_METHODS,
+    },
+    Class {
+        name: "CComboBox",
+        base: Some("CWnd"),
+        runtime_alias: None,
+        size: 72,
+        schema: 0xffff,
+        factory: None,
+        methods: &CCOMBOBOX_METHODS,
+    },
+    Class {
+        name: "CSpinButtonCtrl",
+        base: Some("CWnd"),
+        runtime_alias: None,
+        size: 72,
+        schema: 0xffff,
+        factory: None,
+        methods: CWND_METHODS,
+    },
+    Class {
+        name: "CCommonDialog",
+        base: Some("CDialog"),
+        runtime_alias: None,
+        size: 124,
+        schema: 0xffff,
+        factory: None,
+        methods: CDIALOG_METHODS,
+    },
+    Class {
         name: "CDialog",
         base: Some("CWnd"),
         runtime_alias: None,
@@ -1518,6 +1617,15 @@ const CLASSES: &[Class] = &[
     },
     Class {
         name: "CClientDC",
+        base: Some("CDC"),
+        runtime_alias: None,
+        size: 24,
+        schema: 0xffff,
+        factory: None,
+        methods: CDC_METHODS,
+    },
+    Class {
+        name: "CWindowDC",
         base: Some("CDC"),
         runtime_alias: None,
         size: 24,
@@ -1641,6 +1749,15 @@ const CLASSES: &[Class] = &[
         schema: 0xffff,
         factory: None,
         methods: CWINTHREAD_METHODS,
+    },
+    Class {
+        name: "CDynLinkLibrary",
+        base: Some("CCmdTarget"),
+        runtime_alias: None,
+        size: super::extension_modules::LINK_BYTES,
+        schema: 0xffff,
+        factory: None,
+        methods: CCMDTARGET_METHODS,
     },
     Class {
         name: "CCmdTarget",
@@ -1855,6 +1972,8 @@ fn virtual_method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
                 | "CEdit"
                 | "CListCtrl"
                 | "CListBox"
+                | "CComboBox"
+                | "CSpinButtonCtrl"
         )
     {
         return super::common_control_lifetime::destruct(ctx, &name, true);
@@ -1879,17 +1998,31 @@ fn virtual_method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
     if slot == 1 && name == "CMenu" {
         return super::menus::deleting(ctx);
     }
+    if slot == 1 && name == "CImageList" {
+        return super::image_lists::deleting(ctx);
+    }
+    if slot == 1 && name == "CFileDialog" {
+        return super::file_dialog::deleting(ctx);
+    }
+    if slot == 1 && name == "CDynLinkLibrary" {
+        return super::extension_modules::deleting(ctx);
+    }
     if slot == 1 && name == "CDC" {
         return super::device_contexts::deleting(ctx);
     }
     if slot == 1 && name == "CWinThread" {
         return super::worker_threads::deleting(ctx);
     }
-    if slot == 1 && matches!(name.as_str(), "CGdiObject" | "CBrush") {
+    if slot == 1
+        && matches!(
+            name.as_str(),
+            "CGdiObject" | "CBrush" | "CPen" | "CBitmap" | "CFont"
+        )
+    {
         return super::gdi::deleting(ctx);
     }
-    if slot == 1 && matches!(name.as_str(), "CClientDC" | "CPaintDC") {
-        return super::window_dcs::deleting(ctx, name == "CPaintDC");
+    if slot == 1 && matches!(name.as_str(), "CClientDC" | "CWindowDC" | "CPaintDC") {
+        return super::window_dcs::deleting(ctx, &name);
     }
     if slot == 1
         && matches!(

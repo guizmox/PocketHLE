@@ -17,6 +17,21 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
         exchange,
     ),
     (695, "?AfxSetWindowText@@YAXPAUHWND__@@PBG@Z", set_text),
+    (
+        1013,
+        "?DDX_Text@@YAXPAVCDataExchange@@HAAH@Z",
+        exchange_signed,
+    ),
+    (
+        1014,
+        "?DDX_Text@@YAXPAVCDataExchange@@HAAI@Z",
+        exchange_unsigned,
+    ),
+    (
+        1339,
+        "?GetLBText@CComboBox@@QBAXHAAVCString@@@Z",
+        get_combo_text,
+    ),
 ];
 pub(super) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", SET_TEXT, set_text);
@@ -94,30 +109,111 @@ fn exchange_impl(ctx: &mut CallCtx<'_>, list: bool) -> Result<DispatchOutcome, K
         )),
     }
 }
+fn exchange_signed(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    exchange_integer(ctx, false)
+}
+fn exchange_unsigned(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    exchange_integer(ctx, true)
+}
+fn exchange_integer(ctx: &mut CallCtx<'_>, unsigned: bool) -> Result<DispatchOutcome, KernelError> {
+    const CAPACITY: u32 = 64;
+    let frame = Frame::enter(ctx)?;
+    let (exchange, value) = (frame.arg(ctx, 0)?, frame.arg(ctx, 2)?);
+    let buffer = frame.address + 128;
+    if frame.fresh {
+        ctx.cpu
+            .check_guest_access(value, 4, pocket_cpu::Prot::READ | pocket_cpu::Prot::WRITE)?;
+        let id = frame.arg(ctx, 1)?;
+        return frame.call_service(ctx, 1, super::data_exchange::PREPARE_EDIT, &[exchange, id]);
+    }
+    let returned = ctx.cpu.read_reg(ArmReg::R0)?;
+    match frame.phase(ctx)? {
+        1 if word(ctx, exchange)? != 0 => {
+            frame.call_service(ctx, 2, "GetWindowTextW", &[returned, buffer, CAPACITY])
+        }
+        1 => {
+            let current = word(ctx, value)?;
+            let text = if unsigned {
+                current.to_string()
+            } else {
+                (current as i32).to_string()
+            };
+            let bytes = text
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>();
+            ctx.cpu.write_mem(buffer, &bytes)?;
+            frame.call_service(ctx, 3, SET_TEXT, &[returned, buffer])
+        }
+        2 => {
+            let text = String::from_utf16_lossy(&super::strings::wide(ctx, buffer)?);
+            let parsed = if unsigned {
+                text.trim().parse::<u32>().ok()
+            } else {
+                text.trim().parse::<i32>().ok().map(|n| n as u32)
+            };
+            if let Some(number) = parsed.filter(|_| returned < CAPACITY - 1) {
+                put(ctx, value, number)?;
+                return frame.finish(ctx, 0);
+            }
+            let id = if unsigned { 0xf117 } else { 0xf110 };
+            let text = super::resources::framework_string(ctx, id)?;
+            let prompt = super::application::duplicate_wide(ctx, &text)?;
+            if let Err(error) = frame.own(ctx, prompt) {
+                ctx.kernel.heap.free(prompt);
+                return Err(error);
+            }
+            frame.call_service(ctx, 4, super::message_box::TEXT, &[prompt, 0x30, id])
+        }
+        3 => frame.finish(ctx, 0),
+        4 => frame.call_service(ctx, 5, super::data_validation::FAIL, &[exchange]),
+        _ => Err(KernelError::Dispatch(
+            "Invalid MFC integer exchange continuation".into(),
+        )),
+    }
+}
+
 fn get_text(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    get_string(ctx, false)
+    get_string(ctx, None, false)
 }
 fn get_list(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    get_string(ctx, true)
+    get_string(ctx, Some((0x18a, 0x189)), false)
 }
-fn get_string(ctx: &mut CallCtx<'_>, list: bool) -> Result<DispatchOutcome, KernelError> {
+fn get_combo_text(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    get_string(ctx, Some((0x149, 0x148)), true)
+}
+fn get_string(
+    ctx: &mut CallCtx<'_>,
+    choice: Option<(u32, u32)>,
+    wrapper: bool,
+) -> Result<DispatchOutcome, KernelError> {
     let f = Frame::enter(ctx)?;
-    let hwnd = f.arg(ctx, 0)?;
-    let value = f.arg(ctx, if list { 2 } else { 1 })?;
-    let index = if list { f.arg(ctx, 1)? } else { 0 };
+    let object = f.arg(ctx, 0)?;
+    let hwnd = if wrapper {
+        word(ctx, object + 0x20)?
+    } else {
+        object
+    };
+    let value = f.arg(ctx, if choice.is_some() { 2 } else { 1 })?;
+    let index = if choice.is_some() { f.arg(ctx, 1)? } else { 0 };
     if f.fresh {
         super::strings::validate_assignment_target(ctx, value)?;
-        if list {
-            return f.call_service(ctx, 1, "SendMessageW", &[hwnd, 0x18a, index, 0]);
+        if let Some((length, _)) = choice {
+            return f.call_service(ctx, 1, "SendMessageW", &[hwnd, length, index, 0]);
         }
         return f.call_service(ctx, 1, "GetWindowTextLengthW", &[hwnd]);
     }
     match f.phase(ctx)? {
         1 => {
             let length = ctx.cpu.read_reg(ArmReg::R0)?;
+            if choice.is_some() && length == u32::MAX {
+                super::strings::replace(ctx, value, &[])?;
+                return f.finish(ctx, 0);
+            }
             let buffer = super::strings::reserve(ctx, value, length)?;
-            if list {
-                f.call_service(ctx, 2, "SendMessageW", &[hwnd, 0x189, index, buffer])
+            if let Some((_, text)) = choice {
+                f.call_service(ctx, 2, "SendMessageW", &[hwnd, text, index, buffer])
             } else {
                 f.call_service(ctx, 2, "GetWindowTextW", &[hwnd, buffer, length + 1])
             }

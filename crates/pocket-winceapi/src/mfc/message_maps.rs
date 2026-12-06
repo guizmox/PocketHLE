@@ -689,8 +689,18 @@ const MAPS: &[Map] = &[
         base: Some("CWnd"),
         entries: CLISTCTRL,
     },
+    Map {
+        class: "CComboBox",
+        base: Some("CWnd"),
+        entries: &[],
+    },
 ];
 pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
+    (
+        2731,
+        "?GetMessageMap@CComboBox@@MBAPBUAFX_MSGMAP@@XZ",
+        get_combo,
+    ),
     (
         2705,
         "?_GetBaseMessageMap@CCeDocList@@KAPBUAFX_MSGMAP@@XZ",
@@ -793,6 +803,9 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
         get_clistctrl,
     ),
 ];
+fn get_combo(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(address(ctx, "CComboBox")?))
+}
 fn get_ccmdtarget(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(address(ctx, "CCmdTarget")?))
 }

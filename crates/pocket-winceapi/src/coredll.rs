@@ -13495,11 +13495,7 @@ fn list_view_message(
             let (x, y) = c.list_item_position(wp as usize);
             let y = y.saturating_sub(c.list_scroll_y);
             let (_, iw, ih) = c.list_image_list();
-            let (width, height) = if c.list_icon_view() {
-                c.list_spacing
-            } else {
-                (c.w, c.list_row_height())
-            };
+            let (width, height) = c.list_item_size();
             let mut rect = [x, y, x.saturating_add(width), y.saturating_add(height)];
             if part == 1 {
                 rect[0] = x.saturating_add(if c.list_icon_view() {
@@ -13602,10 +13598,11 @@ fn list_view_message(
                 i32::from(lp as u16).max(1)
             };
             let (w, h) = if c.list_icon_view() {
-                let columns = (width / c.list_spacing.0).max(1) as u64;
+                let (cell_width, cell_height) = c.list_icon_cell();
+                let columns = (width / cell_width.max(4)).max(1) as u64;
                 (
-                    count.min(columns) * c.list_spacing.0 as u64,
-                    count.div_ceil(columns) * c.list_spacing.1 as u64,
+                    count.min(columns) * cell_width as u64,
+                    count.div_ceil(columns) * cell_height as u64,
                 )
             } else {
                 (width as u64, count * c.list_row_height() as u64)
@@ -13657,12 +13654,12 @@ fn list_view_message(
             .unwrap_or(0),
         0x1014 => {
             let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            let max = (c.list_items.len() as i64 * i64::from(c.list_row_height())
-                + i64::from(c.list_header_height())
-                - i64::from(c.h))
-            .max(0);
-            c.list_scroll_y = (i64::from(c.list_scroll_y) + i64::from(lp as i32))
-                .clamp(0, max.min(i64::from(i32::MAX))) as i32;
+            let max = c
+                .list_content_height()
+                .saturating_sub(c.h - c.list_header_height())
+                .max(0);
+            c.list_scroll_y =
+                (i64::from(c.list_scroll_y) + i64::from(lp as i32)).clamp(0, i64::from(max)) as i32;
             repaint_controls(ctx);
             1
         }

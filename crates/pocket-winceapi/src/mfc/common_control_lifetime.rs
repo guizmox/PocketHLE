@@ -11,6 +11,18 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     (293, "??1CStatic@@UAA@XZ", static_destruct),
     (239, "??1CEdit@@UAA@XZ", edit_destruct),
     (255, "??1CListCtrl@@UAA@XZ", list_destruct),
+    (227, "??1CComboBox@@UAA@XZ", combo_destruct),
+    (291, "??1CSpinButtonCtrl@@UAA@XZ", spin_destruct),
+    (
+        1452,
+        "?GetRuntimeClass@CComboBox@@UBAPAUCRuntimeClass@@XZ",
+        combo_runtime,
+    ),
+    (
+        1522,
+        "?GetRuntimeClass@CSpinButtonCtrl@@UBAPAUCRuntimeClass@@XZ",
+        spin_runtime,
+    ),
     (
         1524,
         "?GetRuntimeClass@CStatic@@UBAPAUCRuntimeClass@@XZ",
@@ -46,6 +58,24 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
         slider_runtime,
     ),
 ];
+fn combo_destruct(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    destruct(ctx, "CComboBox", false)
+}
+fn spin_destruct(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    destruct(ctx, "CSpinButtonCtrl", false)
+}
+fn combo_runtime(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(super::classes::runtime(
+        ctx,
+        "CComboBox",
+    )?))
+}
+fn spin_runtime(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(super::classes::runtime(
+        ctx,
+        "CSpinButtonCtrl",
+    )?))
+}
 fn tab_runtime(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(super::classes::runtime(
         ctx, "CTabCtrl",

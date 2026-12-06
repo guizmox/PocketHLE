@@ -5,6 +5,7 @@ use super::*;
 pub(super) enum Kind {
     Dc,
     Gdi,
+    ImageList,
     Wnd,
     Menu,
 }
@@ -13,6 +14,7 @@ impl Kind {
         match self {
             Self::Dc => "CDC",
             Self::Gdi => "CGdiObject",
+            Self::ImageList => "CImageList",
             Self::Wnd => "CWnd",
             Self::Menu => "CMenu",
         }
@@ -20,7 +22,7 @@ impl Kind {
     fn offsets(self) -> &'static [u32] {
         match self {
             Self::Dc => &[4, 8],
-            Self::Gdi | Self::Menu => &[4],
+            Self::Gdi | Self::ImageList | Self::Menu => &[4],
             Self::Wnd => &[0x20],
         }
     }
@@ -71,6 +73,7 @@ pub(super) fn from_handle(
     let valid = match kind {
         Kind::Dc => ctx.kernel.gdi.dc(handle).is_some(),
         Kind::Gdi => ctx.kernel.gdi.get(handle).is_some(),
+        Kind::ImageList => ctx.kernel.gdi.image_lists.contains_key(&handle),
         Kind::Wnd => crate::coredll::window_exists(ctx.kernel, handle),
         Kind::Menu => ctx.kernel.menu_items.contains_key(&handle),
     };
@@ -83,7 +86,7 @@ pub(super) fn from_handle(
     let table = super::classes::vtable(ctx, kind.class())?;
     let size = match kind {
         Kind::Dc => 20,
-        Kind::Gdi | Kind::Menu => 8,
+        Kind::Gdi | Kind::ImageList | Kind::Menu => 8,
         Kind::Wnd => 72,
     };
     let object = alloc_cpp(ctx, size)?;

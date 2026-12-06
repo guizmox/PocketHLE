@@ -4,14 +4,32 @@ use super::*;
 pub(super) const ATTACH: &str = "__PocketHLE_MFC_Gdi_Attach";
 pub(super) const CLEAR_TEMP: &str = "__PocketHLE_MFC_Gdi_ClearTemporary";
 pub(super) const FROM_HANDLE: &str = "__PocketHLE_MFC_Gdi_FromHandle";
+const CREATE_PEN: &str = "__PocketHLE_MFC_CreatePen";
 pub(super) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", ATTACH, attach);
     d.register_handler("coredll.dll", CLEAR_TEMP, clear_temporary);
     d.register_handler("coredll.dll", FROM_HANDLE, from_handle);
+    d.register_handler("coredll.dll", CREATE_PEN, create_pen);
 }
 pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     (43, "??0CBrush@@QAA@K@Z", solid_brush),
     (104, "??0CGdiObject@@QAA@XZ", construct),
+    (138, "??0CPen@@QAA@HHK@Z", pen),
+    (
+        1440,
+        "?GetRuntimeClass@CBitmap@@UBAPAUCRuntimeClass@@XZ",
+        bitmap_runtime,
+    ),
+    (
+        1473,
+        "?GetRuntimeClass@CFont@@UBAPAUCRuntimeClass@@XZ",
+        font_runtime,
+    ),
+    (
+        1505,
+        "?GetRuntimeClass@CPen@@UBAPAUCRuntimeClass@@XZ",
+        pen_runtime,
+    ),
     (1061, "?Detach@CGdiObject@@QAAPAXXZ", detach),
     (
         1476,
@@ -310,6 +328,37 @@ mod constructor_tests {
 }
 
 fn solid_brush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    construct_owned(ctx, "CBrush", "CreateSolidBrush", 1)
+}
+
+fn pen(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    construct_owned(ctx, "CPen", CREATE_PEN, 3)
+}
+
+fn bitmap_runtime(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(super::classes::runtime(
+        ctx, "CBitmap",
+    )?))
+}
+
+fn font_runtime(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(super::classes::runtime(
+        ctx, "CFont",
+    )?))
+}
+
+fn pen_runtime(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(super::classes::runtime(
+        ctx, "CPen",
+    )?))
+}
+
+fn construct_owned(
+    ctx: &mut CallCtx<'_>,
+    class: &str,
+    constructor: &str,
+    argument_count: usize,
+) -> Result<DispatchOutcome, KernelError> {
     use super::callbacks::Frame;
     use pocket_cpu::regs::ArmReg;
     let f = Frame::enter(ctx)?;
@@ -317,11 +366,14 @@ fn solid_brush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if f.fresh {
         ctx.cpu
             .check_guest_access(object, 8, pocket_cpu::Prot::WRITE)?;
-        let table = super::classes::vtable(ctx, "CBrush")?;
+        let table = super::classes::vtable(ctx, class)?;
         put(ctx, object, table)?;
         put(ctx, object + 4, 0)?;
-        let color = f.arg(ctx, 1)?;
-        return f.call_service(ctx, 1, "CreateSolidBrush", &[color]);
+        let mut arguments = [0; 3];
+        for (index, argument) in arguments[..argument_count].iter_mut().enumerate() {
+            *argument = f.arg(ctx, index as u32 + 1)?;
+        }
+        return f.call_service(ctx, 1, constructor, &arguments[..argument_count]);
     }
     let value = ctx.cpu.read_reg(ArmReg::R0)?;
     match f.phase(ctx)? {
@@ -337,7 +389,7 @@ fn solid_brush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         }
         3 => f.call_service(ctx, 4, super::exception_throw::RESOURCE, &[]),
         _ => Err(KernelError::Dispatch(
-            "Invalid solid-brush constructor continuation".into(),
+            "Invalid MFC GDI constructor continuation".into(),
         )),
     }
 }

@@ -1,5 +1,4 @@
 Base: 00280d2182dccd1aae1c101bb0a734d7eb8f156d
-Requires: PocketHLE-Reborn-00280d2-wince-taskbar-switch.zip
-crates/pocket-kernel/src/lib.rs
-crates/pocket-kernel/src/native_thunks.rs
-crates/pocket-winceapi/src/coredll.rs
+Requires: PocketHLE-Reborn-00280d2-mfcce300-pocketpc.zip
+crates/pocket-winceapi/src/mfc/command_tests.rs
+crates/pocket-winceapi/src/mfc/frame_menus.rs

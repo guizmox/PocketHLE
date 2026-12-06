@@ -10,11 +10,56 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     (280, "??1CPtrList@@UAA@XZ", destruct),
     (2182, "?RemoveAll@CPtrList@@QAAXXZ", remove_all),
     (
+        1162,
+        "?FindIndex@CPtrList@@QBAPAU__POSITION@@H@Z",
+        find_index,
+    ),
+    (2201, "?RemoveHead@CPtrList@@QAAPAXXZ", remove_head),
+    (2217, "?RemoveTail@CPtrList@@QAAPAXXZ", remove_tail),
+    (
         1511,
         "?GetRuntimeClass@CPtrList@@UBAPAUCRuntimeClass@@XZ",
         runtime,
     ),
 ];
+
+fn find_index(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let (list, index) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?);
+    let count = word(ctx, list + 12)?;
+    if index >= count {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let pool = NodePool::read(ctx, list)?;
+    if u64::from(count) > pool.capacity {
+        return Err(KernelError::Dispatch(
+            "Invalid MFC pointer-list count".into(),
+        ));
+    }
+    let mut position = word(ctx, list + 4)?;
+    for _ in 0..index {
+        pool.validate(position)?;
+        position = word(ctx, position)?;
+    }
+    pool.validate(position)?;
+    Ok(DispatchOutcome::ReturnedR0(position))
+}
+
+fn remove_head(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    remove_end(ctx, 4)
+}
+
+fn remove_tail(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    remove_end(ctx, 8)
+}
+
+fn remove_end(ctx: &mut CallCtx<'_>, offset: u32) -> Result<DispatchOutcome, KernelError> {
+    let list = ctx.arg_u32(0)?;
+    let position = word(ctx, list + offset)?;
+    validate_node(ctx, list, position)?;
+    let value = word(ctx, position + 8)?;
+    remove(ctx, list, position)?;
+    Ok(DispatchOutcome::ReturnedR0(value))
+}
 fn create_plex(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let head = ctx.arg_u32(0)?;
     let count = ctx.arg_u32(1)?;

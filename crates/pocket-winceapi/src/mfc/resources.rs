@@ -205,6 +205,8 @@ pub(super) fn framework_string(ctx: &mut CallCtx<'_>, id: u32) -> Result<Vec<u16
     }
     let fallback = match id {
         0xf112 | 0xf113 => "Enter a value between %1 and %2.",
+        0xf110 => "Enter an integer.",
+        0xf117 => "Enter an unsigned integer.",
         0xf114 => "Enter no more than %1 characters.",
         0xf108 => "The value could not be read from the control.",
         0xf109 => "The command could not be completed.",

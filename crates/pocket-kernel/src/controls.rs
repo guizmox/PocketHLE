@@ -1055,8 +1055,60 @@ impl ChildWindow {
     pub fn list_icon_view(&self) -> bool {
         self.style & 3 == 0 && self.list_image_list().0 != 0
     }
+    pub fn list_icon_cell(&self) -> (i32, i32) {
+        const LVS_NOLABELWRAP: u32 = 0x0080;
+        let (width, height) = self.list_spacing;
+        // Grid placement needs room for both the icon and the label.
+        // Keep the requested spacing available to the ListView messages.
+        let (_, image_width, image_height) = self.list_image_list();
+        let label_lines = if self.style & LVS_NOLABELWRAP != 0 {
+            1
+        } else {
+            2
+        };
+        (
+            width.max(image_width.min(4096) as i32 + 4),
+            height.max(
+                image_height.min(4096) as i32
+                    + 5
+                    + label_lines * self.list_font_height.clamp(1, 4096).saturating_add(1),
+            ),
+        )
+    }
+
+    pub fn list_item_size(&self) -> (i32, i32) {
+        if self.list_icon_view() {
+            self.list_icon_cell()
+        } else {
+            (self.w, self.list_row_height())
+        }
+    }
+
+    pub fn list_content_height(&self) -> i32 {
+        let count = self.list_items.len();
+        if !self.list_icon_view() {
+            return (count as i64 * i64::from(self.list_row_height())).min(i64::from(i32::MAX))
+                as i32;
+        }
+        let positions = &self.list_positions[..count.min(self.list_positions.len())];
+        let last_auto = if count > positions.len() {
+            Some(count - 1)
+        } else {
+            positions.iter().rposition(Option::is_none)
+        };
+        let auto_y = last_auto.map(|index| self.list_item_position(index).1);
+        let (_, height) = self.list_icon_cell();
+        positions
+            .iter()
+            .flatten()
+            .map(|&(_, y)| y)
+            .chain(auto_y)
+            .max()
+            .map_or(0, |y| y.saturating_add(height).max(0))
+    }
+
     pub fn list_columns(&self) -> usize {
-        (self.w.max(1) / self.list_spacing.0.max(4)).max(1) as usize
+        (self.w.max(1) / self.list_icon_cell().0.max(4)).max(1) as usize
     }
     pub fn list_header_height(&self) -> i32 {
         if self.style & 3 == 1 && self.style & 0x4000 == 0 && !self.list_report_columns.is_empty() {
@@ -1099,9 +1151,10 @@ impl ChildWindow {
             .unwrap_or_else(|| {
                 if self.list_icon_view() {
                     let columns = self.list_columns();
+                    let (width, height) = self.list_icon_cell();
                     (
-                        ((index % columns) as i32).saturating_mul(self.list_spacing.0),
-                        ((index / columns) as i32).saturating_mul(self.list_spacing.1),
+                        ((index % columns) as i32).saturating_mul(width),
+                        ((index / columns) as i32).saturating_mul(height),
                     )
                 } else {
                     (
@@ -1117,11 +1170,7 @@ impl ChildWindow {
     pub fn list_item_in_view(&self, index: usize) -> bool {
         let (x, y) = self.list_item_position(index);
         let y = y.saturating_sub(self.list_scroll_y);
-        let (width, height) = if self.list_icon_view() {
-            self.list_spacing
-        } else {
-            (self.w, self.list_row_height())
-        };
+        let (width, height) = self.list_item_size();
         x < self.w
             && x.saturating_add(width) > 0
             && y < self.h
@@ -1136,21 +1185,18 @@ impl ChildWindow {
             return self.list_item_at(y);
         }
         let y = y.saturating_add(self.list_scroll_y);
+        let (width, height) = self.list_icon_cell();
         (0..self.list_items.len()).find(|i| {
             let (left, top) = self.list_item_position(*i);
             x >= left
-                && x < left.saturating_add(self.list_spacing.0)
+                && x < left.saturating_add(width)
                 && y >= top
-                && y < top.saturating_add(self.list_spacing.1)
+                && y < top.saturating_add(height)
         })
     }
     pub fn list_ensure_visible(&mut self, index: usize) {
         let top = self.list_item_position(index).1;
-        let height = if self.list_icon_view() {
-            self.list_spacing.1
-        } else {
-            self.list_row_height()
-        };
+        let (_, height) = self.list_item_size();
         let header = self.list_header_height();
         if top.saturating_sub(header) < self.list_scroll_y {
             self.list_scroll_y = top.saturating_sub(header);
@@ -1177,6 +1223,7 @@ impl ChildWindow {
         let count = self.list_items.len();
         let indices = only.map_or(0..count, |index| index..index.saturating_add(1).min(count));
         let height = crate::text::layout(face, &[]).height;
+        let (cell, _) = self.list_icon_cell();
         for index in indices {
             if !self.list_item_in_view(index) {
                 continue;
@@ -1187,7 +1234,6 @@ impl ChildWindow {
             let y = self
                 .y
                 .saturating_add(top.saturating_sub(self.list_scroll_y));
-            let cell = self.list_spacing.0;
             if let Some(image) = gdi.and_then(|g| g.image_lists.get(&handle)).and_then(|l| {
                 self.list_images
                     .get(index)
@@ -3712,11 +3758,7 @@ impl Controls {
                 let hits: std::collections::BTreeSet<_> = (0..child.list_items.len())
                     .filter(|&i| {
                         let (a, b) = child.list_item_position(i);
-                        let (w, h) = if child.list_icon_view() {
-                            child.list_spacing
-                        } else {
-                            (child.w, child.list_row_height())
-                        };
+                        let (w, h) = child.list_item_size();
                         a < r[2]
                             && a.saturating_add(w) > r[0]
                             && b < r[3]
@@ -5468,6 +5510,40 @@ mod tests {
             u16::from_le_bytes(surface.pixels()[offset..offset + 2].try_into().unwrap()),
             0x001f
         );
+    }
+
+    #[test]
+    fn auto_arranged_icons_use_the_same_cell_for_labels_hit_testing_and_scrolling() {
+        let mut controls = Controls::default();
+        let hwnd = controls.create(
+            PARENT,
+            ControlClass::ListView,
+            0,
+            String::new(),
+            0x1000_0000,
+            0,
+            0,
+            204,
+            160,
+        );
+        let control = controls.get_mut(hwnd).unwrap();
+        control.list_spacing = (72, 36);
+        control.list_font_height = 12;
+        control.list_image_lists[0] = 1;
+        control.list_image_sizes[0] = (32, 32);
+        control.list_items = (0..7).map(|_| ("Two line label".into(), 0)).collect();
+        assert_eq!(control.list_icon_cell(), (72, 63));
+        assert_eq!(control.list_item_position(2), (0, 63));
+        assert_eq!(control.list_item_at_point(30, 60), Some(0));
+        assert_eq!(control.list_item_at_point(30, 64), Some(2));
+        assert!(control.list_scrollbar_width() > 0);
+        control.list_ensure_visible(6);
+        assert_eq!(control.list_scroll_y, 92);
+        assert!(control.list_item_in_view(6));
+        assert_eq!(control.list_spacing, (72, 36));
+        control.list_positions.resize(7, None);
+        control.list_positions[6] = Some((10, 70));
+        assert_eq!(control.list_item_position(6), (10, 70));
     }
 
     #[test]

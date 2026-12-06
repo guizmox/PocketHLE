@@ -26,24 +26,11 @@ impl ChildWindow {
         let (content, page, line, y, height) = match self.class {
             ControlClass::ListView if self.style & 0x2000 == 0 => {
                 let header = self.list_header_height();
-                let content = if self.list_icon_view() {
-                    (0..self.list_items.len())
-                        .map(|i| {
-                            self.list_item_position(i)
-                                .1
-                                .saturating_add(self.list_spacing.1)
-                        })
-                        .max()
-                        .unwrap_or(header)
-                        .saturating_sub(header)
-                } else {
-                    (self.list_items.len() as i64 * i64::from(self.list_row_height()))
-                        .min(i64::from(i32::MAX)) as i32
-                };
+                let (_, item_height) = self.list_item_size();
                 (
-                    content,
+                    self.list_content_height(),
                     self.h - header,
-                    self.list_row_height(),
+                    item_height,
                     self.y + header,
                     self.h - header,
                 )

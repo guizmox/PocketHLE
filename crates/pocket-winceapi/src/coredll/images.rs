@@ -648,24 +648,25 @@ pub(super) fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 }
 pub(super) fn destroy(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
+    ret(u32::from(destroy_list(ctx.kernel, handle)))
+}
+
+pub(crate) fn destroy_list(kernel: &mut KernelState, handle: u32) -> bool {
     if pocket_kernel::gdi::GdiState::SHELL_IMAGE_LISTS.contains(&handle) {
-        return ret(0);
+        return false;
     }
-    if ctx
-        .kernel
+    if kernel
         .gdi
         .image_drag
         .as_ref()
         .is_some_and(|drag| drag.list_handle == handle)
     {
-        if ctx.kernel.gdi.end_image_drag() {
-            ctx.kernel.framebuffer.mark_dirty();
+        if kernel.gdi.end_image_drag() {
+            kernel.framebuffer.mark_dirty();
         }
-        return ret(1);
+        return true;
     }
-    ret(u32::from(
-        ctx.kernel.gdi.image_lists.remove(&handle).is_some(),
-    ))
+    kernel.gdi.image_lists.remove(&handle).is_some()
 }
 pub(super) fn destroy_icon(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;

@@ -1,5 +1,7 @@
 //! CMenu wrappers own attached shared MENU handles, independently of toolbars.
+use super::callbacks::Frame;
 use super::*;
+use pocket_cpu::regs::ArmReg;
 pub(super) const CLEAR_TEMP: &str = "__PocketHLE_MFC_Menu_ClearTemporary";
 pub(super) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", CLEAR_TEMP, clear_temporary);
@@ -15,6 +17,11 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
     (803, "?Attach@CMenu@@QAAHPAUHMENU__@@@Z", attach),
     (1064, "?Detach@CMenu@@QAAPAUHMENU__@@XZ", detach),
     (1054, "?DestroyMenu@CMenu@@QAAHXZ", destroy),
+    (
+        2465,
+        "?TrackPopupMenu@CMenu@@QAAHIHHPAVCWnd@@PBUtagRECT@@@Z",
+        track_popup,
+    ),
     (972, "?CreateObject@CMenu@@SAPAVCObject@@XZ", create),
     (
         1497,
@@ -22,6 +29,40 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
         runtime,
     ),
 ];
+
+fn track_popup(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let frame = Frame::enter(ctx)?;
+    if frame.fresh {
+        let window = ctx.arg_u32(4)?;
+        let hwnd = if window == 0 {
+            0
+        } else {
+            word(ctx, window + 0x20)?
+        };
+        let wrapper = frame.arg(ctx, 0)?;
+        let menu = word(ctx, wrapper + 4)?;
+        let thread = super::application::current_thread_state(ctx)?;
+        let previous_owner = word(ctx, thread + 0x58)?;
+        let previous_menu = word(ctx, thread + 0x5c)?;
+        frame.set(ctx, 0, thread)?;
+        frame.set(ctx, 1, previous_owner)?;
+        frame.set(ctx, 2, previous_menu)?;
+        let flags = frame.arg(ctx, 1)?;
+        let x = frame.arg(ctx, 2)?;
+        let y = frame.arg(ctx, 3)?;
+        let target = super::callbacks::service(ctx, "TrackPopupMenuEx")?;
+        put(ctx, thread + 0x58, hwnd)?;
+        put(ctx, thread + 0x5c, menu)?;
+        return frame.call_args(ctx, 1, target, &[menu, flags, x, y, hwnd, 0]);
+    }
+    let result = ctx.cpu.read_reg(ArmReg::R0)?;
+    let thread = frame.get(ctx, 0)?;
+    let previous_owner = frame.get(ctx, 1)?;
+    let previous_menu = frame.get(ctx, 2)?;
+    put(ctx, thread + 0x58, previous_owner)?;
+    put(ctx, thread + 0x5c, previous_menu)?;
+    frame.finish(ctx, result)
+}
 pub(super) fn permanent(ctx: &CallCtx<'_>, handle: u32) -> Result<Option<u32>, KernelError> {
     let owner = super::application::owner(ctx)?;
     Ok(ctx.kernel.dynamic_exports[&owner]
