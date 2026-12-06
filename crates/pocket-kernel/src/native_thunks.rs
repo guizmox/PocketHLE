@@ -769,7 +769,10 @@ mod tests {
         ] {
             cpu.write_reg(ArmReg::R0, ptr).unwrap();
             cpu.write_reg(ArmReg::Lr, done).unwrap();
-            assert_eq!(cpu.run_until_hook(entry, 0).unwrap(), StopReason::Hook(stop));
+            assert_eq!(
+                cpu.run_until_hook(entry, 0).unwrap(),
+                StopReason::Hook(stop)
+            );
             assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), result);
         }
     }

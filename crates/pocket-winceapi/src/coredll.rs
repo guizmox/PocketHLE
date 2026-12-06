@@ -17606,8 +17606,7 @@ fn classic_message_retry_delay(kernel: &KernelState, now: u64) -> std::time::Dur
     let repeat = kernel
         .key_repeat_next_ms
         .filter(|_| !kernel.held_keys.is_empty() && kernel.controls.is_empty());
-    let cap = if kernel.internet.pending_notification(owner)
-        || !kernel.wave_out.devices.is_empty()
+    let cap = if kernel.internet.pending_notification(owner) || !kernel.wave_out.devices.is_empty()
     {
         1
     } else {
@@ -42507,7 +42506,11 @@ mod tests {
         const SOURCE: u32 = 0x1100;
         const END: u32 = 0x2004;
         for (text, expected, consumed) in [
-            ("3.1415926This stopped it", 3.1415926f64, 9u32),
+            (
+                "3.1415926This stopped it",
+                "3.1415926".parse::<f64>().unwrap(),
+                9u32,
+            ),
             ("  -1.25e2px", -125.0, 9),
             ("\t+.5e+2 next", 50.0, 7),
             ("7.25D-2;", 0.0725, 7),

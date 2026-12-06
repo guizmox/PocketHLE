@@ -5321,9 +5321,11 @@ impl Process {
             // the contiguous thunk pool together to avoid a protection change
             // for every export when a CE child process starts.
             let mut thunk_code = Vec::new();
-            thunk_code.try_reserve_exact(code_size as usize).map_err(|_| {
-                KernelError::Loader("cannot allocate dynamic export thunk code".into())
-            })?;
+            thunk_code
+                .try_reserve_exact(code_size as usize)
+                .map_err(|_| {
+                    KernelError::Loader("cannot allocate dynamic export thunk code".into())
+                })?;
             cpu.map_region(dynamic_base, dynamic_size, Prot::READ | Prot::EXEC)?;
             let return_stub = return_stub_bytes(cpu.arch());
             for (index, (dll, name)) in dynamic_exports_to_add.into_iter().enumerate() {
@@ -8254,13 +8256,17 @@ mod tests {
             binding: pocket_pe::ImportBinding::Name("CharNextW".into()),
             iat_va: 0x11080,
         });
-        let mut process = Process::map_into(image, &mut cpu, &|_, _| None, &NullDispatcher).unwrap();
+        let mut process =
+            Process::map_into(image, &mut cpu, &|_, _| None, &NullDispatcher).unwrap();
         let entry = cpu.read_u32_le(0x11080).unwrap();
         let protected = 0x1200_0000;
         cpu.map_region(protected, 0x1000, Prot::EXEC).unwrap();
         for pointer in [protected, protected + 0x1000] {
             cpu.write_reg(ArmReg::R0, pointer).unwrap();
-            let mut probe = DispatcherProbe { pointer, called: false };
+            let mut probe = DispatcherProbe {
+                pointer,
+                called: false,
+            };
             resume_main_loop(
                 &mut cpu,
                 &mut process,
@@ -8268,7 +8274,10 @@ mod tests {
                 100,
                 2,
                 None,
-                ResumePoint { main_entry: 0x11000, pc: entry },
+                ResumePoint {
+                    main_entry: 0x11000,
+                    pc: entry,
+                },
             )
             .unwrap();
             assert!(probe.called);
