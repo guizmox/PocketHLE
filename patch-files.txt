@@ -1,2 +1,4 @@
 # Base 16c983d70daaa0c0aa7fd503d43a3a0469226bb0
-crates/pocket-winceapi/src/coredll.rs
+README.md
+frontends/pocket-android-jni/src/lib.rs
+frontends/pocket-desktop/src/app.rs

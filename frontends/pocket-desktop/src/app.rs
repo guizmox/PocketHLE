@@ -2086,7 +2086,7 @@ impl PocketLauncher {
                 );
                 crate::controller_ui::hyperlink_to(
                     ui,
-                    "GTShell support — Katamaran21",
+                    "GTShell support + WinCE initial implementation — Katamaran21",
                     "https://github.com/Katamaran21/PocketHLE-GTShell",
                 );
                 ui.label("Windows and Linux share this desktop frontend.");
@@ -2096,7 +2096,7 @@ impl PocketLauncher {
                     .num_columns(2)
                     .show(ui, |ui| {
                         for names in [
-                            ["Nekomo", "OLego (WinCE implementation)"],
+                            ["Nekomo", "OLego"],
                             ["TimofeyLednev", "Benoît (FX-man)"],
                             ["Jérôme (SoldatGG)", "Tim (Firefly)"],
                             ["Marat", "torrenia"],
