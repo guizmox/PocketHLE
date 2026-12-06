@@ -116,7 +116,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0316` | 1 | Optional | Process services | `com_errors` |
 | `0x0317` | 1 | Optional | Process services | `internet_notifications` |
 | `0x0318` | 2 | Optional | Process services | `automation_arrays` |
-| `0x0319` | 1 | Optional | Process services | `exception_filter` |
+| `0x0319` | 1 | Optional | Process services | `ce_exception_filter` |
 | `0x031a` | 1 | Optional | Process services | `ce_function_tables` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
@@ -271,9 +271,11 @@ behavior of delivering thread callbacks to all native DLLs. An opted-out DLL sti
 receives process teardown. Unloading removes its opt-out before a module slot can
 be reused. Desktop and Android use the same policy and checkpoint record.
 
-WinINet record `0x0306` version 2 retains connections opened with
-`INTERNET_FLAG_SECURE`. Version 1 connections restore with the default
-connection flags. Their saved requests retain their own security settings.
+WinINet record `0x0306` version 2 retains whether each connection was opened
+with `INTERNET_FLAG_SECURE`. New requests inherit that flag from the connection.
+Version 1 connections restore without a connection-level secure flag.
+Previously saved requests retain their own security settings.
+[Transport restore behavior](SNAPSHOTS.md#handle-coverage)
 
 ## Native COM and synchronous sends
 

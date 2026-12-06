@@ -42,8 +42,9 @@ deletions persist. Library backups include the device's files.
 
 **Add/Replace Data** lets you select **Application Folder**, **My Documents**
 or **Device Root**, then select that folder or browse its subfolders.
-ZIPs preserve their internal structure. The launch-target chooser can
-select an executable copied into the application/device folders.
+When extracting a ZIP, the importer preserves its internal directory structure.
+The launch-target chooser can select an executable copied into the application
+folder or device root.
 My Documents imports copy data. Use the launcher workflow above to choose
 the app to run. Add/Replace Data performs file import, with no installer
 execution.
@@ -75,19 +76,24 @@ and rejects `--rom-dir` and `--module-path`.
 ## Desktop, applications and connectivity
 
 Explorer resolves folder views, shortcuts and icons through the device
-filesystem. Large folders show a scrollbar within the work area. Internet Explorer and Help use the image's MSHTML/URLMON
-DLLs. The recorded CE6 test renders `file:///Windows/about.htm` with its
+filesystem. Large folders show a scrollbar within the work area.
+Internet Explorer and Help use the image's MSHTML/URLMON DLLs.
+The recorded CE6 test renders `file:///Windows/about.htm` with its
 logo, background and script output. WordPad saves to the private overlay.
 Native media playback uses the shared decoder and needs a build with
 `video-static` plus a supported format.
 
-HTTP and HTTPS use an enabled WinINet host provider on Windows or Android.
-Image defaults fill missing HTTP and HTTPS document-view registrations in the
-private device registry when the image supplies MSHTML, SHDOCVW and URLMON.
-Bluetooth Classic/RFCOMM also depends on the platform provider and its
-permissions. The default Winsock implementation covers local host
-information. Native AFD and NE2000 testing requires explicit opt-in and
-a compatible image. [Network capabilities and test setup](../repro/ce-network/REPRODUCTION.md)
+WinINet carries application HTTP and HTTPS through Windows WinHTTP or the
+Android Java provider. Internet Explorer uses the supplied browser engine to
+render pages, so site compatibility depends on the image as well as the host
+connection. When the image supplies MSHTML, SHDOCVW and URLMON, PocketHLE
+fills missing HTTP and HTTPS document-view registrations in the private
+registry and preserves existing values.
+
+Bluetooth Classic/RFCOMM depends on the platform provider and its permissions.
+The default Winsock implementation covers local host information. Native AFD
+and NE2000 experiments require explicit opt-in and a compatible image.
+[Network capabilities and test setup](../repro/ce-network/REPRODUCTION.md)
 
 Use the [Gizmondo guide](GIZMONDO.md) for SD-card launchers and the
 [WinCE runtime guide](WINCE-RUNTIME.md) for implementation and API limits.

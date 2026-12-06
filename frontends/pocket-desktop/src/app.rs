@@ -2096,7 +2096,7 @@ impl PocketLauncher {
                     .num_columns(2)
                     .show(ui, |ui| {
                         for names in [
-                            ["Nekomo", "OLego"],
+                            ["Nekomo", "OLego (WinCE implementation)"],
                             ["TimofeyLednev", "Benoît (FX-man)"],
                             ["Jérôme (SoldatGG)", "Tim (Firefly)"],
                             ["Marat", "torrenia"],

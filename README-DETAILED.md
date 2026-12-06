@@ -28,7 +28,9 @@ PocketHLE-Reborn can currently:
 * select the intended game executable instead of helper binaries;
 * load native ARM and MIPS PE images and inspect their imports;
 * execute ARM code with the Unicorn Engine backend;
-* intercept imported Windows CE DLL calls through HLE thunks;
+* route supported Windows CE API calls through HLE thunks;
+* run Explorer and native applications from [extracted ARM Windows CE 4, 5
+  and 6 filesystems](docs/WINDOWS-CE.md), using supported DLLs from the image;
 * provide ordinal-to-name resolution for `coredll.dll` and `aygshell.dll`;
 * emulate core windowing, GDI, GAPI, registry, filesystem, timing, input and audio paths;
 * present GDI and GAPI software framebuffers, use host OpenGL by default for GLES 1.x with a PocketHLE-Reborn software fallback, and use host OpenGL for GLES 2.0;
@@ -44,7 +46,7 @@ offer global rendering options. Both GLES profiles support Native,
 than 320×240 and 240×320. The Android frontend offers per-game settings,
 orientation controls and on-screen controls. See the [frontend guide](docs/FRONTENDS.md) and
 [GPU guide](docs/GPU.md) for platform-specific behavior. The [settings reference](docs/OPTIONS.md)
-lists all exposed emulator and per-game choices separately for PocketPC and Gizmondo.
+covers emulator-wide options and entry settings for PocketPC, Gizmondo and Windows CE.
 
 Gizmondo profiles can use host Bluetooth Classic for supported RFCOMM workflows.
 GTShell image transfer from Windows to Android is confirmed.

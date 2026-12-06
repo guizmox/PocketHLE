@@ -1,10 +1,10 @@
 # PocketHLE — start here
 
 PocketHLE runs Windows CE / Windows Mobile applications by **high-level
-emulation**: guest ARM (or MIPS) code is executed instruction-by-instruction,
-but every call into a Windows CE DLL is intercepted at the import boundary and
-serviced by clean-room Rust. There is no emulated `coredll.dll`, no emulated
-kernel, no emulated drivers.
+emulation**. The CPU backend executes guest ARM or MIPS code, and clean-room
+Rust implements the core WinCE APIs and kernel services. The [Windows CE image
+runtime](docs/WINCE-RUNTIME.md) also loads supported native ARM DLLs from
+user-supplied filesystems and runs their code in the guest.
 
 Desktop and Android route supported .NET Compact Framework games through
 `pocket-netcf`, which shares graphics, audio and input services with native games.

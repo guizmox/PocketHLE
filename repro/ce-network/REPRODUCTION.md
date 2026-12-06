@@ -4,7 +4,7 @@
 
 | Path | Scope |
 | --- | --- |
-| WinINet | Application HTTP through the enabled Windows WinHTTP or Android Java provider. Browser associations and host policy still apply. |
+| WinINet | Application HTTP and HTTPS through Windows WinHTTP or the Android Java provider. See [browser setup and compatibility](../../docs/WINDOWS-CE.md#desktop-applications-and-connectivity). |
 | Default Winsock HLE | Local host information. IPv4 sockets fail with `WSAEAFNOSUPPORT`. |
 | CE4 native AFD | Linux Release test with the original provider installer and `ws2.dll`. Provider registration, IPv4 UDP socket creation, close and cleanup pass with the virtual adapter disabled. |
 | CE6 NE2000/NAT | Linux Release test with the original NDIS, NE2000, TCP/IP, AFD and Winsock. The guest sends UDP to a host loopback echo and validates the reply. |

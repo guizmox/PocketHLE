@@ -131,7 +131,8 @@ native servers and existing settings take precedence. Document navigation
 keeps the target moniker and in-document location separate. Completion
 invalidates the shell view through USER, including when its first paint
 preceded parsing. Close deactivates the view and site before releasing their
-references. HTTP remains subject to the configured host provider.
+references. WinINet HTTP and HTTPS use the host provider described in
+[connectivity](WINDOWS-CE.md#desktop-applications-and-connectivity).
 
 ## Shell, windows and waits
 
@@ -180,8 +181,10 @@ results where their backing service is missing.
 The shared restore pipeline checks device identity, file/mapping roots,
 provider ownership, heap allocations, callback roots, threads and graph
 references before adopting restored state. Parsed metadata, presentation
-caches and host polling hints are rebuilt. Live host network transports
-are outside the documented snapshot contract.
+caches and host polling hints are rebuilt. Supported WinINet providers
+capture logical handles and buffered response data. An active transfer
+resumes only through its captured bytes, then reports a connection abort.
+See [handle coverage](SNAPSHOTS.md#handle-coverage).
 [Restore pipeline](SNAPSHOTS.md) · [WinCE record registry](SNAPSHOT-WINCE-FORMAT.md)
 
 The [native Explorer test](../crates/pocket-core/tests/ce_image_guest.rs)
