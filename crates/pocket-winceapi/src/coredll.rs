@@ -19114,6 +19114,15 @@ fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         let mutating = matches!(message, 0xc | 0x100 | 0x102 | 0xc2 | 0xc7 | 0x300..=0x304);
         let before = mutating.then(|| ctx.kernel.controls.get(hwnd).unwrap().text.clone());
         if message == WM_PAINT {
+            // A subclass forwarding WM_PAINT explicitly requests the
+            // standard toolbar renderer. Command-bar menu projections
+            // already own this control's presentation.
+            if is_toolbar && !ctx.kernel.gdi.shell_menus.bars.contains_key(&hwnd) {
+                let toolbar = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().toolbar;
+                if std::mem::take(&mut toolbar.native_paint) {
+                    ctx.kernel.framebuffer.mark_dirty();
+                }
+            }
             return control_color::paint(ctx, hwnd, false);
         }
         if let Some(outcome) = list_paint::query_item(ctx, hwnd, message, wp, lp)? {

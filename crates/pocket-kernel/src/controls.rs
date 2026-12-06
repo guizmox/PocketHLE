@@ -566,6 +566,37 @@ impl Default for ToolbarState {
     }
 }
 impl ToolbarState {
+    /// Local bounds shared by toolbar painting, item queries and hit testing.
+    pub fn button_rects(&self) -> impl Iterator<Item = (usize, [i32; 4])> + '_ {
+        let (button_width, height) = self.button_size;
+        let mut x = 0i32;
+        let mut y = 0i32;
+        self.buttons
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, button)| {
+                if button[2] & 8 != 0 {
+                    return None;
+                }
+                let width = if button[2] & 0x100 != 0 {
+                    (button[0] as i32).clamp(1, 4096)
+                } else {
+                    button_width
+                };
+                let right = x.saturating_add(width);
+                let bottom = y.saturating_add(height);
+                let rect = [x, y, right, bottom];
+                // TBSTATE_WRAP ends the current row after this button.
+                if button[2] & 0x20 != 0 {
+                    x = 0;
+                    y = bottom;
+                } else {
+                    x = right;
+                }
+                Some((index, rect))
+            })
+    }
+
     /// TBSTYLE_GROUP joins adjacent buttons into an exclusive check group.
     /// Hidden/disabled members remain members; a separator ends the group.
     pub fn set_checked(&mut self, index: usize, checked: bool) {
@@ -1542,71 +1573,48 @@ impl ChildWindow {
         }
     }
     fn toolbar_item_at(&self, x: i32, y: i32) -> Option<usize> {
-        if y < 0 || y >= self.toolbar.button_size.1 {
-            return None;
-        }
-        let mut left = 0;
-        for (i, b) in self.toolbar.buttons.iter().enumerate() {
-            if b[2] & 8 != 0 {
-                continue;
-            }
-            let sep = b[2] & 0x100 != 0;
-            let w = if sep {
-                (b[0] as i32).max(1)
-            } else {
-                self.toolbar.button_size.0
-            };
-            if x >= left && x < left + w {
-                return (!sep && b[2] & 4 != 0).then_some(i);
-            }
-            left += w;
-        }
-        None
+        self.toolbar.button_rects().find_map(|(i, rect)| {
+            let state = self.toolbar.buttons[i][2];
+            (state & 0x104 == 4 && crate::windowing::contains(rect, x, y)).then_some(i)
+        })
     }
     fn render_toolbar(&self, surf: &mut Surface<'_>, gdi: Option<&crate::gdi::GdiState>) {
         if self.toolbar.native_paint {
             return;
         }
         surf.fill_rect(self.x, self.y, self.w, self.h, Self::FACE);
-        let mut x = self.x;
-        for b in &self.toolbar.buttons {
-            if b[2] & 8 != 0 {
+        for (index, [left, top, right, bottom]) in self.toolbar.button_rects() {
+            let b = &self.toolbar.buttons[index];
+            if b[2] & 0x100 != 0 {
                 continue;
             }
-            let sep = b[2] & 0x100 != 0;
-            let width = if sep {
-                (b[0] as i32).max(1)
+            let (x, y) = (self.x + left, self.y + top);
+            let (w, h) = (right - left, bottom - top);
+            let pressed = b[2] & 3 != 0;
+            let (tl, br) = if pressed {
+                (Self::SHADOW, Self::LIGHT)
             } else {
-                self.toolbar.button_size.0
+                (Self::LIGHT, Self::SHADOW)
             };
-            if !sep {
-                let pressed = b[2] & 3 != 0;
-                let (tl, br) = if pressed {
-                    (Self::SHADOW, Self::LIGHT)
-                } else {
-                    (Self::LIGHT, Self::SHADOW)
-                };
-                draw_edge(surf, x, self.y, width, self.toolbar.button_size.1, tl, br);
-                if b[1] == 0xf060 {
-                    crate::windowing::draw_frame_control(
-                        surf,
-                        [x, self.y, x + width, self.y + self.toolbar.button_size.1],
-                        1,
-                        if pressed { 0x200 } else { 0 },
-                    );
-                }
-                if let Some(gdi) = gdi {
-                    let (iw, ih) = self.toolbar.bitmap_size;
-                    self.toolbar.draw_image(
-                        surf,
-                        gdi,
-                        b[0],
-                        x + (width - iw) / 2 + i32::from(pressed),
-                        self.y + (self.toolbar.button_size.1 - ih) / 2 + i32::from(pressed),
-                    );
-                }
+            draw_edge(surf, x, y, w, h, tl, br);
+            if b[1] == 0xf060 {
+                crate::windowing::draw_frame_control(
+                    surf,
+                    [x, y, x + w, y + h],
+                    1,
+                    if pressed { 0x200 } else { 0 },
+                );
             }
-            x += width;
+            if let Some(gdi) = gdi {
+                let (iw, ih) = self.toolbar.bitmap_size;
+                self.toolbar.draw_image(
+                    surf,
+                    gdi,
+                    b[0],
+                    x + (w - iw) / 2 + i32::from(pressed),
+                    y + (h - ih) / 2 + i32::from(pressed),
+                );
+            }
         }
     }
     fn render_scrollbar(&self, surf: &mut Surface<'_>) {

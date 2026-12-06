@@ -94,6 +94,8 @@ data for newly visible rows. The last visible row may be partially clipped.
 The compositor draws the scrollbar after the native client bitmap. The
 offset belongs to the control, while drag capture is transient. Classic CE
 reserves the registered taskbar's screen edge when reporting the work area.
+Device images use the guest shell's taskbar. The synthetic PocketPC navigation
+strip is enabled only for standalone applications that use the PocketPC policy.
 
 ## Classic CE window presentation
 
@@ -254,6 +256,9 @@ font/image rendering and popup input. Resource-loaded toolbar strips remain owne
 by the toolbar; application-supplied HBITMAPs and child HWNDs remain borrowed.
 Native window menus use presentation-only shell bar IDs, never guest HWNDs or a
 second window procedure. Bound bar coordinates follow their real client geometry.
+The screen-relative menu bar created by `SHCreateMenuBar` is painted with the
+other windows, including when its menus are closed. Toolbar row breaks from
+`TBSTATE_WRAP` drive painting, hit testing and `TB_GETITEMRECT`.
 Close adornments dispatch `WM_CLOSE` to the owning application. Adding a menu
 projection over an already populated plain toolbar fails explicitly; it never
 discards the existing buttons, bitmap ownership or child controls.

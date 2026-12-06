@@ -569,27 +569,8 @@ pub(crate) fn message(
         }
         0x43a => (bar.button_size.0 as u32) | ((bar.button_size.1 as u32) << 16),
         0x41d => {
-            if let Some(b) = bar.buttons.get(wp as usize) {
-                let x = bar.buttons[..wp as usize]
-                    .iter()
-                    .filter(|b| b[2] & 8 == 0)
-                    .map(|b| {
-                        if b[2] & 0x100 != 0 {
-                            (b[0] as i32).clamp(1, 4096)
-                        } else {
-                            bar.button_size.0
-                        }
-                    })
-                    .sum::<i32>();
-                let w = if b[2] & 0x100 != 0 {
-                    (b[0] as i32).clamp(1, 4096)
-                } else {
-                    bar.button_size.0
-                };
-                let bytes: Vec<_> = [x, 0, x + w, bar.button_size.1]
-                    .iter()
-                    .flat_map(|n| n.to_le_bytes())
-                    .collect();
+            if let Some((_, rect)) = bar.button_rects().find(|(index, _)| *index == wp as usize) {
+                let bytes: Vec<_> = rect.into_iter().flat_map(i32::to_le_bytes).collect();
                 u32::from(ctx.cpu.write_mem(lp, &bytes).is_ok())
             } else {
                 0
@@ -816,6 +797,89 @@ mod tests {
         };
         v
     }
+
+    #[test]
+    fn wrapped_toolbar_uses_the_same_rows_for_item_rect_and_input() {
+        let (mut cpu, mut k, mut d) = setup();
+        let hwnd = k.controls.create(
+            7,
+            ControlClass::Toolbar,
+            1,
+            String::new(),
+            0x50000000,
+            0,
+            0,
+            48,
+            44,
+        );
+        k.controls.get_mut(hwnd).unwrap().toolbar.buttons =
+            vec![[0, 80, 4, 0, 0], [1, 81, 4 | 0x20, 0, 0], [2, 82, 4, 0, 0]];
+        assert_eq!(
+            value(call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "DefWindowProcW",
+                &[hwnd, 0x41d, 2, 0x2200]
+            )),
+            1
+        );
+        assert_eq!(cpu.read_u32_le(0x2200).unwrap(), 0);
+        assert_eq!(cpu.read_u32_le(0x2204).unwrap(), 22);
+        assert_eq!(cpu.read_u32_le(0x2208).unwrap(), 24);
+        assert_eq!(cpu.read_u32_le(0x220c).unwrap(), 44);
+        k.controls.pointer_down(10, 30);
+        assert!(matches!(
+            k.controls.pointer_up(10, 30),
+            Some(pocket_kernel::controls::ControlAction::Clicked { id: 82, .. })
+        ));
+    }
+
+    #[test]
+    fn classic_shell_bar_is_visible_before_any_popup_opens() {
+        let (mut cpu, mut k, mut d) = setup();
+        let (width, height) = (k.framebuffer.width as i32, k.framebuffer.height as i32);
+        k.window_aux.classic.enabled = true;
+        k.active_window = 7;
+        k.window_styles.insert(7, (0x10000000, 0));
+        k.window_visibility.insert(7, true);
+        k.window_classes.insert(7, "Frame".into());
+        k.window_rects.insert(7, (0, 0, width, height - 26));
+        let info = [32u32, 7, 1 | 8, 0, 0, 0, 0, 0];
+        cpu.write_mem(
+            0x2000,
+            &info
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert_eq!(
+            value(call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "aygshell.dll",
+                "SHCreateMenuBar",
+                &[0x2000]
+            )),
+            1
+        );
+        let hwnd = cpu.read_u32_le(0x201c).unwrap();
+        let sample = ((height - 5) * width + 10) as usize * 2;
+        let background = k.gdi.shell_menus.bars[&hwnd].background.to_le_bytes();
+        assert_eq!(
+            &k.window_presentation_framebuffer().unwrap().pixels[sample..sample + 2],
+            &background
+        );
+        k.window_visibility.insert(hwnd, false);
+        assert_ne!(
+            &k.window_presentation_framebuffer().unwrap().pixels[sample..sample + 2],
+            &background
+        );
+    }
+
     #[test]
     fn checkbutton_updates_exclusive_group_records_and_shell_projection() {
         for shell in [false, true] {

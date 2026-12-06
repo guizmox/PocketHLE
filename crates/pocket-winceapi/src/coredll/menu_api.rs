@@ -288,7 +288,9 @@ pub(super) fn set_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
         return ret(0);
     };
     let f = |o| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
-    if !matches!(f(0), 44 | 48) {
+    // Match GetMenuItemInfoW's legacy CE layout. MFC can reuse that
+    // structure to update the same menu item without changing cbSize.
+    if !matches!(f(0), 0 | 44 | 48) {
         return ret(0);
     }
     let mask = f(4);

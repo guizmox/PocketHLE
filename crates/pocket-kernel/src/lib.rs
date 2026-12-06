@@ -2789,15 +2789,17 @@ impl KernelState {
             }
         }
     }
-    /// Explicit SHFullScreen requests control shell z-order. Otherwise a
+    /// CE images provide their own shell. In PocketPC mode, explicit
+    /// SHFullScreen requests control synthetic shell z-order. Otherwise a
     /// visible, borderless native window covering the physical panel occupies
     /// the navigation strip too. Work-area windows and native dialogs retain it.
     pub fn pocket_pc_taskbar_visible(&self) -> bool {
         use shell_menu::TaskbarVisibility;
-        if self
-            .shell_registration
-            .taskbar
-            .is_some_and(|(h, _)| self.window_visibility.get(&h) != Some(&false))
+        if self.ce_version.is_some()
+            || self
+                .shell_registration
+                .taskbar
+                .is_some_and(|(h, _)| self.window_visibility.get(&h) != Some(&false))
             || self.gapi_action_key != gapi::VK_RETURN
             || self.gdi.shell_menus.gx_fullscreen
         {
@@ -6889,6 +6891,10 @@ mod tests {
         state.window_styles.insert(hwnd, (0x10000000, 0));
         state.window_visibility.insert(hwnd, false);
         assert!(state.pocket_pc_taskbar_visible());
+        state.ce_version = Some((4, 0, 0));
+        assert!(!state.pocket_pc_taskbar_visible());
+        state.gdi.shell_menus.taskbar_visibility = TaskbarVisibility::Shown;
+        assert!(!state.pocket_pc_taskbar_visible());
     }
 
     #[test]

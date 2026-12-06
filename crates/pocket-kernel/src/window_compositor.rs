@@ -199,6 +199,22 @@ fn render_node(
     if depth >= 64 || !visited.insert(hwnd) || !k.window_tree_visible(hwnd, |_| false) {
         return Ok(());
     }
+    // SHCreateMenuBar owns a screen-relative popup root. Bound command bars
+    // instead paint in their owning window's client coordinates below.
+    if depth == 0
+        && k.gdi
+            .shell_menus
+            .bars
+            .get(&hwnd)
+            .is_some_and(|bar| bar.bounds.is_none())
+    {
+        if k.active_shell_bar() == Some(hwnd) {
+            k.gdi
+                .shell_menus
+                .render_bar(hwnd, target, &k.gdi, &k.menu_items);
+        }
+        return Ok(());
+    }
     let rect = k
         .controls
         .screen_rect(hwnd)
