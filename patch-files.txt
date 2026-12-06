@@ -1,9 +1,2 @@
-# Base aca41a1c541b3a1be6c9bdeed506bd73ddb6ef4d
-AGENTS.md
-README-DETAILED.md
-docs/SNAPSHOT-WINCE-FORMAT.md
-docs/WINCE-RUNTIME.md
-docs/WINDOWS-CE.md
-frontends/pocket-android-jni/src/lib.rs
-frontends/pocket-desktop/src/app.rs
-repro/ce-network/REPRODUCTION.md
+# Base 16c983d70daaa0c0aa7fd503d43a3a0469226bb0
+crates/pocket-winceapi/src/coredll.rs

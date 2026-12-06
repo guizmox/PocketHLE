@@ -10085,7 +10085,6 @@ fn read_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
-/// `BOOL WriteFile(HANDLE h, const void* buf, DWORD count, DWORD* written, ...)`
 fn set_end_of_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
     if !ctx.kernel.vfs.is_open(handle) {
@@ -10100,6 +10099,7 @@ fn set_end_of_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
+/// `BOOL WriteFile(HANDLE h, const void* buf, DWORD count, DWORD* written, ...)`
 fn write_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let serial_handle = ctx.arg_u32(0)?;
     if ctx.kernel.serial_ports.contains_key(&serial_handle) {
@@ -10129,52 +10129,40 @@ fn write_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let buf_p = ctx.arg_u32(1)?;
     let count = ctx.arg_u32(2)?;
     let out_written_p = ctx.arg_u32(3)?;
-    // Writes to the `MAS1:` MP3 decoder are frames for the hardware, not
-    // bytes for a file, and it is not in the file handle table.
-    if ctx.kernel.vfs.is_mp3_decoder(handle) {
-        let bytes = ctx.cpu.read_mem(buf_p, count)?;
-        submit_mas_buffer(ctx, handle, &bytes);
-        if out_written_p != 0 {
-            ctx.cpu.write_mem(out_written_p, &count.to_le_bytes())?;
-        }
-        return Ok(DispatchOutcome::ReturnedR0(1));
-    }
-    if !console::stream_is_open(ctx.kernel, handle) {
+    let mas_decoder = ctx.kernel.vfs.is_mp3_decoder(handle);
+    if !mas_decoder && !console::stream_is_open(ctx.kernel, handle) {
         set_thread_error(ctx, ERROR_INVALID_HANDLE);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    if count == 0 {
-        if out_written_p != 0
-            && ctx
-                .cpu
-                .write_mem(out_written_p, &0u32.to_le_bytes())
-                .is_err()
-        {
-            set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        }
-        return Ok(DispatchOutcome::ReturnedR0(1));
-    }
-    if buf_p == 0 || (out_written_p != 0 && !vfs_probe_output(ctx, out_written_p, 4)) {
-        set_thread_error(ctx, 87);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    if ctx
-        .cpu
-        .check_guest_access(buf_p, count, Prot::READ)
-        .is_err()
+    if (count != 0 && !crate::guest_memory::access(ctx, buf_p, count, Prot::READ)?)
+        || (out_written_p != 0
+            && !crate::guest_memory::access(ctx, out_written_p, 4, Prot::WRITE)?)
     {
-        set_thread_error(ctx, 87);
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let bytes = match ctx.cpu.read_mem(buf_p, count) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+    let mut bytes = Vec::new();
+    if count != 0 {
+        if bytes.try_reserve_exact(count as usize).is_err() {
+            set_thread_error(ctx, 8); // ERROR_NOT_ENOUGH_MEMORY
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
-    };
-    let written = if ctx.kernel.vfs.console_open(handle).is_some() {
+        bytes.resize(count as usize, 0);
+        match ctx.cpu.read_mem_into(buf_p, &mut bytes) {
+            Ok(()) => {}
+            Err(error @ pocket_cpu::CpuError::ImageOutOfMemory { .. }) => return Err(error.into()),
+            Err(_) => {
+                set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+                return Ok(DispatchOutcome::ReturnedR0(0));
+            }
+        }
+    }
+    let written = if mas_decoder {
+        submit_mas_buffer(ctx, handle, &bytes);
+        Some(bytes.len())
+    } else if count == 0 {
+        Some(0)
+    } else if ctx.kernel.vfs.console_open(handle).is_some() {
         console::write_bytes(ctx, handle, &bytes)
     } else {
         ctx.kernel.vfs.write(handle, &bytes)
@@ -10185,13 +10173,13 @@ fn write_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
     if out_written_p != 0 {
-        if ctx
-            .cpu
-            .write_mem(out_written_p, &(n as u32).to_le_bytes())
-            .is_err()
-        {
-            set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-            return Ok(DispatchOutcome::ReturnedR0(0));
+        match ctx.cpu.write_mem(out_written_p, &(n as u32).to_le_bytes()) {
+            Ok(()) => {}
+            Err(error @ pocket_cpu::CpuError::ImageOutOfMemory { .. }) => return Err(error.into()),
+            Err(_) => {
+                set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+                return Ok(DispatchOutcome::ReturnedR0(0));
+            }
         }
     }
     Ok(DispatchOutcome::ReturnedR0(1))
@@ -38483,6 +38471,50 @@ mod tests {
             DispatchOutcome::ReturnedR0(1)
         );
         assert!(!dir.path().join("nested").join("new.dat").exists());
+    }
+
+    #[test]
+    fn write_file_preserves_image_oom_without_writing() {
+        let mut cpu = StubCpu::new();
+        let mut kernel = fresh_kernel();
+        let ram = pocket_kernel::memory_division::MemoryDivision::new(9 * 4096, 8).unwrap();
+        assert!(kernel.heap.attach_ram(Some(ram)));
+        let allocation = kernel.heap.alloc(1).unwrap();
+        cpu.map_image_region(
+            0x3000,
+            4096,
+            Prot::READ,
+            b"data".to_vec(),
+            kernel.heap.image_page_budget(),
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        kernel.vfs.mount("\\Save\\", dir.path());
+        let handle = kernel.vfs.open("\\Save\\data", Access::Write, true).unwrap();
+        cpu.write_reg(ArmReg::R0, handle).unwrap();
+        cpu.write_reg(ArmReg::R1, 0x3000).unwrap();
+        cpu.write_reg(ArmReg::R2, 4).unwrap();
+        cpu.write_reg(ArmReg::R3, 0).unwrap();
+        let thunk = dummy_thunk();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        assert!(matches!(
+            write_file(&mut ctx),
+            Err(KernelError::Cpu(pocket_cpu::CpuError::ImageOutOfMemory {
+                va: 0x3000
+            }))
+        ));
+        assert_eq!(ctx.kernel.vfs.size(handle), Some(0));
+        ctx.kernel.heap.free(allocation);
+        assert_eq!(
+            write_file(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert!(ctx.kernel.vfs.close(handle));
+        assert_eq!(std::fs::read(dir.path().join("data")).unwrap(), b"data");
     }
 
     #[test]
