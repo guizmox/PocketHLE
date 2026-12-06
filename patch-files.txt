@@ -1,3 +1,4 @@
 Base: 00280d2182dccd1aae1c101bb0a734d7eb8f156d
-Requires: PocketHLE-Reborn-00280d2-wince-taskbar.zip
+Requires: PocketHLE-Reborn-00280d2-wince-optimization.zip
 crates/pocket-winceapi/src/coredll.rs
+docs/AGENTS.md

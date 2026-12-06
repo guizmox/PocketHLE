@@ -17578,6 +17578,39 @@ fn get_message_pos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
     ))
 }
 
+/// Cap the classic idle pump at 8 ms, shortened by known guest deadlines.
+fn classic_message_retry_delay(kernel: &KernelState, now: u64) -> std::time::Duration {
+    let owner = kernel.current_thread;
+    let timer = kernel
+        .timers
+        .iter()
+        .filter(|(key, _)| key.0 == owner)
+        .map(|(_, timer)| timer.1);
+    let worker = kernel
+        .threads
+        .iter()
+        .filter(|thread| thread.started && !thread.finished && thread.suspend_count == 0)
+        .map(|thread| thread.sleep_until_ms)
+        .chain(kernel.wait_deadlines.values().copied())
+        .filter(|&deadline| deadline > now);
+    let repeat = kernel
+        .key_repeat_next_ms
+        .filter(|_| !kernel.held_keys.is_empty() && kernel.controls.is_empty());
+    let cap = if kernel.internet.pending_notification(owner)
+        || !kernel.wave_out.devices.is_empty()
+    {
+        1
+    } else {
+        8
+    };
+    let delay = timer
+        .chain(worker)
+        .chain(repeat)
+        .map(|deadline| deadline.saturating_sub(now))
+        .fold(cap, u64::min);
+    std::time::Duration::from_millis(delay)
+}
+
 fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if let Some(out) = crate::wininet::service(ctx)? {
         return Ok(out);
@@ -17728,25 +17761,26 @@ fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     if let Some(outcome) = resume_worker_reenter(ctx)? {
         return Ok(outcome);
     }
-    if ctx.kernel.current_thread == 0
-        && (ctx.kernel.window_aux.classic.enabled
-            || ctx
-                .kernel
-                .threads
-                .iter()
-                .any(|thread| thread.started && !thread.finished && thread.worker_saved))
-    {
-        // Classic CE has no fabricated idle paints; an empty main queue must
-        // remain blocked too, rather than returning a made-up WM_NULL.
-        // GetMessage blocks its caller, not the other guest threads. A worker
-        // can become ready while the main pump waits (Sleep deadline, waveOut
-        // completion, event). Sleeping until the next synthetic paint delays
-        // that wake by up to 16 ms on every handoff. Keep this call open and
-        // re-evaluate input, driver notifications and worker readiness after a
-        // bounded wait, preserving lpMsg and the original filter arguments.
-        // Reuse the scheduler's existing argument-preserving wait continuation.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1);
-        return Ok(wait_display_until(ctx, deadline)?.unwrap_or(DispatchOutcome::JumpTo(thunk_va)));
+    if ctx.kernel.current_thread == 0 {
+        // The worker handoff above already checked readiness. Keep the
+        // original MSG pointer and filters live while the run loop waits
+        // outside the shared execution gate.
+        let delay = if ctx.kernel.window_aux.classic.enabled {
+            Some(classic_message_retry_delay(ctx.kernel, monotonic_ms()))
+        } else if ctx
+            .kernel
+            .threads
+            .iter()
+            .any(|thread| thread.started && !thread.finished && thread.worker_saved)
+        {
+            Some(std::time::Duration::from_millis(1))
+        } else {
+            None
+        };
+        if let Some(delay) = delay {
+            ctx.kernel.wait_retry_delay = Some(delay);
+            return Ok(DispatchOutcome::JumpTo(thunk_va));
+        }
     }
     let (hwnd, msg, wp, lp) = next_message(ctx);
     write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
@@ -43214,6 +43248,65 @@ mod tests {
             // full-frame transfer and must not enable scanout-poll backoff.
             assert_eq!(ctx.kernel.direct_fb_frames, 0);
         }
+    }
+
+    #[test]
+    fn empty_classic_get_message_preserves_the_continuation_across_snapshot() {
+        let mut cpu = scanf_cpu();
+        let mut kernel = fresh_kernel();
+        let thunk = dummy_thunk();
+        kernel.set_classic_windows(true);
+        kernel.pending_startup.clear();
+        kernel.pending_create = None;
+        cpu.write_reg(ArmReg::R0, 0x2000).unwrap();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+
+        assert_eq!(
+            get_message_w(&mut ctx).unwrap(),
+            DispatchOutcome::JumpTo(thunk.thunk_va)
+        );
+        let snapshot = ctx.kernel.capture_schedule();
+        ctx.kernel.wait_retry_delay = None;
+        snapshot.restore(ctx.kernel).unwrap();
+        assert_eq!(
+            ctx.kernel.wait_retry_delay.take(),
+            Some(std::time::Duration::from_millis(8))
+        );
+        assert_eq!(ctx.cpu.read_reg(ArmReg::R0).unwrap(), 0x2000);
+
+        ctx.kernel
+            .posted_messages
+            .push_back((FAKE_HWND, 0x400, 1, 2));
+        assert_eq!(
+            get_message_w(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_eq!(ctx.cpu.read_u32_le(0x2004).unwrap(), 0x400);
+        assert!(ctx.kernel.wait_retry_delay.is_none());
+    }
+
+    #[test]
+    fn classic_message_wait_caps_idle_retry_and_honors_gui_deadlines() {
+        let mut kernel = fresh_kernel();
+        let now = 42_000;
+        let millis = |kernel: &KernelState| classic_message_retry_delay(kernel, now).as_millis();
+
+        assert_eq!(millis(&kernel), 8);
+        kernel.timers.insert((1, 0x1234, 1), (10, now + 1, 0));
+        kernel.timers.insert((0, 0x1234, 1), (10, now + 3, 0));
+        assert_eq!(millis(&kernel), 3);
+
+        kernel
+            .wait_deadlines
+            .insert((1, 0x70000000, 0x20500), now + 2);
+        assert_eq!(millis(&kernel), 2);
+        kernel.wait_deadlines.clear();
+        kernel.timers.insert((0, 0x1234, 1), (10, now, 0));
+        assert_eq!(millis(&kernel), 0);
     }
 
     #[test]

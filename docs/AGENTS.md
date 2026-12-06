@@ -1346,9 +1346,11 @@ timing diagnostics or experimental cadence settings belong in delivery.
 
 GetMessageW blocks the caller, not the whole process. Keep real event state,
 original MSG pointer, filters, LR, worker eligibility and continuation identity.
-Do not manufacture a message or FALSE return to yield. A main pump with parked
-live workers uses the bounded wait_display_until continuation after due-message
-processing and normal handoff. Existing single-thread behavior remains separate.
+Do not manufacture a message or FALSE return to yield. After checking due
+messages and handing off to any runnable worker, an empty classic main pump
+retries outside the shared execution gate. Its wait is capped at 8 ms and
+shortened for known guest deadlines and active asynchronous service polling.
+The non-classic main pump with parked workers keeps its 1 ms retry.
 The original experiment and its limited headless measurements are retained in
 [implementation notes](history/IMPLEMENTATION-NOTES.md#history-message-pump).
 
