@@ -1,9 +1,5 @@
 # Base 77cf7d88a9403a3d716eb76805f50c1db749f5f7
-crates/pocket-core/src/ce_image.rs
-crates/pocket-core/src/ce_image_defaults.rs
-crates/pocket-kernel/src/internet.rs
-crates/pocket-kernel/src/internet_snapshot.rs
-crates/pocket-kernel/src/kernel_snapshot.rs
-crates/pocket-winceapi/src/wininet.rs
-docs/SNAPSHOT-WINCE-FORMAT.md
-docs/WINDOWS-CE.md
+Cargo.lock
+Cargo.toml
+README.md
+frontends/pocket-android/app/build.gradle.kts
