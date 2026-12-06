@@ -10844,7 +10844,7 @@ fn crt_fread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let count = ctx.arg_u32(2)?;
     let stream = ctx.arg_u32(3)?;
     let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
-    let Some(total) = size.checked_mul(count) else {
+    let Some(mut total) = size.checked_mul(count) else {
         ctx.kernel.crt_stream_errors.insert(stream);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
@@ -10852,8 +10852,26 @@ fn crt_fread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     if !vfs_probe_output(ctx, buf, total) {
-        ctx.kernel.crt_stream_errors.insert(stream);
-        return Ok(DispatchOutcome::ReturnedR0(0));
+        // A short read at EOF only writes the remaining file bytes. Probe
+        // that smaller range before consuming either the file or pushback.
+        // Fathammer's loaders request a full block for the final partial one.
+        let remaining = ctx.kernel.vfs.size(h).zip(ctx.kernel.vfs.position(h));
+        let Some((length, position)) = remaining.filter(|_| buf != 0) else {
+            ctx.kernel.crt_stream_errors.insert(stream);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        };
+        let pushback = u64::from(ctx.kernel.crt_pushback.contains_key(&h));
+        total = length
+            .saturating_sub(position)
+            .saturating_add(pushback)
+            .min(u64::from(total)) as u32;
+        if total == 0 {
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        if !vfs_probe_output(ctx, buf, total) {
+            ctx.kernel.crt_stream_errors.insert(stream);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
     }
     if let Some(outcome) = console::wait_input(ctx, h)? {
         return Ok(outcome);
@@ -17001,7 +17019,7 @@ fn addressed_input_for_thread(
         return Some((hwnd, message, wp, local));
     }
     let active = active_window(kernel);
-    if let Some(hwnd) = native_control_at(kernel, x, y)
+    let pointer_target = native_control_at(kernel, x, y)
         .or_else(|| trackbar::at(kernel, x, y))
         .or_else(|| {
             pointer_window_at(kernel, x, y).filter(|h| {
@@ -17011,16 +17029,20 @@ fn addressed_input_for_thread(
                     .is_some_and(|c| c.class != ControlClass::Static || c.style & 0x100 != 0)
             })
         })
-        .filter(|h| crate::window_enable::input_enabled(kernel, *h))
-    {
+        .filter(|h| crate::window_enable::input_enabled(kernel, *h));
+    if let Some(hwnd) = pointer_target.filter(|h| {
+        kernel.controls.get(*h).is_some() || kernel.controls.panel_handles().next().is_none()
+    }) {
         let (ox, oy) = coordinates::origin(kernel, hwnd)?;
         let local = (((y - oy) as u32 & 0xffff) << 16) | ((x - ox) as u32 & 0xffff);
         return Some((hwnd, message, wp, local));
     }
+    let root = pointer_target.unwrap_or(active);
     let mut candidates = Vec::new();
     // Modeless dialogs live in Controls::panels, not necessarily in
     // window_rects. Their empty client area is still a real mouse target:
     // Snails handles its GAPI menu taps in the child dialog's DialogProc.
+    // A native hit on the frame still has to resolve its child dialogs.
     let panel_z: std::collections::HashMap<_, _> = kernel
         .controls
         .panel_handles()
@@ -17035,7 +17057,7 @@ fn addressed_input_for_thread(
         .collect();
     for hwnd in windows {
         if kernel.controls.get(hwnd).is_some()
-            || !focus_belongs_to_window(kernel, hwnd, active)
+            || !focus_belongs_to_window(kernel, hwnd, root)
             || !window_is_visible(kernel, hwnd)
             || !crate::window_enable::input_enabled(kernel, hwnd)
         {
@@ -17061,7 +17083,7 @@ fn addressed_input_for_thread(
         let mut current = hwnd;
         for _ in 0..64 {
             z = z.max(panel_z.get(&current).copied().unwrap_or(0));
-            if current == active {
+            if current == root {
                 break;
             }
             let Some(parent) = kernel.window_parents.get(&current).copied() else {
@@ -17073,14 +17095,22 @@ fn addressed_input_for_thread(
             depth += 1;
             current = parent;
         }
+        if pointer_target.is_some() && z == 0 {
+            continue;
+        }
         candidates.push((z, depth, hwnd, ox, oy));
     }
     candidates.sort_unstable();
     let (hwnd, ox, oy) = if let Some((_, _, hwnd, ox, oy)) = candidates.last().copied() {
         (hwnd, ox, oy)
     } else {
-        let (ox, oy) = coordinates::origin(kernel, active).unwrap_or((0, 0));
-        (active, ox, oy)
+        let origin = coordinates::origin(kernel, root);
+        let (ox, oy) = if pointer_target.is_some() {
+            origin?
+        } else {
+            origin.unwrap_or((0, 0))
+        };
+        (root, ox, oy)
     };
     let local = (((y - oy) as u32 & 0xffff) << 16) | ((x - ox) as u32 & 0xffff);
     crate::window_enable::input_enabled(kernel, hwnd).then_some((hwnd, message, wp, local))
@@ -31150,6 +31180,8 @@ mod tests {
         let mut kernel = fresh_kernel();
         kernel.active_window = FAKE_HWND;
         kernel.window_rects.insert(FAKE_HWND, (0, 0, 240, 320));
+        kernel.window_procs.insert(FAKE_HWND, 0x4000);
+        kernel.window_visibility.insert(FAKE_HWND, true);
         kernel
             .window_styles
             .insert(FAKE_DIALOG_HWND, (0x5000_0000, 0));
@@ -33286,6 +33318,55 @@ mod tests {
             api!("fgetc", &[h]),
             DispatchOutcome::ReturnedR0(b'b' as u32)
         );
+    }
+
+    #[test]
+    fn stdio_fread_probes_only_bytes_available_from_a_short_final_block() {
+        use crate::bluetooth::tests::{call, setup};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("stream.dat"), b"abcd").unwrap();
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        kernel.vfs.mount(r"\Data", dir.path());
+        let file = kernel
+            .vfs
+            .open(r"\Data\stream.dat", Access::Read, false)
+            .unwrap();
+        macro_rules! api {
+            ($name:literal,$args:expr) => {
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    $name,
+                    $args,
+                )
+            };
+        }
+
+        assert_eq!(
+            api!("fgetc", &[file]),
+            DispatchOutcome::ReturnedR0(b'a'.into())
+        );
+        assert!(kernel.vfs.has_stdio_read_ahead(file));
+        assert_eq!(
+            api!("ungetc", &[b'A'.into(), file]),
+            DispatchOutcome::ReturnedR0(b'A'.into())
+        );
+        // The buffer ends at a guard page. With only three writable bytes,
+        // the failed read must leave both the file cursor and pushback intact.
+        assert_eq!(
+            api!("fread", &[0x4ffd, 2, 8, file]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(api!("ferror", &[file]), DispatchOutcome::ReturnedR0(1));
+        assert_eq!(
+            api!("fread", &[0x4ffc, 2, 8, file]),
+            DispatchOutcome::ReturnedR0(2)
+        );
+        assert_eq!(cpu.read_mem(0x4ffc, 4).unwrap(), b"Abcd");
+        assert_eq!(api!("ferror", &[file]), DispatchOutcome::ReturnedR0(1));
+        assert_eq!(api!("feof", &[file]), DispatchOutcome::ReturnedR0(1));
     }
 
     #[test]
