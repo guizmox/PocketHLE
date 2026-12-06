@@ -205,7 +205,8 @@ object InternetHost {
                 responseHeaders.put(JSONArray().put(key).put(it))
             } }
             val first = (c.getHeaderField(null) ?: "HTTP/1.1 $status").split(' ', limit = 3)
-            r.head = JSONObject().put("status", status).put("version", first[0]).put("reason", if (first.size >= 3) first[2] else "").put("headers", responseHeaders).toString()
+            r.head = JSONObject().put("status", status).put("version", first[0]).put("reason", if (first.size >= 3) first[2] else "")
+                .put("headers", responseHeaders).put("direct_response", redirect == 0).toString()
             val input = if (status >= 400) c.errorStream else c.inputStream
             input?.use { val bytes = ByteArray(8192); while (!r.closed) { val n = it.read(bytes); if (n < 0) break; if (n > 0) r.push(bytes, n) } }
             return

@@ -3136,6 +3136,7 @@ dependencies = [
  "sha1",
  "tempfile",
  "thiserror 1.0.69",
+ "time",
  "ttf-parser",
  "windows 0.54.0",
  "windows-sys 0.61.2",

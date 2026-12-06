@@ -178,6 +178,7 @@ impl InternetSnapshot {
         }
         let mut sessions: HashMap<u32, Arc<dyn Client>> = HashMap::new();
         let mut handles = HashMap::new();
+        let cache = cache::Cache::default();
         for (&id, handle) in &self.handles {
             if let SavedHandle::Session(spec) = handle {
                 let client = state
@@ -186,6 +187,7 @@ impl InternetSnapshot {
                     .ok_or("cannot reopen WinINet session: no current native backend")?
                     .open(spec)
                     .map_err(|code| format!("cannot reopen WinINet session: WinCE error {code}"))?;
+                let client = cache.wrap(id, client);
                 sessions.insert(id, client.clone());
                 handles.insert(
                     id,
@@ -235,6 +237,7 @@ impl InternetSnapshot {
         // The current endpoint routing and host access policy remain supplied
         // by launch configuration. No network request is sent during restore.
         state.handles = handles;
+        state.cache = cache;
         state.notifications.clear();
         state.next = self.next;
         state.gprs_connected = self.connected;

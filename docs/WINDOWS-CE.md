@@ -90,6 +90,12 @@ connection. When the image supplies MSHTML, SHDOCVW and URLMON, PocketHLE
 fills missing HTTP and HTTPS document-view registrations in the private
 registry and preserves existing values.
 
+WinINet can reuse small, complete HTTP and HTTPS images that explicitly allow
+caching. The in-memory cache is private to the guest's WinINet session.
+Reloads and conditional requests still go to the host provider. Snapshots
+retain the unread bytes of open requests and reopen sessions with a cold
+cache.
+
 Bluetooth Classic/RFCOMM depends on the platform provider and its permissions.
 The default Winsock implementation covers local host information. Native AFD
 and NE2000 experiments require explicit opt-in and a compatible image.

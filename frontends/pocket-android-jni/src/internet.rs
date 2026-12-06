@@ -83,6 +83,7 @@ impl Drop for Session {
 struct JavaTransfer {
     session: Arc<Session>,
     id: i32,
+    direct_response: bool,
 }
 impl Client for JavaClient {
     fn start(&self, spec: RequestSpec, body: Vec<u8>) -> Result<Box<dyn Transfer>> {
@@ -109,10 +110,14 @@ impl Client for JavaClient {
         Ok(Box::new(JavaTransfer {
             session: self.session.clone(),
             id,
+            direct_response: false,
         }))
     }
 }
 impl Transfer for JavaTransfer {
+    fn is_direct_response(&self) -> bool {
+        self.direct_response
+    }
     fn capture_checkpoint(&self) -> std::result::Result<BufferedTransfer, String> {
         let bytes = self
             .session
@@ -148,6 +153,7 @@ impl Transfer for JavaTransfer {
         if let Some(error) = value.get("error").and_then(|v| v.as_u64()) {
             return Err(error as u32);
         }
+        self.direct_response = value["direct_response"].as_bool().unwrap_or(false);
         serde_json::from_value(value).map(Some).map_err(|_| 12030)
     }
     fn available(&mut self) -> Result<(usize, bool)> {

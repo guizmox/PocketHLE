@@ -93,6 +93,7 @@ struct Context {
     events: mpsc::Sender<Event>,
     buffer: UnsafeCell<[u8; 8192]>,
     body: Vec<u8>,
+    redirected: std::sync::atomic::AtomicBool,
     _client: Arc<Native>,
     _connection: Arc<Native>,
 }
@@ -117,6 +118,11 @@ unsafe extern "system" fn callback(
     }
     let c = &*ptr;
     let event = match status {
+        WINHTTP_CALLBACK_STATUS_REDIRECT => {
+            c.redirected
+                .store(true, std::sync::atomic::Ordering::Release);
+            return;
+        }
         WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE => Event::Sent,
         WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => Event::Headers,
         WINHTTP_CALLBACK_STATUS_READ_COMPLETE => Event::Read(length),
@@ -237,6 +243,7 @@ unsafe fn request(
         events: tx,
         buffer: UnsafeCell::new([0; 8192]),
         body,
+        redirected: std::sync::atomic::AtomicBool::new(false),
         _client: client,
         _connection: connection,
     });
@@ -244,6 +251,7 @@ unsafe fn request(
         | WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE
         | WINHTTP_CALLBACK_FLAG_READ_COMPLETE
         | WINHTTP_CALLBACK_FLAG_REQUEST_ERROR
+        | WINHTTP_CALLBACK_STATUS_REDIRECT
         | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
     let previous = WinHttpSetStatusCallback(raw, Some(callback), flags, 0);
     if previous.map(|f| f as usize) == Some(usize::MAX) {
@@ -319,12 +327,17 @@ unsafe fn request(
                 .map(|(k, v)| (k.to_string(), v.trim().to_string()))
         })
         .collect();
-    channel.publish(ResponseHead {
-        status,
-        version,
-        reason,
-        headers,
-    });
+    channel.publish_response(
+        ResponseHead {
+            status,
+            version,
+            reason,
+            headers,
+        },
+        !context
+            .redirected
+            .load(std::sync::atomic::Ordering::Acquire),
+    );
     loop {
         if channel.cancelled() {
             return Err(12017);

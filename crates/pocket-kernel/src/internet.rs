@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, Condvar, Mutex, OnceLock, RwLock},
 };
 pub type Result<T> = std::result::Result<T, u32>;
+mod cache;
 pub const BUFFER_LIMIT: usize = 65536;
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct SessionSpec {
@@ -38,6 +39,10 @@ pub trait Transfer: Send {
     fn head(&mut self) -> Result<Option<ResponseHead>>;
     fn available(&mut self) -> Result<(usize, bool)>;
     fn read(&mut self, out: &mut [u8]) -> Result<Option<usize>>;
+    /// The provider verified that the response did not follow a redirect.
+    fn is_direct_response(&self) -> bool {
+        false
+    }
     /// Capture a locally buffered response without consuming it or resending
     /// any request. In-flight transports restore as interrupted after their
     /// saved unread bytes; adapters must expose a consistent buffer boundary.
@@ -84,6 +89,7 @@ impl BufferedTransfer {
                 bytes: self.bytes.into(),
                 end: Some(self.end),
                 cancelled: false,
+                direct_response: false,
             }),
             Condvar::new(),
         )));
@@ -165,6 +171,7 @@ pub struct State {
     pub notifications: HashMap<u32, Notification>,
     next: u32,
     backend: Option<Arc<dyn Backend>>,
+    cache: cache::Cache,
     colors_endpoint: Option<ColorsEndpoint>,
     gprs_enabled: Option<bool>,
     pub gprs_connected: bool,
@@ -181,6 +188,7 @@ impl State {
             notifications: HashMap::new(),
             next: 0xb7300000,
             backend,
+            cache: cache::Cache::default(),
             colors_endpoint: None,
             gprs_enabled: None,
             gprs_connected: false,
@@ -191,6 +199,7 @@ impl State {
     }
     pub fn open(&mut self, spec: SessionSpec) -> Result<u32> {
         let client = self.backend.as_ref().ok_or(12004u32)?.open(&spec)?;
+        let client = self.cache.wrap(self.next, client);
         self.insert(Handle::Session(Session { spec, client }))
     }
     pub fn insert(&mut self, h: Handle) -> Result<u32> {
@@ -225,7 +234,9 @@ impl State {
         for child in children {
             self.close(child);
         }
-        self.handles.remove(&id);
+        if matches!(self.handles.remove(&id), Some(Handle::Session(_))) {
+            self.cache.remove_session(id);
+        }
         self.notifications.remove(&id);
         true
     }
@@ -292,6 +303,7 @@ impl State {
     pub fn close_all(&mut self) {
         self.handles.clear();
         self.notifications.clear();
+        self.cache.clear();
     }
 }
 
@@ -378,15 +390,21 @@ struct Mailbox {
     bytes: VecDeque<u8>,
     end: Option<Result<()>>,
     cancelled: bool,
+    direct_response: bool,
 }
 impl Channel {
     pub fn cancelled(&self) -> bool {
         self.0 .0.lock().unwrap().cancelled
     }
     pub fn publish(&self, head: ResponseHead) {
+        self.publish_response(head, false);
+    }
+    /// Publish headers together with the provider's redirect check.
+    pub fn publish_response(&self, head: ResponseHead, direct_response: bool) {
         let mut m = self.0 .0.lock().unwrap();
         if !m.cancelled && m.end.is_none() && m.head.is_none() {
             m.head = Some(Ok(head));
+            m.direct_response = direct_response;
             self.0 .1.notify_all();
         }
     }
@@ -443,6 +461,9 @@ struct ChannelTransfer {
     cancel: Option<Box<dyn FnOnce() + Send>>,
 }
 impl Transfer for ChannelTransfer {
+    fn is_direct_response(&self) -> bool {
+        self.channel.0 .0.lock().is_ok_and(|m| m.direct_response)
+    }
     fn capture_checkpoint(&self) -> std::result::Result<BufferedTransfer, String> {
         let mailbox = self
             .channel
