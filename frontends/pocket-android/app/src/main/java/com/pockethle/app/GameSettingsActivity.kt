@@ -3,6 +3,7 @@ package com.pockethle.app
 import android.os.Bundle
 import androidx.appcompat.widget.Toolbar
 import androidx.preference.ListPreference
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Per-game settings sheet. */
@@ -47,11 +48,13 @@ class GameSettingsActivity : HostKeyActivity() {
             current = readGameSettings() ?: GameSettings.default()
             setPreferencesFromResource(R.xml.preferences_game, rootKey)
             if (current.windowsCe != null) {
+                val json = JSONArray(NativeBridge.windowsCeProfiles())
+                val profiles = List(json.length()) { json.getJSONObject(it) }
                 preferenceScreen.addPreference(ListPreference(requireContext()).apply {
                     key = "windows_ce_profile"
                     title = "Windows CE profile"
-                    entries = arrayOf("Windows CE 4", "Windows CE 5", "Windows CE 6")
-                    entryValues = arrayOf("ce4", "ce5", "ce6")
+                    entries = profiles.map { it.getString("label") }.toTypedArray()
+                    entryValues = profiles.map { it.getString("value") }.toTypedArray()
                     isPersistent = false
                     order = -1
                     value = current.windowsCe

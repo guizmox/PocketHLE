@@ -31,7 +31,7 @@ j92580498-max, to make the two projects easy to distinguish.
 | If you want to… | Start here |
 | --- | --- |
 | Install and import a game | [Using PocketHLE-Reborn](README-DETAILED.md#using) |
-| Import an extracted Windows CE 4, 5 or 6 ARM image and run its desktop or apps | [Windows CE image guide](docs/WINDOWS-CE.md) |
+| Import an extracted Windows CE 2.11, 3, 4, 5 or 6 ARM image and run its desktop or apps | [Windows CE image guide](docs/WINDOWS-CE.md) |
 | Set up a Steam Deck | [Steam Deck guide](docs/STEAMDECK.md) |
 | Find emulator, PocketPC and Gizmondo options | [Settings reference](docs/OPTIONS.md) |
 | Configure controls or run a .NET game | [Frontend guide](docs/FRONTENDS.md) |

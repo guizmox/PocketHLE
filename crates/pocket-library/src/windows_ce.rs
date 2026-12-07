@@ -4,14 +4,18 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
+    Ce211,
+    Ce3,
     Ce4,
     Ce5,
     Ce6,
 }
 impl Profile {
-    pub const ALL: [Self; 3] = [Self::Ce4, Self::Ce5, Self::Ce6];
+    pub const ALL: [Self; 5] = [Self::Ce211, Self::Ce3, Self::Ce4, Self::Ce5, Self::Ce6];
     pub fn label(self) -> &'static str {
         match self {
+            Self::Ce211 => "Windows CE 2.11",
+            Self::Ce3 => "Windows CE 3",
             Self::Ce4 => "Windows CE 4",
             Self::Ce5 => "Windows CE 5",
             Self::Ce6 => "Windows CE 6",
@@ -19,9 +23,25 @@ impl Profile {
     }
     pub fn version(self) -> (u32, u32, u32) {
         match self {
+            Self::Ce211 => (2, 11, 0),
+            Self::Ce3 => (3, 0, 0),
             Self::Ce4 => (4, 0, 0),
             Self::Ce5 => (5, 0, 0),
             Self::Ce6 => (6, 0, 0),
+        }
+    }
+}
+impl std::str::FromStr for Profile {
+    type Err = &'static str;
+
+    fn from_str(version: &str) -> Result<Self, Self::Err> {
+        match version {
+            "2.11" => Ok(Self::Ce211),
+            "3" | "3.0" => Ok(Self::Ce3),
+            "4" => Ok(Self::Ce4),
+            "5" => Ok(Self::Ce5),
+            "6" => Ok(Self::Ce6),
+            _ => Err("choose 2.11, 3, 4, 5 or 6"),
         }
     }
 }
@@ -212,6 +232,7 @@ pub(crate) fn prepare(
         }],
     }))
 }
+
 fn set_image(image: &mut Option<PathBuf>, path: PathBuf) -> Result<(), LibraryError> {
     if image.as_ref().is_some_and(|old| old != &path) {
         return Err(LibraryError::InvalidSettings(

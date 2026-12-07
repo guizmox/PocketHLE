@@ -7,7 +7,7 @@ import org.junit.Test
 class WindowsCeSettingsTest {
     @Test
     fun profileAndFutureMetadataSurviveUnrelatedSettingsChanges() {
-        for (profile in listOf("ce4", "ce5", "ce6")) {
+        for (profile in listOf("ce211", "ce3", "ce4", "ce5", "ce6")) {
             val source = JSONObject().put("windows_ce", profile)
                 .put("future_device_setting", JSONObject().put("value", 42))
             val changed = GameSettings.fromJson(source).copy(rotation = "half").toJson()

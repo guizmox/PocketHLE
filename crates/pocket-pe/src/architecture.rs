@@ -1,5 +1,5 @@
 //! Architecture recovery for reconstructed CE ROM modules with a stale COFF tag.
-use super::{machine, parse_wince_pe, subsystem, LoadError};
+use super::{machine, parse_wince_pe, pe_parser_input, subsystem, LoadError};
 use byteorder::{ByteOrder, LittleEndian};
 use goblin::pe::PE;
 
@@ -8,7 +8,8 @@ use goblin::pe::PE;
 /// recognized as ARM only when its complete packed exception table describes
 /// executable file-backed functions and their code corroborates the ARM ABI.
 pub fn file_machine(bytes: &[u8]) -> Result<u16, LoadError> {
-    let pe = parse_wince_pe(bytes)?;
+    let parser_input = pe_parser_input(bytes);
+    let pe = parse_wince_pe(&parser_input)?;
     Ok(effective_machine(bytes, &pe))
 }
 
@@ -214,6 +215,21 @@ mod tests {
                 "offset {offset:#x}"
             );
         }
+    }
+
+    #[test]
+    fn a_missing_external_codeview_record_does_not_prevent_ce_loading() {
+        let mut bytes = reconstructed_ce();
+        let optional = 0x98;
+        put32(&mut bytes, optional + 96 + 6 * 8, 0x2040);
+        put32(&mut bytes, optional + 100 + 6 * 8, 28);
+        put32(&mut bytes, 0x440 + 12, 2);
+        put32(&mut bytes, 0x440 + 16, 104);
+        put32(&mut bytes, 0x440 + 24, 0x2000);
+        let original = bytes.clone();
+        let image = crate::load_bytes(&bytes).unwrap();
+        assert_eq!(image.entry_va(), 0x11000);
+        assert_eq!(bytes, original);
     }
 
     #[test]

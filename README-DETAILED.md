@@ -29,8 +29,9 @@ PocketHLE-Reborn can currently:
 * load native ARM and MIPS PE images and inspect their imports;
 * execute ARM code with the Unicorn Engine backend;
 * route supported Windows CE API calls through HLE thunks;
-* run Explorer and native applications from [extracted ARM Windows CE 4, 5
-  and 6 filesystems](docs/WINDOWS-CE.md), using supported DLLs from the image;
+* run Explorer and native applications from [extracted ARM Windows CE
+  2.11, 3, 4, 5 and 6 filesystems](docs/WINDOWS-CE.md), using supported DLLs
+  from the image;
 * provide ordinal-to-name resolution for `coredll.dll` and `aygshell.dll`;
 * emulate core windowing, GDI, GAPI, registry, filesystem, timing, input and audio paths;
 * present GDI and GAPI software framebuffers, use host OpenGL by default for GLES 1.x with a PocketHLE-Reborn software fallback, and use host OpenGL for GLES 2.0;

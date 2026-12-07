@@ -304,6 +304,58 @@ pub fn load_file(path: impl AsRef<Path>) -> Result<LoadedImage, LoadError> {
     Ok(img)
 }
 
+// A reconstructed CE ROM can retain a CodeView pointer into the original
+// PE's external debug payload. Guest loading does not use CodeView. Keep
+// the original bytes for resources and execution; clear only the optional
+// debug directory in a private parser input when that payload is missing.
+fn pe_parser_input(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    fn stale_debug(bytes: &[u8]) -> Option<usize> {
+        use goblin::pe::header::{Header, SIZEOF_COFF_HEADER, SIZEOF_PE_MAGIC};
+
+        let header = Header::parse(bytes).ok()?;
+        let oh = header.optional_header?;
+        if oh.standard_fields.magic != goblin::pe::optional_header::MAGIC_32
+            || oh.windows_fields.subsystem != subsystem::WINDOWS_CE_GUI
+        {
+            return None;
+        }
+        let directory = oh.data_directories.get_debug_table()?;
+        let optional = header.dos_header.pe_pointer as usize + SIZEOF_PE_MAGIC + SIZEOF_COFF_HEADER;
+        let mut section_start = optional + usize::from(header.coff_header.size_of_optional_header);
+        let sections = header
+            .coff_header
+            .sections(bytes, &mut section_start)
+            .ok()?;
+        let record_offset = sections.iter().find_map(|section| {
+            let offset = directory
+                .virtual_address
+                .checked_sub(section.virtual_address)?;
+            let end = offset.checked_add(28)?;
+            section
+                .pointer_to_raw_data
+                .checked_add(offset)
+                .filter(|_| end <= section.size_of_raw_data)
+        })? as usize;
+        let record = bytes.get(record_offset..record_offset.checked_add(28)?)?;
+        let payload = LittleEndian::read_u32(&record[24..28]) as usize;
+        let len = LittleEndian::read_u32(&record[16..20]) as usize;
+        (directory.size >= 28
+            && LittleEndian::read_u32(&record[12..16]) == 2 // CodeView
+            && LittleEndian::read_u32(&record[20..24]) == 0 // external payload
+            && len != 0
+            && payload.checked_add(len).is_none_or(|end| end > bytes.len()))
+        .then_some(optional + 96 + 6 * 8) // PE32 data directory 6
+    }
+
+    if let Some(directory) = stale_debug(bytes).filter(|&offset| offset + 8 <= bytes.len()) {
+        let mut prepared = bytes.to_vec();
+        prepared[directory..directory + 8].fill(0);
+        std::borrow::Cow::Owned(prepared)
+    } else {
+        std::borrow::Cow::Borrowed(bytes)
+    }
+}
+
 fn parse_wince_pe(bytes: &[u8]) -> Result<PE<'_>, LoadError> {
     let mut options = ParseOptions::default();
     options.parse_attribute_certificates = false;
@@ -320,15 +372,20 @@ pub fn file_version_resource(bytes: &[u8]) -> Option<&[u8]> {
 /// A borrowed resource directory for repeated reads from one PE file.
 pub struct FileResources<'a> {
     bytes: &'a [u8],
-    pe: PE<'a>,
+    sections: Vec<goblin::pe::section_table::SectionTable>,
     entries: Vec<ResourceEntry>,
 }
 
 impl<'a> FileResources<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self, LoadError> {
-        let pe = parse_wince_pe(bytes)?;
+        let parser_input = pe_parser_input(bytes);
+        let pe = parse_wince_pe(&parser_input)?;
         let entries = resources::collect_resources(bytes, &pe)?;
-        Ok(Self { bytes, pe, entries })
+        Ok(Self {
+            bytes,
+            sections: pe.sections,
+            entries,
+        })
     }
 
     pub fn names(&self, ty: ResourceKey) -> impl Iterator<Item = &ResourceKey> {
@@ -342,7 +399,7 @@ impl<'a> FileResources<'a> {
         self.entries
             .iter()
             .find(|entry| entry.ty == *ty && entry.name == *name)
-            .map(|entry| resource_bytes(self.bytes, &self.pe, entry))
+            .map(|entry| resource_bytes(self.bytes, &self.sections, entry))
             .transpose()
     }
 }
@@ -367,19 +424,18 @@ pub fn file_resources<'a>(
         .iter()
         .filter(|entry| entry.ty == *ty)
         .map(|entry| {
-            resource_bytes(bytes, &resources.pe, entry).map(|data| (entry.name.clone(), data))
+            resource_bytes(bytes, &resources.sections, entry).map(|data| (entry.name.clone(), data))
         })
         .collect()
 }
 
 fn resource_bytes<'a>(
     bytes: &'a [u8],
-    pe: &PE<'_>,
+    sections: &[goblin::pe::section_table::SectionTable],
     entry: &ResourceEntry,
 ) -> Result<&'a [u8], LoadError> {
     let invalid = || LoadError::SectionOob("resource outside file section".into());
-    let section = pe
-        .sections
+    let section = sections
         .iter()
         .find(|section| {
             entry.data_rva >= section.virtual_address
@@ -407,7 +463,8 @@ pub struct FileMetadata {
 }
 
 pub fn file_metadata(bytes: &[u8]) -> Result<FileMetadata, LoadError> {
-    let pe = parse_wince_pe(bytes)?;
+    let parser_input = pe_parser_input(bytes);
+    let pe = parse_wince_pe(&parser_input)?;
     let machine = architecture::effective_machine(bytes, &pe);
     if pe.is_64
         || !matches!(
@@ -492,7 +549,8 @@ fn load_bytes_inner(
     } else {
         bytes
     };
-    let pe = parse_wince_pe(bytes)?;
+    let parser_input = pe_parser_input(bytes);
+    let pe = parse_wince_pe(&parser_input)?;
     if pe.is_64 {
         return Err(LoadError::UnsupportedMachine(pe.header.coff_header.machine));
     }
@@ -621,7 +679,8 @@ pub fn prepare_runtime_module(
     bytes: &[u8],
     base: u32,
 ) -> Result<(), LoadError> {
-    let pe = parse_wince_pe(bytes)?;
+    let parser_input = pe_parser_input(bytes);
+    let pe = parse_wince_pe(&parser_input)?;
     let oh = pe
         .header
         .optional_header
@@ -655,7 +714,8 @@ pub fn prepare_runtime_module(
 /// ROM application DLLs have no relocation table. Their instructions may only
 /// run at the preferred address; the runtime loader must reserve it first.
 pub fn runtime_module_has_relocations(bytes: &[u8]) -> Result<bool, LoadError> {
-    let pe = parse_wince_pe(bytes)?;
+    let parser_input = pe_parser_input(bytes);
+    let pe = parse_wince_pe(&parser_input)?;
     let oh = pe
         .header
         .optional_header
@@ -671,7 +731,8 @@ pub fn export_forwarders(
     image: &LoadedImage,
     bytes: &[u8],
 ) -> Result<BTreeMap<String, ExportForwarder>, LoadError> {
-    let pe = parse_wince_pe(bytes)?;
+    let parser_input = pe_parser_input(bytes);
+    let pe = parse_wince_pe(&parser_input)?;
     match pe
         .header
         .optional_header
@@ -857,7 +918,8 @@ fn image_rva_bytes(image: &LoadedImage, rva: u32, size: u32) -> Result<&[u8], Lo
 /// Exact named ordinals from a local CE DLL, without loading its code.
 /// System images use this metadata to select HLE handlers at the IAT boundary.
 pub fn export_ordinals(bytes: &[u8]) -> Result<std::collections::HashMap<u16, String>, LoadError> {
-    let pe = parse_wince_pe(bytes)?;
+    let parser_input = pe_parser_input(bytes);
+    let pe = parse_wince_pe(&parser_input)?;
     let image = load_bytes(bytes)?;
     let Some(dir) = pe
         .header

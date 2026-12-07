@@ -44,7 +44,8 @@ impl Status {
         b[2] = self.percent;
         b[4..8].copy_from_slice(&self.remaining.to_le_bytes());
         b[8..12].copy_from_slice(&self.full.to_le_bytes());
-        b[13] = 128;
+        // Host power backends do not report the state of a separate backup battery.
+        b[13] = 255;
         b[14] = 255;
         b[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         b[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -242,7 +243,7 @@ mod tests {
         assert_eq!(&b[..4], &[0, 4, 3, 0]);
         assert_eq!(&b[4..8], &120u32.to_le_bytes());
         assert_eq!(&b[8..12], &3600u32.to_le_bytes());
-        assert_eq!(&b[13..15], &[128, 255]);
+        assert_eq!(&b[13..15], &[255, 255]);
         assert_eq!(&b[16..24], &[255; 8]);
         assert_eq!(&b[24..], &[0; 32]);
     }

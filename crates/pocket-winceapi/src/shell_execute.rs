@@ -67,7 +67,7 @@ pub(crate) fn is_shortcut(path: &str) -> bool {
 }
 
 /// Resolve the object named by a shortcut without invoking its open verb.
-pub(crate) fn shortcut_icon_target(kernel: &mut KernelState, file: &str) -> Option<String> {
+pub fn shortcut_icon_target(kernel: &mut KernelState, file: &str) -> Option<String> {
     let mut path = file.to_owned();
     let mut visited = std::collections::HashSet::new();
     for _ in 0..16 {

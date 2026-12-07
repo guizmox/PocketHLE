@@ -41,6 +41,7 @@ mod ce_notify;
 mod ce_phonebook;
 mod ce_services;
 mod ce_shortcut;
+pub use coredll::resolve_ce_shortcut;
 mod ce_sip;
 pub mod commctrl;
 mod copilot;

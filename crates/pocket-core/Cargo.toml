@@ -26,6 +26,7 @@ anyhow.workspace = true
 log.workspace = true
 thiserror.workspace = true
 sha2 = "0.11"
+tempfile = "3"
 serde = { workspace = true, optional = true }
 serde_bytes = { workspace = true, optional = true }
 bincode = { version = "1.3", optional = true }
@@ -58,5 +59,4 @@ name = "tomtom_startup_probe"
 required-features = ["unicorn"]
 
 [dev-dependencies]
-tempfile = "3"
 pocket-gles = { path = "../pocket-gles" }

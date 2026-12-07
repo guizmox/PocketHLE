@@ -2871,6 +2871,12 @@ impl KernelState {
         if self.shell_registration.desktop == Some(hwnd) {
             return true;
         }
+        if self.window_classes.get(&hwnd).is_some_and(|class| {
+            class.eq_ignore_ascii_case("PortableCEExplorerDesktop")
+                || class.eq_ignore_ascii_case("DesktopExplorerWindow")
+        }) {
+            return true;
+        }
         self.window_styles
             .get(&hwnd)
             .zip(self.window_rects.get(&hwnd))

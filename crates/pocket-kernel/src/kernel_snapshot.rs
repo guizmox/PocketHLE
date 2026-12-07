@@ -42,8 +42,11 @@ fn resource_source_exists(
 }
 
 fn validate_ce_profile(version: Option<(u32, u32, u32)>, signature_bits: u8) -> Result<(), String> {
-    if let Some((major, _, _)) = version {
-        if !(4..=6).contains(&major) || signature_bits != if major >= 6 { 64 } else { 32 } {
+    if let Some(version) = version {
+        if crate::ce_services::ApiSetAbi::for_image_version(version)
+            .map(crate::ce_services::ApiSetAbi::signature_bits)
+            != Some(signature_bits)
+        {
             return Err("Windows CE profile and API-set ABI do not match".into());
         }
     }

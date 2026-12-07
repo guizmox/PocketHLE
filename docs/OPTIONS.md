@@ -250,10 +250,11 @@ library, plus Continue when the current session can still run. See
 
 ## Windows CE entries — Desktop and Android
 
-**Windows CE profile** selects CE 4, 5 or 6 explicitly. It determines system
-version and API-set ABI; export names come from the imported image. Changing it
-can invalidate a snapshot captured with the previous profile. Screen, rotation,
-input and presentation settings reuse the existing per-entry controls.
+**Windows CE profile** selects CE 2.11, 3, 4, 5 or 6 explicitly. It determines
+the system version and API-set ABI. Export names come from the imported image.
+Changing the profile can invalidate a snapshot captured with the previous
+profile. Screen, rotation, input and presentation settings reuse the existing
+per-entry controls.
 
 The [Windows CE guide](WINDOWS-CE.md) owns import requirements, storage isolation,
 Add/Replace Data destinations and launch-executable selection.

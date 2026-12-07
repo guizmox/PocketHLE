@@ -23,6 +23,7 @@
 
 #[path = "shell_execute.rs"]
 mod shell_execute;
+pub use shell_execute::shortcut_icon_target as resolve_ce_shortcut;
 
 #[cfg(test)]
 mod advanced_controls_tests;
@@ -6226,7 +6227,13 @@ fn map_resource_module_inner(
                             .is_some()))
         })
         .collect();
-    let thunk_base = base + pocket_cpu::round_up_to_page(image.size_of_image);
+    // Fixed ROM modules can be adjacent, leaving no space after the image.
+    // Keep host-generated code in the slot already owned by this module.
+    let thunk_base = if fixed {
+        slot
+    } else {
+        base + pocket_cpu::round_up_to_page(image.size_of_image)
+    };
     let import_bytes = (image.imports.len() as u32).saturating_mul(pocket_kernel::THUNK_STRIDE);
     let copy_helper_size =
         if executable && ctx.cpu.arch() == pocket_cpu::Arch::Arm && import_bytes != 0 {
@@ -6239,7 +6246,7 @@ fn map_resource_module_inner(
     if image.size_of_image > MODULE_REGION_STRIDE
         || thunk_base
             .checked_add(thunk_size)
-            .is_none_or(|end| end > base + MODULE_REGION_STRIDE)
+            .is_none_or(|end| end > slot + MODULE_REGION_STRIDE)
     {
         log::warn!("LoadLibraryW({request:?}): image exceeds module slot");
         set_thread_error(ctx, 193);
@@ -6471,7 +6478,7 @@ fn map_resource_module_inner(
         }
         ctx.kernel
             .runtime_thunks
-            .retain(|address, _| *address < base || *address >= base + MODULE_REGION_STRIDE);
+            .retain(|address, _| *address < thunk_base || *address >= thunk_base + thunk_size);
         ctx.kernel.dynamic_exports.remove(&base);
         return Err(error);
     }
@@ -36262,7 +36269,7 @@ mod tests {
                 assert!(bytes[2] <= 100 || bytes[2] == 255);
                 assert_eq!(bytes[3], 0);
                 // Remaining/full lifetime may be available from the host.
-                assert_eq!(&bytes[13..15], &[128, 255]);
+                assert_eq!(&bytes[13..15], &[255, 255]);
                 assert!(bytes[written..].iter().all(|byte| *byte == 0xa5));
             }
         }

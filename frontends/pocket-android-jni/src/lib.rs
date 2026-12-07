@@ -218,6 +218,23 @@ fn take_prepared_import(root: &Path, token: u64) -> anyhow::Result<pocket_librar
     Ok(imports.remove(&token).unwrap().1)
 }
 
+fn ce_profiles_json() -> serde_json::Value {
+    serde_json::Value::Array(
+        pocket_library::windows_ce::Profile::ALL
+            .into_iter()
+            .map(|profile| serde_json::json!({"value": profile, "label": profile.label()}))
+            .collect(),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_windowsCeProfiles<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    new_jstring(&env, ce_profiles_json().to_string())
+}
+
 fn prepared_import_json(token: u64, pending: &pocket_library::PreparedImport) -> String {
     let choices: Vec<_> = pending
         .platform_choices()
@@ -230,9 +247,7 @@ fn prepared_import_json(token: u64, pending: &pocket_library::PreparedImport) ->
         "count": pending.entries().len(),
         "updates": pending.updates(),
         "ce_profile_choices": pending.ce_profile_choices(),
-        "ce_profiles": pocket_library::windows_ce::Profile::ALL.map(|profile| {
-            serde_json::json!({"value": profile, "label": profile.label()})
-        }),
+        "ce_profiles": ce_profiles_json(),
         "platform_choices": choices,
         "cabinet_choices": pending.cabinet_choices(),
         "executable_choices": pending.executable_choices()

@@ -69,16 +69,7 @@ impl ProcessFrame {
             else {
                 continue;
             };
-            let class = state
-                .window_classes
-                .get(&hwnd)
-                .map(String::as_str)
-                .unwrap_or("");
-            let kind = if state.shell_registration.desktop == Some(hwnd)
-                || class.eq_ignore_ascii_case("PortableCEExplorerDesktop")
-                || class.eq_ignore_ascii_case("DesktopExplorerWindow")
-                || windowing::is_desktop_layer(style, bounds, (logical[0], logical[1]))
-            {
+            let kind = if state.is_desktop_window(hwnd) {
                 LayerKind::Desktop
             } else if extended & 8 != 0
                 || state.shell_registration.taskbar.is_none()

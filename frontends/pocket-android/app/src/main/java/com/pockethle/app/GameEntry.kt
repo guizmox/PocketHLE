@@ -187,7 +187,7 @@ data class GameSettings(
             eglSurfaceFormat = obj.optString("egl_surface_format").ifEmpty {
                 if (obj.optBoolean("pocketpc_egl_rgba8888_only")) "rgba8888_only" else "auto"
             },
-            windowsCe = obj.optString("windows_ce").takeIf { it in listOf("ce4", "ce5", "ce6") },
+            windowsCe = if (obj.isNull("windows_ce")) null else obj.optString("windows_ce").ifEmpty { null },
             gpuCompatibilityProfile = when (val profile = obj.optString("gpu_compatibility_profile", "generic")) {
                 "generic", "nvidia_goforce5500", "intel2700g", "adreno200" -> profile
                 "qualcomm_snapdragon" -> "adreno200"

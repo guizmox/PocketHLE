@@ -4,6 +4,8 @@
 use crate::registry::RegistryValue;
 use std::collections::HashSet;
 
+pub mod flat;
+
 #[derive(Debug, Default, Clone)]
 pub struct Hive {
     pub keys: Vec<String>,

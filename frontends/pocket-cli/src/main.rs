@@ -57,8 +57,8 @@ enum Command {
         #[arg(long)]
         library: Option<PathBuf>,
         /// Explicit image profile when importing a Windows CE filesystem.
-        #[arg(long, value_parser = clap::value_parser!(u32).range(4..=6))]
-        ce_version: Option<u32>,
+        #[arg(long)]
+        ce_version: Option<pocket_library::windows_ce::Profile>,
     },
     /// Render a deterministic test pattern through the framebuffer
     /// and GDI subsystems and write the result as a PPM. This proves
@@ -234,9 +234,9 @@ struct CeOptions {
     /// Private writable device directory; never shared with another image.
     #[arg(long, requires = "ce_root")]
     ce_data: Option<PathBuf>,
-    /// Explicit device ABI/version: 4, 5 or 6.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(4..=6), requires = "ce_root")]
-    ce_version: Option<u32>,
+    /// Explicit device ABI/version: 2.11, 3, 4, 5 or 6.
+    #[arg(long, requires = "ce_root")]
+    ce_version: Option<pocket_library::windows_ce::Profile>,
     /// Command line passed to the CE application.
     #[arg(long, requires = "ce_root")]
     app_args: Option<String>,
@@ -471,7 +471,7 @@ fn cmd_inspect_cab(cab: &std::path::Path, out_dir: Option<&std::path::Path>) -> 
 fn cmd_import(
     path: &std::path::Path,
     library: Option<PathBuf>,
-    ce_version: Option<u32>,
+    ce_version: Option<pocket_library::windows_ce::Profile>,
 ) -> Result<()> {
     let root = library.unwrap_or_else(pocket_library::default_library_root);
     let mut lib = pocket_library::Library::open(&root)
@@ -485,13 +485,7 @@ fn cmd_import(
         "--ce-version applies only to a Windows CE filesystem"
     );
     for (id, _) in profiles {
-        let profile =
-            match ce_version.context("Windows CE import requires --ce-version 4, 5 or 6")? {
-                4 => pocket_library::windows_ce::Profile::Ce4,
-                5 => pocket_library::windows_ce::Profile::Ce5,
-                6 => pocket_library::windows_ce::Profile::Ce6,
-                _ => anyhow::bail!("Invalid CE version"),
-            };
+        let profile = ce_version.context("Windows CE import requires --ce-version")?;
         anyhow::ensure!(
             pending.choose_ce_profile(&id, profile),
             "Cannot select CE profile"
@@ -688,7 +682,7 @@ fn cmd_run(
                 rom_dir.is_none() && module_path.is_none(),
                 "CE images use their own filesystem and module path; --rom-dir/--module-path cannot override it"
             );
-            let version = (ce.ce_version.context("Choose --ce-version")?, 0, 0);
+            let version = ce.ce_version.context("Choose --ce-version")?.version();
             let image = std::sync::Arc::new(pocket_core::ce_image::WindowsCeImage::load(
                 root, version,
             )?);

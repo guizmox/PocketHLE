@@ -15,6 +15,14 @@ pub enum ApiSetAbi {
     Ce6,
 }
 impl ApiSetAbi {
+    pub fn for_image_version(version: (u32, u32, u32)) -> Option<Self> {
+        match version {
+            (2, 11, _) | (3..=5, _, _) => Some(Self::Ce5),
+            (6, _, _) => Some(Self::Ce6),
+            _ => None,
+        }
+    }
+
     pub fn signature_bits(self) -> u8 {
         match self {
             Self::Ce5 => 32,

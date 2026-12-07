@@ -538,7 +538,9 @@ fn pointer_input_wakes_the_window_owner_without_moving_keyboard_or_capture_owner
         k.window_procs.insert(hwnd, 0x2400);
         k.window_threads.insert(hwnd, thread);
     }
-    k.shell_registration.desktop = Some(desktop);
+    k.window_classes
+        .insert(desktop, "DesktopExplorerWindow".into());
+    k.window_styles.insert(desktop, (0x10000000, 0));
     let icons = k.controls.create(
         desktop,
         pocket_kernel::controls::ControlClass::ListView,

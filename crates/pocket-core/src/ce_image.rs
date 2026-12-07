@@ -134,13 +134,13 @@ fn prepare_device_directory(image: Option<&Path>, data: &Path) -> Result<PathBuf
 /// Keep the ROM writable section range outside both the arena and the
 /// thread stacks. The module loader can then map each section on demand
 /// without reserving or charging guest RAM for unused DLLs.
-fn rom_data_start_in(path: &Path) -> Option<u32> {
+fn rom_data_start_in(path: &Path, legacy_slot: bool) -> Option<u32> {
     let bytes = read(path).ok()?;
     if pocket_pe::runtime_module_has_relocations(&bytes).ok()? {
         return None;
     }
     let image = pocket_pe::load_bytes(&bytes).ok()?;
-    if image.image_base < 0x0200_0000 {
+    if image.image_base < 0x0200_0000 && !legacy_slot {
         return None;
     }
     image
@@ -155,8 +155,8 @@ fn rom_data_start_in(path: &Path) -> Option<u32> {
 impl WindowsCeImage {
     pub fn load(filesystem: &Path, version: (u32, u32, u32)) -> Result<Self> {
         anyhow::ensure!(
-            (4..=6).contains(&version.0),
-            "Choose a Windows CE 4, 5 or 6 profile"
+            pocket_kernel::ce_services::ApiSetAbi::for_image_version(version).is_some(),
+            "Choose a Windows CE 2.11, 3, 4, 5 or 6 profile"
         );
         let filesystem = filesystem.canonicalize()?;
         let mut windows = std::fs::read_dir(&filesystem)?
@@ -178,6 +178,7 @@ impl WindowsCeImage {
         entries.sort_by_key(|e| e.file_name().to_ascii_lowercase());
         let mut ordinals = HashMap::new();
         let mut hives = Vec::new();
+        let mut flat_registry = None;
         let mut rom_data_start = None;
         let mut fonts = Vec::new();
         let mut font_bytes = 0usize;
@@ -196,7 +197,7 @@ impl WindowsCeImage {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             let path = entry.path();
             if name.ends_with(".dll") {
-                if let Some(start) = rom_data_start_in(&path) {
+                if let Some(start) = rom_data_start_in(&path, version.0 <= 3) {
                     rom_data_start = Some(rom_data_start.map_or(start, |old: u32| old.min(start)));
                 }
             }
@@ -214,7 +215,8 @@ impl WindowsCeImage {
             .contains(&name.as_str())
             {
                 let bytes = read(&path)?;
-                let mut names = pocket_pe::export_ordinals(&bytes)?;
+                let mut names = pocket_pe::export_ordinals(&bytes)
+                    .with_context(|| format!("Reading CE exports: {}", path.display()))?;
                 if name == "coredll.dll"
                     && matches!(
                         pocket_pe::file_machine(&bytes)?,
@@ -232,6 +234,8 @@ impl WindowsCeImage {
                         .map_err(anyhow::Error::msg)
                         .with_context(|| format!("Invalid CE registry hive: {}", path.display()))?,
                 );
+            } else if name == "default.fdf" {
+                flat_registry = Some(path);
             } else if name.ends_with(".ttf") {
                 anyhow::ensure!(fonts.len() < 128, "Too many system fonts");
                 let bytes = read(&path)?;
@@ -254,6 +258,18 @@ impl WindowsCeImage {
             ordinals.contains_key("coredll.dll"),
             "Image has no coredll.dll metadata"
         );
+        if let Some(path) = flat_registry.filter(|_| hives.is_empty()) {
+            let bytes = read(&path)?;
+            if bytes.starts_with(&pocket_kernel::ce_hive::flat::SIGNATURE) {
+                hives.push(
+                    pocket_kernel::ce_hive::flat::parse(&bytes)
+                        .map_err(anyhow::Error::msg)
+                        .with_context(|| format!("Invalid CE flat registry: {}", path.display()))?,
+                );
+            } else {
+                log::warn!("Unsupported CE flat registry format: {}", path.display());
+            }
+        }
         Ok(Self {
             filesystem,
             windows,
@@ -269,11 +285,10 @@ impl WindowsCeImage {
         state
             .object_handles
             .services
-            .configure_api_set_abi(if self.version.0 >= 6 {
-                pocket_kernel::ce_services::ApiSetAbi::Ce6
-            } else {
-                pocket_kernel::ce_services::ApiSetAbi::Ce5
-            })
+            .configure_api_set_abi(
+                pocket_kernel::ce_services::ApiSetAbi::for_image_version(self.version)
+                    .context("Unsupported CE image profile")?,
+            )
             .map_err(|e| anyhow::anyhow!("Cannot configure CE ABI: {e}"))?;
         state.set_classic_windows(true);
         state.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
@@ -308,12 +323,94 @@ impl WindowsCeImage {
         }
         state.registry.configure_persistence(&registry_path)?;
         self.complete_application_defaults(&mut state.registry)?;
-        state.registry.flush()?;
         state.vfs.mount_read_only_filesystem("\\", &self.filesystem);
         state.vfs.mount_filesystem("\\", data.join("fs"));
+        if self.version.0 <= 3 {
+            seed_legacy_programs(state, &data)?;
+        }
+        state.registry.flush()?;
         state.system_sounds.startup_pending = true;
         Ok(())
     }
+}
+
+/// Some legacy ROM exports leave their application shortcuts at the root of
+/// Windows. Publish the installed shortcuts together in the private overlay.
+fn seed_legacy_programs(state: &mut KernelState, data: &Path) -> Result<()> {
+    use pocket_kernel::registry::RegistryValue;
+    const WINDOWS: &str = r"\Windows";
+    const PROGRAMS: &str = r"\Windows\Programs";
+    const DEFAULTS: &str = r"HKLM\Software\PocketHLE\ImageDefaults";
+    const INITIALIZED: &str = "LegacyPrograms";
+
+    if state.registry.value(DEFAULTS, INITIALIZED).is_some()
+        || state
+            .registry
+            .value(r"HKLM\System\Explorer\Shell Folders", "Programs")
+            .is_some_and(|value| matches!(value, RegistryValue::Sz(path) if !path.is_empty() && !path.eq_ignore_ascii_case(PROGRAMS)))
+    {
+        return Ok(());
+    }
+    match state.vfs.attributes(PROGRAMS) {
+        Ok(_) => return Ok(()),
+        Err(2 | 3) => (),
+        Err(code) => anyhow::bail!("Cannot check CE Programs folder (error {code})"),
+    }
+    let entries = state
+        .vfs
+        .list_dir(WINDOWS)
+        .context("Listing CE system files")?;
+    let mut shortcuts = Vec::new();
+    for (name, _, directory) in entries {
+        if directory || !has_extension(&name, "lnk") {
+            continue;
+        }
+        let source = format!(r"{WINDOWS}\{name}");
+        if pocket_winceapi::resolve_ce_shortcut(state, &source).is_some_and(|target| {
+            has_extension(&target, "exe")
+                && state
+                    .vfs
+                    .attributes(&target)
+                    .is_ok_and(|flags| flags & 0x10 == 0)
+        }) {
+            shortcuts.push((name, source));
+        }
+    }
+    if shortcuts.is_empty() {
+        return Ok(());
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".pockethle-programs-")
+        .tempdir_in(data.join("fs").join("Windows"))
+        .context("Preparing CE Programs folder")?;
+    let name = stage
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("Invalid CE Programs staging path")?;
+    let staging = format!(r"{WINDOWS}\{name}");
+    for (name, source) in shortcuts {
+        state
+            .vfs
+            .copy_file(&source, &format!(r"{staging}\{name}"), true)
+            .map_err(|code| anyhow::anyhow!("Copying CE shortcut {source} (error {code})"))?;
+    }
+    match state.vfs.rename(&staging, PROGRAMS) {
+        Ok(()) | Err(183) => (),
+        Err(code) => anyhow::bail!("Publishing CE Programs folder (error {code})"),
+    }
+    anyhow::ensure!(
+        state
+            .registry
+            .set_value(DEFAULTS, INITIALIZED, RegistryValue::Dword(1)),
+        "CE Programs initialization marker allocation failed"
+    );
+    Ok(())
+}
+
+fn has_extension(path: &str, extension: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(extension))
 }
 
 #[cfg(test)]
@@ -352,6 +449,38 @@ mod tests {
         )
         .unwrap();
         process.state
+    }
+
+    #[test]
+    fn legacy_programs_seed_resolvable_rom_shortcuts_once() {
+        let image = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let windows = image.path().join("Windows");
+        std::fs::create_dir(&windows).unwrap();
+        std::fs::write(windows.join("Calc.exe"), []).unwrap();
+        std::fs::write(windows.join("Calculator.lnk"), br"17#\Windows\calc.exe").unwrap();
+        std::fs::write(windows.join("Missing.lnk"), br"20#\Windows\missing.exe").unwrap();
+        let data = prepare_device_directory(Some(image.path()), data.path()).unwrap();
+
+        let mut state = state();
+        state.vfs.mount_read_only_filesystem("\\", image.path());
+        state.vfs.mount_filesystem("\\", data.join("fs"));
+        seed_legacy_programs(&mut state, &data).unwrap();
+        let programs = r"\Windows\Programs";
+        let calculator = r"\Windows\Programs\Calculator.lnk";
+        assert_eq!(
+            state.vfs.read_file_bytes(calculator, 1024).unwrap(),
+            br"17#\Windows\calc.exe"
+        );
+        assert!(state
+            .vfs
+            .attributes(r"\Windows\Programs\Missing.lnk")
+            .is_err());
+        assert!(!windows.join("Programs").exists());
+        state.vfs.delete(calculator).unwrap();
+        state.vfs.remove_directory(programs).unwrap();
+        seed_legacy_programs(&mut state, &data).unwrap();
+        assert!(state.vfs.attributes(programs).is_err());
     }
 
     #[test]

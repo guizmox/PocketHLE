@@ -64,6 +64,7 @@ object NativeBridge {
 
     /** Returns a JSON array of [GameEntry]. */
     @JvmStatic external fun listGames(libraryRoot: String): String
+    @JvmStatic external fun windowsCeProfiles(): String
     @JvmStatic external fun isColorsGame(libraryRoot: String, id: String): Boolean
     @JvmStatic external fun colorsLanguages(libraryRoot: String, id: String): String
     @JvmStatic external fun unlockColorsTurfWars(libraryRoot: String, id: String): String

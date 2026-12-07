@@ -1,3 +1,28 @@
-Base: 00280d2182dccd1aae1c101bb0a734d7eb8f156d
-Requires: PocketHLE-Reborn-00280d2-mfcce300-pocketpc.zip
+Base: 86183279f84fb554d87e3128eb8881444343f0ac
+
+README-DETAILED.md
+README.md
+crates/pocket-core/Cargo.toml
+crates/pocket-core/src/ce_desktop.rs
+crates/pocket-core/src/ce_image.rs
+crates/pocket-kernel/src/ce_hive.rs
+crates/pocket-kernel/src/ce_hive/flat.rs
+crates/pocket-kernel/src/ce_services.rs
+crates/pocket-kernel/src/kernel_snapshot.rs
+crates/pocket-kernel/src/lib.rs
+crates/pocket-kernel/src/power.rs
+crates/pocket-library/src/windows_ce.rs
+crates/pocket-pe/src/architecture.rs
+crates/pocket-pe/src/lib.rs
 crates/pocket-winceapi/src/coredll.rs
+crates/pocket-winceapi/src/coredll/ce_completion_tests.rs
+crates/pocket-winceapi/src/lib.rs
+crates/pocket-winceapi/src/shell_execute.rs
+docs/OPTIONS.md
+docs/WINDOWS-CE.md
+frontends/pocket-android-jni/src/lib.rs
+frontends/pocket-android/app/src/main/java/com/pockethle/app/GameEntry.kt
+frontends/pocket-android/app/src/main/java/com/pockethle/app/GameSettingsActivity.kt
+frontends/pocket-android/app/src/main/java/com/pockethle/app/NativeBridge.kt
+frontends/pocket-android/app/src/test/java/com/pockethle/app/WindowsCeSettingsTest.kt
+frontends/pocket-cli/src/main.rs

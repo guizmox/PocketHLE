@@ -1,25 +1,32 @@
 # Windows CE images
 
-PocketHLE runs ARM applications and Explorer from an extracted Windows CE 4,
-5 or 6 filesystem. It provides the kernel and API behavior through emulation
+PocketHLE runs ARM applications and Explorer from extracted Windows CE
+filesystems. The launcher offers profiles for CE 2.11, 3, 4, 5 and 6.
+It provides the kernel and API behavior through emulation
 and loads selected DLLs from the image. Supply an extracted filesystem to
 import. Raw ROM files such as `.bin` and `.nb0` require extraction first.
 
 ## Import and launch
 
 1. On Desktop or Android, choose **Import** and select the image ZIP.
-2. Select **Windows CE 4, 5 or 6** to match the system that supplied the image.
+2. Select the Windows CE profile that matches the system that supplied the image.
    The PE subsystem version is an application's minimum requirement.
-3. Choose **Windows CE desktop** for `Windows/explorer.exe` or select another
-   executable. The first import shows a short guide.
+3. Keep the suggested executable or select another. Explorer is preferred when
+   present. The first import shows a short guide.
 
 The ZIP must contain one filesystem with `Windows/coredll.dll`. A wrapper
 folder is accepted. Keep the companion DLLs, resources, fonts and
-`boot.hv`, `default.hv` and `user.hv` when supplied. Import validation checks
-the image and its launch target. A trimmed image can pass that check and
+`boot.hv`, `default.hv`, `user.hv` and extracted `default.fdf` when supplied.
+Import validation checks the image and its launch target.
+A trimmed image can pass that check and
 still lack files needed by Explorer or an app. Import multiple images
 separately. When importing a larger backup as an image, the importer
 uses the filesystem subtree.
+
+On CE 2.11 and 3, if the default Programs folder is missing, PocketHLE
+can populate it in the private overlay from executable shortcuts already
+present in `Windows`. Keep the original directory layout when it is
+available.
 
 Entries appear under **Windows CE**. Change the profile in **Settings**.
 Use **Switch Launch Executable** to pick another application from the
@@ -37,8 +44,8 @@ image or its private overlay.
 
 Each import creates a separate device, even when it uses the same ZIP.
 Applications and their children share that device's overlay and registry.
-Original hives seed the registry on the first launch. Later edits and
-deletions persist. Library backups include the device's files.
+Original hives or a flat CE registry seed a new device on its first launch.
+Later edits and deletions persist. Library backups include the device's files.
 
 **Add/Replace Data** lets you select **Application Folder**, **My Documents**
 or **Device Root**, then select that folder or browse its subfolders.
@@ -60,6 +67,8 @@ Import a ZIP or an extracted directory into the library.
 ```sh
 pockethle import image.zip --library /path/to/library --ce-version 6
 ```
+
+For a CE 2.11 image, use `--ce-version 2.11`. For CE 3, use `--ce-version 3`.
 
 For direct launch, give an executable inside the image and a distinct
 writable data directory outside it.
