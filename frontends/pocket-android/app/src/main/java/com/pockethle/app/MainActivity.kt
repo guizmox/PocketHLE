@@ -116,7 +116,7 @@ class MainActivity : HostKeyActivity() {
                 dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel") { _, _ -> addDataModel.cancel() }
             }
             is AddDataModel.Step.Executable -> {
-                dialog.setTitle("Choose game executable")
+                dialog.setTitle("Choose application executable")
                 val choices = listOf("Keep current executable") + step.paths
                 dialog.setChoices(choices) { position -> addDataModel.chooseExecutable(if (position == 0) null else step.paths[position - 1]) }
                 dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel") { _, _ -> addDataModel.cancel() }
@@ -428,7 +428,7 @@ class MainActivity : HostKeyActivity() {
     }
 
     private fun renameGame(entry: GameEntry) {
-        editGameName(entry.id, entry.displayName, "Rename game")
+        editGameName(entry.id, entry.displayName, "Rename application")
     }
 
     private fun editGameName(id: String, detectedName: String, title: String, afterClose: (() -> Unit)? = null) {
@@ -516,7 +516,7 @@ class MainActivity : HostKeyActivity() {
 
     private fun handleImport(uri: Uri) {
         if (libraryBusy) return
-        setLibraryBusy("Importing games…")
+        setLibraryBusy("Importing applications…")
         val name = queryDisplayName(uri) ?: "import.cab"
         val snack = Snackbar.make(recycler, R.string.import_in_progress, Snackbar.LENGTH_INDEFINITE)
         snack.show()
@@ -728,21 +728,21 @@ class MainActivity : HostKeyActivity() {
         busyDialog?.dismiss()
         busyDialog = null
         val message = "Already installed:\n" + names.joinToString("\n") +
-            "\n\nReplace their game files and keep saves, names and settings?" +
-            if (newCount > 0) "\n$newCount new game(s) will also be imported." else ""
-        AlertDialog.Builder(this).setTitle("Update existing games?")
+            "\n\nReplace their files and keep saves, names and settings?" +
+            if (newCount > 0) "\nAdditional applications to import: $newCount." else ""
+        AlertDialog.Builder(this).setTitle("Update existing applications?")
             .setMessage(message).setCancelable(false)
             .setNegativeButton("Cancel import") { _, _ ->
                 NativeBridge.cancelPreparedImport(rootDir, token)
                 pendingImportToken = null
                 setLibraryBusy(null)
             }
-            .setPositiveButton("Update games") { _, _ -> commitPreparedImport(token, true) }
+            .setPositiveButton("Update applications") { _, _ -> commitPreparedImport(token, true) }
             .show()
     }
 
     private fun commitPreparedImport(token: Long, allowUpdates: Boolean) {
-        setLibraryBusy(if (allowUpdates) "Updating game files…" else "Importing games…")
+        setLibraryBusy(if (allowUpdates) "Updating application files…" else "Importing applications…")
         lifecycleScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
@@ -927,7 +927,7 @@ class MainActivity : HostKeyActivity() {
                 ceTab = entries.firstOrNull()?.isWindowsCe ?: false
                 gizmondoTab = entries.firstOrNull()?.isGizmondo ?: true
                 findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs).getTabAt(if (ceTab) 2 else if (gizmondoTab) 0 else 1)?.select()
-                Snackbar.make(recycler, if (confirmName) "Imported ${entries.size} separate games." else "Imported or updated ${entries.size} games. Saves and settings kept.", Snackbar.LENGTH_LONG).show()
+                Snackbar.make(recycler, if (confirmName) "Imported ${entries.size} applications." else "Imported or updated ${entries.size} applications. Saves and settings kept.", Snackbar.LENGTH_LONG).show()
                 return
             }
             val obj = JSONObject(raw)
@@ -941,7 +941,7 @@ class MainActivity : HostKeyActivity() {
                 AlertDialog.Builder(this).setTitle("Import demo card")
                     .setMessage("Keep the original launcher or create a separate directory and library entry for each game?")
                     .setCancelable(false)
-                    .setNegativeButton("Keep launcher") { _,_ -> editGameName(id,name,"Confirm game name") { enqueueImportOptions(listOf(obj)) } }
+                    .setNegativeButton("Keep launcher") { _,_ -> editGameName(id,name,"Confirm application name") { enqueueImportOptions(listOf(obj)) } }
                     .setPositiveButton("Separate games") { _,_ ->
                         setLibraryBusy("Separating demo card games…")
                         lifecycleScope.launch {
@@ -962,7 +962,7 @@ class MainActivity : HostKeyActivity() {
                             })
                         }
                     }.show()
-            } else if (confirmName && obj.optBoolean("is_gizmondo")) editGameName(id, name, "Confirm game name") {
+            } else if (confirmName && obj.optBoolean("is_gizmondo")) editGameName(id, name, "Confirm application name") {
                 enqueueImportOptions(listOf(obj))
             } else enqueueImportOptions(listOf(obj))
             Snackbar.make(

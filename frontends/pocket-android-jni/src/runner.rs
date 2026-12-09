@@ -637,7 +637,7 @@ fn run_process_inner(
 ) -> (String, u32) {
     let state = Arc::clone(&hook.state);
     let mut summary_lines = vec![
-        format!("Game: {}", entry.display_name),
+        format!("Application: {}", entry.display_name),
         format!("Backend: {}", entry.settings.cpu_backend.label()),
     ];
     let exe = if guest_path.is_some() {
@@ -2189,7 +2189,7 @@ mod child_card_tests {
                 .as_str()
                 .unwrap()
                 .starts_with("SD Card folder does not exist:"));
-            assert_eq!(body["diagnostic"]["title"], "Could not start the game");
+            assert_eq!(body["diagnostic"]["title"], "Could not start the application");
         });
     }
 }

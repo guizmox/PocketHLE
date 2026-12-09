@@ -107,7 +107,7 @@ const GAME_MENU_LABELS: [&str; 8] = [
     "Add/Replace Data",
     "Switch Launch Executable",
     "Remove",
-    "Game ID",
+    "Application ID",
 ];
 const EXECUTABLE_HEAP_HELP: &str = "Some games need this setting to start or run correctly. It can slow down other games. If a game runs slowly, try turning it off in that game’s settings.";
 
@@ -1255,7 +1255,7 @@ impl PocketLauncher {
                             self.screen_cache.clear();
                             self.icon_cache.clear();
                             self.reload_library();
-                            self.status = "Game data updated.".into();
+                            self.status = "Application data updated.".into();
                             if selected_game
                                 .as_deref()
                                 .is_some_and(|id| self.queue_executable_gpu_options(id))
@@ -2252,7 +2252,7 @@ impl PocketLauncher {
                         .color(Color32::from_gray(160)),
                 );
                 ui.add_space(8.0);
-                ui.label("Use Import to add a game to this platform.");
+                ui.label("Use Import to add an application to this platform.");
                 ui.add_space(20.0);
                 if crate::controller_ui::button(ui, "Import .CAB / .ZIP / .RAR / .VHD...").clicked()
                 {
@@ -2731,7 +2731,7 @@ impl PocketLauncher {
         if let Some((id, name)) = pending.platform_choices().first().cloned() {
             let mut choice = None;
             let mut cancel = false;
-            egui::Window::new("Choose game platform")
+            egui::Window::new("Choose application platform")
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .collapsible(false)
                 .resizable(false)
@@ -2871,22 +2871,22 @@ impl PocketLauncher {
         let count = pending.entries().len();
         let mut update = actions.iter().any(|action| action == "South");
         let mut cancel = false;
-        egui::Window::new("Update existing games?")
+        egui::Window::new("Update existing applications?")
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
                 crate::controller_ui::page_scope(ui, "import_update", |ui| {
-                    ui.label("These games are already installed:");
+                    ui.label("These applications are already installed:");
                     ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                         for name in &names {
                             ui.label(name);
                         }
                     });
-                    ui.label("Replace their game files and keep saves, names and settings?");
+                    ui.label("Replace their files and keep saves, names and settings?");
                     if count > names.len() {
                         ui.label(format!(
-                            "{} new game(s) will also be imported.",
+                            "Additional applications to import: {}.",
                             count - names.len()
                         ));
                     }
@@ -2896,7 +2896,7 @@ impl PocketLauncher {
                     ));
                     ui.horizontal(|ui| {
                         cancel = crate::controller_ui::button(ui, "Cancel import").clicked();
-                        update |= crate::controller_ui::button(ui, "Update games").clicked();
+                        update |= crate::controller_ui::button(ui, "Update applications").clicked();
                     });
                 });
             });
@@ -3001,7 +3001,7 @@ impl PocketLauncher {
                         dismiss = true;
                     }
                     if advice.show_display_advice
-                        && crate::controller_ui::button(ui, "Open game settings").clicked()
+                        && crate::controller_ui::button(ui, "Open application settings").clicked()
                     {
                         open_settings = true;
                     }
@@ -3089,14 +3089,14 @@ impl PocketLauncher {
         let mut save = false;
         let mut cancel = false;
         let mut open = true;
-        egui::Window::new("Game name")
+        egui::Window::new("Application name")
             .id(egui::Id::new("rename_game"))
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label("Game name");
+                ui.label("Application name");
                 let edit = crate::controller_ui::text_edit(ui, &mut name, "");
                 if first_frame {
                     edit.request_focus();
@@ -3120,7 +3120,7 @@ impl PocketLauncher {
         if save {
             match self.library.rename_game(&id, &name) {
                 Ok(()) => {
-                    self.status = format!("Renamed game to {}", name.trim());
+                    self.status = format!("Renamed application to {}", name.trim());
                     return;
                 }
                 Err(error) => {
@@ -3167,7 +3167,7 @@ impl PocketLauncher {
                     {
                         self.spawn_run(game);
                     }
-                    if crate::controller_ui::button(ui, "Game settings").clicked() {
+                    if crate::controller_ui::button(ui, "Application settings").clicked() {
                         self.game_settings_draft = Some((game.id.clone(), game.settings.clone()));
                         self.screen = Screen::GameSettings;
                     }
@@ -4025,7 +4025,7 @@ impl PocketLauncher {
                             self.spawn_run(&game);
                         }
                     }
-                    Err(error) => self.status = format!("Could not save game settings: {error}"),
+                    Err(error) => self.status = format!("Could not save application settings: {error}"),
                 }
                 return;
             }
@@ -4035,9 +4035,9 @@ impl PocketLauncher {
             self.stylus_editor = None;
             self.release_all_keys();
             if let Err(e) = self.library.update_settings(&id, draft) {
-                self.status = format!("Could not save game settings: {e}");
+                self.status = format!("Could not save application settings: {e}");
             } else {
-                self.status = "Game settings saved.".to_string();
+                self.status = "Application settings saved.".to_string();
             }
             self.screen = if self.running_game.is_some() {
                 Screen::Run
@@ -6563,7 +6563,7 @@ impl PocketLauncher {
             directory,
             String::new(),
         );
-        self.status = "Choose a game to import…".into();
+        self.status = "Choose an application or installer to import…".into();
     }
 
     fn import_selected_file(&mut self, path: std::path::PathBuf) {
@@ -7348,7 +7348,7 @@ impl eframe::App for PocketLauncher {
             egui::CentralPanel::default().show(ctx, |_| {});
             let mut open = true;
             let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-            egui::Window::new("Game ID")
+            egui::Window::new("Application ID")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)

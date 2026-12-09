@@ -38,7 +38,7 @@ pub struct Diagnostic {
 
 pub fn startup_failure(reason: String, log: Vec<String>) -> Diagnostic {
     Diagnostic {
-        title: "Could not start the game",
+        title: "Could not start the application",
         details: [reason.as_str(), &log.join("\n")].join("\n\n"),
         reason,
     }
@@ -79,13 +79,13 @@ pub fn classify(
     let code = format!("Exit code 0x{exit_code:08X}.");
     let (title, reason) = if !started {
         (
-            "Could not start the game",
+            "Could not start the application",
             summary.lines().last().unwrap_or(&code).to_owned(),
         )
     } else if let Some(error) = runtime_error {
         ("Emulation stopped", error.to_owned())
     } else if startup_exit && exit_code != 0 {
-        ("The game exited during startup", code.clone())
+        ("The application exited during startup", code.clone())
     } else {
         let reason = startup_exit
             .then(|| {
@@ -94,7 +94,7 @@ pub fn classify(
                     .find_map(|line| line.strip_prefix("[INFO pockethle_guest_stderr] "))
             })
             .flatten()?;
-        ("The game exited during startup", reason.to_owned())
+        ("The application exited during startup", reason.to_owned())
     };
     Some(Diagnostic {
         title,

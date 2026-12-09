@@ -50,7 +50,7 @@ impl DataPrompt {
             DataPrompt::Destination { .. } => "Choose data destination",
             DataPrompt::Folder(..) => "Choose destination folder",
             DataPrompt::Zip(..) => "Add/Replace Data — ZIP archive",
-            DataPrompt::Executable(_) => "Choose game executable",
+            DataPrompt::Executable(_) => "Choose application executable",
             DataPrompt::Overwrite(_) => "Replace existing data?",
             DataPrompt::Notice { title, .. } => title,
         };

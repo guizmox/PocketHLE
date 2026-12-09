@@ -88,7 +88,7 @@ class GameAdapter(
             popup.menu.add(0, 6, 4, "Add/Replace Data")
             if (!entry.isGizmondo) popup.menu.add(0, 7, 5, "Switch Launch Executable")
             popup.menu.add(0, 1, 6, R.string.action_remove)
-            popup.menu.add(0, 5, 7, "Game ID")
+            popup.menu.add(0, 5, 7, "Application ID")
             popup.setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     2 -> onRun(entry)
@@ -101,9 +101,9 @@ class GameAdapter(
                     5 -> {
                         val context = itemView.context
                         val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Game ID", entry.id))
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Application ID", entry.id))
                         androidx.appcompat.app.AlertDialog.Builder(context)
-                            .setTitle("Game ID")
+                            .setTitle("Application ID")
                             .setMessage("${entry.id}\n\nCopied to clipboard.")
                             .setPositiveButton(android.R.string.ok, null).show()
                     }

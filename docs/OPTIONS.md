@@ -234,7 +234,7 @@ These are actions or live controls, rather than additional per-game settings.
 | **Information** | Both; detected game/API/hardware information and the selected launch executable. |
 | **Switch Launch Executable** | Desktop and Android, for PocketPC and Windows CE. Lists installed executables, saves the selection and runs the shared launch-advice workflow where necessary. |
 | **Add/Replace Data** | Desktop and Android. Choose a destination and browse its subfolders. Gizmondo adds **SD Card** and Windows CE adds **Device Root**. ZIP extraction preserves folders. |
-| **Rename**, **Remove**, **Game ID** | Both platforms; library management. Removing a title is distinct from stopping its emulation. |
+| **Rename**, **Remove**, **Application ID** | Both platforms; library management. Removing a title is distinct from stopping its emulation. |
 | **Upscale ×2** | Desktop presentation/window-size action for both device profiles and all graphics paths. Makes room for the enlarged image; separate from GLES render scaling and absent from Android's UI. |
 | **Filter**, **Rotation**, **Fullscreen** | Presentation actions. Desktop F9 cycles filters, F7 rotates and F12 toggles fullscreen. Android exposes its display controls and filter setting. |
 | **Screenshot**, **Record video** | Desktop F10 and F11. Separate from snapshots and game FPS. |

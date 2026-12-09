@@ -362,7 +362,7 @@ impl Runner {
         } else {
             game.launch_path(library_root)
         };
-        let mut summary_lines = vec![format!("Game: {}", game.display_name)];
+        let mut summary_lines = vec![format!("Application: {}", game.display_name)];
 
         let metadata = pocket_core::pe::load_file(&exe).ok();
         let machine = metadata

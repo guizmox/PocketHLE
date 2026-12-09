@@ -15,7 +15,7 @@ impl Prompt {
         crate::controller_ui::claim_modal_input(ctx);
         egui::CentralPanel::default().show(ctx, |_| {});
         let mut open = true;
-        egui::Window::new("Remove game?")
+        egui::Window::new("Remove application?")
             .id(egui::Id::new("remove_game_confirmation"))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
@@ -26,7 +26,7 @@ impl Prompt {
             .show(ctx, |ui| {
                 ui.label(format!("Remove {} from the library?", self.name));
                 ui.label(
-                    "This permanently deletes its installed files, saves and per-game settings.",
+                    "This permanently deletes its installed files, saves and settings.",
                 );
                 ui.horizontal_wrapped(|ui| {
                     cancel |= crate::controller_ui::button(

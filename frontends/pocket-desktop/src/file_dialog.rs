@@ -17,7 +17,7 @@ pub enum Purpose {
 impl Purpose {
     fn title(self) -> &'static str {
         match self {
-            Self::Import => "Import a game",
+            Self::Import => "Import an application or installer",
             Self::AddData => "Add/Replace Data — select a file",
             Self::RestoreBackup => "Open PocketHLE-Reborn backup",
             Self::SaveBackup => "Save PocketHLE-Reborn backup",

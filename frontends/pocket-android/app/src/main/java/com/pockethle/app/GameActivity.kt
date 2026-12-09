@@ -569,7 +569,7 @@ class GameActivity : AppCompatActivity() {
             loadingOverlay.visibility = View.GONE
             val diagnostic = startup?.optJSONObject("diagnostic")
             showSessionDiagnostic(
-                diagnostic?.optString("title") ?: "Could not start the game",
+                diagnostic?.optString("title") ?: "Could not start the application",
                 diagnostic?.optString("reason") ?: "The native session could not be created.",
                 diagnostic?.optString("details").orEmpty()
             )

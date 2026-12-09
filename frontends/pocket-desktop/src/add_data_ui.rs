@@ -64,7 +64,7 @@ impl PocketLauncher {
             return;
         }
         self.library_busy = true;
-        self.status = "Adding game data…".into();
+        self.status = "Adding application data…".into();
         let root = self.library.root().to_path_buf();
         let profile = self.library.profile();
         let tx = self.events_tx.clone();
