@@ -10,6 +10,25 @@ internal data class PocketPcGeometry(
     val stick: ControlRect,
 ) {
     companion object {
+        fun hostActions(width: Int, height: Int, density: Float, count: Int): PocketPcGeometry {
+            require(count > 0)
+            val w = width.coerceAtLeast(1)
+            val h = height.coerceAtLeast(1)
+            val gap = minOf((6 * density).toInt().coerceAtLeast(1), w / (2 * count), h / 8)
+            val buttonWidth = minOf((64 * density).toInt().coerceAtLeast(1),
+                ((w - gap * (count - 1)) / count).coerceAtLeast(0))
+            val buttonHeight = minOf((40 * density).toInt().coerceAtLeast(1), h / 4)
+            val x = (w - count * buttonWidth - (count - 1) * gap) / 2
+            val y = h - gap - buttonHeight
+            val buttons = List(count) { index ->
+                ControlRect(x + index * (buttonWidth + gap), y, buttonWidth, buttonHeight)
+            }
+            val hidden = ControlRect(0, 0, 0, 0)
+            return PocketPcGeometry(
+                ControlRect(0, 0, w, (y - gap).coerceAtLeast(1)), emptyList(), buttons, hidden, hidden,
+            )
+        }
+
         // Action order: A, P2, Action, P1, P4, C, P3, B.
         // Auxiliary order: Tab, Esc, Turbo, Exit, Fullscreen, Rotate.
         fun calculate(width: Int, height: Int, density: Float, bigDirectionalControls: Boolean = false, controller: Boolean = false): PocketPcGeometry {

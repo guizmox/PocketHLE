@@ -38,7 +38,20 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
             if (field == value) return
             clearPressedControls(); field=value; updateButtonShapes(); requestLayout()
         }
-    private val auxiliary=listOf(R.id.btn_soft1,R.id.btn_soft2,R.id.btn_turbo,R.id.btn_stop_emulation,R.id.btn_fullscreen,R.id.btn_rotate_game)
+    private val guestAuxiliary = listOf(R.id.btn_soft1, R.id.btn_soft2, R.id.btn_turbo)
+    private val hostActions = listOf(R.id.btn_stop_emulation, R.id.btn_fullscreen, R.id.btn_rotate_game)
+    private val auxiliary = guestAuxiliary + hostActions
+    internal var hostActionsOnly = false
+        set(value) {
+            if (field == value) return
+            clearPressedControls()
+            field = value
+            val visibility = if (value) View.GONE else View.VISIBLE
+            (originalActions + guestAuxiliary).forEach { keys.getValue(it).visibility = visibility }
+            dpad.visibility = visibility
+            aimTouchTarget.visibility = visibility
+            requestLayout()
+        }
     internal var geometry=PocketPcGeometry.calculate(1,1,dp)
     init {
         dpad.translucentStyle = true
@@ -66,7 +79,7 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
         originalActions.zip(pocketPcActionLabels(false)).forEach { (id,label)->button(id,label) }
         auxiliary.zip(listOf("Tab","Esc","Turbo","Exit","Full","↻")).forEachIndexed { index,(id,label)->button(id,label,index>=3) }
         auxiliary.forEach { id ->
-            val hostAction = id == R.id.btn_stop_emulation || id == R.id.btn_fullscreen || id == R.id.btn_rotate_game
+            val hostAction = id in hostActions
             keys.getValue(id).apply {
                 background = style.toolbarBackground(hostAction)
                 setTextColor(style.toolbarTextColors(hostAction))
@@ -94,7 +107,7 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
         }
     private fun updateButtonShapes() {
         (actions + auxiliary).forEach { id -> keys.getValue(id).apply {
-            val host = id in auxiliary.drop(3)
+            val host = id in hostActions
             background=if (isToolbar(id)) style.toolbarBackground(host)
                 else style.backgroundShape(oval=controllerLayout && isDiamond(id), translucent=true)
             if (isToolbar(id)) setTextColor(style.toolbarTextColors(host))
@@ -134,6 +147,17 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
     override fun onMeasure(widthMeasureSpec: Int,heightMeasureSpec: Int) {
         val w=MeasureSpec.getSize(widthMeasureSpec);val h=MeasureSpec.getSize(heightMeasureSpec)
         setMeasuredDimension(w,h)
+        fun measure(view: View, rect: ControlRect) {
+            view.measure(MeasureSpec.makeMeasureSpec(rect.w, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(rect.h, MeasureSpec.EXACTLY))
+        }
+        if (hostActionsOnly) {
+            geometry = PocketPcGeometry.hostActions(w, h, dp, hostActions.size)
+            hostActions.forEachIndexed { index, id ->
+                measure(keys.getValue(id), geometry.auxiliary[index])
+            }
+            return
+        }
         geometry=PocketPcGeometry.calculate(w,h,dp,bigDirectionalControls,controllerLayout)
         if (smartphoneLayout) {
             // Swap existing slots only; keep the screen, D-pad and stick unchanged.
@@ -146,7 +170,6 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
                 auxiliary=listOf(a[3],a[4],a[0])+tools.drop(3),
             )
         }
-        fun measure(view: View,rect: ControlRect) { view.measure(MeasureSpec.makeMeasureSpec(rect.w,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(rect.h,MeasureSpec.EXACTLY)) }
         (actions + auxiliary).forEach { id ->
             if (smartphoneLayout || controllerLayout || id in auxiliary) {
                 val button = keys.getValue(id)
@@ -163,6 +186,10 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
     }
     override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int) {
         fun place(view: View,rect: ControlRect) { view.layout(rect.x,rect.y,rect.x+rect.w,rect.y+rect.h) }
+        if (hostActionsOnly) {
+            hostActions.forEachIndexed { index, id -> place(keys.getValue(id), geometry.auxiliary[index]) }
+            return
+        }
         actions.forEachIndexed { i,id->place(keys.getValue(id),geometry.actions[i]) }
         auxiliary.forEachIndexed { i,id->place(keys.getValue(id),geometry.auxiliary[i]) }
         place(dpad,geometry.dpad);place(aimTouchTarget,geometry.stick)

@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PocketPcGeometryTest {
+    @Test fun hostActionsReserveOnlyTheirOwnRowInBothOrientations() {
+        for ((w, h) in listOf(360 to 800, 800 to 360, 132 to 250, 250 to 132)) {
+            val layout = PocketPcGeometry.hostActions(w, h, 1f, 3)
+            assertEquals(w, layout.screen.w)
+            assertTrue(layout.actions.isEmpty())
+            assertEquals(0, layout.dpad.w)
+            assertEquals(0, layout.stick.w)
+            assertEquals(3, layout.auxiliary.size)
+            layout.auxiliary.forEach { button ->
+                assertTrue(button.x >= 0 && button.x + button.w <= w)
+                assertTrue(button.y >= layout.screen.h && button.y + button.h <= h)
+                assertTrue(button.w > 0 && button.h > 0)
+            }
+            layout.auxiliary.zipWithNext().forEach { (left, right) ->
+                assertTrue(left.x + left.w < right.x)
+            }
+        }
+    }
+
     @org.junit.Test
     fun portraitToolbarIsIdenticalForClassicAndController() {
         for (density in listOf(1f, 2f, 2.625f, 3f)) {

@@ -367,7 +367,10 @@ S/L stay at the physical window corners.
 
 Imported Windows CE images use the available display area without the onscreen
 game controls. Desktop uses the host keyboard and pointer. Android uses a
-physical keyboard, mouse or direct touch on the guest display.
+physical keyboard, mouse or direct touch on the guest display. Desktop keeps
+Exit and Rotate in the layout, with fullscreen and snapshots in the PocketHLE
+toolbar. Android keeps Exit, Full and Rotate in the layout and the snapshot
+controls in the physical corners.
 
 ## Image geometry and input
 

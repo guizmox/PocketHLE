@@ -418,7 +418,10 @@ class GameActivity : AppCompatActivity() {
             GameSettings.fromJson(JSONObject(NativeBridge.readGameSettings(gameRoot, gameId)))
         }.getOrDefault(GameSettings.default())
         windowsCeImage = intent.getBooleanExtra(EXTRA_WINDOWS_CE, false) || launchSettings.windowsCe != null
-        if (!windowsCeImage) (gameControls as? PocketPcControls)?.configure(config, launchSettings)
+        (gameControls as? PocketPcControls)?.apply {
+            hostActionsOnly = windowsCeImage
+            if (!hostActionsOnly) configure(config, launchSettings)
+        }
         (gameControls as? GizmondoControls)?.apply {
             bigDirectionalControls = config.gizmondoControlsSize == "big"
             maximizeScreen = config.gizmondoMaximizeScreen
@@ -1006,8 +1009,8 @@ class GameActivity : AppCompatActivity() {
     private fun updatePocketPcLayout() {
         if (gizmondoGame) return
         findViewById<View>(R.id.toolbar).visibility=View.GONE
-        gameControls.visibility = if (windowsCeImage ||
-            (liveGrid == null && pocketPcFullscreen && pocketPcFullscreenMode == "without_controls")
+        gameControls.visibility = if (
+            liveGrid == null && pocketPcFullscreen && pocketPcFullscreenMode == "without_controls"
         ) View.GONE else View.VISIBLE
         // Both PPC layouts are immersive game screens. The fullscreen preference
         // only changes the controls policy; it must not reserve a status bar.

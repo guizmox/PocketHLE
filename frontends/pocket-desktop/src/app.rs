@@ -4371,6 +4371,9 @@ impl PocketLauncher {
     }
 
     fn ui_fullscreen_game(&mut self, ui: &mut egui::Ui) {
+        if self.running_windows_ce {
+            ui.horizontal(|ui| self.ui_pocketpc_host_actions(ui));
+        }
         let Some(frame) = self.last_frame_snapshot.as_ref() else {
             self.paint_game_loading(ui, ui.available_rect_before_wrap());
             return;
@@ -4407,7 +4410,30 @@ impl PocketLauncher {
         if self.live_grid {
             self.ui_live_grid(ui, rect, available.bottom());
         }
-        self.handle_pointer(ui.ctx(), &rect, guest_size);
+        if self.running_windows_ce {
+            self.handle_pointer_clipped(ui.ctx(), &rect, guest_size, available);
+        } else {
+            self.handle_pointer(ui.ctx(), &rect, guest_size);
+        }
+    }
+
+    fn ui_pocketpc_host_actions(&mut self, ui: &mut egui::Ui) {
+        let button = |label| {
+            egui::Button::new(label)
+                .fill(Color32::from_rgb(169, 89, 45))
+                .stroke(egui::Stroke::new(1.0, Color32::from_rgb(207, 139, 88)))
+                .rounding(8.0)
+        };
+        if ui.add_sized(Vec2::new(48.0, 24.0), button("EXIT")).clicked() {
+            self.return_to_library(ui.ctx());
+        }
+        if ui
+            .add_sized(Vec2::new(28.0, 24.0), button("↻"))
+            .on_hover_text("Rotate the screen clockwise")
+            .clicked()
+        {
+            self.cycle_rotation(ui.ctx());
+        }
     }
 
     fn ui_run(&mut self, ui: &mut egui::Ui) {
@@ -4472,22 +4498,7 @@ impl PocketLauncher {
                     self.vbutton_size(ui, label, guest, Vec2::new(52.0, 24.0));
                 }
                 ui.add_space(10.0);
-                let host = |label: &str| {
-                    egui::Button::new(label)
-                        .fill(Color32::from_rgb(169, 89, 45))
-                        .stroke(egui::Stroke::new(1.0, Color32::from_rgb(207, 139, 88)))
-                        .rounding(8.0)
-                };
-                if ui.add_sized(Vec2::new(48.0, 24.0), host("EXIT")).clicked() {
-                    self.return_to_library(ui.ctx());
-                }
-                if ui
-                    .add_sized(Vec2::new(28.0, 24.0), host("↻"))
-                    .on_hover_text("Rotate the game screen clockwise")
-                    .clicked()
-                {
-                    self.cycle_rotation(ui.ctx());
-                }
+                self.ui_pocketpc_host_actions(ui);
             });
         });
         let dpad_rect =
