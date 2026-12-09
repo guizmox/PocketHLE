@@ -323,7 +323,13 @@ fn tree_and_header_ansi_payloads_orders_and_failed_inputs_do_not_mutate_storage(
         0x1100,
         &[TREE_ROOT, TREE_LAST, 0x40, 0, 0, 0, 0, 0, 0, 0, u32::MAX, 0],
     );
-    let branch = value(&mut cpu, &mut k, &mut d, "SendMessageW", &[tree, 0x1132, 0, 0x1100]);
+    let branch = value(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "SendMessageW",
+        &[tree, 0x1132, 0, 0x1100],
+    );
     assert_ne!(branch, 0);
     let item = &k.controls.get(tree).unwrap().tree.items[&branch];
     assert!(item.may_have_children());

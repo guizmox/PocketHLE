@@ -979,9 +979,7 @@ pub(super) fn dispatch(
             if *action == 3 {
                 *action = if n.state & 0x20 != 0 { 1 } else { 2 };
             }
-            if !matches!(*action, 1 | 2)
-                || *action == 2 && !n.may_have_children()
-            {
+            if !matches!(*action, 1 | 2) || *action == 2 && !n.may_have_children() {
                 return Ok(done(0));
             }
             if (*action == 2) == (n.state & 0x20 != 0) {

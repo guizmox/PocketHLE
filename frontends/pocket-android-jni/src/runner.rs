@@ -772,7 +772,8 @@ fn run_process_inner(
         if !is_gizmondo && !entry.is_windows_ce() {
             process.state.virtual_tilt_axes = entry.settings.effective_tilt_axes(&launcher_config);
         }
-        process.state.touch_steering.enabled = !is_gizmondo && !entry.is_windows_ce()
+        process.state.touch_steering.enabled = !is_gizmondo
+            && !entry.is_windows_ce()
             && (entry.settings.controls_mode() == pocket_library::stylus_grid::ControlsMode::Zones);
     }
     if !is_gizmondo && !entry.is_windows_ce() {
@@ -2192,7 +2193,10 @@ mod child_card_tests {
                 .as_str()
                 .unwrap()
                 .starts_with("SD Card folder does not exist:"));
-            assert_eq!(body["diagnostic"]["title"], "Could not start the application");
+            assert_eq!(
+                body["diagnostic"]["title"],
+                "Could not start the application"
+            );
         });
     }
 }

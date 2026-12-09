@@ -370,9 +370,7 @@ impl ChildWindow {
                 let item = self.tree.items.get(&selected);
                 if vk == 0x25 && item.is_some_and(|i| i.state & 0x20 != 0)
                     || vk == 0x27
-                        && item.is_some_and(|i| {
-                            i.state & 0x20 == 0 && i.may_have_children()
-                        })
+                        && item.is_some_and(|i| i.state & 0x20 == 0 && i.may_have_children())
                 {
                     (-454, selected as i32)
                 } else {

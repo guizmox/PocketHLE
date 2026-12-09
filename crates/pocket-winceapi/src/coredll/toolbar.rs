@@ -858,7 +858,7 @@ pub(crate) fn add_bitmap(
 mod tests {
     use crate::bluetooth::tests::{call, setup};
     use pocket_cpu::Cpu;
-    use pocket_kernel::{DispatchOutcome, controls::ControlClass};
+    use pocket_kernel::{controls::ControlClass, DispatchOutcome};
     use pocket_pe::{ResourceEntry, ResourceKey};
     fn value(out: DispatchOutcome) -> u32 {
         let DispatchOutcome::ReturnedR0(v) = out else {
@@ -1072,8 +1072,8 @@ mod tests {
         cpu.write_mem(0x3000, &dib).unwrap();
     }
     #[test]
-    fn command_bitmap_returns_real_indices_rejects_missing_resources_and_releases_only_owned_strips()
-     {
+    fn command_bitmap_returns_real_indices_rejects_missing_resources_and_releases_only_owned_strips(
+    ) {
         let (mut cpu, mut k, mut d) = setup();
         resource(&mut cpu, &mut k);
         let hwnd = k.controls.create(

@@ -5227,7 +5227,8 @@ mod tests {
         let saved = serde_json::to_value(config).unwrap();
         assert!(saved.get("anisotropic_filtering").is_none());
         assert!(saved.get("upscale_filter").is_none());
-        let old_game = serde_json::from_value::<super::GameSettings>(serde_json::json!({})).unwrap();
+        let old_game =
+            serde_json::from_value::<super::GameSettings>(serde_json::json!({})).unwrap();
         assert_eq!(old_game.upscale_filter, "none");
     }
 

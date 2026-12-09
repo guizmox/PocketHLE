@@ -225,8 +225,9 @@ impl KernelState {
             _ => None,
         };
         if let Some((x, y)) = point {
-            let accepts_point =
-                |h| self.shell_bar_control_layer(h).is_none() || self.controls.hit_test(x, y) == Some(h);
+            let accepts_point = |h| {
+                self.shell_bar_control_layer(h).is_none() || self.controls.hit_test(x, y) == Some(h)
+            };
             if let Some(h) = self
                 .gdi
                 .shell_menus

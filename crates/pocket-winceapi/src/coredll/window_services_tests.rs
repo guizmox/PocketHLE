@@ -393,11 +393,10 @@ fn right_click_notification_result_controls_context_fallback_and_releases_callba
             }
         );
         assert_eq!(k.heap.free_bytes(), baseline);
-        assert!(
-            !k.dynamic_exports
-                .values()
-                .any(|e| e.keys().any(|k| k.starts_with("__PocketHLE_WinCE_Frame:")))
-        );
+        assert!(!k
+            .dynamic_exports
+            .values()
+            .any(|e| e.keys().any(|k| k.starts_with("__PocketHLE_WinCE_Frame:"))));
     }
 }
 
@@ -460,11 +459,10 @@ fn native_focus_callbacks_are_synchronous_nested_safe_and_heap_neutral() {
         );
         assert_eq!(k.controls.focus, 0);
         assert_eq!(k.heap.free_bytes(), baseline);
-        assert!(
-            !k.dynamic_exports
-                .values()
-                .any(|e| e.keys().any(|k| k.starts_with("__PocketHLE_WinCE_Frame:")))
-        );
+        assert!(!k
+            .dynamic_exports
+            .values()
+            .any(|e| e.keys().any(|k| k.starts_with("__PocketHLE_WinCE_Frame:"))));
     }
 }
 #[test]

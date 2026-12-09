@@ -670,13 +670,19 @@ mod tests {
             .unwrap();
         desktop.activate(2);
         assert_eq!(desktop.at(4, 3), Some((1, 2)));
-        assert_eq!(desktop.compose().unwrap().unwrap().rgba[(3 * 8 + 4) * 4], 200);
+        assert_eq!(
+            desktop.compose().unwrap().unwrap().rgba[(3 * 8 + 4) * 4],
+            200
+        );
 
         desktop
             .publish(1, frame(20, &[(2, (3, 2, 4, 3), LayerKind::Overlay)]))
             .unwrap();
         assert_eq!(desktop.at(4, 3), Some((1, 2)));
-        assert_eq!(desktop.compose().unwrap().unwrap().rgba[(3 * 8 + 4) * 4], 20);
+        assert_eq!(
+            desktop.compose().unwrap().unwrap().rgba[(3 * 8 + 4) * 4],
+            20
+        );
     }
 
     #[test]

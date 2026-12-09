@@ -21493,7 +21493,9 @@ fn extract_resource(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
     let allocation = do_alloc(ctx, size + 4)?;
     if let DispatchOutcome::ReturnedR0(pointer) = allocation {
         if pointer != 0 {
-            let write = ctx.cpu.write_mem(pointer, &size.to_le_bytes())
+            let write = ctx
+                .cpu
+                .write_mem(pointer, &size.to_le_bytes())
                 .and_then(|()| ctx.cpu.write_mem(pointer + 4, payload));
             if let Err(error) = write {
                 do_free(ctx, pointer);

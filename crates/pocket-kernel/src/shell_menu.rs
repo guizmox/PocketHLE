@@ -1,9 +1,8 @@
 //! Pocket PC shell command bars. Resource ownership and commands stay with the guest.
 pub const MAX_POPUP_PIXELS: u64 = 4 * 1024 * 1024;
 use crate::{
-    InputEvent, MenuItem,
-    gdi::{GdiState, STOCK_SYSTEM_FONT, Surface},
-    text,
+    gdi::{GdiState, Surface, STOCK_SYSTEM_FONT},
+    text, InputEvent, MenuItem,
 };
 use std::collections::HashMap;
 pub const TRACKING_HANDLE: u32 = 0xfffffff0;

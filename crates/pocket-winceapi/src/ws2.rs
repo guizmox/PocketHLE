@@ -35,7 +35,11 @@ pub fn register(dispatcher: &mut WinCeDispatcher) {
     dispatcher.register_handler("ws2.dll", "WSAGetLastError", get_last_error);
     dispatcher.register_handler("ws2.dll", "WSASetLastError", set_last_error);
     dispatcher.register_handler("ws2.dll", "gethostname", hostname);
-    dispatcher.register_handler("ws2.dll", "gethostbyname", crate::legacy_services::host_by_name);
+    dispatcher.register_handler(
+        "ws2.dll",
+        "gethostbyname",
+        crate::legacy_services::host_by_name,
+    );
     for name in ["WSALookupServiceBeginW", "WSALookupServiceBegin"] {
         dispatcher.register_handler("ws2.dll", name, lookup_begin);
     }
