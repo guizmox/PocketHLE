@@ -49,6 +49,7 @@ pub enum Value {
         revision: u32,
         position: usize,
     },
+    SensorVector([u64; 3]),
 }
 
 #[derive(Debug, PartialEq, Eq)]

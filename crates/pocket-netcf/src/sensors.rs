@@ -34,6 +34,13 @@ impl Sensors {
         }
     }
 
+    pub fn construct_vector(args: &[Value]) -> Option<Value> {
+        let [Value::Double(x), Value::Double(y), Value::Double(z)] = args else {
+            return None;
+        };
+        Some(Value::SensorVector([*x, *y, *z]))
+    }
+
     pub fn call(&self, kind: &str, method: &str, args: &[Value]) -> Option<Option<Value>> {
         match (kind, method, args) {
             ("IGSensor" | "IDisposable", "Dispose", [Value::Sensor]) => Some(None),
@@ -41,15 +48,51 @@ impl Sensors {
             ("IGSensor", "get_CurrentValue" | "GetGVector", [Value::Sensor]) => Some(Some(
                 Value::Acceleration(self.acceleration.map(f32::to_bits)),
             )),
-            ("GVector", "get_X" | "get_Y" | "get_Z", [Value::Acceleration(sample)]) => {
+            ("GVector", "get_X" | "get_Y" | "get_Z", [vector]) => {
                 let index = match method {
                     "get_X" => 0,
                     "get_Y" => 1,
                     _ => 2,
                 };
-                Some(Some(Value::Float(sample[index])))
+                let bits = match vector {
+                    Value::SensorVector(sample) => sample[index],
+                    Value::Acceleration(sample) => {
+                        f64::from(f32::from_bits(sample[index])).to_bits()
+                    }
+                    _ => return None,
+                };
+                Some(Some(Value::Double(bits)))
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gvector_constructor_and_getters_preserve_double_components() {
+        let sensors = Sensors::default();
+        let coordinates = [1.0_f64 + f64::EPSILON, -0.0, -9.8];
+        let vector =
+            Sensors::construct_vector(&coordinates.map(|n| Value::Double(n.to_bits()))).unwrap();
+        for (axis, coordinate) in ["get_X", "get_Y", "get_Z"].into_iter().zip(coordinates) {
+            assert_eq!(
+                sensors.call("GVector", axis, &[vector]),
+                Some(Some(Value::Double(coordinate.to_bits())))
+            );
+        }
+        let sample = sensors
+            .call("IGSensor", "GetGVector", &[Value::Sensor])
+            .flatten()
+            .unwrap();
+        assert_eq!(
+            sensors.call("GVector", "get_Y", &[sample]),
+            Some(Some(Value::Double(
+                f64::from(UPRIGHT_ACCELERATION[1]).to_bits()
+            )))
+        );
     }
 }

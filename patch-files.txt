@@ -6,4 +6,5 @@ crates/pocket-netcf/src/host.rs
 crates/pocket-netcf/src/il.rs
 crates/pocket-netcf/src/metadata.rs
 crates/pocket-netcf/src/runtime.rs
+crates/pocket-netcf/src/sensors.rs
 crates/pocket-netcf/src/vm.rs

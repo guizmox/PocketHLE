@@ -239,6 +239,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             (("OpenGLES", "Vector3f"), [Float(x), Float(y), Float(z)]) => {
                 Some(vm::Value::Vector3([*x, *y, *z]))
             }
+            (("Sensors", "GVector"), values) => sensors::Sensors::construct_vector(values),
             // Guest controls belong to the session's single EGL display.
             (("OpenGLES", "EGLNativeDisplayType"), [Reference(id)])
                 if self.forms.contains_control(*id) =>
