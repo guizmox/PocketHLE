@@ -48,7 +48,7 @@ j92580498-max, to make the two projects easy to distinguish.
 > **OpenGL ES 2.0** games.
 >
 > It imports Pocket PC CABs directly or extracts CABs and game files from
-> [supported Windows installers](README-DETAILED.md#using) (InstallShield 5–13,
+> [supported Windows installers](README-DETAILED.md#pocket-pc-installers) (InstallShield 5–13,
 > NSIS, Inno Setup 2.0.11, Wise DEFLATE, VISE ESIV, PocketSetup PS2/EC2,
 > and ZIP/RAR 3 self-extracting archives), without running the installer.
 > It also supports user-provided Gizmondo game and shell profiles. Compatibility,

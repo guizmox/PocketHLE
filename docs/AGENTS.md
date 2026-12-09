@@ -138,7 +138,7 @@ frontends/  pocket-cli      pocket-desktop (egui)   pocket-android-jni
 
 | Crate | Responsibility |
 | --- | --- |
-| `pocket-cab` | Extracts CAB, InstallShield and zip installers; decides which install directories to mount. |
+| `pocket-cab` | Extracts Windows CE CABs and interprets their installation metadata, including destination paths. |
 | `pocket-pe` | Parses and lays out PE32 images; collects imports, exports, resources, icons. Detects managed (.NET CF) images. |
 | `pocket-cpu` | `Cpu` trait over two backends: `stub` (trace-only) and `unicorn` (Unicorn Engine 2). |
 | `pocket-kernel` | The address space, `KernelState`, thunk/IAT machinery, the run loop, and host subsystems: VFS, registry, framebuffer, GDI, GAPI, audio, fonts, message boxes, native thunks. |
@@ -148,7 +148,7 @@ frontends/  pocket-cli      pocket-desktop (egui)   pocket-android-jni
 | `pocket-session` | Shared Desktop/Android snapshot commands, verified restore targets, compatibility policy, capture rendezvous, child-job lifecycle and cold device restore. UI/JNI and presentation remain in frontend adapters. |
 | `pocket-snapshot` | Bounded bincode/zlib streams and buffered I/O for native and managed payloads. No kernel, GPU, game catalogue or frontend dependency; state schemas belong to their owners. |
 | `pocket-netcf` | Executes supported Compact Framework IL and adapts managed APIs to shared host services. |
-| `pocket-library` | Game catalog: identifies titles, tracks install state and per-game metadata. |
+| `pocket-library` | Imports desktop installer containers and manages the game catalogue, installation state and per-game metadata. [Supported installers](../README-DETAILED.md#pocket-pc-installers) |
 
 Frontends: `pocket-cli` (headless, scriptable — the one to use for
 debugging), `pocket-desktop` (egui), `pocket-android-jni` plus the Kotlin

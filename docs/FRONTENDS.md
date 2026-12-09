@@ -57,6 +57,8 @@ The import and executable-selection workflow below applies to both Desktop and
 Android; Desktop additionally manages focus between its toolbar and dialogs.
 
 Import keeps the detected game name; use **Rename** in the game menu to change it.
+If a [Pocket PC installer](../README-DETAILED.md#pocket-pc-installers) contains
+several CABs, select the target CAB first.
 If several launchable executables are found, choose one before completing import.
 The **Pocket PC launch settings** dialog groups screen/rotation advice, relevant
 FPS advice and a GPU selector when the OpenGL ES profile is ambiguous:

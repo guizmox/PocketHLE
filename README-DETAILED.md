@@ -109,18 +109,28 @@ CAB or supported Windows installer, and choose the game in the desktop or Androi
 launcher. PocketHLE-Reborn extracts the Windows CE payload without running the Windows
 setup program.
 
+### Pocket PC installers
+
 The Pocket PC importer supports these installer and archive families:
 
-* standalone Windows CE CABs and supported embedded CABs in Windows executables;
-* ZIP and ZIP self-extracting archives, plus supported RAR 3 self-extracting archives;
+* standalone Windows CE CABs and supported embedded CABs in Windows executables.
+* ZIP and ZIP self-extracting archives, plus supported RAR 3 self-extracting archives.
 * InstallShield 5 and 6–13 cabinet sets, including supported InstallShield 5
-  CabWiz INF layouts without a prebuilt CE CAB;
-* NSIS installers, including supported solid and legacy bzip2 variants;
-* legacy Inno Setup 2.0.11 installers with internal zlib payloads;
-* supported Wise sequential DEFLATE, VISE ESIV and PocketSetup PS2/EC2 installers.
+  CabWiz INF layouts without a prebuilt CE CAB.
+* NSIS installers, including supported solid and legacy bzip2 variants.
+* Legacy Inno Setup 2.0.11 installers with internal zlib payloads.
+* Supported Wise sequential DEFLATE and VISE ESIV installers.
+* PocketSetup PS2 and EC2 installers with supported file catalogues.
 
 Support depends on the actual installer variant and its payload. Keep matching
 header and volume files together in the archive when the installer uses a set.
+
+When an installer contains several Pocket PC CABs, import it in the desktop or
+Android launcher and select the target architecture. For example, the PocketSetup
+installer for **Siberian Strike X** offers **STRONGARM** and **MIPS4000**. Choose
+**STRONGARM** for an ARM Pocket PC profile. Both CABs were verified through import.
+
+### Command-line runs
 
 For command-line runs:
 
