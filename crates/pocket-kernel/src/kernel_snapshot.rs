@@ -242,6 +242,7 @@ pub struct KernelSnapshot {
     0x0909, 1 => device_notification_queues: HashMap<u32, u32>;
     0x090a, 1 => next_device_notification: u32;
     0x090b, 1 => battery_alerts: power::GizmondoAlerts;
+    0x090c, 1 => ipv4: ipv4::Snapshot = Default::default();
 }
 }
 
@@ -571,6 +572,7 @@ impl KernelState {
             pocketpc_processor: self.pocketpc_processor,
             gapi_action_key: self.gapi_action_key,
             legacy_winsock: self.legacy_winsock.clone(),
+            ipv4: self.ipv4.snapshot(),
             notification_icons: self.notification_icons.clone(),
             winsock_last_errors: self.winsock_last_errors.clone(),
             gz_files: self.gz_files.clone(),
@@ -694,6 +696,7 @@ impl KernelSnapshot {
         domain: Option<&DeviceRestoreDomain>,
     ) -> Result<Option<file_mapping::MappingSnapshot>, String> {
         validate_ce_profile(self.ce_version, self.ce_services.api_set_signature_bits())?;
+        let ipv4 = self.ipv4.into_state()?;
         self.internet
             .validate_notifications(&self.internet_notifications)?;
         if self.input_contexts.len() > 4096
@@ -1409,6 +1412,7 @@ impl KernelSnapshot {
         state.pocketpc_processor = self.pocketpc_processor;
         state.gapi_action_key = self.gapi_action_key;
         state.legacy_winsock = self.legacy_winsock;
+        state.ipv4 = ipv4;
         state.notification_icons = self.notification_icons;
         state.winsock_last_errors = self.winsock_last_errors;
         state.gz_files = self.gz_files;

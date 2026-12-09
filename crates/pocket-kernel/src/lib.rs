@@ -93,6 +93,7 @@ pub mod image_memory;
 pub mod image_metadata;
 pub mod imaging;
 pub mod internet;
+pub mod ipv4;
 pub mod memory_division;
 mod mips_native_thunks;
 pub mod msgbox;
@@ -1707,6 +1708,7 @@ pub struct KernelState {
     pub thread_proc_permissions: HashMap<usize, u32>,
     /// Winsock errors belong to the calling thread and survive status reads.
     pub legacy_winsock: desktop_services::LegacyWinsock,
+    pub ipv4: ipv4::State,
     pub notification_icons: HashMap<(u32, u32), desktop_services::NotificationIcon>,
     pub winsock_last_errors: HashMap<usize, u32>,
     pub crt_new_handler: u32,
@@ -2270,6 +2272,7 @@ impl KernelState {
             .timed_send
             .retire(|thread, _| finished(thread), finished);
         self.wait_deadlines.retain(|key, _| !finished(key.0));
+        self.ipv4.retire_threads(finished);
 
         self.window_aux.retire_threads(&mut self.heap, finished);
         self.reclaim_finished_windows(finished)?;
@@ -2570,6 +2573,7 @@ impl KernelState {
             self.heap.free(p);
         }
         self.legacy_winsock.startups = 0;
+        self.ipv4.clear();
         self.notification_icons.clear();
         self.device_notification_queues.clear();
         self.tls_slots_used = 0;
@@ -5810,6 +5814,7 @@ impl Process {
                 thread_last_errors: HashMap::new(),
                 thread_proc_permissions: HashMap::new(),
                 legacy_winsock: Default::default(),
+                ipv4: Default::default(),
                 notification_icons: HashMap::new(),
                 winsock_last_errors: HashMap::new(),
                 crt_new_handler: 0,

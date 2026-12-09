@@ -1,10 +1,10 @@
 //! Guest WinCE sockets: process-local IDs and cooperative blocking over native
-//! nonblocking RFCOMM sockets. No guest pointers or padded ARM structs reach FFI.
+//! nonblocking RFCOMM and IPv4 datagram sockets.
 use super::*;
 use pocket_cpu::{regs::ArmReg, Prot};
 use pocket_kernel::bluetooth::{SocketAddress, WOULD_BLOCK};
 use std::time::{Duration, Instant};
-type Outcome = Result<DispatchOutcome, KernelError>;
+pub(super) type Outcome = Result<DispatchOutcome, KernelError>;
 
 pub(super) fn register(d: &mut WinCeDispatcher) {
     for (name, handler) in [
@@ -14,8 +14,9 @@ pub(super) fn register(d: &mut WinCeDispatcher) {
         ("connect", connect),
         ("accept", accept),
         ("send", send),
-        ("sendto", send),
+        ("sendto", send_to),
         ("recv", recv),
+        ("recvfrom", receive_from),
         ("closesocket", close),
         ("shutdown", shutdown),
         ("select", select),
@@ -37,20 +38,20 @@ fn key(ctx: &mut CallCtx<'_>) -> Result<(usize, u32, u32), KernelError> {
         ctx.cpu.read_reg(ArmReg::Sp)?,
     ))
 }
-fn done(ctx: &mut CallCtx<'_>, result: u32) -> Outcome {
+pub(super) fn done(ctx: &mut CallCtx<'_>, result: u32) -> Outcome {
     let k = key(ctx)?;
     ctx.kernel.vfs.bluetooth.socket_deadlines.remove(&k);
     crate::bluetooth::finish_wait(ctx)?;
     Ok(DispatchOutcome::ReturnedR0(result))
 }
-fn error(ctx: &mut CallCtx<'_>, code: u32) -> Outcome {
+pub(super) fn error(ctx: &mut CallCtx<'_>, code: u32) -> Outcome {
     done(ctx, SOCKET_ERROR)?;
     fail(ctx, code)
 }
 fn initialized(ctx: &mut CallCtx<'_>) -> bool {
     ctx.kernel.vfs.bluetooth.startups != 0
 }
-fn access(ctx: &mut CallCtx<'_>, ptr: u32, len: u32, prot: Prot) -> bool {
+pub(super) fn access(ctx: &mut CallCtx<'_>, ptr: u32, len: u32, prot: Prot) -> bool {
     len == 0
         || (ptr != 0
             && ptr.checked_add(len).is_some()
@@ -59,7 +60,7 @@ fn access(ctx: &mut CallCtx<'_>, ptr: u32, len: u32, prot: Prot) -> bool {
 fn valid(ctx: &mut CallCtx<'_>, handle: u32) -> bool {
     ctx.kernel.vfs.bluetooth.sockets.contains_key(&handle)
 }
-fn wait(ctx: &mut CallCtx<'_>, nonblocking: bool, timeout: u32) -> Outcome {
+pub(super) fn wait(ctx: &mut CallCtx<'_>, nonblocking: bool, timeout: u32) -> Outcome {
     if nonblocking {
         return error(ctx, WOULD_BLOCK);
     }
@@ -85,6 +86,9 @@ fn socket(ctx: &mut CallCtx<'_>) -> Outcome {
     let family = ctx.arg_u32(0)?;
     let kind = ctx.arg_u32(1)?;
     let protocol = ctx.arg_u32(2)?;
+    if family == 2 {
+        return datagrams::open(ctx, kind, protocol);
+    }
     if family != 32 {
         return error(ctx, 10047);
     }
@@ -146,6 +150,9 @@ fn bind(ctx: &mut CallCtx<'_>) -> Outcome {
         return error(ctx, 10093);
     }
     let h = ctx.arg_u32(0)?;
+    if pocket_kernel::ipv4::is_handle(h) {
+        return datagrams::bind_or_connect(ctx, h, false);
+    }
     let ptr = ctx.arg_u32(1)?;
     let len = ctx.arg_u32(2)?;
     if !valid(ctx, h) {
@@ -197,6 +204,9 @@ fn connect(ctx: &mut CallCtx<'_>) -> Outcome {
         return error(ctx, 10093);
     }
     let h = ctx.arg_u32(0)?;
+    if pocket_kernel::ipv4::is_handle(h) {
+        return datagrams::bind_or_connect(ctx, h, true);
+    }
     let ptr = ctx.arg_u32(1)?;
     let len = ctx.arg_u32(2)?;
     if !valid(ctx, h) {
@@ -322,16 +332,29 @@ fn accept(ctx: &mut CallCtx<'_>) -> Outcome {
     }
 }
 fn recv(ctx: &mut CallCtx<'_>) -> Outcome {
-    transfer(ctx, false)
+    transfer(ctx, false, false)
 }
 fn send(ctx: &mut CallCtx<'_>) -> Outcome {
-    transfer(ctx, true)
+    transfer(ctx, true, false)
 }
-fn transfer(ctx: &mut CallCtx<'_>, sending: bool) -> Outcome {
+fn send_to(ctx: &mut CallCtx<'_>) -> Outcome {
+    transfer(ctx, true, true)
+}
+fn receive_from(ctx: &mut CallCtx<'_>) -> Outcome {
+    transfer(ctx, false, true)
+}
+fn transfer(ctx: &mut CallCtx<'_>, sending: bool, addressed: bool) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
     }
     let h = ctx.arg_u32(0)?;
+    if pocket_kernel::ipv4::is_handle(h) {
+        return if sending {
+            datagrams::send(ctx, h, addressed)
+        } else {
+            datagrams::receive(ctx, h, addressed)
+        };
+    }
     let ptr = ctx.arg_u32(1)?;
     let len = ctx.arg_u32(2)?;
     let flags = ctx.arg_u32(3)? as i32;
@@ -386,7 +409,12 @@ fn close(ctx: &mut CallCtx<'_>) -> Outcome {
         return error(ctx, 10093);
     }
     let h = ctx.arg_u32(0)?;
-    if ctx.kernel.vfs.bluetooth.sockets.remove(&h).is_none() {
+    let removed = if pocket_kernel::ipv4::is_handle(h) {
+        ctx.kernel.ipv4.sockets.remove(&h).is_some()
+    } else {
+        ctx.kernel.vfs.bluetooth.sockets.remove(&h).is_some()
+    };
+    if !removed {
         error(ctx, 10038)
     } else {
         done(ctx, 0)
@@ -416,6 +444,9 @@ fn ioctl(ctx: &mut CallCtx<'_>) -> Outcome {
         return error(ctx, 10093);
     }
     let h = ctx.arg_u32(0)?;
+    if pocket_kernel::ipv4::is_handle(h) {
+        return datagrams::ioctl(ctx, h);
+    }
     let cmd = ctx.arg_u32(1)?;
     let ptr = ctx.arg_u32(2)?;
     if !valid(ctx, h) {
@@ -460,6 +491,9 @@ fn set_option(ctx: &mut CallCtx<'_>) -> Outcome {
         return error(ctx, 10093);
     }
     let h = ctx.arg_u32(0)?;
+    if pocket_kernel::ipv4::is_handle(h) {
+        return datagrams::option(ctx, h, true);
+    }
     let level = ctx.arg_u32(1)? as i32;
     let name = ctx.arg_u32(2)? as i32;
     let ptr = ctx.arg_u32(3)?;
@@ -507,6 +541,9 @@ fn get_option(ctx: &mut CallCtx<'_>) -> Outcome {
         return error(ctx, 10093);
     }
     let h = ctx.arg_u32(0)?;
+    if pocket_kernel::ipv4::is_handle(h) {
+        return datagrams::option(ctx, h, false);
+    }
     let level = ctx.arg_u32(1)? as i32;
     let name = ctx.arg_u32(2)? as i32;
     let ptr = ctx.arg_u32(3)?;
@@ -561,6 +598,9 @@ fn address(ctx: &mut CallCtx<'_>, peer: bool) -> Outcome {
         return error(ctx, 10093);
     }
     let h = ctx.arg_u32(0)?;
+    if pocket_kernel::ipv4::is_handle(h) {
+        return datagrams::address(ctx, h, peer);
+    }
     let ptr = ctx.arg_u32(1)?;
     let lenptr = ctx.arg_u32(2)?;
     if !valid(ctx, h) {

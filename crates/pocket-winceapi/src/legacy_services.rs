@@ -1,5 +1,4 @@
-//! CE notification-area bookkeeping and the Winsock 1 local host database.
-//! No host tray UI, Bluetooth dependency, external DNS or IPv4 socket transport.
+//! CE notification-area bookkeeping and Winsock guest host database.
 use crate::{CallCtx, WinCeDispatcher};
 use pocket_cpu::Prot;
 use pocket_kernel::{DispatchOutcome, KernelError};
@@ -87,14 +86,16 @@ pub(crate) fn release_hostent_buffers_if_idle(ctx: &mut CallCtx<'_>) {
 }
 
 fn host_database_started(ctx: &CallCtx<'_>) -> bool {
-    if ctx.thunk.dll.eq_ignore_ascii_case("winsock.dll") {
+    if ctx.thunk.dll.eq_ignore_ascii_case("winsock.dll")
+        || ctx.thunk.dll.eq_ignore_ascii_case("ws2.dll")
+    {
         ctx.kernel.vfs.bluetooth.startups != 0
     } else {
         ctx.kernel.legacy_winsock.startups != 0
     }
 }
 
-fn hostname(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+pub(crate) fn hostname(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if !host_database_started(ctx) {
         return error(ctx, 10093, u32::MAX);
     }
@@ -110,64 +111,113 @@ fn hostname(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     ctx.cpu.write_mem(p, name)?;
     Ok(DispatchOutcome::ReturnedR0(0))
 }
-fn host_by_name(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+pub(crate) fn host_by_name(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if !host_database_started(ctx) {
         return error(ctx, 10093, 0);
     }
+    use pocket_kernel::ipv4::MAX_HOST_ADDRESSES;
+    use std::net::Ipv4Addr;
+
+    const ADDRESS_LIST: usize = 20;
+    const ADDRESSES: usize = ADDRESS_LIST + (MAX_HOST_ADDRESSES + 1) * 4;
+    const NAME: usize = ADDRESSES + MAX_HOST_ADDRESSES * 4;
+    const HOSTENT_SIZE: u32 = (NAME + 256) as u32;
+
     let p = ctx.arg_u32(0)?;
     let mut name = Vec::new();
-    for offset in 0..256 {
-        let Some(a) = p.checked_add(offset) else {
-            return error(ctx, 10014, 0);
-        };
-        if !access(ctx, a, 1, Prot::READ) {
-            return error(ctx, 10014, 0);
-        }
-        let c = ctx.cpu.read_mem(a, 1)?[0];
-        if c == 0 {
-            break;
-        }
-        name.push(c);
-        if offset == 255 {
-            return error(ctx, 10014, 0);
+    if p == 0 {
+        name.extend_from_slice(b"PocketHLE");
+    } else {
+        for offset in 0..256 {
+            let Some(a) = p.checked_add(offset) else {
+                return error(ctx, 10014, 0);
+            };
+            if !access(ctx, a, 1, Prot::READ) {
+                return error(ctx, 10014, 0);
+            }
+            let c = ctx.cpu.read_mem(a, 1)?[0];
+            if c == 0 {
+                break;
+            }
+            if offset == 255 {
+                return error(ctx, 10014, 0);
+            }
+            name.push(c);
         }
     }
     let Ok(name) = std::str::from_utf8(&name) else {
         return error(ctx, 11001, 0);
     };
-    // The virtual device has loopback only. Never invent an external DNS answer
-    // or report the host computer's LAN address as the guest's network adapter.
-    if !name.eq_ignore_ascii_case("PocketHLE") && !name.eq_ignore_ascii_case("localhost") {
-        return error(ctx, 11001, 0);
-    }
     let thread = ctx.kernel.current_thread;
-    let base = if let Some(&p) = ctx.kernel.legacy_winsock.hostent_buffers.get(&thread) {
+    let addresses =
+        if name.eq_ignore_ascii_case("PocketHLE") || name.eq_ignore_ascii_case("localhost") {
+            vec![Ipv4Addr::LOCALHOST]
+        } else if ctx.thunk.dll.eq_ignore_ascii_case("ws2.dll") && !name.is_empty() {
+            if let Ok(address) = name.parse::<Ipv4Addr>() {
+                vec![address]
+            } else {
+                match ctx.kernel.ipv4.resolve(thread, name) {
+                    Ok(None) => return crate::bluetooth::retry(ctx),
+                    Ok(Some(addresses)) => {
+                        crate::bluetooth::finish_wait(ctx)?;
+                        addresses
+                    }
+                    Err(code) => {
+                        crate::bluetooth::finish_wait(ctx)?;
+                        crate::coredll::set_thread_error(ctx, code);
+                        return error(ctx, code, 0);
+                    }
+                }
+            }
+        } else {
+            return error(ctx, 11001, 0);
+        };
+    let previous = ctx
+        .kernel
+        .legacy_winsock
+        .hostent_buffers
+        .get(&thread)
+        .copied();
+    let base = if let Some(p) = previous.filter(|&p| {
+        ctx.kernel
+            .heap
+            .msize(p)
+            .is_some_and(|size| size >= HOSTENT_SIZE)
+    }) {
         p
     } else {
-        let DispatchOutcome::ReturnedR0(p) = crate::coredll::do_alloc(ctx, 288)? else {
+        let DispatchOutcome::ReturnedR0(p) = crate::coredll::do_alloc(ctx, HOSTENT_SIZE)? else {
             unreachable!()
         };
         if p == 0 {
             return error(ctx, 10055, 0);
         }
-        ctx.kernel.legacy_winsock.hostent_buffers.insert(thread, p);
+        if let Some(previous) = ctx.kernel.legacy_winsock.hostent_buffers.insert(thread, p) {
+            ctx.kernel.heap.free(previous);
+        }
         p
     };
-    if !access(ctx, base, 288, Prot::WRITE) {
+    if !access(ctx, base, HOSTENT_SIZE, Prot::WRITE) {
         return error(ctx, 10014, 0);
     }
-    let mut data = [0u8; 288];
-    data[0..4].copy_from_slice(&(base + 32).to_le_bytes());
+    let mut data = [0u8; HOSTENT_SIZE as usize];
+    data[0..4].copy_from_slice(&(base + NAME as u32).to_le_bytes());
     data[4..8].copy_from_slice(&(base + 16).to_le_bytes()); // empty alias list
     data[8..10].copy_from_slice(&2u16.to_le_bytes()); // AF_INET
     data[10..12].copy_from_slice(&4u16.to_le_bytes());
-    data[12..16].copy_from_slice(&(base + 20).to_le_bytes());
-    data[20..24].copy_from_slice(&(base + 28).to_le_bytes()); // address then NULL
-    data[28..32].copy_from_slice(&[127, 0, 0, 1]); // network byte order
-    data[32..32 + name.len()].copy_from_slice(name.as_bytes());
+    data[12..16].copy_from_slice(&(base + ADDRESS_LIST as u32).to_le_bytes());
+    for (index, address) in addresses.into_iter().enumerate() {
+        let offset = index * 4;
+        let target = ADDRESSES + offset;
+        data[ADDRESS_LIST + offset..ADDRESS_LIST + offset + 4]
+            .copy_from_slice(&(base + target as u32).to_le_bytes());
+        data[target..target + 4].copy_from_slice(&address.octets());
+    }
+    data[NAME..NAME + name.len()].copy_from_slice(name.as_bytes());
     ctx.cpu.write_mem(base, &data)?;
     Ok(DispatchOutcome::ReturnedR0(base))
 }
+
 fn shell_error(ctx: &mut CallCtx<'_>, code: u32) -> Result<DispatchOutcome, KernelError> {
     crate::coredll::set_thread_error(ctx, code);
     Ok(DispatchOutcome::ReturnedR0(0))

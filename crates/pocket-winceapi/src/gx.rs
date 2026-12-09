@@ -757,6 +757,7 @@ pub(crate) mod tests {
             thread_last_errors: Default::default(),
             thread_proc_permissions: Default::default(),
             legacy_winsock: Default::default(),
+            ipv4: Default::default(),
             notification_icons: Default::default(),
             winsock_last_errors: Default::default(),
             crt_new_handler: 0,

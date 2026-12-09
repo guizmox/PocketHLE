@@ -110,8 +110,10 @@ retain the unread bytes of open requests and reopen sessions with a cold
 cache.
 
 Bluetooth Classic/RFCOMM depends on the platform provider and its permissions.
-The default Winsock implementation covers local host information. Native AFD
-and NE2000 experiments require explicit opt-in and a compatible image.
+The Winsock 2 emulation resolves hostnames to IPv4 addresses through the host
+resolver and supports IPv4 UDP sockets, including the datagram traffic used
+by game server browsers. Native AFD and NE2000 experiments require explicit
+opt-in and a compatible image.
 [Network capabilities and test setup](../repro/ce-network/REPRODUCTION.md)
 
 Use the [Gizmondo guide](GIZMONDO.md) for SD-card launchers and the

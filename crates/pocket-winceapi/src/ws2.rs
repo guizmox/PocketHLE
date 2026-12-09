@@ -1,5 +1,6 @@
-//! CE Winsock startup, Bluetooth inquiry and RFCOMM socket operations.
+//! CE Winsock startup, IPv4 datagrams, Bluetooth inquiry and RFCOMM.
 use crate::{CallCtx, WinCeDispatcher};
+mod datagrams;
 mod sockets;
 use pocket_kernel::{DispatchOutcome, KernelError};
 
@@ -24,6 +25,9 @@ pub fn register(dispatcher: &mut WinCeDispatcher) {
         for name in ["htons", "ntohs"] {
             dispatcher.register_handler(dll, name, swap_short);
         }
+        for name in ["htonl", "ntohl"] {
+            dispatcher.register_handler(dll, name, swap_long);
+        }
         dispatcher.register_handler(dll, "inet_addr", inet_addr);
         dispatcher.register_handler(dll, "WSAStartup", startup);
         dispatcher.register_handler(dll, "WSACleanup", cleanup);
@@ -31,6 +35,7 @@ pub fn register(dispatcher: &mut WinCeDispatcher) {
     dispatcher.register_handler("ws2.dll", "WSAGetLastError", get_last_error);
     dispatcher.register_handler("ws2.dll", "WSASetLastError", set_last_error);
     dispatcher.register_handler("ws2.dll", "gethostname", hostname);
+    dispatcher.register_handler("ws2.dll", "gethostbyname", crate::legacy_services::host_by_name);
     for name in ["WSALookupServiceBeginW", "WSALookupServiceBegin"] {
         dispatcher.register_handler("ws2.dll", name, lookup_begin);
     }
@@ -78,6 +83,7 @@ fn cleanup(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
     ctx.kernel.vfs.bluetooth.startups -= 1;
     if ctx.kernel.vfs.bluetooth.startups == 0 {
+        ctx.kernel.ipv4.clear();
         ctx.kernel.vfs.bluetooth.lookups.clear();
         ctx.kernel.vfs.bluetooth.sockets.clear();
         ctx.kernel.vfs.bluetooth.socket_deadlines.clear();
@@ -106,7 +112,7 @@ fn hostname(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         .and_then(|b| b.hostname())
     {
         Ok(n) => n,
-        Err(e) => return fail(ctx, e),
+        Err(_) => return crate::legacy_services::hostname(ctx),
     };
     let mut bytes: Vec<u8> = name
         .chars()
@@ -756,6 +762,10 @@ fn swap_short(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(
         (ctx.arg_u32(0)? as u16).swap_bytes() as u32,
     ))
+}
+
+fn swap_long(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(ctx.arg_u32(0)?.swap_bytes()))
 }
 
 fn parse_ipv4(text: &str) -> Option<u32> {
