@@ -35,12 +35,20 @@ pub enum Value {
     Function(u32),
     MetadataToken(u32),
     ManagedType(u32),
-    Delegate { target: Option<usize>, method: u32 },
+    Delegate {
+        target: Option<usize>,
+        method: u32,
+    },
     ControlCollection(usize),
     ItemCollection(usize),
     Point(i32, i32),
     Size(i32, i32),
     Null,
+    ListEnumerator {
+        list: usize,
+        revision: u32,
+        position: usize,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -103,12 +111,18 @@ pub trait Environment<'image> {
     fn field_default(&self, _token: u32) -> Value {
         Value::Null
     }
+    fn array_element_default(&self, _token: u32) -> Value {
+        Value::Null
+    }
     fn static_initializer(&self, _token: u32) -> Option<u32> {
         None
     }
     fn static_field(&mut self, token: u32) -> Result<Value, Fault>;
     fn construct_value(&self, _token: u32, _args: &[Value]) -> Option<Value> {
         None
+    }
+    fn constrained_type(&self, _token: u32) -> bool {
+        false
     }
     fn call(
         &mut self,
@@ -126,6 +140,14 @@ pub(crate) enum Object {
         fields: BTreeMap<u32, Value>,
     },
     Array(Vec<Value>),
+    List {
+        items: Vec<Value>,
+        revision: u32,
+    },
+    ResourceReader {
+        stream: usize,
+        offset: usize,
+    },
 }
 
 pub struct Machine {
@@ -184,6 +206,18 @@ impl Machine {
         event: Value,
         budget: usize,
     ) -> Result<(), Fault> {
+        self.remaining = budget;
+        self.invoke_event(environment, sender, handler, event, 0)
+    }
+
+    pub(crate) fn invoke_event<'image>(
+        &mut self,
+        environment: &mut impl Environment<'image>,
+        sender: usize,
+        handler: Value,
+        event: Value,
+        depth: usize,
+    ) -> Result<(), Fault> {
         let Value::Delegate { target, method } = handler else {
             return Err(Fault::Reference);
         };
@@ -192,8 +226,7 @@ impl Machine {
             args.push(Value::Reference(target));
         }
         args.extend([Value::Reference(sender), event]);
-        self.remaining = budget;
-        self.invoke(environment, method, &args, 0)?;
+        self.invoke(environment, method, &args, depth)?;
         Ok(())
     }
 
@@ -203,11 +236,11 @@ impl Machine {
         };
         match self.objects.get(id)?.as_ref()? {
             Object::Instance { constructor, .. } => Some(*constructor),
-            Object::Array(_) => None,
+            _ => None,
         }
     }
 
-    pub fn paint<'image>(
+    pub fn control_callback<'image>(
         &mut self,
         environment: &mut impl Environment<'image>,
         form: usize,
@@ -243,7 +276,7 @@ impl Machine {
         };
         match self.objects.get(index)?.as_ref()? {
             Object::Array(elements) => Some(elements),
-            Object::Instance { .. } => None,
+            _ => None,
         }
     }
 
@@ -253,7 +286,135 @@ impl Machine {
         };
         match self.objects.get_mut(index)?.as_mut()? {
             Object::Array(elements) => Some(elements),
-            Object::Instance { .. } => None,
+            _ => None,
+        }
+    }
+
+    pub fn list(&mut self, name: &str, args: &[Value]) -> Option<Result<Option<Value>, Fault>> {
+        let [Value::Reference(id), values @ ..] = args else {
+            return None;
+        };
+        Some((|| {
+            let object = self
+                .objects
+                .get_mut(*id)
+                .and_then(Option::as_mut)
+                .ok_or(Fault::Reference)?;
+            if name == ".ctor" && values.is_empty() && matches!(object, Object::Instance { .. }) {
+                *object = Object::List {
+                    items: Vec::new(),
+                    revision: 0,
+                };
+                return Ok(None);
+            }
+            let Object::List { items, revision } = object else {
+                return Err(Fault::Reference);
+            };
+            match (name, values) {
+                ("Add", [value]) => {
+                    if items.len() >= 1_048_576 {
+                        return Err(Fault::ArrayLength);
+                    }
+                    items.try_reserve(1).map_err(|_| Fault::Budget)?;
+                    items.push(*value);
+                    *revision = revision.wrapping_add(1);
+                    Ok(None)
+                }
+                ("get_Count", []) => Ok(Some(Value::Int(items.len() as i32))),
+                ("get_Item", [Value::Int(index)]) => items
+                    .get(*index as usize)
+                    .copied()
+                    .map(Some)
+                    .ok_or(Fault::ManagedException),
+                ("GetEnumerator", []) => Ok(Some(Value::ListEnumerator {
+                    list: *id,
+                    revision: *revision,
+                    position: 0,
+                })),
+                _ => Err(Fault::InvalidSignature),
+            }
+        })())
+    }
+
+    pub fn list_enumerator(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Option<Result<Option<Value>, Fault>> {
+        let [value] = args else { return None };
+        let Value::ListEnumerator {
+            list,
+            revision,
+            position,
+        } = self.read_address(*value).unwrap_or(*value)
+        else {
+            return None;
+        };
+        let Some(Object::List {
+            items,
+            revision: current,
+        }) = self.objects.get(list)?.as_ref()
+        else {
+            return Some(Err(Fault::Reference));
+        };
+        if revision != *current {
+            return Some(Err(Fault::ManagedException));
+        }
+        match name {
+            "get_Current" => Some(
+                position
+                    .checked_sub(1)
+                    .and_then(|i| items.get(i))
+                    .copied()
+                    .map(Some)
+                    .ok_or(Fault::ManagedException),
+            ),
+            "MoveNext" => {
+                let more = position < items.len();
+                let next = if more { position + 1 } else { items.len() + 1 };
+                let result = self.write_address(
+                    *value,
+                    Value::ListEnumerator {
+                        list,
+                        revision,
+                        position: next,
+                    },
+                );
+                Some(result.map(|()| Some(Value::Int(i32::from(more)))))
+            }
+            "Dispose" => Some(Ok(None)),
+            _ => None,
+        }
+    }
+
+    pub fn open_resource_reader(
+        &mut self,
+        id: usize,
+        stream: usize,
+        offset: usize,
+    ) -> Result<(), Fault> {
+        let object = self
+            .objects
+            .get_mut(id)
+            .and_then(Option::as_mut)
+            .ok_or(Fault::Reference)?;
+        *object = Object::ResourceReader { stream, offset };
+        Ok(())
+    }
+
+    pub fn resource_reader(&mut self, id: usize) -> Option<(usize, &mut usize)> {
+        let Object::ResourceReader { stream, offset } = self.objects.get_mut(id)?.as_mut()? else {
+            return None;
+        };
+        Some((*stream, offset))
+    }
+
+    pub fn close_resource_reader(&mut self, id: usize) {
+        if self.resource_reader(id).is_some() {
+            self.objects[id] = Some(Object::Instance {
+                constructor: 0,
+                fields: BTreeMap::new(),
+            });
         }
     }
 
@@ -343,6 +504,7 @@ impl Machine {
                 | Value::ArrayAddress(id, _)
                 | Value::ControlCollection(id)
                 | Value::ItemCollection(id)
+                | Value::ListEnumerator { list: id, .. }
                 | Value::Delegate {
                     target: Some(id), ..
                 } => id,
@@ -360,7 +522,12 @@ impl Machine {
             trace(Value::Reference(id), &mut pending);
             match self.objects[id].as_ref() {
                 Some(Object::Instance { fields, .. }) => pending.extend(fields.values().copied()),
-                Some(Object::Array(values)) => pending.extend(values.iter().copied()),
+                Some(Object::Array(values) | Object::List { items: values, .. }) => {
+                    pending.extend(values.iter().copied());
+                }
+                Some(Object::ResourceReader { stream, .. }) => {
+                    pending.push(Value::ResourceStream(*stream))
+                }
                 None => {}
             }
         }
@@ -897,7 +1064,7 @@ impl Machine {
                     };
                     *elements.get_mut(index as usize).ok_or(Fault::ArrayLength)? = value;
                 }
-                Instruction::NewArray(_) => {
+                Instruction::NewArray(element_type) => {
                     let Some(Value::Int(length)) = stack.pop() else {
                         return Err(Fault::Stack);
                     };
@@ -907,11 +1074,13 @@ impl Machine {
                     elements
                         .try_reserve_exact(length)
                         .map_err(|_| Fault::Budget)?;
-                    elements.resize(length, Value::Null);
+                    let element_type = environment.resolve_type(token, element_type);
+                    elements.resize(length, environment.array_element_default(element_type));
                     stack.push(self.allocate(Object::Array(elements))?);
                 }
                 Instruction::Call(target)
                 | Instruction::CallVirtual(target)
+                | Instruction::ConstrainedCall(_, target)
                 | Instruction::NewObject(target) => {
                     let method = environment
                         .signature(target)
@@ -926,6 +1095,17 @@ impl Machine {
                         .ok_or(Fault::InvalidSignature)?;
                     let start = stack.len().checked_sub(count).ok_or(Fault::Stack)?;
                     let mut operands = stack.split_off(start);
+                    if let Instruction::ConstrainedCall(ty, _) = instruction {
+                        if !method.instance
+                            || !environment.constrained_type(ty)
+                            || operands
+                                .first()
+                                .and_then(|value| self.read_address(*value))
+                                .is_none()
+                        {
+                            return Err(Fault::UnsupportedCall(target));
+                        }
+                    }
                     if constructor {
                         if let Some(value) = environment.construct_value(target, &operands) {
                             stack.push(value);
@@ -942,8 +1122,10 @@ impl Machine {
                     } else {
                         None
                     };
-                    if matches!(instruction, Instruction::CallVirtual(_))
-                        && operands.first() == Some(&Value::Null)
+                    if matches!(
+                        instruction,
+                        Instruction::CallVirtual(_) | Instruction::ConstrainedCall(..)
+                    ) && operands.first() == Some(&Value::Null)
                     {
                         return Err(Fault::Reference);
                     }
@@ -989,6 +1171,57 @@ impl Machine {
 #[cfg(test)]
 mod collection_tests {
     use super::*;
+
+    #[test]
+    fn list_enumerators_copy_by_value_and_keep_their_list_alive() {
+        let mut machine = Machine::new(100);
+        let list = machine
+            .allocate(Object::Instance {
+                constructor: 1,
+                fields: BTreeMap::new(),
+            })
+            .unwrap();
+        machine.list(".ctor", &[list]).unwrap().unwrap();
+        machine
+            .list("Add", &[list, Value::Int(17)])
+            .unwrap()
+            .unwrap();
+        machine
+            .list("Add", &[list, Value::Int(29)])
+            .unwrap()
+            .unwrap();
+        let enumerator = machine
+            .list("GetEnumerator", &[list])
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        machine.collect([enumerator], |_, _| {});
+        machine.locals.push([Value::Null; 256]);
+        let first = Value::LocalAddress(0, 0);
+        let second = Value::LocalAddress(0, 1);
+        machine.write_address(first, enumerator).unwrap();
+        machine.write_address(second, enumerator).unwrap();
+        assert_eq!(
+            machine.list_enumerator("MoveNext", &[first]),
+            Some(Ok(Some(Value::Int(1))))
+        );
+        assert_eq!(
+            machine.list_enumerator("get_Current", &[first]),
+            Some(Ok(Some(Value::Int(17))))
+        );
+        assert_eq!(
+            machine.list_enumerator("get_Current", &[second]),
+            Some(Err(Fault::ManagedException))
+        );
+        machine
+            .list("Add", &[list, Value::Int(31)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            machine.list_enumerator("MoveNext", &[first]),
+            Some(Err(Fault::ManagedException))
+        );
+    }
 
     #[test]
     fn collector_follows_host_edges_and_reuses_detached_slots() {
@@ -1052,6 +1285,9 @@ pub(crate) trait ObjectGraph {
             Value::ArrayAddress(id, index) => {
                 matches!(self.objects().get(id),Some(Some(Object::Array(a))) if index<=a.len())
             }
+            Value::ListEnumerator { list, .. } => {
+                matches!(self.objects().get(list), Some(Some(Object::List { .. })))
+            }
             Value::LocalAddress(..) | Value::ArgumentAddress(..) => false,
             _ => true,
         }
@@ -1063,7 +1299,10 @@ pub(crate) trait ObjectGraph {
         for object in self.objects().iter().flatten() {
             let valid = match object {
                 Object::Instance { fields, .. } => fields.values().copied().all(&mut test),
-                Object::Array(a) => a.iter().copied().all(&mut test),
+                Object::Array(a) | Object::List { items: a, .. } => {
+                    a.iter().copied().all(&mut test)
+                }
+                Object::ResourceReader { stream, .. } => test(Value::ResourceStream(*stream)),
             };
             if !valid {
                 return false;

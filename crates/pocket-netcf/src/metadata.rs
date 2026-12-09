@@ -504,10 +504,53 @@ impl<'a> Assembly<'a> {
                 0x02..=0x09 | 0x18 | 0x19 => Value::Int(0),
                 0x0c => Value::Float(0),
                 0x0d => Value::Double(0),
+                0x11 if self.local_enum(signature.get(2..)?) => Value::Int(0),
                 _ => Value::Null,
             })
         };
         read().unwrap_or(Value::Null)
+    }
+
+    fn local_enum(&self, encoded: &[u8]) -> bool {
+        let Some((ty, _)) = compressed(encoded) else {
+            return false;
+        };
+        if ty & 3 != 0 {
+            return false;
+        }
+        self.is_enum_type(ty >> 2)
+    }
+
+    fn is_enum_type(&self, row: usize) -> bool {
+        let Some(row) = row.checked_sub(1).and_then(|index| self.type_row(index)) else {
+            return false;
+        };
+        let size = coded_width(&self.rows, 2, &[2, 1, 27]);
+        let Some(base) = read_index(row, 4 + 2 * self.string_size, size) else {
+            return false;
+        };
+        base & 3 == 1 && self.type_ref(base >> 2) == Some(("System", "Enum"))
+    }
+
+    pub(crate) fn array_element_default(&self, token: u32) -> vm::Value {
+        use vm::Value;
+        let row = (token & 0x00ff_ffff) as usize;
+        if token >> 24 == 2 && self.is_enum_type(row) {
+            return Value::Int(0);
+        }
+        if token >> 24 == 1 {
+            match self.type_ref(row) {
+                Some(("System", "Single")) => return Value::Float(0),
+                Some(("System", "Double")) => return Value::Double(0),
+                Some((
+                    "System",
+                    "Boolean" | "Char" | "Int32" | "UInt32" | "Int16" | "UInt16" | "Byte" | "SByte"
+                    | "IntPtr" | "UIntPtr",
+                )) => return Value::Int(0),
+                _ => {}
+            }
+        }
+        Value::Null
     }
 
     pub(crate) fn static_initializer(&self, field: u32) -> Option<u32> {
@@ -756,6 +799,9 @@ impl<'a> Assembly<'a> {
         let index = parent >> 3;
         match parent & 7 {
             1 => self.type_ref(index),
+            4 if self.generic_member_type(index)? & 3 == 1 => {
+                self.type_ref(self.generic_member_type(index)? >> 2)
+            }
             0 | 4 => self.local_member_owner(token).and_then(|index| {
                 let row = self.type_row(index)?;
                 let name = string_at(self.strings, read_index(row, 4, self.string_size)?)?;
@@ -775,17 +821,8 @@ impl<'a> Assembly<'a> {
         let index = parent >> 3;
         match parent & 7 {
             0 => index.checked_sub(1),
-            4 if (1..=self.rows[27]).contains(&index) => {
-                let offset = self
-                    .table_after_members(27)?
-                    .checked_add((index - 1).checked_mul(self.blob_size)?)?;
-                let blob = read_index(self.tables, offset, self.blob_size)?;
-                let (length, signature) = compressed(self.blobs.get(blob..)?)?;
-                // GENERICINST followed by CLASS or VALUETYPE and a TypeDefOrRef.
-                let [0x15, 0x11 | 0x12, ty @ ..] = signature.get(..length)? else {
-                    return None;
-                };
-                let (owner, _) = compressed(ty)?;
+            4 => {
+                let owner = self.generic_member_type(index)?;
                 if owner & 3 != 0 {
                     return None;
                 }
@@ -793,6 +830,32 @@ impl<'a> Assembly<'a> {
             }
             _ => None,
         }
+    }
+
+    fn generic_member_type(&self, index: usize) -> Option<usize> {
+        if !(1..=self.rows[27]).contains(&index) {
+            return None;
+        }
+        let offset = self
+            .table_after_members(27)?
+            .checked_add((index - 1).checked_mul(self.blob_size)?)?;
+        let blob = read_index(self.tables, offset, self.blob_size)?;
+        let (length, signature) = compressed(self.blobs.get(blob..)?)?;
+        // GENERICINST followed by CLASS or VALUETYPE and a TypeDefOrRef.
+        let [0x15, 0x11 | 0x12, ty @ ..] = signature.get(..length)? else {
+            return None;
+        };
+        Some(compressed(ty)?.0)
+    }
+
+    pub(crate) fn external_generic_type(&self, token: u32) -> Option<(&'a str, &'a str)> {
+        if token >> 24 != 27 {
+            return None;
+        }
+        let owner = self.generic_member_type((token & 0x00ff_ffff) as usize)?;
+        (owner & 3 == 1)
+            .then(|| self.type_ref(owner >> 2))
+            .flatten()
     }
 
     pub(crate) fn local_field(&self, token: u32) -> Option<u32> {

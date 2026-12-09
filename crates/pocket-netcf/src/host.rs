@@ -164,13 +164,19 @@ pub fn run(
                 );
             }
             for event in events.drain(..) {
-                if let InputEvent::PointerUp { x, y } = event {
-                    session
-                        .click(x, y, INSTRUCTIONS_PER_CALLBACK)
-                        .map_err(|error| format!("Managed input: {error:?}"))?;
-                } else {
-                    input.accept(event);
+                match event {
+                    InputEvent::PointerDown { x, y } => {
+                        session.pointer_down(x, y, INSTRUCTIONS_PER_CALLBACK)
+                    }
+                    InputEvent::PointerUp { x, y } => {
+                        session.click(x, y, INSTRUCTIONS_PER_CALLBACK)
+                    }
+                    _ => {
+                        input.accept(event);
+                        continue;
+                    }
                 }
+                .map_err(|error| format!("Managed input: {error:?}"))?;
             }
             session.set_acceleration(if options.accelerometer_to_arrows {
                 crate::sensors::UPRIGHT_ACCELERATION

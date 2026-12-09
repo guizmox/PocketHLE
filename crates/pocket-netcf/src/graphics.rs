@@ -292,6 +292,10 @@ impl Graphics {
                 let [l, r, b, t, n, f] = [*l, *r, *b, *t, *n, *f].map(f32::from_bits);
                 context.ortho(l, r, b, t, n, f);
             }
+            ("Frustumf", [Float(l), Float(r), Float(b), Float(t), Float(n), Float(f)]) => {
+                let [l, r, b, t, n, f] = [*l, *r, *b, *t, *n, *f].map(f32::from_bits);
+                context.frustum(l, r, b, t, n, f);
+            }
             ("ClearColor", [Float(r), Float(g), Float(b), Float(a)]) => {
                 context.clear_color = [*r, *g, *b, *a].map(f32::from_bits);
             }
@@ -303,6 +307,10 @@ impl Graphics {
                 context.set_capability(*cap as u32, name == "Enable");
             }
             ("BlendFunc", [Int(src), Int(dst)]) => context.set_blend_func(*src as u32, *dst as u32),
+            ("DepthFunc", [Int(func)]) => context.set_depth_func(*func as u32),
+            ("Hint", [Int(target), Int(mode)]) => {
+                context.set_auxiliary(*target as u32, &[*mode as u32]);
+            }
             ("MatrixMode", [Int(mode)]) => context.set_matrix_mode(*mode as u32),
             ("LoadIdentity", []) => context.load_identity(),
             ("Viewport", [Int(x), Int(y), Int(w), Int(h)]) => context.set_viewport(*x, *y, *w, *h),

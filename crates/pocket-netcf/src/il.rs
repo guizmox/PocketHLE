@@ -39,6 +39,7 @@ pub enum Instruction {
     StoreElement,
     Call(u32),
     CallVirtual(u32),
+    ConstrainedCall(u32, u32),
     NewObject(u32),
     NewArray(u32),
     LoadField(u32),
@@ -203,6 +204,18 @@ pub fn decode(code: &[u8], offset: usize) -> Result<(Instruction, usize), Decode
             )),
             6,
         ),
+        0xfe if operand.first() == Some(&0x16) => {
+            let [0x16, a, b, c, d, 0x6f, m, n, o, p] = operand.get(..10).ok_or(truncated)? else {
+                return Err(DecodeError::Unsupported { offset, opcode });
+            };
+            (
+                ConstrainedCall(
+                    u32::from_le_bytes([*a, *b, *c, *d]),
+                    u32::from_le_bytes([*m, *n, *o, *p]),
+                ),
+                11,
+            )
+        }
         _ => return Err(DecodeError::Unsupported { offset, opcode }),
     };
     Ok((instruction, offset + size))

@@ -31,6 +31,12 @@ struct Startup<'a> {
 }
 
 impl<'image> vm::Environment<'image> for Startup<'image> {
+    fn constrained_type(&self, token: u32) -> bool {
+        self.assembly
+            .external_generic_type(token)
+            .is_some_and(|(_, name)| name == "Enumerator")
+    }
+
     fn signature(&self, token: u32) -> Option<vm::Signature> {
         self.assembly.signature(token)
     }
@@ -185,6 +191,10 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         self.assembly.field_default(token)
     }
 
+    fn array_element_default(&self, token: u32) -> vm::Value {
+        self.assembly.array_element_default(token)
+    }
+
     fn static_initializer(&self, token: u32) -> Option<u32> {
         self.assembly.static_initializer(token)
     }
@@ -228,6 +238,12 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             }
             (("OpenGLES", "Vector3f"), [Float(x), Float(y), Float(z)]) => {
                 Some(vm::Value::Vector3([*x, *y, *z]))
+            }
+            // Guest controls belong to the session's single EGL display.
+            (("OpenGLES", "EGLNativeDisplayType"), [Reference(id)])
+                if self.forms.contains_control(*id) =>
+            {
+                Some(Int(0))
             }
             (("System.Drawing", "Point"), [Int(x), Int(y)]) => Some(Point(*x, *y)),
             (("System.Drawing", "SizeF"), [Float(w), Float(h)]) => Some(SizeF(*w, *h)),
@@ -314,6 +330,32 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             )));
         }
         use vm::Value;
+        if let (Some(("System.Collections.Generic", "List`1")), Some(name)) = (kind, member) {
+            if let Some(result) = machine.list(name, args) {
+                return result;
+            }
+        }
+        if let (Some((_, "Enumerator") | ("System", "IDisposable")), Some(name)) = (kind, member) {
+            if let Some(result) = machine.list_enumerator(name, args) {
+                return result;
+            }
+        }
+        if let (
+            Some(("System.Windows.Forms", "Control" | "Form")),
+            Some(name @ ("OnPaint" | "OnClosing")),
+            [Value::Reference(id), args],
+        ) = (kind, member, args)
+        {
+            let event = name.strip_prefix("On").ok_or(vm::Fault::InvalidSignature)?;
+            let handlers = self
+                .forms
+                .event_handlers(*id, event)
+                .ok_or(vm::Fault::Reference)?;
+            for handler in handlers {
+                machine.invoke_event(self, *id, handler, *args, depth + 1)?;
+            }
+            return Ok(None);
+        }
         if let Some((target, _)) = self.assembly.method_spec(token) {
             if self.assembly.member_type(target)
                 == Some(("Microsoft.VisualBasic.CompilerServices", "Conversions"))
@@ -620,9 +662,77 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             (Some(("System.Globalization", "CultureInfo")), Some("get_CurrentCulture"), []) => {
                 return Ok(Some(Value::Culture));
             }
+            (
+                Some(("System.Globalization", "CultureInfo")),
+                Some("CreateSpecificCulture"),
+                [name],
+            ) if string(*name)
+                .is_some_and(|name| name.is_empty() || name.eq_ignore_ascii_case("en-US")) =>
+            {
+                return Ok(Some(Value::Culture));
+            }
+            (Some(("System", "Single")), Some("Parse"), [text, Value::Culture]) => {
+                let value: f32 = string(*text)
+                    .ok_or(vm::Fault::Reference)?
+                    .trim()
+                    .parse()
+                    .map_err(|_| vm::Fault::ManagedException)?;
+                return Ok(Some(Value::Float(value.to_bits())));
+            }
+            (Some(("System", "Int32")), Some("Parse"), [text]) => {
+                let value = string(*text)
+                    .ok_or(vm::Fault::Reference)?
+                    .trim()
+                    .parse()
+                    .map_err(|_| vm::Fault::ManagedException)?;
+                return Ok(Some(Value::Int(value)));
+            }
             (Some(("System", "String")), Some("get_Length"), [value]) => {
                 let text = string(*value).ok_or(vm::Fault::Reference)?;
                 return Ok(Some(Value::Int(text.encode_utf16().count() as i32)));
+            }
+            (Some(("System", "String")), Some("StartsWith"), [value, prefix]) => {
+                let value = string(*value).ok_or(vm::Fault::Reference)?;
+                let prefix = string(*prefix).ok_or(vm::Fault::Reference)?;
+                return Ok(Some(Value::Int(i32::from(value.starts_with(&prefix)))));
+            }
+            (
+                Some(("System", "String")),
+                Some("IndexOf"),
+                [value, Value::Int(unit), start @ ..],
+            ) if matches!(start, [] | [Value::Int(_)]) => {
+                let value = string(*value).ok_or(vm::Fault::Reference)?;
+                let start = match start {
+                    [Value::Int(start)] => {
+                        usize::try_from(*start).map_err(|_| vm::Fault::ManagedException)?
+                    }
+                    _ => 0,
+                };
+                let mut units = value.encode_utf16().enumerate();
+                for _ in 0..start {
+                    units.next().ok_or(vm::Fault::ManagedException)?;
+                }
+                let index = units
+                    .find(|&(_, c)| c == *unit as u16)
+                    .map_or(-1, |(index, _)| index as i32);
+                return Ok(Some(Value::Int(index)));
+            }
+            (
+                Some(("System", "String")),
+                Some("Substring"),
+                [value, Value::Int(start), Value::Int(length)],
+            ) => {
+                let text = string(*value).ok_or(vm::Fault::Reference)?;
+                let start = usize::try_from(*start).map_err(|_| vm::Fault::ManagedException)?;
+                let length = usize::try_from(*length).map_err(|_| vm::Fault::ManagedException)?;
+                let units: Vec<_> = text.encode_utf16().collect();
+                let end = start
+                    .checked_add(length)
+                    .ok_or(vm::Fault::ManagedException)?;
+                Some(
+                    String::from_utf16(units.get(start..end).ok_or(vm::Fault::ManagedException)?)
+                        .map_err(|_| vm::Fault::ManagedException)?,
+                )
             }
             (Some(("System", "String")), Some("Format"), [Value::Culture, format, array]) => {
                 let format = string(*format).ok_or(vm::Fault::Reference)?;
@@ -679,6 +789,51 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             (Some(("System", "String")), Some("Concat"), [left, right]) => string(*left)
                 .zip(string(*right))
                 .map(|(left, right)| left + &right),
+            (
+                Some(("System.IO", "StreamReader")),
+                Some(".ctor"),
+                [Value::Reference(id), Value::ResourceStream(stream)],
+            ) => {
+                let bytes = self
+                    .streams
+                    .get(*stream)
+                    .and_then(|stream| *stream)
+                    .ok_or(vm::Fault::Reference)?;
+                let start = if bytes.starts_with(b"\xef\xbb\xbf") {
+                    3
+                } else {
+                    0
+                };
+                machine.open_resource_reader(*id, *stream, start)?;
+                return Ok(None);
+            }
+            (
+                Some(("System.IO", "TextReader" | "StreamReader")),
+                Some("ReadLine"),
+                [Value::Reference(id)],
+            ) => {
+                let (stream, offset) = machine.resource_reader(*id).ok_or(vm::Fault::Reference)?;
+                let bytes = self
+                    .streams
+                    .get(stream)
+                    .and_then(|stream| *stream)
+                    .and_then(|data| data.get(*offset..))
+                    .ok_or(vm::Fault::Reference)?;
+                if bytes.is_empty() {
+                    return Ok(Some(Value::Null));
+                }
+                let length = bytes
+                    .iter()
+                    .position(|&b| matches!(b, b'\r' | b'\n'))
+                    .unwrap_or(bytes.len());
+                let terminator = match bytes.get(length..) {
+                    Some([b'\r', b'\n', ..]) => 2,
+                    Some([_, ..]) => 1,
+                    _ => 0,
+                };
+                *offset += length + terminator;
+                Some(String::from_utf8_lossy(&bytes[..length]).into_owned())
+            }
             (Some(("System.IO", "StreamReader")), Some(".ctor"), [Value::Reference(id), path]) => {
                 let path = string(*path).ok_or(vm::Fault::InvalidSignature)?;
                 self.storage.open_reader(*id, &path)?;
@@ -734,11 +889,12 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 return Ok(Some(object));
             }
             (
-                Some(("System.IO", "TextReader" | "TextWriter")),
+                Some(("System.IO", "TextReader" | "TextWriter" | "StreamReader")),
                 Some("Close"),
                 [Value::Reference(id)],
             ) => {
                 self.storage.close(*id);
+                machine.close_resource_reader(*id);
                 return Ok(None);
             }
             _ => {}
@@ -780,6 +936,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 (Some("Abs"), [value]) => float(*value).map(f64::abs),
                 (Some("Sin"), [value]) => float(*value).map(f64::sin),
                 (Some("Cos"), [value]) => float(*value).map(f64::cos),
+                (Some("Tan"), [value]) => float(*value).map(f64::tan),
                 (Some("Sqrt"), [value]) => float(*value).map(f64::sqrt),
                 (Some("Round"), [value]) => float(*value).map(f64::round_ties_even),
                 _ => None,
@@ -999,6 +1156,20 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 }
             }
         }
+        if let (
+            Some(("System.Drawing", "Size")),
+            Some(member @ ("get_Width" | "get_Height")),
+            [address],
+        ) = (kind, member, args)
+        {
+            if let Some(vm::Value::Size(w, h)) = machine.read_address(*address) {
+                return Ok(Some(vm::Value::Int(if member == "get_Width" {
+                    w
+                } else {
+                    h
+                })));
+            }
+        }
         if kind == Some(("System.Drawing", "Font"))
             && member == Some(".ctor")
             && self.forms.font(args).is_some()
@@ -1123,10 +1294,12 @@ impl<'a> Session<'a> {
                 .event(&mut startup, sender, handler, budget)
                 .map_err(|fault| startup.error(fault))?;
         }
-        if let Some((form, paint)) = startup.forms.take_paint() {
-            machine
-                .paint(&mut startup, form, paint, budget)
-                .map_err(|fault| startup.error(fault))?;
+        if startup.forms.take_invalidated() {
+            if let Some((form, paint)) = startup.forms.paint_callback() {
+                machine
+                    .control_callback(&mut startup, form, paint, budget)
+                    .map_err(|fault| startup.error(fault))?;
+            }
         }
         let mut session = Self {
             startup,
@@ -1147,8 +1320,8 @@ impl<'a> Session<'a> {
         self.startup.sensors.set_acceleration(value);
     }
 
-    pub fn click(&mut self, x: u16, y: u16, budget: usize) -> Result<(), StartupError<'a>> {
-        let (x, y) = if self.startup.graphics.frame().is_none() {
+    fn form_coordinates(&self, x: u16, y: u16) -> (u16, u16) {
+        if self.startup.graphics.frame().is_none() {
             let (width, height) = self.startup.forms.display_size();
             let (w, h) = self.startup.forms.canvas_size();
             (
@@ -1157,7 +1330,22 @@ impl<'a> Session<'a> {
             )
         } else {
             (x, y)
-        };
+        }
+    }
+
+    pub fn pointer_down(&mut self, x: u16, y: u16, budget: usize) -> Result<(), StartupError<'a>> {
+        let (x, y) = self.form_coordinates(x, y);
+        self.startup.forms.set_pointer(x, y);
+        for (sender, handler, event) in self.startup.forms.pointer_down_events(x, y) {
+            self.machine
+                .event_with_args(&mut self.startup, sender, handler, event, budget)
+                .map_err(|fault| self.startup.error(fault))?;
+        }
+        self.finish_close(budget)
+    }
+
+    pub fn click(&mut self, x: u16, y: u16, budget: usize) -> Result<(), StartupError<'a>> {
+        let (x, y) = self.form_coordinates(x, y);
         self.startup.forms.set_pointer(x, y);
         for (sender, handler, event) in self.startup.forms.click_events(x, y) {
             self.machine
@@ -1174,10 +1362,21 @@ impl<'a> Session<'a> {
     }
 
     fn finish_close(&mut self, budget: usize) -> Result<(), StartupError<'a>> {
-        if let Some(events) = self.startup.forms.close_events() {
-            for (sender, handler) in events {
+        let Some(form) = self.startup.forms.take_closed_form() else {
+            return Ok(());
+        };
+        if let Some(closing) = self
+            .machine
+            .constructor(vm::Value::Reference(form))
+            .and_then(|owner| self.startup.assembly.override_method(owner, "OnClosing", 1))
+        {
+            self.machine
+                .control_callback(&mut self.startup, form, closing, budget)
+                .map_err(|fault| self.startup.error(fault))?;
+        } else if let Some(handlers) = self.startup.forms.event_handlers(form, "Closing") {
+            for handler in handlers {
                 self.machine
-                    .event(&mut self.startup, sender, handler, budget)
+                    .event(&mut self.startup, form, handler, budget)
                     .map_err(|fault| self.startup.error(fault))?;
             }
         }
@@ -1284,12 +1483,15 @@ impl<'a> Session<'a> {
                 .event(&mut self.startup, sender, handler, budget)
                 .map_err(|fault| self.startup.error(fault))?;
         }
-        if let Some((form, paint)) = self.startup.forms.take_paint() {
-            self.machine
-                .paint(&mut self.startup, form, paint, budget)
-                .map_err(|fault| self.startup.error(fault))?;
+        let invalidated = self.startup.forms.take_invalidated();
+        if invalidated {
+            if let Some((form, paint)) = self.startup.forms.paint_callback() {
+                self.machine
+                    .control_callback(&mut self.startup, form, paint, budget)
+                    .map_err(|fault| self.startup.error(fault))?;
+            }
         }
-        if changed || self.startup.forms.take_invalidated() {
+        if changed || invalidated {
             self.refresh_forms_frame();
         }
         if now_ms >= self.next_collection {

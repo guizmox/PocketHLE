@@ -47,6 +47,10 @@ struct Control {
 }
 
 impl Forms {
+    pub fn contains_control(&self, id: usize) -> bool {
+        self.controls.contains_key(&id)
+    }
+
     pub fn roots(&self, roots: &mut Vec<Value>) {
         roots.extend(self.main_form.map(Value::Reference));
         roots.extend(self.controls.iter().filter_map(|(&id, control)| {
@@ -143,15 +147,12 @@ impl Forms {
         self.pointer = (i32::from(x), i32::from(y));
     }
 
-    pub fn click_events(&mut self, x: u16, y: u16) -> Vec<(usize, Value, Value)> {
-        let Some(root) = self.main_form else {
-            return Vec::new();
-        };
+    fn hit_test(&self, x: i32, y: i32) -> Option<(usize, (i32, i32))> {
+        let root = self.main_form?;
         let mut pending = vec![(root, (0i32, 0i32))];
         let mut seen = std::collections::BTreeSet::new();
         let mut hit = root;
         let mut position = (0, 0);
-        let (x, y) = (i32::from(x), i32::from(y));
         while let Some((id, (left, top))) = pending.pop() {
             if !seen.insert(id) {
                 continue;
@@ -177,6 +178,29 @@ impl Forms {
                 pending.extend(control.children.iter().map(|id| (*id, (left, top))));
             }
         }
+        Some((hit, position))
+    }
+
+    pub fn pointer_down_events(&self, x: u16, y: u16) -> Vec<(usize, Value, Value)> {
+        let (x, y) = (i32::from(x), i32::from(y));
+        let Some((hit, (left, top))) = self.hit_test(x, y) else {
+            return Vec::new();
+        };
+        let args = Value::MouseEvent(x.saturating_sub(left), y.saturating_sub(top));
+        self.controls
+            .get(&hit)
+            .and_then(|control| control.handlers.get("MouseDown"))
+            .into_iter()
+            .flatten()
+            .map(|&handler| (hit, handler, args))
+            .collect()
+    }
+
+    pub fn click_events(&mut self, x: u16, y: u16) -> Vec<(usize, Value, Value)> {
+        let (x, y) = (i32::from(x), i32::from(y));
+        let Some((hit, position)) = self.hit_test(x, y) else {
+            return Vec::new();
+        };
         let Some(control) = self.controls.get_mut(&hit) else {
             return Vec::new();
         };
@@ -342,19 +366,21 @@ impl Forms {
         self.close_requested = self.main_form.is_some();
     }
 
-    pub fn close_events(&mut self) -> Option<Vec<(usize, Value)>> {
+    pub fn take_closed_form(&mut self) -> Option<usize> {
         if !std::mem::take(&mut self.close_requested) {
             return None;
         }
-        let id = self.main_form.take()?;
+        self.main_form.take()
+    }
+
+    pub fn event_handlers(&self, id: usize, event: &str) -> Option<Vec<Value>> {
         Some(
             self.controls
                 .get(&id)?
                 .handlers
-                .get("Closing")
-                .map_or_else(Vec::new, |handlers| {
-                    handlers.iter().map(|value| (id, *value)).collect()
-                }),
+                .get(event)
+                .cloned()
+                .unwrap_or_default(),
         )
     }
 
@@ -382,11 +408,7 @@ impl Forms {
         std::mem::take(&mut self.invalidated)
     }
 
-    pub fn take_paint(&mut self) -> Option<(usize, u32)> {
-        self.paint?;
-        if !self.take_invalidated() {
-            return None;
-        }
+    pub fn paint_callback(&self) -> Option<(usize, u32)> {
         Some((self.main_form?, self.paint?))
     }
 
@@ -564,7 +586,7 @@ impl Forms {
                 }
                 Some(None)
             }
-            ("get_ClientRectangle", [Value::Reference(id)]) => {
+            ("get_ClientRectangle" | "get_ClientSize", [Value::Reference(id)]) => {
                 let control = self.controls.get(id)?;
                 let (w, h) = if control.is_form
                     && control.integer_properties.get("WindowState") == Some(&2)
@@ -573,7 +595,11 @@ impl Forms {
                 } else {
                     control.size
                 };
-                Some(Some(Value::Rectangle(0, 0, w, h)))
+                Some(Some(if method == "get_ClientSize" {
+                    Value::Size(w, h)
+                } else {
+                    Value::Rectangle(0, 0, w, h)
+                }))
             }
             ("get_Width" | "get_Height", [Value::Reference(id)]) => {
                 let (w, h) = self.controls.get(id)?.size;
@@ -646,6 +672,8 @@ impl Forms {
                     "Deactivate" => "Deactivate",
                     "Closing" => "Closing",
                     "MouseUp" => "MouseUp",
+                    "MouseDown" => "MouseDown",
+                    "Paint" => "Paint",
                     _ => return None,
                 };
                 let handlers = self
@@ -666,6 +694,33 @@ impl Forms {
                     _ => return None,
                 }
                 Some(None)
+            }
+            (
+                "set_ControlBox" | "set_MinimizeBox" | "set_FormBorderStyle",
+                [Value::Reference(id), Value::Int(value)],
+            ) => {
+                let control = self
+                    .controls
+                    .get_mut(id)
+                    .filter(|control| control.is_form)?;
+                let (property, value) = match method {
+                    "set_ControlBox" => ("ControlBox", i32::from(*value != 0)),
+                    "set_MinimizeBox" => ("MinimizeBox", i32::from(*value != 0)),
+                    _ => ("FormBorderStyle", *value),
+                };
+                control.integer_properties.insert(property.into(), value);
+                Some(None)
+            }
+            ("get_ControlBox" | "get_MinimizeBox", [Value::Reference(id)]) => {
+                let control = self.controls.get(id).filter(|control| control.is_form)?;
+                let property = method.strip_prefix("get_")?;
+                Some(Some(Value::Int(
+                    control
+                        .integer_properties
+                        .get(property)
+                        .copied()
+                        .unwrap_or(1),
+                )))
             }
             (method, [Value::Reference(id), Value::Int(value)]) => {
                 let property = match method {
