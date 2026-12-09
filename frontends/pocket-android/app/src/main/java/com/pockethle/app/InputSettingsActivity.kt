@@ -156,10 +156,6 @@ class InputSettingsActivity : HostKeyActivity() {
         return pad || name != null
     }
 
-    override fun onHostFilterChanged(filter: String) {
-        if (::state.isInitialized) state.json.put("upscale_filter", filter)
-    }
-
     override fun onHostFullscreenChanged() {
         assignmentDialog?.window?.let { applyHostFullscreen(it) }
     }

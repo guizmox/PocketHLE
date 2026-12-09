@@ -782,6 +782,9 @@ pub struct GameSettings {
     /// None inherits the emulator ceiling; explicit overrides are limited to 60 fps.
     #[serde(default, deserialize_with = "frame_rate::deserialize_game_limit")]
     pub frame_rate_limit: Option<FrameRateLimit>,
+    /// Host presentation filter, independent of the emulated display.
+    #[serde(default = "default_upscale_filter")]
+    pub upscale_filter: String,
     /// Display-relative arrows hold fixed touch zones; left-stick tilt controls position.
     #[serde(default)]
     pub pocketpc_touch_steering: bool,
@@ -1019,6 +1022,7 @@ impl Default for GameSettings {
             windows_ce: None,
             storage_card_dir: None,
             frame_rate_limit: None,
+            upscale_filter: default_upscale_filter(),
             pocketpc_touch_steering: false,
             pocketpc_tilt_input: None,
             accelerometer_arrows: AccelerometerArrows::Disabled,
@@ -1369,8 +1373,6 @@ pub struct LauncherConfig {
     #[serde(default = "default_colors_language")]
     pub colors_language: String,
     /// Desktop smoothing filter, remembered across sessions.
-    #[serde(default = "default_upscale_filter")]
-    pub upscale_filter: String,
     /// Last folder the user picked a `.cab` from. Used to remember
     /// the file dialog start directory.
     #[serde(default)]
@@ -1550,7 +1552,7 @@ fn default_gprs_enabled() -> bool {
     true
 }
 fn default_upscale_filter() -> String {
-    "reconstruction".into()
+    "none".into()
 }
 
 fn default_recording_format() -> String {
@@ -1679,7 +1681,6 @@ impl Default for LauncherConfig {
             colors_server_url: default_colors_server_url(),
             colors_terminal_id: String::new(),
             colors_language: default_colors_language(),
-            upscale_filter: default_upscale_filter(),
             last_import_dir: None,
             show_fps: default_show_fps(),
             show_ips: false,
@@ -3701,21 +3702,29 @@ impl Library {
     pub fn update_settings(
         &mut self,
         id: &str,
-        settings: GameSettings,
+        mut settings: GameSettings,
     ) -> Result<(), LibraryError> {
         settings
             .validate_pocketpc_identity()
             .map_err(LibraryError::InvalidSettings)?;
-        let game = self
-            .get_mut(id)
+        let index = self
+            .library
+            .games
+            .iter()
+            .position(|entry| entry.id == id)
             .ok_or_else(|| LibraryError::NotFound(id.to_string()))?;
-        let selected_executable = game.settings.import_executable_selected;
-        game.settings = settings;
-        game.settings.import_executable_selected = selected_executable;
-        let cloned = game.clone();
-        let game_dir = self.root.join(cloned.relative_dir());
-        write_json(&game_dir.join("game.json"), &cloned)?;
-        self.save()
+        let original = &self.library.games[index];
+        let mut next = self.library.clone();
+        settings.import_executable_selected = original.settings.import_executable_selected;
+        next.games[index].settings = settings;
+        let manifest = self.root.join(original.relative_dir()).join("game.json");
+        write_json(&manifest, &next.games[index])?;
+        if let Err(error) = write_json(&self.root.join("library.json"), &next) {
+            let _ = write_json(&manifest, original);
+            return Err(error);
+        }
+        self.library = next;
+        Ok(())
     }
 
     pub fn launch_executables(&self, id: &str) -> Result<Vec<PathBuf>, LibraryError> {
@@ -5208,18 +5217,18 @@ mod tests {
     }
 
     #[test]
-    fn legacy_anisotropy_override_is_discarded_without_changing_filter_or_resolution() {
+    fn legacy_graphics_overrides_are_discarded_without_changing_resolution() {
         let mut value = serde_json::to_value(super::LauncherConfig::default()).unwrap();
         value["anisotropic_filtering"] = serde_json::json!(8);
         value["gles_internal_resolution"] = serde_json::json!(5);
-        value["upscale_filter"] = serde_json::json!("none");
+        value["upscale_filter"] = serde_json::json!("xbrz");
         let config: super::LauncherConfig = serde_json::from_value(value).unwrap();
         assert_eq!(config.gles_internal_resolution, 5);
-        assert_eq!(config.upscale_filter, "none");
-        assert!(serde_json::to_value(config)
-            .unwrap()
-            .get("anisotropic_filtering")
-            .is_none());
+        let saved = serde_json::to_value(config).unwrap();
+        assert!(saved.get("anisotropic_filtering").is_none());
+        assert!(saved.get("upscale_filter").is_none());
+        let old_game = serde_json::from_value::<super::GameSettings>(serde_json::json!({})).unwrap();
+        assert_eq!(old_game.upscale_filter, "none");
     }
 
     #[test]
@@ -5841,14 +5850,12 @@ mod tests {
         lib.config_mut().android_graphics_diagnostics = true;
         lib.config_mut().verbosity = 2;
         lib.config_mut().show_fps = false;
-        lib.config_mut().upscale_filter = "smaa_soft".into();
         lib.save().unwrap();
 
         let lib2 = Library::open(&root).unwrap();
         assert!(lib2.config().android_graphics_diagnostics);
         assert_eq!(lib2.config().verbosity, 2);
         assert!(!lib2.config().show_fps);
-        assert_eq!(lib2.config().upscale_filter, "smaa_soft");
 
         lib.config_mut().orientation = "landscape".to_string();
         lib.save().unwrap();
@@ -5864,7 +5871,6 @@ mod tests {
         fs::write(root.join(CONFIG_FILE_NAME), br#"{"schema_version":1}"#).unwrap();
         lib = Library::open(&root).unwrap();
         assert!(lib.config().log_unimplemented_apis);
-        assert_eq!(lib.config().upscale_filter, "reconstruction");
         lib.config_mut().log_unimplemented_apis = false;
         lib.save().unwrap();
         assert!(
@@ -5944,6 +5950,42 @@ mod tests {
             }
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn presentation_filter_is_saved_only_for_the_selected_application() {
+        let root = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(root.path()).unwrap();
+        let first = entry_with_install_dir(None);
+        let mut second = first.clone();
+        second.id = "another-application".into();
+        lib.library.games.extend([first.clone(), second.clone()]);
+        lib.save().unwrap();
+        let config_path = root.path().join(CONFIG_FILE_NAME);
+        let mut legacy_config = serde_json::to_value(lib.config()).unwrap();
+        legacy_config["upscale_filter"] = serde_json::json!("xbrz");
+        let config_bytes = serde_json::to_vec(&legacy_config).unwrap();
+        fs::write(&config_path, &config_bytes).unwrap();
+
+        let mut lib = Library::open(root.path()).unwrap();
+        let mut settings = lib.get(&first.id).unwrap().settings.clone();
+        assert_eq!(settings.upscale_filter, "none");
+        settings.upscale_filter = "smaa_soft".into();
+        lib.update_settings(&first.id, settings).unwrap();
+
+        let reopened = Library::open(root.path()).unwrap();
+        assert_eq!(
+            reopened.get(&first.id).unwrap().settings.upscale_filter,
+            "smaa_soft"
+        );
+        assert_eq!(
+            reopened.get(&second.id).unwrap().settings.upscale_filter,
+            "none"
+        );
+        let manifest = fs::read(root.path().join(first.relative_dir()).join("game.json")).unwrap();
+        let manifest: GameEntry = serde_json::from_slice(&manifest).unwrap();
+        assert_eq!(manifest.settings.upscale_filter, "smaa_soft");
+        assert_eq!(fs::read(config_path).unwrap(), config_bytes);
     }
 
     #[test]

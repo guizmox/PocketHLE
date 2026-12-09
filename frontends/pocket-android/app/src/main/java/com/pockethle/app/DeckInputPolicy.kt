@@ -107,19 +107,6 @@ internal object DeckInputPolicy {
             Action.ROTATION -> "Rotate"
             Action.FULLSCREEN -> "Full"
         }
-
-    val filters =
-        listOf(
-            "none",
-            "reconstruction",
-            "smaa",
-            "smaa_soft",
-            "xbrz",
-            "bicubic",
-            "lanczos",
-            "bilinear",
-            "nearest",
-        )
 }
 
 /** One action per press; a long press never also fires the short action. */

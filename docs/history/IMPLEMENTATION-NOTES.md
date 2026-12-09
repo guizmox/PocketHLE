@@ -601,8 +601,8 @@ integer factor in physical pixels, centered with black bars. Compute the factor
 after applying pixels_per_point so Windows DPI never creates fractional scaling.
 PocketPC retains its native dimensions and selected rotation.
 
-The default GPU filter is original edge-adaptive Catmull-Rom reconstruction
-with local color bounds to limit ringing; it is not xBRZ. Native-sized textures
+The Reconstruction filter uses edge-adaptive Catmull-Rom sampling with local
+color bounds to limit ringing. Native-sized textures
 are uploaded only when snapshots change, and the GPU shades the displayed
 rectangle. Fullscreen also offers nearest, bilinear, bicubic and Lanczos modes.
 Do not allocate a fullscreen-sized CPU buffer each frame. Keep the ordinary
@@ -724,10 +724,10 @@ The v2 report is needed to identify the direction and size of that variation.
 
 #### 32. Desktop preferences, platform tabs and PocketPC directional controls
 
-LauncherConfig.upscale_filter stores a stable filter identifier, saved when the
-user selects a filter and restored on launcher startup. Old configurations and
-unknown identifiers fall back to GPU reconstruction. Keep all eight filter IDs
-stable; screenshots and fullscreen use the restored selection too.
+GameSettings.upscale_filter stores the stable filter identifier for each
+application. Desktop and Android load it at launch and default to No filter
+for missing or unknown identifiers. The legacy launcher setting is ignored.
+Screenshots and fullscreen use the active application's selection.
 
 Library tabs use the same is_gizmondo_game classifier as the running device
 layout. Keep the details/selection restricted to the visible platform, show

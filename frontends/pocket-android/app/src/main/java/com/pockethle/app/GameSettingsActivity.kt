@@ -47,6 +47,20 @@ class GameSettingsActivity : HostKeyActivity() {
             gameId = arguments?.getString(EXTRA_GAME_ID).orEmpty()
             current = readGameSettings() ?: GameSettings.default()
             setPreferencesFromResource(R.xml.preferences_game, rootKey)
+            findPreference<ListPreference>("upscale_filter")?.apply {
+                val filters = PresentationFilters.ids
+                entries = filters.map(PresentationFilters::label).toTypedArray()
+                entryValues = filters.toTypedArray()
+                value = current.upscaleFilter
+                summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
+                setOnPreferenceChangeListener { _, newValue ->
+                    val previous = current
+                    current = current.copy(upscaleFilter = newValue.toString())
+                    val saved = writeGameSettings()
+                    if (!saved) current = previous
+                    saved
+                }
+            }
             if (current.windowsCe != null) {
                 val json = JSONArray(NativeBridge.windowsCeProfiles())
                 val profiles = List(json.length()) { json.getJSONObject(it) }
@@ -339,17 +353,20 @@ class GameSettingsActivity : HostKeyActivity() {
             }.getOrNull()
         }
 
-        private fun writeGameSettings() {
-            if (gameId.isEmpty()) return
+        private fun writeGameSettings(): Boolean {
+            if (gameId.isEmpty()) return false
             val result = runCatching { org.json.JSONObject(NativeBridge.writeGameSettings(rootDir, gameId, current.toJson().toString())) }.getOrNull()
             val saved = runCatching { org.json.JSONObject(NativeBridge.readGameSettings(rootDir, gameId)) }.getOrNull()
             val frameLimitSaved = saved != null && saved.has("frame_rate_limit") && (if (saved.isNull("frame_rate_limit")) null else saved.optString("frame_rate_limit")) == current.frameRateLimit
             val heapSaved = saved != null &&
                 (if (saved.isNull("executable_heap")) null else saved.optBoolean("executable_heap")) == current.executableHeap
             val eglFormatSaved = saved?.optString("egl_surface_format") == current.eglSurfaceFormat
-            if (result?.optBoolean("ok", false) != true || !frameLimitSaved || !heapSaved || !eglFormatSaved) {
+            val filterSaved = saved?.optString("upscale_filter") == current.upscaleFilter
+            val succeeded = result?.optBoolean("ok", false) == true && frameLimitSaved && heapSaved && eglFormatSaved && filterSaved
+            if (!succeeded) {
                 android.widget.Toast.makeText(context, "Could not save settings. Rebuild and install the updated native libraries and APK.", android.widget.Toast.LENGTH_LONG).show()
             }
+            return succeeded
         }
     }
 

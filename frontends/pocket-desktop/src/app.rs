@@ -140,7 +140,7 @@ impl UpscaleFilter {
         Self::ALL
             .into_iter()
             .find(|f| f.id() == id)
-            .unwrap_or(Self::Reconstruction)
+            .unwrap_or(Self::None)
     }
     fn label(self) -> &'static str {
         match self {
@@ -157,7 +157,7 @@ impl UpscaleFilter {
     }
     fn toolbar_label(self) -> &'static str {
         match self {
-            Self::None => "None",
+            Self::None => "No filter",
             Self::Reconstruction => "Reconstruction",
             Self::Smaa => "SMAA",
             Self::SmaaSoft => "SMAA soft",
@@ -980,7 +980,6 @@ impl PocketLauncher {
         let runner = Runner::new(profile);
         runner.set_shared_context_source(shared_gpu_context.as_ref().map(|c| c.source()));
         runner.set_missing_api_logging(library.config().log_unimplemented_apis);
-        let upscale_filter = UpscaleFilter::from_id(&library.config().upscale_filter);
         let library_gizmondo = library
             .games()
             .iter()
@@ -1004,7 +1003,7 @@ impl PocketLauncher {
             analysis_cache: std::collections::HashMap::new(),
             upscale_x2: false,
             upscale_window_pending: false,
-            upscale_filter,
+            upscale_filter: UpscaleFilter::None,
             control_notice: None,
             deck_menu_press: None,
             deck_view_press: None,
@@ -1411,6 +1410,7 @@ impl PocketLauncher {
                     self.pointer_down_at = None;
                     self.right_pointer_down_at = None;
                     self.running_game = None;
+                    self.upscale_filter = UpscaleFilter::None;
                     self.restoring_snapshot = false;
                     if self.game_viewport_active && self.pending_run.is_none() {
                         if let Some(diagnostic) = diagnostic {
@@ -6238,15 +6238,23 @@ impl PocketLauncher {
     }
 
     fn cycle_deck_upscale_filter(&mut self, ctx: &egui::Context, forward: bool) {
-        self.upscale_filter = self.upscale_filter.stepped(forward);
-        self.library.config_mut().upscale_filter = self.upscale_filter.id().into();
-        if let Some(draft) = self.config_draft.as_mut() {
-            draft.upscale_filter = self.upscale_filter.id().into();
+        if self.screen != Screen::Run || self.running_game.is_none() {
+            return;
         }
-        self.status = match self.library.save() {
-            Ok(()) => format!("Upscaling filter: {}", self.upscale_filter.label()),
-            Err(error) => format!("Could not save filter: {error}"),
+        let Some(id) = self.running_game_id.as_deref() else {
+            return;
         };
+        let Some(mut settings) = self.library.get(id).map(|game| game.settings.clone()) else {
+            return;
+        };
+        let next = self.upscale_filter.stepped(forward);
+        settings.upscale_filter = next.id().into();
+        if let Err(error) = self.library.update_settings(id, settings) {
+            self.status = format!("Could not save filter: {error}");
+            return;
+        }
+        self.upscale_filter = next;
+        self.status = format!("Upscaling filter: {}", next.label());
         self.control_notice = Some((
             format!("Filter: {}", self.upscale_filter.label()),
             Instant::now() + Duration::from_secs(3),
@@ -6800,12 +6808,13 @@ impl PocketLauncher {
     }
 
     pub fn launch_from_command_line(&mut self, game: &GameEntry, filter: Option<usize>) {
+        let mut game = game.clone();
         if let Some(filter) = filter.and_then(|i| UpscaleFilter::ALL.get(i)).copied() {
-            self.upscale_filter = filter;
+            game.settings.upscale_filter = filter.id().into();
         }
         self.selected_game = Some(game.id.clone());
         // Preserve the normal launch path, including required startup prompts.
-        self.spawn_run(game);
+        self.spawn_run(&game);
     }
 
     fn spawn_run(&mut self, game: &GameEntry) {
@@ -7051,6 +7060,7 @@ impl PocketLauncher {
         self.last_frame_status = None;
         self.frame_stats.reset();
         self.rate_badge = None;
+        self.upscale_filter = UpscaleFilter::from_id(&game.settings.upscale_filter);
         if let Some(renderer) = self.reconstruction.as_ref() {
             renderer
                 .lock()
@@ -8189,7 +8199,7 @@ mod tests {
         }
         assert_eq!(
             UpscaleFilter::from_id("future_filter"),
-            UpscaleFilter::Reconstruction
+            UpscaleFilter::None
         );
     }
     #[test]

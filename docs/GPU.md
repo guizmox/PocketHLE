@@ -463,11 +463,11 @@ proportional downscaling. Nonstandard aspect ratios retain their native grid. Gi
 keeps aspect fit. The removed Display scale setting has no backend configuration
 field or manual-zoom path. See [frontend geometry](FRONTENDS.md#image-geometry-and-input).
 
-The filter carousel includes **No filter**, reconstruction, SMAA variants, xBRZ,
-bicubic, Lanczos, bilinear and nearest. A selected filter is not limited to QVGA
-or to enlargement: native and internally scaled images can still benefit.
-Filters do not regenerate missing texture detail. xBRZ includes CPU preprocessing.
-Android Menu tap cycles this same carousel on the GL thread. Changing filters
+Each application starts with **No filter** until it has a saved selection. The
+in-game carousel offers reconstruction, SMAA variants, xBRZ, bicubic, Lanczos,
+bilinear and nearest alongside No filter. Filters apply to native and internally
+scaled images, and xBRZ includes CPU preprocessing. Android also offers the
+choice in the application's Graphics settings. Changing filters
 invalidates the presentation upload (including xBRZ dimensions); SMAA is only
 processed while selected and is reused within the current GL context.
 Standalone configurable anisotropic filtering was removed; historical descriptions

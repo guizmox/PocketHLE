@@ -67,6 +67,23 @@ enum class TiltInput(val id: String, val label: String) {
     }
 }
 
+internal object PresentationFilters {
+    const val DEFAULT = "none"
+    private val labels = mapOf(
+        DEFAULT to "No filter",
+        "reconstruction" to "Reconstruction",
+        "smaa" to "SMAA",
+        "smaa_soft" to "SMAA Soft",
+        "xbrz" to "xBRZ",
+        "bicubic" to "Bicubic",
+        "lanczos" to "Lanczos",
+        "bilinear" to "Bilinear",
+        "nearest" to "Nearest",
+    )
+    val ids = labels.keys.toList()
+    fun label(id: String): String = labels.getValue(id)
+}
+
 data class GameSettings(
     val cpuBackend: String, // "stub" or "unicorn"
     val maxSlices: Long,
@@ -82,6 +99,7 @@ data class GameSettings(
      */
     val rotation: String,
     val frameRateLimit: String? = null,
+    val upscaleFilter: String = PresentationFilters.DEFAULT,
     val gpuCompatibilityProfile: String = "generic",
     val windowsCe: String? = null,
     val executableHeap: Boolean? = null,
@@ -122,6 +140,7 @@ data class GameSettings(
         remove("halt_on_unimplemented")
         put("screen", screen)
         put("rotation", rotation)
+        put("upscale_filter", upscaleFilter)
         put("pocketpc_touch_steering", pocketpcTouchSteering)
         put("pocketpc_tilt_input", pocketpcTiltInput?.id ?: JSONObject.NULL)
         put("accelerometer_arrows", accelerometerArrows)
@@ -165,6 +184,8 @@ data class GameSettings(
             instructionsPerSlice = obj.optLong("instructions_per_slice", 1_000_000L),
             screen = obj.optString("screen", "portrait"),
             rotation = obj.optString("rotation", "none").ifEmpty { "none" },
+            upscaleFilter = obj.optString("upscale_filter").takeIf { it in PresentationFilters.ids }
+                ?: PresentationFilters.DEFAULT,
             dpadDeadzone = obj.optString("dpad_deadzone", "large"),
             frameRateLimit = if (obj.isNull("frame_rate_limit")) null else obj.optString("frame_rate_limit", "unlimited").takeUnless { it == "inherit" },
             executableHeap = if (obj.isNull("executable_heap")) null else obj.optBoolean("executable_heap"),
@@ -225,7 +246,6 @@ data class LauncherConfig(
     val gpsFixedRandom: Boolean = false,
     val gpsFixedLatitude: Double = 0.0,
     val gpsFixedLongitude: Double = 0.0,
-    val upscaleFilter: String = "reconstruction",
     val originalJson: String = "{}",
     val gprsEnabled: Boolean = true,
     val colorsServerUrl: String = "https://vps-50cdd0fc.vps.ovh.ca",
@@ -276,6 +296,7 @@ data class LauncherConfig(
         remove("pocketpc_intel2700g_depth_bias")
         remove("pocketpc_nv_combiners")
         remove("android_display_scale") // Discard the removed manual presentation preference.
+        remove("upscale_filter") // The filter belongs to the application settings.
         remove("optimizations")
         remove("anisotropic_filtering")
         optJSONObject("stylus_stick")?.apply { remove("enabled");remove("controller") }
@@ -302,7 +323,6 @@ data class LauncherConfig(
         put("gps_fixed_random", gpsFixedRandom)
         put("gps_fixed_latitude", gpsFixedLatitude)
         put("gps_fixed_longitude", gpsFixedLongitude)
-        put("upscale_filter", upscaleFilter)
         put("gprs_enabled", gprsEnabled)
         put("colors_server_url", colorsServerUrl)
         put("colors_terminal_id", colorsTerminalId)
@@ -357,7 +377,6 @@ data class LauncherConfig(
             gpsFixedRandom = obj.optBoolean("gps_fixed_random", false),
             gpsFixedLatitude = obj.optDouble("gps_fixed_latitude", 0.0),
             gpsFixedLongitude = obj.optDouble("gps_fixed_longitude", 0.0),
-            upscaleFilter = obj.optString("upscale_filter", "reconstruction"),
             originalJson = obj.toString(),
             gprsEnabled = obj.optBoolean("gprs_enabled", true),
             colorsServerUrl = obj.optString("colors_server_url", "").ifBlank { "https://vps-50cdd0fc.vps.ovh.ca" },

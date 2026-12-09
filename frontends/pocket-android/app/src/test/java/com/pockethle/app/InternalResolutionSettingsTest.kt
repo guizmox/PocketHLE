@@ -44,10 +44,9 @@ class InternalResolutionSettingsTest {
         assertEquals("60", LauncherConfig.fromJson(JSONObject()).frameRateLimit)
         assertNull(GameSettings.fromJson(JSONObject()).frameRateLimit)
         for (limit in listOf("10","15","20","30","45","60","120","unlimited")) {
-            val global=LauncherConfig.default().copy(frameRateLimit=limit,upscaleFilter="none")
+            val global=LauncherConfig.default().copy(frameRateLimit=limit)
             val restored=LauncherConfig.fromJson(global.toJson())
             assertEquals(limit,restored.frameRateLimit)
-            assertEquals("none",restored.upscaleFilter)
             val game=GameSettings.default().copy(frameRateLimit=limit)
             assertEquals(limit,GameSettings.fromJson(game.toJson()).frameRateLimit)
             assertNull(GameSettings.fromJson(game.copy(frameRateLimit=null).toJson()).frameRateLimit)
@@ -57,6 +56,15 @@ class InternalResolutionSettingsTest {
         assertEquals("unlimited",LauncherConfig.fromJson(legacy).frameRateLimit)
         assertFalse(GameSettings.fromJson(legacy).toJson().has("anisotropic_filtering"))
         assertFalse(LauncherConfig.fromJson(legacy).toJson().has("anisotropic_filtering"))
+    }
+
+    @Test fun oldGlobalFilterCannotChangeAnApplicationDefault() {
+        val legacy = JSONObject().put("upscale_filter", "xbrz")
+        assertFalse(LauncherConfig.fromJson(legacy).toJson().has("upscale_filter"))
+        assertEquals("none", GameSettings.fromJson(JSONObject()).upscaleFilter)
+        val settings = GameSettings.default().copy(upscaleFilter = "smaa_soft")
+        assertEquals("smaa_soft", GameSettings.fromJson(settings.toJson()).upscaleFilter)
+        assertEquals("none", GameSettings.fromJson(JSONObject().put("upscale_filter", "future")).upscaleFilter)
     }
 
     @Test fun allResolutionPoliciesRoundtripWithoutChangingOtherSettings() {

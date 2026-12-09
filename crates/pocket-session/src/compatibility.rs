@@ -188,6 +188,7 @@ mod policy_tests {
         changed.config.camera_enabled = !changed.config.camera_enabled;
         changed.game.settings.pocketpc_stylus_grid.columns = 7;
         changed.game.settings.pocketpc_stylus_grid.rows = 8;
+        changed.game.settings.upscale_filter = "xbrz".into();
         let mut settings = serde_json::to_value(&changed.game.settings).unwrap();
         settings["rotation"] = "cw90".into();
         changed.game.settings = serde_json::from_value(settings).unwrap();

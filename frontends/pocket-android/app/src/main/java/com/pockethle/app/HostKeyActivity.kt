@@ -7,9 +7,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
-import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import org.json.JSONObject
 
 /** Reserved physical host keys are handled before launcher widgets or capture dialogs. */
 abstract class HostKeyActivity : AppCompatActivity() {
@@ -61,10 +59,6 @@ abstract class HostKeyActivity : AppCompatActivity() {
 
     protected open fun onHostFullscreenChanged() {}
 
-    protected open fun onHostFilterChanged(filter: String) {
-        recreate()
-    }
-
     protected fun handleHostKeyEvent(event: KeyEvent): Boolean {
         ControllerLabels.observe(event)
         val source = event.device?.sources ?: event.source
@@ -102,27 +96,7 @@ abstract class HostKeyActivity : AppCompatActivity() {
                 )
                 if (this !is MainActivity) finish()
             }
-            DeckInputPolicy.Action.NEXT_FILTER -> {
-                val result =
-                    runCatching {
-                            val root = LibraryPaths.root(this)
-                            val json = JSONObject(NativeBridge.readConfig(root))
-                            check(!json.has("ok") || json.optBoolean("ok", true)) {
-                                json.optString("error")
-                            }
-                            val filters = DeckInputPolicy.filters
-                            val index =
-                                filters.indexOf(json.optString("upscale_filter", "reconstruction"))
-                            val next = filters[(index + 1).mod(filters.size)]
-                            json.put("upscale_filter", next)
-                            val saved = JSONObject(NativeBridge.writeConfig(root, json.toString()))
-                            check(saved.optBoolean("ok", false)) { saved.optString("error") }
-                            onHostFilterChanged(next)
-                            "Filter: $next"
-                        }
-                        .getOrElse { it.message ?: "Could not change filter" }
-                Toast.makeText(this, result, Toast.LENGTH_SHORT).show()
-            }
+            DeckInputPolicy.Action.NEXT_FILTER -> {} // Requires an active game image.
             DeckInputPolicy.Action.FULLSCREEN -> {
                 if (!hostFullscreen) barWasShowing = supportActionBar?.isShowing == true
                 hostFullscreen = !hostFullscreen

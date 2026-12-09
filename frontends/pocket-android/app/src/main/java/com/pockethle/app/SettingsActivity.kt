@@ -149,13 +149,6 @@ class SettingsActivity : HostKeyActivity() {
             }
             toggle("gprs_enabled", "GPRS/data", current.gprsEnabled) { current = current.copy(gprsEnabled = it) }
             val display = findPreference<androidx.preference.PreferenceScreen>("display_options")!!
-            display.addPreference(ListPreference(requireContext()).apply {
-                key = "upscale_filter"; title = "Filter"; isPersistent = false
-                entries = arrayOf("No filter", "Reconstruction", "SMAA", "SMAA Soft", "xBRZ", "Bicubic", "Lanczos", "Bilinear", "Nearest")
-                entryValues = arrayOf("none", "reconstruction", "smaa", "smaa_soft", "xbrz", "bicubic", "lanczos", "bilinear", "nearest")
-                value = current.upscaleFilter; summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
-                setOnPreferenceChangeListener { _, v -> current = current.copy(upscaleFilter = v.toString()); writeConfig(); true }
-            })
             giz.addPreference(SwitchPreferenceCompat(requireContext()).apply {
                 key = "bluetooth_enabled"
                 title = "Bluetooth hardware (Classic / RFCOMM)"

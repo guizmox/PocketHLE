@@ -444,7 +444,7 @@ class GameActivity : AppCompatActivity() {
         loadingOverlay = findViewById(R.id.game_loading)
         presentationHandle = NativeBridge.nativeCreatePresentation()
         glRenderer = AndroidFrameRenderer(
-            this, config.upscaleFilter, showFps, !gizmondoGame, config.graphicsDiagnostics,
+            this, launchSettings.upscaleFilter, showFps, !gizmondoGame, config.graphicsDiagnostics,
             presentationHandle,
             firstFrameDrawn = { mainHandler.post { loadingOverlay.visibility = View.GONE } },
         ) {
@@ -1134,14 +1134,33 @@ class GameActivity : AppCompatActivity() {
             DeckInputPolicy.Action.ROTATION -> cycleRotation()
             DeckInputPolicy.Action.FULLSCREEN -> setControllerFullscreen(!glRenderer.controllerFullscreen)
             DeckInputPolicy.Action.EXIT -> finish()
-            DeckInputPolicy.Action.NEXT_FILTER -> surface.queueEvent {
-                val filter=glRenderer.cycleFilter();surface.requestRender()
-                mainHandler.post {
-                    runCatching {val config=JSONObject(NativeBridge.readConfig(gameRoot));config.put("upscale_filter",filter);NativeBridge.writeConfig(gameRoot,config.toString())}
-                    Toast.makeText(this,"Filter: $filter",Toast.LENGTH_SHORT).show()
-                }
-            }
+            DeckInputPolicy.Action.NEXT_FILTER -> cycleFilter()
         }
+    }
+
+    private fun cycleFilter() {
+        val result = runCatching {
+            val settings = JSONObject(NativeBridge.readGameSettings(gameRoot, gameId))
+            check(!settings.has("error")) { settings.optString("error") }
+            val filters = PresentationFilters.ids
+            val index = filters.indexOf(settings.optString("upscale_filter")).coerceAtLeast(0)
+            val next = filters[(index + 1) % filters.size]
+            settings.put("upscale_filter", next)
+            val saved = JSONObject(NativeBridge.writeGameSettings(gameRoot, gameId, settings.toString()))
+            check(saved.optBoolean("ok")) { saved.optString("error") }
+            next
+        }
+        val message = result.fold(
+            onSuccess = { filter ->
+                surface.queueEvent {
+                    glRenderer.setFilter(filter)
+                    surface.requestRender()
+                }
+                "Filter: ${PresentationFilters.label(filter)}"
+            },
+            onFailure = { "Could not save filter: ${it.message}" },
+        )
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
     private val inputGestures = InputGestures()
     private val gestureAxes = mutableSetOf<Pair<Int, String>>()

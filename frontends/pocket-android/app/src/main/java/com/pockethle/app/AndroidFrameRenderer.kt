@@ -46,12 +46,10 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     fun submit(frame: GameActivity.FrameSnapshot) { pending = frame }
     fun setRotationDegrees(degrees: Int) { turn = ((degrees % 360)+360)%360 }
     /** Called on the GL thread; invalidate uploads when changing xBRZ or SMAA. */
-    fun cycleFilter():String {
-        val order=DeckInputPolicy.filters
-        filter=order[(order.indexOf(filter).coerceAtLeast(0)+1)%order.size]
-        uploaded=null
+    fun setFilter(value: String) {
+        filter = value
+        uploaded = null
         NativeBridge.nativePresentationCpuFilter(presentation, filter == "xbrz")
-        return filter
     }
 
 

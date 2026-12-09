@@ -866,7 +866,7 @@ fn run_process_inner(
             entry.id,
             programmable || launcher_config.gpu_renderer,
             launcher_config.gles_internal_resolution,
-            launcher_config.upscale_filter,
+            entry.settings.upscale_filter,
             launcher_config.show_ips
         );
     }

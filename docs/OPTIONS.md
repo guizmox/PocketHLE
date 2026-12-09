@@ -78,7 +78,7 @@ Under **Display and controls**:
 | Option | Choices and behavior |
 | --- | --- |
 | **Control opacity** | 10–100%; adjusts the on-screen control overlay. |
-| **Filter** | No filter, Reconstruction, SMAA, SMAA Soft, xBRZ, Bicubic, Lanczos, Bilinear, Nearest. Presentation filtering is separate from GLES internal resolution. xBRZ includes CPU work. See [filters](GPU.md#display-size-and-filters). |
+| **Filter** | Saved per application on desktop and Android. Defaults to No filter. Change it with the in-game filter shortcut or in the application's Graphics settings on Android. xBRZ runs on the CPU. See [filters](GPU.md#display-size-and-filters). |
 | PocketPC arrows and stick size | **Normal** or **Big**. Bigger controls can reduce the space available for the game image. |
 | Gizmondo arrows and action buttons size | **Normal** or **Big**. Independent of the PocketPC control size. |
 
