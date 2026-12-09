@@ -32,6 +32,16 @@ fn ret(value: u32) -> Outcome {
     Ok(DispatchOutcome::ReturnedR0(value))
 }
 
+pub(crate) fn pump_notifications(kernel: &mut pocket_kernel::KernelState) {
+    if kernel.cedb.generic.cursors.is_empty() {
+        return;
+    }
+    let remaining = 256usize.saturating_sub(kernel.posted_messages.len());
+    kernel
+        .posted_messages
+        .extend(kernel.object_handles.drain_cedb(remaining));
+}
+
 fn fail(ctx: &mut CallCtx<'_>, error: u32, value: u32) -> Outcome {
     crate::coredll::set_thread_error(ctx, error);
     ret(value)
@@ -162,13 +172,32 @@ fn get_info(ctx: &mut CallCtx<'_>) -> Outcome {
 
 fn seek(ctx: &mut CallCtx<'_>) -> Outcome {
     let handle = ctx.arg_u32(0)?;
-    if generic::has_handle(ctx, handle) {
-        return generic::seek(ctx);
-    }
     let kind = ctx.arg_u32(1)?;
     let value = ctx.arg_u32(2)?;
     let count = ctx.arg_u32(3)?;
     let index_out = ctx.arg_u32(4)?;
+    seek_record(ctx, handle, kind, value, count, index_out)
+}
+
+fn seek_legacy(ctx: &mut CallCtx<'_>) -> Outcome {
+    let handle = ctx.arg_u32(0)?;
+    let kind = ctx.arg_u32(1)?;
+    let value = ctx.arg_u32(2)?;
+    let index_out = ctx.arg_u32(3)?;
+    seek_record(ctx, handle, kind, value, 1, index_out)
+}
+
+fn seek_record(
+    ctx: &mut CallCtx<'_>,
+    handle: u32,
+    kind: u32,
+    value: u32,
+    count: u32,
+    index_out: u32,
+) -> Outcome {
+    if generic::has_handle(ctx, handle) {
+        return generic::seek(ctx, handle, kind, value, count, index_out);
+    }
     let Some(cursor) = ctx.kernel.cedb.cursors.get(&handle) else {
         return fail(ctx, 6, 0);
     };
@@ -182,7 +211,10 @@ fn seek(ctx: &mut CallCtx<'_>) -> Outcome {
     let index = match kind {
         1 => ids.iter().position(|&oid| oid == value),
         2 => Some(value as usize),
-        4 => ids.len().checked_sub(1 + value as usize),
+        4 => ids
+            .len()
+            .checked_sub(1)
+            .and_then(|i| i.checked_sub(value as usize)),
         8 => current.and_then(|index| index.checked_add_signed(value as i32 as isize)),
         0x20 if count == 1 => {
             let Some((prop, Some(text))) = property(ctx, value) else {

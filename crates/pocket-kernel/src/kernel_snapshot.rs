@@ -92,6 +92,7 @@ pub struct KernelSnapshot {
     0x0313, 1 => dialog_units: std::collections::BTreeMap<u32, [i32; 2]> = std::collections::BTreeMap::new();
     0x0312, 1 => shell_registration: crate::windowing::ShellRegistration = crate::windowing::ShellRegistration::default();
     0x031b, 1 => taskbar_notifications: crate::taskbar::TaskbarState = Default::default();
+    0x031c, 1 => cedb_notifications: cedb::notifications::ProcessNotifications = Default::default();
     0x0311, 1 => ce_version: Option<(u32, u32, u32)> = None;
     0x0319, 1 => ce_exception_filter: u32 = 0;
     0x031a, 1 => ce_function_tables: std::collections::BTreeMap<u32, (u32, u32)> = Default::default();
@@ -225,6 +226,8 @@ pub struct KernelSnapshot {
     0x0846, 1 => list_states: HashMap<u32, Vec<u32>> = HashMap::new();
     0x0844, 1 => control_panel: Option<crate::device_settings::ControlPanel> = None;
     0x0843, 1 => shell_layouts: crate::shell_menu::Layouts = crate::shell_menu::Layouts::default();
+    0x084e, 1 => toolbar_labels: controls::bars::ToolbarLabels = Default::default();
+    0x084d, 1 => command_bar_adornments: crate::shell_menu::CommandBarAdornments = crate::shell_menu::CommandBarAdornments::default();
     0x084c, 1 => list_selections: HashMap<u32, controls::ListSelection> = HashMap::new();
     0x0849, 1 => bar_extensions: controls::bars::Extensions = controls::bars::Extensions::default();
     // Devices and notifications.
@@ -415,6 +418,7 @@ impl KernelState {
             registry: self.registry.capture_process_snapshot()?,
             cedb: self.cedb.capture_checkpoint()?,
             typed_cedb: self.cedb.generic.capture_checkpoint(&mut self.vfs)?,
+            cedb_notifications: self.object_handles.capture_cedb_notifications()?,
             internet,
             internet_notifications: self.internet.notifications.clone(),
             timed_send: self.timed_send.clone(),
@@ -538,8 +542,10 @@ impl KernelState {
             carets: self.window_aux.carets.snapshot(),
             classic_windows: self.window_aux.classic.clone(),
             native_bars: self.controls.snapshot_bars(),
+            toolbar_labels: controls::bars::ToolbarLabels::capture(&self.controls),
             bar_extensions: controls::bars::Extensions::capture(&self.controls, &self.gdi),
             shell_layouts: self.gdi.shell_menus.snapshot_layouts(),
+            command_bar_adornments: self.gdi.shell_menus.command_bar_adornments.clone(),
             common_controls: self.controls.snapshot_common(),
             common_frames: self.controls.common_frames.clone(),
             updown: self.controls.snapshot_updown(),
@@ -836,9 +842,11 @@ impl KernelSnapshot {
             return Err("invalid checkpoint classic-window owner or state".into());
         }
         self.controls.validate_bars(&self.native_bars)?;
+        self.toolbar_labels.validate(&self.controls)?;
         self.bar_extensions
             .validate(&self.controls, &self.shell_toolbars)?;
         self.gdi.validate_shell_layouts(&self.shell_layouts)?;
+        self.command_bar_adornments.validate(&self.shell_layouts)?;
         let mut paint_handles = std::collections::HashSet::new();
         if self.paint_regions.len() > 1024
             || self
@@ -1184,6 +1192,15 @@ impl KernelSnapshot {
             .restore_with_shared_mas(domain.map(|domain| &domain.mas))?;
         let coordinated = self.handles.is_device_process();
         state.object_handles = self.handles.restore(&state.vfs, &state.audio)?;
+        self.cedb_notifications
+            .validate(&state.cedb.generic.cursors, &self.window_procs)?;
+        let notification_table = match domain {
+            Some(domain) => domain
+                .process_table(state.object_handles.process_id())
+                .ok_or("CEDB notification process is missing from the device")?,
+            None => state.object_handles.clone(),
+        };
+        notification_table.restore_cedb_notifications(self.cedb_notifications)?;
         if !coordinated {
             state.object_handles.validate_services(&self.ce_services)?;
         }
@@ -1346,9 +1363,11 @@ impl KernelSnapshot {
         state.refresh_double_click_time();
         state.controls.doc_lists = self.document_lists;
         state.controls.restore_bars(self.native_bars);
+        self.toolbar_labels.restore(&mut state.controls);
         self.bar_extensions
             .restore(&mut state.controls, &mut state.gdi);
         state.gdi.shell_menus.restore_layouts(self.shell_layouts);
+        state.gdi.shell_menus.command_bar_adornments = self.command_bar_adornments;
         state.controls.restore_common(self.common_controls);
         for (hwnd, selection) in self.list_selections {
             state.controls.get_mut(hwnd).unwrap().list_selection = Some(selection);

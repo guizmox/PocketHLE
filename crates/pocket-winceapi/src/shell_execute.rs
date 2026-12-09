@@ -156,8 +156,17 @@ fn resolve_launch(
         if file.encode_utf16().count() > 32767 || parameters.encode_utf16().count() > 32767 {
             return Err(87);
         }
-        // My Device and Recycle Bin are shell namespace objects, not VFS
-        // files. The original CE6 Explorer opens them through its SHEL set.
+        // Legacy Explorer also sends bare, braced CLSIDs for its desktop
+        // namespace objects. Preserve a matching file and pass shell names
+        // to the same native SHEL service as explicit namespace paths.
+        if matches!(kernel.ce_version, Some((2 | 3, _, _)))
+            && file.len() == 38
+            && file.starts_with('{')
+            && crate::ole_guid::parse_guid(&file.encode_utf16().collect::<Vec<_>>()).is_some()
+            && existing_path(kernel, &file)?.is_none()
+        {
+            file.insert_str(0, "::");
+        }
         if namespace_path(&file) {
             if !verb.is_empty()
                 && !verb.eq_ignore_ascii_case("open")
@@ -301,6 +310,12 @@ fn open_native_folder(
     }
     let module = guest_callbacks::owner(ctx, WINCE.continue_name)?;
     let frame = Frame::enter(ctx, WINCE, module)?;
+    // The legacy SHEL provider parses desktop namespace IDs as bare CLSIDs.
+    let path = if matches!(ctx.kernel.ce_version, Some((2 | 3, _, _))) && namespace_path(path) {
+        &path[2..]
+    } else {
+        path
+    };
     let bytes: Vec<_> = path
         .encode_utf16()
         .chain(Some(0))
@@ -441,6 +456,7 @@ pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     }
     ctx.cpu.write_mem(ptr + 56, &0u32.to_le_bytes())?;
     if mask & !(NOCLOSEPROCESS | NO_UI) != 0 {
+        log::debug!("ShellExecuteEx: unsupported mask {mask:#x}");
         return failed(ctx, ptr, ERROR_NOT_SUPPORTED);
     }
     let mut string = |off| -> Result<String, KernelError> {
@@ -488,7 +504,10 @@ pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     }
     let (mut file, mut parameters) = match resolve_launch(ctx.kernel, &file, &parameters, &verb) {
         Ok(v) => v,
-        Err(e) => return failed(ctx, ptr, e),
+        Err(e) => {
+            log::debug!("ShellExecuteEx: could not resolve {file:?}, verb={verb:?}: {e}");
+            return failed(ctx, ptr, e);
+        }
     };
     if namespace_path(&file)
         || ctx
@@ -501,6 +520,7 @@ pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
             return open_native_folder(ctx, ptr, &file, method, flags);
         }
         if namespace_path(&file) {
+            log::debug!("ShellExecuteEx: no native shell provider to open {file:?}");
             return failed(ctx, ptr, ERROR_NOT_SUPPORTED);
         }
         parameters = format!("\"{file}\" {parameters}").trim_end().to_owned();

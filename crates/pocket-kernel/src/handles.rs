@@ -66,6 +66,7 @@ pub struct ToolhelpSnapshot {
 struct Domain {
     api_gate: Arc<Mutex<()>>,
     clipboard: crate::clipboard::SharedClipboard,
+    cedb_notifications: HashMap<u32, crate::cedb::notifications::ProcessNotifications>,
     next_tid: u32,
     threads: HashMap<(u32, usize), ThreadControl>,
     updates: HashMap<(u32, usize), ThreadUpdate>,
@@ -177,6 +178,97 @@ impl HandleTable {
     }
     pub fn process_id(&self) -> u32 {
         self.pid
+    }
+
+    pub fn subscribe_cedb(
+        &self,
+        handle: u32,
+        window: u32,
+        volume: crate::cedb::generic::Guid,
+        database: u32,
+    ) {
+        self.domain
+            .lock()
+            .unwrap()
+            .cedb_notifications
+            .entry(self.pid)
+            .or_default()
+            .subscribe(handle, window, volume, database);
+    }
+
+    pub fn unsubscribe_cedb(&self, handle: u32) {
+        self.update_cedb_notifications(|subscriptions| subscriptions.remove(handle));
+    }
+
+    pub(crate) fn remove_cedb_window(&self, window: u32) {
+        self.update_cedb_notifications(|subscriptions| subscriptions.remove_window(window));
+    }
+
+    fn update_cedb_notifications(
+        &self,
+        update: impl FnOnce(&mut crate::cedb::notifications::ProcessNotifications),
+    ) {
+        let mut domain = self.domain.lock().unwrap();
+        if let std::collections::hash_map::Entry::Occupied(mut entry) =
+            domain.cedb_notifications.entry(self.pid)
+        {
+            update(entry.get_mut());
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+        }
+    }
+
+    pub fn publish_cedb(
+        &self,
+        source: Option<u32>,
+        volume: crate::cedb::generic::Guid,
+        database: u32,
+        object: u32,
+        change: crate::cedb::notifications::Change,
+    ) {
+        for (&pid, subscriptions) in &mut self.domain.lock().unwrap().cedb_notifications {
+            subscriptions.publish(
+                source.filter(|_| pid == self.pid),
+                volume,
+                database,
+                object,
+                change,
+            );
+        }
+    }
+
+    pub fn drain_cedb(&self, capacity: usize) -> Vec<(u32, u32, u32, u32)> {
+        self.domain
+            .lock()
+            .unwrap()
+            .cedb_notifications
+            .get_mut(&self.pid)
+            .map_or_else(Vec::new, |subscriptions| subscriptions.drain(capacity))
+    }
+
+    pub(crate) fn capture_cedb_notifications(
+        &self,
+    ) -> Result<crate::cedb::notifications::ProcessNotifications, String> {
+        let domain = self.domain.lock().map_err(|_| "handle domain poisoned")?;
+        Ok(domain
+            .cedb_notifications
+            .get(&self.pid)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn restore_cedb_notifications(
+        &self,
+        saved: crate::cedb::notifications::ProcessNotifications,
+    ) -> Result<(), String> {
+        let mut domain = self.domain.lock().map_err(|_| "handle domain poisoned")?;
+        if saved.is_empty() {
+            domain.cedb_notifications.remove(&self.pid);
+        } else {
+            domain.cedb_notifications.insert(self.pid, saved);
+        }
+        Ok(())
     }
     pub fn set_process_version(&self, version: u32) -> Result<(), String> {
         let mut domain = self.domain.lock().map_err(|_| "process domain poisoned")?;
@@ -693,6 +785,7 @@ impl HandleTable {
         let mut d = self.domain.lock().unwrap();
         self.retire_ce_services(&mut d);
         d.clipboard.release(self.pid, None);
+        d.cedb_notifications.remove(&self.pid);
         d.active.remove(&self.pid);
         d.process_images.remove(&self.pid);
         d.process_versions.remove(&self.pid);

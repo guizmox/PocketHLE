@@ -2227,6 +2227,19 @@ impl Library {
                 entry.icon =
                     extract_icon_png(&directory, &directory.join(&entry.executable)).or(entry.icon);
             }
+            if entry.settings.windows_ce == Some(windows_ce::Profile::Ce211)
+                && entry.is_windows_ce()
+            {
+                windows_ce::initialize_pocket_ie(
+                    &entry.extracted_dir(pending.staging.path()),
+                    &entry.save_dir(pending.staging.path()),
+                )
+                .map_err(|error| {
+                    LibraryError::InvalidSettings(format!(
+                        "Cannot initialize Pocket IE registry: {error:#}"
+                    ))
+                })?;
+            }
             write_json(&directory.join("game.json"), &entry)?;
             prepared.push((entry, directory, previous));
         }

@@ -393,10 +393,11 @@ fn right_click_notification_result_controls_context_fallback_and_releases_callba
             }
         );
         assert_eq!(k.heap.free_bytes(), baseline);
-        assert!(!k
-            .dynamic_exports
-            .values()
-            .any(|e| e.keys().any(|k| k.starts_with("__PocketHLE_WinCE_Frame:"))));
+        assert!(
+            !k.dynamic_exports
+                .values()
+                .any(|e| e.keys().any(|k| k.starts_with("__PocketHLE_WinCE_Frame:")))
+        );
     }
 }
 
@@ -459,10 +460,11 @@ fn native_focus_callbacks_are_synchronous_nested_safe_and_heap_neutral() {
         );
         assert_eq!(k.controls.focus, 0);
         assert_eq!(k.heap.free_bytes(), baseline);
-        assert!(!k
-            .dynamic_exports
-            .values()
-            .any(|e| e.keys().any(|k| k.starts_with("__PocketHLE_WinCE_Frame:"))));
+        assert!(
+            !k.dynamic_exports
+                .values()
+                .any(|e| e.keys().any(|k| k.starts_with("__PocketHLE_WinCE_Frame:")))
+        );
     }
 }
 #[test]
@@ -509,6 +511,61 @@ fn native_focus_continuation_can_resume_from_a_kernel_archive_mid_callback() {
     assert_eq!(k.controls.focus, 8);
     assert_eq!(k.heap.free_bytes(), free);
 }
+#[test]
+fn embedded_dialog_children_follow_the_parent_client_origin_after_restore() {
+    let (_, mut k, _) = fixture();
+    parent(&mut k);
+    k.set_classic_windows(true);
+    k.window_rects.insert(0x111, (45, 70, 200, 180));
+    let hwnd = 0x112;
+    k.window_parents.insert(hwnd, 0x111);
+    k.window_styles.insert(hwnd, (0x50000000, 0));
+    k.window_classes.insert(hwnd, "#32770".into());
+    k.controls.add_panel(pocket_kernel::controls::DialogPanel {
+        hwnd,
+        x: 7,
+        y: 9,
+        w: 110,
+        h: 60,
+        visible: true,
+        border: false,
+        caption: None,
+        ok_pressed: false,
+        caption_height: None,
+        caption_command: None,
+        caption_help: false,
+    });
+    let button = k.controls.create(
+        hwnd,
+        ControlClass::Button,
+        1,
+        "OK".into(),
+        0x50000000,
+        2,
+        3,
+        26,
+        18,
+    );
+    k.refresh_control_visibility();
+    let (x, y) = k.window_client_origin(0x111).unwrap();
+    assert_eq!(
+        k.native_window_screen_rect(hwnd),
+        Some((x + 7, y + 9, 110, 60))
+    );
+    assert_eq!(
+        k.controls.screen_rect(button),
+        Some((x + 9, y + 12, 26, 18))
+    );
+    assert_eq!(k.controls.hit_test(x + 10, y + 13), Some(button));
+    let mut restored = cold(&mut k);
+    restored.window_rects.get_mut(&0x111).unwrap().0 += 13;
+    restored.refresh_control_visibility();
+    assert_eq!(
+        restored.controls.screen_rect(button),
+        Some((x + 22, y + 12, 26, 18))
+    );
+}
+
 #[test]
 fn bound_close_adornment_captures_the_bar_instead_of_an_arbitrary_sibling() {
     use pocket_kernel::shell_menu::{Action, Bar};
@@ -627,7 +684,7 @@ fn command_bar_adornment_preserves_buttons_borrowed_bitmaps_and_client_geometry(
             &mut k,
             &mut d,
             "CommandBar_AddAdornments",
-            &[h, 0, 0]
+            &[h, 0xf00b, 0]
         ),
         1
     );
@@ -637,7 +694,33 @@ fn command_bar_adornment_preserves_buttons_borrowed_bitmaps_and_client_geometry(
     );
     assert_eq!(k.controls.get(h).unwrap().toolbar.bitmaps, [(bitmap, 1)]);
     assert_eq!(k.gdi.shell_menus.bars[&h].bounds, Some([0, 0, 200, 24]));
-    let restored = cold(&mut k);
+    let press = InputEvent::PointerDown { x: 168, y: 12 };
+    assert_eq!(k.shell_bar_for_input(press), Some(h));
+    assert_eq!(
+        k.gdi.shell_menus.input(
+            h,
+            press,
+            200,
+            180,
+            &k.menu_items,
+            &k.menus,
+            &k.gdi.shell_toolbars
+        ),
+        Some(pocket_kernel::shell_menu::Action::Consumed)
+    );
+    let mut restored = cold(&mut k);
+    assert_eq!(
+        restored.gdi.shell_menus.input(
+            h,
+            InputEvent::PointerUp { x: 168, y: 12 },
+            200,
+            180,
+            &restored.menu_items,
+            &restored.menus,
+            &restored.gdi.shell_toolbars,
+        ),
+        Some(pocket_kernel::shell_menu::Action::Command(0x111, 1))
+    );
     assert!(restored.gdi.shell_menus.bars[&h].close_button);
     assert_eq!(
         restored.controls.get(h).unwrap().toolbar.bitmaps,
@@ -647,6 +730,92 @@ fn command_bar_adornment_preserves_buttons_borrowed_bitmaps_and_client_geometry(
     assert!(k.gdi.bitmap(bitmap).is_some());
     assert!(!k.gdi.shell_menus.bars.contains_key(&h));
 }
+#[test]
+fn mixed_command_bar_preserves_button_presentation_across_restore() {
+    let (mut cpu, mut k, mut d) = fixture();
+    parent(&mut k);
+    let bar = command(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "CommandBar_Create",
+        &[0, 0x111, 15],
+    );
+    let bitmap = k.gdi.create_compatible_bitmap(16, 16);
+    assert_eq!(
+        command(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "CommandBar_AddBitmap",
+            &[bar, 0, bitmap, 1, 0, 0]
+        ),
+        0
+    );
+    words(&mut cpu, 0x1100, &[0, 51, 0x804, 0, u32::MAX]);
+    assert_eq!(
+        value(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "SendMessageW",
+            &[bar, 0x444, 1, 0x1100]
+        ),
+        1
+    );
+    let label = "Date".encode_utf16().collect::<Vec<_>>();
+    cpu.write_mem(0x1150, b"D\x00a\x00t\x00e\x00\x00\x00")
+        .unwrap();
+    words(&mut cpu, 0x1120, &[32, 0x43, 0, 0, 75 << 16, 0, 0x1150, 0]);
+    assert_eq!(
+        value(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "SendMessageW",
+            &[bar, 0x440, 51, 0x1120]
+        ),
+        1
+    );
+
+    let menu = 0x123;
+    k.menu_items.insert(
+        menu,
+        vec![pocket_kernel::MenuItem {
+            text: "File".encode_utf16().collect(),
+            ..Default::default()
+        }],
+    );
+    assert_eq!(
+        command(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "CommandBar_InsertMenubarEx",
+            &[bar, 0, menu, 1]
+        ),
+        1
+    );
+    assert_eq!(
+        command(&mut cpu, &mut k, &mut d, "CommandBar_GetMenu", &[bar, 1]),
+        menu
+    );
+    let child = command(
+        &mut cpu,
+        &mut k,
+        &mut d,
+        "CommandBar_GetItemWindow",
+        &[bar, 1],
+    );
+    let restored = cold(&mut k);
+    let toolbar = &restored.controls.get(bar).unwrap().toolbar;
+    assert_eq!(toolbar.bitmaps, [(bitmap, 1)]);
+    assert_eq!(toolbar.labels[&0], label);
+    assert_eq!(toolbar.button_rects().next(), Some((0, [0, 0, 75, 22])));
+    assert_eq!(restored.controls.get(child).unwrap().x, 75);
+    assert_eq!(restored.gdi.shell_menus.bars[&child].menu, menu);
+}
+
 #[test]
 fn command_band_queue_failure_retires_temporary_children_before_retry() {
     let (mut cpu, mut k, mut d) = fixture();
@@ -831,13 +1000,13 @@ fn ce_toolbar_help_uses_image_indices_owns_text_and_cancels_with_capture() {
             &mut k,
             &mut d,
             "SendMessageW",
-            &[h, 0x451, 2, 0x1200]
+            &[h, 0x451, 0x111d0, 0x1200]
         ),
         1
     );
     cpu.write_mem(0x1800, &[0xff; 28]).unwrap();
     assert_eq!(k.controls.get(h).unwrap().toolbar.tooltips[0], text);
-    assert!(k.controls.get(h).unwrap().toolbar.tooltips[1].is_empty());
+    assert_eq!(k.controls.get(h).unwrap().toolbar.tooltips.len(), 1);
     // Failure on a referenced string cannot replace a previously valid set.
     words(&mut cpu, 0x1200, &[0x00000280, 0]);
     assert_eq!(

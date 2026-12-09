@@ -12,6 +12,10 @@ defined in the [record registry](SNAPSHOT-WINCE-FORMAT.md).
   tree and reads system exports, fonts, hives and fixed ROM data addresses.
   The selected profile configures the API-set ABI. The PE subsystem version
   describes the executable's minimum OS requirement.
+- Importing a CE 2.11 image with the Pocket IE executable, its browser
+  components and `blank.htm` completes missing Pocket IE registry values in
+  the private device. Imported values take precedence. The original guest
+  DLLs must still contain valid native COM class tables.
 - [PE loader](../crates/pocket-pe/src/lib.rs) uses validated packed CE
   `.pdata` to recover ARM execution metadata for certain reconstructed ROM
   modules with an incorrect MIPS COFF tag. It preserves ARM/Thumb entry state
@@ -101,7 +105,7 @@ previous file and registry state until publication succeeds.
 | Store | Scope |
 | --- | --- |
 | Registry | MIKE/EKIM hives seed one private device. The parser bounds cells, strings and recursion and preserves unsupported types as raw data. RegSetValueExW preserves complete values within its 1 MiB limit. MUI string queries resolve resource locators through the VFS. |
-| CEDB | Contacts keep their existing owner. Typed volumes validate OIDs, properties, sorts and cursors. The private typed-volume format covers supported scalar/blob types. Native CEDB/EDB files require a separate parser. |
+| CEDB | Contacts keep their existing owner. Legacy and extended calls share the typed system volume. Legacy database handles can subscribe a window to record changes committed by other handles on the same device. Closing a handle or destroying its window releases the subscription. Snapshots retain subscriptions and pending notifications. Native CEDB/EDB files and ROM database initialization files require separate parsers. |
 | Console | CON: owns bounded input/edit/history state. NUL: supplies EOF/discard. The original guest interpreter parses commands. Pending input parks the caller and console aliases retain their shared VFS description. |
 | Standard control panel | Passive cplmain resources and shared controls implement Owner, Display, Keyboard, Mouse, System, sound and Input Panel pages. Validate the full form before durable registry publication. |
 

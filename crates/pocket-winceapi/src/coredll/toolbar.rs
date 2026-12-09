@@ -259,7 +259,7 @@ pub(crate) fn message(
             0x592 => {
                 return Ok(Some(crate::aygshell::menu_bar::source_menu(
                     ctx.kernel, hwnd, menu,
-                )))
+                )));
             }
             0x591 => {
                 return Ok(Some(
@@ -268,7 +268,7 @@ pub(crate) fn message(
                         .get(&menu)
                         .and_then(|items| items.iter().find(|i| i.id == lp))
                         .map_or(0, |i| i.submenu),
-                ))
+                ));
             }
             0x41d => {
                 let Some(rect) = ctx.kernel.gdi.shell_menus.item_rect(
@@ -320,29 +320,31 @@ pub(crate) fn message(
         return Ok(None);
     }
     if msg == 0x451 {
-        // Unlike desktop TB_SETTOOLTIPS, CE takes a count and LPWSTR array.
-        // Validate/copy the complete payload before publishing any change.
-        if wp > 4096 || (wp != 0 && !common_controls::accessible(ctx, lp, wp * 4, Prot::READ)?) {
-            return Ok(Some(0));
-        }
-        // CE associates tips with bitmap indices, not separator/control slots.
-        // Stock applications leave unreferenced entries uninitialized; only
-        // actual image buttons consume those string pointers.
+        // CE uses the low word as an image-count bound and consumes labels
+        // only for image indices present on the toolbar.
+        let count = if lp == 0 { 0 } else { u32::from(wp as u16) };
         let used: std::collections::BTreeSet<_> = state(ctx.kernel, hwnd)
             .unwrap()
             .buttons
             .iter()
-            .filter(|b| b[2] & 0x100 == 0 && b[0] < wp)
+            .filter(|b| b[2] & 0x100 == 0 && b[0] < count && b[0] < 4096)
             .map(|b| b[0])
             .collect();
+        let length = used.last().map_or(0, |index| index + 1);
         let mut labels = Vec::new();
         let mut total = 0usize;
-        for i in 0..wp {
+        for i in 0..length {
             if !used.contains(&i) {
                 labels.push(Vec::new());
                 continue;
             }
-            let pointer = ctx.cpu.read_u32_le(lp + i * 4)?;
+            let Some(address) = lp.checked_add(i * 4) else {
+                return Ok(Some(0));
+            };
+            if !common_controls::accessible(ctx, address, 4, Prot::READ)? {
+                return Ok(Some(0));
+            }
+            let pointer = ctx.cpu.read_u32_le(address)?;
             let Some(text) = common_controls::text(ctx, pointer, true)? else {
                 log::debug!("CE toolbar help: unreadable string {i}/{wp} at 0x{pointer:08x}");
                 return Ok(Some(0));
@@ -399,7 +401,11 @@ pub(crate) fn message(
         };
         b.chunks_exact(20)
             .map(|b| {
-                std::array::from_fn(|i| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap()))
+                let mut record = std::array::from_fn(|i| {
+                    u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap())
+                });
+                record[2] &= 0xffff;
+                record
             })
             .collect::<Vec<[u32; 5]>>()
     } else {
@@ -468,6 +474,7 @@ pub(crate) fn message(
         bar.bitmaps.clone(),
     );
     let id = bar.buttons.iter().position(|b| b[1] == wp);
+    let mut text_changed = false;
     let out = match msg {
         0x41e => u32::from(wp == 20),
         0x414 | 0x444 => {
@@ -487,13 +494,13 @@ pub(crate) fn message(
             if at > bar.buttons.len() || bar.buttons.len() >= 4096 {
                 0
             } else {
-                bar.buttons.insert(at, records[0]);
+                bar.insert_button(at, records[0]);
                 1
             }
         }
         0x416 => {
             if (wp as usize) < bar.buttons.len() {
-                bar.buttons.remove(wp as usize);
+                bar.remove_button(wp as usize);
                 1
             } else {
                 0
@@ -567,6 +574,67 @@ pub(crate) fn message(
                 1
             }
         }
+        0x440 => {
+            const TBIF_IMAGE: u32 = 0x01;
+            const TBIF_TEXT: u32 = 0x02;
+            const TBIF_SIZE: u32 = 0x40;
+            if let Some(i) = id {
+                if !common_controls::accessible(ctx, lp, 32, Prot::READ)? {
+                    return Ok(Some(0));
+                }
+                let info = ctx.cpu.read_mem(lp, 32)?;
+                let word =
+                    |offset| u32::from_le_bytes(info[offset..offset + 4].try_into().unwrap());
+                let mask = word(4);
+                if word(0) != 32 || mask & !(TBIF_IMAGE | TBIF_TEXT | TBIF_SIZE) != 0 {
+                    return Ok(Some(0));
+                }
+                if mask & TBIF_TEXT != 0 {
+                    let Some(text) = common_controls::text(ctx, word(24), true)? else {
+                        return Ok(Some(0));
+                    };
+                    let label: Vec<_> = text.encode_utf16().collect();
+                    if label.len() > 4096 {
+                        return Ok(Some(0));
+                    }
+                    if let Some(menu) = shell_menu {
+                        if let Some(item) = ctx
+                            .kernel
+                            .menu_items
+                            .get_mut(&menu)
+                            .and_then(|items| items.get_mut(i))
+                        {
+                            item.text = label;
+                        }
+                    } else {
+                        let other_units = bar
+                            .labels
+                            .iter()
+                            .filter(|(index, _)| **index != i)
+                            .map(|(_, text)| text.len())
+                            .sum::<usize>();
+                        if other_units + label.len() > 65536 {
+                            return Ok(Some(0));
+                        }
+                        if label.is_empty() {
+                            bar.labels.remove(&i);
+                        } else {
+                            bar.labels.insert(i, label);
+                        }
+                    }
+                    text_changed = true;
+                }
+                if mask & TBIF_IMAGE != 0 {
+                    bar.buttons[i][0] = word(12);
+                }
+                if mask & TBIF_SIZE != 0 {
+                    bar.buttons[i][2] = (bar.buttons[i][2] & 0xffff) | (word(16) & 0xffff0000);
+                }
+                1
+            } else {
+                0
+            }
+        }
         0x43a => (bar.button_size.0 as u32) | ((bar.button_size.1 as u32) << 16),
         0x41d => {
             if let Some((_, rect)) = bar.button_rects().find(|(index, _)| *index == wp as usize) {
@@ -579,13 +647,14 @@ pub(crate) fn message(
         0x41c | 0x42b => 0,
         _ => return Ok(None),
     };
-    let changed = before
-        != (
-            bar.buttons.clone(),
-            bar.button_size,
-            bar.bitmap_size,
-            bar.bitmaps.clone(),
-        );
+    let changed = text_changed
+        || before
+            != (
+                bar.buttons.clone(),
+                bar.button_size,
+                bar.bitmap_size,
+                bar.bitmaps.clone(),
+            );
     if out != 0 && matches!(msg, 0x414 | 0x415 | 0x443 | 0x444 | 0x416) {
         if let Some(menu) = shell_menu {
             let items = ctx.kernel.menu_items.entry(menu).or_default();
@@ -789,7 +858,7 @@ pub(crate) fn add_bitmap(
 mod tests {
     use crate::bluetooth::tests::{call, setup};
     use pocket_cpu::Cpu;
-    use pocket_kernel::{controls::ControlClass, DispatchOutcome};
+    use pocket_kernel::{DispatchOutcome, controls::ControlClass};
     use pocket_pe::{ResourceEntry, ResourceKey};
     fn value(out: DispatchOutcome) -> u32 {
         let DispatchOutcome::ReturnedR0(v) = out else {
@@ -1003,8 +1072,8 @@ mod tests {
         cpu.write_mem(0x3000, &dib).unwrap();
     }
     #[test]
-    fn command_bitmap_returns_real_indices_rejects_missing_resources_and_releases_only_owned_strips(
-    ) {
+    fn command_bitmap_returns_real_indices_rejects_missing_resources_and_releases_only_owned_strips()
+     {
         let (mut cpu, mut k, mut d) = setup();
         resource(&mut cpu, &mut k);
         let hwnd = k.controls.create(

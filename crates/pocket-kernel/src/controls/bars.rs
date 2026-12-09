@@ -334,3 +334,51 @@ impl Extensions {
         }
     }
 }
+
+/// Copied toolbar labels, stored separately from historical control records.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ToolbarLabels(
+    std::collections::BTreeMap<u32, std::collections::BTreeMap<usize, Vec<u16>>>,
+);
+
+impl ToolbarLabels {
+    pub fn capture(controls: &Controls) -> Self {
+        Self(
+            controls
+                .window_handles()
+                .into_iter()
+                .filter_map(|h| {
+                    let toolbar = &controls.get(h)?.toolbar;
+                    (!toolbar.labels.is_empty()).then(|| (h, toolbar.labels.clone()))
+                })
+                .collect(),
+        )
+    }
+
+    pub fn validate(&self, controls: &Controls) -> Result<(), String> {
+        if self.0.len() > 4096 {
+            return Err("checkpoint toolbar label quota".into());
+        }
+        for (&h, labels) in &self.0 {
+            let Some(control) = controls.get(h).filter(|c| c.class == ControlClass::Toolbar) else {
+                return Err("checkpoint toolbar labels have no owner".into());
+            };
+            if labels
+                .iter()
+                .any(|(&index, text)| index >= control.toolbar.buttons.len() || text.len() > 4096)
+                || labels.values().map(Vec::len).sum::<usize>() > 65536
+            {
+                return Err("invalid checkpoint toolbar labels".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn restore(self, controls: &mut Controls) {
+        for (h, labels) in self.0 {
+            if let Some(control) = controls.get_mut(h) {
+                control.toolbar.labels = labels;
+            }
+        }
+    }
+}

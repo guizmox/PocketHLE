@@ -889,11 +889,16 @@ fn procedure(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                     .window_styles
                     .entry(page_hwnd)
                     .and_modify(|s| s.0 = (s.0 & !0x80c00000) | 0x50000400);
+                let origin = if ctx.kernel.embedded_dialog_parent(page_hwnd).is_some() {
+                    root.client_origin()
+                } else {
+                    (0, 0)
+                };
                 let bounds = if let Some(p) = ctx.kernel.controls.panel_mut(page_hwnd) {
                     p.caption = None;
                     p.caption_height = Some(0);
-                    p.x = root.x + 12;
-                    p.y = root.y + 48;
+                    p.x = root.x.saturating_add(12).saturating_sub(origin.0);
+                    p.y = root.y.saturating_add(48).saturating_sub(origin.1);
                     p.w = (root.w - 24).max(1);
                     p.h = (root.h - 108).max(1);
                     Some((p.x, p.y, p.w, p.h))
@@ -1469,6 +1474,7 @@ mod tests {
     fn modeless_sheet_transfers_ownership_until_normal_window_destruction() {
         let (mut cpu, mut k, mut d) = framework_setup();
         k.framebuffer.resize(640, 480);
+        k.set_classic_windows(true);
         cpu.map_region(0x6000, 0x1000, Prot::READ | Prot::WRITE | Prot::EXEC)
             .unwrap();
         page(&mut cpu, 0x1200, 0x1300);
@@ -1516,6 +1522,10 @@ mod tests {
         let token = *k.property_sheets.sheets.keys().next().unwrap();
         let tab = k.property_sheets.sheets[&token].tab;
         let first = k.property_sheets.sheets[&token].pages[0];
+        let first_hwnd = k.property_sheets.pages[&first].hwnd;
+        let (x, y, _, _) = k.native_window_screen_rect(first_hwnd).unwrap();
+        assert_eq!((x, y), (panel.x + 12, panel.y + 48));
+
         let mut killed = 0;
         for code in [-552i32, -551] {
             if code == -551 {

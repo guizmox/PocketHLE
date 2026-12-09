@@ -243,6 +243,81 @@ fn set_image(image: &mut Option<PathBuf>, path: PathBuf) -> Result<(), LibraryEr
     Ok(())
 }
 
+/// Complete the legacy Pocket IE registration in the new device's private
+/// registry. The source filesystem and its registry files are read-only.
+pub(crate) fn initialize_pocket_ie(filesystem: &Path, saves: &Path) -> anyhow::Result<()> {
+    use pocket_kernel::{
+        ce_hive::image,
+        registry::{Registry, RegistryValue},
+    };
+
+    let mut windows = None;
+    for entry in fs::read_dir(filesystem)? {
+        let entry = entry?;
+        if entry.file_name().eq_ignore_ascii_case("Windows") && entry.file_type()?.is_dir() {
+            anyhow::ensure!(
+                windows.replace(entry.path()).is_none(),
+                "Ambiguous Windows directories"
+            );
+        }
+    }
+    let Some(windows) = windows else {
+        return Ok(());
+    };
+    let entries = fs::read_dir(windows)?.collect::<std::io::Result<Vec<_>>>()?;
+    let mut files = std::collections::HashSet::new();
+    for entry in &entries {
+        if entry.file_type()?.is_file() {
+            files.insert(entry.file_name().to_ascii_lowercase());
+        }
+    }
+    if !["iexplore.exe", "asform.dll", "webview.dll", "blank.htm"]
+        .iter()
+        .all(|name| files.contains(std::ffi::OsStr::new(name)))
+    {
+        return Ok(());
+    }
+
+    let mut registry = Registry::with_device_defaults();
+    image::seed(&mut registry, &image::load(&entries)?)?;
+    for (key, name, value) in [
+        (
+            r"HKCU\Software\Apps\PocketIE",
+            "StartPage",
+            "file:///windows/blank.htm",
+        ),
+        (
+            r"HKCR\CLSID\{2ECBC943-FF44-11CF-B8A5-A8AE00C10000}\InprocServer32",
+            "",
+            "asform.dll",
+        ),
+        (
+            r"HKCR\CLSID\{698E3FCA-70C3-11D0-81E8-00A0C90AD20A}\InprocServer32",
+            "",
+            "webview.dll",
+        ),
+        (r"HKCR\.htm", "", "htmlfile"),
+        (
+            r"HKCR\htmlfile\shell\open\command",
+            "",
+            "iexplore.exe file:%1",
+        ),
+    ] {
+        if registry.value(key, name).is_none()
+            && (!name.is_empty() || registry.value(key, "default").is_none())
+        {
+            anyhow::ensure!(
+                registry.set_value(key, name, RegistryValue::Sz(value.into())),
+                "Registry allocation failed for {key}"
+            );
+        }
+    }
+    fs::create_dir_all(saves)?;
+    registry.configure_persistence(&saves.join("registry.json"))?;
+    registry.flush()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +472,91 @@ mod tests {
             .join("game.json")
             .is_file());
     }
+
+    #[test]
+    fn pocket_ie_defaults_are_persisted_at_import_only_for_ce211_with_browser_files() {
+        use pocket_kernel::{
+            ce_hive::flat::SIGNATURE,
+            registry::{Registry, RegistryValue},
+        };
+        let source = tempfile::tempdir().unwrap();
+        let windows = source.path().join("wInDoWs");
+        fs::create_dir(&windows).unwrap();
+        for (name, flags) in [
+            ("coredll.dll", 0x2002),
+            ("explorer.exe", 2),
+            ("IEXPLORE.EXE", 2),
+        ] {
+            crate::tests::write_stub_pe(&windows.join(name), crate::IMAGE_FILE_MACHINE_ARM, flags);
+        }
+        fs::write(windows.join("asform.dll"), []).unwrap();
+        fs::write(windows.join("BLANK.HTM"), []).unwrap();
+        let mut fdf = SIGNATURE.to_vec();
+        fdf.extend([0; 4]);
+        let key: Vec<_> = r"Software\Apps\PocketIE".encode_utf16().collect();
+        let name: Vec<_> = "StartPage".encode_utf16().collect();
+        let home: Vec<_> = "file:///windows/custom.htm\0".encode_utf16().collect();
+        for (kind, words) in [
+            (1u16, [[1, key.len() as u16].as_slice(), &key].concat()),
+            (
+                2,
+                [
+                    [1, name.len() as u16, (home.len() * 2) as u16].as_slice(),
+                    &name,
+                    &home,
+                ]
+                .concat(),
+            ),
+        ] {
+            fdf.extend(((words.len() * 2) as u16).to_le_bytes());
+            fdf.extend(kind.to_le_bytes());
+            fdf.extend(words.into_iter().flat_map(u16::to_le_bytes));
+        }
+        let len = fdf.len() as u32;
+        fdf[4..8].copy_from_slice(&len.to_le_bytes());
+        fs::write(windows.join("default.fdf"), &fdf).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut library = Library::open(root.path()).unwrap();
+        for (profile, has_webview, expected) in [
+            (Profile::Ce211, false, false),
+            (Profile::Ce3, true, false),
+            (Profile::Ce211, true, true),
+        ] {
+            if has_webview {
+                fs::write(windows.join("webview.dll"), []).unwrap();
+            }
+            let mut pending = library.prepare_import(source.path()).unwrap();
+            let id = pending.entries()[0].id.clone();
+            assert!(pending.choose_ce_profile(&id, profile));
+            let game = library
+                .apply_prepared_import(pending, false)
+                .unwrap()
+                .remove(0);
+            let path = game.save_dir(root.path()).join("registry.json");
+            assert_eq!(path.is_file(), expected);
+            if expected {
+                let mut registry = Registry::new();
+                registry.configure_persistence(&path).unwrap();
+                assert_eq!(
+                    registry.value(r"HKCU\Software\Apps\PocketIE", "StartPage"),
+                    Some(RegistryValue::Sz("file:///windows/custom.htm".into()))
+                );
+                assert_eq!(
+                    registry.value(
+                        r"HKCR\CLSID\{698E3FCA-70C3-11D0-81E8-00A0C90AD20A}\InprocServer32",
+                        ""
+                    ),
+                    Some(RegistryValue::Sz("webview.dll".into()))
+                );
+                assert_eq!(
+                    registry.value(r"HKCR\.htm", ""),
+                    Some(RegistryValue::Sz("htmlfile".into()))
+                );
+            }
+        }
+        assert_eq!(fs::read(windows.join("default.fdf")).unwrap(), fdf);
+    }
+
     #[test]
     fn backup_round_trip_keeps_ce_sources_overlays_and_slots_in_their_category() {
         let fixture = tempfile::tempdir().unwrap();

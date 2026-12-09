@@ -29,6 +29,7 @@ pub fn system_color(idx: i32) -> u32 {
         22 => 0x00DFDFDF, // COLOR_3DLIGHT
         23 => 0x00000000, // COLOR_INFOTEXT
         24 => 0x00E1FFFF, // COLOR_INFOBK
+        26 => 0x00000000, // COLOR_STATICTEXT (Windows CE)
         // Anything else — silver.
         _ => 0x00C8C8C8,
     }

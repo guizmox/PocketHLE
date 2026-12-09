@@ -412,6 +412,54 @@ mod tests {
     }
 
     #[test]
+    fn extract_resource_returns_a_sized_block_owned_by_local_free() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        cpu.map_region(0x5000_0000, 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let windows = dir.path().join("Windows");
+        std::fs::create_dir(&windows).unwrap();
+        let file = resource_file(35, "Resource");
+        std::fs::write(windows.join("Names.dll"), &file).unwrap();
+        kernel.vfs.mount("\\", dir.path());
+
+        let kind = ResourceKey::Id(6);
+        let name = ResourceKey::Id(3);
+        let expected = pocket_pe::file_resource(&file, &kind, &name)
+            .unwrap()
+            .unwrap();
+        put(&mut cpu, 0x1000, r"\Windows\Names.dll");
+        let DispatchOutcome::ReturnedR0(pointer) = call(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "COREDLL.dll",
+            "ExtractResource",
+            &[0x1000, 3, 6],
+        ) else {
+            panic!("resource extraction yielded unexpectedly");
+        };
+        assert_ne!(pointer, 0);
+        assert_eq!(cpu.read_u32_le(pointer).unwrap(), expected.len() as u32);
+        assert_eq!(
+            cpu.read_mem(pointer + 4, expected.len() as u32).unwrap(),
+            expected,
+        );
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "LocalFree",
+                &[pointer],
+            ),
+            DispatchOutcome::ReturnedR0(0),
+        );
+        assert!(kernel.heap.msize(pointer).is_none());
+    }
+
+    #[test]
     fn shell_indirect_names_use_only_the_named_file_without_loading_its_code() {
         let (mut cpu, mut kernel, mut dispatcher) = setup();
         let dir = tempfile::tempdir().unwrap();

@@ -259,6 +259,7 @@ impl KernelState {
         self.window_parents.remove(hwnd);
         self.window_visibility.remove(hwnd);
         self.window_procs.remove(hwnd);
+        self.object_handles.remove_cedb_window(*hwnd);
         self.window_userdata.remove(hwnd);
         if self.active_window == *hwnd {
             self.active_window = if self.window_aux.classic.enabled {

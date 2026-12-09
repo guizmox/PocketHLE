@@ -787,8 +787,7 @@ pub struct ModalDialog {
     /// anyway, and the only way to know it did not act is to look once
     /// its handler has returned.
     pub dispatched: Option<u32>,
-    /// Re-dispatch counter, bounding a headless run the same way
-    /// [`KernelState::message_box_spins`] does.
+    /// Former idle-cancellation counter, retained in the snapshot layout.
     pub spins: u32,
 }
 
@@ -2907,18 +2906,43 @@ impl KernelState {
         let (style, extended) = self.window_styles.get(&hwnd).copied().unwrap_or_default();
         windowing::Metrics::new(style, extended, self.window_menus.contains_key(&hwnd))
     }
+    pub fn embedded_dialog_parent(&self, hwnd: u32) -> Option<u32> {
+        (self.window_aux.classic.enabled
+            && self.controls.panel(hwnd).is_some()
+            && self
+                .window_styles
+                .get(&hwnd)
+                .is_some_and(|s| s.0 & 0x40000000 != 0))
+        .then(|| self.window_parents.get(&hwnd).copied())
+        .flatten()
+        .filter(|&parent| parent != 0 && parent != hwnd)
+    }
+
     pub fn native_window_screen_rect(&self, hwnd: u32) -> Option<(i32, i32, i32, i32)> {
-        let mut r = *self.window_rects.get(&hwnd)?;
-        if self
-            .window_styles
-            .get(&hwnd)
-            .is_some_and(|s| s.0 & 0x40000000 != 0)
-        {
-            let origin = self.window_client_origin(*self.window_parents.get(&hwnd)?)?;
-            r.0 = r.0.saturating_add(origin.0);
-            r.1 = r.1.saturating_add(origin.1);
+        let (mut rect, parent) = if let Some(panel) = self.controls.panel(hwnd) {
+            (
+                (panel.x, panel.y, panel.w, panel.h),
+                self.embedded_dialog_parent(hwnd),
+            )
+        } else {
+            let rect = *self.window_rects.get(&hwnd)?;
+            let child = self
+                .window_styles
+                .get(&hwnd)
+                .is_some_and(|s| s.0 & 0x40000000 != 0);
+            let parent = if child {
+                Some(*self.window_parents.get(&hwnd)?)
+            } else {
+                None
+            };
+            (rect, parent)
+        };
+        if let Some(parent) = parent {
+            let (x, y) = self.window_client_origin(parent)?;
+            rect.0 = rect.0.saturating_add(x);
+            rect.1 = rect.1.saturating_add(y);
         }
-        Some(r)
+        Some(rect)
     }
     /// Existing clients keep legacy geometry until an embedding selects classic CE.
     pub fn set_classic_windows(&mut self, enabled: bool) {
@@ -3046,7 +3070,13 @@ impl KernelState {
             // panel still owns client coordinates (SimCity's Info dialog).
             if let Some(p) = self.controls.panel(hwnd) {
                 let (a, b) = p.client_origin();
-                return Some((x.saturating_add(a), y.saturating_add(b)));
+                x = x.saturating_add(a);
+                y = y.saturating_add(b);
+                if let Some(parent) = self.embedded_dialog_parent(hwnd) {
+                    hwnd = parent;
+                    continue;
+                }
+                return Some((x, y));
             }
             if matches!(hwnd, 0 | 0xdeadde5c)
                 || (hwnd == 0xdead0001 && !self.window_rects.contains_key(&hwnd))
@@ -3082,7 +3112,9 @@ impl KernelState {
         let origins = self
             .window_rects
             .keys()
-            .filter_map(|&h| self.window_client_origin(h).map(|p| (h, p)))
+            .copied()
+            .chain(self.controls.panel_handles())
+            .filter_map(|h| self.window_client_origin(h).map(|p| (h, p)))
             .collect();
         self.controls.set_native_origins(origins);
         let hidden = self

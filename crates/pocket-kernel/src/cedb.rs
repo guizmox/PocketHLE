@@ -1,5 +1,6 @@
 //! Guest-local CEDB contacts and open cursors.
 pub mod generic;
+pub mod notifications;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},

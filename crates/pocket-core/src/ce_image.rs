@@ -1,6 +1,6 @@
 //! Read-only CE system metadata and a private writable device, shared by hosts.
 use anyhow::{Context, Result};
-use pocket_kernel::{ce_hive::Hive, KernelState};
+use pocket_kernel::{ce_hive, ce_hive::Hive, KernelState};
 use std::{
     collections::HashMap,
     io::Read,
@@ -174,15 +174,12 @@ impl WindowsCeImage {
             "CE Windows directory cannot be a link"
         );
         let mut entries = std::fs::read_dir(&windows)?.collect::<std::io::Result<Vec<_>>>()?;
-        // Stable file order gives the registry its documented boot/default/user precedence.
         entries.sort_by_key(|e| e.file_name().to_ascii_lowercase());
         let mut ordinals = HashMap::new();
-        let mut hives = Vec::new();
-        let mut flat_registry = None;
         let mut rom_data_start = None;
         let mut fonts = Vec::new();
         let mut font_bytes = 0usize;
-        for entry in entries {
+        for entry in &entries {
             anyhow::ensure!(
                 pocket_cab::plain_path_below(
                     &filesystem,
@@ -228,14 +225,6 @@ impl WindowsCeImage {
                     }
                 }
                 ordinals.insert(name, names);
-            } else if ["boot.hv", "default.hv", "user.hv"].contains(&name.as_str()) {
-                hives.push(
-                    pocket_kernel::ce_hive::parse(&read(&path)?)
-                        .map_err(anyhow::Error::msg)
-                        .with_context(|| format!("Invalid CE registry hive: {}", path.display()))?,
-                );
-            } else if name == "default.fdf" {
-                flat_registry = Some(path);
             } else if name.ends_with(".ttf") {
                 anyhow::ensure!(fonts.len() < 128, "Too many system fonts");
                 let bytes = read(&path)?;
@@ -258,18 +247,7 @@ impl WindowsCeImage {
             ordinals.contains_key("coredll.dll"),
             "Image has no coredll.dll metadata"
         );
-        if let Some(path) = flat_registry.filter(|_| hives.is_empty()) {
-            let bytes = read(&path)?;
-            if bytes.starts_with(&pocket_kernel::ce_hive::flat::SIGNATURE) {
-                hives.push(
-                    pocket_kernel::ce_hive::flat::parse(&bytes)
-                        .map_err(anyhow::Error::msg)
-                        .with_context(|| format!("Invalid CE flat registry: {}", path.display()))?,
-                );
-            } else {
-                log::warn!("Unsupported CE flat registry format: {}", path.display());
-            }
-        }
+        let hives = ce_hive::image::load(&entries)?;
         Ok(Self {
             filesystem,
             windows,
@@ -303,23 +281,7 @@ impl WindowsCeImage {
         let data = prepare_device_directory(Some(&self.filesystem), data)?;
         let registry_path = data.join("registry.json");
         if !registry_path.exists() {
-            let baseline = state.registry.isolated_copy();
-            let mut staged = baseline.isolated_copy();
-            for hive in &self.hives {
-                for key in &hive.keys {
-                    anyhow::ensure!(staged.create_key(key), "Registry allocation failed");
-                }
-                for (key, name, value) in &hive.values {
-                    anyhow::ensure!(
-                        staged.set_value(key, name, value.clone()),
-                        "Registry allocation failed"
-                    );
-                }
-            }
-            anyhow::ensure!(
-                state.registry.commit_isolated(&baseline, &staged),
-                "Registry publication failed"
-            );
+            ce_hive::image::seed(&mut state.registry, &self.hives)?;
         }
         state.registry.configure_persistence(&registry_path)?;
         self.complete_application_defaults(&mut state.registry)?;

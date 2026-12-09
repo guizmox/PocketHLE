@@ -231,13 +231,7 @@ pub(super) fn layout(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<bool, KernelErr
                     .buttons
                     .iter()
                     .filter(|b| b[2] & 8 == 0)
-                    .map(|b| {
-                        if b[2] & 0x100 != 0 {
-                            b[0].min(4096) as i32
-                        } else {
-                            c.toolbar.button_size.0
-                        }
-                    })
+                    .map(|b| c.toolbar.button_width(b))
                     .sum::<i32>()
             } else {
                 // The rebar itself resizes this child. Feeding that assigned
@@ -431,15 +425,37 @@ fn get_bar(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         .and_then(|c| c.rebar.bands.get(i))
         .map_or(0, |b| b.info[8]))
 }
+fn menu_bar_at(kernel: &KernelState, hwnd: u32, index: usize) -> Option<u32> {
+    let child = kernel
+        .controls
+        .get(hwnd)
+        .and_then(|c| c.toolbar.buttons.get(index))
+        .filter(|button| button[2] & 0x100 != 0)
+        .map(|button| button[3]);
+    child
+        .filter(|child| {
+            kernel
+                .gdi
+                .shell_menus
+                .bars
+                .get(child)
+                .is_some_and(|bar| bar.menu != 0)
+        })
+        .or_else(|| {
+            kernel
+                .gdi
+                .shell_menus
+                .bars
+                .get(&hwnd)
+                .filter(|bar| bar.menu != 0)
+                .map(|_| hwnd)
+        })
+}
+
 fn get_menu(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let h = ctx.arg_u32(0)?;
-    ret(ctx
-        .kernel
-        .gdi
-        .shell_menus
-        .bars
-        .get(&h)
-        .map_or(0, |b| b.menu))
+    let (h, index) = (ctx.arg_u32(0)?, ctx.arg_u32(1)? as u16 as usize);
+    ret(menu_bar_at(ctx.kernel, h, index)
+        .map_or(0, |bar| ctx.kernel.gdi.shell_menus.bars[&bar].menu))
 }
 fn height(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;
@@ -528,7 +544,12 @@ fn attach(ctx: &mut CallCtx<'_>, h: u32, menu: u32) -> Result<DispatchOutcome, K
     ret(1)
 }
 fn insert_menu(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let (h, m, id) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?, ctx.arg_u32(2)?);
+    let (h, m, id, index) = (
+        ctx.arg_u32(0)?,
+        ctx.arg_u32(1)?,
+        ctx.arg_u32(2)?,
+        ctx.arg_u32(3)?,
+    );
     if ctx
         .kernel
         .controls
@@ -536,21 +557,6 @@ fn insert_menu(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         .is_none_or(|c| c.class != ControlClass::Toolbar)
     {
         return fail(ctx, 1400);
-    }
-    if ctx
-        .kernel
-        .gdi
-        .shell_menus
-        .bars
-        .get(&h)
-        .is_none_or(|b| b.menu == 0)
-        && ctx
-            .kernel
-            .controls
-            .get(h)
-            .is_some_and(|c| !c.toolbar.buttons.is_empty() || !c.toolbar.bitmaps.is_empty())
-    {
-        return fail(ctx, 50);
     }
     if id > 65535 {
         return fail(ctx, 50);
@@ -571,20 +577,77 @@ fn insert_menu(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let Some(menu) = menu_api::from_bytes(ctx.kernel, &raw) else {
         return fail(ctx, 87);
     };
-    attach(ctx, h, menu)
+    let result = insert_menu_handle(ctx, h, menu, index, true);
+    if !matches!(result, Ok(DispatchOutcome::ReturnedR0(1))) {
+        ctx.kernel.destroy_owned_menu(menu);
+    }
+    result
+}
+
+fn insert_menu_handle(
+    ctx: &mut CallCtx<'_>,
+    bar: u32,
+    menu: u32,
+    index: u32,
+    owned: bool,
+) -> Result<DispatchOutcome, KernelError> {
+    let Some(toolbar) = ctx
+        .kernel
+        .controls
+        .get(bar)
+        .filter(|c| c.class == ControlClass::Toolbar)
+    else {
+        return fail(ctx, 1400);
+    };
+    let Some(items) = ctx.kernel.menu_items.get(&menu) else {
+        return fail(ctx, 1401);
+    };
+    let standalone = ctx
+        .kernel
+        .gdi
+        .shell_menus
+        .bars
+        .get(&bar)
+        .is_some_and(|b| b.menu != 0)
+        || (toolbar.toolbar.buttons.is_empty() && toolbar.toolbar.bitmaps.is_empty());
+    let target = if standalone {
+        bar
+    } else {
+        // The parent retains its regular buttons, images and command routing.
+        let width = pocket_kernel::shell_menu::ShellMenus::menu_title_width(items).max(1) as u32;
+        match insert_child(ctx, bar, ControlClass::Toolbar, width, 0, u32::MAX, index)? {
+            DispatchOutcome::ReturnedR0(child) if child != 0 => child,
+            outcome => return Ok(outcome),
+        }
+    };
+    let result = attach(ctx, target, menu)?;
+    if result == DispatchOutcome::ReturnedR0(1) {
+        use pocket_kernel::window_aux::SHELL_BAR_OWNED_ROOT;
+        let key = (target, SHELL_BAR_OWNED_ROOT);
+        let previous = ctx.kernel.window_extra.remove(&key);
+        if owned || previous == Some(menu) {
+            ctx.kernel.window_extra.insert(key, menu);
+        }
+        if let Some(previous) = previous.filter(|&root| root != menu) {
+            ctx.kernel.destroy_owned_menu(previous);
+        }
+    }
+    Ok(result)
 }
 fn insert_menu_ex(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if ctx.arg_u32(1)? == 0 {
         let h = ctx.arg_u32(0)?;
         let m = ctx.arg_u32(2)?;
-        attach(ctx, h, m)
+        let index = ctx.arg_u32(3)?;
+        insert_menu_handle(ctx, h, m, index, false)
     } else {
         insert_menu(ctx)
     }
 }
 fn draw_menu(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;
-    if !ctx.kernel.gdi.shell_menus.bars.contains_key(&h) {
+    let index = ctx.arg_u32(1)? as u16 as usize;
+    if menu_bar_at(ctx.kernel, h, index).is_none() {
         return fail(ctx, 1400);
     }
     repaint_controls(ctx);
@@ -631,13 +694,7 @@ fn insert_child(
     }
     let x = c.toolbar.buttons[..i]
         .iter()
-        .map(|b| {
-            if b[2] & 0x100 != 0 {
-                b[0] as i32
-            } else {
-                c.toolbar.button_size.0
-            }
-        })
+        .map(|b| c.toolbar.button_width(b))
         .sum();
     let height = c.toolbar.button_size.1;
     let control = child(ctx, h, class, id, height)?;
@@ -653,8 +710,7 @@ fn insert_child(
         .get_mut(h)
         .unwrap()
         .toolbar
-        .buttons
-        .insert(i, [w, 0, 0x104, control, 0]);
+        .insert_button(i, [w, 0, 0x104, control, 0]);
     repaint_controls(ctx);
     ret(control)
 }
@@ -687,7 +743,12 @@ fn insert_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
 }
 fn adorn(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;
-    if ctx.arg_u32(1)? & !3 != 0 {
+    // The handheld command bar uses the high nibble for OK and the
+    // low help flags for Help. Close is always present.
+    const OK_FLAGS: u32 = 0xf000;
+    const HELP_FLAGS: u32 = 0x000b;
+    let flags = ctx.arg_u32(1)?;
+    if flags & !(OK_FLAGS | HELP_FLAGS) != 0 {
         return fail(ctx, 50);
     }
     let menu = ctx
@@ -697,15 +758,16 @@ fn adorn(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         .bars
         .get(&h)
         .map_or(0, |b| b.menu);
-    attach(ctx, h, menu)?;
-    ctx.kernel
-        .gdi
-        .shell_menus
-        .bars
-        .get_mut(&h)
-        .unwrap()
-        .close_button = true;
-    ret(1)
+    let result = attach(ctx, h, menu)?;
+    if result == DispatchOutcome::ReturnedR0(1) {
+        ctx.kernel.gdi.shell_menus.set_command_bar_adornments(
+            h,
+            flags & OK_FLAGS != 0,
+            flags & HELP_FLAGS != 0,
+        );
+        repaint_controls(ctx);
+    }
+    Ok(result)
 }
 fn adorn_bands(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;

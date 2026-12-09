@@ -3,6 +3,7 @@
 use super::*;
 use crate::guest_memory::access;
 use pocket_kernel::cedb::generic::{self as model, Database, Guid, Properties, Sort, Value};
+use pocket_kernel::cedb::notifications::Change;
 use std::cmp::Ordering;
 
 #[cfg(test)]
@@ -13,7 +14,10 @@ pub(super) fn register(d: &mut WinCeDispatcher) {
         ("CeMountDBVol", mount as Handler),
         ("CeUnmountDBVol", unmount),
         ("CeFlushDBVol", flush),
+        ("CeCreateDatabase", create_legacy),
         ("CeCreateDatabaseEx2", create),
+        ("CeOpenDatabase", open_legacy),
+        ("CeSeekDatabase", super::seek_legacy),
         ("CeDeleteDatabaseEx", delete_database),
         ("CeReadRecordPropsEx", read_ex),
     ] {
@@ -195,9 +199,59 @@ fn create(ctx: &mut CallCtx<'_>) -> Outcome {
     let Some(volume) = guid(ctx, ptr)? else {
         return fail(ctx, 87, 0);
     };
-    let Some(mut database) = info(ctx, info_ptr)? else {
+    let Some(database) = info(ctx, info_ptr)? else {
         return fail(ctx, 87, 0);
     };
+    create_database(ctx, volume, database)
+}
+
+fn create_legacy(ctx: &mut CallCtx<'_>) -> Outcome {
+    let name_ptr = ctx.arg_u32(0)?;
+    let kind = ctx.arg_u32(1)?;
+    let count = u32::from(ctx.arg_u32(2)? as u16);
+    let specs = ctx.arg_u32(3)?;
+    if count > 4 || (count != 0 && !access(ctx, specs, count * 8, Prot::READ)?) {
+        return fail(ctx, 87, 0);
+    }
+    let Some((mut name, _)) = crate::guest_memory::wide_prefix(ctx, name_ptr, 31)? else {
+        return fail(ctx, 87, 0);
+    };
+    // A name truncated in the middle of a surrogate pair must still be valid.
+    if name
+        .last()
+        .is_some_and(|unit| (0xd800..=0xdbff).contains(unit))
+    {
+        name.pop();
+    }
+    let Ok(name) = String::from_utf16(&name) else {
+        return fail(ctx, 87, 0);
+    };
+    let mut sorts = Vec::new();
+    for i in 0..count {
+        let address = specs + i * 8;
+        let id = ctx.cpu.read_u32_le(address)?;
+        let flags = ctx.cpu.read_u32_le(address + 4)?;
+        if !matches!(id & 0xffff, 2 | 18 | 3 | 19 | 64 | 31 | 11 | 5) || flags & !7 != 0 {
+            return fail(ctx, 87, 0);
+        }
+        sorts.push(Sort {
+            key_flags: 0,
+            properties: vec![(id, flags)],
+        });
+    }
+    create_database(
+        ctx,
+        [0; 16],
+        Database {
+            name,
+            kind,
+            sorts,
+            ..Default::default()
+        },
+    )
+}
+
+fn create_database(ctx: &mut CallCtx<'_>, volume: Guid, mut database: Database) -> Outcome {
     if database.name.is_empty() || database.name.encode_utf16().count() >= 32 {
         return fail(ctx, 87, 0);
     }
@@ -234,7 +288,68 @@ pub(super) fn open(ctx: &mut CallCtx<'_>) -> Outcome {
     let Some(volume) = guid(ctx, ptr)? else {
         return fail(ctx, 87, INVALID_HANDLE);
     };
-    if !access(ctx, oid_ptr, 4, Prot::READ | Prot::WRITE)? || flags & !1 != 0 || notify != 0 {
+    open_database(
+        ctx,
+        volume,
+        oid_ptr,
+        name_ptr,
+        OpenSort::Extended(sort_ptr),
+        flags,
+        notify,
+    )
+}
+
+fn open_legacy(ctx: &mut CallCtx<'_>) -> Outcome {
+    let oid_ptr = ctx.arg_u32(0)?;
+    let name = ctx.arg_u32(1)?;
+    let propid = ctx.arg_u32(2)?;
+    let flags = ctx.arg_u32(3)?;
+    let notify = ctx.arg_u32(4)?;
+    open_database(
+        ctx,
+        [0; 16],
+        oid_ptr,
+        name,
+        OpenSort::Property(propid),
+        flags,
+        notify,
+    )
+}
+
+enum OpenSort {
+    Extended(u32),
+    Property(u32),
+}
+
+impl OpenSort {
+    fn resolve(self, ctx: &mut CallCtx<'_>, db: &Database) -> Result<Option<Sort>, KernelError> {
+        Ok(match self {
+            Self::Extended(0) => Some(Sort::default()),
+            Self::Extended(ptr) => sort(ctx, ptr)?.filter(|order| db.sorts.contains(order)),
+            Self::Property(0) => Some(db.sorts.first().cloned().unwrap_or_default()),
+            Self::Property(id) => db
+                .sorts
+                .iter()
+                .find(|order| matches!(order.properties.as_slice(), [(key, _)] if *key == id))
+                .cloned(),
+        })
+    }
+}
+
+fn open_database(
+    ctx: &mut CallCtx<'_>,
+    volume: Guid,
+    oid_ptr: u32,
+    name_ptr: u32,
+    ordering: OpenSort,
+    flags: u32,
+    notify: u32,
+) -> Outcome {
+    let legacy = matches!(ordering, OpenSort::Property(_));
+    if !access(ctx, oid_ptr, 4, Prot::READ | Prot::WRITE)?
+        || flags & !1 != 0
+        || !legacy && notify != 0
+    {
         return fail(ctx, 87, INVALID_HANDLE);
     }
     let oid = ctx.cpu.read_u32_le(oid_ptr)?;
@@ -257,30 +372,33 @@ pub(super) fn open(ctx: &mut CallCtx<'_>) -> Outcome {
     } else {
         v.databases.get_key_value(&oid)
     };
-    let Some((&oid, database)) = selected else {
-        return fail(ctx, 2, INVALID_HANDLE);
+    let Some((&found_oid, database)) = selected else {
+        return fail(ctx, if legacy && oid != 0 { 87 } else { 2 }, INVALID_HANDLE);
     };
-    let ordering = if sort_ptr == 0 {
-        Sort::default()
-    } else {
-        let Some(order) = sort(ctx, sort_ptr)? else {
-            return fail(ctx, 87, INVALID_HANDLE);
-        };
-        order
-    };
-    if sort_ptr != 0 && !database.sorts.contains(&ordering) {
+    let Some(ordering) = ordering.resolve(ctx, database)? else {
         return fail(ctx, 87, INVALID_HANDLE);
+    };
+    if notify != 0 && !ctx.kernel.window_procs.contains_key(&notify) {
+        return fail(ctx, 1400, INVALID_HANDLE);
     }
     let cursor = model::Cursor {
         volume,
-        database: oid,
+        database: found_oid,
         record: None,
         autoincrement: flags & 1 != 0,
         sort: ordering,
     };
     match ctx.kernel.cedb.generic.open(cursor) {
         Ok(handle) => {
-            ctx.cpu.write_mem(oid_ptr, &oid.to_le_bytes())?;
+            if let Err(error) = ctx.cpu.write_mem(oid_ptr, &found_oid.to_le_bytes()) {
+                ctx.kernel.cedb.generic.cursors.remove(&handle);
+                return Err(error.into());
+            }
+            if notify != 0 {
+                ctx.kernel
+                    .object_handles
+                    .subscribe_cedb(handle, notify, volume, found_oid);
+            }
             ret(handle)
         }
         Err(error) => fail(ctx, error, INVALID_HANDLE),
@@ -505,7 +623,21 @@ pub(super) fn write(ctx: &mut CallCtx<'_>) -> Outcome {
             db.modified = model::modified_now();
             Ok(id)
         }) {
-        Ok(oid) => ret(oid),
+        Ok(record) => {
+            let change = if oid == 0 {
+                Change::Created
+            } else {
+                Change::Modified
+            };
+            ctx.kernel.object_handles.publish_cedb(
+                Some(handle),
+                cursor.volume,
+                cursor.database,
+                record,
+                change,
+            );
+            ret(record)
+        }
         Err(error) => fail(ctx, error, 0),
     }
 }
@@ -526,6 +658,13 @@ pub(super) fn delete(ctx: &mut CallCtx<'_>) -> Outcome {
             Ok(())
         }) {
         Ok(()) => {
+            ctx.kernel.object_handles.publish_cedb(
+                Some(handle),
+                cursor.volume,
+                cursor.database,
+                oid,
+                Change::Deleted,
+            );
             for c in ctx.kernel.cedb.generic.cursors.values_mut() {
                 if c.volume == cursor.volume
                     && c.database == cursor.database
@@ -539,12 +678,14 @@ pub(super) fn delete(ctx: &mut CallCtx<'_>) -> Outcome {
         Err(error) => fail(ctx, error, 0),
     }
 }
-pub(super) fn seek(ctx: &mut CallCtx<'_>) -> Outcome {
-    let handle = ctx.arg_u32(0)?;
-    let kind = ctx.arg_u32(1)?;
-    let value = ctx.arg_u32(2)?;
-    let count = ctx.arg_u32(3)?;
-    let out = ctx.arg_u32(4)?;
+pub(super) fn seek(
+    ctx: &mut CallCtx<'_>,
+    handle: u32,
+    kind: u32,
+    value: u32,
+    count: u32,
+    out: u32,
+) -> Outcome {
     let Some(cursor) = ctx.kernel.cedb.generic.cursors.get(&handle).cloned() else {
         return fail(ctx, 6, 0);
     };
@@ -565,7 +706,10 @@ pub(super) fn seek(ctx: &mut CallCtx<'_>) -> Outcome {
     let index = match kind {
         1 => ids.iter().position(|id| *id == value),
         2 => Some(value as usize),
-        4 => ids.len().checked_sub(1 + value as usize),
+        4 => ids
+            .len()
+            .checked_sub(1)
+            .and_then(|i| i.checked_sub(value as usize)),
         8 => current.and_then(|i| i.checked_add_signed(value as i32 as isize)),
         0x10 | 0x20 | 0x40 | 0x80 => {
             if count == 0 || count > 3 || !access(ctx, value, count * 16, Prot::READ)? {

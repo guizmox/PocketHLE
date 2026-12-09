@@ -177,14 +177,9 @@ impl KernelState {
                 .gdi
                 .shell_menus
                 .bars
-                .iter()
-                .filter_map(|(&h, b)| {
-                    b.bounds
-                        .filter(|r| {
-                            crate::windowing::contains(*r, x, y) && self.shell_bar_foreground(h)
-                        })
-                        .map(|_| h)
-                })
+                .keys()
+                .copied()
+                .filter(|&h| self.gdi.shell_menus.hits_bar(h, x, y) && self.shell_bar_foreground(h))
                 .max()
             {
                 return Some(h);

@@ -137,8 +137,8 @@ const WS_DISABLED: u32 = 0x0800_0000;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DialogPanel {
     pub hwnd: u32,
-    /// Top-left of the *window*, in screen coordinates. Children are
-    /// laid out relative to the client area just inside the border.
+    /// Window origin, relative to the parent for embedded classic dialogs.
+    /// Children are laid out inside the client area.
     pub x: i32,
     pub y: i32,
     pub w: i32,
@@ -551,6 +551,8 @@ pub struct ToolbarState {
     #[serde(skip)]
     pub tooltips: Vec<Vec<u16>>,
     pub pressed: Option<usize>,
+    #[serde(skip)]
+    pub labels: std::collections::BTreeMap<usize, Vec<u16>>,
 }
 impl Default for ToolbarState {
     fn default() -> Self {
@@ -562,13 +564,47 @@ impl Default for ToolbarState {
             native_paint: false,
             tooltips: Vec::new(),
             pressed: None,
+            labels: Default::default(),
         }
     }
 }
 impl ToolbarState {
+    pub fn insert_button(&mut self, index: usize, button: [u32; 5]) {
+        self.buttons.insert(index, button);
+        self.labels = std::mem::take(&mut self.labels)
+            .into_iter()
+            .map(|(i, label)| (i + usize::from(i >= index), label))
+            .collect();
+    }
+
+    pub fn remove_button(&mut self, index: usize) {
+        self.buttons.remove(index);
+        self.labels.remove(&index);
+        self.labels = std::mem::take(&mut self.labels)
+            .into_iter()
+            .map(|(i, label)| (i - usize::from(i > index), label))
+            .collect();
+    }
+
+    pub fn explicit_button_width(button: &[u32; 5]) -> Option<i32> {
+        // CE stores cx in the reserved halfword of its internal TBBUTTON.
+        let width = (button[2] >> 16) as i32;
+        (width != 0).then_some(width)
+    }
+
+    pub fn button_width(&self, button: &[u32; 5]) -> i32 {
+        Self::explicit_button_width(button).unwrap_or_else(|| {
+            if button[2] & 0x100 != 0 {
+                (button[0] as i32).clamp(1, 4096)
+            } else {
+                self.button_size.0
+            }
+        })
+    }
+
     /// Local bounds shared by toolbar painting, item queries and hit testing.
     pub fn button_rects(&self) -> impl Iterator<Item = (usize, [i32; 4])> + '_ {
-        let (button_width, height) = self.button_size;
+        let height = self.button_size.1;
         let mut x = 0i32;
         let mut y = 0i32;
         self.buttons
@@ -578,11 +614,7 @@ impl ToolbarState {
                 if button[2] & 8 != 0 {
                     return None;
                 }
-                let width = if button[2] & 0x100 != 0 {
-                    (button[0] as i32).clamp(1, 4096)
-                } else {
-                    button_width
-                };
+                let width = self.button_width(button);
                 let right = x.saturating_add(width);
                 let bottom = y.saturating_add(height);
                 let rect = [x, y, right, bottom];
@@ -640,7 +672,7 @@ impl ToolbarState {
         mut index: u32,
         x: i32,
         y: i32,
-    ) {
+    ) -> bool {
         for &(handle, count) in &self.bitmaps {
             if index >= count {
                 index -= count;
@@ -664,9 +696,11 @@ impl ToolbarState {
                         }
                     }
                 }
+                return true;
             }
             break;
         }
+        false
     }
 }
 const LIST_VIEW_ROW_HEIGHT: i32 = 14;
@@ -1651,14 +1685,34 @@ impl ChildWindow {
                     if pressed { 0x200 } else { 0 },
                 );
             }
+            let label = self.toolbar.labels.get(&index);
+            let mut text_x = x + 3;
             if let Some(gdi) = gdi {
                 let (iw, ih) = self.toolbar.bitmap_size;
-                self.toolbar.draw_image(
+                let image_x = label.map_or(x + (w - iw) / 2, |_| text_x);
+                let drawn = self.toolbar.draw_image(
                     surf,
                     gdi,
                     b[0],
-                    x + (w - iw) / 2 + i32::from(pressed),
+                    image_x + i32::from(pressed),
                     y + (h - ih) / 2 + i32::from(pressed),
+                );
+                if drawn {
+                    text_x = image_x + iw + 3;
+                }
+            }
+            if let Some(label) = label {
+                draw_clipped(
+                    surf,
+                    text_x + i32::from(pressed),
+                    y + (h - font::GLYPH_H) / 2 + i32::from(pressed),
+                    &String::from_utf16_lossy(label),
+                    if b[2] & 4 == 0 {
+                        Self::SHADOW
+                    } else {
+                        Self::TEXT
+                    },
+                    x + w - 2,
                 );
             }
         }
@@ -2662,6 +2716,7 @@ impl Controls {
                     &c.status_bar,
                     &c.rebar,
                     &c.list_selection,
+                    &c.toolbar.labels,
                 ),
             )
             .map_err(|e| e.to_string())?;
@@ -2932,7 +2987,11 @@ impl Controls {
         let (mut x, mut y) = (0i32, 0i32);
         for _ in 0..64 {
             if let Some(p) = self.panel(parent) {
-                let (a, b) = p.client_origin();
+                let (a, b) = self
+                    .native_origins
+                    .get(&parent)
+                    .copied()
+                    .unwrap_or_else(|| p.client_origin());
                 return (x.saturating_add(a), y.saturating_add(b));
             }
             if let Some(c) = self.get(parent) {
@@ -3458,12 +3517,16 @@ impl Controls {
         // recreating its children. Use the same panel order as painting;
         // reverse child creation order alone targets the covered dialog.
         let panel = self.panels.iter().rev().find(|p| {
+            let (client_x, client_y) = self.parent_origin(p.hwnd);
+            let (local_x, local_y) = p.client_origin();
+            let left = client_x.saturating_sub(local_x.saturating_sub(p.x));
+            let top = client_y.saturating_sub(local_y.saturating_sub(p.y));
             p.visible
                 && !self.inherited_hidden.contains(&p.hwnd)
-                && x >= p.x
-                && y >= p.y
-                && x < p.x.saturating_add(p.w)
-                && y < p.y.saturating_add(p.h)
+                && x >= left
+                && y >= top
+                && x < left.saturating_add(p.w)
+                && y < top.saturating_add(p.h)
         });
         self.children
             .iter()

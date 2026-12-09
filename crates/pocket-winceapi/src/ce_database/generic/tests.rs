@@ -93,6 +93,60 @@ fn mount_device(kernel: &mut KernelState) -> tempfile::TempDir {
 }
 
 #[test]
+fn legacy_database_calls_share_the_persistent_typed_system_volume() {
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    let device = mount_device(&mut kernel);
+    macro_rules! api {
+        ($name:literal, $($value:expr),* $(,)?) => {
+            invoke(&mut cpu, &mut kernel, &mut dispatcher, $name, &[$($value),*])
+        };
+    }
+
+    wide(&mut cpu, NAME, "Legacy data");
+    cpu.write_mem(SORT, &TEXT_ID.to_le_bytes()).unwrap();
+    cpu.write_mem(SORT + 4, &2u32.to_le_bytes()).unwrap();
+    assert_eq!(
+        api!("CeOpenDatabase", OID, NAME, TEXT_ID, 1, 1),
+        INVALID_HANDLE
+    );
+    assert_eq!(kernel.thread_last_errors.get(&0), Some(&2));
+    assert_eq!(api!("CeCreateDatabase", NAME, 23, 1, 0x6000), 0);
+    let db = api!("CeCreateDatabase", NAME, 23, 1, SORT);
+    assert_ne!(db, 0);
+    assert_eq!(api!("CeCreateDatabase", NAME, 23, 1, SORT), 0);
+    assert_eq!(
+        api!("CeOpenDatabase", OID, NAME, TEXT_ID, 1, 1),
+        INVALID_HANDLE
+    );
+    assert_eq!(kernel.thread_last_errors.get(&0), Some(&1400));
+    assert!(kernel.cedb.generic.cursors.is_empty());
+
+    let handle = api!("CeOpenDatabase", OID, NAME, TEXT_ID, 1, 0);
+    assert_ne!(handle, INVALID_HANDLE);
+    assert_eq!(cpu.read_u32_le(OID).unwrap(), db);
+    properties(&mut cpu, "Zoe", 7);
+    let zoe = api!("CeWriteRecordProps", handle, 0, 4, PROPS);
+    properties(&mut cpu, "ana", 8);
+    let ana = api!("CeWriteRecordProps", handle, 0, 4, PROPS);
+    assert_ne!(zoe, 0);
+    assert_ne!(ana, 0);
+    assert_eq!(api!("CeSeekDatabase", handle, 2, 0, LABEL), ana);
+    assert_eq!(cpu.read_u32_le(LABEL).unwrap(), 0);
+    assert_eq!(api!("CeSeekDatabase", handle, 8, 1, LABEL), zoe);
+    assert_eq!(cpu.read_u32_le(LABEL).unwrap(), 1);
+    assert_eq!(api!("CloseHandle", handle), 1);
+    assert!(kernel.cedb.generic.cursors.is_empty());
+
+    (cpu, kernel, dispatcher) = setup();
+    kernel.vfs.mount_filesystem("\\", device.path());
+    cpu.write_mem(OID, &db.to_le_bytes()).unwrap();
+    let handle = api!("CeOpenDatabaseEx2", GUID, OID, 0, 0, 0, 0);
+    assert_ne!(handle, INVALID_HANDLE);
+    assert_eq!(api!("CeSeekDatabase", handle, 2, 0, 0), zoe);
+    assert_eq!(api!("CloseHandle", handle), 1);
+}
+
+#[test]
 fn recycle_database_preserves_typed_records_and_cursor_after_buffer_negotiation() {
     let (mut cpu, mut kernel, mut dispatcher) = setup();
     let device = mount_device(&mut kernel);
@@ -166,6 +220,65 @@ fn recycle_database_preserves_typed_records_and_cursor_after_buffer_negotiation(
     assert_eq!(api!("CeSeekDatabaseEx", reopened, 2, 0, 0, 0), zoe);
     assert_eq!(api!("CloseHandle", reopened), 1);
     assert_eq!(api!("CeDeleteDatabaseEx", GUID, db), 1);
+    assert!(device
+        .path()
+        .join("Windows/PocketHLE-System.cedb.json")
+        .is_file());
+}
+
+#[test]
+fn legacy_notifications_follow_committed_changes_on_other_handles() {
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    let device = mount_device(&mut kernel);
+    macro_rules! api {
+        ($name:literal, $($value:expr),* $(,)?) => {
+            invoke(&mut cpu, &mut kernel, &mut dispatcher, $name, &[$($value),*])
+        };
+    }
+    wide(&mut cpu, NAME, "Shared database");
+    let database = api!("CeCreateDatabase", NAME, 1, 0, 0);
+    assert_ne!(database, 0);
+    let writer = api!("CeOpenDatabase", OID, NAME, 0, 0, 0);
+    assert_ne!(writer, INVALID_HANDLE);
+    let (_, child) = kernel.object_handles.new_child().unwrap();
+    child.subscribe_cedb(writer, 0x200, [0; 16], database);
+    let window = 0x100;
+    kernel.window_procs.insert(window, 0x3000);
+    let subscriber = api!("CeOpenDatabase", OID, 0, 0, 0, window);
+    assert_ne!(subscriber, INVALID_HANDLE);
+
+    properties(&mut cpu, "First", 1);
+    let record = api!("CeWriteRecordProps", writer, 0, 4, PROPS);
+    assert_ne!(record, 0);
+    assert_eq!(
+        api!("CeWriteRecordProps", subscriber, record, 4, PROPS),
+        record
+    );
+    assert_eq!(api!("CeDeleteRecord", writer, record), 1);
+    assert_eq!(api!("CeDeleteRecord", writer, record), 0);
+    crate::ce_database::pump_notifications(&mut kernel);
+    assert_eq!(
+        kernel.posted_messages.drain(..).collect::<Vec<_>>(),
+        [
+            (window, 0x0401, record, database),
+            (window, 0x0403, record, database)
+        ]
+    );
+    assert_eq!(child.drain_cedb(1), [(0x200, 0x0401, record, database)]);
+    assert_eq!(
+        child.drain_cedb(2),
+        [
+            (0x200, 0x0406, record, database),
+            (0x200, 0x0403, record, database)
+        ]
+    );
+
+    assert_ne!(api!("CeWriteRecordProps", writer, 0, 4, PROPS), 0);
+    assert_eq!(api!("CloseHandle", subscriber), 1);
+    crate::ce_database::pump_notifications(&mut kernel);
+    assert!(kernel.posted_messages.is_empty());
+    child.mark_inactive();
+    assert!(child.drain_cedb(1).is_empty());
     assert!(device
         .path()
         .join("Windows/PocketHLE-System.cedb.json")

@@ -5,6 +5,7 @@ use crate::registry::RegistryValue;
 use std::collections::HashSet;
 
 pub mod flat;
+pub mod image;
 
 #[derive(Debug, Default, Clone)]
 pub struct Hive {

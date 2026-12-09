@@ -104,7 +104,11 @@ impl ProcessFrame {
                 image: None,
             });
         }
-        for hwnd in state.controls.panel_handles() {
+        for hwnd in state
+            .controls
+            .panel_handles()
+            .filter(|&h| state.embedded_dialog_parent(h).is_none())
+        {
             if let Some(p) = state.controls.panel(hwnd).filter(|p| p.visible) {
                 layers.push(Layer {
                     id: u64::from(hwnd),

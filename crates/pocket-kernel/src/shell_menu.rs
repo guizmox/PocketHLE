@@ -1,8 +1,9 @@
 //! Pocket PC shell command bars. Resource ownership and commands stay with the guest.
 pub const MAX_POPUP_PIXELS: u64 = 4 * 1024 * 1024;
 use crate::{
-    gdi::{GdiState, Surface, STOCK_SYSTEM_FONT},
-    text, InputEvent, MenuItem,
+    InputEvent, MenuItem,
+    gdi::{GdiState, STOCK_SYSTEM_FONT, Surface},
+    text,
 };
 use std::collections::HashMap;
 pub const TRACKING_HANDLE: u32 = 0xfffffff0;
@@ -132,6 +133,44 @@ pub enum TaskbarVisibility {
     Hidden,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+enum Adornment {
+    Close,
+    Ok,
+    Help,
+}
+
+#[derive(Debug, Clone, Default, Hash, serde::Serialize, serde::Deserialize)]
+pub struct CommandBarAdornments {
+    buttons: std::collections::BTreeMap<u32, (bool, bool)>,
+    pressed: Option<Adornment>,
+}
+
+impl CommandBarAdornments {
+    pub fn validate(&self, layouts: &Layouts) -> Result<(), String> {
+        if self.buttons.len() > 4096
+            || self.buttons.iter().any(|(bar, &(ok, help))| {
+                !(ok || help) || !layouts.bars.get(bar).is_some_and(|(_, close)| *close)
+            })
+            || self.pressed.is_some_and(|button| {
+                !layouts
+                    .close_capture
+                    .is_some_and(|bar| self.extra_buttons(bar).any(|b| b == button))
+            })
+        {
+            return Err("invalid checkpoint command bar adornments".into());
+        }
+        Ok(())
+    }
+
+    fn extra_buttons(&self, handle: u32) -> impl Iterator<Item = Adornment> {
+        let (ok, help) = self.buttons.get(&handle).copied().unwrap_or_default();
+        [ok.then_some(Adornment::Ok), help.then_some(Adornment::Help)]
+            .into_iter()
+            .flatten()
+    }
+}
+
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ShellMenus {
     pub bars: HashMap<u32, Bar>,
@@ -149,6 +188,8 @@ pub struct ShellMenus {
     captured: bool,
     #[serde(skip)]
     pub close_capture: Option<u32>,
+    #[serde(skip)]
+    pub command_bar_adornments: CommandBarAdornments,
 }
 #[derive(Debug, PartialEq)]
 pub enum Action {
@@ -183,14 +224,61 @@ impl ShellMenus {
             .and_then(|b| b.bounds)
             .unwrap_or([0, height - HEIGHT, width, height])
     }
-    fn close_rect(&self, handle: u32) -> Option<[i32; 4]> {
-        let b = self.bars.get(&handle)?;
-        let r = b.bounds?;
-        if !b.close_button {
-            return None;
+    pub fn set_command_bar_adornments(&mut self, handle: u32, ok: bool, help: bool) {
+        if let Some(bar) = self.bars.get_mut(&handle) {
+            bar.close_button = true;
+            if ok || help {
+                self.command_bar_adornments
+                    .buttons
+                    .insert(handle, (ok, help));
+            } else {
+                self.command_bar_adornments.buttons.remove(&handle);
+            }
+            if self.close_capture == Some(handle) {
+                self.close_capture = None;
+                self.command_bar_adornments.pressed = None;
+            }
         }
-        let n = (r[3] - r[1] - 6).min(18).min(r[2] - r[0] - 6);
-        (n > 0).then_some([r[2] - n - 3, r[1] + 3, r[2] - 3, r[1] + 3 + n])
+    }
+
+    fn adornment_count(&self, handle: u32) -> i32 {
+        if self.bars.get(&handle).is_some_and(|b| b.close_button) {
+            1 + self.command_bar_adornments.extra_buttons(handle).count() as i32
+        } else {
+            0
+        }
+    }
+
+    fn adornment_rects(&self, handle: u32) -> impl Iterator<Item = (Adornment, [i32; 4])> + '_ {
+        let bounds = self
+            .bars
+            .get(&handle)
+            .filter(|b| b.close_button)
+            .and_then(|b| b.bounds);
+        bounds.into_iter().flat_map(move |r| {
+            let size = (r[3] - r[1] - 6).min(18).min(r[2] - r[0] - 6);
+            std::iter::once(Adornment::Close)
+                .chain(self.command_bar_adornments.extra_buttons(handle))
+                .enumerate()
+                .filter_map(move |(index, button)| {
+                    let right = r[2] - 3 - index as i32 * (size + 3);
+                    (size > 0 && right - size >= r[0])
+                        .then_some((button, [right - size, r[1] + 3, right, r[1] + 3 + size]))
+                })
+        })
+    }
+
+    pub(crate) fn hits_bar(&self, handle: u32, x: i32, y: i32) -> bool {
+        let Some(bar) = self.bars.get(&handle) else {
+            return false;
+        };
+        if bar.menu == 0 && !bar.sip {
+            self.adornment_rects(handle)
+                .any(|(_, rect)| crate::windowing::contains(rect, x, y))
+        } else {
+            bar.bounds
+                .is_some_and(|rect| crate::windowing::contains(rect, x, y))
+        }
     }
 
     pub fn render_taskbar(
@@ -276,10 +364,12 @@ impl ShellMenus {
             self.close();
             self.captured = false;
         }
+        self.command_bar_adornments.buttons.remove(&handle);
         self.bars.remove(&handle)
     }
     pub fn close(&mut self) {
         self.close_capture = None;
+        self.command_bar_adornments.pressed = None;
         if let Some(t) = self.tracking.as_mut() {
             t.result.get_or_insert(0);
         }
@@ -442,7 +532,13 @@ impl ShellMenus {
                 )
             } else if let Some(r) = self.bars.get(&self.active).and_then(|b| b.bounds) {
                 let offset = self
-                    .titles(&self.bars[&self.active], menus, r[2] - r[0], None)
+                    .titles(
+                        self.active,
+                        &self.bars[&self.active],
+                        menus,
+                        r[2] - r[0],
+                        None,
+                    )
                     .get(self.column)
                     .map_or(0, |t| t.0);
                 (
@@ -517,22 +613,30 @@ impl ShellMenus {
         let Some(bar) = self.bars.get(&handle) else {
             return 0;
         };
-        let items = menus.get(&bar.menu).map(Vec::as_slice).unwrap_or(&[]);
-        Self::title_widths(items, None).iter().sum::<i32>()
+        Self::menu_title_width(menus.get(&bar.menu).map(Vec::as_slice).unwrap_or(&[]))
             + if bar.sip { 26 } else { 0 }
-            + if bar.close_button { 24 } else { 0 }
+            + 24 * self.adornment_count(handle)
+    }
+
+    pub fn menu_title_width(items: &[MenuItem]) -> i32 {
+        Self::title_widths(items, None).into_iter().sum()
     }
     fn title_widths(items: &[MenuItem], toolbar: Option<&Toolbar>) -> Vec<i32> {
         items
             .iter()
             .enumerate()
             .map(|(index, i)| {
-                if let Some(b) = toolbar.and_then(|t| t.state.buttons.get(index)) {
+                if let Some((state, b)) =
+                    toolbar.and_then(|t| t.state.buttons.get(index).map(|b| (&t.state, b)))
+                {
                     if b[2] & 8 != 0 {
                         return 0;
                     }
                     if b[2] & 0x100 != 0 {
-                        return (b[0] as i32).clamp(1, 4096);
+                        return state.button_width(b);
+                    }
+                    if let Some(width) = crate::controls::ToolbarState::explicit_button_width(b) {
+                        return width;
                     }
                 }
                 (label(i).len() as i32 * 6 + 10).max(24)
@@ -541,6 +645,7 @@ impl ShellMenus {
     }
     fn titles(
         &self,
+        handle: u32,
         bar: &Bar,
         menus: &HashMap<u32, Vec<MenuItem>>,
         width: i32,
@@ -550,7 +655,7 @@ impl ShellMenus {
         let offset = bar.bounds.map_or(0, |r| r[0]);
         let width = bar.bounds.map_or(width, |r| r[2] - r[0]);
         let available =
-            (width - if bar.sip { 26 } else { 0 } - if bar.close_button { 24 } else { 0 }).max(0);
+            (width - if bar.sip { 26 } else { 0 } - 24 * self.adornment_count(handle)).max(0);
         let desired = Self::title_widths(items, toolbar);
         let total: i32 = desired.iter().sum();
         let mut x = 0;
@@ -581,7 +686,7 @@ impl ShellMenus {
     ) -> Option<[i32; 4]> {
         let bar = self.bars.get(&handle)?;
         let (x, w) = *self
-            .titles(bar, menus, width, toolbars.get(&handle))
+            .titles(handle, bar, menus, width, toolbars.get(&handle))
             .get(index)?;
         let offset = bar.bounds.map_or(0, |r| r[0]);
         (w > 0).then_some([
@@ -694,37 +799,51 @@ impl ShellMenus {
         let in_bar = |x: i32, y: i32| {
             x >= bar_rect[0] && y >= bar_rect[1] && x < bar_rect[2] && y < bar_rect[3]
         };
-        let close_rect = self.close_rect(handle);
-        let in_close = |x: u16, y: u16| {
-            close_rect.is_some_and(|r| {
-                i32::from(x) >= r[0]
-                    && i32::from(y) >= r[1]
-                    && i32::from(x) < r[2]
-                    && i32::from(y) < r[3]
+        let adornment_at = |menus: &Self, x, y| {
+            menus.adornment_rects(handle).find_map(|(button, rect)| {
+                crate::windowing::contains(rect, i32::from(x), i32::from(y)).then_some(button)
             })
         };
-        if matches!(ev, InputEvent::PointerDown { x, y } if in_close(x, y))
-            && self.tracking.is_none()
-        {
-            self.close();
-            self.captured = false;
-            self.close_capture = Some(handle);
-            return Some(Action::Consumed);
+        if let InputEvent::PointerDown { x, y } = ev {
+            if let Some(button) = adornment_at(self, x, y).filter(|_| self.tracking.is_none()) {
+                self.close();
+                self.captured = false;
+                self.close_capture = Some(handle);
+                self.command_bar_adornments.pressed =
+                    (button != Adornment::Close).then_some(button);
+                return Some(Action::Consumed);
+            }
         }
         if self.close_capture == Some(handle) {
             match ev {
                 InputEvent::PointerUp { x, y } => {
                     self.close_capture = None;
-                    return Some(if in_close(x, y) {
-                        Action::Close(self.bars[&handle].owner)
+                    let pressed = self
+                        .command_bar_adornments
+                        .pressed
+                        .take()
+                        .unwrap_or(Adornment::Close);
+                    let owner = self.bars[&handle].owner;
+                    return Some(if adornment_at(self, x, y) == Some(pressed) {
+                        match pressed {
+                            Adornment::Close => Action::Close(owner),
+                            Adornment::Ok => Action::Command(owner, 1),
+                            Adornment::Help => Action::Command(owner, 0x53),
+                        }
                     } else {
                         Action::Consumed
                     });
                 }
                 InputEvent::PointerMove { .. } => return Some(Action::Consumed),
-                InputEvent::PointerDown { .. } => self.close_capture = None,
+                InputEvent::PointerDown { .. } => {
+                    self.close_capture = None;
+                    self.command_bar_adornments.pressed = None;
+                }
                 _ => {}
             }
+        }
+        if self.tracking.is_none() && self.bars[&handle].menu == 0 && !self.bars[&handle].sip {
+            return None;
         }
         match ev {
             InputEvent::PointerDown { x, y } => {
@@ -738,9 +857,10 @@ impl ShellMenus {
                     }
                     let index = self
                         .titles(
+                            handle,
                             bar,
                             menus,
-                            close_rect.map_or(bar_rect[2], |r| r[0]) - bar_rect[0],
+                            bar_rect[2] - bar_rect[0],
                             toolbars.get(&handle),
                         )
                         .iter()
@@ -903,7 +1023,7 @@ impl ShellMenus {
             if let Some(items) = menus.get(&bar.menu) {
                 for (index, (item, (x, width))) in items
                     .iter()
-                    .zip(self.titles(bar, menus, w, gdi.shell_toolbars.get(&handle)))
+                    .zip(self.titles(handle, bar, menus, w, gdi.shell_toolbars.get(&handle)))
                     .enumerate()
                 {
                     let x = x - origin.0;
@@ -937,14 +1057,33 @@ impl ShellMenus {
                     );
                 }
             }
-            if let Some(mut close) = self.close_rect(handle) {
-                for i in [0, 2] {
-                    close[i] -= origin.0;
+            for (button, [left, top, right, bottom]) in self.adornment_rects(handle) {
+                let rect = [
+                    left - origin.0,
+                    top - origin.1,
+                    right - origin.0,
+                    bottom - origin.1,
+                ];
+                let pressed = self.close_capture == Some(handle)
+                    && self
+                        .command_bar_adornments
+                        .pressed
+                        .unwrap_or(Adornment::Close)
+                        == button;
+                let state = if pressed { 0x200 } else { 0 };
+                match button {
+                    Adornment::Close => {
+                        crate::gdi_frame::draw_frame_control(surface, rect, 1, state)
+                    }
+                    Adornment::Help => {
+                        crate::gdi_frame::draw_frame_control(surface, rect, 1, state | 4)
+                    }
+                    Adornment::Ok => {
+                        crate::gdi_frame::draw_frame_control(surface, rect, 4, state | 0x10);
+                        let label = text::layout(font.as_ref(), &[b'O' as u16, b'K' as u16]);
+                        label.draw(surface, rect[0] + 3, rect[1] + 3, 0, rect);
+                    }
                 }
-                for i in [1, 3] {
-                    close[i] -= origin.1;
-                }
-                crate::gdi_frame::draw_frame_control(surface, close, 1, 0);
             }
             if bar.sip {
                 // A keyboard glyph, with a separate real SIP hit target.

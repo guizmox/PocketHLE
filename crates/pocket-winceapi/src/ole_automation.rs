@@ -63,6 +63,7 @@ const INFO_METHODS: [&str; 22] = [
 pub(crate) fn register(d: &mut WinCeDispatcher) {
     for dll in ["oleaut32.dll", "coredll.dll"] {
         d.register_handler(dll, "LoadTypeLib", load);
+        d.register_handler(dll, "CreateTypeLib2", create_type_library_unavailable);
         d.register_handler(dll, "LoadTypeLibEx", load_ex);
         d.register_handler(dll, "LoadRegTypeLib", load_registered);
         d.register_handler(dll, "RegisterTypeLib", register_library);
@@ -81,6 +82,21 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
         );
     }
 }
+/// CE 2.11 can copy type libraries at runtime. Keep the native
+/// reader and writer together so callers receive matching descriptors.
+pub(crate) fn legacy_native_typelib(
+    kernel: &pocket_kernel::KernelState,
+    import: &pocket_pe::ImportSymbol,
+) -> bool {
+    matches!(kernel.ce_version, Some((2, 11, _)))
+        && import.dll.eq_ignore_ascii_case("oleaut32.dll")
+        && matches!(
+            &import.binding,
+            pocket_pe::ImportBinding::Name(name)
+                if matches!(name.as_str(), "CreateTypeLib2" | "LoadTypeLib")
+        )
+}
+
 fn ret(value: u32) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(value))
 }
@@ -94,6 +110,14 @@ fn output(ctx: &mut CallCtx<'_>, p: u32) -> Result<bool, KernelError> {
     }
     ctx.cpu.write_mem(p, &0u32.to_le_bytes())?;
     Ok(true)
+}
+fn create_type_library_unavailable(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let out = ctx.arg_u32(2)?;
+    if !output(ctx, out)? {
+        return ret(POINTER);
+    }
+    // A read-only Automation implementation cannot publish an ICreateTypeLib2.
+    ret(0x8000_4001) // E_NOTIMPL
 }
 fn new_object(
     ctx: &mut CallCtx<'_>,
@@ -1073,6 +1097,25 @@ mod tests {
         )
         .unwrap();
         (cpu, kernel, dispatcher, library)
+    }
+
+    #[test]
+    fn unavailable_type_library_creation_clears_the_interface_pointer() {
+        let (mut cpu, mut kernel, mut dispatcher, _) = prepare();
+        let out = 0x5000_f000;
+        cpu.write_mem(out, &0xdead_beefu32.to_le_bytes()).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "oleaut32.dll",
+                "CreateTypeLib2",
+                &[1, 0, out],
+            ),
+            DispatchOutcome::ReturnedR0(0x8000_4001),
+        );
+        assert_eq!(cpu.read_u32_le(out).unwrap(), 0);
     }
 
     #[test]

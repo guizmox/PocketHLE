@@ -259,9 +259,11 @@ second window procedure. Bound bar coordinates follow their real client geometry
 The screen-relative menu bar created by `SHCreateMenuBar` is painted with the
 other windows, including when its menus are closed. Toolbar row breaks from
 `TBSTATE_WRAP` drive painting, hit testing and `TB_GETITEMRECT`.
-Close adornments dispatch `WM_CLOSE` to the owning application. Adding a menu
-projection over an already populated plain toolbar fails explicitly; it never
-discards the existing buttons, bitmap ownership or child controls.
+Close dispatches WM_CLOSE to the owner. The optional OK and Help adornments
+dispatch their command IDs from the same right-aligned command bar. A menu inserted
+into a populated command bar occupies a child slot, preserving its buttons and
+borrowed bitmaps. Explicit widths from `TB_SETBUTTONINFOW` participate in toolbar
+layout, drawing and hit testing.
 
 `ReBarWindow32` stores bounded, copied band labels and scalar `REBARBANDINFO`
 fields. Child layout supports row wrapping, hidden bands and child minimum sizes;
@@ -276,10 +278,9 @@ part edges, simple mode, borders and background colour. Unsupported owner-drawn
 text flags fail instead of treating application data as a string. The existing
 PocketPC singleton status-bar path is retained for its legacy callers.
 
-Optional WinCE records `0x0840`–`0x0843` store caret state, classic window state,
-native bars and shell layouts independently. Existing GDI/control envelopes stay
-unchanged. Restore checks window/thread owners, bitmap ownership and bar layout
-references before accepting the checkpoint.
+Caret state, classic windows, native bars, shell layouts and command adornments
+use optional snapshot records. Restore validates window/thread ownership, bitmap
+ownership, bar references and the pressed adornment before using the checkpoint.
 
 References: [CE5 CreateCaret](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms908164(v=msdn.10)),
 [CE5 SetFocus](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms940023(v=msdn.10)),

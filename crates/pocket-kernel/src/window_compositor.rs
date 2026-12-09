@@ -62,6 +62,7 @@ impl KernelState {
             (handle, bar.bounds, bar.close_button).hash(&mut h);
         }
         self.gdi.shell_menus.close_capture.hash(&mut h);
+        self.gdi.shell_menus.command_bar_adornments.hash(&mut h);
         self.controls.visual_stamp(&mut h)?;
         for (&hwnd, &dc) in self
             .window_dcs
@@ -152,7 +153,11 @@ impl KernelState {
         for hwnd in roots {
             render_node(self, hwnd, s, (0, 0), clip, &mut budget, &mut visited, 0)?;
         }
-        for hwnd in self.controls.panel_handles() {
+        for hwnd in self
+            .controls
+            .panel_handles()
+            .filter(|&h| self.embedded_dialog_parent(h).is_none())
+        {
             render_node(self, hwnd, s, (0, 0), clip, &mut budget, &mut visited, 0)?;
         }
         // A combo's list is a popup. Drawing it inside render_node clips it
@@ -218,7 +223,6 @@ fn render_node(
     let rect = k
         .controls
         .screen_rect(hwnd)
-        .or_else(|| k.controls.panel(hwnd).map(|p| (p.x, p.y, p.w, p.h)))
         .or_else(|| k.native_window_screen_rect(hwnd));
     let Some(rect) = rect else {
         return Ok(());

@@ -529,7 +529,7 @@ fn uppercase_conversion_preserves_fixed_width_units_across_copy_blocks() {
 #[test]
 fn pointer_input_wakes_the_window_owner_without_moving_keyboard_or_capture_ownership() {
     let (mut cpu, mut k, _) = setup();
-    let (desktop, bar) = (0x111, 0x222);
+    let (desktop, bar, container) = (0x111, 0x222, 0x333);
     k.set_classic_windows(true);
     for (hwnd, rect, thread) in [(desktop, (0, 0, 320, 240), 0), (bar, (0, 214, 320, 26), 1)] {
         k.window_classes.insert(hwnd, "Window".into());
@@ -541,8 +541,12 @@ fn pointer_input_wakes_the_window_owner_without_moving_keyboard_or_capture_owner
     k.window_classes
         .insert(desktop, "DesktopExplorerWindow".into());
     k.window_styles.insert(desktop, (0x10000000, 0));
+    k.window_classes.insert(container, "ATL".into());
+    k.window_rects.insert(container, (0, 0, 320, 240));
+    k.window_styles.insert(container, (0x50000000, 0));
+    k.window_parents.insert(container, desktop);
     let icons = k.controls.create(
-        desktop,
+        container,
         pocket_kernel::controls::ControlClass::ListView,
         0,
         String::new(),
@@ -553,6 +557,7 @@ fn pointer_input_wakes_the_window_owner_without_moving_keyboard_or_capture_owner
         240,
     );
     k.window_threads.insert(icons, 0);
+    assert_eq!(super::pointer_window_at(&k, 10, 20), Some(icons));
     assert_eq!(k.controls.hit_test(10, 230), Some(icons));
     assert_eq!(super::pointer_window_at(&k, 10, 230), Some(bar));
     k.active_window = desktop;
