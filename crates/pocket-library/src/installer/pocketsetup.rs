@@ -2,7 +2,7 @@
 //! Decode data only; neither the desktop stub nor the uninstaller is executed.
 use super::*;
 pub(super) fn extract(b: &[u8], budget: &mut usize) -> Result<Option<Vec<Cabinet>>> {
-    if let Some(cabinets) = ec2_catalogue(b, budget)? {
+    if let Some(cabinets) = file_catalogue(b, budget)? {
         return Ok(Some(cabinets));
     }
     let marker = b"\x02ne1PS2\0";
@@ -64,31 +64,36 @@ pub(super) fn extract(b: &[u8], budget: &mut usize) -> Result<Option<Vec<Cabinet
     Ok(Some(out))
 }
 
-/// PocketSetup 2001 ends with four DWORDs; the third locates |FILES\0.
+/// PocketSetup ends with four DWORDs. The third locates either |FILES\0
+/// or the counted catalogue label immediately following it.
 /// Each catalogue record contains a counted ANSI source path, a DOS timestamp,
-/// EC2\0, and signed-length chunks (positive zlib, negative stored, zero end).
+/// an EC2\0 or PS2\0 stream signature, and signed-length chunks.
 /// Follow those boundaries instead of scanning compressed bytes for signatures.
-fn ec2_catalogue(b: &[u8], budget: &mut usize) -> Result<Option<Vec<Cabinet>>> {
+fn file_catalogue(b: &[u8], budget: &mut usize) -> Result<Option<Vec<Cabinet>>> {
+    const FILES: &[u8] = b"|FILES\0";
     let Some(footer) = b.len().checked_sub(16) else {
         return Ok(None);
     };
     let Some(offset) = u32_at(b, footer + 8).filter(|offset| *offset < footer) else {
         return Ok(None);
     };
-    let catalogue = &b[offset..footer];
-    if !catalogue.starts_with(b"|FILES\0") {
+    let catalogue = if let Some(data) = b[offset..footer].strip_prefix(FILES) {
+        data
+    } else if b[..offset].ends_with(FILES) {
+        &b[offset..footer]
+    } else {
+        return Ok(None);
+    };
+    let mut pos = 0;
+    let label_length = catalogue_number(catalogue, &mut pos)?;
+    if catalogue_take(catalogue, &mut pos, label_length)? != b"PocketSetup" {
         return Ok(None);
     }
-    let mut pos = 7;
-    let label_length = ec2_number(catalogue, &mut pos)?;
-    if ec2_take(catalogue, &mut pos, label_length)? != b"PocketSetup" {
-        return Ok(None);
-    }
-    let expected = ec2_number(catalogue, &mut pos)?;
+    let expected = catalogue_number(catalogue, &mut pos)?;
     if expected > *budget {
         return Err("PocketSetup catalogue exceeds decoded size limit".into());
     }
-    let count = ec2_number(catalogue, &mut pos)?;
+    let count = catalogue_number(catalogue, &mut pos)?;
     if count == 0 || count > 4096 {
         return Err("Invalid PocketSetup file count".into());
     }
@@ -96,18 +101,18 @@ fn ec2_catalogue(b: &[u8], budget: &mut usize) -> Result<Option<Vec<Cabinet>>> {
     let mut blocks = 16384usize;
     let mut out = Vec::new();
     for index in 0..count {
-        let length = ec2_number(catalogue, &mut pos)?;
+        let length = catalogue_number(catalogue, &mut pos)?;
         if length == 0 || length > 32768 {
             return Err("Invalid PocketSetup filename length".into());
         }
-        let path = ec2_take(catalogue, &mut pos, length)?;
-        let _timestamp = ec2_number(catalogue, &mut pos)?;
-        if ec2_take(catalogue, &mut pos, 4)? != b"EC2\0" {
+        let path = catalogue_take(catalogue, &mut pos, length)?;
+        let _timestamp = catalogue_number(catalogue, &mut pos)?;
+        if !matches!(catalogue_take(catalogue, &mut pos, 4)?, b"EC2\0" | b"PS2\0") {
             return Err("Unsupported PocketSetup stream signature".into());
         }
         let mut data = Vec::new();
         loop {
-            let signed = ec2_number(catalogue, &mut pos)? as u32 as i32;
+            let signed = catalogue_number(catalogue, &mut pos)? as u32 as i32;
             if signed == 0 {
                 break;
             }
@@ -118,7 +123,7 @@ fn ec2_catalogue(b: &[u8], budget: &mut usize) -> Result<Option<Vec<Cabinet>>> {
             if length > 65536 || (signed < 0 && length > 16384) {
                 return Err("PocketSetup block exceeds limit".into());
             }
-            let block = ec2_take(catalogue, &mut pos, length)?;
+            let block = catalogue_take(catalogue, &mut pos, length)?;
             let decoded = if signed < 0 {
                 charge(length, budget)?;
                 block.to_vec()
@@ -159,12 +164,12 @@ fn ec2_catalogue(b: &[u8], budget: &mut usize) -> Result<Option<Vec<Cabinet>>> {
     }
     Ok(Some(out))
 }
-fn ec2_number(b: &[u8], pos: &mut usize) -> Result<usize> {
+fn catalogue_number(b: &[u8], pos: &mut usize) -> Result<usize> {
     let value = u32_at(b, *pos).ok_or("Truncated PocketSetup catalogue")?;
     *pos += 4;
     Ok(value)
 }
-fn ec2_take<'a>(b: &'a [u8], pos: &mut usize, length: usize) -> Result<&'a [u8]> {
+fn catalogue_take<'a>(b: &'a [u8], pos: &mut usize, length: usize) -> Result<&'a [u8]> {
     let end = pos
         .checked_add(length)
         .ok_or("PocketSetup offset overflow")?;
@@ -259,6 +264,41 @@ mod tests {
             LIMIT - cab.len() - b"MZ auxiliary EC2\0 not a cabinet".len() - 4
         );
     }
+
+    #[test]
+    fn ps2_footer_points_to_label_and_streams_have_variable_timestamps() {
+        let arm = tiny_cab();
+        let mut mips = tiny_cab();
+        mips[32] = 1;
+        let mut bytes = ec2_package(&[
+            ("game.mips.cab", &mips),
+            ("game.arm.cab", &arm),
+            ("icon.ico", &[0, 0, 1, 0]),
+        ]);
+        let footer_pointer = bytes.len() - 8;
+        bytes[footer_pointer..footer_pointer + 4].copy_from_slice(&71u32.to_le_bytes());
+        let signatures: Vec<_> = bytes
+            .windows(4)
+            .enumerate()
+            .filter_map(|(offset, tag)| (tag == b"EC2\0").then_some(offset))
+            .collect();
+        assert_eq!(signatures.len(), 3);
+        for (index, offset) in signatures.into_iter().enumerate() {
+            bytes[offset - 4..offset].copy_from_slice(&(index as u32 + 11).to_le_bytes());
+            bytes[offset..offset + 4].copy_from_slice(b"PS2\0");
+        }
+
+        let mut budget = 100;
+        let cabs = extract(&bytes, &mut budget).unwrap().unwrap();
+        assert_eq!(cabs.len(), 2);
+        assert_eq!(cabs[0].name, "game.mips.cab");
+        assert_eq!(cabs[0].bytes, mips);
+        assert_eq!(cabs[1].name, "game.arm.cab");
+        assert_eq!(cabs[1].bytes, arm);
+        assert_eq!(budget, 16);
+        assert!(extract(&bytes, &mut 83).is_err());
+    }
+
     #[test]
     fn ec2_checks_catalogue_size_bounds_and_budget() {
         let cab = tiny_cab();
