@@ -33,6 +33,24 @@ pub struct MenuPaint {
     pub next: usize,
     pub ready: bool,
 }
+pub enum PopupPresentation<'a> {
+    Standard,
+    Pending,
+    OwnerDraw(&'a MenuPaint),
+}
+impl MenuPaint {
+    /// A completed paint can cover a selection change while the new rows draw.
+    pub fn covers(&self, layout: &PopupLayout, items: &[MenuItem]) -> bool {
+        self.ready
+            && self.layout.menu == layout.menu
+            && self.layout.left == layout.left
+            && self.layout.top == layout.top
+            && self.layout.width == layout.width
+            && self.layout.height == layout.height
+            && self.layout.rows == layout.rows
+            && self.items == items
+    }
+}
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct MenuDrawing {
     pub callback: Option<MenuCallback>,
@@ -401,15 +419,17 @@ impl ShellMenus {
             first: 0,
         });
     }
-    /// The same currently displayed popup rectangle used by render and hit testing.
+    /// Bounds of the deepest popup published for presentation.
     pub fn popup_bounds(
         &self,
         width: i32,
         height: i32,
         menus: &HashMap<u32, Vec<MenuItem>>,
     ) -> Option<(u32, (i32, i32, i32, i32))> {
-        self.popup_layout(width, height, menus)
-            .map(|p| (p.menu, (p.left, p.top, p.width, p.height)))
+        self.popup_presentation(width, height, menus)
+            .into_iter()
+            .rfind(|(_, presentation)| !matches!(presentation, PopupPresentation::Pending))
+            .map(|(p, _)| (p.menu, (p.left, p.top, p.width, p.height)))
     }
     pub fn active_popup(&self) -> Option<(u32, usize, usize)> {
         self.path.last().map(|p| (p.menu, p.selected, p.first))
@@ -425,6 +445,39 @@ impl ShellMenus {
     ) -> Option<PopupLayout> {
         self.popup_layouts(width, height, menus).pop()
     }
+
+    /// Keep compositor bounds and rendered pixels on the same publication.
+    pub fn popup_presentation(
+        &self,
+        width: i32,
+        height: i32,
+        menus: &HashMap<u32, Vec<MenuItem>>,
+    ) -> Vec<(PopupLayout, PopupPresentation<'_>)> {
+        self.popup_layouts(width, height, menus)
+            .into_iter()
+            .filter_map(|mut layout| {
+                let items = menus.get(&layout.menu)?;
+                let presentation = match &self.tracking {
+                    Some(tracking) if items.iter().any(|item| item.kind & 0x100 != 0) => {
+                        let paint = tracking
+                            .drawing
+                            .paints
+                            .iter()
+                            .find(|paint| paint.covers(&layout, items));
+                        if let Some(paint) = paint {
+                            layout.selected = paint.layout.selected;
+                            PopupPresentation::OwnerDraw(paint)
+                        } else {
+                            PopupPresentation::Pending
+                        }
+                    }
+                    _ => PopupPresentation::Standard,
+                };
+                Some((layout, presentation))
+            })
+            .collect()
+    }
+
     pub fn popup_layouts(
         &self,
         width: i32,
@@ -1112,7 +1165,10 @@ impl ShellMenus {
         if self.active != handle {
             return;
         }
-        for layout in self.popup_layouts(w, h, menus) {
+        for (layout, presentation) in self.popup_presentation(w, h, menus) {
+            if matches!(presentation, PopupPresentation::Pending) {
+                continue;
+            }
             let Some(items) = menus.get(&layout.menu) else {
                 continue;
             };
@@ -1124,12 +1180,7 @@ impl ShellMenus {
                 layout.height,
                 crate::framebuffer::colorref_to_rgb565(crate::gdi_frame::system_color(4)),
             );
-            if let Some(paint) = self.tracking.as_ref().and_then(|t| {
-                t.drawing
-                    .paints
-                    .iter()
-                    .find(|paint| paint.ready && paint.layout == layout && paint.items == *items)
-            }) {
+            if let PopupPresentation::OwnerDraw(paint) = presentation {
                 if let Some(bitmap) = gdi.bitmap(paint.bitmap) {
                     surface.blit_from_bytes(
                         left,
@@ -1219,6 +1270,60 @@ impl ShellMenus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_draw_popup_publishes_only_complete_rows_and_keeps_the_previous_selection() {
+        let (mut shell, mut menus, _) = fixture();
+        let items = menus.get_mut(&11).unwrap();
+        items[0].kind = 0x100;
+        shell.begin_tracking(
+            TrackingMenu {
+                thread: 0,
+                thunk: 1,
+                frame: crate::GuestCallFrame {
+                    args: [0; 4],
+                    sp: 0x1000,
+                    lr: 0,
+                },
+                owner: 7,
+                flags: 0,
+                point: (240, 280),
+                result: None,
+                callback: false,
+                drawing: MenuDrawing::default(),
+            },
+            11,
+        );
+        let layout = shell.popup_layout(240, 320, &menus).unwrap();
+        assert!(shell.popup_bounds(240, 320, &menus).is_none());
+        shell
+            .tracking
+            .as_mut()
+            .unwrap()
+            .drawing
+            .paints
+            .push(MenuPaint {
+                layout,
+                items: menus[&11].clone(),
+                states: vec![0; 2],
+                dc: 1,
+                bitmap: 2,
+                next: 1,
+                ready: false,
+            });
+        assert!(shell.popup_bounds(240, 320, &menus).is_none());
+        let paint = &mut shell.tracking.as_mut().unwrap().drawing.paints[0];
+        paint.next = paint.layout.rows.len();
+        paint.ready = true;
+        assert!(shell.popup_bounds(240, 320, &menus).is_some());
+
+        shell.path[0].selected = 1;
+        assert_eq!(shell.popup_presentation(240, 320, &menus)[0].0.selected, 0);
+        assert_eq!(shell.popup_layout(240, 320, &menus).unwrap().selected, 1);
+        menus.get_mut(&11).unwrap()[0].id = 99;
+        assert!(shell.popup_bounds(240, 320, &menus).is_none());
+    }
+
     fn fixture() -> (
         ShellMenus,
         HashMap<u32, Vec<MenuItem>>,

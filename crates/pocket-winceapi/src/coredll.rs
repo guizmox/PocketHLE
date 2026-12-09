@@ -17801,17 +17801,16 @@ fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     let lp_msg = ctx.arg_u32(0)?;
     let filter = ctx.arg_u32(1)?;
     if filter != 0 && !window_exists(ctx.kernel, filter) {
-        // CE 5/6 GetMessage is a BOOL: an invalid HWND returns FALSE and
-        // ERROR_INVALID_WINDOW_HANDLE, without writing a message. The CE 6
-        // GWES supplied with iesample confirms this branch; CE 3 documented
-        // -1 instead. Never park a pump on a retired window or invent WM_QUIT.
+        // CE .NET and later pumps use the result as a BOOL. The CE 4 shell's
+        // folder worker exits on FALSE after its filter window is destroyed.
+        // CE 3 documented -1. Leave the message and queue intact on error.
         set_thread_error(ctx, 1400);
         ctx.kernel.wait_deadlines.remove(&(
             ctx.kernel.current_thread,
             ctx.thunk.thunk_va,
             ctx.cpu.read_reg(ArmReg::Sp)?,
         ));
-        let result = if ctx.kernel.ce_version.unwrap_or((5, 2, 19208)).0 < 5 {
+        let result = if ctx.kernel.ce_version.unwrap_or((5, 2, 19208)).0 < 4 {
             u32::MAX
         } else {
             0

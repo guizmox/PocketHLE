@@ -887,7 +887,7 @@ fn selected_face_reports_substitution_with_bounded_output_and_keeps_requested_lo
 
 #[test]
 fn filtered_get_message_rejects_retired_windows_without_consuming_or_fabricating_messages() {
-    for (version, result) in [(3, u32::MAX), (5, 0), (6, 0)] {
+    for (version, result) in [(3, u32::MAX), (4, 0), (5, 0), (6, 0)] {
         for (owner, control) in [(0, true), (1, true), (0, false), (1, false)] {
             let (mut cpu, mut kernel, mut dispatcher) = setup();
             kernel.ce_version = Some((version, 0, 0));

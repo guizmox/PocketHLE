@@ -137,16 +137,12 @@ fn prepare_paint(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, Kerne
         ctx.kernel.framebuffer.height as i32,
         &ctx.kernel.menu_items,
     );
-    if layouts.len() > 16
-        || layouts
-            .iter()
-            .map(|l| {
-                u64::try_from(l.width.max(0)).unwrap_or(0)
-                    * u64::try_from(l.height.max(0)).unwrap_or(0)
-            })
-            .sum::<u64>()
-            > pocket_kernel::shell_menu::MAX_POPUP_PIXELS
-    {
+    let pixels = |layout: &pocket_kernel::shell_menu::PopupLayout| {
+        u64::from(layout.width.max(0) as u32) * u64::from(layout.height.max(0) as u32)
+    };
+    let required_pixels = layouts.iter().map(pixels).sum::<u64>();
+    let max_pixels = pocket_kernel::shell_menu::MAX_POPUP_PIXELS;
+    if layouts.len() > 16 || required_pixels > max_pixels {
         ctx.kernel.gdi.shell_menus.tracking.as_mut().unwrap().result = Some(0);
         set_thread_error(ctx, 8);
         return Ok(None);
@@ -206,10 +202,23 @@ fn prepare_paint(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, Kerne
             .drawing
             .paints,
     );
+    let mut spare_slots = 16 - snapshots.len();
+    let mut spare_pixels = max_pixels - required_pixels;
     for p in old {
-        if snapshots.iter().any(|(layout, items, states)| {
+        let current = snapshots.iter().any(|(layout, items, states)| {
             p.layout == *layout && p.items == *items && p.states == *states
-        }) {
+        });
+        let fallback = !current
+            && spare_slots != 0
+            && pixels(&p.layout) <= spare_pixels
+            && snapshots
+                .iter()
+                .any(|(layout, items, _)| p.covers(layout, items));
+        if fallback {
+            spare_slots -= 1;
+            spare_pixels -= pixels(&p.layout);
+        }
+        if current || fallback {
             ctx.kernel
                 .gdi
                 .shell_menus
@@ -235,7 +244,7 @@ fn prepare_paint(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, Kerne
             .drawing
             .paints
             .iter()
-            .any(|p| p.layout.menu == layout.menu)
+            .any(|p| p.layout == layout && p.items == items && p.states == states)
         {
             continue;
         }
@@ -267,7 +276,7 @@ fn prepare_paint(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, Kerne
             });
     }
     loop {
-        let Some(p) = ctx
+        let paints = &mut ctx
             .kernel
             .gdi
             .shell_menus
@@ -275,14 +284,20 @@ fn prepare_paint(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, Kerne
             .as_mut()
             .unwrap()
             .drawing
-            .paints
-            .iter_mut()
-            .find(|p| !p.ready)
-        else {
+            .paints;
+        let Some(p) = paints.iter_mut().find(|p| !p.ready) else {
             return Ok(None);
         };
         let Some(&(index, r)) = p.layout.rows.get(p.next) else {
+            let (menu, bitmap) = (p.layout.menu, p.bitmap);
             p.ready = true;
+            if let Some(previous) = paints.iter().position(|paint| {
+                paint.ready && paint.layout.menu == menu && paint.bitmap != bitmap
+            }) {
+                let retired = paints.swap_remove(previous);
+                ctx.kernel.gdi.delete(retired.dc);
+                ctx.kernel.gdi.delete(retired.bitmap);
+            }
             ctx.kernel.framebuffer.mark_dirty();
             continue;
         };

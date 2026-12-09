@@ -1,7 +1,10 @@
 //! A shared CE desktop for independently running application processes.
 //! BlankApp must cover only its own windows, leaving Portable Explorer and its
 //! taskbar visible. No process's framebuffer is written into another process.
-use crate::kernel::{framebuffer::PresentationStats, windowing, InputEvent, KernelState};
+use crate::kernel::{
+    framebuffer::PresentationStats, shell_menu::PopupPresentation, windowing, InputEvent,
+    KernelState,
+};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -13,6 +16,17 @@ pub enum LayerKind {
     Window,
     Topmost,
     Overlay,
+    /// Retain popup hit testing until the first complete owner-drawn bitmap.
+    PendingOverlay,
+}
+
+impl LayerKind {
+    fn z_rank(self) -> Self {
+        match self {
+            Self::PendingOverlay => Self::Overlay,
+            _ => self,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,7 +140,7 @@ impl ProcessFrame {
                 image: None,
             });
         }
-        for popup in state.gdi.shell_menus.popup_layouts(
+        for (popup, presentation) in state.gdi.shell_menus.popup_presentation(
             logical[0] as i32,
             logical[1] as i32,
             &state.menu_items,
@@ -134,7 +148,11 @@ impl ProcessFrame {
             layers.push(Layer {
                 id: (1 << 32) | u64::from(popup.menu),
                 bounds: (popup.left, popup.top, popup.width, popup.height),
-                kind: LayerKind::Overlay,
+                kind: if matches!(presentation, PopupPresentation::Pending) {
+                    LayerKind::PendingOverlay
+                } else {
+                    LayerKind::Overlay
+                },
                 image: None,
             });
         }
@@ -281,12 +299,12 @@ impl Desktop {
             previous
                 .layers
                 .iter()
-                .map(|l| (l.id, l.kind))
+                .map(|l| (l.id, l.kind.z_rank()))
                 .collect::<Vec<_>>()
                 != frame
                     .layers
                     .iter()
-                    .map(|l| (l.id, l.kind))
+                    .map(|l| (l.id, l.kind.z_rank()))
                     .collect::<Vec<_>>()
         });
         self.order
@@ -302,7 +320,7 @@ impl Desktop {
         let ranks: HashMap<_, _> = self
             .order
             .iter()
-            .filter_map(|&key| self.layer(key).map(|l| (key, l.kind)))
+            .filter_map(|&key| self.layer(key).map(|l| (key, l.kind.z_rank())))
             .collect();
         self.order.sort_by_key(|key| ranks[key]);
         if local_order_changed {
@@ -317,7 +335,7 @@ impl Desktop {
                 let local: Vec<_> = self.frames[&pid]
                     .layers
                     .iter()
-                    .filter(|l| l.kind == kind)
+                    .filter(|l| l.kind.z_rank() == kind)
                     .map(|l| (pid, l.id))
                     .collect();
                 let mut ordered = local.into_iter();
@@ -390,7 +408,7 @@ impl Desktop {
         self.raise((pid, u64::from(hwnd)));
     }
     fn raise(&mut self, key: (u32, u64)) {
-        let Some(kind) = self.layer(key).map(|l| l.kind) else {
+        let Some(kind) = self.layer(key).map(|l| l.kind.z_rank()) else {
             return;
         };
         if kind == LayerKind::Desktop {
@@ -400,7 +418,7 @@ impl Desktop {
         let index = self
             .order
             .iter()
-            .position(|&k| self.layer(k).is_some_and(|l| l.kind > kind))
+            .position(|&k| self.layer(k).is_some_and(|l| l.kind.z_rank() > kind))
             .unwrap_or(self.order.len());
         self.order.insert(index, key);
         self.revision = self.revision.wrapping_add(1);
@@ -536,6 +554,9 @@ impl Desktop {
             let Some(layer) = self.layer(key) else {
                 continue;
             };
+            if layer.kind == LayerKind::PendingOverlay {
+                continue;
+            }
             let (x, y, w, h) = layer.bounds;
             let left = (i64::from(x) * i64::from(scale)).clamp(0, i64::from(image[0])) as usize;
             let right = (i64::from(x.saturating_add(w)) * i64::from(scale))
@@ -629,6 +650,35 @@ mod tests {
             stats: PresentationStats::default(),
         }
     }
+    #[test]
+    fn pending_popup_keeps_input_without_covering_the_foreground_window() {
+        let mut desktop = Desktop::default();
+        desktop
+            .publish(
+                1,
+                frame(
+                    20,
+                    &[
+                        (1, (0, 0, 8, 6), LayerKind::Desktop),
+                        (2, (3, 2, 4, 3), LayerKind::PendingOverlay),
+                    ],
+                ),
+            )
+            .unwrap();
+        desktop
+            .publish(2, frame(200, &[(1, (0, 0, 8, 6), LayerKind::Window)]))
+            .unwrap();
+        desktop.activate(2);
+        assert_eq!(desktop.at(4, 3), Some((1, 2)));
+        assert_eq!(desktop.compose().unwrap().unwrap().rgba[(3 * 8 + 4) * 4], 200);
+
+        desktop
+            .publish(1, frame(20, &[(2, (3, 2, 4, 3), LayerKind::Overlay)]))
+            .unwrap();
+        assert_eq!(desktop.at(4, 3), Some((1, 2)));
+        assert_eq!(desktop.compose().unwrap().unwrap().rgba[(3 * 8 + 4) * 4], 20);
+    }
+
     #[test]
     fn child_window_preserves_explorer_and_taskbar_and_exit_removes_its_pixels() {
         let mut desktop = Desktop::default();
