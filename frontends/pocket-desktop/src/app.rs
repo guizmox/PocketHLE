@@ -101,7 +101,7 @@ enum UpscaleFilter {
 }
 const GAME_MENU_LABELS: [&str; 8] = [
     "Information",
-    "Play",
+    "Start",
     "Rename...",
     "Settings",
     "Add/Replace Data",

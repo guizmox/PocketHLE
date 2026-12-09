@@ -59,7 +59,7 @@ L3 switches between page and toolbar; use the toolbar to open settings.
 Menu remains the reserved filter shortcut, including in the library. L1/L2 move to the previous tab and R1/R2 to the next,
 wrapping through Gizmondo, PocketPC and Recordings. Selection stays in view.
 
-The game menu contains Information, Play, Rename, Settings, Add/Replace Data,
+The game menu contains Information, Start, Rename, Settings, Add/Replace Data,
 Switch Launch Executable, Remove and Application ID. Add/Replace Data supports
 Gizmondo, PocketPC and Windows CE, with controller navigation through the
 selected destination's folders. Switch Launch Executable is available for

@@ -63,7 +63,7 @@
         <item>half</item>
         <item>ccw90</item>
     </string-array>
-    <string name="action_play">Play</string>
+    <string name="action_play">Start</string>
     <string name="action_information">Information</string>
     <string-array name="dpad_deadzone_entries"><item>Small (sensitive)</item><item>Medium</item><item>Large (precise)</item></string-array>
     <string-array name="dpad_deadzone_values"><item>small</item><item>medium</item><item>large</item></string-array>
