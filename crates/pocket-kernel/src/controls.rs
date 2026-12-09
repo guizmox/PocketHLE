@@ -2965,7 +2965,7 @@ impl Controls {
     }
 
     /// Panel handles in compositing order, bottom to top.
-    pub fn panel_handles(&self) -> impl Iterator<Item = u32> + '_ {
+    pub fn panel_handles(&self) -> impl DoubleEndedIterator<Item = u32> + '_ {
         self.panels.iter().map(|panel| panel.hwnd)
     }
 

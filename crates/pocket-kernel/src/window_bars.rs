@@ -121,11 +121,42 @@ impl KernelState {
         }
         Ok(())
     }
-    pub(crate) fn shell_bar_covered_by_dialog(&self, bar: &shell_menu::Bar) -> bool {
-        let dialog = self.active_window;
+    pub(crate) fn shell_bar_control_layer(
+        &self,
+        handle: u32,
+    ) -> Option<&crate::controls::ChildWindow> {
+        if self.window_aux.classic.enabled {
+            return None;
+        }
+        self.gdi.shell_menus.bars.get(&handle)?.bounds?;
+        self.controls.get(handle)
+    }
+
+    pub(crate) fn shell_bar_covered_by_dialog(&self, handle: u32, bar: &shell_menu::Bar) -> bool {
         let Some([left, top, right, bottom]) = bar.bounds else {
             return false;
         };
+        let covers = |dialog| {
+            self.window_tree_visible(dialog, |_| false)
+                && self
+                    .native_window_screen_rect(dialog)
+                    .is_some_and(|(x, y, w, h)| {
+                        x <= left
+                            && y <= top
+                            && x.saturating_add(w) >= right
+                            && y.saturating_add(h) >= bottom
+                    })
+        };
+        if let Some(control) = self.shell_bar_control_layer(handle) {
+            // The control compositor draws frame children before dialog panels.
+            return self
+                .controls
+                .panel_handles()
+                .rev()
+                .take_while(|&dialog| dialog != control.parent)
+                .any(covers);
+        }
+        let dialog = self.active_window;
         if dialog == bar.owner
             || !self
                 .window_styles
@@ -136,20 +167,14 @@ impl KernelState {
         }
         // A popup dialog stacks above its owner and the owner's child bars.
         // Screen-relative shell strips have separate layout.
-        self.controls.panel(dialog).is_some_and(|panel| {
-            self.window_tree_visible(dialog, |_| false)
-                && panel.x <= left
-                && panel.y <= top
-                && panel.x.saturating_add(panel.w) >= right
-                && panel.y.saturating_add(panel.h) >= bottom
-        })
+        self.controls.panel(dialog).is_some() && covers(dialog)
     }
 
     pub(crate) fn shell_bar_foreground(&self, handle: u32) -> bool {
         let Some(bar) = self.gdi.shell_menus.bars.get(&handle) else {
             return false;
         };
-        if self.shell_bar_covered_by_dialog(bar) {
+        if self.shell_bar_covered_by_dialog(handle, bar) {
             return false;
         }
         // A visible owner does not make its hidden command bar interactive.
@@ -200,22 +225,24 @@ impl KernelState {
             _ => None,
         };
         if let Some((x, y)) = point {
+            let accepts_point =
+                |h| self.shell_bar_control_layer(h).is_none() || self.controls.hit_test(x, y) == Some(h);
             if let Some(h) = self
                 .gdi
                 .shell_menus
                 .bars
-                .iter()
-                .filter_map(|(&h, b)| {
-                    b.bounds
-                        .filter(|r| {
-                            crate::windowing::contains(*r, x, y) && self.shell_bar_foreground(h)
-                        })
-                        .map(|_| h)
+                .keys()
+                .copied()
+                .filter(|&h| {
+                    self.gdi.shell_menus.hits_bar(h, x, y)
+                        && accepts_point(h)
+                        && self.shell_bar_foreground(h)
                 })
                 .max()
             {
                 return Some(h);
             }
+            return self.active_shell_bar().filter(|&h| accepts_point(h));
         }
         self.active_shell_bar()
     }
