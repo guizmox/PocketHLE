@@ -951,6 +951,11 @@ const INPUT_KIND_POINTER_DOWN: jint = 2;
 const INPUT_KIND_POINTER_UP: jint = 3;
 const INPUT_KIND_POINTER_MOVE: jint = 4;
 const INPUT_KIND_KEYBOARD_ROTATION: jint = 5;
+const INPUT_KIND_TEXT: jint = 8;
+const INPUT_KIND_RIGHT_DOWN: jint = 9;
+const INPUT_KIND_RIGHT_UP: jint = 10;
+const INPUT_KIND_MOUSE_WHEEL: jint = 11;
+const INPUT_KIND_MOUSE_HOVER: jint = 12;
 
 #[no_mangle]
 pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativeStartGameWithDiagnostic<'local>(
@@ -1286,6 +1291,28 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativeSendInput<'loca
         INPUT_KIND_POINTER_MOVE => InputEvent::PointerMove {
             x: clamp_u16(a),
             y: clamp_u16(b),
+        },
+        INPUT_KIND_TEXT => match char::from_u32(a as u32) {
+            Some(character) if !character.is_control() => InputEvent::Text { character },
+            _ => return 0,
+        },
+        INPUT_KIND_RIGHT_DOWN | INPUT_KIND_RIGHT_UP | INPUT_KIND_MOUSE_HOVER => {
+            InputEvent::MouseMessage {
+                message: match kind {
+                    INPUT_KIND_RIGHT_DOWN => 0x0204,
+                    INPUT_KIND_RIGHT_UP => 0x0205,
+                    _ => 0x0200,
+                },
+                x: clamp_u16(a),
+                y: clamp_u16(b),
+                data: 0,
+            }
+        }
+        INPUT_KIND_MOUSE_WHEEL => InputEvent::MouseMessage {
+            message: 0x20a,
+            x: a as u16,
+            y: (a as u32 >> 16) as u16,
+            data: b.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
         },
         other => {
             log::warn!("nativeSendInput: unknown kind {other}");

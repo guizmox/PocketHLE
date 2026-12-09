@@ -119,7 +119,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0319` | 1 | Optional | Process services | `ce_exception_filter` |
 | `0x031a` | 1 | Optional | Process services | `ce_function_tables` |
 | `0x031b` | 1 | Optional | Process services | `taskbar_notifications` |
-| `0x031c` | 1 | Optional | Process services | `cedb_notifications` |
+| `0x031c` | 2 | Optional | Process services | `cedb_notifications` (reads version 1) |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
 | `0x0501` | 2 | Required | Graphics | `gdi` |

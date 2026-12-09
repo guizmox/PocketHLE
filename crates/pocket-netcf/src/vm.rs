@@ -839,6 +839,7 @@ impl Machine {
                     let value = match stack.pop().ok_or(Fault::Stack)? {
                         Value::Int(value) => Value::Int(value.wrapping_neg()),
                         Value::Float(value) => Value::Float(value ^ (1 << 31)),
+                        Value::Double(value) => Value::Double(value ^ (1 << 63)),
                         _ => return Err(Fault::Stack),
                     };
                     stack.push(value);

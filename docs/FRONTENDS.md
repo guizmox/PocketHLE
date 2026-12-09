@@ -365,6 +365,10 @@ Bigger controls can reduce the fitted image size. Layout previews use the same
 controls and geometry as gameplay. FPS/IPS stay inside the game image; snapshot
 S/L stay at the physical window corners.
 
+Imported Windows CE images use the available display area without the onscreen
+game controls. Desktop uses the host keyboard and pointer. Android uses a
+physical keyboard, mouse or direct touch on the guest display.
+
 ## Image geometry and input
 
 **Screen** changes the dimensions reported to the guest; **Rotate display** turns

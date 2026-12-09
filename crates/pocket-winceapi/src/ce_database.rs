@@ -15,6 +15,7 @@ type Outcome = Result<DispatchOutcome, KernelError>;
 pub fn register(d: &mut WinCeDispatcher) {
     generic::register(d);
     d.register_handler("coredll.dll", "CeOidGetInfo", oid::info);
+    d.register_handler("coredll.dll", "CeOidGetInfoEx", oid::info_ex);
     for (name, handler) in [
         ("CeOpenDatabaseEx2", open as Handler),
         ("CeSetDatabaseInfoEx2", set_info),
@@ -32,14 +33,46 @@ fn ret(value: u32) -> Outcome {
     Ok(DispatchOutcome::ReturnedR0(value))
 }
 
-pub(crate) fn pump_notifications(kernel: &mut pocket_kernel::KernelState) {
+pub(crate) fn pump_notifications(
+    kernel: &mut pocket_kernel::KernelState,
+    cpu: &mut dyn pocket_cpu::Cpu,
+) -> Result<(), KernelError> {
+    use pocket_kernel::cedb::notifications::{Notification, EXTENDED_MESSAGE, EXTENDED_SIZE};
     if kernel.cedb.generic.cursors.is_empty() {
-        return;
+        return Ok(());
     }
     let remaining = 256usize.saturating_sub(kernel.posted_messages.len());
-    kernel
-        .posted_messages
-        .extend(kernel.object_handles.drain_cedb(remaining));
+    for notification in kernel.object_handles.drain_cedb(remaining) {
+        let message = match notification {
+            Notification::Legacy(message) => message,
+            Notification::Extended {
+                window,
+                request,
+                payload,
+            } => {
+                let Some(pointer) = kernel.heap.alloc(EXTENDED_SIZE) else {
+                    continue;
+                };
+                if !kernel
+                    .object_handles
+                    .track_cedb_allocation(pointer, window, request.heap)
+                {
+                    kernel.heap.free(pointer);
+                    continue;
+                }
+                if let Err(error) = cpu.write_mem(pointer, &payload) {
+                    kernel
+                        .object_handles
+                        .release_cedb_allocation(pointer, request.heap);
+                    kernel.heap.free(pointer);
+                    return Err(error.into());
+                }
+                (window, EXTENDED_MESSAGE, 0, pointer)
+            }
+        };
+        kernel.posted_messages.push_back(message);
+    }
+    Ok(())
 }
 
 fn fail(ctx: &mut CallCtx<'_>, error: u32, value: u32) -> Outcome {

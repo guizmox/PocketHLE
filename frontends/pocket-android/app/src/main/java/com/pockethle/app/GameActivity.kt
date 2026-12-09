@@ -58,6 +58,8 @@ class GameActivity : AppCompatActivity() {
     private var lastIpsUpdateNs = 0L
     private var activityResumed = false
     private lateinit var gameControls: View
+    private var windowsCeImage = false
+    private var secondaryPointer: Pair<Int, Int>? = null
     private lateinit var glRenderer: AndroidFrameRenderer
     private lateinit var bindings: InputBindings
 
@@ -415,7 +417,8 @@ class GameActivity : AppCompatActivity() {
         val launchSettings = runCatching {
             GameSettings.fromJson(JSONObject(NativeBridge.readGameSettings(gameRoot, gameId)))
         }.getOrDefault(GameSettings.default())
-        (gameControls as? PocketPcControls)?.configure(config, launchSettings)
+        windowsCeImage = intent.getBooleanExtra(EXTRA_WINDOWS_CE, false) || launchSettings.windowsCe != null
+        if (!windowsCeImage) (gameControls as? PocketPcControls)?.configure(config, launchSettings)
         (gameControls as? GizmondoControls)?.apply {
             bigDirectionalControls = config.gizmondoControlsSize == "big"
             maximizeScreen = config.gizmondoMaximizeScreen
@@ -424,7 +427,7 @@ class GameActivity : AppCompatActivity() {
             androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
             hideSystemBars()
         } else {
-            pocketPcFullscreen=config.fullscreen
+            pocketPcFullscreen = !windowsCeImage && config.fullscreen
             pocketPcFullscreenMode=config.fullscreenMode
             val toolbar=findViewById<androidx.appcompat.widget.Toolbar>(R.id.toolbar)
             setSupportActionBar(toolbar)
@@ -481,7 +484,7 @@ class GameActivity : AppCompatActivity() {
 
         snapshotControls = SnapshotControls(this, findViewById(android.R.id.content), ::requestSnapshot)
         wireSurfaceTouchInput()
-        wireVirtualGamepad()
+        if (!windowsCeImage) wireVirtualGamepad()
 
         val id = intent.getStringExtra(EXTRA_GAME_ID)
         if (id == null) {
@@ -490,15 +493,23 @@ class GameActivity : AppCompatActivity() {
             return
         }
 
-        val rootDir = LibraryPaths.root(this)
-        val isGizmondo = NativeBridge.isGizmondoGame(rootDir, id)
-        val gameSettings = runCatching { GameSettings.fromJson(JSONObject(NativeBridge.readGameSettings(rootDir, id))) }.getOrDefault(GameSettings.default())
-        accelerometerAim = !isGizmondo && gameSettings.accelerometerArrows != "disabled" && gameSettings.accelerometerOutput == "stick"
-        simulateAccelerometerTilt = gameSettings.accelerometerArrows == "disabled" && !isGizmondo &&
+        val rootDir = gameRoot
+        val isGizmondo = gizmondoGame
+        val gameSettings = launchSettings
+        val pocketPcControlsEnabled = !windowsCeImage && !isGizmondo
+        accelerometerAim = pocketPcControlsEnabled && gameSettings.accelerometerArrows != "disabled" &&
+            gameSettings.accelerometerOutput == "stick"
+        simulateAccelerometerTilt = pocketPcControlsEnabled && gameSettings.accelerometerArrows == "disabled" &&
             (gameSettings.pocketpcTiltInput ?: config.pocketpcTiltInput) != TiltInput.ACCELEROMETER
         dpadDeadzone = ControlDeadzone.from(gameSettings.dpadDeadzone)
-        touchSteeringEnabled = !gizmondoGame && gameSettings.controlsMode()=="zones"
-        gridRouter = if(!gizmondoGame && gameSettings.controlsMode()=="grid") StylusGridRouter(StylusGridConfig.parse(gameSettings.pocketpcStylusGridJson),JSONObject(config.originalJson).optString("gamepad_fullscreen").takeIf { it.isNotEmpty() && it!="null" }) else null
+        touchSteeringEnabled = pocketPcControlsEnabled && gameSettings.controlsMode() == "zones"
+        gridRouter = if (pocketPcControlsEnabled && gameSettings.controlsMode() == "grid") {
+            StylusGridRouter(
+                StylusGridConfig.parse(gameSettings.pocketpcStylusGridJson),
+                JSONObject(config.originalJson).optString("gamepad_fullscreen")
+                    .takeIf { it.isNotEmpty() && it != "null" },
+            )
+        } else null
         getSystemService(android.hardware.input.InputManager::class.java)?.registerInputDeviceListener(steeringDeviceListener, mainHandler)
         (gameControls as? GizmondoControls)?.dpad?.deadZoneRadius = dpadDeadzone.radius
         val fixedGps = config.gpsFixedEnabled && NativeBridge.isColorsGame(rootDir, id)
@@ -559,7 +570,7 @@ class GameActivity : AppCompatActivity() {
     private fun startSession(rootDir: String, id: String) {
         if (!presentationReady) { presentationStart = rootDir to id; return }
         if (isFinishing || isDestroyed) return
-        if (!simulateAccelerometerTilt) accelerometer.start()
+        if (!windowsCeImage && !simulateAccelerometerTilt) accelerometer.start()
         val startup = runCatching {
             org.json.JSONObject(NativeBridge.nativeStartGameWithDiagnostic(rootDir, id, presentationHandle))
         }.getOrNull()
@@ -642,7 +653,7 @@ class GameActivity : AppCompatActivity() {
         VibrationHost.resume()
         val handle = session
         if (handle != 0L) {
-            if (!simulateAccelerometerTilt) accelerometer.start()
+            if (!windowsCeImage && !simulateAccelerometerTilt) accelerometer.start()
             if (!audioRunning) startAudio(handle)
         }
     }
@@ -995,7 +1006,9 @@ class GameActivity : AppCompatActivity() {
     private fun updatePocketPcLayout() {
         if (gizmondoGame) return
         findViewById<View>(R.id.toolbar).visibility=View.GONE
-        gameControls.visibility=if (liveGrid == null && pocketPcFullscreen && pocketPcFullscreenMode=="without_controls") View.GONE else View.VISIBLE
+        gameControls.visibility = if (windowsCeImage ||
+            (liveGrid == null && pocketPcFullscreen && pocketPcFullscreenMode == "without_controls")
+        ) View.GONE else View.VISIBLE
         // Both PPC layouts are immersive game screens. The fullscreen preference
         // only changes the controls policy; it must not reserve a status bar.
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
@@ -1186,8 +1199,12 @@ class GameActivity : AppCompatActivity() {
             if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) setControllerFullscreen(false)
             return true
         }
-        val sources = event.device?.sources ?: event.source
+        val sources = if (windowsCeImage) event.source else event.device?.sources ?: event.source
         val isController = sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD || sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
+        if (windowsCeImage) {
+            if (isController) return true
+            return dispatchWindowsCeKey(event) || super.dispatchKeyEvent(event)
+        }
         val controllerName=if(isController) InputBindings.controllerName(event.keyCode) else null
         if(controllerName=="RightThumb" && !gizmondoGame) {
             if(event.repeatCount==0 && session!=0L && activityResumed && hasWindowFocus()) {
@@ -1241,6 +1258,43 @@ class GameActivity : AppCompatActivity() {
         return pocketPcPhysicalKey(vk, controls.swapButtonGroups, controls.controllerLayout)
     }
 
+    private fun dispatchWindowsCeKey(event: KeyEvent): Boolean {
+        val handle = session
+        if (handle == 0L) return false
+        val code = event.keyCode
+        if (event.action == KeyEvent.ACTION_UP) {
+            val vk = heldPhysicalKeys.remove(code) ?: return false
+            releaseGuestKey(handle, vk)
+            return true
+        }
+        if (event.action != KeyEvent.ACTION_DOWN) return false
+        val character = event.unicodeChar
+        if (character >= 0x20 && character != 0x7f && !event.isCtrlPressed && !event.isMetaPressed) {
+            NativeBridge.nativeSendInput(handle, NativeBridge.INPUT_TEXT, character, 0)
+            return true
+        }
+        val vk = when (code) {
+            in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> 0x41 + code - KeyEvent.KEYCODE_A
+            in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> 0x30 + code - KeyEvent.KEYCODE_0
+            in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> 0x70 + code - KeyEvent.KEYCODE_F1
+            KeyEvent.KEYCODE_DEL -> 0x08
+            KeyEvent.KEYCODE_FORWARD_DEL -> 0x2e
+            KeyEvent.KEYCODE_INSERT -> 0x2d
+            KeyEvent.KEYCODE_MOVE_HOME -> 0x24
+            KeyEvent.KEYCODE_MOVE_END -> 0x23
+            KeyEvent.KEYCODE_PAGE_UP -> 0x21
+            KeyEvent.KEYCODE_PAGE_DOWN -> 0x22
+            KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT -> 0x12
+            else -> virtualKeyFor(code) ?: return false
+        }
+        if (heldPhysicalKeys.putIfAbsent(code, vk) == null) {
+            acquireGuestKey(handle, vk)
+        } else if (event.repeatCount > 0) {
+            NativeBridge.nativeSendInput(handle, NativeBridge.INPUT_KEY_DOWN, vk, 0)
+        }
+        return true
+    }
+
     private fun virtualKeyFor(keyCode: Int): Int? = when (keyCode) {
         KeyEvent.KEYCODE_DPAD_UP -> VK_UP
         KeyEvent.KEYCODE_DPAD_DOWN -> VK_DOWN
@@ -1277,6 +1331,7 @@ class GameActivity : AppCompatActivity() {
      * button can be held at once without one release cancelling both.
      */
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (windowsCeImage) return super.onGenericMotionEvent(event)
         if (liveGrid?.motion(event) == true) return true
         val joystick =
             event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK ||
@@ -1556,7 +1611,7 @@ class GameActivity : AppCompatActivity() {
     }
 
     private fun updateStylusAim() {
-        if (liveGrid?.editing == true) return
+        if (windowsCeImage || liveGrid?.editing == true) return
         if(gizmondoGame || session==0L || !::stylusBindings.isInitialized) return
         val strengths=stylusTouch.copyOf()
         stylusKeys.values.forEach { strengths[it]=1f }
@@ -1585,6 +1640,10 @@ class GameActivity : AppCompatActivity() {
     }
 
     private fun releaseHeldInput() {
+        secondaryPointer?.let { (x, y) ->
+            if (session != 0L) NativeBridge.nativeSendInput(session, NativeBridge.INPUT_RIGHT_UP, x, y)
+        }
+        secondaryPointer = null
         stylusPointer.cancelClick()
         stylusPointerTick=0L
         cancelCenterTap()
@@ -1662,6 +1721,9 @@ class GameActivity : AppCompatActivity() {
             val mapped = if(pointerIndex>=0) frame?.let { mapTouchToGame(v, event, it,pointerIndex) } else null
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (windowsCeImage && event.isFromSource(InputDevice.SOURCE_MOUSE)
+                        && event.buttonState and MotionEvent.BUTTON_PRIMARY == 0
+                    ) return@setOnTouchListener true
                     stylusPointer.cancelClick()
                     cancelCenterTap()
                     val (gx, gy) = mapped ?: return@setOnTouchListener true
@@ -1694,6 +1756,45 @@ class GameActivity : AppCompatActivity() {
                         if (event.actionMasked == MotionEvent.ACTION_UP) v.performClick()
                     }
                 }
+            }
+            true
+        }
+        if (!windowsCeImage) return
+        surface.setOnHoverListener { v, event ->
+            if (session == 0L || !event.isFromSource(InputDevice.SOURCE_MOUSE)
+                || event.actionMasked != MotionEvent.ACTION_HOVER_MOVE
+            ) return@setOnHoverListener false
+            val (x, y) = lastFrame?.let { mapTouchToGame(v, event, it) } ?: return@setOnHoverListener false
+            NativeBridge.nativeSendInput(session, NativeBridge.INPUT_MOUSE_HOVER, x, y)
+            true
+        }
+        surface.setOnGenericMotionListener { v, event ->
+            val handle = session
+            if (handle == 0L || !event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+                return@setOnGenericMotionListener false
+            }
+            val point = lastFrame?.let { mapTouchToGame(v, event, it) }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_BUTTON_PRESS -> {
+                    if (event.actionButton != MotionEvent.BUTTON_SECONDARY || point == null) {
+                        return@setOnGenericMotionListener false
+                    }
+                    secondaryPointer = point
+                    NativeBridge.nativeSendInput(handle, NativeBridge.INPUT_RIGHT_DOWN, point.first, point.second)
+                }
+                MotionEvent.ACTION_BUTTON_RELEASE -> {
+                    if (event.actionButton != MotionEvent.BUTTON_SECONDARY) return@setOnGenericMotionListener false
+                    secondaryPointer?.let { previous ->
+                        val (x, y) = point ?: previous
+                        NativeBridge.nativeSendInput(handle, NativeBridge.INPUT_RIGHT_UP, x, y)
+                    }
+                    secondaryPointer = null
+                }
+                MotionEvent.ACTION_SCROLL -> point?.let { (x, y) ->
+                    val delta = (event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120).toInt()
+                    if (delta != 0) NativeBridge.nativeSendInput(handle, NativeBridge.INPUT_MOUSE_WHEEL, x or (y shl 16), delta)
+                }
+                else -> return@setOnGenericMotionListener false
             }
             true
         }
@@ -1844,6 +1945,7 @@ class GameActivity : AppCompatActivity() {
     )
 
     companion object {
+        const val EXTRA_WINDOWS_CE = "com.pockethle.app.EXTRA_WINDOWS_CE"
         const val EXTRA_CONFIGURE_GRID = "configure_grid"
         const val EXTRA_GAME_ID = "com.pockethle.app.EXTRA_GAME_ID"
         const val EXTRA_GAME_NAME = "com.pockethle.app.EXTRA_GAME_NAME"

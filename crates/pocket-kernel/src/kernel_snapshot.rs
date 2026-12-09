@@ -92,7 +92,7 @@ pub struct KernelSnapshot {
     0x0313, 1 => dialog_units: std::collections::BTreeMap<u32, [i32; 2]> = std::collections::BTreeMap::new();
     0x0312, 1 => shell_registration: crate::windowing::ShellRegistration = crate::windowing::ShellRegistration::default();
     0x031b, 1 => taskbar_notifications: crate::taskbar::TaskbarState = Default::default();
-    0x031c, 1 => cedb_notifications: cedb::notifications::ProcessNotifications = Default::default();
+    0x031c, 2 => cedb_notifications: cedb::notifications::ProcessNotifications, decode = cedb::notifications::read_snapshot_record = Default::default();
     0x0311, 1 => ce_version: Option<(u32, u32, u32)> = None;
     0x0319, 1 => ce_exception_filter: u32 = 0;
     0x031a, 1 => ce_function_tables: std::collections::BTreeMap<u32, (u32, u32)> = Default::default();
@@ -1192,8 +1192,11 @@ impl KernelSnapshot {
             .restore_with_shared_mas(domain.map(|domain| &domain.mas))?;
         let coordinated = self.handles.is_device_process();
         state.object_handles = self.handles.restore(&state.vfs, &state.audio)?;
-        self.cedb_notifications
-            .validate(&state.cedb.generic.cursors, &self.window_procs)?;
+        self.cedb_notifications.validate(
+            &state.cedb.generic.cursors,
+            &self.window_procs,
+            |pointer| state.heap.msize(pointer),
+        )?;
         let notification_table = match domain {
             Some(domain) => domain
                 .process_table(state.object_handles.process_id())

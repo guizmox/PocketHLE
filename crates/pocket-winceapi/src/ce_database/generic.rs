@@ -3,7 +3,7 @@
 use super::*;
 use crate::guest_memory::access;
 use pocket_kernel::cedb::generic::{self as model, Database, Guid, Properties, Sort, Value};
-use pocket_kernel::cedb::notifications::Change;
+use pocket_kernel::cedb::notifications::{Change, ExtendedRequest};
 use std::cmp::Ordering;
 
 #[cfg(test)]
@@ -15,8 +15,11 @@ pub(super) fn register(d: &mut WinCeDispatcher) {
         ("CeUnmountDBVol", unmount),
         ("CeFlushDBVol", flush),
         ("CeCreateDatabase", create_legacy),
+        ("CeCreateDatabaseEx", create_ex),
         ("CeCreateDatabaseEx2", create),
         ("CeOpenDatabase", open_legacy),
+        ("CeOpenDatabaseEx", open_ex),
+        ("CeFreeNotification", free_notification),
         ("CeSeekDatabase", super::seek_legacy),
         ("CeDeleteDatabaseEx", delete_database),
         ("CeReadRecordPropsEx", read_ex),
@@ -24,7 +27,7 @@ pub(super) fn register(d: &mut WinCeDispatcher) {
         d.register_handler("coredll.dll", name, handler);
     }
 }
-fn guid(ctx: &mut CallCtx<'_>, ptr: u32) -> Result<Option<Guid>, KernelError> {
+pub(super) fn guid(ctx: &mut CallCtx<'_>, ptr: u32) -> Result<Option<Guid>, KernelError> {
     if !access(ctx, ptr, 16, Prot::READ)? {
         return Ok(None);
     }
@@ -226,25 +229,76 @@ fn create_legacy(ctx: &mut CallCtx<'_>) -> Outcome {
     let Ok(name) = String::from_utf16(&name) else {
         return fail(ctx, 87, 0);
     };
-    let mut sorts = Vec::new();
-    for i in 0..count {
-        let address = specs + i * 8;
-        let id = ctx.cpu.read_u32_le(address)?;
-        let flags = ctx.cpu.read_u32_le(address + 4)?;
-        if !matches!(id & 0xffff, 2 | 18 | 3 | 19 | 64 | 31 | 11 | 5) || flags & !7 != 0 {
+    let sorts = if count == 0 {
+        Vec::new()
+    } else {
+        let Some(sorts) = legacy_sorts(&ctx.cpu.read_mem(specs, count * 8)?) else {
             return fail(ctx, 87, 0);
-        }
-        sorts.push(Sort {
-            key_flags: 0,
-            properties: vec![(id, flags)],
-        });
-    }
+        };
+        sorts
+    };
     create_database(
         ctx,
         [0; 16],
         Database {
             name,
             kind,
+            sorts,
+            ..Default::default()
+        },
+    )
+}
+
+fn legacy_sorts(bytes: &[u8]) -> Option<Vec<Sort>> {
+    bytes
+        .chunks_exact(8)
+        .map(|spec| {
+            let id = dword(spec, 0);
+            let flags = dword(spec, 4);
+            (matches!(id & 0xffff, 2 | 18 | 3 | 19 | 64 | 31 | 11 | 5) && flags & !7 == 0).then(
+                || Sort {
+                    key_flags: 0,
+                    properties: vec![(id, flags)],
+                },
+            )
+        })
+        .collect()
+}
+
+fn create_ex(ctx: &mut CallCtx<'_>) -> Outcome {
+    let guid_ptr = ctx.arg_u32(0)?;
+    let ptr = ctx.arg_u32(1)?;
+    let Some(volume) = guid(ctx, guid_ptr)? else {
+        return fail(ctx, 87, 0);
+    };
+    if !access(ctx, ptr, 120, Prot::READ)? {
+        return fail(ctx, 87, 0);
+    }
+    let data = ctx.cpu.read_mem(ptr, 120)?;
+    let flags = dword(&data, 0);
+    let count = usize::from(word(&data, 74));
+    if flags & !(0x1f | 0x30000) != 0 || count > 4 {
+        return fail(ctx, 87, 0);
+    }
+    let units: Vec<_> = data[4..68]
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .take_while(|&unit| unit != 0)
+        .collect();
+    let Ok(name) = String::from_utf16(&units) else {
+        return fail(ctx, 87, 0);
+    };
+    let sort_end = if flags & 4 != 0 { 88 + count * 8 } else { 88 };
+    let Some(sorts) = legacy_sorts(&data[88..sort_end]) else {
+        return fail(ctx, 87, 0);
+    };
+    create_database(
+        ctx,
+        volume,
+        Database {
+            name,
+            kind: dword(&data, 68),
+            flags: flags & 0x30000,
             sorts,
             ..Default::default()
         },
@@ -295,7 +349,7 @@ pub(super) fn open(ctx: &mut CallCtx<'_>) -> Outcome {
         name_ptr,
         OpenSort::Extended(sort_ptr),
         flags,
-        notify,
+        OpenNotification::legacy(notify),
     )
 }
 
@@ -312,8 +366,95 @@ fn open_legacy(ctx: &mut CallCtx<'_>) -> Outcome {
         name,
         OpenSort::Property(propid),
         flags,
+        OpenNotification::legacy(notify),
+    )
+}
+
+fn open_ex(ctx: &mut CallCtx<'_>) -> Outcome {
+    let ptr = ctx.arg_u32(0)?;
+    let oid = ctx.arg_u32(1)?;
+    let name = ctx.arg_u32(2)?;
+    let propid = ctx.arg_u32(3)?;
+    let flags = ctx.arg_u32(4)?;
+    let request = ctx.arg_u32(5)?;
+    let Some(volume) = guid(ctx, ptr)? else {
+        return fail(ctx, 87, INVALID_HANDLE);
+    };
+    let notify = match OpenNotification::read(ctx, request)? {
+        Some(notify) => notify,
+        None => return fail(ctx, 87, INVALID_HANDLE),
+    };
+    open_database(
+        ctx,
+        volume,
+        oid,
+        name,
+        OpenSort::Property(propid),
+        flags,
         notify,
     )
+}
+
+#[derive(Default)]
+struct OpenNotification {
+    window: u32,
+    extended: Option<ExtendedRequest>,
+}
+
+impl OpenNotification {
+    fn legacy(window: u32) -> Self {
+        Self {
+            window,
+            extended: None,
+        }
+    }
+
+    fn read(ctx: &mut CallCtx<'_>, request: u32) -> Result<Option<Self>, KernelError> {
+        const SIZE: u32 = 20;
+        const CEDB_EXNOTIFICATION: u32 = 1;
+        if request == 0 {
+            return Ok(Some(Self::default()));
+        }
+        if !access(ctx, request, SIZE, Prot::READ)? {
+            return Ok(None);
+        }
+        let data = ctx.cpu.read_mem(request, SIZE)?;
+        if dword(&data, 0) != SIZE {
+            return Ok(None);
+        }
+        let window = dword(&data, 4);
+        let heap = dword(&data, 12);
+        let extended = match dword(&data, 8) {
+            0 => None,
+            CEDB_EXNOTIFICATION if heap == 0 || heap == crate::coredll::FAKE_PROCESS_HEAP => {
+                Some(ExtendedRequest {
+                    heap: crate::coredll::FAKE_PROCESS_HEAP,
+                    param: dword(&data, 16),
+                })
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Self { window, extended }))
+    }
+}
+
+fn free_notification(ctx: &mut CallCtx<'_>) -> Outcome {
+    let request = ctx.arg_u32(0)?;
+    let pointer = ctx.arg_u32(1)?;
+    let Some(ExtendedRequest { heap, .. }) =
+        OpenNotification::read(ctx, request)?.and_then(|notify| notify.extended)
+    else {
+        return fail(ctx, 87, 0);
+    };
+    if !ctx
+        .kernel
+        .object_handles
+        .release_cedb_allocation(pointer, heap)
+    {
+        return fail(ctx, 87, 0);
+    }
+    ctx.kernel.heap.free(pointer);
+    ret(1)
 }
 
 enum OpenSort {
@@ -343,12 +484,12 @@ fn open_database(
     name_ptr: u32,
     ordering: OpenSort,
     flags: u32,
-    notify: u32,
+    notify: OpenNotification,
 ) -> Outcome {
     let legacy = matches!(ordering, OpenSort::Property(_));
     if !access(ctx, oid_ptr, 4, Prot::READ | Prot::WRITE)?
         || flags & !1 != 0
-        || !legacy && notify != 0
+        || !legacy && notify.window != 0
     {
         return fail(ctx, 87, INVALID_HANDLE);
     }
@@ -378,7 +519,7 @@ fn open_database(
     let Some(ordering) = ordering.resolve(ctx, database)? else {
         return fail(ctx, 87, INVALID_HANDLE);
     };
-    if notify != 0 && !ctx.kernel.window_procs.contains_key(&notify) {
+    if notify.window != 0 && !ctx.kernel.window_procs.contains_key(&notify.window) {
         return fail(ctx, 1400, INVALID_HANDLE);
     }
     let cursor = model::Cursor {
@@ -394,10 +535,14 @@ fn open_database(
                 ctx.kernel.cedb.generic.cursors.remove(&handle);
                 return Err(error.into());
             }
-            if notify != 0 {
-                ctx.kernel
-                    .object_handles
-                    .subscribe_cedb(handle, notify, volume, found_oid);
+            if notify.window != 0 {
+                ctx.kernel.object_handles.subscribe_cedb(
+                    handle,
+                    notify.window,
+                    volume,
+                    found_oid,
+                    notify.extended,
+                );
             }
             ret(handle)
         }

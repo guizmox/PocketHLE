@@ -450,7 +450,13 @@ impl Desktop {
                 self.activate(owner);
                 owner
             }
-            InputEvent::PointerMove { x, y } => self
+            InputEvent::PointerMove { x, y }
+            | InputEvent::MouseMessage {
+                message: 0x0200 | 0x020a,
+                x,
+                y,
+                ..
+            } => self
                 .pointer_owner
                 .or_else(|| self.at(x, y).map(|k| k.0))
                 .unwrap_or(focused),
@@ -681,19 +687,22 @@ mod tests {
         d.publish(2, frame(200, &[(1, (2, 1, 4, 4), LayerKind::Window)]))
             .unwrap();
         d.activate(1);
-        let right = |message, x, y| InputEvent::MouseMessage {
+        let mouse = |message, x, y| InputEvent::MouseMessage {
             message,
             x,
             y,
             data: 0,
         };
-        assert_eq!(d.queue(right(0x204, 3, 2), 1), 2);
+        assert_eq!(d.queue(mouse(0x0200, 3, 2), 1), 2);
+        assert_eq!(d.queue(mouse(0x020a, 3, 2), 1), 2);
+        assert_eq!(d.focus, 1);
+        assert_eq!(d.queue(mouse(0x0204, 3, 2), 1), 2);
         assert_eq!(d.queue(InputEvent::PointerDown { x: 0, y: 0 }, 1), 2);
-        assert_eq!(d.queue(right(0x205, 0, 0), 1), 2);
+        assert_eq!(d.queue(mouse(0x0205, 0, 0), 1), 2);
         assert_eq!(d.queue(InputEvent::PointerMove { x: 0, y: 0 }, 1), 2);
         assert_eq!(d.queue(InputEvent::PointerUp { x: 0, y: 0 }, 1), 2);
-        assert_eq!(d.queue(right(0x204, 0, 0), 2), 1);
-        assert_eq!(d.queue(right(0x205, 0, 0), 2), 1);
+        assert_eq!(d.queue(mouse(0x0204, 0, 0), 2), 1);
+        assert_eq!(d.queue(mouse(0x0205, 0, 0), 2), 1);
         assert_eq!(d.pointer_buttons, 0);
         assert!(d.pointer_owner.is_none());
     }

@@ -210,4 +210,9 @@ object NativeBridge {
     const val INPUT_POINTER_DOWN: Int = 2
     const val INPUT_POINTER_UP: Int = 3
     const val INPUT_POINTER_MOVE: Int = 4
+    const val INPUT_TEXT: Int = 8
+    const val INPUT_RIGHT_DOWN: Int = 9
+    const val INPUT_RIGHT_UP: Int = 10
+    const val INPUT_MOUSE_WHEEL: Int = 11
+    const val INPUT_MOUSE_HOVER: Int = 12
 }

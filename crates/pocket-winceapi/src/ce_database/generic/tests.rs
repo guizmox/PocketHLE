@@ -144,6 +144,52 @@ fn legacy_database_calls_share_the_persistent_typed_system_volume() {
     assert_ne!(handle, INVALID_HANDLE);
     assert_eq!(api!("CeSeekDatabase", handle, 2, 0, 0), zoe);
     assert_eq!(api!("CloseHandle", handle), 1);
+
+    cpu.write_mem(INFO, &[0; 120]).unwrap();
+    cpu.write_mem(INFO, &7u32.to_le_bytes()).unwrap();
+    wide(&mut cpu, INFO + 4, "Mail store");
+    cpu.write_mem(INFO + 68, &23u32.to_le_bytes()).unwrap();
+    cpu.write_mem(INFO + 74, &1u16.to_le_bytes()).unwrap();
+    cpu.write_mem(INFO + 88, &TEXT_ID.to_le_bytes()).unwrap();
+    cpu.write_mem(INFO + 92, &2u32.to_le_bytes()).unwrap();
+    let db = api!("CeCreateDatabaseEx", GUID, INFO);
+    assert_ne!(db, 0);
+    assert_eq!(api!("CeCreateDatabaseEx", GUID, INFO), 0);
+    cpu.write_mem(OID, &db.to_le_bytes()).unwrap();
+    let handle = api!("CeOpenDatabaseEx", GUID, OID, 0, TEXT_ID, 1, 0);
+    assert_ne!(handle, INVALID_HANDLE);
+    properties(&mut cpu, "Inbox", 0);
+    let folder = api!("CeWriteRecordProps", handle, 0, 4, PROPS);
+    assert_ne!(folder, 0);
+    assert_eq!(api!("CeSeekDatabase", handle, 2, 0, 0), folder);
+
+    use pocket_kernel::cedb::notifications::{EXTENDED_MESSAGE, EXTENDED_SIZE};
+    cpu.map_region(kernel.heap.base(), 0x1000, Prot::READ | Prot::WRITE)
+        .unwrap();
+    let window = 0x100;
+    let request = 0x1600;
+    kernel.window_procs.insert(window, 0x3000);
+    for (index, word) in [20u32, window, 1, 0, 0x1234].into_iter().enumerate() {
+        cpu.write_mem(request + 4 * index as u32, &word.to_le_bytes())
+            .unwrap();
+    }
+    let inbox = api!("CeOpenDatabaseEx", GUID, OID, 0, TEXT_ID, 0, request);
+    assert_ne!(inbox, INVALID_HANDLE);
+    assert_eq!(api!("CeWriteRecordProps", handle, folder, 4, PROPS), folder);
+    crate::ce_database::pump_notifications(&mut kernel, &mut cpu).unwrap();
+    let (recipient, message, _, pointer) = kernel.posted_messages.pop_front().unwrap();
+    assert_eq!((recipient, message), (window, EXTENDED_MESSAGE));
+    assert_eq!(cpu.read_u32_le(pointer).unwrap(), EXTENDED_SIZE);
+    assert_eq!(cpu.read_u32_le(pointer + 4).unwrap(), 0x1234);
+    assert_eq!(cpu.read_u32_le(pointer + 8).unwrap(), 0x0406);
+    assert_eq!(cpu.read_u32_le(pointer + 28).unwrap(), folder);
+    assert_eq!(cpu.read_u32_le(pointer + 32).unwrap(), db);
+    assert_eq!(api!("CloseHandle", inbox), 1);
+    assert!(kernel.owns_system_block(pointer));
+    assert_eq!(api!("CeFreeNotification", request, pointer), 1);
+    assert!(kernel.heap.msize(pointer).is_none());
+    assert_eq!(api!("CeFreeNotification", request, pointer), 0);
+    assert_eq!(api!("CloseHandle", handle), 1);
 }
 
 #[test]
@@ -228,6 +274,8 @@ fn recycle_database_preserves_typed_records_and_cursor_after_buffer_negotiation(
 
 #[test]
 fn legacy_notifications_follow_committed_changes_on_other_handles() {
+    use pocket_kernel::cedb::notifications::Notification;
+
     let (mut cpu, mut kernel, mut dispatcher) = setup();
     let device = mount_device(&mut kernel);
     macro_rules! api {
@@ -241,7 +289,7 @@ fn legacy_notifications_follow_committed_changes_on_other_handles() {
     let writer = api!("CeOpenDatabase", OID, NAME, 0, 0, 0);
     assert_ne!(writer, INVALID_HANDLE);
     let (_, child) = kernel.object_handles.new_child().unwrap();
-    child.subscribe_cedb(writer, 0x200, [0; 16], database);
+    child.subscribe_cedb(writer, 0x200, [0; 16], database, None);
     let window = 0x100;
     kernel.window_procs.insert(window, 0x3000);
     let subscriber = api!("CeOpenDatabase", OID, 0, 0, 0, window);
@@ -256,7 +304,7 @@ fn legacy_notifications_follow_committed_changes_on_other_handles() {
     );
     assert_eq!(api!("CeDeleteRecord", writer, record), 1);
     assert_eq!(api!("CeDeleteRecord", writer, record), 0);
-    crate::ce_database::pump_notifications(&mut kernel);
+    crate::ce_database::pump_notifications(&mut kernel, &mut cpu).unwrap();
     assert_eq!(
         kernel.posted_messages.drain(..).collect::<Vec<_>>(),
         [
@@ -264,18 +312,21 @@ fn legacy_notifications_follow_committed_changes_on_other_handles() {
             (window, 0x0403, record, database)
         ]
     );
-    assert_eq!(child.drain_cedb(1), [(0x200, 0x0401, record, database)]);
+    assert_eq!(
+        child.drain_cedb(1),
+        [Notification::Legacy((0x200, 0x0401, record, database))]
+    );
     assert_eq!(
         child.drain_cedb(2),
         [
-            (0x200, 0x0406, record, database),
-            (0x200, 0x0403, record, database)
+            Notification::Legacy((0x200, 0x0406, record, database)),
+            Notification::Legacy((0x200, 0x0403, record, database))
         ]
     );
 
     assert_ne!(api!("CeWriteRecordProps", writer, 0, 4, PROPS), 0);
     assert_eq!(api!("CloseHandle", subscriber), 1);
-    crate::ce_database::pump_notifications(&mut kernel);
+    crate::ce_database::pump_notifications(&mut kernel, &mut cpu).unwrap();
     assert!(kernel.posted_messages.is_empty());
     child.mark_inactive();
     assert!(child.drain_cedb(1).is_empty());
@@ -306,6 +357,14 @@ fn database_mount_respects_guest_outputs_readonly_image_and_reopen() {
     properties(&mut cpu, "Document.txt", 9);
     let record = api!("CeWriteRecordProps", handle, 0, 4, PROPS);
     assert_ne!(record, 0);
+    assert_eq!(api!("CeOidGetInfoEx", GUID, record, BUFFER), 1);
+    assert_eq!(cpu.read_u32_le(BUFFER).unwrap(), 4);
+    assert_eq!(cpu.read_u32_le(BUFFER + 4).unwrap(), db);
+    assert_eq!(api!("CeOidGetInfoEx", GUID, db, BUFFER), 1);
+    assert_eq!(cpu.read_u32_le(BUFFER).unwrap(), 3);
+    assert_eq!(api!("CeOidGetInfo", record, BUFFER), 0);
+    assert_eq!(cpu.read_u32_le(BUFFER).unwrap(), 3);
+    assert_eq!(api!("CeOidGetInfoEx", GUID, record, 0x6000), 0);
     assert_eq!(api!("CeUnmountDBVol", GUID), 0);
     assert_eq!(api!("CloseHandle", handle), 1);
     assert_eq!(api!("CeUnmountDBVol", GUID), 1);

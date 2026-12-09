@@ -1,28 +1,45 @@
-//! Legacy object information observes the existing system stores without creating OIDs.
+//! Legacy object information reads the existing CEDB stores without creating OIDs.
 //! CEOIDINFO / CEDBASEINFO: https://learn.microsoft.com/previous-versions/ms913923(v=msdn.10)
 //! Host-backed files have no object-store OIDs. Database and record IDs remain real.
 use super::*;
 use crate::guest_memory::access;
-use pocket_kernel::cedb::generic::{Database, Sort, Value};
+use pocket_kernel::cedb::generic::{Database, Guid, Sort, Value};
 
 pub(super) fn info(ctx: &mut CallCtx<'_>) -> Outcome {
     let (oid, output) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?);
+    info_in_volume(ctx, [0; 16], oid, output)
+}
+
+pub(super) fn info_ex(ctx: &mut CallCtx<'_>) -> Outcome {
+    let (ptr, oid, output) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?, ctx.arg_u32(2)?);
+    let Some(volume) = generic::guid(ctx, ptr)? else {
+        return fail(ctx, 87, 0);
+    };
+    info_in_volume(ctx, volume, oid, output)
+}
+
+fn info_in_volume(ctx: &mut CallCtx<'_>, volume: Guid, oid: u32, output: u32) -> Outcome {
     if oid == 0 {
         return fail(ctx, 87, 0);
     }
-    let contacts = match ctx.kernel.cedb.snapshot() {
-        Ok(value) => value,
-        Err(_) => return fail(ctx, 13, 0),
+    let system = volume == [0; 16];
+    let contacts = if system {
+        match ctx.kernel.cedb.snapshot() {
+            Ok(value) => Some(value),
+            Err(_) => return fail(ctx, 13, 0),
+        }
+    } else {
+        None
     };
     let typed = match ctx
         .kernel
         .cedb
         .generic
-        .snapshot(&mut ctx.kernel.vfs, [0; 16])
+        .snapshot(&mut ctx.kernel.vfs, volume)
     {
         Ok(volume) => Some(volume),
         // No VFS mount means there cannot yet be a typed system volume.
-        Err(2 | 3) if ctx.kernel.cedb.generic.cursors.is_empty() => None,
+        Err(2 | 3) if system && ctx.kernel.cedb.generic.cursors.is_empty() => None,
         Err(error) => return fail(ctx, error, 0),
     };
     let typed_db = typed.as_ref().and_then(|v| v.databases.get(&oid));
@@ -32,14 +49,16 @@ pub(super) fn info(ctx: &mut CallCtx<'_>) -> Outcome {
             .find(|(_, db)| db.records.contains_key(&oid))
             .map(|(parent, _)| *parent)
     });
-    let contact = oid == DATABASE_OID || contacts.records.contains_key(&oid);
+    let contact = contacts
+        .as_ref()
+        .is_some_and(|store| oid == DATABASE_OID || store.records.contains_key(&oid));
     // The historical contacts and typed stores have independent allocators.
     // Do not claim a unique object identity when their namespaces overlap.
     if contact && (typed_db.is_some() || typed_record.is_some()) {
         return fail(ctx, 13, 0);
     }
     let mut bytes = [0u8; 544]; // WORD type/pad + CEFILEINFO-sized union, pack(4).
-    if oid == DATABASE_OID {
+    if let Some(contacts) = contacts.filter(|_| oid == DATABASE_OID) {
         let db = Database {
             name: "Contacts Database".into(),
             kind: 0,

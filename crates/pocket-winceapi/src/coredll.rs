@@ -11423,7 +11423,7 @@ fn rt_udiv10(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 // ---------- heap ----------
 
-const FAKE_PROCESS_HEAP: u32 = 0x4242_4242;
+pub(crate) const FAKE_PROCESS_HEAP: u32 = 0x4242_4242;
 
 fn local_alloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // LMEM_ZEROINIT flag = 0x0040
@@ -17782,7 +17782,7 @@ fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
         return Ok(out);
     }
     ctx.kernel.sync_power_notifications();
-    crate::ce_database::pump_notifications(ctx.kernel);
+    crate::ce_database::pump_notifications(ctx.kernel, ctx.cpu)?;
     crate::shell::service(ctx);
     // A real driver retires wave buffers on its own thread; the
     // message pump is our equivalent "time has passed" hook, so do it
@@ -17963,7 +17963,7 @@ fn peek_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         return Ok(out);
     }
     ctx.kernel.sync_power_notifications();
-    crate::ce_database::pump_notifications(ctx.kernel);
+    crate::ce_database::pump_notifications(ctx.kernel, ctx.cpu)?;
     crate::shell::service(ctx);
     service_wave_out(ctx)?;
     let thunk_va = ctx.thunk.thunk_va;

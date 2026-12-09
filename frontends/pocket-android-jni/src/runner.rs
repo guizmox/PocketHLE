@@ -664,20 +664,22 @@ fn run_process_inner(
         })
     };
 
-    hook.smartphone_keypad =
-        entry.settings.pocketpc_phone_softkeys && !is_gizmondo_game(entry, library_root);
-    hook.accelerometer_keys.configure(
-        entry.settings.accelerometer_arrows,
-        (entry.settings.rotation.degrees() / 90) as u8,
-    );
-    if !is_gizmondo_game(entry, library_root)
-        && entry.settings.accelerometer_output == pocket_library::AccelerometerOutput::Stick
-    {
-        hook.accelerometer_keys.set_aim(
-            launcher_config.stylus_stick.clone(),
-            (240, 320),
-            entry.settings.controls_mode() == pocket_library::stylus_grid::ControlsMode::Zones,
+    if !entry.is_windows_ce() {
+        hook.smartphone_keypad =
+            entry.settings.pocketpc_phone_softkeys && !is_gizmondo_game(entry, library_root);
+        hook.accelerometer_keys.configure(
+            entry.settings.accelerometer_arrows,
+            (entry.settings.rotation.degrees() / 90) as u8,
         );
+        if !is_gizmondo_game(entry, library_root)
+            && entry.settings.accelerometer_output == pocket_library::AccelerometerOutput::Stick
+        {
+            hook.accelerometer_keys.set_aim(
+                launcher_config.stylus_stick.clone(),
+                (240, 320),
+                entry.settings.controls_mode() == pocket_library::stylus_grid::ControlsMode::Zones,
+            );
+        }
     }
     hook.launch_context = Some(LaunchContext {
         #[cfg(feature = "unicorn")]
@@ -765,11 +767,12 @@ fn run_process_inner(
     }
     emu.set_gizmondo_audio_compatibility(is_gizmondo);
     if let Some(process) = emu.process_mut() {
-        process.state.accelerometer_to_arrows = entry.settings.accelerometer_arrows.enabled();
-        if !is_gizmondo {
+        process.state.accelerometer_to_arrows =
+            !entry.is_windows_ce() && entry.settings.accelerometer_arrows.enabled();
+        if !is_gizmondo && !entry.is_windows_ce() {
             process.state.virtual_tilt_axes = entry.settings.effective_tilt_axes(&launcher_config);
         }
-        process.state.touch_steering.enabled = !is_gizmondo
+        process.state.touch_steering.enabled = !is_gizmondo && !entry.is_windows_ce()
             && (entry.settings.controls_mode() == pocket_library::stylus_grid::ControlsMode::Zones);
     }
     if !is_gizmondo && !entry.is_windows_ce() {

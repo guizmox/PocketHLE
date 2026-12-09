@@ -22,6 +22,20 @@ pub struct TreeItem {
     pub data: u32,
 }
 
+impl TreeItem {
+    pub fn may_have_children(&self) -> bool {
+        !self.children.is_empty() || self.children_hint != 0
+    }
+
+    pub fn child_hint(&self) -> i32 {
+        if self.children_hint == 0 && !self.children.is_empty() {
+            1
+        } else {
+            self.children_hint
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TreeState {
     pub items: BTreeMap<u32, TreeItem>,
@@ -311,7 +325,7 @@ impl ChildWindow {
         Some((
             item,
             (button_x..button_x.saturating_add(11)).contains(&x)
-                && (!node.children.is_empty() || node.children_hint > 0)
+                && node.may_have_children()
                 && self.style & 1 != 0,
         ))
     }
@@ -357,7 +371,7 @@ impl ChildWindow {
                 if vk == 0x25 && item.is_some_and(|i| i.state & 0x20 != 0)
                     || vk == 0x27
                         && item.is_some_and(|i| {
-                            i.state & 0x20 == 0 && (!i.children.is_empty() || i.children_hint > 0)
+                            i.state & 0x20 == 0 && i.may_have_children()
                         })
                 {
                     (-454, selected as i32)
@@ -443,7 +457,7 @@ impl ChildWindow {
             }
             let cy = y.saturating_add(self.tree.row_height / 2);
             if self.style & 1 != 0
-                && (!item.children.is_empty() || item.children_hint > 0)
+                && item.may_have_children()
                 && x.saturating_add(9) < clip[2]
                 && cy.saturating_add(4) < clip[3]
             {

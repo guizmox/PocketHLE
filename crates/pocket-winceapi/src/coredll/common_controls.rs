@@ -143,7 +143,8 @@ fn read_tree_item(
     }
     if mask & 0x40 != 0 {
         item.children_hint = ctx.cpu.read_u32_le(ptr + 32)? as i32;
-        if item.children_hint < 0 {
+        // I_CHILDRENCALLBACK marks a branch the owner may populate when expanded.
+        if item.children_hint < -1 {
             set_thread_error(ctx, 50);
             return Ok(None);
         }
@@ -296,11 +297,7 @@ fn tree_message(
             for (bit, offset, value) in [
                 (2, 24, item.image as u32),
                 (0x20, 28, item.selected_image as u32),
-                (
-                    0x40,
-                    32,
-                    i32::from(!item.children.is_empty()).max(item.children_hint) as u32,
-                ),
+                (0x40, 32, item.child_hint() as u32),
                 (4, 36, item.data),
             ] {
                 if mask & bit != 0 {
@@ -983,7 +980,7 @@ pub(super) fn dispatch(
                 *action = if n.state & 0x20 != 0 { 1 } else { 2 };
             }
             if !matches!(*action, 1 | 2)
-                || *action == 2 && n.children.is_empty() && n.children_hint <= 0
+                || *action == 2 && !n.may_have_children()
             {
                 return Ok(done(0));
             }

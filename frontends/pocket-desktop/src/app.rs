@@ -407,6 +407,7 @@ pub struct PocketLauncher {
     running_game_id: Option<String>,
     /// True while the current title is a Gizmondo game.
     running_is_gizmondo: bool,
+    running_windows_ce: bool,
     running_gizmondo_presentation_policy: u8,
     /// Guest button waiting for the user to press the host key that
     /// should drive it, while the keybinding editor is in "press a
@@ -1107,6 +1108,7 @@ impl PocketLauncher {
             game_rotation: RotationPref::None,
             running_game_id: None,
             running_is_gizmondo: false,
+            running_windows_ce: false,
             running_gizmondo_presentation_policy: 1,
             input_gestures: Default::default(),
             input_gesture_clock: Instant::now(),
@@ -4065,7 +4067,7 @@ impl PocketLauncher {
     }
 
     fn paint_stylus_pointer(&self, ui: &egui::Ui, rect: Rect) {
-        if self.running_is_gizmondo || !self.stylus_pointer.pointer {
+        if self.running_windows_ce || self.running_is_gizmondo || !self.stylus_pointer.pointer {
             return;
         }
         let (Some(frame), Some((x, y))) = (
@@ -4410,7 +4412,9 @@ impl PocketLauncher {
 
     fn ui_run(&mut self, ui: &mut egui::Ui) {
         self.grow_window_for_upscale(ui);
-        if self.running_is_gizmondo {
+        if self.running_windows_ce {
+            self.ui_fullscreen_game(ui);
+        } else if self.running_is_gizmondo {
             self.ui_gizmondo(ui);
         } else {
             self.ui_pocketpc(ui);
@@ -4937,6 +4941,43 @@ impl PocketLauncher {
             };
             self.send_input(event);
         }
+        if self.running_windows_ce && focused {
+            let region = rect.intersect(clip);
+            let pos = ctx.input(|i| i.pointer.hover_pos());
+            if let Some(pos) = pos.filter(|p| region.contains(*p)) {
+                let (x, y) = rotated_pointer_to_game(pos - rect.min, rect.size(), size, rotation);
+                if self.pointer_down_at.is_none()
+                    && self.right_pointer_down_at.is_none()
+                    && events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::PointerMoved(_)))
+                {
+                    self.send_input(InputEvent::MouseMessage {
+                        message: 0x0200,
+                        x,
+                        y,
+                        data: 0,
+                    });
+                }
+                for event in events {
+                    if let egui::Event::MouseWheel { unit, delta, .. } = event {
+                        let scale = match unit {
+                            egui::MouseWheelUnit::Point => 3.0,
+                            egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => 120.0,
+                        };
+                        let data = (delta.y * scale).round() as i16;
+                        if data != 0 {
+                            self.send_input(InputEvent::MouseMessage {
+                                message: 0x20a,
+                                x,
+                                y,
+                                data,
+                            });
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn persist_rotation(&mut self, rotation: RotationPref) {
@@ -4961,6 +5002,7 @@ impl PocketLauncher {
 
     fn stylus_button(&mut self, down: bool) {
         if self.screen != Screen::Run
+            || self.running_windows_ce
             || self.running_is_gizmondo
             || self
                 .last_frame_snapshot
@@ -4988,6 +5030,9 @@ impl PocketLauncher {
     }
 
     fn update_stylus_input(&mut self, ctx: &egui::Context) {
+        if self.running_windows_ce {
+            return;
+        }
         let mut strengths = self.stylus_touch;
         let config = &self.library.config().stylus_stick;
         for i in 0..4 {
@@ -5392,14 +5437,17 @@ impl PocketLauncher {
             self.release_all_keys();
             self.deck_view_press = view_press;
         }
+        let windows_ce = self.screen == Screen::Run && self.running_windows_ce;
         self.gamepad_rx.set_accelerometer_enabled(
-            !self.running_simulated_tilt
+            !windows_ce
+                && !self.running_simulated_tilt
                 && !(self.live_grid && self.stylus_editor.is_some())
                 && (!self.running_accelerometer_aim || !self.stylus_pointer.pointer),
         );
         self.gamepad_rx.set_output(
             self.gamepad_selected,
             self.screen == Screen::Run
+                && !windows_ce
                 && self.file_dialog.is_none()
                 && self.restore_archive.is_none()
                 && self.running_game.is_some()
@@ -5411,6 +5459,7 @@ impl PocketLauncher {
     fn touch_steering_enabled(&self) -> bool {
         self.screen == Screen::Run
             && !self.running_is_gizmondo
+            && !self.running_windows_ce
             && self.running_controls_mode == ControlsMode::Zones
     }
 
@@ -5453,6 +5502,17 @@ impl PocketLauncher {
 
     fn handle_gamepads(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.gamepad_rx.rx.try_recv() {
+            if self.screen == Screen::Run
+                && self.running_windows_ce
+                && matches!(
+                    &event,
+                    crate::gamepad::Event::Input { .. }
+                        | crate::gamepad::Event::AimAxis { .. }
+                        | crate::gamepad::Event::SteeringAxis { .. }
+                )
+            {
+                continue;
+            }
             match event {
                 crate::gamepad::Event::SteeringAxis {
                     device,
@@ -6270,6 +6330,7 @@ impl PocketLauncher {
     }
 
     fn handle_physical_keyboard(&mut self, ctx: &egui::Context) {
+        const VK_BACK: u16 = 0x08;
         if self.screen == Screen::InputSettings {
             return;
         }
@@ -6278,6 +6339,9 @@ impl PocketLauncher {
             return;
         }
         if !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
+            if self.screen == Screen::Run && self.running_windows_ce {
+                self.release_all_keys();
+            }
             return;
         }
         let text_input = self.screen == Screen::Run
@@ -6286,6 +6350,10 @@ impl PocketLauncher {
                 .last_frame_snapshot
                 .as_ref()
                 .is_some_and(|f| f.text_input);
+        if self.screen == Screen::Run && self.running_windows_ce {
+            self.handle_windows_ce_keyboard(ctx, text_input);
+            return;
+        }
         if !text_input {
             for (input, down) in self.grid_modifier_edges(ctx) {
                 self.route_grid(input, down);
@@ -6293,6 +6361,32 @@ impl PocketLauncher {
         }
         let events = ctx.input(|input| input.events.clone());
         for event in events {
+            if let egui::Event::Key {
+                key: egui::Key::Backspace,
+                pressed,
+                repeat,
+                ..
+            } = &event
+            {
+                let source = InputSource::Keyboard;
+                let held = self.held.is_held_by(source, VK_BACK);
+                if text_input || held {
+                    // Native editors may handle deletion on WM_KEYDOWN.
+                    if *pressed && text_input {
+                        let send_press = if *repeat {
+                            held
+                        } else {
+                            self.held.press(source, VK_BACK)
+                        };
+                        if send_press {
+                            self.send_input(InputEvent::KeyDown { vk: VK_BACK });
+                        }
+                    } else if !*pressed && self.held.release(source, VK_BACK) {
+                        self.send_input(InputEvent::KeyUp { vk: VK_BACK });
+                    }
+                    continue;
+                }
+            }
             if text_input {
                 if let egui::Event::Text(text) | egui::Event::Paste(text) = &event {
                     for character in text.chars().filter(|c| !c.is_control()) {
@@ -6300,13 +6394,7 @@ impl PocketLauncher {
                     }
                     continue;
                 }
-                if let egui::Event::Key { key, pressed, .. } = &event {
-                    if matches!(key, egui::Key::Backspace) {
-                        if *pressed {
-                            self.send_input(InputEvent::Text { character: '\u{8}' });
-                        }
-                        continue;
-                    }
+                if let egui::Event::Key { key, .. } = &event {
                     // Printable keys arrive as committed Text, never as game actions.
                     if !matches!(
                         key,
@@ -6406,6 +6494,93 @@ impl PocketLauncher {
         if ctx.input(|input| input.viewport().close_requested()) {
             self.release_all_keys();
         }
+    }
+
+    fn sync_windows_ce_modifiers(&mut self, modifiers: egui::Modifiers) {
+        for (vk, down) in [
+            (0x10, modifiers.shift),
+            (0x11, modifiers.ctrl || modifiers.mac_cmd),
+            (0x12, modifiers.alt),
+        ] {
+            let source = InputSource::Keyboard;
+            if down {
+                if self.held.press(source, vk) {
+                    self.send_input(InputEvent::KeyDown { vk });
+                }
+            } else if self.held.release(source, vk) {
+                self.send_input(InputEvent::KeyUp { vk });
+            }
+        }
+    }
+
+    fn handle_windows_ce_keyboard(&mut self, ctx: &egui::Context, text_input: bool) {
+        let (events, modifiers) = ctx.input(|i| (i.events.clone(), i.modifiers));
+        let source = InputSource::Keyboard;
+        for event in events {
+            match event {
+                egui::Event::Key {
+                    key,
+                    pressed,
+                    repeat,
+                    modifiers,
+                    ..
+                } => {
+                    if key == egui::Key::Escape
+                        && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+                    {
+                        if pressed && !repeat {
+                            self.set_fullscreen(ctx, false);
+                        }
+                        continue;
+                    }
+                    self.sync_windows_ce_modifiers(modifiers);
+                    let Some(vk) = windows_ce_virtual_key(key) else {
+                        continue;
+                    };
+                    if pressed {
+                        if text_input
+                            && !modifiers.ctrl
+                            && !modifiers.mac_cmd
+                            && !modifiers.alt
+                            && ((0x30..=0x5a).contains(&vk)
+                                || vk == 0x20
+                                || (0xba..=0xde).contains(&vk))
+                        {
+                            continue;
+                        }
+                        let send_press = if repeat {
+                            self.held.is_held_by(source, vk)
+                        } else {
+                            self.held.press(source, vk)
+                        };
+                        if send_press {
+                            self.send_input(InputEvent::KeyDown { vk });
+                        }
+                    } else if self.held.release(source, vk) {
+                        self.send_input(InputEvent::KeyUp { vk });
+                    }
+                }
+                egui::Event::Text(text)
+                | egui::Event::Paste(text)
+                | egui::Event::CompositionEnd(text) => {
+                    for character in text.chars().filter(|c| !c.is_control()) {
+                        self.send_input(InputEvent::Text { character });
+                    }
+                }
+                egui::Event::Copy | egui::Event::Cut => {
+                    let vk = if matches!(event, egui::Event::Copy) {
+                        0x43
+                    } else {
+                        0x58
+                    };
+                    self.sync_windows_ce_modifiers(egui::Modifiers::CTRL);
+                    self.send_input(InputEvent::KeyDown { vk });
+                    self.send_input(InputEvent::KeyUp { vk });
+                }
+                _ => {}
+            }
+        }
+        self.sync_windows_ce_modifiers(modifiers);
     }
 
     fn spawn_backup_dialog(&mut self, restore: bool) {
@@ -6855,7 +7030,9 @@ impl PocketLauncher {
             return;
         }
         self.restoring_snapshot = restore_snapshot;
-        self.live_grid = self.live_grid_launch_id.as_deref() == Some(game.id.as_str());
+        self.running_windows_ce = game.is_windows_ce();
+        self.live_grid = !self.running_windows_ce
+            && self.live_grid_launch_id.as_deref() == Some(game.id.as_str());
         self.live_grid_launch_id = None;
         self.last_frame_texture = None;
         self.uploaded_image_id = None;
@@ -6880,10 +7057,12 @@ impl PocketLauncher {
         self.running_game_id = Some(game.id.clone());
         self.running_is_gizmondo = is_gizmondo_game(game, self.library.root());
         self.running_gizmondo_presentation_policy = self.library.config().gles_internal_resolution;
-        self.running_simulated_tilt = !self.running_is_gizmondo
+        self.running_simulated_tilt = !self.running_windows_ce
+            && !self.running_is_gizmondo
             && game.settings.effective_tilt_input(self.library.config())
                 != TiltInput::Accelerometer;
-        self.running_accelerometer_aim = !self.running_is_gizmondo
+        self.running_accelerometer_aim = !self.running_windows_ce
+            && !self.running_is_gizmondo
             && game.settings.accelerometer_arrows.enabled()
             && game.settings.accelerometer_output == pocket_library::AccelerometerOutput::Stick;
         self.gamepad_rx
@@ -6892,7 +7071,7 @@ impl PocketLauncher {
             !self.running_is_gizmondo && game.settings.pocketpc_phone_softkeys;
         self.running_swap_button_groups =
             !self.running_is_gizmondo && game.settings.pocketpc_swap_button_groups;
-        self.running_controls_mode = if self.running_is_gizmondo {
+        self.running_controls_mode = if self.running_is_gizmondo || self.running_windows_ce {
             ControlsMode::Normal
         } else {
             game.settings.controls_mode()
@@ -6961,6 +7140,42 @@ impl PocketLauncher {
 /// their thumb across a D-pad expects.
 fn pointer_held_in(ctx: &egui::Context, rect: &Rect) -> bool {
     crate::desktop_pointer::held_in(ctx, rect)
+}
+
+fn windows_ce_virtual_key(key: egui::Key) -> Option<u16> {
+    use egui::Key::*;
+    Some(match key {
+        Backspace => 0x08,
+        Tab => 0x09,
+        Enter => 0x0d,
+        Escape => 0x1b,
+        Space => 0x20,
+        PageUp => 0x21,
+        PageDown => 0x22,
+        End => 0x23,
+        Home => 0x24,
+        ArrowLeft => 0x25,
+        ArrowUp => 0x26,
+        ArrowRight => 0x27,
+        ArrowDown => 0x28,
+        Insert => 0x2d,
+        Delete => 0x2e,
+        Semicolon | Colon => 0xba,
+        Equals | Plus => 0xbb,
+        Comma => 0xbc,
+        Minus => 0xbd,
+        Period => 0xbe,
+        Slash | Questionmark => 0xbf,
+        Backtick => 0xc0,
+        OpenBracket => 0xdb,
+        Backslash | Pipe => 0xdc,
+        CloseBracket => 0xdd,
+        _ => match key.name().as_bytes() {
+            [ch] if ch.is_ascii_alphanumeric() => u16::from(ch.to_ascii_uppercase()),
+            [b'F', ch @ b'1'..=b'8'] => 0x70 + u16::from(ch - b'1'),
+            _ => return None,
+        },
+    })
 }
 
 fn rotated_pointer_to_game(

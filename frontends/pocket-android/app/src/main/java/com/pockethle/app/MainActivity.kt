@@ -1258,7 +1258,8 @@ class MainActivity : HostKeyActivity() {
         startActivity(
             Intent(this, GameActivity::class.java)
                 .putExtra(GameActivity.EXTRA_GAME_ID, entry.id)
-                .putExtra(GameActivity.EXTRA_GAME_NAME, entry.displayName),
+                .putExtra(GameActivity.EXTRA_GAME_NAME, entry.displayName)
+                .putExtra(GameActivity.EXTRA_WINDOWS_CE, entry.isWindowsCe),
         )
     }
 }

@@ -186,6 +186,7 @@ impl HandleTable {
         window: u32,
         volume: crate::cedb::generic::Guid,
         database: u32,
+        request: Option<crate::cedb::notifications::ExtendedRequest>,
     ) {
         self.domain
             .lock()
@@ -193,29 +194,32 @@ impl HandleTable {
             .cedb_notifications
             .entry(self.pid)
             .or_default()
-            .subscribe(handle, window, volume, database);
+            .subscribe(handle, window, volume, database, request);
     }
 
     pub fn unsubscribe_cedb(&self, handle: u32) {
         self.update_cedb_notifications(|subscriptions| subscriptions.remove(handle));
     }
 
-    pub(crate) fn remove_cedb_window(&self, window: u32) {
-        self.update_cedb_notifications(|subscriptions| subscriptions.remove_window(window));
+    pub(crate) fn remove_cedb_window(&self, window: u32) -> Vec<u32> {
+        self.update_cedb_notifications(|subscriptions| subscriptions.remove_window(window))
     }
 
-    fn update_cedb_notifications(
+    fn update_cedb_notifications<T: Default>(
         &self,
-        update: impl FnOnce(&mut crate::cedb::notifications::ProcessNotifications),
-    ) {
+        update: impl FnOnce(&mut crate::cedb::notifications::ProcessNotifications) -> T,
+    ) -> T {
         let mut domain = self.domain.lock().unwrap();
         if let std::collections::hash_map::Entry::Occupied(mut entry) =
             domain.cedb_notifications.entry(self.pid)
         {
-            update(entry.get_mut());
+            let result = update(entry.get_mut());
             if entry.get().is_empty() {
                 entry.remove();
             }
+            result
+        } else {
+            T::default()
         }
     }
 
@@ -238,13 +242,27 @@ impl HandleTable {
         }
     }
 
-    pub fn drain_cedb(&self, capacity: usize) -> Vec<(u32, u32, u32, u32)> {
+    pub fn drain_cedb(&self, capacity: usize) -> Vec<crate::cedb::notifications::Notification> {
+        self.update_cedb_notifications(|subscriptions| subscriptions.drain(capacity))
+    }
+
+    pub fn track_cedb_allocation(&self, pointer: u32, window: u32, heap: u32) -> bool {
+        self.update_cedb_notifications(|subscriptions| {
+            subscriptions.record_allocation(pointer, window, heap)
+        })
+    }
+
+    pub fn release_cedb_allocation(&self, pointer: u32, heap: u32) -> bool {
+        self.update_cedb_notifications(|subscriptions| subscriptions.free(pointer, heap))
+    }
+
+    pub(crate) fn owns_cedb_allocation(&self, pointer: u32) -> bool {
         self.domain
             .lock()
             .unwrap()
             .cedb_notifications
-            .get_mut(&self.pid)
-            .map_or_else(Vec::new, |subscriptions| subscriptions.drain(capacity))
+            .get(&self.pid)
+            .is_some_and(|subscriptions| subscriptions.owns(pointer))
     }
 
     pub(crate) fn capture_cedb_notifications(

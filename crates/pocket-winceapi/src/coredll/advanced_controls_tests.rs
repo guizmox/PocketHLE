@@ -318,6 +318,16 @@ fn tree_and_header_ansi_payloads_orders_and_failed_inputs_do_not_mutate_storage(
         0
     );
     assert_eq!(k.controls.get(tree).unwrap().tree.items.len(), 1);
+    words(
+        &mut cpu,
+        0x1100,
+        &[TREE_ROOT, TREE_LAST, 0x40, 0, 0, 0, 0, 0, 0, 0, u32::MAX, 0],
+    );
+    let branch = value(&mut cpu, &mut k, &mut d, "SendMessageW", &[tree, 0x1132, 0, 0x1100]);
+    assert_ne!(branch, 0);
+    let item = &k.controls.get(tree).unwrap().tree.items[&branch];
+    assert!(item.may_have_children());
+    assert_eq!(item.child_hint(), -1);
     for text in ["One", "Two"] {
         wide(&mut cpu, 0x1200, text);
         words(&mut cpu, 0x1100, &[3, 60, 0x1200, 0, 16, 0, 0]);

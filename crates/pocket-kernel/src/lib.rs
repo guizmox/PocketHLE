@@ -2179,6 +2179,8 @@ impl KernelState {
             || self.property_sheets.sheets.contains_key(&pointer)
             || self.controls.owns_updown_scratch(pointer)
             || self.controls.owns_common_scratch(pointer)
+            || (self.heap.msize(pointer) == Some(cedb::notifications::EXTENDED_SIZE)
+                && self.object_handles.owns_cedb_allocation(pointer))
     }
 
     pub fn child_handle_context(&mut self, handle: u32) -> Option<ProcessHandleContext> {
