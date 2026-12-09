@@ -40,10 +40,16 @@ fn configure_identity(registry: &mut Registry, terminal: &str) -> Result<(), Str
     }
     // Colors f41e4 extracts the host between the URL's second and third
     // slash. A bare hostname silently becomes an empty InternetConnectW host.
-    // Repair the previous reconstruction's seed, preserving custom settings.
-    let gns = registry.value(r"HKLM\GTShell", "GNS");
-    if (gns.is_none()
-        || matches!(gns, Some(RegistryValue::Sz(ref value)) if value == "us.mygiz.gizmondo.com"))
+    // Restore the default when no GNS is configured, including persisted blank
+    // strings and the previous bare-host seed.
+    let needs_default = match registry.value(r"HKLM\GTShell", "GNS") {
+        None => true,
+        Some(RegistryValue::Sz(value)) => {
+            value.trim().is_empty() || value == "us.mygiz.gizmondo.com"
+        }
+        _ => false,
+    };
+    if needs_default
         && !registry.set_value(
             r"HKLM\GTShell",
             "GNS",
@@ -61,18 +67,17 @@ fn configure_identity(registry: &mut Registry, terminal: &str) -> Result<(), Str
 mod tests {
     use super::*;
     #[test]
-    fn gns_seed_is_a_url_and_migrates_only_the_previous_default() {
+    fn gns_seed_repairs_blank_and_legacy_values_and_preserves_a_custom_url() {
         let mut registry = Registry::default();
-        registry.set_value(
-            r"HKLM\GTShell",
-            "GNS",
-            RegistryValue::Sz("us.mygiz.gizmondo.com".into()),
-        );
-        configure_identity(&mut registry, "Player-A").unwrap();
-        assert_eq!(
-            registry.value(r"HKLM\GTShell", "GNS"),
-            Some(RegistryValue::Sz("http://us.mygiz.gizmondo.com/".into()))
-        );
+        for value in ["", " \t", "us.mygiz.gizmondo.com"] {
+            registry.set_value(r"HKLM\GTShell", "GNS", RegistryValue::Sz(value.into()));
+            configure_identity(&mut registry, "Player-A").unwrap();
+            assert_eq!(
+                registry.value(r"HKLM\GTShell", "GNS"),
+                Some(RegistryValue::Sz("http://us.mygiz.gizmondo.com/".into())),
+                "initial GNS value: {value:?}"
+            );
+        }
         registry.set_value(
             r"HKLM\GTShell",
             "GNS",

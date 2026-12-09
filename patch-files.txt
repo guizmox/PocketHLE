@@ -1,5 +1,2 @@
-crates/pocket-core/src/ce_desktop.rs
-crates/pocket-kernel/src/shell_menu.rs
-crates/pocket-winceapi/src/coredll.rs
-crates/pocket-winceapi/src/coredll/ce_completion_tests.rs
-crates/pocket-winceapi/src/coredll/popup_menu.rs
+crates/pocket-kernel/src/colors.rs
+docs/history/IMPLEMENTATION-NOTES.md

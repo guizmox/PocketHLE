@@ -1139,9 +1139,10 @@ HKLM\GTShell\TerminalID is the player identity. Empty launcher ID preserves
 an existing value; first launch generates and immediately flushes one to the
 installation registry. Explicit ASCII alphanumeric, '-', '_', '.' ID overrides
 it persistently. Separate players require distinct libraries/registries or IDs.
-Seed GNS as http://us.mygiz.gizmondo.com/ when absent, and migrate the old
-bare-host seed. Colors f41e4 extracts the host between URL slashes: a bare
-host produces an empty InternetConnectW server. Preserve other GNS values.
+Seed GNS as http://us.mygiz.gizmondo.com/ when absent or blank, and migrate
+the old bare-host seed. Colors extracts the host from the URL: an empty
+value or the bare-host seed leaves InternetConnectW without a server.
+Preserve other GNS values.
 Never regenerate identity every boot.
 
 LauncherConfig.gprs_enabled defaults to true, including older JSON configs.
