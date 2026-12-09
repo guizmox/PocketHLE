@@ -17655,6 +17655,9 @@ fn classic_message_retry_delay(kernel: &KernelState, now: u64) -> std::time::Dur
 }
 
 fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = crate::ce_api_sets::legacy_shel::service(ctx)? {
+        return Ok(out);
+    }
     if let Some(out) = crate::wininet::service(ctx)? {
         return Ok(out);
     }
@@ -17832,6 +17835,9 @@ fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
 }
 
 fn peek_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = crate::ce_api_sets::legacy_shel::service(ctx)? {
+        return Ok(out);
+    }
     if let Some(out) = crate::wininet::service(ctx)? {
         return Ok(out);
     }

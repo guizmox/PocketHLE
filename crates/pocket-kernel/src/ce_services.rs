@@ -7,6 +7,11 @@ use std::{
         Arc, Mutex,
     },
 };
+mod shell_call;
+pub use shell_call::{
+    ShellCall, ShellCallKey, ShellCallStatus, API_SET as LEGACY_SHEL_API_SET,
+    MAX_PATH_UNITS as SHELL_PATH_UNITS, METHOD as SHEL_CREATE_EXPLORER_INSTANCE,
+};
 /// The selected device ABI, not a PE's minimum supported OS version.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ApiSetAbi {
@@ -66,6 +71,7 @@ struct Device {
     providers: AtomicBool,
     clock: AtomicI64,
     restored: Mutex<Option<Snapshot>>,
+    shell_calls: Mutex<shell_call::Calls>,
 }
 #[derive(Default, Clone)]
 pub struct Context(Arc<Device>);
@@ -280,6 +286,15 @@ impl Context {
             .lock()
             .map_err(|_| "CE service state poisoned")?
             .clone();
+        if !self
+            .0
+            .shell_calls
+            .lock()
+            .map_err(|_| "CE shell call state poisoned")?
+            .is_idle()
+        {
+            return Err("A WinCE shell service call is in progress".into());
+        }
         s.validate()?;
         Ok(s)
     }
@@ -401,6 +416,7 @@ impl Context {
         })
     }
     pub fn release(&self, owner: u32) -> Result<Vec<u32>, u32> {
+        self.0.shell_calls.lock().map_err(|_| 29u32)?.release(owner);
         self.with(|d| {
             let removed = d
                 .sets

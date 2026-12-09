@@ -35,6 +35,10 @@ pub fn register(d: &mut WinCeDispatcher) {
         ("InternetReadFile", read),
         ("InternetCloseHandle", close),
         ("InternetLockRequestFile", lock_request_file),
+        ("InternetCanonicalizeUrlA", url::canonicalize),
+        ("InternetCanonicalizeUrlW", url::canonicalize),
+        ("InternetCombineUrlA", url::combine),
+        ("InternetCombineUrlW", url::combine),
         ("InternetCrackUrlA", url::crack),
         ("InternetCrackUrlW", url::crack),
     ] {

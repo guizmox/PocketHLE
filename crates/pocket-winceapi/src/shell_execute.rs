@@ -240,7 +240,7 @@ fn resolve_launch(
     Err(13)
 }
 
-const SHEL_CREATE_EXPLORER_INSTANCE: usize = 9;
+use pocket_kernel::ce_services::SHEL_CREATE_EXPLORER_INSTANCE;
 
 fn native_folder_method(ctx: &mut CallCtx<'_>) -> Result<Option<(u32, u32)>, KernelError> {
     let Some(id) = ctx

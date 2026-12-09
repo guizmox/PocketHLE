@@ -5,6 +5,11 @@ use pocket_cpu::Prot;
 use pocket_kernel::{DispatchOutcome, KernelError};
 
 pub fn register(d: &mut WinCeDispatcher) {
+    d.register_handler(
+        "coredll.dll",
+        pocket_kernel::LEGACY_SHELL_OPEN_HANDLER,
+        legacy_shel::open,
+    );
     for (name, handler) in [
         ("CreateAPISet", create as Handler),
         ("RegisterAPISet", publish),
@@ -27,6 +32,7 @@ pub fn register(d: &mut WinCeDispatcher) {
         d.register_handler("coredll.dll", "VerifyAPIHandle", verify_api_handle);
     }
 }
+pub(crate) mod legacy_shel;
 fn verify_api_handle(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let class = ctx.arg_u32(0)?;
     let object = ctx.arg_u32(1)?;

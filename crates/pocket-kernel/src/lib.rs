@@ -169,6 +169,10 @@ pub const STATIC_DLL_ATTACH_RETURN_VA: u32 = KERNEL_TRAP_BASE + 12;
 pub const KERNEL_TRAP_SIZE: u32 = 0x0001_0000;
 // CE implicit-call ABI: FIRST_METHOD - ((api_set << 8) | method) * 4.
 const CE_FIRST_METHOD: u32 = 0xF001_0000;
+const CE_LEGACY_SHELL_TRAP: u32 = CE_FIRST_METHOD
+    - ((ce_services::LEGACY_SHEL_API_SET << 8) | ce_services::SHEL_CREATE_EXPLORER_INSTANCE as u32)
+        * 4;
+pub const LEGACY_SHELL_OPEN_HANDLER: &str = "__PocketHleLegacyShellOpen";
 const CE_PROCESS_API_SET: u32 = 2;
 const CE_PROCESS_TERMINATE_METHOD: u32 = 2;
 pub const CE_TERMINATE_PROCESS_TRAP: u32 =
@@ -2242,6 +2246,11 @@ impl KernelState {
                 .any(|t| t.finished && t.stack_region.is_some())
         {
             callback_frame::retire(cpu, &mut self.heap, &mut self.dynamic_exports, finished)?;
+            if matches!(self.ce_version, Some((2, 11, _) | (3, _, _))) {
+                self.object_handles
+                    .services
+                    .reap_shell_calls(self.object_handles.process_id(), finished);
+            }
         }
         self.fibers.retire(
             &mut self.heap,
@@ -6150,6 +6159,11 @@ pub fn resume_main_loop(
     point: ResumePoint,
 ) -> Result<(), KernelError> {
     let ResumePoint { main_entry, mut pc } = point;
+    let legacy_shell = cpu.arch() == pocket_cpu::Arch::Arm
+        && matches!(process.state.ce_version, Some((2, 11, _) | (3, _, _)));
+    if legacy_shell {
+        cpu.add_code_hook(CE_LEGACY_SHELL_TRAP)?;
+    }
     let mut slice = 0u64;
     // Millisecond value already sitting in the tick page; see
     // [`native_thunks::refresh_tick_page`].
@@ -6663,7 +6677,21 @@ pub fn resume_main_loop(
                         continue;
                     }
 
-                    let runtime_thunk = process.state.runtime_thunks.get(&addr).cloned();
+                    let runtime_thunk =
+                        process
+                            .state
+                            .runtime_thunks
+                            .get(&addr)
+                            .cloned()
+                            .or_else(|| {
+                                (legacy_shell && addr == CE_LEGACY_SHELL_TRAP).then(|| Thunk {
+                                    thunk_va: addr,
+                                    iat_va: 0,
+                                    dll: "coredll.dll".into(),
+                                    binding: ImportBinding::Name(LEGACY_SHELL_OPEN_HANDLER.into()),
+                                    friendly_name: None,
+                                })
+                            });
                     let outcome = if addr == THREAD_SCHEDULER_IDLE_VA {
                         dispatcher.schedule_idle(cpu, &mut process.state)?
                     } else {

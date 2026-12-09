@@ -166,12 +166,16 @@ GUI queue.
 ## Device services
 
 One shared service context belongs to a device. API-set registrations
-carry owned handles and bounded method/signature tables. CE 4/5 use
+carry owned handles and bounded method/signature tables. CE 2.11, 3, 4 and 5 use
 32-bit signatures and CE 6 uses 64-bit signatures. Registration validates
 the owner, IDs and executable guest addresses. Provider references pin
 the owning code, and owner exit withdraws the registrations. Ordinary
-registration and same-process dispatch do not provide cross-process PSL
-marshalling. [Native AFD and NE2000 test paths](../repro/ce-network/REPRODUCTION.md)
+registration supports same-process dispatch. On CE 2.11 and 3, the implicit
+`SHEL` call that opens an Explorer window also crosses processes. It copies
+the caller's UTF-16 path and flags, invokes the registered method on the
+provider's message pump, and returns the guest result. A checkpoint can be
+captured after the call completes. Other PSL methods require their own
+marshalling contracts. [Native AFD and NE2000 test paths](../repro/ce-network/REPRODUCTION.md)
 
 Device notifications reuse process launch and named events. The virtual
 RTC changes a shared UTC offset. Scheduler deadlines use the monotonic
