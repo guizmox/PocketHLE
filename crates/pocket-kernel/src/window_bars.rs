@@ -121,10 +121,37 @@ impl KernelState {
         }
         Ok(())
     }
+    pub(crate) fn shell_bar_covered_by_dialog(&self, bar: &shell_menu::Bar) -> bool {
+        let dialog = self.active_window;
+        let Some([left, top, right, bottom]) = bar.bounds else {
+            return false;
+        };
+        if dialog == bar.owner
+            || !self
+                .window_styles
+                .get(&dialog)
+                .is_some_and(|&(style, _)| style & 0xc000_0000 == 0x8000_0000)
+        {
+            return false;
+        }
+        // A popup dialog stacks above its owner and the owner's child bars.
+        // Screen-relative shell strips have separate layout.
+        self.controls.panel(dialog).is_some_and(|panel| {
+            self.window_tree_visible(dialog, |_| false)
+                && panel.x <= left
+                && panel.y <= top
+                && panel.x.saturating_add(panel.w) >= right
+                && panel.y.saturating_add(panel.h) >= bottom
+        })
+    }
+
     pub(crate) fn shell_bar_foreground(&self, handle: u32) -> bool {
         let Some(bar) = self.gdi.shell_menus.bars.get(&handle) else {
             return false;
         };
+        if self.shell_bar_covered_by_dialog(bar) {
+            return false;
+        }
         // A visible owner does not make its hidden command bar interactive.
         if (self.controls.get(handle).is_some()
             || self.window_styles.contains_key(&handle)
@@ -177,9 +204,14 @@ impl KernelState {
                 .gdi
                 .shell_menus
                 .bars
-                .keys()
-                .copied()
-                .filter(|&h| self.gdi.shell_menus.hits_bar(h, x, y) && self.shell_bar_foreground(h))
+                .iter()
+                .filter_map(|(&h, b)| {
+                    b.bounds
+                        .filter(|r| {
+                            crate::windowing::contains(*r, x, y) && self.shell_bar_foreground(h)
+                        })
+                        .map(|_| h)
+                })
                 .max()
             {
                 return Some(h);
