@@ -9,10 +9,76 @@ pub fn register(d: &mut WinCeDispatcher) {
     for (n, h) in [
         ("CeRunAppAtEvent", subscribe as Handler),
         ("CeEventHasOccurred", emit),
+        ("CeHandleAppNotifications", acknowledge),
+        ("PegHandleAppNotifications", acknowledge),
+        ("CeSetUserNotification", set_user_notification),
+        ("PegSetUserNotification", set_user_notification),
+        ("CeClearUserNotification", clear_user_notification),
+        ("PegClearUserNotification", clear_user_notification),
         ("SetLocalTime", set_time),
         ("SetSystemTime", set_time),
     ] {
         d.register_handler("coredll.dll", n, h);
+    }
+}
+fn application(ctx: &mut CallCtx<'_>, index: u8) -> Result<Option<String>, KernelError> {
+    let pointer = ctx.arg_u32(index)?;
+    Ok(crate::guest_memory::text(ctx, pointer, 1025)?.filter(|s| !s.is_empty()))
+}
+
+fn acknowledge(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let Some(app) = application(ctx, 0)? else {
+        return fail(ctx, 87);
+    };
+    match ctx
+        .kernel
+        .object_handles
+        .services
+        .acknowledge_user_alerts(&app)
+    {
+        Ok(()) => Ok(DispatchOutcome::ReturnedR0(1)),
+        Err(error) => fail(ctx, error),
+    }
+}
+
+fn set_user_notification(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let handle = ctx.arg_u32(0)?;
+    let Some(app) = application(ctx, 1)? else {
+        return fail(ctx, 87);
+    };
+    let time = ctx.arg_u32(2)?;
+    let options = ctx.arg_u32(3)?;
+    if !crate::guest_memory::access(ctx, time, 16, pocket_cpu::Prot::READ)?
+        || (options != 0 && !crate::guest_memory::access(ctx, options, 24, pocket_cpu::Prot::READ)?)
+    {
+        return fail(ctx, 87);
+    }
+    // The persistent record can be acknowledged by the application. Device
+    // sound, LED, vibration and shell annunciator output require providers.
+    if options != 0 && ctx.cpu.read_u32_le(options)? != 0 {
+        return fail(ctx, 50);
+    }
+    let bytes = ctx.cpu.read_mem(time, 16)?;
+    let st = std::array::from_fn(|i| u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]));
+    let Some(deadline) = crate::datetime::checked_filetime(st) else {
+        return fail(ctx, 87);
+    };
+    match ctx
+        .kernel
+        .object_handles
+        .services
+        .set_user_alert(handle, app, deadline)
+    {
+        Ok(handle) => Ok(DispatchOutcome::ReturnedR0(handle)),
+        Err(error) => fail(ctx, error),
+    }
+}
+
+fn clear_user_notification(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let handle = ctx.arg_u32(0)?;
+    match ctx.kernel.object_handles.services.clear_user_alert(handle) {
+        Ok(()) => Ok(DispatchOutcome::ReturnedR0(1)),
+        Err(error) => fail(ctx, error),
     }
 }
 fn subscribe(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

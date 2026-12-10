@@ -7,6 +7,42 @@ pub(super) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", "RegisterTaskBar", taskbar);
     d.register_handler("coredll.dll", "RegisterTaskBarEx", taskbar_ex);
     d.register_handler("coredll.dll", "SignalStarted", signal_started);
+    d.register_handler("coredll.dll", "SystemStarted", system_started);
+}
+
+fn system_started(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    use crate::guest_callbacks::{self, Frame, WINCE};
+
+    let services = ctx
+        .kernel
+        .object_handles
+        .services
+        .legacy_system_services(ctx.kernel.object_handles.process_id())
+        .map_err(|_| KernelError::SharedState("CE startup service metadata"))?;
+    let pending = Frame::pending(ctx, WINCE)?;
+    if services.is_empty() && !pending {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
+    let frame = Frame::enter(ctx, WINCE, owner)?;
+    let result = (|| {
+        let next = if pending { frame.phase(ctx)? } else { 32 };
+        for (&id, &target) in services.range(..next).rev() {
+            if crate::guest_memory::access(ctx, target & !1, 2, Prot::EXEC)? {
+                // PSL_NOTIFY_SYSTEM_STARTED, with no process or thread payload.
+                return frame.call(ctx, id, target, [5, 0, 0, 0]).map(Some);
+            }
+        }
+        Ok(None)
+    })();
+    match result {
+        Ok(Some(outcome)) => Ok(outcome),
+        Ok(None) => frame.finish(ctx, 0),
+        Err(error) => {
+            frame.finish(ctx, 0)?;
+            Err(error)
+        }
+    }
 }
 
 fn valid(ctx: &mut CallCtx<'_>, hwnd: u32) -> bool {
@@ -75,6 +111,48 @@ fn signal_started(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
 mod tests {
     use super::*;
     use crate::bluetooth::tests::{call, setup};
+
+    #[test]
+    fn legacy_system_started_broadcasts_to_registered_psl_methods_in_order() {
+        use crate::mfc::tests::{drive_with, framework_setup};
+        use pocket_cpu::Cpu;
+        use pocket_pe::ImportBinding;
+        let (mut cpu, mut k, mut d) = framework_setup();
+        cpu.map_region(0x6000, 0x1000, Prot::READ | Prot::EXEC)
+            .unwrap();
+        for (id, name, address) in [(21, *b"SHEL", 0x6000), (20, *b"W32A", 0x6100)] {
+            let handle = k
+                .object_handles
+                .create_api_set(name, vec![address], vec![0], 32)
+                .unwrap();
+            k.object_handles.register_api_set(handle, id).unwrap();
+        }
+        let before = k.heap.free_bytes();
+        let mut calls = Vec::new();
+        let outcome = drive_with(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            pocket_kernel::Thunk {
+                thunk_va: 0x7000_2540,
+                iat_va: 0,
+                dll: "coredll.dll".into(),
+                binding: ImportBinding::Name("SystemStarted".into()),
+                friendly_name: None,
+            },
+            12,
+            |pc, cpu, _, _| {
+                assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 5);
+                assert_eq!(cpu.read_reg(ArmReg::R1).unwrap(), 0);
+                assert_eq!(cpu.read_reg(ArmReg::R2).unwrap(), 0);
+                calls.push(pc);
+                0
+            },
+        );
+        assert_eq!(calls, [0x6000, 0x6100]);
+        assert_eq!(outcome, 0);
+        assert_eq!(k.heap.free_bytes(), before);
+    }
 
     #[test]
     fn native_shell_windows_are_registered_without_reparenting_and_released_on_destroy() {

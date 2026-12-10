@@ -11,6 +11,21 @@ use pocket_kernel::{DispatchOutcome, KernelError, StatusBar};
 
 use crate::{coredll::FAKE_STATUSBAR_HWND, CallCtx, WinCeDispatcher};
 
+/// DSA objects belong entirely to the ROM's allocator and use no HLE control handles.
+pub(crate) fn native_dsa(name: &str) -> bool {
+    matches!(
+        name,
+        "DSA_Create"
+            | "DSA_Destroy"
+            | "DSA_GetItem"
+            | "DSA_GetItemPtr"
+            | "DSA_InsertItem"
+            | "DSA_SetItem"
+            | "DSA_DeleteItem"
+            | "DSA_DeleteAllItems"
+    )
+}
+
 pub fn register(d: &mut WinCeDispatcher) {
     let dll = "commctrl.dll";
 

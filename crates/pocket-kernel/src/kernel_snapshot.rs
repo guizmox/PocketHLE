@@ -86,6 +86,7 @@ pub struct KernelSnapshot {
     0x0318, 2 => automation_arrays: HashMap<u32, crate::automation::ArrayVector>, decode = crate::automation::read_array_record = HashMap::new();
     0x030d, 1 => console: crate::console::State = crate::console::State::default();
     0x030f, 1 => ce_services: crate::ce_services::Snapshot = crate::ce_services::Snapshot::default();
+    0x0321, 1 => ce_legacy_notifications: crate::ce_services::LegacyNotifications = Default::default();
     0x0314, 1 => system_sounds: system_sound::SoundState = system_sound::SoundState::default();
     0x0316, 1 => com_errors: crate::com_error::State = crate::com_error::State::default();
     0x0315, 1 => property_sheets: crate::property_sheets::State = crate::property_sheets::State::default();
@@ -169,6 +170,7 @@ pub struct KernelSnapshot {
     0x080f, 1 => window_threads: HashMap<u32, usize>;
     0x0810, 1 => window_input_contexts: HashMap<u32, u32>;
     0x084b, 1 => input_contexts: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    0x084f, 1 => ime_compositions: std::collections::BTreeMap<u32, controls::ImeComposition> = Default::default();
     0x084a, 1 => paint_regions: HashMap<(usize, u32, u32), u32> = HashMap::new();
     0x0811, 1 => window_rects: HashMap<u32, (i32, i32, i32, i32)>;
     0x0812, 1 => window_dcs: HashMap<u32, u32>;
@@ -392,6 +394,7 @@ impl KernelState {
         let schedule = self.capture_schedule();
         let internet = self.internet.capture_checkpoint()?;
         internet.validate_notifications(&self.internet.notifications)?;
+        let ce_services = self.object_handles.services.capture()?;
         Ok(KernelSnapshot {
             heap: self.heap.capture_snapshot(),
             vfs: self.vfs.capture_file_snapshot_with_mappings(
@@ -404,7 +407,8 @@ impl KernelState {
             file_metadata: self.vfs.capture_metadata(&private_files)?,
             console_devices: self.vfs.capture_console(&private_files)?,
             console: self.console.clone(),
-            ce_services: self.object_handles.services.capture()?,
+            ce_legacy_notifications: ce_services.legacy_notifications.clone(),
+            ce_services,
             ce_runtime: self.ce_runtime.clone(),
             ce_exception_filter: self.ce_runtime.exception_filter,
             ce_function_tables: self.image_metadata.ce_function_tables.clone(),
@@ -505,6 +509,7 @@ impl KernelState {
             window_threads: self.window_threads.clone(),
             window_input_contexts: self.window_input_contexts.clone(),
             input_contexts: self.input_contexts.clone(),
+            ime_compositions: self.controls.ime_compositions.clone(),
             paint_regions: self.paint_regions.clone(),
             window_rects: self.window_rects.clone(),
             window_dcs: self.window_dcs.clone(),
@@ -691,10 +696,11 @@ impl KernelSnapshot {
     }
 
     pub fn restore_with_domain(
-        self,
+        mut self,
         state: &mut KernelState,
         domain: Option<&DeviceRestoreDomain>,
     ) -> Result<Option<file_mapping::MappingSnapshot>, String> {
+        self.ce_services.legacy_notifications = std::mem::take(&mut self.ce_legacy_notifications);
         validate_ce_profile(self.ce_version, self.ce_services.api_set_signature_bits())?;
         let ipv4 = self.ipv4.into_state()?;
         self.internet
@@ -705,6 +711,20 @@ impl KernelSnapshot {
             })
         {
             return Err("invalid checkpoint input-context owner".into());
+        }
+        if self.ime_compositions.len() > controls::ImeComposition::MAX_CONTEXTS
+            || self.ime_compositions.iter().any(|(&id, composition)| {
+                let thread = self.input_contexts.get(&id).copied().or_else(|| {
+                    id.checked_sub(0x494d_0001)
+                        .filter(|_| id < 0x494e_0000)
+                        .map(|thread| thread as usize)
+                });
+                !composition.valid()
+                    || !self.controls.ime_open_contexts.contains(&id)
+                    || !thread.is_some_and(|thread| self.schedule.contains_thread(thread))
+            })
+        {
+            return Err("invalid checkpoint IME composition".into());
         }
 
         if self
@@ -1366,6 +1386,7 @@ impl KernelSnapshot {
         state.shell_status = self.shell_status;
         state.status_bar = self.status_bar;
         state.controls = self.controls;
+        state.controls.ime_compositions = self.ime_compositions;
         state.refresh_double_click_time();
         state.controls.doc_lists = self.document_lists;
         state.controls.restore_bars(self.native_bars);

@@ -75,6 +75,41 @@ fn server(k: &mut KernelState) {
     });
 }
 #[test]
+fn free_unused_libraries_checks_the_server_and_balances_one_loader_reference() {
+    let (mut cpu, mut k, mut d) = fixture();
+    server(&mut k);
+    k.modules[0].refcount = 2;
+    let base = k.modules[0].base;
+    k.dynamic_exports
+        .get_mut(&base)
+        .unwrap()
+        .insert("DllCanUnloadNow".into(), 0x6010);
+    let before = k.heap.free_bytes();
+    for (answer, remaining) in [(1, 2), (0, 1)] {
+        let mut calls = 0;
+        assert_eq!(
+            drive_with(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                entry("CoFreeUnusedLibraries"),
+                12,
+                |pc, _, _, _| {
+                    assert_eq!(pc, 0x6010);
+                    calls += 1;
+                    answer
+                }
+            ),
+            0
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(k.modules[0].refcount, remaining);
+        assert_eq!(k.heap.free_bytes(), before);
+    }
+    assert!(k.com.native.servers.is_empty());
+}
+
+#[test]
 fn apartment_models_are_thread_local_nested_and_balanced() {
     let (mut cpu, mut k, mut d) = fixture();
     assert_eq!(

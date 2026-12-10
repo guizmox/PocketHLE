@@ -872,6 +872,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "CreatePenIndirect", create_pen_indirect);
     d.register_handler(dll, "GetClipBox", get_clip_box);
     d.register_handler(dll, "SelectClipRgn", select_clip_rgn);
+    d.register_handler(dll, "SetViewportOrgEx", set_viewport_org_ex);
     d.register_handler(dll, "CreateFontIndirectW", create_font_indirect);
     d.register_handler(dll, "GetStockObject", get_stock_object);
     d.register_handler(dll, "SelectObject", select_object);
@@ -1044,6 +1045,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     // The built-in input context has no IME-specific escape provider.
     d.register_constant(dll, "ImmEscapeW", 0, zero_returning);
     d.register_handler(dll, "ImmGetOpenStatus", imm_get_open_status);
+    d.register_handler(dll, "ImmGetCompositionStringW", imm_get_composition_string);
+    d.register_handler(dll, "ImmSetCompositionStringW", imm_set_composition_string);
     d.register_handler(dll, "ImmSetOpenStatus", imm_set_open_status);
     d.register_handler(dll, "ImmReleaseContext", imm_release_context);
     d.register_constant(dll, "ImmSetCompositionWindow", 1, one_returning);
@@ -1075,10 +1078,10 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "ExitThread", exit_thread);
     d.register_handler(dll, "GetCurrentProcessId", get_current_process_id);
     d.register_handler(dll, "GetCurrentProcess", get_current_process);
+    d.register_handler(dll, "GetCallerProcess", get_current_process);
+    d.register_handler(dll, "MapPtrToProcess", map_ptr_to_process);
     if pocket_kernel::ce_runtime::native_api_sets_requested() {
-        d.register_handler(dll, "GetCallerProcess", get_current_process);
         d.register_handler(dll, "MapCallerPtr", map_caller_ptr);
-        d.register_handler(dll, "MapPtrToProcess", map_ptr_to_process);
     }
     d.register_handler(dll, "CeGetCallerTrust", ce_get_caller_trust);
     d.register_handler(dll, "CeGetCurrentTrust", ce_get_caller_trust);
@@ -1478,6 +1481,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "CompareStringW", compare_string_w);
     d.register_handler(dll, "LCMapStringW", lc_map_string_w);
     d.register_handler(dll, "GetStringTypeW", get_string_type_w);
+    d.register_handler(dll, "GetStringTypeExW", get_string_type_ex_w);
     d.register_handler(dll, "lstrcmpiW", lstrcmpi_w);
     d.register_handler(dll, "lstrcmpiA", lstrcmpi_a);
 
@@ -3593,6 +3597,9 @@ fn map_ptr_to_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         set_thread_error(ctx, ERROR_INVALID_HANDLE);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
+    if pointer == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     validate_legacy_local_pointer(ctx, pointer, 1)
 }
 
@@ -3603,7 +3610,7 @@ fn validate_legacy_local_pointer(
 ) -> Result<DispatchOutcome, KernelError> {
     // Implicit native calls are routed only within one guest address space.
     // Their caller VA is already valid in that space if the range is mapped.
-    if !matches!(ctx.kernel.ce_version, Some((4, _, _)))
+    if !matches!(ctx.kernel.ce_version, Some((2, 11, _) | (3 | 4, _, _)))
         || !crate::guest_memory::access(ctx, pointer, length.max(1), Prot::READ)?
     {
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
@@ -5410,6 +5417,18 @@ pub(crate) fn native_import_preferred(kernel: &KernelState, thunk: &pocket_kerne
 }
 
 pub(crate) fn native_import(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    load_native_import(ctx, true)
+}
+
+pub(crate) fn native_dsa_import(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    // Keep the command-bar and image-list imports in the shared HLE runtime.
+    load_native_import(ctx, false)
+}
+
+fn load_native_import(
+    ctx: &mut CallCtx<'_>,
+    bind_module_imports: bool,
+) -> Result<DispatchOutcome, KernelError> {
     if let Some(outcome) = finish_module_attach(ctx)? {
         if matches!(outcome, DispatchOutcome::JumpTo(_)) {
             return Ok(outcome);
@@ -5461,7 +5480,7 @@ pub(crate) fn native_import(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
         .kernel
         .image_imports
         .iter()
-        .filter(|import| import.dll.eq_ignore_ascii_case(&dll))
+        .filter(|import| bind_module_imports && import.dll.eq_ignore_ascii_case(&dll))
         .filter(|import| !crate::ws2::owns_btdrt_import(import))
         .map(|import| {
             let key = match &import.binding {
@@ -10081,9 +10100,25 @@ fn create_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     }
     log::debug!("CreateFileW path={name:?} access={flags:#x} disposition={disposition}");
     let result = name.and_then(|name| {
-        ctx.kernel
-            .vfs
-            .open_file(&name, access, share, disposition, false, attributes)
+        let file =
+            ctx.kernel
+                .vfs
+                .open_file(&name, access, share, disposition, false, attributes)?;
+        if matches!(disposition, 1 | 2 | 4 | 5)
+            && ctx.kernel.object_handles.services.has_file_callback()
+            && ctx
+                .kernel
+                .vfs
+                .attributes(&name)
+                .is_ok_and(|flags| flags & 0x10 == 0)
+        {
+            if !file.existed {
+                crate::ce_file_changes::enqueue(ctx, 2, &name, None);
+            } else if matches!(disposition, 2 | 5) {
+                crate::ce_file_changes::enqueue(ctx, 0x2000, &name, None);
+            }
+        }
+        Ok(file)
     });
     match result {
         Ok(r) => {
@@ -10437,19 +10472,45 @@ fn get_temp_path_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 }
 
 fn create_directory_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let result = vfs_api_path(ctx, 0)?.and_then(|p| ctx.kernel.vfs.create_directory(&p));
+    let result = vfs_api_path(ctx, 0)?.and_then(|p| {
+        ctx.kernel.vfs.create_directory(&p)?;
+        crate::ce_file_changes::enqueue(ctx, 8, &p, None);
+        Ok(())
+    });
     vfs_api_bool(ctx, result)
 }
 
 fn delete_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let result = vfs_api_path(ctx, 0)?.and_then(|p| ctx.kernel.vfs.delete(&p));
+    let result = vfs_api_path(ctx, 0)?.and_then(|p| {
+        ctx.kernel.vfs.delete(&p)?;
+        crate::ce_file_changes::enqueue(ctx, 4, &p, None);
+        Ok(())
+    });
     vfs_api_bool(ctx, result)
 }
 
 fn move_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let from = vfs_api_path(ctx, 0)?;
     let to = vfs_api_path(ctx, 1)?;
-    let result = from.and_then(|from| to.and_then(|to| ctx.kernel.vfs.rename(&from, &to)));
+    let result = from.and_then(|from| {
+        to.and_then(|to| {
+            ctx.kernel.vfs.rename(&from, &to)?;
+            if ctx.kernel.object_handles.services.has_file_callback() {
+                let folder = ctx
+                    .kernel
+                    .vfs
+                    .attributes(&to)
+                    .is_ok_and(|flags| flags & 0x10 != 0);
+                crate::ce_file_changes::enqueue(
+                    ctx,
+                    if folder { 0x20000 } else { 1 },
+                    &from,
+                    Some(&to),
+                );
+            }
+            Ok(())
+        })
+    });
     vfs_api_bool(ctx, result)
 }
 
@@ -10457,13 +10518,24 @@ fn copy_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let fail_if_exists = ctx.arg_u32(2)? != 0;
     let from = vfs_api_path(ctx, 0)?;
     let to = vfs_api_path(ctx, 1)?;
-    let result = from
-        .and_then(|from| to.and_then(|to| ctx.kernel.vfs.copy_file(&from, &to, fail_if_exists)));
+    let result = from.and_then(|from| {
+        to.and_then(|to| {
+            let existed = ctx.kernel.object_handles.services.has_file_callback()
+                && ctx.kernel.vfs.attributes(&to).is_ok();
+            ctx.kernel.vfs.copy_file(&from, &to, fail_if_exists)?;
+            crate::ce_file_changes::enqueue(ctx, if existed { 0x2000 } else { 2 }, &to, None);
+            Ok(())
+        })
+    });
     vfs_api_bool(ctx, result)
 }
 
 fn remove_directory_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let result = vfs_api_path(ctx, 0)?.and_then(|p| ctx.kernel.vfs.remove_directory(&p));
+    let result = vfs_api_path(ctx, 0)?.and_then(|p| {
+        ctx.kernel.vfs.remove_directory(&p)?;
+        crate::ce_file_changes::enqueue(ctx, 16, &p, None);
+        Ok(())
+    });
     vfs_api_bool(ctx, result)
 }
 
@@ -17813,6 +17885,9 @@ fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     if let Some(out) = crate::ce_api_sets::legacy_shel::service(ctx)? {
         return Ok(out);
     }
+    if let Some(out) = crate::ce_file_changes::service(ctx)? {
+        return Ok(out);
+    }
     if let Some(out) = crate::wininet::service(ctx)? {
         return Ok(out);
     }
@@ -17991,6 +18066,9 @@ fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
 
 fn peek_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if let Some(out) = crate::ce_api_sets::legacy_shel::service(ctx)? {
+        return Ok(out);
+    }
+    if let Some(out) = crate::ce_file_changes::service(ctx)? {
         return Ok(out);
     }
     if let Some(out) = crate::wininet::service(ctx)? {
@@ -26747,11 +26825,25 @@ fn lc_map_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 }
 
 fn get_string_type_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    get_string_types(ctx, 0)
+}
+
+fn get_string_type_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    // Classification of the wide input does not require ANSI locale conversion.
+    get_string_types(ctx, 1)
+}
+
+fn get_string_types(ctx: &mut CallCtx<'_>, first: u8) -> Result<DispatchOutcome, KernelError> {
     use unicode_general_category::{get_general_category, GeneralCategory::*};
-    if ctx.arg_u32(0)? != 1 {
-        return nls_failure(ctx, ERROR_INVALID_PARAMETER);
+    let kind = ctx.arg_u32(first)?;
+    if !matches!(kind, 1 | 4) {
+        return nls_failure(ctx, 1004);
     }
-    let (source, count, out) = (ctx.arg_u32(1)?, ctx.arg_u32(2)?, ctx.arg_u32(3)?);
+    let (source, count, out) = (
+        ctx.arg_u32(first + 1)?,
+        ctx.arg_u32(first + 2)?,
+        ctx.arg_u32(first + 3)?,
+    );
     let Some(mut units) = nls_input(ctx, source, count)? else {
         return nls_failure(ctx, ERROR_INVALID_PARAMETER);
     };
@@ -26768,6 +26860,9 @@ fn get_string_type_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
                 return 0u16.to_le_bytes();
             };
             let category = get_general_category(ch);
+            if kind == 4 {
+                return character_type_three(ch, category).to_le_bytes();
+            }
             let mut flags: u16 = match category {
                 Unassigned => 0,
                 UppercaseLetter => 0x201,
@@ -26796,6 +26891,35 @@ fn get_string_type_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         .collect();
     ctx.cpu.write_mem(out, &types)?;
     Ok(DispatchOutcome::ReturnedR0(1))
+}
+
+fn character_type_three(ch: char, category: unicode_general_category::GeneralCategory) -> u16 {
+    use unicode_general_category::GeneralCategory::*;
+    // Use Unicode properties for the extended flags instead of guessing them
+    // from the active code page. CE's original character tables vary by ROM.
+    let mut flags = match category {
+        NonspacingMark | EnclosingMark => 0x0001,
+        SpacingMark => 0x0004,
+        MathSymbol | CurrencySymbol | ModifierSymbol | OtherSymbol => 0x0008,
+        _ => 0,
+    };
+    if unicode_normalization::char::canonical_combining_class(ch) != 0 {
+        flags |= 0x0002;
+    }
+    flags |= match ch {
+        '\u{3041}'..='\u{309f}' => 0x0020,
+        '\u{30a1}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' => 0x0010,
+        '\u{ff66}'..='\u{ff9d}' => 0x0050,
+        '\u{ff61}'..='\u{ff65}' | '\u{ff9e}'..='\u{ffdc}' | '\u{ffe8}'..='\u{ffee}' => 0x0040,
+        '\u{3000}' | '\u{ff01}'..='\u{ff60}' | '\u{ffe0}'..='\u{ffe6}' => 0x0080,
+        '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' => 0x0100,
+        '\u{0640}' => 0x0200,
+        _ => 0,
+    };
+    if ch.is_alphabetic() {
+        flags |= 0x8000;
+    }
+    flags
 }
 
 fn compare_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -30866,6 +30990,68 @@ fn find_close_change_notification(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn get_string_type_ex_uses_the_fifth_argument_for_extended_flags() {
+        use crate::bluetooth::tests::{call, setup};
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let input: Vec<_> = "A\u{3042}\u{0301}"
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        cpu.write_mem(0x1600, &input).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "GetStringTypeExW",
+                &[0, 4, 0x1600, u32::MAX, 0x1700]
+            ),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_eq!(cpu.read_u16_le(0x1700).unwrap(), 0x8000);
+        assert_eq!(cpu.read_u16_le(0x1702).unwrap(), 0x8020);
+        assert_eq!(cpu.read_u16_le(0x1704).unwrap(), 0x0003);
+        assert_eq!(cpu.read_u16_le(0x1706).unwrap(), 0);
+    }
+
+    #[test]
+    fn zero_viewport_reports_the_old_origin_and_rejects_an_unsupported_translation() {
+        use crate::bluetooth::tests::{call, setup};
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let dc = pocket_kernel::gdi::GDI_SCREEN_DC;
+        cpu.write_mem(0x1600, &[0xff; 8]).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "SetViewportOrgEx",
+                &[dc, 0, 0, 0x1600]
+            ),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_eq!(cpu.read_mem(0x1600, 8).unwrap(), [0; 8]);
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "SetViewportOrgEx",
+                &[dc, 12, 0, 0]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(
+            kernel.thread_last_errors.get(&0),
+            Some(&ERROR_NOT_SUPPORTED)
+        );
+    }
+
     #[test]
     fn ce6_caller_trust_preserves_legacy_profile_defaults() {
         use crate::bluetooth::tests::{call, setup};
@@ -47466,6 +47652,31 @@ fn crt_setmode(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         Some(false) => 0x8000,
         None => u32::MAX,
     }))
+}
+
+fn set_viewport_org_ex(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let dc = ctx.arg_u32(0)?;
+    let x = ctx.arg_u32(1)?;
+    let y = ctx.arg_u32(2)?;
+    let previous = ctx.arg_u32(3)?;
+    if ctx.kernel.gdi.dc(dc).is_none() {
+        set_thread_error(ctx, ERROR_INVALID_HANDLE);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    // Classic CE's HTML renderer resets the viewport before using a memory
+    // DC. Only the identity mapping is currently supported by the rasterizer.
+    if x != 0 || y != 0 {
+        set_thread_error(ctx, ERROR_NOT_SUPPORTED);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if previous != 0 {
+        if !crate::guest_memory::access(ctx, previous, 8, Prot::WRITE)? {
+            set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        ctx.cpu.write_mem(previous, &[0; 8])?;
+    }
+    Ok(DispatchOutcome::ReturnedR0(1))
 }
 
 fn select_clip_rgn(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

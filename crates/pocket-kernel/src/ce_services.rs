@@ -7,7 +7,9 @@ use std::{
         Arc, Mutex,
     },
 };
+mod legacy_notifications;
 mod shell_call;
+pub use legacy_notifications::{FileChange, LegacyNotifications};
 pub use shell_call::{
     ShellCall, ShellCallKey, ShellCallStatus, API_SET as LEGACY_SHEL_API_SET,
     MAX_PATH_UNITS as SHELL_PATH_UNITS, METHOD as SHEL_CREATE_EXPLORER_INSTANCE,
@@ -62,6 +64,8 @@ pub struct Snapshot {
     pub(crate) clock_offset: i64,
     next_power: u64,
     suspended: Option<(u32, u64)>,
+    #[serde(skip)]
+    pub(crate) legacy_notifications: LegacyNotifications,
 }
 #[derive(Default)]
 struct Device {
@@ -69,6 +73,7 @@ struct Device {
     suspended: AtomicU64,
     pending: AtomicBool,
     providers: AtomicBool,
+    file_callback: AtomicBool,
     clock: AtomicI64,
     restored: Mutex<Option<Snapshot>>,
     shell_calls: Mutex<shell_call::Calls>,
@@ -185,6 +190,7 @@ impl Snapshot {
         {
             return Err(invalid());
         }
+        self.legacy_notifications.validate()?;
         Ok(())
     }
     fn emit(&mut self, event: u32, suffix: &str) -> Result<(), u32> {
@@ -228,6 +234,7 @@ impl Snapshot {
             .map(|s| s.owner)
             .chain(self.afs.values().map(|(p, _)| *p))
             .chain(self.suspended.map(|s| s.0))
+            .chain(self.legacy_notifications.file_owner())
     }
 }
 fn valid_afs(s: &str) -> bool {
@@ -251,6 +258,10 @@ impl Context {
         self.0
             .providers
             .store(!data.sets.is_empty(), Ordering::Release);
+        self.0.file_callback.store(
+            data.legacy_notifications.file_owner().is_some(),
+            Ordering::Release,
+        );
         result
     }
     pub fn configure_api_set_abi(&self, abi: ApiSetAbi) -> Result<(), u32> {
@@ -325,6 +336,10 @@ impl Context {
         self.0
             .providers
             .store(!s.sets.is_empty(), Ordering::Release);
+        self.0.file_callback.store(
+            s.legacy_notifications.file_owner().is_some(),
+            Ordering::Release,
+        );
         self.0
             .suspended
             .store(s.suspended.map_or(0, |s| s.1), Ordering::Release);
@@ -425,6 +440,7 @@ impl Context {
                 .collect();
             d.sets.retain(|_, s| s.owner != owner);
             d.afs.retain(|_, (p, _)| *p != owner);
+            d.legacy_notifications.release(owner);
             if d.suspended.is_some_and(|s| s.0 == owner) {
                 d.suspended = None;
                 self.0.suspended.store(0, Ordering::Release);
@@ -461,7 +477,7 @@ impl Context {
         self.0.providers.load(Ordering::Acquire)
     }
     pub fn api_methods(&self, owner: u32) -> Result<Vec<u32>, u32> {
-        if !self.has_api_sets() {
+        if !self.has_api_sets() && !self.has_file_callback() {
             return Ok(Vec::new());
         }
         self.with(|s| {
@@ -469,6 +485,21 @@ impl Context {
                 .values()
                 .filter(|s| s.owner == owner)
                 .flat_map(|s| s.methods.iter().copied())
+                .chain(s.legacy_notifications.file_entry(owner))
+                .collect())
+        })
+    }
+    /// The legacy PSL broadcast visits untyped service sets 31 through 16.
+    pub fn legacy_system_services(&self, owner: u32) -> Result<BTreeMap<u32, u32>, u32> {
+        self.with(|s| {
+            Ok(s.sets
+                .values()
+                .filter(|set| set.owner == owner)
+                .filter_map(|set| {
+                    let id = set.id.filter(|id| (16..32).contains(id))?;
+                    let method = *set.methods.first()?;
+                    (method != 0).then_some((id, method))
+                })
                 .collect())
         })
     }

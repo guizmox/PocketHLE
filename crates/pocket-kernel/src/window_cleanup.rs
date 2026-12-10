@@ -43,9 +43,16 @@ impl KernelState {
         for h in contexts {
             self.input_contexts.remove(&h);
             self.controls.ime_open_contexts.remove(&h);
+            self.controls.ime_compositions.remove(&h);
             self.window_input_contexts
                 .retain(|_, context| *context != h);
         }
+        self.controls.ime_compositions.retain(|&context, _| {
+            !context
+                .checked_sub(0x494d_0001)
+                .filter(|_| context < 0x494e_0000)
+                .is_some_and(|thread| finished(thread as usize))
+        });
         let roots: Vec<_> = self
             .window_threads
             .iter()

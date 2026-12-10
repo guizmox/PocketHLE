@@ -28,11 +28,102 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
         ("CoUninitialize", uninitialize),
         ("OleUninitialize", uninitialize),
         ("CoGetClassObject", get_class),
+        ("CoFreeUnusedLibraries", free_unused_libraries),
         ("OleRun", run),
     ] {
         d.register_handler("ole32.dll", name, f);
     }
     d.register_handler("coredll.dll", UNWIND, unwind);
+}
+
+fn free_unused_libraries(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let active = active(ctx)?;
+    if !active
+        && (ctx.kernel.com.native.servers.is_empty() || !ctx.kernel.com.native.scopes.is_empty())
+    {
+        return ret(0);
+    }
+    let frame = if active {
+        enter(ctx)?
+    } else {
+        let Some((frame, _)) = begin(ctx, 4)? else {
+            return ret(0);
+        };
+        frame
+    };
+    match sweep_unused_servers(ctx, &frame) {
+        Ok(Some(outcome)) => Ok(outcome),
+        Ok(None) => finish(ctx, frame, 0),
+        Err(error) => {
+            finish(ctx, frame, 0)?;
+            Err(error)
+        }
+    }
+}
+
+fn sweep_unused_servers(
+    ctx: &mut CallCtx<'_>,
+    frame: &Frame,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    let phase = frame.phase(ctx)?;
+    let previous = frame.get(ctx, 0)?;
+    if phase == 1
+        && ctx.arg_u32(0)? == 0
+        && ctx.kernel.com.native.scopes.len() == 1
+        && ctx
+            .kernel
+            .modules
+            .iter()
+            .any(|m| m.base == previous && m.refcount != 0)
+    {
+        // Keep ambiguous aliases cached. FreeLibrary retires one reference
+        // and preserves the loader's independently owned references.
+        let mut keys = ctx
+            .kernel
+            .com
+            .native
+            .servers
+            .iter()
+            .filter(|&(_, &base)| base == previous);
+        let unique = keys
+            .next()
+            .filter(|_| keys.next().is_none())
+            .map(|(key, _)| key.clone());
+        if let Some(key) = unique {
+            let outcome = frame.call_service(ctx, 2, "FreeLibrary", &[previous])?;
+            ctx.kernel.com.native.servers.remove(&key);
+            return Ok(Some(outcome));
+        }
+    }
+    let candidates: Vec<_> = ctx
+        .kernel
+        .com
+        .native
+        .servers
+        .values()
+        .copied()
+        .filter(|&base| base > previous)
+        .filter_map(|base| {
+            let exports = ctx.kernel.dynamic_exports.get(&base)?;
+            // Some URL binding modules share the cache as ordinary libraries.
+            exports.get("DllGetClassObject")?;
+            let &method = exports.get("DllCanUnloadNow")?;
+            Some((base, method))
+        })
+        .collect();
+    let mut next = None;
+    for (base, method) in candidates {
+        if next.is_none_or(|(selected, _)| base < selected)
+            && access(ctx, method & !1, 2, Prot::EXEC)?
+        {
+            next = Some((base, method));
+        }
+    }
+    if let Some((base, method)) = next {
+        frame.set(ctx, 0, base)?;
+        return frame.call_args(ctx, 1, method, &[]).map(Some);
+    }
+    Ok(None)
 }
 pub(crate) use crate::guest_memory::access;
 fn initialize(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

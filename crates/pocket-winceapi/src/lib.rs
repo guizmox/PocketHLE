@@ -33,6 +33,7 @@ mod ce_database;
 mod ce_debug;
 mod ce_devices;
 mod ce_exceptions;
+mod ce_file_changes;
 mod ce_fonts;
 mod ce_indirect;
 #[cfg(all(test, feature = "unicorn-tests"))]
@@ -365,6 +366,7 @@ impl WinCeDispatcher {
         phone_dal::register(&mut d);
         ce_api_sets::register(&mut d);
         ce_app_events::register(&mut d);
+        ce_file_changes::register(&mut d);
         ce_debug::register(&mut d);
         ce_devices::register(&mut d);
         ce_exceptions::register(&mut d);
@@ -754,8 +756,17 @@ impl Dispatcher for WinCeDispatcher {
             Some(coredll::native_import as Handler)
         } else {
             self.resolve_handler(thunk).or_else(|| {
-                coredll::native_import_available(kernel, thunk)
-                    .then_some(coredll::native_import as Handler)
+                let native_dsa = kernel.ce_version.is_some()
+                    && thunk.dll.eq_ignore_ascii_case("commctrl.dll")
+                    && commctrl::native_dsa(&self.profile_import_name(thunk))
+                    && (kernel.module_by_name(&thunk.dll).is_some()
+                        || kernel.find_module_file(&thunk.dll).is_some());
+                if native_dsa {
+                    Some(coredll::native_dsa_import as Handler)
+                } else {
+                    coredll::native_import_available(kernel, thunk)
+                        .then_some(coredll::native_import as Handler)
+                }
             })
         };
         let report_missing = handler_opt.is_none()

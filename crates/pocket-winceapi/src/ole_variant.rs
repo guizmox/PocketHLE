@@ -16,6 +16,7 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
         d.register_handler(dll, "VariantClear", clear);
         d.register_handler(dll, "VariantCopy", copy_variant);
         d.register_handler(dll, "VariantCopyInd", copy_variant_indirect);
+        d.register_handler(dll, "DispGetParam", disp_get_param);
         d.register_handler(dll, "SafeArrayCreateVector", create_vector);
         d.register_handler(dll, "SafeArrayCreate", create_array);
         d.register_handler(dll, "SafeArrayGetDim", get_dimensions);
@@ -23,6 +24,74 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
         d.register_handler(dll, "SafeArrayPutElement", put_element);
         d.register_handler(dll, "SafeArrayDestroy", destroy_array);
     }
+}
+
+fn disp_get_param(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    const PARAM_NOT_FOUND: u32 = 0x8002_0004;
+    const TYPE_MISMATCH: u32 = 0x8002_0005;
+    const BAD_VARTYPE: u32 = 0x8002_0008;
+
+    let params = ctx.arg_u32(0)?;
+    let position = ctx.arg_u32(1)?;
+    let target = ctx.arg_u32(2)? as u16;
+    let output = ctx.arg_u32(3)?;
+    let arg_error = ctx.arg_u32(4)?;
+    if !access(ctx, params, 16, Prot::READ)?
+        || !access(ctx, output, 16, Prot::READ | Prot::WRITE)?
+        || (arg_error != 0 && !access(ctx, arg_error, 4, Prot::WRITE)?)
+    {
+        return ret(INVALID);
+    }
+    let Some(size) = crate::ole_automation::variant_argument_size(target) else {
+        return ret(BAD_VARTYPE);
+    };
+    if matches!(target, 9 | 13) {
+        // Interface coercion must perform QueryInterface/AddRef in the guest.
+        return ret(BAD_VARTYPE);
+    }
+    let args = ctx.cpu.read_u32_le(params)?;
+    let named = ctx.cpu.read_u32_le(params + 4)?;
+    let count = ctx.cpu.read_u32_le(params + 8)?;
+    let named_count = ctx.cpu.read_u32_le(params + 12)?;
+    if named_count > count
+        || count > u16::MAX as u32
+        || (named_count != 0 && !access(ctx, named, named_count * 4, Prot::READ)?)
+    {
+        return ret(INVALID);
+    }
+    let mut index = None;
+    for i in 0..named_count {
+        if ctx.cpu.read_u32_le(named + i * 4)? == position {
+            index = Some(i);
+            break;
+        }
+    }
+    let Some(index) =
+        index.or_else(|| (position < count - named_count).then(|| count - 1 - position))
+    else {
+        return ret(PARAM_NOT_FOUND);
+    };
+    let Some(source) = args.checked_add(index * 16).filter(|_| args != 0) else {
+        return ret(INVALID);
+    };
+    if !access(ctx, source, 16, Prot::READ)? {
+        return ret(INVALID);
+    }
+    let Some(words) = crate::ole_automation::coerce_argument(ctx, source, target)? else {
+        if arg_error != 0 {
+            ctx.cpu.write_mem(arg_error, &index.to_le_bytes())?;
+        }
+        return ret(TYPE_MISMATCH);
+    };
+    let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let mut result = vec![0; 16];
+    if target == 12 {
+        result.copy_from_slice(&bytes);
+    } else {
+        result[..2].copy_from_slice(&target.to_le_bytes());
+        result[8..8 + size as usize].copy_from_slice(&bytes[..size as usize]);
+    }
+    replace_variant(ctx, output, result)
 }
 fn create_vector(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let vartype = ctx.arg_u32(0)? as u16;
@@ -378,6 +447,14 @@ fn copy_variant_value(
             value[8..8 + size as usize].copy_from_slice(&data);
         }
     }
+    replace_variant(ctx, destination, value)
+}
+
+fn replace_variant(
+    ctx: &mut CallCtx<'_>,
+    destination: u32,
+    value: Vec<u8>,
+) -> Result<DispatchOutcome, KernelError> {
     let old = ctx.cpu.read_mem(destination, 16)?;
     let old_string = match copyable_variant_bstr(&old) {
         Ok(string) => string,
@@ -459,6 +536,74 @@ mod tests {
     use pocket_cpu::{regs::ArmReg, Cpu};
     use pocket_kernel::Dispatcher;
     use pocket_snapshot::fields::FieldSet;
+
+    #[test]
+    fn disp_get_param_selects_named_and_positional_arguments_and_owns_bstrs() {
+        let (mut cpu, mut kernel, mut dispatcher) = framework_setup();
+        let before = kernel.heap.free_bytes();
+        let mut invoke = |cpu: &mut _, kernel: &mut _, name, args: &[u32]| {
+            call(cpu, kernel, &mut dispatcher, "oleaut32.dll", name, args)
+        };
+        let text: Vec<_> = "desktop"
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        cpu.write_mem(0x1400, &text).unwrap();
+        let DispatchOutcome::ReturnedR0(string) =
+            invoke(&mut cpu, &mut kernel, "SysAllocString", &[0x1400])
+        else {
+            panic!("expected BSTR pointer");
+        };
+        assert_ne!(string, 0);
+
+        let params: Vec<_> = [0x1500u32, 0x1600, 2, 1]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        cpu.write_mem(0x1480, &params).unwrap();
+        cpu.write_mem(0x1500, &3u16.to_le_bytes()).unwrap();
+        cpu.write_mem(0x1508, &42u32.to_le_bytes()).unwrap();
+        cpu.write_mem(0x1510, &8u16.to_le_bytes()).unwrap();
+        cpu.write_mem(0x1518, &string.to_le_bytes()).unwrap();
+        cpu.write_mem(0x1600, &(-3i32).to_le_bytes()).unwrap();
+        assert_eq!(
+            invoke(
+                &mut cpu,
+                &mut kernel,
+                "DispGetParam",
+                &[0x1480, 0, 8, 0x1700, 0x1800]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        let copy = cpu.read_u32_le(0x1708).unwrap();
+        assert_ne!(copy, string);
+        assert_eq!(cpu.read_mem(copy, text.len() as u32).unwrap(), text);
+        assert_eq!(
+            invoke(
+                &mut cpu,
+                &mut kernel,
+                "DispGetParam",
+                &[0x1480, 0, 3, 0x1700, 0x1800]
+            ),
+            DispatchOutcome::ReturnedR0(0x8002_0005)
+        );
+        assert_eq!(cpu.read_u32_le(0x1800).unwrap(), 1);
+        assert_eq!(cpu.read_u32_le(0x1708).unwrap(), copy);
+        assert_eq!(
+            invoke(
+                &mut cpu,
+                &mut kernel,
+                "DispGetParam",
+                &[0x1480, (-3i32) as u32, 2, 0x1700, 0]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_u16_le(0x1708).unwrap(), 42);
+        invoke(&mut cpu, &mut kernel, "SysFreeString", &[string]);
+        assert_eq!(kernel.heap.free_bytes(), before);
+    }
+
     #[test]
     fn variant_array_copies_elements_and_releases_owned_strings() {
         let (mut cpu, mut kernel, mut dispatcher) = framework_setup();

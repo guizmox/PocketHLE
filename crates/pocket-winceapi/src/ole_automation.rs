@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 #[path = "ole_invoke.rs"]
 mod invoke;
+pub(crate) use invoke::{size as variant_argument_size, variant as coerce_argument};
 
 const INVALID: u32 = 0x8007_0057;
 const POINTER: u32 = 0x8000_4003;

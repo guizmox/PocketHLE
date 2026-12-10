@@ -12,6 +12,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", "EnumFontFamiliesW", enumerate);
     d.register_handler("coredll.dll", "EnumFontsW", enumerate);
     d.register_handler("coredll.dll", "EnumFontFamiliesExW", enumerate);
+    d.register_handler("coredll.dll", "TranslateCharsetInfo", translate_charset);
 }
 
 #[cfg(test)]
@@ -19,6 +20,41 @@ mod tests {
     use super::*;
     use crate::bluetooth::tests::{call, setup};
     use pocket_cpu::Cpu;
+
+    #[test]
+    fn translates_code_page_and_font_signature_without_treating_unicode_as_a_charset() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        for (source, mode) in [(1252, 2), (0x1600, 3)] {
+            cpu.write_mem(0x1600, &1u64.to_le_bytes()).unwrap();
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    "TranslateCharsetInfo",
+                    &[source, 0x1700, mode]
+                ),
+                DispatchOutcome::ReturnedR0(1)
+            );
+            assert_eq!(cpu.read_u32_le(0x1700).unwrap(), 0);
+            assert_eq!(cpu.read_u32_le(0x1704).unwrap(), 1252);
+            assert_eq!(cpu.read_u32_le(0x1718).unwrap(), 1);
+        }
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "TranslateCharsetInfo",
+                &[1200, 0x1700, 2]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_u32_le(0x1704).unwrap(), 1252);
+    }
+
     #[test]
     fn extended_enumeration_filters_charset_and_returns_real_extended_records() {
         let (mut cpu, mut kernel, mut dispatcher) = setup();
@@ -367,26 +403,58 @@ fn record(font: Font, full: &str, style: &str) -> Vec<u8> {
     out
 }
 // OS/2 ulCodePageRange1 bits and their WinCE charset identities.
-const CHARSETS: &[(u8, u8, &str)] = &[
-    (0, 0, "Western"),
-    (1, 238, "Central European"),
-    (2, 204, "Cyrillic"),
-    (3, 161, "Greek"),
-    (4, 162, "Turkish"),
-    (5, 177, "Hebrew"),
-    (6, 178, "Arabic"),
-    (7, 186, "Baltic"),
-    (8, 163, "Vietnamese"),
-    (16, 222, "Thai"),
-    (17, 128, "Japanese"),
-    (18, 134, "Chinese GB2312"),
-    (19, 129, "Hangul"),
-    (20, 136, "Chinese Big5"),
-    (21, 130, "Johab"),
-    (29, 77, "Macintosh"),
-    (30, 255, "OEM"),
-    (31, 2, "Symbol"),
+const CHARSETS: &[(u8, u8, u32, &str)] = &[
+    (0, 0, 1252, "Western"),
+    (1, 238, 1250, "Central European"),
+    (2, 204, 1251, "Cyrillic"),
+    (3, 161, 1253, "Greek"),
+    (4, 162, 1254, "Turkish"),
+    (5, 177, 1255, "Hebrew"),
+    (6, 178, 1256, "Arabic"),
+    (7, 186, 1257, "Baltic"),
+    (8, 163, 1258, "Vietnamese"),
+    (16, 222, 874, "Thai"),
+    (17, 128, 932, "Japanese"),
+    (18, 134, 936, "Chinese GB2312"),
+    (19, 129, 949, "Hangul"),
+    (20, 136, 950, "Chinese Big5"),
+    (21, 130, 1361, "Johab"),
+    (29, 77, 10000, "Macintosh"),
+    (30, 255, 437, "OEM"),
+    (31, 2, 42, "Symbol"),
 ];
+
+fn translate_charset(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let source = ctx.arg_u32(0)?;
+    let output = ctx.arg_u32(1)?;
+    let flags = ctx.arg_u32(2)?;
+    let signature = if flags == 3 && crate::guest_memory::access(ctx, source, 8, Prot::READ)? {
+        ctx.cpu.read_u32_le(source)? as u64 | (ctx.cpu.read_u32_le(source + 4)? as u64) << 32
+    } else {
+        0
+    };
+    let charset = CHARSETS
+        .iter()
+        .find(|&&(bit, charset, code_page, _)| match flags {
+            1 => source == u32::from(charset),
+            2 => source == code_page,
+            3 => signature == 1u64 << bit,
+            _ => false,
+        });
+    if let Some(&(bit, charset, code_page, _)) = charset {
+        if crate::guest_memory::access(ctx, output, 32, Prot::WRITE)? {
+            let mut result = [0; 32];
+            result[..4].copy_from_slice(&u32::from(charset).to_le_bytes());
+            result[4..8].copy_from_slice(&code_page.to_le_bytes());
+            result[24..28].copy_from_slice(&(1u32 << bit).to_le_bytes());
+            ctx.cpu.write_mem(output, &result)?;
+            return Ok(DispatchOutcome::ReturnedR0(1));
+        }
+    }
+    // UTF-16 (1200) is an encoding, with no associated GDI font charset.
+    crate::coredll::set_thread_error(ctx, 87);
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
 fn extended_records(
     records: &mut Vec<Vec<u8>>,
     mut font: Font,
@@ -395,7 +463,7 @@ fn extended_records(
     signature: [u32; 6],
     charset: u8,
 ) {
-    for &(bit, identity, script) in CHARSETS {
+    for &(bit, identity, _, script) in CHARSETS {
         if (charset != 1 && charset != identity) || signature[4] & (1 << bit) == 0 {
             continue;
         }

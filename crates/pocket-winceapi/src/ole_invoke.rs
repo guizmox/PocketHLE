@@ -22,7 +22,7 @@ fn base(lib: &Library, ty: &TypeDesc, depth: usize) -> Option<TypeDesc> {
     }
     base(lib, t.alias.as_ref()?, depth + 1)
 }
-fn size(vt: u16) -> Option<u32> {
+pub(crate) fn size(vt: u16) -> Option<u32> {
     Some(match vt {
         16 | 17 => 1,
         2 | 11 | 18 => 2,
@@ -35,7 +35,11 @@ fn size(vt: u16) -> Option<u32> {
 fn word(ctx: &mut CallCtx<'_>, p: u32) -> Result<u32, KernelError> {
     ctx.cpu.read_u32_le(p).map_err(Into::into)
 }
-fn variant(ctx: &mut CallCtx<'_>, p: u32, expected: u16) -> Result<Option<Vec<u32>>, KernelError> {
+pub(crate) fn variant(
+    ctx: &mut CallCtx<'_>,
+    p: u32,
+    expected: u16,
+) -> Result<Option<Vec<u32>>, KernelError> {
     if !access(ctx, p, 16, Prot::READ)? {
         return Ok(None);
     }
