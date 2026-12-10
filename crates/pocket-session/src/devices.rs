@@ -107,6 +107,15 @@ impl<'a> Devices<'a> {
         }
         if self.gizmondo {
             gizmondo_profile::configure_telephony(&mut state.registry, &self.radio);
+            if self.game.is_gizmondo_shell() {
+                if primary {
+                    gizmondo_profile::configure_registration(state, self.game)
+                        .map_err(|error| SetupError::Identity(error.to_string()))?;
+                }
+                if let Err(error) = gizmondo_profile::configure_web_browser(state) {
+                    log::warn!("Could not configure the GTShell browser: {error:#}");
+                }
+            }
             if primary {
                 state
                     .registry
@@ -120,6 +129,14 @@ impl<'a> Devices<'a> {
             .map_err(|error| SetupError::Identity(error.to_string()))?;
         if self.gizmondo {
             state.internet.set_gprs_enabled(config.gprs_enabled);
+            if self.game.is_gizmondo_shell()
+                && state.internet.gprs_shell_network_available() == Some(true)
+                && self.radio.radio().data_connected == Some(true)
+            {
+                // GTShell uses its stock GPRS phone-book entry for web services
+                // and SmartAdds. WinINet carries both over the host provider.
+                state.internet.attached_ras_profile = Some("GPRS".into());
+            }
             let server = if self.colors {
                 &config.colors_server_url
             } else {

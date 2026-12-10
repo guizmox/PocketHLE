@@ -1,7 +1,7 @@
 //! Custom dialog classes use ordinary USER creation before WM_INITDIALOG.
 //! Continuations and their one scratch allocation are guest-owned, so nested
 //! dialogs, nonlocal exits and snapshots share the existing callback owner.
-use super::{dialog_units, read_dialog_template};
+use super::{fitted_dialog_units, read_dialog_template};
 use crate::dlgtemplate::{DialogItem, ItemClass};
 use crate::guest_callbacks::{self, Frame, WINCE};
 use crate::CallCtx;
@@ -73,7 +73,12 @@ pub(crate) fn initialize(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
             })
             .unwrap_or(0);
         f.set(ctx, 2, instance)?;
-        let (font, dlu) = dialog_units(ctx, &tmpl);
+        let modal = ctx
+            .kernel
+            .modal_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.hwnd == hwnd);
+        let (font, dlu) = fitted_dialog_units(ctx, &tmpl, hwnd, modal);
         f.set(ctx, 5, font.unwrap_or(0))?;
         f.set(ctx, 3, dlu.base_x as u32)?;
         f.set(ctx, 4, dlu.base_y as u32)?;

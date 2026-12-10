@@ -541,6 +541,13 @@ fn operation_on_owner(
     if recipient == key.0 || !live(ctx.kernel, hwnd) {
         return Ok(None);
     }
+    if operation == SendOperation::DestroyWindow && ctx.kernel.dll_notification_frame.is_some() {
+        // The receiving message pump defers synchronous sends until DLL
+        // notifications finish. Waiting here would park the loader callback
+        // on a destroy that cannot start. CE requires the window's owner
+        // thread to destroy it.
+        return fail(ctx, 5).map(Some);
+    }
     if !thread_live(ctx.kernel, recipient) {
         return fail(ctx, 1400).map(Some);
     }
@@ -615,6 +622,37 @@ mod tests {
         kernel.threads.push(GuestThread::new(
             0x2100, 0, 0x9000, 0x1000, 0x2200, 0, 0xdead7c00, [0; 17],
         ));
+    }
+
+    #[test]
+    fn dll_notification_cannot_wait_for_foreign_window_destruction() {
+        use pocket_kernel::dll_lifecycle::DllContinuation;
+        let mut cpu = super::super::tests::scanf_cpu();
+        let mut kernel = super::super::tests::fresh_kernel();
+        windows(&mut kernel);
+        kernel
+            .modules
+            .push(super::super::tests::lifecycle_test_module(
+                0x30000000, 0x30001000,
+            ));
+        kernel
+            .begin_dll_notifications(&mut cpu, 3, DllContinuation::Resume(0x11000))
+            .unwrap()
+            .unwrap();
+        let thunk = super::super::tests::dummy_thunk();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        args(&mut ctx, &[0x111, 0, 0, 0]);
+        assert_eq!(
+            destroy_window(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(ctx.kernel.thread_last_errors[&0], 5);
+        assert!(ctx.kernel.timed_send.pending.is_empty());
+        assert!(ctx.kernel.window_rects.contains_key(&0x111));
     }
 
     #[test]

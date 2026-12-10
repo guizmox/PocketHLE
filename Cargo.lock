@@ -3151,6 +3151,7 @@ dependencies = [
  "cab",
  "directories",
  "flate2",
+ "getrandom 0.3.4",
  "image 0.25.10",
  "log",
  "md5",

@@ -229,6 +229,16 @@ impl Emulator {
         path: impl AsRef<Path>,
         executable_heap: bool,
     ) -> Result<&Process> {
+        self.load_pe_with_rom_layout(path, executable_heap, None)
+    }
+
+    /// Keep fixed ROM DLL globals outside the process heap and worker stacks.
+    pub fn load_pe_with_rom_layout(
+        &mut self,
+        path: impl AsRef<Path>,
+        executable_heap: bool,
+        rom_data_start: Option<u32>,
+    ) -> Result<&Process> {
         let path = path.as_ref();
         let raw = std::fs::read(path).context("reading PE")?;
         let mut image = pe::load_bytes(&raw).context("loading PE")?;
@@ -252,9 +262,11 @@ impl Emulator {
             &|dll, ord| pocket_winceapi::gles_exports::resolve(&gles_tables, dll, ord, arch),
             &self.dispatcher,
             executable_heap,
-            self.ce_image
-                .as_ref()
-                .and_then(|image| image.rom_data_start),
+            rom_data_start.or_else(|| {
+                self.ce_image
+                    .as_ref()
+                    .and_then(|image| image.rom_data_start)
+            }),
         )
         .context("mapping image into CPU")?;
         #[cfg(feature = "unicorn")]

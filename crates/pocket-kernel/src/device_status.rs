@@ -105,7 +105,10 @@ impl SimulatedIdentity {
 pub enum RadioMode {
     #[default]
     Off,
-    Host,
+    Host {
+        /// Virtual equipment identity supplied by an installed Gizmondo profile.
+        imei: Option<Arc<str>>,
+    },
     Simulated {
         data_connected: bool,
         operator: Arc<str>,
@@ -115,6 +118,18 @@ pub enum RadioMode {
 }
 
 impl RadioMode {
+    pub fn is_host(&self) -> bool {
+        matches!(self, Self::Host { .. })
+    }
+
+    pub fn imei(&self) -> Option<&str> {
+        match self {
+            Self::Host { imei } => imei.as_deref(),
+            Self::Simulated { identity, .. } => Some(identity.imei.as_str()),
+            Self::Off => None,
+        }
+    }
+
     pub fn simulated_identity(&self) -> Option<&SimulatedIdentity> {
         match self {
             Self::Simulated { identity, .. } => Some(identity),
@@ -124,7 +139,7 @@ impl RadioMode {
 
     pub fn status(&self) -> Status {
         match self {
-            Self::Host => host_status(),
+            Self::Host { .. } => host_status(),
             Self::Simulated { .. } => Status {
                 airplane: Some(false),
                 sim: 5,
@@ -143,7 +158,7 @@ impl RadioMode {
     pub fn radio(&self) -> Radio {
         match self {
             Self::Off => Radio::default(),
-            Self::Host => host_radio(),
+            Self::Host { .. } => host_radio(),
             Self::Simulated {
                 data_connected,
                 operator,

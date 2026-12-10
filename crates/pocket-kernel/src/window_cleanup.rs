@@ -29,11 +29,13 @@ impl KernelState {
             .internet
             .notifications
             .iter()
-            .filter(|(_, n)| finished(n.thread) && n.pending_send)
+            .filter(|(_, n)| {
+                finished(n.thread) && n.pending != crate::internet::PendingNotification::None
+            })
             .map(|(&h, _)| h)
             .collect();
         for h in requests {
-            self.internet.close(h);
+            self.internet.close_with_files(&mut self.vfs, h);
         }
         let contexts: Vec<_> = self
             .input_contexts

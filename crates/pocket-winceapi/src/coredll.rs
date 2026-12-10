@@ -10487,7 +10487,7 @@ fn move_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let to = vfs_api_path(ctx, 1)?;
     let result = from.and_then(|from| {
         to.and_then(|to| {
-            ctx.kernel.vfs.rename(&from, &to)?;
+            ctx.kernel.vfs.move_guest_file(&from, &to)?;
             if ctx.kernel.object_handles.services.has_file_callback() {
                 let folder = ctx
                     .kernel
@@ -16047,15 +16047,12 @@ fn get_async_key_state(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
             .async_keys
             .take(usize::from(pocket_kernel::gapi::VK_RETURN));
     }
-    // PocketPC callers exist that treat CE's unspecified low bit as a
-    // current-down boolean (Chix's movement loop does so on every tick).
-    // Expose that driver-compatible state throughout the press, and drop it
-    // on release. Retain the legacy/Gizmondo one-shot press history.
-    let low = if ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN {
-        held != 0
-    } else {
-        pressed
-    };
+    // Chix uses CE's unspecified low bit as a held-state flag on PocketPC.
+    // Gizmondo uses Tab for its Shift button and tests the same bit while
+    // handling a second button. A query must not consume the held modifier.
+    let held_low_bit = ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
+        || (vk == 0x09 && ctx.kernel.is_gizmondo());
+    let low = if held_low_bit { held != 0 } else { pressed };
     // Both key-state APIs return signed SHORT, sign-extended in the ABI
     // result register. Native RichEdit tests r0 < 0 while dragging; returning
     // a positive 0x8000 makes it release capture despite MK_LBUTTON being set.
@@ -28040,6 +28037,42 @@ pub(crate) fn dialog_units(
     (dialog_font, dlu)
 }
 
+pub(crate) fn fitted_dialog_units(
+    ctx: &mut CallCtx<'_>,
+    tmpl: &crate::dlgtemplate::DialogTemplate,
+    hwnd: u32,
+    modal: bool,
+) -> (Option<u32>, crate::dlgtemplate::Dlu) {
+    use pocket_kernel::controls::DialogPanel;
+    let (font, units) = dialog_units(ctx, tmpl);
+    if !modal && tmpl.style & 0x4000_0000 != 0 {
+        return (font, units);
+    }
+    let (width, height) = screen_dims(ctx);
+    let reserved_top = dialog_work_area_top(ctx.kernel, hwnd).unwrap_or(0);
+    let caption_height =
+        i32::from(tmpl.style & 0x00c0_0000 == 0x00c0_0000) * DialogPanel::CAPTION_H;
+    let border = 2 * i32::from(tmpl.style & WS_BORDER != 0);
+    let fitted = units.fit(
+        tmpl.cx.into(),
+        tmpl.cy.into(),
+        width as i32 - border,
+        height as i32 - border - caption_height - reserved_top,
+    );
+    if fitted.base_x == units.base_x && fitted.base_y == units.base_y {
+        return (font, units);
+    }
+    let original = font.and_then(|id| pocket_kernel::text::selected(&ctx.kernel.gdi, id));
+    let mut font = original.unwrap_or_else(|| pocket_kernel::gdi::Font::new(-units.base_y));
+    let height = font.height.signum()
+        * (font.height.abs() * fitted.base_x / units.base_x)
+            .min(font.height.abs() * fitted.base_y / units.base_y)
+            .max(1);
+    font.height = height;
+    font.logfont[..4].copy_from_slice(&height.to_le_bytes());
+    (Some(ctx.kernel.gdi.create_dialog_font(font)), fitted)
+}
+
 fn build_dialog_from_template_for(
     ctx: &mut CallCtx<'_>,
     lp_template: u32,
@@ -28057,7 +28090,7 @@ fn build_dialog_from_template_for(
         .window_styles
         .insert(owner_hwnd, (tmpl.style, tmpl.ex_style));
     ctx.kernel.window_visibility.insert(owner_hwnd, modal);
-    let (dialog_font, dlu) = dialog_units(ctx, &tmpl);
+    let (dialog_font, dlu) = fitted_dialog_units(ctx, &tmpl, owner_hwnd, modal);
     ctx.kernel
         .window_aux
         .dialog_units
@@ -30469,17 +30502,12 @@ fn system_time_to_file_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
     if p_st == 0 || p_ft == 0 {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let st = ctx.cpu.read_mem(p_st, 16)?;
-    let year = u16::from_le_bytes([st[0], st[1]]) as i32;
-    let month = u16::from_le_bytes([st[2], st[3]]) as i32;
-    let day = u16::from_le_bytes([st[6], st[7]]) as i32;
-    let hour = u16::from_le_bytes([st[8], st[9]]) as i64;
-    let minute = u16::from_le_bytes([st[10], st[11]]) as i64;
-    let second = u16::from_le_bytes([st[12], st[13]]) as i64;
-    let millis = u16::from_le_bytes([st[14], st[15]]) as i64;
-    let days = days_from_civil(year, month, day) - days_from_civil(1601, 1, 1);
-    let secs = days * 86_400 + hour * 3600 + minute * 60 + second;
-    let ticks: u64 = secs as u64 * 10_000_000 + millis as u64 * 10_000;
+    let raw = ctx.cpu.read_mem(p_st, 16)?;
+    let st = std::array::from_fn(|i| u16::from_le_bytes([raw[i * 2], raw[i * 2 + 1]]));
+    let Some(ticks) = crate::datetime::checked_filetime(st) else {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
     ctx.cpu.write_mem(p_ft, &ticks.to_le_bytes())?;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
@@ -30983,6 +31011,44 @@ fn find_close_change_notification(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn system_time_to_file_time_rejects_an_invalid_date_without_writing() {
+        use crate::bluetooth::tests::{call, setup};
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let convert = |cpu: &mut _, kernel: &mut _, dispatcher: &mut _| {
+            call(
+                cpu,
+                kernel,
+                dispatcher,
+                "coredll.dll",
+                "SystemTimeToFileTime",
+                &[0x1000, 0x1100],
+            )
+        };
+        let write_date = |cpu: &mut dyn pocket_cpu::Cpu, year: u16| {
+            let date: Vec<_> = [year, 2, 0, 29, 0, 0, 0, 0]
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            cpu.write_mem(0x1000, &date).unwrap();
+        };
+        cpu.write_mem(0x1100, &[0xff; 8]).unwrap();
+        for year in [0, 2025] {
+            write_date(&mut cpu, year);
+            assert_eq!(
+                convert(&mut cpu, &mut kernel, &mut dispatcher),
+                DispatchOutcome::ReturnedR0(0)
+            );
+            assert_eq!(cpu.read_mem(0x1100, 8).unwrap(), [0xff; 8]);
+        }
+        write_date(&mut cpu, 2024);
+        assert_eq!(
+            convert(&mut cpu, &mut kernel, &mut dispatcher),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_ne!(cpu.read_mem(0x1100, 8).unwrap(), [0xff; 8]);
+    }
+
     #[test]
     fn get_string_type_ex_uses_the_fifth_argument_for_extended_flags() {
         use crate::bluetooth::tests::{call, setup};
@@ -49177,6 +49243,33 @@ mod async_press_history_tests {
             ));
         }
     }
+    #[test]
+    fn gizmondo_shift_remains_active_until_tab_release() {
+        let (mut cpu, mut k, mut d) = setup();
+        k.registry.set_volatile_value(
+            r"HKLM\System\Platform",
+            "PlatformType",
+            pocket_kernel::registry::RegistryValue::Sz("Gizmondo Terminal".into()),
+        );
+        k.pending_input.push_back(InputEvent::KeyDown { vk: 0x09 });
+        for expected in [0xffff8001, 0xffff8001, 0] {
+            if expected == 0 {
+                k.pending_input.push_back(InputEvent::KeyUp { vk: 0x09 });
+            }
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "coredll.dll",
+                    "GetAsyncKeyState",
+                    &[0x09]
+                ),
+                DispatchOutcome::ReturnedR0(expected)
+            );
+        }
+    }
+
     #[test]
     fn held_key_repeat_does_not_create_new_presses() {
         let (mut cpu, mut k, mut d) = setup();

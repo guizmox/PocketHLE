@@ -6,10 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 const PAGE: u32 = 4096;
-// ARMv5/v6 tiny pages are 1 KiB (qemu/target/arm/cpu-param.h).
-// TLB fetch promotions use that granularity, independently of our 4 KiB
-// allocation/image pages. Chix snapshots contain entries such as 0x11400.
-const ARM_TLB_PAGE: u64 = 1024;
+// Older snapshots can contain fetch promotions at 1 KiB ARM page boundaries.
+const LEGACY_ARM_TLB_PAGE: u64 = 1024;
 const ADDRESS_LIMIT: u64 = 1 << 32;
 
 #[derive(Serialize, Deserialize)]
@@ -220,6 +218,12 @@ impl UnicornCpu {
             let mut map = map.borrow_mut();
             map.regions = saved.regions;
             map.promoted_exec = saved.promoted_exec;
+            // The archive stores promotion hints separately from permissions.
+            // Merge legacy subpage hints into the live 4 KiB TLB pages.
+            for base in &mut map.promoted_exec {
+                *base &= !(u64::from(PAGE) - 1);
+            }
+            map.promoted_exec.dedup();
             map.protected = saved
                 .protected
                 .into_iter()
@@ -288,7 +292,7 @@ impl ArmMemorySnapshot {
                 || tlb
                     .promoted_exec
                     .iter()
-                    .any(|&base| base >= ADDRESS_LIMIT || base % ARM_TLB_PAGE != 0)
+                    .any(|&base| base >= ADDRESS_LIMIT || base % LEGACY_ARM_TLB_PAGE != 0)
             {
                 return Err(memory_snapshot_error("invalid virtual TLB mapping"));
             }
@@ -334,20 +338,21 @@ mod tests {
                 StopReason::Hook(0x2000)
             );
         }
-        let saved = cpu.capture_arm_memory().unwrap();
+        let mut saved = cpu.capture_arm_memory().unwrap();
         let tlb = saved
             .virtual_tlb
-            .as_ref()
+            .as_mut()
             .expect("ARM virtual TLB required");
-        assert!(tlb.promoted_exec.contains(&0x1400));
-        assert!(tlb.promoted_exec.contains(&0x1800));
-        assert!(tlb.promoted_exec.contains(&0x1c00));
+        assert_eq!(tlb.promoted_exec, [0x1000, 0x2000]);
+        tlb.promoted_exec = vec![0x1400, 0x1800, 0x1c00, 0x2000];
         saved.validate().unwrap();
         let bytes = serde_json::to_vec(&saved).unwrap();
         drop(cpu);
         let saved = serde_json::from_slice(&bytes).unwrap();
         let mut restored = UnicornCpu::new().unwrap();
         restored.restore_arm_memory(saved, Budget::new(0)).unwrap();
+        let map = restored.guest_map.as_ref().unwrap();
+        assert_eq!(map.borrow().promoted_exec, [0x1000, 0x2000]);
         restored.add_code_hook(0x2000).unwrap();
         restored.write_reg(ArmReg::Lr, 0x2000).unwrap();
         for address in [0x1000, 0x1400, 0x1800, 0x1c00] {

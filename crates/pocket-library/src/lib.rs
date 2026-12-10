@@ -824,6 +824,8 @@ pub struct GameSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gtshell: Option<gizmondo_profile::Settings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gtshell_identity: Option<gizmondo_profile::ProfileIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executable_heap: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows_ce: Option<windows_ce::Profile>,
@@ -1071,6 +1073,7 @@ impl Default for GameSettings {
     fn default() -> Self {
         Self {
             gtshell: None,
+            gtshell_identity: None,
             executable_heap: None,
             windows_ce: None,
             storage_card_dir: None,
@@ -2361,8 +2364,24 @@ impl Library {
             library,
             config,
         };
+        this.migrate_gtshell_identities()?;
         this.migrate_legacy_entries();
         Ok(this)
+    }
+
+    fn migrate_gtshell_identities(&mut self) -> Result<(), LibraryError> {
+        let missing: Vec<_> = self
+            .library
+            .games
+            .iter()
+            .filter(|game| game.is_gizmondo_shell() && game.settings.gtshell_identity.is_none())
+            .map(|game| (game.id.clone(), game.settings.clone()))
+            .collect();
+        for (id, mut settings) in missing {
+            settings.gtshell_identity = Some(gizmondo_profile::ProfileIdentity::generate()?);
+            self.update_settings(&id, settings)?;
+        }
+        Ok(())
     }
 
     /// Upgrade game entries and global config persisted by older
@@ -3303,6 +3322,10 @@ impl Library {
             }
         }
         if entry.is_gizmondo_shell() {
+            if entry.settings.gtshell_identity.is_none() {
+                entry.settings.gtshell_identity =
+                    Some(gizmondo_profile::ProfileIdentity::generate()?);
+            }
             return Ok(());
         }
         if previous.is_none() {
@@ -3816,6 +3839,9 @@ impl Library {
         let original = &self.library.games[index];
         let mut next = self.library.clone();
         settings.import_executable_selected = original.settings.import_executable_selected;
+        if original.settings.gtshell_identity.is_some() {
+            settings.gtshell_identity = original.settings.gtshell_identity.clone();
+        }
         next.games[index].settings = settings;
         let manifest = self.root.join(original.relative_dir()).join("game.json");
         write_json(&manifest, &next.games[index])?;

@@ -118,7 +118,7 @@ pub(crate) fn control(
             // Imported inbox entries are local GTShell files, outside PAL.
             let error = match radio_mode(ctx) {
                 RadioMode::Off => ERROR_NOT_READY,
-                RadioMode::Host => ERROR_NOT_SUPPORTED,
+                RadioMode::Host { .. } => ERROR_NOT_SUPPORTED,
                 RadioMode::Simulated { .. } if selector == DELETE_SIM_SMS => ERROR_FILE_NOT_FOUND,
                 RadioMode::Simulated { .. } => ERROR_NO_MORE_ITEMS,
             };
@@ -147,9 +147,9 @@ pub(crate) fn control(
             Ok(DispatchOutcome::ReturnedR0(1))
         }
         CLEAR_EVENTS if input_len == 4 => {
-            open.clear_events();
+            let sms_pending = open.clear_events();
             if let Some(name) = open.notification_event() {
-                set_notification(ctx, &name, false);
+                set_notification(ctx, &name, sms_pending);
             }
             Ok(DispatchOutcome::ReturnedR0(1))
         }
@@ -190,8 +190,17 @@ pub(crate) fn control(
                 QUERY_DATA => {
                     let mode = radio_mode(ctx);
                     let status = mode.status();
-                    response[0] =
-                        u8::from(ready(status) && mode.radio().data_connected == Some(true));
+                    let internet = &ctx.kernel.internet;
+                    // Radio data availability alone does not keep a guest RAS
+                    // connection active after RasHangUp.
+                    let ras_connected = internet.attached_ras_profile.is_none()
+                        || internet
+                            .gprs_ras_entry
+                            .as_deref()
+                            .is_some_and(|entry| internet.supports_ras_entry(entry));
+                    response[0] = u8::from(
+                        ready(status) && mode.radio().data_connected == Some(true) && ras_connected,
+                    );
                 }
                 NEXT_EVENT => {
                     let Some([code, data]) = open.next_event() else {
@@ -363,7 +372,7 @@ fn stream_request(
                 radio.operator = None;
                 radio.operator_code = None;
             }
-            let reply = at_reply(&raw[..end], &radio, mode.simulated_identity(), available);
+            let reply = at_reply(&raw[..end], &radio, &mode, available);
             let result = open.complete_payload(PalQuery::At, reply);
             match finish_stream_query(ctx, result) {
                 Ok(response) => response.to_vec(),
@@ -446,12 +455,14 @@ fn modem_text(value: &str) -> Option<String> {
 fn at_reply(
     command: &[u8],
     radio: &device_status::Radio,
-    identity: Option<&SimulatedIdentity>,
+    mode: &RadioMode,
     available: bool,
 ) -> Vec<u8> {
     let response = match command {
-        b"AT+CGSN" => identity.map(|identity| identity.imei.clone()),
-        b"AT+CIMI" => identity.map(|identity| identity.imsi.clone()),
+        b"AT+CGSN" => mode.imei().map(str::to_owned),
+        b"AT+CIMI" => mode
+            .simulated_identity()
+            .map(|identity| identity.imsi.clone()),
         b"AT+CGMM" => radio.modem_model.as_deref().and_then(modem_text),
         b"AT+CGMR" => radio.modem_revision.as_deref().and_then(modem_text),
         // The guest manages its XML-imported messages locally. PAL has no
@@ -561,24 +572,39 @@ mod tests {
             ..device_status::Radio::default()
         };
         assert_eq!(
-            at_reply(b"AT+COPS=3,0;+COPS?", &radio, None, true),
+            at_reply(
+                b"AT+COPS=3,0;+COPS?",
+                &radio,
+                &RadioMode::Host { imei: None },
+                true
+            ),
             b"+COPS: 0,0,\"Test Mobile\"\r\n\r\nOK\r\n\0"
         );
         assert_eq!(
-            at_reply(b"AT+COPS=3,2;+COPS?", &radio, None, true),
+            at_reply(
+                b"AT+COPS=3,2;+COPS?",
+                &radio,
+                &RadioMode::Host { imei: None },
+                true
+            ),
             b"+COPS: 0,2,\"20801\"\r\n\r\nOK\r\n\0"
         );
         assert_eq!(
             at_reply(
                 b"AT+COPS=3,0;+COPS?",
                 &device_status::Radio::default(),
-                None,
+                &RadioMode::Off,
                 true
             ),
             b"+COPS: 0\r\n\r\nOK\r\n\0"
         );
         assert_eq!(
-            at_reply(b"AT+COPS=1,2,20801", &radio, None, true),
+            at_reply(
+                b"AT+COPS=1,2,20801",
+                &radio,
+                &RadioMode::Host { imei: None },
+                true
+            ),
             b"\r\nERROR\r\n\0"
         );
     }
@@ -596,23 +622,29 @@ mod tests {
             (b"AT+CGMM", b"PocketHLE GSM\r\n\r\nOK\r\n\0".as_slice()),
             (b"AT+CGMR", b"1.0.0.0\r\n\r\nOK\r\n\0".as_slice()),
         ] {
-            assert_eq!(at_reply(command, &radio, None, true), expected);
+            assert_eq!(
+                at_reply(command, &radio, &RadioMode::Host { imei: None }, true),
+                expected
+            );
         }
         let host = device_status::Radio {
             modem_revision: Some("Rev-04\r\n".into()),
             ..Default::default()
         };
         assert_eq!(
-            at_reply(b"AT+CGMR", &host, None, true),
+            at_reply(b"AT+CGMR", &host, &RadioMode::Host { imei: None }, true),
             b"Rev-04\r\n\r\nOK\r\n\0"
         );
-        assert_eq!(at_reply(b"AT+CGMM", &host, None, true), b"\r\nERROR\r\n\0");
         assert_eq!(
-            at_reply(b"AT+CNMI?", &host, None, true),
+            at_reply(b"AT+CGMM", &host, &RadioMode::Host { imei: None }, true),
+            b"\r\nERROR\r\n\0"
+        );
+        assert_eq!(
+            at_reply(b"AT+CNMI?", &host, &RadioMode::Host { imei: None }, true),
             b"+CNMI: 0,0,0,0,0\r\n\r\nOK\r\n\0"
         );
         assert_eq!(
-            at_reply(b"AT+CNMI?", &host, None, false),
+            at_reply(b"AT+CNMI?", &host, &RadioMode::Host { imei: None }, false),
             b"\r\nERROR\r\n\0"
         );
     }
@@ -629,7 +661,7 @@ mod tests {
         };
         for (mode, errors) in [
             (RadioMode::Off, [ERROR_NOT_READY; 2]),
-            (RadioMode::Host, [ERROR_NOT_SUPPORTED; 2]),
+            (RadioMode::Host { imei: None }, [ERROR_NOT_SUPPORTED; 2]),
             (simulated, [ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS]),
         ] {
             kernel.vfs.set_radio_mode(mode);
@@ -758,8 +790,22 @@ mod tests {
 
         let radio = device_status::Radio::default();
         for command in [b"AT+CGSN", b"AT+CIMI"] {
-            assert_eq!(at_reply(command, &radio, None, true), b"\r\nERROR\r\n\0");
+            assert_eq!(
+                at_reply(command, &radio, &RadioMode::Host { imei: None }, true),
+                b"\r\nERROR\r\n\0"
+            );
         }
+        let host = RadioMode::Host {
+            imei: Some("012345678901234".into()),
+        };
+        assert_eq!(
+            at_reply(b"AT+CGSN", &radio, &host, false),
+            b"012345678901234\r\n\r\nOK\r\n\0"
+        );
+        assert_eq!(
+            at_reply(b"AT+CIMI", &radio, &host, true),
+            b"\r\nERROR\r\n\0"
+        );
     }
 
     #[test]
@@ -819,6 +865,20 @@ mod tests {
                 assert_eq!(cpu.read_u32_le(0x1300).unwrap(), 1);
             }
         }
+        kernel.internet.attached_ras_profile = Some("Packet data".into());
+        cpu.write_mem(0x1100, &QUERY_DATA.to_le_bytes()).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "DeviceIoControl",
+                &[handle, IOCTL_PAL_REQUEST, 0x1100, 4, 0x1200, 1, 0x1300, 0]
+            ),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_eq!(cpu.read_mem(0x1200, 1).unwrap(), [0]);
         assert_eq!(
             call(
                 &mut cpu,

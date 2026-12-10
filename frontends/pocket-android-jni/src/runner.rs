@@ -551,25 +551,12 @@ impl LaunchContext {
         &self,
         request: &pocket_core::kernel::ProcessLaunch,
     ) -> Result<PathBuf, String> {
-        let child = request
-            .executable
-            .canonicalize()
-            .map_err(|error| format!("cannot resolve executable: {error}"))?;
-        if !request.concurrent
-            && !pocket_session::gizmondo_profile::card_contains(
-                &self.entry,
-                &self.library_root,
-                &self.card_root,
-                &child,
-            )
-        {
-            return Err("executable is outside the mounted SD Card".into());
-        }
-        // GTShell lives in Flash Disk2 while its SD Card can be a separate
-        // restored folder. Preserve internal child install/save namespaces.
-        Ok(self
-            .entry
-            .child_executable_reference(&self.library_root, &child))
+        pocket_session::gizmondo_profile::child_executable_reference(
+            &self.entry,
+            &self.library_root,
+            &self.card_root,
+            request,
+        )
     }
 }
 
@@ -754,7 +741,10 @@ fn run_process_inner(
             );
         }
     };
-    if let Err(e) = emu.load_pe_with_executable_heap(
+    if let Err(e) = pocket_session::ce::load_executable(
+        &mut emu,
+        entry,
+        library_root,
         &exe,
         is_gizmondo || entry.settings.effective_executable_heap(&launcher_config),
     ) {
@@ -1458,6 +1448,12 @@ impl SessionHook {
         let Some(request) = state.take_process_launch() else {
             return;
         };
+        #[cfg(feature = "unicorn")]
+        if !request.concurrent {
+            state.pending_process_launch = Some(request);
+            self.snapshots.synchronous_launch = true;
+            return;
+        }
         let context = self.launch_context.clone();
         let executable_reference = context
             .as_ref()
@@ -1470,12 +1466,6 @@ impl SessionHook {
                 request.executable.display(),
                 context.as_ref().map(|context| &context.card_root),
             );
-        }
-        #[cfg(feature = "unicorn")]
-        if !request.concurrent {
-            state.pending_process_launch = Some(request);
-            self.snapshots.synchronous_launch = true;
-            return;
         }
         if request.concurrent {
             let result = if let (Some(context), Ok(executable_reference)) =

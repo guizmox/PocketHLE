@@ -66,7 +66,6 @@ internal class GtshellOptions(
                 radioFields.add(this)
             }
         }
-        val imei = identityField("IMEI", "imei", 15, InputType.TYPE_CLASS_NUMBER)
         val imsi = identityField("IMSI", "imsi", 15, InputType.TYPE_CLASS_NUMBER)
         val number = identityField(
             "SIM number", "number", options.getInt("max_sim_number_len"), InputType.TYPE_CLASS_PHONE,
@@ -82,14 +81,18 @@ internal class GtshellOptions(
         })
         simulated.setOnCheckedChangeListener { _, _ -> updateRadioFields() }
         updateRadioFields()
-        val registered = SwitchCompat(activity).apply {
-            text = "Mark profile as registered"
-            isChecked = options.getBoolean("mark_registered")
-        }.also { content.addView(it) }
         label("Server origin")
         val server = field(options.getString("server"), 512).apply {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
         }
+        val serverRegistration = SwitchCompat(activity).apply {
+            text = "Send registration to this server"
+            isChecked = options.optBoolean("server_registration", true)
+        }.also { content.addView(it) }
+        val smartadds = SwitchCompat(activity).apply {
+            text = "Enable SmartAdds"
+            isChecked = options.optBoolean("smartadds", true)
+        }.also { content.addView(it) }
         fun action(title: String) = Button(activity).apply { text = title }.also { content.addView(it) }
         val deviceContacts = action("Import contacts from this device")
         val contacts = action("Import contacts from vCard…")
@@ -165,11 +168,11 @@ internal class GtshellOptions(
                 try {
                     val updated = JSONObject()
                         .put("simulated_radio", simulated.isChecked)
-                        .put("mark_registered", registered.isChecked)
+                        .put("server_registration", serverRegistration.isChecked)
+                        .put("smartadds", smartadds.isChecked)
                         .put("operator", operator.text.toString())
                         .put("signal_percent", signal.progress)
                         .put("identity", JSONObject()
-                            .put("imei", imei.text.toString())
                             .put("imsi", imsi.text.toString())
                             .put("number", number.text.toString()))
                         .put("server", server.text.toString())

@@ -1040,6 +1040,14 @@ cold backing, refunds only resident charges, and clears hooks/TLB/code caches
 before address reuse. Pages cannot reappear after unload; a reload restores
 original initializers and zero-fill instead of the previous dirty data.
 
+Initialize ARM Unicorn with 4 KiB pages to match the flat WinCE memory
+contract. The ARM926 default is 1 KiB and caps physical section indices at
+1024. A process using the native browser can exceed that cap while faulting
+in DLL pages. Keep the 4 KiB granularity for both ARM TLB modes.
+When restoring older checkpoints, align their 1 KiB fetch promotion hints
+to the current 4 KiB page and merge duplicates. Mapping permissions retain
+the original values.
+
 The RAMTEST v5 image warms its own code/data before baseline measurements so
 unrelated first-use pages cannot change an allocation/refund comparison.
 pageprobe.dll separately tests cold code, initialized data, zero-fill, repeated

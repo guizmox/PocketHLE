@@ -85,7 +85,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | --- | --- | --- | --- | --- |
 | `0x0101` | 1 | Required | Memory | `heap` |
 | `0x0102` | 1 | Required | Memory | `memory_profile` |
-| `0x0201` | 7 | Required | Files and handles, including PAL1 subscriptions, pending power and status results, and buffered radio replies | `vfs` |
+| `0x0201` | 8 | Required | Files and handles, including PAL1 subscriptions, buffered radio replies and independent SMS submission notices | `vfs` |
 | `0x0202` | 1 | Required | Files and handles | `mappings` |
 | `0x0203` | 1 | Required | Files and handles | `handles` |
 | `0x0204` | 2 | Required | Files and handles | `find_handles` |
@@ -115,12 +115,14 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0314` | 1 | Optional | Process services | `system_sounds` |
 | `0x0315` | 1 | Optional | Process services | `property_sheets` |
 | `0x0316` | 1 | Optional | Process services | `com_errors` |
-| `0x0317` | 1 | Optional | Process services | `internet_notifications` |
+| `0x0317` | 2 | Optional | Process services | `internet_notifications` |
 | `0x0318` | 2 | Optional | Process services | `automation_arrays` |
 | `0x0319` | 1 | Optional | Process services | `ce_exception_filter` |
 | `0x031a` | 1 | Optional | Process services | `ce_function_tables` |
 | `0x031b` | 1 | Optional | Process services | `taskbar_notifications` |
 | `0x031c` | 2 | Optional | Process services | `cedb_notifications` (reads version 1) |
+| `0x0322` | 1 | Optional | Process services | `gprs_ras_entry` |
+| `0x0323` | 1 | Optional | Process services | `internet_response_files` |
 | `0x0401` | 1 | Required | Media | `audio` |
 | `0x0402` | 1 | Required | Media | `gz_files` |
 | `0x0501` | 2 | Required | Graphics | `gdi` |
@@ -475,10 +477,21 @@ volume field unchanged. An absent section means centered balance. Values outside
 WinCE restoration. Restored controls feed the same mixer as live IBasicAudio
 calls; no decoder thread, PCM copy or second audio engine is serialized here.
 
-Record `0x0317` stores async WinINet send completion ownership, context and callback
-metadata separately from the stable Internet handle record. Restoration checks
-owner threads and request/transfer identity. Existing transport restore rules
-apply; a callback record never permits replaying a request.
+Record `0x0317` stores WinINet completion ownership, context and callback
+metadata separately from the Internet handles. Version 2 distinguishes a
+pending send from a pending read readiness notification. Version 1 restores its
+pending send flag as before. Restoration checks owner threads and request and
+transfer identity. A notification never replays a request.
+
+Record `0x0322` stores the logical GPRS dial-up entry name. The connection
+continues to use the launch's native HTTP provider. A missing record defaults
+to no RAS entry. The metadata is restored through the existing Internet
+checkpoint, which retains the received response data and logical connection.
+
+Record `0x0323` associates WinINet responses with guest temporary files and
+holds their lock tokens across request closure. The VFS records carry the
+file contents. An older snapshot without this record restores without
+response files or locks.
 
 Record `0x0318` tracks guest SAFEARRAY allocation owners and their dimensions,
 element type and count. The descriptor, lock count, data and strings use the

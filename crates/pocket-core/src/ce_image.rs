@@ -134,14 +134,22 @@ fn prepare_device_directory(image: Option<&Path>, data: &Path) -> Result<PathBuf
 /// Keep the ROM writable section range outside both the arena and the
 /// thread stacks. The module loader can then map each section on demand
 /// without reserving or charging guest RAM for unused DLLs.
-fn rom_data_start_in(path: &Path, legacy_slot: bool) -> Option<u32> {
+pub fn rom_data_start_in(path: &Path, legacy_slot: bool) -> Option<u32> {
     let bytes = read(path).ok()?;
-    let image = pocket_pe::load_bytes(&bytes).ok()?;
+    let mut image = pocket_pe::load_bytes(&bytes).ok()?;
     if pocket_pe::runtime_module_has_relocations(&image, &bytes).ok()? {
         return None;
     }
     if image.image_base < 0x0200_0000 && !legacy_slot {
         return None;
+    }
+    if image
+        .sections
+        .iter()
+        .any(|section| section.name == ".cerom")
+    {
+        let base = image.image_base;
+        pocket_pe::prepare_runtime_module(&mut image, &bytes, base).ok()?;
     }
     image
         .section_mappings_at(image.image_base, true)

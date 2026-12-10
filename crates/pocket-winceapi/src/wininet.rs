@@ -2,7 +2,9 @@
 use crate::{CallCtx, WinCeDispatcher};
 use pocket_cpu::{regs::ArmReg, Prot};
 use pocket_kernel::{
-    internet::{self as net, Connection, Handle, Request, RequestSpec, SessionSpec},
+    internet::{
+        self as net, Connection, Handle, PendingNotification, Request, RequestSpec, SessionSpec,
+    },
     DispatchOutcome, KernelError,
 };
 mod notifications;
@@ -12,6 +14,7 @@ pub(crate) use notifications::service;
 const MAX_TEXT: u32 = 32768;
 const MAX_BODY: u32 = 8 * 1024 * 1024;
 const INTERNET_FLAG_SECURE: u32 = 0x0080_0000;
+const INTERNET_FLAG_NEED_FILE: u32 = 0x0000_0010;
 pub fn register(d: &mut WinCeDispatcher) {
     notifications::register(d);
     for (name, f) in [
@@ -35,8 +38,11 @@ pub fn register(d: &mut WinCeDispatcher) {
         ("HttpQueryInfoA", query),
         ("InternetQueryDataAvailable", available),
         ("InternetReadFile", read),
+        ("InternetReadFileExA", read_ex),
+        ("InternetReadFileExW", read_ex),
         ("InternetCloseHandle", close),
         ("InternetLockRequestFile", lock_request_file),
+        ("InternetUnlockRequestFile", unlock_request_file),
         ("InternetCanonicalizeUrlA", url::canonicalize),
         ("InternetCanonicalizeUrlW", url::canonicalize),
         ("InternetCombineUrlA", url::combine),
@@ -558,7 +564,9 @@ fn open_url(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             .internet
             .start_request(handle, spec, Vec::new(), key)
         {
-            ctx.kernel.internet.close(handle);
+            ctx.kernel
+                .internet
+                .close_with_files(&mut ctx.kernel.vfs, handle);
             return fail(ctx, error);
         }
         notifications::inherit(ctx, parent, handle, context);
@@ -572,7 +580,9 @@ fn open_url(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         }
         Ok(None) => crate::bluetooth::retry(ctx),
         Err(error) => {
-            ctx.kernel.internet.close(handle);
+            ctx.kernel
+                .internet
+                .close_with_files(&mut ctx.kernel.vfs, handle);
             fail(ctx, error)
         }
     }
@@ -616,7 +626,7 @@ fn send(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         .internet
         .notifications
         .get(&h)
-        .is_some_and(|n| n.pending_send)
+        .is_some_and(|n| n.pending != PendingNotification::None)
     {
         return fail(ctx, 12019);
     }
@@ -656,6 +666,9 @@ fn send(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         if let Err(e) = change_headers(&mut spec.headers, &text, 0x20000000) {
             return fail(ctx, e);
         }
+        if let Err(error) = ctx.kernel.internet.reset_response_file(&ctx.kernel.vfs, h) {
+            return fail(ctx, error);
+        }
         if let Err(error) = ctx.kernel.internet.start_request(h, spec, bytes, key) {
             return fail(ctx, error);
         }
@@ -667,7 +680,7 @@ fn send(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             .notifications
             .get_mut(&h)
             .unwrap()
-            .pending_send = true;
+            .pending = PendingNotification::Send;
         return fail(ctx, 997);
     }
     let r = ctx.kernel.internet.request(h).unwrap();
@@ -716,14 +729,62 @@ fn read(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let p = ctx.arg_u32(1)?;
     let n = ctx.arg_u32(2)?;
     let out = ctx.arg_u32(3)?;
-    if !probe(ctx, out, 4, Prot::WRITE) || (n != 0 && !probe(ctx, p, n, Prot::WRITE)) {
+    if !probe(ctx, out, 4, Prot::WRITE) {
         return fail(ctx, 87);
     }
     ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
+    read_stream(ctx, h, p, n, out, false)
+}
+
+fn read_ex(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    const IRF_NO_WAIT: u32 = 8;
+    const INTERNET_BUFFERS_SIZE: u32 = 40;
+    let h = ctx.arg_u32(0)?;
+    let buffers = ctx.arg_u32(1)?;
+    let flags = ctx.arg_u32(2)?;
+    if flags & !IRF_NO_WAIT != 0 || !probe(ctx, buffers, INTERNET_BUFFERS_SIZE, Prot::READ) {
+        return fail(ctx, 87);
+    }
+    if ctx.cpu.read_u32_le(buffers)? != INTERNET_BUFFERS_SIZE
+        || ctx.cpu.read_u32_le(buffers + 4)? != 0
+    {
+        return fail(ctx, 87);
+    }
+    let data = ctx.cpu.read_u32_le(buffers + 20)?;
+    let count = ctx.cpu.read_u32_le(buffers + 24)?;
+    read_stream(ctx, h, data, count, buffers + 24, flags & IRF_NO_WAIT != 0)
+}
+
+fn read_stream(
+    ctx: &mut CallCtx<'_>,
+    h: u32,
+    p: u32,
+    n: u32,
+    out: u32,
+    no_wait: bool,
+) -> Result<DispatchOutcome, KernelError> {
+    if !probe(ctx, out, 4, Prot::WRITE) || (n != 0 && !probe(ctx, p, n, Prot::WRITE)) {
+        return fail(ctx, 87);
+    }
+    if ctx
+        .kernel
+        .internet
+        .notifications
+        .get(&h)
+        .is_some_and(|n| n.pending != PendingNotification::None)
+    {
+        return fail(ctx, if no_wait { 997 } else { 12019 });
+    }
     let r = match ctx.kernel.internet.request(h) {
         Ok(r) => r,
         Err(e) => return fail(ctx, e),
     };
+    if r.spec.flags & INTERNET_FLAG_NEED_FILE != 0 {
+        if let Err(error) = ctx.kernel.internet.response_file(&mut ctx.kernel.vfs, h) {
+            return fail(ctx, error);
+        }
+    }
+    let r = ctx.kernel.internet.request(h).unwrap();
     let Some(t) = r.transfer.as_mut() else {
         return fail(ctx, 12019);
     };
@@ -734,10 +795,26 @@ fn read(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                 return fail(ctx, 12150);
             }
             if got != 0 {
+                if let Err(error) =
+                    ctx.kernel
+                        .internet
+                        .record_response_bytes(&mut ctx.kernel.vfs, h, &bytes[..got])
+                {
+                    return fail(ctx, error);
+                }
                 ctx.cpu.write_mem(p, &bytes[..got])?;
             }
             ctx.cpu.write_mem(out, &(got as u32).to_le_bytes())?;
             done(ctx, 1)
+        }
+        Ok(None) if no_wait => {
+            if let Some(notification) = ctx.kernel.internet.notifications.get_mut(&h) {
+                if notification.callback != 0 && notification.context != 0 {
+                    notification.thread = ctx.kernel.current_thread;
+                    notification.pending = PendingNotification::ReadReady;
+                }
+            }
+            fail(ctx, 997)
         }
         Ok(None) => crate::bluetooth::retry(ctx),
         Err(e) => fail(ctx, e),
@@ -813,6 +890,7 @@ fn query(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         39 => Some("User-Agent"),
         43 => Some("Set-Cookie"),
         44 => Some("Cookie"),
+        47 => Some("Content-Disposition"),
         49 => Some("Cache-Control"),
         54 => Some("ETag"),
         55 => Some("Host"),
@@ -883,7 +961,7 @@ fn query(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 fn close(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;
-    if ctx.kernel.internet.close(h) {
+    if ctx.kernel.internet.close_with_files(&mut ctx.kernel.vfs, h) {
         done(ctx, 1)
     } else {
         fail(ctx, 6)
@@ -919,6 +997,174 @@ mod tests {
             panic!("pending")
         };
         v
+    }
+
+    #[test]
+    fn query_info_returns_the_attachment_filename_from_the_response() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let channel = net::Channel::default();
+        kernel.internet = net::State::with_backend(Arc::new(Host {
+            channel: channel.clone(),
+            sent: Arc::new(Mutex::new(Vec::new())),
+        }));
+        cpu.write_mem(0x1000, b"http://localhost/image.jpg\0")
+            .unwrap();
+        channel.publish(net::ResponseHead {
+            status: 200,
+            version: "HTTP/1.1".into(),
+            reason: "OK".into(),
+            headers: vec![(
+                "content-disposition".into(),
+                "attachment; filename=\"image.jpg\"".into(),
+            )],
+        });
+        let mut api = |name, args: &[u32]| {
+            value(call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "wininet.dll",
+                name,
+                args,
+            ))
+        };
+        let session = api("InternetOpenA", &[0, 1, 0, 0, 0]);
+        let request = api("InternetOpenUrlA", &[session, 0x1000, 0, 0, 0, 0]);
+        assert_ne!(request, 0);
+        cpu.write_mem(0x1080, &64u32.to_le_bytes()).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "wininet.dll",
+                "HttpQueryInfoA",
+                &[request, 47, 0x1100, 0x1080, 0]
+            ),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        let expected = b"attachment; filename=\"image.jpg\"\0";
+        assert_eq!(
+            cpu.read_mem(0x1100, expected.len() as u32).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn no_wait_read_preserves_capacity_until_bytes_arrive() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let channel = net::Channel::default();
+        kernel.internet = net::State::with_backend(Arc::new(Host {
+            channel: channel.clone(),
+            sent: Arc::new(Mutex::new(Vec::new())),
+        }));
+        cpu.write_mem(0x1000, b"http://localhost/image.jpg\0")
+            .unwrap();
+        channel.publish(net::ResponseHead {
+            status: 200,
+            version: "HTTP/1.1".into(),
+            reason: "OK".into(),
+            headers: Vec::new(),
+        });
+        macro_rules! api {
+            ($name:expr, $args:expr) => {
+                value(call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "wininet.dll",
+                    $name,
+                    $args,
+                ))
+            };
+        }
+        let session = api!("InternetOpenA", &[0, 1, 0, 0, 0]);
+        let request = api!("InternetOpenUrlA", &[session, 0x1000, 0, 0, 0, 0]);
+        let buffers = 0x1080;
+        let length = buffers + 24;
+        cpu.write_mem(buffers, &40u32.to_le_bytes()).unwrap();
+        cpu.write_mem(buffers + 20, &0x1100u32.to_le_bytes())
+            .unwrap();
+        cpu.write_mem(length, &16u32.to_le_bytes()).unwrap();
+        let args = [request, buffers, 8, 0];
+        assert_eq!(api!("InternetReadFileExA", &args), 0);
+        assert_eq!(
+            kernel.thread_last_errors.get(&kernel.current_thread),
+            Some(&997)
+        );
+        assert_eq!(cpu.read_u32_le(length).unwrap(), 16);
+        channel.push(b"JPEG").unwrap();
+        assert_eq!(api!("InternetReadFileExA", &args), 1);
+        assert_eq!(cpu.read_u32_le(length).unwrap(), 4);
+        assert_eq!(cpu.read_mem(0x1100, 4).unwrap(), b"JPEG");
+        channel.finish(Ok(()));
+        assert_eq!(api!("InternetReadFileExA", &args), 1);
+        assert_eq!(cpu.read_u32_le(length).unwrap(), 0);
+    }
+
+    #[test]
+    fn response_file_keeps_all_chunks_until_the_last_lock_is_released() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let temp = tempfile::tempdir().unwrap();
+        kernel.vfs.mount_filesystem("\\", temp.path());
+        let channel = net::Channel::default();
+        kernel.internet = net::State::with_backend(Arc::new(Host {
+            channel: channel.clone(),
+            sent: Arc::new(Mutex::new(Vec::new())),
+        }));
+        cpu.write_mem(0x1000, b"http://localhost/image.jpg\0")
+            .unwrap();
+        channel.publish(net::ResponseHead {
+            status: 200,
+            version: "HTTP/1.1".into(),
+            reason: "OK".into(),
+            headers: vec![(
+                "Content-Disposition".into(),
+                "attachment; filename=\"image.jpg\"".into(),
+            )],
+        });
+        macro_rules! api {
+            ($name:expr, $args:expr) => {
+                value(call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "wininet.dll",
+                    $name,
+                    $args,
+                ))
+            };
+        }
+        let session = api!("InternetOpenA", &[0, 1, 0, 0, 0]);
+        let request = api!("InternetOpenUrlA", &[session, 0x1000, 0, 0, 0, 0]);
+        assert_ne!(request, 0);
+        cpu.write_mem(0x1080, &260u32.to_le_bytes()).unwrap();
+        assert_eq!(
+            api!("InternetQueryOptionA", &[request, 33, 0x1100, 0x1080]),
+            1
+        );
+        let length = cpu.read_u32_le(0x1080).unwrap();
+        let bytes = cpu.read_mem(0x1100, length).unwrap();
+        let path = std::str::from_utf8(&bytes[..bytes.len() - 1]).unwrap();
+        assert!(path.starts_with(r"\Temp\INE"));
+        assert_eq!(
+            kernel.internet.suggested_download_name(path),
+            Some("image.jpg")
+        );
+        for data in [b"first".as_slice(), b"second"] {
+            channel.push(data).unwrap();
+            assert_eq!(api!("InternetReadFile", &[request, 0x1200, 64, 0x1080]), 1);
+        }
+        channel.finish(Ok(()));
+        assert_eq!(api!("InternetLockRequestFile", &[request, 0x1080]), 1);
+        let lock = cpu.read_u32_le(0x1080).unwrap();
+        assert_eq!(api!("InternetCloseHandle", &[session]), 1);
+        assert_eq!(
+            kernel.vfs.read_file_bytes(path, 64).unwrap(),
+            b"firstsecond"
+        );
+        assert_eq!(api!("InternetUnlockRequestFile", &[lock]), 1);
+        assert!(kernel.vfs.read_file_bytes(path, 64).is_err());
     }
 
     #[test]
@@ -1150,6 +1396,32 @@ fn query_option(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if handle != 0 && !ctx.kernel.internet.handles.contains_key(&handle) {
         return fail(ctx, 6);
     }
+    if option == 33 {
+        // INTERNET_OPTION_DATAFILE_NAME
+        if !probe(ctx, length, 4, Prot::READ | Prot::WRITE) {
+            return fail(ctx, 87);
+        }
+        let path = match ctx
+            .kernel
+            .internet
+            .response_file(&mut ctx.kernel.vfs, handle)
+        {
+            Ok(path) => path.to_owned(),
+            Err(error) => return fail(ctx, error),
+        };
+        let bytes = encoded(ctx, &path);
+        let required = bytes.len() as u32;
+        let capacity = ctx.cpu.read_u32_le(length)?;
+        ctx.cpu.write_mem(length, &required.to_le_bytes())?;
+        if buffer == 0 || capacity < required {
+            return fail(ctx, 122);
+        }
+        if !probe(ctx, buffer, required, Prot::WRITE) {
+            return fail(ctx, 87);
+        }
+        ctx.cpu.write_mem(buffer, &bytes)?;
+        return done(ctx, 1);
+    }
     let value = match option {
         // IESample queries the global state before enabling Work Offline in
         // its File menu. The state comes from the real transport/gate above.
@@ -1195,8 +1467,23 @@ fn lock_request_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     if let Err(e) = ctx.kernel.internet.request(handle) {
         return fail(ctx, e);
     }
-    // The transport owns a bounded response stream, not a disk-cache entry.
-    // A missing cache file cannot produce a lock handle or inherit stale error
-    // state from an unrelated optional header query.
-    fail(ctx, 2)
+    match ctx.kernel.internet.lock_response_file(handle) {
+        Ok(lock) => {
+            ctx.cpu.write_mem(out, &lock.to_le_bytes())?;
+            done(ctx, 1)
+        }
+        Err(error) => fail(ctx, error),
+    }
+}
+
+fn unlock_request_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let token = ctx.arg_u32(0)?;
+    match ctx
+        .kernel
+        .internet
+        .unlock_response_file(&mut ctx.kernel.vfs, token)
+    {
+        Ok(()) => done(ctx, 1),
+        Err(error) => fail(ctx, error),
+    }
 }

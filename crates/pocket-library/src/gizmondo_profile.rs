@@ -13,11 +13,49 @@ pub const DEFAULT_SIGNAL: u8 = 50;
 pub const HOST_RADIO_HINT: &str =
     "To use a real SIM, enable Telephony (PAL1) in Gizmondo Options and turn off Simulated radio.";
 
+/// Virtual equipment identity generated once for each installed Gizmondo.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileIdentity {
+    pub imei: String,
+}
+
+impl ProfileIdentity {
+    pub(crate) fn generate() -> Result<Self, LibraryError> {
+        let random = || getrandom::u64().map_err(|error| invalid(error.to_string()));
+        // The virtual IMEI has a leading zero and the standard Luhn digit.
+        let prefix = format!("{:014}", 1 + random()? % 9_999_999_999_999);
+        let checksum: u32 = prefix
+            .bytes()
+            .rev()
+            .enumerate()
+            .map(|(index, digit)| {
+                let digit = u32::from(digit - b'0');
+                let product = digit * (2 - (index % 2) as u32);
+                product / 10 + product % 10
+            })
+            .sum();
+        Ok(Self {
+            imei: format!("{prefix}{}", (10 - checksum % 10) % 10),
+        })
+    }
+
+    pub fn default_radio(&self) -> SimulatedIdentity {
+        SimulatedIdentity {
+            imei: self.imei.clone(),
+            ..SimulatedIdentity::default()
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub simulated_radio: bool,
     pub mark_registered: bool,
+    #[serde(default)]
+    pub server_registration: bool,
+    #[serde(default)]
+    pub smartadds: Option<bool>,
     pub operator: String,
     pub signal_percent: u8,
     pub identity: SimulatedIdentity,
@@ -29,6 +67,8 @@ impl Default for Settings {
         Self {
             simulated_radio: false,
             mark_registered: false,
+            server_registration: true,
+            smartadds: Some(true),
             operator: DEFAULT_OPERATOR.into(),
             signal_percent: DEFAULT_SIGNAL,
             identity: SimulatedIdentity::default(),
@@ -39,9 +79,20 @@ impl Default for Settings {
 
 impl Settings {
     pub fn for_game(game: &GameEntry, config: &super::LauncherConfig) -> Self {
-        game.settings.gtshell.clone().unwrap_or_else(|| Self {
+        let mut settings = game.settings.gtshell.clone().unwrap_or_else(|| Self {
             simulated_radio: config.simulated_radio_enabled && !config.telephony_enabled,
             ..Self::default()
+        });
+        if let Some(identity) = &game.settings.gtshell_identity {
+            settings.identity.imei.clone_from(&identity.imei);
+        }
+        settings.smartadds = Some(settings.smartadds_enabled());
+        settings
+    }
+
+    pub fn smartadds_enabled(&self) -> bool {
+        self.smartadds.unwrap_or_else(|| {
+            pocket_kernel::internet::validate_private_registration_origin(&self.server).is_ok()
         })
     }
 }
@@ -411,6 +462,10 @@ mod tests {
         let pending = library.prepare_import(&source).unwrap();
         let updated = library.apply_prepared_import(pending, true).unwrap();
         assert_eq!(updated[0].display_name, "GTShell - 1.3.0015");
+        assert_eq!(
+            updated[0].settings.gtshell_identity,
+            app.settings.gtshell_identity
+        );
         library.rename_game(&app.id, "My Gizmondo").unwrap();
         let pending = library.prepare_import(&source).unwrap();
         let updated = library.apply_prepared_import(pending, true).unwrap();
@@ -444,17 +499,76 @@ mod tests {
             simulated_radio_enabled: true,
             ..Default::default()
         };
-        assert!(!Settings::for_game(&game, &config).simulated_radio);
+        let defaults = Settings::for_game(&game, &config);
+        assert!(!defaults.simulated_radio);
+        assert!(defaults.server_registration && defaults.smartadds_enabled());
 
         game.settings.gtshell =
             Some(serde_json::from_str(r#"{"simulated_radio":true,"operator":"Test"}"#).unwrap());
         let saved = Settings::for_game(&game, &config);
         assert!(saved.simulated_radio);
-        assert_eq!(saved.identity, SimulatedIdentity::default());
+        assert!(!saved.server_registration);
+        assert!(saved.smartadds_enabled());
+        assert_eq!(
+            saved.identity,
+            game.settings
+                .gtshell_identity
+                .as_ref()
+                .unwrap()
+                .default_radio()
+        );
         let serialized = serde_json::to_string(&saved).unwrap();
         assert_eq!(
             serde_json::from_str::<Settings>(&serialized).unwrap(),
             saved
+        );
+        game.settings.gtshell.as_mut().unwrap().smartadds = Some(false);
+        assert!(!Settings::for_game(&game, &config).smartadds_enabled());
+    }
+
+    #[test]
+    fn profile_identities_are_distinct_and_migrate_once() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().join("library");
+        let mut library = Library::open(&root).unwrap();
+        for name in ["first.zip", "second.zip"] {
+            let source = workspace.path().join(name);
+            profile(&source, crate::IMAGE_FILE_MACHINE_ARM, true, None);
+            let pending = library.prepare_import(&source).unwrap();
+            library.apply_prepared_import(pending, false).unwrap();
+        }
+        let old = &mut library.library.games[0];
+        let id = old.id.clone();
+        old.settings.gtshell_identity = None;
+        library.save().unwrap();
+        let library = Library::open(&root).unwrap();
+        let first = library
+            .get(&id)
+            .unwrap()
+            .settings
+            .gtshell_identity
+            .as_ref()
+            .unwrap();
+        let second = library
+            .games()
+            .iter()
+            .find(|game| game.id != id)
+            .unwrap()
+            .settings
+            .gtshell_identity
+            .as_ref()
+            .unwrap();
+        assert_ne!(first.imei, second.imei);
+        assert_eq!(first.imei.len(), 15);
+        let reopened = Library::open(&root).unwrap();
+        assert_eq!(
+            reopened
+                .get(&id)
+                .unwrap()
+                .settings
+                .gtshell_identity
+                .as_ref(),
+            Some(first)
         );
     }
 

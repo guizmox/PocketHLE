@@ -41,6 +41,7 @@ pub struct Pending {
     pub caller: (usize, u32, u32),
     pub operation: Box<dyn Operation>,
     pub deadline: std::time::Instant,
+    pub requires_host_radio: bool,
 }
 
 #[cfg(test)]

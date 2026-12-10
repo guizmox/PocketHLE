@@ -96,6 +96,14 @@ impl Default for Dlu {
 }
 
 impl Dlu {
+    /// Keep a top-level template and its children inside the client area.
+    pub(crate) fn fit(self, cx: i32, cy: i32, max_width: i32, max_height: i32) -> Self {
+        Self {
+            base_x: self.base_x.min((max_width.max(1) * 4 / cx.max(1)).max(1)),
+            base_y: self.base_y.min((max_height.max(1) * 8 / cy.max(1)).max(1)),
+        }
+    }
+
     /// Scale a horizontal dialog-unit span to pixels.
     pub fn x_to_px(&self, dlu: i32) -> i32 {
         dlu * self.base_x / 4
@@ -297,6 +305,22 @@ pub fn parse(buf: &[u8]) -> Option<DialogTemplate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_dialog_and_its_button_row_fit_the_client_area() {
+        let large_width = 250;
+        let large_height = 160;
+        let fitted = Dlu::default().fit(large_width, large_height, 318, 223);
+        assert!(fitted.x_to_px(large_width) <= 318);
+        assert!(fitted.y_to_px(large_height) <= 223);
+        let (_, button_y, _, button_height) = fitted.to_px(180, 140, 50, 16);
+        assert!(button_y + button_height <= 223);
+        let standard = Dlu::default().fit(140, 90, 318, 223);
+        assert_eq!(
+            standard.to_px(0, 0, 140, 90),
+            Dlu::default().to_px(0, 0, 140, 90)
+        );
+    }
 
     /// Build a template byte-for-byte the way a resource compiler does,
     /// so the parser is tested against the layout rather than against

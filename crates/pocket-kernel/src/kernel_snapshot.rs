@@ -26,6 +26,15 @@ fn validate_dialog_units(
     Ok(())
 }
 
+fn validate_gprs_ras_entry(entry: Option<&str>) -> Result<(), String> {
+    if entry.is_some_and(|entry| {
+        entry.is_empty() || entry.encode_utf16().count() > 20 || entry.chars().any(char::is_control)
+    }) {
+        return Err("invalid checkpoint GPRS phone-book entry".into());
+    }
+    Ok(())
+}
+
 fn resource_source_exists(
     image_base: u32,
     image_size: u32,
@@ -61,7 +70,7 @@ pub struct KernelSnapshot {
     0x0101, 1 => heap: HeapSnapshot;
     0x0102, 1 => memory_profile: Option<(u32, u32)>;
     // Files and handles.
-    0x0201, 7 => vfs: vfs::VfsFileSnapshot, decode = vfs::read_snapshot_record;
+    0x0201, 8 => vfs: vfs::VfsFileSnapshot, decode = vfs::read_snapshot_record;
     0x0202, 1 => mappings: Option<file_mapping::MappingSnapshot>;
     0x0203, 1 => handles: handles::HandleSnapshot;
     0x0204, 2 => find_handles: HashMap<u32, std::collections::VecDeque<vfs::FindEntry>>;
@@ -76,7 +85,9 @@ pub struct KernelSnapshot {
     0x0304, 1 => sdl: sdl::SdlState;
     0x0305, 1 => cedb: cedb::ContactSnapshot;
     0x0306, 2 => internet: internet::InternetSnapshot, decode = internet::read_snapshot_record;
-    0x0317, 1 => internet_notifications: HashMap<u32, internet::Notification> = HashMap::new();
+    0x0317, 2 => internet_notifications: HashMap<u32, internet::Notification>, decode = internet::read_notifications_record = HashMap::new();
+    0x0322, 1 => gprs_ras_entry: Option<String> = None;
+    0x0323, 1 => internet_response_files: internet::ResponseFiles = Default::default();
     0x0307, 1 => zlib: zlib::ZlibStreams;
     0x0308, 1 => native_com: crate::com::NativeState = crate::com::NativeState::default();
     0x0309, 1 => com_streams: crate::com::Streams = crate::com::Streams::default();
@@ -395,6 +406,7 @@ impl KernelState {
         let schedule = self.capture_schedule();
         let internet = self.internet.capture_checkpoint()?;
         internet.validate_notifications(&self.internet.notifications)?;
+        validate_gprs_ras_entry(self.internet.gprs_ras_entry.as_deref())?;
         let ce_services = self.object_handles.services.capture()?;
         Ok(KernelSnapshot {
             heap: self.heap.capture_snapshot(),
@@ -427,6 +439,8 @@ impl KernelState {
             cedb_notifications: self.object_handles.capture_cedb_notifications()?,
             internet,
             internet_notifications: self.internet.notifications.clone(),
+            internet_response_files: self.internet.capture_response_files(),
+            gprs_ras_entry: self.internet.gprs_ras_entry.clone(),
             timed_send: self.timed_send.clone(),
             fibers: self.fibers.clone(),
             nonvolatile_vfp: self.guest_nonvolatile_vfp.clone(),
@@ -1192,8 +1206,20 @@ impl KernelSnapshot {
         self.cedb.restore(&mut state.cedb, &mut state.vfs)?;
         self.typed_cedb
             .restore(&mut state.cedb.generic, &mut state.vfs)?;
+        validate_gprs_ras_entry(self.gprs_ras_entry.as_deref())?;
+        if self.gprs_ras_entry.is_some()
+            && state.internet.gprs_shell_network_available() != Some(true)
+        {
+            return Err(
+                "cannot restore GPRS RAS entry without the configured HTTP provider".into(),
+            );
+        }
         self.internet.restore(&mut state.internet)?;
         state.internet.notifications = self.internet_notifications;
+        state
+            .internet
+            .restore_response_files(self.internet_response_files)?;
+        state.internet.gprs_ras_entry = self.gprs_ras_entry;
         state.registry.restore_process_snapshot(self.registry);
         state.com.native = self.native_com;
         state.com.errors = self.com_errors;

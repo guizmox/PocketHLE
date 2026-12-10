@@ -8841,6 +8841,7 @@ impl Drop for KernelState {
         }
         self.release_console_window();
         self.vfs.close_all();
+        self.internet.close_all_response_files(&mut self.vfs);
         self.internet.close_all();
     }
 }

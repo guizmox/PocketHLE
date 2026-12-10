@@ -1,5 +1,6 @@
 //! Persistent host file descriptions for the WinCE VFS.
 
+use super::pal::SmsSubmission;
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -31,7 +32,7 @@ pub(crate) fn read_snapshot_record(
     input: &mut dyn std::io::Read,
 ) -> std::io::Result<VfsFileSnapshot> {
     use pocket_snapshot::fields;
-    if !matches!(header.version, 1..=7) {
+    if !matches!(header.version, 1..=8) {
         return Err(fields::version(0x0201, "vfs", header.version));
     }
     // PAL was appended to DeviceKind, so every v1 device keeps its wire tag.
@@ -39,6 +40,7 @@ pub(crate) fn read_snapshot_record(
     if saved.devices.iter().any(|device| match device.kind {
         DeviceKind::Pal(_) => header.version < 2,
         DeviceKind::PalState(_) => header.version < 3,
+        DeviceKind::PalRadioWithSms(..) => header.version < 8,
         DeviceKind::PalRadio(ref state) => {
             header.version < 4
                 || (header.version < 5 && state.has_pending(PalQuery::Power))
@@ -88,6 +90,23 @@ enum DeviceKind {
     Pal(Option<PalNotification>),
     PalState(LegacyPalState),
     PalRadio(PalState),
+    PalRadioWithSms(PalState, SmsSubmission),
+}
+
+impl DeviceKind {
+    fn pal_state(&self) -> Option<PalState> {
+        Some(match self {
+            Self::Pal(notification) => PalState::legacy(notification.clone()),
+            Self::PalState(state) => state.clone().into(),
+            Self::PalRadio(state) => state.clone(),
+            Self::PalRadioWithSms(state, sms) => {
+                let mut state = state.clone();
+                state.sms_submission = Some(*sms);
+                state
+            }
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -381,7 +400,12 @@ impl Vfs {
             devices_by_lease(id, &open._lease, DeviceKind::Vibration);
         }
         for (&id, open) in &pal_handles {
-            devices_by_lease(id, &open._lease, DeviceKind::PalRadio(open.snapshot()?));
+            let mut state = open.snapshot()?;
+            let kind = match state.sms_submission.take() {
+                Some(sms) => DeviceKind::PalRadioWithSms(state, sms),
+                None => DeviceKind::PalRadio(state),
+            };
+            devices_by_lease(id, &open._lease, kind);
         }
         for (&id, open) in &gps_handles {
             let device = open.device.lock().map_err(|_| "GPS device lock poisoned")?;
@@ -894,18 +918,8 @@ impl Vfs {
                     (DeviceKind::Vibration, VfsObjectInner::Vibration(open)) => {
                         Some((open._lease.access, open._lease.share))
                     }
-                    (DeviceKind::Pal(saved), VfsObjectInner::Pal(open))
-                        if open.snapshot()? == PalState::legacy(saved.clone()) =>
-                    {
-                        Some((open._lease.access, open._lease.share))
-                    }
-                    (DeviceKind::PalState(saved), VfsObjectInner::Pal(open))
-                        if open.snapshot()? == PalState::from(saved.clone()) =>
-                    {
-                        Some((open._lease.access, open._lease.share))
-                    }
-                    (DeviceKind::PalRadio(saved), VfsObjectInner::Pal(open))
-                        if &open.snapshot()? == saved =>
+                    (kind, VfsObjectInner::Pal(open))
+                        if kind.pal_state() == Some(open.snapshot()?) =>
                     {
                         Some((open._lease.access, open._lease.share))
                     }
@@ -980,13 +994,11 @@ impl Vfs {
                     }
                     (VIBRATION_DRIVER_LEASE.to_owned(), lease)
                 }
-                kind @ (DeviceKind::Pal(_) | DeviceKind::PalState(_) | DeviceKind::PalRadio(_)) => {
-                    let saved = match kind {
-                        DeviceKind::Pal(notification) => PalState::legacy(notification),
-                        DeviceKind::PalState(state) => state.into(),
-                        DeviceKind::PalRadio(state) => state,
-                        _ => unreachable!(),
-                    };
+                kind @ (DeviceKind::Pal(_)
+                | DeviceKind::PalState(_)
+                | DeviceKind::PalRadio(_)
+                | DeviceKind::PalRadioWithSms(..)) => {
+                    let saved = kind.pal_state().unwrap();
                     saved.validate()?;
                     let lease = lease();
                     let open = Arc::new(PalOpen::new(lease.clone(), saved));
@@ -1174,9 +1186,12 @@ mod tests {
         .is_err());
         let snapshot = read_snapshot_record(header, &mut &wire[12..]).unwrap();
         let mut restored = Vfs::new();
-        restored.set_radio_mode(crate::device_status::RadioMode::Host);
+        restored.set_radio_mode(crate::device_status::RadioMode::Host { imei: None });
         restored.restore_file_snapshot(snapshot).unwrap();
-        assert_eq!(restored.radio_mode(), crate::device_status::RadioMode::Host);
+        assert_eq!(
+            restored.radio_mode(),
+            crate::device_status::RadioMode::Host { imei: None }
+        );
         let open = restored.pal_open(handle).unwrap();
         assert_eq!(open.take_result(PalQuery::Power), None);
         assert_eq!(open.next_event(), Some([0x20000000, cookie]));
@@ -1195,10 +1210,13 @@ mod tests {
         open.subscribe("PalReady".into(), 32);
         let (cookie, _) = open.complete(PalQuery::Registration, 1).unwrap();
         drop(open);
-        vfs.set_radio_mode(crate::device_status::RadioMode::Host);
+        vfs.set_radio_mode(crate::device_status::RadioMode::Host { imei: None });
         let mut child = Vfs::new();
         child.attach_shared_context(vfs.shared_context());
-        assert_eq!(child.radio_mode(), crate::device_status::RadioMode::Host);
+        assert_eq!(
+            child.radio_mode(),
+            crate::device_status::RadioMode::Host { imei: None }
+        );
 
         use pocket_snapshot::fields;
         let snapshot = vfs.capture_file_snapshot().unwrap();
@@ -1272,23 +1290,24 @@ mod tests {
     }
 
     #[test]
-    fn pending_sms_submission_only_requires_a_newer_record_while_queued() {
+    fn pending_sms_submission_and_status_query_survive_snapshot() {
         use pocket_snapshot::fields;
         let mut vfs = Vfs::new();
         let handle = vfs.open_pal(3, 0, 3).unwrap();
         let open = vfs.pal_open(handle).unwrap();
         open.subscribe("PmsWorker".into(), 0);
+        let (cookie, _) = open.complete(PalQuery::Signal, 55).unwrap();
         assert_eq!(
             vfs.pal_sms_submitted_events().collect::<Vec<_>>(),
             ["PmsWorker"]
         );
 
         let snapshot = vfs.capture_file_snapshot().unwrap();
-        let header = fields::field(0x0201, 7, &snapshot).unwrap();
+        let header = fields::field(0x0201, 8, &snapshot).unwrap();
         let mut wire = Vec::new();
         fields::write_value(&mut wire, header, &snapshot).unwrap();
         let old_header = fields::Header {
-            version: 6,
+            version: 7,
             ..header
         };
         assert!(read_snapshot_record(old_header, &mut &wire[12..]).is_err());
@@ -1297,9 +1316,34 @@ mod tests {
             .restore_file_snapshot(read_snapshot_record(header, &mut &wire[12..]).unwrap())
             .unwrap();
         let pending = restored.pal_open(handle).unwrap();
+        assert_eq!(pending.next_event(), Some([0x20000000, cookie]));
+        assert!(pending.clear_events());
+        assert_eq!(pending.take_result(PalQuery::Signal), Some(55));
         assert_eq!(pending.next_event(), Some([0x0804, 0]));
         assert_eq!(pending.take_result(PalQuery::SmsSubmitted), Some(0));
         assert_eq!(pending.next_event(), None);
+    }
+
+    #[test]
+    fn legacy_snapshot_restores_pending_sms_submission() {
+        use pocket_snapshot::fields;
+        let mut vfs = Vfs::new();
+        let handle = vfs.open_pal(3, 0, 3).unwrap();
+        let open = vfs.pal_open(handle).unwrap();
+        open.subscribe("PmsWorker".into(), 0);
+        open.complete(PalQuery::SmsSubmitted, 0).unwrap();
+
+        let snapshot = vfs.capture_file_snapshot().unwrap();
+        let header = fields::field(0x0201, 7, &snapshot).unwrap();
+        let mut wire = Vec::new();
+        fields::write_value(&mut wire, header, &snapshot).unwrap();
+        let mut restored = Vfs::new();
+        restored
+            .restore_file_snapshot(read_snapshot_record(header, &mut &wire[12..]).unwrap())
+            .unwrap();
+        let pending = restored.pal_open(handle).unwrap();
+        assert_eq!(pending.next_event(), Some([0x0804, 0]));
+        assert_eq!(pending.take_result(PalQuery::SmsSubmitted), Some(0));
     }
 
     #[test]

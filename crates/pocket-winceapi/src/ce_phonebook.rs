@@ -8,11 +8,21 @@ const DIAL_SIZE: u32 = 1464;
 const CONN_SIZE: u32 = 52;
 const NAME_SIZE: u32 = 48;
 const MAX_BYTES: u32 = 65536;
+const STATUS_SIZE: u32 = 304;
+const GPRS_CONNECTION: u32 = 0xb74f_0000;
+const CONNECTED: u32 = 0x2000;
+const DISCONNECTED: u32 = 0x2001;
+const WM_RASDIALEVENT: u32 = 0xcccd;
 type Result<T> = std::result::Result<T, u32>;
 
 pub fn register(d: &mut WinCeDispatcher) {
     for (name, handler) in [
         ("RasEnumConnections", enumerate as Handler),
+        ("RasDial", dial),
+        ("RasHangUp", hang_up),
+        ("RasHangup", hang_up),
+        ("RasGetConnectStatus", connection_status),
+        ("RasGetEntryDialParams", get_dial),
         ("RasEnumDevices", enumerate_devices),
         ("RasEnumDevicesW", enumerate_devices),
         ("RasValidateEntryName", validate_name),
@@ -41,6 +51,101 @@ mod tests {
                 .collect::<Vec<_>>(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn gprs_dial_exposes_a_connection_until_hangup() {
+        use pocket_kernel::{device_status::RadioMode, internet};
+        use std::sync::Arc;
+
+        struct Host;
+        impl internet::Backend for Host {
+            fn open(
+                &self,
+                _: &internet::SessionSpec,
+            ) -> internet::Result<Arc<dyn internet::Client>> {
+                panic!("dialing the logical connection must not send an HTTP request")
+            }
+        }
+
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        kernel.internet = internet::State::with_backend(Arc::new(Host));
+        kernel.internet.attached_ras_profile = Some("Test APN".into());
+        kernel.vfs.set_radio_mode(RadioMode::Simulated {
+            data_connected: true,
+            operator: "Test".into(),
+            signal_percent: 50,
+            identity: Default::default(),
+        });
+        kernel.window_procs.insert(0x1234, 0x2000);
+        macro_rules! api {
+            ($name:expr, $args:expr) => {
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    $name,
+                    $args,
+                )
+            };
+        }
+        wide(&mut cpu, 0x1000, "Test APN");
+        put_word(&mut cpu, 0x1800, ENTRY_SIZE);
+        assert_eq!(
+            api!(
+                "RasSetEntryProperties",
+                &[0, 0x1000, 0x1800, ENTRY_SIZE, 0, 0]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        put_word(&mut cpu, 0x2800, DIAL_SIZE);
+        wide(&mut cpu, 0x2804, "Test APN");
+        assert_eq!(
+            api!("RasGetEntryDialParams", &[0, 0x2800, 0x3204]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        let args = [0, 0, 0x2800, u32::MAX, 0x1234, 0x3200];
+        assert_eq!(api!("RasDial", &args), DispatchOutcome::ReturnedR0(633));
+        kernel.internet.set_gprs_enabled(true);
+        assert_eq!(api!("RasDial", &args), DispatchOutcome::ReturnedR0(0));
+        assert_eq!(cpu.read_u32_le(0x3200).unwrap(), GPRS_CONNECTION);
+        assert!(kernel
+            .posted_messages
+            .contains(&(0x1234, WM_RASDIALEVENT, CONNECTED, 0)));
+        assert_eq!(
+            api!("RasGetConnectStatus", &[GPRS_CONNECTION, 0x3300]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_u32_le(0x3304).unwrap(), CONNECTED);
+        put_word(&mut cpu, 0x3500, CONN_SIZE);
+        put_word(&mut cpu, 0x3600, CONN_SIZE);
+        assert_eq!(
+            api!("RasEnumConnections", &[0x3500, 0x3600, 0x3604]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_u32_le(0x3504).unwrap(), GPRS_CONNECTION);
+        assert_eq!(cpu.read_u32_le(0x3604).unwrap(), 1);
+        assert_eq!(
+            api!("RasHangUp", &[GPRS_CONNECTION]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(
+            api!("RasGetConnectStatus", &[GPRS_CONNECTION, 0x3300]),
+            DispatchOutcome::ReturnedR0(6)
+        );
+        kernel.internet.attached_ras_profile = Some("MMS".into());
+        assert_eq!(
+            api!("RasSetEntryDialParams", &[0, 0x2800, 0]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert!(kernel.internet.gprs_ras_entry.is_none());
+        kernel.internet.attached_ras_profile = Some("test apn".into());
+        assert_eq!(
+            api!("RasSetEntryDialParams", &[0, 0x2800, 0]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(kernel.internet.gprs_ras_entry.as_deref(), Some("Test APN"));
     }
     #[test]
     fn absent_ras_devices_publish_zero_counts_without_fabricating_hardware() {
@@ -404,13 +509,155 @@ fn enumerate(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, Kern
         if word(ctx, p)? != CONN_SIZE {
             return Err(632);
         }
-        // No RasDial transport is installed. WinINet/GPRS host routing is not
-        // an HRASCONN and must not manufacture an active dial-up connection.
+        let mut bytes = 0u32;
+        let mut connections = 0u32;
+        if let Some(name) = active_gprs(ctx) {
+            let mut connection = [0; CONN_SIZE as usize];
+            connection[..4].copy_from_slice(&CONN_SIZE.to_le_bytes());
+            connection[4..8].copy_from_slice(&GPRS_CONNECTION.to_le_bytes());
+            for (slot, word) in connection[8..].chunks_exact_mut(2).zip(name.encode_utf16()) {
+                slot.copy_from_slice(&word.to_le_bytes());
+            }
+            access(ctx, p, CONN_SIZE, Prot::WRITE)?;
+            ctx.cpu.write_mem(p, &connection).map_err(|_| 610u32)?;
+            bytes = CONN_SIZE;
+            connections = 1;
+        }
         ctx.cpu
-            .write_mem(size, &0u32.to_le_bytes())
+            .write_mem(size, &bytes.to_le_bytes())
             .map_err(|_| 610u32)?;
         ctx.cpu
-            .write_mem(count, &0u32.to_le_bytes())
+            .write_mem(count, &connections.to_le_bytes())
+            .map_err(|_| 610u32)?;
+        Ok(())
+    })())
+}
+
+fn active_gprs<'a>(ctx: &'a CallCtx<'_>) -> Option<&'a str> {
+    let radio = crate::pal::radio_mode(ctx).status();
+    (ctx.kernel.internet.gprs_shell_network_available() == Some(true)
+        && radio.airplane != Some(true)
+        && radio.sim == 5)
+        .then_some(ctx.kernel.internet.gprs_ras_entry.as_deref())
+        .flatten()
+}
+
+fn dial(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelError> {
+    let phonebook = ctx.arg_u32(1)?;
+    let params = ctx.arg_u32(2)?;
+    let notify_type = ctx.arg_u32(3)?;
+    let notify = ctx.arg_u32(4)?;
+    let connection = ctx.arg_u32(5)?;
+    finish((|| {
+        if phonebook != 0 || (notify != 0 && notify_type != u32::MAX) {
+            return Err(87);
+        }
+        if word(ctx, params)? != DIAL_SIZE {
+            return Err(632);
+        }
+        let params = read(ctx, params, DIAL_SIZE)?;
+        let name = string(&params[4..46])?;
+        load(ctx, &key(&name)?)?;
+        access(ctx, connection, 4, Prot::WRITE)?;
+        let radio = crate::pal::radio_mode(ctx).status();
+        if !ctx.kernel.internet.supports_ras_entry(&name)
+            || radio.airplane == Some(true)
+            || radio.sim != 5
+        {
+            return Err(633);
+        }
+        if active_gprs(ctx).is_some_and(|entry| !entry.eq_ignore_ascii_case(&name)) {
+            return Err(633);
+        }
+        if notify != 0 && !ctx.kernel.window_procs.contains_key(&notify) {
+            return Err(1400);
+        }
+        ctx.cpu
+            .write_mem(connection, &GPRS_CONNECTION.to_le_bytes())
+            .map_err(|_| 610u32)?;
+        if notify != 0
+            && !crate::coredll::enqueue_window_message(
+                ctx.kernel,
+                notify,
+                WM_RASDIALEVENT,
+                CONNECTED,
+                0,
+            )
+        {
+            ctx.cpu
+                .write_mem(connection, &0u32.to_le_bytes())
+                .map_err(|_| 610u32)?;
+            return Err(8);
+        }
+        // The guest owns the logical connection. WinINet carries its HTTP
+        // requests through the configured host provider.
+        ctx.kernel.internet.gprs_ras_entry = Some(name);
+        ctx.kernel.internet.gprs_connected = true;
+        Ok(())
+    })())
+}
+
+fn hang_up(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelError> {
+    if ctx.arg_u32(0)? != GPRS_CONNECTION || ctx.kernel.internet.gprs_ras_entry.take().is_none() {
+        return finish(Err(6));
+    }
+    ctx.kernel.internet.gprs_connected = false;
+    finish(Ok(()))
+}
+
+fn connection_status(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelError> {
+    let connection = ctx.arg_u32(0)?;
+    let output = ctx.arg_u32(1)?;
+    if connection != GPRS_CONNECTION || ctx.kernel.internet.gprs_ras_entry.is_none() {
+        return finish(Err(6));
+    }
+    finish((|| {
+        let mut status = [0u8; STATUS_SIZE as usize];
+        status[..4].copy_from_slice(&STATUS_SIZE.to_le_bytes());
+        let state = if active_gprs(ctx).is_some() {
+            CONNECTED
+        } else {
+            DISCONNECTED
+        };
+        status[4..8].copy_from_slice(&state.to_le_bytes());
+        access(ctx, output, STATUS_SIZE, Prot::WRITE)?;
+        ctx.cpu.write_mem(output, &status).map_err(|_| 610u32)?;
+        Ok(())
+    })())
+}
+
+fn get_dial(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelError> {
+    let phonebook = ctx.arg_u32(0)?;
+    let output = ctx.arg_u32(1)?;
+    let password = ctx.arg_u32(2)?;
+    finish((|| {
+        if phonebook != 0 {
+            return Err(87);
+        }
+        if word(ctx, output)? != DIAL_SIZE {
+            return Err(632);
+        }
+        let mut dial = read(ctx, output, DIAL_SIZE)?;
+        let key = key(&string(&dial[4..46])?)?;
+        let entry = load(ctx, &key)?;
+        if !entry.dial.is_empty() {
+            dial = entry.dial;
+        } else {
+            dial[46..].fill(0);
+        }
+        let saved_password = ctx.kernel.registry.value(&key, "PocketHLESessionPassword");
+        let mut has_password = 0u32;
+        if let Some(RegistryValue::Binary(bytes)) = saved_password {
+            if bytes.len() == 514 && string(&bytes).is_ok_and(|value| !value.is_empty()) {
+                dial[916..1430].copy_from_slice(&bytes);
+                has_password = 1;
+            }
+        }
+        access(ctx, output, DIAL_SIZE, Prot::WRITE)?;
+        access(ctx, password, 4, Prot::WRITE)?;
+        ctx.cpu.write_mem(output, &dial).map_err(|_| 610u32)?;
+        ctx.cpu
+            .write_mem(password, &has_password.to_le_bytes())
             .map_err(|_| 610u32)?;
         Ok(())
     })())
@@ -568,7 +815,8 @@ fn set_dial(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, Kerne
             return Err(632);
         }
         let mut dial = read(ctx, p, DIAL_SIZE)?;
-        let key = key(&string(&dial[4..46])?)?;
+        let name = string(&dial[4..46])?;
+        let key = key(&name)?;
         for (start, end) in [(46, 304), (304, 402), (402, 916), (916, 1430), (1430, 1462)] {
             string(&dial[start..end])?;
         }
@@ -578,9 +826,7 @@ fn set_dial(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, Kerne
         }
         let password = dial[916..1430].to_vec();
         dial[916..1430].fill(0);
-        // Keep passwords in session memory, never plaintext registry backups.
-        // There is no RasDial transport in this batch; persisting secrets needs
-        // a platform credential provider rather than a fake encryption scheme.
+        // Keep passwords in session memory, outside registry backups.
         entry.dial = dial;
         save(ctx, &key, &entry)?;
         ctx.kernel.registry.set_volatile_value(
@@ -588,6 +834,13 @@ fn set_dial(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, Kerne
             "PocketHLESessionPassword",
             RegistryValue::Binary(password),
         );
+        // The guest configures this entry after clearing previous RAS
+        // connections. Publish the logical connection when it is ready.
+        if ctx.kernel.internet.gprs_ras_entry.is_none()
+            && ctx.kernel.internet.supports_ras_entry(&name)
+        {
+            ctx.kernel.internet.gprs_ras_entry = Some(name);
+        }
         Ok(())
     })())
 }

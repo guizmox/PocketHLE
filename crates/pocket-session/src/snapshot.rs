@@ -339,16 +339,13 @@ pub fn wait_for_child(
     if !restoring {
         let spawn = (|| {
             let context = host.launch_context().ok_or("missing launcher context")?;
-            let executable = request
-                .executable
-                .canonicalize()
-                .map_err(|e| e.to_string())?;
-            let root = context.card.canonicalize().map_err(|e| e.to_string())?;
-            if !executable.starts_with(root) {
-                return Err("executable is outside the mounted SD Card".into());
-            }
             let mut game = context.game.clone();
-            game.executable = game.child_executable_reference(&context.library, &executable);
+            game.executable = crate::gizmondo_profile::child_executable_reference(
+                &context.game,
+                &context.library,
+                &context.card,
+                &request,
+            )?;
             let handles = process
                 .state
                 .child_handle_context(request.process_handle)

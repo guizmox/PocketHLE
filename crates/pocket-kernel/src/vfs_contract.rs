@@ -126,7 +126,13 @@ impl Vfs {
         let source = self.open_file(from, 1, 1, 3, false, 0)?.handle;
         let result = (|| {
             let size = self.size(source).ok_or(30u32)?;
-            let dest_key = self.file_key(to, true)?;
+            let dest_key = match self.file_key(to, true) {
+                Ok(key) => Some(key),
+                // The destination parent may still be in the lower layer.
+                // stage_file validates it and materializes it before writing.
+                Err(3) => None,
+                Err(code) => return Err(code),
+            };
             let source_key = if let Some(file) = self.handles.get(&source) {
                 file.lock()
                     .map_err(|_| 30u32)?
@@ -138,7 +144,7 @@ impl Vfs {
             } else {
                 self.file_key(from, false)?
             };
-            if source_key == dest_key {
+            if dest_key.as_ref() == Some(&source_key) {
                 return Err(87);
             }
             if fail_if_exists && self.attributes(to).is_ok() {
@@ -1060,10 +1066,15 @@ impl Vfs {
                 s.store_free() as u64 * ram.page_size() as u64,
             ));
         }
-        let (p, m) = self.exact_path(path, false)?;
-        if !p.is_dir() {
+        if self.attributes(path)? & 0x10 == 0 {
             return Err(3);
         }
+        // A directory can live only in the lower layer while its free
+        // space belongs to the writable volume backing the same path.
+        let (_, m) = match self.exact_path(path, true) {
+            Err(5) => self.exact_path(path, false)?,
+            result => result?,
+        };
         let mut state = self.shared.0.lock().unwrap();
         let occupied = used(&m.host_dir)?;
         state.volume_usage.clear();
@@ -1417,10 +1428,78 @@ impl Vfs {
     pub fn move_file(&self, from: &str, to: &str) -> bool {
         self.rename(from, to).is_ok()
     }
+
+    /// WinCE MoveFile also moves regular files between guest volumes.
+    pub fn move_guest_file(&mut self, from: &str, to: &str) -> Result<(), u32> {
+        let attributes = self.attributes(from)?;
+        let source_in_ram = self.is_ram_path(from);
+        let destination_in_ram = self.is_ram_path(to);
+        let same_volume = match (source_in_ram, destination_in_ram) {
+            (true, true) => true,
+            (false, false) => {
+                let (_, source) = self.exact_path(from, true)?;
+                let (_, destination) = self.exact_path(to, true)?;
+                std::ptr::eq(source, destination)
+            }
+            _ => false,
+        };
+        if same_volume {
+            return self.rename(from, to);
+        }
+        if attributes & 0x10 != 0 {
+            return Err(17);
+        }
+        if attributes & 1 != 0 {
+            return Err(5);
+        }
+        self.copy_file(from, to, true)
+            .map_err(|error| if error == 80 { 183 } else { error })?;
+        if let Err(error) = self.delete(from) {
+            if let Err(cleanup) = self.delete(to) {
+                log::error!("VFS could not roll back a cross-volume move: {cleanup}");
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn move_file_between_volumes_preserves_source_until_copy_succeeds() {
+        use super::*;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let flash = tempfile::tempdir().unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount_save_dir("/Temp/", temporary.path());
+        vfs.mount_save_dir("/Flash Disk/", flash.path());
+        std::fs::write(temporary.path().join("source.tmp"), b"wallpaper").unwrap();
+        std::fs::write(flash.path().join("existing.jpg"), b"keep me").unwrap();
+
+        let source = r"\Temp\source.tmp";
+        assert_eq!(
+            vfs.move_guest_file(source, r"\Flash Disk\existing.jpg"),
+            Err(183)
+        );
+        assert_eq!(
+            std::fs::read(temporary.path().join("source.tmp")).unwrap(),
+            b"wallpaper"
+        );
+        assert_eq!(
+            std::fs::read(flash.path().join("existing.jpg")).unwrap(),
+            b"keep me"
+        );
+        vfs.move_guest_file(source, r"\Flash Disk\wallpaper.jpg")
+            .unwrap();
+        assert!(!temporary.path().join("source.tmp").exists());
+        assert_eq!(
+            std::fs::read(flash.path().join("wallpaper.jpg")).unwrap(),
+            b"wallpaper"
+        );
+    }
+
     #[test]
     fn directory_metadata_matches_individual_queries_across_mounts_and_renames() {
         let installed = tempfile::tempdir().unwrap();
@@ -2015,6 +2094,30 @@ mod tests {
         assert_eq!(v.write(a, b"B"), None);
         assert_eq!(v.size(a), Some(1));
     }
+    #[test]
+    fn lower_directories_report_writable_space_and_accept_copies() {
+        let base = tempfile::tempdir().unwrap();
+        let overlay = tempfile::tempdir().unwrap();
+        std::fs::create_dir(base.path().join("Archive")).unwrap();
+        std::fs::write(base.path().join("source"), b"clip").unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount_read_only_filesystem(r"\Flash Disk\", base.path());
+        vfs.mount_filesystem(r"\Flash Disk\", overlay.path());
+        let archive = r"\Flash Disk\Archive";
+        assert_eq!(
+            vfs.disk_space(archive),
+            Ok((32 * 1024 * 1024, 32 * 1024 * 1024))
+        );
+        vfs.copy_file(r"\Flash Disk\source", r"\Flash Disk\Archive\clip", true)
+            .unwrap();
+        assert!(!base.path().join("Archive/clip").exists());
+        assert_eq!(
+            vfs.read_file_bytes(r"\Flash Disk\Archive\clip", 4),
+            Ok(b"clip".to_vec())
+        );
+        assert_eq!(vfs.disk_space(archive).unwrap().1, 32 * 1024 * 1024 - 4);
+    }
+
     #[test]
     fn flash_quota_refunds_truncation_and_refuses_overflow_atomically() {
         let d = tempfile::tempdir().unwrap();

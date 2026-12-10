@@ -248,7 +248,7 @@ impl Vfs {
         })
     }
 
-    pub(super) fn write_file_contents(&mut self, handle: u32, mut bytes: &[u8]) -> Result<(), u32> {
+    pub(crate) fn write_file_contents(&mut self, handle: u32, mut bytes: &[u8]) -> Result<(), u32> {
         while !bytes.is_empty() {
             let count = self
                 .write(handle, bytes)

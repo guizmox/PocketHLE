@@ -207,6 +207,20 @@ and select a volume to copy files into the same writable area.
 | `\Windows\` | `saves/windows/` |
 | `\SD Card\` | `saves/cards/sd-card/` |
 
+For cards with an `autorun.exe` launcher, keep it at the root of the
+**SD Card** volume alongside the card's original folders and configuration.
+GTShell's **Games** entry opens that launcher.
+
+**Applications → Run Application** opens `application.exe` from the root of
+the **SD Card** volume. GTShell disables this command when that file is absent.
+For the profile's internal card, put the ARM Windows CE executable and its
+companion files in `saves/cards/sd-card/`. Keep the expected filename
+`application.exe`.
+
+**Movies** scans `\Flash Disk\MyMovies` and the SD card. To add a personal
+WMV to internal storage, put it in `saves/flash/MyMovies/`. Saved SmartAdds
+belong to **Smart Adds** and use `saves/flash/mySmartAdds/`.
+
 The profile keeps the Windows CE registry in `saves/registry.json` and
 the emulated contacts database in `saves/cedb-contacts.json`. GTShell settings
 such as `user.opt` live in `saves/flash2/`. If GTShell writes to the guest path
@@ -308,6 +322,58 @@ title, for example **GTShell - 1.3.0015**. If the executable has no readable
 version, it appears as **GTShell**. Reimporting refreshes the generated name
 and keeps a title you set manually.
 
+### GPS & Web Services
+
+The GTShell main menu uses a smaller set of Windows DLLs than its native
+browser. To use **GPS & Web → GPS & Web Services** with the 1.2.0012 FTS
+profile, add these eight DLLs from the same
+[XIP extraction](#getting-mfc-from-a-120012-fts-dump) to the profile's
+**Windows** volume.
+
+- `shdocvw.dll`, `mshtml.dll` and `urlmon.dll`
+- `IECEExt.dll`, `msls31.dll`, `mlang.dll`, `shdoclc.dll` and `jscript.dll`
+
+Copy `default.hv` from the extraction's `Registry/` folder to the same
+**Windows** volume. PocketHLE imports the browser settings that the profile
+does not already have. Keep the DLLs in the format emitted by the raw
+extractor. They use the original ROM addresses.
+
+For an existing profile, use **Add/Replace Data** and choose **Windows**.
+For a new import, put all nine files in the ZIP's `Windows/` folder
+alongside the [base files](#windows-files-for-the-120012-fts-profile).
+With the directories from the extraction example, these Windows CMD
+commands prepare those additions.
+
+```cmd
+for %F in (shdocvw.dll mshtml.dll urlmon.dll IECEExt.dll msls31.dll mlang.dll shdoclc.dll jscript.dll) do copy "device\rom\fs\Windows\%F" "device\Windows\"
+copy "device\rom\Registry\default.hv" "device\Windows\"
+```
+
+Start the profile from the library so PocketHLE can reserve the ROM address
+ranges before launching GTShell. Enable **GPRS/data** in **Gizmondo Options**
+and use **Simulated radio** if there is no host modem. Enter the MyGiz
+origin in **Server origin**. Opening **GPS & Web Services** requests
+`/terminal.jsp`.
+To leave **Web Services** and return to GTShell, hold **Shift** (the Gizmondo
+left shoulder button), tap **Stop / Back** (■), and keep Shift held until
+the menu returns. With the default bindings, use **A + Up Arrow** on desktop,
+or **L2 + North** on a controller. On Android's touch overlay, hold **L**
+and tap **■**. The page's **Back to MyGiz** link returns to the portal home.
+
+In **MyGiz → Wallpapers**, scroll to **Download** under the preview. GTShell
+1.2.0012 routes downloads by the extension in the link.
+
+| File extension | Destination |
+| --- | --- |
+| `.jpg` | `\Flash Disk\MyPictures\Wallpapers\` (`saves/flash/MyPictures/Wallpapers/` inside the profile) |
+| `.wma`, `.mp3`, `.wav`, `.mid` | `\Flash Disk\MyTones\` |
+| `.wmv`, `.mpg`, `.mp4`, `.avi` | Root of `\SD Card\` |
+| Other extensions, such as `.zip` or `.cab` | The Windows CE browser handles the link. Depending on the HTTP response, it can open the content or offer a **File Download** dialog. |
+
+When the Windows CE **Save** dialog opens, you can choose a writable
+destination, including an attached SD card. The dialog keeps the filename
+as you navigate.
+
 ### GTShell launch options
 
 Opening an imported GTShell profile shows its options before launch. PocketHLE
@@ -316,25 +382,54 @@ saves the settings with that profile.
 | Option | What to enter |
 | --- | --- |
 | **Simulated radio** | Enable to use a virtual unlocked SIM. The default operator is **PocketHLE-Telecom** and signal quality starts at **50%**. Adjust both in the same dialog. The data indicator follows **GPRS/data**. |
-| **Mark profile as registered** | Mark the console as registered in this profile’s local GTShell preferences and skip the registration wizard on startup. Launch once to choose a language and create `user.opt` if this is a new profile. This is a local change. |
-| **Server origin** | The default is the VPS used for Colors. Enter an HTTP(S) origin such as `https://my-server.example` to replace it. Clear the field to use the original addresses. |
+| **Server origin** | The default is the VPS used for Colors. Enter an HTTPS origin such as `https://my-server.example` to replace it. To use the original addresses, turn off both MyGiz options and clear the field. |
+| **Send registration to this server** | On by default. When you complete GTShell’s registration wizard, PocketHLE forwards its encoded packet to the configured HTTPS or local loopback server. |
+| **Enable SmartAdds** | On by default. Launch once to choose a language if the profile is new. SmartAdds uses **GPRS/data** and the configured server’s catalogue. |
 | **Import contacts** | On Android, use **Import contacts from this device** and allow Contacts access when prompted. On Android and desktop you can also select a UTF-8 vCard with names and phone numbers. |
 | **Import up to 100 SMS** | Select an SMS Backup & Restore XML export on Android or desktop. The import selects the 100 newest received and sent SMS and adds them to GTShell's Inbox and Sent folders. The Messaging counter shows unread SMS. Reimport the same XML to repair the read status of messages written by an older PocketHLE build. |
 
-With **Simulated radio** enabled, you can edit the IMEI, IMSI and SIM number
-in the launch dialog. They are saved with the profile and shown in GTShell
-under **Settings → Device info → Terminal ID**. The defaults are
-`000000000000018`, `001010000000001` and `+12025550101`, respectively.
-Enter 15 digits for the IMEI, 5 to 15 digits for the IMSI and up to 14 characters
-for the phone number, including an optional leading `+`.
+The **Smart Adds** menu lists clips you have saved. Leave GTShell open on its
+home screen to fetch the catalogue. If you have just received the catalogue,
+restart the profile to let GTShell fetch the clip. When the home screen stays
+visible after the download, select **Movies** and press **Play** to bring up
+**Play Smart Add**. Open the clip, then choose **Save Smart Add → Device** to
+keep it in the profile.
+The SmartAdds icon can appear before playback. Check the downloaded clip in
+`saves/flash2/smartAdds/` inside the profile. For a private MyGiz catalogue,
+use a media URL ending in `/<id>.wmv`, with no query string. GTShell copies
+the final URL segment into the local filename, including any query string.
+Windows rejects filenames containing `?`. Use `terminalId` on the catalogue
+request for per-device delivery.
+For catalogue setup and feedback, see the README in the separate MyGiz server
+project.
+
+With **Simulated radio** enabled, you can edit the IMSI and SIM number in
+the launch dialog. Enter 5 to 15 digits for the IMSI and up to 14 characters
+for the phone number, including an optional leading `+`. The defaults are
+`001010000000001` and `+12025550101`.
+
+PocketHLE generates and saves a 15-digit virtual IMEI for each GTShell
+profile. GTShell shows it under **Settings → Device info → Terminal ID**
+in simulated and host radio modes. The native registration packet stores the
+numeric IMEI in eight little-endian bytes. MyGiz displays those bytes as the
+hexadecimal **Device ID**. PocketHLE uses exactly that same string as the
+**TerminalID** in SmartAdds catalogue and feedback requests to the configured
+private server. The retail GTShell can still display `0` in its local
+TerminalID field.
+
+The virtual IMEI survives relaunches, updates and library backups. Start an
+upgraded profile from the library to apply its saved identity. Point any
+campaign that used a separately generated numeric TerminalID at the Device
+ID shown in MyGiz. A registration made with the profile's current IMEI can
+be reused.
 
 To use a real SIM, enable **Telephony (PAL1)** in **Gizmondo Options** and turn
 off **Simulated radio** in the launch dialog. Turning on PAL1 makes host radio
-the default for profiles without a saved choice. Host radio mode leaves the
-IMEI, IMSI and SIM number fields empty.
+the default for profiles without a saved choice. Host radio uses the profile's
+virtual IMEI. The IMSI and SIM number fields stay empty in this mode.
 
-GTShell retains the local registration status in `user.opt` after the launch
-option is cleared. Start the profile from the library to apply the option.
+GTShell retains the local registration status in `user.opt`. Profiles created
+with previous versions also retain any saved registration bypass setting.
 
 Imports add records to this profile's writable data. Reimporting the same
 source skips duplicates. GTShell stores contacts in its WinCE Contacts
@@ -401,14 +496,18 @@ the prompt without submitting. The confirmation reflects submission to the
 modem, and delivery to the recipient is a separate event.
 
 - Android sends using the default SMS subscription, with PocketHLE's
-  **Send SMS** permission granted and an SMS-capable SIM in service.
+  **Send SMS** permission granted and an SMS-capable SIM in service. If
+  sending fails after confirmation, `adb logcat -d -s PocketHLE-SMS` shows
+  whether Android refused the request, returned a send error code, or failed
+  to return a result within 60 seconds. The log omits the recipient and text.
 - Linux sends using the selected modem's ModemManager Messaging interface
   and system D-Bus permissions.
 - Windows requires a compatible SMS-capable WWAN device and privileged
   access to the Windows SMS API. The adapter can deny access to PocketHLE.
 
-Flight Mode, simulated radio and an unavailable modem cannot transmit
-messages. Sending does not change the physical SIM PIN or execute USSD.
+Simulated radio rejects ordinary SMS immediately. Sending a real SMS requires
+an available host modem and Flight Mode turned off. Sending does not change
+the physical SIM PIN or execute USSD.
 
 ### Bluetooth file transfer
 

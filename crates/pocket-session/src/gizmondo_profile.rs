@@ -2,9 +2,100 @@
 use anyhow::{ensure, Context, Result};
 mod registration;
 pub mod user_data;
-use pocket_core::{kernel::device_status::RadioMode, Emulator};
+use pocket_core::{
+    kernel::{device_status::RadioMode, KernelState, ProcessLaunch},
+    Emulator,
+};
 use pocket_library::{gizmondo_profile, GameEntry, LauncherConfig, Library};
 use std::path::{Path, PathBuf};
+
+pub(crate) fn rom_data_start(game: &GameEntry, root: &Path) -> Result<Option<u32>> {
+    let profile = root.join(game.relative_dir());
+    let extracted = game.extracted_dir(root);
+    let saves = game.save_dir(root);
+    let mut start = None;
+    for volume in [gizmondo_profile::FLASH2, gizmondo_profile::WINDOWS] {
+        for directory in [extracted.join(volume.archive), saves.join(volume.data)] {
+            ensure!(
+                pocket_core::cab::plain_path_below(&profile, &directory, true),
+                "Invalid Gizmondo ROM directory"
+            );
+            let entries = match std::fs::read_dir(&directory) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error).context("Reading Gizmondo ROM directory"),
+            };
+            for entry in entries {
+                let entry = entry?;
+                let path = entry.path();
+                if entry.file_type()?.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+                {
+                    if let Some(address) = pocket_core::ce_image::rom_data_start_in(&path, false) {
+                        start = Some(start.map_or(address, |old: u32| old.min(address)));
+                    }
+                }
+            }
+        }
+    }
+    Ok(start)
+}
+
+pub(crate) fn configure_web_browser(state: &mut KernelState) -> Result<()> {
+    use pocket_core::kernel::{ce_hive, registry::RegistryValue};
+    for file in ["shdocvw.dll", "mshtml.dll", "urlmon.dll"] {
+        if state
+            .vfs
+            .resolve_mounted_file(&format!(r"\Windows\{file}"))
+            .is_none()
+        {
+            return Ok(());
+        }
+    }
+    // The optional hive supplies the browser's original COM and Internet
+    // settings. Keep the saved user's settings and leave other devices alone.
+    let hive_path = r"\Windows\default.hv";
+    if state.vfs.resolve_mounted_file(hive_path).is_some() {
+        let bytes = state
+            .vfs
+            .read_file_bytes(hive_path, 64 * 1024 * 1024)
+            .map_err(|code| anyhow::anyhow!("Reading {hive_path} (WinCE error {code})"))?;
+        let hive = ce_hive::parse(&bytes).map_err(anyhow::Error::msg)?;
+        for (path, name, value) in hive.values {
+            let key = path.to_ascii_lowercase();
+            if (key.starts_with(r"hkcr\")
+                || key.starts_with(r"hkcu\software\microsoft\internet explorer")
+                || key.starts_with(r"hklm\software\microsoft\internet explorer")
+                || key.starts_with(
+                    r"hkcu\software\microsoft\windows\currentversion\internet settings",
+                )
+                || key.starts_with(
+                    r"hklm\software\microsoft\windows\currentversion\internet settings",
+                ))
+                && state.registry.value(&path, &name).is_none()
+            {
+                state.registry.set_volatile_value(&path, &name, value);
+            }
+        }
+    }
+    for (class, dll) in [
+        ("{8856F961-340A-11D0-A96B-00C04FD705A2}", "shdocvw.dll"),
+        ("{25336920-03F9-11CF-8FD0-00AA00686F13}", "mshtml.dll"),
+        ("{25336921-03F9-11CF-8FD0-00AA00686F13}", "mshtml.dll"),
+    ] {
+        let path = format!(r"HKCR\CLSID\{class}\InprocServer32");
+        if state.registry.value(&path, "").is_none()
+            && state.registry.value(&path, "default").is_none()
+        {
+            state
+                .registry
+                .set_volatile_value(&path, "default", RegistryValue::Sz(dll.into()));
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn registry_path(game: &GameEntry, library_root: &Path, is_gizmondo: bool) -> PathBuf {
     if game.is_gizmondo_shell() {
@@ -15,6 +106,33 @@ pub(crate) fn registry_path(game: &GameEntry, library_root: &Path, is_gizmondo: 
     } else {
         "registry-pocketpc.json"
     })
+}
+
+pub(crate) fn configure_registration(state: &mut KernelState, game: &GameEntry) -> Result<()> {
+    let identity = game
+        .settings
+        .gtshell_identity
+        .as_ref()
+        .context("Missing GTShell profile identity")?;
+    let imei = identity
+        .imei
+        .parse()
+        .context("Invalid virtual GTShell IMEI")?;
+    state.internet.set_gtshell_imei(imei);
+    let defaults = gizmondo_profile::Settings::default();
+    let options = game.settings.gtshell.as_ref().unwrap_or(&defaults);
+    state
+        .internet
+        .set_gtshell_registration(options.server_registration);
+    if let Err(error) = registration::apply(
+        &mut state.vfs,
+        &identity.imei,
+        options.mark_registered,
+        Some(options.smartadds_enabled()),
+    ) {
+        log::warn!("Could not apply GTShell provisioning preferences: {error:#}");
+    }
+    Ok(())
 }
 
 pub(crate) fn radio_mode(
@@ -36,7 +154,12 @@ pub(crate) fn radio_mode(
             };
             let mut identity = settings.identity;
             if identity.normalize().is_err() {
-                identity = Default::default();
+                identity = game
+                    .settings
+                    .gtshell_identity
+                    .as_ref()
+                    .map(gizmondo_profile::ProfileIdentity::default_radio)
+                    .unwrap_or_default();
             }
             return RadioMode::Simulated {
                 data_connected: config.gprs_enabled,
@@ -47,7 +170,13 @@ pub(crate) fn radio_mode(
         }
     }
     if config.telephony_enabled {
-        RadioMode::Host
+        RadioMode::Host {
+            imei: game
+                .settings
+                .gtshell_identity
+                .as_ref()
+                .map(|identity| identity.imei.as_str().into()),
+        }
     } else {
         RadioMode::Off
     }
@@ -62,6 +191,7 @@ pub fn save_options(
         pocket_core::kernel::internet::validate_http_origin(&options.server).is_ok(),
         "Enter an HTTP(S) server origin without a path."
     );
+    validate_private_server(&options)?;
     // Merge into the library entry so transient launch overrides stay local.
     let mut settings = library
         .get(id)
@@ -69,6 +199,13 @@ pub fn save_options(
         .context("Unknown GTShell profile")?
         .settings
         .clone();
+    options.mark_registered = settings
+        .gtshell
+        .as_ref()
+        .is_some_and(|saved| saved.mark_registered);
+    if let Some(identity) = &settings.gtshell_identity {
+        options.identity.imei.clone_from(&identity.imei);
+    }
     if let Err(error) = options.identity.normalize() {
         ensure!(!options.simulated_radio, "{error}");
         options.identity = settings
@@ -80,6 +217,17 @@ pub fn save_options(
     settings.gtshell = Some(options.clone());
     library.update_settings(id, settings)?;
     Ok(options)
+}
+
+fn validate_private_server(options: &gizmondo_profile::Settings) -> Result<()> {
+    if options.server_registration || options.smartadds_enabled() {
+        ensure!(
+            pocket_core::kernel::internet::validate_private_registration_origin(&options.server)
+                .is_ok(),
+            "Private registration and SmartAdds require HTTPS or a loopback HTTP server."
+        );
+    }
+    Ok(())
 }
 
 /// Provide the DAL selected by the stock Gizmondo registry. A saved
@@ -96,7 +244,7 @@ pub(crate) fn configure_telephony(
     let startup_flight_mode = match mode {
         RadioMode::Off => Some(1),
         RadioMode::Simulated { .. } => Some(0),
-        RadioMode::Host => {
+        RadioMode::Host { .. } => {
             let host = mode.status();
             // Preserve a known missing SIM or a PIN/PUK request, even
             // when the frontend cannot obtain network telemetry.
@@ -114,8 +262,25 @@ pub(crate) fn configure_telephony(
     }
 }
 
-/// Foreground card launches may resolve to the original card or its private overlay.
-pub fn card_contains(
+/// Resolve the executable selected by the guest VFS. Foreground handoffs must
+/// stay on the selected card, including a GTShell profile's writable layer.
+pub fn child_executable_reference(
+    game: &GameEntry,
+    library_root: &Path,
+    card_root: &Path,
+    request: &ProcessLaunch,
+) -> Result<PathBuf, String> {
+    let child = request
+        .executable
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve executable: {error}"))?;
+    if !request.concurrent && !card_contains(game, library_root, card_root, &child) {
+        return Err("executable is outside the mounted SD Card".into());
+    }
+    Ok(game.child_executable_reference(library_root, &child))
+}
+
+fn card_contains(
     game: &GameEntry,
     library_root: &Path,
     card_root: &Path,
@@ -210,10 +375,8 @@ pub fn configure(
         "GTShell requires the original dalgzmdo.dll. Add it to the Windows volume or reimport a ZIP with Windows/dalgzmdo.dll."
     );
     let options = game.settings.gtshell.as_ref();
-    if options.is_some_and(|options| options.mark_registered) {
-        if let Err(error) = registration::mark_registered(&mut process.state.vfs) {
-            log::warn!("Could not mark the GTShell profile registered: {error:#}");
-        }
+    if let Some(options) = options {
+        validate_private_server(options)?;
     }
     let server = options.map(|options| options.server.as_str());
     let defaults = gizmondo_profile::Settings::default();

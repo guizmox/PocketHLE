@@ -498,7 +498,10 @@ impl Runner {
                 );
             }
         };
-        if let Err(e) = emu.load_pe_with_executable_heap(
+        if let Err(e) = pocket_session::ce::load_executable(
+            &mut emu,
+            game,
+            library_root,
             &exe,
             is_gizmondo || game.settings.effective_executable_heap(&launcher_config),
         ) {
@@ -635,7 +638,7 @@ impl Runner {
         log::info!("Gizmondo GPS configuration: gizmondo={} host_enabled={} fixed_enabled={} latitude={} longitude={}",is_gizmondo,launcher_config.gps_enabled,launcher_config.gps_fixed_enabled,launcher_config.gps_fixed_latitude,launcher_config.gps_fixed_longitude);
         use pocket_session::devices::{Devices, SetupError};
         let devices = Devices::new(game, library_root, &launcher_config, is_gizmondo);
-        let _cellular = (devices.radio == pocket_core::kernel::device_status::RadioMode::Host)
+        let _cellular = devices.radio.is_host()
             .then(|| crate::cellular::install(self.sms_prompts.clone()));
         if let Some(process) = emu.process_mut() {
             hook.colors_random_gps = devices.random_gps_config();
@@ -1250,28 +1253,12 @@ impl LaunchContext {
         &self,
         request: &pocket_core::kernel::ProcessLaunch,
     ) -> Result<PathBuf, String> {
-        let child = request
-            .executable
-            .canonicalize()
-            .map_err(|error| format!("cannot resolve executable: {error}"))?;
-        // CreateProcess already resolved its path through the guest VFS.
-        // SDCreateProcess still restricts foreground launches to this card.
-        if !request.concurrent
-            && !pocket_session::gizmondo_profile::card_contains(
-                &self.game,
-                &self.library_root,
-                &self.card_root,
-                &child,
-            )
-        {
-            return Err("executable is outside the mounted SD Card".into());
-        }
-        // GTShell lives in Flash Disk2 while its selected SD Card can be
-        // outside the library. Keep internal children relative for their
-        // install/save mounts, and external card executables absolute.
-        Ok(self
-            .game
-            .child_executable_reference(&self.library_root, &child))
+        pocket_session::gizmondo_profile::child_executable_reference(
+            &self.game,
+            &self.library_root,
+            &self.card_root,
+            request,
+        )
     }
 }
 
@@ -1353,6 +1340,12 @@ impl RunHook {
         let Some(request) = state.take_process_launch() else {
             return;
         };
+        #[cfg(feature = "unicorn")]
+        if !request.concurrent {
+            state.pending_process_launch = Some(request);
+            self.snapshots.synchronous_launch = true;
+            return;
+        }
         let context = self.launch_context.clone();
         let executable_reference = context
             .as_ref()
@@ -1365,12 +1358,6 @@ impl RunHook {
                 request.executable.display(),
                 context.as_ref().map(|context| &context.card_root),
             );
-        }
-        #[cfg(feature = "unicorn")]
-        if !request.concurrent {
-            state.pending_process_launch = Some(request);
-            self.snapshots.synchronous_launch = true;
-            return;
         }
         if request.concurrent {
             let result = if let (Some(context), Ok(executable_reference)) =

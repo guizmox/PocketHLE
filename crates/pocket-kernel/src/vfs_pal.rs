@@ -59,6 +59,16 @@ pub(super) struct PalState {
     stream: LegacyPalState,
     #[serde(alias = "at_reply")]
     payload: Option<Vec<u8>>,
+    // Serialized separately by the VFS device record to preserve the layout
+    // of PAL state in older snapshots.
+    #[serde(skip)]
+    pub(super) sms_submission: Option<SmsSubmission>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum SmsSubmission {
+    Unread,
+    ReferenceReady,
 }
 
 impl From<LegacyPalState> for PalState {
@@ -66,6 +76,7 @@ impl From<LegacyPalState> for PalState {
         Self {
             stream,
             payload: None,
+            sms_submission: None,
         }
     }
 }
@@ -203,6 +214,13 @@ impl PalOpen {
 
     pub fn take_result(&self, query: PalQuery) -> Option<u32> {
         let mut state = self.state.lock().unwrap();
+        if query == PalQuery::SmsSubmitted
+            && state.sms_submission == Some(SmsSubmission::ReferenceReady)
+        {
+            state.sms_submission = None;
+            // Host SMS transports do not expose the GSM submission reference.
+            return Some(0);
+        }
         if !query.has_payload()
             && state
                 .stream
@@ -258,10 +276,14 @@ impl PalOpen {
                 [REQUEST_COMPLETE, cookie]
             });
         }
+        if state.sms_submission == Some(SmsSubmission::Unread) {
+            state.sms_submission = Some(SmsSubmission::ReferenceReady);
+            return Some([SMS_SUBMITTED_NOTICE, 0]);
+        }
         state.stream.sim_notice.take().map(|code| [code, 0])
     }
 
-    pub fn clear_events(&self) {
+    pub fn clear_events(&self) -> bool {
         let mut state = self.state.lock().unwrap();
         state.stream.sim_notice = None;
         // The native client clears events after receiving completion, then reads the result.
@@ -274,6 +296,22 @@ impl PalOpen {
             state.stream.completion = None;
             state.payload = None;
         }
+        // A synchronous radio query can clear the event while the independent
+        // SMS indication is queued for the PMS worker.
+        state.sms_submission == Some(SmsSubmission::Unread)
+    }
+
+    fn notify_sms_submission(&self) -> Option<String> {
+        let mut state = self.state.lock().unwrap();
+        let event = state
+            .stream
+            .subscription
+            .as_ref()
+            .filter(|notification| notification.mask & COMPLETIONS_ONLY == 0)?
+            .event
+            .clone();
+        state.sms_submission = Some(SmsSubmission::Unread);
+        Some(event)
     }
 
     fn observe_sim(&self, code: u32) -> Option<String> {
@@ -304,12 +342,9 @@ impl Vfs {
     }
 
     pub fn pal_sms_submitted_events(&self) -> impl Iterator<Item = String> + '_ {
-        self.pal_handles.values().filter_map(|open| {
-            // The host transport does not expose a GSM SMS reference.
-            open.complete(PalQuery::SmsSubmitted, 0)
-                .ok()
-                .map(|(_, event)| event)
-        })
+        self.pal_handles
+            .values()
+            .filter_map(|open| open.notify_sms_submission())
     }
 
     pub fn pal_sim_notifications(&self, code: u32) -> impl Iterator<Item = String> + '_ {

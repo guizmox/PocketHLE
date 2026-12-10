@@ -11,8 +11,10 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
+import android.util.Log
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -25,6 +27,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Consent and modem submission are owned by the host, outside the guest UI. */
 object SmsHost {
+    private const val TAG = "PocketHLE-SMS"
+    private const val MODEM_TIMEOUT_MS = 60_000L
     private const val PENDING = 0
     private const val SUBMITTED = 1
     private const val CANCELLED = 2
@@ -40,6 +44,7 @@ object SmsHost {
         @Volatile var outcome = PENDING
         var dialog: AlertDialog? = null
         var unregisterReceiver: (() -> Unit)? = null
+        var modemTimeout: Runnable? = null
         val callbacks = mutableListOf<PendingIntent>()
     }
 
@@ -62,7 +67,10 @@ object SmsHost {
     fun start(number: String, text: String): Long {
         val activity = foreground.get() ?: return 0
         val subscription = SubscriptionManager.getDefaultSmsSubscriptionId()
-        if (subscription < 0 || subscription == Int.MAX_VALUE || !DeviceStatusHost.smsReady(subscription)) return 0
+        if (subscription < 0 || subscription == Int.MAX_VALUE || !DeviceStatusHost.smsReady(subscription)) {
+            Log.w(TAG, "SMS unavailable: default subscription is missing or out of service")
+            return 0
+        }
         val request = Request(nextId.getAndIncrement(), WeakReference(activity), number, text, subscription)
         if (!current.compareAndSet(null, request)) return 0
         main.post { show(request) }
@@ -119,19 +127,30 @@ object SmsHost {
 
     fun permissionResult(id: Long, allowed: Boolean) {
         val request = current.get()?.takeIf { it.id == id } ?: return
-        if (allowed) send(request) else finish(request, FAILED)
+        if (allowed) {
+            send(request)
+        } else {
+            Log.w(TAG, "SMS permission was denied")
+            finish(request, FAILED)
+        }
     }
 
     @Suppress("DEPRECATION")
     private fun send(request: Request) {
         val activity = request.activity.get()
-        if (current.get() !== request || activity == null || activity.isFinishing || activity.isDestroyed ||
-            SubscriptionManager.getDefaultSmsSubscriptionId() != request.subscription
+        if (current.get() !== request || request.outcome != PENDING ||
+            activity == null || activity.isFinishing || activity.isDestroyed
         ) {
             finish(request, CANCELLED)
             return
         }
+        if (SubscriptionManager.getDefaultSmsSubscriptionId() != request.subscription) {
+            Log.w(TAG, "The default SMS subscription changed before submission")
+            finish(request, CANCELLED)
+            return
+        }
         if (!DeviceStatusHost.smsReady(request.subscription)) {
+            Log.w(TAG, "The default SMS subscription went out of service before submission")
             finish(request, FAILED)
             return
         }
@@ -140,23 +159,34 @@ object SmsHost {
             val manager = SmsManager.getSmsManagerForSubscriptionId(request.subscription)
             val parts = manager.divideMessage(request.text)
             val action = "${context.packageName}.SMS_SENT.${UUID.randomUUID()}"
-            val received = mutableSetOf<Uri>()
+            val partUris = parts.indices.map { index ->
+                Uri.parse("pockethle-sms:${request.id}/$index")
+            }
+            val remaining = partUris.toMutableSet()
             var allSent = true
+            val startedAt = SystemClock.elapsedRealtime()
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
                     val part = intent.data ?: return
-                    if (current.get() !== request || intent.action != action || !received.add(part)) return
-                    allSent = allSent && resultCode == Activity.RESULT_OK
-                    if (received.size == parts.size) finish(request, if (allSent) SUBMITTED else FAILED)
+                    if (current.get() !== request || intent.action != action || !remaining.remove(part)) return
+                    if (resultCode != Activity.RESULT_OK) {
+                        allSent = false
+                        val elapsed = SystemClock.elapsedRealtime() - startedAt
+                        Log.w(TAG, "Android SMS send result $resultCode after $elapsed ms")
+                    }
+                    if (remaining.isEmpty()) {
+                        if (allSent) Log.d(TAG, "Android confirmed SMS submission to the network")
+                        finish(request, if (allSent) SUBMITTED else FAILED)
+                    }
                 }
             }
             ContextCompat.registerReceiver(context, receiver, IntentFilter(action).apply {
                 addDataScheme("pockethle-sms")
             }, ContextCompat.RECEIVER_NOT_EXPORTED)
             request.unregisterReceiver = { context.unregisterReceiver(receiver) }
-            parts.indices.forEach { index ->
+            partUris.forEach { part ->
                 val intent = Intent(action).setPackage(context.packageName).apply {
-                    data = Uri.parse("pockethle-sms:${request.id}/$index")
+                    data = part
                 }
                 request.callbacks += PendingIntent.getBroadcast(
                     context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
@@ -166,22 +196,32 @@ object SmsHost {
                 release(request)
                 return
             }
+            val timeout = Runnable {
+                Log.w(TAG, "SMS send callback timed out with ${remaining.size} of ${parts.size} parts pending")
+                finish(request, FAILED)
+            }
+            request.modemTimeout = timeout
+            main.postDelayed(timeout, MODEM_TIMEOUT_MS)
             if (parts.size == 1) {
                 manager.sendTextMessage(request.number, null, parts[0], request.callbacks[0], null)
             } else {
                 manager.sendMultipartTextMessage(request.number, null, parts, ArrayList(request.callbacks), null)
             }
-        } catch (_: RuntimeException) {
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Android rejected SMS submission (${error.javaClass.simpleName})")
             finish(request, FAILED)
         }
     }
 
     private fun finish(request: Request, outcome: Int) {
+        if (request.outcome != PENDING) return
         request.outcome = outcome
         release(request)
     }
 
     private fun release(request: Request) {
+        request.modemTimeout?.let { main.removeCallbacks(it) }
+        request.modemTimeout = null
         request.dialog?.dismiss()
         request.dialog = null
         request.unregisterReceiver?.let { unregister ->

@@ -3,10 +3,14 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
+    num::NonZeroU64,
     sync::{Arc, Condvar, Mutex, OnceLock, RwLock},
 };
 pub type Result<T> = std::result::Result<T, u32>;
 mod cache;
+mod files;
+mod smartadds;
+pub(crate) use files::ResponseFiles;
 pub const BUFFER_LIMIT: usize = 65536;
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct SessionSpec {
@@ -157,14 +161,22 @@ impl Handle {
     }
 }
 /// Guest callback addresses and contexts are values, never host closures. A
-/// completed send is delivered once on its initiating thread's safe boundary.
+/// completion is delivered once on its initiating thread's safe boundary.
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Notification {
     pub asynchronous: bool,
     pub callback: u32,
     pub context: u32,
     pub thread: usize,
-    pub pending_send: bool,
+    pub pending: PendingNotification,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PendingNotification {
+    #[default]
+    None,
+    Send,
+    ReadReady,
 }
 pub struct State {
     pub handles: HashMap<u32, Handle>,
@@ -172,10 +184,16 @@ pub struct State {
     next: u32,
     backend: Option<Arc<dyn Backend>>,
     cache: cache::Cache,
+    files: ResponseFiles,
     colors_endpoint: Option<HttpOrigin>,
     gtshell_endpoint: Option<HttpOrigin>,
+    gtshell_registration: Option<bool>,
+    gtshell_imei: Option<NonZeroU64>,
     gprs_enabled: Option<bool>,
     pub gprs_connected: bool,
+    pub gprs_ras_entry: Option<String>,
+    /// Phone-book entry backed by the already attached host data bearer.
+    pub attached_ras_profile: Option<String>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -190,10 +208,15 @@ impl State {
             next: 0xb7300000,
             backend,
             cache: cache::Cache::default(),
+            files: ResponseFiles::default(),
             colors_endpoint: None,
             gtshell_endpoint: None,
+            gtshell_registration: None,
+            gtshell_imei: None,
             gprs_enabled: None,
             gprs_connected: false,
+            gprs_ras_entry: None,
+            attached_ras_profile: None,
         }
     }
     pub fn with_backend(backend: Arc<dyn Backend>) -> Self {
@@ -271,9 +294,61 @@ impl State {
     pub fn set_gprs_enabled(&mut self, enabled: bool) {
         self.gprs_enabled = Some(enabled);
     }
+
+    pub fn supports_ras_entry(&self, name: &str) -> bool {
+        self.gprs_shell_network_available() == Some(true)
+            && self
+                .attached_ras_profile
+                .as_deref()
+                .is_some_and(|profile| profile.eq_ignore_ascii_case(name))
+    }
     pub fn set_gtshell_endpoint(&mut self, value: &str) -> Result<()> {
         self.gtshell_endpoint = HttpOrigin::optional(value)?;
         Ok(())
+    }
+
+    pub fn set_gtshell_registration(&mut self, enabled: bool) {
+        self.gtshell_registration = Some(enabled);
+    }
+
+    pub fn set_gtshell_imei(&mut self, imei: NonZeroU64) {
+        self.gtshell_imei = Some(imei);
+    }
+
+    pub fn is_gtshell_profile(&self) -> bool {
+        self.gtshell_registration.is_some()
+    }
+
+    pub fn submit_gtshell_registration(&self, body: Vec<u8>) -> Result<Box<dyn Transfer>> {
+        let origin = self
+            .gtshell_endpoint
+            .as_ref()
+            .filter(|origin| {
+                self.gtshell_registration == Some(true) && origin.accepts_private_registration()
+            })
+            .ok_or(50u32)?;
+        let session = SessionSpec {
+            agent: "PocketHLE".into(),
+            access: 1,
+            proxy: String::new(),
+            bypass: String::new(),
+        };
+        let client = self.backend.as_ref().ok_or(12004u32)?.open(&session)?;
+        client.start(
+            RequestSpec {
+                server: origin.server.clone(),
+                port: origin.port,
+                secure: origin.secure,
+                method: "POST".into(),
+                path: "/pockethle/mygiz/register".into(),
+                version: "HTTP/1.1".into(),
+                user: String::new(),
+                password: String::new(),
+                headers: vec![("Content-Type".into(), "application/octet-stream".into())],
+                flags: 0x0020_0000, // INTERNET_FLAG_NO_AUTO_REDIRECT
+            },
+            body,
+        )
     }
 
     /// Start a transfer with the current launch policy. Snapshots retain the
@@ -281,12 +356,19 @@ impl State {
     pub fn start_request(
         &mut self,
         id: u32,
-        spec: RequestSpec,
-        body: Vec<u8>,
+        mut spec: RequestSpec,
+        mut body: Vec<u8>,
         caller: (usize, u32, u32),
     ) -> Result<()> {
         if self.gprs_enabled == Some(false) {
             return Err(12029); // ERROR_INTERNET_CANNOT_CONNECT
+        }
+        if let Some(imei) = self.gtshell_imei.filter(|_| {
+            self.gtshell_endpoint
+                .as_ref()
+                .is_some_and(HttpOrigin::accepts_private_registration)
+        }) {
+            smartadds::identify(&mut spec, &mut body, imei);
         }
         let spec = self.route_request(spec);
         let request = self.request(id)?;
@@ -327,17 +409,26 @@ impl State {
     pub fn pending_notification(&self, thread: usize) -> bool {
         self.notifications
             .values()
-            .any(|n| n.thread == thread && n.pending_send)
+            .any(|n| n.thread == thread && n.pending != PendingNotification::None)
     }
     pub fn close_all(&mut self) {
         self.handles.clear();
         self.notifications.clear();
         self.cache.clear();
+        self.gprs_ras_entry = None;
+        self.gprs_connected = false;
     }
 }
 
 pub fn validate_http_origin(value: &str) -> Result<()> {
     HttpOrigin::optional(value).map(|_| ())
+}
+
+pub fn validate_private_registration_origin(value: &str) -> Result<()> {
+    HttpOrigin::optional(value)?
+        .filter(HttpOrigin::accepts_private_registration)
+        .map(|_| ())
+        .ok_or(87)
 }
 
 /// Split an absolute HTTP(S) URL into a connection origin and request target.
@@ -367,6 +458,10 @@ struct HttpOrigin {
     secure: bool,
 }
 impl HttpOrigin {
+    fn accepts_private_registration(&self) -> bool {
+        self.secure || matches!(self.server.as_str(), "127.0.0.1" | "::1")
+    }
+
     fn optional(value: &str) -> Result<Option<Self>> {
         if value.trim().is_empty() {
             Ok(None)
@@ -810,4 +905,4 @@ mod tests {
 
 #[path = "internet_snapshot.rs"]
 mod snapshot;
-pub(crate) use snapshot::{read_snapshot_record, InternetSnapshot};
+pub(crate) use snapshot::{read_notifications_record, read_snapshot_record, InternetSnapshot};

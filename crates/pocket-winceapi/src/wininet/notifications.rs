@@ -22,7 +22,7 @@ pub(super) fn inherit(ctx: &mut CallCtx<'_>, parent: u32, child: u32, context: u
         .unwrap_or_default();
     value.context = context;
     value.thread = ctx.kernel.current_thread;
-    value.pending_send = false;
+    value.pending = PendingNotification::None;
     ctx.kernel.internet.notifications.insert(child, value);
 }
 fn set(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -50,36 +50,41 @@ pub(crate) fn service(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, 
         .internet
         .notifications
         .iter()
-        .filter(|(_, n)| n.pending_send && n.thread == ctx.kernel.current_thread)
+        .filter(|(_, n)| {
+            n.pending != PendingNotification::None && n.thread == ctx.kernel.current_thread
+        })
         .map(|(&id, _)| id)
         .collect();
     for id in ids {
-        let ready = match ctx.kernel.internet.request(id) {
-            Ok(r) => match r
-                .transfer
-                .as_mut()
-                .ok_or_else(|| {
-                    KernelError::Dispatch("Pending Internet callback has no transfer".into())
-                })?
-                .head()
-            {
-                Ok(Some(_)) => Some(Ok(())),
-                Err(e) => Some(Err(e)),
-                Ok(None) => None,
-            },
+        let value = ctx.kernel.internet.notifications[&id];
+        let transfer = match ctx.kernel.internet.request(id) {
+            Ok(request) => request.transfer.as_mut().ok_or_else(|| {
+                KernelError::Dispatch("Pending Internet callback has no transfer".into())
+            })?,
             Err(_) => continue,
+        };
+        let ready = match value.pending {
+            PendingNotification::None => continue,
+            PendingNotification::Send => transfer.head().map(|head| head.is_some()),
+            PendingNotification::ReadReady => {
+                transfer.available().map(|(bytes, end)| bytes != 0 || end)
+            }
+        };
+        let ready = match ready {
+            Ok(true) => Some(Ok(())),
+            Ok(false) => None,
+            Err(error) => Some(Err(error)),
         };
         let Some(result) = ready else {
             continue;
         };
-        let value = ctx.kernel.internet.notifications[&id];
         if value.callback == 0 || value.context == 0 {
             ctx.kernel
                 .internet
                 .notifications
                 .get_mut(&id)
                 .unwrap()
-                .pending_send = false;
+                .pending = PendingNotification::None;
             continue;
         }
         let owner = crate::guest_callbacks::owner(ctx, WINCE.continue_name)?;
@@ -103,7 +108,7 @@ pub(crate) fn service(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, 
             .notifications
             .get_mut(&id)
             .unwrap()
-            .pending_send = false;
+            .pending = PendingNotification::None;
         return f
             .call_args(ctx, 1, value.callback, &[id, value.context, 100, info, 8])
             .map(Some);

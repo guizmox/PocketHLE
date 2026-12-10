@@ -6732,7 +6732,11 @@ impl PocketLauncher {
             }
             Outcome::Selected(purpose @ (Purpose::GtshellContacts | Purpose::GtshellSms), path) => {
                 if let Some((game, _)) = &self.gtshell_startup {
-                    let kind = if purpose == Purpose::GtshellContacts { "contacts" } else { "sms" };
+                    let kind = if purpose == Purpose::GtshellContacts {
+                        "contacts"
+                    } else {
+                        "sms"
+                    };
                     self.gtshell_data_importing = true;
                     self.gtshell_data_notice = Some("Importing…".into());
                     let root = self.library.root().to_path_buf();
@@ -6741,7 +6745,8 @@ impl PocketLauncher {
                     std::thread::spawn(move || {
                         let result = pocket_session::gizmondo_profile::user_data::import_file(
                             &game, &root, kind, &path,
-                        ).map_err(|error| format!("{error:#}"));
+                        )
+                        .map_err(|error| format!("{error:#}"));
                         let _ = tx.send(UiEvent::GtshellDataImported(result));
                     });
                 }
@@ -6945,25 +6950,34 @@ impl PocketLauncher {
                             );
                             crate::controller_ui::track_focus(ui, &signal);
                             for (label, value, hint) in [
-                                ("IMEI", &mut options.identity.imei, "15 digits"),
                                 ("IMSI", &mut options.identity.imsi, "5 to 15 digits"),
-                                ("SIM number", &mut options.identity.number, "Up to 14 characters"),
+                                (
+                                    "SIM number",
+                                    &mut options.identity.number,
+                                    "Up to 14 characters",
+                                ),
                             ] {
                                 ui.label(label);
                                 crate::controller_ui::text_edit(ui, value, hint);
                             }
                         }
-                        crate::controller_ui::checkbox(
-                            ui,
-                            &mut options.mark_registered,
-                            "Mark profile as registered",
-                        );
                         ui.label("Server origin");
                         crate::controller_ui::text_edit(
                             ui,
                             &mut options.server,
                             "https://server.example",
                         );
+                        crate::controller_ui::checkbox(
+                            ui,
+                            &mut options.server_registration,
+                            "Send registration to this server",
+                        );
+                        let mut smartadds = options.smartadds_enabled();
+                        if crate::controller_ui::checkbox(ui, &mut smartadds, "Enable SmartAdds")
+                            .changed()
+                        {
+                            options.smartadds = Some(smartadds);
+                        }
                         ui.separator();
                         if crate::controller_ui::button(ui, "Import contacts from file…").clicked()
                         {

@@ -178,6 +178,12 @@ impl UnicornCpu {
         let mut uc = Unicorn::new(uc_arch, mode)
             .map_err(|e| CpuError::Backend(format!("Unicorn::new failed: {e:?}")))?;
         if arch == Arch::Arm {
+            // This flat WinCE address space maps and protects 4 KiB pages.
+            // ARM926's 1 KiB default also limits QEMU's IOTLB to 1024
+            // physical sections, which demand-paged browser DLLs can exceed.
+            // Set the granularity before any operation initializes Unicorn.
+            uc.ctl_set_page_size(4096)
+                .map_err(|e| CpuError::Backend(format!("ARM page size: {e:?}")))?;
             let _ = uc.reg_write(RegisterARM::FPEXC, 0x4000_0000);
             let _ = uc.reg_write(RegisterARM::C1_C0_2, 0x00F0_0000);
         }
@@ -1564,6 +1570,22 @@ mod tests {
                 if mapped { 0x1234_5678 } else { 0xdead_beef }
             );
         }
+    }
+
+    #[test]
+    fn arm_win_ce_page_size_supports_fragmented_image_memory() {
+        let mut cpu = UnicornCpu::new().unwrap();
+        assert_eq!(cpu.uc.ctl_get_page_size().unwrap(), 4096);
+        let first = 0x1000_0000;
+        // Keep holes between mappings so every page consumes an IOTLB section.
+        for index in 0..1100 {
+            cpu.map_region(first + index * 8192, 4096, Prot::READ | Prot::WRITE)
+                .unwrap();
+        }
+        let last = first + 1099 * 8192;
+        cpu.write_mem(last, &0x1234_5678u32.to_le_bytes()).unwrap();
+        assert_eq!(cpu.read_u32_le(last).unwrap(), 0x1234_5678);
+        assert!(cpu.read_u32_le(last - 4096).is_err());
     }
 
     #[test]

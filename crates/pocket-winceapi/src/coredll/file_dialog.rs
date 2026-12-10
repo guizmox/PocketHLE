@@ -138,7 +138,12 @@ fn begin(ctx: &mut CallCtx<'_>, save: bool) -> Result<Option<FileDialog>, Kernel
         set_thread_error(ctx, 87);
         return Ok(None);
     }
-    let filename = string(ctx, word(28), word(32))?;
+    let mut filename = string(ctx, word(28), word(32))?;
+    if save {
+        if let Some(suggested) = ctx.kernel.internet.suggested_download_name(&filename) {
+            filename = suggested.to_owned();
+        }
+    }
     let initial = string(ctx, word(44), 1024)?;
     let title = string(ctx, word(48), 256)?;
     let extension = string(ctx, word(60), 64)?
@@ -680,12 +685,14 @@ fn run(ctx: &mut CallCtx<'_>, save: bool) -> Result<DispatchOutcome, KernelError
             }
             Some(ControlAction::Clicked { id: 3, .. }) => {
                 state.directory = parent(state.directory.trim_end_matches('\\'));
-                ctx.kernel
-                    .controls
-                    .get_mut(state.edit)
-                    .unwrap()
-                    .text
-                    .clear();
+                if !state.save {
+                    ctx.kernel
+                        .controls
+                        .get_mut(state.edit)
+                        .unwrap()
+                        .text
+                        .clear();
+                }
                 refresh(ctx, &mut state);
             }
             Some(ControlAction::Notify { hwnd, index, .. })
@@ -703,12 +710,14 @@ fn run(ctx: &mut CallCtx<'_>, save: bool) -> Result<DispatchOutcome, KernelError
                     let activate = matches!(code as i32, -3 | -4);
                     if dir && (state.image_list == 0 || activate) {
                         state.directory = join(&state.directory, &name);
-                        ctx.kernel
-                            .controls
-                            .get_mut(state.edit)
-                            .unwrap()
-                            .text
-                            .clear();
+                        if !state.save {
+                            ctx.kernel
+                                .controls
+                                .get_mut(state.edit)
+                                .unwrap()
+                                .text
+                                .clear();
+                        }
                         refresh(ctx, &mut state);
                     } else {
                         ctx.kernel.controls.get_mut(state.edit).unwrap().text = name;

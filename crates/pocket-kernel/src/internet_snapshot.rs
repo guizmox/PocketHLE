@@ -43,6 +43,47 @@ pub(crate) fn read_snapshot_record(
     }
     Ok(saved)
 }
+pub(crate) fn read_notifications_record(
+    header: pocket_snapshot::fields::Header,
+    input: &mut dyn std::io::Read,
+) -> std::io::Result<HashMap<u32, Notification>> {
+    use pocket_snapshot::fields;
+    match header.version {
+        1 => {
+            #[derive(Deserialize)]
+            struct Legacy {
+                asynchronous: bool,
+                callback: u32,
+                context: u32,
+                thread: usize,
+                pending_send: bool,
+            }
+            let saved: HashMap<u32, Legacy> = fields::read_value(header, input)?;
+            Ok(saved
+                .into_iter()
+                .map(|(id, n)| {
+                    (
+                        id,
+                        Notification {
+                            asynchronous: n.asynchronous,
+                            callback: n.callback,
+                            context: n.context,
+                            thread: n.thread,
+                            pending: if n.pending_send {
+                                PendingNotification::Send
+                            } else {
+                                PendingNotification::None
+                            },
+                        },
+                    )
+                })
+                .collect())
+        }
+        2 => fields::read_value(header, input),
+        version => Err(fields::version(0x0317, "internet_notifications", version)),
+    }
+}
+
 impl State {
     pub(crate) fn capture_checkpoint(&self) -> std::result::Result<InternetSnapshot, String> {
         let mut handles = HashMap::new();
@@ -91,8 +132,8 @@ impl InternetSnapshot {
         if notifications.len() > self.handles.len()
             || notifications.iter().any(|(id, n)| {
                 !self.handles.contains_key(id)
-                    || n.pending_send
-                        && (!n.asynchronous
+                    || n.pending != PendingNotification::None
+                        && ((n.pending == PendingNotification::Send && !n.asynchronous)
                             || !matches!(
                                 self.handles.get(id),
                                 Some(SavedHandle::Request {
@@ -395,6 +436,25 @@ mod tests {
         let request = state.request(request).unwrap();
         assert!(request.transfer.is_none());
         assert_eq!(request.sending, None);
+    }
+
+    #[test]
+    fn wininet_notification_records_restore_legacy_sends_and_pending_reads() {
+        use pocket_snapshot::fields;
+        let legacy = HashMap::from([(8u32, (true, 0x1000u32, 4u32, 1usize, true))]);
+        let mut wire = Vec::new();
+        let header = fields::field(0x0317, 1, &legacy).unwrap();
+        fields::write_value(&mut wire, header, &legacy).unwrap();
+        let mut restored = read_notifications_record(header, &mut &wire[12..]).unwrap();
+        assert!(restored[&8].pending == PendingNotification::Send);
+        assert_eq!(restored[&8].context, 4);
+        restored.get_mut(&8).unwrap().pending = PendingNotification::ReadReady;
+        let header = fields::field(0x0317, 2, &restored).unwrap();
+        wire.clear();
+        fields::write_value(&mut wire, header, &restored).unwrap();
+        let saved_read = read_notifications_record(header, &mut &wire[12..]).unwrap();
+        assert!(saved_read[&8].pending == PendingNotification::ReadReady);
+        assert_eq!(saved_read[&8].thread, 1);
     }
 
     #[test]
