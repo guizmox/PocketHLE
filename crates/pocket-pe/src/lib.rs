@@ -711,19 +711,53 @@ pub fn prepare_runtime_module(
     Ok(())
 }
 
-/// ROM application DLLs have no relocation table. Their instructions may only
-/// run at the preferred address; the runtime loader must reserve it first.
-pub fn runtime_module_has_relocations(bytes: &[u8]) -> Result<bool, LoadError> {
+/// Fixed ROM DLLs run at their preferred address. Some extractions retain a
+/// relocation directory pointing just beyond the image that the ROM mapped.
+pub fn runtime_module_has_relocations(
+    image: &LoadedImage,
+    bytes: &[u8],
+) -> Result<bool, LoadError> {
     let parser_input = pe_parser_input(bytes);
     let pe = parse_wince_pe(&parser_input)?;
     let oh = pe
         .header
         .optional_header
         .ok_or_else(|| LoadError::NotPe("missing optional header".into()))?;
-    Ok(oh
+    let Some(directory) = oh
         .data_directories
         .get_base_relocation_table()
-        .is_some_and(|directory| directory.virtual_address != 0 && directory.size != 0))
+        .filter(|directory| directory.virtual_address != 0 && directory.size != 0)
+    else {
+        return Ok(false);
+    };
+    let dll = goblin::pe::characteristic::is_dll(pe.header.coff_header.characteristics);
+    Ok(!dll || !is_split_rom_relocation_tail(image, directory.virtual_address, directory.size))
+}
+
+fn is_split_rom_relocation_tail(image: &LoadedImage, rva: u32, size: u32) -> bool {
+    // A wrapped writable section independently identifies a split ROM
+    // layout. Reject ordinary or partially mapped relocation directories.
+    let Some(end) = rva.checked_add(size) else {
+        return false;
+    };
+    rva == image.size_of_image
+        && !image.sections.iter().any(|section| {
+            section.virtual_address < end
+                && section
+                    .virtual_address
+                    .saturating_add(section.virtual_size.max(section.data.len() as u32))
+                    > rva
+        })
+        && image.sections.iter().any(|section| {
+            section.virtual_size != 0
+                && section.is_writable()
+                && !section.is_executable()
+                && image
+                    .image_base
+                    .checked_add(section.virtual_address)
+                    .is_none()
+        })
+        && image.section_mappings_at(image.image_base, true).is_ok()
 }
 
 /// Read forwarder metadata without mapping or executing the supplied DLL.

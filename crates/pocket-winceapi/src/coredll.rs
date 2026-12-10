@@ -6170,7 +6170,7 @@ fn map_resource_module_inner(
     let executable = graph.mode != ModuleLoadMode::DataFile
         && (image.entry_point != 0 || !image.exports.is_empty() || !image.imports.is_empty());
     let fixed = executable
-        && !pocket_pe::runtime_module_has_relocations(&bytes)
+        && !pocket_pe::runtime_module_has_relocations(&image, &bytes)
             .map_err(|e| KernelError::Loader(e.to_string()))?;
     let base = if fixed { image.image_base } else { slot };
     if base < 0x10000 || base & 0xfff != 0 || base.checked_add(MODULE_REGION_STRIDE).is_none() {

@@ -136,10 +136,10 @@ fn prepare_device_directory(image: Option<&Path>, data: &Path) -> Result<PathBuf
 /// without reserving or charging guest RAM for unused DLLs.
 fn rom_data_start_in(path: &Path, legacy_slot: bool) -> Option<u32> {
     let bytes = read(path).ok()?;
-    if pocket_pe::runtime_module_has_relocations(&bytes).ok()? {
+    let image = pocket_pe::load_bytes(&bytes).ok()?;
+    if pocket_pe::runtime_module_has_relocations(&image, &bytes).ok()? {
         return None;
     }
-    let image = pocket_pe::load_bytes(&bytes).ok()?;
     if image.image_base < 0x0200_0000 && !legacy_slot {
         return None;
     }

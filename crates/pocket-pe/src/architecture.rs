@@ -260,6 +260,37 @@ mod tests {
         );
         assert!(image.section_mappings_at(image.image_base, false).is_err());
         assert!(image.section_mappings_at(0x0400_0000, true).is_err());
+
+        // A split ROM export can retain the original relocation directory
+        // header after the unmapped tail has been left out of the extraction.
+        put16(&mut bytes, 0x96, 0x2002);
+        let relocation_directory = 0x98 + 96 + 5 * 8;
+        put32(&mut bytes, relocation_directory, image.size_of_image);
+        put32(&mut bytes, relocation_directory + 4, 12);
+        let preferred = image.image_base;
+        assert!(!crate::runtime_module_has_relocations(&image, &bytes).unwrap());
+        assert!(crate::prepare_runtime_module(&mut image, &bytes, preferred).is_ok());
+        assert!(
+            crate::prepare_runtime_module(&mut image.clone(), &bytes, preferred + 0x10000).is_err()
+        );
+
+        // Missing bytes inside the image still fail relocation.
+        let mut malformed = bytes.clone();
+        put32(&mut malformed, relocation_directory, 0x2ffc);
+        assert!(crate::runtime_module_has_relocations(&image, &malformed).unwrap());
+        assert!(
+            crate::prepare_runtime_module(&mut image.clone(), &malformed, preferred + 0x10000)
+                .is_err()
+        );
+
+        // The same dangling directory in an ordinary DLL stays malformed.
+        let mut ordinary = bytes;
+        put32(&mut ordinary, 0x1c8 + 12, 0x3000);
+        put32(&mut ordinary, 0x98 + 56, 0x4000);
+        put32(&mut ordinary, relocation_directory, 0x4000);
+        let ordinary_image = crate::load_bytes(&ordinary).unwrap();
+        assert!(crate::runtime_module_has_relocations(&ordinary_image, &ordinary).unwrap());
+
         image.sections[2].characteristics |= 0x2000_0000;
         assert!(image.section_mappings_at(image.image_base, true).is_err());
         image.sections[2].characteristics &= !0x2000_0000;

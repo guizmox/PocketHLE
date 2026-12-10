@@ -1,13 +1,4 @@
-docs/AGENTS.md
-docs/FRONTENDS.md
-docs/GPU.md
-docs/OPTIONS.md
-docs/README.md
-docs/SNAPSHOT-WINCE-FORMAT.md
-docs/SNAPSHOTS.md
-docs/STEAMDECK.md
-docs/WINCE-CONTROLS.md
-docs/WINCE-RUNTIME.md
-docs/WINDOWS-CE.md
-docs/history/GRAPHICS-EVIDENCE.md
-docs/history/VALIDATION.md
+crates/pocket-core/src/ce_image.rs
+crates/pocket-pe/src/architecture.rs
+crates/pocket-pe/src/lib.rs
+crates/pocket-winceapi/src/coredll.rs
