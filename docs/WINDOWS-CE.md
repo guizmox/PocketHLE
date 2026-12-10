@@ -44,7 +44,9 @@ image or its private overlay.
 
 Each import creates a separate device, even when it uses the same ZIP.
 Applications and their children share that device's overlay and registry.
-Original hives or a flat CE registry seed a new device on its first launch.
+The image's hives seed a new device on its first launch. A supported flat
+`default.fdf` can seed a device with no hives. PocketHLE logs a warning and
+continues with defaults when it encounters an unrecognized flat registry format.
 Later edits and deletions persist. Library backups include the device's files.
 
 **Add/Replace Data** lets you select **Application Folder**, **My Documents**
@@ -84,6 +86,10 @@ and rejects `--rom-dir` and `--module-path`.
 
 ## Desktop, applications and connectivity
 
+The guest desktop uses the host keyboard and pointer. See
+[frontend input and host buttons](FRONTENDS.md#android-controls) and
+[per-entry presentation filters](OPTIONS.md#presentation-filter).
+
 Explorer resolves folder views, shortcuts and icons through the device
 filesystem. Large folders show a scrollbar within the work area.
 
@@ -97,7 +103,8 @@ Native media playback uses the shared decoder and needs a build with
 `video-static` plus a supported format.
 
 WinINet carries application HTTP and HTTPS through Windows WinHTTP or the
-Android Java provider. Internet Explorer uses the supplied browser engine to
+Android Java provider. The stock Linux frontend has no WinINet HTTP provider.
+Internet Explorer uses the supplied browser engine to
 render pages, so site compatibility depends on the image as well as the host
 connection. When the image supplies MSHTML, SHDOCVW and URLMON, PocketHLE
 fills missing HTTP and HTTPS document-view registrations in the private

@@ -1,6 +1,7 @@
 # WinCE record format (container version 12)
 
-Gizmondo and PocketPC use this same process archive on Desktop and Android.
+Imported Windows CE images, Gizmondo and PocketPC use this same process archive
+on Desktop and Android.
 The records capture process-owned state through the existing kernel, USER, GDI
 and VFS resource owners; shared device state is coordinated by the session.
 
@@ -245,6 +246,8 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x084a` | 1 | Optional | Windows and shell | `paint_regions` |
 | `0x084b` | 1 | Optional | Windows and shell | `input_contexts` |
 | `0x084c` | 1 | Optional | Windows and shell | `list_selections` |
+| `0x084d` | 1 | Optional | Windows and shell | `command_bar_adornments` |
+| `0x084e` | 1 | Optional | Windows and shell | `toolbar_labels` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |
@@ -279,6 +282,35 @@ with `INTERNET_FLAG_SECURE`. New requests inherit that flag from the connection.
 Version 1 connections restore without a connection-level secure flag.
 Previously saved requests retain their own security settings.
 [Transport restore behavior](SNAPSHOTS.md#handle-coverage)
+
+## Window layout, control and paint records
+
+Record `0x083b` owns window properties, unfinished HDWP batches and deferred
+layout callbacks. Property values are borrowed. The heap and ARM records hold
+system-owned 28-byte WINDOWPOS blocks, and the scheduler retains callback
+registers. Restore checks window/thread owners, sibling grouping, limits and
+matching synchronous continuations. A block can have only one owner across
+clipboard and layout state. Restore resumes the pending stage after any committed
+geometry and completed notifications.
+
+Records `0x083c`–`0x083f` hold numeric, tree and header state and their callbacks.
+Numeric packets use 52 bytes and tree/header packets use 104 bytes. Restore checks
+live thread and heap owners, operation quotas, tree reachability, label bounds
+and header permutations. A packet stays valid when a parent callback destroys
+its control. Detached delete notifications retain needed item data. See
+[callback cleanup](WINCE-CONTROLS.md#callbacks-and-snapshots).
+
+The GDI and USER records preserve pending client invalidations, the message
+identity of suspended dispatch callbacks and the BeginPaint erase rectangle.
+Host-only BeginPaint/EndPaint pacing anchors reset on restore, including direct
+in-memory restore. A restored partial paint can finish before its next pacing
+check. Guest pixels, invalid regions and callback continuations remain saved.
+
+Records `0x0840`–`0x0843` retain caret masks and blink phase, classic z-order,
+restoration/non-client state, native bars and bound shell layouts. Caret clocks
+and compositor stamps rebase on restore. Focus uses the existing WinCE callback
+records. Window backings remain GDI resources, with their owners and quotas
+validated before reconstruction.
 
 ## Native COM and synchronous sends
 

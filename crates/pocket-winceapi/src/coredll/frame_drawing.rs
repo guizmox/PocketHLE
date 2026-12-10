@@ -7,6 +7,7 @@ pub(super) fn register(d: &mut WinCeDispatcher, dll: &str) {
         ("DrawEdge", edge as crate::Handler),
         ("DrawFrameControl", frame),
         ("DrawFocusRect", focus),
+        ("RectangleAnimation", animate_rectangle),
         ("ExcludeClipRect", exclude),
         ("IntersectClipRect", intersect),
     ] {
@@ -63,10 +64,69 @@ fn rectangle(
         set_thread_error(ctx, 87);
         return Ok(None);
     }
-    let bytes = ctx.cpu.read_mem(ptr, 16)?;
+    let mut bytes = [0; 16];
+    ctx.cpu.read_mem_into(ptr, &mut bytes)?;
     Ok(Some(std::array::from_fn(|i| {
         i32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
     })))
+}
+/// BOOL RectangleAnimation(HWND hwnd, const RECT *button, BOOL maximize).
+fn animate_rectangle(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let key = (
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        ctx.cpu.read_reg(ArmReg::Sp)?,
+    );
+    if let Some(&deadline) = ctx.kernel.wait_deadlines.get(&key) {
+        return finish_rectangle_animation(ctx, key, deadline);
+    }
+
+    let hwnd = ctx.arg_u32(0)?;
+    let ptr = ctx.arg_u32(1)?;
+    let maximize = ctx.arg_u32(2)? != 0;
+    let Some((x, y, w, h)) = ctx
+        .kernel
+        .controls
+        .screen_rect(hwnd)
+        .or_else(|| ctx.kernel.native_window_screen_rect(hwnd))
+    else {
+        return fail(ctx, 1400); // ERROR_INVALID_WINDOW_HANDLE
+    };
+    let Some(button) = rectangle(ctx, ptr, false)? else {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    if button[0] >= button[2] || button[1] >= button[3] || w <= 0 || h <= 0 {
+        return fail(ctx, 87);
+    }
+    let window = [x, y, x.saturating_add(w), y.saturating_add(h)];
+    let (from, to) = if maximize {
+        (button, window)
+    } else {
+        (window, button)
+    };
+    let duration_ms = ctx.kernel.animate_window_outline(from, to);
+    if duration_ms != 0 {
+        let deadline = monotonic_ms().saturating_add(duration_ms);
+        ctx.kernel.wait_deadlines.insert(key, deadline);
+        return finish_rectangle_animation(ctx, key, deadline);
+    }
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
+
+fn finish_rectangle_animation(
+    ctx: &mut CallCtx<'_>,
+    key: (usize, u32, u32),
+    deadline: u64,
+) -> Result<DispatchOutcome, KernelError> {
+    let remaining_ms = deadline.saturating_sub(monotonic_ms());
+    if remaining_ms != 0 {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(remaining_ms);
+        if let Some(outcome) = wait_display_until(ctx, until)? {
+            return Ok(outcome);
+        }
+    }
+    ctx.kernel.wait_deadlines.remove(&key);
+    Ok(DispatchOutcome::ReturnedR0(1))
 }
 fn write_rect(ctx: &mut CallCtx<'_>, ptr: u32, rect: [i32; 4]) -> Result<(), KernelError> {
     ctx.cpu.write_mem(

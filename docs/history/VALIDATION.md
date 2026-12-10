@@ -484,3 +484,36 @@ and its capture launcher is not part of the current workflow.
 > Sondes désactivées au lancement normal. Pas de modification FullGPU ou
 > des replis CPU. Trois tests passent, dont EGL natif. Helper WGL contrôlé
 > en metadata avec stubs; test matériel Windows/NVIDIA à effectuer.
+
+## Archived native runtime validation notes
+
+These notes retain the scope of the original investigations and identify checks
+that were still pending at the time. See [current architecture](../AGENTS.md)
+for the runtime contracts.
+
+### DirectDraw startup and compact-versus-retained dispatch
+
+FIFA's observed failure was slot 25 dispatched as SetPalette, followed by 240
+invalid memcpy scanlines and a NULL slot-32 call. The regression plan paired
+ARM startup with compact/retained COM dispatch tests.
+
+### DirectDraw refresh and complete presentations
+
+The regression plan covered refresh edges, static-image pacing, retry arguments,
+worker wakeup and locked-scanline suppression, alongside ARM FIFA/Classic startup
+and RAM/VFS integrations. Windows GUI tap/hold and audio remained pending.
+
+### Static DirectDraw input polling
+
+The static-image regression queued two press/release sequences under an
+active direct-presentation lease and checked completion before the 250 ms
+readback interval. In the ARM Classic test, one 100 ms Down press moved Chess
+to Checkers at 60 Hz. FIFA's interactive rapid-tap result still needed Windows
+GUI verification.
+
+### DLL thread notification diagnostic
+
+The historical RAM fixture report covered 128 checks. DLLTEST.TXT receives its
+final PASS during process detach, after the user dismisses the final message box.
+The Unicorn fixtures also exercise explicit ExitProcess and main-thread exit
+with live workers.

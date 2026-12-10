@@ -1,7 +1,8 @@
 # Settings and options
 
 This is the reference for settings exposed by the Desktop and Android interfaces.
-It separates emulator defaults from settings for one PocketPC or Gizmondo game.
+It covers emulator defaults and settings for individual PocketPC, Gizmondo and
+Windows CE entries.
 For import, controller navigation and the live grid editor, see [Frontend workflows](FRONTENDS.md).
 For rendering details and limits, see [Graphics](GPU.md).
 
@@ -78,9 +79,23 @@ Under **Display and controls**:
 | Option | Choices and behavior |
 | --- | --- |
 | **Control opacity** | 10–100%; adjusts the on-screen control overlay. |
-| **Filter** | Saved per application on desktop and Android. Defaults to No filter. Change it with the in-game filter shortcut or in the application's Graphics settings on Android. xBRZ runs on the CPU. See [filters](GPU.md#display-size-and-filters). |
 | PocketPC arrows and stick size | **Normal** or **Big**. Bigger controls can reduce the space available for the game image. |
 | Gizmondo arrows and action buttons size | **Normal** or **Big**. Independent of the PocketPC control size. |
+
+## Presentation filter
+
+**No filter** is the default for every application or Windows CE image entry.
+Each entry remembers its own selection for the next launch.
+The choices are No filter, Reconstruction, SMAA, SMAA Soft, xBRZ, Bicubic,
+Lanczos, Bilinear and Nearest.
+
+| Platform | Where to change it |
+| --- | --- |
+| Desktop | While the application is running, choose **Features → Filter** or press **F9** to cycle filters. |
+| Android | Open the entry's **Settings → Graphics → Filter** to choose a filter. Press **F9** on an external keyboard while the application is running to cycle filters immediately. |
+
+For PocketPC and Gizmondo, [controller shortcuts](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
+also cycle the current entry's filter. See [filter choices and rendering cost](GPU.md#display-size-and-filters).
 
 ## Global PocketPC options
 
@@ -235,10 +250,10 @@ These are actions or live controls, rather than additional per-game settings.
 | **Switch Launch Executable** | Desktop and Android, for PocketPC and Windows CE. Lists installed executables, saves the selection and runs the shared launch-advice workflow where necessary. |
 | **Add/Replace Data** | Desktop and Android. Choose a destination and browse its subfolders. Gizmondo adds **SD Card** and Windows CE adds **Device Root**. ZIP extraction preserves folders. |
 | **Rename**, **Remove**, **Application ID** | Both platforms; library management. Removing a title is distinct from stopping its emulation. |
-| **Upscale ×2** | Desktop presentation/window-size action for both device profiles and all graphics paths. Makes room for the enlarged image; separate from GLES render scaling and absent from Android's UI. |
-| **Filter**, **Rotation**, **Fullscreen** | Presentation actions. Desktop F9 cycles filters, F7 rotates and F12 toggles fullscreen. Android exposes its display controls and filter setting. |
+| **Upscale ×2** | Desktop action for the running session. PocketPC and Gizmondo can display the image at twice its usual windowed size when space allows. Windows CE images continue to fit the available area. The action can grow the window within the monitor bounds. |
+| **Filter**, **Rotation**, **Fullscreen** | See [per-application filters](#presentation-filter). F7 rotates the image and F12 toggles fullscreen. |
 | **Screenshot**, **Record video** | Desktop F10 and F11. Separate from snapshots and game FPS. |
-| **Save Snapshot**, **Restore Snapshot** | Desktop F5/F6; Android **S / L** at the physical window corners. One slot per game, timestamp shown on success; an empty restore does nothing. Errors use the diagnostic dialog. See [snapshot controls](FRONTENDS.md#experimental-snapshots) and [format/coverage](SNAPSHOTS.md). |
+| **Save Snapshot**, **Restore Snapshot** | See [snapshot controls and slot locations](FRONTENDS.md#experimental-snapshots). |
 | **Volume**, **Brightness**, **Power**, **Geofence** | Gizmondo device controls. Colors can use the startup **Fake GPS** choice, manual coordinates or a randomized location near the Eiffel Tower; language, multiplayer origin and unlock workflow are described in [Colors](GIZMONDO.md#colors). |
 | **Backup**, **Restore**, updates | Both platforms; launcher maintenance. Backup restoration is distinct from loading a game snapshot. |
 | Capture library (**Recordings**) | Desktop only; browse screenshots and videos. See the [capture gallery](FRONTENDS.md#desktop-capture-gallery). |
@@ -253,8 +268,9 @@ library, plus Continue when the current session can still run. See
 **Windows CE profile** selects CE 2.11, 3, 4, 5 or 6 explicitly. It determines
 the system version and API-set ABI. Export names come from the imported image.
 Changing the profile can invalidate a snapshot captured with the previous
-profile. Screen, rotation, input and presentation settings reuse the existing
-per-entry controls.
+profile. Screen, rotation and the [presentation filter](#presentation-filter)
+reuse the existing per-entry settings. The guest desktop uses
+[host keyboard and pointer input](FRONTENDS.md#android-controls).
 
 The [Windows CE guide](WINDOWS-CE.md) owns import requirements, storage isolation,
 Add/Replace Data destinations and launch-executable selection.

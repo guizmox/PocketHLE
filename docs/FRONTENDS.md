@@ -33,10 +33,9 @@ South to activate it, and **L3** to switch between the toolbar and page.
 **Return to game** resumes a session running behind a settings page.
 
 Features provides **Upscale ×2**, **Filter**, **Rotation**, **Fullscreen**,
-**Screenshot** and **Record video**. Upscale applies to both device profiles and
-all graphics paths; enabling it enlarges a window when needed, up to the monitor
-size. It is separate from GLES internal resolution. Filter and rotation cycle
-through their available modes. Fullscreen gameplay hides the host toolbar.
+**Screenshot** and **Record video**. See [display actions and settings](OPTIONS.md#other-launcher-and-in-game-actions)
+for window sizing, and [Filter](OPTIONS.md#presentation-filter) for the selection
+saved to each entry. Fullscreen gameplay hides the host toolbar.
 
 Leaving a game restores the library's previous window geometry and fullscreen
 state. About returns to its originating page without discarding a settings draft.
@@ -116,7 +115,7 @@ loaded catalogue, and unchanged cards reuse their artwork and metadata.
 <a id="experimental-desktop-snapshots"></a>
 ## Experimental snapshots
 
-Desktop and Android share one snapshot slot per game:
+Desktop and Android share one snapshot slot per library entry.
 
 | Action | Desktop | Android |
 | --- | --- | --- |
@@ -125,7 +124,9 @@ Desktop and Android share one snapshot slot per game:
 
 Save becomes available after the game produces a frame. Restore can use the
 running or selected game; an empty slot does nothing. Both commands can also be
-assigned to a controller. A successful save replaces `games/<id>/snapshots/snapshot-01.bin`.
+assigned to a controller. A successful save replaces `snapshots/snapshot-01.bin`
+under the library entry's directory. Windows CE entries use `winceos/<id>/`,
+while PocketPC and Gizmondo entries use `games/<id>/`.
 The saved timestamp appears in Desktop tooltips and Android success messages.
 Controls are disabled while an operation is pending.
 
@@ -202,7 +203,7 @@ View/Select and Menu/Start are immutable on both platforms:
 | Input | Short press | Hold (650 ms) |
 | --- | --- | --- |
 | View/Select | Fullscreen | Return to library |
-| Menu/Start | Next filter | Toggle recording on Desktop; consumed without action on Android |
+| Menu/Start | Next filter for the running application | Toggle recording on Desktop; consumed without action on Android |
 
 Host shortcuts take priority over assignments and touch grids. Desktop reserves
 physical F5–F12; Android reserves F7–F12. In this table, unqualified actions
@@ -213,7 +214,7 @@ apply to both platforms:
 | F5 / F6 | Save / Restore Snapshot on Desktop |
 | F7 | Next rotation |
 | F8 | Return to library; unsaved drafts are discarded |
-| F9 | Next filter |
+| F9 | Next filter for the running application |
 | F10 | Screenshot on Desktop |
 | F11 | Toggle video recording on Desktop |
 | F12 | Toggle fullscreen |
@@ -366,8 +367,10 @@ controls and geometry as gameplay. FPS/IPS stay inside the game image; snapshot
 S/L stay at the physical window corners.
 
 Imported Windows CE images use the available display area without the onscreen
-game controls. Desktop uses the host keyboard and pointer. Android uses a
-physical keyboard, mouse or direct touch on the guest display. Desktop keeps
+game controls. Desktop uses the host keyboard and pointer. Android accepts a
+physical keyboard, mouse, finger or stylus on the guest display. Finger and stylus
+contact use the guest's primary pointer. An external mouse also sends hover and
+right-button events. Desktop keeps
 Exit and Rotate in the layout, with fullscreen and snapshots in the PocketHLE
 toolbar. Android keeps Exit, Full and Rotate in the layout and the snapshot
 controls in the physical corners.

@@ -1,8 +1,9 @@
 # Snapshot internals
 
 Desktop and Android checkpoint native ARM WinCE sessions, including concurrently
-running processes, and supported Compact Framework interpreter sessions. Gizmondo and Pocket PC share the serializer and restore path. See
-[the frontend guide](FRONTENDS.md#experimental-snapshots) for commands
+running processes, and supported Compact Framework interpreter sessions. Imported
+Windows CE images, Gizmondo and Pocket PC share the native serializer and restore
+path. See the [frontend guide](FRONTENDS.md#experimental-snapshots) for commands
 and slot locations.
 
 ## Capture and write
@@ -46,25 +47,18 @@ outer zlib stream. The high bit of the tag marks a required
 section. The reader checks for duplicate tags, bounds each section read and
 enforces a cumulative 512 MiB budget for section headers and payloads. It can
 skip unknown optional sections and rejects unknown required sections.
+
+Current native versions include session identity 3, WinCE 12, fixed-function
+EGL 2, programmable EGL 6, media 2 and device domain 2.
 [Native sections](../crates/pocket-core/src/snapshot.rs) ·
 [Shared format/compression](../crates/pocket-snapshot/src/lib.rs) ·
 [Managed state](../crates/pocket-netcf/src/runtime_snapshot.rs)
 
 ## Independently versioned WinCE records
 
-WinCE container 12 replaces the monolithic section-11 payload with stable,
-length-bounded typed records, grouped by domain ID. New optional records use
-explicit safe defaults; required data and unsupported versions fail preflight.
-An owner can migrate a single record through a scoped decoder without copying
-the whole kernel format or adding a PocketPC/Gizmondo branch. Individual nested
-payloads still require a version/migration when their representation changes.
-The writer keeps only a small length directory; records stream through the same
-buffered zlib I/O. Capture/restore resource ownership and validation are shared
-and unchanged. This transition requires recreating section-11 development slots;
-there is no legacy monolithic reader. Future changes must keep the new reference
-fixtures passing or explicitly document why faithful migration is impossible.
-
-[Format, record registry and evolution rules](SNAPSHOT-WINCE-FORMAT.md).
+WinCE section version 12 stores typed records with stable IDs. See the
+[record format and migration rules](SNAPSHOT-WINCE-FORMAT.md) for record
+compatibility, optional defaults and wire-format validation.
 
 ## Verified restore and emulation requirements
 
@@ -125,10 +119,9 @@ being mistaken for part of the restored session. Android reattaches the original
 JNI input channel after every cold replacement. All managed Android applications
 use this interpreter and snapshot path.
 
-The managed and native payload versions evolve separately. Legacy development
-containers are not retained; new WinCE record payloads can use scoped migrations. Current native session identity is section version 3,
-WinCE 12, fixed EGL 2, programmable EGL 6, media 2 and device domain 2. Managed payload version is 1.
-Recreate development slots after this change.
+Managed payload version 1 evolves separately from the native sections.
+See the [disk layout table](#disk-layout) for current native versions and the
+[WinCE format contract](SNAPSHOT-WINCE-FORMAT.md#evolution-contract) for migration.
 
 ## Restore and ARM block reads
 
@@ -242,46 +235,17 @@ intact.
 [Section objects and views](../crates/pocket-kernel/src/file_mapping.rs) ·
 [VFS mapping leases](../crates/pocket-kernel/src/vfs_mapping.rs)
 
-## Deferred window layouts
+<a id="deferred-window-layouts"></a>
+<a id="common-control-continuations"></a>
+<a id="native-window-paint-state"></a>
+<a id="window-presentation-state"></a>
 
-WinCE record `0x083b` version 1 owns window properties, unfinished HDWP batches
-and deferred-layout callback continuations. Its empty default is valid for
-snapshots captured before these APIs existed. Property values are borrowed guest
-values; their pointees, when any, remain owned by their original subsystem.
-The ordinary heap and ARM records retain each system-owned 28-byte WINDOWPOS
-block. The existing scheduler record retains callback registers and return state.
+## Windows and control state
 
-Restore validates window/thread references, sibling grouping, property and queue
-limits, unique allocation owners and the matching synchronous notification frame.
-A block cannot simultaneously belong to the clipboard and a deferred layout.
-Pending callbacks retain their remaining stage; restore does not reapply committed
-geometry or redeliver completed notifications. Destruction, thread retirement and
-nonlocal callback unwind use the same release paths as ordinary execution.
-This state is per-process in coordinated captures and uses the common WinCE codec
-on Desktop and Android. The clipboard/device and graphics section versions are
-unchanged by this record.
-
-## Common-control continuations
-
-Records `0x083c`–`0x083f` version 1 retain numeric-control values and callbacks,
-then tree/header state and their callbacks. Each defaults to an empty collection;
-a snapshot containing one of these controls must include its corresponding state.
-The ordinary control record keeps its layout; these new fields are skipped there.
-No device-specific or graphics section version changes for these controls.
-
-Numeric callbacks own a 52-byte packet/text block; tree/header callbacks own a
-104-byte notification block. Restore checks live thread identities, unique heap
-owners across these records, clipboard and deferred layouts, frame quotas, tree
-reachability/cycles, label bounds and header order permutations. Resize stages
-must match the existing scheduler's synchronous window continuation. A control
-may already have been destroyed by its parent callback; the packet remains valid
-until the saved continuation finishes. Detached delete notifications retain item
-data needed by the parent without retaining guest pointers to label buffers.
-
-The shared [control implementation](WINCE-CONTROLS.md) owns normal completion,
-thread/process cleanup and nonlocal unwind. Restore resumes the pending stage
-instead of replaying an already-applied mutation. These records apply equally to
-standalone and coordinated Desktop/Android sessions.
+The process archive preserves supported windows, drawing state and callbacks.
+See [WinCE window and control records](SNAPSHOT-WINCE-FORMAT.md#window-layout-control-and-paint-records)
+for ownership and validation of deferred layouts, control notifications, paint
+regions and derived presentation state.
 
 ## Coordinated processes
 
@@ -453,12 +417,8 @@ independently versioned records. The bulk byte representation remains unchanged.
 [GLES 2.0 object names](../crates/pocket-winceapi/src/gles2/renderer/names.rs) ·
 [RAM object store](../crates/pocket-kernel/src/vfs_ram_snapshot.rs)
 
-Profile capture, compression and write, read and decode, ARM/WinCE restore,
-graphics reconstruction and first published frame separately. A Linux Mesa
-development run over saved GLBenchmark 2.0, Street Duel and HTC Teeter sessions
-measured approximately 0.9–1.0 seconds saved in read and decode with block reads.
-The comparison used the same zlib files, with five measured restores per
-variant after warm-up. Graphics replay dominated the sampled GLBenchmark restore.
+Profile capture, compression, decoding, native reconstruction and the first frame
+separately. See the [archived block-read comparison](history/GRAPHICS-EVIDENCE.md#snapshot-block-read-comparison).
 
 
 ## Live decompressor checkpoints
@@ -541,28 +501,3 @@ the session remains live; fatal restore failures use the same dialog without it.
 Desktop uses that same diagnostic payload and controller-aware window.
 
 Validation procedures and platform limits: [phase 6 record](testing/SNAPSHOT-PHASE6-2026-11-19.md) · [phase 7 record](testing/SNAPSHOT-PHASE7-2026-11-19.md) · [native compressed textures](testing/SNAPSHOT-COMPRESSED-2026-11-19.md).
-
-### Native window paint state
-
-The GDI record in WinCE 12 includes pending client update regions, the message identity
-of each suspended DispatchMessage callback, and the update rectangle retained
-across BeginPaint's erase callback. A slot captured while a repaint is in flight
-therefore keeps the same invalidation and GAPI pacing policy after restore.
-The optional native GDI FPS ceiling also keeps transient BeginPaint/EndPaint
-host revision anchors. These anchors are excluded from serialized state and
-cleared on direct in-memory restore too; a restored partial paint may complete
-without its first ceiling check. Guest pixels, invalid regions and callback
-continuations remain saved. This host-only bookkeeping does not change section
-12 or require new snapshots by itself.
-As with earlier development section changes, no legacy kernel-section reader
-is retained; recreate development slots written with older kernel versions.
-
-### Window presentation state
-
-Optional WinCE records `0x0840`–`0x0843` preserve native caret masks/blink phase,
-classic z-order/restoration/non-client state, native rebar/status state and bound
-shell bar layouts. Caret host clocks and compositor stamps restart on restore.
-Public focus callbacks use the existing WinCE continuation records. Ownership and
-quotas are checked before reconstruction; window backings remain GDI resources.
-See [WinCE windows and controls](WINCE-CONTROLS.md) and the
-[record catalogue](SNAPSHOT-WINCE-FORMAT.md).

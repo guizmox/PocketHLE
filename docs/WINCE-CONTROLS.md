@@ -86,6 +86,21 @@ Carets are clipped presentation overlays. Their blink never changes game pixels
 or advances the guest FPS/IPS counters. Desktop, Android JNI and the CLI display
 adapter use the same presentation invalidation service.
 
+## Window properties and deferred layout
+
+The process-owned `window_aux` service copies UTF-16 property names or keeps atom
+identifiers. Property values are borrowed. Destroying a window removes its
+properties while leaving the values with their original owners.
+
+The Begin/Defer/EndDeferWindowPos APIs share the SetWindowPos geometry, DC resize
+and repaint path. They commit the requested geometry before synchronous
+same-thread WM_SIZE and WM_WINDOWPOSCHANGED callbacks. The shared `ce_notify`
+continuation retains bounded HDWP scratch across nesting, scheduling and capture.
+USER owns those blocks through completion, cancellation, window destruction,
+thread exit or unwind. Allocator and clipboard operations reject USER-owned
+blocks. Deferred cross-thread layouts and asynchronous positioning fail before
+committing any geometry. See [layout record ownership](SNAPSHOT-WINCE-FORMAT.md#window-layout-control-and-paint-records).
+
 ## List-view painting and scrollbars
 
 Display-info and item custom-draw notifications run for items intersecting
@@ -278,9 +293,11 @@ part edges, simple mode, borders and background colour. Unsupported owner-drawn
 text flags fail instead of treating application data as a string. The existing
 PocketPC singleton status-bar path is retained for its legacy callers.
 
-Caret state, classic windows, native bars, shell layouts and command adornments
-use optional snapshot records. Restore validates window/thread ownership, bitmap
-ownership, bar references and the pressed adornment before using the checkpoint.
+Caret state, classic windows, native bars and shell layouts use optional
+snapshot records. Command-bar adornments and copied toolbar labels use records
+`0x084d` and `0x084e`. Restore validates window/thread and bitmap ownership,
+bar references, the pressed adornment and label ownership before using the
+checkpoint. See the [record registry](SNAPSHOT-WINCE-FORMAT.md#permanent-record-registry).
 
 References: [CE5 CreateCaret](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms908164(v=msdn.10)),
 [CE5 SetFocus](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms940023(v=msdn.10)),

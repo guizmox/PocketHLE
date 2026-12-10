@@ -440,38 +440,19 @@ increase GPU, memory or logical-resolve cost.
 
 ## Display size and filters
 
-For Gizmondo, the selected internal-resolution policy also supplies a host-only
-presentation density floor for non-GLES images, including GDI/GAPI and media.
-A native 320×240 upload can therefore use the same display fitting as a GLES
-640×480, 960×720 or 1280×960 image. The existing presentation filter samples the
-original texture; this adds no CPU resize or guest framebuffer allocation.
-Actual texture dimensions/byte counts, GLES renders and guest coordinates stay
-unchanged. Desktop and Android apply their existing viewport limits and
-proportional downscale when this reference size exceeds the available screen.
-PocketPC presentation is unchanged. Capture/recording source pixels are unchanged.
+The frontend fits the produced image and maps input through the same rectangle.
+Its [geometry rules](FRONTENDS.md#image-geometry-and-input) define the viewport
+limits and integer fitting grid. For non-GLES Gizmondo images, the internal
+resolution setting also supplies a host-only presentation density floor. A native
+320×240 texture can fit as a 640×480, 960×720 or 1280×960 image while the texture
+bytes, guest coordinates and capture source retain their existing dimensions.
+The filter samples the original texture; the density floor needs no CPU resize.
 
-Display geometry uses produced image dimensions, preserves aspect ratio and
-shares its rectangle with inverse input mapping. Prefer the applicable integer
-presentation grid when enlarging; proportionally downscale an oversized produced
-image instead of clipping it. Do not promise identical zoom labels/policies for
-all Android control modes and desktop/Deck layouts. Android display size is
-automatic. PocketPC uses all fitting integer multiples of 240x320 or 320x240 for standard-aspect images,
-independent of internal rendering resolution (for example, a 320x240 guest
-rendered at 1280x960 can display directly at 960x720). Native VGA uses that same QVGA presentation grid. Reducing the available area
-drops to the previous integer step; only areas smaller than one QVGA step need
-proportional downscaling. Nonstandard aspect ratios retain their native grid. Gizmondo keeps produced-image integer fitting; fullscreen
-keeps aspect fit. The removed Display scale setting has no backend configuration
-field or manual-zoom path. See [frontend geometry](FRONTENDS.md#image-geometry-and-input).
-
-Each application starts with **No filter** until it has a saved selection. The
-in-game carousel offers reconstruction, SMAA variants, xBRZ, bicubic, Lanczos,
-bilinear and nearest alongside No filter. Filters apply to native and internally
-scaled images, and xBRZ includes CPU preprocessing. Android also offers the
-choice in the application's Graphics settings. Changing filters
-invalidates the presentation upload (including xBRZ dimensions); SMAA is only
-processed while selected and is reused within the current GL context.
-Standalone configurable anisotropic filtering was removed; historical descriptions
-of its controls and JSON fields are not current settings documentation.
+The [per-application filter](OPTIONS.md#presentation-filter) runs after rendering
+at native or scaled resolutions. No filter uses the ordinary presentation path,
+including display fitting. xBRZ preprocesses pixels on the CPU and can lower the
+presentation rate. Changing filters invalidates the upload, including xBRZ
+output dimensions. SMAA runs while selected and reuses the active GL context.
 
 ## FPS and frame limits
 
@@ -485,18 +466,11 @@ once per second at the top right. Both rates are independent of physical scanout
 EGL uses its CPU pixel presentation path while measuring IPS, including when
 shared textures would otherwise be available. This can affect performance.
 
-The global limit is inherited by a game's **Emulator default** choice; an explicit
-per-game choice overrides it. Current choices include 60, 120 and Unlimited;
-apply changes at the next launch. A cap does not accelerate a game that sleeps
-or simulates more slowly. Internal resolution does not bypass the game limit.
-Host VSync, explicit guest vertical-blank waits and the modeled display clock
-remain distinct; Unlimited is not a promise of unlimited physical refresh.
-Desktop general settings expose VSync (enabled by default, applied after restarting
-PocketHLE-Reborn). Disabling it can allow tearing. The desktop publisher follows the
-selected game limit for completed presentations, including 120 and Unlimited;
-there is no fixed 16 ms ceiling on explicit EGL/GX/DirectDraw presents. Without
-an explicit presentation boundary, Unlimited coalesces intermediate dirty GDI
-updates at 60 Hz to avoid treating every blit as a complete image.
+The [frame limit and VSync settings](OPTIONS.md#emulator-options)
+control distinct clocks. Explicit EGL, GX and DirectDraw presentations follow
+the selected limit, including 120 fps and Unlimited. Without an explicit
+presentation boundary, Unlimited still coalesces intermediate dirty GDI updates
+at 60 Hz. Guest vertical-blank waits use the modeled display clock.
 
 A positive game limit also paces changed native window painting at the paired
 BeginPaint/EndPaint boundary. Drawing operations within that transaction are
@@ -512,26 +486,12 @@ does not control that animation. See the
 
 ## Input-induced desktop stutter
 
-The clean fix uses native frame-ready notifications and a coalescing mailbox.
-Run-mode UI follows arriving images, with a 100 ms fallback when images stop.
-The fallback is not a 10 FPS cap. Inputs remain queued; no game/GPU name test
-or modified deadzone is required.
-
-The local egui 0.27.2 adaptation adds runtime repaint_on_input, default true and
-not persisted. Eframe temporarily disables automatic input-follow-up repaints
-for the image-driven root Run update, preserving explicit UI requests and
-ordinary menu behavior. The fix does not remove glFlush, cache WGL lookups,
-change fences or require a diagnostic launcher.
-
-The original hardware measurements are retained in
-[graphics evidence](history/GRAPHICS-EVIDENCE.md#desktop-input-stutter).
-
-The controller complement changes SDL publication wakes while retaining every
-analog value and button transition. The wheel/touch complement defers Run-mode
-wheel and touch-Moved redraws; touch start/end/cancel remain immediate. These
-complements require separate controller/touch hardware validation; the keyboard
-measurements do not establish their behavior on every input device.
-Android uses a separate frontend and is not covered by the eframe correction.
+In Desktop Run mode, native frame-ready notifications feed a coalescing mailbox.
+The UI follows arriving images and requests a fallback repaint after 100 ms of
+inactivity. Eframe suspends automatic input-follow-up repaints for this update
+and keeps explicit UI requests. Controller events retain analog values and button
+transitions. Wheel and touch-move redraws can wait for the next image, while touch
+start, end and cancel still wake immediately. See the [original investigation](history/GRAPHICS-EVIDENCE.md#desktop-input-stutter).
 
 ## Validation and compatibility boundaries
 
@@ -770,11 +730,7 @@ cause a short pause; do not use its frame timing as a performance measurement.
 Errors are logged without turning diagnostics into a guest EGL error.
 Disable for subsequent launches with `set "POCKETHLE_COLOR_CAPTURE="`.
 
-The paired-capture regressions verify a real software EGL swap and a native-GL
-swap using shared GPU publication, consumption of one request, PNG contents,
-RGBA shade preservation, separate guest RGB565 bytes and publication identity. Native validation uses
-Mesa llvmpipe; Windows device testing remains required. The regular WinCE API
-suite passes with the optional native tests excluded.
+[Recorded paired-capture validation](history/GRAPHICS-EVIDENCE.md#paired-color-capture-and-rgba-precision).
 
 ## Preserve the selected EGL color precision
 
@@ -809,40 +765,15 @@ pixels. A 1x shared RGBA materialization downloads RGBA once and packs the guest
 RGB565 copy on the CPU. Scaled paths retain their established logical reduction
 and separate native presentation preparation.
 
-The reported THPS2 pair established RGBA rendering followed by an unintended
-RGB565 display reduction: a sampled floor region went from 209 colors to 16.
-The fix preserves rendered bytes; it does not reconstruct colors already lost
-in RGB565 textures or attachments and does not implement missing dithering.
-
-
 ### Snapshot-reference test correction
 
-The historical fixture error and the scope of its correction are recorded in
-[graphics evidence](history/GRAPHICS-EVIDENCE.md#rgb565-snapshot-fixture-correction).
-This was a test correction, not a production RGB565 arithmetic change.
+[RGB565 fixture investigation](history/GRAPHICS-EVIDENCE.md#rgb565-snapshot-fixture-correction).
 
 ## Persistent programmable checkpoints
 
-Desktop OpenGL and host OpenGL ES 3 capture GLES2 resources and state at an explicit checkpoint;
-ordinary drawing does not accumulate a lifetime replay history. Deleted images
-retained by an unbound FBO keep private FBO references to the same GPU storage,
-without copying or reading pixels during play. Preserve image generation identity
-when native or guest names are reused, and release keepers after the last guest
-attachment disappears. Readback belongs to explicit snapshot capture, not to
-ordinary deletion or drawing. Rebuild resources on their owning context thread.
-See [Snapshot internals](SNAPSHOTS.md#graphics-and-performance) for format, restore
-ordering, ES GPU staging, exact depth/stencil validation and current programs
-whose latest native link failed. Desktop and Android share the resource archive
-and reconstruction code. Fixed-function ES surface depth uses those same
-[GPU transfer helpers](../crates/pocket-gles/src/gpu/checkpoint_transfer.rs) in a
-private shared context, preserving the renderer's native state cache. The former
-bounded replay journal has been removed.
-
-Native programmable restore also remaps saved guest uniform locations to newly
-linked native locations by name. Queries and typed/array updates use the same
-per-program correspondence, including after repeated checkpoints. A successful
-guest relink resets it; final program release frees it. Ordinary rendering adds
-no uniform-state readback or GPU/CPU synchronization for this mapping.
+Explicit checkpoints read live EGL resources and rebuild them on their owning
+context thread. See [graphics checkpoint ownership and restoration](SNAPSHOTS.md#graphics-and-performance)
+for attachment identity, uniform locations and ES transfers.
 
 ## GDI bitmap brushes
 

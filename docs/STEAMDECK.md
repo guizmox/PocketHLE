@@ -56,8 +56,10 @@ keyboard assignment, speed and per-game grid conflicts.
 
 D-pad/stick selects a card; A launches and Y opens the game's menu.
 L3 switches between page and toolbar; use the toolbar to open settings.
-Menu remains the reserved filter shortcut, including in the library. L1/L2 move to the previous tab and R1/R2 to the next,
-wrapping through Gizmondo, PocketPC and Recordings. Selection stays in view.
+In PocketPC and Gizmondo sessions, Menu cycles the
+[running application's filter](OPTIONS.md#presentation-filter).
+L1/L2 move to the previous tab and R1/R2 to the next, wrapping through Gizmondo,
+PocketPC, Windows CE and Recordings. Selection stays in view.
 
 The game menu contains Information, Start, Rename, Settings, Add/Replace Data,
 Switch Launch Executable, Remove and Application ID. Add/Replace Data supports

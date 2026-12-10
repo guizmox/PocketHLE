@@ -46,6 +46,7 @@ pub struct ProcessFrame {
     /// Immutable, top-down RGBA; brightness has already been applied.
     pub rgba: Arc<[u8]>,
     pub layers: Vec<Layer>,
+    window_outline: Option<[[i32; 4]; 4]>,
     pub text_input: bool,
     pub console_owner: Option<u32>,
     pub stats: PresentationStats,
@@ -54,6 +55,7 @@ pub struct ProcessFrame {
 impl ProcessFrame {
     pub fn capture(state: &mut KernelState) -> Result<Self, String> {
         let logical = [state.framebuffer.width, state.framebuffer.height];
+        let window_outline = state.window_outline_borders();
         let frame = state.window_presentation_framebuffer()?;
         let image = frame.presentation_size();
         let mut rgba = Vec::new();
@@ -229,6 +231,7 @@ impl ProcessFrame {
             image: [image.0, image.1],
             rgba: rgba.into(),
             layers,
+            window_outline,
             text_input,
             console_owner,
             stats: state.framebuffer.presentation_stats.clone(),
@@ -605,6 +608,23 @@ impl Desktop {
                 }
             }
         }
+        // GWES draws the outline over the entire desktop, independently of
+        // which process owns the pixels underneath.
+        let scale = scale as usize;
+        let stride = image[0] as usize * 4;
+        for borders in self.frames.values().filter_map(|f| f.window_outline) {
+            for [left, top, right, bottom] in borders {
+                for row in top as usize * scale..bottom as usize * scale {
+                    let start = row * stride + left as usize * scale * 4;
+                    let end = row * stride + right as usize * scale * 4;
+                    for pixel in rgba[start..end].chunks_exact_mut(4) {
+                        for component in &mut pixel[..3] {
+                            *component = !*component;
+                        }
+                    }
+                }
+            }
+        }
         if self.last_size != image || self.last_pixels != rgba {
             self.last_size = image;
             self.last_pixels.clone_from(&rgba);
@@ -633,6 +653,7 @@ mod tests {
     type TestLayer = (u64, (i32, i32, i32, i32), LayerKind);
     fn frame(color: u8, layers: &[TestLayer]) -> ProcessFrame {
         ProcessFrame {
+            window_outline: None,
             logical: [8, 6],
             image: [8, 6],
             rgba: vec![color; 8 * 6 * 4].into(),
@@ -649,6 +670,28 @@ mod tests {
             console_owner: None,
             stats: PresentationStats::default(),
         }
+    }
+
+    #[test]
+    fn window_outline_inverts_the_composed_pixels_without_taking_input() {
+        let mut desktop = Desktop::default();
+        let mut owner = frame(20, &[(1, (0, 0, 8, 6), LayerKind::Desktop)]);
+        owner.window_outline = Some([[4, 3, 5, 4], [0; 4], [0; 4], [0; 4]]);
+        desktop.publish(1, owner.clone()).unwrap();
+        desktop
+            .publish(2, frame(200, &[(2, (0, 0, 8, 6), LayerKind::Window)]))
+            .unwrap();
+        assert_eq!(desktop.at(4, 3), Some((2, 2)));
+        assert_eq!(
+            desktop.compose().unwrap().unwrap().rgba[(3 * 8 + 4) * 4],
+            55
+        );
+        owner.window_outline = None;
+        desktop.publish(1, owner).unwrap();
+        assert_eq!(
+            desktop.compose().unwrap().unwrap().rgba[(3 * 8 + 4) * 4],
+            200
+        );
     }
     #[test]
     fn pending_popup_keeps_input_without_covering_the_foreground_window() {
@@ -880,6 +923,7 @@ mod overlay_tests {
     fn frame(color: u8, id: u64, bounds: (i32, i32, i32, i32), kind: LayerKind) -> ProcessFrame {
         let rgba: Vec<_> = (0..48).flat_map(|_| [color, color, color, 255]).collect();
         ProcessFrame {
+            window_outline: None,
             logical: [8, 6],
             image: [8, 6],
             rgba: rgba.into(),

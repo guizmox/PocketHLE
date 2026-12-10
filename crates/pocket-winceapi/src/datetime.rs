@@ -81,6 +81,7 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
         "GetTimeZoneInformation",
         time_zone_information,
     );
+    d.register_handler("coredll.dll", "SetDaylightTime", set_daylight_time);
     for name in [
         "GetDateFormatW",
         "GetDateFormatA",
@@ -89,6 +90,12 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
     ] {
         d.register_handler("coredll.dll", name, format_api);
     }
+}
+/// void SetDaylightTime(DWORD dst). The virtual UTC zone has zero bias in
+/// both modes, so selecting daylight time leaves the guest clock unchanged.
+fn set_daylight_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let _dst = ctx.arg_u32(0)?;
+    Ok(DispatchOutcome::ReturnedR0(0))
 }
 /// Convert UTC FILETIME to the emulated local FILETIME. The emulated
 /// timezone is UTC with no DST, consistently with GetLocalTime and
@@ -519,6 +526,17 @@ mod tests {
     #[test]
     fn timezone_matches_virtual_utc_clock_and_initializes_the_entire_structure() {
         let (mut cpu, mut k, mut d) = setup();
+        call(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "coredll.dll",
+            "SetDaylightTime",
+            &[1],
+        );
+        assert!(d.registered_iter().any(|(dll, name)| {
+            dll == "coredll.dll" && name.eq_ignore_ascii_case("SetDaylightTime")
+        }));
         cpu.write_mem(0x1200, &[0xaa; 176]).unwrap();
         assert_eq!(
             call(

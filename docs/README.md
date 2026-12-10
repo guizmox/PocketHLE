@@ -24,13 +24,13 @@ retain their spelling.
 | Subject | Owner |
 | --- | --- |
 | Architecture, ABI/memory/scheduler contracts, CPU optimizations and primary sources | [Architecture](AGENTS.md) |
-| Rendering, EGL/NV execution, pixel ownership, resolution, filters and pacing | [Graphics](GPU.md) |
+| Rendering, EGL/NV execution, pixel ownership and pacing | [Graphics](GPU.md) |
 | WinCE windows, carets, common controls, bars and callback ownership | [Windows and controls](WINCE-CONTROLS.md) |
 | CE image loading, memory and exceptions, VFS, native COM and device services | [WinCE image runtime](WINCE-RUNTIME.md) |
 | Native AFD and NE2000 experiments | [WinCE network test bench](../repro/ce-network/REPRODUCTION.md) |
 | Windows CE 3 ARM MFC object ABI and ownership | [MFC bridge](MFC.md) |
-| Shared Desktop/Android snapshot format, restore pipeline and handle coverage | [Snapshot internals](SNAPSHOTS.md) |
-| WinCE record IDs, required/optional fields and format evolution | [WinCE snapshot records](SNAPSHOT-WINCE-FORMAT.md) |
+| Snapshot capture, restore pipeline and supported resources | [Snapshot internals](SNAPSHOTS.md) |
+| WinCE record IDs, ownership and format evolution | [WinCE snapshot records](SNAPSHOT-WINCE-FORMAT.md) |
 
 The root [README](../README.md) is the project overview. Contributor entry points
 remain [AGENTS.md](../AGENTS.md) and [CLAUDE.md](../CLAUDE.md); neither is another

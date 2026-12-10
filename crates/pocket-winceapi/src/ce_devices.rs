@@ -15,6 +15,7 @@ pub fn register(d: &mut WinCeDispatcher) {
         ("DeregisterAFS", deregister_filesystem),
         ("ActivateDeviceEx", activate),
         ("PowerOffSystem", power_off),
+        ("GwesPowerOffSystem", power_off),
     ] {
         d.register_handler("coredll.dll", name, handler);
     }
@@ -199,6 +200,15 @@ mod native_tests {
     use pocket_kernel::{FrameAction, FrameHook, InputEvent, Process};
     #[test]
     fn power_off_stops_guest_instructions_until_new_input_and_remains_snapshotable() {
+        for binding in [
+            pocket_pe::ImportBinding::Name("PowerOffSystem".into()),
+            pocket_pe::ImportBinding::Ordinal(296),
+        ] {
+            run_suspend(binding);
+        }
+    }
+
+    fn run_suspend(binding: pocket_pe::ImportBinding) {
         let mut cpu = UnicornCpu::new().unwrap();
         let mut d = WinCeDispatcher::new();
         let mut code = vec![0u8; 4096];
@@ -234,7 +244,7 @@ mod native_tests {
             imports: vec![pocket_pe::ImportSymbol {
                 dll: "coredll.dll".into(),
                 iat_va: 0x11100,
-                binding: pocket_pe::ImportBinding::Name("PowerOffSystem".into()),
+                binding,
             }],
             exports: Default::default(),
             resources: vec![],

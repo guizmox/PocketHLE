@@ -10,6 +10,49 @@ fn rect(cpu: &mut dyn Cpu, r: [i32; 4]) {
     .unwrap();
 }
 #[test]
+fn rectangle_animation_validates_handles_and_memory_and_retires_its_wait() {
+    let (mut cpu, mut k, mut d) = setup();
+    let hwnd = 0x1234;
+    k.window_rects.insert(hwnd, (0, 0, 150, 100));
+    rect(&mut cpu, [10, 10, 20, 20]);
+    let args = [hwnd, 0x1100, 1];
+    let mut animate = |cpu: &mut pocket_cpu::stub::StubCpu, k: &mut KernelState, args: &[u32]| {
+        call(cpu, k, &mut d, "coredll.dll", "RectangleAnimation", args)
+    };
+    assert_eq!(
+        animate(&mut cpu, &mut k, &[0, 0x1100, 1]),
+        DispatchOutcome::ReturnedR0(0)
+    );
+    assert_eq!(
+        animate(&mut cpu, &mut k, &[hwnd, u32::MAX, 1]),
+        DispatchOutcome::ReturnedR0(0)
+    );
+    assert!(matches!(
+        animate(&mut cpu, &mut k, &args),
+        DispatchOutcome::JumpTo(_)
+    ));
+    assert_eq!(k.wait_deadlines.len(), 1);
+    k.wait_deadlines
+        .values_mut()
+        .for_each(|deadline| *deadline = 0);
+    assert_eq!(
+        animate(&mut cpu, &mut k, &args),
+        DispatchOutcome::ReturnedR0(1)
+    );
+    assert!(k.wait_deadlines.is_empty());
+    k.registry.set_volatile_value(
+        r"HKLM\System\GWE",
+        "Animate",
+        pocket_kernel::registry::RegistryValue::Dword(0),
+    );
+    assert_eq!(
+        animate(&mut cpu, &mut k, &args),
+        DispatchOutcome::ReturnedR0(1)
+    );
+    assert!(k.window_outline_borders().is_none());
+}
+
+#[test]
 fn frame_draws_real_pixels_focus_is_reversible_and_clipping_survives_saved_dc() {
     let (mut cpu, mut k, mut d) = setup();
     let dc = k.gdi.create_memory_dc();

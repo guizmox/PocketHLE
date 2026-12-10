@@ -25,22 +25,10 @@ bug. Preserve the user's unrelated changes and report exactly what was tested.
 
 ## Current presentation contract
 
-GLES may render on the host GPU or the software backend. Host rendering and host
-presentation are separate decisions. A GPU renderer can legitimately present CPU
-pixels; GPU_SHARED describes shared-texture presentation, not instruction execution.
-GAPI, DirectDraw and GDI remain distinct entry paths with their own publication
-boundaries. Onscreen EGL swaps publish images; offscreen operations do not become
-onscreen frames merely because they synchronize.
-
-A mapped GAPI pointer does not require immediate GPU readback on the supported
-ARM identity virtual-TLB path. Preserve deferred providers, immutable leases,
-fences, permission checks and authority epochs. Real guest/HLE reads and partial
-writes materialize as required; real GDI changes must win over older GPU images.
-Unsupported layouts/backends retain the eager path. Hidden or unchanged controls
-must not acquire CPU write authority. See [GPU.md](GPU.md#authority-and-lifetimes).
-
-Do not derive displayed FPS from frame_counter, API calls, scheduler slices or
-submission telemetry. See [GPU.md](GPU.md#fps-and-frame-limits).
+Preserve the boundary between guest drawing and host presentation. Real
+CPU/GDI writes must supersede older GPU images. The [graphics guide](GPU.md)
+owns frame publication, deferred framebuffer access, synchronization and
+FPS/IPS accounting.
 
 ## 1. Non-negotiable invariants
 
@@ -892,40 +880,10 @@ Typed image-page OOM propagates through the dispatcher to the session diagnostic
 including ordinary HLE handlers. It must not be downgraded to a generic zero result.
 API-level allocation failures still return their documented error codes.
 
-Window properties and deferred geometry use the process-owned `window_aux`
-service, not a second window registry. Property keys copy UTF-16 names or retain
-atom identifiers; values remain opaque borrowed guest handles. Window destruction
-removes its properties without freeing those values. Begin/Defer/EndDeferWindowPos
-share the existing SetWindowPos geometry, DC resize and repaint path. All requested
-geometry is applied before entering guest notifications. Same-thread WM_SIZE and
-WM_WINDOWPOSCHANGED callbacks remain synchronous and use `ce_notify` continuations;
-HDWP scratch storage survives nested callbacks, scheduling and checkpoints.
-
-HDWP blocks belong to USER until completion, cancellation, destruction of a
-referenced window, thread exit or nonlocal unwind. Allocator APIs and clipboard
-transfer reject these owned blocks. Quotas bound property names, batches and
-positions. Unsupported cross-thread deferred layouts and asynchronous positioning
-fail explicitly before committing geometry. They do not change the existing
-standalone SetWindowPos behavior. See [snapshot owners](SNAPSHOTS.md#deferred-window-layouts)
-and [GDI frame primitives](GPU.md#gdi-frame-primitives).
-
-Numeric, tree and header controls share the existing input, text, geometry and
-GDI services. Their guest notification packets are system-owned until callback
-completion or unwind, including when a callback destroys its control. Preserve
-scoped snapshot records and typed memory errors. See [Windows and common controls](WINCE-CONTROLS.md)
-for supported messages, quotas and explicit exclusions.
-
-Native carets and optional classic CE window decoration compose onto presentation
-copies, never the guest framebuffer. Both GUI adapters and the CLI use the common
-overlay stamp. Blink updates do not advance guest frame/IPS accounting. Classic
-window geometry is explicitly enabled by an embedding; legacy game profiles keep
-their current layout. Focus callbacks reuse WinCE guest continuation frames.
-Command/rebar/status bars reuse existing controls, toolbar ownership and shell menu
-services. Their caret/layout state lives in separate optional snapshot records;
-never add it to the old GDI/control payloads. Client and non-client window DCs own
-their backing bitmaps. Applications cannot replace, borrow or delete these
-backings, or delete the DCs; window retirement releases them. A non-client DC merges
-client-area writes back to the existing client DC at ReleaseDC.
+[WinCE windows and controls](WINCE-CONTROLS.md) owns the USER contracts for
+properties, deferred layout, callback packets and window backings. See
+[WinCE window records](SNAPSHOT-WINCE-FORMAT.md#window-layout-control-and-paint-records)
+for their checkpoint ownership.
 
 LocalFree failure returns its input handle; HeapFree failure returns zero.
 Size queries and realloc failures must set the calling thread's error and
@@ -952,10 +910,9 @@ Thread exit remains independently observable. Preserve the delayed-cleanup
 regression: a parent cannot finish its process wait while four child pages
 are still charged. VFSTEST keeps its strict NAND/RAM equality check.
 
-Cross-process handle tests cover closure of the original and intermediate
-aliases, parent teardown, retained shared state, final reference cleanup and
-rejected use of closed aliases. They do not imply general concurrent process
-execution or remote thread control, which remain outside the current model.
+Cross-process handle tests cover alias closure, parent teardown, retained shared
+state and final reference cleanup. See [process and thread controls](#21-independent-processes-and-remote-thread-controls)
+for the execution and scheduling contract.
 
 The guest diagnostic writes its report to `\Flash Disk\RAMTEST.TXT`, not
 beside its executable on the read-only SD card. The Unicorn integration test
@@ -993,12 +950,9 @@ until its owner resumes. Synchronizing across threads, recursively loading DLLs
 or calling FreeLibrary from DllMain remains outside the documented safe usage
 of the CE entry point; do not advertise those as supported loader behavior.
 
-The shipped diagnostic checks callback reason/order, thread identity,
-reserved arguments, FALSE return handling, saved error state, natural worker
-return, ExitThread, termination of a suspended worker, and process cleanup.
-Unicorn fixtures additionally cover explicit ExitProcess and the main-exits-first
-case. The historical RAM fixture report covered 128 checks; DLLTEST.TXT receives its final PASS during
-process detach, after the user dismisses the final message box.
+The shipped diagnostic and Unicorn fixtures verify callback order, thread
+identity, reserved arguments, preserved error state and clean versus forced
+termination. See [DLL notification validation](history/VALIDATION.md#dll-thread-notification-diagnostic).
 
 
 
@@ -1253,10 +1207,7 @@ allocated off-screen and never published. A real HWND plus cooperative-level
 flags at DirectDraw slot 20 is the older SetCooperativeLevel call, not a pair
 of GetAvailableVidMem output pointers.
 
-FIFA's observed failure was slot 25 dispatched as SetPalette, followed by 240
-invalid memcpy scanlines and a NULL slot-32 call. Validate its actual ARM startup
-and the compact/retained COM regression tests. Do not add title-name branches,
-swallow the invalid memcpy, or retain temporary tracing in production.
+See [FIFA startup evidence](history/VALIDATION.md#directdraw-startup-and-compact-versus-retained-dispatch).
 
 Classic Compendium additionally leaves the Lock output uninitialized. On an
 ambiguous retained view, NULL RECT/event plus WRITEONLY flags and a writable
@@ -1311,10 +1262,7 @@ unlocked GAPI/direct-write path. COM views share the lock through their pixel
 storage. Keep input ordering and repeat fixes: their regressions reproduce
 independent defects. No title-name hacks or temporary production tracing.
 
-Validate edge timing, static-image presentation pacing, retry argument
-preservation, worker wakeup and locked-scanline suppression, plus actual ARM
-FIFA/Classic startup and the existing ARM RAM/VFS integrations. The Windows
-GUI tap/hold behavior and audio require the user's emulator test.
+See [DirectDraw validation scope](history/VALIDATION.md#directdraw-refresh-and-complete-presentations).
 
 
 ## 26. Frontend input polling is independent of pixel readback
@@ -1333,12 +1281,7 @@ keydown/keyup events, the existing key-state semantics and 60 Hz DirectDraw
 presentation timing. Do not introduce a 30 FPS title override or button debounce
 to hide this scheduling defect.
 
-The static-image regression queues two press/release sequences under an
-active direct-presentation lease. It must complete before the 250 ms readback
-interval; it fails with the old hook gating. Actual ARM Classic with one 100 ms
-Down press moves Chess to Checkers at 60 Hz after this fix. FIFA's interactive
-rapid-tap result still requires the user's Windows GUI verification. No private
-timing diagnostics or experimental cadence settings belong in delivery.
+See [static-image input validation](history/VALIDATION.md#static-directdraw-input-polling).
 
 
 
@@ -1545,18 +1488,9 @@ in [the validation archive](history/VALIDATION.md#q3ce-validation-2026-11-07).
 
 ### Graphics paths
 
-Native shared-texture caching, stable-channel framebuffer feedback batching and
-NV sampler/uniform preparation are maintained in [GPU.md](GPU.md#nv-combiner-execution).
-They apply automatically when their rendering path is used. Renderer choice and
-the PocketPC NV extension compatibility gate remain separate supported settings;
-these optimizations do not add game-specific overrides or change frame limits.
-
-Native BeginPaint/EndPaint transactions honor a positive selected game frame
-limit once after real visible drawing. Per-operation GDI writes stay unpaced;
-an actual GX/EGL/DirectDraw presentation in that transaction suppresses another
-wait. Host paint pacing anchors are transient and are cleared on both serialized
-and direct in-memory snapshot restore. Keep window invalidation/guest callback
-state separate from these host-only timing anchors.
+See the [NV combiner optimizations](GPU.md#nv-combiner-execution),
+[native paint pacing](GPU.md#fps-and-frame-limits) and
+[paint checkpoint ownership](SNAPSHOT-WINCE-FORMAT.md#window-layout-control-and-paint-records).
 
 ## Reference resources
 
@@ -1651,13 +1585,8 @@ uses `StylusAim`, not the grid router or visible-pointer state. See the
 
 ### WinCE snapshot schema evolution
 
-The process checkpoint uses WinCE container 12 with stable independently
-versioned records; its schema is declared alongside KernelSnapshot. Never
-renumber/reuse an ID or silently default missing guest resources. Host-only
-cache fixes should not alter payloads. Change a record version and add a local
-conversion when its nested bincode representation changes; optional extensions
-need explicit safe defaults. Preserve the synthetic reference fixture and
-compatibility tests. See [the format contract](SNAPSHOT-WINCE-FORMAT.md).
+Use the [WinCE record format and evolution contract](SNAPSHOT-WINCE-FORMAT.md#evolution-contract)
+for record IDs, scoped migrations and compatibility tests.
 
 ### DLL thread notification opt-outs
 
@@ -1677,8 +1606,5 @@ worker-thread creation/exit and corrupts resampling lengths and playback steps.
 
 ### WinCE image runtime
 
-[WinCE image runtime](WINCE-RUNTIME.md) owns the image-loading, memory,
-exception, VFS, native COM and device-service contracts. Use the existing
-guest frames, scheduler deadlines, handle owners and VFS operations.
-Device ABI selection comes from the explicit CE profile. A PE's minimum
-subsystem version does not identify its running OS.
+See the [WinCE image runtime](WINCE-RUNTIME.md) for image loading, memory,
+exceptions, VFS, native COM and device services.

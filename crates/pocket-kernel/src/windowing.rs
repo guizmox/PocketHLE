@@ -54,10 +54,55 @@ pub struct ClassicWindows {
     pub pressed: Option<(u32, u32)>,
     pub drag: Option<Drag>,
     pub system_menu: Option<u32>,
+    /// Transient compositor effect. Snapshots contain the underlying windows.
+    #[serde(skip)]
+    outline_animation: Option<OutlineAnimation>,
     #[serde(skip)]
     pub last_stamp: Option<u64>,
     #[serde(skip)]
     pub checked_at: Option<std::time::Instant>,
+}
+#[derive(Debug, Clone, Copy)]
+struct OutlineAnimation {
+    from: [i32; 4],
+    to: [i32; 4],
+    start: std::time::Instant,
+    steps: u32,
+    delay_ms: u32,
+}
+
+impl OutlineAnimation {
+    fn borders(self, elapsed_ms: u128, size: [i32; 2]) -> Option<[[i32; 4]; 4]> {
+        let step = elapsed_ms / u128::from(self.delay_ms);
+        if step > u128::from(self.steps) {
+            return None;
+        }
+        let [left, top, right, bottom] = std::array::from_fn(|i| {
+            let from = i64::from(self.from[i]);
+            let delta = i64::from(self.to[i]) - from;
+            (from + delta * step as i64 / i64::from(self.steps)) as i32
+        });
+        let top_end = top.saturating_add(3).min(bottom);
+        let bottom_start = bottom.saturating_sub(3).max(top_end);
+        let left_end = left.saturating_add(3).min(right);
+        let right_start = right.saturating_sub(3).max(left_end);
+        Some(
+            [
+                [left, top, right, top_end],
+                [left, bottom_start, right, bottom],
+                [left, top_end, left_end, bottom_start],
+                [right_start, top_end, right, bottom_start],
+            ]
+            .map(|[l, t, r, b]| {
+                [
+                    l.clamp(0, size[0]),
+                    t.clamp(0, size[1]),
+                    r.clamp(0, size[0]),
+                    b.clamp(0, size[1]),
+                ]
+            }),
+        )
+    }
 }
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Drag {
@@ -67,6 +112,45 @@ pub struct Drag {
     pub bounds: (i32, i32, i32, i32),
 }
 impl crate::KernelState {
+    pub fn animate_window_outline(&mut self, from: [i32; 4], to: [i32; 4]) -> u64 {
+        use crate::registry::RegistryValue;
+        let setting = |key, name, default| match self.registry.value(key, name) {
+            Some(RegistryValue::Dword(value)) => value,
+            _ => default,
+        };
+        let enabled = setting(r"HKLM\System\GWE", "Animate", 1) != 0;
+        let key = r"HKLM\System\GWE\Animate";
+        let steps = setting(key, "Frames", 5).min(30);
+        let delay_ms = setting(key, "DelayMilliseconds", 10).min(32);
+        self.window_aux.classic.outline_animation =
+            (enabled && steps != 0 && delay_ms != 0 && from != to).then(|| OutlineAnimation {
+                from,
+                to,
+                start: std::time::Instant::now(),
+                steps,
+                delay_ms,
+            });
+        self.window_aux
+            .classic
+            .outline_animation
+            .map_or(0, |animation| {
+                u64::from((animation.steps + 1) * animation.delay_ms)
+            })
+    }
+
+    /// Clipped, nonoverlapping strips in screen coordinates. Drawing them on
+    /// the presentation copy leaves the input target and all backing DCs alone.
+    pub fn window_outline_borders(&self) -> Option<[[i32; 4]; 4]> {
+        let animation = self.window_aux.classic.outline_animation?;
+        animation.borders(
+            animation.start.elapsed().as_millis(),
+            [
+                i32::try_from(self.framebuffer.width).ok()?,
+                i32::try_from(self.framebuffer.height).ok()?,
+            ],
+        )
+    }
+
     /// Screen work area left by the registered classic CE taskbar.
     pub fn native_shell_work_area(&self, width: u32, height: u32) -> Option<[u32; 4]> {
         if !self.window_aux.classic.enabled {

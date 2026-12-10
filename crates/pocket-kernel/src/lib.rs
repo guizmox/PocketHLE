@@ -2655,11 +2655,13 @@ impl KernelState {
     ) -> Result<std::borrow::Cow<'_, Framebuffer>, String> {
         self.sync_window_bars()?;
         let menu = self.presentation_menu_handle();
+        let window_outline = drag.then(|| self.window_outline_borders()).flatten();
         if (!self.shell_keyboard.sip || !self.shell_keyboard.visible)
             && menu.is_none()
             && self.native_caret().is_none()
             && !self.window_aux.classic.enabled
             && !self.controls.has_list_marquee()
+            && window_outline.is_none()
             && !(drag
                 && self
                     .gdi
@@ -2694,6 +2696,12 @@ impl KernelState {
         }
         self.shell_keyboard
             .render(&mut gdi::Surface::Screen(&mut frame));
+        if let Some(borders) = window_outline {
+            let mut surface = gdi::Surface::Screen(&mut frame);
+            for [l, t, r, b] in borders {
+                surface.fill_rect_rop(l, t, r - l, b - t, 0, gdi::rop3::DSTINVERT);
+            }
+        }
         if let Some((x, y, w, h)) = self.image_drag_rect().filter(|_| drag) {
             let image =
                 &self.gdi.image_lists[&self.gdi.image_drag.as_ref().unwrap().list_handle].images[0];
@@ -3006,14 +3014,19 @@ impl KernelState {
     pub fn presentation_overlay_stamp(&mut self) -> Result<u64, String> {
         use std::hash::{Hash, Hasher};
         self.sync_window_bars()?;
+        let window_outline = self.window_outline_borders();
         if self.native_caret().is_none()
             && !self.window_aux.classic.enabled
             && !self.controls.has_list_marquee()
+            && window_outline.is_none()
         {
             return Ok(0);
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.controls.list_marquee_stamp().hash(&mut h);
+        if let Some(borders) = window_outline {
+            borders.hash(&mut h);
+        }
         if let Some(c) = self.native_caret() {
             (
                 c.hwnd,
