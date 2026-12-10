@@ -72,6 +72,38 @@ impl pocket_core::kernel::device_status::Backend for Bridge {
         }
     }
 
+    fn submit_sms(
+        &self,
+        message: pocket_core::kernel::sms::Message,
+    ) -> Option<Box<dyn pocket_core::kernel::sms::Operation>> {
+        use jni::objects::JValue;
+        let mut env = self.vm.attach_current_thread().ok()?;
+        let vm = env.get_java_vm().ok()?;
+        let started = env.with_local_frame(4, |env| {
+            let number = env.new_string(message.number)?;
+            let text = env.new_string(message.text)?;
+            env.call_static_method(
+                &self.class,
+                "smsStart",
+                "(Ljava/lang/String;Ljava/lang/String;)J",
+                &[JValue::Object(&number), JValue::Object(&text)],
+            )?
+            .j()
+        });
+        match started {
+            Ok(id) if id > 0 => Some(Box::new(SmsOperation {
+                vm,
+                class: self.class.clone(),
+                id,
+            })),
+            Ok(_) => None,
+            Err(_) => {
+                let _ = env.exception_clear();
+                None
+            }
+        }
+    }
+
     fn radio(&self) -> Option<pocket_core::kernel::device_status::Radio> {
         use jni::objects::JString;
         let mut env = self.vm.attach_current_thread().ok()?;
@@ -85,5 +117,46 @@ impl pocket_core::kernel::device_status::Backend for Bridge {
         let value = env.auto_local(JString::from(value));
         let text: String = env.get_string(&value).ok()?.into();
         serde_json::from_str(&text).ok()
+    }
+}
+
+struct SmsOperation {
+    vm: JavaVM,
+    class: GlobalRef,
+    id: i64,
+}
+
+impl pocket_core::kernel::sms::Operation for SmsOperation {
+    fn poll(&mut self) -> Option<pocket_core::kernel::sms::Outcome> {
+        use pocket_core::kernel::sms::Outcome;
+        let Ok(mut env) = self.vm.attach_current_thread() else {
+            return Some(Outcome::Failed);
+        };
+        match env
+            .call_static_method(&self.class, "smsPoll", "(J)I", &[self.id.into()])
+            .and_then(|value| value.i())
+        {
+            Ok(0) => None,
+            Ok(1) => Some(Outcome::Submitted),
+            Ok(2) => Some(Outcome::Cancelled),
+            Ok(_) => Some(Outcome::Failed),
+            Err(_) => {
+                let _ = env.exception_clear();
+                Some(Outcome::Failed)
+            }
+        }
+    }
+}
+
+impl Drop for SmsOperation {
+    fn drop(&mut self) {
+        if let Ok(mut env) = self.vm.attach_current_thread() {
+            if env
+                .call_static_method(&self.class, "smsClose", "(J)V", &[self.id.into()])
+                .is_err()
+            {
+                let _ = env.exception_clear();
+            }
+        }
     }
 }

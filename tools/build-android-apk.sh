@@ -58,13 +58,28 @@ if [[ "$android_build_type" == debug ]]; then
     echo 'Local debug APK: signed with the persistent Android SDK debug key.'
 elif [[ -n "${POCKETHLE_KEYSTORE:-}" ]]; then
     android_apk="$android_apk_dir/app-release.apk"
-    android_output="$android_root/dist/android/PocketHLE-Reborn-$android_version-android-universal.apk"
+    android_output="$android_root/dist/android/PocketHLE-Reborn-$android_version-android-arm64.apk"
     "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$android_apk"
 else
     android_apk="$android_apk_dir/app-release-unsigned.apk"
-    android_output="$android_root/dist/android/PocketHLE-Reborn-$android_version-android-universal-unsigned.apk"
+    android_output="$android_root/dist/android/PocketHLE-Reborn-$android_version-android-arm64-unsigned.apk"
     echo "No signing secrets: producing an explicitly unsigned APK. No temporary debug key is used."
 fi
+python3 - "$android_apk" <<'PYABI'
+from pathlib import PurePosixPath
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as apk:
+    libraries = {
+        path
+        for name in apk.namelist()
+        if (path := PurePosixPath(name)).suffix == ".so" and path.parts[0] == "lib"
+    }
+bridge = PurePosixPath("lib/arm64-v8a/libpockethle_jni.so")
+if bridge not in libraries or any(path.parent != bridge.parent for path in libraries):
+    raise SystemExit("APK must contain the PocketHLE arm64-v8a bridge and only arm64-v8a libraries.")
+PYABI
 LD_LIBRARY_PATH="$ANDROID_HOME/build-tools/35.0.0/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$android_apk"
 cp "$android_apk" "$android_output"

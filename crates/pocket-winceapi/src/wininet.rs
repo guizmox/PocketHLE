@@ -17,6 +17,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     for (name, f) in [
         ("InternetOpenW", open as crate::Handler),
         ("InternetOpenA", open),
+        ("InternetOpenUrlA", open_url),
+        ("InternetOpenUrlW", open_url),
         ("InternetSetOptionW", set_option),
         ("InternetSetOptionA", set_option),
         ("InternetQueryOptionW", query_option),
@@ -473,6 +475,109 @@ fn open_request(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         Err(e) => fail(ctx, e),
     }
 }
+fn open_url(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let parent = ctx.arg_u32(0)?;
+    let key = (
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        ctx.cpu.read_reg(ArmReg::Sp)?,
+    );
+    let existing =
+        ctx.kernel
+            .internet
+            .handles
+            .iter()
+            .find_map(|(&handle, resource)| match resource {
+                Handle::Request(request)
+                    if request.parent == parent && request.sending == Some(key) =>
+                {
+                    Some(handle)
+                }
+                _ => None,
+            });
+    let handle = if let Some(handle) = existing {
+        handle
+    } else {
+        let client = match ctx.kernel.internet.handles.get(&parent) {
+            Some(Handle::Session(session)) => session.client.clone(),
+            Some(_) => return fail(ctx, 12018),
+            None => return fail(ctx, 6),
+        };
+        if ctx
+            .kernel
+            .internet
+            .notifications
+            .get(&parent)
+            .is_some_and(|n| n.asynchronous)
+        {
+            return fail(ctx, 50);
+        }
+        let url = ctx.arg_u32(1)?;
+        let header_ptr = ctx.arg_u32(2)?;
+        let header_len = ctx.arg_u32(3)?;
+        let flags = ctx.arg_u32(4)?;
+        let context = ctx.arg_u32(5)?;
+        if flags & 0x10003000 != 0 {
+            return fail(ctx, 50);
+        }
+        let (server, port, secure, path) =
+            match text(ctx, url, None).and_then(|value| net::http_url(&value)) {
+                Ok(value) => value,
+                Err(error) => return fail(ctx, error),
+            };
+        let mut request_headers = Vec::new();
+        if let Err(error) = headers(ctx, header_ptr, header_len)
+            .and_then(|fields| change_headers(&mut request_headers, &fields, 0x20000000))
+        {
+            return fail(ctx, error);
+        }
+        let spec = RequestSpec {
+            server,
+            port,
+            secure,
+            method: "GET".into(),
+            path,
+            version: "HTTP/1.1".into(),
+            user: String::new(),
+            password: String::new(),
+            headers: request_headers,
+            flags: (flags & !INTERNET_FLAG_SECURE) | if secure { INTERNET_FLAG_SECURE } else { 0 },
+        };
+        let handle = match ctx.kernel.internet.insert(Handle::Request(Request {
+            parent,
+            client,
+            spec: spec.clone(),
+            transfer: None,
+            sending: None,
+        })) {
+            Ok(handle) => handle,
+            Err(error) => return fail(ctx, error),
+        };
+        if let Err(error) = ctx
+            .kernel
+            .internet
+            .start_request(handle, spec, Vec::new(), key)
+        {
+            ctx.kernel.internet.close(handle);
+            return fail(ctx, error);
+        }
+        notifications::inherit(ctx, parent, handle, context);
+        handle
+    };
+    let request = ctx.kernel.internet.request(handle).unwrap();
+    match request.transfer.as_mut().unwrap().head() {
+        Ok(Some(_)) => {
+            request.sending = None;
+            done(ctx, handle)
+        }
+        Ok(None) => crate::bluetooth::retry(ctx),
+        Err(error) => {
+            ctx.kernel.internet.close(handle);
+            fail(ctx, error)
+        }
+    }
+}
+
 fn add_headers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;
     let p = ctx.arg_u32(1)?;
@@ -551,15 +656,8 @@ fn send(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         if let Err(e) = change_headers(&mut spec.headers, &text, 0x20000000) {
             return fail(ctx, e);
         }
-        let client = r.client.clone();
-        let spec = ctx.kernel.internet.route_colors_request(spec);
-        let r = ctx.kernel.internet.request(h).unwrap();
-        match client.start(spec, bytes) {
-            Ok(t) => {
-                r.transfer = Some(t);
-                r.sending = Some(key)
-            }
-            Err(e) => return fail(ctx, e),
+        if let Err(error) = ctx.kernel.internet.start_request(h, spec, bytes, key) {
+            return fail(ctx, error);
         }
     }
     if asynchronous {

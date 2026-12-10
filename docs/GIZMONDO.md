@@ -175,9 +175,10 @@ first launch, open the same entry again to continue with your saved choice.
 2. Put the prepared `mfcce400.dll` beside `GTShell.exe`. If you only have
    `krnl.bin`, use the [advanced ROM extraction guide](#getting-mfc-from-a-120012-fts-dump)
    to prepare this DLL.
-3. Add the folders you need from the table below next to `Flash Disk2`.
-   To reproduce the tested 1.2.0012 FTS profile, add `Windows` with the
-   [28 listed files](#windows-files-for-the-120012-fts-profile).
+3. Create a `Windows` folder next to `Flash Disk2`. Copy the original
+   `dalgzmdo.dll` from your dump's Windows filesystem into that folder.
+   For 1.2.0012 FTS, copy the rest of the
+   [Windows file list](#windows-files-for-the-120012-fts-profile) as well.
 4. Select `Flash Disk2` and the folders you added, then compress them together
    into one ZIP. In PocketHLE-Reborn, choose **Import** and select that ZIP.
 
@@ -185,7 +186,7 @@ first launch, open the same entry again to continue with your saved choice.
 | --- | --- |
 | `Flash Disk2/` | Required. Keep the original contents of `disk2.zip`, including the ARM `GTShell.exe`, `ipworks5.dll`, `gpsActiveX.ocx`, skins and language files. Add the prepared ARM `mfcce400.dll` beside `GTShell.exe`. |
 | `Flash Disk/` | Optional. Copy the directories and stock sounds from `disk1.zip`. |
-| `Windows/` | Include the [identified Windows files](#windows-files-for-the-120012-fts-profile) to reproduce the tested 1.2.0012 FTS profile. The importer accepts profiles with this folder omitted. |
+| `Windows/` | Include the original `dalgzmdo.dll` from your dump and the [Windows files for your shell build](#windows-files-for-the-120012-fts-profile). GTShell uses them even when Telephony is off. |
 | `SD Card/` | Optional. Copy the card files and launcher here, or attach a separate card in the entry's settings. |
 
 Use files from your Gizmondo dump. PocketHLE-Reborn detects
@@ -276,37 +277,91 @@ Path("device/Flash Disk2/mfcce400.dll").write_bytes(dll)
 
 Create `device/Windows/` next to `device/Flash Disk2/` and copy the following
 files from `device/rom/fs/Windows/`. For `mfcce400.dll`, use the prepared copy
-from `device/Flash Disk2/` in both folders. These are the 28 Windows binaries
-included in the tested import ZIP.
+from `device/Flash Disk2/` in both folders. The tested native DAL profile uses
+these 29 Windows binaries.
 
 | How the files were identified | Files to put in `Windows/` |
 | --- | --- |
 | PE imports of the `disk2` executables, DLLs and GPS control, including transitive dependencies | `btdrt.dll`, `commctrl.dll`, `coredll.dll`, `mfcce400.dll`, `ole32.dll`, `oleaut32.dll`, `olece400.dll`, `pmsevent.dll`, `pmsmessaging.dll`, `pmsphone.dll`, `pmsphoneconfig.dll`, `pmssecurity.dll`, `PMSSimToolkit.dll`, `pmsutility.dll`, `shlwapi.dll`, `wininet.dll`, `winsock.dll`, `ws2.dll` |
+| uPhone device layer loaded by PMS at run time | `dalgzmdo.dll` |
 | Additional filenames referenced by the `disk2` binaries and found in the ROM | `backup.exe`, `commdlg.dll`, `gfsdk.dll`, `gprstsp.dll`, `inetcpl.cpl`, `iphlpapi.dll`, `libgles_cm.dll`, `nvddi.dll`, `phonetsp.dll`, `sdlaunch.dll` |
 
 Select the prepared volume folders together, create a ZIP and choose
 **Import** in PocketHLE-Reborn. The headless test reached the main menu
-after the initial language selection. PocketHLE loads the supplied PMS DLLs
-and provides the uPhone device layer they use to initialize telephony.
+after the initial language selection. PMS loads the original Gizmondo
+`dalgzmdo.dll`. PocketHLE supplies the PAL1 radio interface used by the
+firmware libraries.
 
-**Optional native DAL.** PocketHLE provides a built-in fallback for
-`dalgzmdo.dll`. To test the original device layer, copy `dalgzmdo.dll`
-from the dump's Windows filesystem to `Windows/dalgzmdo.dll` before
-creating the ZIP. PocketHLE uses that native file when present. The
-Gizmondo profile supplies the firmware's default `DeviceDll` registry
-value and respects a saved device-specific value.
+For an existing profile, add the DLL to the **Windows** volume using
+**Add/Replace Data**, or reimport a ZIP with the same filename and the
+DLL at `Windows/dalgzmdo.dll`. Both procedures preserve the profile's saved
+data. Restart GTShell after adding it. Create a new emulator snapshot
+after updating PocketHLE, since earlier GTShell snapshots use an older
+phone device layer configuration.
 
 `mfcce400i.dll`, `tcpcfg.dll` and `wsock32.dll` are referenced by name and
 absent from this dump. The trace recorded an unsuccessful load of
 `\Windows\mfcce400i.dll`.
 
+PocketHLE reads the version from `GTShell.exe` and uses it in the library
+title, for example **GTShell - 1.3.0015**. If the executable has no readable
+version, it appears as **GTShell**. Reimporting refreshes the generated name
+and keeps a title you set manually.
+
+### GTShell launch options
+
+Opening an imported GTShell profile shows its options before launch. PocketHLE
+saves the settings with that profile.
+
+| Option | What to enter |
+| --- | --- |
+| **Simulated radio** | Enable to use a virtual unlocked SIM. The default operator is **PocketHLE-Telecom** and signal quality starts at **50%**. Adjust both in the same dialog. The data indicator follows **GPRS/data**. |
+| **Mark profile as registered** | Mark the console as registered in this profile’s local GTShell preferences and skip the registration wizard on startup. Launch once to choose a language and create `user.opt` if this is a new profile. This is a local change. |
+| **Server origin** | The default is the VPS used for Colors. Enter an HTTP(S) origin such as `https://my-server.example` to replace it. Clear the field to use the original addresses. |
+| **Import contacts** | On Android, use **Import contacts from this device** and allow Contacts access when prompted. On Android and desktop you can also select a UTF-8 vCard with names and phone numbers. |
+| **Import up to 100 SMS** | Select an SMS Backup & Restore XML export on Android or desktop. The import selects the 100 newest received and sent SMS and adds them to GTShell's Inbox and Sent folders. The Messaging counter shows unread SMS. Reimport the same XML to repair the read status of messages written by an older PocketHLE build. |
+
+With **Simulated radio** enabled, you can edit the IMEI, IMSI and SIM number
+in the launch dialog. They are saved with the profile and shown in GTShell
+under **Settings → Device info → Terminal ID**. The defaults are
+`000000000000018`, `001010000000001` and `+12025550101`, respectively.
+Enter 15 digits for the IMEI, 5 to 15 digits for the IMSI and up to 14 characters
+for the phone number, including an optional leading `+`.
+
+To use a real SIM, enable **Telephony (PAL1)** in **Gizmondo Options** and turn
+off **Simulated radio** in the launch dialog. Turning on PAL1 makes host radio
+the default for profiles without a saved choice. Host radio mode leaves the
+IMEI, IMSI and SIM number fields empty.
+
+GTShell retains the local registration status in `user.opt` after the launch
+option is cleared. Start the profile from the library to apply the option.
+
+Imports add records to this profile's writable data. Reimporting the same
+source skips duplicates. GTShell stores contacts in its WinCE Contacts
+Database and messages under `Flash Disk/MyMessages`. On Android, the system
+file picker grants access to the selected file. SMS import uses this picker
+without access to the device’s SMS history. PocketHLE imports each file
+up to a size of 8 MiB.
+
+A snapshot taken while the Contacts Database is open can restore its earlier
+contact list. Launch GTShell from the library after importing to see the new data,
+then capture a new snapshot. An outbound SMS must finish or be cancelled before you can capture
+a snapshot.
+[Snapshot behavior](SNAPSHOT-WINCE-FORMAT.md#gtshell-radio-and-data)
+
+The server override matches requests to `mygiz.gizmondo.com` and
+`www.gt400.com/smartAdds/`. It substitutes the origin and retains the
+request path and query. The server must implement the original endpoints
+for these services to work.
+
 ### Telephony (PAL1)
 
-Open **Settings → Gizmondo options → Telephony (PAL1)** before launching
-GTShell. The option is off by default. GTShell starts in **Flight Mode** when
-the option is off, the host radio is off at launch, or the frontend cannot
-access a cellular modem. With telephony on and a reported missing SIM,
-GTShell displays its stock **NO SIM!** screen.
+Enable **Settings → Gizmondo options → Telephony (PAL1)** to use physical
+telephony. **Simulated radio** takes precedence for the selected GTShell
+profile when enabled in its launch options. With both off, GTShell starts
+in **Flight Mode**. A reported missing SIM in host mode can produce the
+stock **NO SIM!** screen. The original registration wizard can appear when
+a new profile first detects a network.
 
 | Frontend | Cellular status source |
 | --- | --- |
@@ -314,25 +369,46 @@ GTShell displays its stock **NO SIM!** screen.
 | Windows | Windows Mobile Broadband and a supported WWAN device. |
 | Linux | A modem exposed by ModemManager on the system bus, with `busctl` installed. |
 
-PAL1 exposes SIM readiness, network registration, the current operator and
-signal, and the cellular data connection. `GetGPRSConnectStatus` reports the
-host's cellular data state. The separate **GPRS/data** setting allows guest
-Internet access. Available measurements depend on the modem and host. PIN
-facility status is read-only and returns an unsupported result when the
-frontend cannot read it. GTShell displays the operator and signal using its
-own network label and signal bars. Use the same import ZIP and DAL setup
-as above.
+PAL1 exposes SIM readiness, network registration, the operator, signal and
+cellular data status. The **GPRS/data** setting controls guest Internet
+access separately. PIN facility status is read-only. Use the same import ZIP
+and native DAL setup as above.
 
-GTShell's radio controls affect its guest radio. Host airplane mode is read
-at launch and an off radio is reflected in subsequent PAL1 queries. When
-returning from an offline launch, restart GTShell to pick up the current
-startup mode. SMS, USSD and changing the physical SIM PIN are outside these
-radio controls.
+PAL1 supports both radio power-up completion requests, including
+`0x80000031` used by the native DAL in some Flight Mode transitions.
+`AT+CGMM` and `AT+CGMR` expose the virtual modem's model and revision.
+Host mode can report model and revision from Linux ModemManager and the
+radio firmware revision on Android, when those values are available.
 
-**Information → Hardware → Telephony** shows whether the executable
-contains references to Gizmondo telephony (PAL1 or PMS) or Windows CE SIM and
-radio APIs. Open **Technical details / detection evidence** for the exact
-references. Calls resolved at run time or by ordinal can escape static detection.
+`AT+CNMI?` reports that live SMS reception notifications are disabled.
+The virtual SIM has empty SMS storage and no SIM Toolkit applet, so those
+requests return an empty-service result promptly. Messages imported into
+GTShell stay in its local inbox and are managed there.
+
+While GTShell is running, press the Gizmondo **Power** button (Desktop default
+key **5**) and choose **Flight mode on** or **Flight mode off**. This changes
+the guest radio for the current session. Allow about five seconds for the
+original firmware to bring the configured host or simulated radio back.
+
+#### Send a real SMS
+
+Compose the message and choose its recipient in GTShell. Choose **Send**
+and confirm the number and text in PocketHLE's dialog. PocketHLE closes the
+dialog and submits the message in the background. After the host reports
+success, PocketHLE signals the original PAL1 submission event so GTShell can
+display its confirmation and save the message in **Sent**. Cancelling dismisses
+the prompt without submitting. The confirmation reflects submission to the
+modem, and delivery to the recipient is a separate event.
+
+- Android sends using the default SMS subscription, with PocketHLE's
+  **Send SMS** permission granted and an SMS-capable SIM in service.
+- Linux sends using the selected modem's ModemManager Messaging interface
+  and system D-Bus permissions.
+- Windows requires a compatible SMS-capable WWAN device and privileged
+  access to the Windows SMS API. The adapter can deny access to PocketHLE.
+
+Flight Mode, simulated radio and an unavailable modem cannot transmit
+messages. Sending does not change the physical SIM PIN or execute USSD.
 
 ### Bluetooth file transfer
 

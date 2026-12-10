@@ -420,6 +420,39 @@ fn decrypt(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     transform(ctx, false)
 }
 
+/// DES-ECB used by WinCE, with optional PKCS#7 padding for the final block.
+pub fn des_ecb(bytes: &mut Vec<u8>, key: [u8; 8], encrypt: bool, final_block: bool) -> bool {
+    if encrypt && final_block {
+        let padding = 8 - bytes.len() % 8;
+        bytes.resize(bytes.len() + padding, padding as u8);
+    } else if bytes.len() % 8 != 0 {
+        return false;
+    }
+    let cipher = Des::new(&key.into());
+    for chunk in bytes.chunks_exact_mut(8) {
+        let block: &mut Block<Des> = chunk.try_into().unwrap();
+        if encrypt {
+            cipher.encrypt_block(block);
+        } else {
+            cipher.decrypt_block(block);
+        }
+    }
+    if !encrypt && final_block {
+        let padding = bytes.last().copied().unwrap_or(0) as usize;
+        if !(1..=8).contains(&padding)
+            || !bytes
+                .iter()
+                .rev()
+                .take(padding)
+                .all(|&b| b as usize == padding)
+        {
+            return false;
+        }
+        bytes.truncate(bytes.len() - padding);
+    }
+    true
+}
+
 fn transform(ctx: &mut CallCtx<'_>, encrypt: bool) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
     let final_block = ctx.arg_u32(2)? != 0;
@@ -434,7 +467,7 @@ fn transform(ctx: &mut CallCtx<'_>, encrypt: bool) -> Result<DispatchOutcome, Ke
     if !key.ecb {
         return fail(ctx, BAD_TYPE);
     }
-    let cipher = Des::new(&key.bytes.into());
+    let key_bytes = key.bytes;
     let Ok(len) = ctx.cpu.read_u32_le(len_ptr) else {
         return fail(ctx, 998);
     };
@@ -464,29 +497,8 @@ fn transform(ctx: &mut CallCtx<'_>, encrypt: bool) -> Result<DispatchOutcome, Ke
         };
         bytes
     };
-    if encrypt && final_block {
-        bytes.resize(output_len as usize, (output_len - len) as u8);
-    }
-    for chunk in bytes.chunks_exact_mut(8) {
-        let block: &mut Block<Des> = chunk.try_into().unwrap();
-        if encrypt {
-            cipher.encrypt_block(block)
-        } else {
-            cipher.decrypt_block(block)
-        }
-    }
-    if !encrypt && final_block {
-        let padding = bytes.last().copied().unwrap_or(0) as usize;
-        if !(1..=8).contains(&padding)
-            || !bytes
-                .iter()
-                .rev()
-                .take(padding)
-                .all(|&b| b as usize == padding)
-        {
-            return fail(ctx, BAD_DATA);
-        }
-        bytes.truncate(bytes.len() - padding);
+    if !des_ecb(&mut bytes, key_bytes, encrypt, final_block) {
+        return fail(ctx, BAD_DATA);
     }
     if (!bytes.is_empty() && ctx.cpu.write_mem(data, &bytes).is_err())
         || ctx

@@ -820,6 +820,9 @@ where
 /// Runtime settings stored per game.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameSettings {
+    /// None lets an existing shell profile inherit the old radio preference once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gtshell: Option<gizmondo_profile::Settings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executable_heap: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1067,6 +1070,7 @@ impl GameSettings {
 impl Default for GameSettings {
     fn default() -> Self {
         Self {
+            gtshell: None,
             executable_heap: None,
             windows_ce: None,
             storage_card_dir: None,
@@ -1399,6 +1403,8 @@ pub struct LauncherConfig {
     /// Allow PAL1 and Gizmondo shell status to read host telephony state.
     #[serde(default)]
     pub telephony_enabled: bool,
+    #[serde(default)]
+    pub simulated_radio_enabled: bool,
     /// Explicit simulated GPS on Windows and Android, independent of host permission.
     #[serde(default)]
     pub gps_fixed_enabled: bool,
@@ -1726,6 +1732,7 @@ impl Default for LauncherConfig {
             camera_enabled: true,
             gps_enabled: true,
             telephony_enabled: false,
+            simulated_radio_enabled: false,
             gps_fixed_enabled: false,
             gps_fixed_random: false,
             gps_fixed_latitude: 0.,
@@ -3271,7 +3278,11 @@ impl Library {
             if !entry.is_gizmondo_shell() && previous.platform.is_some() {
                 entry.platform = previous.platform;
             }
-            entry.display_name = previous.display_name.clone();
+            if !entry.is_gizmondo_shell()
+                || gizmondo_profile::keep_display_title(previous, &self.root)
+            {
+                entry.display_name.clone_from(&previous.display_name);
+            }
             let saves = previous.save_dir(&self.root);
             if entry.is_gizmondo_shell()
                 && saves.symlink_metadata().is_ok()

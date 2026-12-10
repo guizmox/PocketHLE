@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 
 const REQUEST_COMPLETE: u32 = 0x2000_0000;
 const COMPLETIONS_ONLY: u32 = 0x20;
+// PDM SMS category 2, subtype 4. The native PMSEvent worker reads a
+// separate submission reference after it gets this notification.
+const SMS_SUBMITTED_NOTICE: u32 = 0x0804;
 
 pub struct PalOpen {
     pub(super) _lease: Arc<Lease>,
@@ -23,6 +26,15 @@ pub enum PalQuery {
     Signal,
     PinLock,
     At,
+    Power,
+    OwnNumber,
+    SmsSubmitted,
+}
+
+impl PalQuery {
+    fn has_payload(self) -> bool {
+        matches!(self, Self::At | Self::OwnNumber)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,14 +57,15 @@ pub(super) struct LegacyPalState {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct PalState {
     stream: LegacyPalState,
-    at_reply: Option<Vec<u8>>,
+    #[serde(alias = "at_reply")]
+    payload: Option<Vec<u8>>,
 }
 
 impl From<LegacyPalState> for PalState {
     fn from(stream: LegacyPalState) -> Self {
         Self {
             stream,
-            at_reply: None,
+            payload: None,
         }
     }
 }
@@ -66,14 +79,21 @@ impl PalState {
         .into()
     }
 
-    pub(super) fn validate(&self) -> Result<(), String> {
-        let stream = &self.stream;
-        let pending_at = stream
+    pub(super) fn has_pending(&self, query: PalQuery) -> bool {
+        self.stream
             .completion
             .as_ref()
-            .is_some_and(|result| result.query == PalQuery::At);
-        if pending_at != self.at_reply.is_some()
-            || self.at_reply.as_ref().is_some_and(|reply| {
+            .is_some_and(|completion| completion.query == query)
+    }
+
+    pub(super) fn validate(&self) -> Result<(), String> {
+        let stream = &self.stream;
+        let pending_payload = stream
+            .completion
+            .as_ref()
+            .is_some_and(|result| result.query.has_payload());
+        if pending_payload != self.payload.is_some()
+            || self.payload.as_ref().is_some_and(|reply| {
                 reply.is_empty() || reply.len() > 256 || reply.last() != Some(&0)
             })
             || stream.subscription.as_ref().is_some_and(|subscription| {
@@ -137,30 +157,33 @@ impl PalOpen {
 
     /// The firmware serializes status queries on a PAL open description.
     pub fn complete(&self, query: PalQuery, result: u32) -> Result<(u32, String), u32> {
-        if query == PalQuery::At {
+        if query.has_payload() {
             return Err(87);
         }
         self.complete_query(query, result, None)
     }
 
-    pub fn complete_at(&self, reply: Vec<u8>) -> Result<(u32, String), u32> {
-        if reply.len() > 256 || reply.last() != Some(&0) {
+    pub fn complete_payload(&self, query: PalQuery, reply: Vec<u8>) -> Result<(u32, String), u32> {
+        if !query.has_payload() || reply.len() > 256 || reply.last() != Some(&0) {
             return Err(87);
         }
-        self.complete_query(PalQuery::At, 0, Some(reply))
+        self.complete_query(query, 0, Some(reply))
     }
 
     fn complete_query(
         &self,
         query: PalQuery,
         result: u32,
-        at_reply: Option<Vec<u8>>,
+        payload: Option<Vec<u8>>,
     ) -> Result<(u32, String), u32> {
         let mut state = self.state.lock().unwrap();
         let event = state
             .stream
             .subscription
             .as_ref()
+            .filter(|notification| {
+                query != PalQuery::SmsSubmitted || notification.mask & COMPLETIONS_ONLY == 0
+            })
             .map(|notification| notification.event.clone())
             .ok_or(6u32)?;
         if state.stream.completion.is_some() {
@@ -174,13 +197,13 @@ impl PalOpen {
             cookie,
             unread: true,
         });
-        state.at_reply = at_reply;
+        state.payload = payload;
         Ok((cookie, event))
     }
 
     pub fn take_result(&self, query: PalQuery) -> Option<u32> {
         let mut state = self.state.lock().unwrap();
-        if query != PalQuery::At
+        if !query.has_payload()
             && state
                 .stream
                 .completion
@@ -192,24 +215,24 @@ impl PalOpen {
         None
     }
 
-    pub fn take_at(&self, capacity: usize) -> Result<Vec<u8>, u32> {
+    pub fn take_payload(&self, query: PalQuery, capacity: usize) -> Result<Vec<u8>, u32> {
         let mut state = self.state.lock().unwrap();
         let reply = state
-            .at_reply
+            .payload
             .as_ref()
             .filter(|_| {
                 state
                     .stream
                     .completion
                     .as_ref()
-                    .is_some_and(|result| result.query == PalQuery::At && !result.unread)
+                    .is_some_and(|result| result.query == query && !result.unread)
             })
             .ok_or(259u32)?;
         if reply.len() > capacity {
             return Err(122);
         }
         state.stream.completion = None;
-        Ok(state.at_reply.take().unwrap())
+        Ok(state.payload.take().unwrap())
     }
 
     pub fn next_event(&self) -> Option<[u32; 2]> {
@@ -220,8 +243,20 @@ impl PalOpen {
             .as_mut()
             .filter(|result| result.unread)
         {
-            result.unread = false;
-            return Some([REQUEST_COMPLETE, result.cookie]);
+            let cookie = result.cookie;
+            let result_is_sms = result.query == PalQuery::SmsSubmitted;
+            // Powering down has no final response query. The DAL only
+            // sends FINISH_POWER after bringing the radio back up.
+            if result.query == PalQuery::Power && result.result != 0 {
+                state.stream.completion = None;
+            } else {
+                result.unread = false;
+            }
+            return Some(if result_is_sms {
+                [SMS_SUBMITTED_NOTICE, 0]
+            } else {
+                [REQUEST_COMPLETE, cookie]
+            });
         }
         state.stream.sim_notice.take().map(|code| [code, 0])
     }
@@ -237,7 +272,7 @@ impl PalOpen {
             .is_some_and(|result| result.unread)
         {
             state.stream.completion = None;
-            state.at_reply = None;
+            state.payload = None;
         }
     }
 
@@ -260,6 +295,23 @@ impl PalOpen {
 }
 
 impl Vfs {
+    pub fn reset_pal_sim_notices(&self) {
+        for open in self.pal_handles.values() {
+            let mut state = open.state.lock().unwrap();
+            state.stream.last_sim_notice = None;
+            state.stream.sim_notice = None;
+        }
+    }
+
+    pub fn pal_sms_submitted_events(&self) -> impl Iterator<Item = String> + '_ {
+        self.pal_handles.values().filter_map(|open| {
+            // The host transport does not expose a GSM SMS reference.
+            open.complete(PalQuery::SmsSubmitted, 0)
+                .ok()
+                .map(|(_, event)| event)
+        })
+    }
+
     pub fn pal_sim_notifications(&self, code: u32) -> impl Iterator<Item = String> + '_ {
         self.pal_handles
             .values()

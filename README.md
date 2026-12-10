@@ -10,7 +10,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 </p>
 
 <p align="center">
-  A high-level emulator for Windows CE, Pocket PC, Windows Mobile and Gizmondo games on Linux, Windows and Android.
+  A high-level emulator for Windows CE, Pocket PC, Windows Mobile and Gizmondo games on Linux, Windows and ARM64 Android.
 </p>
 
 <p align="center">

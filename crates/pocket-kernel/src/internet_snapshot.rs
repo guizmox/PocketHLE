@@ -349,6 +349,55 @@ mod tests {
     }
 
     #[test]
+    fn direct_url_resumes_a_buffered_transfer_without_starting_it_again() {
+        let (mut source, session, request) = fixture();
+        let channel = Channel::default();
+        channel.publish(ResponseHead {
+            status: 200,
+            version: "HTTP/1.1".into(),
+            reason: "OK".into(),
+            headers: Vec::new(),
+        });
+        channel.push(b"saved reply").unwrap();
+        channel.finish(Ok(()));
+        let caller = (0, 0x70001000, 0x10000);
+        let direct = source.request(request).unwrap();
+        direct.parent = session;
+        direct.spec.method = "GET".into();
+        direct.sending = Some(caller);
+        direct.transfer = Some(channel.transfer(|| {}));
+        let saved = source.capture_checkpoint().unwrap();
+
+        // The fixture's Client::start panics if restore resubmits the request.
+        let (backend, _) = provider(false);
+        let mut destination = State::with_backend(backend);
+        saved.restore(&mut destination).unwrap();
+        let direct = destination.request(request).unwrap();
+        assert_eq!(direct.parent, session);
+        assert_eq!(direct.sending, Some(caller));
+        let mut body = [0; 11];
+        assert_eq!(
+            direct.transfer.as_mut().unwrap().read(&mut body),
+            Ok(Some(11))
+        );
+        assert_eq!(&body, b"saved reply");
+    }
+
+    #[test]
+    fn disabled_gprs_blocks_the_shared_request_start() {
+        let (mut state, _, request) = fixture();
+        let spec = state.request(request).unwrap().spec.clone();
+        state.set_gprs_enabled(false);
+        assert_eq!(
+            state.start_request(request, spec, Vec::new(), (0, 1, 2)),
+            Err(12029)
+        );
+        let request = state.request(request).unwrap();
+        assert!(request.transfer.is_none());
+        assert_eq!(request.sending, None);
+    }
+
+    #[test]
     fn wininet_record_restores_legacy_connections_and_preserves_secure_connections() {
         use pocket_snapshot::fields;
         for (version, secure) in [(1, false), (2, true)] {

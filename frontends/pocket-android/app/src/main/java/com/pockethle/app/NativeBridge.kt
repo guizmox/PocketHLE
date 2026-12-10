@@ -31,6 +31,9 @@ object NativeBridge {
     @JvmStatic fun displayPowerState(): Int = BatteryHost.displayPowerState()
     @JvmStatic fun deviceStatus(): Int = DeviceStatusHost.read()
     @JvmStatic fun cellularStatus(): String = DeviceStatusHost.radio()
+    @JvmStatic fun smsStart(number: String, text: String): Long = SmsHost.start(number, text)
+    @JvmStatic fun smsPoll(id: Long): Int = SmsHost.poll(id)
+    @JvmStatic fun smsClose(id: Long) = SmsHost.close(id)
     @JvmStatic fun gpsOpen(): Int = GpsHost.open()
     @JvmStatic fun gpsRead(id: Int): ByteArray = GpsHost.read(id)
     @JvmStatic fun gpsClose(id: Int) = GpsHost.close(id)
@@ -67,6 +70,9 @@ object NativeBridge {
     @JvmStatic external fun listGames(libraryRoot: String): String
     @JvmStatic external fun windowsCeProfiles(): String
     @JvmStatic external fun isColorsGame(libraryRoot: String, id: String): Boolean
+    @JvmStatic external fun readGtshellOptions(libraryRoot: String, id: String): String
+    @JvmStatic external fun writeGtshellOptions(libraryRoot: String, id: String, options: String): String
+    @JvmStatic external fun importGtshellData(libraryRoot: String, id: String, kind: String, data: ByteArray): String
     @JvmStatic external fun colorsLanguages(libraryRoot: String, id: String): String
     @JvmStatic external fun unlockColorsTurfWars(libraryRoot: String, id: String): String
 

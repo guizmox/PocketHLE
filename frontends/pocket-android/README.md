@@ -1,6 +1,6 @@
 # PocketHLE-Reborn Android frontend
 
-The app and Rust JNI bridge are built together for arm64-v8a and armeabi-v7a,
+The app and Rust JNI bridge are built together for arm64-v8a only,
 using Unicorn and static FFmpeg. This directory is the app source, not a second
 owner of settings or build policy.
 

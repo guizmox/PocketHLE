@@ -43,7 +43,7 @@ pub(super) struct Shared {
     camera: crate::camera::Service,
     gps: crate::gps::Service,
     vibration: crate::vibration::Service,
-    host_telephony_allowed: bool,
+    radio_mode: crate::device_status::RadioMode,
 }
 impl Shared {
     fn volume_used(&mut self, root: &Path) -> Result<u64, u32> {
@@ -199,11 +199,11 @@ impl Vfs {
     pub fn set_gps_service(&self, service: crate::gps::Service) {
         self.shared.0.lock().unwrap().gps = service;
     }
-    pub fn set_host_telephony_allowed(&self, allowed: bool) {
-        self.shared.0.lock().unwrap().host_telephony_allowed = allowed;
+    pub fn set_radio_mode(&self, mode: crate::device_status::RadioMode) {
+        self.shared.0.lock().unwrap().radio_mode = mode;
     }
-    pub fn host_telephony_allowed(&self) -> bool {
-        self.shared.0.lock().unwrap().host_telephony_allowed
+    pub fn radio_mode(&self) -> crate::device_status::RadioMode {
+        self.shared.0.lock().unwrap().radio_mode.clone()
     }
     pub fn camera_service(&self) -> crate::camera::Service {
         self.shared.0.lock().unwrap().camera.clone()

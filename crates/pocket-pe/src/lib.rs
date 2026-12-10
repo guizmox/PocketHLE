@@ -370,6 +370,28 @@ pub fn file_version_resource(bytes: &[u8]) -> Option<&[u8]> {
         .flatten()
 }
 
+/// Read the four numeric file version components from VS_FIXEDFILEINFO.
+pub fn file_fixed_version(bytes: &[u8]) -> Option<[u16; 4]> {
+    let resource = file_version_resource(bytes)?;
+    let length = usize::from(u16::from_le_bytes(resource.get(..2)?.try_into().ok()?));
+    let value_length = u16::from_le_bytes(resource.get(2..4)?.try_into().ok()?);
+    let key = "VS_VERSION_INFO"
+        .encode_utf16()
+        .chain(Some(0))
+        .flat_map(u16::to_le_bytes);
+    let key_end = 6 + key.clone().count();
+    if value_length < 52 || !resource.get(6..key_end)?.iter().copied().eq(key) {
+        return None;
+    }
+    let start = (key_end + 3) & !3;
+    let fixed = resource.get(..length)?.get(start..start + 52)?;
+    if fixed[..4] != 0xfeef_04bdu32.to_le_bytes() {
+        return None;
+    }
+    let read = |offset| u16::from_le_bytes([fixed[offset], fixed[offset + 1]]);
+    Some([read(10), read(8), read(14), read(12)])
+}
+
 /// A borrowed resource directory for repeated reads from one PE file.
 pub struct FileResources<'a> {
     bytes: &'a [u8],

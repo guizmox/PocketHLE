@@ -108,6 +108,7 @@ pub mod serial;
 pub mod shared_objects;
 pub mod shell_keyboard;
 pub mod shell_menu;
+pub mod sms;
 pub mod stylus_stick;
 pub mod text;
 mod text_input;
@@ -1654,6 +1655,7 @@ pub struct KernelState {
     /// answer. This cap keeps the test suite finite without visibly
     /// rushing an interactive session.
     pub message_box_spins: u32,
+    pub outbound_sms: Option<sms::Pending>,
     /// The modal dialog a `DialogBoxIndirectParamW` is currently running,
     /// if any.
     ///
@@ -2208,6 +2210,12 @@ impl KernelState {
             mutexes: self.mutexes.clone(),
         })
     }
+    pub fn clear_outbound_sms(&mut self) {
+        if let Some(pending) = self.outbound_sms.take() {
+            self.wait_deadlines.remove(&pending.caller);
+        }
+    }
+
     pub fn reclaim_finished_stacks(&mut self, cpu: &mut dyn Cpu) -> Result<(), KernelError> {
         self.reclaim_finished_tls();
         if self.console.callback.is_some_and(|(thread, _, _, frame)| {
@@ -2242,6 +2250,13 @@ impl KernelState {
             .chain(main_finished.then_some(0))
             .collect();
         let finished = |thread: usize| finished_threads.contains(&thread);
+        if self
+            .outbound_sms
+            .as_ref()
+            .is_some_and(|sms| finished(sms.caller.0))
+        {
+            self.clear_outbound_sms();
+        }
         self.object_handles
             .with_clipboard(|clipboard, pid| clipboard.reap_threads(pid, finished))?;
         // Only a newly terminated thread can own abandoned callbacks. Avoid
@@ -4978,7 +4993,6 @@ pub const HSS_MODULE_HANDLE: u32 = 0x1000_0006;
 pub const AYGSHELL_MODULE_HANDLE: u32 = 0x1000_0008;
 pub const TOOLHELP_MODULE_HANDLE: u32 = 0x1000_000f;
 pub const GLES2_MODULE_HANDLE: u32 = 0x1000_0010;
-pub const GIZMONDO_DAL_MODULE_HANDLE: u32 = 0x1000_0021;
 
 /// The whole emulated process state owned by the kernel.
 fn build_dynamic_exports(thunks: &[Thunk]) -> HashMap<u32, HashMap<String, u32>> {
@@ -5036,11 +5050,6 @@ fn build_dynamic_exports(thunks: &[Thunk]) -> HashMap<u32, HashMap<String, u32>>
         } else if thunk.dll.eq_ignore_ascii_case("toolhelp.dll") {
             exports
                 .entry(TOOLHELP_MODULE_HANDLE)
-                .or_insert_with(HashMap::new)
-                .insert(name, thunk.thunk_va);
-        } else if thunk.dll.eq_ignore_ascii_case("dalgzmdo.dll") {
-            exports
-                .entry(GIZMONDO_DAL_MODULE_HANDLE)
                 .or_insert_with(HashMap::new)
                 .insert(name, thunk.thunk_va);
         } else if thunk.dll.eq_ignore_ascii_case("htcsensorsdk.dll") {
@@ -5412,7 +5421,6 @@ impl Process {
             "note_prj.dll",
             "toolhelp.dll",
             "cplmain.cpl",
-            "dalgzmdo.dll",
         ] {
             dynamic_exports_to_add.extend(
                 dispatcher
@@ -5854,6 +5862,7 @@ impl Process {
                 modal: None,
                 shell_keyboard: shell_keyboard::ShellKeyboard::default(),
                 message_box_spins: 0,
+                outbound_sms: None,
                 modal_dialog: None,
                 pending_input: VecDeque::new(),
                 stylus_stick: Default::default(),

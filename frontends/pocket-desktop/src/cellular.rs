@@ -1,5 +1,8 @@
 //! Poll host WWAN on a worker. Guest queries only read the published snapshot.
 use pocket_core::kernel::device_status::{self, Backend, Radio, Status};
+use pocket_core::kernel::sms::{Message, Operation};
+pub(crate) use sms::Prompts;
+mod sms;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use std::time::Instant;
@@ -10,8 +13,9 @@ mod linux;
 mod windows;
 
 struct DesktopRadio {
-    snapshot: RwLock<Option<(Status, Radio)>>,
+    snapshot: RwLock<Option<Sample>>,
     last_requested: RwLock<Instant>,
+    prompts: Arc<Prompts>,
 }
 
 impl DesktopRadio {
@@ -23,13 +27,24 @@ impl DesktopRadio {
 }
 
 impl Backend for DesktopRadio {
+    fn submit_sms(&self, message: Message) -> Option<Box<dyn Operation>> {
+        self.touch();
+        let snapshot = self.snapshot.read().ok()?;
+        let sample = snapshot.as_ref()?;
+        let status = sample.status;
+        if status.airplane == Some(true) || status.cellular != 0 || status.sim != 5 {
+            return None;
+        }
+        self.prompts.submit(message, sms_transport(sample)?)
+    }
+
     fn read(&self) -> Option<Status> {
         self.touch();
         self.snapshot
             .read()
             .ok()?
             .as_ref()
-            .map(|(status, _)| *status)
+            .map(|sample| sample.status)
     }
 
     fn radio(&self) -> Option<Radio> {
@@ -38,11 +53,11 @@ impl Backend for DesktopRadio {
             .read()
             .ok()?
             .as_ref()
-            .map(|(_, radio)| radio.clone())
+            .map(|sample| sample.radio.clone())
     }
 }
 
-pub struct Session(Arc<dyn Backend>);
+pub(crate) struct Session(Arc<dyn Backend>);
 
 impl Drop for Session {
     fn drop(&mut self) {
@@ -50,9 +65,10 @@ impl Drop for Session {
     }
 }
 
-pub fn install() -> Session {
+pub(crate) fn install(prompts: Arc<Prompts>) -> Session {
     let backend = Arc::new(DesktopRadio {
         snapshot: RwLock::new(read()),
+        prompts,
         last_requested: RwLock::new(Instant::now()),
     });
     let worker = Arc::downgrade(&backend);
@@ -85,11 +101,32 @@ pub fn install() -> Session {
 #[cfg(target_os = "linux")]
 use linux::read;
 #[cfg(windows)]
-use windows::read;
+fn read() -> Option<Sample> {
+    let (status, radio) = windows::read()?;
+    Some(Sample { status, radio })
+}
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn read() -> Option<(Status, Radio)> {
-    Some(no_modem())
+fn read() -> Option<Sample> {
+    Some(no_sample())
+}
+
+struct Sample {
+    status: Status,
+    radio: Radio,
+    #[cfg(target_os = "linux")]
+    modem: Option<(String, String)>,
+}
+
+#[cfg(not(windows))]
+fn no_sample() -> Sample {
+    let (status, radio) = no_modem();
+    Sample {
+        status,
+        radio,
+        #[cfg(target_os = "linux")]
+        modem: None,
+    }
 }
 
 fn no_modem() -> (Status, Radio) {
@@ -102,4 +139,14 @@ fn no_modem() -> (Status, Radio) {
         },
         Radio::default(),
     )
+}
+
+#[cfg(target_os = "linux")]
+use linux::sms_transport;
+#[cfg(windows)]
+use windows::sms_transport;
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn sms_transport(_sample: &Sample) -> Option<sms::Transport> {
+    None
 }

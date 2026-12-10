@@ -15,8 +15,12 @@ snapshots = ["pocket-core/unicorn"]
 pocket-core = { path = "../pocket-core" }
 pocket-library = { path = "../pocket-library" }
 anyhow.workspace = true
+base64 = "0.22"
 log.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+quick-xml = "0.39"
 sha2 = "0.11"
+time = "0.3"
 
 pocket-netcf = { path = "../pocket-netcf" }

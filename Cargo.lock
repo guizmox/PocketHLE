@@ -3081,6 +3081,7 @@ dependencies = [
  "egui_extras",
  "env_logger 0.11.10",
  "image 0.25.10",
+ "libloading 0.8.9",
  "log",
  "pocket-core",
  "pocket-gles",
@@ -3208,12 +3209,16 @@ name = "pocket-session"
 version = "0.6.1"
 dependencies = [
  "anyhow",
+ "base64",
  "log",
  "pocket-core",
  "pocket-library",
  "pocket-netcf",
+ "quick-xml",
+ "serde",
  "serde_json",
  "sha2",
+ "time",
 ]
 
 [[package]]

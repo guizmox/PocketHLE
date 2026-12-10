@@ -40,6 +40,27 @@ import androidx.core.content.ContextCompat
  * worker to stop on Back / `onDestroy`.
  */
 class GameActivity : AppCompatActivity() {
+    private var smsPermissionId = 0L
+    private val smsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        val id = smsPermissionId
+        smsPermissionId = 0
+        SmsHost.permissionResult(id, allowed)
+    }
+
+    internal fun requestSmsPermission(id: Long) {
+        if (smsPermissionId != 0L) {
+            SmsHost.permissionResult(id, false)
+            return
+        }
+        smsPermissionId = id
+        try {
+            smsPermission.launch(android.Manifest.permission.SEND_SMS)
+        } catch (_: IllegalStateException) {
+            smsPermissionId = 0
+            SmsHost.permissionResult(id, false)
+        }
+    }
+
     private var hardwareStart: (() -> Unit)? = null
     private val hardwarePermissionRequest = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val start = hardwareStart; hardwareStart = null; start?.invoke()
@@ -645,6 +666,7 @@ class GameActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        SmsHost.resume(this)
         (getSystemService(INPUT_SERVICE) as android.hardware.input.InputManager).registerInputDeviceListener(stylusDeviceListener,mainHandler)
         activityResumed = true
         frontendFps = null
@@ -662,6 +684,7 @@ class GameActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        SmsHost.pause(this)
         (getSystemService(INPUT_SERVICE) as android.hardware.input.InputManager).unregisterInputDeviceListener(stylusDeviceListener)
         activityResumed = false
         if (::fpsOverlay.isInitialized) fpsOverlay.visibility = View.GONE

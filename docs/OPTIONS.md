@@ -122,7 +122,7 @@ to Gizmondo entries, including imported GTShell profiles.
 | Option | Behavior |
 | --- | --- |
 | **GPS / host location (GPS1)** / **GPS / device location (GPS1)** | Allows GPS1 to use the real host location provider where available. Host permission and location availability still apply. |
-| **Telephony (PAL1)** | Off by default. Shares the host's read-only SIM and cellular status, including the operator, signal and mobile data state when available. Relaunch the entry after changing it. GTShell starts in **Flight Mode** when the option is off or the host radio is unavailable. See [telephony and modem requirements](GIZMONDO.md#telephony-pal1). |
+| **Telephony (PAL1)** | Off by default. Uses the host SIM and cellular service when available. Real SMS submission requires consent per message. Host radio is the default when PAL1 is enabled and the profile has no saved radio choice. To use the host SIM, leave Simulated radio off in the GTShell launch dialog. To use a virtual SIM, enable it there and edit its operator, signal quality and identifiers. See [GTShell launch options](GIZMONDO.md#gtshell-launch-options). |
 | **GPRS/data** | On by default. Lets supported Gizmondo apps use the host's Internet connection, including Wi-Fi or Ethernet. Works independently of **Telephony (PAL1)**. Relaunch the entry after changing it. |
 | **Bluetooth hardware (Classic / RFCOMM)** | Enables the supported real Bluetooth Classic provider; does not emulate a remote peer. Requires host hardware, service and permissions. |
 | **Camera hardware (CAM1)** | Allows the game to acquire the host camera when requested. Android uses the supported device camera provider. |

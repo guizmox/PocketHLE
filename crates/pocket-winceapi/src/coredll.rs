@@ -5192,18 +5192,6 @@ fn load_library(
         }
         return Ok(DispatchOutcome::ReturnedR0(handle));
     }
-    if basename == "dalgzmdo.dll"
-        && ctx.kernel.is_gizmondo()
-        && ctx
-            .kernel
-            .dynamic_exports
-            .contains_key(&pocket_kernel::GIZMONDO_DAL_MODULE_HANDLE)
-        && ctx.kernel.find_module_file(&requested).is_none()
-    {
-        return Ok(DispatchOutcome::ReturnedR0(
-            pocket_kernel::GIZMONDO_DAL_MODULE_HANDLE,
-        ));
-    }
     if basename == "coredll.dll" {
         log::debug!("LoadLibraryW({name:?}) -> 0x{FAKE_MODULE_HANDLE:08x}");
         return Ok(DispatchOutcome::ReturnedR0(FAKE_MODULE_HANDLE));
@@ -5481,7 +5469,9 @@ fn load_native_import(
         .image_imports
         .iter()
         .filter(|import| bind_module_imports && import.dll.eq_ignore_ascii_case(&dll))
-        .filter(|import| !crate::ws2::owns_btdrt_import(import))
+        .filter(|import| {
+            !crate::ws2::owns_btdrt_import(import) && !crate::pms_sms::owns_import(import)
+        })
         .map(|import| {
             let key = match &import.binding {
                 pocket_pe::ImportBinding::Name(name) => name.clone(),
@@ -5562,7 +5552,9 @@ pub(crate) fn attach_static_imports(
         }
         let mut modules = std::collections::BTreeMap::new();
         for import in &ctx.kernel.image_imports {
-            if !runtime_hle_dll(&import.dll) || legacy_native_winsock(ctx.kernel, &import.dll) {
+            if !crate::pms_sms::owns_import(import)
+                && (!runtime_hle_dll(&import.dll) || legacy_native_winsock(ctx.kernel, &import.dll))
+            {
                 modules
                     .entry(import.dll.to_ascii_lowercase())
                     .or_insert_with(Vec::new)
@@ -6246,16 +6238,17 @@ fn map_resource_module_inner(
         .imports
         .iter()
         .map(|import| {
-            runtime_hle_dll(&import.dll)
-                && !((legacy_native_winsock(ctx.kernel, &import.dll)
-                    || crate::ole_automation::legacy_native_typelib(ctx.kernel, import)
-                    || import.dll.eq_ignore_ascii_case("zlib.dll")
-                    || import.dll.eq_ignore_ascii_case("htcsensorsdk.dll"))
-                    && (ctx.kernel.module_by_name(&import.dll).is_some()
-                        || ctx
-                            .kernel
-                            .find_module_dependency(&import.dll, host_path, &guest_path)
-                            .is_some()))
+            crate::pms_sms::owns_import(import)
+                || runtime_hle_dll(&import.dll)
+                    && !((legacy_native_winsock(ctx.kernel, &import.dll)
+                        || crate::ole_automation::legacy_native_typelib(ctx.kernel, import)
+                        || import.dll.eq_ignore_ascii_case("zlib.dll")
+                        || import.dll.eq_ignore_ascii_case("htcsensorsdk.dll"))
+                        && (ctx.kernel.module_by_name(&import.dll).is_some()
+                            || ctx
+                                .kernel
+                                .find_module_dependency(&import.dll, host_path, &guest_path)
+                                .is_some()))
         })
         .collect();
     // Fixed ROM modules can be adjacent, leaving no space after the image.
@@ -37184,6 +37177,7 @@ mod tests {
             modal: None,
             shell_keyboard: pocket_kernel::shell_keyboard::ShellKeyboard::default(),
             message_box_spins: 0,
+            outbound_sms: None,
             modal_dialog: None,
         }
     }

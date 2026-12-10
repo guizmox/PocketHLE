@@ -145,6 +145,51 @@ unsafe fn modem(interface: &IMbnInterface) -> Option<(Status, Radio)> {
                 MBN_READY_STATE_DEVICE_LOCKED | MBN_READY_STATE_DEVICE_BLOCKED
             )
             .then_some(true),
+            ..Radio::default()
         },
     ))
+}
+
+pub(super) fn sms_transport(_sample: &super::Sample) -> Option<super::sms::Transport> {
+    Some(Box::new(|message, active| {
+        send_sms(message, active).unwrap_or(false)
+    }))
+}
+
+fn send_sms(
+    message: pocket_core::kernel::sms::Message,
+    active: &std::sync::atomic::AtomicBool,
+) -> Option<bool> {
+    use std::sync::atomic::Ordering;
+    use windows::core::HSTRING;
+    use windows::Devices::Sms::{SmsDevice2, SmsTextMessage2};
+    use windows::Foundation::AsyncStatus;
+    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+
+    struct Runtime;
+    impl Drop for Runtime {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() };
+        }
+    }
+
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
+    let _runtime = Runtime;
+    let device = SmsDevice2::GetDefault().ok()?;
+    let sms = SmsTextMessage2::new().ok()?;
+    sms.SetTo(&HSTRING::from(message.number)).ok()?;
+    sms.SetBody(&HSTRING::from(message.text)).ok()?;
+    if !active.load(Ordering::Acquire) {
+        return Some(false);
+    }
+    let result = device.SendMessageAndGetResultAsync(&sms).ok()?;
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while result.Status().ok()? == AsyncStatus::Started {
+        if !active.load(Ordering::Acquire) || std::time::Instant::now() >= limit {
+            let _ = result.Cancel();
+            return Some(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    result.GetResults().ok()?.IsSuccessful().ok()
 }

@@ -85,7 +85,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | --- | --- | --- | --- | --- |
 | `0x0101` | 1 | Required | Memory | `heap` |
 | `0x0102` | 1 | Required | Memory | `memory_profile` |
-| `0x0201` | 4 | Required | Files and handles, including PAL1 subscriptions, pending results and buffered AT replies | `vfs` |
+| `0x0201` | 7 | Required | Files and handles, including PAL1 subscriptions, pending power and status results, and buffered radio replies | `vfs` |
 | `0x0202` | 1 | Required | Files and handles | `mappings` |
 | `0x0203` | 1 | Required | Files and handles | `handles` |
 | `0x0204` | 2 | Required | Files and handles | `find_handles` |
@@ -282,6 +282,30 @@ with `INTERNET_FLAG_SECURE`. New requests inherit that flag from the connection.
 Version 1 connections restore without a connection-level secure flag.
 Previously saved requests retain their own security settings.
 [Transport restore behavior](SNAPSHOTS.md#handle-coverage)
+
+### GTShell radio and data
+
+The PAL1 record stores guest device handles, pending results and the guest's
+power transition. Version 6 adds pending simulated phone number replies and
+continues to read earlier VFS records. Flight Mode is part of the guest registry
+snapshot. The simulated radio identifiers and HTTP origin come from the current
+launch settings. An already buffered reply retains its value from capture.
+Restoring an HTTP handle reopens its host session and uses its saved response
+buffer. A restored request does not submit a second HTTP call.
+
+Capture is blocked while an outbound SMS awaits consent or a modem result.
+Restore never recreates consent or submits an SMS from the snapshot. Version 7
+can restore a PAL1 submission notification after the host has finished sending.
+Native-DAL snapshots from before the host SMS bridge recover the main
+executable's `SmsSend` thunk for subsequent calls. Snapshots made against
+the older emulated DAL remain incompatible with the native firmware DLL.
+
+Contacts and message files live in the profile's writable data. A snapshot
+with an open Contacts Database cursor carries the database contents needed
+by that cursor, so loading it can bring back the contact list from the time of
+capture. A closed persistent contacts store uses the files in the current
+profile. To keep newly imported contacts when resuming later, capture a
+new snapshot after launching the profile with those contacts.
 
 ## Window layout, control and paint records
 

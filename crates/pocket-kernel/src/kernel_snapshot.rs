@@ -61,7 +61,7 @@ pub struct KernelSnapshot {
     0x0101, 1 => heap: HeapSnapshot;
     0x0102, 1 => memory_profile: Option<(u32, u32)>;
     // Files and handles.
-    0x0201, 4 => vfs: vfs::VfsFileSnapshot, decode = vfs::read_snapshot_record;
+    0x0201, 7 => vfs: vfs::VfsFileSnapshot, decode = vfs::read_snapshot_record;
     0x0202, 1 => mappings: Option<file_mapping::MappingSnapshot>;
     0x0203, 1 => handles: handles::HandleSnapshot;
     0x0204, 2 => find_handles: HashMap<u32, std::collections::VecDeque<vfs::FindEntry>>;
@@ -275,6 +275,7 @@ impl KernelState {
                 .map_err(|error| format!("Cannot query CE ABI: {error}"))?,
         )?;
         for (active, resource) in [
+            (self.outbound_sms.is_some(), "outbound SMS"),
             (
                 self.ce_version.is_some() && crate::ce_runtime::native_api_sets_requested(),
                 "experimental native CE networking",

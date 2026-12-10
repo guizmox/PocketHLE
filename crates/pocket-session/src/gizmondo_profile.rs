@@ -1,10 +1,12 @@
 //! Shared Gizmondo shell device mounts for desktop and Android.
 use anyhow::{ensure, Context, Result};
-use pocket_core::Emulator;
-use pocket_library::{gizmondo_profile, GameEntry};
+mod registration;
+pub mod user_data;
+use pocket_core::{kernel::device_status::RadioMode, Emulator};
+use pocket_library::{gizmondo_profile, GameEntry, LauncherConfig, Library};
 use std::path::{Path, PathBuf};
 
-pub fn registry_path(game: &GameEntry, library_root: &Path, is_gizmondo: bool) -> PathBuf {
+pub(crate) fn registry_path(game: &GameEntry, library_root: &Path, is_gizmondo: bool) -> PathBuf {
     if game.is_gizmondo_shell() {
         return game.save_dir(library_root).join("registry.json");
     }
@@ -15,30 +17,99 @@ pub fn registry_path(game: &GameEntry, library_root: &Path, is_gizmondo: bool) -
     })
 }
 
+pub(crate) fn radio_mode(
+    config: &LauncherConfig,
+    game: &GameEntry,
+    is_gizmondo: bool,
+) -> RadioMode {
+    if !is_gizmondo {
+        return RadioMode::Off;
+    }
+    if game.is_gizmondo_shell() {
+        let settings = gizmondo_profile::Settings::for_game(game, config);
+        if settings.simulated_radio {
+            let operator = settings.operator.trim();
+            let operator = if operator.is_empty() {
+                gizmondo_profile::DEFAULT_OPERATOR
+            } else {
+                operator
+            };
+            let mut identity = settings.identity;
+            if identity.normalize().is_err() {
+                identity = Default::default();
+            }
+            return RadioMode::Simulated {
+                data_connected: config.gprs_enabled,
+                operator: operator.chars().take(32).collect::<String>().into(),
+                signal_percent: settings.signal_percent.min(100),
+                identity: identity.into(),
+            };
+        }
+    }
+    if config.telephony_enabled {
+        RadioMode::Host
+    } else {
+        RadioMode::Off
+    }
+}
+
+pub fn save_options(
+    library: &mut Library,
+    id: &str,
+    mut options: gizmondo_profile::Settings,
+) -> Result<gizmondo_profile::Settings> {
+    ensure!(
+        pocket_core::kernel::internet::validate_http_origin(&options.server).is_ok(),
+        "Enter an HTTP(S) server origin without a path."
+    );
+    // Merge into the library entry so transient launch overrides stay local.
+    let mut settings = library
+        .get(id)
+        .filter(|entry| entry.is_gizmondo_shell())
+        .context("Unknown GTShell profile")?
+        .settings
+        .clone();
+    if let Err(error) = options.identity.normalize() {
+        ensure!(!options.simulated_radio, "{error}");
+        options.identity = settings
+            .gtshell
+            .as_ref()
+            .map(|saved| saved.identity.clone())
+            .unwrap_or_default();
+    }
+    settings.gtshell = Some(options.clone());
+    library.update_settings(id, settings)?;
+    Ok(options)
+}
+
 /// Provide the DAL selected by the stock Gizmondo registry. A saved
-/// device-specific selection takes precedence over the built-in provider.
-pub fn configure_telephony(
+/// device-specific selection takes precedence over the firmware default.
+pub(crate) fn configure_telephony(
     registry: &mut pocket_core::kernel::registry::Registry,
-    host_allowed: bool,
+    mode: &RadioMode,
 ) {
     use pocket_core::kernel::registry::RegistryValue;
     let key = r"HKLM\Software\uPhone";
     if registry.value(key, "DeviceDll").is_none() {
         registry.set_volatile_value(key, "DeviceDll", RegistryValue::Sz("dalgzmdo.dll".into()));
     }
-    let unavailable = || {
-        let host = pocket_core::kernel::device_status::host_status();
-        // Preserve the firmware's missing-SIM and PIN/PUK paths when the
-        // SIM state is known even if the host withheld network telemetry.
-        host.airplane == Some(true) || (host.cellular == u8::MAX && !matches!(host.sim, 1..=3))
+    let startup_flight_mode = match mode {
+        RadioMode::Off => Some(1),
+        RadioMode::Simulated { .. } => Some(0),
+        RadioMode::Host => {
+            let host = mode.status();
+            // Preserve a known missing SIM or a PIN/PUK request, even
+            // when the frontend cannot obtain network telemetry.
+            (host.airplane == Some(true)
+                || (host.cellular == u8::MAX && !matches!(host.sim, 1..=3)))
+            .then_some(1)
+        }
     };
-    if !host_allowed || unavailable() {
-        // With the host radio disconnected, expose CE's normal flight-mode
-        // startup state for this session without changing saved preferences.
+    if let Some(value) = startup_flight_mode {
         registry.set_volatile_value(
             r"HKLM\Software\uPhone\Config",
             "FlightMode",
-            RegistryValue::Dword(1),
+            RegistryValue::Dword(value),
         );
     }
 }
@@ -134,7 +205,24 @@ pub fn configure(
             process.state.vfs.mount_filesystem(alias, &upper);
         }
     }
-    process.state.cedb.path = Some(saves.join("cedb-contacts.json"));
+    ensure!(
+        process.state.vfs.resolve_mounted_file(r"\Windows\dalgzmdo.dll").is_some(),
+        "GTShell requires the original dalgzmdo.dll. Add it to the Windows volume or reimport a ZIP with Windows/dalgzmdo.dll."
+    );
+    let options = game.settings.gtshell.as_ref();
+    if options.is_some_and(|options| options.mark_registered) {
+        if let Err(error) = registration::mark_registered(&mut process.state.vfs) {
+            log::warn!("Could not mark the GTShell profile registered: {error:#}");
+        }
+    }
+    let server = options.map(|options| options.server.as_str());
+    let defaults = gizmondo_profile::Settings::default();
+    process
+        .state
+        .internet
+        .set_gtshell_endpoint(server.unwrap_or(&defaults.server))
+        .map_err(|_| anyhow::anyhow!("GTShell server must be an HTTP(S) origin"))?;
+    process.state.cedb.path = Some(saves.join(user_data::CONTACTS_FILE));
     let module_path = game
         .gizmondo_guest_exe_path(library_root)
         .context("Missing Gizmondo executable name")?;

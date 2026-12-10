@@ -1,9 +1,50 @@
 //! Import and storage layout for a Gizmondo shell device.
+
 use crate::{
     GameEntry, GamePlatform, GameSettings, Library, LibraryError, PreparedImport, ScreenPref,
 };
+use pocket_kernel::device_status::SimulatedIdentity;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+
+pub const DEFAULT_OPERATOR: &str = "PocketHLE-Telecom";
+pub const DEFAULT_SIGNAL: u8 = 50;
+pub const HOST_RADIO_HINT: &str =
+    "To use a real SIM, enable Telephony (PAL1) in Gizmondo Options and turn off Simulated radio.";
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub simulated_radio: bool,
+    pub mark_registered: bool,
+    pub operator: String,
+    pub signal_percent: u8,
+    pub identity: SimulatedIdentity,
+    pub server: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            simulated_radio: false,
+            mark_registered: false,
+            operator: DEFAULT_OPERATOR.into(),
+            signal_percent: DEFAULT_SIGNAL,
+            identity: SimulatedIdentity::default(),
+            server: super::default_colors_server_url(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn for_game(game: &GameEntry, config: &super::LauncherConfig) -> Self {
+        game.settings.gtshell.clone().unwrap_or_else(|| Self {
+            simulated_radio: config.simulated_radio_enabled && !config.telephony_enabled,
+            ..Self::default()
+        })
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Volume {
@@ -35,6 +76,83 @@ pub const CARD: Volume = Volume {
 pub const VOLUMES: [Volume; 4] = [FLASH, FLASH2, WINDOWS, CARD];
 
 const SHELL: &str = "GTShell.exe";
+
+const DEFAULT_TITLE: &str = "GTShell";
+const MAX_VERSION_PROBE_BYTES: u64 = 32 * 1024 * 1024;
+const DEVICE_VERSION_LABEL: &str = "Ver %s %s Date %S %S ";
+
+fn native_shell_version(bytes: &[u8]) -> Option<String> {
+    // Retail GTShell has no VERSIONINFO. Its Device Info release string
+    // precedes the UTF-16 format used to display the build and build date.
+    let label: Vec<_> = DEVICE_VERSION_LABEL
+        .encode_utf16()
+        .chain(Some(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    bytes
+        .windows(label.len())
+        .enumerate()
+        .find_map(|(offset, window)| {
+            if window != label.as_slice() {
+                return None;
+            }
+            let mut version: Vec<u8> = bytes[..offset]
+                .rchunks_exact(2)
+                .skip_while(|word| *word == [0, 0])
+                .take_while(|word| word[1] == 0 && (word[0] == b'.' || word[0].is_ascii_digit()))
+                .map(|word| word[0])
+                .take(18)
+                .collect();
+            version.reverse();
+            let version = String::from_utf8(version).ok()?;
+            let parts: Vec<_> = version.split('.').collect();
+            (parts.len() == 3 && parts.iter().all(|part| part.parse::<u16>().is_ok()))
+                .then_some(version)
+        })
+}
+
+fn shell_version(bytes: &[u8]) -> Option<String> {
+    native_shell_version(bytes).or_else(|| {
+        let [major, minor, build, revision] = pocket_pe::file_fixed_version(bytes)?;
+        match (major, minor, build, revision) {
+            (0, 0, 0, 0) => None,
+            (_, _, _, 0) => Some(format!("{major}.{minor}.{build:04}")),
+            _ => Some(format!("{major}.{minor}.{build}.{revision}")),
+        }
+    })
+}
+
+fn display_title(executable: &Path) -> String {
+    let version = (|| {
+        let metadata = executable.symlink_metadata().ok()?;
+        if !metadata.is_file() || metadata.len() > MAX_VERSION_PROBE_BYTES {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(executable)
+            .ok()?
+            .take(MAX_VERSION_PROBE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes.len() as u64 <= MAX_VERSION_PROBE_BYTES)
+            .then(|| shell_version(&bytes))
+            .flatten()
+    })();
+    version.map_or_else(
+        || DEFAULT_TITLE.into(),
+        |v| format!("{DEFAULT_TITLE} - {v}"),
+    )
+}
+
+pub(crate) fn keep_display_title(previous: &GameEntry, root: &Path) -> bool {
+    if previous.display_name == DEFAULT_TITLE {
+        return false;
+    }
+    let executable = previous.executable_path(root);
+    !previous.display_name.starts_with("GTShell - ")
+        || !pocket_cab::plain_path_below(root, &executable, false)
+        || previous.display_name != display_title(&executable)
+}
 
 fn invalid(message: impl Into<String>) -> LibraryError {
     LibraryError::InvalidSettings(message.into())
@@ -152,7 +270,7 @@ pub(crate) fn prepare(
     let entry = GameEntry {
         platform: Some(GamePlatform::GizmondoShell),
         id,
-        display_name: "GTShell".into(),
+        display_name: display_title(&shell),
         provider: Some("Gizmondo".into()),
         executable: PathBuf::from("extracted")
             .join(FLASH2.archive)
@@ -195,18 +313,26 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn profile(source: &Path, shell_machine: u16, mfc: bool) {
+    fn profile(source: &Path, shell_machine: u16, mfc: bool, version: Option<&str>) {
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join("shell.exe");
         let dll = directory.path().join("mfc.dll");
         crate::tests::write_stub_pe(&executable, shell_machine, 2);
         crate::tests::write_stub_pe(&dll, crate::IMAGE_FILE_MACHINE_ARM, 0x2002);
+        let mut shell = fs::read(executable).unwrap();
+        if let Some(version) = version {
+            shell.extend(
+                version
+                    .encode_utf16()
+                    .chain([0, 0])
+                    .chain(DEVICE_VERSION_LABEL.encode_utf16())
+                    .chain(Some(0))
+                    .flat_map(u16::to_le_bytes),
+            );
+        }
         let mut zip = zip::ZipWriter::new(fs::File::create(source).unwrap());
         for (name, bytes) in [
-            (
-                "Profile/flash disk2/gtSHELL.exe",
-                fs::read(executable).unwrap(),
-            ),
+            ("Profile/flash disk2/gtSHELL.exe", shell),
             ("Profile/Flash Disk/MyTones/mail.wav", b"tone".to_vec()),
             ("Profile/Windows/coredll.dll", fs::read(&dll).unwrap()),
             ("Profile/SD Card/autorun.exe", b"card".to_vec()),
@@ -230,7 +356,12 @@ mod tests {
     fn zip_installs_an_app_and_reimport_preserves_its_volume_data() {
         let workspace = tempfile::tempdir().unwrap();
         let source = workspace.path().join("console.zip");
-        profile(&source, crate::IMAGE_FILE_MACHINE_ARM, true);
+        profile(
+            &source,
+            crate::IMAGE_FILE_MACHINE_ARM,
+            true,
+            Some("1.2.0012"),
+        );
         let root = workspace.path().join("library");
         let mut library = Library::open(&root).unwrap();
 
@@ -241,6 +372,7 @@ mod tests {
         let installed = library.apply_prepared_import(pending, false).unwrap();
         let app = &installed[0];
         assert!(app.is_gizmondo_shell());
+        assert_eq!(app.display_name, "GTShell - 1.2.0012");
         assert!(crate::is_gizmondo_game(app, &root));
         assert_eq!(app.relative_dir(), Path::new("apps/gtshell-console"));
         assert_eq!(
@@ -267,11 +399,22 @@ mod tests {
         .apply(&mut library, false)
         .unwrap();
 
+        profile(
+            &source,
+            crate::IMAGE_FILE_MACHINE_ARM,
+            true,
+            Some("1.3.0015"),
+        );
         let pending = library.prepare_import(&source).unwrap();
         assert_eq!(pending.updates()[0].id, app.id);
         assert!(library.apply_prepared_import(pending, false).is_err());
         let pending = library.prepare_import(&source).unwrap();
-        library.apply_prepared_import(pending, true).unwrap();
+        let updated = library.apply_prepared_import(pending, true).unwrap();
+        assert_eq!(updated[0].display_name, "GTShell - 1.3.0015");
+        library.rename_game(&app.id, "My Gizmondo").unwrap();
+        let pending = library.prepare_import(&source).unwrap();
+        let updated = library.apply_prepared_import(pending, true).unwrap();
+        assert_eq!(updated[0].display_name, "My Gizmondo");
         assert_eq!(
             fs::read(app.save_dir(&root).join("windows/new.dll")).unwrap(),
             b"local data"
@@ -287,6 +430,35 @@ mod tests {
     }
 
     #[test]
+    fn host_radio_is_the_default_and_older_profiles_load_identity_defaults() {
+        let workspace = tempfile::tempdir().unwrap();
+        let source = workspace.path().join("console.zip");
+        profile(&source, crate::IMAGE_FILE_MACHINE_ARM, true, None);
+        let mut library = Library::open(workspace.path().join("library")).unwrap();
+        let pending = library.prepare_import(&source).unwrap();
+        let games = library.apply_prepared_import(pending, false).unwrap();
+        let mut game = games[0].clone();
+        assert_eq!(game.display_name, "GTShell");
+        let config = crate::LauncherConfig {
+            telephony_enabled: true,
+            simulated_radio_enabled: true,
+            ..Default::default()
+        };
+        assert!(!Settings::for_game(&game, &config).simulated_radio);
+
+        game.settings.gtshell =
+            Some(serde_json::from_str(r#"{"simulated_radio":true,"operator":"Test"}"#).unwrap());
+        let saved = Settings::for_game(&game, &config);
+        assert!(saved.simulated_radio);
+        assert_eq!(saved.identity, SimulatedIdentity::default());
+        let serialized = serde_json::to_string(&saved).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Settings>(&serialized).unwrap(),
+            saved
+        );
+    }
+
+    #[test]
     fn invalid_shell_zip_reports_the_missing_or_invalid_component() {
         let workspace = tempfile::tempdir().unwrap();
         let source = workspace.path().join("console.zip");
@@ -299,7 +471,7 @@ mod tests {
                 "mfcce400.dll beside GTShell.exe",
             ),
         ] {
-            profile(&source, machine, mfc);
+            profile(&source, machine, mfc, None);
             assert!(
                 matches!(library.prepare_import(&source), Err(e) if e.to_string().contains(error))
             );

@@ -16,7 +16,7 @@ jobs:
       - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
       - uses: dtolnay/rust-toolchain@1.90.0
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android
       - run: sudo apt-get update && sudo apt-get install -y cmake pkg-config make curl unzip python3
       - run: cargo install cargo-ndk --version 3.5.4 --locked
       - run: bash tools/build-android-native.sh 4

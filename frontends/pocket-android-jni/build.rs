@@ -124,8 +124,6 @@ fn find_clang_rt_builtins(target: &str) -> Option<PathBuf> {
 fn clang_rt_arch_for_target(target: &str) -> Option<&'static str> {
     Some(match target {
         "aarch64-linux-android" => "aarch64",
-        "armv7-linux-androideabi" => "arm",
-        "i686-linux-android" => "i686",
         "x86_64-linux-android" => "x86_64",
         "riscv64-linux-android" => "riscv64",
         _ => return None,
@@ -163,15 +161,12 @@ mod tests {
             clang_rt_arch_for_target("aarch64-linux-android"),
             Some("aarch64")
         );
-        assert_eq!(
-            clang_rt_arch_for_target("armv7-linux-androideabi"),
-            Some("arm")
-        );
+
         assert_eq!(
             clang_rt_arch_for_target("x86_64-linux-android"),
             Some("x86_64")
         );
-        assert_eq!(clang_rt_arch_for_target("i686-linux-android"), Some("i686"));
+
         assert_eq!(
             clang_rt_arch_for_target("riscv64-linux-android"),
             Some("riscv64")

@@ -28,8 +28,8 @@ def fingerprint():
 
 def libraries():
     base = ROOT / 'frontends/pocket-android/app/src/main/jniLibs'
-    return {abi: hashlib.sha256((base / abi / 'libpockethle_jni.so').read_bytes()).hexdigest()
-            for abi in ('arm64-v8a', 'armeabi-v7a')}
+    abi = 'arm64-v8a'
+    return {abi: hashlib.sha256((base / abi / 'libpockethle_jni.so').read_bytes()).hexdigest()}
 
 
 def main():

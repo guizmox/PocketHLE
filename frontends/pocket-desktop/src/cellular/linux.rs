@@ -1,4 +1,7 @@
-use super::{no_modem, Radio, Status};
+use super::{no_sample, sms::Transport, Radio, Sample, Status};
+use std::sync::atomic::Ordering;
+#[path = "linux_sms.rs"]
+mod sms;
 use serde_json::Value;
 use std::process::Command;
 
@@ -35,9 +38,9 @@ fn properties<const N: usize>(path: &str, interface: &str, names: [&str; N]) -> 
     fields.try_into().ok()
 }
 
-pub(super) fn read() -> Option<(Status, Radio)> {
+pub(super) fn read() -> Option<Sample> {
     let Some(paths) = busctl(&["--list", "tree", SERVICE]) else {
-        return Some(no_modem());
+        return Some(no_sample());
     };
     let sample = paths
         .lines()
@@ -55,6 +58,8 @@ pub(super) fn read() -> Option<(Status, Radio)> {
                     "Sim",
                     "UnlockRequired",
                     "SignalQuality",
+                    "Model",
+                    "Revision",
                 ],
             )?;
             let network = properties(
@@ -67,20 +72,47 @@ pub(super) fn read() -> Option<(Status, Radio)> {
                     "EnabledFacilityLocks",
                 ],
             )?;
-            modem(&device, &network)
+            let (status, radio) = modem(&device, &network)?;
+            let modem = (status.sim == 5
+                && status.cellular == 0
+                && properties(path, sms::MESSAGING, ["SupportedStorages"]).is_some())
+            .then(|| {
+                (
+                    path.to_owned(),
+                    device[2].as_str().unwrap_or_default().to_owned(),
+                )
+            });
+            Some(Sample {
+                status,
+                radio,
+                modem,
+            })
         })
-        .max_by_key(|(status, radio)| {
+        .max_by_key(|Sample { status, radio, .. }| {
             (
                 radio.data_connected == Some(true),
                 status.cellular == 0,
                 status.sim == 5,
             )
         });
-    Some(sample.unwrap_or_else(no_modem))
+    Some(sample.unwrap_or_else(no_sample))
+}
+
+pub(super) fn sms_transport(sample: &Sample) -> Option<Transport> {
+    let (path, sim) = sample.modem.clone()?;
+    Some(Box::new(move |message, active| {
+        let Some([current_sim]) = properties(&path, MODEM, ["Sim"]) else {
+            return false;
+        };
+        if current_sim.as_str() != Some(&sim) || !active.load(Ordering::Acquire) {
+            return false;
+        }
+        sms::send(&path, message, active).unwrap_or(false)
+    }))
 }
 
 fn modem(
-    [state, power, sim_path, unlock, quality]: &[Value; 5],
+    [state, power, sim_path, unlock, quality, model, revision]: &[Value; 7],
     [registration, name, code, facilities]: &[Value; 4],
 ) -> Option<(Status, Radio)> {
     let state = state.as_i64()?;
@@ -119,6 +151,8 @@ fn modem(
         Radio {
             operator: name.as_str().map(str::to_owned),
             operator_code: code.as_str().map(str::to_owned),
+            modem_model: model.as_str().map(str::to_owned),
+            modem_revision: revision.as_str().map(str::to_owned),
             signal_percent: signal
                 .and_then(|value| u8::try_from(value).ok())
                 .filter(|value| *value <= 100),
@@ -141,6 +175,8 @@ mod tests {
             json!("/org/freedesktop/ModemManager1/SIM/0"),
             json!(1),
             json!([76, true]),
+            json!("Example GSM"),
+            json!("Rev 1.0"),
         ];
         let network = [json!(5), json!("Example Mobile"), json!("20801"), json!(1)];
         let (status, radio) = modem(&device, &network).unwrap();
@@ -151,6 +187,8 @@ mod tests {
         assert_eq!(radio.signal_percent, Some(76));
         assert_eq!(radio.operator.as_deref(), Some("Example Mobile"));
         assert_eq!(radio.operator_code.as_deref(), Some("20801"));
+        assert_eq!(radio.modem_model.as_deref(), Some("Example GSM"));
+        assert_eq!(radio.modem_revision.as_deref(), Some("Rev 1.0"));
         assert_eq!(radio.data_connected, Some(true));
         assert_eq!(radio.pin_lock_enabled, Some(true));
     }

@@ -40,6 +40,10 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
         );
         fields.insert("Windows CE environment".into(), game.id.clone());
     }
+    // A live GTShell snapshot contains the phone device object and its code addresses.
+    if native && game.is_gizmondo_shell() {
+        fields.insert("GTShell phone device layer".into(), "Firmware DLL".into());
+    }
     // Keep the requested panel policy stable across launcher -> child variants.
     // Runtime display changes are part of the captured kernel, not new settings.
     fields.insert(

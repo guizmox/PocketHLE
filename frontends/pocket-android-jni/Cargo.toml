@@ -15,8 +15,8 @@ crate-type = ["cdylib", "rlib"]
 # Explicitly opt in to executable HARDWARE DIAG integration tests.
 arm-diagnostics = ["unicorn"]
 # Default builds include the real ARM CPU (unicorn-engine). The Android
-# cross-compile from an x86_64 Linux host to aarch64-linux-android /
-# armv7-linux-androideabi works only when `cargo ndk` is invoked with
+# cross-compile from an x86_64 Linux host to aarch64-linux-android requires
+# `cargo ndk` with
 # `ANDROID_NDK_HOME` set; the toolchain glue lives in
 # `.cargo/config.toml` (`CMAKE_TOOLCHAIN_FILE_<target>`) and points at
 # the per-ABI wrappers in `build-support/cmake/`.

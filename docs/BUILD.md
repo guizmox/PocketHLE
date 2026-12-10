@@ -129,8 +129,8 @@ bash tools/build-android-native.sh 4
 bash tools/build-android-apk.sh
 ```
 
-The first script builds FFmpeg and the Rust bridge for **arm64-v8a** and
-**armeabi-v7a**. The second builds an installable debug APK and checks signature
+The first script builds FFmpeg and the Rust bridge for **arm64-v8a**. The APK
+requires a 64-bit ARM Android system. The second script checks the debug APK signature
 and 16 KiB alignment. Versions: AGP 8.7.3, Gradle 8.10.2, Kotlin 2.1.21,
 SDK 35, Build Tools 35.0.0, NDK r28c. Minimum Android version is 7.0 (API 24);
 targetSdk remains 34. `4` sets the FFmpeg build's parallel job count.

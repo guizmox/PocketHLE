@@ -151,7 +151,7 @@ class SettingsActivity : HostKeyActivity() {
             giz.addPreference(SwitchPreferenceCompat(requireContext()).apply {
                 key = "telephony_enabled"
                 title = "Telephony (PAL1)"
-                summary = "Allow games to read SIM and radio status (next launch)"
+                summary = "Use host SIM and radio status. SMS sends require confirmation."
                 isPersistent = false
                 isChecked = current.telephonyEnabled
                 setOnPreferenceChangeListener { _, value ->

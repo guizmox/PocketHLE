@@ -813,6 +813,7 @@ pub(crate) mod tests {
             modal: None,
             shell_keyboard: pocket_kernel::shell_keyboard::ShellKeyboard::default(),
             message_box_spins: 0,
+            outbound_sms: None,
             modal_dialog: None,
         }
     }

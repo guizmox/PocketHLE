@@ -821,8 +821,6 @@ fn run_process_inner(
             return (format!("Cannot initialize PocketPC storage: {error:#}"), 29);
         }
     }
-    let registry_path =
-        pocket_session::gizmondo_profile::registry_path(entry, library_root, is_gizmondo);
     if entry.is_gizmondo_shell() {
         if let Err(error) =
             pocket_session::gizmondo_profile::configure(&mut emu, entry, library_root, card_root)
@@ -880,98 +878,21 @@ fn run_process_inner(
             launcher_config.show_ips
         );
     }
-    let hardware = (
-        launcher_config.bluetooth_enabled,
-        launcher_config.camera_enabled,
-        launcher_config.gps_enabled,
-    );
+    use pocket_session::devices::{Devices, SetupError};
+    let devices = Devices::new(entry, library_root, &launcher_config, is_gizmondo);
     if let Some(process) = emu.process_mut() {
-        if pocket_library::is_colors_game(entry, library_root) {
-            process
-                .state
-                .vfs
-                .set_colors_language(pocket_library::colors_launch_language(
-                    entry,
-                    library_root,
-                    &launcher_config.colors_language,
-                ));
-        }
-        hook.colors_random_gps = if pocket_library::is_colors_game(entry, library_root)
-            && launcher_config.gps_fixed_enabled
-            && launcher_config.gps_fixed_random
-        {
-            Some(launcher_config.clone())
-        } else {
-            None
-        };
-        process.state.vfs.bluetooth.service.set_allowed(hardware.0);
-        process.state.vfs.camera_service().set_allowed(hardware.1);
-        process.state.vfs.gps_service().set_allowed(hardware.2);
-        process
-            .state
-            .vfs
-            .set_host_telephony_allowed(is_gizmondo && launcher_config.telephony_enabled);
-        if pocket_library::is_colors_game(entry, library_root) && launcher_config.gps_fixed_enabled
-        {
-            let gps = process.state.vfs.gps_service();
-            if let Err(e) = gps.set_fixed_position(launcher_config.simulated_gps_position()) {
-                return (format!("Invalid fixed GPS coordinates: {e}"), 0xc000000d);
-            }
-            gps.set_allowed(true);
-            log::info!("GPS1 fixed simulation activated on Android");
-        }
-        let registry_result = (|| {
-            if let Some(image) = &ce_image {
-                pocket_session::ce::configure(image, &mut process.state, entry, library_root)
-                    .map_err(std::io::Error::other)?;
-            } else {
-                process
-                    .state
-                    .registry
-                    .configure_persistence(&registry_path)?;
-            }
-            if is_gizmondo {
-                pocket_session::gizmondo_profile::configure_telephony(
-                    &mut process.state.registry,
-                    launcher_config.telephony_enabled,
-                );
-            }
-            if is_gizmondo && guest_path.is_none() {
-                process.state.registry.reset_gizmondo_backlight()?;
-                process.state.sync_backlight();
-            }
-            Ok::<(), std::io::Error>(())
-        })();
-        if let Err(e) = registry_result {
-            summary_lines.push(format!("Cannot initialize device registry: {e}"));
-            return (summary_lines.join("\n"), 0xc0000135);
-        }
-        let (preset, platform) = launcher_config.device_identity_hex(is_gizmondo);
-        if let Err(e) = pocket_core::kernel::device_identity::DeviceIdentity::configure(
-            &mut process.state.registry,
-            preset,
-            platform,
+        hook.colors_random_gps = devices.random_gps_config();
+        if let Err(error) = devices.apply(
+            &mut process.state,
+            ce_image.as_deref(),
+            guest_path.is_none(),
         ) {
-            summary_lines.push(format!("Invalid device identity: {e}"));
-            return (summary_lines.join("\n"), 0xc000000d);
-        }
-        if is_gizmondo {
-            process
-                .state
-                .internet
-                .set_gprs_enabled(launcher_config.gprs_enabled);
-            if let Err(e) = pocket_core::kernel::colors::configure(
-                &mut process.state,
-                if pocket_library::is_colors_game(entry, library_root) {
-                    &launcher_config.colors_server_url
-                } else {
-                    ""
-                },
-                &launcher_config.colors_terminal_id,
-            ) {
-                summary_lines.push(e);
-                return (summary_lines.join("\n"), 0xc0000135);
-            }
+            let code = match &error {
+                SetupError::Gps(_) | SetupError::Identity(_) => 0xc000000d,
+                SetupError::Registry(_) | SetupError::Colors(_) => 0xc0000135,
+            };
+            summary_lines.push(error.to_string());
+            return (summary_lines.join("\n"), code);
         }
     }
     if !is_gizmondo {

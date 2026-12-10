@@ -66,7 +66,6 @@ elif [[ "$media_target" == *android* ]]; then
     media_toolchain="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$media_host"
     case "$media_target" in
         aarch64-linux-android) media_arch=aarch64; media_triple=aarch64-linux-android;;
-        armv7-linux-androideabi) media_arch=arm; media_triple=armv7a-linux-androideabi;;
         *) echo "Unsupported Android target: $media_target" >&2; exit 1;;
     esac
     options+=(--target-os=android --arch="$media_arch" --enable-cross-compile

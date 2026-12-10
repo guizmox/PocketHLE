@@ -26,6 +26,7 @@ mod checkpoint_io;
 mod colors_trace;
 mod gps;
 mod graphics;
+mod gtshell;
 mod internet;
 mod power;
 mod runner;

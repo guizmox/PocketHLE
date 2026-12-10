@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import android.telephony.ServiceState
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import android.os.SystemClock
@@ -35,15 +36,30 @@ object DeviceStatusHost {
         return sample
     }
 
+    fun smsReady(subscription: Int): Boolean {
+        val ctx = context ?: return false
+        if (airplaneStatus(ctx) != 1) return false
+        val manager = ctx.getSystemService(TelephonyManager::class.java) ?: return false
+        return try {
+            val phone = manager.createForSubscriptionId(subscription)
+            phone.simState == TelephonyManager.SIM_STATE_READY &&
+                (Build.VERSION.SDK_INT < 26 || phone.serviceState?.state == ServiceState.STATE_IN_SERVICE)
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
+    private fun airplaneStatus(ctx: Context): Int = try {
+        when (Settings.Global.getInt(ctx.contentResolver, Settings.Global.AIRPLANE_MODE_ON, -1)) {
+            0 -> 1
+            1 -> 2
+            else -> 0
+        }
+    } catch (_: RuntimeException) { 0 }
+
     private fun sample(): Snapshot {
         val ctx = context ?: return Snapshot(255 shl 16, "{}")
-        val airplane = try {
-            when (Settings.Global.getInt(ctx.contentResolver, Settings.Global.AIRPLANE_MODE_ON, -1)) {
-                0 -> 1
-                1 -> 2
-                else -> 0
-            }
-        } catch (_: RuntimeException) { 0 }
+        val airplane = airplaneStatus(ctx)
         val sim: Int
         var cellular = 255
         val radio = JSONObject()
@@ -58,6 +74,11 @@ object DeviceStatusHost {
                 cellular = try { phone?.serviceState?.state ?: 255 } catch (_: RuntimeException) { 255 }
             }
             if (airplane != 2 && phone != null) {
+                try {
+                    Build.getRadioVersion()?.takeIf { it.isNotBlank() }?.let {
+                        radio.put("modem_revision", it.take(128))
+                    }
+                } catch (_: RuntimeException) {}
                 if (sim == TelephonyManager.SIM_STATE_PIN_REQUIRED || sim == TelephonyManager.SIM_STATE_PUK_REQUIRED) {
                     radio.put("pin_lock_enabled", true)
                 }

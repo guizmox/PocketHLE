@@ -252,6 +252,7 @@ data class LauncherConfig(
     val cameraEnabled: Boolean = true,
     val gpsEnabled: Boolean = true,
     val telephonyEnabled: Boolean = false,
+    val simulatedRadioEnabled: Boolean = false,
     val gpsFixedEnabled: Boolean = false,
     val gpsFixedRandom: Boolean = false,
     val gpsFixedLatitude: Double = 0.0,
@@ -330,6 +331,7 @@ data class LauncherConfig(
         put("camera_enabled", cameraEnabled)
         put("gps_enabled", gpsEnabled)
         put("telephony_enabled", telephonyEnabled)
+        put("simulated_radio_enabled", simulatedRadioEnabled)
         put("gps_fixed_enabled", gpsFixedEnabled)
         put("gps_fixed_random", gpsFixedRandom)
         put("gps_fixed_latitude", gpsFixedLatitude)
@@ -385,6 +387,7 @@ data class LauncherConfig(
             cameraEnabled = obj.optBoolean("camera_enabled", false),
             gpsEnabled = obj.optBoolean("gps_enabled", false),
             telephonyEnabled = obj.optBoolean("telephony_enabled", false),
+            simulatedRadioEnabled = obj.optBoolean("simulated_radio_enabled", false),
             gpsFixedEnabled = obj.optBoolean("gps_fixed_enabled", false),
             gpsFixedRandom = obj.optBoolean("gps_fixed_random", false),
             gpsFixedLatitude = obj.optDouble("gps_fixed_latitude", 0.0),

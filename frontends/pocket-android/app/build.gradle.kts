@@ -18,6 +18,8 @@ check(signingValues.all { it.isNullOrBlank() } || signingValues.all { !it.isNull
     "Provide all four POCKETHLE signing variables, or none for an unsigned APK"
 }
 
+val nativeAbi = "arm64-v8a"
+
 android {
     namespace = "com.pockethle.app"
     compileSdk = 35
@@ -33,7 +35,7 @@ android {
         buildConfigField("String", "UPDATE_VERSION", "\"$pocketReleaseVersion\"")
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += nativeAbi
         }
     }
 
@@ -84,10 +86,8 @@ dependencies {
 // A missing native bridge must fail packaging, rather than produce an APK that cannot launch.
 val verifyNativeLibraries by tasks.registering {
     doLast {
-        for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
-            check(file("src/main/jniLibs/$abi/libpockethle_jni.so").isFile) {
-                "Missing $abi native bridge. From repository root: bash tools/build-android-native.sh"
-            }
+        check(file("src/main/jniLibs/$nativeAbi/libpockethle_jni.so").isFile) {
+            "Missing $nativeAbi native bridge. From repository root: bash tools/build-android-native.sh"
         }
     }
 }

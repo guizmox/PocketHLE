@@ -172,7 +172,8 @@ pub struct State {
     next: u32,
     backend: Option<Arc<dyn Backend>>,
     cache: cache::Cache,
-    colors_endpoint: Option<ColorsEndpoint>,
+    colors_endpoint: Option<HttpOrigin>,
+    gtshell_endpoint: Option<HttpOrigin>,
     gprs_enabled: Option<bool>,
     pub gprs_connected: bool,
 }
@@ -190,6 +191,7 @@ impl State {
             backend,
             cache: cache::Cache::default(),
             colors_endpoint: None,
+            gtshell_endpoint: None,
             gprs_enabled: None,
             gprs_connected: false,
         }
@@ -248,11 +250,7 @@ impl State {
         }
     }
     pub fn set_colors_endpoint(&mut self, value: &str) -> Result<()> {
-        self.colors_endpoint = if value.trim().is_empty() {
-            None
-        } else {
-            Some(ColorsEndpoint::parse(value)?)
-        };
+        self.colors_endpoint = HttpOrigin::optional(value)?;
         Ok(())
     }
     /// The Gizmondo shell's GPRS gate represents access to the host HTTP
@@ -273,28 +271,59 @@ impl State {
     pub fn set_gprs_enabled(&mut self, enabled: bool) {
         self.gprs_enabled = Some(enabled);
     }
-    pub fn route_colors_request(&self, mut spec: RequestSpec) -> RequestSpec {
-        // Only the historical Colors endpoint is rerouted. Other games, host
-        // requests and URLs returned by unrelated services retain their origin.
-        if spec.server.eq_ignore_ascii_case("us.mygiz.gizmondo.com")
+    pub fn set_gtshell_endpoint(&mut self, value: &str) -> Result<()> {
+        self.gtshell_endpoint = HttpOrigin::optional(value)?;
+        Ok(())
+    }
+
+    /// Start a transfer with the current launch policy. Snapshots retain the
+    /// logical request and any buffered response, never a new submission.
+    pub fn start_request(
+        &mut self,
+        id: u32,
+        spec: RequestSpec,
+        body: Vec<u8>,
+        caller: (usize, u32, u32),
+    ) -> Result<()> {
+        if self.gprs_enabled == Some(false) {
+            return Err(12029); // ERROR_INTERNET_CANNOT_CONNECT
+        }
+        let spec = self.route_request(spec);
+        let request = self.request(id)?;
+        let transfer = request.client.start(spec, body)?;
+        request.transfer = Some(transfer);
+        request.sending = Some(caller);
+        Ok(())
+    }
+
+    pub fn route_request(&self, mut spec: RequestSpec) -> RequestSpec {
+        let endpoint = if spec.server.eq_ignore_ascii_case("us.mygiz.gizmondo.com")
             && spec.path == "/applications/games/colors/open/command.do"
         {
-            if let Some(endpoint) = &self.colors_endpoint {
-                spec.server = endpoint.server.clone();
-                spec.port = endpoint.port;
-                spec.secure = endpoint.secure;
-                if spec.secure {
-                    spec.flags |= 0x00800000;
-                } else {
-                    spec.flags &= !0x00800000;
-                }
-                // A guest-supplied Host must not target the historical virtual host.
-                spec.headers
-                    .retain(|(name, _)| !name.eq_ignore_ascii_case("Host"));
+            self.colors_endpoint.as_ref()
+        } else if spec.server.eq_ignore_ascii_case("mygiz.gizmondo.com")
+            || (spec.server.eq_ignore_ascii_case("www.gt400.com")
+                && spec.path.starts_with("/smartAdds/"))
+        {
+            self.gtshell_endpoint.as_ref()
+        } else {
+            None
+        };
+        if let Some(endpoint) = endpoint {
+            spec.server.clone_from(&endpoint.server);
+            spec.port = endpoint.port;
+            spec.secure = endpoint.secure;
+            if spec.secure {
+                spec.flags |= 0x00800000;
+            } else {
+                spec.flags &= !0x00800000;
             }
+            spec.headers
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("Host"));
         }
         spec
     }
+
     pub fn pending_notification(&self, thread: usize) -> bool {
         self.notifications
             .values()
@@ -307,13 +336,45 @@ impl State {
     }
 }
 
+pub fn validate_http_origin(value: &str) -> Result<()> {
+    HttpOrigin::optional(value).map(|_| ())
+}
+
+/// Split an absolute HTTP(S) URL into a connection origin and request target.
+pub fn http_url(value: &str) -> Result<(String, u16, bool, String)> {
+    let (scheme, address) = value.split_once("://").ok_or(12005u32)?;
+    let address = address.split('#').next().unwrap_or_default();
+    let (authority, target) = address.split_at(address.find(['/', '?']).unwrap_or(address.len()));
+    let origin = HttpOrigin::parse(&format!("{scheme}://{authority}")).map_err(|_| 12005u32)?;
+    if target
+        .bytes()
+        .any(|byte| byte.is_ascii_control() || byte == b' ')
+    {
+        return Err(12005);
+    }
+    let path = if target.starts_with('/') {
+        target.to_owned()
+    } else {
+        format!("/{target}")
+    };
+    Ok((origin.server, origin.port, origin.secure, path))
+}
+
 #[derive(Clone, Debug)]
-struct ColorsEndpoint {
+struct HttpOrigin {
     server: String,
     port: u16,
     secure: bool,
 }
-impl ColorsEndpoint {
+impl HttpOrigin {
+    fn optional(value: &str) -> Result<Option<Self>> {
+        if value.trim().is_empty() {
+            Ok(None)
+        } else {
+            Self::parse(value).map(Some)
+        }
+    }
+
     fn parse(value: &str) -> Result<Self> {
         let value = value.trim().trim_end_matches('/');
         let (scheme, authority) = value.split_once("://").ok_or(87u32)?;
@@ -539,6 +600,38 @@ mod tests {
         assert_eq!(state.gprs_shell_network_available(), Some(false));
     }
     #[test]
+    fn gtshell_route_keeps_target_and_only_changes_firmware_origins() {
+        let mut state = State::new(None);
+        state
+            .set_gtshell_endpoint("https://giz.example:8443")
+            .unwrap();
+        let (server, port, secure, path) =
+            http_url("http://www.gt400.com/smartAdds/SAScheduleDownload?q=1#fragment").unwrap();
+        let mut spec = RequestSpec {
+            server,
+            port,
+            secure,
+            path,
+            method: "GET".into(),
+            version: "HTTP/1.1".into(),
+            user: String::new(),
+            password: String::new(),
+            headers: vec![("Host".into(), "www.gt400.com".into())],
+            flags: 0,
+        };
+        let routed = state.route_request(spec.clone());
+        assert_eq!(
+            (routed.server.as_str(), routed.port, routed.secure),
+            ("giz.example", 8443, true)
+        );
+        assert_eq!(routed.path, spec.path);
+        assert!(routed.headers.is_empty());
+        spec.path = "/elsewhere".into();
+        assert_eq!(state.route_request(spec.clone()).server, "www.gt400.com");
+        spec.server = "mygiz.gizmondo.com".into();
+        assert_eq!(state.route_request(spec).server, "giz.example");
+    }
+    #[test]
     fn colors_route_is_scoped_and_preserves_request_body_metadata() {
         let mut state = State::new(None);
         let spec = RequestSpec {
@@ -559,11 +652,11 @@ mod tests {
             ],
             flags: 0,
         };
-        assert_eq!(state.route_colors_request(spec.clone()).server, spec.server);
+        assert_eq!(state.route_request(spec.clone()).server, spec.server);
         state
             .set_colors_endpoint("https://192.168.1.10:8443/")
             .unwrap();
-        let routed = state.route_colors_request(spec.clone());
+        let routed = state.route_request(spec.clone());
         assert_eq!(
             (routed.server.as_str(), routed.port, routed.secure),
             ("192.168.1.10", 8443, true)
@@ -574,12 +667,12 @@ mod tests {
         assert_eq!(routed.headers.len(), 1);
         let mut other = spec.clone();
         other.path = "/another-game".into();
-        assert_eq!(state.route_colors_request(other).server, spec.server);
+        assert_eq!(state.route_request(other).server, spec.server);
         let mut other = spec.clone();
         other.server = "example.com".into();
-        assert_eq!(state.route_colors_request(other).server, "example.com");
+        assert_eq!(state.route_request(other).server, "example.com");
         state.set_colors_endpoint("http://[::1]:8080").unwrap();
-        assert_eq!(state.route_colors_request(spec.clone()).server, "::1");
+        assert_eq!(state.route_request(spec.clone()).server, "::1");
         for bad in [
             "ftp://host",
             "http://host/path",
@@ -592,7 +685,7 @@ mod tests {
             assert!(state.set_colors_endpoint(bad).is_err(), "{bad}");
         }
         state.set_colors_endpoint("").unwrap();
-        assert_eq!(state.route_colors_request(spec.clone()).server, spec.server);
+        assert_eq!(state.route_request(spec.clone()).server, spec.server);
     }
     fn head() -> ResponseHead {
         ResponseHead {

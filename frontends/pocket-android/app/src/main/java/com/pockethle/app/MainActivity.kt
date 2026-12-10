@@ -1023,11 +1023,64 @@ class MainActivity : HostKeyActivity() {
 
     private var launchPending = false
 
+    private var gtshellDocumentCallback: ((Uri?) -> Unit)? = null
+    private val gtshellDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val callback = gtshellDocumentCallback
+        gtshellDocumentCallback = null
+        callback?.invoke(uri)
+    }
+
+    private fun pickGtshellDocument(callback: (Uri?) -> Unit) {
+        gtshellDocumentCallback = callback
+        try {
+            // Document providers use different MIME types for vCard and XML.
+            gtshellDocument.launch(arrayOf("*/*"))
+        } catch (error: RuntimeException) {
+            gtshellDocumentCallback = null
+            throw error
+        }
+    }
+
+    private var contactsPermissionCallback: ((Boolean) -> Unit)? = null
+    private val contactsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val callback = contactsPermissionCallback
+        contactsPermissionCallback = null
+        callback?.invoke(granted)
+    }
+
+    private fun requestContactsPermission(callback: (Boolean) -> Unit) {
+        val permission = android.Manifest.permission.READ_CONTACTS
+        if (androidx.core.content.ContextCompat.checkSelfPermission(this, permission) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            callback(true)
+            return
+        }
+        contactsPermissionCallback = callback
+        try {
+            contactsPermission.launch(permission)
+        } catch (error: RuntimeException) {
+            contactsPermissionCallback = null
+            throw error
+        }
+    }
+
     private fun launchGame(entry: GameEntry) {
         if (libraryBusy || firstImportActive || launchPending) return
         launchPending = true
         lifecycleScope.launch {
             try {
+                if (entry.isGizmondoShell) {
+                    val options = withContext(Dispatchers.IO) {
+                        JSONObject(NativeBridge.readGtshellOptions(rootDir, entry.id)).apply {
+                            if (has("error")) error(getString("error"))
+                        }
+                    }
+                    GtshellOptions(this@MainActivity, rootDir, entry, options, ::pickGtshellDocument,
+                        ::requestContactsPermission,
+                        onLaunch = { startGame(entry) }, onDismiss = { launchPending = false }).show()
+                    return@launch
+                }
                 val result = withContext(Dispatchers.IO) {
                     Triple(NativeBridge.isColorsGame(rootDir, entry.id),
                         JSONArray(NativeBridge.colorsLanguages(rootDir, entry.id)),

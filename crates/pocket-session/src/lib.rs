@@ -45,4 +45,5 @@ impl Control {
 pub mod visual;
 
 pub mod ce;
+pub mod devices;
 pub mod gizmondo_profile;

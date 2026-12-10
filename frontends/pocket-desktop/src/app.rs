@@ -336,6 +336,9 @@ pub struct PocketLauncher {
     #[cfg(feature = "unicorn")]
     snapshot_preflight: Option<(GameEntry, pocket_session::snapshot::Preparation)>,
     snapshot_slot: Option<SnapshotSlotStatus>,
+    gtshell_startup: Option<(GameEntry, pocket_library::gizmondo_profile::Settings)>,
+    gtshell_data_notice: Option<String>,
+    gtshell_data_importing: bool,
     colors_startup_prompt: Option<(
         GameEntry,
         Vec<pocket_library::ColorsLanguage>,
@@ -856,6 +859,7 @@ enum UiEvent {
     DataFolders(FolderRequest, Result<Vec<String>, String>),
     DataFinished(Result<(String, Option<String>), String>),
     BackupFinished(Result<String, String>),
+    GtshellDataImported(Result<usize, String>),
     CabCleanupFinished(Result<String, String>),
     ColorsUnlocked(Result<String, String>),
     ReleaseAvailable(pocket_library::updates::Update),
@@ -1074,6 +1078,9 @@ impl PocketLauncher {
             snapshot_preflight: None,
             snapshot_slot: None,
             colors_startup_prompt: None,
+            gtshell_startup: None,
+            gtshell_data_notice: None,
+            gtshell_data_importing: false,
             screen: Screen::Library,
             about_parent: Screen::Library,
             runner,
@@ -1160,6 +1167,7 @@ impl PocketLauncher {
             && self.screen == Screen::Library
             && !self.library_busy
             && self.colors_startup_prompt.is_none()
+            && self.gtshell_startup.is_none()
             && self.demo_import.is_none()
             && self.pending_import.is_none()
             && self.rename_draft.is_none()
@@ -1292,6 +1300,13 @@ impl PocketLauncher {
                         Err(message) => ("CAB cleanup failed", message),
                     };
                     self.add_data = Some(DataPrompt::Notice { title, message });
+                }
+                UiEvent::GtshellDataImported(result) => {
+                    self.gtshell_data_importing = false;
+                    self.gtshell_data_notice = Some(match result {
+                        Ok(count) => format!("Imported or updated {count} records."),
+                        Err(error) => format!("Import failed: {error}"),
+                    });
                 }
                 UiEvent::BackupFinished(result) => {
                     self.library_busy = false;
@@ -3249,7 +3264,7 @@ impl PocketLauncher {
         crate::controller_ui::checkbox(ui, &mut draft.gps_enabled, "GPS / host location (GPS1)")
             .on_hover_text("Allow games to read the host location service where available.");
         crate::controller_ui::checkbox(ui, &mut draft.telephony_enabled, "Telephony (PAL1)")
-            .on_hover_text("Allow read-only SIM and radio status from a supported host. Takes effect on the next launch.");
+            .on_hover_text("Use SIM and radio status from the host. SMS sends require confirmation. Takes effect on the next launch.");
         crate::controller_ui::checkbox(ui, &mut draft.gprs_enabled, "GPRS/data")
             .on_hover_text("Use the PC Internet connection for the Gizmondo data connection. Takes effect on the next launch.");
         crate::controller_ui::checkbox(ui, &mut draft.bluetooth_enabled, "Bluetooth hardware (Classic / RFCOMM)");
@@ -6715,6 +6730,22 @@ impl PocketLauncher {
                     });
                 }
             }
+            Outcome::Selected(purpose @ (Purpose::GtshellContacts | Purpose::GtshellSms), path) => {
+                if let Some((game, _)) = &self.gtshell_startup {
+                    let kind = if purpose == Purpose::GtshellContacts { "contacts" } else { "sms" };
+                    self.gtshell_data_importing = true;
+                    self.gtshell_data_notice = Some("Importing…".into());
+                    let root = self.library.root().to_path_buf();
+                    let game = game.clone();
+                    let tx = self.events_tx.clone();
+                    std::thread::spawn(move || {
+                        let result = pocket_session::gizmondo_profile::user_data::import_file(
+                            &game, &root, kind, &path,
+                        ).map_err(|error| format!("{error:#}"));
+                        let _ = tx.send(UiEvent::GtshellDataImported(result));
+                    });
+                }
+            }
             Outcome::Selected(Purpose::Import, path) => self.import_selected_file(path),
             Outcome::Selected(Purpose::RestoreBackup, path) => {
                 self.restore_archive = Some(path);
@@ -6856,6 +6887,13 @@ impl PocketLauncher {
         self.live_grid = false;
         self.grid_chords = [false; 6];
         self.stylus_editor = None;
+        if game.is_gizmondo_shell() {
+            let options =
+                pocket_library::gizmondo_profile::Settings::for_game(game, self.library.config());
+            self.gtshell_startup = Some((game.clone(), options));
+            self.gtshell_data_notice = None;
+            return;
+        }
         let languages = pocket_library::colors_languages(game, self.library.root());
         if pocket_library::is_colors_game(game, self.library.root()) {
             let mut draft = self.library.config().clone();
@@ -6869,6 +6907,106 @@ impl PocketLauncher {
             self.colors_startup_prompt = Some((game.clone(), languages, draft));
         } else {
             self.spawn_run_selected(game);
+        }
+    }
+
+    fn ui_gtshell_startup(&mut self, ctx: &egui::Context) {
+        let Some((game, options)) = self.gtshell_startup.as_mut() else {
+            return;
+        };
+        let importing = self.gtshell_data_importing;
+        let mut launch = false;
+        let mut cancel = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        egui::CentralPanel::default().show(ctx, |_| {});
+        let mut import = None;
+        egui::Window::new("GTShell options")
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .collapsible(false)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!importing, |ui| {
+                    crate::controller_ui::page_scope(ui, "gtshell_options", |ui| {
+                        crate::controller_ui::checkbox(
+                            ui,
+                            &mut options.simulated_radio,
+                            "Simulated radio",
+                        );
+                        if options.simulated_radio {
+                            ui.label("Operator");
+                            crate::controller_ui::text_edit(
+                                ui,
+                                &mut options.operator,
+                                "PocketHLE-Telecom",
+                            );
+                            let signal = ui.add(
+                                egui::Slider::new(&mut options.signal_percent, 0..=100)
+                                    .suffix("%")
+                                    .text("Signal quality"),
+                            );
+                            crate::controller_ui::track_focus(ui, &signal);
+                            for (label, value, hint) in [
+                                ("IMEI", &mut options.identity.imei, "15 digits"),
+                                ("IMSI", &mut options.identity.imsi, "5 to 15 digits"),
+                                ("SIM number", &mut options.identity.number, "Up to 14 characters"),
+                            ] {
+                                ui.label(label);
+                                crate::controller_ui::text_edit(ui, value, hint);
+                            }
+                        }
+                        crate::controller_ui::checkbox(
+                            ui,
+                            &mut options.mark_registered,
+                            "Mark profile as registered",
+                        );
+                        ui.label("Server origin");
+                        crate::controller_ui::text_edit(
+                            ui,
+                            &mut options.server,
+                            "https://server.example",
+                        );
+                        ui.separator();
+                        if crate::controller_ui::button(ui, "Import contacts from file…").clicked()
+                        {
+                            import = Some(crate::file_dialog::Purpose::GtshellContacts);
+                        }
+                        if crate::controller_ui::button(ui, "Import up to 100 SMS from file…")
+                            .clicked()
+                        {
+                            import = Some(crate::file_dialog::Purpose::GtshellSms);
+                        }
+                        if let Some(notice) = &self.gtshell_data_notice {
+                            ui.label(notice);
+                        }
+                        ui.label(pocket_library::gizmondo_profile::HOST_RADIO_HINT);
+                        ui.horizontal(|ui| {
+                            cancel |= crate::controller_ui::button(ui, "Cancel").clicked();
+                            launch = crate::controller_ui::button(ui, "Launch").clicked();
+                        });
+                    })
+                });
+            });
+        if importing {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        if let Some(purpose) = import {
+            self.open_file_dialog(purpose, None, String::new());
+        } else if cancel {
+            self.gtshell_startup = None;
+        } else if launch {
+            match pocket_session::gizmondo_profile::save_options(
+                &mut self.library,
+                &game.id,
+                options.clone(),
+            ) {
+                Ok(saved) => {
+                    game.settings.gtshell = Some(saved);
+                    let game = game.clone();
+                    self.gtshell_startup = None;
+                    self.spawn_run_selected(&game);
+                }
+                Err(error) => self.gtshell_data_notice = Some(error.to_string()),
+            }
         }
     }
 
@@ -7462,6 +7600,9 @@ impl eframe::App for PocketLauncher {
             self.recordings_gallery.close_player();
         }
         self.drain_events(ctx);
+        if self.screen == Screen::Run && self.runner.sms_prompts.show(ctx) {
+            return;
+        }
         if let Some(renderer) = self.reconstruction.as_ref() {
             if renderer
                 .lock()
@@ -7732,6 +7873,11 @@ impl eframe::App for PocketLauncher {
                 *next = Instant::now() + Duration::from_millis(120);
             }
             ctx.request_repaint_after(Duration::from_millis(30));
+        }
+        if self.gtshell_startup.is_some() {
+            self.ui_gtshell_startup(ctx);
+            self.controller_ui.show(ctx);
+            return;
         }
         if self.colors_startup_prompt.is_some() {
             egui::CentralPanel::default().show(ctx, |_| {});

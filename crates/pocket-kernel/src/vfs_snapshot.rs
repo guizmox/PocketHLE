@@ -31,7 +31,7 @@ pub(crate) fn read_snapshot_record(
     input: &mut dyn std::io::Read,
 ) -> std::io::Result<VfsFileSnapshot> {
     use pocket_snapshot::fields;
-    if !matches!(header.version, 1..=4) {
+    if !matches!(header.version, 1..=7) {
         return Err(fields::version(0x0201, "vfs", header.version));
     }
     // PAL was appended to DeviceKind, so every v1 device keeps its wire tag.
@@ -39,7 +39,12 @@ pub(crate) fn read_snapshot_record(
     if saved.devices.iter().any(|device| match device.kind {
         DeviceKind::Pal(_) => header.version < 2,
         DeviceKind::PalState(_) => header.version < 3,
-        DeviceKind::PalRadio(_) => header.version < 4,
+        DeviceKind::PalRadio(ref state) => {
+            header.version < 4
+                || (header.version < 5 && state.has_pending(PalQuery::Power))
+                || (header.version < 6 && state.has_pending(PalQuery::OwnNumber))
+                || (header.version < 7 && state.has_pending(PalQuery::SmsSubmitted))
+        }
         _ => false,
     }) {
         return Err(std::io::Error::new(
@@ -1148,6 +1153,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pal_power_completion_is_versioned_and_uses_the_current_radio_policy() {
+        use pocket_snapshot::fields;
+        let mut source = Vfs::new();
+        let handle = source.open_pal(3, 0, 3).unwrap();
+        let open = source.pal_open(handle).unwrap();
+        open.subscribe("PalReady".into(), 32);
+        let (cookie, _) = open.complete(PalQuery::Power, 0).unwrap();
+        let snapshot = source.capture_file_snapshot().unwrap();
+        let header = fields::field(0x0201, 5, &snapshot).unwrap();
+        let mut wire = Vec::new();
+        fields::write_value(&mut wire, header, &snapshot).unwrap();
+        assert!(read_snapshot_record(
+            fields::Header {
+                version: 4,
+                ..header
+            },
+            &mut &wire[12..]
+        )
+        .is_err());
+        let snapshot = read_snapshot_record(header, &mut &wire[12..]).unwrap();
+        let mut restored = Vfs::new();
+        restored.set_radio_mode(crate::device_status::RadioMode::Host);
+        restored.restore_file_snapshot(snapshot).unwrap();
+        assert_eq!(restored.radio_mode(), crate::device_status::RadioMode::Host);
+        let open = restored.pal_open(handle).unwrap();
+        assert_eq!(open.take_result(PalQuery::Power), None);
+        assert_eq!(open.next_event(), Some([0x20000000, cookie]));
+        assert_eq!(open.take_result(PalQuery::Power), Some(0));
+    }
+
+    #[test]
     fn pal_open_aliases_share_lifetime_and_survive_snapshot() {
         let mut vfs = Vfs::new();
         let handle = vfs.open_pal(3, 0, 3).unwrap();
@@ -1159,14 +1195,14 @@ mod tests {
         open.subscribe("PalReady".into(), 32);
         let (cookie, _) = open.complete(PalQuery::Registration, 1).unwrap();
         drop(open);
-        vfs.set_host_telephony_allowed(true);
+        vfs.set_radio_mode(crate::device_status::RadioMode::Host);
         let mut child = Vfs::new();
         child.attach_shared_context(vfs.shared_context());
-        assert!(child.host_telephony_allowed());
+        assert_eq!(child.radio_mode(), crate::device_status::RadioMode::Host);
 
         use pocket_snapshot::fields;
         let snapshot = vfs.capture_file_snapshot().unwrap();
-        let header = fields::field(0x0201, 4, &snapshot).unwrap();
+        let header = fields::field(0x0201, 5, &snapshot).unwrap();
         let mut wire = Vec::new();
         fields::write_value(&mut wire, header, &snapshot).unwrap();
         let snapshot = read_snapshot_record(header, &mut &wire[12..]).unwrap();
@@ -1181,7 +1217,7 @@ mod tests {
 
         let mut restored = Vfs::new();
         restored.restore_file_snapshot(snapshot).unwrap();
-        assert!(!restored.host_telephony_allowed());
+        assert_eq!(restored.radio_mode(), crate::device_status::RadioMode::Off);
         assert!(restored.close(handle));
         let open = restored.pal_open(alias).unwrap();
         assert_eq!(open.access(), 3);
@@ -1201,19 +1237,69 @@ mod tests {
         let handle = vfs.open_pal(3, 0, 3).unwrap();
         let open = vfs.pal_open(handle).unwrap();
         open.subscribe("PalReady".into(), 32);
-        let (cookie, _) = open.complete_at(b"+COPS: 0\0".to_vec()).unwrap();
+        for (query, reply) in [
+            (PalQuery::At, b"+COPS: 0\0".as_slice()),
+            (PalQuery::OwnNumber, b"+12025550101\0".as_slice()),
+        ] {
+            let (cookie, _) = open.complete_payload(query, reply.to_vec()).unwrap();
+            use pocket_snapshot::fields;
+            let snapshot = vfs.capture_file_snapshot().unwrap();
+            let header = fields::field(0x0201, 6, &snapshot).unwrap();
+            let mut wire = Vec::new();
+            fields::write_value(&mut wire, header, &snapshot).unwrap();
+            let legacy = fields::Header {
+                version: 5,
+                ..header
+            };
+            assert_eq!(
+                read_snapshot_record(legacy, &mut &wire[12..]).is_ok(),
+                query == PalQuery::At
+            );
+            let mut restored = Vfs::new();
+            restored
+                .restore_file_snapshot(read_snapshot_record(header, &mut &wire[12..]).unwrap())
+                .unwrap();
+            let pending = restored.pal_open(handle).unwrap();
+            assert_eq!(pending.take_payload(query, 256), Err(259));
+            assert_eq!(pending.next_event(), Some([0x20000000, cookie]));
+            pending.clear_events();
+            assert_eq!(pending.take_payload(query, 1), Err(122));
+            assert_eq!(pending.take_payload(query, 256).unwrap(), reply);
+            assert_eq!(pending.take_payload(query, 256), Err(259));
+            assert_eq!(open.next_event(), Some([0x20000000, cookie]));
+            assert_eq!(open.take_payload(query, 256).unwrap(), reply);
+        }
+    }
 
+    #[test]
+    fn pending_sms_submission_only_requires_a_newer_record_while_queued() {
+        use pocket_snapshot::fields;
+        let mut vfs = Vfs::new();
+        let handle = vfs.open_pal(3, 0, 3).unwrap();
+        let open = vfs.pal_open(handle).unwrap();
+        open.subscribe("PmsWorker".into(), 0);
+        assert_eq!(
+            vfs.pal_sms_submitted_events().collect::<Vec<_>>(),
+            ["PmsWorker"]
+        );
+
+        let snapshot = vfs.capture_file_snapshot().unwrap();
+        let header = fields::field(0x0201, 7, &snapshot).unwrap();
+        let mut wire = Vec::new();
+        fields::write_value(&mut wire, header, &snapshot).unwrap();
+        let old_header = fields::Header {
+            version: 6,
+            ..header
+        };
+        assert!(read_snapshot_record(old_header, &mut &wire[12..]).is_err());
         let mut restored = Vfs::new();
         restored
-            .restore_file_snapshot(vfs.capture_file_snapshot().unwrap())
+            .restore_file_snapshot(read_snapshot_record(header, &mut &wire[12..]).unwrap())
             .unwrap();
-        let open = restored.pal_open(handle).unwrap();
-        assert_eq!(open.take_at(256), Err(259));
-        assert_eq!(open.next_event(), Some([0x20000000, cookie]));
-        open.clear_events();
-        assert_eq!(open.take_at(1), Err(122));
-        assert_eq!(open.take_at(256).unwrap(), b"+COPS: 0\0");
-        assert_eq!(open.take_at(256), Err(259));
+        let pending = restored.pal_open(handle).unwrap();
+        assert_eq!(pending.next_event(), Some([0x0804, 0]));
+        assert_eq!(pending.take_result(PalQuery::SmsSubmitted), Some(0));
+        assert_eq!(pending.next_event(), None);
     }
 
     #[test]

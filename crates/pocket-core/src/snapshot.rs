@@ -447,6 +447,11 @@ impl Emulator {
             "invalid snapshot thunk table"
         );
 
+        anyhow::ensure!(
+            process.state.outbound_sms.is_none(),
+            "cannot restore over an active outbound SMS"
+        );
+
         // Release resident bootstrap image pages before charging the restored
         // image and heap to the configured guest RAM pool.
         self.cpu = Box::new(StubCpu::new());
@@ -492,6 +497,7 @@ impl Emulator {
         // Host presentation pacing is a current preference, not guest state.
         // Retain saved explicit waits and their remaining time.
         process.state.framebuffer.directdraw.frame_rate_limit = self.requested_frame_rate_limit;
+        pocket_winceapi::restore_sms_imports(&mut cpu, &saved.thunks)?;
         process.thunks = saved.thunks;
         process.thunk_by_va = saved.thunk_by_va;
         self.cpu = Box::new(cpu);
