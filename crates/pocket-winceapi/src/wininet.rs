@@ -1477,9 +1477,6 @@ fn lock_request_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         return fail(ctx, 87);
     }
     ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
-    if let Err(e) = ctx.kernel.internet.request(handle) {
-        return fail(ctx, e);
-    }
     match ctx.kernel.internet.lock_response_file(handle) {
         Ok(lock) => {
             ctx.cpu.write_mem(out, &lock.to_le_bytes())?;

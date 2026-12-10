@@ -892,6 +892,9 @@ fn filtered_get_message_rejects_retired_windows_without_consuming_or_fabricating
             let (mut cpu, mut kernel, mut dispatcher) = setup();
             kernel.ce_version = Some((version, 0, 0));
             kernel.synthetic_message_budget = 0;
+            // Test message filtering with a fixed caller. Otherwise the
+            // queued main-thread WM_QUIT can preempt this worker mid-test.
+            kernel.worker_preempt_after_ms = u64::MAX;
             if owner != 0 {
                 kernel.threads.push(pocket_kernel::GuestThread::new(
                     0x11000, 0, 0x9000, 0x1000, 0x12000, 0, 0xdead7c00, [0; 17],

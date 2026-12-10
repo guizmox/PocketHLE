@@ -104,7 +104,8 @@ South/Enter confirms; East/Escape cancels.
 ## Library tile metadata
 
 Tiles show the saved resolution, detected graphics API and **Custom settings**
-when overrides differ from defaults. API labels come from the selected executable
+when overrides differ from defaults. The per-game presentation filter is saved
+independently of this indicator. API labels come from the selected executable
 and relevant local dependencies; they describe static evidence, not a live renderer
 trace. **Information** shows additional detected hardware and executable details.
 Replacing or switching an executable refreshes its detection.

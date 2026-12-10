@@ -5,6 +5,8 @@ use crate::vfs::Vfs;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+const MAX_RESPONSE_FILES: usize = 512;
+
 #[derive(Clone, Serialize, Deserialize)]
 struct ResponseFile {
     path: String,
@@ -45,13 +47,23 @@ pub(crate) struct ResponseFiles {
 
 impl State {
     pub fn response_file(&mut self, vfs: &mut Vfs, request: u32) -> Result<&str> {
-        if self.request(request)?.transfer.is_none() {
-            return Err(12019);
-        }
-        if !self.files.paths.contains_key(&request) {
-            if self.files.consumed.contains(&request) {
+        let cached = self.files.paths.contains_key(&request);
+        let consumed = self.files.consumed.contains(&request);
+        let at_capacity = self.files.paths.len() >= MAX_RESPONSE_FILES;
+        let transfer = self.request(request)?.transfer.as_mut().ok_or(12019u32)?;
+        if !cached {
+            if consumed {
                 return Err(2);
             }
+            if at_capacity {
+                return Err(8);
+            }
+            let suggested_name = transfer.head()?.and_then(|head| {
+                head.headers
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case("Content-Disposition"))
+                    .and_then(|(_, value)| attachment_name(value))
+            });
             match vfs.attributes(r"\Temp") {
                 Err(2 | 3) => match vfs.create_directory(r"\Temp") {
                     Ok(()) | Err(183) => {}
@@ -60,18 +72,6 @@ impl State {
                 Err(error) => return Err(error),
                 Ok(_) => {}
             }
-            let suggested_name = self
-                .request(request)?
-                .transfer
-                .as_mut()
-                .unwrap()
-                .head()?
-                .and_then(|head| {
-                    head.headers
-                        .iter()
-                        .find(|(key, _)| key.eq_ignore_ascii_case("Content-Disposition"))
-                        .and_then(|(_, value)| attachment_name(value))
-                });
             let (path, _) = vfs.temporary_file(r"\Temp", "INE", 0)?;
             self.files.paths.insert(
                 request,
@@ -105,19 +105,31 @@ impl State {
     ) -> Result<()> {
         self.files.consumed.insert(request);
         if let Some(file) = self.files.paths.get(&request) {
-            let file = vfs.open_file(&file.path, 2, 3, 3, true, 0)?.handle;
-            let result = vfs.write_file_contents(file, bytes);
-            vfs.close(file);
-            result?;
+            let written = vfs
+                .open_file(&file.path, 2, 3, 3, true, 0)
+                .and_then(|file| {
+                    let result = vfs.write_file_contents(file.handle, bytes);
+                    vfs.close(file.handle);
+                    result
+                });
+            if let Err(error) = written {
+                // The transport already consumed these bytes. A retry of the
+                // read would silently skip a chunk and leave a truncated file.
+                self.request(request)?.transfer = None;
+                return Err(error);
+            }
         }
         Ok(())
     }
 
     pub fn lock_response_file(&mut self, request: u32) -> Result<u32> {
-        if self.files.locks.len() >= 512 {
+        if self.files.locks.len() >= MAX_RESPONSE_FILES {
             return Err(8);
         }
-        if !self.files.paths.contains_key(&request) || !self.handles.contains_key(&request) {
+        if self.request(request)?.transfer.is_none() {
+            return Err(12019);
+        }
+        if !self.files.paths.contains_key(&request) {
             return Err(2);
         }
         let token = self.next;
@@ -138,7 +150,7 @@ impl State {
         }
         if let Some(file) = self.files.paths.get(&request) {
             match vfs.delete(&file.path) {
-                Ok(()) | Err(2) => {}
+                Ok(()) | Err(2 | 3) => {}
                 Err(error) => return Err(error),
             }
             self.files.paths.remove(&request);
@@ -173,7 +185,7 @@ impl State {
             return;
         }
         if let Some(file) = self.files.paths.get(&request) {
-            if matches!(vfs.delete(&file.path), Ok(()) | Err(2)) {
+            if matches!(vfs.delete(&file.path), Ok(()) | Err(2 | 3)) {
                 self.files.paths.remove(&request);
             }
         }
@@ -193,8 +205,8 @@ impl State {
     ) -> std::result::Result<(), String> {
         let is_request = |id| matches!(self.handles.get(id), Some(Handle::Request(_)));
         let mut paths = HashSet::new();
-        if files.paths.len() > 512
-            || files.locks.len() > 512
+        if files.paths.len() > MAX_RESPONSE_FILES
+            || files.locks.len() > MAX_RESPONSE_FILES
             || files.consumed.iter().any(|id| !is_request(id))
             || files.paths.iter().any(|(id, file)| {
                 let name = file.path.strip_prefix(r"\Temp\INE");

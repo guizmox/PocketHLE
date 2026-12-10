@@ -45,6 +45,17 @@ fn parent(path: &str) -> String {
         .unwrap_or("\\")
         .to_string()
 }
+
+fn navigate(ctx: &mut CallCtx<'_>, state: &mut FileDialog, directory: String) {
+    state.directory = directory;
+    if !state.save {
+        if let Some(edit) = ctx.kernel.controls.get_mut(state.edit) {
+            edit.text.clear();
+        }
+    }
+    refresh(ctx, state);
+}
+
 fn refresh(ctx: &mut CallCtx<'_>, state: &mut FileDialog) {
     let mut entries: Vec<_> = ctx
         .kernel
@@ -684,16 +695,8 @@ fn run(ctx: &mut CallCtx<'_>, save: bool) -> Result<DispatchOutcome, KernelError
                 }
             }
             Some(ControlAction::Clicked { id: 3, .. }) => {
-                state.directory = parent(state.directory.trim_end_matches('\\'));
-                if !state.save {
-                    ctx.kernel
-                        .controls
-                        .get_mut(state.edit)
-                        .unwrap()
-                        .text
-                        .clear();
-                }
-                refresh(ctx, &mut state);
+                let directory = parent(state.directory.trim_end_matches('\\'));
+                navigate(ctx, &mut state, directory);
             }
             Some(ControlAction::Notify { hwnd, index, .. })
                 if hwnd == state.filter_combo && index >= 0 =>
@@ -709,16 +712,8 @@ fn run(ctx: &mut CallCtx<'_>, save: bool) -> Result<DispatchOutcome, KernelError
                 if let Some((name, dir)) = state.entries.get(index as usize).cloned() {
                     let activate = matches!(code as i32, -3 | -4);
                     if dir && (state.image_list == 0 || activate) {
-                        state.directory = join(&state.directory, &name);
-                        if !state.save {
-                            ctx.kernel
-                                .controls
-                                .get_mut(state.edit)
-                                .unwrap()
-                                .text
-                                .clear();
-                        }
-                        refresh(ctx, &mut state);
+                        let directory = join(&state.directory, &name);
+                        navigate(ctx, &mut state, directory);
                     } else {
                         ctx.kernel.controls.get_mut(state.edit).unwrap().text = name;
                         state.overwrite = None;

@@ -967,10 +967,11 @@ impl DpadDeadzone {
 }
 
 impl GameSettings {
-    /// Whether this game has saved overrides or nonstandard runtime settings.
+    /// Whether this game has custom settings besides its presentation filter.
     pub fn has_custom_settings(&self, config: &LauncherConfig) -> bool {
         let standard = Self {
             cpu_backend: config.default_cpu_backend,
+            upscale_filter: self.upscale_filter.clone(),
             // Saving the explicit Normal control mode is equivalent to its default.
             pocketpc_controls: self
                 .pocketpc_controls
@@ -5249,6 +5250,8 @@ mod tests {
     fn custom_settings_badge_follows_saved_overrides_and_reset() {
         let config = super::LauncherConfig::default();
         let mut settings = super::GameSettings::default();
+        assert!(!settings.has_custom_settings(&config));
+        settings.upscale_filter = "smaa_soft".into();
         assert!(!settings.has_custom_settings(&config));
         settings.pocketpc_controls = Some(super::stylus_grid::ControlsMode::Normal);
         assert!(!settings.has_custom_settings(&config));

@@ -403,49 +403,15 @@ saves the settings with that profile.
 | --- | --- |
 | **Simulated radio** | Enable to use a virtual unlocked SIM. The default operator is **PocketHLE-Telecom** and signal quality starts at **50%**. Adjust both in the same dialog. The data indicator follows **GPRS/data**. |
 | **Server origin** | The default is the VPS used for Colors. Enter an HTTPS origin such as `https://my-server.example` to replace it. To use the original addresses, turn off both MyGiz options and clear the field. |
-| **Send registration to this server** | On by default. When you complete GTShell’s registration wizard, PocketHLE forwards its encoded packet to the configured HTTPS or local loopback server. |
+| **Send registration to this server** | On for new profiles. Profiles saved before this option was introduced keep it off until enabled. PocketHLE forwards the wizard's encoded registration packet to the configured HTTPS or local loopback server. |
 | **Enable SmartAdds** | On by default. Launch once to choose a language if the profile is new. SmartAdds uses **GPRS/data** and the configured server’s catalogue. |
 | **Import contacts** | On Android, use **Import contacts from this device** and allow Contacts access when prompted. On Android and desktop you can also select a UTF-8 vCard with names and phone numbers. |
 | **Import up to 100 SMS** | Select an SMS Backup & Restore XML export on Android or desktop. The import selects the 100 newest received and sent SMS and adds them to GTShell's Inbox and Sent folders. The Messaging counter shows unread SMS. Reimport the same XML to repair the read status of messages written by an older PocketHLE build. |
-
-The **Smart Adds** menu lists clips you have saved. Leave GTShell open on its
-home screen to fetch the catalogue. If you have just received the catalogue,
-restart the profile to let GTShell fetch the clip. When the home screen stays
-visible after the download, select **Movies** and press **Play** to bring up
-**Play Smart Add**. Open the clip, then choose **Save Smart Add → Device** to
-keep it in the profile.
-The SmartAdds icon can appear before playback. Check the downloaded clip in
-`saves/flash2/smartAdds/` inside the profile. For a private MyGiz catalogue,
-use a media URL ending in `/<id>.wmv`, with no query string. GTShell copies
-the final URL segment into the local filename, including any query string.
-Windows rejects filenames containing `?`. Use `terminalId` on the catalogue
-request for per-device delivery.
-Choose **Save Smart Add** to keep the video from a catalogue entry with
-empty `coupon` and `link` attributes.
-For catalogue setup and feedback, see the README in the separate MyGiz server
-project.
 
 With **Simulated radio** enabled, you can edit the IMSI and SIM number in
 the launch dialog. Enter 5 to 15 digits for the IMSI and up to 14 characters
 for the phone number, including an optional leading `+`. The defaults are
 `001010000000001` and `+12025550101`.
-
-PocketHLE generates and saves a 15-digit virtual IMEI for each GTShell
-profile. GTShell shows it under **Settings → Device info → Terminal ID**
-in simulated and host radio modes. The native registration packet stores the
-numeric IMEI in eight little-endian bytes. MyGiz displays those bytes as the
-hexadecimal **Device ID**. PocketHLE uses exactly that same string as the
-**TerminalID** in SmartAdds catalogue and feedback requests to the configured
-private server. GTShell batches feedback with its catalogue refresh. It can
-write `TerminalID="0"` into the local `sa_feedback.xml`. To verify delivery
-and identity, check the feedback POST to `/smartAdds/SAScheduleDownload` on
-the server.
-
-The virtual IMEI survives relaunches, updates and library backups. Start an
-upgraded profile from the library to apply its saved identity. Point any
-campaign that used a separately generated numeric TerminalID at the Device
-ID shown in MyGiz. A registration made with the profile's current IMEI can
-be reused.
 
 To use a real SIM, enable **Telephony (PAL1)** in **Gizmondo Options** and turn
 off **Simulated radio** in the launch dialog. Turning on PAL1 makes host radio
@@ -472,6 +438,38 @@ The server override matches requests to `mygiz.gizmondo.com` and
 `www.gt400.com/smartAdds/`. It substitutes the origin and retains the
 request path and query. The server must implement the original endpoints
 for these services to work.
+
+### SmartAdds and profile identity
+
+The **Smart Adds** menu lists saved clips. Leave GTShell on its home screen
+to fetch the catalogue. If the catalogue has arrived but the clip is missing,
+restart the profile and check `saves/flash2/smartAdds/`. Once the clip is
+available, select **Movies** and press **Play** to open **Play Smart Add**.
+After playback, use **Save Smart Add → Device** or **SD Card**.
+
+For private catalogues, use media URLs ending in `/<id>.wmv`. The last URL
+segment becomes the local filename, so a query string would add a `?` that
+Windows filenames cannot contain. Use the catalogue's `terminalId` for
+per-device delivery. Entries with empty `coupon` and `link` attributes
+still support saving the video. The separate MyGiz server README covers
+catalogue setup and feedback.
+
+PocketHLE generates and saves a 15-digit virtual IMEI for each GTShell
+profile. GTShell shows it under **Settings → Device info → Terminal ID**
+in simulated and host radio modes. The native registration packet stores the
+numeric IMEI in eight little-endian bytes. MyGiz displays those bytes as the
+hexadecimal **Device ID**. PocketHLE uses exactly that same string as the
+**TerminalID** in SmartAdds catalogue and feedback requests to the configured
+private server. GTShell batches feedback with its catalogue refresh. It can
+write `TerminalID="0"` into the local `sa_feedback.xml`. To verify delivery
+and identity, check the feedback POST to `/smartAdds/SAScheduleDownload` on
+the server.
+
+The virtual IMEI survives relaunches, updates and library backups. Start an
+upgraded profile from the library to apply its saved identity. Point any
+campaign that used a separately generated numeric TerminalID at the Device
+ID shown in MyGiz. A registration made with the profile's current IMEI can
+be reused.
 
 ### Telephony (PAL1)
 

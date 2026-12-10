@@ -368,6 +368,28 @@ mod tests {
         (state, session, request)
     }
     #[test]
+    fn response_cache_write_failure_prevents_resuming_a_truncated_download() {
+        let (mut state, session, request) = fixture();
+        let directory = tempfile::tempdir().unwrap();
+        let mut vfs = crate::vfs::Vfs::new();
+        vfs.mount_filesystem("\\", directory.path());
+        let channel = Channel::default();
+        state.request(request).unwrap().transfer = Some(channel.transfer(|| {}));
+        let path = state.response_file(&mut vfs, request).unwrap().to_owned();
+        state
+            .record_response_bytes(&mut vfs, request, b"first chunk")
+            .unwrap();
+        vfs.delete(&path).unwrap();
+        assert!(state
+            .record_response_bytes(&mut vfs, request, b"second chunk")
+            .is_err());
+        assert!(state.request(request).unwrap().transfer.is_none());
+        assert_eq!(state.response_file(&mut vfs, request), Err(12019));
+        assert_eq!(state.lock_response_file(request), Err(12019));
+        assert!(state.close_with_files(&mut vfs, session));
+    }
+
+    #[test]
     fn unsent_http_handles_reopen_current_backend_without_replaying_requests() {
         let (source, session, request) = fixture();
         let saved = source.capture_checkpoint().unwrap();
