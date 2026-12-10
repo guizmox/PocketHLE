@@ -300,9 +300,15 @@ impl KernelState {
                     && (self.pending_process_launch.is_some()
                         || self.suspended_process_launch.is_some()
                         || !self.child_processes.is_empty()
-                        || !self.scheduled_process_launches.is_empty()
                         || !self.process_launch_results.is_empty()),
                 "child process",
+            ),
+            (
+                !coordinated
+                    && self.scheduled_process_launches.values().any(|(_, target)| {
+                        matches!(ce_services::Context::named_event(target), None | Some(""))
+                    }),
+                "scheduled executable launch",
             ),
         ] {
             if active {

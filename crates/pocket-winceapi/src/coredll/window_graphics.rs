@@ -18,6 +18,8 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
         ("OffsetRgn", offset_region),
         ("GetCharWidth32", char_widths),
         ("GetCharWidth32W", char_widths),
+        ("GetCharABCWidths", char_abc_widths),
+        ("GetCharABCWidthsW", char_abc_widths),
         ("GetObjectType", object_type),
         ("GetCurrentPositionEx", current_position),
         ("ExtCreateRegion", ext_create_region),
@@ -381,6 +383,72 @@ fn char_widths(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     ctx.cpu.write_mem(out, &widths)?;
     ret(1)
 }
+
+fn char_abc_widths(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let (hdc, first, last, out) = (
+        ctx.arg_u32(0)?,
+        ctx.arg_u32(1)?,
+        ctx.arg_u32(2)?,
+        ctx.arg_u32(3)?,
+    );
+    let Some(dc) = ctx.kernel.gdi.dc(hdc) else {
+        return fail(ctx, 6);
+    };
+    if first > last || last > u32::from(u16::MAX) {
+        return fail(ctx, 87);
+    }
+    let Some(font) = pocket_kernel::text::selected(&ctx.kernel.gdi, dc.selected_font) else {
+        return fail(ctx, 87);
+    };
+    let length = (last - first + 1) * 12;
+    if !access(ctx, out, length, Prot::WRITE)? {
+        return fail(ctx, 87);
+    }
+    let data: Vec<_> = pocket_kernel::text::abc_widths(&font, first as u16..=last as u16)
+        .flatten()
+        .flat_map(i32::to_le_bytes)
+        .collect();
+    ctx.cpu.write_mem(out, &data)?;
+    ret(1)
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+    use crate::bluetooth::tests::{call, setup};
+    use pocket_cpu::Cpu;
+
+    #[test]
+    fn abc_widths_preserve_space_advance_and_report_the_selected_outline() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let dc = kernel.gdi.create_memory_dc();
+        let font = kernel.gdi.create_font(-20);
+        kernel.gdi.select_into(dc, font);
+        for ch in [' ', 'W'] {
+            let args = [dc, ch as u32, ch as u32, 0x1000];
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    "GetCharABCWidths",
+                    &args
+                ),
+                DispatchOutcome::ReturnedR0(1)
+            );
+            let data = cpu.read_mem(0x1000, 12).unwrap();
+            let abc: [i32; 3] = std::array::from_fn(|i| {
+                i32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap())
+            });
+            let selected = pocket_kernel::text::selected(&kernel.gdi, font).unwrap();
+            let width = pocket_kernel::text::layout(Some(&selected), &[ch as u16]).width;
+            assert_eq!(abc.into_iter().sum::<i32>(), width);
+            assert_eq!(abc[1] > 0, ch != ' ');
+        }
+    }
+}
+
 fn offset_region(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;
     let (dx, dy) = (ctx.arg_u32(1)? as i32, ctx.arg_u32(2)? as i32);

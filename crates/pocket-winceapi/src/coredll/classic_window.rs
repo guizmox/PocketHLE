@@ -20,7 +20,15 @@ pub(super) fn window_at(kernel: &KernelState, x: i32, y: i32) -> Option<u32> {
         .collect();
     missing.sort_unstable();
     order.extend(missing);
-    order.sort_by_key(|hwnd| !kernel.is_desktop_window(*hwnd));
+    order.sort_by_key(|hwnd| {
+        (
+            !kernel.is_desktop_window(*hwnd),
+            kernel
+                .window_styles
+                .get(hwnd)
+                .is_some_and(|(_, extended)| extended & 8 != 0),
+        )
+    });
     order
         .iter()
         .copied()

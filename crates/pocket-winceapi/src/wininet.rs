@@ -8,6 +8,7 @@ use pocket_kernel::{
     DispatchOutcome, KernelError,
 };
 mod notifications;
+mod policy;
 mod url;
 pub(crate) use notifications::service;
 
@@ -49,6 +50,18 @@ pub fn register(d: &mut WinCeDispatcher) {
         ("InternetCombineUrlW", url::combine),
         ("InternetCrackUrlA", url::crack),
         ("InternetCrackUrlW", url::crack),
+        (
+            "InternetConfirmZoneCrossingA",
+            policy::confirm_zone_crossing,
+        ),
+        (
+            "InternetConfirmZoneCrossingW",
+            policy::confirm_zone_crossing,
+        ),
+        (
+            "IsHostInProxyBypassList",
+            policy::is_host_in_proxy_bypass_list,
+        ),
     ] {
         d.register_handler("wininet.dll", name, f);
     }

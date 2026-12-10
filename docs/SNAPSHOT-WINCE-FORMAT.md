@@ -273,6 +273,11 @@ checks live in [`pocket-core`](../crates/pocket-core/src/snapshot.rs). Follow th
 [shared snapshot guide](SNAPSHOTS.md) for restore ownership and preflight rules,
 and the [validation index](testing/README.md) for available dated evidence.
 
+Record `0x0703` retains pending WinCE named-event notifications, including
+the SmartAdds catalogue wake-up. Single-process saves preserve their deadlines
+and event names. Scheduled executable launches use the coordinated device
+checkpoint.
+
 DLL thread-notification opt-outs are process-owned loader policy. Record `0x0717`
 retains them independently of the module layout; absence preserves the previous
 behavior of delivering thread callbacks to all native DLLs. An opted-out DLL still

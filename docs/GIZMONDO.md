@@ -207,6 +207,14 @@ and select a volume to copy files into the same writable area.
 | `\Windows\` | `saves/windows/` |
 | `\SD Card\` | `saves/cards/sd-card/` |
 
+The emulated **Flash Disk** has a 32 MiB quota for files in `saves/flash/`.
+Wallpapers, ringtones and SmartAdds saved to **Device** share that space.
+The SmartAdds download cache in `saves/flash2/smartAdds/` uses a different
+volume. **Save Smart Add → SD Card** writes to the card's `MySmartAdds` folder.
+If a save fails, **Log verbosity 2** records the requested volume's free space
+and WinCE errors from `CreateFileW`, `WriteFile` and `CopyFileW`. On desktop,
+the library directory contains `pockethle-gui.log`.
+
 For cards with an `autorun.exe` launcher, keep it at the root of the
 **SD Card** volume alongside the card's original folders and configuration.
 GTShell's **Games** entry opens that launcher.
@@ -360,8 +368,16 @@ the menu returns. With the default bindings, use **A + Up Arrow** on desktop,
 or **L2 + North** on a controller. On Android's touch overlay, hold **L**
 and tap **■**. The page's **Back to MyGiz** link returns to the portal home.
 
+WinINet asks for confirmation when navigation crosses between an HTTP and an
+HTTPS origin. The check uses the effective server after routing, so links
+within a single configured HTTPS MyGiz origin stay in the same security zone.
+
 In **MyGiz → Wallpapers**, scroll to **Download** under the preview. GTShell
-1.2.0012 routes downloads by the extension in the link.
+1.2.0012 routes downloads by the extension in the link. A new JPEG goes
+directly into the profile's writable Flash Disk without opening the Windows CE
+file picker. If the file already exists in the imported data or the profile's
+saves, confirm the replacement in GTShell. The new copy goes into the writable
+Flash Disk. GTShell displays **Transfer successful** when the write completes.
 
 | File extension | Destination |
 | --- | --- |
@@ -373,6 +389,10 @@ In **MyGiz → Wallpapers**, scroll to **Download** under the preview. GTShell
 When the Windows CE **Save** dialog opens, you can choose a writable
 destination, including an attached SD card. The dialog keeps the filename
 as you navigate.
+
+On the MyGiz server, use an extensionless action URL for a wallpaper vote,
+for example `/mygiz/downloads/like/wallpapers/WP_hotgrid_V2`.
+GTShell interprets a form action ending in `.jpg` as a wallpaper download.
 
 ### GTShell launch options
 
@@ -400,6 +420,8 @@ use a media URL ending in `/<id>.wmv`, with no query string. GTShell copies
 the final URL segment into the local filename, including any query string.
 Windows rejects filenames containing `?`. Use `terminalId` on the catalogue
 request for per-device delivery.
+Choose **Save Smart Add** to keep the video from a catalogue entry with
+empty `coupon` and `link` attributes.
 For catalogue setup and feedback, see the README in the separate MyGiz server
 project.
 
@@ -414,8 +436,10 @@ in simulated and host radio modes. The native registration packet stores the
 numeric IMEI in eight little-endian bytes. MyGiz displays those bytes as the
 hexadecimal **Device ID**. PocketHLE uses exactly that same string as the
 **TerminalID** in SmartAdds catalogue and feedback requests to the configured
-private server. The retail GTShell can still display `0` in its local
-TerminalID field.
+private server. GTShell batches feedback with its catalogue refresh. It can
+write `TerminalID="0"` into the local `sa_feedback.xml`. To verify delivery
+and identity, check the feedback POST to `/smartAdds/SAScheduleDownload` on
+the server.
 
 The virtual IMEI survives relaunches, updates and library backups. Start an
 upgraded profile from the library to apply its saved identity. Point any

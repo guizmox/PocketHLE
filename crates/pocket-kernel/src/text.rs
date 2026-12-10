@@ -283,6 +283,70 @@ pub fn layout(font: Option<&Font>, text: &[u16]) -> Layout {
     layout_dx(font, text, None)
 }
 
+fn requested_scale(font: &Font, face: &Face) -> PxScale {
+    let pixels = if font.height == 0 {
+        12.0
+    } else {
+        font.height.unsigned_abs().clamp(1, 256) as f32
+    };
+    // Positive LOGFONT height is the cell, negative height is the EM square.
+    let y = if font.height < 0 {
+        pixels * face.font.height_unscaled()
+            / face
+                .font
+                .units_per_em()
+                .unwrap_or(face.font.height_unscaled())
+    } else {
+        pixels
+    };
+    let mut scale = PxScale { x: y, y };
+    if font.field(4) != 0 {
+        let sf = face.font.as_scaled(scale);
+        let average = ('A'..='Z')
+            .chain('a'..='z')
+            .map(|c| sf.h_advance(sf.glyph_id(c)))
+            .sum::<f32>()
+            / 52.0;
+        scale.x *= (font.field(4).unsigned_abs().clamp(1, 256) as f32) / average.max(1.0);
+    }
+    scale
+}
+
+fn italic_shift(baseline: i32, row: i32) -> i32 {
+    ((baseline - row) as f32 * 0.2).round() as i32
+}
+
+/// ABC spacing belongs to the selected outline face. Its default glyph is
+/// used for unmapped characters, independently of text drawing fallbacks.
+pub fn abc_widths(
+    font: &Font,
+    characters: std::ops::RangeInclusive<u16>,
+) -> impl Iterator<Item = [i32; 3]> {
+    let face = resolve(font);
+    let scale = requested_scale(font, &face);
+    characters.map(move |unit| {
+        let scaled = face.font.as_scaled(scale);
+        let id =
+            char::from_u32(u32::from(unit)).map_or(ab_glyph::GlyphId(0), |ch| scaled.glyph_id(ch));
+        let advance = scaled.h_advance(id).round() as i32;
+        let glyph = id.with_scale_and_position(scale, point(0.0, 0.0));
+        let (left, right) = face.font.outline_glyph(glyph).map_or((0, 0), |outline| {
+            let bounds = outline.px_bounds();
+            if face.shear {
+                // The Tahoma substitution can use the renderer's
+                // baseline-relative italic shear.
+                (
+                    bounds.min.x as i32 + italic_shift(0, bounds.max.y as i32 - 1),
+                    bounds.max.x as i32 + italic_shift(0, bounds.min.y as i32),
+                )
+            } else {
+                (bounds.min.x as i32, bounds.max.x as i32)
+            }
+        });
+        [left, right - left, advance - right]
+    })
+}
+
 pub fn layout_dx(font: Option<&Font>, text: &[u16], dx: Option<&[i32]>) -> Layout {
     let face = font.map(resolve);
     let mut result = Layout {
@@ -302,31 +366,7 @@ pub fn layout_dx(font: Option<&Font>, text: &[u16], dx: Option<&[i32]>) -> Layou
     let mut offset = 0usize;
     let mut scaled = None;
     if let (Some(f), Some(face)) = (font, result.face.as_ref()) {
-        let pixels = if f.height == 0 {
-            12.0
-        } else {
-            f.height.unsigned_abs().clamp(1, 256) as f32
-        };
-        // Positive LOGFONT height is the cell, negative height is the EM square.
-        let y = if f.height < 0 {
-            pixels * face.font.height_unscaled()
-                / face
-                    .font
-                    .units_per_em()
-                    .unwrap_or(face.font.height_unscaled())
-        } else {
-            pixels
-        };
-        let mut scale = PxScale { x: y, y };
-        if f.field(4) != 0 {
-            let sf = face.font.as_scaled(scale);
-            let average = ('A'..='Z')
-                .chain('a'..='z')
-                .map(|c| sf.h_advance(sf.glyph_id(c)))
-                .sum::<f32>()
-                / 52.0;
-            scale.x *= (f.field(4).unsigned_abs().clamp(1, 256) as f32) / average.max(1.0);
-        }
+        let scale = requested_scale(f, face);
         let sf = face.font.as_scaled(scale);
         // GDI exposes integer ascent/descent, rounded independently. A ceil
         // of the combined floating height adds a pixel to ordinary UI fonts
@@ -476,7 +516,7 @@ impl Layout {
                     outline.draw(|gx, gy, mut coverage| {
                         let py = bounds.min.y as i32 + gy as i32;
                         let shear = if face.shear {
-                            ((self.ascent - py) as f32 * 0.2).round() as i32
+                            italic_shift(self.ascent, py)
                         } else {
                             0
                         };

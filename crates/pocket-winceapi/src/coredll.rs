@@ -12549,6 +12549,13 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     } else {
         String::new()
     };
+    let class_info = window_class_info(ctx.kernel, &class_name);
+    if class_arg != 0 && class_info.is_none() {
+        // A missing class has no window procedure. Native MSHTML requests
+        // an optional tooltip window and handles a null HWND.
+        set_thread_error(ctx, 1407); // ERROR_CANNOT_FIND_WND_CLASS
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     let requested_style = ctx.arg_u32(3)?;
     let style = if ctx.kernel.window_aux.classic.enabled {
         pocket_kernel::windowing::classic_style(requested_style)
@@ -12612,9 +12619,7 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         return Ok(DispatchOutcome::ReturnedR0(hwnd));
     }
     let owner = ctx.arg_u32(8)?;
-    let hwnd = if let Some(kind) =
-        window_class_info(ctx.kernel, &class_name).and_then(|(_, control)| control)
-    {
+    let hwnd = if let Some(kind) = class_info.and_then(|(_, control)| control) {
         // A copied BUTTON/STATIC class keeps its OS control behavior while
         // still running the registered native subclass procedure below.
         let text_ptr = ctx.arg_u32(2)?;
@@ -12686,8 +12691,7 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     ctx.kernel
         .window_visibility
         .insert(hwnd, style & 0x1000_0000 != 0);
-    let wnd_proc = window_class_info(ctx.kernel, &class_name)
-        .map_or(ctx.kernel.wnd_proc, |(procedure, _)| procedure);
+    let wnd_proc = class_info.map_or(ctx.kernel.wnd_proc, |(procedure, _)| procedure);
     if wnd_proc != 0 && hwnd == FAKE_HWND {
         ctx.kernel.wnd_proc = wnd_proc;
     }
@@ -16244,6 +16248,11 @@ fn set_window_pos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
 fn apply_window_pos_values(ctx: &mut CallCtx<'_>, values: [u32; 7]) -> Option<(i32, i32)> {
     const SWP_NOSIZE: u32 = 1;
     const SWP_NOMOVE: u32 = 2;
+    const SWP_NOZORDER: u32 = 4;
+    const SWP_NOACTIVATE: u32 = 0x10;
+    const SWP_SHOWWINDOW: u32 = 0x40;
+    const HWND_TOPMOST: u32 = u32::MAX;
+    const HWND_NOTOPMOST: u32 = u32::MAX - 1;
     let [hwnd, insert_after, x, y, w, h, flags] = values;
     let old_client = window_client_size(ctx.kernel, hwnd);
     let (x, y, w, h) = (x as i32, y as i32, w as i32, h as i32);
@@ -16259,9 +16268,11 @@ fn apply_window_pos_values(ctx: &mut CallCtx<'_>, values: [u32; 7]) -> Option<(i
         .copied()
         .or_else(|| ctx.kernel.controls.get(hwnd).map(|c| (c.x, c.y, c.w, c.h)));
     let was_visible = window_is_visible(ctx.kernel, hwnd);
-    if flags & 0x0004 == 0 {
+    if flags & SWP_NOZORDER == 0 {
         ctx.kernel.controls.set_child_z_order(hwnd, insert_after);
-        if ctx.kernel.window_aux.classic.enabled {
+        if ctx.kernel.window_aux.classic.enabled
+            || matches!(insert_after, HWND_TOPMOST | HWND_NOTOPMOST)
+        {
             ctx.kernel.window_aux.classic.position(
                 hwnd,
                 insert_after,
@@ -16334,6 +16345,9 @@ fn apply_window_pos_values(ctx: &mut CallCtx<'_>, values: [u32; 7]) -> Option<(i
         .or_else(|| ctx.kernel.controls.get(hwnd).map(|c| (c.x, c.y, c.w, c.h)));
     cancel_hidden_generated_paints(ctx.kernel);
     let visible = window_is_visible(ctx.kernel, hwnd);
+    if visible && flags & (SWP_SHOWWINDOW | SWP_NOACTIVATE) == SWP_SHOWWINDOW {
+        activate_window(ctx, hwnd);
+    }
     if flags & 0x8 == 0 && (old_rect != new_rect || was_visible != visible) {
         // Moving/hiding a native child exposes its parent. Compositing only
         // the new position leaves the previous pixels in the display and in
@@ -24045,25 +24059,32 @@ pub(crate) fn message_box_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
         } else {
             String::from_utf16_lossy(&read_wstr(ctx, caption_p, 260)?)
         };
-        let (sw, sh) = (
-            ctx.kernel.framebuffer.width as i32,
-            ctx.kernel.framebuffer.height as i32,
-        );
-        log::debug!("MessageBoxW(text={text:?}, caption={caption:?}, type=0x{u_type:08x})");
-        if u_type & 0xf0 != 0 {
-            if let Some(event) =
-                pocket_kernel::system_sound::SystemEvent::from_message_beep(u_type & 0xf0)
-            {
-                system_sound::play_event(ctx.kernel, event);
-            }
-        }
-        let mut modal = MessageBox::new(&text, &caption, u_type, sw, sh);
-        modal.set_movable(ctx.kernel.window_aux.classic.enabled);
-        ctx.kernel.modal = Some(modal);
-        ctx.kernel.message_box_spins = 0;
-        ctx.kernel.framebuffer.mark_dirty();
+        start_message_box(ctx, &text, &caption, u_type);
     }
+    poll_message_box(ctx)
+}
 
+pub(crate) fn start_message_box(ctx: &mut CallCtx<'_>, text: &str, caption: &str, style: u32) {
+    let (sw, sh) = (
+        ctx.kernel.framebuffer.width as i32,
+        ctx.kernel.framebuffer.height as i32,
+    );
+    log::debug!("MessageBoxW(text={text:?}, caption={caption:?}, type=0x{style:08x})");
+    if style & 0xf0 != 0 {
+        if let Some(event) =
+            pocket_kernel::system_sound::SystemEvent::from_message_beep(style & 0xf0)
+        {
+            system_sound::play_event(ctx.kernel, event);
+        }
+    }
+    let mut modal = MessageBox::new(text, caption, style, sw, sh);
+    modal.set_movable(ctx.kernel.window_aux.classic.enabled);
+    ctx.kernel.modal = Some(modal);
+    ctx.kernel.message_box_spins = 0;
+    ctx.kernel.framebuffer.mark_dirty();
+}
+
+pub(crate) fn poll_message_box(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // Feed the box every input event the host has queued. These must not
     // reach the application: it is modal, and on a device its window
     // owns the stylus until it closes.
@@ -31559,6 +31580,43 @@ mod tests {
         assert_eq!(related_window(&kernel, 0, 2), 0);
         assert_eq!(related_window(&kernel, 0x999, 2), 0);
     }
+
+    #[test]
+    fn set_window_pos_puts_a_topmost_popup_above_an_existing_native_window() {
+        let mut kernel = fresh_kernel();
+        let mut cpu = StubCpu::new();
+        let thunk = dummy_thunk();
+        let popup = 0xdead1001;
+        let browser = 0xdead1003;
+        for (hwnd, style, color) in [(popup, 0, 0x07e0), (browser, 0x1000_0000, 0xf800)] {
+            let dc = kernel.gdi.create_memory_dc();
+            let bitmap = kernel.gdi.create_compatible_bitmap(20, 20);
+            kernel.gdi.select_into(dc, bitmap);
+            Surface::Bitmap(kernel.gdi.bitmap_mut(bitmap).unwrap()).fill_rect(0, 0, 20, 20, color);
+            kernel.window_dcs.insert(hwnd, dc);
+            kernel.window_rects.insert(hwnd, (0, 0, 20, 20));
+            kernel.window_styles.insert(hwnd, (style, 0));
+            kernel.window_visibility.insert(hwnd, style != 0);
+            kernel.window_procs.insert(hwnd, 0x10000);
+        }
+        kernel.active_window = browser;
+        assert_eq!(classic_window::window_at(&kernel, 5, 5), Some(browser));
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        apply_window_pos_values(&mut ctx, [popup, u32::MAX, 0, 0, 20, 20, 0x40]);
+        assert_eq!(ctx.kernel.active_window, popup);
+        assert_eq!(classic_window::window_at(ctx.kernel, 5, 5), Some(popup));
+        ctx.kernel.present_window_surfaces();
+        let offset = ((5 * ctx.kernel.framebuffer.width + 5) * 2) as usize;
+        assert_eq!(
+            &ctx.kernel.framebuffer.resident_cpu().unwrap().pixels[offset..offset + 2],
+            &0x07e0_u16.to_le_bytes()
+        );
+    }
+
     #[test]
     fn navigator_rendering_system_colors_and_cached_brushes_agree() {
         let mut cpu = StubCpu::new();
@@ -37299,6 +37357,41 @@ mod tests {
     }
 
     #[test]
+    fn create_window_ex_w_rejects_unknown_class_without_using_another_class_proc() {
+        const NAME: u32 = 0x11000;
+        let mut cpu = StubCpu::new();
+        let mut kernel = fresh_kernel();
+        cpu.map_region(0x10000, 0x4000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        let name: Vec<u8> = "tooltips_class32\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        cpu.write_mem(NAME, &name).unwrap();
+        cpu.write_reg(ArmReg::R1, NAME).unwrap();
+        kernel.wnd_proc = 0x1234_5678;
+        kernel
+            .window_class_procs
+            .insert("Internet Explorer_Server".into(), kernel.wnd_proc);
+        let thunk = dummy_thunk();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        assert_eq!(
+            create_window_ex_w(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(
+            get_last_error(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(1407)
+        );
+        assert!(ctx.kernel.window_classes.is_empty());
+        assert!(ctx.kernel.window_procs.is_empty());
+    }
+
+    #[test]
     fn get_class_info_w_returns_registered_procs_case_insensitively() {
         const NAME: u32 = 0x11000;
         const INFO: u32 = 0x12000;
@@ -40323,6 +40416,10 @@ mod tests {
             .take_scheduled_process_launch(std::time::SystemTime::now())
             .is_none());
         assert_eq!(kernel.scheduled_process_launches.len(), 1);
+        assert!(kernel
+            .capture_snapshot()
+            .err()
+            .is_some_and(|error| error.contains("scheduled executable launch")));
         assert!(matches!(
             invoke(&mut kernel, "/SD CARD/ALARM.EXE", None),
             DispatchOutcome::ReturnedR0(1)
@@ -40337,7 +40434,7 @@ mod tests {
         assert!(launch.concurrent && launch.call_key.is_none());
         assert!(kernel.take_scheduled_process_launch(now).is_none());
 
-        kernel.process_launch_enabled = false;
+        let mut kernel = fresh_kernel();
         let event = kernel.object_handles.reserve().unwrap();
         let object = HandleObject::Event(event);
         kernel.object_handles.bind(event, object);
@@ -40354,8 +40451,21 @@ mod tests {
             invoke(&mut kernel, name, Some(future)),
             DispatchOutcome::ReturnedR0(1)
         ));
+        let key = name.to_lowercase();
+        let scheduled = kernel.scheduled_process_launches[&key].clone();
+        let checkpoint = kernel.capture_snapshot().unwrap();
+        let mut kernel = fresh_kernel();
+        checkpoint.restore(&mut kernel).unwrap();
+        assert_eq!(
+            kernel.scheduled_process_launches.get(&key),
+            Some(&scheduled)
+        );
         assert!(kernel.take_scheduled_process_launch(now).is_none());
         assert!(!kernel.events.get(&event).unwrap().signalled);
+        assert!(kernel.take_scheduled_process_launch(scheduled.0).is_none());
+        assert!(kernel.events.get(&event).unwrap().signalled);
+        assert!(kernel.scheduled_process_launches.is_empty());
+        kernel.events.get_mut(&event).unwrap().signalled = false;
         assert!(matches!(
             invoke(&mut kernel, name, Some(past)),
             DispatchOutcome::ReturnedR0(1)

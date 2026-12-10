@@ -3254,11 +3254,16 @@ impl KernelState {
 
     fn composite_window_layers(&mut self, present_windows: bool) {
         self.refresh_control_visibility();
+        // A hidden browser can retain controls and cached native window
+        // surfaces after the shell returns to its own renderer. Replay
+        // backings on a completed native paint or to compose a visible
+        // overlay. Mere retention must not cover a newer video or GLES frame.
         if !present_windows
-            && self.controls.is_empty()
+            && !self.controls.has_visible_content()
             && self.modal.is_none()
             && self.active_shell_bar().is_none()
             && !self.pocket_pc_taskbar_visible()
+            && (!self.shell_keyboard.visible || self.shell_keyboard.sip)
         {
             return;
         }
@@ -3604,7 +3609,27 @@ impl KernelState {
             }
         };
         let mut surf = gdi::Surface::Screen(frame);
-        layers.sort_by_key(|layer| layer.0);
+        // The non-classic renderer shares native topmost placement with
+        // SetWindowPos. Keep a topmost root's child backings above ordinary
+        // roots as well, even when those backings have newer handles.
+        layers.sort_by_key(|layer| {
+            let mut root = layer.0;
+            for _ in 0..64 {
+                if !self
+                    .window_styles
+                    .get(&root)
+                    .is_some_and(|(style, _)| style & 0x4000_0000 != 0)
+                {
+                    break;
+                }
+                let Some(&parent) = self.window_parents.get(&root) else {
+                    break;
+                };
+                root = parent;
+            }
+            let topmost = self.window_styles.get(&root).is_some_and(|s| s.1 & 8 != 0);
+            (topmost, layer.0)
+        });
         controls.render_composited_with_images(&mut surf, &self.gdi, |owner, surface| {
             for (hwnd, parent, x, y, bm, clip) in &layers {
                 if *hwnd == owner
@@ -7710,6 +7735,9 @@ mod tests {
         for _ in 0..1000 {
             state.present_window_surfaces();
         }
+        // A retained window plus a hidden control still has no overlay to
+        // compose when the host polls a newly presented frame.
+        state.composite_controls();
         assert_eq!(source.reads.load(Ordering::Relaxed), 0);
         assert!(!state.framebuffer.cpu_resident());
         assert!(std::sync::Arc::ptr_eq(

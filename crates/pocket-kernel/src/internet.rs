@@ -378,20 +378,30 @@ impl State {
         Ok(())
     }
 
-    pub fn route_request(&self, mut spec: RequestSpec) -> RequestSpec {
-        let endpoint = if spec.server.eq_ignore_ascii_case("us.mygiz.gizmondo.com")
-            && spec.path == "/applications/games/colors/open/command.do"
+    fn routed_origin(&self, server: &str, path: &str) -> Option<&HttpOrigin> {
+        if server.eq_ignore_ascii_case("us.mygiz.gizmondo.com")
+            && path == "/applications/games/colors/open/command.do"
         {
             self.colors_endpoint.as_ref()
-        } else if spec.server.eq_ignore_ascii_case("mygiz.gizmondo.com")
-            || (spec.server.eq_ignore_ascii_case("www.gt400.com")
-                && spec.path.starts_with("/smartAdds/"))
+        } else if server.eq_ignore_ascii_case("mygiz.gizmondo.com")
+            || (server.eq_ignore_ascii_case("www.gt400.com") && path.starts_with("/smartAdds/"))
         {
             self.gtshell_endpoint.as_ref()
         } else {
             None
-        };
-        if let Some(endpoint) = endpoint {
+        }
+    }
+
+    /// Security warnings use the same effective origin as the HTTP transport.
+    pub fn is_secure_http_url(&self, url: &str) -> Result<bool> {
+        let (server, _, secure, path) = http_url(url)?;
+        Ok(self
+            .routed_origin(&server, &path)
+            .map_or(secure, |origin| origin.secure))
+    }
+
+    pub fn route_request(&self, mut spec: RequestSpec) -> RequestSpec {
+        if let Some(endpoint) = self.routed_origin(&spec.server, &spec.path) {
             spec.server.clone_from(&endpoint.server);
             spec.port = endpoint.port;
             spec.secure = endpoint.secure;

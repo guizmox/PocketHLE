@@ -11,6 +11,7 @@ crates/pocket-kernel/src/internet_snapshot.rs
 crates/pocket-kernel/src/kernel_snapshot.rs
 crates/pocket-kernel/src/lib.rs
 crates/pocket-kernel/src/sms.rs
+crates/pocket-kernel/src/text.rs
 crates/pocket-kernel/src/vfs_contract.rs
 crates/pocket-kernel/src/vfs_io.rs
 crates/pocket-kernel/src/vfs_pal.rs
@@ -26,14 +27,17 @@ crates/pocket-session/src/gizmondo_profile/registration.rs
 crates/pocket-session/src/snapshot.rs
 crates/pocket-winceapi/src/ce_phonebook.rs
 crates/pocket-winceapi/src/coredll.rs
+crates/pocket-winceapi/src/coredll/classic_window.rs
 crates/pocket-winceapi/src/coredll/file_dialog.rs
 crates/pocket-winceapi/src/coredll/send_timeout.rs
+crates/pocket-winceapi/src/coredll/window_graphics.rs
 crates/pocket-winceapi/src/dialog_children.rs
 crates/pocket-winceapi/src/dlgtemplate.rs
 crates/pocket-winceapi/src/pal.rs
 crates/pocket-winceapi/src/pms_sms.rs
 crates/pocket-winceapi/src/wininet.rs
 crates/pocket-winceapi/src/wininet/notifications.rs
+crates/pocket-winceapi/src/wininet/policy.rs
 docs/AGENTS.md
 docs/GIZMONDO.md
 docs/SNAPSHOT-WINCE-FORMAT.md
