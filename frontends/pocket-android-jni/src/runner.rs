@@ -907,6 +907,10 @@ fn run_process_inner(
         process.state.vfs.bluetooth.service.set_allowed(hardware.0);
         process.state.vfs.camera_service().set_allowed(hardware.1);
         process.state.vfs.gps_service().set_allowed(hardware.2);
+        process
+            .state
+            .vfs
+            .set_host_telephony_allowed(is_gizmondo && launcher_config.telephony_enabled);
         if pocket_library::is_colors_game(entry, library_root) && launcher_config.gps_fixed_enabled
         {
             let gps = process.state.vfs.gps_service();
@@ -925,6 +929,12 @@ fn run_process_inner(
                     .state
                     .registry
                     .configure_persistence(&registry_path)?;
+            }
+            if is_gizmondo {
+                pocket_session::gizmondo_profile::configure_telephony(
+                    &mut process.state.registry,
+                    launcher_config.telephony_enabled,
+                );
             }
             if is_gizmondo && guest_path.is_none() {
                 process.state.registry.reset_gizmondo_backlight()?;

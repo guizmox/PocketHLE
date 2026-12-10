@@ -29,11 +29,16 @@ use std::sync::{Arc, Mutex};
 mod contracts;
 #[path = "vfs_mapping.rs"]
 mod mapping;
+pub(crate) use contracts::read_snapshot_record;
 pub use contracts::{
     ConsoleSnapshot, FileInfo, FindEntry, MetadataSnapshot, OpenResult, SnapshotFileCommit,
     TemporaryFiles, VfsFileSnapshot, VfsShared,
 };
 pub use mapping::MappedFile;
+#[path = "vfs_pal.rs"]
+mod pal;
+use pal::{LegacyPalState, PalNotification, PalState};
+pub use pal::{PalOpen, PalQuery};
 
 /// `INVALID_HANDLE_VALUE` from `<windows.h>`.
 pub const INVALID_HANDLE_VALUE: u32 = 0xFFFF_FFFF;
@@ -600,6 +605,7 @@ enum VfsObjectInner {
     Camera(Arc<CameraOpen>),
     Gps(Arc<GpsOpen>),
     Vibration(Arc<VibrationOpen>),
+    Pal(Arc<PalOpen>),
     File(Arc<Mutex<OpenFile>>),
     Ram(Arc<Mutex<OpenRamFile>>),
     Volume(OpenVolume),
@@ -670,6 +676,7 @@ impl VfsObject {
             VfsObjectInner::Camera(v) => Arc::as_ptr(v) as usize,
             VfsObjectInner::Gps(v) => Arc::as_ptr(v) as usize,
             VfsObjectInner::Vibration(v) => Arc::as_ptr(v) as usize,
+            VfsObjectInner::Pal(v) => Arc::as_ptr(v) as usize,
             VfsObjectInner::File(v) => Arc::as_ptr(v) as usize,
             VfsObjectInner::Ram(v) => Arc::as_ptr(v) as usize,
             VfsObjectInner::Decoder(v) => Arc::as_ptr(v) as usize,
@@ -741,6 +748,7 @@ pub struct Vfs {
     camera_handles: HashMap<u32, Arc<CameraOpen>>,
     gps_handles: HashMap<u32, Arc<GpsOpen>>,
     vibration_handles: HashMap<u32, Arc<VibrationOpen>>,
+    pal_handles: HashMap<u32, Arc<PalOpen>>,
     pub camera_deadlines: HashMap<(usize, u32, u32), std::time::Instant>,
     mounts: Vec<Mount>,
     // Host-only metadata acceleration. A child or restored VFS starts cold.
@@ -793,6 +801,7 @@ impl Vfs {
             camera_handles: HashMap::new(),
             gps_handles: HashMap::new(),
             vibration_handles: HashMap::new(),
+            pal_handles: HashMap::new(),
             camera_deadlines: HashMap::new(),
             mounts: Vec::new(),
             metadata_names: RefCell::default(),
@@ -2509,6 +2518,9 @@ impl Vfs {
         if let Some(v) = self.vibration_handles.get(&handle) {
             return Some(VfsObject(VfsObjectInner::Vibration(v.clone()), None));
         }
+        if let Some(lease) = self.pal_handles.get(&handle) {
+            return Some(VfsObject(VfsObjectInner::Pal(lease.clone()), None));
+        }
         if let Some(gps) = self.gps_handles.get(&handle) {
             return Some(VfsObject(VfsObjectInner::Gps(gps.clone()), None));
         }
@@ -2551,6 +2563,9 @@ impl Vfs {
             VfsObjectInner::Vibration(v) => {
                 self.vibration_handles.insert(handle, v);
             }
+            VfsObjectInner::Pal(lease) => {
+                self.pal_handles.insert(handle, lease);
+            }
             VfsObjectInner::Gps(gps) => {
                 self.gps_handles.insert(handle, gps);
             }
@@ -2585,6 +2600,7 @@ impl Vfs {
         self.console_handles.contains_key(&handle)
             || self.null_handles.contains_key(&handle)
             || self.vibration_handles.contains_key(&handle)
+            || self.pal_handles.contains_key(&handle)
             || self.gps_handles.contains_key(&handle)
             || self.camera_handles.contains_key(&handle)
             || self.bluetooth_handles.contains_key(&handle)
@@ -2597,6 +2613,10 @@ impl Vfs {
     }
     pub fn vibration_open(&self, handle: u32) -> Option<Arc<VibrationOpen>> {
         self.vibration_handles.get(&handle).cloned()
+    }
+
+    pub fn pal_open(&self, handle: u32) -> Option<Arc<PalOpen>> {
+        self.pal_handles.get(&handle).cloned()
     }
     pub fn gps_open(&self, handle: u32) -> Option<Arc<GpsOpen>> {
         self.gps_handles.get(&handle).cloned()
@@ -2620,6 +2640,7 @@ impl Vfs {
             .chain(self.console_handles.keys())
             .chain(self.null_handles.keys())
             .chain(self.vibration_handles.keys())
+            .chain(self.pal_handles.keys())
             .chain(self.gps_handles.keys())
             .chain(self.camera_handles.keys())
             .chain(self.bluetooth_handles.keys())
@@ -2643,6 +2664,7 @@ impl Vfs {
         self.console_handles.remove(&handle).is_some()
             || self.null_handles.remove(&handle).is_some()
             || self.vibration_handles.remove(&handle).is_some()
+            || self.pal_handles.remove(&handle).is_some()
             || self.gps_handles.remove(&handle).is_some()
             || self.camera_handles.remove(&handle).is_some()
             || self.bluetooth_handles.remove(&handle).is_some()
@@ -2682,6 +2704,7 @@ impl Vfs {
         self.camera_handles.clear();
         self.gps_handles.clear();
         self.vibration_handles.clear();
+        self.pal_handles.clear();
         self.camera_deadlines.clear();
         self.bluetooth.lookups.clear();
         self.bluetooth.clear_discovery_aliases();

@@ -7,7 +7,7 @@ for bindings and controller navigation, see [Controls](FRONTENDS.md).
 
 - [Importing games](#imports-and-game-information)
 - [VHD images](#vhd-card-images) and [encrypted executables](#encrypted-executables)
-- [Hardware](#bluetooth)
+- [Hardware](#bluetooth) and [telephony](#telephony-pal1)
 - [Game compatibility](#reported-game-compatibility)
 - [GTShell](#gtshell-profiles)
 - [Colors startup menu](#colors)
@@ -77,6 +77,7 @@ SD-card writes are stored under `games/<id>/saves/sd-card/`; imported assets sta
 unchanged. Standard games share the library's `flash/` directory for Flash Disk
 saves. Recognized alternative builds use `games/<id>/saves/flash/` to avoid
 sharing incompatible settings with another version. Reimports retain saves.
+GTShell has its own [profile storage](#storage-and-adding-data) under `apps/<id>/`.
 
 For emulator snapshots, see [Save/Restore Snapshot](FRONTENDS.md#experimental-snapshots).
 Library **Backup / Restore** is a separate operation that transfers library data.
@@ -101,9 +102,11 @@ location choices in the [startup menu](#colors).
 
 ## Internet
 
-Enable **GPRS/data** to allow supported games to use the host Internet connection.
-Online features still require an available compatible server. Colors provides
-its server setting in the startup menu below.
+Enable **GPRS/data** to let supported games use the host Internet connection,
+including Wi-Fi or Ethernet. **Telephony (PAL1)** controls the SIM and radio status
+visible to the guest. The two options work independently. Online features still
+require an available compatible server. Colors provides its server setting in
+the [startup menu](#colors).
 
 ## Camera
 
@@ -159,14 +162,16 @@ also depend on host permissions, connected devices and available services.
 
 ## GTShell profiles
 
-If you already have a prepared GTShell ZIP, open **Import** in PocketHLE-Reborn
-and select the ZIP as it is. Open **GTShell** in the Gizmondo library.
+If you already have a prepared GTShell ZIP, select it in **Import**.
+PocketHLE-Reborn identifies it as a **Gizmondo GTShell profile** and adds it to
+the Gizmondo library. If GTShell closes after you choose a language on the
+first launch, open the same entry again to continue with your saved choice.
 
 ### Make your own ZIP from prepared files
 
-1. Create a folder named `Flash Disk2` and extract the contents of
-   `disk2.zip` into it. Opening `Flash Disk2` should show `GTShell.exe`
-   directly.
+1. Create a working folder called `device`. Inside it, create `Flash Disk2`
+   and extract the contents of `disk2.zip` there. Opening `Flash Disk2` should
+   show `GTShell.exe` directly.
 2. Put the prepared `mfcce400.dll` beside `GTShell.exe`. If you only have
    `krnl.bin`, use the [advanced ROM extraction guide](#getting-mfc-from-a-120012-fts-dump)
    to prepare this DLL.
@@ -190,8 +195,9 @@ Folder names are matched case-insensitively.
 ### Storage and adding data
 
 Each profile has its own directory under `apps/<id>/`. The ZIP contents
-are the read-only base under `extracted/`. Use **Add/Replace Data** and
-select a volume to copy files into the matching writable area.
+are the read-only base under `extracted/`. Changes to the emulated filesystem
+go into the profile's persistent `saves/` directory. Use **Add/Replace Data**
+and select a volume to copy files into the same writable area.
 
 | Guest volume | Writable area relative to the profile |
 | --- | --- |
@@ -200,8 +206,13 @@ select a volume to copy files into the matching writable area.
 | `\Windows\` | `saves/windows/` |
 | `\SD Card\` | `saves/cards/sd-card/` |
 
-The registry belongs to the profile. Native DLL lookup searches beside the
-running application, then in `\Windows\`. An explicit guest path searches
+The profile keeps the Windows CE registry in `saves/registry.json` and
+the emulated contacts database in `saves/cedb-contacts.json`. GTShell settings
+such as `user.opt` live in `saves/flash2/`. If GTShell writes to the guest path
+`\Flash Disk\MyGames`, the files appear under `saves/flash/MyGames/`.
+
+Native DLL lookup searches beside the running application, then in
+`\Windows\`. An explicit guest path searches
 that location. Mounting the Windows volume makes its files available for
 loading on demand. Reimport a ZIP with the same filename to replace the
 read-only base while preserving the writable volumes and settings. Give a
@@ -274,16 +285,54 @@ included in the tested import ZIP.
 | Additional filenames referenced by the `disk2` binaries and found in the ROM | `backup.exe`, `commdlg.dll`, `gfsdk.dll`, `gprstsp.dll`, `inetcpl.cpl`, `iphlpapi.dll`, `libgles_cm.dll`, `nvddi.dll`, `phonetsp.dll`, `sdlaunch.dll` |
 
 Select the prepared volume folders together, create a ZIP and choose
-**Import** in PocketHLE-Reborn. The headless test reached the language and
-theme selection screen. On restart PocketHLE can load the supplied PMS
-DLLs in addition to `mfcce400.dll`. The PMS DLLs request the `PAL1:`
-stream device for telephony. The tested profile contains the PMS DLLs and
-the PocketHLE runtime has no PAL stream device.
+**Import** in PocketHLE-Reborn. The headless test reached the main menu
+after the initial language selection. PocketHLE loads the supplied PMS DLLs
+and provides the uPhone device layer they use to initialize telephony.
+
+**Optional native DAL.** PocketHLE provides a built-in fallback for
+`dalgzmdo.dll`. To test the original device layer, copy `dalgzmdo.dll`
+from the dump's Windows filesystem to `Windows/dalgzmdo.dll` before
+creating the ZIP. PocketHLE uses that native file when present. The
+Gizmondo profile supplies the firmware's default `DeviceDll` registry
+value and respects a saved device-specific value.
 
 `mfcce400i.dll`, `tcpcfg.dll` and `wsock32.dll` are referenced by name and
 absent from this dump. The trace recorded an unsuccessful load of
-`\Windows\mfcce400i.dll`. The menu beyond initial setup and auxiliary
-features still need runtime validation.
+`\Windows\mfcce400i.dll`.
+
+### Telephony (PAL1)
+
+Open **Settings → Gizmondo options → Telephony (PAL1)** before launching
+GTShell. The option is off by default. GTShell starts in **Flight Mode** when
+the option is off, the host radio is off at launch, or the frontend cannot
+access a cellular modem. With telephony on and a reported missing SIM,
+GTShell displays its stock **NO SIM!** screen.
+
+| Frontend | Cellular status source |
+| --- | --- |
+| Android | The default cellular subscription. Allow the requested phone and location permissions. Signal level is available from Android 9 on devices that report it. |
+| Windows | Windows Mobile Broadband and a supported WWAN device. |
+| Linux | A modem exposed by ModemManager on the system bus, with `busctl` installed. |
+
+PAL1 exposes SIM readiness, network registration, the current operator and
+signal, and the cellular data connection. `GetGPRSConnectStatus` reports the
+host's cellular data state. The separate **GPRS/data** setting allows guest
+Internet access. Available measurements depend on the modem and host. PIN
+facility status is read-only and returns an unsupported result when the
+frontend cannot read it. GTShell displays the operator and signal using its
+own network label and signal bars. Use the same import ZIP and DAL setup
+as above.
+
+GTShell's radio controls affect its guest radio. Host airplane mode is read
+at launch and an off radio is reflected in subsequent PAL1 queries. When
+returning from an offline launch, restart GTShell to pick up the current
+startup mode. SMS, USSD and changing the physical SIM PIN are outside these
+radio controls.
+
+**Information → Hardware → Telephony** shows whether the executable
+contains references to Gizmondo telephony (PAL1 or PMS) or Windows CE SIM and
+radio APIs. Open **Technical details / detection evidence** for the exact
+references. Calls resolved at run time or by ordinal can escape static detection.
 
 ### Bluetooth file transfer
 

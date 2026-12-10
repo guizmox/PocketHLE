@@ -116,19 +116,23 @@ or relative stick aiming.
 
 ## Global Gizmondo options
 
+Open **Settings → Gizmondo options** on Desktop or Android. These settings apply
+to Gizmondo entries, including imported GTShell profiles.
+
 | Option | Behavior |
 | --- | --- |
 | **GPS / host location (GPS1)** / **GPS / device location (GPS1)** | Allows GPS1 to use the real host location provider where available. Host permission and location availability still apply. |
-| **GPRS/data** | Allows supported Gizmondo data requests to use the host Internet connection. |
+| **Telephony (PAL1)** | Off by default. Shares the host's read-only SIM and cellular status, including the operator, signal and mobile data state when available. Relaunch the entry after changing it. GTShell starts in **Flight Mode** when the option is off or the host radio is unavailable. See [telephony and modem requirements](GIZMONDO.md#telephony-pal1). |
+| **GPRS/data** | On by default. Lets supported Gizmondo apps use the host's Internet connection, including Wi-Fi or Ethernet. Works independently of **Telephony (PAL1)**. Relaunch the entry after changing it. |
 | **Bluetooth hardware (Classic / RFCOMM)** | Enables the supported real Bluetooth Classic provider; does not emulate a remote peer. Requires host hardware, service and permissions. |
 | **Camera hardware (CAM1)** | Allows the game to acquire the host camera when requested. Android uses the supported device camera provider. |
 | **Device name (Preset ID)** | Readable Gizmondo device identity; encoded for the Gizmondo API rather than PocketPC's ASCII identity. |
 | **Console identifier (Platform ID — hexadecimal)** | Gizmondo platform identifier bytes. Separate from PocketPC's identity. |
 | **Maximize screen size by allowing controls to overflow it** | Android only. Allows controls to overlap the game to leave a larger image; aspect ratio is preserved. Off by default. |
 
-Hardware switches default on in a fresh configuration. They allow host access;
-they cannot guarantee that hardware or permission is present. See the
-[Gizmondo service guide](GIZMONDO.md) for provider and platform limits.
+GPS, Bluetooth and camera access default to on. The host still needs supported
+hardware and the required permissions. See the [Gizmondo service guide](GIZMONDO.md)
+for providers and platform limits.
 
 ## Keyboard and external controller options
 

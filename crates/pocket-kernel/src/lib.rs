@@ -4978,6 +4978,7 @@ pub const HSS_MODULE_HANDLE: u32 = 0x1000_0006;
 pub const AYGSHELL_MODULE_HANDLE: u32 = 0x1000_0008;
 pub const TOOLHELP_MODULE_HANDLE: u32 = 0x1000_000f;
 pub const GLES2_MODULE_HANDLE: u32 = 0x1000_0010;
+pub const GIZMONDO_DAL_MODULE_HANDLE: u32 = 0x1000_0021;
 
 /// The whole emulated process state owned by the kernel.
 fn build_dynamic_exports(thunks: &[Thunk]) -> HashMap<u32, HashMap<String, u32>> {
@@ -5035,6 +5036,11 @@ fn build_dynamic_exports(thunks: &[Thunk]) -> HashMap<u32, HashMap<String, u32>>
         } else if thunk.dll.eq_ignore_ascii_case("toolhelp.dll") {
             exports
                 .entry(TOOLHELP_MODULE_HANDLE)
+                .or_insert_with(HashMap::new)
+                .insert(name, thunk.thunk_va);
+        } else if thunk.dll.eq_ignore_ascii_case("dalgzmdo.dll") {
+            exports
+                .entry(GIZMONDO_DAL_MODULE_HANDLE)
                 .or_insert_with(HashMap::new)
                 .insert(name, thunk.thunk_va);
         } else if thunk.dll.eq_ignore_ascii_case("htcsensorsdk.dll") {
@@ -5406,6 +5412,7 @@ impl Process {
             "note_prj.dll",
             "toolhelp.dll",
             "cplmain.cpl",
+            "dalgzmdo.dll",
         ] {
             dynamic_exports_to_add.extend(
                 dispatcher

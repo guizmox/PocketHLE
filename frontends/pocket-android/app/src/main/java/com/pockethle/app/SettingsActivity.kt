@@ -148,6 +148,18 @@ class SettingsActivity : HostKeyActivity() {
                 })
             }
             toggle("gprs_enabled", "GPRS/data", current.gprsEnabled) { current = current.copy(gprsEnabled = it) }
+            giz.addPreference(SwitchPreferenceCompat(requireContext()).apply {
+                key = "telephony_enabled"
+                title = "Telephony (PAL1)"
+                summary = "Allow games to read SIM and radio status (next launch)"
+                isPersistent = false
+                isChecked = current.telephonyEnabled
+                setOnPreferenceChangeListener { _, value ->
+                    current = current.copy(telephonyEnabled = value as Boolean)
+                    writeConfig()
+                    true
+                }
+            })
             val display = findPreference<androidx.preference.PreferenceScreen>("display_options")!!
             giz.addPreference(SwitchPreferenceCompat(requireContext()).apply {
                 key = "bluetooth_enabled"

@@ -85,7 +85,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | --- | --- | --- | --- | --- |
 | `0x0101` | 1 | Required | Memory | `heap` |
 | `0x0102` | 1 | Required | Memory | `memory_profile` |
-| `0x0201` | 1 | Required | Files and handles | `vfs` |
+| `0x0201` | 4 | Required | Files and handles, including PAL1 subscriptions, pending results and buffered AT replies | `vfs` |
 | `0x0202` | 1 | Required | Files and handles | `mappings` |
 | `0x0203` | 1 | Required | Files and handles | `handles` |
 | `0x0204` | 2 | Required | Files and handles | `find_handles` |

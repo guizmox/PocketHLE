@@ -15,6 +15,34 @@ pub fn registry_path(game: &GameEntry, library_root: &Path, is_gizmondo: bool) -
     })
 }
 
+/// Provide the DAL selected by the stock Gizmondo registry. A saved
+/// device-specific selection takes precedence over the built-in provider.
+pub fn configure_telephony(
+    registry: &mut pocket_core::kernel::registry::Registry,
+    host_allowed: bool,
+) {
+    use pocket_core::kernel::registry::RegistryValue;
+    let key = r"HKLM\Software\uPhone";
+    if registry.value(key, "DeviceDll").is_none() {
+        registry.set_volatile_value(key, "DeviceDll", RegistryValue::Sz("dalgzmdo.dll".into()));
+    }
+    let unavailable = || {
+        let host = pocket_core::kernel::device_status::host_status();
+        // Preserve the firmware's missing-SIM and PIN/PUK paths when the
+        // SIM state is known even if the host withheld network telemetry.
+        host.airplane == Some(true) || (host.cellular == u8::MAX && !matches!(host.sim, 1..=3))
+    };
+    if !host_allowed || unavailable() {
+        // With the host radio disconnected, expose CE's normal flight-mode
+        // startup state for this session without changing saved preferences.
+        registry.set_volatile_value(
+            r"HKLM\Software\uPhone\Config",
+            "FlightMode",
+            RegistryValue::Dword(1),
+        );
+    }
+}
+
 /// Foreground card launches may resolve to the original card or its private overlay.
 pub fn card_contains(
     game: &GameEntry,

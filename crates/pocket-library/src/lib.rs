@@ -1396,6 +1396,9 @@ pub struct LauncherConfig {
     /// Allow GPS1 to subscribe to the host location service.
     #[serde(default)]
     pub gps_enabled: bool,
+    /// Allow PAL1 and Gizmondo shell status to read host telephony state.
+    #[serde(default)]
+    pub telephony_enabled: bool,
     /// Explicit simulated GPS on Windows and Android, independent of host permission.
     #[serde(default)]
     pub gps_fixed_enabled: bool,
@@ -1722,6 +1725,7 @@ impl Default for LauncherConfig {
             bluetooth_enabled: true,
             camera_enabled: true,
             gps_enabled: true,
+            telephony_enabled: false,
             gps_fixed_enabled: false,
             gps_fixed_random: false,
             gps_fixed_latitude: 0.,

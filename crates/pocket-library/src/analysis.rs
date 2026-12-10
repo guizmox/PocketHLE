@@ -786,8 +786,15 @@ pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
             ][..],
         ),
         (
-            "SIM / cellular",
+            "Telephony",
             &[
+                "pal1:",
+                "pmsphone.dll",
+                "pmsphoneconfig.dll",
+                "pmsmessaging.dll",
+                "pmsevent.dll",
+                "pmssecurity.dll",
+                "getuphonereadystatus",
                 "siminitialize",
                 "simgetdevcaps",
                 "simgetrecord",
@@ -1009,7 +1016,7 @@ mod hardware_detection_tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            b"GPS1:\0CAM1:\0nBTH1:\0WININET.dll\0VIB1:\0PowerManager/ActivityTimer\0",
+            b"GPS1:\0CAM1:\0nBTH1:\0WININET.dll\0VIB1:\0PowerManager/ActivityTimer\0PMSPhone.dll\0",
         )
         .unwrap();
         let a = analyze_game(&game, root.path());
@@ -1020,12 +1027,46 @@ mod hardware_detection_tests {
             "Data / Internet",
             "Vibration",
             "Power management",
+            "Telephony",
         ] {
             assert!(a.hardware.contains(&(label.into(), "✓ Detected".into())));
         }
         std::fs::write(&path, b"FREECAMERA\0CHASECAMERA\0").unwrap();
         let a = analyze_game(&game, root.path());
         assert!(!a.hardware.contains(&("Camera".into(), "✓ Detected".into())));
+        assert!(a
+            .hardware
+            .iter()
+            .any(|(name, result)| name == "Telephony" && result.starts_with("No static evidence")));
+        let pal_path: Vec<_> = "PAL1:\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        std::fs::write(&path, pal_path).unwrap();
+        let a = analyze_game(&game, root.path());
+        assert!(a.evidence.iter().any(|line| line == "Telephony: pal1:"));
+
+        for (contents, expected) in [
+            (&b"RIL.dll\0"[..], &["Telephony: ril.dll"][..]),
+            (
+                &b"PMSPhone.dll\0SIMInitialize\0"[..],
+                &["Telephony: pmsphone.dll", "Telephony: siminitialize"][..],
+            ),
+        ] {
+            std::fs::write(&path, contents).unwrap();
+            let a = analyze_game(&game, root.path());
+            assert_eq!(
+                a.hardware
+                    .iter()
+                    .filter(|(label, _)| label.starts_with("Telephony") || label == "SIM / cellular")
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                vec![("Telephony".into(), "✓ Detected".into())]
+            );
+            for evidence in expected {
+                assert!(a.evidence.iter().any(|line| line == evidence));
+            }
+        }
 
         game.platform = Some(crate::GamePlatform::PocketPc);
         let mut sensor = b"HTCSensorSDK.dll\0HTCSensorGetDataOutput\0".to_vec();

@@ -10,6 +10,7 @@
 
 mod app;
 mod bindings_visual;
+mod cellular;
 mod controller_labels;
 mod controller_ui;
 mod deck_navigation;

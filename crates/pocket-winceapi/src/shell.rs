@@ -1,7 +1,12 @@
 //! Gizmondo shell messages without inventing SIM, GSM or ActiveSync hardware.
 use crate::CallCtx;
 pub(crate) fn status(ctx: &CallCtx<'_>) -> u32 {
-    pocket_kernel::device_status::status().shell_bits()
+    let radio = if ctx.kernel.vfs.host_telephony_allowed() {
+        pocket_kernel::device_status::status().shell_bits()
+    } else {
+        0
+    };
+    radio
         | (u32::from(ctx.kernel.vfs.gps_service().is_enabled()) << 1)
         | (u32::from(ctx.kernel.vfs.bluetooth.service.is_enabled()) << 3)
         | (u32::from(

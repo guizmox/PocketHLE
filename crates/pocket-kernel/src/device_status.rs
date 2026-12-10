@@ -41,8 +41,23 @@ impl Status {
             | (u32::from(self.active_sync) << 6)
     }
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct Radio {
+    pub operator: Option<String>,
+    pub operator_code: Option<String>,
+    /// Normalized reception quality, from 0 to 100.
+    pub signal_percent: Option<u8>,
+    pub data_connected: Option<bool>,
+    pub pin_lock_enabled: Option<bool>,
+}
+
 pub trait Backend: Send + Sync {
     fn read(&self) -> Option<Status>;
+
+    fn radio(&self) -> Option<Radio> {
+        None
+    }
 }
 struct Cache {
     backend: Option<Arc<dyn Backend>>,
@@ -64,8 +79,46 @@ pub fn install_host(backend: Arc<dyn Backend>) {
     c.backend = Some(backend);
     c.at = None;
 }
+pub fn remove_host(backend: &Arc<dyn Backend>) {
+    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+    if c.backend
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, backend))
+    {
+        c.backend = None;
+        c.at = None;
+    }
+}
+
 pub fn status() -> Status {
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+    sample(&mut c)
+}
+
+/// Physical radio observations for guest telephony. A frontend without a
+/// provider has no telemetry; the legacy shell indicator defaults stay local
+/// to `status()`.
+pub fn host_status() -> Status {
+    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+    if c.backend.is_none() {
+        return Status::UNKNOWN;
+    }
+    sample(&mut c)
+}
+
+/// Keep platform calls outside the cache lock.
+pub fn host_radio() -> Radio {
+    let backend = cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .backend
+        .clone();
+    backend
+        .and_then(|backend| backend.radio())
+        .unwrap_or_default()
+}
+
+fn sample(c: &mut Cache) -> Status {
     if c.at.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
         c.sample = match &c.backend {
             Some(b) => b.read().unwrap_or(Status::UNKNOWN),

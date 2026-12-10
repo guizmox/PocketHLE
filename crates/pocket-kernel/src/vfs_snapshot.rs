@@ -26,6 +26,30 @@ pub struct VfsFileSnapshot {
     next_handle: u32,
 }
 
+pub(crate) fn read_snapshot_record(
+    header: pocket_snapshot::fields::Header,
+    input: &mut dyn std::io::Read,
+) -> std::io::Result<VfsFileSnapshot> {
+    use pocket_snapshot::fields;
+    if !matches!(header.version, 1..=4) {
+        return Err(fields::version(0x0201, "vfs", header.version));
+    }
+    // PAL was appended to DeviceKind, so every v1 device keeps its wire tag.
+    let saved: VfsFileSnapshot = fields::read_value(header, input)?;
+    if saved.devices.iter().any(|device| match device.kind {
+        DeviceKind::Pal(_) => header.version < 2,
+        DeviceKind::PalState(_) => header.version < 3,
+        DeviceKind::PalRadio(_) => header.version < 4,
+        _ => false,
+    }) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "PAL1 handle requires a newer VFS record",
+        ));
+    }
+    Ok(saved)
+}
+
 #[derive(Serialize, Deserialize)]
 struct VolumeDescription {
     handle: u32,
@@ -56,6 +80,9 @@ enum DeviceKind {
     },
     Camera(crate::camera::DeviceSnapshot),
     Accelerometer(AccelerometerStream),
+    Pal(Option<PalNotification>),
+    PalState(LegacyPalState),
+    PalRadio(PalState),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -258,6 +285,7 @@ impl Vfs {
         let mut bluetooth_driver_handles = self.bluetooth_driver_handles.clone();
         let mut bluetooth_handles = self.bluetooth_handles.clone();
         let mut vibration_handles = self.vibration_handles.clone();
+        let mut pal_handles = self.pal_handles.clone();
         let mut gps_handles = self.gps_handles.clone();
         let mut camera_handles = self.camera_handles.clone();
         let mut htc_sensor_handles = self.htc_sensor_handles.clone();
@@ -273,6 +301,9 @@ impl Vfs {
                 }
                 VfsObjectInner::Vibration(v) => {
                     vibration_handles.insert(handle, v.clone());
+                }
+                VfsObjectInner::Pal(lease) => {
+                    pal_handles.insert(handle, lease.clone());
                 }
                 VfsObjectInner::Gps(v) => {
                     gps_handles.insert(handle, v.clone());
@@ -343,6 +374,9 @@ impl Vfs {
         }
         for (&id, open) in &vibration_handles {
             devices_by_lease(id, &open._lease, DeviceKind::Vibration);
+        }
+        for (&id, open) in &pal_handles {
+            devices_by_lease(id, &open._lease, DeviceKind::PalRadio(open.snapshot()?));
         }
         for (&id, open) in &gps_handles {
             let device = open.device.lock().map_err(|_| "GPS device lock poisoned")?;
@@ -808,6 +842,7 @@ impl Vfs {
         let mut drivers = HashMap::new();
         let mut bluetooth_handles = HashMap::new();
         let mut vibration_handles = HashMap::new();
+        let mut pal_handles = HashMap::new();
         let mut gps_handles = HashMap::new();
         let mut camera_handles = HashMap::new();
         let mut accelerometers = HashMap::new();
@@ -852,6 +887,21 @@ impl Vfs {
                         Some((open._lease.access, open._lease.share))
                     }
                     (DeviceKind::Vibration, VfsObjectInner::Vibration(open)) => {
+                        Some((open._lease.access, open._lease.share))
+                    }
+                    (DeviceKind::Pal(saved), VfsObjectInner::Pal(open))
+                        if open.snapshot()? == PalState::legacy(saved.clone()) =>
+                    {
+                        Some((open._lease.access, open._lease.share))
+                    }
+                    (DeviceKind::PalState(saved), VfsObjectInner::Pal(open))
+                        if open.snapshot()? == PalState::from(saved.clone()) =>
+                    {
+                        Some((open._lease.access, open._lease.share))
+                    }
+                    (DeviceKind::PalRadio(saved), VfsObjectInner::Pal(open))
+                        if &open.snapshot()? == saved =>
+                    {
                         Some((open._lease.access, open._lease.share))
                     }
                     (DeviceKind::Gps { .. }, VfsObjectInner::Gps(open)) => {
@@ -924,6 +974,21 @@ impl Vfs {
                         vibration_handles.insert(id, driver.clone());
                     }
                     (VIBRATION_DRIVER_LEASE.to_owned(), lease)
+                }
+                kind @ (DeviceKind::Pal(_) | DeviceKind::PalState(_) | DeviceKind::PalRadio(_)) => {
+                    let saved = match kind {
+                        DeviceKind::Pal(notification) => PalState::legacy(notification),
+                        DeviceKind::PalState(state) => state.into(),
+                        DeviceKind::PalRadio(state) => state,
+                        _ => unreachable!(),
+                    };
+                    saved.validate()?;
+                    let lease = lease();
+                    let open = Arc::new(PalOpen::new(lease.clone(), saved));
+                    for id in record.handles {
+                        pal_handles.insert(id, open.clone());
+                    }
+                    (PAL_DRIVER_LEASE.to_owned(), lease)
                 }
                 DeviceKind::Gps { fixed } => {
                     let lease = lease();
@@ -1024,6 +1089,7 @@ impl Vfs {
         self.bluetooth_driver_handles = drivers;
         self.bluetooth_handles = bluetooth_handles;
         self.vibration_handles = vibration_handles;
+        self.pal_handles = pal_handles;
         self.gps_handles = gps_handles;
         self.camera_handles = camera_handles;
         self.htc_sensor_handles = accelerometers;
@@ -1080,6 +1146,75 @@ fn io_message(error: std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pal_open_aliases_share_lifetime_and_survive_snapshot() {
+        let mut vfs = Vfs::new();
+        let handle = vfs.open_pal(3, 0, 3).unwrap();
+        let alias = vfs.open_pal(0, 0, 3);
+        assert_eq!(alias, Err(32));
+        let alias = handle + 10;
+        assert!(vfs.duplicate_file(handle, alias));
+        let open = vfs.pal_open(handle).unwrap();
+        open.subscribe("PalReady".into(), 32);
+        let (cookie, _) = open.complete(PalQuery::Registration, 1).unwrap();
+        drop(open);
+        vfs.set_host_telephony_allowed(true);
+        let mut child = Vfs::new();
+        child.attach_shared_context(vfs.shared_context());
+        assert!(child.host_telephony_allowed());
+
+        use pocket_snapshot::fields;
+        let snapshot = vfs.capture_file_snapshot().unwrap();
+        let header = fields::field(0x0201, 4, &snapshot).unwrap();
+        let mut wire = Vec::new();
+        fields::write_value(&mut wire, header, &snapshot).unwrap();
+        let snapshot = read_snapshot_record(header, &mut &wire[12..]).unwrap();
+        assert!(read_snapshot_record(
+            fields::Header {
+                version: 1,
+                ..header
+            },
+            &mut &wire[12..]
+        )
+        .is_err());
+
+        let mut restored = Vfs::new();
+        restored.restore_file_snapshot(snapshot).unwrap();
+        assert!(!restored.host_telephony_allowed());
+        assert!(restored.close(handle));
+        let open = restored.pal_open(alias).unwrap();
+        assert_eq!(open.access(), 3);
+        assert_eq!(open.notification_event().as_deref(), Some("PalReady"));
+        assert_eq!(open.next_event(), Some([0x20000000, cookie]));
+        open.clear_events();
+        assert_eq!(open.take_result(PalQuery::Registration), Some(1));
+        assert_eq!(restored.open_pal(3, 0, 3), Err(32));
+        drop(open);
+        assert!(restored.close(alias));
+        assert!(restored.open_pal(3, 0, 3).is_ok());
+    }
+
+    #[test]
+    fn pending_pal_reply_survives_snapshot_and_checks_output_capacity() {
+        let mut vfs = Vfs::new();
+        let handle = vfs.open_pal(3, 0, 3).unwrap();
+        let open = vfs.pal_open(handle).unwrap();
+        open.subscribe("PalReady".into(), 32);
+        let (cookie, _) = open.complete_at(b"+COPS: 0\0".to_vec()).unwrap();
+
+        let mut restored = Vfs::new();
+        restored
+            .restore_file_snapshot(vfs.capture_file_snapshot().unwrap())
+            .unwrap();
+        let open = restored.pal_open(handle).unwrap();
+        assert_eq!(open.take_at(256), Err(259));
+        assert_eq!(open.next_event(), Some([0x20000000, cookie]));
+        open.clear_events();
+        assert_eq!(open.take_at(1), Err(122));
+        assert_eq!(open.take_at(256).unwrap(), b"+COPS: 0\0");
+        assert_eq!(open.take_at(256), Err(259));
+    }
 
     #[test]
     fn snapshot_preserves_mas_alias_and_partial_frame() {

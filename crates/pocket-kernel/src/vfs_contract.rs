@@ -14,12 +14,14 @@ use std::sync::Weak;
 
 const BLUETOOTH_DRIVER_LEASE: &str = "bluetooth:BTH1";
 const VIBRATION_DRIVER_LEASE: &str = "vibration:VIB1";
+const PAL_DRIVER_LEASE: &str = "telephony:PAL1";
 const GPS_DRIVER_LEASE: &str = "gps:GPS1";
 const CAMERA_DRIVER_LEASE: &str = "camera:CAM1";
 #[path = "vfs_snapshot.rs"]
 mod snapshot;
 #[path = "vfs_temporary.rs"]
 mod temporary;
+pub(crate) use snapshot::read_snapshot_record;
 pub use snapshot::{SnapshotFileCommit, SnapshotFileWrites, VfsFileSnapshot};
 pub use temporary::TemporaryFiles;
 
@@ -41,6 +43,7 @@ pub(super) struct Shared {
     camera: crate::camera::Service,
     gps: crate::gps::Service,
     vibration: crate::vibration::Service,
+    host_telephony_allowed: bool,
 }
 impl Shared {
     fn volume_used(&mut self, root: &Path) -> Result<u64, u32> {
@@ -196,6 +199,12 @@ impl Vfs {
     pub fn set_gps_service(&self, service: crate::gps::Service) {
         self.shared.0.lock().unwrap().gps = service;
     }
+    pub fn set_host_telephony_allowed(&self, allowed: bool) {
+        self.shared.0.lock().unwrap().host_telephony_allowed = allowed;
+    }
+    pub fn host_telephony_allowed(&self) -> bool {
+        self.shared.0.lock().unwrap().host_telephony_allowed
+    }
     pub fn camera_service(&self) -> crate::camera::Service {
         self.shared.0.lock().unwrap().camera.clone()
     }
@@ -323,6 +332,39 @@ impl Vfs {
             .ok()
             .map(|r| r.handle)
     }
+    pub fn open_pal(&mut self, access: u32, share: u32, disposition: u32) -> Result<u32, u32> {
+        if access > 3 || share & !3 != 0 || disposition != 3 {
+            return Err(87);
+        }
+        let mut state = self.shared.0.lock().unwrap();
+        let key = PAL_DRIVER_LEASE;
+        busy(&mut state, key);
+        if state.leases.get(key).is_some_and(|leases| {
+            leases
+                .iter()
+                .filter_map(Weak::upgrade)
+                .any(|lease| access & !lease.share != 0 || lease.access & !share != 0)
+        }) {
+            return Err(32);
+        }
+        let handle = self.next_handle;
+        self.next_handle = handle.checked_add(1).ok_or(8u32)?;
+        let lease = Arc::new(Lease {
+            mapped: Default::default(),
+            access,
+            share,
+            volume: None,
+        });
+        state
+            .leases
+            .entry(key.into())
+            .or_default()
+            .push(Arc::downgrade(&lease));
+        self.pal_handles
+            .insert(handle, Arc::new(PalOpen::new(lease, PalState::default())));
+        Ok(handle)
+    }
+
     pub fn open_file(
         &mut self,
         path: &str,

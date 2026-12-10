@@ -554,7 +554,7 @@ class GameActivity : AppCompatActivity() {
         val permissions = (if (config.bluetoothEnabled) BluetoothHost.permissions().toList() else emptyList()) +
             (if (config.cameraEnabled) CameraHost.permissions().toList() else emptyList()) +
             (if (config.gpsEnabled && !fixedGps) GpsHost.permissions().toList() else emptyList()) +
-            (if (isGizmondo) DeviceStatusHost.permissions().toList() else emptyList())
+            (if (isGizmondo && config.telephonyEnabled) DeviceStatusHost.permissions().toList() else emptyList())
         val missing = permissions.distinct().filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) {
             hardwareStart = { startSession(rootDir, id) }

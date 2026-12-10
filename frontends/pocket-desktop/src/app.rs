@@ -3248,6 +3248,8 @@ impl PocketLauncher {
         if gizmondo {
         crate::controller_ui::checkbox(ui, &mut draft.gps_enabled, "GPS / host location (GPS1)")
             .on_hover_text("Allow games to read the host location service where available.");
+        crate::controller_ui::checkbox(ui, &mut draft.telephony_enabled, "Telephony (PAL1)")
+            .on_hover_text("Allow read-only SIM and radio status from a supported host. Takes effect on the next launch.");
         crate::controller_ui::checkbox(ui, &mut draft.gprs_enabled, "GPRS/data")
             .on_hover_text("Use the PC Internet connection for the Gizmondo data connection. Takes effect on the next launch.");
         crate::controller_ui::checkbox(ui, &mut draft.bluetooth_enabled, "Bluetooth hardware (Classic / RFCOMM)");

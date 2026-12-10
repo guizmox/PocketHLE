@@ -71,4 +71,19 @@ impl pocket_core::kernel::device_status::Backend for Bridge {
             }
         }
     }
+
+    fn radio(&self) -> Option<pocket_core::kernel::device_status::Radio> {
+        use jni::objects::JString;
+        let mut env = self.vm.attach_current_thread().ok()?;
+        let value = env
+            .call_static_method(&self.class, "cellularStatus", "()Ljava/lang/String;", &[])
+            .and_then(|value| value.l());
+        let Ok(value) = value else {
+            let _ = env.exception_clear();
+            return None;
+        };
+        let value = env.auto_local(JString::from(value));
+        let text: String = env.get_string(&value).ok()?.into();
+        serde_json::from_str(&text).ok()
+    }
 }

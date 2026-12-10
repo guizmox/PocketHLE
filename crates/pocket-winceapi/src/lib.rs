@@ -93,6 +93,8 @@ mod ole_medium;
 mod ole_stream;
 mod ole_variant;
 pub mod ordinals;
+mod pal;
+mod phone_dal;
 pub mod recording_encoder;
 mod scroll;
 mod sdl;
@@ -360,6 +362,7 @@ impl WinCeDispatcher {
         ole_guid::register(&mut d);
         window_enable::register(&mut d);
         ce_services::register(&mut d);
+        phone_dal::register(&mut d);
         ce_api_sets::register(&mut d);
         ce_app_events::register(&mut d);
         ce_debug::register(&mut d);

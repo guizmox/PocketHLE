@@ -660,6 +660,9 @@ impl Runner {
             process.state.vfs.bluetooth.service.set_allowed(hardware.0);
             process.state.vfs.camera_service().set_allowed(hardware.1);
             process.state.vfs.gps_service().set_allowed(hardware.2);
+            let telephony = is_gizmondo && launcher_config.telephony_enabled;
+            let _cellular = telephony.then(crate::cellular::install);
+            process.state.vfs.set_host_telephony_allowed(telephony);
             if pocket_library::is_colors_game(&game, &library_root)
                 && launcher_config.gps_fixed_enabled
             {
@@ -699,6 +702,12 @@ impl Runner {
                         .state
                         .registry
                         .configure_persistence(&registry_path)?;
+                }
+                if is_gizmondo {
+                    pocket_session::gizmondo_profile::configure_telephony(
+                        &mut process.state.registry,
+                        launcher_config.telephony_enabled,
+                    );
                 }
                 if is_gizmondo && guest_path.is_none() {
                     process.state.registry.reset_gizmondo_backlight()?;

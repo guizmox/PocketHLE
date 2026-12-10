@@ -4599,6 +4599,9 @@ fn device_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         set_thread_error(ctx, ERROR_INVALID_HANDLE);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
+    if let Some(open) = ctx.kernel.vfs.pal_open(handle) {
+        return crate::pal::control(ctx, &open);
+    }
     let code = ctx.arg_u32(1)?;
     let in_len = ctx.arg_u32(3)?;
     let out_buf = ctx.arg_u32(4)?;
@@ -5181,6 +5184,18 @@ fn load_library(
             set_thread_error(ctx, 126);
         }
         return Ok(DispatchOutcome::ReturnedR0(handle));
+    }
+    if basename == "dalgzmdo.dll"
+        && ctx.kernel.is_gizmondo()
+        && ctx
+            .kernel
+            .dynamic_exports
+            .contains_key(&pocket_kernel::GIZMONDO_DAL_MODULE_HANDLE)
+        && ctx.kernel.find_module_file(&requested).is_none()
+    {
+        return Ok(DispatchOutcome::ReturnedR0(
+            pocket_kernel::GIZMONDO_DAL_MODULE_HANDLE,
+        ));
     }
     if basename == "coredll.dll" {
         log::debug!("LoadLibraryW({name:?}) -> 0x{FAKE_MODULE_HANDLE:08x}");
@@ -10030,6 +10045,20 @@ fn create_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     let disposition = ctx.arg_u32(4)?;
     let attributes = ctx.arg_u32(5)?;
     let name = vfs_api_path(ctx, 0)?;
+    let access = u32::from(flags & 0x80000000 != 0) | (u32::from(flags & 0x40000000 != 0) << 1);
+    if name
+        .as_ref()
+        .is_ok_and(|name| name.trim_matches(['\\', '/']).eq_ignore_ascii_case("PAL1:"))
+        && ctx.kernel.is_gizmondo()
+    {
+        return match ctx.kernel.vfs.open_pal(access, share, disposition) {
+            Ok(handle) => Ok(DispatchOutcome::ReturnedR0(handle)),
+            Err(error) => {
+                set_thread_error(ctx, error);
+                Ok(DispatchOutcome::ReturnedR0(INVALID_HANDLE_VALUE))
+            }
+        };
+    }
     if name
         .as_ref()
         .is_ok_and(|n| n.trim_matches(['\\', '/']).eq_ignore_ascii_case("COM8:"))
@@ -10052,14 +10081,9 @@ fn create_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     }
     log::debug!("CreateFileW path={name:?} access={flags:#x} disposition={disposition}");
     let result = name.and_then(|name| {
-        ctx.kernel.vfs.open_file(
-            &name,
-            u32::from(flags & 0x80000000 != 0) | u32::from(flags & 0x40000000 != 0) * 2,
-            share,
-            disposition,
-            false,
-            attributes,
-        )
+        ctx.kernel
+            .vfs
+            .open_file(&name, access, share, disposition, false, attributes)
     });
     match result {
         Ok(r) => {
@@ -10086,6 +10110,9 @@ fn read_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return crate::serial::read(ctx);
     }
     let bt_handle = ctx.arg_u32(0)?;
+    if ctx.kernel.vfs.pal_open(bt_handle).is_some() {
+        return crate::pal::unsupported_stream(ctx);
+    }
     if ctx.kernel.vfs.bluetooth_driver_open(bt_handle).is_some() {
         return crate::bluetooth::driver_unsupported_stream(ctx);
     }
@@ -10173,6 +10200,9 @@ fn write_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return crate::serial::write(ctx);
     }
     let driver_handle = ctx.arg_u32(0)?;
+    if ctx.kernel.vfs.pal_open(driver_handle).is_some() {
+        return crate::pal::unsupported_stream(ctx);
+    }
     if ctx
         .kernel
         .vfs

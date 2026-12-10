@@ -30,6 +30,7 @@ object NativeBridge {
     @JvmStatic fun batteryStatus(): Int = BatteryHost.read()
     @JvmStatic fun displayPowerState(): Int = BatteryHost.displayPowerState()
     @JvmStatic fun deviceStatus(): Int = DeviceStatusHost.read()
+    @JvmStatic fun cellularStatus(): String = DeviceStatusHost.radio()
     @JvmStatic fun gpsOpen(): Int = GpsHost.open()
     @JvmStatic fun gpsRead(id: Int): ByteArray = GpsHost.read(id)
     @JvmStatic fun gpsClose(id: Int) = GpsHost.close(id)
