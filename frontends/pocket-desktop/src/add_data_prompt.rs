@@ -7,6 +7,7 @@ pub(super) enum DataPrompt {
     Destination {
         windows_ce: bool,
         gizmondo: bool,
+        gizmondo_shell: bool,
         id: String,
         path: PathBuf,
     },
@@ -63,22 +64,23 @@ impl DataPrompt {
             .show(ctx, |ui| {
                 let mut contents = |ui: &mut egui::Ui| {
                     match self {
-                        DataPrompt::Destination { windows_ce, gizmondo, .. } => {
-                            if crate::controller_ui::button(ui, "Application Folder").clicked() {
-                                destination = Some(Destination::ApplicationFolder);
-                            }
-                            if *windows_ce
-                                && crate::controller_ui::button(ui, "Device Root").clicked()
-                            {
-                                destination = Some(Destination::DeviceRoot);
-                            }
-                            if crate::controller_ui::button(ui, "My Documents").clicked() {
-                                destination = Some(Destination::MyDocuments);
-                            }
-                            if *gizmondo
-                                && crate::controller_ui::button(ui, "SD Card").clicked()
-                            {
-                                destination = Some(Destination::SdCard);
+                        DataPrompt::Destination { windows_ce, gizmondo, gizmondo_shell, .. } => {
+                            let options = if *gizmondo_shell {
+                                vec![Destination::FlashDisk2, Destination::FlashDisk, Destination::Windows, Destination::SdCard]
+                            } else {
+                                let mut options = vec![Destination::ApplicationFolder, Destination::MyDocuments];
+                                if *windows_ce {
+                                    options.push(Destination::DeviceRoot);
+                                }
+                                if *gizmondo {
+                                    options.push(Destination::SdCard);
+                                }
+                                options
+                            };
+                            for option in options {
+                                if crate::controller_ui::button(ui, option.label()).clicked() {
+                                    destination = Some(option);
+                                }
                             }
                         }
                         DataPrompt::Folder(request, folders) => {
@@ -196,6 +198,7 @@ mod tests {
         let prompt = DataPrompt::Destination {
             windows_ce: false,
             gizmondo: false,
+            gizmondo_shell: false,
             id: "game".into(),
             path: "data.zip".into(),
         };

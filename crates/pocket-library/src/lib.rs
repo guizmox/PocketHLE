@@ -52,6 +52,7 @@ pub mod windows_ce;
 pub use analysis::{analyze_game, detect_gizmondo_title_id, game_gizmondo_title_id, GameAnalysis};
 
 mod gizmondo_card;
+pub mod gizmondo_profile;
 pub mod gizmondo_titles;
 pub mod keybindings;
 pub mod save_data;
@@ -115,8 +116,23 @@ fn default_schema_version() -> u32 {
 #[serde(rename_all = "snake_case")]
 pub enum GamePlatform {
     Gizmondo,
+    GizmondoShell,
     PocketPc,
     WindowsCe,
+}
+
+impl GamePlatform {
+    pub fn storage_category(platform: Option<Self>) -> &'static str {
+        match platform {
+            Some(Self::WindowsCe) => "winceos",
+            Some(Self::GizmondoShell) => "apps",
+            _ => "games",
+        }
+    }
+
+    fn is_gizmondo(self) -> bool {
+        matches!(self, Self::Gizmondo | Self::GizmondoShell)
+    }
 }
 
 /// Guest filesystem layout used by GUI launchers, including portable archives.
@@ -196,7 +212,7 @@ pub fn is_gizmondo_game(entry: &GameEntry, library_root: &Path) -> bool {
 
 fn is_gizmondo_at(entry: &GameEntry, extracted: &Path) -> bool {
     if let Some(platform) = entry.platform {
-        return platform == GamePlatform::Gizmondo;
+        return platform.is_gizmondo();
     }
     entry.source_cab.starts_with("demo-card:")
         || entry.source_cab.starts_with("gzga-collection:")
@@ -293,11 +309,11 @@ impl GameEntry {
     }
 
     pub fn storage_category(&self) -> &'static str {
-        if self.platform == Some(GamePlatform::WindowsCe) {
-            "winceos"
-        } else {
-            "games"
-        }
+        GamePlatform::storage_category(self.platform)
+    }
+
+    pub fn is_gizmondo_shell(&self) -> bool {
+        self.platform == Some(GamePlatform::GizmondoShell)
     }
 
     pub fn is_windows_ce(&self) -> bool {
@@ -481,6 +497,9 @@ impl GameEntry {
         match self.settings.storage_card_dir.as_ref() {
             Some(directory) if directory.is_absolute() => directory.clone(),
             Some(directory) => library_root.join(directory),
+            None if self.is_gizmondo_shell() => self
+                .extracted_dir(library_root)
+                .join(gizmondo_profile::CARD.archive),
             None => self.gizmondo_card_root(library_root),
         }
     }
@@ -488,6 +507,10 @@ impl GameEntry {
     /// Preserve the executable's actual directory on a Gizmondo card.
     /// A flattened import can still use its declared install alias.
     pub fn gizmondo_guest_exe_path(&self, library_root: &Path) -> Option<String> {
+        if self.is_gizmondo_shell() {
+            let filename = self.executable.file_name()?.to_str()?;
+            return Some(format!("{}{}", gizmondo_profile::FLASH2.guest, filename));
+        }
         let executable = self.launch_path(library_root);
         let card = self.gizmondo_card_root(library_root);
         let relative = executable.strip_prefix(&card).ok()?;
@@ -549,6 +572,32 @@ impl GameEntry {
     /// [`accelerated_renderer_build`].
     pub fn launch_path(&self, library_root: &Path) -> PathBuf {
         let exe = self.executable_path(library_root);
+        if self.is_gizmondo_shell()
+            && self.executable.parent()
+                == Some(
+                    Path::new("extracted")
+                        .join(gizmondo_profile::FLASH2.archive)
+                        .as_path(),
+                )
+        {
+            let directory = library_root.join(self.relative_dir());
+            let upper = self
+                .save_dir(library_root)
+                .join(gizmondo_profile::FLASH2.data);
+            if pocket_cab::plain_path_below(&directory, &upper, true) {
+                if let Some(overlay) = self
+                    .executable
+                    .file_name()
+                    .and_then(|name| add_data::child(&upper, name).ok())
+                {
+                    if pocket_cab::plain_path_below(&directory, &overlay, false)
+                        && gizmondo_profile::arm_pe(&overlay, false).unwrap_or(false)
+                    {
+                        return overlay;
+                    }
+                }
+            }
+        }
         if self.is_windows_ce() {
             if let Ok(relative) = self.executable.strip_prefix("extracted") {
                 let overlay = self.save_dir(library_root).join("fs").join(relative);
@@ -1916,7 +1965,7 @@ impl PreparedImport {
         // Complete CE filesystems are staged by windows_ce::prepare before this
         // prompt. Relabelling an arbitrary EXE would create an unbootable device
         // and move no files into its owned namespace.
-        if platform == GamePlatform::WindowsCe {
+        if !matches!(platform, GamePlatform::Gizmondo | GamePlatform::PocketPc) {
             return false;
         }
         if !self.platform_choices().iter().any(|(key, _)| key == id) {
@@ -2063,6 +2112,14 @@ impl Library {
     pub fn prepare_import(&self, path: impl AsRef<Path>) -> Result<PreparedImport, LibraryError> {
         use std::io::Read;
         let path = path.as_ref();
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            if let Some(pending) = gizmondo_profile::prepare(self, path)? {
+                return Ok(pending);
+            }
+        }
         if let Some(pending) = windows_ce::prepare(self, path)? {
             return Ok(pending);
         }
@@ -2109,7 +2166,7 @@ impl Library {
                 .ok_or_else(|| LibraryError::NoPocketPcCab(path.display().to_string()))?;
             vec![import_installer_choice(&mut provisional, choice)?]
         } else if zip_source {
-            provisional.import_zip_entries(path)?
+            provisional.import_zip_single(path)?
         } else {
             let entry = if signature == *b"MSCF" || ext == "cab" {
                 provisional.import_cab(path)?
@@ -2192,7 +2249,7 @@ impl Library {
             let directory = pending.staging.path().join(entry.relative_dir());
             if previous.is_some() {
                 let incoming_saves = directory.join(save_data::SAVE_DIR_NAME);
-                if incoming_saves.exists() {
+                if incoming_saves.exists() && !entry.is_gizmondo_shell() {
                     fs::remove_dir_all(incoming_saves)?;
                 }
             }
@@ -2888,6 +2945,10 @@ impl Library {
         &mut self,
         zip_path: impl AsRef<Path>,
     ) -> Result<Vec<GameEntry>, LibraryError> {
+        let zip_path = zip_path.as_ref();
+        if let Some(pending) = gizmondo_profile::prepare(self, zip_path)? {
+            return self.apply_prepared_import(pending, true);
+        }
         self.import_zip_single(zip_path)
     }
 
@@ -3203,11 +3264,19 @@ impl Library {
     ) -> Result<(), LibraryError> {
         if let Some(previous) = previous {
             entry.settings = previous.settings.clone();
-            if previous.platform.is_some() {
+            if !entry.is_gizmondo_shell() && previous.platform.is_some() {
                 entry.platform = previous.platform;
             }
             entry.display_name = previous.display_name.clone();
             let saves = previous.save_dir(&self.root);
+            if entry.is_gizmondo_shell()
+                && saves.symlink_metadata().is_ok()
+                && !pocket_cab::plain_path_below(&self.root, &saves, true)
+            {
+                return Err(LibraryError::InvalidSettings(
+                    "Invalid Gizmondo saves directory".into(),
+                ));
+            }
             if saves.is_dir() {
                 for file in import_tree_files(&saves)? {
                     let dest = staged
@@ -3217,6 +3286,9 @@ impl Library {
                     fs::copy(file, dest)?;
                 }
             }
+        }
+        if entry.is_gizmondo_shell() {
+            return Ok(());
         }
         if previous.is_none() {
             apply_import_gpu_default(entry, staged);
@@ -3374,6 +3446,19 @@ impl Library {
     ) -> Result<Vec<GameEntry>, LibraryError> {
         for (entry, _, previous) in &prepared {
             let destination = self.root.join(entry.relative_dir());
+            if entry.is_gizmondo_shell() {
+                let category = self.root.join(entry.storage_category());
+                match fs::symlink_metadata(&category) {
+                    Ok(_) if !pocket_cab::plain_path_below(&self.root, &category, true) => {
+                        return Err(LibraryError::InvalidSettings(
+                            "Invalid apps directory".into(),
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
             if destination.exists()
                 && !previous
                     .as_ref()
@@ -4516,7 +4601,7 @@ fn stage_installer_cabinets(
     if choices.is_empty() && !neutral_resources.is_empty() {
         for (path, dir, name) in neutral_resources {
             for game in target.games().iter().filter(|game| {
-                game.platform != Some(GamePlatform::Gizmondo)
+                !game.platform.is_some_and(GamePlatform::is_gizmondo)
                     && game
                         .install_dir
                         .as_ref()
@@ -5683,10 +5768,16 @@ mod tests {
         let library = tempfile::tempdir().unwrap();
         let card = tempfile::tempdir().unwrap();
         fs::write(card.path().join("autorun.exe"), b"card fixture").unwrap();
-        let mut entry = entry_with_install_dir(Some("\\Flash Disk2\\"));
-        entry.platform = Some(GamePlatform::Gizmondo);
-        entry.executable = "extracted/GTShell.exe".into();
-        let original_card = entry.gizmondo_card_root(library.path());
+        let mut entry = entry_with_install_dir(None);
+        entry.platform = Some(GamePlatform::GizmondoShell);
+        entry.executable = "extracted/Flash Disk2/GTShell.exe".into();
+        let original_card = entry
+            .extracted_dir(library.path())
+            .join(gizmondo_profile::CARD.archive);
+        assert_eq!(
+            entry.gizmondo_storage_card_root(library.path()),
+            original_card
+        );
         entry.settings.storage_card_dir = Some(card.path().into());
         let saved = serde_json::to_string(&entry).unwrap();
         let restored: GameEntry = serde_json::from_str(&saved).unwrap();
@@ -5707,7 +5798,7 @@ mod tests {
             restored.gizmondo_guest_exe_path(library.path()).as_deref(),
             Some("\\Flash Disk2\\GTShell.exe")
         );
-        assert_eq!(restored.gizmondo_card_root(library.path()), original_card);
+        assert_eq!(restored.relative_dir(), entry.relative_dir());
         entry.settings.storage_card_dir = Some("SD Card".into());
         assert_eq!(
             entry.gizmondo_storage_card_root(library.path()),
@@ -6097,13 +6188,13 @@ mod tests {
     fn unlimited_shell_profile_survives_backend_migration_and_reopen() {
         let root = tempfile::tempdir().unwrap();
         let manifest = serde_json::json!({
-            "platform": "gizmondo", "id": "gtshell", "display_name": "GTShell",
-            "executable": "extracted/GTShell.exe", "source_cab": "manual:GTShell.exe",
+            "platform": "gizmondo_shell", "id": "gtshell", "display_name": "GTShell",
+            "executable": "extracted/Flash Disk2/GTShell.exe", "source_cab": "gtshell.zip",
             "settings": {"cpu_backend": "stub", "max_slices": 0, "storage_card_dir": "cards/sd-card"}
         });
-        fs::create_dir_all(root.path().join("games/gtshell")).unwrap();
+        fs::create_dir_all(root.path().join("apps/gtshell")).unwrap();
         fs::write(
-            root.path().join("games/gtshell/game.json"),
+            root.path().join("apps/gtshell/game.json"),
             serde_json::to_vec(&manifest).unwrap(),
         )
         .unwrap();

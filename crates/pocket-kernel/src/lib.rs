@@ -2083,12 +2083,7 @@ impl KernelState {
                     break;
                 };
                 if let Some(name) = ce_services::Context::named_event(&guest_path) {
-                    if let Some(handles::HandleObject::Event(id)) = self.object_handles.named(name)
-                    {
-                        if let Some(mut event) = self.events.get_mut(&id) {
-                            event.signalled = true;
-                        }
-                    }
+                    self.signal_notification_event(name);
                     if let Err(e) = self.object_handles.services.consume_event() {
                         log::error!("CE notification commit failed: {e}");
                     }
@@ -2138,7 +2133,16 @@ impl KernelState {
         self.take_scheduled_process_launch(now)
     }
 
-    /// Drain one expired notification through the same guest process runner.
+    fn signal_notification_event(&mut self, name: &str) {
+        if let Some(handles::HandleObject::Event(id)) = self.object_handles.named(name) {
+            if let Some(mut event) = self.events.get_mut(&id) {
+                event.signalled = true;
+            }
+        }
+    }
+
+    /// Drain one expired notification. Named targets signal the device event
+    /// namespace, while executable targets use the guest process runner.
     pub fn take_scheduled_process_launch(
         &mut self,
         now: std::time::SystemTime,
@@ -2150,6 +2154,10 @@ impl KernelState {
             .min_by_key(|(key, (deadline, _))| (*deadline, *key))?;
         let key = key.clone();
         let (_, guest_path) = self.scheduled_process_launches.remove(&key)?;
+        if let Some(name) = ce_services::Context::named_event(&guest_path) {
+            self.signal_notification_event(name);
+            return None;
+        }
         let Some(executable) = self.vfs.resolve(&guest_path).filter(|path| path.is_file()) else {
             log::debug!("CeRunAppAtTime: scheduled executable unavailable: {guest_path:?}");
             return None;
@@ -2221,6 +2229,11 @@ impl KernelState {
         // An interrupted guest enumeration owns its scratch buffer. Retire it
         // with its thread even if other threads keep the process alive.
         let main_finished = self.main_thread.exit_code.is_some();
+        if !main_finished && !self.threads.iter().any(|thread| thread.finished) {
+            // A nonlocal return can abandon a popup in a still-live thread.
+            self.gdi.reap_popup(&self.heap, |_| false);
+            return Ok(());
+        }
         let finished_threads: std::collections::HashSet<_> = self
             .threads
             .iter()
@@ -3694,8 +3707,21 @@ impl KernelState {
             return self.find_ce_module_file(request, None);
         }
         if request.contains(['\\', '/']) {
+            if self.vfs.has_filesystem_mount_for(request) {
+                return self.vfs.resolve_mounted_file(&module_request_path(request));
+            }
             if let Some(path) = self.vfs.resolve(request).filter(|path| path.is_file()) {
                 return Some(path);
+            }
+        } else if let Some(directory) = module_directory(&self.module_path) {
+            let path = format!(r"{directory}\{}", module_request_path(request));
+            if self.vfs.has_filesystem_mount_for(&path) {
+                // A mounted device application resolves its imports in the
+                // guest filesystem, with its own directory ahead of Windows.
+                return self.vfs.resolve_mounted_file(&path).or_else(|| {
+                    let windows = format!(r"\Windows\{}", module_request_path(request));
+                    self.vfs.resolve_mounted_file(&windows)
+                });
             }
         }
         let name = module_file_name(request);
@@ -3714,6 +3740,18 @@ impl KernelState {
     ) -> Option<PathBuf> {
         if self.ce_version.is_some() {
             return self.find_ce_module_file(request, module_directory(importer_guest));
+        }
+        if request.contains(['\\', '/']) && self.vfs.has_filesystem_mount_for(request) {
+            return self.find_module_file(request);
+        }
+        if let Some(directory) = module_directory(importer_guest) {
+            let path = format!(r"{directory}\{}", module_request_path(request));
+            if self.vfs.has_filesystem_mount_for(&path) {
+                return self
+                    .vfs
+                    .resolve_mounted_file(&path)
+                    .or_else(|| self.find_module_file(request));
+            }
         }
         importer_host
             .parent()
@@ -6723,12 +6761,7 @@ pub fn resume_main_loop(
                         continue;
                     }
 
-                    let is_wince_breakpoint = cpu
-                        .read_mem(addr, 4)
-                        .ok()
-                        .and_then(|bytes| bytes.try_into().ok())
-                        .map(u32::from_le_bytes)
-                        == Some(WINCE_BREAKPOINT);
+                    let is_wince_breakpoint = cpu.read_u32_le(addr).ok() == Some(WINCE_BREAKPOINT);
                     if is_wince_breakpoint {
                         cpu.write_reg(ArmReg::Pc, addr + 4)?;
                         pc = addr + 4;

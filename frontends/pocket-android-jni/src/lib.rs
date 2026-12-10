@@ -245,6 +245,7 @@ fn prepared_import_json(token: u64, pending: &pocket_library::PreparedImport) ->
         "ok": true,
         "token": token.to_string(),
         "count": pending.entries().len(),
+        "gizmondo_shell": pending.entries().iter().any(pocket_library::GameEntry::is_gizmondo_shell),
         "updates": pending.updates(),
         "ce_profile_choices": pending.ce_profile_choices(),
         "ce_profiles": ce_profiles_json(),
@@ -460,6 +461,9 @@ fn data_destination(value: jint) -> anyhow::Result<pocket_library::add_data::Des
         1 => Destination::MyDocuments,
         2 => Destination::DeviceRoot,
         3 => Destination::SdCard,
+        4 => Destination::FlashDisk,
+        5 => Destination::FlashDisk2,
+        6 => Destination::Windows,
         _ => anyhow::bail!("Invalid data destination"),
     })
 }

@@ -256,11 +256,8 @@ fn normalize_metadata(root: &Path) -> Result<()> {
     {
         normalize_game(game)?;
         let id = game["id"].as_str().context("Missing game ID")?;
-        let category = if game["platform"] == "windows_ce" {
-            "winceos"
-        } else {
-            "games"
-        };
+        let platform = serde_json::from_value(game["platform"].clone())?;
+        let category = super::GamePlatform::storage_category(platform);
         let manifest = root.join(category).join(id).join("game.json");
         if manifest.is_file() {
             let mut value: serde_json::Value = serde_json::from_reader(File::open(&manifest)?)?;

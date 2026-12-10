@@ -4200,18 +4200,24 @@ fn get_exit_code_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
 fn ce_run_app_at_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let app = ctx.arg_u32(0)?;
     let time = ctx.arg_u32(1)?;
-    if time != 0 && !ctx.kernel.process_launch_enabled {
-        set_thread_error(ctx, ERROR_NOT_SUPPORTED);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
     let Some(name) = crate::guest_memory::text(ctx, app, 1025)?.filter(|s| !s.is_empty()) else {
         set_thread_error(ctx, 87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
-    let key = name.replace('/', "\\").to_lowercase();
+    let name = name.replace('/', "\\");
+    let event = pocket_kernel::ce_services::Context::named_event(&name);
+    if event.is_some_and(str::is_empty) {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let key = name.to_lowercase();
     if time == 0 {
         ctx.kernel.scheduled_process_launches.remove(&key);
         return Ok(DispatchOutcome::ReturnedR0(1));
+    }
+    if event.is_none() && !ctx.kernel.process_launch_enabled {
+        set_thread_error(ctx, ERROR_NOT_SUPPORTED);
+        return Ok(DispatchOutcome::ReturnedR0(0));
     }
     if !crate::guest_memory::access(ctx, time, 16, Prot::READ)? {
         set_thread_error(ctx, 87);
@@ -4231,10 +4237,11 @@ fn ce_run_app_at_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         .services
         .utc_now()
         .map_err(|e| KernelError::Dispatch(format!("device clock: {e}")))?;
-    let deadline = if deadline
-        <= now
-            .checked_add(std::time::Duration::from_secs(10))
-            .unwrap_or(now)
+    let deadline = if event.is_none()
+        && deadline
+            <= now
+                .checked_add(std::time::Duration::from_secs(10))
+                .unwrap_or(now)
     {
         now
     } else {
@@ -6200,23 +6207,6 @@ fn map_resource_module_inner(
             })
         });
     }
-    let section_mappings = match image.section_mappings_at(base, fixed) {
-        Ok(mappings)
-            if image.size_of_image <= MODULE_REGION_STRIDE
-                && mappings
-                    .iter()
-                    .map(|(_, size)| u64::from(*size))
-                    .sum::<u64>()
-                    <= u64::from(MODULE_REGION_STRIDE) =>
-        {
-            mappings
-        }
-        _ => {
-            log::warn!("LoadLibraryW({request:?}): invalid image bounds");
-            set_thread_error(ctx, 193);
-            return Ok(None);
-        }
-    };
     let guest_path = ctx.kernel.vfs.guest_path_for_file(request, host_path);
     let hle_imports: Vec<_> = image
         .imports
@@ -6276,6 +6266,23 @@ fn map_resource_module_inner(
             return Ok(None);
         }
     }
+    let section_mappings = match image.section_mappings_at(base, fixed) {
+        Ok(mappings)
+            if image.size_of_image <= MODULE_REGION_STRIDE
+                && mappings
+                    .iter()
+                    .map(|(_, size)| u64::from(*size))
+                    .sum::<u64>()
+                    <= u64::from(MODULE_REGION_STRIDE) =>
+        {
+            mappings
+        }
+        _ => {
+            log::warn!("LoadLibraryW({request:?}): invalid image bounds");
+            set_thread_error(ctx, 193);
+            return Ok(None);
+        }
+    };
     let mut resident: Vec<(u32, u32)> = section_mappings
         .iter()
         .copied()
@@ -8106,26 +8113,27 @@ fn wcsncmp(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 
 fn wcsnicmp(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let pa = ctx.arg_u32(0)?;
-    let pb = ctx.arg_u32(1)?;
     let n = ctx.arg_u32(2)?;
-    let a: Vec<u16> = read_wstr(ctx, pa, n)?.into_iter().map(to_lower_w).collect();
-    let b: Vec<u16> = read_wstr(ctx, pb, n)?.into_iter().map(to_lower_w).collect();
-    Ok(DispatchOutcome::ReturnedR0(cmp_to_int(a.cmp(&b)) as u32))
+    compare_wide_case_insensitive(ctx, n)
 }
 
 fn wcsicmp(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    compare_wide_case_insensitive(ctx, 0x10000)
+}
+
+fn compare_wide_case_insensitive(
+    ctx: &mut CallCtx<'_>,
+    limit: u32,
+) -> Result<DispatchOutcome, KernelError> {
     let pa = ctx.arg_u32(0)?;
     let pb = ctx.arg_u32(1)?;
-    let a: Vec<u16> = read_wstr(ctx, pa, 0x10000)?
+    let a = read_wstr(ctx, pa, limit)?;
+    let b = read_wstr(ctx, pb, limit)?;
+    let ordering = a
         .into_iter()
         .map(to_lower_w)
-        .collect();
-    let b: Vec<u16> = read_wstr(ctx, pb, 0x10000)?
-        .into_iter()
-        .map(to_lower_w)
-        .collect();
-    Ok(DispatchOutcome::ReturnedR0(cmp_to_int(a.cmp(&b)) as u32))
+        .cmp(b.into_iter().map(to_lower_w));
+    Ok(DispatchOutcome::ReturnedR0(cmp_to_int(ordering) as u32))
 }
 
 fn wcschr(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -40052,6 +40060,33 @@ mod tests {
         assert_eq!(launch.command_line, "AppRunAtTime");
         assert!(launch.concurrent && launch.call_key.is_none());
         assert!(kernel.take_scheduled_process_launch(now).is_none());
+
+        kernel.process_launch_enabled = false;
+        let event = kernel.object_handles.reserve().unwrap();
+        let object = HandleObject::Event(event);
+        kernel.object_handles.bind(event, object);
+        kernel.object_handles.name("Ready".into(), object);
+        kernel.events.insert(
+            event,
+            pocket_kernel::EventObject {
+                manual_reset: true,
+                signalled: false,
+            },
+        );
+        let name = r"\\.\Notifications\NamedEvents\Ready";
+        assert!(matches!(
+            invoke(&mut kernel, name, Some(future)),
+            DispatchOutcome::ReturnedR0(1)
+        ));
+        assert!(kernel.take_scheduled_process_launch(now).is_none());
+        assert!(!kernel.events.get(&event).unwrap().signalled);
+        assert!(matches!(
+            invoke(&mut kernel, name, Some(past)),
+            DispatchOutcome::ReturnedR0(1)
+        ));
+        assert!(kernel.take_scheduled_process_launch(now).is_none());
+        assert!(kernel.events.get(&event).unwrap().signalled);
+        assert!(kernel.scheduled_process_launches.is_empty());
     }
 
     #[test]

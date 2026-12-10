@@ -45,3 +45,4 @@ impl Control {
 pub mod visual;
 
 pub mod ce;
+pub mod gizmondo_profile;

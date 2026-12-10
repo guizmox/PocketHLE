@@ -407,7 +407,8 @@ impl Runner {
                 hook.accelerometer_keys.set_aim(
                     launcher_config.stylus_stick.clone(),
                     (240, 320),
-                    game.settings.controls_mode() == pocket_library::stylus_grid::ControlsMode::Zones,
+                    game.settings.controls_mode()
+                        == pocket_library::stylus_grid::ControlsMode::Zones,
                 );
             }
         }
@@ -528,7 +529,8 @@ impl Runner {
                 process.state.virtual_tilt_axes =
                     game.settings.effective_tilt_axes(&launcher_config);
             }
-            process.state.touch_steering.enabled = !is_gizmondo && !game.is_windows_ce()
+            process.state.touch_steering.enabled = !is_gizmondo
+                && !game.is_windows_ce()
                 && (game.settings.controls_mode()
                     == pocket_library::stylus_grid::ControlsMode::Zones);
         }
@@ -589,11 +591,25 @@ impl Runner {
                 );
             }
         }
-        let registry_path = library_root.join(if is_gizmondo {
-            "registry-gizmondo.json"
-        } else {
-            "registry-pocketpc.json"
-        });
+        let registry_path =
+            pocket_session::gizmondo_profile::registry_path(game, library_root, is_gizmondo);
+        if game.is_gizmondo_shell() {
+            if let Err(error) =
+                pocket_session::gizmondo_profile::configure(&mut emu, game, library_root, card_root)
+            {
+                if let Some(startup) = startup.as_mut() {
+                    startup.error = 29;
+                }
+                summary_lines.push(format!("Cannot mount Gizmondo profile: {error:#}"));
+                return (
+                    RunOutcome {
+                        summary: summary_lines.join("\n"),
+                        framebuffer: None,
+                    },
+                    29,
+                );
+            }
+        }
 
         if !is_gizmondo {
             if let Err(error) = emu.set_pocketpc_processor(&launcher_config.pocketpc_processor) {
@@ -836,7 +852,7 @@ impl Runner {
 
         let extracted = game.extracted_dir(&library_root);
 
-        if !game.is_windows_ce() {
+        if !game.is_windows_ce() && !game.is_gizmondo_shell() {
             emu.mount_read_only_dir("\\Application\\", &extracted);
             emu.mount_read_only_dir("\\Program Files\\", &extracted);
             emu.mount_read_only_dir("\\Program Files\\Game\\", &extracted);
@@ -931,7 +947,7 @@ impl Runner {
         // Use the real card-relative executable path after installing aliases.
         // CoPilot derives pid.cfg from GetModuleFileNameW and exits immediately
         // when a nested application is falsely reported at the card root.
-        if is_gizmondo {
+        if is_gizmondo && !game.is_gizmondo_shell() {
             if let Some(guest_exe) = game.gizmondo_guest_exe_path(library_root) {
                 emu.set_module_path(&guest_exe);
                 if let Some((directory, _)) = guest_exe.rsplit_once('\\') {
@@ -954,7 +970,10 @@ impl Runner {
             if let Some((directory, _)) = guest_exe.rsplit_once('\\') {
                 emu.set_default_dir(&format!("{directory}\\"));
             }
-            if let Some(parent) = exe.parent().filter(|_| !game.is_windows_ce()) {
+            if let Some(parent) = exe
+                .parent()
+                .filter(|_| !game.is_windows_ce() && !game.is_gizmondo_shell())
+            {
                 emu.mount_read_only_dir("\\Application\\", parent);
                 emu.mount_read_only_dir("\\Program Files\\Game\\", parent);
             }
@@ -1334,14 +1353,15 @@ impl LaunchContext {
             .map_err(|error| format!("cannot resolve executable: {error}"))?;
         // CreateProcess already resolved its path through the guest VFS.
         // SDCreateProcess still restricts foreground launches to this card.
-        if !request.concurrent {
-            let root = self
-                .card_root
-                .canonicalize()
-                .map_err(|error| format!("cannot resolve SD Card root: {error}"))?;
-            if !child.starts_with(&root) {
-                return Err("executable is outside the mounted SD Card".into());
-            }
+        if !request.concurrent
+            && !pocket_session::gizmondo_profile::card_contains(
+                &self.game,
+                &self.library_root,
+                &self.card_root,
+                &child,
+            )
+        {
+            return Err("executable is outside the mounted SD Card".into());
         }
         // GTShell lives in Flash Disk2 while its selected SD Card can be
         // outside the library. Keep internal children relative for their
@@ -2136,17 +2156,14 @@ mod child_card_tests {
             std::process::id()
         ));
         let mut game: GameEntry = serde_json::from_value(serde_json::json!({
-            "platform": "gizmondo",
+            "platform": "gizmondo_shell",
             "id": "shell",
             "display_name": "Shell with external card",
-            "executable": "extracted/GTShell.exe",
-            "source_cab": "manual:GTShell.exe",
-            "install_dir": "\\Flash Disk2\\",
-            "install_dirs": ["\\Flash Disk2\\"],
-            "save_prefix": "\\Flash Disk2\\"
+            "executable": "extracted/Flash Disk2/GTShell.exe",
+            "source_cab": "shell.zip"
         }))
         .unwrap();
-        let extracted = game.extracted_dir(&root);
+        let extracted = game.extracted_dir(&root).join("Flash Disk2");
         let card = root.join("sd-card");
         std::fs::create_dir_all(&extracted).unwrap();
         std::fs::create_dir_all(&card).unwrap();
@@ -2231,14 +2248,24 @@ mod child_card_tests {
                     context
                         .game
                         .extracted_dir(&context.library_root)
-                        .join("worker.exe"),
+                        .join("Flash Disk2/worker.exe"),
                     true,
                 ))
                 .unwrap();
-            assert_eq!(child.executable, PathBuf::from("extracted/worker.exe"));
-            let paths = child.guest_launch_paths(&context.library_root).unwrap();
-            assert_eq!(paths.module_path, "\\Flash Disk2\\worker.exe");
-            assert_eq!(paths.save_prefix, "\\Flash Disk2\\");
+            assert_eq!(
+                child.executable,
+                PathBuf::from("extracted/Flash Disk2/worker.exe")
+            );
+            assert_eq!(
+                child
+                    .gizmondo_guest_exe_path(&context.library_root)
+                    .as_deref(),
+                Some("\\Flash Disk2\\worker.exe")
+            );
+            assert_eq!(
+                child.save_dir(&context.library_root),
+                context.game.save_dir(&context.library_root)
+            );
         });
     }
 }

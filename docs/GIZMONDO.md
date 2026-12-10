@@ -159,25 +159,131 @@ also depend on host permissions, connected devices and available services.
 
 ## GTShell profiles
 
-GTShell runs through the standard Desktop and Android applications. You must
-supply the original Flash Disk and Flash Disk2 contents, including the shell
-executable, required DLLs, skins and language files. An SD card is optional.
-These files are not distributed with PocketHLE-Reborn.
+If you already have a prepared GTShell ZIP, open **Import** in PocketHLE-Reborn
+and select the ZIP as it is. Open **GTShell** in the Gizmondo library.
 
-### Preparing a profile
+### Make your own ZIP from prepared files
 
-Create an importable backup profile:
+1. Create a folder named `Flash Disk2` and extract the contents of
+   `disk2.zip` into it. Opening `Flash Disk2` should show `GTShell.exe`
+   directly.
+2. Put the prepared `mfcce400.dll` beside `GTShell.exe`. If you only have
+   `krnl.bin`, use the [advanced ROM extraction guide](#getting-mfc-from-a-120012-fts-dump)
+   to prepare this DLL.
+3. Add the folders you need from the table below next to `Flash Disk2`.
+   To reproduce the tested 1.2.0012 FTS profile, add `Windows` with the
+   [28 listed files](#windows-files-for-the-120012-fts-profile).
+4. Select `Flash Disk2` and the folders you added, then compress them together
+   into one ZIP. In PocketHLE-Reborn, choose **Import** and select that ZIP.
 
-```sh
-python3 tools/make-gtshell-profile.py --flash-disk "device/flash disk" \
-  --flash-disk2 "device/flash disk2" --sd-card "device/sd card" \
-  --output "gtshell-profile.zip"
+| Folder in the ZIP | Contents |
+| --- | --- |
+| `Flash Disk2/` | Required. Keep the original contents of `disk2.zip`, including the ARM `GTShell.exe`, `ipworks5.dll`, `gpsActiveX.ocx`, skins and language files. Add the prepared ARM `mfcce400.dll` beside `GTShell.exe`. |
+| `Flash Disk/` | Optional. Copy the directories and stock sounds from `disk1.zip`. |
+| `Windows/` | Include the [identified Windows files](#windows-files-for-the-120012-fts-profile) to reproduce the tested 1.2.0012 FTS profile. The importer accepts profiles with this folder omitted. |
+| `SD Card/` | Optional. Copy the card files and launcher here, or attach a separate card in the entry's settings. |
+
+Use files from your Gizmondo dump. PocketHLE-Reborn detects
+`Flash Disk2/GTShell.exe` at the ZIP root or inside a single enclosing folder.
+Folder names are matched case-insensitively.
+
+### Storage and adding data
+
+Each profile has its own directory under `apps/<id>/`. The ZIP contents
+are the read-only base under `extracted/`. Use **Add/Replace Data** and
+select a volume to copy files into the matching writable area.
+
+| Guest volume | Writable area relative to the profile |
+| --- | --- |
+| `\Flash Disk\` | `saves/flash/` |
+| `\Flash Disk2\` | `saves/flash2/` |
+| `\Windows\` | `saves/windows/` |
+| `\SD Card\` | `saves/cards/sd-card/` |
+
+The registry belongs to the profile. Native DLL lookup searches beside the
+running application, then in `\Windows\`. An explicit guest path searches
+that location. Mounting the Windows volume makes its files available for
+loading on demand. Reimport a ZIP with the same filename to replace the
+read-only base while preserving the writable volumes and settings. Give a
+ZIP a different filename to create another profile.
+
+### Getting MFC from a 1.2.0012 FTS dump
+
+This advanced procedure uses Python 3, Git and Windows CMD.
+
+The tested 1.2.0012 FTS dump supplies the shell in `disk2.zip` and the MFC
+module in the XIP ROM `krnl.bin`. Put the extracted MFC DLL in `Flash Disk2`
+beside `GTShell.exe`.
+
+For this ROM, `ECEC` is at file offset `0x40`, the ROM base is `0x8C400000`,
+and the ROMHDR file offset is `0x13B3490`. Set the offset at `0x48` in a
+scratch copy before extraction. Use an XIP extractor that emits ARM PE DLLs.
+The following CMD example uses Git and a pinned revision of
+[`extract-wince-rom`](https://github.com/gweslab/extract-wince-rom/tree/4d03004fb2c9642afac657583746d747eadd1121).
+Put the dump's `krnl.bin` in `device` first.
+
+```cmd
+git clone https://github.com/gweslab/extract-wince-rom.git ..\extract-wince-rom
+git -C ..\extract-wince-rom checkout 4d03004fb2c9642afac657583746d747eadd1121
+git -C ..\extract-wince-rom config submodule.wince_decompr.url https://github.com/KodaSec/wince-decompr.git
+git -C ..\extract-wince-rom submodule update --init
+py -3 -c "from pathlib import Path; p=bytearray(Path('device/krnl.bin').read_bytes()); assert p[0x40:0x4c] == bytes.fromhex('4543454390347b8dffffffff'); p[0x48:0x4c]=(0x13B3490).to_bytes(4,'little'); Path('device/krnl-xip.nb0').write_bytes(p)"
+py -3 ..\extract-wince-rom\extract_wince_rom.py --fs=raw --sections=no -o device\rom device\krnl-xip.nb0
 ```
 
-Use `--gtshell PATH` if you need to select a different shell executable.
-Supply physical directories rather than symlinks or Windows junctions.
-Restore the ZIP through the normal library backup menu. **Merge without
-overwrite** keeps existing settings; replacement can overwrite your library.
+The raw PE leaves MFC's writable data at RVA `0x5A000`. The guest code uses
+the ROM's actual RAM address, `0x01F5E000`. Give the section the corresponding
+wrapping RVA, `0xFE74E000` relative to the DLL base `0x03810000`, and update
+the IAT and PE references into that section. Save the following as
+`prepare-gtshell-mfc.py` and run it from the checkout with
+`py -3 prepare-gtshell-mfc.py`. The hash check restricts the file offsets to
+the exact extraction they were verified against.
+
+```python
+from hashlib import sha256
+from pathlib import Path
+from struct import pack_into, unpack_from
+
+dll = bytearray(Path("device/rom/fs/Windows/mfcce400.dll").read_bytes())
+if sha256(dll).hexdigest() != "362c78215e63679b27f1627757031067e244cb448700dc970b8d8df3b9e24f5c":
+    raise SystemExit("Unexpected MFC extraction. Use the specified ROM and extractor revision.")
+
+# IAT directory, section RVA, import thunks and exported data RVAs.
+data_rva_fields = (
+    0x118, 0x194, 0x53450, 0x53464, 0x539B8, 0x539C4, 0x539E0, 0x53B58,
+    0x562C4, 0x562CC, 0x562D0, 0x562F0, 0x562F4, 0x56364, 0x56368,
+    0x563A0, 0x563B4, 0x56438, 0x56440, 0x56444, 0x56448, 0x5644C,
+)
+for offset in data_rva_fields:
+    (old_rva,) = unpack_from("<I", dll, offset)
+    pack_into("<I", dll, offset, old_rva - 0x5A000 + 0xFE74E000)
+
+Path("device/Flash Disk2/mfcce400.dll").write_bytes(dll)
+```
+
+### Windows files for the 1.2.0012 FTS profile
+
+Create `device/Windows/` next to `device/Flash Disk2/` and copy the following
+files from `device/rom/fs/Windows/`. For `mfcce400.dll`, use the prepared copy
+from `device/Flash Disk2/` in both folders. These are the 28 Windows binaries
+included in the tested import ZIP.
+
+| How the files were identified | Files to put in `Windows/` |
+| --- | --- |
+| PE imports of the `disk2` executables, DLLs and GPS control, including transitive dependencies | `btdrt.dll`, `commctrl.dll`, `coredll.dll`, `mfcce400.dll`, `ole32.dll`, `oleaut32.dll`, `olece400.dll`, `pmsevent.dll`, `pmsmessaging.dll`, `pmsphone.dll`, `pmsphoneconfig.dll`, `pmssecurity.dll`, `PMSSimToolkit.dll`, `pmsutility.dll`, `shlwapi.dll`, `wininet.dll`, `winsock.dll`, `ws2.dll` |
+| Additional filenames referenced by the `disk2` binaries and found in the ROM | `backup.exe`, `commdlg.dll`, `gfsdk.dll`, `gprstsp.dll`, `inetcpl.cpl`, `iphlpapi.dll`, `libgles_cm.dll`, `nvddi.dll`, `phonetsp.dll`, `sdlaunch.dll` |
+
+Select the prepared volume folders together, create a ZIP and choose
+**Import** in PocketHLE-Reborn. The headless test reached the language and
+theme selection screen. On restart PocketHLE can load the supplied PMS
+DLLs in addition to `mfcce400.dll`. The PMS DLLs request the `PAL1:`
+stream device for telephony. The tested profile contains the PMS DLLs and
+the PocketHLE runtime has no PAL stream device.
+
+`mfcce400i.dll`, `tcpcfg.dll` and `wsock32.dll` are referenced by name and
+absent from this dump. The trace recorded an unsuccessful load of
+`\Windows\mfcce400i.dll`. The menu beyond initial setup and auxiliary
+features still need runtime validation.
 
 ### Bluetooth file transfer
 

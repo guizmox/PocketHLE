@@ -11,7 +11,7 @@ mod folders;
 pub use folders::list_folders;
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
-const MAX_ENTRIES: usize = 1_000_000;
+pub(crate) const MAX_ENTRIES: usize = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Destination {
@@ -19,6 +19,9 @@ pub enum Destination {
     MyDocuments,
     DeviceRoot,
     SdCard,
+    FlashDisk,
+    FlashDisk2,
+    Windows,
 }
 
 impl Destination {
@@ -28,6 +31,22 @@ impl Destination {
             Self::MyDocuments => "My Documents",
             Self::DeviceRoot => "Device Root",
             Self::SdCard => "SD Card",
+            Self::FlashDisk => "Flash Disk",
+            Self::FlashDisk2 => "Flash Disk2",
+            Self::Windows => "Windows",
+        }
+    }
+}
+
+impl Destination {
+    fn gizmondo_volume(self) -> Option<crate::gizmondo_profile::Volume> {
+        use crate::gizmondo_profile::{CARD, FLASH, FLASH2, WINDOWS};
+        match self {
+            Self::FlashDisk => Some(FLASH),
+            Self::ApplicationFolder | Self::FlashDisk2 => Some(FLASH2),
+            Self::Windows => Some(WINDOWS),
+            Self::SdCard => Some(CARD),
+            _ => None,
         }
     }
 }
@@ -236,10 +255,12 @@ pub fn prepare_in(
         Ok(())
     }
     let mut executables = Vec::new();
-    if matches!(
-        destination,
-        Destination::ApplicationFolder | Destination::DeviceRoot
-    ) {
+    if !game.is_gizmondo_shell()
+        && matches!(
+            destination,
+            Destination::ApplicationFolder | Destination::DeviceRoot
+        )
+    {
         collect(&content, &content, &mut executables)?;
     }
     Ok(PreparedData {
@@ -276,6 +297,23 @@ fn target(library: &Library, id: &str, destination: Destination) -> Result<PathB
     ensure!(
         directory.parent() == Some(games.as_path()),
         "Invalid game directory"
+    );
+    if game.is_gizmondo_shell() {
+        let volume = destination
+            .gizmondo_volume()
+            .context("Select a Gizmondo volume")?;
+        let mut path = child(&directory, "saves".as_ref())?;
+        for component in Path::new(volume.data).components() {
+            path = child(&path, component.as_os_str())?;
+        }
+        return Ok(path);
+    }
+    ensure!(
+        !matches!(
+            destination,
+            Destination::FlashDisk | Destination::FlashDisk2 | Destination::Windows
+        ),
+        "Select a Gizmondo shell profile for this volume"
     );
     if game.is_windows_ce() {
         let mut target = child(&directory, std::ffi::OsStr::new("saves"))?;
@@ -321,7 +359,10 @@ fn ce_suffix(game: &crate::GameEntry, destination: Destination) -> Result<PathBu
     Ok(match destination {
         Destination::DeviceRoot => PathBuf::new(),
         Destination::MyDocuments => PathBuf::from("My Documents"),
-        Destination::SdCard => bail!("SD Card is for Gizmondo games"),
+        Destination::SdCard
+        | Destination::FlashDisk
+        | Destination::FlashDisk2
+        | Destination::Windows => bail!("Select a Gizmondo profile for this volume"),
         Destination::ApplicationFolder => game
             .executable
             .strip_prefix("extracted")
@@ -335,7 +376,7 @@ fn ce_suffix(game: &crate::GameEntry, destination: Destination) -> Result<PathBu
 
 /// Resolve like the guest's case-insensitive filesystem on every host. Refuse
 /// ambiguous host trees and links instead of following them outside the game.
-fn child(parent: &Path, name: &std::ffi::OsStr) -> Result<PathBuf> {
+pub(crate) fn child(parent: &Path, name: &std::ffi::OsStr) -> Result<PathBuf> {
     ensure!(
         !pocket_kernel::vfs::Vfs::is_overlay_storage_component(&name.to_string_lossy()),
         "Reserved filesystem directory"

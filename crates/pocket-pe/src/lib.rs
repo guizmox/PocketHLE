@@ -26,6 +26,7 @@ pub use icon::{icon_from_pe_bytes, IconImage};
 
 pub mod ansi;
 mod architecture;
+mod cerom;
 pub use architecture::file_machine;
 pub mod resources;
 pub mod typelib;
@@ -706,6 +707,14 @@ pub fn prepare_runtime_module(
     }
     for import in &mut image.imports {
         import.iat_va = base.wrapping_add(import.iat_va.wrapping_sub(image.image_base));
+    }
+    if delta == 0
+        && oh
+            .data_directories
+            .get_base_relocation_table()
+            .is_none_or(|directory| directory.virtual_address == 0 || directory.size == 0)
+    {
+        cerom::apply_fixed_sections(image)?;
     }
     image.image_base = base;
     Ok(())

@@ -1721,6 +1721,13 @@ impl Vfs {
         Some(self.resolve_language(english))
     }
 
+    pub fn has_filesystem_mount_for(&self, guest_path: &str) -> bool {
+        let path = self.spelled_guest_path(guest_path);
+        self.matching_mounts(&path)
+            .into_iter()
+            .any(|mount| !mount.resource_fallback)
+    }
+
     /// Locate an existing file in the exact mounted namespace. A loader must
     /// obey overlays and whiteouts without the asset suffix search.
     pub fn resolve_mounted_file(&self, guest_path: &str) -> Option<PathBuf> {

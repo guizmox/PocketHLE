@@ -79,11 +79,20 @@ class MainActivity : HostKeyActivity() {
             is AddDataModel.Step.Destination -> {
                 dialog.setTitle("Choose data destination")
                 val game = libraryGames.firstOrNull { it.id == step.gameId }
-                val options = buildList {
-                    add(AddDataModel.Destination.APPLICATION_FOLDER)
-                    add(AddDataModel.Destination.MY_DOCUMENTS)
-                    if (game?.isWindowsCe == true) add(AddDataModel.Destination.DEVICE_ROOT)
-                    if (game?.isGizmondo == true) add(AddDataModel.Destination.SD_CARD)
+                val options = if (game?.isGizmondoShell == true) {
+                    listOf(
+                        AddDataModel.Destination.FLASH_DISK2,
+                        AddDataModel.Destination.FLASH_DISK,
+                        AddDataModel.Destination.WINDOWS,
+                        AddDataModel.Destination.SD_CARD,
+                    )
+                } else {
+                    buildList {
+                        add(AddDataModel.Destination.APPLICATION_FOLDER)
+                        add(AddDataModel.Destination.MY_DOCUMENTS)
+                        if (game?.isWindowsCe == true) add(AddDataModel.Destination.DEVICE_ROOT)
+                        if (game?.isGizmondo == true) add(AddDataModel.Destination.SD_CARD)
+                    }
                 }
                 dialog.setChoices(options.map { it.label }) { index ->
                     addDataModel.chooseDestination(options[index])
@@ -719,7 +728,7 @@ class MainActivity : HostKeyActivity() {
         }
         val updates = obj.getJSONArray("updates")
         if (updates.length() == 0) {
-            commitPreparedImport(token, false)
+            commitPreparedImport(token, false, obj.optBoolean("gizmondo_shell"))
             return
         }
         val names = (0 until updates.length()).map { updates.getJSONObject(it).getString("display_name") }
@@ -737,12 +746,16 @@ class MainActivity : HostKeyActivity() {
                 pendingImportToken = null
                 setLibraryBusy(null)
             }
-            .setPositiveButton("Update applications") { _, _ -> commitPreparedImport(token, true) }
+            .setPositiveButton("Update applications") { _, _ -> commitPreparedImport(token, true, obj.optBoolean("gizmondo_shell")) }
             .show()
     }
 
-    private fun commitPreparedImport(token: Long, allowUpdates: Boolean) {
-        setLibraryBusy(if (allowUpdates) "Updating application files…" else "Importing applications…")
+    private fun commitPreparedImport(token: Long, allowUpdates: Boolean, gizmondoShell: Boolean) {
+        setLibraryBusy(when {
+            gizmondoShell -> "Importing a Gizmondo GTShell profile…"
+            allowUpdates -> "Updating application files…"
+            else -> "Importing applications…"
+        })
         lifecycleScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
@@ -927,7 +940,12 @@ class MainActivity : HostKeyActivity() {
                 ceTab = entries.firstOrNull()?.isWindowsCe ?: false
                 gizmondoTab = entries.firstOrNull()?.isGizmondo ?: true
                 findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs).getTabAt(if (ceTab) 2 else if (gizmondoTab) 0 else 1)?.select()
-                Snackbar.make(recycler, if (confirmName) "Imported ${entries.size} applications." else "Imported or updated ${entries.size} applications. Saves and settings kept.", Snackbar.LENGTH_LONG).show()
+                val message = when {
+                    entries.any { it.isGizmondoShell } -> "Gizmondo GTShell profile imported."
+                    confirmName -> "Imported ${entries.size} applications."
+                    else -> "Imported or updated ${entries.size} applications. Saves and settings kept."
+                }
+                Snackbar.make(recycler, message, Snackbar.LENGTH_LONG).show()
                 return
             }
             val obj = JSONObject(raw)

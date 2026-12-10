@@ -27,7 +27,9 @@ defined in the [record registry](SNAPSHOT-WINCE-FORMAT.md).
   root. Dependencies also search next to their importer in the guest
   namespace. The writable overlay and whiteouts apply to native modules
   and their MUI resources. An explicit path stays scoped to that location.
-  Standalone game profiles keep their compatibility search roots.
+  An application launched from a mounted device directory searches that
+  directory and then the mounted Windows directory. Standalone games
+  outside a mounted device directory use their compatibility search roots.
 - The [native loader](AGENTS.md#18-runtime-native-dependency-graphs) binds
   imports and forwarders through one dependency graph. It tracks exact
   mapped ranges and pool slots, rolls back failed loads, and pins live
@@ -37,7 +39,10 @@ defined in the [record registry](SNAPSHOT-WINCE-FORMAT.md).
   imports, executable exports or DllMain.
 - Fixed-address ROM DLLs feed the initial private slot bounds so heap and
   stack placements avoid known writable ROM section addresses. Runtime
-  mapping checks and charges each resident range. Thread exit releases
+  loading reads the CER1 metadata emitted by wince-extractor for split
+  writable sections of fixed ARM DLLs. It places those sections at their
+  recorded RAM addresses and translates their IAT and data export addresses
+  in memory. Runtime mapping checks and charges each resident range. Thread exit releases
   stacks while thread handles remain waitable. DLL unload detaches before
   it releases mappings, RAM charges and slot identity.
   [Memory lifetimes](AGENTS.md#15-image-and-thread-memory-lifetimes)

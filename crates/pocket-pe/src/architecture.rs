@@ -310,6 +310,76 @@ mod tests {
     }
 
     #[test]
+    fn cerom_restores_the_runtime_data_section_and_its_bindings() {
+        let mut bytes = reconstructed_ce();
+        put16(&mut bytes, 0x84, machine::ARM);
+        put32(&mut bytes, 0x98 + 28, 0x0300_0000);
+        put32(&mut bytes, 0x98 + 56, 0x5000);
+        let mut image = crate::load_bytes(&bytes).unwrap();
+        image.sections.extend([
+            crate::LoadedSection {
+                name: ".data".into(),
+                virtual_address: 0x3000,
+                virtual_size: 0x100,
+                characteristics: 0xc0000040,
+                data: vec![0x42; 0x100],
+            },
+            crate::LoadedSection {
+                name: ".cerom".into(),
+                virtual_address: 0x4000,
+                virtual_size: 0x68,
+                characteristics: 0x42000040,
+                data: [
+                    0x31524543u32,
+                    1,
+                    0x18,
+                    1,
+                    0x2c,
+                    0x44,
+                    0x100,
+                    0x3000,
+                    0x100,
+                    0,
+                    0x0180_0000,
+                    0xc0000040,
+                    0,
+                    0,
+                    0,
+                    0xc0000040,
+                    0x100,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0x4000,
+                ]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect(),
+            },
+        ]);
+        image.imports.push(crate::ImportSymbol {
+            dll: "coredll.dll".into(),
+            binding: crate::ImportBinding::Ordinal(1),
+            iat_va: 0x0300_3004,
+        });
+        image.exports.insert("global".into(), 0x3010);
+
+        crate::cerom::apply_fixed_sections(&mut image).unwrap();
+        assert_eq!(image.imports.last().unwrap().iat_va, 0x0180_0004);
+        assert_eq!(image.exports["global"], 0xfe80_0010);
+        assert!(image
+            .section_mappings_at(image.image_base, true)
+            .unwrap()
+            .contains(&(0x0180_0000, 0x1000)));
+        assert_eq!(image.sections[image.sections.len() - 2].data[0], 0x42);
+    }
+
+    #[test]
     fn absent_malformed_or_non_arm_metadata_preserves_declared_machine() {
         let bytes = reconstructed_ce();
         for (offset, value) in [

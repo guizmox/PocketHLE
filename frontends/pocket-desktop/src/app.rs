@@ -487,15 +487,31 @@ fn pocketpc_virtual_buttons(smartphone: bool, swapped: bool) -> [(&'static str, 
     use GuestButton::*;
     let buttons = if smartphone {
         [
-            ("TAB", Soft1), ("P1", PocketPcApp1), ("P2", PocketPcApp2), ("ESC", Soft2),
-            ("TURBO", Turbo), ("P4", PocketPcApp4), ("P3", PocketPcApp3), ("Action", Action),
-            ("A", ButtonA), ("C", ButtonC), ("B", ButtonB),
+            ("TAB", Soft1),
+            ("P1", PocketPcApp1),
+            ("P2", PocketPcApp2),
+            ("ESC", Soft2),
+            ("TURBO", Turbo),
+            ("P4", PocketPcApp4),
+            ("P3", PocketPcApp3),
+            ("Action", Action),
+            ("A", ButtonA),
+            ("C", ButtonC),
+            ("B", ButtonB),
         ]
     } else {
         [
-            ("A", ButtonA), ("P2", PocketPcApp2), ("Action", Action), ("P1", PocketPcApp1),
-            ("P4", PocketPcApp4), ("C", ButtonC), ("P3", PocketPcApp3), ("B", ButtonB),
-            ("TAB", Soft1), ("ESC", Soft2), ("TURBO", Turbo),
+            ("A", ButtonA),
+            ("P2", PocketPcApp2),
+            ("Action", Action),
+            ("P1", PocketPcApp1),
+            ("P4", PocketPcApp4),
+            ("C", ButtonC),
+            ("P3", PocketPcApp3),
+            ("B", ButtonB),
+            ("TAB", Soft1),
+            ("ESC", Soft2),
+            ("TURBO", Turbo),
         ]
     };
     buttons.map(|(label, guest)| {
@@ -1332,6 +1348,9 @@ impl PocketLauncher {
                         },
                         entries.len()
                     );
+                    if entries.iter().any(GameEntry::is_gizmondo_shell) {
+                        self.status = "Gizmondo GTShell profile imported.".into();
+                    }
                     self.reload_library();
                     self.icon_cache.clear();
                     self.game_card_metadata.clear();
@@ -1350,6 +1369,7 @@ impl PocketLauncher {
                         } else if !updated
                             && entries.len() == 1
                             && is_gizmondo_game(game, self.library.root())
+                            && !game.is_gizmondo_shell()
                             && !game.source_cab.starts_with("gzga-collection:")
                         {
                             self.rename_draft = Some((id, name, true));
@@ -2849,7 +2869,12 @@ impl PocketLauncher {
             let profile = self.library.profile();
             let root = self.library.root().to_path_buf();
             let tx = self.events_tx.clone();
-            self.status = "Importing...".into();
+            self.status = if pending.entries().iter().any(GameEntry::is_gizmondo_shell) {
+                "Importing a Gizmondo GTShell profile..."
+            } else {
+                "Importing..."
+            }
+            .into();
             std::thread::spawn(move || {
                 let result = Library::open_with_profile(root, profile)
                     .and_then(|mut lib| {
@@ -4027,7 +4052,9 @@ impl PocketLauncher {
                             self.spawn_run(&game);
                         }
                     }
-                    Err(error) => self.status = format!("Could not save application settings: {error}"),
+                    Err(error) => {
+                        self.status = format!("Could not save application settings: {error}")
+                    }
                 }
                 return;
             }
@@ -4424,7 +4451,10 @@ impl PocketLauncher {
                 .stroke(egui::Stroke::new(1.0, Color32::from_rgb(207, 139, 88)))
                 .rounding(8.0)
         };
-        if ui.add_sized(Vec2::new(48.0, 24.0), button("EXIT")).clicked() {
+        if ui
+            .add_sized(Vec2::new(48.0, 24.0), button("EXIT"))
+            .clicked()
+        {
             self.return_to_library(ui.ctx());
         }
         if ui
@@ -4467,7 +4497,8 @@ impl PocketLauncher {
         let cell_w = (side - gap) / 2.0;
         let cell_h = ((pad_top - 18.0 - top - gap) / 2.0).max(20.0);
         let buttons = pocketpc_virtual_buttons(
-            self.running_smartphone_keypad, self.running_swap_button_groups,
+            self.running_smartphone_keypad,
+            self.running_swap_button_groups,
         );
         let banks = [
             (bounds.left() + gap, &buttons[..4]),
@@ -6673,6 +6704,7 @@ impl PocketLauncher {
                     let game = self.library.get(&id);
                     self.add_data = Some(DataPrompt::Destination {
                         windows_ce: game.is_some_and(GameEntry::is_windows_ce),
+                        gizmondo_shell: game.is_some_and(GameEntry::is_gizmondo_shell),
                         gizmondo: game.is_some_and(|game| {
                             pocket_library::is_gizmondo_game(game, self.library.root())
                         }),
@@ -6776,6 +6808,7 @@ impl PocketLauncher {
                 lib.save().map_err(|e| e.to_string())?;
                 let pending = lib.prepare_import(&path).map_err(|e| e.to_string())?;
                 if !pending.updates().is_empty()
+                    || pending.entries().iter().any(GameEntry::is_gizmondo_shell)
                     || !pending.platform_choices().is_empty()
                     || !pending.cabinet_choices().is_empty()
                     || !pending.executable_choices().is_empty()
@@ -8138,23 +8171,36 @@ mod tests {
     fn smartphone_virtual_slots_move_labels_and_delivered_keys_together() {
         use pocket_library::smartphone_keypad::{key, label};
         let phone = pocketpc_virtual_buttons(true, false);
-        assert_eq!(phone.map(|(text, _)| text),
-            ["F1", "1", "3", "F2", "5", "9", "7", "Enter", "*", "0", "#"]);
-        assert_eq!(phone.map(|(_, button)| key(button.vk())),
-            [0x70, 0x31, 0x33, 0x71, 0x35, 0x39, 0x37, 0x0d, 0x77, 0x30, 0x78]);
+        assert_eq!(
+            phone.map(|(text, _)| text),
+            ["F1", "1", "3", "F2", "5", "9", "7", "Enter", "*", "0", "#"]
+        );
+        assert_eq!(
+            phone.map(|(_, button)| key(button.vk())),
+            [0x70, 0x31, 0x33, 0x71, 0x35, 0x39, 0x37, 0x0d, 0x77, 0x30, 0x78]
+        );
         let classic = pocketpc_virtual_buttons(false, false);
-        assert_eq!(classic.map(|(text, _)| text),
-            ["A", "P2", "Action", "P1", "P4", "C", "P3", "B", "TAB", "ESC", "TURBO"]);
+        assert_eq!(
+            classic.map(|(text, _)| text),
+            ["A", "P2", "Action", "P1", "P4", "C", "P3", "B", "TAB", "ESC", "TURBO"]
+        );
         for smartphone in [false, true] {
             let normal = pocketpc_virtual_buttons(smartphone, false);
             let swapped = pocketpc_virtual_buttons(smartphone, true);
             for (slot, (text, button)) in swapped.into_iter().enumerate() {
-                assert_eq!(button.vk(), swapped_pocketpc_physical_vk(normal[slot].1.vk(), true));
-                if smartphone { assert_eq!(Some(text), label(button.vk())); }
+                assert_eq!(
+                    button.vk(),
+                    swapped_pocketpc_physical_vk(normal[slot].1.vk(), true)
+                );
+                if smartphone {
+                    assert_eq!(Some(text), label(button.vk()));
+                }
             }
             for button in GuestButton::ALL {
-                assert_eq!(classic.iter().filter(|(_, b)| *b == button).count(),
-                    swapped.iter().filter(|(_, b)| *b == button).count());
+                assert_eq!(
+                    classic.iter().filter(|(_, b)| *b == button).count(),
+                    swapped.iter().filter(|(_, b)| *b == button).count()
+                );
             }
         }
     }
@@ -8197,10 +8243,7 @@ mod tests {
         for filter in UpscaleFilter::ALL {
             assert_eq!(UpscaleFilter::from_id(filter.id()), filter);
         }
-        assert_eq!(
-            UpscaleFilter::from_id("future_filter"),
-            UpscaleFilter::None
-        );
+        assert_eq!(UpscaleFilter::from_id("future_filter"), UpscaleFilter::None);
     }
     #[test]
     fn ppc_side_pad_maps_display_directions_back_to_guest() {

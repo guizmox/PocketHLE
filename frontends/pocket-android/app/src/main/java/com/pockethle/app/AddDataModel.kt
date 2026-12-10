@@ -19,7 +19,10 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
         APPLICATION_FOLDER(0, "Application Folder"),
         MY_DOCUMENTS(1, "My Documents"),
         DEVICE_ROOT(2, "Device Root"),
-        SD_CARD(3, "SD Card")
+        SD_CARD(3, "SD Card"),
+        FLASH_DISK(4, "Flash Disk"),
+        FLASH_DISK2(5, "Flash Disk2"),
+        WINDOWS(6, "Windows")
     }
 
     sealed class Step {

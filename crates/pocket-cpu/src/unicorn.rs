@@ -142,9 +142,10 @@ pub struct UnicornCpu {
     inline_error: Rc<RefCell<Option<String>>>,
     #[cfg(test)]
     backend_runs: u64,
-    // Last resident region returned by Unicorn's permission query. Cold
-    // image pages are omitted and never cache a negative lookup.
-    guest_access_region: Cell<Option<(u64, u64, u32)>>,
+    // Keep alternating operands (for example CRT buffer comparisons) from
+    // enumerating every Unicorn mapping on each permission probe.
+    guest_access_regions: [Cell<Option<GuestAccessRegion>>; 4],
+    next_guest_access_region: Cell<usize>,
     images: Rc<RefCell<crate::image_pages::ImagePages>>,
     deferred_memory: Rc<RefCell<crate::deferred_memory::PendingMemory>>,
     scheduler_timeout_us: u64,
@@ -152,7 +153,19 @@ pub struct UnicornCpu {
         std::collections::BTreeMap<u32, (u32, std::sync::Arc<crate::shared_memory::SharedRegion>)>,
 }
 
+#[derive(Clone, Copy)]
+struct GuestAccessRegion {
+    begin: u64,
+    end: u64,
+    permissions: u32,
+}
+
 impl UnicornCpu {
+    fn invalidate_guest_access_regions(&mut self) {
+        self.guest_access_regions = Default::default();
+        self.next_guest_access_region.set(0);
+    }
+
     pub fn new() -> Result<Self, CpuError> {
         Self::new_for_arch(Arch::Arm)
     }
@@ -236,7 +249,8 @@ impl UnicornCpu {
             inline_error: Rc::new(RefCell::new(None)),
             #[cfg(test)]
             backend_runs: 0,
-            guest_access_region: Cell::new(None),
+            guest_access_regions: Default::default(),
+            next_guest_access_region: Cell::new(0),
             images,
             deferred_memory,
             scheduler_timeout_us: 0,
@@ -879,7 +893,7 @@ impl Cpu for UnicornCpu {
         Ok(())
     }
     fn unmap_region(&mut self, va: u32, size: u32) -> Result<(), CpuError> {
-        self.guest_access_region.set(None);
+        self.invalidate_guest_access_regions();
         let end = u64::from(va) + u64::from(size);
         let pending_regions = self.deferred_memory.borrow().overlapping(va, size);
         for r in pending_regions {
@@ -963,7 +977,7 @@ impl Cpu for UnicornCpu {
     }
 
     fn protect_region(&mut self, va: u32, size: u32, prot: Prot) -> Result<(), CpuError> {
-        self.guest_access_region.set(None);
+        self.invalidate_guest_access_regions();
         if prot.contains(Prot::WRITE)
             && self.shared_regions.iter().any(|(&base, (len, region))| {
                 u64::from(base) < u64::from(va) + u64::from(size)
@@ -996,9 +1010,9 @@ impl Cpu for UnicornCpu {
         // Bindgen's C enum underlying type differs between Windows and Unix.
         let permissions = map_prot(required).0 as u32;
         let denied = CpuError::BadMemory { va, size: len };
-        if let Some((begin, end, prot)) = self.guest_access_region.get() {
-            if begin <= u64::from(va) && last <= end {
-                return if prot & permissions == permissions {
+        for region in self.guest_access_regions.iter().filter_map(Cell::get) {
+            if region.begin <= u64::from(va) && last <= region.end {
+                return if region.permissions & permissions == permissions {
                     Ok(())
                 } else {
                     Err(denied)
@@ -1016,7 +1030,16 @@ impl Cpu for UnicornCpu {
                 .find(|r| r.begin <= u64::from(page) && r.end >= u64::from(page))
             {
                 let prot = r.perms as u32;
-                self.guest_access_region.set(Some((r.begin, r.end, prot)));
+                if r.begin <= u64::from(va) && last <= r.end {
+                    let index = self.next_guest_access_region.get();
+                    self.guest_access_regions[index].set(Some(GuestAccessRegion {
+                        begin: r.begin,
+                        end: r.end,
+                        permissions: prot,
+                    }));
+                    self.next_guest_access_region
+                        .set((index + 1) % self.guest_access_regions.len());
+                }
                 prot & permissions == permissions
             } else {
                 images
@@ -1699,7 +1722,10 @@ mod tests {
         let mut cpu = UnicornCpu::new().unwrap();
         cpu.map_region(0x1000, 0x2000, Prot::READ | Prot::WRITE)
             .unwrap();
+        cpu.map_region(0x4000, 0x1000, Prot::READ | Prot::WRITE)
+            .unwrap();
         assert!(cpu.check_guest_access(0x1fff, 2, Prot::WRITE).is_ok());
+        assert!(cpu.check_guest_access(0x4000, 2, Prot::WRITE).is_ok());
         cpu.protect_region(0x2000, 0x1000, Prot::READ).unwrap();
         assert!(cpu.check_guest_access(0x1fff, 2, Prot::WRITE).is_err());
         assert!(cpu.check_guest_access(0x1fff, 2, Prot::READ).is_ok());

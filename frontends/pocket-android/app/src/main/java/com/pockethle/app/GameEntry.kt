@@ -23,7 +23,15 @@ data class GameEntry(
     val customSettings: Boolean = false,
     val isGizmondo: Boolean = false,
     val isWindowsCe: Boolean = false,
+    val isGizmondoShell: Boolean = false,
 ) {
+    val storageCategory: String
+        get() = when {
+            isWindowsCe -> "winceos"
+            isGizmondoShell -> "apps"
+            else -> "games"
+        }
+
     companion object {
         fun fromJson(obj: JSONObject): GameEntry {
             val settingsObj = obj.optJSONObject("settings") ?: JSONObject()
@@ -33,6 +41,7 @@ data class GameEntry(
                 screenHeight = obj.optInt("screen_height",320),
                 customSettings = obj.optBoolean("custom_settings", false),
                 isWindowsCe = obj.optString("platform") == "windows_ce",
+                isGizmondoShell = obj.optString("platform") == "gizmondo_shell",
                 isGizmondo = obj.optBoolean("is_gizmondo", false),
                 graphicsApi = obj.optString("graphics_api").takeIf { !obj.isNull("graphics_api") && it.isNotBlank() },
                 displayName = obj.getString("display_name"),

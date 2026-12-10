@@ -147,6 +147,21 @@ fn descendants(base: &Path, suffix: &[&str]) -> Result<PathBuf> {
 fn layers(library: &Library, id: &str, destination: Destination) -> Result<Vec<Layer>> {
     let upper = target(library, id, destination)?;
     let game = library.get(id).context("Game not found")?;
+    if game.is_gizmondo_shell() {
+        let volume = destination
+            .gizmondo_volume()
+            .context("Select a Gizmondo volume")?;
+        let lower = if destination == Destination::SdCard {
+            game.gizmondo_storage_card_root(library.root())
+        } else {
+            child(&game.extracted_dir(library.root()), volume.archive.as_ref())?
+        };
+        return Ok(vec![Layer {
+            prefix: Vec::new(),
+            upper,
+            lower: read_only_directory(lower)?,
+        }]);
+    }
     if destination == Destination::SdCard {
         return game
             .gizmondo_card_layers(library.root())
