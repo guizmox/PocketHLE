@@ -1158,6 +1158,16 @@ pub trait Dispatcher {
         Ok(DispatchOutcome::JumpTo(THREAD_SCHEDULER_IDLE_VA))
     }
 
+    /// Complete backend rendering after the guest's framebuffer and window
+    /// painting have settled, before the frontend can sample that image.
+    fn finish_presentation(
+        &mut self,
+        _cpu: &mut dyn Cpu,
+        _kernel: &mut KernelState,
+    ) -> Result<(), KernelError> {
+        Ok(())
+    }
+
     fn dispatch(
         &mut self,
         cpu: &mut dyn Cpu,
@@ -3177,7 +3187,7 @@ impl KernelState {
         self.controls.set_inherited_hidden(hidden);
     }
 
-    fn covered_by_foreground_window(&self, mut hwnd: u32) -> bool {
+    pub fn covered_by_foreground_window(&self, mut hwnd: u32) -> bool {
         let foreground = self.active_window;
         let Some(&(x, y, w, h)) = self.window_rects.get(&foreground) else {
             return false;
@@ -6971,6 +6981,7 @@ pub fn resume_main_loop(
                 last_frontend_poll = Some(now);
                 process.state.sync_backlight();
                 process.state.sync_power_notifications();
+                dispatcher.finish_presentation(cpu, &mut process.state)?;
                 let action = hook.on_frame(&mut process.state);
                 if !process.state.should_stop && hook.checkpoint_requested() {
                     let _guard = hook

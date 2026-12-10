@@ -34,7 +34,10 @@ crates/pocket-winceapi/src/coredll/file_dialog.rs
 crates/pocket-winceapi/src/coredll/send_timeout.rs
 crates/pocket-winceapi/src/coredll/window_graphics.rs
 crates/pocket-winceapi/src/dialog_children.rs
+crates/pocket-winceapi/src/directshow.rs
+crates/pocket-winceapi/src/directshow_extended.rs
 crates/pocket-winceapi/src/dlgtemplate.rs
+crates/pocket-winceapi/src/lib.rs
 crates/pocket-winceapi/src/pal.rs
 crates/pocket-winceapi/src/pms_sms.rs
 crates/pocket-winceapi/src/wininet.rs
@@ -43,6 +46,7 @@ crates/pocket-winceapi/src/wininet/policy.rs
 docs/AGENTS.md
 docs/FRONTENDS.md
 docs/GIZMONDO.md
+docs/GPU.md
 docs/SNAPSHOT-WINCE-FORMAT.md
 frontends/pocket-android-jni/src/runner.rs
 frontends/pocket-android/app/build.gradle.kts

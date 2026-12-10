@@ -106,7 +106,7 @@ struct Movie {
     visible: bool,
     frame_ready_sent: bool,
     frame_ready_pending: bool,
-    presented: Option<(u64, [i32; 4], Option<[i32; 4]>, Option<[i32; 4]>, u64)>,
+    presented: Option<PresentationKey>,
     window: [i32; 4],
     source: Option<[i32; 4]>,
     destination: Option<[i32; 4]>,
@@ -526,6 +526,76 @@ fn auto_show(m: &mut Movie) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PresentationKey {
+    frame: u64,
+    window: [i32; 4],
+    source: Option<[i32; 4]>,
+    destination: Option<[i32; 4]>,
+    framebuffer_revision: u64,
+    authority_epoch: u64,
+}
+
+impl PresentationKey {
+    fn new(
+        movie: &Movie,
+        framebuffer: Option<&pocket_kernel::framebuffer::deferred::DeferredFramebuffer>,
+    ) -> Self {
+        Self {
+            frame: movie.frame_number,
+            window: movie.window,
+            source: movie.source,
+            destination: movie.destination,
+            framebuffer_revision: framebuffer.map_or(0, |fb| fb.frame_counter),
+            authority_epoch: framebuffer.map_or(0, |fb| fb.authority_epoch()),
+        }
+    }
+}
+
+fn present_guest_video(
+    cpu: &mut dyn pocket_cpu::Cpu,
+    kernel: &mut pocket_kernel::KernelState,
+    movie: &mut Movie,
+) -> Result<(), KernelError> {
+    let Some(frame) = movie.frame.as_ref().filter(|_| movie.visible) else {
+        return Ok(());
+    };
+    if movie.presented != Some(PresentationKey::new(movie, Some(&kernel.framebuffer))) {
+        present(cpu, kernel, movie, frame)?;
+        movie.presented = Some(PresentationKey::new(movie, Some(&kernel.framebuffer)));
+    }
+    Ok(())
+}
+
+pub(crate) fn finish_presentation(
+    cpu: &mut dyn pocket_cpu::Cpu,
+    kernel: &mut pocket_kernel::KernelState,
+) -> Result<(), KernelError> {
+    if kernel.modal.is_some()
+        || kernel.modal_dialog.is_some()
+        || kernel.framebuffer.has_system_video()
+    {
+        return Ok(());
+    }
+    MOVIES.with(|registry| {
+        let mut movies = registry.lock().unwrap();
+        for (&id, movie) in &mut *movies {
+            if id == SYSTEM_PLAYER {
+                continue;
+            }
+            let owner = movie.window_properties[29];
+            if owner != 0
+                && (!crate::coredll::window_is_visible(kernel, owner)
+                    || kernel.covered_by_foreground_window(owner))
+            {
+                continue;
+            }
+            present_guest_video(cpu, kernel, movie)?;
+        }
+        Ok(())
+    })
+}
+
 fn update(ctx: &mut CallCtx<'_>, id: u32, m: &mut Movie) -> Result<(), KernelError> {
     update_with_preroll(ctx, id, m, false)
 }
@@ -632,43 +702,24 @@ fn update_with_preroll(
         }
         m.audio_queued = true;
     }
-    if m.visible {
-        if let Some(frame) = &m.frame {
-            let key = (
-                m.frame_number,
-                m.window,
-                m.source,
-                m.destination,
-                if id == SYSTEM_PLAYER {
-                    0
-                } else {
-                    ctx.kernel.framebuffer.frame_counter
-                },
-            );
+    if id == SYSTEM_PLAYER {
+        if let Some(frame) = m.frame.as_ref().filter(|_| m.visible) {
+            let key = PresentationKey::new(m, None);
             if m.presented != Some(key) {
-                if id == SYSTEM_PLAYER {
-                    let mut image = pocket_kernel::Framebuffer::new(
-                        ctx.kernel.framebuffer.width,
-                        ctx.kernel.framebuffer.height,
-                    );
-                    if let Some(pixels) = render_video(&image, m, frame) {
-                        image.pixels = pixels;
-                        ctx.kernel.framebuffer.replace_system_video(Some(image));
-                        ctx.kernel.invalidate_presentation();
-                    }
-                    m.presented = Some(key);
-                } else {
-                    present(ctx, m, frame)?;
-                    m.presented = Some((
-                        key.0,
-                        key.1,
-                        key.2,
-                        key.3,
-                        ctx.kernel.framebuffer.frame_counter,
-                    ));
+                let mut image = pocket_kernel::Framebuffer::new(
+                    ctx.kernel.framebuffer.width,
+                    ctx.kernel.framebuffer.height,
+                );
+                if let Some(pixels) = render_video(&image, m, frame) {
+                    image.pixels = pixels;
+                    ctx.kernel.framebuffer.replace_system_video(Some(image));
+                    ctx.kernel.invalidate_presentation();
                 }
+                m.presented = Some(key);
             }
         }
+    } else {
+        present_guest_video(ctx.cpu, ctx.kernel, m)?;
     }
     if !preview
         && m.ended
@@ -1304,6 +1355,34 @@ pub(crate) static TEST_GRAPH_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windowed_video_is_recomposed_after_a_guest_repaint() {
+        use super::*;
+        use pocket_cpu::stub::StubCpu;
+
+        let mut cpu = StubCpu::new();
+        let mut kernel = crate::gx::tests::fresh_kernel();
+        kernel.framebuffer.resize(4, 3);
+        let mut movie = Movie::new();
+        movie.info.width = 2;
+        movie.info.height = 2;
+        movie.window = [1, 0, 2, 2];
+        movie.frame = Some(vec![0xff; 8]);
+        let id = 1;
+        MOVIES.with(|registry| registry.lock().unwrap().insert(id, movie));
+        finish_presentation(&mut cpu, &mut kernel).unwrap();
+        let stamp = kernel.framebuffer.frame_counter;
+        // The window compositor can touch the CPU image without changing
+        // the frame counter, since an overlay does not announce a new frame.
+        kernel.framebuffer.cpu_mut().unwrap().pixels.fill(0);
+        assert_eq!(kernel.framebuffer.frame_counter, stamp);
+        finish_presentation(&mut cpu, &mut kernel).unwrap();
+        let pixels = &kernel.framebuffer.cpu().unwrap().pixels;
+        assert_eq!(&pixels[..8], &[0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0]);
+        assert!(pixels[16..].iter().all(|&value| value == 0));
+        reset();
+    }
+
     #[test]
     fn system_player_captures_gizmondo_transport_buttons() {
         use pocket_kernel::InputEvent::{KeyDown, KeyUp};

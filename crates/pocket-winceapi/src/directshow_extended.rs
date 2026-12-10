@@ -576,22 +576,26 @@ pub(super) fn render_video(
     Some(pixels)
 }
 
-pub(super) fn present(ctx: &mut CallCtx<'_>, m: &Movie, frame: &[u8]) -> Result<(), KernelError> {
-    let fb = ctx
-        .kernel
-        .framebuffer
-        .cpu_mut()
-        .map_err(KernelError::Dispatch)?;
+pub(super) fn present(
+    cpu: &mut dyn pocket_cpu::Cpu,
+    kernel: &mut pocket_kernel::KernelState,
+    m: &Movie,
+    frame: &[u8],
+) -> Result<(), KernelError> {
+    let fb = kernel.framebuffer.cpu().map_err(KernelError::Dispatch)?;
     let Some(pixels) = render_video(fb, m, frame) else {
         return Ok(());
     };
     if pixels != fb.pixels {
+        let fb = kernel
+            .framebuffer
+            .cpu_mut()
+            .map_err(KernelError::Dispatch)?;
         fb.pixels = pixels;
         fb.mark_dirty();
-        if ctx.kernel.fb_mapped {
-            ctx.cpu
-                .write_mem(pocket_kernel::SYNTHETIC_FRAMEBUFFER_BASE, &fb.pixels)?;
-            ctx.kernel.gx_last_pushed_counter = fb.frame_counter;
+        if kernel.fb_mapped {
+            cpu.write_mem(pocket_kernel::SYNTHETIC_FRAMEBUFFER_BASE, &fb.pixels)?;
+            kernel.gx_last_pushed_counter = fb.frame_counter;
         }
     }
     Ok(())
@@ -676,7 +680,7 @@ mod tests {
             kernel: &mut k,
             thunk: &t,
         };
-        present(&mut ctx, &m, &frame).unwrap();
+        present(ctx.cpu, ctx.kernel, &m, &frame).unwrap();
         assert_eq!(
             &ctx.kernel.framebuffer.resident_cpu().unwrap().pixels[10..14],
             &frame[..4]
@@ -686,7 +690,7 @@ mod tests {
             &[0x55; 8]
         );
         let counter = ctx.kernel.framebuffer.frame_counter;
-        present(&mut ctx, &m, &frame).unwrap();
+        present(ctx.cpu, ctx.kernel, &m, &frame).unwrap();
         assert_eq!(ctx.kernel.framebuffer.frame_counter, counter);
         ctx.cpu.write_reg(ArmReg::R1, 0).unwrap();
         assert_eq!(extended(&mut ctx, 1, &mut m, "window", 19).unwrap(), 0);

@@ -565,6 +565,14 @@ impl WinCeDispatcher {
 }
 
 impl Dispatcher for WinCeDispatcher {
+    fn finish_presentation(
+        &mut self,
+        cpu: &mut dyn Cpu,
+        kernel: &mut KernelState,
+    ) -> Result<(), KernelError> {
+        directshow::finish_presentation(cpu, kernel)
+    }
+
     fn schedule_cpu_slice(
         &mut self,
         cpu: &mut dyn Cpu,

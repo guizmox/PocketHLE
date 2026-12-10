@@ -19,6 +19,12 @@ unsupported sharing or layouts, recording/readback requests and software paths.
 A CPU_UPLOAD log does not by itself mean software GLES rendering. A shared
 publication already consumed is not a new image to publish again.
 
+DirectShow reuses the latest decoded image when a window repaint changes
+the framebuffer before presentation. The check covers both the framebuffer
+revision and its authority epoch, so a compositor repaint without a frame
+notification can still refresh the video rectangle. This does not advance
+the decoder or the playback clock.
+
 Do not describe all presentation as synchronous readback or claim every frame is
 zero-copy. The correct path depends on pixel authority and the consumer.
 Initialization failure may select software; runtime GPU failure must be reported,
