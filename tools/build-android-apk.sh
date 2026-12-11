@@ -65,21 +65,31 @@ else
     android_output="$android_root/dist/android/PocketHLE-Reborn-$android_version-android-arm64-unsigned.apk"
     echo "No signing secrets: producing an explicitly unsigned APK. No temporary debug key is used."
 fi
-python3 - "$android_apk" <<'PYABI'
-from pathlib import PurePosixPath
+python3 - "$android_apk" "$android_root/frontends/shared-assets/shaders/smaa" <<'PYAPK'
+from pathlib import Path, PurePosixPath
 import sys
 from zipfile import ZipFile
 
 with ZipFile(sys.argv[1]) as apk:
+    names = apk.namelist()
     libraries = {
         path
-        for name in apk.namelist()
+        for name in names
         if (path := PurePosixPath(name)).suffix == ".so" and path.parts[0] == "lib"
     }
-bridge = PurePosixPath("lib/arm64-v8a/libpockethle_jni.so")
-if bridge not in libraries or any(path.parent != bridge.parent for path in libraries):
-    raise SystemExit("APK must contain the PocketHLE arm64-v8a bridge and only arm64-v8a libraries.")
-PYABI
+    bridge = PurePosixPath("lib/arm64-v8a/libpockethle_jni.so")
+    if bridge not in libraries or any(path.parent != bridge.parent for path in libraries):
+        raise SystemExit("APK must contain the PocketHLE arm64-v8a bridge and only arm64-v8a libraries.")
+
+    source = Path(sys.argv[2])
+    for name in ("SMAA.glsl", "AreaTex.bin", "SearchTex.bin", "edges.frag",
+                 "weights.frag", "blend.frag", "LICENSE.txt"):
+        asset = f"assets/shaders/smaa/{name}"
+        if names.count(asset) != 1:
+            raise SystemExit(f"APK must contain exactly one {asset}.")
+        if apk.read(asset) != (source / name).read_bytes():
+            raise SystemExit(f"APK asset differs from the shared SMAA source: {asset}.")
+PYAPK
 LD_LIBRARY_PATH="$ANDROID_HOME/build-tools/35.0.0/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$android_apk"
 cp "$android_apk" "$android_output"

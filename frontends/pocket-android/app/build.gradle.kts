@@ -65,6 +65,7 @@ android {
     }
     buildFeatures { buildConfig = true }
     sourceSets.getByName("main").assets.srcDir(rootProject.file("../pocket-desktop/assets/input"))
+    sourceSets.getByName("main").assets.srcDir(rootProject.file("../shared-assets"))
     sourceSets.getByName("test").resources.srcDir(rootProject.file("../../crates/pocket-library/tests/data"))
     sourceSets.getByName("test").resources.srcDir(rootProject.file("../pocket-desktop/assets/input"))
 }

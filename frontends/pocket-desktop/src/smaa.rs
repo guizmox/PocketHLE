@@ -1,11 +1,11 @@
 //! Reference SMAA 1x (three passes and lookup textures), before display scaling.
 //! Runs at guest resolution and caches the result until a new snapshot arrives.
 use eframe::glow::{self, HasContext};
-const COMMON: &str = include_str!("shaders/smaa/SMAA.glsl");
+const COMMON: &str = include_str!("../../shared-assets/shaders/smaa/SMAA.glsl");
 const VERTEX: &str = include_str!("shaders/reconstruction.vert");
-const EDGES: &str = include_str!("shaders/smaa/edges.frag");
-const WEIGHTS: &str = include_str!("shaders/smaa/weights.frag");
-const BLEND: &str = include_str!("shaders/smaa/blend.frag");
+const EDGES: &str = include_str!("../../shared-assets/shaders/smaa/edges.frag");
+const WEIGHTS: &str = include_str!("../../shared-assets/shaders/smaa/weights.frag");
+const BLEND: &str = include_str!("../../shared-assets/shaders/smaa/blend.frag");
 
 pub struct Smaa {
     programs: Vec<glow::Program>,
@@ -112,7 +112,7 @@ impl Smaa {
                 [160, 560],
                 glow::RG8,
                 glow::RG,
-                Some(include_bytes!("shaders/smaa/AreaTex.bin")),
+                Some(include_bytes!("../../shared-assets/shaders/smaa/AreaTex.bin")),
             ) {
                 Ok(t) => t,
                 Err(e) => {
@@ -125,7 +125,7 @@ impl Smaa {
                 [64, 16],
                 glow::R8,
                 glow::RED,
-                Some(include_bytes!("shaders/smaa/SearchTex.bin")),
+                Some(include_bytes!("../../shared-assets/shaders/smaa/SearchTex.bin")),
             ) {
                 Ok(t) => t,
                 Err(e) => {

@@ -467,6 +467,10 @@ including display fitting. xBRZ preprocesses pixels on the CPU and can lower the
 presentation rate. Changing filters invalidates the upload, including xBRZ
 output dimensions. SMAA runs while selected and reuses the active GL context.
 
+Desktop and Android share the [SMAA shaders, lookup textures and license](../frontends/shared-assets/shaders/smaa).
+Desktop embeds these resources at compile time. The Android build packages them
+under `assets/shaders/smaa/` and verifies the packaged bytes.
+
 ## FPS and frame limits
 
 **Show FPS** measures image identities drawn by the frontend. **Show IPS**
