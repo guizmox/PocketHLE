@@ -27,10 +27,9 @@ feature selection when updating the backend.
 The manifest declares GPL-2.0. Bundled notices include
 [COPYING](unicorn-engine-sys/COPYING), [COPYING.LGPL2](unicorn-engine-sys/COPYING.LGPL2),
 [COPYING_GLIB](unicorn-engine-sys/COPYING_GLIB), [QEMU COPYING](unicorn-engine-sys/qemu/COPYING)
-and [QEMU LICENSE](unicorn-engine-sys/qemu/LICENSE). The published 2.1.5 archive
-also contains `qemu/COPYING.LIB` (LGPL 2.1). That path is absent from the local
-tree and its contents differ from the bundled `COPYING*` files. Track restoration
-of the upstream file as a separate packaging change.
+[QEMU LICENSE](unicorn-engine-sys/qemu/LICENSE), and
+[QEMU COPYING.LIB](unicorn-engine-sys/qemu/COPYING.LIB) (LGPL 2.1), copied from
+the published 2.1.5 archive.
 
 ## Legacy NSIS installers
 
