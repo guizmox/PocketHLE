@@ -216,6 +216,7 @@ impl ProcessFrame {
         // Pocket CMD children share CON: and have no independent display.
         if layers.is_empty()
             && !state.window_aux.classic.enabled
+            && state.window_rects.is_empty()
             && (!state.console.inherited || state.framebuffer.presentation_stats.completed() != 0)
         {
             layers.push(Layer {

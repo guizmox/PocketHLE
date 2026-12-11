@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_OPERATOR: &str = "PocketHLE-Telecom";
 pub const DEFAULT_SIGNAL: u8 = 50;
 pub const SIM_EMULATION_LABEL: &str = "SIM Emulation";
+pub const SHOW_IMSI_FIELD: bool = false;
+pub const IMPORT_SD_CARD_LABEL: &str = "Import SD Card (ZIP or VHD image)…";
 pub const HOST_RADIO_HINT: &str =
     "To use a real SIM, enable Telephony (PAL1) in Gizmondo Options and turn off SIM Emulation.";
 

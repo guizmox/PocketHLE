@@ -123,6 +123,8 @@ Vibration requires supported Android hardware or a rumble-capable host controlle
 
 The Gizmondo Brightness button opens the game's own brightness control. Its
 adjustment affects the emulated image rather than the physical screen's brightness.
+In GTShell, press the Volume or Brightness piano button, then press Left or
+Right while the dial is open.
 
 ## Reported game compatibility
 
@@ -175,10 +177,9 @@ first launch, open the same entry again to continue with your saved choice.
 2. Put the prepared `mfcce400.dll` beside `GTShell.exe`. If you only have
    `krnl.bin`, use the [advanced ROM extraction guide](#getting-mfc-from-a-120012-fts-dump)
    to prepare this DLL.
-3. Create a `Windows` folder next to `Flash Disk2`. Copy the original
-   `dalgzmdo.dll` from your dump's Windows filesystem into that folder.
-   For 1.2.0012 FTS, copy the rest of the
-   [Windows file list](#windows-files-for-the-120012-fts-profile) as well.
+3. Create a `Windows` folder next to `Flash Disk2`. Copy the
+   [Windows files for your profile](#windows-files-to-copy) from the same
+   Gizmondo ROM.
 4. Select `Flash Disk2` and the folders you added, then compress them together
    into one ZIP. In PocketHLE-Reborn, choose **Import** and select that ZIP.
 
@@ -186,12 +187,24 @@ first launch, open the same entry again to continue with your saved choice.
 | --- | --- |
 | `Flash Disk2/` | Required. Keep the original contents of `disk2.zip`, including the ARM `GTShell.exe`, `ipworks5.dll`, `gpsActiveX.ocx`, skins and language files. Add the prepared ARM `mfcce400.dll` beside `GTShell.exe`. |
 | `Flash Disk/` | Optional. Copy the directories and stock sounds from `disk1.zip`. |
-| `Windows/` | Include the original `dalgzmdo.dll` from your dump and the [Windows files for your shell build](#windows-files-for-the-120012-fts-profile). GTShell uses them even when Telephony is off. |
+| `Windows/` | Include the [Windows files for your profile](#windows-files-to-copy). |
 | `SD Card/` | Optional. Copy the card files and launcher here, or attach a separate card in the entry's settings. |
 
 Use files from your Gizmondo dump. PocketHLE-Reborn detects
 `Flash Disk2/GTShell.exe` at the ZIP root or inside a single enclosing folder.
 Folder names are matched case-insensitively.
+
+#### Windows files to copy
+
+| Purpose | Files to put in `Windows/` |
+| --- | --- |
+| GTShell startup | The original `dalgzmdo.dll` and the Windows binaries required by your GTShell build. For 1.2.0012 FTS, use the [complete Windows file list](#windows-files-for-the-120012-fts-profile). GTShell loads the DAL even when Telephony is off. |
+| Native Windows CE desktop and launcher | `explorer.exe`, `ceshell.dll`, `shcore.dll` and `launcher.exe`. Explorer also uses `coredll.dll`, `commctrl.dll`, `ole32.dll` and `oleaut32.dll` from the profile. |
+| GPS & Web Services | The [browser DLLs and registry hive](#gps--web-services) from the same ROM. |
+
+Use **Add/Replace Data → Windows** to add files to an existing profile.
+PocketHLE exposes the imported `extracted/Windows/` files and the writable
+`saves/windows/` files through the same guest volume, `\Windows\`.
 
 ### Storage and adding data
 
@@ -224,7 +237,7 @@ For cards with an `autorun.exe` launcher, keep it at the root of the
 **SD Card** volume alongside the card's original folders and configuration.
 GTShell's **Games** entry opens that launcher.
 
-On Desktop and Android, select **Import SD Card…** in the GTShell launch
+On Desktop and Android, select **Import SD Card (ZIP or VHD image)…** in the GTShell launch
 dialog to install a ZIP or a fixed FAT VHD. After confirmation, PocketHLE
 extracts the card into `saves/cards/sd-card/` and uses that directory as
 the entire card for this profile. A ZIP can wrap an `autorun.exe` or
@@ -422,17 +435,17 @@ button to go back.
 | **Enable SmartAdds** | On by default. Launch once to choose a language if the profile is new. SmartAdds uses **GPRS/data** and the configured server’s catalogue. |
 | **Import contacts** | On Android, use **Import contacts from this device** and allow Contacts access when prompted. On Android and desktop you can also select a UTF-8 vCard with names and phone numbers. |
 | **Import up to 100 SMS** | Select an SMS Backup & Restore XML export on Android or desktop. The import selects the 100 newest received and sent SMS and adds them to GTShell's Inbox and Sent folders. The Messaging counter shows unread SMS. Reimport the same XML to repair the read status of messages written by an older PocketHLE build. |
-| **Import SD Card…** | Select a ZIP or fixed FAT VHD to replace the SD card for this profile. |
+| **Import SD Card (ZIP or VHD image)…** | Select a ZIP or fixed FAT VHD. Confirm replacement before the import removes any existing files or saves on the card. |
 
-With **SIM Emulation** enabled, you can edit the IMSI and SIM number in
-the launch dialog. Enter 5 to 15 digits for the IMSI and up to 14 characters
-for the phone number, including an optional leading `+`. The defaults are
-`001010000000001` and `+12025550101`.
+With **SIM Emulation** enabled, you can edit the SIM number in the launch
+dialog. Enter up to 14 characters, including an optional leading `+`.
+The default is `+12025550101`. PocketHLE keeps the simulated IMSI in the
+profile settings, with a default of `001010000000001`.
 
 To use a real SIM, enable **Telephony (PAL1)** in **Gizmondo Options** and turn
 off **SIM Emulation** in the launch dialog. Turning on PAL1 makes host radio
 the default for profiles without a saved choice. Host radio uses the profile's
-virtual IMEI. The IMSI and SIM number fields stay empty in this mode.
+virtual IMEI. GTShell leaves the host SIM's IMSI and phone number blank.
 
 GTShell retains the local registration status in `user.opt`. Profiles created
 with previous versions also retain any saved registration bypass setting.
@@ -462,6 +475,10 @@ to fetch the catalogue. If the catalogue has arrived but the clip is missing,
 restart the profile and check `saves/flash2/smartAdds/`. Once the clip is
 available, select **Movies** and press **Play** to open **Play Smart Add**.
 After playback, use **Save Smart Add → Device** or **SD Card**.
+Saving a clip keeps a copy in **Smart Adds**. If the same clip appears again
+in the active catalogue, GTShell can offer **Play Smart Add** at startup even
+when the saved copy is present. Check the catalogue served to that terminal
+when investigating repeat offers.
 
 For private catalogues, use media URLs ending in `/<id>.wmv`. The last URL
 segment becomes the local filename, so a query string would add a `?` that

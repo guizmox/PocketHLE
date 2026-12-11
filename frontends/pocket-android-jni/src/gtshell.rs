@@ -72,6 +72,9 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_readGtshellOptions<'l
         options["host_radio_hint"] = pocket_library::gizmondo_profile::HOST_RADIO_HINT.into();
         options["sim_emulation_label"] =
             pocket_library::gizmondo_profile::SIM_EMULATION_LABEL.into();
+        options["show_imsi_field"] = pocket_library::gizmondo_profile::SHOW_IMSI_FIELD.into();
+        options["import_sd_card_label"] =
+            pocket_library::gizmondo_profile::IMPORT_SD_CARD_LABEL.into();
         options["max_sim_number_len"] =
             pocket_core::kernel::device_status::SimulatedIdentity::MAX_NUMBER_LEN.into();
         options["max_contacts"] = serde_json::Value::from(user_data::MAX_CONTACTS);

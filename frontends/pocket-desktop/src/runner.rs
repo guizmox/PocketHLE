@@ -955,7 +955,7 @@ impl Runner {
             }
         }
         emu.start_audio();
-        let _ce_view = hook
+        let ce_view = hook
             .ce_environment
             .as_ref()
             .map(|e| e.lease(hook.pid, hook.foreground.clone()));
@@ -1019,6 +1019,7 @@ impl Runner {
         // wait on each other. Thread exits remain independently observable.
         let table = emu.process().map(|p| p.state.object_handles.clone());
         drop(emu);
+        drop(ce_view);
         pocket_core::winceapi::gles::deferred_frame::release_reader();
         if let Some(table) = table {
             table.complete_process_exit(exit_code);
@@ -1799,6 +1800,9 @@ impl FrameHook for RunHook {
     }
 
     fn on_frame(&mut self, state: &mut KernelState) -> FrameAction {
+        let ce_environment = self.ce_environment.clone()
+            .filter(|environment| environment.active_for(self.pid, state));
+
         self.reap_children();
         let active = self.foreground.load(Ordering::Acquire) == self.pid;
         if active {
@@ -1808,7 +1812,7 @@ impl FrameHook for RunHook {
             self.sync_system_media();
             self.accelerometer_keys
                 .set_size((state.framebuffer.width, state.framebuffer.height));
-            let stop = if let Some(environment) = self.ce_environment.clone() {
+            let stop = if let Some(environment) = &ce_environment {
                 let mut input = std::collections::VecDeque::new();
                 let stop = self.drain_input(&mut input);
                 if let Err(error) = environment.input(&mut input, &self.foreground) {
@@ -1831,7 +1835,7 @@ impl FrameHook for RunHook {
             self.media_was_foreground = false;
             self.stop_all.load(Ordering::Acquire)
         };
-        if let Some(environment) = &self.ce_environment {
+        if let Some(environment) = &ce_environment {
             if let Err(error) = environment.drain(self.pid, &mut state.pending_input) {
                 self.runtime_error = Some(error.to_string());
                 state.should_stop = true;
@@ -1872,7 +1876,7 @@ impl FrameHook for RunHook {
         // game tick that does ~2k `BitBlt`s would generate ~2k
         // 300 KiB snapshots — the work that turned a logical 60 fps
         // game into a sub-1 fps preview in the desktop launcher.
-        if let Some(environment) = &self.ce_environment {
+        if let Some(environment) = &ce_environment {
             let result = environment.publish(self.pid, state, &self.foreground, |frame| {
                 if !self.frame_send_failed {
                     let snapshot = FrameSnapshot {
@@ -1902,7 +1906,7 @@ impl FrameHook for RunHook {
             }
         }
 
-        if self.ce_environment.is_none()
+        if ce_environment.is_none()
             && !self.frame_send_failed
             && self.foreground.load(Ordering::Acquire) == self.pid
         {

@@ -6940,7 +6940,7 @@ impl PocketLauncher {
     }
 
     fn ui_gtshell_startup(&mut self, ctx: &egui::Context) {
-        use pocket_library::gizmondo_profile::{HOST_RADIO_HINT, SIM_EMULATION_LABEL};
+        use pocket_library::gizmondo_profile::{HOST_RADIO_HINT, SHOW_IMSI_FIELD, SIM_EMULATION_LABEL};
 
         if self.gtshell_card_import.is_some() {
             self.ui_gtshell_card_import(ctx);
@@ -6983,17 +6983,20 @@ impl PocketLauncher {
                                     .text("Signal quality"),
                             );
                             crate::controller_ui::track_focus(ui, &signal);
-                            for (label, value, hint) in [
-                                ("IMSI", &mut options.identity.imsi, "5 to 15 digits"),
-                                (
-                                    "SIM number",
-                                    &mut options.identity.number,
-                                    "Up to 14 characters",
-                                ),
-                            ] {
-                                ui.label(label);
-                                crate::controller_ui::text_edit(ui, value, hint);
+                            if SHOW_IMSI_FIELD {
+                                ui.label("IMSI");
+                                crate::controller_ui::text_edit(
+                                    ui,
+                                    &mut options.identity.imsi,
+                                    "5 to 15 digits",
+                                );
                             }
+                            ui.label("SIM number");
+                            crate::controller_ui::text_edit(
+                                ui,
+                                &mut options.identity.number,
+                                "Up to 14 characters",
+                            );
                         }
                         ui.label("Server origin");
                         crate::controller_ui::text_edit(
@@ -7022,7 +7025,10 @@ impl PocketLauncher {
                         {
                             import = Some(crate::file_dialog::Purpose::GtshellSms);
                         }
-                        if crate::controller_ui::button(ui, "Import SD Card…").clicked() {
+                        if crate::controller_ui::button(
+                            ui,
+                            pocket_library::gizmondo_profile::IMPORT_SD_CARD_LABEL,
+                        ).clicked() {
                             import = Some(crate::file_dialog::Purpose::GtshellCard);
                         }
                         if let Some(notice) = &self.gtshell_data_notice {
@@ -7073,7 +7079,7 @@ impl PocketLauncher {
             .show(ctx, |ui| {
                 crate::controller_ui::page_scope(ui, "gtshell_card_import", |ui| {
                     ui.label(path.file_name().unwrap_or_default().to_string_lossy());
-                    ui.label("The archive will replace the contents of saves/cards/sd-card for this profile.");
+                    ui.label("This replaces the current SD card. Any files and saves on that card will be removed.");
                     cancel |= crate::controller_ui::button(ui, "Cancel").clicked();
                     confirm = crate::controller_ui::button(ui, "Replace SD Card").clicked();
                 });

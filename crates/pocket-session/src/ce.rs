@@ -42,6 +42,9 @@ pub fn prepare(
     cached: &mut Option<Environment>,
 ) -> Result<Option<Arc<WindowsCeImage>>> {
     if !game.is_windows_ce() {
+        if game.is_gizmondo_shell() {
+            cached.get_or_insert_with(|| Environment::with_image(None));
+        }
         return Ok(None);
     }
     validate_device_paths(game, root)?;
@@ -58,6 +61,8 @@ pub fn prepare(
         .as_ref()
         .context("CE environment was not prepared")?
         .image
+        .as_ref()
+        .context("CE environment has no image")?
         .clone();
     anyhow::ensure!(
         image.filesystem == filesystem && image.version == profile.version(),
@@ -125,8 +130,9 @@ pub fn configure(
 
 #[derive(Clone)]
 pub struct Environment {
-    image: Arc<WindowsCeImage>,
+    image: Option<Arc<WindowsCeImage>>,
     display: Arc<Mutex<Display>>,
+    desktop_owner: Arc<AtomicU32>,
 }
 #[derive(Default)]
 struct Display {
@@ -140,10 +146,32 @@ struct FrameStamp {
 }
 impl Environment {
     pub fn new(image: Arc<WindowsCeImage>) -> Self {
+        Self::with_image(Some(image))
+    }
+
+    fn with_image(image: Option<Arc<WindowsCeImage>>) -> Self {
         Self {
             image,
             display: Arc::new(Mutex::new(Display::default())),
+            desktop_owner: Arc::new(AtomicU32::new(0)),
         }
+    }
+
+    /// An HLE session retains direct presentation until a native Windows CE
+    /// desktop appears. Its windows then share one display with its peers.
+    pub fn active_for(&self, pid: u32, state: &KernelState) -> bool {
+        if self.image.is_some() || self.desktop_owner.load(Ordering::Acquire) != 0 {
+            return true;
+        }
+        if !state.window_rects.keys().any(|&hwnd| {
+            state.is_shell_desktop_window(hwnd) && state.window_tree_visible(hwnd, |_| false)
+        }) {
+            return false;
+        }
+        let _ = self
+            .desktop_owner
+            .compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire);
+        true
     }
 
     pub fn input(&self, input: &mut VecDeque<InputEvent>, foreground: &AtomicU32) -> Result<()> {
@@ -226,6 +254,7 @@ impl Environment {
             display: self.display.clone(),
             pid,
             foreground,
+            desktop_owner: self.desktop_owner.clone(),
         }
     }
 }
@@ -234,13 +263,24 @@ pub struct ViewLease {
     display: Arc<Mutex<Display>>,
     pid: u32,
     foreground: Arc<AtomicU32>,
+    desktop_owner: Arc<AtomicU32>,
 }
 impl Drop for ViewLease {
     fn drop(&mut self) {
         if let Ok(mut d) = self.display.lock() {
-            d.desktop.remove(self.pid, 0);
-            d.stamps.remove(&self.pid);
+            if self
+                .desktop_owner
+                .compare_exchange(self.pid, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                *d = Display::default();
+                return;
+            }
             d.tasks.remove_process(self.pid);
+            if d.stamps.remove(&self.pid).is_none() {
+                return;
+            }
+            d.desktop.remove(self.pid, 0);
             let _ = self.foreground.compare_exchange(
                 self.pid,
                 d.desktop.focused_process(),

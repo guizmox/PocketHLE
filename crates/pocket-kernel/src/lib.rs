@@ -2928,14 +2928,16 @@ impl KernelState {
                 ))
             })
     }
+    pub fn is_shell_desktop_window(&self, hwnd: u32) -> bool {
+        self.shell_registration.desktop == Some(hwnd)
+            || self
+                .window_classes
+                .get(&hwnd)
+                .is_some_and(|class| windowing::is_shell_desktop_class(class))
+    }
+
     pub fn is_desktop_window(&self, hwnd: u32) -> bool {
-        if self.shell_registration.desktop == Some(hwnd) {
-            return true;
-        }
-        if self.window_classes.get(&hwnd).is_some_and(|class| {
-            class.eq_ignore_ascii_case("PortableCEExplorerDesktop")
-                || class.eq_ignore_ascii_case("DesktopExplorerWindow")
-        }) {
+        if self.is_shell_desktop_window(hwnd) {
             return true;
         }
         self.window_styles

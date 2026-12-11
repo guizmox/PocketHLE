@@ -11289,6 +11289,13 @@ fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let requested_style = ctx.arg_u32(3)?;
+    if requested_style & 0x4000_0000 == 0
+        && pocket_kernel::windowing::is_shell_desktop_class(&class_name)
+        && !ctx.kernel.window_aux.classic.enabled
+    {
+        // A native desktop owns classic window surfaces and controls on any CE device.
+        ctx.kernel.set_classic_windows(true);
+    }
     let style = if ctx.kernel.window_aux.classic.enabled {
         pocket_kernel::windowing::classic_style(requested_style)
     } else {

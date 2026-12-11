@@ -13,6 +13,11 @@ pub const CAPTION_HEIGHT: i32 = 20;
 pub const MENU_HEIGHT: i32 = 20;
 pub const SCROLLBAR: i32 = 16;
 
+pub fn is_shell_desktop_class(class: &str) -> bool {
+    class.eq_ignore_ascii_case("PortableCEExplorerDesktop")
+        || class.eq_ignore_ascii_case("DesktopExplorerWindow")
+}
+
 pub fn is_desktop_layer(style: u32, rect: (i32, i32, i32, i32), screen: (u32, u32)) -> bool {
     style & (0x4000_0000 | WS_CAPTION) == 0
         && rect.0 <= 0

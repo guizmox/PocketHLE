@@ -1111,7 +1111,7 @@ fn run_process_inner(
             return (error, 13);
         }
     }
-    let _ce_view = hook
+    let ce_view = hook
         .ce_environment
         .as_ref()
         .map(|e| e.lease(hook.pid, hook.foreground.clone()));
@@ -1175,6 +1175,7 @@ fn run_process_inner(
     // Refund private RAM and publish parent completion BEFORE joining children.
     let table = emu.process().map(|p| p.state.object_handles.clone());
     drop(emu);
+    drop(ce_view);
     pocket_core::winceapi::gles::deferred_frame::release_reader();
     if let Some(table) = table {
         table.complete_process_exit(code);
@@ -1719,6 +1720,11 @@ impl FrameHook for SessionHook {
         }
     }
     fn on_frame(&mut self, kernel: &mut KernelState) -> FrameAction {
+        let ce_environment = self
+            .ce_environment
+            .clone()
+            .filter(|environment| environment.active_for(self.pid, kernel));
+
         if self.foreground.load(Ordering::Acquire) == self.pid {
             self.state.visual.set_cursor(kernel.controls.cursor_handle);
         }
@@ -1746,7 +1752,7 @@ impl FrameHook for SessionHook {
                             let Some(ev) = self.accelerometer_keys.accept(ev) else {
                                 continue;
                             };
-                            if self.ce_environment.is_some() {
+                            if ce_environment.is_some() {
                                 ce_input.push_back(ev);
                             } else {
                                 self.queue_input(
@@ -1775,7 +1781,7 @@ impl FrameHook for SessionHook {
                 .set_size((kernel.framebuffer.width, kernel.framebuffer.height));
             self.accelerometer_keys.poll(
                 !media_active && !stop_requested,
-                if self.ce_environment.is_some() {
+                if ce_environment.is_some() {
                     &mut ce_input
                 } else {
                     &mut kernel.pending_input
@@ -1794,7 +1800,7 @@ impl FrameHook for SessionHook {
             }
         }
 
-        if let Some(environment) = &self.ce_environment {
+        if let Some(environment) = &ce_environment {
             if let Err(error) = environment
                 .input(&mut ce_input, &self.foreground)
                 .and_then(|_| environment.drain(self.pid, &mut kernel.pending_input))
@@ -1823,7 +1829,7 @@ impl FrameHook for SessionHook {
                 *slot = Some(kernel.audio.tap());
             }
         }
-        if let Some(environment) = &self.ce_environment {
+        if let Some(environment) = &ce_environment {
             let result = environment.publish(self.pid, kernel, &self.foreground, |frame| {
                 push_frame(
                     &self.state,

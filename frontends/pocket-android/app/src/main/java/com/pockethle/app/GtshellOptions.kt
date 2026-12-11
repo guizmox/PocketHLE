@@ -65,14 +65,16 @@ internal class GtshellOptions(
         }.also { content.addView(it) }
         val identity = options.getJSONObject("identity")
         val radioFields = mutableListOf<View>(operatorLabel, operator, signalLabel, signal)
-        fun identityField(title: String, key: String, limit: Int, keyboard: Int): EditText {
-            radioFields.add(label(title))
+        fun identityField(title: String, key: String, limit: Int, keyboard: Int, visible: Boolean = true): EditText {
+            val fieldVisibility = if (visible) View.VISIBLE else View.GONE
+            radioFields.add(label(title).apply { visibility = fieldVisibility })
             return field(identity.getString(key), limit).apply {
+                visibility = fieldVisibility
                 inputType = keyboard
                 radioFields.add(this)
             }
         }
-        val imsi = identityField("IMSI", "imsi", 15, InputType.TYPE_CLASS_NUMBER)
+        val imsi = identityField("IMSI", "imsi", 15, InputType.TYPE_CLASS_NUMBER, options.optBoolean("show_imsi_field"))
         val number = identityField(
             "SIM number", "number", options.getInt("max_sim_number_len"), InputType.TYPE_CLASS_PHONE,
         )
@@ -103,7 +105,7 @@ internal class GtshellOptions(
         val deviceContacts = action("Import contacts from this device")
         val contacts = action("Import contacts from vCard…")
         val sms = action("Import up to 100 SMS from XML…")
-        val card = action("Import SD Card…")
+        val card = action(options.getString("import_sd_card_label"))
         val status = label("")
         val scroll = ScrollView(activity).apply { addView(content) }
         val dialog = ControllerDialog(activity, hostKey).apply {
@@ -181,7 +183,7 @@ internal class GtshellOptions(
                     } else {
                         val confirmation = ControllerDialog(activity, hostKey).apply {
                             setTitle("Replace GTShell SD card?")
-                            setMessage("The selected ZIP or VHD will replace the contents of saves/cards/sd-card for this profile.")
+                            setMessage("This replaces the current SD card. Any files and saves on that card will be removed.")
                             setButton(AlertDialog.BUTTON_NEGATIVE, "Cancel") { _, _ -> busy(false) }
                             setOnCancelListener { busy(false) }
                             setButton(AlertDialog.BUTTON_POSITIVE, "Replace SD Card") { _, _ ->
