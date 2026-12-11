@@ -1066,8 +1066,11 @@ impl Vfs {
                 s.store_free() as u64 * ram.page_size() as u64,
             ));
         }
-        if self.attributes(path)? & 0x10 == 0 {
-            return Err(3);
+        match self.attributes(path) {
+            Ok(attributes) if attributes & 0x10 != 0 => {}
+            // A missing final component is a path error for this directory query.
+            Ok(_) | Err(2) => return Err(3),
+            Err(error) => return Err(error),
         }
         // A directory can live only in the lower layer while its free
         // space belongs to the writable volume backing the same path.
@@ -2108,6 +2111,11 @@ mod tests {
             vfs.disk_space(archive),
             Ok((32 * 1024 * 1024, 32 * 1024 * 1024))
         );
+        let absent = r"\Flash Disk\absent";
+        assert_eq!(vfs.attributes(absent), Err(2));
+        assert_eq!(vfs.disk_space(absent), Err(3));
+        assert_eq!(vfs.disk_space(r"\Flash Disk\absent\child"), Err(3));
+        assert_eq!(vfs.disk_space(r"\Flash Disk\source"), Err(3));
         vfs.copy_file(r"\Flash Disk\source", r"\Flash Disk\Archive\clip", true)
             .unwrap();
         assert!(!base.path().join("Archive/clip").exists());
