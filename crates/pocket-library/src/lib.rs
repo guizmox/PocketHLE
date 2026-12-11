@@ -39,6 +39,7 @@ pub mod frame_rate;
 pub mod gpu_profile;
 pub mod import_setup;
 pub mod input_gestures;
+mod transaction;
 pub use frame_rate::FrameRateLimit;
 
 use catalogue::{
@@ -86,7 +87,9 @@ pub enum LibraryError {
     },
     #[error("the library catalogue changed; reopen the library and retry")]
     CatalogueChanged,
-    #[error("import rollback incomplete; recovery files retained at {}: {source}", path.display())]
+    #[error("launcher preference `{0}` changed; reopen settings and retry")]
+    ConfigChanged(String),
+    #[error("catalogue recovery incomplete; recovery files retained at {}: {source}", path.display())]
     ImportRecovery {
         path: PathBuf,
         #[source]
@@ -1815,6 +1818,7 @@ pub struct Library {
     library: LibraryFile,
     config: LauncherConfig,
     saved_catalogue: std::sync::Mutex<serde_json::Value>,
+    saved_config: std::sync::Mutex<serde_json::Value>,
 }
 
 impl Clone for Library {
@@ -1825,6 +1829,7 @@ impl Clone for Library {
             library: self.library.clone(),
             config: self.config.clone(),
             saved_catalogue: std::sync::Mutex::new(self.saved_catalogue().clone()),
+            saved_config: std::sync::Mutex::new(self.saved_config().clone()),
         }
     }
 }
@@ -2382,6 +2387,7 @@ impl Library {
             profile,
             root,
             saved_catalogue: std::sync::Mutex::new(serde_json::to_value(&library)?),
+            saved_config: std::sync::Mutex::new(serde_json::to_value(&config)?),
             library,
             config,
         };
@@ -2427,8 +2433,9 @@ impl Library {
     /// launches see the migrated values. Migration is silent when
     /// no changes are needed.
     fn migrate_legacy_entries(&mut self) -> Result<(), LibraryError> {
-        let mut library_changed = false;
-        for game in self.library.games.iter_mut() {
+        let mut next = self.library.clone();
+        let mut changed = Vec::new();
+        for game in &mut next.games {
             let mut migrated = false;
             // Upgrade ID placeholders and corrected catalogue names.
             // Other user-edited names are preserved.
@@ -2474,11 +2481,7 @@ impl Library {
                 migrated = true;
             }
             if migrated {
-                library_changed = true;
-                let manifest = self.root.join(game.relative_dir()).join("game.json");
-                if let Err(e) = write_json(&manifest, game) {
-                    log::warn!("could not migrate {}: {e}", manifest.display());
-                }
+                changed.push(game.id.clone());
                 log::info!(
                     "migrated legacy game entry {}: backend=Unicorn, max_slices={}",
                     game.id,
@@ -2505,22 +2508,31 @@ impl Library {
             self.config.controls_opacity = clamped;
             config_changed = true;
         }
-        if library_changed {
-            self.library
-                .games
+        if !changed.is_empty() {
+            next.games
                 .sort_by(|a, b| a.display_name.cmp(&b.display_name));
-            self.write_catalogue(&self.library)?;
-        }
-        if config_changed {
-            if let Err(e) = write_json(
+            let manifests: Vec<_> = next
+                .games
+                .iter()
+                .filter(|game| changed.contains(&game.id))
+                .collect();
+            self.publish_metadata(
+                &next,
+                &manifests,
+                config_changed
+                    .then(|| serde_json::to_value(&self.config))
+                    .transpose()?
+                    .as_ref(),
+            )?;
+            self.library = next;
+        } else if config_changed {
+            write_json(
                 &self.root.join(self.profile.config_file_name()),
                 &self.config,
-            ) {
-                log::warn!(
-                    "could not save migrated {}: {e}",
-                    self.profile.config_file_name()
-                );
-            }
+            )?;
+        }
+        if config_changed {
+            *self.saved_config() = serde_json::to_value(&self.config)?;
         }
         Ok(())
     }
@@ -2545,7 +2557,8 @@ impl Library {
         self.library.games.iter().find(|g| g.id == id)
     }
 
-    /// Mutable access to one game by id.
+    /// Edit game metadata and publish it with [`Library::save`].
+    /// The stable id and storage directory remain owned by the import path.
     pub fn get_mut(&mut self, id: &str) -> Option<&mut GameEntry> {
         self.library.games.iter_mut().find(|g| g.id == id)
     }
@@ -3554,56 +3567,47 @@ impl Library {
             }
         }
         let mut next = self.library.clone();
-        let mut backups = Vec::new();
-        let mut installed = Vec::new();
-        let result = (|| -> Result<(), LibraryError> {
-            for (index, (entry, directory, previous)) in prepared.iter().enumerate() {
-                if let Some(previous) = previous {
-                    let original = self.root.join(previous.relative_dir());
-                    if original.exists() {
-                        let backup = staging.path().join(format!("backup-{index}"));
-                        fs::rename(&original, &backup)?;
-                        backups.push((original, backup));
-                    }
-                    next.games.retain(|game| game.id != previous.id);
+        let mut moves = Vec::new();
+        for (index, (entry, directory, previous)) in prepared.iter().enumerate() {
+            if let Some(previous) = previous {
+                let original = self.root.join(previous.relative_dir());
+                if original.try_exists()? {
+                    moves.push((original, staging.path().join(format!("backup-{index}"))));
                 }
-                let destination = self.root.join(entry.relative_dir());
-                fs::create_dir_all(destination.parent().unwrap())?;
-                fs::rename(directory, &destination)?;
-                installed.push(destination);
-                next.games.retain(|game| game.id != entry.id);
-                next.games.push(entry.clone());
+                next.games.retain(|game| game.id != previous.id);
             }
-            if let Some(game) = &removed {
-                let original = self.root.join(game.relative_dir());
-                if original.exists() {
-                    let backup = staging.path().join("backup-removed");
-                    fs::rename(&original, &backup)?;
-                    backups.push((original, backup));
-                }
-                next.games.retain(|entry| entry.id != game.id);
-            }
-            next.games
-                .sort_by(|a, b| a.display_name.cmp(&b.display_name));
-            write_catalogue(self, &next)?;
-            Ok(())
-        })();
-        if let Err(error) = result {
-            let mut restored = true;
-            for directory in installed.iter().rev() {
-                restored &= fs::remove_dir_all(directory).is_ok();
-            }
-            for (original, backup) in backups.iter().rev() {
-                restored &= fs::rename(backup, original).is_ok();
-            }
-            if !restored {
-                return Err(LibraryError::ImportRecovery {
-                    path: staging.keep(),
-                    source: Box::new(error),
-                });
-            }
-            return Err(error);
+            let destination = self.root.join(entry.relative_dir());
+            fs::create_dir_all(destination.parent().unwrap())?;
+            moves.push((directory.clone(), destination));
+            next.games.retain(|game| game.id != entry.id);
+            next.games.push(entry.clone());
         }
+        if let Some(game) = &removed {
+            let original = self.root.join(game.relative_dir());
+            if original.try_exists()? {
+                moves.push((original, staging.path().join("backup-removed")));
+            }
+            next.games.retain(|entry| entry.id != game.id);
+        }
+        next.games
+            .sort_by(|a, b| a.display_name.cmp(&b.display_name));
+        let revision = serde_json::to_value(&next)?;
+        let undo = transaction::Undo::new(
+            &self.root,
+            Some(staging.path()),
+            &moves,
+            &[self.root.join("library.json")],
+        )?;
+        undo.begin(&self.root)?;
+        let _ = staging.keep();
+        let operation = (|| {
+            for (from, to) in &moves {
+                fs::rename(from, to)?;
+            }
+            write_catalogue(self, &next)
+        })();
+        undo.finish(&self.root, operation)?;
+        *self.saved_catalogue() = revision;
         self.library = next;
         Ok(prepared.into_iter().map(|(entry, _, _)| entry).collect())
     }
@@ -3841,22 +3845,17 @@ impl Library {
             return Err(LibraryError::InvalidName);
         }
         let _lock = self.lock_current_catalogue()?;
-        let original = self
-            .get(id)
-            .ok_or_else(|| LibraryError::NotFound(id.into()))?
-            .clone();
         let mut next = self.library.clone();
-        let game = next.games.iter_mut().find(|g| g.id == id).unwrap();
+        let game = next
+            .games
+            .iter_mut()
+            .find(|g| g.id == id)
+            .ok_or_else(|| LibraryError::NotFound(id.into()))?;
         game.display_name = name.into();
-        let renamed = game.clone();
         next.games
             .sort_by(|a, b| a.display_name.cmp(&b.display_name));
-        let manifest = self.root.join(original.relative_dir()).join("game.json");
-        write_json(&manifest, &renamed)?;
-        if let Err(error) = self.write_catalogue(&next) {
-            let _ = write_json(&manifest, &original);
-            return Err(error);
-        }
+        let renamed = next.games.iter().find(|game| game.id == id).unwrap();
+        self.publish_metadata(&next, &[renamed], None)?;
         self.library = next;
         Ok(())
     }
@@ -3892,12 +3891,7 @@ impl Library {
             settings.gtshell_identity = original.settings.gtshell_identity.clone();
         }
         next.games[index].settings = settings;
-        let manifest = self.root.join(original.relative_dir()).join("game.json");
-        write_json(&manifest, &next.games[index])?;
-        if let Err(error) = self.write_catalogue(&next) {
-            let _ = write_json(&manifest, original);
-            return Err(error);
-        }
+        self.publish_metadata(&next, &[&next.games[index]], None)?;
         self.library = next;
         Ok(())
     }
@@ -3978,12 +3972,7 @@ impl Library {
 
         let mut next = self.library.clone();
         *next.games.iter_mut().find(|entry| entry.id == id).unwrap() = game.clone();
-        let manifest = directory.join("game.json");
-        write_json(&manifest, &game)?;
-        if let Err(error) = self.write_catalogue(&next) {
-            let _ = write_json(&manifest, original);
-            return Err(error);
-        }
+        self.publish_metadata(&next, &[&game], None)?;
         self.library = next;
         Ok(())
     }

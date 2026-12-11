@@ -59,13 +59,19 @@ fn options() -> SimpleFileOptions {
         .unix_permissions(0o600)
 }
 
+fn internal_catalogue_file(name: &std::ffi::OsStr) -> bool {
+    [super::CATALOGUE_LOCK_FILE, super::transaction::JOURNAL]
+        .iter()
+        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+}
+
 fn pack<W: Write + std::io::Seek>(zip: &mut ZipWriter<W>, root: &Path, dir: &Path) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         let ty = entry.file_type()?;
         let relative = path.strip_prefix(root)?;
-        if relative == Path::new(super::CATALOGUE_LOCK_FILE) {
+        if relative.components().count() == 1 && internal_catalogue_file(relative.as_os_str()) {
             continue;
         }
         let name = relative
@@ -139,11 +145,11 @@ fn unpack(archive: &Path, target: &Path) -> Result<()> {
         let mut entry = zip.by_index(index)?;
         let name = entry.name()?;
         let relative = safe_path(&name)?;
-        if relative.components().next().is_some_and(|component| {
-            component
-                .as_os_str()
-                .eq_ignore_ascii_case(super::CATALOGUE_LOCK_FILE)
-        }) {
+        if relative
+            .components()
+            .next()
+            .is_some_and(|component| internal_catalogue_file(component.as_os_str()))
+        {
             continue;
         }
         let key = relative.to_string_lossy().to_lowercase();
@@ -289,7 +295,7 @@ fn copy_tree(source: &Path, target: &Path, overwrite: bool, root: bool) -> Resul
     fs::create_dir_all(target)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
-        if root && entry.file_name() == super::CATALOGUE_LOCK_FILE {
+        if root && internal_catalogue_file(&entry.file_name()) {
             continue;
         }
         let ty = entry.file_type()?;
@@ -406,7 +412,7 @@ fn entry_names(directory: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
     let mut names = fs::read_dir(directory)?
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect::<std::io::Result<Vec<_>>>()?;
-    names.retain(|name| name != super::CATALOGUE_LOCK_FILE);
+    names.retain(|name| !internal_catalogue_file(name));
     names.sort();
     // Publish the catalogue last; it describes all other committed entries.
     if let Some(index) = names.iter().position(|name| name == "library.json") {

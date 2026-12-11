@@ -37,9 +37,11 @@ class SettingsActivity : HostKeyActivity() {
     class GlobalPreferencesFragment : ScrollingTitlePreferenceFragment() {
         private lateinit var rootDir: String
         private var current: LauncherConfig = LauncherConfig.default()
+        private var original: LauncherConfig = current
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
             rootDir = LibraryPaths.root(requireContext())
             current = readConfig() ?: LauncherConfig.default()
+            original = current
             preferenceManager.preferenceDataStore = null
             setPreferencesFromResource(R.xml.preferences_global, null)
             val giz = androidx.preference.PreferenceScreen(requireContext(), null).apply {
@@ -379,7 +381,10 @@ class SettingsActivity : HostKeyActivity() {
         override fun onResume() {
             super.onResume()
             // Reload independently saved visual bindings before any later preference write.
-            current=readConfig() ?: current
+            readConfig()?.let {
+                current = it
+                original = it
+            }
         }
 
         override fun onPreferenceTreeClick(preference: Preference): Boolean {
@@ -402,7 +407,15 @@ class SettingsActivity : HostKeyActivity() {
         }
 
         private fun writeConfig() {
-            val result=runCatching { JSONObject(NativeBridge.writeConfig(rootDir,current.toJson().toString())) }.getOrNull()
+            val result = runCatching {
+                JSONObject(NativeBridge.writeConfigChanges(rootDir, original.toJson().toString(), current.toJson().toString()))
+            }.getOrNull()
+            if (result?.optBoolean("ok", false) != true) {
+                android.widget.Toast.makeText(context, result?.optString("error") ?: "Could not save settings", android.widget.Toast.LENGTH_LONG).show()
+                current = readConfig() ?: original
+                original = current
+                return
+            }
             val saved = runCatching { JSONObject(NativeBridge.readConfig(rootDir)) }.getOrNull()
             if (result?.optBoolean("ok", false) == true && saved?.optString("android_pocketpc_touch_layout", "") != current.pocketpcTouchLayout) {
                 android.widget.Toast.makeText(context, "Touch layout could not be saved. Please update PocketHLE-Reborn and try again.", android.widget.Toast.LENGTH_LONG).show()
@@ -425,7 +438,8 @@ class SettingsActivity : HostKeyActivity() {
                 android.widget.Toast.makeText(context, "Executable heap setting was not saved. Rebuild the native libraries and APK together.", android.widget.Toast.LENGTH_LONG).show()
             }
             if (!gpuSaved) android.widget.Toast.makeText(context, "GPU setting was not saved. Rebuild and install the updated native libraries and APK.", android.widget.Toast.LENGTH_LONG).show()
-            if(result?.optBoolean("ok",false)!=true) android.widget.Toast.makeText(context,result?.optString("error") ?: "Could not save settings",android.widget.Toast.LENGTH_LONG).show()
+            current = saved?.let { runCatching { LauncherConfig.fromJson(it) }.getOrNull() } ?: current
+            original = current
         }
     }
 }

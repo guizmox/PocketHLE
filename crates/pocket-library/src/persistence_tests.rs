@@ -339,3 +339,157 @@ fn reimport_retains_an_explicit_launch_choice_while_it_exists() {
     assert_eq!(updated.executable, Path::new("extracted/game.exe"));
     assert!(!updated.settings.import_executable_selected);
 }
+
+#[test]
+fn same_profile_merges_disjoint_changes_and_rejects_divergent_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Library::open(dir.path()).unwrap();
+    let mut second = first.clone();
+    first.config_mut().fullscreen = true;
+    first.config_mut().frame_rate_limit = FrameRateLimit::Fps30;
+    first.save_config().unwrap();
+    second.config_mut().gpu_renderer = false;
+    second.save_config().unwrap();
+
+    second.config_mut().frame_rate_limit = FrameRateLimit::Fps20;
+    second.config_mut().log_unimplemented_apis = true;
+    assert!(matches!(
+        second.save_config(),
+        Err(LibraryError::ConfigChanged(key)) if key == "frame_rate_limit"
+    ));
+
+    let saved = Library::open(dir.path()).unwrap();
+    assert!(saved.config().fullscreen);
+    assert!(!saved.config().gpu_renderer);
+    assert_eq!(saved.config().frame_rate_limit, FrameRateLimit::Fps30);
+    assert_eq!(
+        saved.config().log_unimplemented_apis,
+        LauncherConfig::default().log_unimplemented_apis
+    );
+}
+
+#[test]
+fn frontend_config_edits_use_the_original_view_even_across_handles() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Library::open(dir.path()).unwrap();
+    let original = serde_json::to_value(first.config()).unwrap();
+    let mut draft = first.config().clone();
+    draft.fullscreen = true;
+    first.config_mut().gpu_renderer = false;
+    first.save_config().unwrap();
+
+    let fresh = Library::open(dir.path()).unwrap();
+    fresh.save_config_changes(&original, &draft).unwrap();
+    let saved = Library::open(dir.path()).unwrap();
+    assert!(saved.config().fullscreen);
+    assert!(!saved.config().gpu_renderer);
+}
+
+#[test]
+fn public_mutation_updates_the_catalogue_and_game_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("game.exe");
+    arm_exe(&exe);
+    let root = dir.path().join("library");
+    let mut library = Library::open(&root).unwrap();
+    let entry = library.import_exe(exe).unwrap().clone();
+    let timestamp = write_user_state(&mut library, &entry);
+    let edited = library.get_mut(&entry.id).unwrap();
+    edited.settings.rotation = RotationPref::Cw90;
+    edited.display_name = "Temporary name".into();
+    library.save().unwrap();
+    let manifest = root.join(entry.relative_dir()).join("game.json");
+    let disk: GameEntry = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(disk.display_name, "Temporary name");
+    library.get_mut(&entry.id).unwrap().display_name = NAME.into();
+    library.save().unwrap();
+    assert_user_state(&root, &entry.id, timestamp);
+}
+
+#[test]
+fn interrupted_publication_restores_installation_and_metadata_on_open() {
+    const CHILD: &str = "POCKETHLE_TEST_INTERRUPTED_CATALOGUE";
+    if let Some(value) = std::env::var_os(CHILD) {
+        let root = PathBuf::from(value);
+        let source = root.parent().unwrap().join("game.exe");
+        let mut library = Library::open(&root).unwrap();
+        let pending = library.prepare_import(&source).unwrap();
+        let new = pending.entries()[0].clone();
+        let previous = library.get(&new.id).unwrap().clone();
+        let staged = pending.staging.path().join(new.relative_dir());
+        let _ = library.publish_staged_imports_with(
+            pending.staging,
+            vec![(new, staged, Some(previous))],
+            None,
+            |library, next| {
+                library.write_catalogue(next).unwrap();
+                // Simulate process termination after replacing the catalogue
+                // and before the commit marker is removed.
+                std::process::exit(83);
+            },
+        );
+        panic!("child did not reach the interruption point");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("game.exe");
+    let original = arm_exe(&exe);
+    let root = dir.path().join("library");
+    let mut library = Library::open(&root).unwrap();
+    let entry = library.import_exe(&exe).unwrap().clone();
+    let timestamp = write_user_state(&mut library, &entry);
+    let original_catalogue = fs::read(root.join("library.json")).unwrap();
+    let mut replacement = original.clone();
+    replacement.push(42);
+    fs::write(exe, &replacement).unwrap();
+
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "persistence_tests::interrupted_publication_restores_installation_and_metadata_on_open",
+        ])
+        .env(CHILD, &root)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(83));
+    assert_eq!(fs::read(entry.executable_path(&root)).unwrap(), replacement);
+    assert_user_state(&root, &entry.id, timestamp);
+    assert_eq!(fs::read(entry.executable_path(&root)).unwrap(), original);
+    assert_eq!(
+        fs::read(root.join("library.json")).unwrap(),
+        original_catalogue
+    );
+    assert_eq!(fs::read_dir(root.join("games")).unwrap().count(), 1);
+}
+
+#[test]
+fn recovery_after_only_the_backup_move_restores_a_removed_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("game.exe");
+    arm_exe(&exe);
+    let root = dir.path().join("library");
+    let mut library = Library::open(&root).unwrap();
+    let entry = library.import_exe(exe).unwrap().clone();
+    let timestamp = write_user_state(&mut library, &entry);
+
+    let staging = tempfile::Builder::new()
+        .prefix(".remove-game-")
+        .tempdir_in(root.join("games"))
+        .unwrap();
+    let original = root.join(entry.relative_dir());
+    let saved = staging.path().join("backup-removed");
+    let undo = transaction::Undo::new(
+        &root,
+        Some(staging.path()),
+        &[(original.clone(), saved.clone())],
+        &[root.join("library.json")],
+    )
+    .unwrap();
+    undo.begin(&root).unwrap();
+    let staging = staging.keep();
+    fs::rename(&original, &saved).unwrap();
+    assert!(!original.exists());
+    assert_user_state(&root, &entry.id, timestamp);
+    assert!(!staging.exists());
+    assert_user_state(&root, &entry.id, timestamp);
+}

@@ -1,3 +1,2 @@
-proof/hotfield-windows-mobile/final-105-frames/frame_000000.ppm
-proof/neotiles_final/frame_000000.ppm
-proof/neotiles_final/frame_000002.ppm
+docs/testing/SNAPSHOT-PHASE3-2026-11-18.md
+docs/testing/SNAPSHOT-PHASE4-2026-11-18.md

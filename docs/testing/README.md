@@ -9,7 +9,7 @@ Use the [documentation index](../README.md) for current owning guides.
 | --- | --- | --- |
 | PocketPC startup and GAPI input | [Startup](POCKETPC-STARTUP-2026-11-19.md), [GAPI](POCKETPC-GAPI-2026-11-19.md) | [Architecture](../AGENTS.md), [Graphics](../GPU.md) |
 | Snapshot checkpoints and compression | [Checkpoints](SNAPSHOT-CHECKPOINTS-2026-11-17.md), [Compression](SNAPSHOT-COMPRESSED-2026-11-19.md) | [Snapshots](../SNAPSHOTS.md) |
-| Snapshot implementation stages | [Phase 3](SNAPSHOT-PHASE3-2026-11-18.md), [Phase 4](SNAPSHOT-PHASE4-2026-11-18.md), [Phase 5](SNAPSHOT-PHASE5-2026-11-18.md), [Phase 6](SNAPSHOT-PHASE6-2026-11-19.md), [Phase 7](SNAPSHOT-PHASE7-2026-11-19.md) | [Snapshots](../SNAPSHOTS.md), [WinCE records](../SNAPSHOT-WINCE-FORMAT.md) |
+| Snapshot implementation stages | [Native Desktop restore and uniform relocation](SNAPSHOT-HOST-VALIDATION.md), [Phase 5](SNAPSHOT-PHASE5-2026-11-18.md), [Phase 6](SNAPSHOT-PHASE6-2026-11-19.md), [Phase 7](SNAPSHOT-PHASE7-2026-11-19.md) | [Snapshots](../SNAPSHOTS.md), [WinCE records](../SNAPSHOT-WINCE-FORMAT.md) |
 | Ultima paint/input and early MFC archive support | [Ultima](ULTIMA-2026-11-20.md) | [MFC](../MFC.md), [Graphics](../GPU.md) |
 | V-Rally restore and temporary archives | [V-Rally](VRALLY-2026-11-20.md) | [Snapshots](../SNAPSHOTS.md) |
 | Cargo dependency maintenance | [Audit triage](DEPENDENCY-MAINTENANCE-2026-12-11.md), [Codec, graphics and fonts](DEPENDENCY-COMPATIBILITY-2026-12-11.md) | [Build](../BUILD.md), [Snapshots](../SNAPSHOTS.md), [Vendored crates](../../vendor/README.md) |

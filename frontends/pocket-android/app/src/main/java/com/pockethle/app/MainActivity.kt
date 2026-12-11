@@ -1295,14 +1295,16 @@ class MainActivity : HostKeyActivity() {
                 lifecycleScope.launch {
                     try {
                         val saved = withContext(Dispatchers.IO) {
-                            val latest = JSONObject(NativeBridge.readConfig(rootDir))
+                            val original = NativeBridge.readConfig(rootDir)
+                            val latest = JSONObject(original)
+                            if (latest.has("ok") && !latest.optBoolean("ok")) return@withContext latest
                             latest.put("colors_language", selected)
                             latest.put("gps_fixed_enabled", fixedEnabled)
                             latest.put("gps_fixed_random", fixedRandom)
                             if (lat != null && lat.isFinite() && lat in -90.0..90.0) latest.put("gps_fixed_latitude", lat)
                             if (lon != null && lon.isFinite() && lon in -180.0..180.0) latest.put("gps_fixed_longitude", lon)
                             latest.put("colors_server_url", origin.trimEnd('/'))
-                            JSONObject(NativeBridge.writeConfig(rootDir, latest.toString()))
+                            JSONObject(NativeBridge.writeConfigChanges(rootDir, original, latest.toString()))
                         }
                         if (saved.optBoolean("ok")) { dialog.dismiss(); startGame(entry) }
                         else {

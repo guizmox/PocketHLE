@@ -47,6 +47,20 @@ settings and snapshot file. Restoring that snapshot still requires a compatible
 executable. Launcher-wide preferences are saved to the active profile's config
 file independently of the shared game catalogue.
 
+PocketHLE recovers an interrupted import, removal or catalogue edit when the
+library is next opened. It rolls back to the last completed state, including
+the original installation and its saves and snapshot slot. If a recovery file
+cannot be read or an installation directory cannot be restored, keep the files
+at the path reported in the error. Restore or repair that library before
+retrying the original operation.
+
+Edits from two settings screens to different preferences in the same profile
+are kept together. If both screens change the same preference to different
+values, the later save reports a conflict. Reload settings from the library
+and retry the intended change. A structured preference such as the binding map
+is treated as one preference. Standard and Steam Deck profiles have independent
+settings files.
+
 ## First-import setup
 
 The first Gizmondo import offers global defaults. Android also previews

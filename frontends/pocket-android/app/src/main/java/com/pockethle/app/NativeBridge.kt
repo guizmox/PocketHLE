@@ -104,7 +104,7 @@ object NativeBridge {
     @JvmStatic external fun cleanupCabInstallFiles(libraryRoot: String): String
 
     /** Persists the launcher config from a JSON blob. */
-    @JvmStatic external fun writeConfig(libraryRoot: String, configJson: String): String
+    @JvmStatic external fun writeConfigChanges(libraryRoot: String, originalJson: String, configJson: String): String
 
     /** Merge first-import choices without replacing unrelated settings or game data. */
     @JvmStatic external fun finishImportSetup(libraryRoot: String, choicesJson: String): String

@@ -3528,12 +3528,13 @@ impl PocketLauncher {
         }
         if save_clicked {
             self.release_all_keys();
-            self.runner
-                .set_missing_api_logging(draft.log_unimplemented_apis);
-            *self.library.config_mut() = draft;
+            let previous = std::mem::replace(self.library.config_mut(), draft);
             if let Err(e) = self.library.save_config() {
+                *self.library.config_mut() = previous;
                 self.status = format!("Could not save settings: {e}");
             } else {
+                self.runner
+                    .set_missing_api_logging(self.library.config().log_unimplemented_apis);
                 self.status = "Settings saved.".to_string();
             }
             self.screen = if self.running_game.is_some() {
@@ -7271,6 +7272,7 @@ impl PocketLauncher {
                 ));
                 return;
             }
+            let previous = self.library.config().clone();
             let config = self.library.config_mut();
             config.colors_language = draft.colors_language;
             config.gps_fixed_enabled = draft.gps_fixed_enabled;
@@ -7283,7 +7285,10 @@ impl PocketLauncher {
                     self.colors_startup_prompt = None;
                     self.spawn_run_selected(&game);
                 }
-                Err(error) => self.status = format!("Could not save startup options: {error}"),
+                Err(error) => {
+                    *self.library.config_mut() = previous;
+                    self.status = format!("Could not save startup options: {error}");
+                }
             }
         } else if cancelled {
             self.colors_startup_prompt = None;

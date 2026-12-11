@@ -10,7 +10,7 @@
 //! * `prepareImport` / cabinet-platform choice / `commitPreparedImport` — transactional import.
 //! * `removeGame(libraryRoot, id)` — `"ok"` or `"err: ..."`.
 //! * `readConfig(libraryRoot)` — JSON of [`pocket_library::LauncherConfig`].
-//! * `writeConfig(libraryRoot, json)` — overwrite config with a JSON blob.
+//! * `writeConfigChanges(libraryRoot, originalJson, json)` — merge edited preferences.
 //! * `readGameSettings(libraryRoot, id)` — JSON of per-game settings.
 //! * `writeGameSettings(libraryRoot, id, json)` — persist per-game settings.
 //! * `nativeStartGameWithDiagnostic` / `nativePollFrame` / `nativeSendInput` /
@@ -714,10 +714,11 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_finishImportSetup<'lo
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_pockethle_app_NativeBridge_writeConfig<'local>(
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_writeConfigChanges<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     library_root: JString<'local>,
+    original_json: JString<'local>,
     config_json: JString<'local>,
 ) -> jstring {
     init_logger();
@@ -725,12 +726,16 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_writeConfig<'local>(
         Some(p) => p,
         None => return new_jstring(&env, error_json("missing library root")),
     };
+    let original = match jstring_to_string(&mut env, original_json) {
+        Some(s) => s,
+        None => return new_jstring(&env, error_json("missing original config json")),
+    };
     let body = match jstring_to_string(&mut env, config_json) {
         Some(s) => s,
         None => return new_jstring(&env, error_json("missing config json")),
     };
     let result = (|| -> anyhow::Result<()> {
-        let mut lib = Library::open(&root)?;
+        let lib = Library::open(&root)?;
         let cfg: pocket_library::LauncherConfig = serde_json::from_str(&body)?;
         for (preset, platform) in [
             (&cfg.device_preset_id, &cfg.device_platform_id),
@@ -742,13 +747,12 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_writeConfig<'local>(
             )
             .map_err(anyhow::Error::msg)?;
         }
-        *lib.config_mut() = cfg;
-        lib.save_config()?;
+        lib.save_config_changes(&serde_json::from_str(&original)?, &cfg)?;
         Ok(())
     })();
     match result {
         Ok(()) => new_jstring(&env, "{\"ok\":true}"),
-        Err(e) => new_jstring(&env, error_json(&format!("writeConfig: {e:#}"))),
+        Err(e) => new_jstring(&env, error_json(&format!("writeConfigChanges: {e:#}"))),
     }
 }
 

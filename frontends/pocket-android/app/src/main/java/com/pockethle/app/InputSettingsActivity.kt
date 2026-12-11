@@ -346,11 +346,14 @@ class InputSettingsActivity : HostKeyActivity() {
         super.onStop()
     }
 
+    private lateinit var originalConfig: String
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         rootDir = LibraryPaths.root(this)
         try {
-            val raw = savedInstanceState?.getString("draft") ?: NativeBridge.readConfig(rootDir)
+            originalConfig = savedInstanceState?.getString("originalConfig") ?: NativeBridge.readConfig(rootDir)
+            val raw = savedInstanceState?.getString("draft") ?: originalConfig
             val json = JSONObject(raw)
             if (json.has("ok") && !json.optBoolean("ok")) error(json.optString("error"))
             state = InputEditorState(raw)
@@ -368,7 +371,10 @@ class InputSettingsActivity : HostKeyActivity() {
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
-        if (::state.isInitialized) out.putString("draft", state.json.toString())
+        if (::state.isInitialized) {
+            out.putString("originalConfig", originalConfig)
+            out.putString("draft", state.json.toString())
+        }
         out.putBoolean("gizmondo", gizmondo)
         out.putBoolean("zoom", zoomKeyboard)
         out.putString("key", selected[false])
@@ -918,7 +924,7 @@ class InputSettingsActivity : HostKeyActivity() {
 
     private fun save() {
         val result =
-            runCatching { JSONObject(NativeBridge.writeConfig(rootDir, state.json.toString())) }
+            runCatching { JSONObject(NativeBridge.writeConfigChanges(rootDir, originalConfig, state.json.toString())) }
                 .getOrNull()
         if (result?.optBoolean("ok", false) == true) finish()
         else
