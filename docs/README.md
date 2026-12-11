@@ -31,6 +31,7 @@ retain their spelling.
 | Windows CE 3 ARM MFC object ABI and ownership | [MFC bridge](MFC.md) |
 | Snapshot capture, restore pipeline and supported resources | [Snapshot internals](SNAPSHOTS.md) |
 | WinCE record IDs, ownership and format evolution | [WinCE snapshot records](SNAPSHOT-WINCE-FORMAT.md) |
+| Sources, local patches and upgrade checks for vendored Rust crates | [Vendored crates](../vendor/README.md) |
 
 The root [README](../README.md) is the project overview. Contributor entry points
 remain [AGENTS.md](../AGENTS.md) and [CLAUDE.md](../CLAUDE.md); neither is another
