@@ -30,8 +30,9 @@ The fix preserves `MK_LBUTTON` in `wParam` for `WM_LBUTTONUP`. Windows Mobile ga
 
 The capture produced 60 PPM files. [The manifest](final-105-frames/manifest.tsv) records
 all 60 names in capture order, the retained file for each frame, and the SHA-256
-of the original bytes. The four distinct PPMs are in
-[`final-105-frames/`](final-105-frames/).
+of the original bytes. Three PPMs are retained in
+[`final-105-frames/`](final-105-frames/), and the sequence shares its first
+frame with the [NeoTiles capture](../neotiles/frame_000000.ppm).
 
 To recreate the full sequence in a new directory, run this from the repository
 root with Python 3:

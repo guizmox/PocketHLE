@@ -22,6 +22,9 @@ python proof/restore-capture-series.py --aliases proof/capture-aliases.tsv resto
 ```
 
 Individual reports describe restoration for their numbered capture manifests.
+In a numbered manifest, a bare name in the `canonical` column is relative to
+the manifest directory. A path containing `/` identifies a retained file
+relative to `proof/`, allowing sequences to share byte-identical frames.
 Run `python proof/restore-capture-series.py --verify-all` to check all retained
 sources and hashes without creating copies.
 

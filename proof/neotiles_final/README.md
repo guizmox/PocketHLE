@@ -10,3 +10,5 @@ the repository root to verify the retained files and recreate the sequence.
   `python proof/restore-capture-series.py proof/neotiles_final/png-frames.tsv neotiles_final-png-restored`
 
 [Original files at the audited revision](https://github.com/guizmox/PocketHLE/tree/5f2d276adc6102bb981f067d0919e54a37184f38/proof/neotiles_final).
+
+The PPM sequence shares its two retained frames with the [NeoTiles capture](../neotiles/).

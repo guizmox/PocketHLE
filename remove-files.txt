@@ -1,5 +1,3 @@
-frontends/pocket-android/app/src/main/res/mipmap-mdpi/ic_launcher.png
-frontends/pocket-android/app/src/main/res/mipmap-hdpi/ic_launcher.png
-frontends/pocket-android/app/src/main/res/mipmap-xhdpi/ic_launcher.png
-frontends/pocket-android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png
-frontends/pocket-android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+proof/hotfield-windows-mobile/final-105-frames/frame_000000.ppm
+proof/neotiles_final/frame_000000.ppm
+proof/neotiles_final/frame_000002.ppm

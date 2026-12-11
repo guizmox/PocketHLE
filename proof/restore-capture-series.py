@@ -7,8 +7,12 @@ from pathlib import Path, PurePosixPath
 from shutil import copyfile
 
 
-def read_sequence(manifest):
+PROOF_ROOT = Path(__file__).resolve().parent
+
+
+def read_sequence(manifest, proof_root=PROOF_ROOT):
     archive = manifest.parent.resolve()
+    proof_root = proof_root.resolve()
     with manifest.open(encoding="utf-8", newline="") as stream:
         entries = list(csv.DictReader(stream, delimiter="\t"))
     if not entries:
@@ -23,10 +27,18 @@ def read_sequence(manifest):
     hashes = {}
     files = {}
     for entry in entries:
-        name = entry["canonical"]
-        if name not in names:
-            raise ValueError(f"invalid retained frame name: {name}")
-        files[Path(entry["frame"])] = checked_source(archive, name, entry["sha256"], hashes)
+        canonical = proof_path(entry["canonical"])
+        if len(canonical.parts) == 1:
+            if canonical.name not in names:
+                raise ValueError(f"invalid retained frame name: {canonical}")
+            source_root = archive
+        else:
+            if canonical.suffix != suffix:
+                raise ValueError(f"invalid retained frame extension: {canonical}")
+            source_root = proof_root
+        files[Path(entry["frame"])] = checked_source(
+            source_root, canonical, entry["sha256"], hashes
+        )
     return files
 
 
@@ -88,8 +100,12 @@ def verify_all(root):
     total = 0
     for manifest in manifests:
         try:
-            read_manifest = read_aliases if manifest == alias_manifest else read_sequence
-            total += len(read_manifest(manifest))
+            entries = (
+                read_aliases(manifest)
+                if manifest == alias_manifest
+                else read_sequence(manifest, proof_root=root)
+            )
+            total += len(entries)
         except (OSError, ValueError, KeyError) as error:
             raise ValueError(f"{manifest}: {error}") from error
     print(f"Verified {len(manifests)} manifests covering {total} files")
@@ -111,7 +127,7 @@ def main():
 
     try:
         if args.verify_all:
-            verify_all(Path(__file__).resolve().parent)
+            verify_all(PROOF_ROOT)
         else:
             read_manifest = read_aliases if args.aliases else read_sequence
             restore(read_manifest(args.manifest), args.output)
