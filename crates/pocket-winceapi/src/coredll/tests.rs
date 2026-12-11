@@ -8,6 +8,12 @@ use super::file_find::{
     FIND_DATA_NAME_OFF,
 };
 use super::time_api::{query_performance_counter, query_performance_frequency};
+use super::wave_out::{
+    deliver_wave_event_completions, retire_wave_buffer, wave_out_break_loop, wave_out_close,
+    wave_out_get_id, wave_out_get_position, wave_out_notify, wave_out_reset,
+    wave_out_unprepare_header, wave_out_write, FAKE_HWAVEOUT, MM_WOM_CLOSE, MM_WOM_OPEN,
+    WAVERR_STILLPLAYING, WAVE_PROC_STACK_BYTES, WHDR_DONE, WHDR_INQUEUE,
+};
 use super::*;
 
 // These suites share the same test module and fixtures so existing test
