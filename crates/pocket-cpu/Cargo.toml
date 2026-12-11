@@ -17,7 +17,6 @@ default = []
 unicorn = ["dep:unicorn-engine", "dep:serde", "dep:serde_bytes"]
 
 [dependencies]
-anyhow.workspace = true
 thiserror.workspace = true
 log.workspace = true
 serde = { workspace = true, optional = true }

@@ -3007,7 +3007,6 @@ dependencies = [
 name = "pocket-cab"
 version = "0.7.0"
 dependencies = [
- "anyhow",
  "cab",
  "flate2",
  "log",
@@ -3052,14 +3051,12 @@ dependencies = [
  "serde_bytes",
  "sha2",
  "tempfile",
- "thiserror 1.0.69",
 ]
 
 [[package]]
 name = "pocket-cpu"
 version = "0.7.0"
 dependencies = [
- "anyhow",
  "bitflags 2.11.1",
  "log",
  "memmap2",
@@ -3087,7 +3084,6 @@ dependencies = [
  "pocket-gles",
  "pocket-library",
  "pocket-netcf",
- "pocket-pe",
  "pocket-session",
  "rfd",
  "sdl3",
@@ -3196,7 +3192,6 @@ dependencies = [
 name = "pocket-pe"
 version = "0.7.0"
 dependencies = [
- "anyhow",
  "byteorder",
  "goblin",
  "indexmap",
@@ -3235,14 +3230,12 @@ dependencies = [
 name = "pocket-winceapi"
 version = "0.7.0"
 dependencies = [
- "anyhow",
  "cc",
  "cpal",
  "crc32fast",
  "des",
  "getrandom 0.3.4",
  "image 0.24.9",
- "indexmap",
  "log",
  "num-bigint-dig",
  "num-traits",
@@ -3257,7 +3250,6 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
  "unicode-general-category",
  "unicode-normalization",
 ]
