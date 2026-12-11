@@ -15,6 +15,10 @@ import org.json.JSONObject
 
 /** Keeps prepared data and the pending confirmation across Activity recreation. */
 class AddDataModel(application: Application) : AndroidViewModel(application) {
+    private enum class WriteMode(val nativeId: Int) {
+        NO_OVERWRITE(0), MERGE(1), REPLACE_FOLDER(2)
+    }
+
     enum class Destination(val nativeId: Int, val label: String) {
         APPLICATION_FOLDER(0, "Application Folder"),
         MY_DOCUMENTS(1, "My Documents"),
@@ -158,21 +162,25 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun confirmData() {
-        if (conflicts.isEmpty()) commit(false)
+        if (conflicts.isEmpty()) commit(WriteMode.NO_OVERWRITE)
         else step.value = Step.Overwrite(conflicts)
     }
 
     fun confirmOverwrite() {
-        if (step.value is Step.Overwrite) commit(true)
+        if (step.value is Step.Overwrite) commit(WriteMode.MERGE)
     }
 
-    private fun commit(overwrite: Boolean) {
+    fun confirmReplaceFolder() {
+        if (step.value is Step.Overwrite) commit(WriteMode.REPLACE_FOLDER)
+    }
+
+    private fun commit(mode: WriteMode) {
         val prepared = token ?: return
         token = null
         step.value = Step.Busy
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO + NonCancellable) {
-                runCatching { checked(NativeBridge.commitGameData(root, prepared, overwrite, executable)) }
+                runCatching { checked(NativeBridge.commitGameData(root, prepared, mode.nativeId, executable)) }
             }
             result.fold(onSuccess = { data ->
                 val destination = data.getString("destination")

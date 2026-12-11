@@ -132,8 +132,9 @@ class MainActivity : HostKeyActivity() {
             }
             is AddDataModel.Step.Overwrite -> {
                 dialog.setTitle("Replace existing data?")
-                dialog.setMessage("Existing files or folders will be replaced. No files have been copied into the selected folder yet.\n\n" + step.paths.joinToString("\n"))
-                dialog.setButton(android.content.DialogInterface.BUTTON_POSITIVE, "Yes") { _, _ -> addDataModel.confirmOverwrite() }
+                dialog.setMessage("Merge replaces the conflicts below. Clearing the folder removes all its writable files and subfolders before import. Read-only files remain available.\n\n" + step.paths.joinToString("\n"))
+                dialog.setButton(android.content.DialogInterface.BUTTON_POSITIVE, "Merge") { _, _ -> addDataModel.confirmOverwrite() }
+                dialog.setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "Clear folder and import") { _, _ -> addDataModel.confirmReplaceFolder() }
                 dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel") { _, _ -> addDataModel.cancel() }
             }
             is AddDataModel.Step.Notice -> {

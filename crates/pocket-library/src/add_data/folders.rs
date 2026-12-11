@@ -156,10 +156,15 @@ fn layers(library: &Library, id: &str, destination: Destination) -> Result<Vec<L
         } else {
             child(&game.extracted_dir(library.root()), volume.archive.as_ref())?
         };
+        let lower = if lower == upper {
+            None
+        } else {
+            read_only_directory(lower)?
+        };
         return Ok(vec![Layer {
             prefix: Vec::new(),
             upper,
-            lower: read_only_directory(lower)?,
+            lower,
         }]);
     }
     if destination == Destination::SdCard {

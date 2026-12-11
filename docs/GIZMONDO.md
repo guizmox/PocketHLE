@@ -200,6 +200,11 @@ are the read-only base under `extracted/`. Changes to the emulated filesystem
 go into the profile's persistent `saves/` directory. Use **Add/Replace Data**
 and select a volume to copy files into the same writable area.
 
+When files conflict, **Merge** overwrites the listed conflicts and retains
+unrelated files. **Clear folder and import** first removes the contents of
+the selected writable folder. Files in the read-only profile image remain
+available. **Cancel** discards the staged import.
+
 | Guest volume | Writable area relative to the profile |
 | --- | --- |
 | `\Flash Disk\` | `saves/flash/` |
@@ -218,6 +223,13 @@ the library directory contains `pockethle-gui.log`.
 For cards with an `autorun.exe` launcher, keep it at the root of the
 **SD Card** volume alongside the card's original folders and configuration.
 GTShell's **Games** entry opens that launcher.
+
+On Desktop and Android, select **Import SD Card…** in the GTShell launch
+dialog to install a ZIP or a fixed FAT VHD. After confirmation, PocketHLE
+extracts the card into `saves/cards/sd-card/` and uses that directory as
+the entire card for this profile. A ZIP can wrap an `autorun.exe` or
+`application.exe` in a single folder. Importing another card replaces the
+contents of that directory, including saves made on the previous card.
 
 **Applications → Run Application** opens `application.exe` from the root of
 the **SD Card** volume. GTShell disables this command when that file is absent.
@@ -410,6 +422,7 @@ button to go back.
 | **Enable SmartAdds** | On by default. Launch once to choose a language if the profile is new. SmartAdds uses **GPRS/data** and the configured server’s catalogue. |
 | **Import contacts** | On Android, use **Import contacts from this device** and allow Contacts access when prompted. On Android and desktop you can also select a UTF-8 vCard with names and phone numbers. |
 | **Import up to 100 SMS** | Select an SMS Backup & Restore XML export on Android or desktop. The import selects the 100 newest received and sent SMS and adds them to GTShell's Inbox and Sent folders. The Messaging counter shows unread SMS. Reimport the same XML to repair the read status of messages written by an older PocketHLE build. |
+| **Import SD Card…** | Select a ZIP or fixed FAT VHD to replace the SD card for this profile. |
 
 With **SIM Emulation** enabled, you can edit the IMSI and SIM number in
 the launch dialog. Enter 5 to 15 digits for the IMSI and up to 14 characters

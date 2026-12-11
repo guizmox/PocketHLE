@@ -3,6 +3,7 @@ package com.pockethle.app
 import android.content.DialogInterface
 import android.net.Uri
 import android.provider.BaseColumns
+import android.provider.OpenableColumns
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.text.InputFilter
 import android.text.InputType
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -101,6 +103,7 @@ internal class GtshellOptions(
         val deviceContacts = action("Import contacts from this device")
         val contacts = action("Import contacts from vCard…")
         val sms = action("Import up to 100 SMS from XML…")
+        val card = action("Import SD Card…")
         val status = label("")
         val scroll = ScrollView(activity).apply { addView(content) }
         val dialog = ControllerDialog(activity, hostKey).apply {
@@ -115,7 +118,7 @@ internal class GtshellOptions(
         }
         val launch = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
         fun busy(value: Boolean) {
-            listOf(deviceContacts, contacts, sms, launch, dialog.getButton(AlertDialog.BUTTON_NEGATIVE))
+            listOf(deviceContacts, contacts, sms, card, launch, dialog.getButton(AlertDialog.BUTTON_NEGATIVE))
                 .forEach { it.isEnabled = !value }
             dialog.setCancelable(!value)
             dialog.setCanceledOnTouchOutside(!value)
@@ -169,6 +172,41 @@ internal class GtshellOptions(
         }
         contacts.setOnClickListener { importFile("contacts") }
         sms.setOnClickListener { importFile("sms") }
+        card.setOnClickListener {
+            busy(true)
+            try {
+                pickDocument { uri ->
+                    if (uri == null) {
+                        busy(false)
+                    } else {
+                        val confirmation = ControllerDialog(activity, hostKey).apply {
+                            setTitle("Replace GTShell SD card?")
+                            setMessage("The selected ZIP or VHD will replace the contents of saves/cards/sd-card for this profile.")
+                            setButton(AlertDialog.BUTTON_NEGATIVE, "Cancel") { _, _ -> busy(false) }
+                            setOnCancelListener { busy(false) }
+                            setButton(AlertDialog.BUTTON_POSITIVE, "Replace SD Card") { _, _ ->
+                                activity.lifecycleScope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) { importCard(uri) }
+                                        status.text = "SD card imported."
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (error: Exception) {
+                                        status.text = error.message ?: "SD card import failed."
+                                    } finally {
+                                        busy(false)
+                                    }
+                                }
+                            }
+                        }
+                        confirmation.show()
+                    }
+                }
+            } catch (error: RuntimeException) {
+                status.text = error.message ?: "Could not open the file picker."
+                busy(false)
+            }
+        }
         launch.setOnClickListener {
             busy(true)
             activity.lifecycleScope.launch {
@@ -199,6 +237,25 @@ internal class GtshellOptions(
 
     private fun checked(raw: String): JSONObject = JSONObject(raw).apply {
         if (has("error")) error(getString("error"))
+    }
+
+    private fun importCard(uri: Uri) {
+        val resolver = activity.contentResolver
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        } ?: error("Could not read the SD card filename.")
+        check(name.endsWith(".zip", ignoreCase = true) || name.endsWith(".vhd", ignoreCase = true)) {
+            "Select an SD card ZIP or a fixed FAT VHD."
+        }
+        val cache = File.createTempFile("gtshell-card-", ".tmp", activity.cacheDir)
+        try {
+            resolver.openInputStream(uri)?.use { input ->
+                cache.outputStream().use { output -> input.copyTo(output) }
+            } ?: error("Could not open the selected SD card.")
+            checked(NativeBridge.importGtshellCard(root, entry.id, cache.absolutePath, name))
+        } finally {
+            cache.delete()
+        }
     }
 
     private fun readContacts(maxContacts: Int, byteLimit: Int): ByteArray {

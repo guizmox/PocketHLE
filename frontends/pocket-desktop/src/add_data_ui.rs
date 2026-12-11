@@ -1,7 +1,7 @@
 //! Shared data workflow, using the launcher file picker and controller widgets.
 use super::add_data_prompt::DataChoice;
 use super::*;
-use pocket_library::add_data::{self, PreparedData};
+use pocket_library::add_data::{self, PreparedData, WriteMode};
 
 impl PocketLauncher {
     fn browse_data_folders(&mut self, request: FolderRequest) {
@@ -55,7 +55,7 @@ impl PocketLauncher {
         });
     }
 
-    pub(super) fn apply_data(&mut self, pending: PreparedData, overwrite: bool) {
+    pub(super) fn apply_data(&mut self, pending: PreparedData, mode: WriteMode) {
         if self.running_game.is_some() || self.pending_run.is_some() {
             self.add_data = Some(DataPrompt::Notice {
                 title: "Add/Replace Data failed",
@@ -72,7 +72,7 @@ impl PocketLauncher {
             let result = (|| -> anyhow::Result<(String, Option<String>)> {
                 let destination = pending.destination().display().to_string();
                 let selected_game = pending.selected_game_id().map(str::to_owned);
-                pending.apply(&mut Library::open_with_profile(root, profile)?, overwrite)?;
+                pending.apply_with_mode(&mut Library::open_with_profile(root, profile)?, mode)?;
                 Ok((
                     format!("Data added successfully.\n\nFiles were placed in:\n{destination}"),
                     selected_game,
@@ -85,7 +85,7 @@ impl PocketLauncher {
 
     pub(super) fn confirm_data(&mut self, pending: PreparedData) {
         if pending.conflicts().is_empty() {
-            self.apply_data(pending, false);
+            self.apply_data(pending, WriteMode::NoOverwrite);
         } else {
             self.add_data = Some(DataPrompt::Overwrite(pending));
         }
@@ -138,7 +138,10 @@ impl PocketLauncher {
                 }
             }
             (DataPrompt::Overwrite(pending), DataChoice::Overwrite) => {
-                self.apply_data(pending, true)
+                self.apply_data(pending, WriteMode::Merge)
+            }
+            (DataPrompt::Overwrite(pending), DataChoice::ReplaceFolder) => {
+                self.apply_data(pending, WriteMode::ReplaceFolder)
             }
             (prompt, _) => self.add_data = Some(prompt),
         }

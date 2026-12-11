@@ -14,6 +14,13 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 pub(crate) const MAX_ENTRIES: usize = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteMode {
+    NoOverwrite,
+    Merge,
+    ReplaceFolder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Destination {
     ApplicationFolder,
     MyDocuments,
@@ -94,6 +101,17 @@ impl PreparedData {
     /// No game writes occur until this explicit commit. A changed conflict set
     /// invalidates consent rather than silently overwriting additional files.
     pub fn apply(self, library: &mut Library, overwrite: bool) -> Result<()> {
+        self.apply_with_mode(
+            library,
+            if overwrite {
+                WriteMode::Merge
+            } else {
+                WriteMode::NoOverwrite
+            },
+        )
+    }
+
+    pub fn apply_with_mode(self, library: &mut Library, mode: WriteMode) -> Result<()> {
         let location = folders::resolve(library, &self.game_id, self.destination, &self.folder)?;
         ensure!(
             location.target == self.target,
@@ -106,15 +124,36 @@ impl PreparedData {
             "Game files changed; select the data again"
         );
         ensure!(
-            overwrite || conflicts.is_empty(),
+            mode != WriteMode::NoOverwrite || conflicts.is_empty(),
             "Existing files require overwrite confirmation"
         );
-        let backup = self.staging.path().join("backup");
-        fs::create_dir(&backup)?;
-        let mut journal = Vec::new();
-        let result = (|| -> Result<Option<crate::LibraryFile>> {
-            create_target(&self.target, &mut journal)?;
-            publish(&content, &self.target, &backup, &mut journal)?;
+        ensure!(
+            mode != WriteMode::ReplaceFolder || !conflicts.is_empty(),
+            "Replacing the folder requires a confirmed conflict"
+        );
+        let result = transaction(self.staging, |staging, backup, journal| {
+            create_target(&self.target, journal)?;
+            if mode == WriteMode::ReplaceFolder {
+                let game = library.get(&self.game_id).context("Game not found")?;
+                if self.executable.is_none() {
+                    if let Ok(executable) = game.launch_path(library.root()).canonicalize() {
+                        if let Ok(relative) = executable.strip_prefix(self.target.canonicalize()?) {
+                            ensure!(
+                                content.join(relative).is_file(),
+                                "Choose an imported executable or merge to keep the current one"
+                            );
+                        }
+                    }
+                }
+                for entry in sorted_entries(&self.target)? {
+                    if !pocket_kernel::vfs::Vfs::is_overlay_storage_component(
+                        &entry.file_name().to_string_lossy(),
+                    ) {
+                        displace(&entry.path(), backup, journal)?;
+                    }
+                }
+            }
+            publish(&content, &self.target, backup, journal)?;
             let Some(selected) = &self.executable else {
                 return Ok(None);
             };
@@ -142,37 +181,150 @@ impl PreparedData {
             game.executable = relative;
             game.settings.import_executable_selected = true;
             crate::apply_import_gpu_default(game, game_directory);
-            let game_json = self.staging.path().join("game.json");
-            fs::write(&game_json, serde_json::to_vec_pretty(&game)?)?;
-            let library_json = self.staging.path().join("library.json");
-            fs::write(&library_json, serde_json::to_vec_pretty(&catalogue)?)?;
-            let game_destination = child(game_directory, std::ffi::OsStr::new("game.json"))?;
-            ensure!(
-                !game_destination.exists() || game_destination.is_file(),
-                "Invalid game manifest"
-            );
-            replace(&game_json, &game_destination, &backup, &mut journal)?;
-            let library_destination = child(library.root(), std::ffi::OsStr::new("library.json"))?;
-            ensure!(library_destination.is_file(), "Invalid library catalogue");
-            replace(&library_json, &library_destination, &backup, &mut journal)?;
+            stage_catalogue(library, &catalogue, &self.game_id, staging, backup, journal)?;
             Ok(Some(catalogue))
-        })();
-        match result {
-            Ok(Some(catalogue)) => library.library = catalogue,
-            Ok(None) => {}
-            Err(error) => {
-                if let Err(rollback) = rollback(&mut journal) {
-                    let recovery = self.staging.keep();
-                    bail!(
-                        "{error:#}; rollback failed: {rollback:#}. Recovery files retained at {}",
-                        recovery.display()
-                    );
-                }
-                return Err(error);
-            }
+        })?;
+        if let Some(catalogue) = result {
+            library.library = catalogue;
         }
         Ok(())
     }
+}
+
+fn transaction<T>(
+    staging: tempfile::TempDir,
+    operation: impl FnOnce(&Path, &Path, &mut Vec<Change>) -> Result<T>,
+) -> Result<T> {
+    let backup = staging.path().join("backup");
+    fs::create_dir(&backup)?;
+    let mut journal = Vec::new();
+    let result = operation(staging.path(), &backup, &mut journal);
+    if let Err(error) = &result {
+        if let Err(rollback) = rollback(&mut journal) {
+            let recovery = staging.keep();
+            bail!(
+                "{error:#}; rollback failed: {rollback:#}. Recovery files retained at {}",
+                recovery.display()
+            );
+        }
+    }
+    result
+}
+
+fn stage_catalogue(
+    library: &Library,
+    catalogue: &crate::LibraryFile,
+    id: &str,
+    staging: &Path,
+    backup: &Path,
+    journal: &mut Vec<Change>,
+) -> Result<()> {
+    let game = catalogue
+        .games
+        .iter()
+        .find(|entry| entry.id == id)
+        .context("Game not found")?;
+    let game_json = staging.join("game.json");
+    fs::write(&game_json, serde_json::to_vec_pretty(game)?)?;
+    let library_json = staging.join("library.json");
+    fs::write(&library_json, serde_json::to_vec_pretty(catalogue)?)?;
+    let game_destination = child(
+        &library.root().join(game.relative_dir()),
+        "game.json".as_ref(),
+    )?;
+    ensure!(
+        !game_destination.exists() || game_destination.is_file(),
+        "Invalid game manifest"
+    );
+    replace(&game_json, &game_destination, backup, journal)?;
+    let library_destination = child(library.root(), "library.json".as_ref())?;
+    ensure!(library_destination.is_file(), "Invalid library catalogue");
+    replace(&library_json, &library_destination, backup, journal)
+}
+
+/// Import a removable card into a profile's writable SD Card directory.
+/// The caller confirms replacing any existing card before starting the import.
+pub fn import_gtshell_card(
+    library: &mut Library,
+    id: &str,
+    source: &Path,
+    name: &str,
+) -> Result<PathBuf> {
+    let game = library
+        .get(id)
+        .filter(|game| game.is_gizmondo_shell())
+        .context("Unknown GTShell profile")?;
+    let directory = library.root().join(game.relative_dir());
+    let destination = target(library, id, Destination::SdCard)?;
+    ensure!(
+        !destination.exists() || destination.is_dir(),
+        "Invalid SD Card directory"
+    );
+    let staging = tempfile::Builder::new()
+        .prefix(".add-data-")
+        .tempdir_in(directory)?;
+    let mut content = staging.path().join("content");
+    fs::create_dir(&content)?;
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("");
+    if extension.eq_ignore_ascii_case("zip") {
+        unpack(source, &content)?;
+        // A launcher pack may wrap its card in a single named folder.
+        if let [entry] = sorted_entries(&content)?.as_slice() {
+            let directory = entry.path();
+            if entry.file_type()?.is_dir()
+                && (entry.file_name().eq_ignore_ascii_case("SD Card")
+                    || child(&directory, "autorun.exe".as_ref())?.is_file()
+                    || child(&directory, "application.exe".as_ref())?.is_file())
+            {
+                content = directory;
+            }
+        }
+    } else if extension.eq_ignore_ascii_case("vhd") {
+        let files = crate::vhd::extract(source, &content)?;
+        ensure!(
+            files.iter().all(
+                |path| path
+                    .strip_prefix(&content)
+                    .is_ok_and(|relative| relative.components().all(|part| {
+                        !pocket_kernel::vfs::Vfs::is_overlay_storage_component(
+                            &part.as_os_str().to_string_lossy(),
+                        )
+                    }))
+            ),
+            "The SD card contains a reserved filesystem directory"
+        );
+    } else {
+        bail!("Select an SD card ZIP or a fixed FAT VHD");
+    }
+    ensure!(
+        fs::read_dir(&content)?.next().transpose()?.is_some(),
+        "The SD card is empty"
+    );
+    ensure!(
+        target(library, id, Destination::SdCard)? == destination,
+        "SD Card directory changed"
+    );
+    let mut catalogue = library.library.clone();
+    let game = catalogue
+        .games
+        .iter_mut()
+        .find(|entry| entry.id == id)
+        .context("Game not found")?;
+    let relative = destination.strip_prefix(library.root())?.to_owned();
+    game.settings.storage_card_dir = Some(relative.clone());
+    transaction(staging, |staging, backup, journal| {
+        create_target(
+            destination.parent().context("Missing SD Card parent")?,
+            journal,
+        )?;
+        replace(&content, &destination, backup, journal)?;
+        stage_catalogue(library, &catalogue, id, staging, backup, journal)
+    })?;
+    library.library = catalogue;
+    Ok(relative)
 }
 
 /// `name` is the original filename, independently of an Android cache path.
@@ -528,6 +680,12 @@ fn publish(source: &Path, dest: &Path, backups: &Path, journal: &mut Vec<Change>
 }
 
 fn replace(source: &Path, path: &Path, backups: &Path, journal: &mut Vec<Change>) -> Result<()> {
+    displace(path, backups, journal)?;
+    fs::rename(source, path)?;
+    Ok(())
+}
+
+fn displace(path: &Path, backups: &Path, journal: &mut Vec<Change>) -> Result<()> {
     let backup = if path.exists() {
         let saved = backups.join(journal.len().to_string());
         fs::rename(path, &saved)?;
@@ -539,7 +697,6 @@ fn replace(source: &Path, path: &Path, backups: &Path, journal: &mut Vec<Change>
         target: path.to_path_buf(),
         backup,
     });
-    fs::rename(source, path)?;
     Ok(())
 }
 
@@ -574,11 +731,7 @@ mod tests {
 
     fn library_for(platform: crate::GamePlatform) -> (tempfile::TempDir, Library, PathBuf) {
         let root = tempfile::tempdir().unwrap();
-        let category = if platform == crate::GamePlatform::WindowsCe {
-            "winceos"
-        } else {
-            "games"
-        };
+        let category = crate::GamePlatform::storage_category(Some(platform));
         let dir = root.path().join(category).join("test/extracted");
         fs::create_dir_all(&dir).unwrap();
         let entry = serde_json::json!({"id":"test", "display_name":"Test", "platform":platform, "executable":"extracted/game.exe", "source_cab":"game.cab"});
@@ -601,6 +754,68 @@ mod tests {
         }
         zip.finish().unwrap();
         source
+    }
+
+    #[test]
+    fn replace_folder_only_clears_the_selected_writable_directory() {
+        let (root, mut library, extracted) = library_for(crate::GamePlatform::GizmondoShell);
+        let card = extracted.parent().unwrap().join("saves/cards/sd-card");
+        let selected = card.join("folder");
+        fs::create_dir_all(selected.join("old")).unwrap();
+        fs::write(selected.join("Data.bin"), b"old").unwrap();
+        fs::write(selected.join("old/keep-out"), b"removed").unwrap();
+        fs::write(card.join("sibling"), b"kept").unwrap();
+        fs::create_dir_all(extracted.join("SD Card/folder")).unwrap();
+        fs::write(extracted.join("SD Card/folder/stock"), b"read-only").unwrap();
+        let source = zip(root.path(), &[("data.bin", b"new"), ("other", b"new")]);
+        let pending = prepare_in(
+            &library,
+            "test",
+            &source,
+            "data.zip",
+            true,
+            Destination::SdCard,
+            "folder",
+        )
+        .unwrap();
+        pending
+            .apply_with_mode(&mut library, WriteMode::ReplaceFolder)
+            .unwrap();
+        assert_eq!(fs::read(selected.join("data.bin")).unwrap(), b"new");
+        assert!(!selected.join("old").exists());
+        assert!(card.join("sibling").is_file());
+        assert!(extracted.join("SD Card/folder/stock").is_file());
+    }
+
+    #[test]
+    fn card_import_uses_writable_card_and_keeps_old_card_on_invalid_input() {
+        let (root, mut library, extracted) = library_for(crate::GamePlatform::GizmondoShell);
+        let card = extracted.parent().unwrap().join("saves/cards/sd-card");
+        fs::create_dir_all(&card).unwrap();
+        fs::write(card.join("old"), b"old card").unwrap();
+        let invalid = zip(root.path(), &[("../escape", b"bad zip")]);
+        assert!(import_gtshell_card(&mut library, "test", &invalid, "card.zip").is_err());
+        assert!(card.join("old").is_file());
+        let source = zip(
+            root.path(),
+            &[
+                ("Revolution/Autorun.exe", b"app"),
+                ("Revolution/Games/data", b"data"),
+            ],
+        );
+        import_gtshell_card(&mut library, "test", &source, "card.zip").unwrap();
+        let reopened = Library::open(root.path()).unwrap();
+        assert_eq!(
+            reopened
+                .get("test")
+                .unwrap()
+                .gizmondo_storage_card_root(root.path()),
+            card
+        );
+        assert!(card.join("Autorun.exe").is_file());
+        assert!(card.join("Games/data").is_file());
+        assert!(!card.join("old").exists());
+        assert!(!card.join("Revolution").exists());
     }
 
     #[test]

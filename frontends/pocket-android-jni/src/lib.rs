@@ -547,7 +547,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_commitGameData<'local
     _class: JClass<'local>,
     library_root: JString<'local>,
     token: jlong,
-    overwrite: jni::sys::jboolean,
+    mode: jint,
     executable: JString<'local>,
 ) -> jstring {
     let result = (|| -> anyhow::Result<String> {
@@ -563,7 +563,14 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_commitGameData<'local
         let destination = pending.destination().display().to_string();
         let selected_game = pending.selected_game_id().map(str::to_owned);
         let mut library = Library::open(&root)?;
-        pending.apply(&mut library, overwrite != 0)?;
+        use pocket_library::add_data::WriteMode;
+        let mode = match mode {
+            0 => WriteMode::NoOverwrite,
+            1 => WriteMode::Merge,
+            2 => WriteMode::ReplaceFolder,
+            _ => anyhow::bail!("Invalid data import mode"),
+        };
+        pending.apply_with_mode(&mut library, mode)?;
         let options = match selected_game.as_deref().and_then(|id| library.get(id)) {
             Some(game) => pocketpc_launch_options(game, &root, false)?,
             None => None,

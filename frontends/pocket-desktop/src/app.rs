@@ -339,6 +339,7 @@ pub struct PocketLauncher {
     gtshell_startup: Option<(GameEntry, pocket_library::gizmondo_profile::Settings)>,
     gtshell_data_notice: Option<String>,
     gtshell_data_importing: bool,
+    gtshell_card_import: Option<std::path::PathBuf>,
     colors_startup_prompt: Option<(
         GameEntry,
         Vec<pocket_library::ColorsLanguage>,
@@ -860,6 +861,7 @@ enum UiEvent {
     DataFinished(Result<(String, Option<String>), String>),
     BackupFinished(Result<String, String>),
     GtshellDataImported(Result<usize, String>),
+    GtshellCardImported(Result<std::path::PathBuf, String>),
     CabCleanupFinished(Result<String, String>),
     ColorsUnlocked(Result<String, String>),
     ReleaseAvailable(pocket_library::updates::Update),
@@ -1081,6 +1083,7 @@ impl PocketLauncher {
             gtshell_startup: None,
             gtshell_data_notice: None,
             gtshell_data_importing: false,
+            gtshell_card_import: None,
             screen: Screen::Library,
             about_parent: Screen::Library,
             runner,
@@ -1306,6 +1309,19 @@ impl PocketLauncher {
                     self.gtshell_data_notice = Some(match result {
                         Ok(count) => format!("Imported or updated {count} records."),
                         Err(error) => format!("Import failed: {error}"),
+                    });
+                }
+                UiEvent::GtshellCardImported(result) => {
+                    self.gtshell_data_importing = false;
+                    self.gtshell_data_notice = Some(match result {
+                        Ok(card) => {
+                            self.reload_library();
+                            if let Some((game, _)) = self.gtshell_startup.as_mut() {
+                                game.settings.storage_card_dir = Some(card);
+                            }
+                            "SD card imported.".into()
+                        }
+                        Err(error) => format!("SD card import failed: {error}"),
                     });
                 }
                 UiEvent::BackupFinished(result) => {
@@ -6752,6 +6768,9 @@ impl PocketLauncher {
                     });
                 }
             }
+            Outcome::Selected(Purpose::GtshellCard, path) => {
+                self.gtshell_card_import = Some(path);
+            }
             Outcome::Selected(Purpose::Import, path) => self.import_selected_file(path),
             Outcome::Selected(Purpose::RestoreBackup, path) => {
                 self.restore_archive = Some(path);
@@ -6901,6 +6920,7 @@ impl PocketLauncher {
             self.deck_library_actions.clear();
             self.gtshell_startup = Some((game.clone(), options));
             self.gtshell_data_notice = None;
+            self.gtshell_card_import = None;
             return;
         }
         let languages = pocket_library::colors_languages(game, self.library.root());
@@ -6922,6 +6942,10 @@ impl PocketLauncher {
     fn ui_gtshell_startup(&mut self, ctx: &egui::Context) {
         use pocket_library::gizmondo_profile::{HOST_RADIO_HINT, SIM_EMULATION_LABEL};
 
+        if self.gtshell_card_import.is_some() {
+            self.ui_gtshell_card_import(ctx);
+            return;
+        }
         let Some((game, options)) = self.gtshell_startup.as_mut() else {
             return;
         };
@@ -6998,6 +7022,9 @@ impl PocketLauncher {
                         {
                             import = Some(crate::file_dialog::Purpose::GtshellSms);
                         }
+                        if crate::controller_ui::button(ui, "Import SD Card…").clicked() {
+                            import = Some(crate::file_dialog::Purpose::GtshellCard);
+                        }
                         if let Some(notice) = &self.gtshell_data_notice {
                             ui.label(notice);
                         }
@@ -7032,6 +7059,52 @@ impl PocketLauncher {
                 }
                 Err(error) => self.gtshell_data_notice = Some(error.to_string()),
             }
+        }
+    }
+
+    fn ui_gtshell_card_import(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.gtshell_card_import.as_ref() else { return };
+        let mut cancel = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        let mut confirm = false;
+        egui::CentralPanel::default().show(ctx, |_| {});
+        egui::Window::new("Replace GTShell SD card?")
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                crate::controller_ui::page_scope(ui, "gtshell_card_import", |ui| {
+                    ui.label(path.file_name().unwrap_or_default().to_string_lossy());
+                    ui.label("The archive will replace the contents of saves/cards/sd-card for this profile.");
+                    cancel |= crate::controller_ui::button(ui, "Cancel").clicked();
+                    confirm = crate::controller_ui::button(ui, "Replace SD Card").clicked();
+                });
+            });
+        if cancel {
+            self.gtshell_card_import = None;
+            self.controller_ui.stop_repeat();
+        } else if confirm {
+            let Some((game, _)) = self.gtshell_startup.as_ref() else { return };
+            if self.running_game.is_some() || self.pending_run.is_some() {
+                self.gtshell_card_import = None;
+                self.gtshell_data_notice = Some("Stop the running game before importing an SD card.".into());
+                return;
+            }
+            let id = game.id.clone();
+            let Some(path) = self.gtshell_card_import.take() else { return };
+            self.controller_ui.stop_repeat();
+            self.gtshell_data_importing = true;
+            self.gtshell_data_notice = Some("Importing SD card…".into());
+            let root = self.library.root().to_path_buf();
+            let profile = self.library.profile();
+            let tx = self.events_tx.clone();
+            std::thread::spawn(move || {
+                let result = (|| -> anyhow::Result<std::path::PathBuf> {
+                    let name = path.file_name().and_then(|name| name.to_str())
+                        .ok_or_else(|| anyhow::anyhow!("Invalid SD card filename"))?;
+                    let mut library = Library::open_with_profile(root, profile)?;
+                    pocket_library::add_data::import_gtshell_card(&mut library, &id, &path, name)
+                })().map_err(|error| format!("{error:#}"));
+                let _ = tx.send(UiEvent::GtshellCardImported(result));
+            });
         }
     }
 

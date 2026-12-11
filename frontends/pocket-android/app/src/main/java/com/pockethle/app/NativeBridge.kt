@@ -92,7 +92,8 @@ object NativeBridge {
     /** Stage only; commit requires explicit overwrite consent if conflicts is nonempty. */
     @JvmStatic external fun listGameDataFolders(libraryRoot: String, id: String, destination: Int, folder: String): String
     @JvmStatic external fun prepareGameData(libraryRoot: String, id: String, source: String, name: String, extract: Boolean, destination: Int, folder: String): String
-    @JvmStatic external fun commitGameData(libraryRoot: String, token: Long, overwrite: Boolean, executable: String): String
+    @JvmStatic external fun commitGameData(libraryRoot: String, token: Long, mode: Int, executable: String): String
+    @JvmStatic external fun importGtshellCard(libraryRoot: String, id: String, source: String, name: String): String
     @JvmStatic external fun cancelGameData(libraryRoot: String, token: Long)
 
     @JvmStatic external fun removeGame(libraryRoot: String, id: String): String

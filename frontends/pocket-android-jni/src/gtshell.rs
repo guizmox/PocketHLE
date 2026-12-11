@@ -32,6 +32,34 @@ fn with_profile<'local>(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_importGtshellCard<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    root: JString<'local>,
+    id: JString<'local>,
+    source: JString<'local>,
+    name: JString<'local>,
+) -> jstring {
+    let sessions = match crate::LIBRARY_SESSIONS.lock() {
+        Ok(sessions) if *sessions == 0 => sessions,
+        _ => {
+            return new_jstring(
+                &env,
+                error_json("Stop the running game before importing an SD card"),
+            )
+        }
+    };
+    let result = with_profile(env, root, id, |env, library, game| {
+        let source = jstring_to_path(env, source).context("Missing SD card file")?;
+        let name = jstring_to_string(env, name).context("Missing SD card filename")?;
+        pocket_library::add_data::import_gtshell_card(library, &game.id, &source, &name)?;
+        Ok(serde_json::json!({"ok": true}))
+    });
+    drop(sessions);
+    result
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_pockethle_app_NativeBridge_readGtshellOptions<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,

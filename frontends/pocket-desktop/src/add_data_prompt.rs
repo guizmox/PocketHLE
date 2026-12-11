@@ -38,6 +38,7 @@ pub(super) enum DataChoice {
     Zip(bool),
     Executable(Option<String>),
     Overwrite,
+    ReplaceFolder,
 }
 
 impl DataPrompt {
@@ -46,6 +47,7 @@ impl DataPrompt {
         let mut destination = None;
         let mut folder_choice = None;
         let mut executable_choice: Option<Option<String>> = None;
+        let mut replace_folder = false;
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let title = match self {
             DataPrompt::Destination { .. } => "Choose data destination",
@@ -127,11 +129,12 @@ impl DataPrompt {
                             });
                         }
                         DataPrompt::Overwrite(pending) => {
-                            ui.label("Existing files or folders will be replaced. No files have been copied into the selected folder yet.");
+                            ui.label("Merge replaces the conflicts below. Clearing the folder removes all its writable files and subfolders before import. Read-only files remain available.");
                             egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                                 for path in pending.conflicts() { ui.label(path); }
                             });
-                            if crate::controller_ui::button(ui, "Yes").clicked() { choice = Some(true); }
+                            if crate::controller_ui::button(ui, "Merge and overwrite conflicts").clicked() { choice = Some(true); }
+                            replace_folder = crate::controller_ui::button(ui, "Clear folder and import").clicked();
                         }
                         DataPrompt::Notice { message, .. } => {
                             egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| { ui.label(message); });
@@ -150,6 +153,8 @@ impl DataPrompt {
             });
         if cancel {
             Some(DataChoice::Cancel)
+        } else if replace_folder {
+            Some(DataChoice::ReplaceFolder)
         } else if let Some(destination) = destination {
             Some(DataChoice::Destination(destination))
         } else if folder_choice.is_some() {

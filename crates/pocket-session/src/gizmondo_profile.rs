@@ -347,7 +347,8 @@ pub fn configure(
                     "Invalid Gizmondo volume {}",
                     volume.guest
                 );
-                Some(lower.to_path_buf())
+                // An imported card is backed directly by the writable volume.
+                (lower != &upper).then(|| lower.to_path_buf())
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && !external_card => None,
             Err(error) => return Err(error).context("Opening Gizmondo volume"),
