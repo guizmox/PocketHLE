@@ -38,6 +38,7 @@ pub(super) fn window_at(kernel: &KernelState, x: i32, y: i32) -> Option<u32> {
             if kernel.controls.get(hwnd).is_some()
                 || kernel.controls.panel(hwnd).is_some()
                 || !window_is_visible(kernel, hwnd)
+                || !kernel.window_region_contains(hwnd, x, y)
             {
                 return false;
             }

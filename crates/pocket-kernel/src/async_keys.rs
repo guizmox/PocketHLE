@@ -34,6 +34,9 @@ impl AsyncKeys {
             }
             InputEvent::KeyDown { vk } => (usize::from(vk), true),
             InputEvent::KeyUp { vk } => (usize::from(vk), false),
+            InputEvent::HotKey {
+                registration, down, ..
+            } => (usize::from(registration.key), down),
             InputEvent::PointerDown { .. } => (1, true),
             InputEvent::PointerUp { .. } => (1, false),
             InputEvent::MouseMessage { message, .. } => match message {

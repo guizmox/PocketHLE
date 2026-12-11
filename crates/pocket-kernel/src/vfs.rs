@@ -1988,49 +1988,35 @@ impl Vfs {
             .then(|| merged.into_values().collect())
     }
 
-    /// Create a guest directory through the writable mount that owns it.
-    fn create_dir_raw(&self, guest_path: &str) -> bool {
-        if self.is_ram_path(guest_path) {
-            let Some(key) = self.ram_key(guest_path) else {
-                return false;
-            };
-            let ram = self.ram.as_ref().unwrap();
-            let Ok(mut store) = ram.files.lock() else {
-                return false;
-            };
-            if key.is_empty() {
-                return true;
-            }
-            if store.files.contains_key(&key) {
-                return false;
-            }
-            if store.dirs.contains_key(&key) {
-                return true;
-            }
-            let parent = key.rsplit_once('/').map(|p| p.0).unwrap_or("");
-            if !parent.is_empty() && !store.dirs.contains_key(parent) {
-                return false;
-            }
-            let Some(charge) = ram.store_charge(crate::memory_division::pages(
-                (key.encode_utf16().count() as u64 + 1) * 2,
-            )) else {
-                return false;
-            };
-            store.dirs.insert(key, charge);
+    /// Create a directory in the quota-managed RAM object store.
+    fn create_ram_dir(&self, guest_path: &str) -> bool {
+        let Some(key) = self.ram_key(guest_path) else {
+            return false;
+        };
+        let ram = self.ram.as_ref().unwrap();
+        let Ok(mut store) = ram.files.lock() else {
+            return false;
+        };
+        if key.is_empty() {
             return true;
         }
-        let normalised = self.normalise_guest_path(guest_path);
-        let Some(mount) = self
-            .matching_mounts(&normalised)
-            .into_iter()
-            .find(|mount| !mount.read_only)
-        else {
+        if store.files.contains_key(&key) {
+            return false;
+        }
+        if store.dirs.contains_key(&key) {
+            return true;
+        }
+        let parent = key.rsplit_once('/').map(|p| p.0).unwrap_or("");
+        if !parent.is_empty() && !store.dirs.contains_key(parent) {
+            return false;
+        }
+        let Some(charge) = ram.store_charge(crate::memory_division::pages(
+            (key.encode_utf16().count() as u64 + 1) * 2,
+        )) else {
             return false;
         };
-        let Some(path) = self.host_path_for_mount(mount, &normalised) else {
-            return false;
-        };
-        std::fs::create_dir(path).is_ok()
+        store.dirs.insert(key, charge);
+        return true;
     }
 
     /// Remove a guest file from the writable mount that owns it.

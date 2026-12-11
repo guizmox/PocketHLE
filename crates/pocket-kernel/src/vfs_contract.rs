@@ -283,6 +283,36 @@ impl Vfs {
         self.host_path_for_mount(mount, &spelling).ok_or(5u32)
     }
 
+    /// Materialize a parent that already exists in the merged guest namespace.
+    fn materialize_overlay_parent(&self, path: &str, target: &Path) -> Result<(), u32> {
+        let parent = target.parent().ok_or(3u32)?;
+        match parent.metadata() {
+            Ok(meta) if meta.is_dir() => return Ok(()),
+            Ok(_) => return Err(3),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&error)),
+        }
+        let (guest_parent, _) = path.trim_end_matches('/').rsplit_once('/').ok_or(3u32)?;
+        for layer in self.matching_mounts(guest_parent) {
+            let Some(source) = self.host_path_for_mount(layer, guest_parent) else {
+                continue;
+            };
+            let Ok(metadata) = source.metadata() else {
+                continue;
+            };
+            if !metadata.is_dir() {
+                return Err(3);
+            }
+            let source = source.canonicalize().map_err(|e| io_error(&e))?;
+            let root = layer.host_dir.canonicalize().map_err(|e| io_error(&e))?;
+            if !source.starts_with(root) {
+                return Err(5);
+            }
+            return std::fs::create_dir_all(parent).map_err(|e| io_error(&e));
+        }
+        Err(3)
+    }
+
     fn file_key(&self, path: &str, write: bool) -> Result<String, u32> {
         if self.is_ram_path(path) {
             return self.ram_key(path).map(|k| format!("ram:{k}")).ok_or(87);
@@ -707,17 +737,7 @@ impl Vfs {
             // Materialize only directories which already exist in the merged
             // guest filesystem. An actually missing parent still fails.
             if !read_only && (matches!(disposition, 1 | 2 | 4) || lower.is_some()) {
-                if let Some(parent) = target.parent().filter(|p| !p.exists()) {
-                    if let Some((guest_parent, _)) = normal.rsplit_once('/') {
-                        let exists = self.matching_mounts(guest_parent).iter().any(|m| {
-                            self.host_path_for_mount(m, guest_parent)
-                                .is_some_and(|p| p.is_dir())
-                        });
-                        if exists {
-                            std::fs::create_dir_all(parent).map_err(|e| io_error(&e))?;
-                        }
-                    }
-                }
+                self.materialize_overlay_parent(&normal, &target)?;
             }
             if let Some((source, source_root)) = lower {
                 let source = source.canonicalize().map_err(|e| io_error(&e))?;
@@ -1267,17 +1287,12 @@ impl Vfs {
         if self.attributes(path).is_ok() {
             return Err(183);
         }
-        if !self.is_ram_path(path) {
-            let (p, _) = self.exact_path(path, true)?;
-            if !p.parent().is_some_and(Path::is_dir) {
-                return Err(3);
-            }
+        if self.is_ram_path(path) {
+            return self.create_ram_dir(path).then_some(()).ok_or(112);
         }
-        if self.create_dir_raw(path) {
-            Ok(())
-        } else {
-            Err(if self.is_ram_path(path) { 112 } else { 5 })
-        }
+        let (target, _) = self.exact_path(path, true)?;
+        self.materialize_overlay_parent(&self.normalise_guest_path(path), &target)?;
+        std::fs::create_dir(target).map_err(|e| io_error(&e))
     }
     pub fn create_dir(&self, path: &str) -> bool {
         self.create_directory(path).is_ok()
@@ -1763,6 +1778,45 @@ mod tests {
             Err(3)
         );
         assert!(!saves.path().join("missing").exists());
+    }
+
+    #[test]
+    fn creates_directory_beneath_a_read_only_overlay_parent() {
+        let lower = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        let saves = tempfile::tempdir().unwrap();
+        std::fs::create_dir(lower.path().join("MyGames")).unwrap();
+        std::fs::write(lower.path().join("Blocked"), b"file").unwrap();
+        std::fs::create_dir(fallback.path().join("Blocked")).unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount_read_only_filesystem(r"\Flash Disk\", lower.path());
+        vfs.mount_read_only_filesystem(r"\Flash Disk\", fallback.path());
+        vfs.mount_filesystem(r"\Flash Disk\", saves.path());
+
+        assert_eq!(vfs.create_directory(r"\Flash Disk\Blocked\Child"), Err(3));
+        assert!(!saves.path().join("Blocked").exists());
+        assert_eq!(
+            vfs.create_directory(r"\Flash Disk\MyGames\Missing\Profiles"),
+            Err(3)
+        );
+        assert!(!saves.path().join("MyGames").exists());
+        let directory = r"\Flash Disk\MyGames\Profiles";
+        assert_eq!(vfs.create_directory(directory), Ok(()));
+        assert_eq!(
+            vfs.create_directory(r"\flash disk\MYGAMES\PROFILES"),
+            Err(183)
+        );
+        assert!(!lower.path().join("MyGames/Profiles").exists());
+        let handle = vfs
+            .open_file(r"\Flash Disk\MYGAMES\PROFILES\data.sav", 2, 3, 1, false, 0)
+            .unwrap()
+            .handle;
+        assert_eq!(vfs.write(handle, b"profile"), Some(7));
+        vfs.close(handle);
+        assert_eq!(
+            std::fs::read(saves.path().join("MyGames/Profiles/data.sav")).unwrap(),
+            b"profile"
+        );
     }
 
     #[test]

@@ -2,8 +2,10 @@
 //! BlankApp must cover only its own windows, leaving Portable Explorer and its
 //! taskbar visible. No process's framebuffer is written into another process.
 use crate::kernel::{
-    framebuffer::PresentationStats, shell_menu::PopupPresentation, windowing, InputEvent,
-    KernelState,
+    framebuffer::PresentationStats,
+    shell_menu::PopupPresentation,
+    window_aux::{self, HotKey, WindowRegions, MOD_KEYUP, MOD_NOREPEAT},
+    windowing, InputEvent, KernelState,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -46,6 +48,8 @@ pub struct ProcessFrame {
     /// Immutable, top-down RGBA; brightness has already been applied.
     pub rgba: Arc<[u8]>,
     pub layers: Vec<Layer>,
+    window_regions: WindowRegions,
+    hotkeys: Vec<HotKey>,
     window_outline: Option<[[i32; 4]; 4]>,
     pub text_input: bool,
     pub console_owner: Option<u32>,
@@ -232,6 +236,8 @@ impl ProcessFrame {
             image: [image.0, image.1],
             rgba: rgba.into(),
             layers,
+            window_regions: state.window_aux.regions.clone(),
+            hotkeys: state.window_aux.hotkeys.clone(),
             window_outline,
             text_input,
             console_owner,
@@ -256,6 +262,8 @@ pub struct Desktop {
     order: Vec<(u32, u64)>,
     input: VecDeque<(u32, InputEvent)>,
     key_owners: HashMap<u16, u32>,
+    held_hotkeys: HashMap<u16, (u32, HotKey)>,
+    pressed_modifiers: std::collections::BTreeSet<u16>,
     pointer_owner: Option<u32>,
     pointer_buttons: u8,
     focus: u32,
@@ -388,6 +396,7 @@ impl Desktop {
         self.order.retain(|key| key.0 != pid);
         self.input.retain(|(owner, _)| *owner != pid);
         self.key_owners.retain(|_, owner| *owner != pid);
+        self.held_hotkeys.retain(|_, (owner, _)| *owner != pid);
         if self.pointer_owner == Some(pid) {
             self.pointer_owner = None;
             self.pointer_buttons = 0;
@@ -435,7 +444,87 @@ impl Desktop {
                     && i32::from(y) >= r.1
                     && i32::from(x) < r.0.saturating_add(r.2)
                     && i32::from(y) < r.1.saturating_add(r.3)
+                    && self.window_region(key).is_none_or(|region| {
+                        region.iter().any(|&piece| {
+                            windowing::contains(
+                                piece,
+                                i32::from(x).saturating_sub(r.0),
+                                i32::from(y).saturating_sub(r.1),
+                            )
+                        })
+                    })
             })
+        })
+    }
+    fn window_region(&self, key: (u32, u64)) -> Option<&[[i32; 4]]> {
+        self.frames[&key.0]
+            .window_regions
+            .get(&u32::try_from(key.1).ok()?)
+            .map(Vec::as_slice)
+    }
+    fn hotkey_input(&mut self, vk: u16, down: bool) -> Option<(u32, InputEvent)> {
+        if matches!(vk, 0x10..=0x12 | 0x5b..=0x5c | 0xa0..=0xa5) {
+            if down {
+                self.pressed_modifiers.insert(vk);
+            } else {
+                self.pressed_modifiers.remove(&vk);
+            }
+        }
+        let modifiers = window_aux::key_modifiers(|key| self.pressed_modifiers.contains(&key))
+            | if down { 0 } else { MOD_KEYUP };
+        let matching = self
+            .frames
+            .iter()
+            .filter_map(|(&pid, frame)| {
+                frame
+                    .hotkeys
+                    .iter()
+                    .find(|key| key.chord() == (vk, modifiers))
+                    .map(|&key| (pid, key))
+            })
+            .min_by_key(|&(pid, _)| pid);
+        let previously_held = if down {
+            self.held_hotkeys.get(&vk).copied()
+        } else {
+            self.held_hotkeys.remove(&vk)
+        };
+        if let Some((owner, registration)) = matching {
+            if down {
+                self.held_hotkeys.insert(vk, (owner, registration));
+            } else if let Some((previous, key)) = previously_held.filter(|&(pid, _)| pid != owner) {
+                self.input.push_back((
+                    previous,
+                    InputEvent::HotKey {
+                        registration: key,
+                        down: false,
+                        notify: false,
+                    },
+                ));
+            } else if let Some(previous) = self.key_owners.remove(&vk).filter(|pid| *pid != owner) {
+                // A release-only hotkey does not steal the other process's
+                // physical key-up, which would otherwise leave that key held.
+                self.input.push_back((previous, InputEvent::KeyUp { vk }));
+            }
+            return Some((
+                owner,
+                InputEvent::HotKey {
+                    registration,
+                    down,
+                    notify: !down
+                        || previously_held.is_none()
+                        || registration.modifiers & MOD_NOREPEAT == 0,
+                },
+            ));
+        }
+        previously_held.map(|(owner, registration)| {
+            (
+                owner,
+                InputEvent::HotKey {
+                    registration,
+                    down,
+                    notify: false,
+                },
+            )
         })
     }
     /// Preserve the recipient of a drag and every held-key release across a
@@ -446,6 +535,12 @@ impl Desktop {
         } else {
             fallback
         };
+        if let Some((vk, down)) = event.key_edge() {
+            if let Some((owner, event)) = self.hotkey_input(vk, down) {
+                self.input.push_back((owner, event));
+                return owner;
+            }
+        }
         let owner = match event {
             InputEvent::PointerDown { x, y }
             | InputEvent::MouseMessage {
@@ -562,12 +657,19 @@ impl Desktop {
                 continue;
             }
             let (x, y, w, h) = layer.bounds;
-            let left = (i64::from(x) * i64::from(scale)).clamp(0, i64::from(image[0])) as usize;
-            let right = (i64::from(x.saturating_add(w)) * i64::from(scale))
-                .clamp(0, i64::from(image[0])) as usize;
-            let top = (i64::from(y) * i64::from(scale)).clamp(0, i64::from(image[1])) as usize;
-            let bottom = (i64::from(y.saturating_add(h)) * i64::from(scale))
-                .clamp(0, i64::from(image[1])) as usize;
+            let bounds = [x, y, x.saturating_add(w), y.saturating_add(h)];
+            let to_pixels = |[l, t, r, b]: [i32; 4]| {
+                let scale_axis = |value, extent| {
+                    (i64::from(value) * i64::from(scale)).clamp(0, i64::from(extent)) as usize
+                };
+                [
+                    scale_axis(l, image[0]),
+                    scale_axis(t, image[1]),
+                    scale_axis(r, image[0]),
+                    scale_axis(b, image[1]),
+                ]
+            };
+            let [left, top, right, bottom] = to_pixels(bounds);
             if left >= right || top >= bottom {
                 continue;
             }
@@ -593,20 +695,30 @@ impl Desktop {
                 }
                 continue;
             }
-            for row in top..bottom {
-                let dst = (row * image[0] as usize + left) * 4;
-                if frame.image == image {
-                    rgba[dst..dst + (right - left) * 4]
-                        .copy_from_slice(&frame.rgba[dst..dst + (right - left) * 4]);
-                } else {
-                    let sy = sample(row as i64, frame.image[1], u64::from(image[1]));
-                    for column in left..right {
-                        let sx = sample(column as i64, frame.image[0], u64::from(image[0]));
-                        let src = (sy * frame.image[0] as usize + sx) * 4;
-                        let target = dst + (column - left) * 4;
-                        rgba[target..target + 4].copy_from_slice(&frame.rgba[src..src + 4]);
+            let mut draw = |piece| {
+                let [left, top, right, bottom] = to_pixels(piece);
+                for row in top..bottom {
+                    let dst = (row * image[0] as usize + left) * 4;
+                    if frame.image == image {
+                        rgba[dst..dst + (right - left) * 4]
+                            .copy_from_slice(&frame.rgba[dst..dst + (right - left) * 4]);
+                    } else {
+                        let sy = sample(row as i64, frame.image[1], u64::from(image[1]));
+                        for column in left..right {
+                            let sx = sample(column as i64, frame.image[0], u64::from(image[0]));
+                            let src = (sy * frame.image[0] as usize + sx) * 4;
+                            let target = dst + (column - left) * 4;
+                            rgba[target..target + 4].copy_from_slice(&frame.rgba[src..src + 4]);
+                        }
                     }
                 }
+            };
+            if let Some(region) = self.window_region(key) {
+                for piece in window_aux::clipped_region(region, (x, y), bounds) {
+                    draw(piece);
+                }
+            } else {
+                draw(bounds);
             }
         }
         // GWES draws the outline over the entire desktop, independently of
@@ -655,6 +767,8 @@ mod tests {
     fn frame(color: u8, layers: &[TestLayer]) -> ProcessFrame {
         ProcessFrame {
             window_outline: None,
+            window_regions: WindowRegions::new(),
+            hotkeys: Vec::new(),
             logical: [8, 6],
             image: [8, 6],
             rgba: vec![color; 8 * 6 * 4].into(),
@@ -671,6 +785,65 @@ mod tests {
             console_owner: None,
             stats: PresentationStats::default(),
         }
+    }
+
+    #[test]
+    fn shaped_topmost_window_preserves_background_and_hit_testing() {
+        let mut desktop = Desktop::default();
+        desktop
+            .publish(1, frame(20, &[(1, (0, 0, 8, 6), LayerKind::Desktop)]))
+            .unwrap();
+        let mut shaped = frame(200, &[(2, (2, 1, 4, 4), LayerKind::Topmost)]);
+        shaped
+            .window_regions
+            .insert(2, vec![[0, 0, 1, 4], [1, 2, 3, 3]]);
+        desktop.publish(2, shaped).unwrap();
+        let image = desktop.compose().unwrap().unwrap().rgba;
+        assert_eq!(image[(8 + 2) * 4], 200);
+        assert_eq!(image[(8 + 3) * 4], 20);
+        assert_eq!(desktop.at(2, 1), Some((2, 2)));
+        assert_eq!(desktop.at(3, 1), Some((1, 1)));
+    }
+
+    #[test]
+    fn desktop_hotkey_reaches_its_owner_without_changing_focus() {
+        let mut desktop = Desktop::default();
+        desktop
+            .publish(1, frame(20, &[(1, (0, 0, 8, 6), LayerKind::Desktop)]))
+            .unwrap();
+        let mut background = frame(200, &[]);
+        let registration = HotKey {
+            window: 2,
+            thread: 0,
+            id: 8,
+            modifiers: 2,
+            key: 0x27,
+        };
+        background.hotkeys.push(registration);
+        desktop.publish(2, background).unwrap();
+        desktop.activate(1);
+        assert_eq!(desktop.queue(InputEvent::KeyDown { vk: 0x11 }, 1), 1);
+        assert_eq!(desktop.queue(InputEvent::KeyDown { vk: 0x27 }, 1), 2);
+        assert_eq!(desktop.queue(InputEvent::KeyUp { vk: 0x11 }, 1), 1);
+        assert_eq!(desktop.queue(InputEvent::KeyUp { vk: 0x27 }, 1), 2);
+        assert_eq!(desktop.focused_process(), 1);
+        let mut queue = VecDeque::new();
+        desktop.drain(2, &mut queue);
+        assert_eq!(
+            queue,
+            VecDeque::from([
+                InputEvent::HotKey {
+                    registration,
+                    down: true,
+                    notify: true
+                },
+                InputEvent::HotKey {
+                    registration,
+                    down: false,
+                    notify: false
+                },
+            ])
+        );
     }
 
     #[test]
@@ -925,6 +1098,8 @@ mod overlay_tests {
         let rgba: Vec<_> = (0..48).flat_map(|_| [color, color, color, 255]).collect();
         ProcessFrame {
             window_outline: None,
+            window_regions: WindowRegions::new(),
+            hotkeys: Vec::new(),
             logical: [8, 6],
             image: [8, 6],
             rgba: rgba.into(),

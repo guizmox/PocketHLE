@@ -129,19 +129,35 @@ fn set_region(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         set_thread_error(ctx, 1400);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    // mstscax resets the ActiveX window to its default rectangular shape.
-    // Arbitrary window regions need compositor and hit-test clipping support.
-    if region != 0 {
-        set_thread_error(
-            ctx,
-            if ctx.kernel.gdi.regions.contains_key(&region) {
-                50
-            } else {
-                6
-            },
-        );
-        return Ok(DispatchOutcome::ReturnedR0(0));
+    if region == 0 {
+        ctx.kernel.window_aux.regions.remove(&window);
+    } else {
+        let Some(rects) = ctx.kernel.gdi.regions.get(&region) else {
+            set_thread_error(ctx, 6);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        };
+        use pocket_kernel::window_aux::{
+            MAX_PROPERTIES, MAX_WINDOW_REGION_RECTS, MAX_WINDOW_REGION_TOTAL_RECTS,
+        };
+        let attached = &mut ctx.kernel.window_aux.regions;
+        let other_rects = attached
+            .iter()
+            .filter(|(hwnd, _)| **hwnd != window)
+            .map(|(_, rects)| rects.len())
+            .sum::<usize>();
+        if rects.len() > MAX_WINDOW_REGION_RECTS
+            || other_rects.saturating_add(rects.len()) > MAX_WINDOW_REGION_TOTAL_RECTS
+            || (attached.len() >= MAX_PROPERTIES && !attached.contains_key(&window))
+        {
+            set_thread_error(ctx, 8);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        // A successful SetWindowRgn transfers the region to USER. Its former
+        // GDI handle must no longer mutate or free the window's shape.
+        let rects = ctx.kernel.gdi.regions.remove(&region).unwrap_or_default();
+        attached.insert(window, rects);
     }
+    ctx.kernel.window_aux.classic.checked_at = None;
     if repaint != 0 {
         queue_window_paint(ctx.kernel, window);
     }

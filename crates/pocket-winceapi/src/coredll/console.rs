@@ -597,6 +597,11 @@ pub(crate) fn service_input(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutc
                             .map_err(|_| KernelError::SharedState("console device poisoned"))?
                             .key(vk, control);
                     }
+                    InputEvent::HotKey { .. } => {
+                        if let Some(message) = addressed_input(ctx.kernel, event) {
+                            native_message(ctx, message)?;
+                        }
+                    }
                     InputEvent::KeyUp { .. }
                     | InputEvent::PointerDown { .. }
                     | InputEvent::PointerUp { .. }

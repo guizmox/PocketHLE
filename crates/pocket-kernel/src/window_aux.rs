@@ -15,6 +15,153 @@ pub const POSITION_BYTES: u32 = 28;
 pub fn supported_position_flags(flags: u32) -> bool {
     flags & !0x27ff == 0 && flags & 0xc0 != 0xc0
 }
+pub const MAX_WINDOW_REGION_RECTS: usize = 4096;
+pub const MAX_WINDOW_REGION_TOTAL_RECTS: usize = 65536;
+
+pub type WindowRegions = BTreeMap<u32, Vec<[i32; 4]>>;
+
+pub fn clipped_region(
+    region: &[[i32; 4]],
+    origin: (i32, i32),
+    clip: [i32; 4],
+) -> impl Iterator<Item = [i32; 4]> + '_ {
+    region.iter().filter_map(move |rect| {
+        let edges = [
+            origin.0.saturating_add(rect[0]).max(clip[0]),
+            origin.1.saturating_add(rect[1]).max(clip[1]),
+            origin.0.saturating_add(rect[2]).min(clip[2]),
+            origin.1.saturating_add(rect[3]).min(clip[3]),
+        ];
+        (edges[0] < edges[2] && edges[1] < edges[3]).then_some(edges)
+    })
+}
+
+pub fn validate_regions(
+    regions: &WindowRegions,
+    window: impl Fn(u32) -> bool,
+) -> Result<(), String> {
+    if regions.len() > MAX_PROPERTIES
+        || regions.values().map(Vec::len).sum::<usize>() > MAX_WINDOW_REGION_TOTAL_RECTS
+        || regions.iter().any(|(&hwnd, rects)| {
+            !window(hwnd)
+                || rects.len() > MAX_WINDOW_REGION_RECTS
+                || rects.iter().any(|r| r[0] >= r[2] || r[1] >= r[3])
+        })
+    {
+        return Err("invalid checkpoint window regions".into());
+    }
+    Ok(())
+}
+
+impl crate::KernelState {
+    pub fn window_region_contains(&self, hwnd: u32, x: i32, y: i32) -> bool {
+        let mut current = hwnd;
+        for _ in 0..64 {
+            if let Some(region) = self.window_aux.regions.get(&current) {
+                let Some(rect) = self
+                    .controls
+                    .screen_rect(current)
+                    .or_else(|| self.native_window_screen_rect(current))
+                else {
+                    return false;
+                };
+                if !region.iter().any(|&r| {
+                    crate::windowing::contains(
+                        r,
+                        x.saturating_sub(rect.0),
+                        y.saturating_sub(rect.1),
+                    )
+                }) {
+                    return false;
+                }
+            }
+            let child = self.controls.get(current).is_some()
+                || self
+                    .window_styles
+                    .get(&current)
+                    .is_some_and(|s| s.0 & 0x40000000 != 0);
+            let Some(parent) = child
+                .then(|| {
+                    self.window_parents
+                        .get(&current)
+                        .copied()
+                        .or_else(|| self.controls.get(current).map(|c| c.parent))
+                        .filter(|&p| p != 0)
+                })
+                .flatten()
+            else {
+                return true;
+            };
+            current = parent;
+        }
+        false
+    }
+}
+
+pub const MOD_KEYUP: u16 = 0x1000;
+pub const MOD_NOREPEAT: u16 = 0x4000;
+pub const HOTKEY_MODIFIERS: u16 = 0x000f | MOD_KEYUP | MOD_NOREPEAT;
+pub const MAX_HOTKEYS: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HotKey {
+    pub window: u32,
+    pub thread: usize,
+    pub id: u32,
+    pub modifiers: u16,
+    pub key: u16,
+}
+
+impl HotKey {
+    pub fn chord(self) -> (u16, u16) {
+        (self.key, self.modifiers & !MOD_NOREPEAT)
+    }
+
+    pub fn message(self) -> (u32, u32, u32, u32) {
+        (
+            self.window,
+            0x0312,
+            self.id,
+            u32::from(self.key) << 16 | u32::from(self.modifiers & !MOD_NOREPEAT),
+        )
+    }
+}
+
+pub fn key_modifiers(pressed: impl Fn(u16) -> bool) -> u16 {
+    [
+        (1, &[0x12, 0xa4, 0xa5][..]),
+        (2, &[0x11, 0xa2, 0xa3]),
+        (4, &[0x10, 0xa0, 0xa1]),
+        (8, &[0x5b, 0x5c]),
+    ]
+    .into_iter()
+    .filter(|(_, keys)| keys.iter().copied().any(&pressed))
+    .fold(0, |flags, (flag, _)| flags | flag)
+}
+
+pub fn validate_hotkeys(
+    hotkeys: &[HotKey],
+    window_thread: impl Fn(u32) -> Option<usize>,
+    thread: impl Fn(usize) -> bool,
+) -> Result<(), String> {
+    let mut chords = std::collections::HashSet::new();
+    let mut ids = std::collections::HashSet::new();
+    if hotkeys.len() > MAX_HOTKEYS
+        || hotkeys.iter().any(|key| {
+            key.key == 0
+                || key.key > 255
+                || key.modifiers & !HOTKEY_MODIFIERS != 0
+                || !thread(key.thread)
+                || (key.window != 0 && window_thread(key.window) != Some(key.thread))
+                || !chords.insert(key.chord())
+                || !ids.insert((key.window, key.thread, key.id))
+        })
+    {
+        return Err("invalid checkpoint hotkey registrations".into());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PropertyName {
     Atom(u16),
@@ -42,6 +189,13 @@ pub struct DeferFrame {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WindowAux {
+    #[serde(skip)]
+    pub regions: WindowRegions,
+    #[serde(skip)]
+    pub hotkeys: Vec<HotKey>,
+    /// Held chords are tied to the live input stream, which snapshots reset.
+    #[serde(skip)]
+    pub held_hotkeys: BTreeMap<u16, HotKey>,
     #[serde(skip)]
     pub carets: crate::caret::Carets,
     #[serde(skip)]
@@ -77,6 +231,8 @@ impl WindowAux {
     }
     pub fn retire_threads(&mut self, heap: &mut Heap, finished: impl Fn(usize) -> bool) {
         self.carets.threads.retain(|thread, _| !finished(*thread));
+        self.hotkeys.retain(|key| !finished(key.thread));
+        self.held_hotkeys.retain(|_, key| !finished(key.thread));
         self.batches.retain(|handle, batch| {
             if finished(batch.thread) {
                 heap.free(*handle);
@@ -90,6 +246,9 @@ impl WindowAux {
     pub fn discard_window(&mut self, heap: &mut Heap, hwnd: u32) {
         self.carets.threads.retain(|_, c| c.hwnd != hwnd);
         self.properties.remove(&hwnd);
+        self.regions.remove(&hwnd);
+        self.hotkeys.retain(|key| key.window != hwnd);
+        self.held_hotkeys.retain(|_, key| key.window != hwnd);
         self.dialog_units.remove(&hwnd);
         self.batches.retain(|handle, batch| {
             if batch.parent == Some(hwnd)

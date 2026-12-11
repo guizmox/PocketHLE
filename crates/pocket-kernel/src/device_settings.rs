@@ -1,5 +1,5 @@
 //! Settings applied by the standard CE control panel. Registry values belong to the device.
-pub const CPL_MODULES: &[(&str, u32)] = &[("cplmain.cpl", 0x10000020)];
+pub const CPL_MODULES: &[(&str, u32)] = &[("cplmain.cpl", 0x10000020), ("power.cpl", 0x10000021)];
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     pub enabled: bool,

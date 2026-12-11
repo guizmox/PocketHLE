@@ -14189,6 +14189,14 @@ fn input_to_message(ev: pocket_kernel::InputEvent) -> Option<(u32, u32, u32)> {
         }
         pocket_kernel::InputEvent::KeyDown { vk } => Some((WM_KEYDOWN, vk as u32, 1)),
         pocket_kernel::InputEvent::KeyUp { vk } => Some((WM_KEYUP, vk as u32, 0xC000_0001)),
+        InputEvent::HotKey {
+            registration,
+            notify,
+            ..
+        } => {
+            let (_, msg, wp, lp) = registration.message();
+            notify.then_some((msg, wp, lp))
+        }
     }
 }
 
@@ -14708,25 +14716,22 @@ fn key_state_value(ctx: &mut CallCtx<'_>, vk: u32) -> u32 {
         .pending_input
         .iter()
         .rev()
-        .find_map(|event| match event {
-            pocket_kernel::InputEvent::KeyDown { vk: pending } => {
-                let keys = aliases(*pending as usize);
-                (keys[0] == queried[0] || keys[0] == queried[1] || keys[1] == queried[0])
-                    .then_some(true)
+        .find_map(|&event| {
+            if let Some((pending, down)) = event.key_edge() {
+                let keys = aliases(usize::from(pending));
+                return (keys[0] == queried[0] || keys[0] == queried[1] || keys[1] == queried[0])
+                    .then_some(down);
             }
-            pocket_kernel::InputEvent::KeyUp { vk: pending } => {
-                let keys = aliases(*pending as usize);
-                (keys[0] == queried[0] || keys[0] == queried[1] || keys[1] == queried[0])
-                    .then_some(false)
-            }
-            InputEvent::PointerDown { .. } if vk == 1 => Some(true),
-            InputEvent::PointerUp { .. } if vk == 1 => Some(false),
-            InputEvent::MouseMessage { message, .. } => match (vk, *message) {
-                (2, 0x204) | (4, 0x207) => Some(true),
-                (2, 0x205) | (4, 0x208) => Some(false),
+            match event {
+                InputEvent::PointerDown { .. } if vk == 1 => Some(true),
+                InputEvent::PointerUp { .. } if vk == 1 => Some(false),
+                InputEvent::MouseMessage { message, .. } => match (vk, message) {
+                    (2, 0x204) | (4, 0x207) => Some(true),
+                    (2, 0x205) | (4, 0x208) => Some(false),
+                    _ => None,
+                },
                 _ => None,
-            },
-            _ => None,
+            }
         })
         .unwrap_or(pressed_now);
     if pending_state {
@@ -15414,6 +15419,25 @@ pub(crate) fn monotonic_ms() -> u64 {
 }
 
 fn update_key_state(ctx: &mut CallCtx<'_>, ev: pocket_kernel::InputEvent) {
+    if let InputEvent::HotKey {
+        registration,
+        down,
+        notify,
+    } = ev
+    {
+        let vk = registration.key;
+        if down && notify && ctx.kernel.window_aux.hotkeys.contains(&registration) {
+            ctx.kernel.window_aux.held_hotkeys.insert(vk, registration);
+        } else if !down {
+            ctx.kernel.window_aux.held_hotkeys.remove(&vk);
+        }
+        let edge = if down {
+            InputEvent::KeyDown { vk }
+        } else {
+            InputEvent::KeyUp { vk }
+        };
+        return update_key_state(ctx, edge);
+    }
     if let InputEvent::PointerDown { x, y }
     | InputEvent::PointerMove { x, y }
     | InputEvent::PointerUp { x, y }
@@ -15490,7 +15514,8 @@ fn update_key_state(ctx: &mut CallCtx<'_>, ev: pocket_kernel::InputEvent) {
         | pocket_kernel::InputEvent::StylusAim { .. }
         | pocket_kernel::InputEvent::KeyboardRotation { .. }
         | pocket_kernel::InputEvent::Text { .. }
-        | pocket_kernel::InputEvent::PointerMove { .. } => {}
+        | pocket_kernel::InputEvent::PointerMove { .. }
+        | InputEvent::HotKey { .. } => {}
     }
 }
 
@@ -15654,6 +15679,20 @@ fn key_repeat_if_due(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32)> {
     Some((WM_KEYDOWN, vk as u32, 0x4000_0001))
 }
 
+fn repeat_message(kernel: &KernelState, vk: u16) -> Option<(u32, u32, u32, u32)> {
+    if let Some(key) = kernel.window_aux.held_hotkeys.get(&vk) {
+        return (key.thread == kernel.current_thread
+            && key.modifiers & pocket_kernel::window_aux::MOD_NOREPEAT == 0)
+            .then(|| key.message());
+    }
+    Some((input_window(kernel), WM_KEYDOWN, u32::from(vk), 0x4000_0001))
+}
+
+fn next_key_repeat_message(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u32)> {
+    let (_, vk, _) = key_repeat_if_due(ctx)?;
+    repeat_message(ctx.kernel, vk as u16)
+}
+
 /// Interval between fabricated `WM_PAINT` messages, in milliseconds
 /// (~60 Hz).
 const SYNTHETIC_PAINT_INTERVAL_MS: u64 = 16;
@@ -15798,8 +15837,8 @@ fn next_message(ctx: &mut CallCtx<'_>) -> (u32, u32, u32, u32) {
     }
     // A held key repeats ahead of the synthetic paint/timer pump, but
     // behind real input and driver notifications.
-    if let Some((msg, wp, lp)) = key_repeat_if_due(ctx) {
-        return (input_window(ctx.kernel), msg, wp, lp);
+    if let Some(message) = next_key_repeat_message(ctx) {
+        return message;
     }
     synthetic_message_for(ctx)
 }
@@ -15808,7 +15847,10 @@ fn next_message(ctx: &mut CallCtx<'_>) -> (u32, u32, u32, u32) {
 /// native child under the pointer, in that child's client coordinates.
 fn pointer_window_at(kernel: &KernelState, x: i32, y: i32) -> Option<u32> {
     let window = classic_window::window_at(kernel, x, y);
-    let control = kernel.controls.hit_test(x, y);
+    let control = kernel
+        .controls
+        .hit_test(x, y)
+        .filter(|&h| kernel.window_region_contains(h, x, y));
     // A desktop's full-screen list view is behind unrelated windows,
     // including the taskbar. An intermediate native parent, such as the
     // desktop's ATL container, must still let its own list receive input.
@@ -15944,6 +15986,17 @@ fn addressed_input_for_thread(
     event: InputEvent,
     thread: usize,
 ) -> Option<(u32, u32, u32, u32)> {
+    if let InputEvent::HotKey {
+        registration,
+        notify,
+        ..
+    } = event
+    {
+        return (notify
+            && registration.thread == thread
+            && kernel.window_aux.hotkeys.contains(&registration))
+        .then(|| registration.message());
+    }
     let (message, wp, lp) = input_to_message(event)?;
     let (x, y) = match event {
         InputEvent::PointerDown { x, y }
@@ -16173,6 +16226,7 @@ fn take_pending_input(ctx: &mut CallCtx<'_>) -> Option<InputEvent> {
                     ctx.kernel.stylus_stick.velocity(x, y);
                 }
             }
+            Some(event @ InputEvent::HotKey { .. }) => break event,
             Some(event @ InputEvent::PointerDown { .. }) => {
                 if let Some(up) = ctx.kernel.touch_steering.cancel() {
                     ctx.kernel.requeue_pending_front(event);
@@ -16417,6 +16471,9 @@ fn take_posted_message(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u32)> {
 }
 
 fn input_window_thread(kernel: &KernelState) -> usize {
+    if let Some(InputEvent::HotKey { registration, .. }) = kernel.pending_input.front() {
+        return registration.thread;
+    }
     if let Some(dialog) = kernel.controls.file_dialog.as_ref() {
         return dialog.thread;
     }
@@ -16456,9 +16513,55 @@ fn next_host_input_message(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u32)
     next_routed_input(ctx)
 }
 
+fn local_hotkey(kernel: &KernelState, event: InputEvent) -> InputEvent {
+    use pocket_kernel::window_aux::{key_modifiers, MOD_KEYUP};
+    if matches!(event, InputEvent::HotKey { .. }) {
+        return event;
+    }
+    let Some((vk, down)) = event.key_edge() else {
+        return event;
+    };
+    let modifiers = key_modifiers(|key| {
+        if key == vk {
+            down
+        } else {
+            kernel.pressed_keys[usize::from(key)]
+        }
+    }) | if down { 0 } else { MOD_KEYUP };
+    if let Some(&registration) = kernel
+        .window_aux
+        .hotkeys
+        .iter()
+        .find(|key| key.chord() == (vk, modifiers))
+    {
+        return InputEvent::HotKey {
+            registration,
+            down,
+            notify: true,
+        };
+    }
+    if !down {
+        if let Some(&registration) = kernel.window_aux.held_hotkeys.get(&vk) {
+            return InputEvent::HotKey {
+                registration,
+                down,
+                notify: false,
+            };
+        }
+    }
+    event
+}
+
 fn next_routed_input(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u32)> {
     while let Some(ev) = take_pending_input(ctx) {
+        let ev = local_hotkey(ctx.kernel, ev);
         update_key_state(ctx, ev);
+        if matches!(ev, InputEvent::HotKey { .. }) {
+            if let Some(message) = addressed_input(ctx.kernel, ev) {
+                return Some(message);
+            }
+            continue;
+        }
         if let Some(handled) = controls_take_input(ctx, ev) {
             translate_native_click(ctx.kernel, ev, None);
             match handled {
@@ -16484,8 +16587,8 @@ fn next_queued_message_if_due(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u
     if let Some(posted) = take_posted_message(ctx) {
         return Some(posted);
     }
-    if let Some((msg, wp, lp)) = key_repeat_if_due(ctx) {
-        return Some((input_window(ctx.kernel), msg, wp, lp));
+    if let Some(message) = next_key_repeat_message(ctx) {
+        return Some(message);
     }
     None
 }
@@ -22826,20 +22929,59 @@ pub(crate) fn poll_message_box(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
 }
 
 fn register_hot_key(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let hwnd = ctx.arg_u32(0)?;
-    let id = ctx.arg_u32(1)?;
-    let modifiers = ctx.arg_u32(2)?;
-    let key = ctx.arg_u32(3)?;
-    log::debug!(
-        "RegisterHotKey(hwnd=0x{hwnd:08x}, id={id}, modifiers=0x{modifiers:08x}, key=0x{key:04x})"
+    use pocket_kernel::window_aux::{HotKey, HOTKEY_MODIFIERS, MAX_HOTKEYS};
+    let (window, id, modifiers, key) = (
+        ctx.arg_u32(0)?,
+        ctx.arg_u32(1)?,
+        ctx.arg_u32(2)?,
+        ctx.arg_u32(3)?,
     );
+    let thread = ctx.kernel.current_thread;
+    if window != 0 && ctx.kernel.window_threads.get(&window).copied() != Some(thread) {
+        set_thread_error(ctx, 1400);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if key == 0 || key > 255 || modifiers & !u32::from(HOTKEY_MODIFIERS) != 0 {
+        set_thread_error(ctx, 87);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let registration = HotKey {
+        window,
+        thread,
+        id,
+        modifiers: modifiers as u16,
+        key: key as u16,
+    };
+    let hotkeys = &mut ctx.kernel.window_aux.hotkeys;
+    if hotkeys.iter().any(|entry| {
+        entry.chord() == registration.chord()
+            || (entry.window, entry.thread, entry.id) == (window, thread, id)
+    }) {
+        set_thread_error(ctx, 1409); // ERROR_HOTKEY_ALREADY_REGISTERED
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if hotkeys.len() >= MAX_HOTKEYS {
+        set_thread_error(ctx, 8);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    hotkeys.push(registration);
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
 fn unregister_hot_key(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let hwnd = ctx.arg_u32(0)?;
-    let id = ctx.arg_u32(1)?;
-    log::debug!("UnregisterHotKey(hwnd=0x{hwnd:08x}, id={id})");
+    let (window, id) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?);
+    let thread = ctx.kernel.current_thread;
+    let aux = &mut ctx.kernel.window_aux;
+    let Some(index) = aux
+        .hotkeys
+        .iter()
+        .position(|key| (key.window, key.thread, key.id) == (window, thread, id))
+    else {
+        set_thread_error(ctx, 1419); // ERROR_HOTKEY_NOT_REGISTERED
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    let removed = aux.hotkeys.remove(index);
+    aux.held_hotkeys.retain(|_, key| *key != removed);
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -27985,7 +28127,33 @@ pub(crate) fn related_window(kernel: &pocket_kernel::KernelState, hwnd: u32, com
         result.retain(|hwnd| seen.insert(*hwnd));
         result
     };
+    let top_level_order = || {
+        let mut order = kernel.window_aux.classic.z_order.clone();
+        let mut missing: Vec<_> = kernel
+            .window_classes
+            .keys()
+            .copied()
+            .filter(|hwnd| !order.contains(hwnd))
+            .collect();
+        missing.sort_unstable();
+        order.extend(missing);
+        order.retain(|hwnd| {
+            kernel.window_classes.contains_key(hwnd)
+                && kernel.controls.get(*hwnd).is_none()
+                && kernel
+                    .window_styles
+                    .get(hwnd)
+                    .is_some_and(|s| s.0 & 0x4000_0000 == 0)
+        });
+        // Keep the registered desktop below ordinary windows. Hidden windows
+        // still belong to the sequence and are filtered by the caller.
+        order.sort_by_key(|hwnd| !kernel.is_desktop_window(*hwnd));
+        order.reverse();
+        order
+    };
     let result = match command {
+        // CE callers can start at the desktop root without a window handle.
+        5 if hwnd == 0 => top_level_order().first().copied(),
         5 => children(hwnd).first().copied(), // GW_CHILD
         4 => parent.filter(|_| {
             kernel
@@ -28003,28 +28171,7 @@ pub(crate) fn related_window(kernel: &pocket_kernel::KernelState, hwnd: u32, com
                     .get(&hwnd)
                     .is_some_and(|s| s.0 & 0x4000_0000 == 0);
             let siblings = if top_level {
-                let mut order = kernel.window_aux.classic.z_order.clone();
-                let mut missing: Vec<_> = kernel
-                    .window_classes
-                    .keys()
-                    .copied()
-                    .filter(|h| !order.contains(h))
-                    .collect();
-                missing.sort_unstable();
-                order.extend(missing);
-                order.retain(|h| {
-                    kernel.window_classes.contains_key(h)
-                        && kernel.controls.get(*h).is_none()
-                        && kernel
-                            .window_styles
-                            .get(h)
-                            .is_some_and(|s| s.0 & 0x4000_0000 == 0)
-                });
-                // The desktop is the bottom window even when first registered
-                // after a hidden startup helper. Hidden windows remain enumerable.
-                order.sort_by_key(|h| !kernel.is_desktop_window(*h));
-                order.reverse();
-                order
+                top_level_order()
             } else {
                 parent.map(children).unwrap_or_default()
             };

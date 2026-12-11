@@ -449,13 +449,29 @@ fn render_node(
             );
         }
     }
-    target.blit_window_clipped(
-        visible[0] - target_origin.0,
-        visible[1] - target_origin.1,
-        &buffer,
-        w,
-        h,
-    );
+    if let Some(region) = k.window_aux.regions.get(&hwnd) {
+        use crate::window_aux::clipped_region;
+        for [left, top, right, bottom] in clipped_region(region, (rect.0, rect.1), visible) {
+            let bytes = (right - left) as usize * 2;
+            for y in top..bottom {
+                let dst = ((y - target_origin.1) as usize * tw as usize
+                    + (left - target_origin.0) as usize)
+                    * 2;
+                let src =
+                    ((y - visible[1]) as usize * w as usize + (left - visible[0]) as usize) * 2;
+                target.pixels_mut()[dst..dst + bytes]
+                    .copy_from_slice(&buffer.pixels[src..src + bytes]);
+            }
+        }
+    } else {
+        target.blit_window_clipped(
+            visible[0] - target_origin.0,
+            visible[1] - target_origin.1,
+            &buffer,
+            w,
+            h,
+        );
+    }
     *budget += count;
     Ok(())
 }

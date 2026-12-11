@@ -181,6 +181,8 @@ pub struct KernelSnapshot {
     0x080f, 1 => window_threads: HashMap<u32, usize>;
     0x0810, 1 => window_input_contexts: HashMap<u32, u32>;
     0x084b, 1 => input_contexts: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    0x0851, 1 => hotkeys: Vec<crate::window_aux::HotKey> = Vec::new();
+    0x0850, 1 => window_regions: crate::window_aux::WindowRegions = Default::default();
     0x084f, 1 => ime_compositions: std::collections::BTreeMap<u32, controls::ImeComposition> = Default::default();
     0x084a, 1 => paint_regions: HashMap<(usize, u32, u32), u32> = HashMap::new();
     0x0811, 1 => window_rects: HashMap<u32, (i32, i32, i32, i32)>;
@@ -565,6 +567,8 @@ impl KernelState {
             list_callbacks,
             system_sounds: self.system_sounds.clone(),
             window_aux: self.window_aux.snapshot(),
+            window_regions: self.window_aux.regions.clone(),
+            hotkeys: self.window_aux.hotkeys.clone(),
             property_sheets: self.property_sheets.clone(),
             carets: self.window_aux.carets.snapshot(),
             classic_windows: self.window_aux.classic.clone(),
@@ -799,6 +803,16 @@ impl KernelSnapshot {
         self.shell_registration.validate(&self.window_classes)?;
         self.taskbar_notifications
             .validate(&self.window_classes, self.shell_registration.taskbar)?;
+        crate::window_aux::validate_hotkeys(
+            &self.hotkeys,
+            |window| self.window_threads.get(&window).copied(),
+            |thread| self.schedule.contains_thread(thread),
+        )?;
+        crate::window_aux::validate_regions(&self.window_regions, |hwnd| {
+            self.window_rects.contains_key(&hwnd)
+                || self.controls.get(hwnd).is_some()
+                || self.controls.panel(hwnd).is_some()
+        })?;
         self.window_aux.validate(
             &self.heap,
             |hwnd| {
@@ -1443,6 +1457,8 @@ impl KernelSnapshot {
         state.controls.updown_frames = self.updown_frames;
         state.clipboard = self.clipboard.client;
         state.window_aux = self.window_aux;
+        state.window_aux.regions = self.window_regions;
+        state.window_aux.hotkeys = self.hotkeys;
         state.property_sheets = self.property_sheets;
         state.window_aux.dialog_units = self.dialog_units;
         state.window_aux.carets = self.carets;

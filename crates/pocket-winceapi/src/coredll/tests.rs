@@ -512,6 +512,7 @@ fn top_level_neighbours_follow_z_order_without_treating_owners_as_parents() {
     }
     kernel.shell_registration.desktop = Some(0x101);
     kernel.window_aux.classic.z_order = vec![0x101, 0x102, 0x103, 0x104];
+    assert_eq!(related_window(&kernel, 0, 5), 0x104);
     assert_eq!(related_window(&kernel, 0x104, 2), 0x103);
     assert_eq!(related_window(&kernel, 0x103, 2), 0x102);
     assert_eq!(related_window(&kernel, 0x102, 2), 0x101);

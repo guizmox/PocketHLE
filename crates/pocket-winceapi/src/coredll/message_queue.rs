@@ -128,17 +128,13 @@ fn find(ctx: &mut CallCtx<'_>, window: u32, low: u32, high: u32, remove: bool) -
                 .is_some_and(|t| monotonic_ms() >= t)
         {
             let cursor = ctx.kernel.key_repeat_cursor % ctx.kernel.held_keys.len();
-            let m = (
-                input_window(ctx.kernel),
-                WM_KEYDOWN,
-                u32::from(ctx.kernel.held_keys[cursor]),
-                0x40000001,
-            );
-            if accepts(ctx.kernel, m) {
-                if remove {
-                    key_repeat_if_due(ctx)?;
+            if let Some(m) = repeat_message(ctx.kernel, ctx.kernel.held_keys[cursor]) {
+                if accepts(ctx.kernel, m) {
+                    if remove {
+                        key_repeat_if_due(ctx)?;
+                    }
+                    return Some(m);
                 }
-                return Some(m);
             }
         }
     }
@@ -209,8 +205,14 @@ fn find_host_input(
                 ctx.kernel.gapi_keys_queried,
                 ctx.kernel.gapi_action_key,
             );
-            let (msg, wp, lp) = input_to_message(event)?;
-            accepts(ctx.kernel, (target, msg, wp, lp)).then_some((i, event, (target, msg, wp, lp)))
+            let event = local_hotkey(ctx.kernel, event);
+            let m = if matches!(event, InputEvent::HotKey { .. }) {
+                addressed_input(ctx.kernel, event)?
+            } else {
+                let (msg, wp, lp) = input_to_message(event)?;
+                (target, msg, wp, lp)
+            };
+            accepts(ctx.kernel, m).then_some((i, event, m))
         });
     if let Some((i, event, m)) = input {
         if remove {

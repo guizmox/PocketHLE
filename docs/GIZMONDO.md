@@ -200,11 +200,20 @@ Folder names are matched case-insensitively.
 | --- | --- |
 | GTShell startup | The original `dalgzmdo.dll` and the Windows binaries required by your GTShell build. For 1.2.0012 FTS, use the [complete Windows file list](#windows-files-for-the-120012-fts-profile). GTShell loads the DAL even when Telephony is off. |
 | Native Windows CE desktop and launcher | `explorer.exe`, `ceshell.dll`, `shcore.dll` and `launcher.exe`. Explorer also uses `coredll.dll`, `commctrl.dll`, `ole32.dll` and `oleaut32.dll` from the profile. |
+| Windows CE Control Panel | `control.exe`, `ctlpnl.exe` and `cplmain.cpl` from the same dump if the desktop installation does not already supply them. |
 | GPS & Web Services | The [browser DLLs and registry hive](#gps--web-services) from the same ROM. |
 
 Use **Add/Replace Data → Windows** to add files to an existing profile.
 PocketHLE exposes the imported `extracted/Windows/` files and the writable
-`saves/windows/` files through the same guest volume, `\Windows\`.
+`saves/windows/` files through the same guest volume, `\Windows\`. The
+writable copy takes precedence.
+The taskbar battery shortcut uses the native `power.cpl` when present.
+Otherwise PocketHLE supplies a Power page showing the available battery and
+external power status.
+
+When a native desktop starts a cursor utility such as eCursor, use the
+Gizmondo D-pad or the mapped arrow keys to move its pointer. PocketHLE
+uses the cursor shape and shortcut bindings provided by the utility.
 
 ### Storage and adding data
 
@@ -256,8 +265,10 @@ belong to **Smart Adds** and use `saves/flash/mySmartAdds/`.
 
 The profile keeps the Windows CE registry in `saves/registry.json` and
 the emulated contacts database in `saves/cedb-contacts.json`. GTShell settings
-such as `user.opt` live in `saves/flash2/`. If GTShell writes to the guest path
-`\Flash Disk\MyGames`, the files appear under `saves/flash/MyGames/`.
+such as `user.opt` live in `saves/flash2/`. GTShell and games launched from
+its SD card share the same internal storage. Files written to
+`\Flash Disk\MyGames` appear under `saves/flash/MyGames/`. They stay with the
+GTShell profile when you import a different card.
 
 Native DLL lookup searches beside the running application, then in
 `\Windows\`. An explicit guest path searches

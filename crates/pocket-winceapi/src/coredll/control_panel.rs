@@ -1,6 +1,6 @@
-//! CE6 control.exe discovers CPlApplet through the normal module/resource ABI.
-//! Its ROM CPL cannot be relocated as native code. Map only read-only resources
-//! and supply applets that operate on the shared, private CE device settings.
+//! WinCE Control Panel hosts discover CPlApplet through the module/resource ABI.
+//! Supply applets backed by the shared CE device settings and reuse the resources
+//! from the installed main panel.
 use super::*;
 use pocket_kernel::system_sound as sound_settings;
 use pocket_kernel::{
@@ -61,12 +61,34 @@ const APPLETS: &[Applet] = &[
     },
 ];
 
+const POWER_MODULE: &str = "power.cpl";
+const POWER_PAGE: usize = APPLETS.len();
+const POWER_APPLET: Applet = Applet {
+    name: "Power",
+    description: "View battery and external power status.",
+    icon: 0,
+    string: 0,
+};
+
 pub(super) fn register(d: &mut WinCeDispatcher) {
     for &(dll, _) in pocket_kernel::device_settings::CPL_MODULES {
         d.register_handler(dll, "CPlApplet", applet);
     }
     d.register_handler("coredll.dll", "GetDoubleClickTime", double_click_time);
     d.register_handler("coredll.dll", "SetDoubleClickTime", set_double_click_time);
+}
+
+fn is_system_host(module_path: &str) -> bool {
+    let path = module_path.replace('/', "\\");
+    // ShellExecuteEx can preserve a bare executable name in the child.
+    [
+        "control.exe",
+        "ctlpnl.exe",
+        "\\Windows\\control.exe",
+        "\\Windows\\ctlpnl.exe",
+    ]
+    .iter()
+    .any(|host| path.eq_ignore_ascii_case(host))
 }
 
 pub(super) fn load(
@@ -80,8 +102,20 @@ pub(super) fn load(
     else {
         return Ok(None);
     };
-    if !ctx.kernel.window_aux.classic.enabled {
+    if !ctx.kernel.window_aux.classic.enabled && !is_system_host(&ctx.kernel.module_path) {
         return Ok(None);
+    }
+    if name == POWER_MODULE {
+        let path = request.replace('/', "\\");
+        if !(path.eq_ignore_ascii_case(POWER_MODULE)
+            || path.eq_ignore_ascii_case("\\Windows\\power.cpl"))
+            || !ctx.kernel.dynamic_exports.contains_key(hle)
+            || ctx.kernel.find_module_file(request).is_some()
+        {
+            return Ok(None);
+        }
+        ctx.kernel.set_classic_windows(true);
+        return Ok(Some(DispatchOutcome::ReturnedR0(*hle)));
     }
     let Some(exports) = ctx.kernel.dynamic_exports.get(hle).cloned() else {
         return Ok(None);
@@ -121,6 +155,7 @@ pub(super) fn load(
     module.attached = true;
     module.image_entry = 0;
     ctx.kernel.dynamic_exports.insert(base, exports);
+    ctx.kernel.set_classic_windows(true);
     log::info!(
         "Control Panel: {} resources at 0x{base:08x}, {} HLE applets",
         name,
@@ -152,6 +187,9 @@ fn label(
     id: u32,
     fallback: &str,
 ) -> Result<String, KernelError> {
+    if instance == 0 {
+        return Ok(fallback.into());
+    }
     let (entries, base) = ctx.kernel.resource_scope(instance);
     let block = id / 16 + 1;
     let entry = entries
@@ -190,17 +228,35 @@ fn label(
 }
 fn applet(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let message = ctx.arg_u32(1)?;
+    let is_power = ctx.thunk.dll.eq_ignore_ascii_case(POWER_MODULE);
+    let applets = if is_power {
+        std::slice::from_ref(&POWER_APPLET)
+    } else {
+        APPLETS
+    };
     if message == 1 {
         return ret(1);
     }
     if message == 2 {
-        return ret(APPLETS.len() as u32);
+        return ret(applets.len() as u32);
     }
     if matches!(message, 6 | 7) {
         return ret(0);
     }
-    let index = ctx.arg_u32(2)? as usize;
-    let Some(info) = APPLETS.get(index).copied() else {
+    let selection = ctx.arg_u32(2)?;
+    // CTLPNL packs the requested tab in the high word of CPL_DBLCLK.
+    let index = if message == 5 {
+        selection & 0xffff
+    } else {
+        selection
+    } as usize;
+    // The WinCE taskbar uses applet ordinal 1 for the Power shortcut.
+    let index = if is_power && message == 5 && index == 1 {
+        0
+    } else {
+        index
+    };
+    let Some(info) = applets.get(index).copied() else {
         return ret(0);
     };
     let pointer = ctx.arg_u32(3)?;
@@ -239,9 +295,12 @@ fn applet(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             let instance = module(ctx);
             let name = label(ctx, instance, info.string, info.name)?;
             let description = label(ctx, instance, info.string + 1, info.description)?;
-            let icon =
+            let icon = if instance == 0 {
+                0
+            } else {
                 images::resource_icon(ctx, instance, &ResourceKey::Id(info.icon), false, 32, 32)?
-                    .map_or(0, |image| ctx.kernel.gdi.register_icon(image));
+                    .map_or(0, |image| ctx.kernel.gdi.register_icon(image))
+            };
             let mut bytes = [0u8; 468];
             for (offset, value) in [(0, 468u32), (12, index as u32), (16, icon)] {
                 bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
@@ -251,7 +310,7 @@ fn applet(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             ctx.cpu.write_mem(pointer, &bytes)?;
             ret(1)
         }
-        5 | 9 | 10 => run(ctx, index, info),
+        5 | 9 | 10 => run(ctx, if is_power { POWER_PAGE } else { index }, info),
         _ => ret(0),
     }
 }
@@ -276,6 +335,7 @@ fn page_titles(index: usize) -> &'static [&'static str] {
         3 => &["Double-Click"],
         4 => &["General", "Memory", "Device Name"],
         5 => &["Volume", "Sounds"],
+        POWER_PAGE => &["Battery"],
         _ => &["Input Method"],
     }
 }
@@ -337,6 +397,21 @@ fn memory_summary(k: &KernelState) -> String {
         k.heap.capacity_bytes() / 1024,
         k.heap.physical_free_bytes() / 1024,
     )
+}
+
+fn power_summary() -> String {
+    let status = pocket_kernel::power::status(false);
+    let battery = match (status.flags, status.percent) {
+        (flags, _) if flags != 255 && flags & 128 != 0 => "Not installed".into(),
+        (_, percent @ 0..=100) => format!("{percent}%"),
+        _ => "Unknown".into(),
+    };
+    let external = match status.ac {
+        0 => "Disconnected",
+        1 => "Connected",
+        _ => "Unknown",
+    };
+    format!("Main battery: {battery}\nExternal power: {external}")
 }
 
 fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPanel, KernelError> {
@@ -415,7 +490,7 @@ fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPan
     ctx.kernel
         .window_threads
         .insert(tab, ctx.kernel.current_thread);
-    if index == 4 {
+    let read_only_pages = if index == 4 {
         let version = ctx.kernel.ce_version.unwrap_or((5, 2, 19208));
         let description = format!(
             "Windows CE {}.{} (Build {})\nDisplay: {} x {}",
@@ -425,20 +500,25 @@ fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPan
             sw,
             sh + 26
         );
-        for (page, text) in [(0, description), (1, memory_summary(ctx.kernel))] {
-            let child = ctx.kernel.controls.create(
-                hwnd,
-                ControlClass::Static,
-                100 + page as u32,
-                text,
-                0x50000000,
-                20,
-                44,
-                w - 42,
-                page_bottom - 50,
-            );
-            pages[page].push(child);
-        }
+        vec![description, memory_summary(ctx.kernel)]
+    } else if index == POWER_PAGE {
+        vec![power_summary()]
+    } else {
+        Vec::new()
+    };
+    for (page, text) in read_only_pages.into_iter().enumerate() {
+        let child = ctx.kernel.controls.create(
+            hwnd,
+            ControlClass::Static,
+            100 + page as u32,
+            text,
+            0x50000000,
+            20,
+            44,
+            w - 42,
+            page_bottom - 50,
+        );
+        pages[page].push(child);
     }
     let mut values: Vec<(&str, String, bool)> = match index {
         0 => [
@@ -527,6 +607,7 @@ fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPan
                 false,
             ),
         ],
+        POWER_PAGE => Vec::new(),
         _ => vec![(
             "Show on-screen keyboard",
             (number(ctx.kernel, r"HKCU\ControlPanel\SIP", "Visible", 0) != 0).to_string(),
@@ -669,17 +750,20 @@ fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPan
         w - 26,
         28,
     );
-    for (i, (id, label)) in [(1, "OK"), (2, "Cancel"), (3, "Apply")]
-        .into_iter()
-        .enumerate()
-    {
+    let buttons: &[(u32, &str)] = if index == POWER_PAGE {
+        &[(1, "OK")]
+    } else {
+        &[(1, "OK"), (2, "Cancel"), (3, "Apply")]
+    };
+    let buttons_left = (w - buttons.len() as i32 * 82 - 12).max(8);
+    for (i, &(id, label)) in buttons.iter().enumerate() {
         ctx.kernel.controls.create(
             hwnd,
             ControlClass::Button,
             id,
             label.into(),
             0x50010000,
-            (w - 258).max(8) + i as i32 * 82,
+            buttons_left + i as i32 * 82,
             bottom - 34,
             76,
             26,
@@ -748,6 +832,9 @@ fn sound_form(
     ))
 }
 fn apply(k: &mut KernelState, state: &ControlPanel) -> Result<(), String> {
+    if state.applet == POWER_PAGE {
+        return Ok(());
+    }
     let old_device_name = text(k, r"HKLM\Ident", "Name", "");
     let values = field_values(k, state);
     let numeric = |i: usize, min, max| -> Result<u32, String> {

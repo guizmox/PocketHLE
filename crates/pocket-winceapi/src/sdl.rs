@@ -616,11 +616,12 @@ fn pump_input(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {
         };
         let mut event = [0; 20];
         match input {
-            // Committed WinCE EDIT text is not an SDL hardware-key event.
+            // Committed text and window hotkeys are not SDL hardware-key events.
             InputEvent::StylusAim { .. }
             | InputEvent::TouchSteeringPosition { .. }
             | InputEvent::Text { .. }
-            | InputEvent::KeyboardRotation { .. } => continue,
+            | InputEvent::KeyboardRotation { .. }
+            | InputEvent::HotKey { .. } => continue,
             InputEvent::KeyDown { vk } | InputEvent::KeyUp { vk } => {
                 let down = matches!(input, InputEvent::KeyDown { .. });
                 let sym = symbol(vk);

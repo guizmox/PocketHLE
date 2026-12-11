@@ -491,6 +491,25 @@ pub enum InputEvent {
     KeyUp {
         vk: u16,
     },
+    /// A CE desktop hotkey is routed before focus-dependent key delivery.
+    HotKey {
+        registration: window_aux::HotKey,
+        down: bool,
+        notify: bool,
+    },
+}
+
+impl InputEvent {
+    pub fn key_edge(self) -> Option<(u16, bool)> {
+        match self {
+            Self::KeyDown { vk } => Some((vk, true)),
+            Self::KeyUp { vk } => Some((vk, false)),
+            Self::HotKey {
+                registration, down, ..
+            } => Some((registration.key, down)),
+            _ => None,
+        }
+    }
 }
 
 /// How a guest asked to be told that a `waveOut` buffer finished
@@ -1928,6 +1947,7 @@ impl KernelState {
         self.async_keys = Default::default();
         self.async_keys.display_turns = display_turns;
         self.held_keys.clear();
+        self.window_aux.held_hotkeys.clear();
         self.key_repeat_next_ms = None;
         self.key_repeat_cursor = 0;
     }
@@ -3059,11 +3079,15 @@ impl KernelState {
             && !self.window_aux.classic.enabled
             && !self.controls.has_list_marquee()
             && window_outline.is_none()
+            && self.window_aux.regions.is_empty()
+            && self.window_aux.hotkeys.is_empty()
         {
             return Ok(0);
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.controls.list_marquee_stamp().hash(&mut h);
+        self.window_aux.regions.hash(&mut h);
+        self.window_aux.hotkeys.hash(&mut h);
         if let Some(borders) = window_outline {
             borders.hash(&mut h);
         }
@@ -5052,9 +5076,12 @@ fn build_dynamic_exports(thunks: &[Thunk]) -> HashMap<u32, HashMap<String, u32>>
             (ImportBinding::Name(name), _) => name.clone(),
             (ImportBinding::Ordinal(ord), _) => format!("#{ord}"),
         };
-        if thunk.dll.eq_ignore_ascii_case("cplmain.cpl") {
+        if let Some(&(_, handle)) = device_settings::CPL_MODULES
+            .iter()
+            .find(|(dll, _)| thunk.dll.eq_ignore_ascii_case(dll))
+        {
             exports
-                .entry(0x10000020)
+                .entry(handle)
                 .or_insert_with(HashMap::new)
                 .insert(name, thunk.thunk_va);
         } else if thunk.dll.eq_ignore_ascii_case("coredll.dll") {
@@ -5457,8 +5484,10 @@ impl Process {
             "wininet.dll",
             "note_prj.dll",
             "toolhelp.dll",
-            "cplmain.cpl",
-        ] {
+        ]
+        .into_iter()
+        .chain(device_settings::CPL_MODULES.iter().map(|&(dll, _)| dll))
+        {
             dynamic_exports_to_add.extend(
                 dispatcher
                     .dynamic_names(dll)
