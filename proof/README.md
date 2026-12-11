@@ -10,8 +10,18 @@ for new runs. Do not use old fixture patches as production fixes.
 Some older notes omit an exact commit, date or hardware identity. That omission
 limits the claim; it is not filled in by the date of this index. Image-only
 assets under `games` are presentation references unless a run report establishes
-more. Original reports and paths are retained so existing reproductions and
-links remain usable.
+more. Original reports are retained and their direct links remain usable.
+
+The [capture alias manifest](capture-aliases.tsv) records byte-for-byte copies
+archived during cleanup, including the original paths of the Helicopter
+scheduled capture sequence. To verify the retained files and recreate the
+archived paths in a new directory, run this from the repository root.
+
+```text
+python proof/restore-capture-series.py --aliases proof/capture-aliases.tsv restored-proof
+```
+
+Individual reports describe restoration for their numbered capture manifests.
 
 | Report | Subject |
 | --- | --- |
