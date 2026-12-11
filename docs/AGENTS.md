@@ -1339,13 +1339,12 @@ remain to be checked. No build dependencies or lockfile changes.
 
 The `arm-diagnostics` feature on pocket-core, pocket-desktop and
 pocket-android-jni enables fixture-dependent HARDWARE DIAG integration tests.
-It implies Unicorn but is not implied by Unicorn, default builds or CI.
-Generate fixtures explicitly with `python3 tools/hardware-diag/build.py`, then
-run the desired package with `cargo test -p <package> --features arm-diagnostics`.
-CI retains unit tests, production CPU builds, native recording validation and
-the downloadable HARDWARE DIAG ZIP. It does not execute diagnostic ARM suites,
-run diagnostic Python ARM smoke tests, or ship fixtures between build jobs.
-Synthetic unit tests of CPU/API contracts remain ordinary unit tests.
+It enables Unicorn and must be selected explicitly. The HARDWARE DIAG CI job
+generates the fixtures and runs the `pocket-core` RAM, VFS and device suites in
+the same checkout. The [build guide](BUILD.md#validation) gives the CI command.
+For desktop and Android runner tests, generate fixtures and select the feature
+for the corresponding package. Synthetic unit tests of CPU/API contracts
+remain ordinary unit tests.
 
 ## Always-on execution optimizations
 

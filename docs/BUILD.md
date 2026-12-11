@@ -222,13 +222,19 @@ base using Rust 1.90.0. It fails on new Clippy warning occurrences in
 source location are ignored by the comparison. Pushes and manual runs show
 Clippy warnings for review.
 
-Use [HARDWARE DIAG](../tools/hardware-diag/README.md) for fixture generation and
-opt-in executable ARM suites. The `arm-diagnostics` feature also enables Unicorn;
-ordinary workspace/CI tests do not execute those fixture-dependent suites. CI
-still publishes HARDWARE-DIAG and retains ordinary unit tests and native recording
-validation. Never erase a gameplay library to run destructive quota/lifecycle
-probes. Historical counts are in [the validation archive](history/VALIDATION.md),
-not a certification of the current checkout.
+The HARDWARE DIAG job builds the guest fixtures, publishes the downloadable ZIP,
+and runs the two `pocket-core` integration suites under Unicorn. Run the same
+checks locally with Clang, LLD, CMake, libclang, and Rust 1.90.0:
+
+```sh
+python3 tools/hardware-diag/build.py
+cargo +1.90.0 test --locked -p pocket-core --no-default-features --features arm-diagnostics \
+  --test ram_guest --test device_guest -- --test-threads=1
+```
+
+The [HARDWARE DIAG guide](../tools/hardware-diag/README.md) covers guest-side
+and host-side probes. Use disposable fixtures for quota and lifecycle tests.
+Historical counts are in the [validation archive](history/VALIDATION.md).
 
 ## Release checks
 
