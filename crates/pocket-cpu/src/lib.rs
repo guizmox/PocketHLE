@@ -280,6 +280,11 @@ pub trait Cpu: std::any::Any {
     fn check_guest_access(&self, _va: u32, _len: u32, _required: Prot) -> Result<(), CpuError> {
         Err(CpuError::Unsupported("guest buffer permissions"))
     }
+    /// Validate and prepare an API output range before writing it in chunks.
+    /// Backends with lazy mappings materialize the full range before the first write.
+    fn prepare_guest_write(&mut self, va: u32, len: u32) -> Result<(), CpuError> {
+        self.check_guest_access(va, len, Prot::WRITE)
+    }
     /// Whether this backend can populate mapped data on the first access.
     fn supports_deferred_memory(&self) -> bool {
         false

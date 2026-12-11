@@ -225,6 +225,10 @@ impl Cpu for StubCpu {
         }
         Ok(())
     }
+    fn prepare_guest_write(&mut self, va: u32, len: u32) -> Result<(), CpuError> {
+        self.check_guest_access(va, len, Prot::WRITE)?;
+        self.page_in(va, len)
+    }
     fn write_mem(&mut self, va: u32, data: &[u8]) -> Result<(), CpuError> {
         self.page_in(va, data.len() as u32)?;
         let mut cur = va;

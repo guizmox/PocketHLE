@@ -4591,6 +4591,30 @@ fn submit_mas_buffer(ctx: &mut CallCtx<'_>, handle: u32, data: &[u8]) {
     ctx.kernel.vfs.queue_mp3_buffer(handle, end_cursor);
 }
 
+fn write_ioctl_output(
+    cpu: &mut dyn pocket_cpu::Cpu,
+    address: u32,
+    len: u32,
+    prefix: &[u8],
+) -> Result<(), KernelError> {
+    if address == 0 || len == 0 {
+        return Ok(());
+    }
+    debug_assert!(prefix.len() <= len as usize);
+    cpu.prepare_guest_write(address, len)?;
+    if !prefix.is_empty() {
+        cpu.write_mem(address, prefix)?;
+    }
+    const ZEROES: [u8; 4096] = [0; 4096];
+    let mut offset = prefix.len() as u32;
+    while offset < len {
+        let chunk = (len - offset).min(ZEROES.len() as u32);
+        cpu.write_mem(address + offset, &ZEROES[..chunk as usize])?;
+        offset += chunk;
+    }
+    Ok(())
+}
+
 fn device_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if let Some(outcome) = console::control(ctx)? {
         return Ok(outcome);
@@ -4631,9 +4655,7 @@ fn device_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         return crate::camera::control(ctx);
     }
     if ctx.kernel.vfs.is_registration_service(handle) {
-        if out_buf != 0 && out_len > 0 {
-            ctx.cpu.write_mem(out_buf, &vec![0u8; out_len as usize])?;
-        }
+        write_ioctl_output(ctx.cpu, out_buf, out_len, &[])?;
         if returned_p != 0 {
             ctx.cpu.write_mem(returned_p, &0u32.to_le_bytes())?;
         }
@@ -4837,11 +4859,7 @@ fn device_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
             "DeviceIoControl(volume {prefix:?}, IOCTL_DISK_GET_STORAGEID, out_len={out_len}) \
              -> TRUE (serial {serial})"
         );
-        if out_buf != 0 {
-            let mut out = vec![0u8; out_len as usize];
-            out[..reply.len()].copy_from_slice(&reply);
-            ctx.cpu.write_mem(out_buf, &out)?;
-        }
+        write_ioctl_output(ctx.cpu, out_buf, out_len, &reply)?;
         if returned_p != 0 {
             ctx.cpu
                 .write_mem(returned_p, &(reply.len() as u32).to_le_bytes())?;
@@ -4857,10 +4875,7 @@ fn device_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     // The guest sized the buffer, so zero it and report it filled: a
     // query answered with success but stale stack contents is worse
     // than one answered with zeroes.
-    if out_buf != 0 && out_len > 0 {
-        let out = vec![0u8; out_len as usize];
-        ctx.cpu.write_mem(out_buf, &out)?;
-    }
+    write_ioctl_output(ctx.cpu, out_buf, out_len, &[])?;
     if returned_p != 0 {
         ctx.cpu.write_mem(returned_p, &out_len.to_le_bytes())?;
     }
@@ -45848,6 +45863,85 @@ mod tests {
         assert_ne!(peek_message_w(&mut c).unwrap(), DispatchOutcome::Halt);
     }
 
+    #[test]
+    fn ioctl_output_fills_writable_pages_and_preserves_surrounding_bytes() {
+        let exercise = |cpu: &mut dyn Cpu| {
+            let base = 0x3000;
+            let address = base + 9;
+            let len = 2 * 4096 + 17;
+            cpu.map_region(base, 3 * 4096, Prot::READ | Prot::WRITE)
+                .unwrap();
+            cpu.write_mem(base, &[0xa5; 3 * 4096]).unwrap();
+
+            write_ioctl_output(cpu, address, len, b"reply").unwrap();
+            assert_eq!(cpu.read_mem(base, 9).unwrap(), [0xa5; 9]);
+            assert_eq!(cpu.read_mem(address, 5).unwrap(), b"reply");
+            assert!(cpu
+                .read_mem(address + 5, len - 5)
+                .unwrap()
+                .iter()
+                .all(|&byte| byte == 0));
+            assert_eq!(cpu.read_mem(address + len, 1).unwrap(), [0xa5]);
+
+            cpu.protect_region(base + 4096, 4096, Prot::READ).unwrap();
+            assert!(write_ioctl_output(cpu, address, len, b"other").is_err());
+            assert_eq!(cpu.read_mem(address, 5).unwrap(), b"reply");
+        };
+
+        exercise(&mut StubCpu::new());
+        #[cfg(feature = "unicorn-tests")]
+        exercise(&mut pocket_cpu::unicorn::UnicornCpu::new().unwrap());
+    }
+
+    #[test]
+    fn empty_ioctl_replies_keep_the_device_specific_returned_lengths() {
+        const OUT: u32 = 0x2000;
+        const RETURNED: u32 = 0x1a00;
+        const SP: u32 = 0x1800;
+        let dir = tempfile::tempdir().unwrap();
+        let mut kernel = fresh_kernel();
+        kernel.vfs.mount_read_only("\\SD Card\\", dir.path());
+        let volume = kernel
+            .vfs
+            .open("\\SD Card\\Vol:", Access::Read, false)
+            .unwrap();
+        let registration = kernel.vfs.open("REG1:", Access::Read, false).unwrap();
+        let mut cpu = StubCpu::new();
+        cpu.map_region(0x1000, 0x2000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        let thunk = dummy_thunk();
+
+        for (handle, len, expected) in [
+            (volume, 32u32, 32u32),
+            (registration, 32, 0),
+            (volume, 0, 0),
+        ] {
+            cpu.write_mem(OUT, &[0xa5; 33]).unwrap();
+            cpu.write_mem(RETURNED, &u32::MAX.to_le_bytes()).unwrap();
+            cpu.write_reg(ArmReg::R0, handle).unwrap();
+            cpu.write_reg(ArmReg::R1, 0).unwrap();
+            cpu.write_reg(ArmReg::R3, 0).unwrap();
+            cpu.write_reg(ArmReg::Sp, SP).unwrap();
+            let base = SP + cpu.stack_arg_offset();
+            for (index, word) in [OUT, len, RETURNED].into_iter().enumerate() {
+                cpu.write_mem(base + index as u32 * 4, &word.to_le_bytes())
+                    .unwrap();
+            }
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                thunk: &thunk,
+                kernel: &mut kernel,
+            };
+            assert_eq!(
+                device_io_control(&mut ctx).unwrap(),
+                DispatchOutcome::ReturnedR0(1)
+            );
+            assert_eq!(cpu.read_mem(RETURNED, 4).unwrap(), expected.to_le_bytes());
+            assert_eq!(cpu.read_mem(OUT, len).unwrap(), &[0u8; 32][..len as usize]);
+            assert_eq!(cpu.read_mem(OUT + len, 1).unwrap(), [0xa5]);
+        }
+    }
+
     /// `IOCTL_DISK_GET_STORAGEID` answers with a header whose two offsets
     /// point at strings that follow it, so the reply does not fit the
     /// bare header a caller has to guess with. The first call must fail
@@ -45946,6 +46040,12 @@ mod tests {
             u32::from_le_bytes(cpu.read_mem(RETURNED, 4).unwrap().try_into().unwrap()),
             needed
         );
+        cpu.write_mem(OUT + needed, &[0xa5; 17]).unwrap();
+        assert_eq!(call(handle, needed + 16, &mut cpu, &mut kernel), 1);
+        assert_eq!(cpu.read_mem(OUT, needed).unwrap(), reply);
+        assert_eq!(cpu.read_mem(OUT + needed, 16).unwrap(), [0; 16]);
+        assert_eq!(cpu.read_mem(OUT + needed + 16, 1).unwrap(), [0xa5]);
+        assert_eq!(cpu.read_mem(RETURNED, 4).unwrap(), needed.to_le_bytes());
         let upper = dir.path().join("save-overlay");
         kernel.vfs.mount_save_dir("\\SD Card\\", &upper);
         let writable = kernel

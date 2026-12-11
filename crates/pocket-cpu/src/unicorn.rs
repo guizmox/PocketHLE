@@ -161,6 +161,19 @@ struct GuestAccessRegion {
 }
 
 impl UnicornCpu {
+    fn prepare_host_write(&mut self, va: u32, size: u32) -> Result<(), CpuError> {
+        if self.shared_regions.iter().any(|(&base, (len, region))| {
+            u64::from(base) < u64::from(va) + u64::from(size)
+                && u64::from(base) + u64::from(*len) > u64::from(va)
+                && !region.memory.writable()
+        }) {
+            return Err(CpuError::BadMemory { va, size });
+        }
+
+        materialize_images(&mut self.uc, &self.images, va, size)?;
+        materialize_deferred(&mut self.uc, &self.deferred_memory, va, size)
+    }
+
     fn invalidate_guest_access_regions(&mut self) {
         self.guest_access_regions = Default::default();
         self.next_guest_access_region.set(0);
@@ -1115,20 +1128,15 @@ impl Cpu for UnicornCpu {
         self.deferred_memory.borrow_mut().discard(va, size)
     }
 
-    fn write_mem(&mut self, va: u32, data: &[u8]) -> Result<(), CpuError> {
-        if self.shared_regions.iter().any(|(&base, (len, region))| {
-            u64::from(base) < u64::from(va) + data.len() as u64
-                && base + *len > va
-                && !region.memory.writable()
-        }) {
-            return Err(CpuError::BadMemory {
-                va,
-                size: data.len() as u32,
-            });
-        }
+    fn prepare_guest_write(&mut self, va: u32, len: u32) -> Result<(), CpuError> {
+        self.check_guest_access(va, len, Prot::WRITE)?;
+        self.prepare_host_write(va, len)
+    }
 
-        materialize_images(&mut self.uc, &self.images, va, data.len() as u32)?;
-        materialize_deferred(&mut self.uc, &self.deferred_memory, va, data.len() as u32)?;
+    fn write_mem(&mut self, va: u32, data: &[u8]) -> Result<(), CpuError> {
+        let size =
+            u32::try_from(data.len()).map_err(|_| CpuError::BadMemory { va, size: u32::MAX })?;
+        self.prepare_host_write(va, size)?;
         self.uc
             .mem_write(va as u64, data)
             .map_err(|e| CpuError::Backend(format!("mem_write: {e:?}")))
