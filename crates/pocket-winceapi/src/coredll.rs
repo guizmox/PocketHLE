@@ -31,6 +31,7 @@ mod common_controls;
 mod control_color;
 #[path = "coredll/coordinates.rs"]
 mod coordinates;
+mod crt_math;
 #[path = "dialog_children.rs"]
 mod dialog_children;
 mod dialog_units;
@@ -1150,61 +1151,7 @@ pub fn register(d: &mut WinCeDispatcher) {
 
     registry_api::register(d, dll);
 
-    // ---- libm (soft-float, double-precision) ----    // ---- libm (soft-float, double-precision) ----
-    d.register_handler(dll, "sin", m_sin);
-    d.register_handler(dll, "cos", m_cos);
-    d.register_handler(dll, "tan", m_tan);
-    d.register_handler(dll, "asin", m_asin);
-    d.register_handler(dll, "acos", m_acos);
-    d.register_handler(dll, "atan", m_atan);
-    d.register_handler(dll, "sinh", m_sinh);
-    d.register_handler(dll, "cosh", m_cosh);
-    d.register_handler(dll, "tanh", m_tanh);
-    d.register_handler(dll, "exp", m_exp);
-    d.register_handler(dll, "log", m_log);
-    d.register_handler(dll, "log10", m_log10);
-    d.register_handler(dll, "sqrt", m_sqrt);
-    d.register_handler(dll, "floor", m_floor);
-    d.register_handler(dll, "floorf", m_floorf);
-    d.register_handler(dll, "ceil", m_ceil);
-    crate::crt_integer::register(d);
-    d.register_handler(dll, "abs", m_abs_i32);
-    d.register_handler(dll, "fabs", m_fabs);
-    d.register_handler(dll, "_copysign", m_copysign);
-    d.register_handler(dll, "_finite", m_finite);
-    d.register_handler(dll, "atan2", m_atan2);
-    d.register_handler(dll, "pow", m_pow);
-    d.register_handler(dll, "fmod", m_fmod);
-    d.register_handler(dll, "_hypot", m_hypot);
-    d.register_handler(dll, "hypot", m_hypot);
-    d.register_handler(dll, "ldexp", m_ldexp);
-    d.register_handler(dll, "frexp", m_frexp);
-    d.register_handler(dll, "modf", m_modf);
-
-    // ---- libm (soft-float, single-precision) ----
-    d.register_handler(dll, "sinf", m_sinf);
-    d.register_handler(dll, "cosf", m_cosf);
-    d.register_handler(dll, "tanf", m_tanf);
-    d.register_handler(dll, "asinf", m_asinf);
-    d.register_handler(dll, "acosf", m_acosf);
-    d.register_handler(dll, "atanf", m_atanf);
-    d.register_handler(dll, "sinhf", m_sinhf);
-    d.register_handler(dll, "coshf", m_coshf);
-    d.register_handler(dll, "tanhf", m_tanhf);
-    d.register_handler(dll, "expf", m_expf);
-    d.register_handler(dll, "logf", m_logf);
-    d.register_handler(dll, "log10f", m_log10f);
-    d.register_handler(dll, "sqrtf", m_sqrtf);
-    d.register_handler(dll, "ceilf", m_ceilf);
-    d.register_handler(dll, "fabsf", m_fabsf);
-    d.register_handler(dll, "atan2f", m_atan2f);
-    d.register_handler(dll, "powf", m_powf);
-    d.register_handler(dll, "fmodf", m_fmodf);
-    d.register_handler(dll, "hypotf", m_hypotf);
-    d.register_handler(dll, "_hypotf", m_hypotf);
-    d.register_handler(dll, "ldexpf", m_ldexpf);
-    d.register_handler(dll, "frexpf", m_frexpf);
-    d.register_handler(dll, "modff", m_modff);
+    crt_math::register(d, dll);
 
     // ---- lstr* string helpers ----
     d.register_handler(dll, "lstrlenW", lstrlen_w);
@@ -26061,279 +26008,6 @@ fn get_current_thread(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
     Ok(DispatchOutcome::ReturnedR0(FAKE_CURRENT_THREAD_HANDLE))
 }
 
-// ---------- libm (soft-float, double-precision) ----------
-//
-// MS C compiler for ARM PocketPC emits these as imports against
-// `coredll.dll` (they live there alongside the CRT). The default
-// stub returning `r0=0` makes every `sin`/`cos`/`sqrt` evaluate to
-// `+0.0`, which kills any game that does any trigonometry —
-// e.g. Zuma's path / Asphalt 2's camera / Bejeweled gem swap
-// animation. We implement them in real f64 arithmetic on the host
-// and pack the result back into r0:r1.
-
-fn libm_unary_d<F: FnOnce(f64) -> f64>(
-    ctx: &mut CallCtx<'_>,
-    f: F,
-) -> Result<DispatchOutcome, KernelError> {
-    Ok(ret_f64(f(read_f64(ctx, 0)?)))
-}
-
-fn libm_binary_d<F: FnOnce(f64, f64) -> f64>(
-    ctx: &mut CallCtx<'_>,
-    f: F,
-) -> Result<DispatchOutcome, KernelError> {
-    let a = read_f64(ctx, 0)?;
-    let b = read_f64(ctx, 2)?;
-    Ok(ret_f64(f(a, b)))
-}
-
-/// The `f`-suffixed libm entry points. These are *not* the double
-/// functions with a narrower name: a single-precision argument occupies
-/// one core register under soft-float AAPCS, so `sqrtf` takes its
-/// argument in r0 alone where `sqrt` takes r0:r1. Reading a float as
-/// half of a double yields a denormal near zero, so the two families
-/// have to stay separate.
-fn libm_unary_s<F: FnOnce(f32) -> f32>(
-    ctx: &mut CallCtx<'_>,
-    f: F,
-) -> Result<DispatchOutcome, KernelError> {
-    Ok(ret_f32(f(read_f32(ctx, 0)?)))
-}
-
-fn libm_binary_s<F: FnOnce(f32, f32) -> f32>(
-    ctx: &mut CallCtx<'_>,
-    f: F,
-) -> Result<DispatchOutcome, KernelError> {
-    let a = read_f32(ctx, 0)?;
-    let b = read_f32(ctx, 1)?;
-    Ok(ret_f32(f(a, b)))
-}
-
-fn m_sin(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::sin)
-}
-fn m_cos(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::cos)
-}
-fn m_tan(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::tan)
-}
-fn m_asin(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::asin)
-}
-fn m_acos(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::acos)
-}
-fn m_atan(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::atan)
-}
-fn m_sinh(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::sinh)
-}
-fn m_cosh(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::cosh)
-}
-fn m_tanh(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::tanh)
-}
-fn m_exp(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::exp)
-}
-fn m_log(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::ln)
-}
-fn m_log10(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::log10)
-}
-fn m_sqrt(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::sqrt)
-}
-fn m_floor(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::floor)
-}
-
-fn m_floorf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(ret_f32(read_f32(c, 0)?.floor()))
-}
-fn m_ceil(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::ceil)
-}
-fn m_abs_i32(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let value = c.arg_u32(0)? as i32;
-    Ok(DispatchOutcome::ReturnedR0(value.unsigned_abs()))
-}
-
-fn m_fabs(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::abs)
-}
-
-fn m_finite(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(u32::from(
-        read_f64(ctx, 0)?.is_finite(),
-    )))
-}
-
-fn m_copysign(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_binary_d(c, f64::copysign)
-}
-
-fn m_atan2(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_binary_d(c, f64::atan2)
-}
-fn m_pow(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_binary_d(c, f64::powf)
-}
-fn m_fmod(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_binary_d(c, |a, b| a % b)
-}
-fn m_hypot(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_binary_d(c, f64::hypot)
-}
-
-/// `double ldexp(double x, int exp)` — only the second argument is
-/// integer-typed, so x is in r0:r1 and the exponent in r2.
-fn m_ldexp(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let x = read_f64(ctx, 0)?;
-    let e = ctx.arg_u32(2)? as i32;
-    Ok(ret_f64(x * 2.0_f64.powi(e)))
-}
-
-/// `double frexp(double x, int *eptr)` — split into mantissa &
-/// binary exponent.
-fn m_frexp(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let x = read_f64(ctx, 0)?;
-    let eptr = ctx.arg_u32(2)?;
-    let (mantissa, exp) = if x == 0.0 {
-        (0.0, 0i32)
-    } else {
-        let bits = x.to_bits();
-        let raw_exp = ((bits >> 52) & 0x7FF) as i32;
-        let e = raw_exp - 1022;
-        let m = f64::from_bits((bits & !(0x7FFu64 << 52)) | (1022u64 << 52));
-        (m, e)
-    };
-    if eptr != 0 {
-        ctx.cpu.write_mem(eptr, &exp.to_le_bytes())?;
-    }
-    Ok(ret_f64(mantissa))
-}
-
-/// `double modf(double x, double *iptr)` — split into integral and
-/// fractional parts.
-fn m_modf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let x = read_f64(ctx, 0)?;
-    let iptr = ctx.arg_u32(2)?;
-    let int_part = x.trunc();
-    let frac_part = x - int_part;
-    if iptr != 0 {
-        ctx.cpu.write_mem(iptr, &int_part.to_le_bytes())?;
-    }
-    Ok(ret_f64(frac_part))
-}
-
-// ---------- single-precision libm ----------
-//
-// X-Forge titles work in `float` throughout, so these — `sqrtf` above
-// all — are the hot path, not the double versions. Sticky Balls calls
-// `sqrtf` roughly 160 times a frame to normalise vectors; answering
-// those with the unimplemented-import stub's zero collapses every
-// direction it computes.
-
-fn m_sinf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::sin)
-}
-fn m_cosf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::cos)
-}
-fn m_tanf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::tan)
-}
-fn m_asinf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::asin)
-}
-fn m_acosf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::acos)
-}
-fn m_atanf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::atan)
-}
-fn m_sinhf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::sinh)
-}
-fn m_coshf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::cosh)
-}
-fn m_tanhf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::tanh)
-}
-fn m_expf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::exp)
-}
-fn m_logf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::ln)
-}
-fn m_log10f(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::log10)
-}
-fn m_sqrtf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::sqrt)
-}
-fn m_ceilf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::ceil)
-}
-fn m_fabsf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::abs)
-}
-fn m_atan2f(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_binary_s(c, f32::atan2)
-}
-fn m_powf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_binary_s(c, f32::powf)
-}
-fn m_fmodf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_binary_s(c, |a, b| a % b)
-}
-fn m_hypotf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_binary_s(c, f32::hypot)
-}
-
-/// `float ldexpf(float x, int exp)` — x in r0, exponent in r1.
-fn m_ldexpf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let x = read_f32(ctx, 0)?;
-    let e = ctx.arg_u32(1)? as i32;
-    Ok(ret_f32(x * 2.0_f32.powi(e)))
-}
-
-/// `float frexpf(float x, int *eptr)`.
-fn m_frexpf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let x = read_f32(ctx, 0)?;
-    let eptr = ctx.arg_u32(1)?;
-    let (mantissa, exp) = if x == 0.0 || !x.is_finite() {
-        (x, 0i32)
-    } else {
-        let bits = x.to_bits();
-        let raw_exp = ((bits >> 23) & 0xFF) as i32;
-        let e = raw_exp - 126;
-        let m = f32::from_bits((bits & !(0xFFu32 << 23)) | (126u32 << 23));
-        (m, e)
-    };
-    if eptr != 0 {
-        ctx.cpu.write_mem(eptr, &exp.to_le_bytes())?;
-    }
-    Ok(ret_f32(mantissa))
-}
-
-/// `float modff(float x, float *iptr)`.
-fn m_modff(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let x = read_f32(ctx, 0)?;
-    let iptr = ctx.arg_u32(1)?;
-    let int_part = x.trunc();
-    if iptr != 0 {
-        ctx.cpu.write_mem(iptr, &int_part.to_le_bytes())?;
-    }
-    Ok(ret_f32(x - int_part))
-}
-
 // ---------- lstr* (16-bit Unicode and ANSI) ----------
 
 fn lstrlen_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -45135,37 +44809,6 @@ mod tests {
         }
     }
 
-    /// Call a handler with `args` already in r0.. and return r0.
-    fn call_r0(
-        handler: fn(&mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>,
-        args: &[u32],
-    ) -> u32 {
-        let mut cpu = StubCpu::new();
-        let mut kernel = fresh_kernel();
-        cpu.map_region(0x1000, 0x1000, Prot::READ | Prot::WRITE)
-            .unwrap();
-        for (i, v) in args.iter().enumerate() {
-            let reg = match i {
-                0 => ArmReg::R0,
-                1 => ArmReg::R1,
-                2 => ArmReg::R2,
-                3 => ArmReg::R3,
-                _ => panic!("stack arguments are not modelled here"),
-            };
-            cpu.write_reg(reg, *v).unwrap();
-        }
-        let t = dummy_thunk();
-        let mut c = CallCtx {
-            cpu: &mut cpu,
-            thunk: &t,
-            kernel: &mut kernel,
-        };
-        match handler(&mut c).unwrap() {
-            DispatchOutcome::ReturnedR0(v) => v,
-            other => panic!("unexpected outcome {other:?}"),
-        }
-    }
-
     /// Write a NUL-terminated ASCII string into guest memory and hand
     /// back a handler-callable context.
     fn call_r0_with_strings(
@@ -45207,111 +44850,103 @@ mod tests {
         (r0, addrs)
     }
 
-    /// `sqrtf` takes a *float* in r0, not the low half of a double.
-    ///
-    /// X-Forge normalises with `sqrtf`, so before this existed the
-    /// unimplemented-import stub answered ~160 calls a frame with zero
-    /// and every direction the engine derived collapsed. Reading r0 as
-    /// half a double would be just as wrong — 4.0f's bit pattern is a
-    /// denormal when interpreted that way, so the result would be ~0
-    /// rather than 2.
     #[test]
     fn single_precision_libm_reads_one_register_per_argument() {
+        use crate::bluetooth::tests::{call, setup};
+
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let mut invoke = |name, args: &[u32]| {
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                name,
+                args,
+            )
+        };
+        let single = |value: f32| DispatchOutcome::ReturnedR0(value.to_bits());
+        assert_eq!(invoke("sqrtf", &[4.0f32.to_bits()]), single(2.0));
+        assert_eq!(invoke("#1644", &[4.0f32.to_bits()]), single(2.0));
+        assert_eq!(invoke("fabsf", &[(-3.5f32).to_bits()]), single(3.5));
+        assert_eq!(invoke("ceilf", &[1.25f32.to_bits()]), single(2.0));
+        // Binary operands occupy r0 and r1 in the single-precision ABI.
         assert_eq!(
-            f32::from_bits(call_r0(m_sqrtf, &[4.0f32.to_bits()])),
-            2.0,
-            "sqrtf(4.0) must be 2.0"
+            invoke("powf", &[2.0f32.to_bits(), 10.0f32.to_bits()]),
+            single(1024.0)
         );
         assert_eq!(
-            f32::from_bits(call_r0(m_fabsf, &[(-3.5f32).to_bits()])),
-            3.5
+            invoke("fmodf", &[7.5f32.to_bits(), 2.0f32.to_bits()]),
+            single(1.5)
         );
-        assert_eq!(f32::from_bits(call_r0(m_ceilf, &[1.25f32.to_bits()])), 2.0);
-        // Binary operands sit in r0 and r1, one register each — a
-        // double-precision reader would take r1 as the high word of the
-        // first argument and find no second argument at all.
-        assert_eq!(
-            f32::from_bits(call_r0(m_powf, &[2.0f32.to_bits(), 10.0f32.to_bits()])),
-            1024.0
-        );
-        assert_eq!(
-            f32::from_bits(call_r0(m_fmodf, &[7.5f32.to_bits(), 2.0f32.to_bits()])),
-            1.5
-        );
-        assert_eq!(
-            f32::from_bits(call_r0(m_hypotf, &[3.0f32.to_bits(), 4.0f32.to_bits()])),
-            5.0
-        );
-        let atan2 = f32::from_bits(call_r0(m_atan2f, &[1.0f32.to_bits(), 1.0f32.to_bits()]));
+        for name in ["hypotf", "_hypotf"] {
+            assert_eq!(
+                invoke(name, &[3.0f32.to_bits(), 4.0f32.to_bits()]),
+                single(5.0)
+            );
+        }
+        let DispatchOutcome::ReturnedR0(atan2) =
+            invoke("atan2f", &[1.0f32.to_bits(), 1.0f32.to_bits()])
+        else {
+            panic!("atan2f must return a single register");
+        };
+        let atan2 = f32::from_bits(atan2);
         assert!(
             (atan2 - std::f32::consts::FRAC_PI_4).abs() < 1e-6,
             "{atan2}"
         );
-        // And the double family must keep its r0:r1 pair intact.
-        let bits = 4.0f64.to_bits();
-        let mut cpu = StubCpu::new();
-        let mut kernel = fresh_kernel();
-        cpu.write_reg(ArmReg::R0, bits as u32).unwrap();
-        cpu.write_reg(ArmReg::R1, (bits >> 32) as u32).unwrap();
-        let t = dummy_thunk();
-        let mut c = CallCtx {
-            cpu: &mut cpu,
-            thunk: &t,
-            kernel: &mut kernel,
-        };
-        assert_eq!(
-            m_sqrt(&mut c).unwrap(),
-            DispatchOutcome::ReturnedR0R1(2.0f64.to_bits() as u32, (2.0f64.to_bits() >> 32) as u32)
-        );
+
+        // The double family uses the r0:r1 pair on both entry and return.
+        let arg = 4.0f64.to_bits();
+        let result = 2.0f64.to_bits();
+        for name in ["sqrt", "#1060"] {
+            assert_eq!(
+                invoke(name, &[arg as u32, (arg >> 32) as u32]),
+                DispatchOutcome::ReturnedR0R1(result as u32, (result >> 32) as u32)
+            );
+        }
     }
 
-    /// `frexpf` / `modff` split their result across the return value and
-    /// an out-pointer, and the pointer is r1 for a float — not r2 as it
-    /// is for the double versions.
     #[test]
     fn single_precision_splitters_write_through_r1() {
-        let mut cpu = StubCpu::new();
-        let mut kernel = fresh_kernel();
-        cpu.map_region(0x1000, 0x1000, Prot::READ | Prot::WRITE)
-            .unwrap();
-        let t = dummy_thunk();
+        use crate::bluetooth::tests::{call, setup};
 
-        cpu.write_reg(ArmReg::R0, 12.0f32.to_bits()).unwrap();
-        cpu.write_reg(ArmReg::R1, 0x1000).unwrap();
-        let out = {
-            let mut c = CallCtx {
-                cpu: &mut cpu,
-                thunk: &t,
-                kernel: &mut kernel,
-            };
-            m_frexpf(&mut c).unwrap()
-        };
-        // 12.0 == 0.75 * 2^4
-        assert_eq!(out, DispatchOutcome::ReturnedR0(0.75f32.to_bits()));
-        let e = i32::from_le_bytes(cpu.read_mem(0x1000, 4).unwrap().try_into().unwrap());
-        assert_eq!(e, 4);
-
-        cpu.write_reg(ArmReg::R0, (-2.25f32).to_bits()).unwrap();
-        cpu.write_reg(ArmReg::R1, 0x1010).unwrap();
-        let out = {
-            let mut c = CallCtx {
-                cpu: &mut cpu,
-                thunk: &t,
-                kernel: &mut kernel,
-            };
-            m_modff(&mut c).unwrap()
-        };
-        assert_eq!(out, DispatchOutcome::ReturnedR0((-0.25f32).to_bits()));
-        let ip = f32::from_bits(u32::from_le_bytes(
-            cpu.read_mem(0x1010, 4).unwrap().try_into().unwrap(),
-        ));
-        assert_eq!(ip, -2.0);
-
-        // ldexpf's exponent is an int in r1, so it is read as an integer
-        // and not as a float's bit pattern.
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
         assert_eq!(
-            f32::from_bits(call_r0(m_ldexpf, &[1.5f32.to_bits(), 3])),
-            12.0
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "frexpf",
+                &[12.0f32.to_bits(), 0x1000]
+            ),
+            DispatchOutcome::ReturnedR0(0.75f32.to_bits())
+        );
+        assert_eq!(cpu.read_u32_le(0x1000).unwrap(), 4);
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "modff",
+                &[(-2.25f32).to_bits(), 0x1010]
+            ),
+            DispatchOutcome::ReturnedR0((-0.25f32).to_bits())
+        );
+        assert_eq!(cpu.read_u32_le(0x1010).unwrap(), (-2.0f32).to_bits());
+        // ldexpf reads an integer exponent from r1.
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "ldexpf",
+                &[1.5f32.to_bits(), 3]
+            ),
+            DispatchOutcome::ReturnedR0(12.0f32.to_bits())
         );
     }
 
