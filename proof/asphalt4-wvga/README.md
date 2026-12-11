@@ -11,3 +11,15 @@ This directory records the headless Unicorn run of the uploaded Windows Mobile C
 - `asphalt4-gameplay-proof.png` and the numbered PNG frames are the earlier graphics-only proof.
 
 The video is an emulator proof on Linux, not a native Windows Mobile device run. A physical host audio device was unavailable in this environment, so the PCM capture and video audio track are the authoritative audio verification.
+
+
+## Archived numbered frames
+
+Each manifest records the original frame names and order, the retained file
+for each frame, and the SHA-256 of the original bytes. Use Python 3 from
+the repository root to verify the retained files and recreate the sequence.
+
+- [PNG manifest](png-frames.tsv) for 8 frames, with 6 distinct files.
+  `python proof/restore-capture-series.py proof/asphalt4-wvga/png-frames.tsv asphalt4-wvga-png-restored`
+
+[Original files at the audited revision](https://github.com/guizmox/PocketHLE/tree/5f2d276adc6102bb981f067d0919e54a37184f38/proof/asphalt4-wvga).

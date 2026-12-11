@@ -34,7 +34,7 @@ All tests passed: pocket-winceapi 97/97, pocket-kernel 89/89, pocket-cli 9/9.
 
 Baseline run: `baseline.log` records `READ unmapped at guest address 0x00000000`, with `frame_counter=0`, immediately after the null COM object path.
 
-Fixed run through `tools/ai-tap-sequence.py`:
+Fixed run through `tools/ai-tap-sequence.py`. For a new run, set `--dump-frames-to` to a separate directory.
 
 ```text
 python3 tools/ai-tap-sequence.py \
@@ -58,3 +58,17 @@ A separate trace run at `--screen 320x240` also exited cleanly with `frame_count
 ![Fixed gameplay capture](gameplay.png)
 
 The baseline capture is black because no frame was rendered; the fixed capture shows the Windows Mobile orientation warning dialog and its complete interface, which is the game's first reachable screen after the initialization fix. The warning is an application-level portrait/landscape guard, not an emulator crash.
+
+
+## Archived numbered frames
+
+Each manifest records the original frame names and order, the retained file
+for each frame, and the SHA-256 of the original bytes. Use Python 3 from
+the repository root to verify the retained files and recreate the sequence.
+
+- [PPM manifest](frames/ppm-frames.tsv) for 5 frames, with 2 distinct files.
+  `python proof/restore-capture-series.py proof/big-range-hunting3-windows-mobile/frames/ppm-frames.tsv big-range-hunting3-windows-mobile-ppm-restored`
+- [PNG manifest](frames/png-frames.tsv) for 5 frames, with 2 distinct files.
+  `python proof/restore-capture-series.py proof/big-range-hunting3-windows-mobile/frames/png-frames.tsv big-range-hunting3-windows-mobile-png-restored`
+
+[Original files at the audited revision](https://github.com/guizmox/PocketHLE/tree/5f2d276adc6102bb981f067d0919e54a37184f38/proof/big-range-hunting3-windows-mobile/frames).

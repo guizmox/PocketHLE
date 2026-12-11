@@ -1,4 +1,4 @@
-"""Recreate an archived PPM capture sequence in a new directory."""
+"""Recreate an archived PNG or PPM capture sequence in a new directory."""
 
 import argparse
 import csv
@@ -11,8 +11,13 @@ def restore(manifest, output):
     archive = manifest.parent
     with manifest.open(encoding="utf-8", newline="") as stream:
         entries = list(csv.DictReader(stream, delimiter="\t"))
-    names = [f"frame_{index:06}.ppm" for index in range(len(entries))]
-    if not entries or [entry["frame"] for entry in entries] != names:
+    if not entries:
+        raise ValueError("the manifest must list at least one frame")
+    suffix = Path(entries[0]["frame"]).suffix
+    if suffix not in {".png", ".ppm"}:
+        raise ValueError("the manifest must list PNG or PPM frames")
+    names = [f"frame_{index:06}{suffix}" for index in range(len(entries))]
+    if [entry["frame"] for entry in entries] != names:
         raise ValueError("the manifest must list sequential frames in capture order")
 
     retained_hashes = {}
