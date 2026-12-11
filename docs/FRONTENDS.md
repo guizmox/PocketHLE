@@ -42,6 +42,11 @@ state. About returns to its originating page without discarding a settings draft
 Library Backup/Restore is separate from game snapshots and is unavailable during
 a game or import.
 
+A confirmed update of an existing game keeps its save directory, custom
+settings and snapshot file. Restoring that snapshot still requires a compatible
+executable. Launcher-wide preferences are saved to the active profile's config
+file independently of the shared game catalogue.
+
 ## First-import setup
 
 The first Gizmondo import offers global defaults. Android also previews
