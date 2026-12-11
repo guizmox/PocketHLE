@@ -13,3 +13,4 @@ log.workspace = true
 serde.workspace = true
 cab.workspace = true
 flate2.workspace = true
+tempfile = "3"

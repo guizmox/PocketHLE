@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
@@ -50,7 +50,8 @@ pub struct CabFile {
 ///
 /// Returns the list of extracted files in the order they appeared in the
 /// cabinet directory. Colliding member destinations are rejected before
-/// extraction. Existing files are overwritten.
+/// extraction. Files are staged in the destination directory until all
+/// members have been read successfully. Publishing replaces existing files.
 pub fn extract_all<P: AsRef<Path>, Q: AsRef<Path>>(
     cab_path: P,
     out_dir: Q,
@@ -84,29 +85,52 @@ fn extract_reader(reader: impl Read + Seek, out_dir: &Path) -> Result<Vec<CabFil
                     "CAB members {previous:?} and {name:?} collide at destination {destination:?}"
                 )));
             }
-            entries.push((name.to_owned(), destination));
+            entries.push((
+                name.to_owned(),
+                destination,
+                u64::from(file.uncompressed_size()),
+            ));
         }
     }
     drop(destinations);
 
     fs::create_dir_all(out_dir)?;
     let mut out = Vec::with_capacity(entries.len());
-    for (name, destination) in entries {
+    if entries.is_empty() {
+        return Ok(out);
+    }
+
+    // Keep staging on the destination filesystem so publishing needs only
+    // renames. A read or write failure drops the staging directory.
+    let staging = tempfile::Builder::new()
+        .prefix(".pockethle-cab-")
+        .tempdir_in(out_dir)?;
+    for (index, (name, destination, expected_size)) in entries.into_iter().enumerate() {
         let mut reader = cabinet
             .read_file(&name)
             .map_err(|e| CabError::Parse(format!("reading {name}: {e}")))?;
-        let dest = out_dir.join(destination);
-        let mut buf = Vec::new();
-        reader.read_to_end(&mut buf)?;
-        let size = buf.len() as u64;
-        let mut w = File::create(&dest)?;
-        w.write_all(&buf)?;
-        log::debug!("extracted {name} -> {} ({} bytes)", dest.display(), size);
+        let mut file = File::create(staging.path().join(index.to_string()))?;
+        let size = io::copy(&mut reader, &mut file)?;
+        if size != expected_size {
+            return Err(CabError::Parse(format!(
+                "CAB member {name:?} ended after {size} bytes, expected {expected_size}"
+            )));
+        }
         out.push(CabFile {
             short_name: name,
-            extracted_path: dest,
+            extracted_path: out_dir.join(destination),
             size,
         });
+    }
+
+    for (index, file) in out.iter().enumerate() {
+        fs::rename(staging.path().join(index.to_string()), &file.extracted_path)?;
+        log::debug!(
+            "extracted {} -> {} ({} bytes)",
+            file.short_name,
+            file.extracted_path.display(),
+            file.size
+        );
     }
     Ok(out)
 }
@@ -1865,6 +1889,7 @@ fn attribute(tag: &str, attr: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn ansi_install_names_are_materialised_on_import() {
@@ -2103,6 +2128,48 @@ mod tests {
         assert_eq!(files[2].extracted_path, output.join("FRAMES.DAT"));
         assert_eq!(fs::read(&files[2].extracted_path).unwrap(), [2]);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_later_member_leaves_existing_files_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("output");
+        fs::create_dir(&output).unwrap();
+        fs::write(output.join("first.bin"), b"previous").unwrap();
+
+        let mut builder = cab::CabinetBuilder::new();
+        builder
+            .add_folder(cab::CompressionType::None)
+            .add_file("first.bin");
+        builder
+            .add_folder(cab::CompressionType::MsZip)
+            .add_file("second.bin");
+        let mut writer = builder.build(io::Cursor::new(Vec::new())).unwrap();
+        let payload = vec![0x42; 80 * 1024];
+        for data in [b"replacement".as_slice(), payload.as_slice()] {
+            writer
+                .next_file()
+                .unwrap()
+                .unwrap()
+                .write_all(data)
+                .unwrap();
+        }
+        let bytes = writer.finish().unwrap().into_inner();
+
+        let truncated = io::Cursor::new(&bytes[..bytes.len() - 1]);
+        assert!(extract_reader(truncated, &output).is_err());
+        assert_eq!(fs::read(output.join("first.bin")).unwrap(), b"previous");
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+
+        let files = extract_reader(io::Cursor::new(bytes), &output).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].short_name, "first.bin");
+        assert_eq!(files[0].size, b"replacement".len() as u64);
+        assert_eq!(fs::read(&files[0].extracted_path).unwrap(), b"replacement");
+        assert_eq!(files[1].short_name, "second.bin");
+        assert_eq!(files[1].size, payload.len() as u64);
+        assert_eq!(fs::read(&files[1].extracted_path).unwrap(), payload);
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 2);
     }
 
     #[test]

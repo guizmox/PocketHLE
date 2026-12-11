@@ -3011,6 +3011,7 @@ dependencies = [
  "flate2",
  "log",
  "serde",
+ "tempfile",
  "thiserror 1.0.69",
 ]
 
