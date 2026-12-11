@@ -5,7 +5,7 @@
 //! across devices: `GXOpenDisplay` once, `GXBeginDraw` to obtain a
 //! pointer to the back-buffer, write pixels, `GXEndDraw` to flush.
 //!
-//! PocketHLE backs this with the same software [`Framebuffer`] that
+//! PocketHLE backs this with the same software [`pocket_kernel::Framebuffer`] that
 //! the GDI handlers paint into. We map an extra page-aligned region
 //! at [`SYNTHETIC_FB_BASE`] in the guest VA space lazily, on the
 //! first call to `GXOpenDisplay`, so the guest can write pixels
@@ -19,7 +19,7 @@ use pocket_kernel::{DispatchOutcome, KernelError};
 use crate::{CallCtx, WinCeDispatcher};
 
 /// Synthetic framebuffer base address. Mapped lazily by
-/// [`gx_open_display`]. The value is chosen well above the thunk
+/// `gx_open_display`. The value is chosen well above the thunk
 /// pool so it cannot collide with normal allocations.
 pub const SYNTHETIC_FB_BASE: u32 = SYNTHETIC_FRAMEBUFFER_BASE;
 /// Default screen geometry. The *live* geometry comes from

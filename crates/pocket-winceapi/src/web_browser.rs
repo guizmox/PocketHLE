@@ -1,7 +1,7 @@
 //! The native WebBrowser retains its UI, events and document engine. Its
 //! controlling IUnknown supplies registry-selected URI document navigation.
 //! Aggregation, including the cached inner interface's balanced references,
-//! follows https://learn.microsoft.com/en-us/windows/win32/com/aggregation .
+//! follows the [COM aggregation rules](https://learn.microsoft.com/en-us/windows/win32/com/aggregation).
 use crate::{guest_callbacks::Frame, native_com as com, CallCtx, WinCeDispatcher};
 use pocket_cpu::{regs::ArmReg, Prot};
 use pocket_kernel::{registry::RegistryValue, DispatchOutcome, KernelError};

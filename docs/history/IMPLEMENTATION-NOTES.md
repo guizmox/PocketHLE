@@ -5469,12 +5469,12 @@ handlers.
 
 #### References
 
-- [CERF subsystem architecture](https://github.com/gweslab/cerf/blob/main/agent_docs/subsystems.md)
-- [CERF feature guide](https://github.com/gweslab/cerf/blob/main/docs/website/content/articles/features.md)
-- [CERF pointer/input guide](https://github.com/gweslab/cerf/blob/main/docs/website/content/articles/pointer-input.md)
-- [CERF state image format](https://github.com/gweslab/cerf/blob/main/cerf/state/state_image_format.h)
-- [CERF ROM container guide](https://github.com/gweslab/cerf/blob/main/docs/website/content/articles/rom-containers.md)
-- [CERF command-line diagnostics](https://github.com/gweslab/cerf/blob/main/docs/website/content/articles/command-line.md)
+- [CERF subsystem architecture](https://github.com/gweslab/cerf/blob/c6eb894fb1ff2132174f23bb095f52d306a0824e/agent_docs/subsystems.md)
+- [CERF feature guide](https://github.com/gweslab/cerf/blob/c6eb894fb1ff2132174f23bb095f52d306a0824e/docs/website/content/articles/features.md)
+- [CERF pointer/input guide](https://github.com/gweslab/cerf/blob/c6eb894fb1ff2132174f23bb095f52d306a0824e/docs/website/content/articles/pointer-input.md)
+- [CERF state image format](https://github.com/gweslab/cerf/blob/c6eb894fb1ff2132174f23bb095f52d306a0824e/cerf/state/state_image_format.h)
+- [CERF ROM container guide](https://github.com/gweslab/cerf/blob/c6eb894fb1ff2132174f23bb095f52d306a0824e/docs/website/content/articles/rom-containers.md)
+- [CERF command-line diagnostics](https://github.com/gweslab/cerf/blob/c6eb894fb1ff2132174f23bb095f52d306a0824e/docs/website/content/articles/command-line.md)
 
 <a id="history-navigator"></a>
 ## Navigator build 27

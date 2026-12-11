@@ -689,11 +689,10 @@ impl WavCapture {
     }
 }
 
-/// Public handle the rest of the emulator interacts with. Cheaply
-/// cloneable via [`AudioEngine::clone`] (the underlying state is
-/// behind an `Arc<Mutex<_>>`); the kernel keeps one copy and
-/// [`AudioEngine::start`] / [`AudioEngine::stop`] hand additional
-/// clones to the cpal callback.
+/// Kernel-owned audio engine. The device callback and handles from
+/// [`AudioEngine::tap`] share the underlying audio state. The engine
+/// owns the worker lifecycle through [`AudioEngine::start`] and
+/// [`AudioEngine::stop`].
 pub struct AudioEngine {
     pub conversions: conversion::Streams,
     shared: Arc<Mutex<Shared>>,

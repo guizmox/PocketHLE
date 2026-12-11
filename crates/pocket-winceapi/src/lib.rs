@@ -15,7 +15,7 @@
 //! All four are dispatched through a single [`WinCeDispatcher`] that
 //! implements [`pocket_kernel::Dispatcher`].
 //!
-//! Bundled third-party middleware in [`IGNORED_DLLS`] uses its native guest
+//! Bundled third-party middleware in `IGNORED_DLLS` uses its native guest
 //! DLL when supplied. The old generic fallback remains only when that DLL
 //! is absent, for compatibility with incomplete distributions.
 

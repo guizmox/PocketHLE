@@ -1,8 +1,8 @@
 //! Common Controls library (`commctrl.dll`).
 //!
 //! Pocket PC apps that draw their own UI still call into commctrl
-//! for [`InitCommonControls`], [`InitCommonControlsEx`] and a few
-//! [`ImageList_*`] helpers. The library on PPC2003 exports
+//! for `InitCommonControls`, `InitCommonControlsEx` and a few
+//! `ImageList_*` helpers. The library on PPC2003 exports
 //! everything by ordinal only (no name table), so we register both
 //! the friendly name (looked up via `data/commctrl-ordinals.json`,
 //! when present) and the bare ordinal form.

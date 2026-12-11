@@ -17,7 +17,7 @@
 //!   `nativeRequestStop` / `nativeFinishGame` — session-based
 //!   replacement that streams framebuffers to the UI as the guest
 //!   draws them, forwards touches and D-pad presses to the kernel,
-//!   and lets the user quit cleanly via Back. See [`runner`] for
+//!   and lets the user quit cleanly via Back. See the `runner` module for
 //!   the implementation rationale.
 
 mod bluetooth;

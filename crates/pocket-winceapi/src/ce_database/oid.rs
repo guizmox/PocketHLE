@@ -1,5 +1,6 @@
 //! Legacy object information reads the existing CEDB stores without creating OIDs.
-//! CEOIDINFO / CEDBASEINFO: https://learn.microsoft.com/previous-versions/ms913923(v=msdn.10)
+//! Layout reference for `CEOIDINFO` and `CEDBASEINFO`.
+//! <https://learn.microsoft.com/previous-versions/ms913923(v=msdn.10)>
 //! Host-backed files have no object-store OIDs. Database and record IDs remain real.
 use super::*;
 use crate::guest_memory::access;

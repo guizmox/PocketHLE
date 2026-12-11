@@ -1,6 +1,6 @@
 //! Format message templates from guest strings, PE resources or known system errors.
 //! Allocated results use the existing guest heap and belong to LocalFree.
-//! Contract: https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-formatmessagew
+//! See the [FormatMessageW contract](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-formatmessagew).
 use super::*;
 use pocket_cpu::CpuError;
 

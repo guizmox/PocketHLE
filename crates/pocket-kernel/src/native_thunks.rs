@@ -692,7 +692,7 @@ pub fn native_thunk_for(dll: &str, name: &str) -> Option<[u32; 8]> {
 
 /// Refresh the tick cell at [`TICK_PAGE_VA`] with the current
 /// monotonic time in milliseconds since the first call, so the
-/// [`GET_TICK_COUNT`] thunk's plain `LDR` always sees a fresh value.
+/// `GET_TICK_COUNT` thunk's plain `LDR` always sees a fresh value.
 ///
 /// `last_written` is the caller's memo of the value already in the
 /// page. The run loop calls this once per slice, and a slice ends on
@@ -709,8 +709,8 @@ pub fn native_thunk_for(dll: &str, name: &str) -> Option<[u32; 8]> {
 /// only valid for the one CPU whose page was written; a global would
 /// silently skip the seeding write for a second [`crate::Process`].
 ///
-/// The epoch is an [`Instant`], not a `SystemTime`: `GetTickCount` is
-/// documented to advance monotonically, and a wall-clock adjustment
+/// The epoch uses [`std::time::Instant`] to keep `GetTickCount` monotonic.
+/// A wall-clock adjustment
 /// (NTP, a laptop resuming) that moved it backwards would strand any
 /// guest sitting in a `while (GetTickCount() < deadline)` spin.
 ///

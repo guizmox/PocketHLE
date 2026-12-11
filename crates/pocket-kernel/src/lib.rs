@@ -1425,9 +1425,9 @@ pub struct KernelState {
     /// How many frames the guest has presented by writing the raw
     /// framebuffer with a `memcpy` we caught synchronously, rather
     /// than with the plain stores that only the polling read-back in
-    /// [`sync_guest_framebuffer`] can notice. Read by the run loop to
+    /// `sync_guest_framebuffer` can notice. Read by the run loop to
     /// decide how often that poll is worth running; see
-    /// [`PRESENT_POLL_BACKOFF`].
+    /// `PRESENT_POLL_BACKOFF`.
     pub direct_fb_frames: u64,
     /// Host publication pending after CPU scanline copies. Guest bytes and the
     /// current CPU image already contain the changes. A cold frontend publishes

@@ -46,12 +46,9 @@ hex = "0.4"
 # Native WinCE PNG decoders require zlib-compatible streaming buffer semantics.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
-# CPU emulation backend. Optional / behind feature flags so a basic
-# `cargo build` works without cmake or libunicorn installed. We only
-# emulate ARM PE images, so disable upstream's `arch_all` default and
-# pull in just the ARM + AArch64 QEMU softmmu targets. Building x86_64
-# softmmu by accident is what breaks the Android NDK cross-compile
-# (NDK clang chokes on QEMU's x86 cpuid.h).
+# Optional CPU emulation backend. Build only the ARM, AArch64, and MIPS
+# targets. Keep upstream's `arch_all` disabled because QEMU's x86 targets
+# break Android NDK cross-compilation on the x86 cpuid.h header.
 unicorn-engine = { version = "2", default-features = false, features = ["arch_arm", "arch_aarch64", "arch_mips"] }
 
 [profile.release]

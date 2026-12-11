@@ -1,6 +1,6 @@
 //! Legacy 32-bit Inno Setup 2.0.11 containers. Only data is decoded; setup
 //! scripts and desktop executables are never run. Format reference:
-//! https://github.com/dscharrer/innoextract (loader/offsets, stream/block,
+//! <https://github.com/dscharrer/innoextract> (loader/offsets, stream/block,
 //! setup/data). Other Inno versions need their own metadata layouts.
 use super::{charge, u32_at, Result};
 use std::io::{Cursor, Read};

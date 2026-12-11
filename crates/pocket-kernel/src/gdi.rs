@@ -168,8 +168,7 @@ impl Bitmap {
 
     /// Construct a DIB-backed bitmap. The host-side [`Bitmap::pixels`]
     /// buffer is allocated empty; callers (i.e. `BitBlt` source path)
-    /// are expected to refresh it from the guest pixel store via
-    /// [`Bitmap::sync_from_dib`] before reading.
+    /// refresh it from the guest pixel store before reading.
     #[allow(clippy::too_many_arguments)]
     pub fn new_dib(
         width: u32,

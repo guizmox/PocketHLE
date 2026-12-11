@@ -1,25 +1,13 @@
-//! Skeleton handlers for `coredll.dll`.
+//! WinCE `coredll.dll` registration and high-level emulation handlers.
 //!
-//! Coverage strategy: every coredll symbol that JumpyBall (our test
-//! ROM) imports has a handler so that the trace is never silent. The
-//! handlers fall into three buckets:
+//! The dispatcher connects guest imports to kernel services, CRT routines,
+//! windowing, graphics, and device APIs. Specialized modules own their
+//! individual WinCE contracts.
 //!
-//! 1. **Real implementations** — string/memory CRT routines that read
-//!    and write the guest's address space. These have to behave
-//!    correctly for the game to make any progress.
-//! 2. **Fake handle / non-zero stubs** — for `Create*` functions, we
-//!    return a non-null but obviously fake handle (`0xDEAD_xxxx`).
-//!    The game's `if (h != NULL)` checks succeed and execution
-//!    continues into the rendering path.
-//! 3. **`zero_returning` / `one_returning` placeholders** — for
-//!    everything else we just answer with `0` or `TRUE` and rely on
-//!    the trace log to tell us when a deeper implementation is needed.
-//!
-//! The `__chkstk` / `_setjmp` / `longjmp` / `_except_handler3` quartet
-//! deserves its own attention: those are CRT helpers the MS C compiler
-//! emits in nearly every function prologue and `try`/`except` block,
-//! and they get called many thousands of times before the game ever
-//! reaches `WinMain`.
+//! Some APIs return compatibility constants or placeholder handles. Use
+//! guest call traces to identify when a title requires fuller behavior.
+//! Compiler runtime helpers such as `__chkstk`, `_setjmp`, `longjmp`,
+//! and `_except_handler3` follow the guest compiler's calling conventions.
 
 #[path = "shell_execute.rs"]
 mod shell_execute;
@@ -136,7 +124,7 @@ const FAKE_MODAL_HWND: u32 = 0xDEAD_0003;
 /// window (`CreateStatusWindow{A,W}`). The guest addresses it only
 /// through `SendMessage`, and those `SB_*` messages must be consumed by
 /// the control rather than trampolined into the app's own WndProc —
-/// hence a handle distinct from [`FAKE_HWND`].
+/// hence a handle distinct from `FAKE_HWND`.
 pub const FAKE_STATUSBAR_HWND: u32 = 0xDEAD_0C01;
 const INVALID_HANDLE_VALUE: u32 = 0xFFFF_FFFF;
 
