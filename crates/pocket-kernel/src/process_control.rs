@@ -21,6 +21,13 @@ const REGS: [ArmReg; 17] = [
     ArmReg::Cpsr,
 ];
 impl KernelState {
+    /// Ask all guest CPUs in this session to exit at their next control boundary.
+    pub fn shut_down_ce_device(&mut self, cpu: &mut dyn Cpu) -> Result<(), KernelError> {
+        self.object_handles.request_device_shutdown();
+        self.apply_suspended_process_termination(cpu)?;
+        Ok(())
+    }
+
     /// True means forced process exit; no guest detach callbacks may run.
     /// A synchronously suspended owner still services remote process death.
     /// Thread scheduling updates remain queued until its guest CPU can resume.

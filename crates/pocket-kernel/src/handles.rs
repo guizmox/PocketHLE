@@ -71,6 +71,7 @@ struct Domain {
     threads: HashMap<(u32, usize), ThreadControl>,
     updates: HashMap<(u32, usize), ThreadUpdate>,
     process_kills: HashMap<u32, u32>,
+    device_shutdown: bool,
     held_start: HashSet<u32>,
     entries: HashMap<(u32, u32), Option<HandleObject>>,
     names: HashMap<String, HandleObject>,
@@ -91,6 +92,13 @@ struct Domain {
     imports: HashMap<(u32, u32), VfsObject>,
     // Host-only invalidation for imported/closed VFS aliases; never archived.
     file_changes: u64,
+}
+impl Domain {
+    fn take_process_exit_request(&mut self, pid: u32) -> Option<u32> {
+        self.process_kills
+            .remove(&pid)
+            .or_else(|| self.device_shutdown.then_some(0))
+    }
 }
 pub struct HandleTable {
     domain: Arc<Mutex<Domain>>,
@@ -481,11 +489,20 @@ impl HandleTable {
         true
     }
     pub fn take_process_termination(&self) -> Option<u32> {
-        self.domain.lock().unwrap().process_kills.remove(&self.pid)
+        self.domain
+            .lock()
+            .unwrap()
+            .take_process_exit_request(self.pid)
+    }
+    pub(crate) fn request_device_shutdown(&self) {
+        self.domain.lock().unwrap().device_shutdown = true;
+    }
+    pub(crate) fn device_shutdown_requested(&self) -> bool {
+        self.domain.lock().unwrap().device_shutdown
     }
     pub fn take_controls(&self) -> (Option<u32>, Vec<(usize, ThreadUpdate)>) {
         let mut d = self.domain.lock().unwrap();
-        let code = d.process_kills.remove(&self.pid);
+        let code = d.take_process_exit_request(self.pid);
         let keys: Vec<_> = d
             .updates
             .keys()

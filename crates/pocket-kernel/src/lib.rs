@@ -2080,7 +2080,10 @@ impl KernelState {
     fn poll_ce_suspend_input(&mut self) -> Result<bool, KernelError> {
         let g = self.object_handles.services.suspended_generation();
         if g == 0 {
-            self.ce_runtime.suspend_observation = None;
+            if self.ce_runtime.suspend_observation.take().is_some() {
+                self.power_notifications
+                    .deliver_resume(&mut self.msg_queues);
+            }
             return Ok(false);
         }
         let n = self.ce_wake_input_count();
@@ -2094,6 +2097,8 @@ impl KernelState {
                 .wake()
                 .map_err(|e| KernelError::Dispatch(format!("device wake: {e}")))?;
             self.ce_runtime.suspend_observation = None;
+            self.power_notifications
+                .deliver_resume(&mut self.msg_queues);
         } else {
             self.ce_runtime.suspend_observation = Some((g, n));
         }
@@ -6379,7 +6384,8 @@ pub fn resume_main_loop(
                 return Ok(());
             }
         }
-        if process.state.object_handles.services.suspended_generation() != 0
+        if (process.state.object_handles.services.suspended_generation() != 0
+            || process.state.ce_runtime.suspend_observation.is_some())
             && process.state.poll_ce_suspend_input()?
         {
             let now = Instant::now();

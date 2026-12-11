@@ -352,6 +352,7 @@ pub(super) fn stop_power_notifications(
 }
 
 const POWER_STATE_ON: u32 = 0x0001_0000;
+const POWER_STATE_OFF: u32 = 0x0002_0000;
 
 const POWER_STATE_BACKLIGHTON: u32 = 0x0200_0000;
 
@@ -380,8 +381,7 @@ pub(super) fn get_system_power_state(
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
-/// WinCE keeps the emulated system in the active state. An explicit request
-/// to stay on succeeds. Other transitions require an emulated power manager.
+/// Apply an explicit system power state to the emulated WinCE device.
 pub(super) fn set_system_power_state(
     ctx: &mut CallCtx<'_>,
 ) -> Result<DispatchOutcome, KernelError> {
@@ -392,22 +392,40 @@ pub(super) fn set_system_power_state(
     if options & !POWER_FORCE != 0 {
         return Ok(DispatchOutcome::ReturnedR0(ERROR_INVALID_PARAMETER));
     }
-    let on = if name == 0 {
+    let state = if name == 0 {
         if flags == 0 {
             return Ok(DispatchOutcome::ReturnedR0(ERROR_INVALID_PARAMETER));
         }
-        flags == POWER_STATE_ON
+        flags
     } else {
         let Some(name) = power_requirement_name(ctx, name) else {
             return Ok(DispatchOutcome::ReturnedR0(ERROR_INVALID_PARAMETER));
         };
-        name.eq_ignore_ascii_case("on")
+        if name.contains(['\\', '/']) {
+            return Ok(DispatchOutcome::ReturnedR0(ERROR_INVALID_PARAMETER));
+        }
+        match name.to_ascii_lowercase().as_str() {
+            "on" => POWER_STATE_ON,
+            "off" => POWER_STATE_OFF,
+            "suspend" => pocket_kernel::power::POWER_STATE_SUSPEND,
+            _ => {
+                let key = format!(r"HKLM\System\CurrentControlSet\Control\Power\State\{name}");
+                match ctx.kernel.registry.value(&key, "Flags") {
+                    Some(pocket_kernel::registry::RegistryValue::Dword(flags)) => flags,
+                    _ => 0,
+                }
+            }
+        }
     };
-    Ok(DispatchOutcome::ReturnedR0(if on {
-        0
-    } else {
-        ERROR_NOT_SUPPORTED
-    }))
+    match state {
+        POWER_STATE_ON => Ok(DispatchOutcome::ReturnedR0(0)),
+        POWER_STATE_OFF => {
+            ctx.kernel.shut_down_ce_device(ctx.cpu)?;
+            Ok(DispatchOutcome::Halt)
+        }
+        pocket_kernel::power::POWER_STATE_SUSPEND => crate::ce_devices::suspend(ctx),
+        _ => Ok(DispatchOutcome::ReturnedR0(ERROR_NOT_SUPPORTED)),
+    }
 }
 
 /// BOOL PowerPolicyNotify(DWORD dwMessage, DWORD dwData).

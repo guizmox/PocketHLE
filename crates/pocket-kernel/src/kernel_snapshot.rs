@@ -281,6 +281,9 @@ impl KernelState {
         coordinated: bool,
         at: Instant,
     ) -> Result<KernelSnapshot, String> {
+        if self.object_handles.device_shutdown_requested() {
+            return Err("The Windows CE device is shutting down.".into());
+        }
         validate_ce_profile(
             self.ce_version,
             self.object_handles

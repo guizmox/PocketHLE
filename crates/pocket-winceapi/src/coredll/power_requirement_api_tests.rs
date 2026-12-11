@@ -29,7 +29,7 @@ fn system_power_requests_use_the_ce_state_name_or_flags() {
     for (args, expected) in [
         ([0, 0x0001_0000, 0], 0),
         ([0x2000, 0x0020_0000, 0x1000], 0),
-        ([0, 0x0020_0000, 0], 50),
+        ([0, 0x0010_0000, 0], 50),
         ([0, 0, 0], 87),
         ([0x8000, 0x0001_0000, 0], 87),
     ] {
@@ -43,6 +43,50 @@ fn system_power_requests_use_the_ce_state_name_or_flags() {
                 &args
             ),
             DispatchOutcome::ReturnedR0(expected)
+        );
+    }
+}
+
+#[test]
+fn system_power_off_from_a_child_stops_its_device() {
+    for (name, flags) in [(0, 0x0002_0000), (0x2000, 0x0001_0000), (0x2020, 0)] {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        cpu.write_mem(0x2000, b"O\0f\0f\0\0\0").unwrap();
+        cpu.write_mem(
+            0x2020,
+            b"Shutdown\0"
+                .iter()
+                .flat_map(|b| [*b, 0])
+                .collect::<Vec<_>>()
+                .as_slice(),
+        )
+        .unwrap();
+        kernel.registry.set_volatile_value(
+            r"HKLM\System\CurrentControlSet\Control\Power\State\Shutdown",
+            "Flags",
+            pocket_kernel::registry::RegistryValue::Dword(0x0002_0000),
+        );
+        let (_, child) = kernel.object_handles.new_child().unwrap();
+        let parent = std::mem::replace(&mut kernel.object_handles, child);
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "SetSystemPowerState",
+                &[name, flags, 0x1000],
+            ),
+            DispatchOutcome::Halt
+        );
+        assert_eq!(kernel.process_exit_code, Some(0));
+        assert_eq!(parent.take_controls().0, Some(0));
+        assert_eq!(parent.take_process_termination(), Some(0));
+        assert_eq!(
+            pocket_kernel::handles::HandleTable::default()
+                .take_controls()
+                .0,
+            None
         );
     }
 }

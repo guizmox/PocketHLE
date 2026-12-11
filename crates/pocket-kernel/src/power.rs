@@ -330,8 +330,10 @@ mod tests {
 }
 
 /// CE power-manager notifications (pm.h), not desktop WM_POWERBROADCAST IDs.
+const PBT_RESUME: u32 = 2;
 pub const PBT_POWERSTATUSCHANGE: u32 = 4;
 pub const PBT_POWERINFOCHANGE: u32 = 8;
+pub const POWER_STATE_SUSPEND: u32 = 0x0020_0000;
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Notifications {
     subscriptions: std::collections::HashMap<u32, Subscription>,
@@ -393,6 +395,28 @@ impl Notifications {
     }
     pub fn is_empty(&self) -> bool {
         self.subscriptions.is_empty()
+    }
+    pub(crate) fn deliver_resume(
+        &self,
+        queues: &mut std::collections::HashMap<u32, crate::MsgQueue>,
+    ) {
+        const PREVIOUS_STATE: &[u8] = b"s\0u\0s\0p\0e\0n\0d\0\0\0";
+        for subscription in self
+            .subscriptions
+            .values()
+            .filter(|s| s.flags & PBT_RESUME != 0)
+        {
+            if let Some(queue) = queues.get_mut(&subscription.queue) {
+                let bytes = [
+                    &PBT_RESUME.to_le_bytes()[..],
+                    &POWER_STATE_SUSPEND.to_le_bytes(),
+                    &(PREVIOUS_STATE.len() as u32).to_le_bytes(),
+                    PREVIOUS_STATE,
+                ]
+                .concat();
+                enqueue(queue, bytes);
+            }
+        }
     }
     pub fn deliver(
         &mut self,

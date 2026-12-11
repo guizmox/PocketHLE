@@ -563,6 +563,9 @@ key **5**) and choose **Flight mode on** or **Flight mode off**. This changes
 the guest radio for the current session. Allow about five seconds for the
 original firmware to bring the configured host or simulated radio back.
 
+When GTShell enables **Power off** in that menu, confirming it closes the
+current PocketHLE session and returns to the library.
+
 #### Send a real SMS
 
 Compose the message and choose its recipient in GTShell. Choose **Send**

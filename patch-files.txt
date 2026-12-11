@@ -1,4 +1,11 @@
-crates/pocket-session/src/devices.rs
-crates/pocket-winceapi/src/ce_phonebook.rs
-crates/pocket-winceapi/src/pal.rs
+crates/pocket-kernel/src/handles.rs
+crates/pocket-kernel/src/kernel_snapshot.rs
+crates/pocket-kernel/src/lib.rs
+crates/pocket-kernel/src/power.rs
+crates/pocket-kernel/src/process_control.rs
+crates/pocket-winceapi/src/ce_devices.rs
+crates/pocket-winceapi/src/coredll/device_notifications.rs
+crates/pocket-winceapi/src/coredll/power_requirement_api_tests.rs
+crates/pocket-winceapi/src/lib.rs
 docs/GIZMONDO.md
+docs/WINCE-RUNTIME.md

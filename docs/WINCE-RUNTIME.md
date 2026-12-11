@@ -286,8 +286,15 @@ marshalling contracts. [Native AFD and NE2000 test paths](../repro/ce-network/RE
 Device notifications reuse process launch and named events. The virtual
 RTC changes a shared UTC offset. Local time and time-zone queries use the
 virtual UTC zone. Scheduler deadlines use the monotonic guest clock.
-`PowerOffSystem` parks guest CPU work while the frontends continue
-polling input and checkpoint requests. New input wakes the device.
+`SetSystemPowerState` accepts **On**, **Off** and **Suspend** by name or by
+their WinCE flags. A supplied name takes precedence over the numeric flags.
+Additional registry state names can map to these same transitions. **Off**
+ends the emulation session, including its guest child processes, and runs the
+frontend's normal cleanup. **Suspend** uses the same sleep and wake path as
+`PowerOffSystem`. The frontend continues polling input and checkpoints, and
+new guest input wakes the device. WinCE resumes the call and delivers a resume
+notification to subscribed queues. Boot, reset, critical and idle states
+return an unsupported-state error.
 SIP enumeration and geometry use the shared keyboard and guest callback
 frames. Debug zones remain process-local. AFS name reservation and
 ActivateDeviceEx validation do not mount a native filesystem or activate

@@ -14,8 +14,8 @@ pub fn register(d: &mut WinCeDispatcher) {
         ("RegisterAFSEx", register_filesystem),
         ("DeregisterAFS", deregister_filesystem),
         ("ActivateDeviceEx", activate),
-        ("PowerOffSystem", power_off),
-        ("GwesPowerOffSystem", power_off),
+        ("PowerOffSystem", suspend),
+        ("GwesPowerOffSystem", suspend),
     ] {
         d.register_handler("coredll.dll", name, handler);
     }
@@ -174,7 +174,7 @@ fn activate(ctx: &mut CallCtx<'_>) -> Outcome {
     failed(ctx, 50, 0)
 }
 
-fn power_off(ctx: &mut CallCtx<'_>) -> Outcome {
+pub(crate) fn suspend(ctx: &mut CallCtx<'_>) -> Outcome {
     let key = (
         ctx.kernel.current_thread,
         ctx.thunk.thunk_va,
@@ -203,6 +203,7 @@ mod native_tests {
         for binding in [
             pocket_pe::ImportBinding::Name("PowerOffSystem".into()),
             pocket_pe::ImportBinding::Ordinal(296),
+            pocket_pe::ImportBinding::Name("SetSystemPowerState".into()),
         ] {
             run_suspend(binding);
         }
@@ -214,7 +215,10 @@ mod native_tests {
         let mut code = vec![0u8; 4096];
         for (i, word) in [
             0xe1a0400eu32,
-            0xe59fc0f4,
+            0xe3a00000,
+            0xe3a01602, // POWER_STATE_SUSPEND
+            0xe3a02000,
+            0xe59fc0e8,
             0xe12fff3c,
             0xe3a00007,
             0xe12fff14,
@@ -251,6 +255,21 @@ mod native_tests {
             managed_runtime: None,
         };
         let mut process = Process::map_into(image, &mut cpu, &crate::resolve_ordinal, &d).unwrap();
+        process.state.msg_queues.insert(
+            1,
+            pocket_kernel::MsgQueue {
+                name: None,
+                max_messages: 4,
+                max_message_size: 36,
+                read_access: true,
+                messages: Default::default(),
+            },
+        );
+        process
+            .state
+            .power_notifications
+            .register(1, 2, pocket_kernel::power::Status::UNKNOWN)
+            .unwrap();
         process
             .state
             .pending_input
@@ -295,5 +314,8 @@ mod native_tests {
             0
         );
         assert!(process.state.ce_runtime.power_calls.is_empty());
+        let resume = &process.state.msg_queues[&1].messages;
+        assert_eq!(resume.len(), 1);
+        assert_eq!(&resume[0][..12], &[2, 0, 0, 0, 0, 0, 32, 0, 16, 0, 0, 0]);
     }
 }

@@ -875,6 +875,7 @@ impl Dispatcher for WinCeDispatcher {
                                 | "DispGetIDsOfNames"
                                 | "SipEnumIM"
                                 | "PowerOffSystem"
+                                | "SetSystemPowerState"
                         )
                         || std::ptr::fn_addr_eq(handler, coredll::close_handle as Handler)
                         || std::ptr::fn_addr_eq(handler, coredll::free_library as Handler)
