@@ -220,12 +220,12 @@ fn set_hash_param(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
     Ok(OK)
 }
 
-fn rsa_public_key(modulus_le: &[u8], exponent: u32) -> Option<rsa::RsaPublicKey> {
-    rsa::RsaPublicKey::new(
-        rsa::BigUint::from_bytes_le(modulus_le),
-        rsa::BigUint::from(exponent),
-    )
-    .ok()
+fn rsa_public_key(modulus_le: &[u8], exponent: u32) -> Option<rsa::PublicKey> {
+    let bytes = modulus_le.iter().rposition(|&byte| byte != 0)? + 1;
+    let precision = u32::try_from(bytes.checked_mul(8)?).ok()?;
+    let modulus = rsa::BoxedUint::from_le_slice(&modulus_le[..bytes], precision).ok()?;
+    // Keep the 4096-bit ceiling and admit legacy WinCE keys below 1024 bits.
+    rsa::PublicKey::new_with_size_limits(modulus, rsa::BoxedUint::from(exponent), 0..=4096).ok()
 }
 
 fn import_key(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -516,6 +516,93 @@ mod tests {
     use super::*;
     use crate::bluetooth::tests::{call, setup};
     use pocket_cpu::Cpu;
+
+    #[test]
+    fn ce_crypto_verifies_legacy_rsa_signatures_in_guest_byte_order() {
+        // A 512-bit test-only public key and OpenSSL SHA-1 signature for "abc".
+        const MODULUS: [u8; 64] = [
+            0x19, 0xdc, 0xa2, 0xbe, 0x5a, 0xe6, 0xdc, 0xf5, 0xfe, 0x89, 0x8d, 0xa7, 0xdc, 0x01,
+            0x8d, 0xa2, 0xe0, 0x6e, 0x00, 0x1a, 0x9a, 0x29, 0x59, 0xfe, 0x61, 0xd6, 0xda, 0x29,
+            0xaf, 0x66, 0x46, 0xeb, 0x31, 0x8d, 0x59, 0x60, 0xc5, 0xe5, 0xe7, 0xa1, 0xe1, 0xc3,
+            0x0b, 0x24, 0xf6, 0x51, 0x96, 0xec, 0xde, 0x95, 0x63, 0x57, 0x3b, 0x26, 0x66, 0x52,
+            0xa4, 0x75, 0x41, 0x76, 0x4c, 0x3f, 0x87, 0xaf,
+        ];
+        let mut signature = [
+            0x8f, 0x7d, 0x39, 0x81, 0x10, 0x8e, 0xde, 0x97, 0x65, 0x84, 0x91, 0x43, 0x50, 0xf2,
+            0x4b, 0x17, 0x7e, 0x9c, 0xcb, 0x26, 0xd1, 0x17, 0x7b, 0x36, 0x44, 0xf3, 0x07, 0xc0,
+            0x6d, 0xd5, 0xd8, 0x97, 0x9a, 0x3b, 0x84, 0x93, 0x81, 0x94, 0x6e, 0x0f, 0x6a, 0x4f,
+            0x0a, 0xcd, 0x1e, 0xec, 0xe0, 0x16, 0x93, 0xf3, 0x05, 0xa8, 0x39, 0xa4, 0x47, 0x97,
+            0x20, 0x27, 0xd5, 0x01, 0xbd, 0x79, 0xfb, 0x32,
+        ];
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        macro_rules! invoke {
+            ($name:literal, $($arg:expr),* $(,)?) => {
+                call(&mut cpu, &mut kernel, &mut dispatcher, "coredll.dll", $name, &[$($arg),*])
+            };
+        }
+
+        assert_eq!(invoke!("CryptAcquireContextW", 0x1000, 0, 0, 1, 8), OK);
+        let provider = cpu.read_u32_le(0x1000).unwrap();
+        let mut blob = vec![6, 2, 0, 0];
+        blob.extend_from_slice(&0x2400u32.to_le_bytes());
+        blob.extend_from_slice(b"RSA1");
+        blob.extend_from_slice(&512u32.to_le_bytes());
+        blob.extend_from_slice(&65537u32.to_le_bytes());
+        blob.extend_from_slice(&MODULUS);
+        cpu.write_mem(0x1100, &blob).unwrap();
+        assert_eq!(
+            invoke!(
+                "CryptImportKey",
+                provider,
+                0x1100,
+                blob.len() as u32,
+                0,
+                0,
+                0x1004
+            ),
+            OK
+        );
+        let key = cpu.read_u32_le(0x1004).unwrap();
+        assert_eq!(kernel.crypto.public_keys[&key].modulus_le, MODULUS);
+        assert_eq!(
+            invoke!("CryptCreateHash", provider, 0x8004, 0, 0, 0x1008),
+            OK
+        );
+        let hash = cpu.read_u32_le(0x1008).unwrap();
+        cpu.write_mem(0x1280, b"abc").unwrap();
+        assert_eq!(invoke!("CryptHashData", hash, 0x1280, 3, 0), OK);
+        cpu.write_mem(0x1200, &signature).unwrap();
+        assert_eq!(
+            invoke!("CryptVerifySignatureW", hash, 0x1200, 64, key, 0, 0),
+            OK
+        );
+
+        signature[0] ^= 1;
+        cpu.write_mem(0x1200, &signature).unwrap();
+        assert_eq!(
+            invoke!("CryptVerifySignatureW", hash, 0x1200, 64, key, 0, 0),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(kernel.thread_last_errors[&0], 0x8009_0006);
+
+        blob[16..20].copy_from_slice(&2u32.to_le_bytes());
+        cpu.write_mem(0x1100, &blob).unwrap();
+        assert_eq!(
+            invoke!(
+                "CryptImportKey",
+                provider,
+                0x1100,
+                blob.len() as u32,
+                0,
+                0,
+                0x1004
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(kernel.thread_last_errors[&0], BAD_DATA);
+        assert_eq!(cpu.read_u32_le(0x1004).unwrap(), key);
+        assert_eq!(kernel.crypto.public_keys.len(), 1);
+    }
 
     #[test]
     fn ce_crypto_gtshell_sequence_matches_des_ecb_vector() {

@@ -24,7 +24,7 @@ des = "0.9"
 crc32fast = "1"
 num-bigint-dig = { version = "0.8", default-features = false }
 num-traits = { version = "0.2", default-features = false }
-rsa = { version = "0.9", default-features = false }
+rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }
 cpal = { version = "0.15", optional = true }
 log.workspace = true
 once_cell.workspace = true
