@@ -339,13 +339,9 @@ white flashes between its GDI blits.
 Real client invalidations are level-triggered independently of the legacy idle
 paint ticks. Reading a generated WM_PAINT does not validate its update region.
 BeginPaint, ValidateRect and default native painting consume the region; internal
-paint requests are one-shot. Input and ordinary posted traffic retain priority.
-The shared GDI state owns region rectangles, and DispatchMessage continuation
-frames retain the dispatched message ID. A GAPI repaint within WM_PAINT follows
-the unpaced GDI update path; it does not spend another game-frame deadline or
-increment the completed game-frame counter. Timer-driven and ordinary GXEndDraw
-presentations keep their LCD pacing, including unchanged frames. Ultima exposed
-both the missing retained update and the extra repaint synchronization.
+paint requests are one-shot. Keep input and ordinary posted messages first and
+leave region ownership in shared GDI state. Ultima exposed missing retained
+updates and extra synchronization during [GAPI repaint](GPU.md#native-window-repaint-and-gapi-presentation).
 
 The default differs by frontend, and this is the trap:
 
@@ -388,29 +384,8 @@ the rest of the run at a fortieth of its frame rate. A pump that *does*
 honour the quit breaks out immediately and only comes back through here
 while tearing down, so 64 is slack, not a second budget.
 
-**Held keys repeat here, not in the frontends.** A frontend reports an
-edge — key down, later key up — but a guest that samples input by polling
-for `WM_KEYDOWN` sees one message and treats the key as tapped, which is
-why menus navigated fine and nothing was playable. `key_repeat_if_due`
-(`coredll.rs`) fabricates a `WM_KEYDOWN` with lParam bit 30 (the
-"previous state was down" auto-repeat flag) for each key in
-`KernelState::held_keys`, after `KEY_REPEAT_DELAY_MS` = 400 and then every
-`KEY_REPEAT_INTERVAL_MS` = 33, round-robin across the held set so two
-held direction keys both keep arriving. The delay is Windows' own default
-keyboard delay (`SPI_GETKEYBOARDDELAY` setting 1) and has to be that
-long: JumpyBall steps its menu one row per `WM_KEYDOWN`, does not filter
-the auto-repeat flag, and never polls `GetAsyncKeyState` — a trace of a
-whole session shows `GXGetDefaultKeys` and nothing else — so every repeat
-is another row. A deliberate tap on a keyboard or an on-screen D-pad
-lasts 100-250 ms, which the earlier 120 ms delay turned into the two or
-three rows of overshoot users reported. Removing the repeat instead is
-not an option: with it gone, holding a direction did nothing at all in
-that game. It is ordered after real and
-posted messages and before the synthetic pump, and is suppressed entirely
-while the guest has any built-in control (`kernel.controls`), whose own
-`WM_KEYDOWN` handling would double up. `GetKeyState` /
-`GetAsyncKeyState` read `pressed_keys` and are unaffected — this exists
-for the message-polling half of the input path.
+The [guest input contract](FRONTENDS.md#guest-input-delivery) covers held-key
+repeat, input ordering and the distinction between messages and key-state queries.
 
 
 ## 9. Run loop
@@ -472,12 +447,9 @@ value and waits on that instead of its handle. When the *main* thread
 issues an infinite wait, nothing can signal the object from there, so the
 permissive `WAIT_OBJECT_0` stays — honouring it would deadlock.
 
-`retire_wave_buffer` must deliver **every** `WaveCallbackKind`, including
-`Event`, which signals the event rather than calling anything. That event
-is typically a mixer thread's only back-pressure: leave it clear and the
-wait falls through, the thread refills as fast as the CPU allows, never
-yields, and the renderer never runs again. Toy Golf hung this way with
-1,036,104 `waveOutWrite` calls and exactly one thread switch.
+`retire_wave_buffer` delivers every [waveOut callback kind](#12-audio--two-transports).
+The Event kind signals the handle that regulates guest refill. Toy Golf's
+missing signal produced 1,036,104 `waveOutWrite` calls after one thread switch.
 
 Worker threads never see the window queue's synthetic traffic
 (invariant 7) — a worker running its own pump would dispatch forever.
@@ -542,296 +514,104 @@ file and `resolve` would otherwise fail them.
 
 ## 12. Audio — two transports
 
-`AudioEngine` (`crates/pocket-kernel/src/audio.rs`) is fed by two
-independent paths that mix together. Which one a game uses decides where
-a silence bug lives.
+[`AudioEngine`](../crates/pocket-kernel/src/audio.rs) mixes guest PCM from
+`waveOut` with decoded HSS/PlaySound voices.
 
-The WinMM mixer API exposes one virtual PCM mixer with a speaker destination,
-a connected stereo wave-output source and volume control. The implementation
-is `coredll/mixer.rs`: device enumeration, ID/open/close, capabilities, line and
-control queries, and volume get/set include the ANSI/wide aliases. Mixer handles
-are separate from wave handles and work with or without the optional HMIXER
-flag. ONEBYID ignores dwLineID; TARGETTYPE validates the requested wave-device
-caps. Volume uses the existing AudioEngine wave-device volume for current and
-future streams, never the host system volume. MMRESULT failures preserve
-GetLastError. Physical/input/MIDI mixers and callbacks are not advertised.
+### waveOut and WinMM mixer
 
-**`waveOut` (`coredll`).** The guest decodes audio itself and hands over
-finished PCM. `waveOutWrite` → `push_wave_samples`. This is a *stream*: the
-guest owns timing and back-pressure, so `CALLBACK_EVENT` must really
-signal or the mixer thread spins (§10).
+`waveOutWrite` submits guest-decoded PCM. `WHDR_DONE` follows actual consumption.
+For auto-reset CALLBACK_EVENT, retain additional completions in
+`WaveOutState.event_done` while the event is signalled and deliver them after it
+clears. Preserve binary SetEvent and manual-reset coalescing; discard queued
+completions when the device closes or the event disappears. Stuntcar Extreme
+needs separate notifications to refill its stream during long host callbacks.
+Use the driver's default CPAL buffer size and preserve sample order and rate.
+[Audio validation](history/VALIDATION.md#audio-completion-and-mixing)
 
-Host callback blocks are part of the refill latency. Stuntcar Extreme submits
-8192-byte stereo 16-bit buffers at 22050 Hz with CALLBACK_EVENT: each holds
-2048 frames / 92.9 ms. A simulated 100 ms host callback reproduces the uploaded
-PCM's 7.1 ms holes every 100 ms. Several returned buffers previously collapsed
-into one signal on its auto-reset callback event. Keep subsequent driver
-notifications in WaveOutState.event_done while that event is signalled, then
-deliver them separately during retirement service once the event is clear.
-WHDR_DONE still follows actual sample consumption. Ordinary SetEvent remains
-binary; manual-reset callback events retain their existing coalescing behavior.
-Discard undelivered entries when their wave device closes or event disappears.
-The native Stuntcar simulation no longer has those periodic holes even with
-100 ms host blocks; retain the batched completion regression test.
+`service_wave_out` runs from `waveOutWrite`, the message pump and `Sleep`.
+Zuma waits in `Sleep(0)` for its buffer-done callback. Its `waveOutProc` can
+itself call `Sleep(0)`: restore saved registers only when SP has returned to
+the saved value less `WAVE_PROC_STACK_BYTES` for the fifth argument. Deeper
+stacks belong to nested calls. [Zuma reproduction](../proof/zuma/README.md)
 
-Use the driver's default CPAL buffer size. The earlier 10 ms request did not
-resolve the Windows report and is removed. Never repeat samples, change
-playback speed, retire headers early or add a game-name exception.
-The temporary host callback probe was removed after Windows validation of
-the event-completion correction. No diagnostic environment flag remains.
+[`coredll/mixer.rs`](../crates/pocket-winceapi/src/coredll/mixer.rs) exposes
+one stereo PCM wave source and speaker volume, with ANSI/wide aliases.
+Mixer and wave handles are distinct; HMIXER is optional. ONEBYID ignores
+`dwLineID`; TARGETTYPE validates wave capabilities. Apply volume to current
+and future guest PCM streams, leaving host volume alone. MMRESULT failures
+preserve LastError. The virtual mixer exposes PCM output only.
 
-*Buffer completion is not a message-pump event.* On WinCE the driver's
-own thread reports a drained buffer, so a game may wait for one without
-pumping messages — and games do. Zuma's sound engine stops a stream by
-setting a request byte and spinning on `Sleep(0)` until its
-`waveOutProc` sets an acknowledgement byte (`ZumaPPC.exe` 1.50: the spin
-is at `0x000e80e8`, the acknowledgement at `0x000e896c`), which means the
-loop can only end if a buffer-done callback is delivered *from inside
-`Sleep`*. `service_wave_out` therefore runs from three places —
-`waveOutWrite`, the message pump, and `Sleep` — the three points where a
-guest hands the CPU back. Before `Sleep` was one of them the game wedged
-at 100% CPU on shutdown, after nine to eighty frames, which reads as
-catastrophic performance rather than as a hang.
+### HSS, decoding and voice ownership
 
-`CALLBACK_FUNCTION` delivery re-enters the guest, so the detour has to
-survive the callback calling an API that also delivers callbacks —
-Zuma's `waveOutProc` calls `Sleep(0)` before acknowledging. As in
-`create_window_ex_w`, SP discriminates: a nested call runs on a
-deeper stack, and only SP back at the saved value less
-`WAVE_PROC_STACK_BYTES` (the reserved fifth argument) means
-`waveOutProc` has really returned. Restoring on the nested call would
-move SP out from under the running callback.
+[`hss.rs`](../crates/pocket-winceapi/src/hss.rs) decodes PCM/WAV, ADPCM and
+Protracker content according to bytes, including modules named `.tkm`. The
+C++ ABI passes `this` in r0. HssState uses that pointer as a host key and
+leaves the opaque guest object untouched. Preserve both load overloads
+(`?load@hssSound@@QAAHPBG@Z`, `?load@hssSound@@QAAHPAX_N@Z`) and volume
+setter/getter pairs required by JumpyBall.
 
-**HSS (`hss.dll`).** Hekkus Sound System is a freeware C++ mixer bundled
-with a great many Pocket PC games. The guest hands over a filename, memory
-buffer or PE resource and expects the library to decode it, so `crates/pocket-winceapi/src/hss.rs`
-owns a decoder for both formats HSS accepts: PCM `.wav` for effects and
-Protracker modules for music. Games commonly rename modules to `.tkm`, so
-`decode_clip` tries both decoders against the *content* — the extension
-is not load-bearing on a device and it isn't here either.
+Open and load succeed with zero; a repeated live open returns -2. Failed
+loads return a negative error and release the old clip. Playback returns a
+channel index, including zero. Resource loads select named WAVE/PTMOD by the
+low 16 bits of the ID in the specified module. Missing IDs fail. Memory and
+resource loads avoid mutable-address caches. Suspend freezes that speaker's
+groups, including new voices, without losing individual pauses. Close stops
+only that speaker and permits reopening. Yeti OGL relies on the repeated-open
+result; its missing WAVE IDs require matching original resources.
 
-Native HSS `open` and successful `load` return zero, not a boolean. A second
-`open` on the same live speaker returns -2 and preserves the existing mixer.
-Failed loads return negative errors and release the previous clip; playback
-returns a channel index, including zero for the first music channel. Do not
-change these conventions to accommodate a caller's mistaken boolean check.
+[`tracker.rs`](../crates/pocket-kernel/src/tracker.rs) combines the high sample
+nibble in cell byte 0 with the high nibble of byte 2. Keep the mix-bus DC
+blocker for DC-heavy JumpyBall samples. Render once at load through the order
+table; size `MODULE_SECONDS` to avoid mid-phrase loop seams and reuse decoded
+tracks by path through an Arc.
 
-The HINSTANCE/resource-ID load overloads select named WAVE (effects) or PTMOD
-(music) in that module, using the low 16 bits of the resource ID. Missing IDs
-must fail rather than selecting a nearby resource or searching another module.
-Resource and memory loads do not cache decoded bytes by mutable addresses.
-Speaker suspend/resume affects only that speaker's voice groups and freezes
-channel position without losing individual pauses; new voices also respect
-suspension. Close/destruction stops only that speaker and permits reopening.
-These paths share the existing WAV/ADPCM and MOD decoders and host mixer on
-Android and desktop; they do not globally pause unrelated waveOut playback.
+`VoiceParams` keeps looping, group and gain. JumpyBall's `stopMusics` leaves
+effects active. Android AudioTap and CPAL resample each voice's own rate and
+channels; the legacy PCM ring cannot represent mixed-rate voices such as
+Fade's 22050 Hz and 8000 Hz effects. A waveOut flush preserves the active output
+format when independent voices remain; a full flush clears them. Exercise mixed
+rates, mono/stereo, preview without consumption and group controls in tests.
 
-The supplied Yeti OGL EXE retries a successful zero-return open; rejecting that
-second open with the real -2 lets it proceed to its resource loads. Its PTMOD
-102 exists and starts music. Its requested WAVE IDs 112..120 are absent from
-that EXE (the actual WAVE IDs are 101, 102 and 104..110). This is not an emulator
-license to remap IDs or modify the game: missing effects still require matching
-application resources. Use the original binary and verify actual mixed PCM,
-not just a successful load or a CLI built without an audio device.
+### Audio diagnosis
 
-HSS is C++ methods, so every handler takes `this` in `r0`. The guest-side
-object is opaque: whatever the real `hss.dll` would have written there, we
-never write. All state is host-side in `HssState`, keyed by that pointer.
-
-Two mangled-name traps, both of which cost a whole debugging session on
-JumpyBall:
-
-* `load` is overloaded. `?load@hssSound@@QAAHPBG@Z` takes
-  `const wchar_t*`; `?load@hssSound@@QAAHPAX_N@Z` takes `void*, bool`.
-  Registering one is not registering the other.
-* The volumes are setter/getter *pairs* that differ only in the mangled
-  signature — `?volumeSounds@hssSpeaker@@QAAXI@Z` sets,
-  `?volumeSounds@hssSpeaker@@QAAIXZ` gets. JumpyBall calls both halves
-  and reads back what it wrote.
-
-A stub that returns success for a name the game does import is worse than
-no stub: the game proceeds as though it has audio and there is no warning
-in the trace to find.
-
-**The Protracker renderer** is `crates/pocket-kernel/src/tracker.rs` —
-`Module::parse` then `Module::render(rate, max_seconds)`, no
-guest-memory awareness, so it is testable on its own. Two things it must
-get right that are easy to get wrong:
-
-* The sample number is split across two nibbles — high in cell byte 0,
-  low in the *high* nibble of byte 2. Getting this wrong selects an empty
-  slot and renders silence.
-* Source samples carry a large DC offset (means of +65 to +99 out of
-  ±128 in JumpyBall's tracks). An Amiga's AC-coupled output discarded it;
-  a modern DAC will not. The DC blocker on the mix bus is why music does
-  not arrive as a thump — don't remove it.
-
-Modules render once at load, not on the audio callback: measured at
-0.04–0.05 s per 30 s of audio in release. `MODULE_SECONDS` is
-deliberately generous so the renderer stops on the *order table* rather
-than the clock — a song cut short puts the loop seam mid-phrase, which is
-far more audible than the memory costs. Decodes are cached by path
-behind an `Arc`, because a game re-loads the same track into a fresh
-object on every level change.
-
-**Voice groups.** `play_voice_with` takes `VoiceParams { looped, group,
-volume }`. The groups exist so `stopMusics` can silence music without
-cutting the sound effects that are still playing — JumpyBall calls it on
-every level change. Voice mixing is shared by CPAL and Android's `AudioTap`:
-each voice retains its own sample rate and channel count and is resampled to the
-output format.
-Do not route PlaySound/HSS voices through the untyped legacy PCM ring. Fade
-alternates 22050 Hz menu effects and 8000 Hz sounds; interpreting both at the
-first announced output rate changes pitch and duration after a menu transition.
-Looping, gain, group pause/stop and channel configuration use the same mixer on
-both outputs. A waveOut-only flush preserves the output format while independent
-voices remain. Full engine flush clears those voices as well.
-
-The regression tests exercise the Android pull path without a physical device:
-repeat an effect after a lower-rate clip, mix mono/stereo sources and waveOut,
-preview without consumption, and preserve loop/group controls and cleanup.
-Source capture alone cannot validate this: it records each clip's input format,
-whereas the defect was in the samples delivered at the announced output rate.
-
-**`--dump-audio-to` records at submission time**, inside
-`add_voice`/`push_samples` — not as a real-time mixdown. A capture WAV
-therefore shows what the guest *submitted*, in submission order, and its
-header takes the format of the first clip seen. A game that starts four
-tracks over an 8-frame run yields a capture of four full-length tracks
-laid end to end — 499 seconds of WAV. This is the right tool for "did
-any PCM reach the engine", and the wrong tool for "what would a user
-hear".
-
-**A capture proves submission, not audibility.** The two questions come
-apart, and "the WAV looks fine but there is no sound" is the normal way
-an audio bug presents. The host side is `run_audio_worker`, and *every*
-one of its failure paths — no default device, `default_output_config`
-failing, an unsupported sample format, `build_output_stream` failing,
-`stream.play()` failing, the thread failing to spawn, or the
-`audio-cpal` feature being off — leaves the run silent while the guest
-carries on submitting samples and noticing nothing. They all log at
-`warn` for that reason: a silent run is a user-visible failure, not a
-detail. The one line that confirms real output is
-
-```
-AudioEngine: opened "<device>" at 44100 Hz / 2 ch (F32)
-```
-
-If that line is absent, the problem is the host device, not the decoder.
-
-**The desktop GUI has no console on Windows.** `main.rs` is built with
-`windows_subsystem = "windows"` so launching it does not flash up a
-terminal, which also means stderr goes nowhere and log output reaches
-nobody. It therefore tees `log` to `<library root>/pockethle-gui.log`,
-truncated per launch. When diagnosing "no sound in the GUI but the CLI
-is fine", read that file first — and prefer reproducing through the CLI,
-which has a console and takes the same code path.
-
+`--dump-audio-to` captures PCM at submission in order, with the first
+format in the WAV header. Verify audible output with the actual mix and
+host stream, not submission alone. Check `run_audio_worker` warnings for
+missing devices, unsupported formats, stream/thread failures or disabled
+`audio-cpal`. `AudioEngine: opened …` confirms the host stream. The Windows
+GUI writes a fresh `<library root>/pockethle-gui.log` per launch; reproduce
+with the CLI when console diagnostics help.
 
 ## 14. Working on this repo
 
-```bash
-cargo build --release -p pocket-cli --features unicorn   # → target/release/pockethle
-cargo test --workspace
-cargo clippy --workspace --all-targets
+Use the [build guide](BUILD.md#validation) for prerequisites, test commands and
+[guest smoke commands](BUILD.md#guest-smoke-commands).
 
-# CeGCC smoke test — expect zero "unimplemented call" warnings
-./target/release/pockethle -v run hello.exe --cpu unicorn --max-slices 5000 \
-  --key 3:enter --dump-frames-to /tmp/hello-frames --max-frames 6
+1. Check clean exits with the [message budget](#8-the-synthetic-message-pump--read-this-before-diagnosing-a-stall),
+   then inspect missing handlers and ordinal warnings.
+2. With zero frames or repeated captures, inspect [pixel authority and image
+   identities](GPU.md#rendering-and-presentation), including deferred GAPI and EGL.
+   A false `GetClassInfoW` result can leave `CreateWindowExW` with `wndproc=0`.
+   Mini-Dogfight uses fullscreen dimensions such as `100%`; `_wtol` must accept
+   the numeric prefix for its StretchBlt destination.
+3. For single-thread hangs, trace worker wake-ups before reading guest disassembly.
 
-# A GLES game, with the message cap lifted
-./target/release/pockethle -v run /tmp/cod2-install/cod2_gles.exe \
-  --rom-dir /tmp/cod2-install \
-  --module-path '\Program Files\COD2\cod2_gles.exe' \
-  --key 1:enter --key 2:enter --key 3:enter \
-  --message-budget 0 \
-  --dump-frames-to /tmp/cod2-unlimited --max-frames 40 \
-  --max-slices 40000000
-```
+Name the title that requires a compatibility rule and place shared fixes at
+the owning boundary. Name regressions for behavior and verify that reversing
+the fix fails the test. Save evidence in `proof/<game>/` with a README; rotate
+COD2 captures 90° for viewing. Keep credentials, keys and tokens out of files,
+logs and commits. Follow the [commit policy](#documentation-authority-and-scope).
 
-Diagnose in this order — cheapest first, and each step rules out the ones
-below it:
-
-1. Did it exit cleanly? Re-run with `--message-budget 0` (§8).
-2. Any "unimplemented call" warnings? Those are missing handlers, or a
-   missing ordinal-table entry if the names show as `ord NNN` (§5).
-3. `frame_counter=0` with no errors? A presentation problem, not a CPU
-   one ([graphics contract](GPU.md#rendering-and-presentation)). If `GetClassInfoW` succeeds for an unregistered app class and
-   `CreateWindowExW` reports `wndproc=0`, fix that false class hit before
-   changing the message pump. Mini-Dogfight 1.5 also stores fullscreen GUI
-   dimensions as `100%`; `_wtol` must parse the numeric prefix or its
-   `StretchBlt` destination becomes 0x0 and the menu stays black.
-4. A high counter with identical captures is an attribution clue, not proof
-   of a bug. Separate valid repeated presentations from invalidation/no-op
-   publication, inspect image identities, and thin captures if necessary.
-5. Hangs with one thread doing all the work? A missing wake-up, not a
-   slow CPU. Count "scheduling worker" lines in the trace (§10).
-6. Does the game map both GAPI and GL? Check coherence between the published
-   EGL image and mapped guest memory, including the deferred provider.
-7. Only then read guest disassembly.
-
-Conventions:
-
-* Match the surrounding comment density. Comments here explain *why a
-  game needs this*, naming the title — that is what makes them worth
-  keeping.
-* Fix a shared wrong assumption at the boundary where the data enters, not
-  in each consumer.
-* Write the regression test so that reverting the fix fails it. Name it
-  after the behaviour, not the function.
-* Frames that prove a fix go in `proof/<game>/` with a short README. Note
-  that COD2's framebuffer needs a 90° rotation to be read right-side up.
-* No credentials, keys or tokens in anything written, logged or committed.
-* Do not commit unless asked, and never push directly to the target
-  branch — changes go through a Pull Request.
-
-**Legacy CAB install roots are component-wise common ancestors.** Some
-MSCE cabinets put every file in subdirectories (`bin/`, `resources/GUI/`,
-`resources/scenes/`) and contain no file directly in the install root.
-Inferring the root only from directories that contain a file yields
-`None`; materialization then falls back to basenames and resource
-`FindFirstFileW` searches fail. Keep this behavior pinned by
-`nested_install_subdirectories_share_their_true_root` in `pocket-cab`.
-
-
+Legacy MSCE CAB install roots are common component ancestors even if every
+file is under a subdirectory. Find the root across `bin/`, `resources/GUI/`
+and other descendants to preserve installation paths and resource enumeration.
+`nested_install_subdirectories_share_their_true_root` pins the contract.
 
 ## 15. Image and thread memory lifetimes
 
-Guest bitmap deletion can be deferred while a live or saved DC still selects
-the bitmap. Old SDL GAPI builds, including Xrick's SDL.dll, delete their paint
-bitmap before deleting the DC. Accept this request while retaining the bitmap
-and guest DIB pixels, then reclaim both after the last DC reference is released.
-Stock and borrowed DirectDraw bitmaps retain their existing ownership rules.
-The set of pending bitmap deletions is serialized directly with GDI state.
-GDI snapshot field version 2 includes this state.
-
-The ARM EXE loader reserves CPU image pages, completes aliases and IAT
-fixups, then discards the section payloads in Process.image. That object
-retains section metadata; resources move to KernelState.resources. The CPU
-keeps backing bytes only for pages not yet committed; see §19. MIPS and
-CPU wrappers without deferred-page support retain the eager fallback.
-
-Runtime modules retain their exact section and thunk mappings in
-`LoadedModule.resident_regions`. `FreeLibrary` decrements the load count;
-the last reference calls `DllMain(base, DLL_PROCESS_DETACH, NULL)` before
-unmapping and refunding resident RAM. A rejected PROCESS_ATTACH and partial
-mapping failures also release their mappings. Module slots are reused, so
-CPU hooks, execution/permission history, translated code and dispatcher
-cache identities must not survive as stale state for another image.
-Resource satellites carry an owner reference and are released with their
-parent unless explicitly retained elsewhere. HLE system modules are pinned
-for the process lifetime. Native dependencies are recursively bound and
-retained through graph reachability, as described in §18.
-
-Thread stack lifetime is separate from handle lifetime. Natural return,
-`ExitThread` and `TerminateThread` release the stack; handles and exit codes
-remain available to waits, duplicates and `GetExitCodeThread`. Private
-stacks return to the already mapped heap arena and refund their resident
-page charge. External stacks are unmapped and their address slots reused;
-the main stack is unmapped when its thread exits even if workers continue.
-Creation failures roll back their reservation. Keep the compatibility guard
-pages and preserve the rule that CreateThread returns to its creator.
-
+See the [runtime lifecycle rules](WINCE-RUNTIME.md#image-and-thread-lifetimes) for
+image mappings, unload and stack retirement. The [GPU guide](GPU.md#authority-and-lifetimes)
+owns bitmap deletion while live or saved DCs retain a selection.
 
 ## 16. Guest RAM diagnostic and failure contracts
 
@@ -922,84 +702,13 @@ must use a read-only SD mount and writable Flash Disk, as the desktop runner doe
 
 ## 17. Native DLL thread and normal process notifications
 
-`dll_lifecycle` retains registers, SP, FPSCR and the calling thread's error
-while native DllMain runs through the dedicated return hook at 0xF0000008.
-Do not use the descending worker-exit trampoline slots for callback returns.
-Worker attach is delivered on its first execution before its entry point,
-not from CreateThread. No retroactive attach is sent when LoadLibrary runs
-on an existing thread. Attach visits executable DLLs in load order; clean
-thread detach visits them in reverse order, on the exiting thread, before
-its stack is reclaimed. Passive resource satellites receive no callbacks.
-Callback return values for thread notifications and process detach are ignored.
-
-ExitProcess and top-level EXE return deliver PROCESS_DETACH with a non-null
-reserved argument. Explicit FreeLibrary keeps reserved NULL. All native DLLs
-stay mapped until the entire process-detach sequence returns, then mappings,
-thunks and RAM charges are released, regardless of remaining load references.
-The calling stack survives until then too. Main ExitThread while workers remain
-receives THREAD_DETACH; the last worker triggers process detach on its own
-stack rather than attempting callbacks on the already released main stack.
-Process exit does not send per-thread detach to the other live threads.
-
-Forced TerminateThread suppresses its thread detach; TerminateProcess and the
-CE implicit termination trap keep their forced teardown path without guest DLL
-callbacks. Host Stop and slice-budget exhaustion are not normal process exit.
-A callback sequence excludes scheduling other workers, and API-boundary
-preemption does not interrupt it. A yielded worker callback retains its frame
-until its owner resumes. Synchronizing across threads, recursively loading DLLs
-or calling FreeLibrary from DllMain remains outside the documented safe usage
-of the CE entry point; do not advertise those as supported loader behavior.
-
-The shipped diagnostic and Unicorn fixtures verify callback order, thread
-identity, reserved arguments, preserved error state and clean versus forced
-termination. See [DLL notification validation](history/VALIDATION.md#dll-thread-notification-diagnostic).
-
-
+See [DLL lifecycle notifications](WINCE-RUNTIME.md#dll-lifecycle-notifications)
+for callback state, worker entry/exit, normal detach and forced termination.
 
 ## 18. Runtime native dependency graphs
 
-LoadLibrary maps the complete native dependency graph before entering any
-PROCESS_ATTACH callback. HLE imports retain their existing hooks; native
-imports bind directly to relocated guest exports, by name or ordinal. Resolve
-new dependencies beside the importing DLL first (case-insensitive filename),
-then through the existing module search. Publish exports before traversing
-imports so cycles bind without allocating duplicate copies. Native forwarder
-exports remain rejected by prepare_runtime_module. Image page commitment follows §19.
-ARM EXEs with imports into supplied native DLL data sections use the same
-loader before entry. Bind their IAT slots and complete PROCESS_ATTACH before
-executing the EXE. Native function-only imports retain lazy dispatch.
-
-LoadedModule.dependencies stores unique native import edges. Its refcount
-counts explicit LoadLibrary references, not imported edges. A dependency first
-loaded by an import starts with zero explicit references. A cached explicit
-LoadLibrary adds one, even when the module originally came from an import.
-FreeLibrary collects modules unreachable from remaining explicit or main-image roots;
-cycles are therefore reclaimed together without leaking reference counts.
-Resource satellites retain their existing owner-reference contract.
-
-New modules are ordered dependency-first (DFS postorder, with each cycle
-visited once). PROCESS_ATTACH follows that order; normal detach reverses it.
-Keep every collected mapping and initialized dependency resident until all
-callbacks finish, then unmap and refund the whole unreachable group.
-The attached flag excludes partially initialized modules from thread/process
-notifications. On failed attach, only completed new attaches receive detach,
-in reverse order, before releasing the entire new graph. Already resident
-initialized dependencies survive a failed importer load.
-
-Missing dependency returns error 126, missing export 127, rejected attach
-1114. Mapping/binding failures roll back all images created by that load,
-exports, hooks, resident RAM and the module-slot allocator; existing modules
-are preserved. Do not turn unresolved native imports into successful HLE
-stubs. DllMain recursive LoadLibrary/FreeLibrary usage remains outside the
-supported CE entry-point contract described in §17.
-
-The shipped ARM diagnostic checks direct imports, ordinal imports, shared
-and explicitly retained dependencies, missing dependencies/exports, rejected
-attach and circular imports. DEPTEST.TXT records and verifies the complete
-attach/detach sequence and ends with DEPTEST_RESULT PASS. All three executable
-exit variants verify this in addition to RAMTEST.TXT and DLLTEST.TXT.
-
-
+See the [native dependency graph](WINCE-RUNTIME.md#native-dependencies) for
+import binding, attachment order, unload roots and transactional failures.
 
 ## 19. Demand commitment of ARM image pages
 
@@ -1151,147 +860,28 @@ No temporary instrumentation or game-specific exception is introduced.
 
 ## 22. VFS contracts and per-device storage
 
-`vfs_contract.rs` owns guest creation/share contracts, error results and volume
-quotas. Keep `VfsShared` in the process launch context: open-description leases
-and attributes must be shared by parent, child and duplicated handles. A lease
-ends only when its last alias/export is dropped. Check share compatibility in
-both directions; a denied open must not truncate or create a file.
-
-Guest creation must not create missing parent directories. CRT append seeks to
-EOF on every write, including after an explicit seek. Directory removal is real
-and rejects nonempty directories. Rename must not overwrite a destination.
-Respect the most specific mount and canonical path boundary, including read-only
-overlays and symlinks. Find records carry the same attributes as attribute queries.
-Extra attributes are shared session state, not persistent filesystem metadata.
-
-VFS resolves exact paths across the eligible mounts before trying the recursive
-fallback. A read-only mount lazily indexes candidates by ASCII-folded basename.
-Only a matching basename can have a nonzero suffix score; apply the existing
-suffix ranking, isolation and ambiguity checks within that bucket, retaining
-filesystem traversal order. Toy Golf probes loose resources before reading its
-CFL archive; a missing name must not rerank every asset on a full demo card.
-Exact lookups and writable mounts continue to observe the live filesystem.
-The index is a transient host cache and is not part of the snapshot format.
-
-Host-backed paths also resolve conventional, unambiguous DOS `~1` aliases for
-mount ancestors and existing directory/file names. Brothers in Arms 3D builds
-`\Progra~1\Brothe~1\sprites.bar` from its own module path. Expand aliases before
-mount and overlay selection so CRT access, Win32 sharing and save writes refer
-to the same files. Literal short filenames win. Colliding aliases remain
-unresolved because CAB files do not retain the original short-name allocation
-order. Ordinary paths retain the direct normalization path.
-
-Flash Disk has a 32 MiB logical file-data quota, independent of physical RAM and
-the object store. Serialize size-growth validation with writes/truncation; count
-sparse logical lengths and refund through current file sizes after truncate/delete.
-SD capacity is synthetic (minimum 64 MiB, rounded upward from content size).
-Do not report the host disk's capacity as the emulated device's capacity.
-
-Guest output buffers require `Cpu::check_guest_access` before consuming input or
-mutating files. Loader `read_mem`/`write_mem` intentionally bypass guest protection
-and are not permission probes. Stub and Unicorn check resident and cold image
-permissions without committing cold pages merely to validate a pointer.
-
-The original VFSTEST v1 fixture exercised 103 ARM checks, child sharing/duplication, protected outputs,
-quota exhaustion/refund and cleanup. Native integration runs it twice and verifies
-RAM restoration; the actual desktop runner also executes it. Keep the private
-probe-directory refusal and never clean unknown game files. the historical RAMTEST v7's 132
-checks remain regression coverage. No temporary production instrumentation.
-
+The [runtime VFS contract](WINCE-RUNTIME.md#vfs-and-stores) owns path resolution,
+sharing, stream semantics, quotas and checked guest outputs.
 
 ## 23. DirectDraw DXPAK and compact Mobile interfaces
 
-Do not identify a surface ABI solely by its CE Surface5 IID: both SDK families
-use it. QueryInterface from a retained Surface4 starts an ambiguous view with
-compact slots. Its first slot-19 Lock fixes the compact ABI; a writable 124-byte
-DDSURFACEDESC2 passed to slot 25 fixes the retained Surface5 ABI (Lock 25,
-Unlock 32, AlphaBlt 45). Views own their vtables and share pixel storage; selecting
-one view must not rewrite another. Ordinary compact surfaces keep compact tables.
-
-For 124-byte descriptors, DDSCAPS_PRIMARYSURFACE is 0x200 and OFFSCREENPLAIN
-is 0x40. The compact 108-byte header uses 0x40 for its primary flag. Keep both
-creation and returned descriptors consistent; otherwise a primary surface is
-allocated off-screen and never published. A real HWND plus cooperative-level
-flags at DirectDraw slot 20 is the older SetCooperativeLevel call, not a pair
-of GetAvailableVidMem output pointers.
-
-See [FIFA startup evidence](history/VALIDATION.md#directdraw-startup-and-compact-versus-retained-dispatch).
-
-Classic Compendium additionally leaves the Lock output uninitialized. On an
-ambiguous retained view, NULL RECT/event plus WRITEONLY flags and a writable
-124-byte output identify this Lock even without dwSize. After selecting the
-retained ABI, always return DDSURFACEDESC2; random previous output contents must
-not choose compact offsets. Tests cover first and subsequent dirty outputs and
-the untouched byte after the 124-byte structure.
-
-Retained slot 7 is BltFast, whereas compact slot 7 is Flip. A known source
-surface in r3 plus bounded x/y and BltFast flags selects the retained view.
-Implement the source rectangle to destination-coordinate copy and publish the
-primary surface; drawing only into off-screen memory is not a successful boot.
-The ARM game must visibly reach language selection and advance through input.
-
+See [DirectDraw surface interfaces](GPU.md#directdraw-surface-interfaces) for
+compact and retained ABI selection, descriptor sizes and slot dispatch.
 
 ## 24. Key release ordering and repeat cadence
 
-Polling key state must consider the newest pending event for the queried key
-only (including the existing C1/D1 aliases). A pending release overrides an
-older pressed state; unrelated releases never press other keys, and unrelated
-presses never hide the queried key. Preserve held keys and diagonal input.
-
-Keyboard repeat deadlines advance from now after each held-key round, rather
-than catching up missed intervals like animation timers. A late host slice must
-not deliver a burst of menu moves. Keep the 400 ms initial delay and the 33 ms
-hold cadence. Do not change WM_TIMER/WM_PAINT scheduling for this fix.
-Regressions cover release-before-message delivery, unrelated input, aliases,
-held-key round-robin and delayed repeat without catch-up. No temporary tracing.
-
+See [guest input delivery](FRONTENDS.md#guest-input-delivery) for pending-event
+ordering, aliases and keyboard repeat.
 
 ## 25. DirectDraw display timing and complete primary frames
 
-WaitForVerticalBlank must not be a success-only stub. Model a 60 Hz display
-clock using host monotonic time; BEGIN waits for the next blank edge and END
-waits for its end. Preserve deadlines and arguments across thunk retries.
-A waiting main thread yields to ready workers; a waiting worker parks with a
-scheduler deadline and resumes the same call. Do not block the API gate for
-an entire refresh interval. Do not advance missed presentation deadlines in
-catch-up bursts after slow slices or parent resumption.
-
-Pace full-primary write Lock/Unlock presentations, even when pixels are
-unchanged, and synchronized Flip. Explicit vertical waits pay for the next
-presentation once; avoid imposing a second wait. Partial/read-only locks and
-off-screen sprite composition are not display presentations. Preserve
-DDFLIP_NOVSYNC. The 60 Hz value is the modeled display policy, not a measured
-Gizmondo panel specification.
-
-While a primary surface is locked, memcpy scanlines and run-loop readback
-must not publish partial images or inflate FPS. Publish the completed image
-at Unlock, keep publication revisions distinct from completed-presentation telemetry, and preserve the
-unlocked GAPI/direct-write path. COM views share the lock through their pixel
-storage. Keep input ordering and repeat fixes: their regressions reproduce
-independent defects. No title-name hacks or temporary production tracing.
-
-See [DirectDraw validation scope](history/VALIDATION.md#directdraw-refresh-and-complete-presentations).
-
+See [DirectDraw timing](GPU.md#directdraw-timing-and-primary-frames) for blank
+waits, complete primary frames and publication boundaries.
 
 ## 26. Frontend input polling is independent of pixel readback
 
-FrameHook also drains frontend input and stop requests. Never gate all hook
-calls on frame_counter changes or PRESENT_POLL_BACKOFF. A static DirectDraw
-menu then holds an already released key for up to 250 ms, triggering Classic
-Compendium's own frame-based repeat. FIFA's GetAsyncKeyState edge detection
-can collapse a release/repress that arrives in that same delayed input batch.
-
-Poll the frontend at FRONTEND_POLL_INTERVAL (4 ms), or immediately when a
-frame or child launch requires it. Keep expensive pixel readback on its own
-4 ms / 250 ms leased cadence and leave GUI snapshot throttling intact. Static
-images must not bump frame_counter just to obtain input. Preserve ordered
-keydown/keyup events, the existing key-state semantics and 60 Hz DirectDraw
-presentation timing. Do not introduce a 30 FPS title override or button debounce
-to hide this scheduling defect.
-
-See [static-image input validation](history/VALIDATION.md#static-directdraw-input-polling).
-
-
+See [guest input delivery](FRONTENDS.md#guest-input-delivery) for independent
+input polling and framebuffer readback.
 
 ## Blocking message pumps and worker readiness
 
@@ -1307,44 +897,14 @@ The original experiment and its limited headless measurements are retained in
 
 ## PocketPC Preset ID
 
-
-A PocketPC DEVICE_ID contains independent Preset and Platform byte arrays.
-Some old registrations use Preset bytes, not the owner name or Platform ID.
-
-Stop the game, open its settings, then use **Preset ID override (hexadecimal)**.
-Enter opaque bytes as contiguous hexadecimal pairs. Empty keeps the previous
-ASCII device name/default behavior. This override takes precedence over the
-ASCII Device name for DEVICE_ID only; it does not rename the device registry.
-The Platform ID and owner settings remain independent. Apply at next launch.
-
-The override is process-local and never replaces the shared device identity.
-It is ignored for Gizmondo. Restore the empty field to remove the override.
-Existing settings and backups default to empty; Android preserves the new field
-when saving other settings.
-
-The IOCTL handler additionally accepts a 20-byte header-only size negotiation,
-returns the required size in dwSize without touching the payload, and clears
-its probe error on a successful device-ID response. This is a compatibility
-extension for callers that do not use the documented zero-dwSize query.
-No game executable or registration check is modified. These settings are not
-an automatic unlock: use the registration code associated with your identity.
-
-Validation: isolated original ARM routines for a supplied purchased game;
-156 library tests, 591 API tests (4 GL tests ignored), and process-local identity
-persistence regression. Full Android/desktop native builds and device gameplay
-remain to be checked. No build dependencies or lockfile changes.
-
+See the [settings reference](OPTIONS.md#misc-sound-and-identity) for the override
+and the [runtime DEVICE_ID contract](WINCE-RUNTIME.md#pocketpc-device-identity)
+for IOCTL behavior.
 
 ## Optional executable ARM diagnostics
 
-The `arm-diagnostics` feature on pocket-core, pocket-desktop and
-pocket-android-jni enables fixture-dependent HARDWARE DIAG integration tests.
-It enables Unicorn and must be selected explicitly. The HARDWARE DIAG CI job
-generates the fixtures and runs the `pocket-core` RAM, VFS and device suites in
-the same checkout. The [build guide](BUILD.md#validation) gives the CI command.
-For desktop and Android runner tests, generate fixtures and select the feature
-for the corresponding package. Synthetic unit tests of CPU/API contracts
-remain ordinary unit tests.
+Use the [HARDWARE DIAG build and test commands](BUILD.md#validation) for
+fixture-dependent ARM suites and frontend runner checks.
 
 ## Always-on execution optimizations
 
@@ -1580,15 +1140,8 @@ GDI record `0x0501` in the [WinCE snapshot registry](SNAPSHOT-WINCE-FORMAT.md#pe
 
 ### Host motion mapping ownership
 
-`pocket-session::input::AccelerometerKeys` owns physical-sensor calibration,
-filtering, rotation, digital hysteresis, source merging and relative aiming for
-both GUI frontends. Configuration is per-game; no mapping is active by default.
-The existing physical providers (SDL3 / Android SensorManager) remain the only
-sample source. `KernelState::accelerometer_to_arrows` is host routing policy,
-not archived guest state: it prevents simultaneous guest HTC/SEN sensor delivery.
-Do not serialize host neutral positions or asserted motion commands. Stick output
-uses `StylusAim`, not the grid router or visible-pointer state. See the
-[frontend guide](FRONTENDS.md#physical-accelerometer-mapping) for user behavior.
+See [physical accelerometer mapping](FRONTENDS.md#physical-accelerometer-mapping)
+for the shared input owner and snapshot boundary.
 
 ### WinCE snapshot schema evolution
 
@@ -1597,19 +1150,8 @@ for record IDs, scoped migrations and compatibility tests.
 
 ### DLL thread notification opt-outs
 
-[`DisableThreadLibraryCalls`](https://learn.microsoft.com/en-us/previous-versions/ms939452(v=msdn.10))
-is stateful. Native DLL handles are recorded in
-`KernelState::disabled_dll_thread_notifications`; only thread attach/detach
-notifications are suppressed, including callbacks still queued behind another
-DLL. Process detach and ordinary unload retain their callback and resource
-teardown paths. Unload removes the module's opt-out. HLE DLL handles have no guest
-entry point; invalid handles fail with `ERROR_INVALID_HANDLE`. The policy is
-shared by Desktop/Android and saved in optional WinCE record `0x0717`.
-
-This is required by NFS Shift's Maestro plug-in: its DllMain requests the opt-out
-on process attach and frees shared synthesis lookup tables on other reasons.
-Reporting success without applying the opt-out frees live audio tables during
-worker-thread creation/exit and corrupts resampling lengths and playback steps.
+See [DLL lifecycle notifications](WINCE-RUNTIME.md#dll-lifecycle-notifications)
+for `DisableThreadLibraryCalls`, the guest error contract and snapshot ownership.
 
 ### WinCE image runtime
 

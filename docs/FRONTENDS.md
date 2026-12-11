@@ -348,10 +348,14 @@ per-game Controls; see [OPTIONS.md](OPTIONS.md#per-game-pocketpc-options) for
 sensitivity and output choices. Relative aiming does not activate the visible
 pointer or touch-grid bindings; direct touch takes priority.
 
-The first valid sample calibrates neutral, and movement follows display rotation.
-Lost focus, stale/missing samples or grid editing releases motion inputs and
-recalibrates on resumption. Calibration is not snapshot data. While mapping is
-enabled, **Tilt input** guest-sensor delivery is disabled. Relaunch after changes.
+`pocket-session::input::AccelerometerKeys` shares calibration, filtering,
+rotation, digital hysteresis, source merging and relative aiming across both
+frontends. SDL3 or Android SensorManager supplies samples. The first valid
+sample sets neutral; lost focus, stale samples or grid editing releases inputs
+and resets calibration on resumption. The per-game mapping defaults to off and
+applies on the next launch. `KernelState::accelerometer_to_arrows` routes host
+samples away from guest HTC/SEN delivery while enabled. Keep neutral and asserted
+motion out of snapshots; stick output uses `StylusAim`.
 
 ## Android controls
 
@@ -391,6 +395,29 @@ downscaled proportionally. Controls reserve space according to their layout.
 Desktop fullscreen uses whole QVGA or WQVGA steps (320×240 or 400×240, with
 portrait equivalents). Window zoom and [GPU render scaling](GPU.md#internal-resolution)
 are separate.
+
+## Guest input delivery
+
+For a key-state query, use the newest pending event for that key, including
+the C1/D1 aliases. A pending release overrides stale pressed state; unrelated
+keys and diagonal holds keep their own state. Frontends send edges. The guest
+pump's `key_repeat_if_due` emits WM_KEYDOWN with lParam bit 30, round-robin over
+`held_keys` after real/posted messages and before synthetic paint/timer work.
+Built-in controls handle their own repeat. GetKeyState and GetAsyncKeyState
+still read `pressed_keys`.
+
+Repeat advances from now after a 400 ms initial delay and every 33 ms when
+held. JumpyBall moves a menu row per message and overshot deliberate taps
+with the old 120 ms delay. Preserve keydown/keyup and WM_TIMER/WM_PAINT
+ordering.
+
+`FrameHook` drains input and stop requests every `FRONTEND_POLL_INTERVAL` (4 ms),
+or immediately for a frame or child launch. Pixel readback keeps its separate
+4 ms / 250 ms leased cadence and GUI snapshot throttling. Publication counters
+track actual images. Polling input only on image changes delays releases in
+Classic Compendium and loses release/repress edges in FIFA. Preserve the 60 Hz
+DirectDraw model and the existing key semantics.
+[Static-image input validation](history/VALIDATION.md#static-directdraw-input-polling)
 
 ## PocketPC shell strip
 

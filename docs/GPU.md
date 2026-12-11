@@ -72,6 +72,11 @@ of whether host OpenGL runs on a GPU or through a software driver.
 - Finish the worker before closing the UI share group. Preserve parent/child
   context restoration, EGL surface lifetime and restart behavior.
 
+Deferred bitmap deletion keeps guest DIB pixels alive while a live or saved DC
+selects the bitmap. Xrick's SDL GAPI path deletes the paint bitmap before its DC.
+Reclaim both after the last selection; preserve stock and borrowed DirectDraw
+ownership. Pending deletions are saved in GDI field version 2.
+
 ## Shell popup composition
 
 Command-bar dropdowns and TrackPopupMenu popups are drawn onto the same temporary
@@ -491,6 +496,43 @@ self-invalidating paint loop advances its panorama once per update, so merely
 coalescing its display while allowing hundreds of guest paints per second
 does not control that animation. See the
 [measured investigation](testing/VRALLY-2026-11-20.md).
+
+### DirectDraw timing and primary frames
+
+`WaitForVerticalBlank` uses a modeled 60 Hz monotonic clock. BEGIN waits for
+the next edge and END for its end. Preserve deadlines and arguments across
+retry, yielding the main thread to runnable workers and parking a waiting
+worker. Keep the API gate free and skip missed deadlines after a slow slice
+or parent resumption.
+
+Pace full-primary writable Lock/Unlock and synchronized Flip, even for
+unchanged pixels. A vertical wait pays once for the next presentation; preserve
+`DDFLIP_NOVSYNC`. Partial, read-only and off-screen updates do not pay a display
+wait. COM views share the pixel lock. Suppress partial primary publication
+during scanline copies and readback, publish at Unlock and preserve unlocked
+GAPI/direct writes. Track image revisions and completed presentations separately.
+[DirectDraw validation](history/VALIDATION.md#directdraw-refresh-and-complete-presentations) ·
+[Input delivery](FRONTENDS.md#guest-input-delivery)
+
+## DirectDraw surface interfaces
+
+A shared CE Surface5 IID identifies both SDK families. QueryInterface from a
+retained Surface4 starts an ambiguous view with compact slots. A slot-19 Lock
+selects compact; a writable 124-byte descriptor at slot 25 selects retained
+(Lock 25, Unlock 32, AlphaBlt 45). Views share pixels and own separate vtables.
+A 124-byte descriptor uses 0x200 for PRIMARYSURFACE and 0x40 for OFFSCREENPLAIN;
+the compact 108-byte form uses 0x40 for primary. Keep creation and returned
+capabilities consistent. A HWND and cooperative flags at DirectDraw slot 20
+identify the legacy SetCooperativeLevel form.
+
+Classic Compendium leaves Lock output uninitialized. NULL RECT/event plus
+WRITEONLY and a writable 124-byte result identify the retained form even with
+dirty dwSize. Once selected, use DDSURFACEDESC2 and leave the byte after it
+untouched. At slot 7, retained BltFast takes a known source surface in r3,
+bounded coordinates and BltFast flags; compact uses Flip. Copy the source
+rectangle and publish the primary result. Confirm the guest reaches language
+selection and responds to input.
+[FIFA startup evidence](history/VALIDATION.md#directdraw-startup-and-compact-versus-retained-dispatch)
 
 ## Input-induced desktop stutter
 

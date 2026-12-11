@@ -26,7 +26,7 @@ retain their spelling.
 | Architecture, ABI/memory/scheduler contracts, CPU optimizations and primary sources | [Architecture](AGENTS.md) |
 | Rendering, EGL/NV execution, pixel ownership and pacing | [Graphics](GPU.md) |
 | WinCE windows, carets, common controls, bars and callback ownership | [Windows and controls](WINCE-CONTROLS.md) |
-| CE image loading, memory and exceptions, VFS, native COM and device services | [WinCE image runtime](WINCE-RUNTIME.md) |
+| CE loader, process and DLL lifecycle, VFS, native COM and device services | [WinCE image runtime](WINCE-RUNTIME.md) |
 | Native AFD and NE2000 experiments | [WinCE network test bench](../repro/ce-network/REPRODUCTION.md) |
 | Windows CE 3 ARM MFC object ABI and ownership | [MFC bridge](MFC.md) |
 | Snapshot capture, restore pipeline and supported resources | [Snapshot internals](SNAPSHOTS.md) |

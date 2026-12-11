@@ -222,6 +222,13 @@ detection. See [import workflows](FRONTENDS.md#desktop-focus-and-import-launch-s
 | **Preset ID override (hexadecimal)** | Explicit Preset ID bytes; takes precedence over the readable per-game name. |
 | **PocketPC ID (Platform ID — hexadecimal)** | Per-game platform identifier bytes. Empty identity overrides inherit the corresponding defaults. |
 
+Enter contiguous hexadecimal pairs for the PocketPC Preset ID, then relaunch
+the stopped game. An empty field uses the readable name or default. The
+override changes the Preset bytes returned to that game; Platform ID, owner
+name and shared registry identity keep their individual values. Use the
+registration code associated with the selected identity.
+[DEVICE_ID details](WINCE-RUNTIME.md#pocketpc-device-identity)
+
 **Sound** currently states **No per-game sound options yet**. A game's own
 Enable sounds prompt is guest UI. **Support libraries**, where shown, is imported
 dependency information, not an editable DLL-override setting.

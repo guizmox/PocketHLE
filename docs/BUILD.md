@@ -243,9 +243,32 @@ cargo +1.90.0 test --locked -p pocket-core --no-default-features --features arm-
   --test ram_guest --test device_guest -- --test-threads=1
 ```
 
-The [HARDWARE DIAG guide](../tools/hardware-diag/README.md) covers guest-side
-and host-side probes. Use disposable fixtures for quota and lifecycle tests.
-Historical counts are in the [validation archive](history/VALIDATION.md).
+The fixture-dependent `arm-diagnostics` feature enables Unicorn. Generate the
+fixtures before selecting it for `pocket-core`, `pocket-desktop` or
+`pocket-android-jni`. Ordinary CPU and API unit tests run independently.
+Use disposable fixtures for quota and lifecycle tests.
+[HARDWARE DIAG guide](../tools/hardware-diag/README.md) ·
+[Historical validation](history/VALIDATION.md)
+
+### Guest smoke commands
+
+Use the release CLI built with Unicorn. Supply the guest executable and
+the original game installation where required.
+
+```sh
+# CeGCC smoke test — expect zero "unimplemented call" warnings
+./target/release/pockethle -v run hello.exe --cpu unicorn --max-slices 5000 \
+  --key 3:enter --dump-frames-to /tmp/hello-frames --max-frames 6
+
+# A GLES game, with the message cap lifted
+./target/release/pockethle -v run /tmp/cod2-install/cod2_gles.exe \
+  --rom-dir /tmp/cod2-install \
+  --module-path '\Program Files\COD2\cod2_gles.exe' \
+  --key 1:enter --key 2:enter --key 3:enter \
+  --message-budget 0 \
+  --dump-frames-to /tmp/cod2-unlimited --max-frames 40 \
+  --max-slices 40000000
+```
 
 ## Release checks
 

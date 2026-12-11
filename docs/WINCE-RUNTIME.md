@@ -30,27 +30,96 @@ defined in the [record registry](SNAPSHOT-WINCE-FORMAT.md).
   An application launched from a mounted device directory searches that
   directory and then the mounted Windows directory. Standalone games
   outside a mounted device directory use their compatibility search roots.
-- The [native loader](AGENTS.md#18-runtime-native-dependency-graphs) binds
-  imports and forwarders through one dependency graph. It tracks exact
-  mapped ranges and pool slots, rolls back failed loads, and pins live
-  attachment, notification and dependency groups. `LoadDriver` and DLLs
-  loaded with the CE no-paging flag use the same transaction with eager
-  memory accounting. A datafile maps only resource sections, without
-  imports, executable exports or DllMain.
-- Fixed-address ROM DLLs feed the initial private slot bounds so heap and
-  stack placements avoid known writable ROM section addresses. Runtime
-  loading reads the CER1 metadata emitted by wince-extractor for split
-  writable sections of fixed ARM DLLs. It places those sections at their
-  recorded RAM addresses and translates their IAT and data export addresses
-  in memory. Runtime mapping checks and charges each resident range. Thread exit releases
-  stacks while thread handles remain waitable. DLL unload detaches before
-  it releases mappings, RAM charges and slot identity.
-  [Memory lifetimes](AGENTS.md#15-image-and-thread-memory-lifetimes)
+- `LoadDriver` and CE no-paging loads use the native loader's eager path. A
+  datafile maps only resource sections, without imports, executable exports or
+  DllMain.
+- Fixed-address ROM DLLs constrain initial private slot bounds. CER1 metadata
+  places split writable sections at their recorded RAM addresses and translates
+  IAT and data exports in memory. Runtime mapping validates and charges each range.
+
 - Child applications run with separate CPU, heaps and GUI state and share
   the device VFS, registry and service context. CreateProcess separates the
   resolved executable from the WinMain arguments. When PROCESS_INFORMATION
   is absent, the executor closes the unused handles before releasing the
   startup gate. Exited child processes become signaled after host teardown.
+
+### Image and thread lifetimes
+
+The ARM EXE loader reserves pages and completes aliases and IAT fixups before
+discarding section payloads in `Process.image`. Section metadata remains there,
+resources move to `KernelState.resources` and the CPU retains only cold backing.
+MIPS and CPU wrappers without deferred-page support keep eager loading. See
+[demand commitment](AGENTS.md#19-demand-commitment-of-arm-image-pages).
+
+`LoadedModule.resident_regions` records exact section and thunk mappings.
+Unload and rollback remove hooks, translated code, permission history and
+dispatcher cache entries before a slot is reused. Resource satellites follow
+their owner's reference unless retained separately. HLE system modules are
+pinned for the process lifetime.
+
+Guest return, `ExitThread` and `TerminateThread` free stacks while handles and
+exit codes remain available to waits, duplicates and `GetExitCodeThread`.
+Private stacks return to the mapped heap arena and refund resident charges;
+external and main stacks unmap at their thread's exit, even with live workers.
+Failed creation rolls back the reservation. Preserve guard pages and return
+from `CreateThread` to the creator.
+
+### Native dependencies
+
+`LoadLibrary` maps and binds the graph before calling PROCESS_ATTACH. Resolve
+dependencies beside the importer first, case-insensitively, then use the
+existing search order. Publish exports before traversal to bind cycles once.
+HLE imports retain their hooks; native imports bind relocated names or ordinals,
+including supported forwarders. The resolver rejects repeated forwarder targets
+and bounds each chain. ARM EXE imports into native DLL data bind and attach before
+entry; function-only imports retain lazy dispatch.
+
+`LoadedModule.dependencies` stores native edges. The refcount counts explicit
+loads, so an import-only module starts at zero and a later explicit load adds
+one. FreeLibrary collects modules unreachable from explicit or main-image roots,
+including cycles. Attach walks dependencies first and detach reverses the order.
+Keep the whole retiring group mapped until its callbacks end. A failed attach
+detaches only completed new attaches in reverse order. Roll back new images,
+exports, hooks, RAM charges and slots while retaining resident dependencies.
+Missing dependency returns 126, missing export 127 and rejected attach 1114.
+Unresolved native imports must fail.
+
+### DLL lifecycle notifications
+
+`dll_lifecycle` preserves registers, SP, FPSCR and the caller's LastError using
+the dedicated return hook at `0xF0000008`. Worker attach runs before first entry,
+in load order, with no retroactive callback when a DLL loads on an existing
+thread. Clean thread detach runs in reverse order on the exiting stack. Skip
+passive satellites and partially initialized modules. Ignore thread notification
+and process-detach return values.
+
+Explicit FreeLibrary passes NULL as the PROCESS_DETACH reserved argument.
+ExitProcess and top-level EXE return pass a non-null argument and keep all
+mappings and the calling stack until detach completes, regardless of load
+references. Main ExitThread with workers remaining sends THREAD_DETACH; the last
+worker performs process detach on its own stack. Normal process exit skips
+thread notifications for other live threads.
+
+Forced thread/process termination and the CE implicit termination trap skip
+guest DLL callbacks. Host Stop and slice exhaustion use their existing teardown paths. Callback sequences
+exclude other workers and API-boundary preemption; yielded callbacks keep their
+own frames. Cross-thread synchronization and recursive load/unload inside DllMain
+remain outside the supported entry-point contract.
+
+`DisableThreadLibraryCalls` records native handles in
+`KernelState::disabled_dll_thread_notifications` and suppresses queued and future
+thread attach/detach callbacks. Unload clears the opt-out. Process detach and
+ordinary unload still run; HLE handles have no guest entry and invalid handles
+return `ERROR_INVALID_HANDLE`. Both frontends save the policy in record
+`0x0717`. NFS Shift's Maestro plug-in relies on it to keep synthesis tables live
+during worker creation and exit.
+[WinCE API reference](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms939452(v=msdn.10)) ·
+[DLL validation](history/VALIDATION.md#dll-thread-notification-diagnostic)
+
+The ARM fixtures verify ordering, thread identity, reserved arguments, errors
+and failure rollback. All three exit variants check RAMTEST.TXT, DLLTEST.TXT
+and the full dependency sequence in DEPTEST.TXT, including direct/ordinal
+imports, shared and explicit references, rejected attach and cycles.
 
 ## Guest memory, exceptions and callbacks
 
@@ -94,14 +163,40 @@ nonlocal return distinct when changing an owner.
 
 ## VFS and stores
 
-The installed tree and writable overlay share a guest namespace. Keep
-normalization, overlay precedence, whiteouts, access checks, sharing,
-quotas and file timestamps in the [VFS contract](AGENTS.md#22-vfs-contracts-and-per-device-storage).
-Parent and child aliases hold shared open descriptions and release their
-share lease on the last close. Exact paths take precedence over compatibility
-fallbacks. The basename index belongs to read-only mounts and is rebuilt
-as host cache state. Directory enumeration reuses sibling lookups within
-one search and advances after successful output publication.
+The installed tree and writable overlay share a normalized guest
+namespace. Respect whiteouts, read-only overlays and the most specific
+canonical mount boundary, including symlinks. `vfs_contract.rs` owns sharing,
+creation, errors and quotas. Keep `VfsShared` in the process launch context:
+handle aliases share open-description leases and attributes until the last
+alias or export closes. Check sharing in both directions before truncating or
+creating. Extra attributes are session state.
+
+Missing parent directories fail creation, directory removal rejects nonempty
+directories and rename preserves existing destinations. CRT append seeks to EOF
+on every write. Enumeration reuses sibling lookups, returns the same
+attributes as attribute queries and advances after successful output.
+
+Exact paths win across eligible mounts. The read-only basename index limits
+recursive fallback to the ASCII-folded basename bucket while preserving suffix
+ranking, traversal order, isolation and ambiguity checks. Exact and writable
+lookups see the live filesystem; the index is transient and excluded from
+snapshots. Toy Golf depends on inexpensive probes for loose assets before CFL
+archive access.
+
+Expand conventional DOS `~1` aliases before choosing mounts and overlays so
+Win32, CRT and save writes agree. Literal names win and colliding aliases stay
+unresolved. Brothers in Arms 3D uses `\Progra~1\Brothe~1\sprites.bar`; CAB files
+do not preserve allocation order for ambiguous short names.
+
+Flash Disk has 32 MiB logical file data, separate from RAM and the object store.
+Serialize size-growth validation with writes and truncation, count sparse
+lengths and refund by current size. SD reports synthetic capacity rounded up
+from content size, with a 64 MiB minimum. Check guest outputs before consuming
+input or mutating files using the [guest memory contract](#guest-memory-exceptions-and-callbacks).
+
+The original VFSTEST v1 covered 103 checks; RAMTEST v7 covered 132. Native ARM
+runs VFSTEST twice and verifies RAM restoration; the desktop runner also
+executes it. Preserve its private probe-directory refusal and clean only probe files.
 
 Prefer bounded VFS reads and staged sibling-file publication for internal
 stores. Keep parsing, preparation and durable commit separate. Retain the
@@ -198,6 +293,17 @@ frames. Debug zones remain process-local. AFS name reservation and
 ActivateDeviceEx validation do not mount a native filesystem or activate
 arbitrary drivers. Provider-dependent APIs return explicit unavailable
 results where their backing service is missing.
+
+### PocketPC device identity
+
+`DEVICE_ID` stores independent Preset and Platform byte arrays. The per-launch
+Preset override applies to PocketPC, leaves the shared registry identity and
+owner unchanged, and is ignored on Gizmondo. Existing settings and backups
+default to an empty override; Android preserves it when editing other fields.
+The IOCTL accepts a 20-byte header-only probe as well as a zero-`dwSize` query,
+returns the required size in `dwSize`, and leaves the payload untouched during
+size negotiation. Successful identity retrieval clears the probe error.
+[Per-game identity settings](OPTIONS.md#misc-sound-and-identity)
 
 ## Snapshots and validation
 

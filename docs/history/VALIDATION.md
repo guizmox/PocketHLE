@@ -517,3 +517,26 @@ The historical RAM fixture report covered 128 checks. DLLTEST.TXT receives its
 final PASS during process detach, after the user dismisses the final message box.
 The Unicorn fixtures also exercise explicit ExitProcess and main-thread exit
 with live workers.
+
+
+### Audio completion and mixing
+
+Stuntcar Extreme submitted 8192-byte stereo 16-bit buffers at 22050 Hz
+(92.9 ms each). Simulated 100 ms host callbacks exposed 7.1 ms holes
+until queued auto-reset event completions were delivered separately.
+Windows validation used the CPAL driver default after a 10 ms request
+failed to fix the report. The temporary host callback probe was removed.
+The Android pull-path tests compared mixed rates and formats at the output,
+rather than treating a source capture as audible playback.
+
+The Protracker investigation measured 0.04–0.05 s to render 30 s of audio
+in release and found large DC offsets in JumpyBall tracks. The current
+[audio contract](../AGENTS.md#12-audio--two-transports) records the ownership
+and mixer rules.
+
+### PocketPC Preset ID validation
+
+The original validation exercised isolated ARM routines from a supplied
+purchased title, process-local identity persistence, 156 library tests
+and 591 API tests (4 GL tests ignored). Native packages and on-device
+gameplay remained outside that run.
