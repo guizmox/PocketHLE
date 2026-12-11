@@ -5,14 +5,46 @@ use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+const DIRECTORY: &str = "snapshots";
 const MAGIC: &[u8; 8] = b"PHSNAP01";
 
 /// Keep host snapshot data outside of the guest's mounted saves directory.
 pub fn path_for(library_root: &Path, game: &crate::GameEntry) -> PathBuf {
     library_root
         .join(game.relative_dir())
-        .join("snapshots")
+        .join(DIRECTORY)
         .join("snapshot-01.bin")
+}
+
+/// Keep the installed slot even if the new executable cannot restore it.
+pub(super) fn preserve_for_import(
+    root: &Path,
+    previous: &crate::GameEntry,
+    staged: &Path,
+) -> io::Result<()> {
+    let source = root.join(previous.relative_dir()).join(DIRECTORY);
+    let destination = staged.join(DIRECTORY);
+    // An installer add-on may have copied an older slot during preparation.
+    if destination.exists() {
+        fs::remove_dir_all(&destination)?;
+    }
+    match fs::symlink_metadata(&source) {
+        Ok(_) if pocket_cab::plain_path_below(root, &source, true) => {}
+        Ok(_) => {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "invalid snapshot directory",
+            ))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    for file in crate::import_tree_files(&source)? {
+        let target = destination.join(file.strip_prefix(&source).unwrap());
+        fs::create_dir_all(target.parent().unwrap())?;
+        fs::copy(file, target)?;
+    }
+    Ok(())
 }
 
 /// Writes into the same directory and replaces the slot only after capture

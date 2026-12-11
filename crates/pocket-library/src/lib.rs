@@ -55,6 +55,8 @@ mod gizmondo_card;
 pub mod gizmondo_profile;
 pub mod gizmondo_titles;
 pub mod keybindings;
+#[cfg(test)]
+mod persistence_tests;
 pub mod save_data;
 pub mod session_diagnostic;
 pub mod smartphone_keypad;
@@ -72,6 +74,20 @@ pub enum LibraryError {
     InvalidSettings(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("could not read catalogue {}: {source}", path.display())]
+    InvalidCatalogue {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("the library catalogue changed; reopen the library and retry")]
+    CatalogueChanged,
+    #[error("import rollback incomplete; recovery files retained at {}: {source}", path.display())]
+    ImportRecovery {
+        path: PathBuf,
+        #[source]
+        source: Box<LibraryError>,
+    },
     #[error("serde error: {0}")]
     Serde(#[from] serde_json::Error),
     #[error("cab error: {0}")]
@@ -1787,14 +1803,26 @@ pub enum PocketPcControlsSize {
 
 /// Top-level handle to an on-disk PocketHLE library.
 ///
-/// Cheap to clone: the only state is the root path and the in-memory
-/// registry; mutations are written through to disk immediately.
-#[derive(Debug, Clone)]
+/// An independent view of the catalogue and one launcher profile.
+#[derive(Debug)]
 pub struct Library {
     profile: LauncherProfile,
     root: PathBuf,
     library: LibraryFile,
     config: LauncherConfig,
+    saved_catalogue: std::sync::Mutex<serde_json::Value>,
+}
+
+impl Clone for Library {
+    fn clone(&self) -> Self {
+        Self {
+            profile: self.profile,
+            root: self.root.clone(),
+            library: self.library.clone(),
+            config: self.config.clone(),
+            saved_catalogue: std::sync::Mutex::new(self.saved_catalogue().clone()),
+        }
+    }
 }
 
 /// An import extracted off the UI thread, without changing installed games.
@@ -2273,25 +2301,14 @@ impl Library {
                 entry.settings.gpu_compatibility_profile = Default::default();
             }
             self.preserve_import_preferences(&mut entry, previous.as_ref(), &directory)?;
-            entry.settings.import_executable_selected |= selected;
             if pending.zip_source
                 && entry.platform == Some(GamePlatform::Gizmondo)
-                && !selected
+                && !entry.settings.import_executable_selected
                 && !entry.source_cab.starts_with("gzga-collection:")
             {
-                let prior_choice = previous.as_ref().filter(|old| {
-                    let path = directory.join(&old.executable);
-                    old.settings.import_executable_selected
-                        && pocket_cab::plain_path_below(&directory, &path, false)
-                        && is_guest_exe(&path)
-                });
-                let executable = if let Some(old) = prior_choice {
-                    Some(old.executable.clone())
-                } else {
-                    entry.settings.import_executable_selected = false;
-                    gizmondo_autorun(&directory)
-                };
-                if let Some(executable) = executable.filter(|path| *path != entry.executable) {
+                if let Some(executable) =
+                    gizmondo_autorun(&directory).filter(|path| *path != entry.executable)
+                {
                     entry.executable = executable;
                     entry.icon = extract_icon_png(&directory, &directory.join(&entry.executable));
                 }
@@ -2335,14 +2352,20 @@ impl Library {
         fs::create_dir_all(&root)?;
         fs::create_dir_all(root.join("games"))?;
 
-        let library = read_or_default::<LibraryFile>(&root.join("library.json"))?;
+        let _lock = lock_catalogue(&root)?;
+        let catalogue = root.join("library.json");
+        // A new library must support Merge backup restore before any import.
+        // An existing but unreadable catalogue must be left available for recovery.
+        let library = match read_catalogue(&catalogue) {
+            Ok(library) => library,
+            Err(LibraryError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                let library = LibraryFile::default();
+                write_json(&catalogue, &library)?;
+                library
+            }
+            Err(error) => return Err(error),
+        };
         let mut config = read_or_default::<LauncherConfig>(&config_file)?;
-        // A fresh Android/PC library must support Merge backup restore before
-        // its first game import. Restore reads the on-disk catalogue, while
-        // read_or_default alone only supplies an in-memory empty library.
-        if !root.join("library.json").exists() {
-            write_json(&root.join("library.json"), &library)?;
-        }
         if !config_file.exists() {
             write_json(&config_file, &config)?;
         }
@@ -2362,11 +2385,12 @@ impl Library {
         let mut this = Self {
             profile,
             root,
+            saved_catalogue: std::sync::Mutex::new(serde_json::to_value(&library)?),
             library,
             config,
         };
         this.migrate_gtshell_identities()?;
-        this.migrate_legacy_entries();
+        this.migrate_legacy_entries()?;
         Ok(this)
     }
 
@@ -2380,7 +2404,7 @@ impl Library {
             .collect();
         for (id, mut settings) in missing {
             settings.gtshell_identity = Some(gizmondo_profile::ProfileIdentity::generate()?);
-            self.update_settings(&id, settings)?;
+            self.update_settings_locked(&id, settings)?;
         }
         Ok(())
     }
@@ -2406,7 +2430,7 @@ impl Library {
     /// `library.json` / `config.json` are updated so subsequent
     /// launches see the migrated values. Migration is silent when
     /// no changes are needed.
-    fn migrate_legacy_entries(&mut self) {
+    fn migrate_legacy_entries(&mut self) -> Result<(), LibraryError> {
         let mut library_changed = false;
         for game in self.library.games.iter_mut() {
             let mut migrated = false;
@@ -2489,9 +2513,7 @@ impl Library {
             self.library
                 .games
                 .sort_by(|a, b| a.display_name.cmp(&b.display_name));
-            if let Err(e) = write_json(&self.root.join("library.json"), &self.library) {
-                log::warn!("could not save migrated library.json: {e}");
-            }
+            self.write_catalogue(&self.library)?;
         }
         if config_changed {
             if let Err(e) = write_json(
@@ -2504,6 +2526,7 @@ impl Library {
                 );
             }
         }
+        Ok(())
     }
 
     /// Runtime settings profile used by this handle and its background work.
@@ -2531,13 +2554,54 @@ impl Library {
         self.library.games.iter_mut().find(|g| g.id == id)
     }
 
-    /// Persist the catalogue and this handle's selected settings file.
+    /// Persist local catalogue edits, if any, and this handle's settings.
+    /// A stale catalogue edit returns a conflict instead of replacing newer data.
     pub fn save(&self) -> Result<(), LibraryError> {
-        write_json(&self.root.join("library.json"), &self.library)?;
+        let _lock = lock_catalogue(&self.root)?;
+        if serde_json::to_value(&self.library)? != *self.saved_catalogue() {
+            self.check_current_catalogue()?;
+            self.write_catalogue(&self.library)?;
+        }
+        self.write_config()
+    }
+
+    /// Persist this launcher's preferences independently of the game catalogue.
+    pub fn save_config(&self) -> Result<(), LibraryError> {
+        let _lock = lock_catalogue(&self.root)?;
+        self.write_config()
+    }
+
+    fn write_config(&self) -> Result<(), LibraryError> {
         write_json(
             &self.root.join(self.profile.config_file_name()),
             &self.config,
-        )?;
+        )
+    }
+
+    fn saved_catalogue(&self) -> std::sync::MutexGuard<'_, serde_json::Value> {
+        self.saved_catalogue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn check_current_catalogue(&self) -> Result<(), LibraryError> {
+        let persisted = read_catalogue(&self.root.join("library.json"))?;
+        if serde_json::to_value(persisted)? != *self.saved_catalogue() {
+            return Err(LibraryError::CatalogueChanged);
+        }
+        Ok(())
+    }
+
+    fn lock_current_catalogue(&self) -> Result<fs::File, LibraryError> {
+        let lock = lock_catalogue(&self.root)?;
+        self.check_current_catalogue()?;
+        Ok(lock)
+    }
+
+    fn write_catalogue(&self, catalogue: &LibraryFile) -> Result<(), LibraryError> {
+        let revision = serde_json::to_value(catalogue)?;
+        write_json(&self.root.join("library.json"), catalogue)?;
+        *self.saved_catalogue() = revision;
         Ok(())
     }
 
@@ -2547,7 +2611,7 @@ impl Library {
     }
 
     /// Mutable view of the global launcher config. The caller is
-    /// responsible for calling [`Library::save`] when finished.
+    /// responsible for calling [`Library::save_config`] when finished.
     pub fn config_mut(&mut self) -> &mut LauncherConfig {
         &mut self.config
     }
@@ -2559,7 +2623,14 @@ impl Library {
     /// derived from the source cab's filename. Prepare the replacement
     /// before removing an existing installation with the same id.
     pub fn import_cab(&mut self, cab_path: impl AsRef<Path>) -> Result<&GameEntry, LibraryError> {
-        let cab_path = cab_path.as_ref();
+        self.import_cab_with_resources(cab_path.as_ref(), &[])
+    }
+
+    fn import_cab_with_resources(
+        &mut self,
+        cab_path: &Path,
+        resources: &[PathBuf],
+    ) -> Result<&GameEntry, LibraryError> {
         let source_cab = cab_path
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
@@ -2573,7 +2644,7 @@ impl Library {
         let staging = tempfile::Builder::new()
             .prefix(".cab-import-")
             .tempdir_in(&games_dir)?;
-        let game_dir = staging.path().join(&id);
+        let game_dir = staging.path().join("games").join(&id);
         let extracted_dir = game_dir.join("extracted");
         fs::create_dir_all(&extracted_dir)?;
 
@@ -2773,12 +2844,10 @@ impl Library {
             companions: record_extracted_libraries(&extracted_dir, &game_dir),
         };
 
-        let destination = games_dir.join(&id);
-        if destination.exists() {
-            fs::remove_dir_all(&destination)?;
+        for (index, companion) in resources.iter().enumerate() {
+            import_resource_companion_cab(&game_dir, &extracted_dir, index, companion);
         }
-        fs::rename(&game_dir, destination)?;
-        self.commit_entry(&id, entry)
+        self.publish_direct_import(staging, entry, game_dir)
     }
 
     /// Import a standalone ARM PE32 `.exe` (or any extensionless PE)
@@ -2847,10 +2916,10 @@ impl Library {
             return Err(LibraryError::IsLibrary(source_name));
         }
 
-        let game_dir = self.root.join("games").join(&id);
-        if game_dir.exists() {
-            fs::remove_dir_all(&game_dir)?;
-        }
+        let staging = tempfile::Builder::new()
+            .prefix(".exe-import-")
+            .tempdir_in(self.root.join("games"))?;
+        let game_dir = staging.path().join("games").join(&id);
         let extracted_dir = game_dir.join("extracted");
         fs::create_dir_all(&extracted_dir)?;
         let dest_exe = extracted_dir.join(&source_name);
@@ -2882,7 +2951,7 @@ impl Library {
             companions,
         };
 
-        self.commit_entry(&id, entry)
+        self.publish_direct_import(staging, entry, game_dir)
     }
 
     fn import_nsis_installer(&mut self, installer_path: &Path) -> Result<&GameEntry, LibraryError> {
@@ -2893,11 +2962,9 @@ impl Library {
         let data = fs::read(installer_path)?;
         let archive = newtua_nsis::NsisArchive::open(std::io::Cursor::new(data))
             .map_err(|error| LibraryError::NoPocketPcCab(format!("{source_name}: {error}")))?;
-        let temp_root = self.root.join(".nsis-import");
-        if temp_root.exists() {
-            fs::remove_dir_all(&temp_root)?;
-        }
-        fs::create_dir_all(&temp_root)?;
+        let staging = tempfile::Builder::new()
+            .prefix(".nsis-import-")
+            .tempdir_in(self.root.join("games"))?;
         let mut cab_paths = Vec::new();
         for (index, entry) in archive.entries().iter().enumerate() {
             if entry.is_dir() {
@@ -2915,47 +2982,33 @@ impl Library {
             if !extension.eq_ignore_ascii_case("cab") {
                 continue;
             }
-            let destination = temp_root.join(&name);
+            let destination = staging.path().join(&name);
             let mut output = fs::File::create(&destination)?;
             archive
                 .read_entry(index, &mut output)
                 .map_err(|error| LibraryError::NoPocketPcCab(format!("{source_name}: {error}")))?;
             cab_paths.push(destination);
         }
-        let Some(main_cab) = cab_paths.first().cloned() else {
-            let _ = fs::remove_dir_all(&temp_root);
+        let Some((main_cab, companion_cabs)) = cab_paths.split_first() else {
             return Err(LibraryError::NoPocketPcCab(source_name));
         };
-        let game_id = match self.import_cab(&main_cab) {
-            Ok(entry) => entry.id.clone(),
-            Err(error) => {
-                let _ = fs::remove_dir_all(&temp_root);
-                return Err(error);
-            }
-        };
-        let game_dir = self.root.join("games").join(&game_id);
-        let extracted_dir = game_dir.join("extracted");
         let source_family = main_cab
             .file_stem()
             .and_then(|stem| stem.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        for (index, companion) in cab_paths.iter().skip(1).enumerate() {
-            if companion
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .map(str::to_ascii_lowercase)
-                .is_some_and(|stem| stem.starts_with(&source_family))
-            {
-                import_resource_companion_cab(&game_dir, &extracted_dir, index, companion);
-            }
-        }
-        let _ = fs::remove_dir_all(&temp_root);
-        self.library
-            .games
+        let resources: Vec<_> = companion_cabs
             .iter()
-            .find(|entry| entry.id == game_id)
-            .ok_or(LibraryError::NotFound(game_id))
+            .filter(|companion| {
+                companion
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .is_some_and(|stem| stem.starts_with(&source_family))
+            })
+            .cloned()
+            .collect();
+        self.import_cab_with_resources(main_cab, &resources)
     }
 
     /// Import a `.zip` archive (typically a community repack of a
@@ -3141,7 +3194,7 @@ impl Library {
                 source_path.display(),
                 main_cab.display(),
             );
-            let nested_dir = self.root.join("games").join(format!(".{id}-nested-cabs"));
+            let nested_dir = staging.path().join("nested-cabs");
             fs::create_dir_all(&nested_dir)?;
             let staged_main =
                 nested_dir.join(main_cab.file_name().ok_or(LibraryError::NoExecutable)?);
@@ -3149,11 +3202,9 @@ impl Library {
                 let name = cab.file_name().ok_or(LibraryError::NoExecutable)?;
                 fs::copy(cab, nested_dir.join(name))?;
             }
-            let result = self
+            return self
                 .import_cab(&staged_main)
                 .map(|entry| vec![entry.clone()]);
-            let _ = fs::remove_dir_all(&nested_dir);
-            return result;
         }
 
         // Find the largest ARM PE inside the extraction. Satellite
@@ -3301,32 +3352,31 @@ impl Library {
         staged: &Path,
     ) -> Result<(), LibraryError> {
         if let Some(previous) = previous {
+            let selected = entry.settings.import_executable_selected;
             entry.settings = previous.settings.clone();
-            if !entry.is_gizmondo_shell() && previous.platform.is_some() {
-                entry.platform = previous.platform;
+            if !entry.is_gizmondo_shell() {
+                if previous.platform.is_some() {
+                    entry.platform = previous.platform;
+                }
+                if !selected && entry.settings.import_executable_selected {
+                    let executable = staged.join(&previous.executable);
+                    if pocket_cab::plain_path_below(staged, &executable, false)
+                        && is_guest_exe(&executable)
+                    {
+                        if entry.executable != previous.executable {
+                            entry.executable = previous.executable.clone();
+                            entry.icon = extract_icon_png(staged, &executable);
+                        }
+                    } else {
+                        entry.settings.import_executable_selected = false;
+                    }
+                }
             }
+            entry.settings.import_executable_selected |= selected;
             if !entry.is_gizmondo_shell()
                 || gizmondo_profile::keep_display_title(previous, &self.root)
             {
                 entry.display_name.clone_from(&previous.display_name);
-            }
-            let saves = previous.save_dir(&self.root);
-            if entry.is_gizmondo_shell()
-                && saves.symlink_metadata().is_ok()
-                && !pocket_cab::plain_path_below(&self.root, &saves, true)
-            {
-                return Err(LibraryError::InvalidSettings(
-                    "Invalid Gizmondo saves directory".into(),
-                ));
-            }
-            if saves.is_dir() {
-                for file in import_tree_files(&saves)? {
-                    let dest = staged
-                        .join(save_data::SAVE_DIR_NAME)
-                        .join(file.strip_prefix(&saves).unwrap());
-                    fs::create_dir_all(dest.parent().unwrap())?;
-                    fs::copy(file, dest)?;
-                }
             }
         }
         if entry.is_gizmondo_shell() {
@@ -3355,6 +3405,33 @@ impl Library {
             })
         {
             entry.settings.rotation = RotationPref::Cw90;
+        }
+        Ok(())
+    }
+
+    fn preserve_import_saves(
+        &self,
+        entry: &GameEntry,
+        previous: &GameEntry,
+        staged: &Path,
+    ) -> Result<(), LibraryError> {
+        let saves = previous.save_dir(&self.root);
+        if entry.is_gizmondo_shell()
+            && saves.symlink_metadata().is_ok()
+            && !pocket_cab::plain_path_below(&self.root, &saves, true)
+        {
+            return Err(LibraryError::InvalidSettings(
+                "Invalid Gizmondo saves directory".into(),
+            ));
+        }
+        if saves.is_dir() {
+            for file in import_tree_files(&saves)? {
+                let dest = staged
+                    .join(save_data::SAVE_DIR_NAME)
+                    .join(file.strip_prefix(&saves).unwrap());
+                fs::create_dir_all(dest.parent().unwrap())?;
+                fs::copy(file, dest)?;
+            }
         }
         Ok(())
     }
@@ -3488,9 +3565,24 @@ impl Library {
         &mut self,
         staging: tempfile::TempDir,
         prepared: Vec<(GameEntry, PathBuf, Option<GameEntry>)>,
-        remove_card: Option<GameEntry>,
+        removed: Option<GameEntry>,
     ) -> Result<Vec<GameEntry>, LibraryError> {
-        for (entry, _, previous) in &prepared {
+        self.publish_staged_imports_with(staging, prepared, removed, Self::write_catalogue)
+    }
+
+    fn publish_staged_imports_with(
+        &mut self,
+        staging: tempfile::TempDir,
+        prepared: Vec<(GameEntry, PathBuf, Option<GameEntry>)>,
+        removed: Option<GameEntry>,
+        write_catalogue: impl FnOnce(&Self, &LibraryFile) -> Result<(), LibraryError>,
+    ) -> Result<Vec<GameEntry>, LibraryError> {
+        let _lock = self.lock_current_catalogue()?;
+        for (entry, directory, previous) in &prepared {
+            if let Some(previous) = previous {
+                self.preserve_import_saves(entry, previous, directory)?;
+                snapshot_slot::preserve_for_import(&self.root, previous, directory)?;
+            }
             let destination = self.root.join(entry.relative_dir());
             if entry.is_gizmondo_shell() {
                 let category = self.root.join(entry.storage_category());
@@ -3537,16 +3629,18 @@ impl Library {
                 next.games.retain(|game| game.id != entry.id);
                 next.games.push(entry.clone());
             }
-            if let Some(card) = &remove_card {
-                let original = self.root.join(card.relative_dir());
-                let backup = staging.path().join("backup-card");
-                fs::rename(&original, &backup)?;
-                backups.push((original, backup));
-                next.games.retain(|game| game.id != card.id);
+            if let Some(game) = &removed {
+                let original = self.root.join(game.relative_dir());
+                if original.exists() {
+                    let backup = staging.path().join("backup-removed");
+                    fs::rename(&original, &backup)?;
+                    backups.push((original, backup));
+                }
+                next.games.retain(|entry| entry.id != game.id);
             }
             next.games
                 .sort_by(|a, b| a.display_name.cmp(&b.display_name));
-            write_json(&self.root.join("library.json"), &next)?;
+            write_catalogue(self, &next)?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -3558,11 +3652,10 @@ impl Library {
                 restored &= fs::rename(backup, original).is_ok();
             }
             if !restored {
-                let recovery = staging.keep();
-                log::error!(
-                    "import rollback incomplete; retained recovery files at {}",
-                    recovery.display()
-                );
+                return Err(LibraryError::ImportRecovery {
+                    path: staging.keep(),
+                    source: Box::new(error),
+                });
             }
             return Err(error);
         }
@@ -3587,10 +3680,10 @@ impl Library {
             return Err(LibraryError::InvalidId(source_name));
         }
 
-        let game_dir = self.root.join("games").join(&id);
-        if game_dir.exists() {
-            fs::remove_dir_all(&game_dir)?;
-        }
+        let staging = tempfile::Builder::new()
+            .prefix(".rar-import-")
+            .tempdir_in(self.root.join("games"))?;
+        let game_dir = staging.path().join("games").join(&id);
         let extracted_dir = game_dir.join("extracted");
         fs::create_dir_all(&extracted_dir)?;
 
@@ -3655,14 +3748,12 @@ impl Library {
             companions: record_extracted_libraries(&extracted_dir, &game_dir),
         };
 
-        self.commit_entry(&id, entry)
+        self.publish_direct_import(staging, entry, game_dir)
     }
 
-    /// Import whatever `path` points at, picking the right importer
-    /// from its extension: `.cab`, `.zip`, or otherwise a raw ARM
-    /// PE32 executable. This is the entry point the launcher UI and
-    /// the CLI's `import` subcommand both use, so a game imported from
-    /// a script behaves exactly like one added through the GUI.
+    /// Import by extension without an interactive update prompt.
+    /// The launchers and CLI use [`Self::prepare_import`] for source detection
+    /// and selection, then [`Self::apply_prepared_import`] for publication.
     pub fn import_any(&mut self, path: impl AsRef<Path>) -> Result<&GameEntry, LibraryError> {
         let path = path.as_ref();
         let ext = path
@@ -3711,16 +3802,20 @@ impl Library {
     }
 
     fn is_demo_card_entry(&self, entry: &GameEntry) -> bool {
+        Self::is_demo_card_at(entry, &self.root)
+    }
+
+    fn is_demo_card_at(entry: &GameEntry, root: &Path) -> bool {
         if entry.source_cab.starts_with("gzga-collection:")
             || entry.source_cab.starts_with("demo-card:")
         {
             return false;
         }
-        let exe = entry.executable_path(&self.root);
+        let exe = entry.executable_path(root);
         if !exe
             .file_name()
             .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("autorun.exe"))
-            || exe.parent() != Some(entry.extracted_dir(&self.root).as_path())
+            || exe.parent() != Some(entry.extracted_dir(root).as_path())
         {
             return false;
         }
@@ -3736,16 +3831,11 @@ impl Library {
             })
     }
 
-    /// Persist `entry` and return a stable reference. Replaces any
-    /// existing game with the same id.
-    fn commit_entry(&mut self, id: &str, mut entry: GameEntry) -> Result<&GameEntry, LibraryError> {
-        let game_dir = self.root.join(entry.relative_dir());
-        if let Some(previous) = self.library.games.iter().find(|game| game.id == id) {
-            entry.settings.gpu_compatibility_profile = previous.settings.gpu_compatibility_profile;
-        } else {
-            apply_import_gpu_default(&mut entry, &game_dir);
-        }
-        if !is_gizmondo_game(&entry, &self.root)
+    fn configure_direct_import(entry: &mut GameEntry, root: &Path) {
+        let game_dir = root.join(entry.relative_dir());
+        apply_import_gpu_default(entry, &game_dir);
+        let gizmondo = is_gizmondo_game(entry, root);
+        if !gizmondo
             && entry.executable.file_stem().is_some_and(|name| {
                 name.to_string_lossy()
                     .to_ascii_lowercase()
@@ -3755,51 +3845,47 @@ impl Library {
         {
             entry.settings.rotation = RotationPref::Cw90;
         }
-        if is_gizmondo_game(&entry, &self.root) && !self.is_demo_card_entry(&entry) {
-            if let Some(icon) = cartridge_artwork(&game_dir, &entry.executable_path(&self.root)) {
+        if gizmondo && !Self::is_demo_card_at(entry, root) {
+            if let Some(icon) = cartridge_artwork(&game_dir, &entry.executable_path(root)) {
                 entry.icon = Some(icon);
             }
-        }
-        // A known static title is the suggestion; BMP artwork remains intact.
-        if is_gizmondo_game(&entry, &self.root) && !self.is_demo_card_entry(&entry) {
-            if let Some(title) = game_gizmondo_title_id(&entry, &self.root)
-                .and_then(|id| gizmondo_titles::lookup(&id))
+            if let Some(title) =
+                game_gizmondo_title_id(entry, root).and_then(|id| gizmondo_titles::lookup(&id))
             {
                 entry.display_name = title.to_owned();
             }
         }
-        // Persist a per-game manifest so the game directory is
-        // self-describing.
-        write_json(&game_dir.join("game.json"), &entry)?;
+    }
 
-        // Replace any existing entry with the same id.
-        self.library.games.retain(|g| g.id != id);
-        self.library.games.push(entry);
-        self.library
-            .games
-            .sort_by(|a, b| a.display_name.cmp(&b.display_name));
-        self.save()?;
-
-        // Return a stable reference.
-        Ok(self
-            .library
-            .games
-            .iter()
-            .find(|g| g.id == id)
-            .expect("just inserted"))
+    fn publish_direct_import(
+        &mut self,
+        staging: tempfile::TempDir,
+        mut entry: GameEntry,
+        directory: PathBuf,
+    ) -> Result<&GameEntry, LibraryError> {
+        let id = entry.id.clone();
+        let previous = self.get(&id).cloned();
+        if previous.is_some() {
+            self.preserve_import_preferences(&mut entry, previous.as_ref(), &directory)?;
+        } else {
+            Self::configure_direct_import(&mut entry, staging.path());
+        }
+        write_json(&directory.join("game.json"), &entry)?;
+        self.publish_staged_imports(staging, vec![(entry, directory, previous)], None)?;
+        Ok(self.get(&id).expect("just published"))
     }
 
     /// Remove a game and its on-disk files.
     pub fn remove(&mut self, id: &str) -> Result<(), LibraryError> {
         let game = self
             .get(id)
+            .cloned()
             .ok_or_else(|| LibraryError::NotFound(id.into()))?;
-        let game_dir = self.root.join(game.relative_dir());
-        if game_dir.exists() {
-            fs::remove_dir_all(&game_dir)?;
-        }
-        self.library.games.retain(|g| g.id != id);
-        self.save()
+        let staging = tempfile::Builder::new()
+            .prefix(".remove-game-")
+            .tempdir_in(self.root.join("games"))?;
+        self.publish_staged_imports(staging, Vec::new(), Some(game))?;
+        Ok(())
     }
 
     /// Change only the display name, preserving the stable id and all paths.
@@ -3809,6 +3895,7 @@ impl Library {
         if name.is_empty() {
             return Err(LibraryError::InvalidName);
         }
+        let _lock = self.lock_current_catalogue()?;
         let original = self
             .get(id)
             .ok_or_else(|| LibraryError::NotFound(id.into()))?
@@ -3821,7 +3908,7 @@ impl Library {
             .sort_by(|a, b| a.display_name.cmp(&b.display_name));
         let manifest = self.root.join(original.relative_dir()).join("game.json");
         write_json(&manifest, &renamed)?;
-        if let Err(error) = write_json(&self.root.join("library.json"), &next) {
+        if let Err(error) = self.write_catalogue(&next) {
             let _ = write_json(&manifest, &original);
             return Err(error);
         }
@@ -3831,6 +3918,15 @@ impl Library {
 
     /// Update the per-game settings and save the library.
     pub fn update_settings(
+        &mut self,
+        id: &str,
+        settings: GameSettings,
+    ) -> Result<(), LibraryError> {
+        let _lock = self.lock_current_catalogue()?;
+        self.update_settings_locked(id, settings)
+    }
+
+    fn update_settings_locked(
         &mut self,
         id: &str,
         mut settings: GameSettings,
@@ -3853,7 +3949,7 @@ impl Library {
         next.games[index].settings = settings;
         let manifest = self.root.join(original.relative_dir()).join("game.json");
         write_json(&manifest, &next.games[index])?;
-        if let Err(error) = write_json(&self.root.join("library.json"), &next) {
+        if let Err(error) = self.write_catalogue(&next) {
             let _ = write_json(&manifest, original);
             return Err(error);
         }
@@ -3900,6 +3996,7 @@ impl Library {
     pub fn switch_launch_executable(&mut self, id: &str, path: &Path) -> Result<(), LibraryError> {
         use gpu_profile::GpuCompatibilityProfile::Generic;
 
+        let _lock = self.lock_current_catalogue()?;
         let original = self
             .get(id)
             .ok_or_else(|| LibraryError::NotFound(id.into()))?;
@@ -3938,7 +4035,7 @@ impl Library {
         *next.games.iter_mut().find(|entry| entry.id == id).unwrap() = game.clone();
         let manifest = directory.join("game.json");
         write_json(&manifest, &game)?;
-        if let Err(error) = write_json(&self.root.join("library.json"), &next) {
+        if let Err(error) = self.write_catalogue(&next) {
             let _ = write_json(&manifest, original);
             return Err(error);
         }
@@ -4280,6 +4377,28 @@ fn infer_install_dir(files: &[pocket_cab::CabFile]) -> Option<String> {
             && is_arm_pe(&file.extracted_path).unwrap_or(false)
     });
     has_asphalt_exe.then(|| "\\Program Files\\Asphalt 2 3D\\".to_string())
+}
+
+// Keep the lock at a stable path when library.json is atomically replaced.
+const CATALOGUE_LOCK_FILE: &str = ".pockethle-catalogue.lock";
+
+fn lock_catalogue(root: &Path) -> std::io::Result<fs::File> {
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(CATALOGUE_LOCK_FILE))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn read_catalogue(path: &Path) -> Result<LibraryFile, LibraryError> {
+    let bytes = fs::read(path)?;
+    serde_json::from_slice(&bytes).map_err(|source| LibraryError::InvalidCatalogue {
+        path: path.to_owned(),
+        source,
+    })
 }
 
 fn read_or_default<T>(path: &Path) -> Result<T, LibraryError>
@@ -6501,6 +6620,15 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    fn seed_installed_entry(library: &mut Library, mut entry: GameEntry) -> GameEntry {
+        Library::configure_direct_import(&mut entry, library.root());
+        let manifest = library.root.join(entry.relative_dir()).join("game.json");
+        write_json(&manifest, &entry).unwrap();
+        library.library.games.push(entry.clone());
+        library.save().unwrap();
+        entry
+    }
+
     #[test]
     fn real_cartridge_bmp_supplies_artwork_without_changing_name() {
         let root = tmpdir("cartridge_bmp");
@@ -6523,7 +6651,7 @@ mod tests {
             "executable": "extracted/GZGA200001/autorun.exe", "imported_at": 0
         }))
         .unwrap();
-        let entry = library.commit_entry("test", game).unwrap();
+        let entry = seed_installed_entry(&mut library, game);
         assert_eq!(entry.display_name, "Import fallback");
         assert_eq!(entry.icon, Some(PathBuf::from("cartridge.png")));
         // ZIP fallback must not borrow a title from any resource filename either.
@@ -7684,7 +7812,7 @@ mod tests {
         entry.executable = "extracted/cod2.exe".into();
         let directory = root.join(entry.relative_dir());
         write_cod2_install(&directory.join("extracted"));
-        library.commit_entry(&entry.id, entry.clone()).unwrap();
+        seed_installed_entry(&mut library, entry.clone());
 
         let game = library.get(&entry.id).unwrap();
         assert_eq!(

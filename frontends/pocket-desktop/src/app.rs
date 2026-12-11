@@ -3531,7 +3531,7 @@ impl PocketLauncher {
             self.runner
                 .set_missing_api_logging(draft.log_unimplemented_apis);
             *self.library.config_mut() = draft;
-            if let Err(e) = self.library.save() {
+            if let Err(e) = self.library.save_config() {
                 self.status = format!("Could not save settings: {e}");
             } else {
                 self.status = "Settings saved.".to_string();
@@ -6863,7 +6863,7 @@ impl PocketLauncher {
                     .map(|p| p.to_path_buf())
                     .unwrap_or(library_root.clone());
                 lib.config_mut().last_import_dir = Some(parent);
-                lib.save().map_err(|e| e.to_string())?;
+                lib.save_config().map_err(|e| e.to_string())?;
                 let pending = lib.prepare_import(&path).map_err(|e| e.to_string())?;
                 if !pending.updates().is_empty()
                     || pending.entries().iter().any(GameEntry::is_gizmondo_shell)
@@ -7278,7 +7278,7 @@ impl PocketLauncher {
             config.gps_fixed_latitude = draft.gps_fixed_latitude;
             config.gps_fixed_longitude = draft.gps_fixed_longitude;
             config.colors_server_url = server;
-            match self.library.save() {
+            match self.library.save_config() {
                 Ok(()) => {
                     self.colors_startup_prompt = None;
                     self.spawn_run_selected(&game);

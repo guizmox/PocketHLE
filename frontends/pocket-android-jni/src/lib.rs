@@ -743,7 +743,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_writeConfig<'local>(
             .map_err(anyhow::Error::msg)?;
         }
         *lib.config_mut() = cfg;
-        lib.save()?;
+        lib.save_config()?;
         Ok(())
     })();
     match result {

@@ -112,6 +112,7 @@ impl PreparedData {
     }
 
     pub fn apply_with_mode(self, library: &mut Library, mode: WriteMode) -> Result<()> {
+        let _lock = library.lock_current_catalogue()?;
         let location = folders::resolve(library, &self.game_id, self.destination, &self.folder)?;
         ensure!(
             location.target == self.target,
@@ -185,6 +186,7 @@ impl PreparedData {
             Ok(Some(catalogue))
         })?;
         if let Some(catalogue) = result {
+            *library.saved_catalogue() = serde_json::to_value(&catalogue)?;
             library.library = catalogue;
         }
         Ok(())
@@ -303,6 +305,7 @@ pub fn import_gtshell_card(
         fs::read_dir(&content)?.next().transpose()?.is_some(),
         "The SD card is empty"
     );
+    let _lock = library.lock_current_catalogue()?;
     ensure!(
         target(library, id, Destination::SdCard)? == destination,
         "SD Card directory changed"
@@ -323,6 +326,7 @@ pub fn import_gtshell_card(
         replace(&content, &destination, backup, journal)?;
         stage_catalogue(library, &catalogue, id, staging, backup, journal)
     })?;
+    *library.saved_catalogue() = serde_json::to_value(&catalogue)?;
     library.library = catalogue;
     Ok(relative)
 }

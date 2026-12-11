@@ -30,6 +30,7 @@ pub fn suggested_filename() -> String {
 /// Write atomically; a failed export never leaves a truncated destination ZIP.
 pub fn save(root: &Path, destination: &Path) -> Result<()> {
     let root = root.canonicalize()?;
+    let _lock = super::lock_catalogue(&root)?;
     validate_library(&root)?;
     let parent = destination
         .parent()
@@ -64,6 +65,9 @@ fn pack<W: Write + std::io::Seek>(zip: &mut ZipWriter<W>, root: &Path, dir: &Pat
         let path = entry.path();
         let ty = entry.file_type()?;
         let relative = path.strip_prefix(root)?;
+        if relative == Path::new(super::CATALOGUE_LOCK_FILE) {
+            continue;
+        }
         let name = relative
             .components()
             .map(|component| {
@@ -135,6 +139,13 @@ fn unpack(archive: &Path, target: &Path) -> Result<()> {
         let mut entry = zip.by_index(index)?;
         let name = entry.name()?;
         let relative = safe_path(&name)?;
+        if relative.components().next().is_some_and(|component| {
+            component
+                .as_os_str()
+                .eq_ignore_ascii_case(super::CATALOGUE_LOCK_FILE)
+        }) {
+            continue;
+        }
         let key = relative.to_string_lossy().to_lowercase();
         if !paths.insert(key) {
             bail!("Duplicate backup path: {name}");
@@ -274,10 +285,13 @@ fn normalize_metadata(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn copy_tree(source: &Path, target: &Path, overwrite: bool) -> Result<()> {
+fn copy_tree(source: &Path, target: &Path, overwrite: bool, root: bool) -> Result<()> {
     fs::create_dir_all(target)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
+        if root && entry.file_name() == super::CATALOGUE_LOCK_FILE {
+            continue;
+        }
         let ty = entry.file_type()?;
         let dest = target.join(entry.file_name());
         if ty.is_symlink() {
@@ -290,7 +304,7 @@ fn copy_tree(source: &Path, target: &Path, overwrite: bool) -> Result<()> {
                 }
                 fs::remove_file(&dest)?;
             }
-            copy_tree(&entry.path(), &dest, overwrite)?;
+            copy_tree(&entry.path(), &dest, overwrite, false)?;
         } else if ty.is_file() {
             if dest.exists() && !overwrite {
                 continue;
@@ -344,14 +358,15 @@ fn restore_with_rename(
     fs::create_dir(&incoming)?;
     unpack(archive, &incoming)?;
     normalize_metadata(&incoming)?;
+    let _lock = super::lock_catalogue(&root)?;
     let next = staging.path().join("next");
     if mode == RestoreMode::Replace {
         fs::rename(&incoming, &next)?;
     } else {
         validate_library(&root)?;
-        copy_tree(&root, &next, false)?;
+        copy_tree(&root, &next, false, true)?;
         let overwrite = mode == RestoreMode::MergeOverwrite;
-        copy_tree(&incoming, &next, overwrite)?;
+        copy_tree(&incoming, &next, overwrite, true)?;
         merge_catalogue(&root, &incoming, &next, overwrite)?;
         validate_library(&next)?;
     }
@@ -391,6 +406,7 @@ fn entry_names(directory: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
     let mut names = fs::read_dir(directory)?
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect::<std::io::Result<Vec<_>>>()?;
+    names.retain(|name| name != super::CATALOGUE_LOCK_FILE);
     names.sort();
     // Publish the catalogue last; it describes all other committed entries.
     if let Some(index) = names.iter().position(|name| name == "library.json") {
