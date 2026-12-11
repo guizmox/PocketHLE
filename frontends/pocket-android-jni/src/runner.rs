@@ -2064,7 +2064,10 @@ mod child_card_tests {
                 );
             }
             assert_eq!(
-                context.entry.guest_exe_path().as_deref(),
+                context
+                    .entry
+                    .gizmondo_guest_exe_path(&context.library_root)
+                    .as_deref(),
                 Some("\\Flash Disk2\\GTShell.exe")
             );
         });

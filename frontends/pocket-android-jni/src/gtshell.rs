@@ -42,6 +42,8 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_readGtshellOptions<'l
         let options = Settings::for_game(&game, library.config());
         let mut options = serde_json::to_value(options)?;
         options["host_radio_hint"] = pocket_library::gizmondo_profile::HOST_RADIO_HINT.into();
+        options["sim_emulation_label"] =
+            pocket_library::gizmondo_profile::SIM_EMULATION_LABEL.into();
         options["max_sim_number_len"] =
             pocket_core::kernel::device_status::SimulatedIdentity::MAX_NUMBER_LEN.into();
         options["max_contacts"] = serde_json::Value::from(user_data::MAX_CONTACTS);

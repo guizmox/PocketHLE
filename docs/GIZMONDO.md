@@ -359,7 +359,7 @@ copy "device\rom\Registry\default.hv" "device\Windows\"
 
 Start the profile from the library so PocketHLE can reserve the ROM address
 ranges before launching GTShell. Enable **GPRS/data** in **Gizmondo Options**
-and use **Simulated radio** if there is no host modem. Enter the MyGiz
+and use **SIM Emulation** if there is no host modem. Enter the MyGiz
 origin in **Server origin**. Opening **GPS & Web Services** requests
 `/terminal.jsp`.
 To leave **Web Services** and return to GTShell, hold **Shift** (the Gizmondo
@@ -397,24 +397,27 @@ GTShell interprets a form action ending in `.jpg` as a wallpaper download.
 ### GTShell launch options
 
 Opening an imported GTShell profile shows its options before launch. PocketHLE
-saves the settings with that profile.
+saves the settings with that profile. On desktop and Android, use the D-pad or
+left stick to move between controls, left and right to adjust signal quality,
+the bottom face button to activate the focused control and the right face
+button to go back.
 
 | Option | What to enter |
 | --- | --- |
-| **Simulated radio** | Enable to use a virtual unlocked SIM. The default operator is **PocketHLE-Telecom** and signal quality starts at **50%**. Adjust both in the same dialog. The data indicator follows **GPRS/data**. |
+| **SIM Emulation** | Enable to use a virtual unlocked SIM with a simulated operator and signal. The default operator is **PocketHLE-Telecom** and signal quality starts at **50%**. Adjust both in the same dialog. The data indicator follows **GPRS/data**. |
 | **Server origin** | The default is the VPS used for Colors. Enter an HTTPS origin such as `https://my-server.example` to replace it. To use the original addresses, turn off both MyGiz options and clear the field. |
 | **Send registration to this server** | On for new profiles. Profiles saved before this option was introduced keep it off until enabled. PocketHLE forwards the wizard's encoded registration packet to the configured HTTPS or local loopback server. |
 | **Enable SmartAdds** | On by default. Launch once to choose a language if the profile is new. SmartAdds uses **GPRS/data** and the configured server’s catalogue. |
 | **Import contacts** | On Android, use **Import contacts from this device** and allow Contacts access when prompted. On Android and desktop you can also select a UTF-8 vCard with names and phone numbers. |
 | **Import up to 100 SMS** | Select an SMS Backup & Restore XML export on Android or desktop. The import selects the 100 newest received and sent SMS and adds them to GTShell's Inbox and Sent folders. The Messaging counter shows unread SMS. Reimport the same XML to repair the read status of messages written by an older PocketHLE build. |
 
-With **Simulated radio** enabled, you can edit the IMSI and SIM number in
+With **SIM Emulation** enabled, you can edit the IMSI and SIM number in
 the launch dialog. Enter 5 to 15 digits for the IMSI and up to 14 characters
 for the phone number, including an optional leading `+`. The defaults are
 `001010000000001` and `+12025550101`.
 
 To use a real SIM, enable **Telephony (PAL1)** in **Gizmondo Options** and turn
-off **Simulated radio** in the launch dialog. Turning on PAL1 makes host radio
+off **SIM Emulation** in the launch dialog. Turning on PAL1 makes host radio
 the default for profiles without a saved choice. Host radio uses the profile's
 virtual IMEI. The IMSI and SIM number fields stay empty in this mode.
 
@@ -474,7 +477,7 @@ be reused.
 ### Telephony (PAL1)
 
 Enable **Settings → Gizmondo options → Telephony (PAL1)** to use physical
-telephony. **Simulated radio** takes precedence for the selected GTShell
+telephony. **SIM Emulation** takes precedence for the selected GTShell
 profile when enabled in its launch options. With both off, GTShell starts
 in **Flight Mode**. A reported missing SIM in host mode can produce the
 stock **NO SIM!** screen. The original registration wizard can appear when

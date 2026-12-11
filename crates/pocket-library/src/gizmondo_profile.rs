@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_OPERATOR: &str = "PocketHLE-Telecom";
 pub const DEFAULT_SIGNAL: u8 = 50;
+pub const SIM_EMULATION_LABEL: &str = "SIM Emulation";
 pub const HOST_RADIO_HINT: &str =
-    "To use a real SIM, enable Telephony (PAL1) in Gizmondo Options and turn off Simulated radio.";
+    "To use a real SIM, enable Telephony (PAL1) in Gizmondo Options and turn off SIM Emulation.";
 
 /// Virtual equipment identity generated once for each installed Gizmondo.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

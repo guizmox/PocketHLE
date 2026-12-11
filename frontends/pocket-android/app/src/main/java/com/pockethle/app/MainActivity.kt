@@ -1077,7 +1077,7 @@ class MainActivity : HostKeyActivity() {
                         }
                     }
                     GtshellOptions(this@MainActivity, rootDir, entry, options, ::pickGtshellDocument,
-                        ::requestContactsPermission,
+                        ::requestContactsPermission, ::handleHostKeyEvent,
                         onLaunch = { startGame(entry) }, onDismiss = { launchPending = false }).show()
                     return@launch
                 }

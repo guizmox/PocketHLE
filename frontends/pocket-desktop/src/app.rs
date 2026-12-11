@@ -5916,7 +5916,8 @@ impl PocketLauncher {
                     }
                     if (self.file_dialog.is_some()
                         || self.restore_archive.is_some()
-                        || self.add_data.is_some())
+                        || self.add_data.is_some()
+                        || self.gtshell_startup.is_some())
                         && Some(device) == self.gamepad_selected
                         && ctx.input(|i| i.viewport().focused.unwrap_or(true))
                     {
@@ -6895,6 +6896,9 @@ impl PocketLauncher {
         if game.is_gizmondo_shell() {
             let options =
                 pocket_library::gizmondo_profile::Settings::for_game(game, self.library.config());
+            self.controller_ui.stop_repeat();
+            self.deck_nav_repeat = None;
+            self.deck_library_actions.clear();
             self.gtshell_startup = Some((game.clone(), options));
             self.gtshell_data_notice = None;
             return;
@@ -6916,12 +6920,15 @@ impl PocketLauncher {
     }
 
     fn ui_gtshell_startup(&mut self, ctx: &egui::Context) {
+        use pocket_library::gizmondo_profile::{HOST_RADIO_HINT, SIM_EMULATION_LABEL};
+
         let Some((game, options)) = self.gtshell_startup.as_mut() else {
             return;
         };
         let importing = self.gtshell_data_importing;
         let mut launch = false;
-        let mut cancel = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        let mut cancel = ctx.input(|input| input.key_pressed(egui::Key::Escape))
+            && !self.controller_ui.back(ctx);
         egui::CentralPanel::default().show(ctx, |_| {});
         let mut import = None;
         egui::Window::new("GTShell options")
@@ -6931,10 +6938,12 @@ impl PocketLauncher {
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!importing, |ui| {
                     crate::controller_ui::page_scope(ui, "gtshell_options", |ui| {
+                        ui.label(HOST_RADIO_HINT);
+                        ui.separator();
                         crate::controller_ui::checkbox(
                             ui,
                             &mut options.simulated_radio,
-                            "Simulated radio",
+                            SIM_EMULATION_LABEL,
                         );
                         if options.simulated_radio {
                             ui.label("Operator");
@@ -6945,6 +6954,7 @@ impl PocketLauncher {
                             );
                             let signal = ui.add(
                                 egui::Slider::new(&mut options.signal_percent, 0..=100)
+                                    .step_by(1.0)
                                     .suffix("%")
                                     .text("Signal quality"),
                             );
@@ -6991,7 +7001,6 @@ impl PocketLauncher {
                         if let Some(notice) = &self.gtshell_data_notice {
                             ui.label(notice);
                         }
-                        ui.label(pocket_library::gizmondo_profile::HOST_RADIO_HINT);
                         ui.horizontal(|ui| {
                             cancel |= crate::controller_ui::button(ui, "Cancel").clicked();
                             launch = crate::controller_ui::button(ui, "Launch").clicked();
@@ -7006,6 +7015,7 @@ impl PocketLauncher {
         if let Some(purpose) = import {
             self.open_file_dialog(purpose, None, String::new());
         } else if cancel {
+            self.controller_ui.stop_repeat();
             self.gtshell_startup = None;
         } else if launch {
             match pocket_session::gizmondo_profile::save_options(
@@ -7016,6 +7026,7 @@ impl PocketLauncher {
                 Ok(saved) => {
                     game.settings.gtshell = Some(saved);
                     let game = game.clone();
+                    self.controller_ui.stop_repeat();
                     self.gtshell_startup = None;
                     self.spawn_run_selected(&game);
                 }
@@ -7482,6 +7493,7 @@ impl eframe::App for PocketLauncher {
                 || (self.live_grid && self.stylus_editor.is_some())
                 || self.run_diagnostic.is_some()
                 || self.file_dialog.is_some()
+                || self.gtshell_startup.is_some()
                 || self.restore_archive.is_some(),
         );
     }
@@ -7874,6 +7886,7 @@ impl eframe::App for PocketLauncher {
         if self.screen != Screen::Library
             || !ctx.input(|i| i.viewport().focused.unwrap_or(true))
             || self.colors_startup_prompt.is_some()
+            || self.gtshell_startup.is_some()
             || self.library_busy
             || self.rename_draft.is_some()
             || self.remove_game.is_some()

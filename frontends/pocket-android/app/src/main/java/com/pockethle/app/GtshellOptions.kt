@@ -1,10 +1,12 @@
 package com.pockethle.app
 
+import android.content.DialogInterface
 import android.net.Uri
 import android.provider.BaseColumns
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.text.InputFilter
 import android.text.InputType
+import android.view.KeyEvent
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -30,6 +32,7 @@ internal class GtshellOptions(
     private val options: JSONObject,
     private val pickDocument: ((Uri?) -> Unit) -> Unit,
     private val requestContactsPermission: ((Boolean) -> Unit) -> Unit,
+    private val hostKey: (KeyEvent) -> Boolean,
     private val onLaunch: () -> Unit,
     private val onDismiss: () -> Unit,
 ) {
@@ -45,8 +48,9 @@ internal class GtshellOptions(
             filters = arrayOf(InputFilter.LengthFilter(limit))
             setText(value)
         }.also { content.addView(it) }
+        label(options.getString("host_radio_hint"))
         val simulated = SwitchCompat(activity).apply {
-            text = "Simulated radio"
+            text = options.getString("sim_emulation_label")
             isChecked = options.getBoolean("simulated_radio")
         }.also { content.addView(it) }
         val operatorLabel = label("Operator")
@@ -98,21 +102,24 @@ internal class GtshellOptions(
         val contacts = action("Import contacts from vCard…")
         val sms = action("Import up to 100 SMS from XML…")
         val status = label("")
-        label(options.getString("host_radio_hint"))
         val scroll = ScrollView(activity).apply { addView(content) }
-        val dialog = AlertDialog.Builder(activity)
-            .setTitle("GTShell options")
-            .setView(scroll)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton("Launch", null)
-            .setOnDismissListener { onDismiss() }
-            .show()
+        val dialog = ControllerDialog(activity, hostKey).apply {
+            setTitle("GTShell options")
+            setView(scroll)
+            setButton(AlertDialog.BUTTON_NEGATIVE, activity.getText(android.R.string.cancel),
+                null as DialogInterface.OnClickListener?)
+            setButton(AlertDialog.BUTTON_POSITIVE, "Launch", null as DialogInterface.OnClickListener?)
+            setOnDismissListener { onDismiss() }
+            show()
+            simulated.requestFocus()
+        }
         val launch = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
         fun busy(value: Boolean) {
             listOf(deviceContacts, contacts, sms, launch, dialog.getButton(AlertDialog.BUTTON_NEGATIVE))
                 .forEach { it.isEnabled = !value }
             dialog.setCancelable(!value)
             dialog.setCanceledOnTouchOutside(!value)
+            dialog.controllerCancel = !value
         }
         fun importData(kind: String, load: () -> ByteArray) {
             activity.lifecycleScope.launch {
