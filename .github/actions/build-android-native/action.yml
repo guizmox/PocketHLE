@@ -1,0 +1,38 @@
+name: Build Android native libraries
+description: Set up the Android and Rust toolchains and build the arm64-v8a libraries.
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@1.90.0
+      with:
+        targets: aarch64-linux-android
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ". -> target/cargo"
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@v3
+      with:
+        packages: platform-tools
+    - name: Install Android SDK and NDK
+      shell: bash
+      env:
+        NDK_VERSION: '28.2.13676358'
+      run: |
+        sdkmanager 'platforms;android-35' 'build-tools;35.0.0' "ndk;$NDK_VERSION"
+        ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
+        printf 'ANDROID_NDK_HOME=%s\nANDROID_NDK_ROOT=%s\n' "$ndk" "$ndk" >> "$GITHUB_ENV"
+    - name: Install native build dependencies
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake ninja-build build-essential pkg-config libclang-dev curl unzip python3
+    - name: Install cargo-ndk
+      shell: bash
+      run: cargo install cargo-ndk --version 3.5.4 --locked
+    - name: Cross-compile native libraries with Unicorn and static FFmpeg
+      shell: bash
+      run: bash tools/build-android-native.sh 4

@@ -286,33 +286,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.90.0
-        with:
-          targets: aarch64-linux-android
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # Do not let Rust cache cleanup traverse FFmpeg test symlinks.
-          workspaces: ". -> target/cargo"
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-      - name: install matching Android SDK and NDK
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
-      - name: install native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build build-essential pkg-config libclang-dev curl unzip python3
-      - name: install cargo-ndk
-        run: cargo install cargo-ndk --version 3.5.4 --locked
-      - name: cross-compile native libraries with Unicorn and static FFmpeg
-        run: bash tools/build-android-native.sh 4
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
-          ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+      - uses: ./.github/actions/build-android-native
       - name: prepare stable Android signing
         shell: bash
         env:
@@ -324,7 +298,6 @@ jobs:
       - name: build and verify APK
         run: bash tools/build-android-apk.sh
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
           POCKETHLE_KEYSTORE_PASSWORD: ${{ secrets.POCKETHLE_KEYSTORE_PASSWORD }}
           POCKETHLE_KEY_ALIAS: ${{ secrets.POCKETHLE_KEY_ALIAS }}
           POCKETHLE_KEY_PASSWORD: ${{ secrets.POCKETHLE_KEY_PASSWORD }}

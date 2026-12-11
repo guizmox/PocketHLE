@@ -154,9 +154,11 @@ adb logcat -s PocketHLE
 
 Windows adb can install an APK copied out of WSL2. Unimplemented APIs are also
 reported in the library's `pockethle-unimplemented.log`, controlled by the option
-in Emulator Settings. The manual `.github/workflows/android.yml` and main CI workflow use the same
-Android scripts. Local debug packaging and public CI signing have different
-policies; see [Android release signing](#android-release-signing).
+in Emulator Settings. The manual Android workflow and the main CI workflow
+share the [Android native build action](../.github/actions/build-android-native/action.yml)
+and the APK packaging script. Both use the SDK and NDK paths set by the shared
+action. See [Android release signing](#android-release-signing) for the local debug,
+pull request and public release policies.
 
 
 ### Static media and distribution
