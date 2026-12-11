@@ -106,7 +106,11 @@ int pocket_recording_audio(PocketRecording *r,const int16_t *pcm,unsigned frames
  }return 0;
 }
 int pocket_recording_close(PocketRecording *r) {
- if(!r)return 0;int rc=0,next;
+ if (!r) {
+  return 0;
+ }
+ int rc = 0;
+ int next;
  if(r->header){if(r->audio_count){for(int c=0;c<2;c++)for(int i=r->audio_count;i<r->af->nb_samples;i++)((float*)r->af->data[c])[i]=0;r->af->pts=r->audio_pts;rc=recording_send(r,r->audio,r->as,r->af);}
   next=recording_send(r,r->video,r->vs,NULL);if(rc>=0)rc=next;next=recording_send(r,r->audio,r->as,NULL);if(rc>=0)rc=next;next=av_write_trailer(r->format);if(rc>=0)rc=next;
  }recording_free(r);return rc;
