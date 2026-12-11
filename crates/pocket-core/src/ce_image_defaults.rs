@@ -12,6 +12,8 @@ impl WindowsCeImage {
             registry.value(MARKER, "BuiltInApplications") == Some(RegistryValue::Dword(1));
         let com_done =
             registry.value(MARKER, "ApplicationComClasses") == Some(RegistryValue::Dword(1));
+        let language_done =
+            registry.value(MARKER, "LanguageComClasses") == Some(RegistryValue::Dword(1));
         let types_done =
             registry.value(MARKER, "EmbeddedTypeLibraries") == Some(RegistryValue::Dword(1));
         let media_done =
@@ -32,6 +34,7 @@ impl WindowsCeImage {
         if compatibility_done
             && word_done
             && com_done
+            && language_done
             && types_done
             && media_done
             && word_link_done
@@ -227,6 +230,23 @@ impl WindowsCeImage {
             anyhow::ensure!(
                 staged.set_value(MARKER, "ApplicationComClasses", RegistryValue::Dword(1)),
                 "CE COM defaults marker failed"
+            );
+        }
+        if !language_done {
+            // MSHTML uses the image's MultiLanguage server to encode form data.
+            const KEY: &str = r"HKCR\CLSID\{275C23E2-3747-11D0-9FEA-00AA003F8646}\InprocServer32";
+            if system_file("mlang.dll").is_some()
+                && staged.value(KEY, "").is_none()
+                && staged.value(KEY, "default").is_none()
+            {
+                anyhow::ensure!(
+                    staged.set_value(KEY, "default", RegistryValue::Sz("mlang.dll".into())),
+                    "CE MultiLanguage class registration failed"
+                );
+            }
+            anyhow::ensure!(
+                staged.set_value(MARKER, "LanguageComClasses", RegistryValue::Dword(1)),
+                "CE language class marker failed"
             );
         }
         if !media_done {

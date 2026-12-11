@@ -1,6 +1,7 @@
 Cargo.lock
 Cargo.toml
 crates/pocket-core/src/ce_image.rs
+crates/pocket-core/src/ce_image_defaults.rs
 crates/pocket-core/src/lib.rs
 crates/pocket-cpu/src/unicorn.rs
 crates/pocket-cpu/src/unicorn_memory_snapshot.rs
@@ -43,11 +44,13 @@ crates/pocket-winceapi/src/pms_sms.rs
 crates/pocket-winceapi/src/wininet.rs
 crates/pocket-winceapi/src/wininet/notifications.rs
 crates/pocket-winceapi/src/wininet/policy.rs
+crates/pocket-winceapi/src/wininet/url.rs
 docs/AGENTS.md
 docs/FRONTENDS.md
 docs/GIZMONDO.md
 docs/GPU.md
 docs/SNAPSHOT-WINCE-FORMAT.md
+docs/WINCE-RUNTIME.md
 frontends/pocket-android-jni/src/runner.rs
 frontends/pocket-android/app/build.gradle.kts
 frontends/pocket-android/app/src/main/java/com/pockethle/app/GtshellOptions.kt

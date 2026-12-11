@@ -532,6 +532,7 @@ struct PresentationKey {
     window: [i32; 4],
     source: Option<[i32; 4]>,
     destination: Option<[i32; 4]>,
+    occlusion: Option<[i32; 4]>,
     framebuffer_revision: u64,
     authority_epoch: u64,
 }
@@ -540,12 +541,14 @@ impl PresentationKey {
     fn new(
         movie: &Movie,
         framebuffer: Option<&pocket_kernel::framebuffer::deferred::DeferredFramebuffer>,
+        occlusion: Option<[i32; 4]>,
     ) -> Self {
         Self {
             frame: movie.frame_number,
             window: movie.window,
             source: movie.source,
             destination: movie.destination,
+            occlusion,
             framebuffer_revision: framebuffer.map_or(0, |fb| fb.frame_counter),
             authority_epoch: framebuffer.map_or(0, |fb| fb.authority_epoch()),
         }
@@ -560,9 +563,51 @@ fn present_guest_video(
     let Some(frame) = movie.frame.as_ref().filter(|_| movie.visible) else {
         return Ok(());
     };
-    if movie.presented != Some(PresentationKey::new(movie, Some(&kernel.framebuffer))) {
-        present(cpu, kernel, movie, frame)?;
-        movie.presented = Some(PresentationKey::new(movie, Some(&kernel.framebuffer)));
+    if kernel.modal.is_some()
+        || kernel.modal_dialog.is_some()
+        || kernel.framebuffer.has_system_video()
+    {
+        return Ok(());
+    }
+    let owner = movie.window_properties[29];
+    if owner != 0
+        && (!crate::coredll::window_is_visible(kernel, owner)
+            || kernel.covered_by_foreground_window(owner))
+    {
+        return Ok(());
+    }
+    // A native topmost popup can cover just part of the renderer's window.
+    // Keep its pixels intact even when another decoded frame arrives.
+    let foreground = kernel.active_window;
+    let occlusion = if foreground != owner
+        && foreground != movie.notify
+        && kernel
+            .window_styles
+            .get(&foreground)
+            .is_some_and(|&(style, extended)| {
+                style & 0x4000_0000 == 0 && extended & 0x0000_0008 != 0
+            })
+        && crate::coredll::window_is_visible(kernel, foreground)
+    {
+        kernel
+            .native_window_screen_rect(foreground)
+            .map(|(x, y, width, height)| [x, y, x.saturating_add(width), y.saturating_add(height)])
+    } else {
+        None
+    };
+    if movie.presented
+        != Some(PresentationKey::new(
+            movie,
+            Some(&kernel.framebuffer),
+            occlusion,
+        ))
+    {
+        present(cpu, kernel, movie, frame, occlusion)?;
+        movie.presented = Some(PresentationKey::new(
+            movie,
+            Some(&kernel.framebuffer),
+            occlusion,
+        ));
     }
     Ok(())
 }
@@ -571,23 +616,10 @@ pub(crate) fn finish_presentation(
     cpu: &mut dyn pocket_cpu::Cpu,
     kernel: &mut pocket_kernel::KernelState,
 ) -> Result<(), KernelError> {
-    if kernel.modal.is_some()
-        || kernel.modal_dialog.is_some()
-        || kernel.framebuffer.has_system_video()
-    {
-        return Ok(());
-    }
     MOVIES.with(|registry| {
         let mut movies = registry.lock().unwrap();
         for (&id, movie) in &mut *movies {
             if id == SYSTEM_PLAYER {
-                continue;
-            }
-            let owner = movie.window_properties[29];
-            if owner != 0
-                && (!crate::coredll::window_is_visible(kernel, owner)
-                    || kernel.covered_by_foreground_window(owner))
-            {
                 continue;
             }
             present_guest_video(cpu, kernel, movie)?;
@@ -704,13 +736,13 @@ fn update_with_preroll(
     }
     if id == SYSTEM_PLAYER {
         if let Some(frame) = m.frame.as_ref().filter(|_| m.visible) {
-            let key = PresentationKey::new(m, None);
+            let key = PresentationKey::new(m, None, None);
             if m.presented != Some(key) {
                 let mut image = pocket_kernel::Framebuffer::new(
                     ctx.kernel.framebuffer.width,
                     ctx.kernel.framebuffer.height,
                 );
-                if let Some(pixels) = render_video(&image, m, frame) {
+                if let Some(pixels) = render_video(&image, m, frame, None) {
                     image.pixels = pixels;
                     ctx.kernel.framebuffer.replace_system_video(Some(image));
                     ctx.kernel.invalidate_presentation();
@@ -1380,6 +1412,21 @@ mod tests {
         let pixels = &kernel.framebuffer.cpu().unwrap().pixels;
         assert_eq!(&pixels[..8], &[0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0]);
         assert!(pixels[16..].iter().all(|&value| value == 0));
+
+        let popup = 0xdead1000;
+        kernel.active_window = popup;
+        kernel.window_styles.insert(popup, (0x1000_0000, 8));
+        kernel.window_rects.insert(popup, (2, 0, 2, 1));
+        kernel.framebuffer.cpu_mut().unwrap().pixels[4..8].fill(0x55);
+        finish_presentation(&mut cpu, &mut kernel).unwrap();
+        let pixels = &kernel.framebuffer.cpu().unwrap().pixels;
+        assert_eq!(&pixels[..8], &[0, 0, 0xff, 0xff, 0x55, 0x55, 0x55, 0x55]);
+        assert_eq!(&pixels[8..16], &[0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0]);
+
+        kernel.window_visibility.insert(popup, false);
+        finish_presentation(&mut cpu, &mut kernel).unwrap();
+        let pixels = &kernel.framebuffer.cpu().unwrap().pixels;
+        assert_eq!(&pixels[2..6], &[0xff; 4]);
         reset();
     }
 

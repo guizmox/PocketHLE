@@ -865,6 +865,23 @@ mod tests {
         a.delete_value(extension, "default");
         assert!(image.complete_application_defaults(&mut a).unwrap());
         assert!(a.value(extension, "default").is_some());
+
+        let language = r"HKCR\CLSID\{275C23E2-3747-11D0-9FEA-00AA003F8646}\InprocServer32";
+        assert!(a.value(language, "default").is_none());
+        std::fs::write(image.windows.join("MLANG.DLL"), []).unwrap();
+        a.delete_value(
+            r"HKLM\Software\PocketHLE\ImageDefaults",
+            "LanguageComClasses",
+        );
+        assert!(image.complete_application_defaults(&mut a).unwrap());
+        assert_eq!(
+            a.value(language, "default"),
+            Some(RegistryValue::Sz("mlang.dll".into()))
+        );
+        assert!(a.delete_value(language, "default"));
+        assert!(!image.complete_application_defaults(&mut a).unwrap());
+        assert!(a.value(language, "default").is_none());
+
         std::fs::remove_file(image.windows.join("PWORD.EXE")).unwrap();
         let mut absent = Registry::new();
         image.complete_application_defaults(&mut absent).unwrap();

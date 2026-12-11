@@ -397,10 +397,15 @@ pub(super) fn crack(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
             Err(e) => return fail(ctx, e),
         }
     };
-    let Some(parts) = parse(&source) else {
+    let Some(mut parts) = parse(&source) else {
         return fail(ctx, 12005);
     };
     let mut structure = ctx.cpu.read_mem(out, 60)?;
+    // URLMon asks for the path alone, expecting WinINet to include the query.
+    // Split off the extra information only when the caller requests it.
+    if structure[56..60] == [0; 4] {
+        parts.fields[4].end = parts.fields[5].end;
+    }
     let mut writes = Vec::new();
     let mut short = false;
     for (offset, range) in [4usize, 16, 28, 36, 44, 52].into_iter().zip(parts.fields) {
@@ -524,6 +529,30 @@ mod tests {
         assert_eq!(cpu.read_mem(0x1200, 19).unwrap(), b"/Windows/a b?c.htm\0");
         assert_eq!(cpu.read_mem(0x1300, 5).unwrap(), b"?x=#\0");
         assert_eq!(cpu.read_mem(0x1000, source.len() as u32).unwrap(), source);
+    }
+
+    #[test]
+    fn crack_preserves_query_in_path_when_extra_info_is_not_requested() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let source = b"https://host/echo?q=one%20two\0";
+        cpu.write_mem(0x1000, source).unwrap();
+        let mut components = [0; 60];
+        for (index, value) in [(0, 60u32), (44, 0x1200), (48, 64)] {
+            components[index..index + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        cpu.write_mem(0x1100, &components).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "wininet.dll",
+                "InternetCrackUrlA",
+                &[0x1000, 0, 0, 0x1100]
+            ),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_eq!(cpu.read_mem(0x1200, 18).unwrap(), b"/echo?q=one%20two\0");
     }
 
     #[test]

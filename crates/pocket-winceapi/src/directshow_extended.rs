@@ -473,6 +473,7 @@ pub(super) fn render_video(
     fb: &pocket_kernel::Framebuffer,
     m: &Movie,
     frame: &[u8],
+    occlusion: Option<[i32; 4]>,
 ) -> Option<Vec<u8>> {
     let (width, height) = if m.info.width > 0 && m.info.height > 0 {
         (m.info.width, m.info.height)
@@ -505,9 +506,17 @@ pub(super) fn render_video(
         return None;
     }
     let mut pixels = fb.pixels.clone();
+    let covered = |x: i32, y: i32| {
+        occlusion.is_some_and(|[left, top, right, bottom]| {
+            (left..right).contains(&x) && (top..bottom).contains(&y)
+        })
+    };
     // Only the video window is cleared; unrelated guest UI remains intact.
     for y in window[1].max(0)..(window[1] + window[3]).min(fb.height as i32) {
         for x in window[0].max(0)..(window[0] + window[2]).min(fb.width as i32) {
+            if covered(x, y) {
+                continue;
+            }
             let i = ((y as u32 * fb.width + x as u32) * 2) as usize;
             pixels[i..i + 2].fill(0);
         }
@@ -521,6 +530,9 @@ pub(super) fn render_video(
             ..(left + destination[2] as i64)
                 .min((window[0] + window[2]).min(fb.width as i32) as i64)
         {
+            if covered(x as i32, y as i32) {
+                continue;
+            }
             // Pixel-centre bilinear sampling preserves smooth default playback.
             let fx = (source[0] as i64 * 65536
                 + ((x - left) * 2 + 1) * source[2] as i64 * 32768 / destination[2] as i64
@@ -581,9 +593,10 @@ pub(super) fn present(
     kernel: &mut pocket_kernel::KernelState,
     m: &Movie,
     frame: &[u8],
+    occlusion: Option<[i32; 4]>,
 ) -> Result<(), KernelError> {
     let fb = kernel.framebuffer.cpu().map_err(KernelError::Dispatch)?;
-    let Some(pixels) = render_video(fb, m, frame) else {
+    let Some(pixels) = render_video(fb, m, frame, occlusion) else {
         return Ok(());
     };
     if pixels != fb.pixels {
@@ -680,7 +693,7 @@ mod tests {
             kernel: &mut k,
             thunk: &t,
         };
-        present(ctx.cpu, ctx.kernel, &m, &frame).unwrap();
+        present(ctx.cpu, ctx.kernel, &m, &frame, None).unwrap();
         assert_eq!(
             &ctx.kernel.framebuffer.resident_cpu().unwrap().pixels[10..14],
             &frame[..4]
@@ -690,7 +703,7 @@ mod tests {
             &[0x55; 8]
         );
         let counter = ctx.kernel.framebuffer.frame_counter;
-        present(ctx.cpu, ctx.kernel, &m, &frame).unwrap();
+        present(ctx.cpu, ctx.kernel, &m, &frame, None).unwrap();
         assert_eq!(ctx.kernel.framebuffer.frame_counter, counter);
         ctx.cpu.write_reg(ArmReg::R1, 0).unwrap();
         assert_eq!(extended(&mut ctx, 1, &mut m, "window", 19).unwrap(), 0);

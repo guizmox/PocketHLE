@@ -135,12 +135,14 @@ errors.
 
 The fallback document site delegates parsing and drawing to the original
 MSHTML and URLMON. Private defaults fill missing associations, types and
-browser-zone settings once when the matching DLLs are supplied. Registered
-native servers and existing settings take precedence. Document navigation
+browser-zone settings once when the matching DLLs are supplied. This includes
+the native MultiLanguage class from `mlang.dll` for HTML form encoding.
+Registered native servers and existing settings take precedence. Document navigation
 keeps the target moniker and in-document location separate. Completion
 invalidates the shell view through USER, including when its first paint
 preceded parsing. Close deactivates the view and site before releasing their
-references. WinINet HTTP and HTTPS use the host provider described in
+references. WinINet preserves query parameters when URLMon requests only the
+URL path. HTTP and HTTPS use the host provider described in
 [connectivity](WINDOWS-CE.md#desktop-applications-and-connectivity).
 
 ## Shell, windows and waits

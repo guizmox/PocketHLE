@@ -23,7 +23,9 @@ DirectShow reuses the latest decoded image when a window repaint changes
 the framebuffer before presentation. The check covers both the framebuffer
 revision and its authority epoch, so a compositor repaint without a frame
 notification can still refresh the video rectangle. This does not advance
-the decoder or the playback clock.
+the decoder or the playback clock. A visible foreground topmost window clips
+the video in the area it covers. When the window closes, DirectShow can restore
+that part of the latest video frame without waiting for the decoder.
 
 Do not describe all presentation as synchronous readback or claim every frame is
 zero-copy. The correct path depends on pixel authority and the consumer.
