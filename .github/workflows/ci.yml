@@ -68,6 +68,17 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
 
+  markdown-links:
+    name: Markdown links
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check local links and images
+        run: |
+          python3 -m venv "$RUNNER_TEMP/markdown-links"
+          "$RUNNER_TEMP/markdown-links/bin/python" -m pip install -r tools/requirements-markdown-links.txt
+          "$RUNNER_TEMP/markdown-links/bin/python" tools/check-markdown-links.py
+
   clippy:
     name: clippy
     runs-on: ubuntu-24.04

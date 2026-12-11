@@ -224,6 +224,15 @@ base using Rust 1.90.0. It fails on new Clippy warning occurrences in
 source location are ignored by the comparison. Pushes and manual runs show
 Clippy warnings for review.
 
+The Markdown links job checks local links, image paths and Markdown anchors.
+It covers the project guides and the vendor index. Run it locally in a Python
+3.10+ virtual environment from the repository root.
+
+```sh
+python -m pip install -r tools/requirements-markdown-links.txt
+python tools/check-markdown-links.py
+```
+
 The HARDWARE DIAG job builds the guest fixtures, publishes the downloadable ZIP,
 and runs the two `pocket-core` integration suites under Unicorn. Run the same
 checks locally with Clang, LLD, CMake, libclang, and Rust 1.90.0:
