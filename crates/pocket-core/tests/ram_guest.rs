@@ -392,7 +392,7 @@ fn launch_pending(
 }
 
 #[test]
-fn native_arm_vfs_diagnostic_runs_twice_and_restores_device_ram() {
+fn native_arm_vfs_diagnostic_covers_both_card_modes_and_restores_device_ram() {
     let _suite = diagnostic_suite();
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -429,16 +429,19 @@ fn native_arm_vfs_diagnostic_runs_twice_and_restores_device_ram() {
         assert!(init.set_memory_division(Some(ram.clone())));
     }
     let baseline = ram.snapshot();
-    for iteration in 0..2 {
+    let card_path = r"\SD Card\GZHD999989\vfs\";
+    for (iteration, writable) in [false, false, true, true].into_iter().enumerate() {
         let mut emu = Emulator::with_unicorn_cpu().unwrap();
         emu.max_slices = 3_000_000;
         emu.set_halt_on_unimplemented(true);
         emu.load_pe(files.0.join("AUTORUN.EXE")).unwrap();
         assert!(emu.set_memory_division(Some(ram.clone())));
         let state = &mut emu.process_mut().unwrap().state;
-        state
-            .vfs
-            .mount_read_only("\\SD Card\\GZHD999989\\vfs\\", &files.0);
+        if writable {
+            state.vfs.mount_filesystem(card_path, &files.0);
+        } else {
+            state.vfs.mount_read_only_filesystem(card_path, &files.0);
+        }
         state.vfs.mount_save_dir("\\Flash Disk\\", &flash);
         state.module_path = "\\SD Card\\GZHD999989\\vfs\\AUTORUN.EXE".into();
         state.synthetic_message_budget = 0;
@@ -478,6 +481,26 @@ fn native_arm_vfs_diagnostic_runs_twice_and_restores_device_ram() {
             report.contains("PASS cycles.64_duplicate_flush_close_delete"),
             "{report}"
         );
+        let expected_card_checks = if writable {
+            [
+                "INFO card.mode=writable",
+                "PASS attributes.card_writable",
+                "PASS paths.writable_card_create_write_flush",
+                "PASS paths.writable_card_read_and_cleanup",
+            ]
+        } else {
+            [
+                "INFO card.mode=read_only",
+                "PASS attributes.card_readonly",
+                "PASS paths.readonly_card_cannot_create_read_handle",
+                "PASS paths.readonly_card_write_refused",
+            ]
+        };
+        for expected in expected_card_checks {
+            assert!(report.lines().any(|line| line == expected), "{report}");
+        }
+        assert_eq!(fs::read(files.0.join("asset.bin")).unwrap(), b"CARD-DATA");
+        assert!(!files.0.join("PocketHLE-VFSTEST-PROBE.bin").exists());
         let marker_path = fs::read_dir(&flash)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -492,7 +515,7 @@ fn native_arm_vfs_diagnostic_runs_twice_and_restores_device_ram() {
         assert_eq!(&marker[..8], &[0x33, 0x46, 0x54, 0x56, 1, 0, 0, 0]);
         assert_eq!(
             u32::from_le_bytes(marker[8..12].try_into().unwrap()),
-            iteration + 1
+            u32::try_from(iteration + 1).unwrap()
         );
         assert!(!report.lines().any(|l| l.starts_with("FAIL ")), "{report}");
         assert_eq!(emu.process().unwrap().state.process_exit_code, Some(0));

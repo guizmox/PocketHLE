@@ -1,4 +1,4 @@
-# VFSTEST v4 — ARM virtual filesystem diagnostic
+# VFSTEST v5 — ARM virtual filesystem diagnostic
 
 Run **Files and storage (VFS)** from the single
 [HARDWARE DIAG application](../../README.md), then run again after restarting
@@ -10,7 +10,7 @@ Suite-specific version numbers and check counts below describe their named
 fixture revisions. Read the current integrated reports for the running build;
 these counts are not an assertion that a new build was executed on every host.
 
-The original v4 fixture's expected summary is:
+The v5 fixture's expected summary in either card mode is:
 
 ```text
 VFSTEST_RESULT PASS checks=0x00000082 failures=0x00000000
@@ -23,11 +23,16 @@ file-position changes. They also check shared RAM files, volume accounting, the
 32 MiB Flash quota, refusal to write when full, and space reclaimed by truncation
 or deletion without charging NAND storage against RAM.
 
-The diagnostic uses only its `\Flash Disk\PocketHLE-VFS-PROBE` directory and report, plus `PocketHLE-VFSTEST-PERSIST-v3.bin`.
+The diagnostic uses its `\Flash Disk\PocketHLE-VFS-PROBE` directory and report, plus `PocketHLE-VFSTEST-PERSIST-v3.bin`.
 If the directory already exists, it refuses to start to avoid deleting unknown
 files. On success, it removes its temporary files/directories and keeps the
-report and its dedicated 12-byte persistence marker. An existing report is replaced. The card's `asset.bin` checks read-only
-mount behavior. Game saves are not used.
+report and its dedicated 12-byte persistence marker. An existing report is replaced.
+The report records the SD card's access mode in `INFO card.mode`. On a read-only
+card it checks that WinCE refuses creation and write access. On a writable card,
+such as one imported into a GTShell profile, it creates, writes, reads back and
+removes a dedicated probe in the suite directory. An existing probe is kept and
+reported as a test failure. The suite leaves the bundled `asset.bin` and game
+saves untouched.
 
 The 64 MiB NAND model reserves 32 MiB for the OS and provides 32 MiB for Flash Disk.
 Storage capacity is separate from the RAM budget. The SD volume has a synthetic
@@ -44,7 +49,8 @@ python tools/hardware-diag/suites/vfs/build.py --clang clang --lld ld.lld
 
 Private fixture output: `tools/hardware-diag/suites/vfs/dist/PocketHLE-VFSTEST.zip`.
 Use the integrated archive for the public diagnostic menu.
-The native regression executes ARM twice and checks cleanup and RAM accounting:
+The native regression executes ARM twice in each card mode and checks cleanup
+and RAM accounting:
 
 ```text
 cargo test -p pocket-core --no-default-features --features arm-diagnostics --test ram_guest native_arm_vfs -- --nocapture

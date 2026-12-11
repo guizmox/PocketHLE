@@ -9,7 +9,9 @@ typedef unsigned int U32;typedef unsigned short W16;
 #define IPC L"\\Flash Disk\\PocketHLE-VFS-PROBE\\ipc.bin"
 #define RAMROOT L"\\PocketHLE-VFS-RAM-PROBE"
 #define RAMFILE RAMROOT L"\\data.bin"
-#define ASSET L"\\SD Card\\GZHD999989\\vfs\\asset.bin"
+#define CARD_DIR L"\\SD Card\\GZHD999989\\vfs"
+#define ASSET CARD_DIR L"\\asset.bin"
+#define CARD_PROBE CARD_DIR L"\\PocketHLE-VFSTEST-PROBE.bin"
 typedef struct {U32 process,thread,pid,tid;} Info;
 typedef struct {U32 length,load,total,avail,pt,pa,vt,va;} Mem;
 static U32 open_file(const W16 *p,U32 a,U32 sh,U32 d){return CreateFileW(p,a,sh,0,d,0,0);}
@@ -42,6 +44,56 @@ checks++;if(!good)failures++;line(good?"PASS ":"FAIL ");line(s);line("\r\n");}
 static void hex(U32 n){char b[11];U32 i;b[0]='0';b[1]='x';for(i=0;i<8;i++)b[2+i]="0123456789abcdef"[(n>>(28-4*i))&15];b[10]=0;line(b);}
 static U32 launch(Info*i,const W16*mode,U32 flags){return CreateProcessW(L"\\SD Card\\GZHD999989\\vfs\\vfsworker.exe",mode,0,0,0,flags,0,0,0,i);}
 static U32 done(Info*i,U32 expected){U32 code=0,ok=WaitForSingleObject(i->process,5000)==0&&GetExitCodeProcess(i->process,&code)&&code==expected;CloseHandle(i->thread);CloseHandle(i->process);return ok;}
+
+static void check_card_access(U32 *found) {
+    U32 attributes = GetFileAttributesW(CARD_DIR);
+    if (attributes == BAD || !(attributes & 0x10)) {
+        check("paths.card_fixture_directory", 0);
+        return;
+    }
+
+    U32 read_only = attributes & 1;
+    line(read_only ? "INFO card.mode=read_only\r\n" : "INFO card.mode=writable\r\n");
+    U32 find = FindFirstFileW(ASSET, found);
+    U32 matching_attributes = find != BAD && (found[0] & 1) == read_only;
+    if (find != BAD && !FindClose(find)) matching_attributes = 0;
+    check(read_only ? "attributes.card_readonly" : "attributes.card_writable", matching_attributes);
+
+    if (read_only) {
+        SetLastError(123);
+        U32 probe = open_file(CARD_PROBE, R, 3, 1);
+        U32 denied = probe == BAD && GetLastError() == 5;
+        if (probe != BAD) {
+            CloseHandle(probe);
+            DeleteFileW(CARD_PROBE);
+        }
+        check("paths.readonly_card_cannot_create_read_handle", denied);
+
+        SetLastError(123);
+        U32 asset = open_file(ASSET, W, 3, 3);
+        denied = asset == BAD && GetLastError() == 5;
+        if (asset != BAD) CloseHandle(asset);
+        check("paths.readonly_card_write_refused", denied);
+        return;
+    }
+
+    /* Exclusive creation leaves an existing file untouched. */
+    U32 probe = open_file(CARD_PROBE, W, 0, 1);
+    U32 written = probe != BAD && io_write(probe, "CARD", 4) && FlushFileBuffers(probe);
+    if (probe != BAD && !CloseHandle(probe)) written = 0;
+    check("paths.writable_card_create_write_flush", written);
+
+    U32 verified = 0;
+    if (probe != BAD) {
+        U32 reader = open_file(CARD_PROBE, R, 3, 3), count = 0;
+        char bytes[4];
+        verified = reader != BAD && ReadFile(reader, bytes, 4, &count, 0) &&
+            count == 4 && eq(bytes, "CARD", 4);
+        if (reader != BAD && !CloseHandle(reader)) verified = 0;
+        if (!DeleteFileW(CARD_PROBE)) verified = 0;
+    }
+    check("paths.writable_card_read_and_cleanup", verified);
+}
 
 #define PERSIST L"\\Flash Disk\\PocketHLE-VFSTEST-PERSIST-v3.bin"
 static U32 persistence_run=0;
@@ -117,7 +169,7 @@ static void extended_paths(void) {
 __attribute__((section(".text.entry"))) U32 entry(void){
  U32 h,j,n=0,alias=0,ready,release,f,free0[2],free1[2],total[2],dummy[2],found[150],count=0;char b[16];Info info;Mem before,after;void *protected_out;
  {extern char __image_start[],__image_end[];const volatile unsigned char*p=(const volatile unsigned char*)__image_start;volatile unsigned char sink=0;while(p<(const volatile unsigned char*)__image_end){sink^=*p;p+=4096;}(void)sink;}
- line("PocketHLE native ARM VFS test v4\r\n");
+ line("PocketHLE native ARM VFS test v5\r\n");
  DeleteFileW(L"\\Flash Disk\\VFSTEST.TXT");
  if(GetFileAttributesW(ROOT)!=BAD){line("FAIL fixture.directory_already_exists; no existing files touched\r\n");failures++;goto finish;}
  check("persistence.read_previous_run",persistence_read());if(failures)goto finish;
@@ -181,9 +233,7 @@ __attribute__((section(".text.entry"))) U32 entry(void){
  check("directories.remove_real",RemoveDirectoryW(ROOT)&&GetFileAttributesW(ROOT)==BAD);check("directories.recreate",CreateDirectoryW(ROOT,0));
  h=open_file(ASSET,R,3,3);check("paths.case_insensitive",h!=BAD);CloseHandle(h);
  h=open_file(L"\\sd card\\gzhd999989\\VFS\\ASSET.BIN",R,3,3);check("paths.case_insensitive_again",h!=BAD);CloseHandle(h);
- SetLastError(123);check("paths.readonly_card_cannot_create_read_handle",open_file(L"\\SD Card\\GZHD999989\\vfs\\new.bin",R,3,4)==BAD&&GetLastError()==5);
- j=FindFirstFileW(ASSET,found);check("attributes.card_readonly",j!=BAD&&(found[0]&1)==1);FindClose(j);
- SetLastError(123);check("paths.readonly_card_write_refused",open_file(ASSET,W,3,3)==BAD&&GetLastError()==5);
+ check_card_access(found);
  SetLastError(123);check("paths.escape_refused",open_file(ROOT L"\\..\\..\\..\\escape.bin",W,3,2)==BAD&&GetLastError()==5);
  check("ram.create_directory",CreateDirectoryW(RAMROOT,0));
  h=open_file(RAMFILE,R|W,3,1);check("ram.create_and_write",h!=BAD&&io_write(h,"RAM",3));CloseHandle(h);
