@@ -1,3 +1,0 @@
-build-support/cmake/android-armeabi-v7a.toolchain.cmake
-build-support/cmake/armv7-linux-androideabi.cmake
-crates/pocket-winceapi/src/phone_dal.rs
