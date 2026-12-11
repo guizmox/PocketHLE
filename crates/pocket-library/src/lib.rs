@@ -2556,8 +2556,8 @@ impl Library {
     ///
     /// Returns the freshly created [`GameEntry`]. The cab is extracted
     /// into `<library_root>/games/<id>/extracted/`, where `<id>` is
-    /// derived from the source cab's filename. Existing entries with
-    /// the same id are replaced (the directory is wiped first).
+    /// derived from the source cab's filename. Prepare the replacement
+    /// before removing an existing installation with the same id.
     pub fn import_cab(&mut self, cab_path: impl AsRef<Path>) -> Result<&GameEntry, LibraryError> {
         let cab_path = cab_path.as_ref();
         let source_cab = cab_path
@@ -2568,10 +2568,12 @@ impl Library {
         if id.is_empty() {
             return Err(LibraryError::InvalidId(source_cab));
         }
-        let game_dir = self.root.join("games").join(&id);
-        if game_dir.exists() {
-            fs::remove_dir_all(&game_dir)?;
-        }
+        let games_dir = self.root.join("games");
+        fs::create_dir_all(&games_dir)?;
+        let staging = tempfile::Builder::new()
+            .prefix(".cab-import-")
+            .tempdir_in(&games_dir)?;
+        let game_dir = staging.path().join(&id);
         let extracted_dir = game_dir.join("extracted");
         fs::create_dir_all(&extracted_dir)?;
 
@@ -2771,6 +2773,11 @@ impl Library {
             companions: record_extracted_libraries(&extracted_dir, &game_dir),
         };
 
+        let destination = games_dir.join(&id);
+        if destination.exists() {
+            fs::remove_dir_all(&destination)?;
+        }
+        fs::rename(&game_dir, destination)?;
         self.commit_entry(&id, entry)
     }
 
@@ -6322,6 +6329,54 @@ mod tests {
             game.gizmondo_card_root(root.path()),
             game.extracted_dir(root.path())
         );
+    }
+
+    #[test]
+    fn cab_collision_preserves_an_existing_installation() {
+        use std::io::Write;
+
+        let root = tempfile::tempdir().unwrap();
+        let library_root = root.path().join("library");
+        let mut library = Library::open(&library_root).unwrap();
+        let cabinet = root.path().join("game.cab");
+        let stub = root.path().join("stub.exe");
+        write_stub_pe(&stub, pocket_pe::machine::ARM, 0x0102);
+        let executable_bytes = fs::read(&stub).unwrap();
+        let write_cab = |members: &[(&str, &[u8])]| {
+            let mut builder = cab::CabinetBuilder::new();
+            let folder = builder.add_folder(cab::CompressionType::None);
+            for (name, _) in members {
+                folder.add_file(*name);
+            }
+            let mut writer = builder.build(fs::File::create(&cabinet).unwrap()).unwrap();
+            for (_, bytes) in members {
+                writer
+                    .next_file()
+                    .unwrap()
+                    .unwrap()
+                    .write_all(bytes)
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+        };
+
+        write_cab(&[("game.exe", &executable_bytes)]);
+        let installed = library.import_cab(&cabinet).unwrap().clone();
+        let executable = installed.executable_path(&library_root);
+        let saves = installed.save_dir(&library_root);
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("progress.dat"), b"saved game").unwrap();
+        let catalogue = library_root.join("library.json");
+        let previous_catalogue = fs::read(&catalogue).unwrap();
+
+        write_cab(&[(r"tiles\day.bmp", b"first"), ("tiles_day.bmp", b"second")]);
+        let error = library.import_cab(&cabinet).unwrap_err().to_string();
+        assert!(error.contains("collide at destination"), "{error}");
+        assert_eq!(library.games().len(), 1);
+        assert_eq!(fs::read(&executable).unwrap(), executable_bytes);
+        assert_eq!(fs::read(saves.join("progress.dat")).unwrap(), b"saved game");
+        assert_eq!(fs::read(&catalogue).unwrap(), previous_catalogue);
+        assert_eq!(fs::read_dir(library_root.join("games")).unwrap().count(), 1);
     }
 
     #[test]

@@ -49,14 +49,14 @@ pub struct CabFile {
 /// Extract every file from `cab_path` into `out_dir`.
 ///
 /// Returns the list of extracted files in the order they appeared in the
-/// cabinet directory. Existing files are overwritten.
+/// cabinet directory. Colliding member destinations are rejected before
+/// extraction. Existing files are overwritten.
 pub fn extract_all<P: AsRef<Path>, Q: AsRef<Path>>(
     cab_path: P,
     out_dir: Q,
 ) -> Result<Vec<CabFile>, CabError> {
     let cab_path = cab_path.as_ref();
     let out_dir = out_dir.as_ref();
-    fs::create_dir_all(out_dir)?;
 
     extract_reader(File::open(cab_path)?, out_dir)
 }
@@ -64,24 +64,38 @@ pub fn extract_all<P: AsRef<Path>, Q: AsRef<Path>>(
 fn extract_reader(reader: impl Read + Seek, out_dir: &Path) -> Result<Vec<CabFile>, CabError> {
     let mut cabinet = cab::Cabinet::new(reader).map_err(|e| CabError::Parse(e.to_string()))?;
 
-    // Collect (folder_idx, file_name) up-front since we cannot hold the
-    // cabinet borrow across `read_file`.
-    let mut entries: Vec<(usize, String)> = Vec::new();
-    for (idx, folder) in cabinet.folder_entries().enumerate() {
-        for f in folder.file_entries() {
-            entries.push((idx, f.name().to_string()));
+    // Validate the whole flat namespace before reading or writing any payload.
+    let mut entries = Vec::new();
+    let mut destinations = HashMap::new();
+    for folder in cabinet.folder_entries() {
+        for file in folder.file_entries() {
+            let name = file.name();
+            let destination = sanitize_name(name);
+            // Windows ignores trailing dots and spaces in ordinary file names.
+            // Compare case-insensitively on every host for WinCE installs.
+            let key = destination.trim_end_matches(['.', ' ']).to_lowercase();
+            if key.is_empty() || destination.contains(':') {
+                return Err(CabError::Parse(format!(
+                    "CAB member {name:?} does not have a usable destination file name"
+                )));
+            }
+            if let Some(previous) = destinations.insert(key, name) {
+                return Err(CabError::Parse(format!(
+                    "CAB members {previous:?} and {name:?} collide at destination {destination:?}"
+                )));
+            }
+            entries.push((name.to_owned(), destination));
         }
     }
+    drop(destinations);
 
+    fs::create_dir_all(out_dir)?;
     let mut out = Vec::with_capacity(entries.len());
-    for (_folder_idx, name) in entries {
+    for (name, destination) in entries {
         let mut reader = cabinet
             .read_file(&name)
             .map_err(|e| CabError::Parse(format!("reading {name}: {e}")))?;
-        let dest = out_dir.join(sanitize_name(&name));
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        let dest = out_dir.join(destination);
         let mut buf = Vec::new();
         reader.read_to_end(&mut buf)?;
         let size = buf.len() as u64;
@@ -2023,6 +2037,72 @@ mod tests {
         assert_eq!(sanitize_name("../../etc/passwd"), "_.._etc_passwd");
         assert_eq!(sanitize_name("JUMPYB~1.002"), "JUMPYB~1.002");
         assert_eq!(sanitize_name("a\\b/c"), "a_b_c");
+    }
+
+    #[test]
+    fn cab_extraction_rejects_collisions_before_writing_payloads() {
+        let root =
+            std::env::temp_dir().join(format!("pocket-cab-destinations-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let cabinet = root.join("fixture.cab");
+        let output = root.join("output");
+        let untouched = "unchanged.bin";
+        let write_cab = |names: &[&str]| {
+            let mut builder = cab::CabinetBuilder::new();
+            let folder = builder.add_folder(cab::CompressionType::None);
+            for name in names {
+                folder.add_file(*name);
+            }
+            let mut writer = builder.build(File::create(&cabinet).unwrap()).unwrap();
+            for index in 0..names.len() {
+                let mut file = writer.next_file().unwrap().unwrap();
+                file.write_all(&[u8::try_from(index).unwrap()]).unwrap();
+            }
+            writer.finish().unwrap();
+        };
+
+        fs::create_dir(&output).unwrap();
+        fs::write(output.join(untouched), b"existing payload").unwrap();
+        for (first, second) in [
+            (r"tiles\day.bmp", "tiles_day.bmp"),
+            ("tiles_day.bmp", r"tiles\day.bmp"),
+            ("frame.dat", "FRAME.DAT"),
+            ("report.bin", "report.bin. "),
+        ] {
+            write_cab(&[untouched, first, second]);
+            let error = extract_for_install(&cabinet, &output)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("collide at destination"), "{error}");
+            assert!(error.contains(&format!("{first:?}")), "{error}");
+            assert!(error.contains(&format!("{second:?}")), "{error}");
+            assert_eq!(
+                fs::read(output.join(untouched)).unwrap(),
+                b"existing payload"
+            );
+            assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+        }
+
+        for unusable in ["...", "C:asset.bin"] {
+            write_cab(&[untouched, unusable]);
+            let absent_output = root.join("not-created");
+            let error = extract_all(&cabinet, &absent_output)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("does not have a usable destination"));
+            assert!(!absent_output.exists());
+        }
+
+        write_cab(&[untouched, r"tiles\night.bmp", "FRAMES.DAT"]);
+        let files = extract_all(&cabinet, &output).unwrap();
+        assert_eq!(files.len(), 3);
+        assert_eq!(fs::read(output.join(untouched)).unwrap(), [0]);
+        assert_eq!(files[1].short_name, r"tiles\night.bmp");
+        assert_eq!(files[1].extracted_path, output.join("tiles_night.bmp"));
+        assert_eq!(fs::read(&files[1].extracted_path).unwrap(), [1]);
+        assert_eq!(files[2].extracted_path, output.join("FRAMES.DAT"));
+        assert_eq!(fs::read(&files[2].extracted_path).unwrap(), [2]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
