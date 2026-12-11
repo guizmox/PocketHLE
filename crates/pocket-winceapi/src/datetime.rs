@@ -4,6 +4,32 @@ use crate::{CallCtx, WinCeDispatcher};
 use pocket_cpu::Prot;
 use pocket_kernel::{DispatchOutcome, KernelError};
 
+/// Howard Hinnant's days_from_civil — `days since 1970-01-01` for
+/// any (y, m, d) in the proleptic Gregorian calendar.
+pub(crate) fn days_from_civil(y: i32, m: i32, d: i32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y } as i64;
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = ((153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (d - 1)) as i64;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Inverse of [`days_from_civil`].
+pub(crate) fn civil_from_days(z: i64) -> (i32, i32, i32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as i32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as i32;
+    let y = if m <= 2 { y + 1 } else { y };
+    (y as i32, m, d)
+}
+
 #[cfg(test)]
 pub(crate) fn now() -> [u16; 8] {
     let ms = std::time::SystemTime::now()
@@ -11,7 +37,7 @@ pub(crate) fn now() -> [u16; 8] {
         .unwrap_or_default()
         .as_millis() as u64;
     let days = (ms / 86_400_000) as i64;
-    let (y, m, d) = crate::coredll::civil_from_days(days);
+    let (y, m, d) = civil_from_days(days);
     [
         y as u16,
         m as u16,
@@ -36,8 +62,8 @@ pub(crate) fn checked_filetime(st: [u16; 8]) -> Option<u64> {
     {
         return None;
     }
-    let days = crate::coredll::days_from_civil(y, m, d);
-    if crate::coredll::civil_from_days(days) != (y, m, d) {
+    let days = days_from_civil(y, m, d);
+    if civil_from_days(days) != (y, m, d) {
         return None;
     }
     u64::try_from(
@@ -53,7 +79,7 @@ pub(crate) fn at_filetime(time: u64) -> [u16; 8] {
     let ms = (i128::from(time) - 116444736000000000).div_euclid(10000);
     let days = ms.div_euclid(86400000) as i64;
     let day_ms = ms.rem_euclid(86400000);
-    let (y, m, d) = crate::coredll::civil_from_days(days);
+    let (y, m, d) = civil_from_days(days);
     [
         y as u16,
         m as u16,
@@ -263,7 +289,7 @@ fn render(st: [u16; 8], pattern: &str, date: bool, french: bool, flags: u32) -> 
             'd' if date => Some(if n < 3 {
                 number(st[3])
             } else {
-                let day = crate::coredll::days_from_civil(st[0] as i32, st[1] as i32, st[3] as i32);
+                let day = days_from_civil(st[0] as i32, st[1] as i32, st[3] as i32);
                 let name = if french { FR_DAY } else { EN_DAY }[(day + 4).rem_euclid(7) as usize];
                 if n == 3 {
                     if french {
