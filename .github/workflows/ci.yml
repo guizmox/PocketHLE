@@ -64,9 +64,10 @@ jobs:
     name: clippy
     runs-on: ubuntu-24.04
     needs: [fmt]
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: dtolnay/rust-toolchain@1.90.0
         with:
           components: clippy
@@ -86,10 +87,41 @@ jobs:
       - name: build static FFmpeg
         run: bash tools/build-ffmpeg.sh x86_64-unknown-linux-gnu 4
       - name: advisory clippy analysis
+        if: github.event_name != 'pull_request'
         env:
-          # This job already uses continue-on-error; retain diagnostics as warnings.
           RUSTFLAGS: ""
         run: cargo clippy --workspace --all-targets --locked -- -A unknown-lints
+      - name: Compare Clippy to the pull request base
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RUSTFLAGS: ""
+        run: |
+          if ! git cat-file -e "$BASE_SHA^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          fi
+          base_dir="$RUNNER_TEMP/clippy-base"
+          git worktree add --detach "$base_dir" "$BASE_SHA"
+          trap 'git worktree remove --force "$base_dir"' EXIT
+          (
+            cd "$base_dir"
+            bash tools/build-ffmpeg.sh x86_64-unknown-linux-gnu 4
+            cargo clippy --workspace --all-targets --locked --message-format=json -- -A unknown-lints > "$RUNNER_TEMP/clippy-base.jsonl"
+          )
+          cargo clippy --workspace --all-targets --locked --message-format=json -- -A unknown-lints > "$RUNNER_TEMP/clippy-current.jsonl"
+          python3 tools/check-clippy-regressions.py \
+            "$base_dir" "$RUNNER_TEMP/clippy-base.jsonl" \
+            "$GITHUB_WORKSPACE" "$RUNNER_TEMP/clippy-current.jsonl"
+      - name: Save Clippy diagnostics on failure
+        if: failure() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: clippy-diagnostics
+          path: |
+            ${{ runner.temp }}/clippy-base.jsonl
+            ${{ runner.temp }}/clippy-current.jsonl
+          if-no-files-found: ignore
 
   test:
     name: cargo test

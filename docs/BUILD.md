@@ -216,6 +216,12 @@ build/tests. Android packaging runs its unit/resource/ABI/signature/alignment
 checks through `tools/build-android-apk.sh`. These are distinct from testing an
 installed app on physical Windows/Deck/Android hardware.
 
+The Linux Clippy job on pull requests compares the workspace against the PR
+base using Rust 1.90.0. It fails on new Clippy warning occurrences in
+`crates/` and `frontends/`. Line shifts and repeated reports for the same
+source location are ignored by the comparison. Pushes and manual runs show
+Clippy warnings for review.
+
 Use [HARDWARE DIAG](../tools/hardware-diag/README.md) for fixture generation and
 opt-in executable ARM suites. The `arm-diagnostics` feature also enables Unicorn;
 ordinary workspace/CI tests do not execute those fixture-dependent suites. CI
