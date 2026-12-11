@@ -28,7 +28,7 @@ The fix preserves `MK_LBUTTON` in `wParam` for `WM_LBUTTONUP`. Windows Mobile ga
 
 ## Archived frame sequence
 
-The capture produced 60 PPM files. [The manifest](final-105-frames.tsv) records
+The capture produced 60 PPM files. [The manifest](final-105-frames/manifest.tsv) records
 all 60 names in capture order, the retained file for each frame, and the SHA-256
 of the original bytes. The four distinct PPMs are in
 [`final-105-frames/`](final-105-frames/).
@@ -37,7 +37,7 @@ To recreate the full sequence in a new directory, run this from the repository
 root with Python 3:
 
 ```text
-python proof/hotfield-windows-mobile/restore-frames.py hotfield-restored
+python proof/restore-capture-series.py proof/hotfield-windows-mobile/final-105-frames/manifest.tsv hotfield-restored
 ```
 
 The script verifies the retained files before copying them under the original

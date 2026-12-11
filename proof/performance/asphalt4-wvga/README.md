@@ -7,6 +7,11 @@ The CLI release A/B run used the uploaded CAB, Unicorn ARM backend, `--screen 48
 | Baseline (`origin/main`) | 3.295s, 2.573s, 2.609s | 2.609s |
 | Working tree (`4ffff39`) | 2.588s, 2.595s, 2.582s | 2.588s |
 
+The baseline and optimized captures have the same SHA-256. The
+[retained PPM](baseline-frame.ppm) represents both captures. The
+[alias manifest](../../capture-aliases.tsv) recreates the optimized file under
+its original path.
+
 Measured median ratio: **1.008x** (0.8% faster).
 
 This proof validates the Android presentation-side changes: frame polling is 16 ms instead of 33 ms, and the Kotlin renderer reuses its `Bitmap`, pixel array, and RGBA decode buffer instead of allocating them on every frame. The CLI emulator core was unchanged by this final commit.

@@ -22,6 +22,8 @@ python proof/restore-capture-series.py --aliases proof/capture-aliases.tsv resto
 ```
 
 Individual reports describe restoration for their numbered capture manifests.
+Run `python proof/restore-capture-series.py --verify-all` to check all retained
+sources and hashes without creating copies.
 
 | Report | Subject |
 | --- | --- |

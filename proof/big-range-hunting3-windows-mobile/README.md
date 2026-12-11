@@ -49,13 +49,13 @@ python3 tools/ai-tap-sequence.py \
   --max-frames 5
 ```
 
-Result: **PASS** — exit status 0, clean emulator exit, 5 framebuffer captures, final `frame_counter=125`, and no CPU fault. `ai-tap-sequence.log` contains the complete helper output. `gameplay.png` is the final 240×320 screenshot and `gameplay.ppm` is the lossless capture.
+Result: **PASS** — exit status 0, clean emulator exit, 5 framebuffer captures, final `frame_counter=125`, and no CPU fault. `ai-tap-sequence.log` contains the complete helper output. The final 240×320 screenshot is available as [PNG](frames/frame_000004.png) and as a [lossless PPM](frames/frame_000004.ppm).
 
 A separate trace run at `--screen 320x240` also exited cleanly with `frame_counter=7`; `landscape-run.log` and `api-trace.jsonl` preserve that run and demonstrate that the emulated display reports the requested dimensions.
 
 ## Evidence
 
-![Fixed gameplay capture](gameplay.png)
+![Fixed gameplay capture](frames/frame_000004.png)
 
 The baseline capture is black because no frame was rendered; the fixed capture shows the Windows Mobile orientation warning dialog and its complete interface, which is the game's first reachable screen after the initialization fix. The warning is an application-level portrait/landscape guard, not an emulator crash.
 

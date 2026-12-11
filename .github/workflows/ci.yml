@@ -67,6 +67,17 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
+      - name: Check workspace minimum Rust version
+        run: |
+          cargo metadata --format-version 1 --no-deps --locked | python3 -c '
+          import json, sys, tomllib
+          with open("Cargo.toml", "rb") as manifest:
+              expected = tomllib.load(manifest)["workspace"]["package"]["rust-version"]
+          for package in json.load(sys.stdin)["packages"]:
+              if package["rust_version"] != expected:
+                  name = package["name"]
+                  sys.exit(f"{name} must inherit rust-version {expected}")
+          '
 
   markdown-links:
     name: Markdown links
@@ -78,6 +89,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/markdown-links"
           "$RUNNER_TEMP/markdown-links/bin/python" -m pip install -r tools/requirements-markdown-links.txt
           "$RUNNER_TEMP/markdown-links/bin/python" tools/check-markdown-links.py
+      - name: Verify proof capture manifests
+        run: python3 proof/restore-capture-series.py --verify-all
 
   clippy:
     name: clippy

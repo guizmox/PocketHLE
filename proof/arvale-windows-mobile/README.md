@@ -46,7 +46,7 @@ It exited cleanly with `frame_counter=18`; its concise output is in `ai-tap-sequ
 - `arvale-st-startup.jpg` — first captured frame
 - `arvale-st-gameplay.jpg` — last non-black diagnostic frame from the run
 - `arvale-st-frame.jpg` — final framebuffer snapshot
-- `arvale-2-frame.jpg` — Arvale II final framebuffer snapshot
+- [Retained JPEG](arvale-st-frame.jpg) — byte-identical to the Arvale II final framebuffer snapshot
 - `arvale-st-test-result.log` — concise Short Tales run output
 - `ai-tap-sequence-final.log` — concise AI tap-sequence output
 - `arvale-st-api-trace.jsonl` — API trace

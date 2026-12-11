@@ -39,7 +39,7 @@ The complete helper output is in `ai-tap-sequence.log`; the focused rendering tr
 
 ## Screenshots
 
-![Startup frame](startup.png)
+![Startup frame](gameplay.png)
 
 ![Gameplay-stage frame](gameplay.png)
 

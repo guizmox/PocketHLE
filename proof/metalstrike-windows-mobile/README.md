@@ -33,7 +33,7 @@ Final framebuffer snapshot written to /tmp/pockethle-final.ppm (230415 bytes, fr
 Emulator exited cleanly.
 ```
 
-The supplied executable is missing its external `data.pkg` / `data.npk` resource files. Consequently this payload does not reach the actual MetalStrike gameplay scene: after the window and render loop are fixed, it reports `CreateFileW("\\Program Files\\Game\\data.ndx") -> INVALID_HANDLE_VALUE` and shows the game's installation-error screen. The capture is included as `baseline-after-window-fix.png` / `baseline-after-window-fix.ppm` to prove that the original `frame_counter=0` startup failure is fixed and pixels now reach the framebuffer.
+The supplied executable is missing its external `data.pkg` / `data.npk` resource files. Consequently this payload does not reach the actual MetalStrike gameplay scene: after the window and render loop are fixed, it reports `CreateFileW("\\Program Files\\Game\\data.ndx") -> INVALID_HANDLE_VALUE` and shows the game's installation-error screen. The capture is included as `baseline-after-window-fix.png` and [the matching PPM](ai-tap-frames/frame_000000.ppm) to prove that the original `frame_counter=0` startup failure is fixed and pixels now reach the framebuffer.
 
 A run through `tools/ai-tap-sequence.py` cannot honestly be marked as gameplay PASS with this incomplete payload; it would only confirm the same installation-error screen. A Windows Mobile device/emulator is not available in this Linux environment, so the proof is PocketHLE's ARM Unicorn framebuffer, not native-device output.
 

@@ -36,8 +36,9 @@ Violating any of these breaks games that currently work. They are listed
 first because they are the ones most often broken by a plausible-looking
 refactor.
 
-1. **Dispatcher keys always carry the `.dll` suffix, lower-cased.**
-   Handler keys look like `("coredll.dll", "MessageBoxW")`. Four
+1. **Dispatcher keys use a lower-case DLL name with the `.dll` suffix and
+   preserve the symbol's case.** Handler keys look like
+   `("coredll.dll", "MessageBoxW")`. Four
    independent consumers assume this: `WinCeDispatcher::resolve_handler`,
    `native_thunks::native_thunk_for`, `Dispatcher::constant_for`, and the
    hard-coded DLL list in `Process::map_into`

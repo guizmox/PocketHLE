@@ -20,6 +20,6 @@ python3 tools/ai-tap-sequence.py /home/.z/chat-uploads/DoubleSkill_v.0.1-9531356
 
 Result: **PASS** — exit status 0, clean emulator exit, `frame_counter=24`, 12 captured frames, and no unimplemented API-call warnings. The exact helper output is in `ai-tap-sequence.log`.
 
-`contact-sheet.png` shows the startup-to-render sequence, including the game interface and control graphics. `first-render.png` is the first non-black render frame. The PPM files in `tap-frames/` and `startup.ppm` are lossless framebuffer evidence.
+`contact-sheet.png` shows the startup-to-render sequence, including the game interface and control graphics. `first-render.png` is the first non-black render frame. The PPM files are lossless framebuffer evidence. The [capture alias manifest](../capture-aliases.tsv) restores the original startup capture and the first frame in `tap-frames/`.
 
 The screenshots are PocketHLE emulator captures using the ARM Unicorn backend, not screenshots from a physical Windows Mobile device; no native Windows Mobile device emulator was available in the Linux host environment.

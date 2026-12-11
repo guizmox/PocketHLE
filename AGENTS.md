@@ -19,8 +19,9 @@ toolchain split, and the synthetic message pump.
 
 Four things worth knowing before you even open it:
 
-* Dispatcher handler keys are `("coredll.dll", "MessageBoxW")` — lower-cased,
-  **always** with the `.dll` suffix. Four independent consumers depend on this.
+* Dispatcher handler keys use a lower-case DLL name with the `.dll` suffix
+  and preserve the case of the exported symbol, as in
+  `("coredll.dll", "MessageBoxW")`. See [the dispatcher invariant](docs/AGENTS.md#1-non-negotiable-invariants).
 * `frame_counter=0` after an otherwise clean run is a *presentation* problem,
   not a CPU one.
 * A game that stops producing frames but exits *cleanly* may be hitting the

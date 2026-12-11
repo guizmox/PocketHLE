@@ -2,6 +2,7 @@
 name = "pocket-netcf"
 version.workspace = true
 edition = "2021"
+rust-version.workspace = true
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
