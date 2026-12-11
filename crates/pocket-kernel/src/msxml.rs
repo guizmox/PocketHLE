@@ -203,10 +203,9 @@ pub fn parse(xml: &str, preserve_whitespace: bool) -> Option<Document> {
                     let name = std::str::from_utf8(attribute.key.as_ref())
                         .ok()?
                         .to_string();
-                    let value = attribute
-                        .decode_and_unescape_value(reader.decoder())
-                        .ok()?
-                        .into_owned();
+                    // Preserve literal attribute whitespace in existing skins.
+                    let decoded = reader.decoder().decode(&attribute.value).ok()?;
+                    let value = quick_xml::escape::unescape(&decoded).ok()?.into_owned();
                     document.append(id, NODE_ATTRIBUTE, name, value)?;
                 }
                 if matches!(event, Event::Start(_)) {
@@ -223,7 +222,8 @@ pub fn parse(xml: &str, preserve_whitespace: bool) -> Option<Document> {
                 stack.pop();
             }
             Event::Text(text) => {
-                let value = text.xml_content().ok()?.into_owned();
+                // Preserve the XML 1.1 line ending conversion used by the DOM.
+                let value = text.xml11_content().ok()?.into_owned();
                 if parent == 0 && !value.trim().is_empty() {
                     return None;
                 }
@@ -298,6 +298,24 @@ mod tests {
         let mut text = String::new();
         collect_text(&document, root, &mut text);
         assert_eq!(text, "Français & Русский 🙂 <ok>");
+    }
+
+    #[test]
+    fn skin_whitespace_preserves_literal_attributes_and_normalises_text() {
+        let document = parse(
+            "<Skin title=\"Line 1\t&amp; Quoted\r\nLine 2\">A\r\nB\u{85}C\u{2028}D</Skin>",
+            true,
+        )
+        .unwrap();
+        let root = document.root_element.unwrap();
+        let attribute = document.nodes[root].attributes[0];
+        assert_eq!(
+            document.nodes[attribute].value,
+            "Line 1\t& Quoted\r\nLine 2"
+        );
+        let mut text = String::new();
+        collect_text(&document, root, &mut text);
+        assert_eq!(text, "A\nB\nC\nD");
     }
 
     #[test]

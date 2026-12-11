@@ -227,7 +227,9 @@ fn xml_sms(bytes: &[u8]) -> Result<Vec<Sms>> {
                 let mut read = false;
                 for attr in event.attributes() {
                     let attr = attr?;
-                    let value = attr.decode_and_unescape_value(parser.decoder())?;
+                    // Preserve line breaks and tabs in exported message bodies.
+                    let decoded = parser.decoder().decode(&attr.value)?;
+                    let value = quick_xml::escape::unescape(&decoded)?;
                     match attr.key.as_ref() {
                         b"address" => number = Some(value.into_owned()),
                         b"body" => text = Some(value.into_owned()),
@@ -427,6 +429,8 @@ mod tests {
         assert_eq!(sms[0].text, "Exemple & test");
         assert!(!sms[0].sent);
         assert!(!sms[0].read);
+        let multiline = b"<smses><sms address='1' body='A\tB\nC&#10;D' date='1' type='1'/></smses>";
+        assert_eq!(xml_sms(multiline).unwrap()[0].text, "A\tB\nC\nD");
         let id = "20261210130821";
         let epoch = time::OffsetDateTime::UNIX_EPOCH;
         let archive = sms_archive(&sms[0], id, epoch, SmsStatus::Unread);

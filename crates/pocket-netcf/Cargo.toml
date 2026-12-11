@@ -10,7 +10,7 @@ pocket-kernel = { path = "../pocket-kernel", default-features = false }
 pocket-gles = { path = "../pocket-gles" }
 image = { version = "0.24", default-features = false, features = ["png", "bmp", "jpeg"] }
 pocket-cab = { path = "../pocket-cab" }
-quick-xml = "0.39"
+quick-xml = "0.41"
 tempfile = "3"
 
 serde.workspace = true

@@ -3356,9 +3356,9 @@ checksum = "e0c5ccf5294c6ccd63a74f1565028353830a9c2f5eb0c682c355c471726a6e3f"
 
 [[package]]
 name = "quick-xml"
-version = "0.39.3"
+version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "721da970c312655cde9b4ffe0547f20a8494866a4af5ff51f18b7c633d0c870b"
+checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
 dependencies = [
  "memchr",
 ]
@@ -4052,7 +4052,7 @@ dependencies = [
  "wayland-cursor 0.31.14",
  "wayland-protocols 0.31.2",
  "wayland-protocols-wlr 0.2.0",
- "wayland-scanner 0.31.10",
+ "wayland-scanner 0.31.11",
  "xkeysym",
 ]
 
@@ -4079,7 +4079,7 @@ dependencies = [
  "wayland-protocols-experimental",
  "wayland-protocols-misc",
  "wayland-protocols-wlr 0.3.12",
- "wayland-scanner 0.31.10",
+ "wayland-scanner 0.31.11",
  "xkeysym",
 ]
 
@@ -4731,7 +4731,7 @@ dependencies = [
  "bitflags 2.11.1",
  "rustix 1.1.4",
  "wayland-backend",
- "wayland-scanner 0.31.10",
+ "wayland-scanner 0.31.11",
 ]
 
 [[package]]
@@ -4800,7 +4800,7 @@ dependencies = [
  "bitflags 2.11.1",
  "wayland-backend",
  "wayland-client 0.31.14",
- "wayland-scanner 0.31.10",
+ "wayland-scanner 0.31.11",
 ]
 
 [[package]]
@@ -4812,7 +4812,7 @@ dependencies = [
  "bitflags 2.11.1",
  "wayland-backend",
  "wayland-client 0.31.14",
- "wayland-scanner 0.31.10",
+ "wayland-scanner 0.31.11",
 ]
 
 [[package]]
@@ -4825,7 +4825,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client 0.31.14",
  "wayland-protocols 0.32.12",
- "wayland-scanner 0.31.10",
+ "wayland-scanner 0.31.11",
 ]
 
 [[package]]
@@ -4838,7 +4838,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client 0.31.14",
  "wayland-protocols 0.32.12",
- "wayland-scanner 0.31.10",
+ "wayland-scanner 0.31.11",
 ]
 
 [[package]]
@@ -4851,7 +4851,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client 0.31.14",
  "wayland-protocols 0.31.2",
- "wayland-scanner 0.31.10",
+ "wayland-scanner 0.31.11",
 ]
 
 [[package]]
@@ -4864,7 +4864,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client 0.31.14",
  "wayland-protocols 0.31.2",
- "wayland-scanner 0.31.10",
+ "wayland-scanner 0.31.11",
 ]
 
 [[package]]
@@ -4877,7 +4877,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client 0.31.14",
  "wayland-protocols 0.32.12",
- "wayland-scanner 0.31.10",
+ "wayland-scanner 0.31.11",
 ]
 
 [[package]]
@@ -4893,9 +4893,9 @@ dependencies = [
 
 [[package]]
 name = "wayland-scanner"
-version = "0.31.10"
+version = "0.31.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c324a910fd86ebdc364a3e61ec1f11737d3b1d6c273c0239ee8ff4bc0d24b4a"
+checksum = "338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0"
 dependencies = [
  "proc-macro2",
  "quick-xml",

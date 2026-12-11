@@ -304,3 +304,21 @@ impl StorageSnapshot {
                 .all(|&id| machine.live_object(id))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_xml_keeps_the_primitive_fields() {
+        let fields = parse_xml(
+            "<?xml version=\"1.0\"?><p:Settings xmlns:p=\"urn:test\">\r\n\
+             <p:Count> 42 </p:Count><p:Enabled>true</p:Enabled>\r\n</p:Settings>",
+            "Settings",
+        )
+        .unwrap();
+        assert_eq!(fields.get("Count").map(String::as_str), Some("42"));
+        assert_eq!(fields.get("Enabled").map(String::as_str), Some("true"));
+        assert!(parse_xml("<Other><Count>42</Count></Other>", "Settings").is_err());
+    }
+}
