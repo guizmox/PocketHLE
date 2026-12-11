@@ -39,7 +39,7 @@ A run through `tools/ai-tap-sequence.py` cannot honestly be marked as gameplay P
 
 ## Requested tap-sequence output
 
-The repository helper was run with two taps, `(120,160)` and `(120,220)`, and `--message-budget 0`. It exited with status 0 and captured 20 frames; the exact output is in `ai-tap-sequence.log` and raw captures are in `ai-tap-frames/`:
+The repository helper was run with two taps, `(120,160)` and `(120,220)`, and `--message-budget 0`. It exited with status 0 and captured 20 frames; the exact output is in `ai-tap-sequence.log`:
 
 ```text
 Final framebuffer snapshot written to /tmp/pockethle-final.ppm (230415 bytes, frame_counter=585)
@@ -47,3 +47,18 @@ Emulator exited cleanly.
 ```
 
 This is an emulator/render-loop PASS, not a gameplay PASS, because the uploaded EXE does not include its required external data package.
+
+## Archived PPM sequence
+
+The 20 numbered frames are byte-identical. The [manifest](ai-tap-frames/manifest.tsv)
+records their original names, order, and SHA-256. The retained PPM is
+[`frame_000000.ppm`](ai-tap-frames/frame_000000.ppm).
+
+From the repository root, use Python 3 to verify the retained bytes and
+recreate the original sequence in a new directory.
+
+```text
+python proof/restore-capture-series.py proof/metalstrike-windows-mobile/ai-tap-frames/manifest.tsv metalstrike-restored
+```
+
+[Original capture at the audited revision](https://github.com/guizmox/PocketHLE/tree/5f2d276adc6102bb981f067d0919e54a37184f38/proof/metalstrike-windows-mobile/ai-tap-frames).

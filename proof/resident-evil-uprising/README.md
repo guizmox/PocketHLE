@@ -18,7 +18,7 @@ cargo test -p pocket-kernel -p pocket-winceapi -p pocket-core --no-default-featu
 cargo fmt --all
 ```
 
-The required tap helper was run against the supplied CAB after the fix:
+The required tap helper was run against the supplied CAB after the fix. For a new run, set `--dump-frames-to` to a separate directory:
 
 ```text
 python3 tools/ai-tap-sequence.py \
@@ -35,7 +35,7 @@ python3 tools/ai-tap-sequence.py \
 
 Result: **PASS** — the emulator exited cleanly with status 0, the fixed run reached `frame_counter=48`, and the helper wrote 24 framebuffer captures. The captures are intentionally repetitive title-screen frames while the game waits for its next startup transition; every capture is non-black and contains the rendered CAPCOM Mobile screen. The pre-fix run reached `frame_counter=2` but terminated with `WRITE_UNMAPPED`, and only one black frame was captured.
 
-The complete helper output is in `ai-tap-sequence.log`; the focused rendering trace is in `render-trace.log`. The raw PPM captures are in `frames/`, with a contact sheet in `contact-sheet.png`.
+The complete helper output is in `ai-tap-sequence.log`; the focused rendering trace is in `render-trace.log`. The contact sheet is in `contact-sheet.png`.
 
 ## Screenshots
 
@@ -44,3 +44,18 @@ The complete helper output is in `ai-tap-sequence.log`; the focused rendering tr
 ![Gameplay-stage frame](gameplay.png)
 
 ![Captured frame progression](contact-sheet.png)
+
+## Archived PPM sequence
+
+The 24 numbered frames are byte-identical. The [manifest](frames/manifest.tsv)
+records their original names, order, and SHA-256. The retained PPM is
+[`frame_000000.ppm`](frames/frame_000000.ppm).
+
+From the repository root, use Python 3 to verify the retained bytes and
+recreate the original sequence in a new directory.
+
+```text
+python proof/restore-capture-series.py proof/resident-evil-uprising/frames/manifest.tsv resident-evil-restored
+```
+
+[Original capture at the audited revision](https://github.com/guizmox/PocketHLE/tree/5f2d276adc6102bb981f067d0919e54a37184f38/proof/resident-evil-uprising/frames).
