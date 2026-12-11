@@ -114,15 +114,20 @@ pub struct HotKey {
 
 impl HotKey {
     pub fn chord(self) -> (u16, u16) {
-        (self.key, self.modifiers & !MOD_NOREPEAT)
+        (self.key, self.modifiers & 0x000f)
     }
 
-    pub fn message(self) -> (u32, u32, u32, u32) {
+    pub fn matches(self, vk: u16, modifiers: u16, down: bool) -> bool {
+        self.chord() == (vk, modifiers) && (down || self.modifiers & MOD_KEYUP != 0)
+    }
+
+    pub fn message(self, down: bool) -> (u32, u32, u32, u32) {
+        let modifiers = self.chord().1 | if down { 0 } else { MOD_KEYUP };
         (
             self.window,
             0x0312,
             self.id,
-            u32::from(self.key) << 16 | u32::from(self.modifiers & !MOD_NOREPEAT),
+            u32::from(self.key) << 16 | u32::from(modifiers),
         )
     }
 }
@@ -153,7 +158,8 @@ pub fn validate_hotkeys(
                 || key.modifiers & !HOTKEY_MODIFIERS != 0
                 || !thread(key.thread)
                 || (key.window != 0 && window_thread(key.window) != Some(key.thread))
-                || !chords.insert(key.chord())
+                // Earlier snapshots may contain both registrations for a chord.
+                || !chords.insert((key.key, key.modifiers & !MOD_NOREPEAT))
                 || !ids.insert((key.window, key.thread, key.id))
         })
     {
@@ -189,6 +195,12 @@ pub struct DeferFrame {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WindowAux {
+    #[serde(skip)]
+    pub desktop_input: Option<(u32, crate::keyboard_hook::DesktopInput)>,
+    #[serde(skip)]
+    pub keyboard_hook: Option<crate::keyboard_hook::Registration>,
+    #[serde(skip)]
+    pub keyboard_callback: Option<crate::keyboard_hook::Callback>,
     #[serde(skip)]
     pub regions: WindowRegions,
     #[serde(skip)]
@@ -231,6 +243,20 @@ impl WindowAux {
     }
     pub fn retire_threads(&mut self, heap: &mut Heap, finished: impl Fn(usize) -> bool) {
         self.carets.threads.retain(|thread, _| !finished(*thread));
+        if self.keyboard_hook.is_some_and(|hook| finished(hook.thread)) {
+            self.keyboard_hook = None;
+            if let Some((pid, keyboard)) = &self.desktop_input {
+                keyboard.remove(*pid);
+            }
+        }
+        if self
+            .keyboard_callback
+            .as_ref()
+            .is_some_and(|frame| finished(frame.thread))
+        {
+            let frame = self.keyboard_callback.take().unwrap();
+            heap.free(frame.parameter);
+        }
         self.hotkeys.retain(|key| !finished(key.thread));
         self.held_hotkeys.retain(|_, key| !finished(key.thread));
         self.batches.retain(|handle, batch| {

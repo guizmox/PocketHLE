@@ -1111,10 +1111,10 @@ fn run_process_inner(
             return (error, 13);
         }
     }
-    let ce_view = hook
-        .ce_environment
-        .as_ref()
-        .map(|e| e.lease(hook.pid, hook.foreground.clone()));
+    let ce_view = hook.ce_environment.as_ref().map(|environment| {
+        environment.bind_keyboard(hook.pid, &mut emu.process_mut().unwrap().state);
+        environment.lease(hook.pid, hook.foreground.clone())
+    });
     hook.started = true;
     let started_at = std::time::Instant::now();
     #[cfg(feature = "unicorn")]
@@ -1803,7 +1803,7 @@ impl FrameHook for SessionHook {
         if let Some(environment) = &ce_environment {
             if let Err(error) = environment
                 .input(&mut ce_input, &self.foreground)
-                .and_then(|_| environment.drain(self.pid, &mut kernel.pending_input))
+                .and_then(|_| environment.drain(self.pid, kernel, &self.foreground))
             {
                 self.runtime_error = Some(error.to_string());
                 kernel.should_stop = true;

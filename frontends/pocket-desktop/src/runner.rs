@@ -955,10 +955,10 @@ impl Runner {
             }
         }
         emu.start_audio();
-        let ce_view = hook
-            .ce_environment
-            .as_ref()
-            .map(|e| e.lease(hook.pid, hook.foreground.clone()));
+        let ce_view = hook.ce_environment.as_ref().map(|environment| {
+            environment.bind_keyboard(hook.pid, &mut emu.process_mut().unwrap().state);
+            environment.lease(hook.pid, hook.foreground.clone())
+        });
         hook.started = true;
         let started_at = std::time::Instant::now();
         #[cfg(feature = "unicorn")]
@@ -1836,7 +1836,7 @@ impl FrameHook for RunHook {
             self.stop_all.load(Ordering::Acquire)
         };
         if let Some(environment) = &ce_environment {
-            if let Err(error) = environment.drain(self.pid, &mut state.pending_input) {
+            if let Err(error) = environment.drain(self.pid, state, &self.foreground) {
                 self.runtime_error = Some(error.to_string());
                 state.should_stop = true;
                 return FrameAction::Stop;

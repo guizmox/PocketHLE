@@ -108,12 +108,14 @@ impl<'a> Devices<'a> {
         if self.gizmondo {
             gizmondo_profile::configure_telephony(&mut state.registry, &self.radio);
             if self.game.is_gizmondo_shell() {
+                if let Err(error) = gizmondo_profile::configure_rom_settings(state) {
+                    log::warn!("Could not load the GTShell ROM settings: {error:#}");
+                }
+                gizmondo_profile::configure_shell_folders(state)
+                    .map_err(|error| SetupError::Registry(error.to_string()))?;
                 if primary {
                     gizmondo_profile::configure_registration(state, self.game)
                         .map_err(|error| SetupError::Identity(error.to_string()))?;
-                }
-                if let Err(error) = gizmondo_profile::configure_web_browser(state) {
-                    log::warn!("Could not configure the GTShell browser: {error:#}");
                 }
             }
             if primary {

@@ -62,6 +62,7 @@ pub mod fibers;
 pub mod file_mapping;
 pub mod font;
 pub mod framebuffer;
+pub mod keyboard_hook;
 pub mod property_sheets;
 pub mod system_sound;
 pub mod taskbar;
@@ -3075,8 +3076,14 @@ impl KernelState {
         use std::hash::{Hash, Hasher};
         self.sync_window_bars()?;
         let window_outline = self.window_outline_borders();
+        let track_windows = self.window_aux.classic.enabled
+            || self
+                .window_aux
+                .desktop_input
+                .as_ref()
+                .is_some_and(|(_, desktop)| desktop.is_active());
         if self.native_caret().is_none()
-            && !self.window_aux.classic.enabled
+            && !track_windows
             && !self.controls.has_list_marquee()
             && window_outline.is_none()
             && self.window_aux.regions.is_empty()
@@ -3102,7 +3109,7 @@ impl KernelState {
             )
                 .hash(&mut h);
         }
-        if self.window_aux.classic.enabled {
+        if track_windows {
             if self
                 .window_aux
                 .classic

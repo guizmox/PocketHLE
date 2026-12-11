@@ -128,18 +128,61 @@ pub fn configure(
     Ok(())
 }
 
+use pocket_core::kernel::keyboard_hook::{DesktopInput, TIMEOUT};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Instant;
+
+struct PendingKey {
+    event: InputEvent,
+    focus: u32,
+    response: Receiver<bool>,
+    deadline: Instant,
+}
+
 #[derive(Clone)]
 pub struct Environment {
     image: Option<Arc<WindowsCeImage>>,
     display: Arc<Mutex<Display>>,
     desktop_owner: Arc<AtomicU32>,
+    keyboard: DesktopInput,
 }
 #[derive(Default)]
 struct Display {
     desktop: Desktop,
     stamps: HashMap<u32, FrameStamp>,
     tasks: Taskbar,
+    pending_keys: VecDeque<PendingKey>,
+    posted_text: VecDeque<(u32, char)>,
 }
+impl Display {
+    fn deliver_keys(&mut self, keyboard: &DesktopInput, foreground: &AtomicU32) {
+        while let Some(key) = self.pending_keys.front() {
+            let consumed = match key.response.try_recv() {
+                Ok(consumed) => consumed,
+                Err(TryRecvError::Disconnected) => false,
+                Err(TryRecvError::Empty) if Instant::now() >= key.deadline => false,
+                Err(TryRecvError::Empty) => break,
+            };
+            let key = self.pending_keys.pop_front().unwrap();
+            if !consumed {
+                self.desktop.queue_keyboard(key.event, key.focus);
+            }
+        }
+        for event in keyboard.take_injected() {
+            if let InputEvent::Text { character } = event {
+                if self.posted_text.len() < 256 {
+                    self.posted_text
+                        .push_back((foreground.load(Ordering::Acquire), character));
+                }
+            } else {
+                self.desktop
+                    .queue(event, foreground.load(Ordering::Acquire));
+                foreground.store(self.desktop.focused_process(), Ordering::Release);
+            }
+        }
+    }
+}
+
 struct FrameStamp {
     source: (u64, u64, u64),
     checked_at: std::time::Instant,
@@ -154,6 +197,7 @@ impl Environment {
             image,
             display: Arc::new(Mutex::new(Display::default())),
             desktop_owner: Arc::new(AtomicU32::new(0)),
+            keyboard: DesktopInput::default(),
         }
     }
 
@@ -161,6 +205,7 @@ impl Environment {
     /// desktop appears. Its windows then share one display with its peers.
     pub fn active_for(&self, pid: u32, state: &KernelState) -> bool {
         if self.image.is_some() || self.desktop_owner.load(Ordering::Acquire) != 0 {
+            self.keyboard.set_active(true);
             return true;
         }
         if !state.window_rects.keys().any(|&hwnd| {
@@ -171,6 +216,7 @@ impl Environment {
         let _ = self
             .desktop_owner
             .compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire);
+        self.keyboard.set_active(true);
         true
     }
 
@@ -184,18 +230,40 @@ impl Environment {
             "CE input queue exceeded its limit"
         );
         d.desktop.activate(foreground.load(Ordering::Acquire));
+        d.deliver_keys(&self.keyboard, foreground);
         for event in input.drain(..) {
-            d.desktop.queue(event, foreground.load(Ordering::Acquire));
+            let focus = foreground.load(Ordering::Acquire);
+            if let Some((vk, down)) = event.key_edge() {
+                let deadline = Instant::now() + TIMEOUT;
+                if let Some(response) = self.keyboard.request(vk, down, deadline) {
+                    d.pending_keys.push_back(PendingKey {
+                        event,
+                        focus,
+                        response,
+                        deadline,
+                    });
+                    continue;
+                }
+            }
+            d.desktop.queue(event, focus);
             foreground.store(d.desktop.focused_process(), Ordering::Release);
         }
         Ok(())
     }
-    pub fn drain(&self, pid: u32, pending: &mut VecDeque<InputEvent>) -> Result<()> {
+    pub fn drain(&self, pid: u32, state: &mut KernelState, foreground: &AtomicU32) -> Result<()> {
         let mut d = self
             .display
             .lock()
             .map_err(|_| anyhow::anyhow!("CE display unavailable"))?;
-        d.desktop.drain(pid, pending);
+        d.deliver_keys(&self.keyboard, foreground);
+        d.desktop.drain(pid, &mut state.pending_input);
+        d.posted_text.retain(|&(owner, character)| {
+            if owner != pid {
+                return true;
+            }
+            pocket_core::winceapi::coredll::post_desktop_character(state, character);
+            false
+        });
         Ok(())
     }
     /// Keep composition and mailbox publication ordered across process workers.
@@ -249,12 +317,20 @@ impl Environment {
         }
         Ok(())
     }
+    pub fn bind_keyboard(&self, pid: u32, state: &mut KernelState) {
+        if state.window_aux.keyboard_hook.is_some() && !self.keyboard.register(pid) {
+            state.window_aux.keyboard_hook = None;
+        }
+        state.window_aux.desktop_input = Some((pid, self.keyboard.clone()));
+    }
+
     pub fn lease(&self, pid: u32, foreground: Arc<AtomicU32>) -> ViewLease {
         ViewLease {
             display: self.display.clone(),
             pid,
             foreground,
             desktop_owner: self.desktop_owner.clone(),
+            keyboard: self.keyboard.clone(),
         }
     }
 }
@@ -264,9 +340,11 @@ pub struct ViewLease {
     pid: u32,
     foreground: Arc<AtomicU32>,
     desktop_owner: Arc<AtomicU32>,
+    keyboard: DesktopInput,
 }
 impl Drop for ViewLease {
     fn drop(&mut self) {
+        self.keyboard.remove(self.pid);
         if let Ok(mut d) = self.display.lock() {
             if self
                 .desktop_owner
@@ -274,9 +352,11 @@ impl Drop for ViewLease {
                 .is_ok()
             {
                 *d = Display::default();
+                self.keyboard.set_active(false);
                 return;
             }
             d.tasks.remove_process(self.pid);
+            d.posted_text.retain(|&(pid, _)| pid != self.pid);
             if d.stamps.remove(&self.pid).is_none() {
                 return;
             }

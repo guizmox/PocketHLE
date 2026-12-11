@@ -4,7 +4,7 @@
 use crate::kernel::{
     framebuffer::PresentationStats,
     shell_menu::PopupPresentation,
-    window_aux::{self, HotKey, WindowRegions, MOD_KEYUP, MOD_NOREPEAT},
+    window_aux::{self, HotKey, WindowRegions, MOD_NOREPEAT},
     windowing, InputEvent, KernelState,
 };
 use std::{
@@ -20,6 +20,7 @@ pub enum LayerKind {
     Overlay,
     /// Retain popup hit testing until the first complete owner-drawn bitmap.
     PendingOverlay,
+    InputDecoration,
 }
 
 impl LayerKind {
@@ -89,9 +90,17 @@ impl ProcessFrame {
             else {
                 continue;
             };
+            const WS_EX_TOPMOST: u32 = 0x0000_0008;
+            const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+            const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+            const DECORATION: u32 = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             let kind = if state.is_desktop_window(hwnd) {
                 LayerKind::Desktop
-            } else if extended & 8 != 0
+            } else if extended & DECORATION == DECORATION
+                && state.window_aux.regions.contains_key(&hwnd)
+            {
+                LayerKind::InputDecoration
+            } else if extended & WS_EX_TOPMOST != 0
                 || state.shell_registration.taskbar.is_none()
                     && style & 0x8000_0000 != 0
                     && style & windowing::WS_CAPTION == 0
@@ -343,6 +352,7 @@ impl Desktop {
                 LayerKind::Window,
                 LayerKind::Topmost,
                 LayerKind::Overlay,
+                LayerKind::InputDecoration,
             ] {
                 let local: Vec<_> = self.frames[&pid]
                     .layers
@@ -439,6 +449,9 @@ impl Desktop {
     fn at(&self, x: u16, y: u16) -> Option<(u32, u64)> {
         self.order.iter().rev().copied().find(|&key| {
             self.layer(key).is_some_and(|l| {
+                if l.kind == LayerKind::InputDecoration {
+                    return false;
+                }
                 let r = l.bounds;
                 i32::from(x) >= r.0
                     && i32::from(y) >= r.1
@@ -470,8 +483,7 @@ impl Desktop {
                 self.pressed_modifiers.remove(&vk);
             }
         }
-        let modifiers = window_aux::key_modifiers(|key| self.pressed_modifiers.contains(&key))
-            | if down { 0 } else { MOD_KEYUP };
+        let modifiers = window_aux::key_modifiers(|key| self.pressed_modifiers.contains(&key));
         let matching = self
             .frames
             .iter()
@@ -479,7 +491,7 @@ impl Desktop {
                 frame
                     .hotkeys
                     .iter()
-                    .find(|key| key.chord() == (vk, modifiers))
+                    .find(|key| key.matches(vk, modifiers, down))
                     .map(|&key| (pid, key))
             })
             .min_by_key(|&(pid, _)| pid);
@@ -535,11 +547,8 @@ impl Desktop {
         } else {
             fallback
         };
-        if let Some((vk, down)) = event.key_edge() {
-            if let Some((owner, event)) = self.hotkey_input(vk, down) {
-                self.input.push_back((owner, event));
-                return owner;
-            }
+        if event.key_edge().is_some() {
+            return self.queue_keyboard(event, focused);
         }
         let owner = match event {
             InputEvent::PointerDown { x, y }
@@ -589,6 +598,19 @@ impl Desktop {
                 }
                 owner
             }
+            _ => focused,
+        };
+        self.input.push_back((owner, event));
+        owner
+    }
+    pub fn queue_keyboard(&mut self, event: InputEvent, focused: u32) -> u32 {
+        if let Some((vk, down)) = event.key_edge() {
+            if let Some((owner, event)) = self.hotkey_input(vk, down) {
+                self.input.push_back((owner, event));
+                return owner;
+            }
+        }
+        let owner = match event {
             InputEvent::KeyDown { vk } => *self.key_owners.entry(vk).or_insert(focused),
             InputEvent::KeyUp { vk } => self.key_owners.remove(&vk).unwrap_or(focused),
             _ => focused,
@@ -803,6 +825,60 @@ mod tests {
         assert_eq!(image[(8 + 3) * 4], 20);
         assert_eq!(desktop.at(2, 1), Some((2, 2)));
         assert_eq!(desktop.at(3, 1), Some((1, 1)));
+    }
+
+    #[test]
+    fn pointer_decoration_stays_above_the_taskbar_without_taking_clicks() {
+        let mut desktop = Desktop::default();
+        desktop
+            .publish(
+                2,
+                frame(200, &[(2, (2, 4, 3, 2), LayerKind::InputDecoration)]),
+            )
+            .unwrap();
+        desktop
+            .publish(1, frame(20, &[(1, (0, 5, 8, 1), LayerKind::Topmost)]))
+            .unwrap();
+        let image = desktop.compose().unwrap().unwrap().rgba;
+        assert_eq!(image[(8 * 5 + 2) * 4], 200);
+        assert_eq!(desktop.queue(InputEvent::PointerDown { x: 2, y: 5 }, 2), 1);
+    }
+
+    #[test]
+    fn desktop_hotkey_reports_both_edges_when_keyup_is_requested() {
+        let mut desktop = Desktop::default();
+        let mut background = frame(20, &[]);
+        let registration = HotKey {
+            window: 2,
+            thread: 0,
+            id: 8,
+            modifiers: window_aux::MOD_KEYUP,
+            key: 0x0d,
+        };
+        background.hotkeys.push(registration);
+        desktop.publish(2, background).unwrap();
+        desktop.activate(1);
+        assert_eq!(desktop.queue(InputEvent::KeyDown { vk: 0x0d }, 1), 2);
+        assert_eq!(desktop.queue(InputEvent::KeyUp { vk: 0x0d }, 1), 2);
+        let mut queue = VecDeque::new();
+        desktop.drain(2, &mut queue);
+        assert_eq!(
+            queue,
+            VecDeque::from([
+                InputEvent::HotKey {
+                    registration,
+                    down: true,
+                    notify: true
+                },
+                InputEvent::HotKey {
+                    registration,
+                    down: false,
+                    notify: true
+                },
+            ]),
+        );
+        assert_eq!(registration.message(true).3, 0x000d_0000);
+        assert_eq!(registration.message(false).3, 0x000d_1000);
     }
 
     #[test]

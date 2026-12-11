@@ -181,6 +181,7 @@ pub struct KernelSnapshot {
     0x080f, 1 => window_threads: HashMap<u32, usize>;
     0x0810, 1 => window_input_contexts: HashMap<u32, u32>;
     0x084b, 1 => input_contexts: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    0x0852, 1 => keyboard_hook: Option<crate::keyboard_hook::Registration> = None;
     0x0851, 1 => hotkeys: Vec<crate::window_aux::HotKey> = Vec::new();
     0x0850, 1 => window_regions: crate::window_aux::WindowRegions = Default::default();
     0x084f, 1 => ime_compositions: std::collections::BTreeMap<u32, controls::ImeComposition> = Default::default();
@@ -289,6 +290,10 @@ impl KernelState {
         )?;
         for (active, resource) in [
             (self.outbound_sms.is_some(), "outbound SMS"),
+            (
+                self.window_aux.keyboard_callback.is_some(),
+                "keyboard hook callback",
+            ),
             (
                 self.ce_version.is_some() && crate::ce_runtime::native_api_sets_requested(),
                 "experimental native CE networking",
@@ -569,6 +574,7 @@ impl KernelState {
             window_aux: self.window_aux.snapshot(),
             window_regions: self.window_aux.regions.clone(),
             hotkeys: self.window_aux.hotkeys.clone(),
+            keyboard_hook: self.window_aux.keyboard_hook,
             property_sheets: self.property_sheets.clone(),
             carets: self.window_aux.carets.snapshot(),
             classic_windows: self.window_aux.classic.clone(),
@@ -803,6 +809,11 @@ impl KernelSnapshot {
         self.shell_registration.validate(&self.window_classes)?;
         self.taskbar_notifications
             .validate(&self.window_classes, self.shell_registration.taskbar)?;
+        if self.keyboard_hook.is_some_and(|hook| {
+            hook.callback & !1 == 0 || !self.schedule.contains_thread(hook.thread)
+        }) {
+            return Err("invalid checkpoint keyboard hook".into());
+        }
         crate::window_aux::validate_hotkeys(
             &self.hotkeys,
             |window| self.window_threads.get(&window).copied(),
@@ -1459,6 +1470,7 @@ impl KernelSnapshot {
         state.window_aux = self.window_aux;
         state.window_aux.regions = self.window_regions;
         state.window_aux.hotkeys = self.hotkeys;
+        state.window_aux.keyboard_hook = self.keyboard_hook;
         state.property_sheets = self.property_sheets;
         state.window_aux.dialog_units = self.dialog_units;
         state.window_aux.carets = self.carets;

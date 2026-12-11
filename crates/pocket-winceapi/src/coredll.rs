@@ -167,6 +167,7 @@ mod graphics_tests;
 mod image_drag;
 pub(crate) mod images;
 mod imm_contexts;
+mod keyboard_hook;
 mod message_queue;
 mod paint_presentation;
 pub(crate) mod system_sound;
@@ -193,6 +194,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", "GetStdioPathW", get_stdio_path_w);
     console::register(d);
     control_panel::register(d);
+    keyboard_hook::register(d);
     fibers::register(d);
     let dll = "coredll.dll";
     crate::wavein::register(d);
@@ -14191,10 +14193,10 @@ fn input_to_message(ev: pocket_kernel::InputEvent) -> Option<(u32, u32, u32)> {
         pocket_kernel::InputEvent::KeyUp { vk } => Some((WM_KEYUP, vk as u32, 0xC000_0001)),
         InputEvent::HotKey {
             registration,
+            down,
             notify,
-            ..
         } => {
-            let (_, msg, wp, lp) = registration.message();
+            let (_, msg, wp, lp) = registration.message(down);
             notify.then_some((msg, wp, lp))
         }
     }
@@ -14818,7 +14820,15 @@ fn keybd_event(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     } else {
         InputEvent::KeyDown { vk }
     };
-    if ctx.kernel.pending_input.len() < 256 {
+    if let Some((_, keyboard)) = ctx
+        .kernel
+        .window_aux
+        .desktop_input
+        .as_ref()
+        .filter(|_| ctx.kernel.window_aux.keyboard_callback.is_some())
+    {
+        let _ = keyboard.inject(&[event]);
+    } else if ctx.kernel.pending_input.len() < 256 {
         ctx.kernel.pending_input.push_back(event);
     }
     log::debug!("keybd_event(vk=0x{vk:02x}, flags=0x{flags:08x}) -> {event:?}");
@@ -15683,7 +15693,7 @@ fn repeat_message(kernel: &KernelState, vk: u16) -> Option<(u32, u32, u32, u32)>
     if let Some(key) = kernel.window_aux.held_hotkeys.get(&vk) {
         return (key.thread == kernel.current_thread
             && key.modifiers & pocket_kernel::window_aux::MOD_NOREPEAT == 0)
-            .then(|| key.message());
+            .then(|| key.message(true));
     }
     Some((input_window(kernel), WM_KEYDOWN, u32::from(vk), 0x4000_0001))
 }
@@ -15988,14 +15998,14 @@ fn addressed_input_for_thread(
 ) -> Option<(u32, u32, u32, u32)> {
     if let InputEvent::HotKey {
         registration,
+        down,
         notify,
-        ..
     } = event
     {
         return (notify
             && registration.thread == thread
             && kernel.window_aux.hotkeys.contains(&registration))
-        .then(|| registration.message());
+        .then(|| registration.message(down));
     }
     let (message, wp, lp) = input_to_message(event)?;
     let (x, y) = match event {
@@ -16514,7 +16524,7 @@ fn next_host_input_message(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u32)
 }
 
 fn local_hotkey(kernel: &KernelState, event: InputEvent) -> InputEvent {
-    use pocket_kernel::window_aux::{key_modifiers, MOD_KEYUP};
+    use pocket_kernel::window_aux::key_modifiers;
     if matches!(event, InputEvent::HotKey { .. }) {
         return event;
     }
@@ -16527,12 +16537,12 @@ fn local_hotkey(kernel: &KernelState, event: InputEvent) -> InputEvent {
         } else {
             kernel.pressed_keys[usize::from(key)]
         }
-    }) | if down { 0 } else { MOD_KEYUP };
+    });
     if let Some(&registration) = kernel
         .window_aux
         .hotkeys
         .iter()
-        .find(|key| key.chord() == (vk, modifiers))
+        .find(|key| key.matches(vk, modifiers, down))
     {
         return InputEvent::HotKey {
             registration,
@@ -16724,6 +16734,9 @@ fn classic_message_retry_delay(kernel: &KernelState, now: u64) -> std::time::Dur
 }
 
 fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = keyboard_hook::service(ctx)? {
+        return Ok(out);
+    }
     if let Some(out) = crate::ce_api_sets::legacy_shel::service(ctx)? {
         return Ok(out);
     }
@@ -16907,6 +16920,9 @@ fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
 }
 
 fn peek_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(out) = keyboard_hook::service(ctx)? {
+        return Ok(out);
+    }
     if let Some(out) = crate::ce_api_sets::legacy_shel::service(ctx)? {
         return Ok(out);
     }
@@ -25713,6 +25729,19 @@ fn resolve_dynamic_export(ctx: &CallCtx<'_>, module: u32, name: &str) -> u32 {
         })
 }
 
+fn inject_pointer_events(state: &mut KernelState, events: &[InputEvent]) {
+    if let Some((_, desktop)) = state
+        .window_aux
+        .desktop_input
+        .as_ref()
+        .filter(|(_, desktop)| desktop.is_active())
+    {
+        let _ = desktop.inject(events);
+    } else {
+        state.pending_input.extend(events.iter().copied());
+    }
+}
+
 /// Windows CE mouse injection; dwExtraInfo is unsupported by CE itself.
 fn mouse_event(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let flags = ctx.arg_u32(0)?;
@@ -25733,62 +25762,56 @@ fn mouse_event(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         .height
         .saturating_sub(1)
         .min(u16::MAX as u32) as i64;
-    let (x, y) = if flags & 1 == 0 {
-        (i64::from(old_x), i64::from(old_y))
-    } else if flags & 0x8000 != 0 {
+    let (x, y) = if flags & 0x8000 != 0 {
         (
             (i64::from(dx.min(65535)) * max_x + 32767) / 65535,
             (i64::from(dy.min(65535)) * max_y + 32767) / 65535,
         )
-    } else {
+    } else if flags & 1 != 0 {
         // The emulated pointer has neutral speed/acceleration (1:1).
         (
             i64::from(old_x) + i64::from(dx as i32),
             i64::from(old_y) + i64::from(dy as i32),
         )
+    } else {
+        (i64::from(old_x), i64::from(old_y))
     };
     let x = x.clamp(0, max_x) as u16;
     let y = y.clamp(0, max_y) as u16;
-    if flags & 1 != 0 {
+    let mut events = Vec::with_capacity(8);
+    if flags & 0x8001 != 0 {
         ctx.kernel.controls.cursor_position = (i32::from(x), i32::from(y));
-        ctx.kernel
-            .pending_input
-            .push_back(InputEvent::PointerMove { x, y });
+    }
+    if flags & 1 != 0 {
+        events.push(InputEvent::PointerMove { x, y });
     }
     // Use the regular stylus route, including capture, native controls and
     // built-in controls. No foreground-window-only shortcut for left clicks.
     if flags & 2 != 0 {
-        ctx.kernel
-            .pending_input
-            .push_back(InputEvent::PointerDown { x, y });
+        events.push(InputEvent::PointerDown { x, y });
     }
     if flags & 4 != 0 {
-        ctx.kernel
-            .pending_input
-            .push_back(InputEvent::PointerUp { x, y });
+        events.push(InputEvent::PointerUp { x, y });
     }
     for (flag, message) in [(8, 0x204), (16, 0x205), (32, 0x207), (64, 0x208)] {
         if flags & flag != 0 {
-            ctx.kernel
-                .pending_input
-                .push_back(InputEvent::MouseMessage {
-                    message,
-                    x,
-                    y,
-                    data: 0,
-                });
+            events.push(InputEvent::MouseMessage {
+                message,
+                x,
+                y,
+                data: 0,
+            });
         }
     }
     if flags & 0x800 != 0 {
-        ctx.kernel
-            .pending_input
-            .push_back(InputEvent::MouseMessage {
-                message: 0x20a,
-                x,
-                y,
-                data: data as i16,
-            });
+        events.push(InputEvent::MouseMessage {
+            message: 0x20a,
+            x,
+            y,
+            data: data as i16,
+        });
     }
+    inject_pointer_events(ctx.kernel, &events);
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
@@ -25829,10 +25852,13 @@ fn set_cursor_pos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         ctx.kernel.controls.cursor_position = position;
         // Share mouse_event/host motion routing, including capture and child
         // coordinate conversion. No fabricated foreground-only WM_MOUSEMOVE.
-        ctx.kernel.pending_input.push_back(InputEvent::PointerMove {
-            x: position.0 as u16,
-            y: position.1 as u16,
-        });
+        inject_pointer_events(
+            ctx.kernel,
+            &[InputEvent::PointerMove {
+                x: position.0 as u16,
+                y: position.1 as u16,
+            }],
+        );
     }
     Ok(DispatchOutcome::ReturnedR0(1))
 }
@@ -27885,6 +27911,18 @@ pub(crate) fn focus_belongs_to_window(kernel: &KernelState, focus: u32, active: 
 fn focus_belongs_to_active(kernel: &KernelState, focus: u32) -> bool {
     focus_belongs_to_window(kernel, focus, kernel.active_window)
 }
+/// PostKeybdMessage explicitly addresses the active guest window. Its
+/// characters take the same queue as other posted WinCE messages.
+pub fn post_desktop_character(kernel: &mut KernelState, character: char) {
+    const WM_CHAR: u32 = 0x0102;
+    let target = input_window(kernel);
+    if target != 0 && kernel.posted_messages.len() < 16384 {
+        kernel
+            .posted_messages
+            .push_back((target, WM_CHAR, character as u32, 1));
+    }
+}
+
 fn input_window(kernel: &KernelState) -> u32 {
     let focus = active_dialog_focus(kernel).unwrap_or(kernel.controls.focus);
     // MSG.hwnd names the focused control even when its procedure is

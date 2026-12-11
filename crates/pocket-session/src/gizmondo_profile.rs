@@ -43,19 +43,22 @@ pub(crate) fn rom_data_start(game: &GameEntry, root: &Path) -> Result<Option<u32
     Ok(start)
 }
 
-pub(crate) fn configure_web_browser(state: &mut KernelState) -> Result<()> {
+const SHELL_FOLDERS: &str = r"HKLM\System\Explorer\Shell Folders";
+const PROGRAMS: &str = r"\Windows\Programs";
+
+pub(crate) fn configure_rom_settings(state: &mut KernelState) -> Result<()> {
     use pocket_core::kernel::{ce_hive, registry::RegistryValue};
-    for file in ["shdocvw.dll", "mshtml.dll", "urlmon.dll"] {
-        if state
-            .vfs
-            .resolve_mounted_file(&format!(r"\Windows\{file}"))
-            .is_none()
-        {
-            return Ok(());
-        }
-    }
-    // The optional hive supplies the browser's original COM and Internet
-    // settings. Keep the saved user's settings and leave other devices alone.
+
+    let browser_present = ["shdocvw.dll", "mshtml.dll", "urlmon.dll"]
+        .iter()
+        .all(|file| {
+            state
+                .vfs
+                .resolve_mounted_file(&format!(r"\Windows\{file}"))
+                .is_some()
+        });
+    // Apply the original shell folders and, when installed, browser settings.
+    // Saved device settings take precedence over their firmware defaults.
     let hive_path = r"\Windows\default.hv";
     if state.vfs.resolve_mounted_file(hive_path).is_some() {
         let bytes = state
@@ -65,20 +68,24 @@ pub(crate) fn configure_web_browser(state: &mut KernelState) -> Result<()> {
         let hive = ce_hive::parse(&bytes).map_err(anyhow::Error::msg)?;
         for (path, name, value) in hive.values {
             let key = path.to_ascii_lowercase();
-            if (key.starts_with(r"hkcr\")
-                || key.starts_with(r"hkcu\software\microsoft\internet explorer")
-                || key.starts_with(r"hklm\software\microsoft\internet explorer")
-                || key.starts_with(
-                    r"hkcu\software\microsoft\windows\currentversion\internet settings",
-                )
-                || key.starts_with(
-                    r"hklm\software\microsoft\windows\currentversion\internet settings",
-                ))
-                && state.registry.value(&path, &name).is_none()
-            {
+            let shell = path.eq_ignore_ascii_case(SHELL_FOLDERS);
+            let browser = browser_present
+                && (key.starts_with(r"hkcr\")
+                    || key.starts_with(r"hkcu\software\microsoft\internet explorer")
+                    || key.starts_with(r"hklm\software\microsoft\internet explorer")
+                    || key.starts_with(
+                        r"hkcu\software\microsoft\windows\currentversion\internet settings",
+                    )
+                    || key.starts_with(
+                        r"hklm\software\microsoft\windows\currentversion\internet settings",
+                    ));
+            if (shell || browser) && state.registry.value(&path, &name).is_none() {
                 state.registry.set_volatile_value(&path, &name, value);
             }
         }
+    }
+    if !browser_present {
+        return Ok(());
     }
     for (class, dll) in [
         ("{8856F961-340A-11D0-A96B-00C04FD705A2}", "shdocvw.dll"),
@@ -93,6 +100,39 @@ pub(crate) fn configure_web_browser(state: &mut KernelState) -> Result<()> {
                 .registry
                 .set_volatile_value(&path, "default", RegistryValue::Sz(dll.into()));
         }
+    }
+    Ok(())
+}
+
+/// The Gizmondo shell uses the legacy CE Programs folder.
+pub(crate) fn configure_shell_folders(state: &mut KernelState) -> Result<()> {
+    use pocket_core::kernel::registry::RegistryValue;
+
+    if let Some(RegistryValue::Sz(path)) = state.registry.value(SHELL_FOLDERS, "Programs") {
+        if !path.eq_ignore_ascii_case(PROGRAMS) && !path.is_empty() {
+            return Ok(());
+        }
+    }
+    match state.vfs.create_directory(PROGRAMS) {
+        Ok(()) => (),
+        Err(183)
+            if state
+                .vfs
+                .attributes(PROGRAMS)
+                .is_ok_and(|flags| flags & 0x10 != 0) =>
+        {
+            ()
+        }
+        Err(error) => {
+            anyhow::bail!("Cannot prepare the Gizmondo Programs folder (WinCE error {error})")
+        }
+    }
+    if state.registry.value(SHELL_FOLDERS, "Programs").is_none() {
+        state.registry.set_volatile_value(
+            SHELL_FOLDERS,
+            "Programs",
+            RegistryValue::Sz(PROGRAMS.into()),
+        );
     }
     Ok(())
 }

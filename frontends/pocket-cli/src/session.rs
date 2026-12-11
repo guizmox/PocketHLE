@@ -273,10 +273,10 @@ impl FrameHook for ProcessHook {
             self.was_foreground = foreground;
         }
         self.publish(state);
-        if let Err(error) = self
-            .shared
-            .environment
-            .drain(self.pid, &mut state.pending_input)
+        if let Err(error) =
+            self.shared
+                .environment
+                .drain(self.pid, state, &self.shared.control.foreground)
         {
             self.shared.control.fail(format!("CE input: {error:#}"));
         }
@@ -376,6 +376,13 @@ fn run_child(
         if shared.control.stop.load(Ordering::Acquire) {
             return Ok(0xc0000001);
         }
+        shared.environment.bind_keyboard(
+            table.process_id(),
+            &mut emu
+                .process_mut()
+                .context("CE child process is not loaded")?
+                .state,
+        );
         emu.start_audio();
         let result = emu.run_with_hook(&mut hook);
         emu.stop_audio();
@@ -649,6 +656,7 @@ pub(super) fn run(mut emu: Emulator, mut config: Config) -> Result<()> {
         .control
         .foreground
         .store(table.process_id(), Ordering::Release);
+    shared.environment.bind_keyboard(table.process_id(), state);
     let view = shared
         .environment
         .lease(table.process_id(), shared.control.foreground.clone());

@@ -211,9 +211,18 @@ The taskbar battery shortcut uses the native `power.cpl` when present.
 Otherwise PocketHLE supplies a Power page showing the available battery and
 external power status.
 
-When a native desktop starts a cursor utility such as eCursor, use the
-Gizmondo D-pad or the mapped arrow keys to move its pointer. PocketHLE
-uses the cursor shape and shortcut bindings provided by the utility.
+**Start → Programs** uses the Programs folder defined by the device registry.
+The original Gizmondo firmware uses `\Windows\Programs`, backed by the
+profile's `saves/windows/Programs/` directory.
+
+When a native desktop starts eCursor, use the Gizmondo D-pad or the mapped
+arrow keys to move its pointer. Press Gizmondo **Play** (guest **Enter**) for
+a left click or **Forward** (guest **Space**) for a right click. The standard
+desktop pointer capture rules also apply to clicks sent by the utility.
+
+If the desktop starts GizBoard, toggle its keyboard with **Stop + Geofence**
+(guest **Ctrl + F4**). Keep the app you want to type in focused. Use the
+D-pad to select a character and **Play** to enter it.
 
 ### Storage and adding data
 
