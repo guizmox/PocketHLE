@@ -17,6 +17,3 @@ serde.workspace = true
 serde_bytes.workspace = true
 pocket-snapshot = { path = "../pocket-snapshot" }
 sha2 = "0.11"
-
-[dev-dependencies]
-bincode = "1.3"

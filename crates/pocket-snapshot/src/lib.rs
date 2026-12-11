@@ -1,20 +1,97 @@
 //! Shared bounded serialization/compression for native and managed checkpoints.
 //! The owner defines section IDs and versions; no backend resources live here.
 pub mod fields;
-use bincode::Options;
+use bincode::{config::legacy, de::DecoderImpl, enc::write::Writer, error::EncodeError, Decode};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 pub const PAYLOAD_LIMIT: u64 = 512 * 1024 * 1024;
 pub const IO_BUFFER_SIZE: usize = 64 * 1024;
-pub fn codec() -> impl Options {
-    bincode::DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_limit(PAYLOAD_LIMIT)
+
+pub fn value_len(value: &impl serde::Serialize) -> io::Result<u64> {
+    struct Count(u64);
+    impl Writer for &mut Count {
+        fn write(&mut self, bytes: &[u8]) -> Result<(), EncodeError> {
+            self.0 = self
+                .0
+                .checked_add(bytes.len() as u64)
+                .filter(|&size| size <= PAYLOAD_LIMIT)
+                .ok_or(EncodeError::Other("snapshot exceeds size limit"))?;
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    bincode::serde::encode_into_writer(value, &mut count, legacy()).map_err(io::Error::other)?;
+    Ok(count.0)
 }
+
 /// Stream bounded metadata without constructing a temporary document or archive.
 pub fn write_value(output: impl Write, value: &impl serde::Serialize) -> io::Result<()> {
-    codec()
-        .serialize_into(output, value)
-        .map_err(io::Error::other)
+    write_value_sized(output, value, value_len(value)?)
+}
+
+pub fn write_value_sized(
+    output: impl Write,
+    value: &impl serde::Serialize,
+    expected: u64,
+) -> io::Result<()> {
+    if expected > PAYLOAD_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "snapshot exceeds size limit",
+        ));
+    }
+    let mut bounded = LimitedWriter {
+        output,
+        remaining: expected,
+    };
+    bincode::serde::encode_into_std_write(value, &mut bounded, legacy())
+        .map_err(io::Error::other)?;
+    if bounded.remaining != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "snapshot value length mismatch",
+        ));
+    }
+    Ok(())
+}
+
+struct LimitedWriter<W> {
+    output: W,
+    remaining: u64,
+}
+
+impl<W: Write> Write for LimitedWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() as u64 > self.remaining {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "snapshot value exceeds declared length",
+            ));
+        }
+        let n = self.output.write(bytes)?;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.output.flush()
+    }
+}
+
+pub fn read_value<T: serde::de::DeserializeOwned>(input: impl Read, limit: u64) -> io::Result<T> {
+    if limit > PAYLOAD_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "snapshot exceeds size limit",
+        ));
+    }
+    let mut decoder = DecoderImpl::new(
+        bincode::IoReader::new(input.take(limit)),
+        legacy().with_limit::<{ PAYLOAD_LIMIT as usize }>(),
+        (),
+    )
+    .with_runtime_limit(limit as usize);
+    let bincode::serde::Compat(value) = Decode::decode(&mut decoder).map_err(io::Error::other)?;
+    Ok(value)
 }
 pub fn write_stream<W: Write>(
     mut output: W,
@@ -128,15 +205,9 @@ pub fn write_document(
     value: &impl serde::Serialize,
 ) -> io::Result<()> {
     write_stream(output, magic, |out| {
-        let size = codec().serialized_size(value).map_err(io::Error::other)?;
-        if size > PAYLOAD_LIMIT {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "snapshot exceeds size limit",
-            ));
-        }
+        let size = value_len(value)?;
         out.write_all(&size.to_le_bytes())?;
-        codec().serialize_into(out, value).map_err(io::Error::other)
+        write_value_sized(out, value, size)
     })
 }
 pub fn read_document<T: serde::de::DeserializeOwned>(
@@ -154,10 +225,7 @@ pub fn read_document<T: serde::de::DeserializeOwned>(
             ));
         }
         let mut bounded = input.take(size);
-        let value = codec()
-            .with_limit(size)
-            .deserialize_from(&mut bounded)
-            .map_err(io::Error::other)?;
+        let value = read_value(&mut bounded, size)?;
         if bounded.limit() != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -188,10 +256,33 @@ mod tests {
             name: "CE".into(),
             delta: Some(-2),
         };
-        assert_eq!(codec().deserialize::<State>(legacy).unwrap(), expected);
+        assert_eq!(
+            read_value::<State>(legacy.as_slice(), legacy.len() as u64).unwrap(),
+            expected
+        );
         let mut written = Vec::new();
         write_value(&mut written, &expected).unwrap();
         assert_eq!(written, legacy);
+    }
+
+    #[test]
+    fn declared_record_budget_rejects_strings_before_reading_their_payload() {
+        struct LengthOnly(std::io::Cursor<[u8; 8]>);
+        impl Read for LengthOnly {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                assert_eq!(buf.len(), 8, "payload exceeded the runtime decoder budget");
+                self.0.read(buf)
+            }
+        }
+        let length = LengthOnly(std::io::Cursor::new(1_048_576_u64.to_le_bytes()));
+        assert!(read_value::<String>(length, 24).is_err());
+    }
+
+    #[test]
+    fn missing_sequence_items_cannot_decode_as_a_shorter_sequence() {
+        let mut bytes = 4_u64.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&5_u16.to_le_bytes());
+        assert!(read_value::<Vec<u16>>(bytes.as_slice(), bytes.len() as u64).is_err());
     }
 
     #[test]

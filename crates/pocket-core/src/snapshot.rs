@@ -1,10 +1,9 @@
 //! Experimental persistent checkpoint of an ARM WinCE execution session.
 
 use super::*;
-use bincode::Options;
 use pocket_cpu::unicorn::{ArmExecutionSnapshot, UnicornCpu};
 use pocket_kernel::{guest_clock::GuestClockSnapshot, KernelSnapshot, ResumePoint};
-use pocket_snapshot::{codec, PAYLOAD_LIMIT};
+use pocket_snapshot::PAYLOAD_LIMIT;
 use pocket_winceapi::gles::EglSessionSnapshot;
 use serde::Serialize;
 use std::io::{Read, Write};
@@ -347,9 +346,7 @@ fn write_section(
     id: u16,
     value: &impl Serialize,
 ) -> std::io::Result<()> {
-    let len = codec()
-        .serialized_size(value)
-        .map_err(std::io::Error::other)?;
+    let len = pocket_snapshot::value_len(value)?;
     consume_budget(remaining, len)?;
     output.write_all(&id.to_le_bytes())?;
     let version = if id == EGL_FIXED {
@@ -367,19 +364,14 @@ fn write_section(
     };
     output.write_all(&version.to_le_bytes())?;
     output.write_all(&len.to_le_bytes())?;
-    codec()
-        .with_no_limit()
-        .serialize_into(output, value)
-        .map_err(std::io::Error::other)
+    pocket_snapshot::write_value_sized(output, value, len)
 }
 
 fn read_section<T: serde::de::DeserializeOwned>(
     section: &mut std::io::Take<impl Read>,
 ) -> std::io::Result<T> {
-    codec()
-        .with_limit(section.limit())
-        .deserialize_from(section)
-        .map_err(std::io::Error::other)
+    let limit = section.limit();
+    pocket_snapshot::read_value(section, limit)
 }
 
 impl Emulator {

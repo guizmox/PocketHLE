@@ -9,5 +9,5 @@ description = "Bounded checkpoint serialization and compression shared by native
 
 [dependencies]
 serde.workspace = true
-bincode = "1.3"
+bincode = { package = "grovedb-bincode", path = "../../vendor/grovedb-bincode", default-features = false, features = ["std", "serde"] }
 flate2.workspace = true

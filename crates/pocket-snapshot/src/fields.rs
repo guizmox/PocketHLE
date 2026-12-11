@@ -1,6 +1,5 @@
 //! Streaming, independently versioned state records. IDs are permanent schema keys.
-use crate::{codec, PAYLOAD_LIMIT};
-use bincode::Options;
+use crate::PAYLOAD_LIMIT;
 use serde::{de::DeserializeOwned, Serialize};
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
@@ -20,7 +19,7 @@ pub fn field<T: Serialize>(id: u16, version: u16, value: &T) -> io::Result<Heade
     Ok(Header {
         id,
         version,
-        len: codec().serialized_size(value).map_err(io::Error::other)?,
+        len: crate::value_len(value)?,
     })
 }
 /// Owners define their schema; the codec never invents missing guest resources.
@@ -62,45 +61,14 @@ impl<'a, T: FieldSet> Plan<'a, T> {
         self.value.write_values(output, &self.layout)
     }
 }
-struct LimitedWriter<'a> {
-    output: &'a mut dyn Write,
-    remaining: u64,
-}
-impl Write for LimitedWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() as u64 > self.remaining {
-            return Err(invalid("state record write exceeds declared length"));
-        }
-        let n = self.output.write(bytes)?;
-        self.remaining -= n as u64;
-        Ok(n)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.output.flush()
-    }
-}
 pub fn write_value<T: Serialize>(output: &mut dyn Write, h: Header, value: &T) -> io::Result<()> {
     output.write_all(&h.id.to_le_bytes())?;
     output.write_all(&h.version.to_le_bytes())?;
     output.write_all(&h.len.to_le_bytes())?;
-    let mut bounded = LimitedWriter {
-        output,
-        remaining: h.len,
-    };
-    codec()
-        .with_no_limit()
-        .serialize_into(&mut bounded, value)
-        .map_err(io::Error::other)?;
-    if bounded.remaining != 0 {
-        return Err(invalid("state record write length mismatch"));
-    }
-    Ok(())
+    crate::write_value_sized(output, value, h.len)
 }
 pub fn read_value<T: DeserializeOwned>(h: Header, input: &mut dyn Read) -> io::Result<T> {
-    codec()
-        .with_limit(h.len)
-        .deserialize_from(input)
-        .map_err(io::Error::other)
+    crate::read_value(input, h.len)
 }
 pub fn visit(
     input: &mut dyn Read,

@@ -1,0 +1,82 @@
+# Based on the crates.io grovedb-bincode 2.1.0 manifest.
+# Upstream test and benchmark targets and development dependencies are omitted.
+
+[package]
+edition = "2021"
+rust-version = "1.85.0"
+name = "grovedb-bincode"
+version = "2.1.0"
+authors = [
+    "Ty Overby <ty@pre-alpha.com>",
+    "Zoey Riordan <zoey@dos.cafe>",
+    "Victor Koenders <bincode@trangar.com>",
+]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "GroveDB's maintained fork of bincode binary serialization"
+documentation = "https://docs.rs/grovedb-bincode"
+readme = "GROVEDB.md"
+keywords = [
+    "binary",
+    "encode",
+    "decode",
+    "serialize",
+    "deserialize",
+]
+categories = [
+    "encoding",
+    "network-programming",
+]
+license = "MIT"
+repository = "https://github.com/dashpay/grovedb"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = [
+    "--cfg",
+    "docsrs",
+]
+
+[package.metadata.upstream]
+package = "bincode"
+version = "2.0.1"
+archive-sha256 = "36eaf5d7b090263e8150820482d5d93cd964a81e4019913c972f4edcc6edb740"
+git-revision = "4673360aa638b2b907dff24538de54f258d157da"
+
+[features]
+alloc = ["serde?/alloc"]
+default = [
+    "std",
+    "derive",
+]
+derive = ["bincode_derive"]
+std = [
+    "alloc",
+    "serde?/std",
+]
+
+[lib]
+name = "bincode"
+path = "src/lib.rs"
+
+[dependencies.bincode_derive]
+version = "=2.1.0"
+optional = true
+package = "grovedb-bincode-derive"
+
+[dependencies.serde]
+version = "1.0"
+optional = true
+default-features = false
+
+[dependencies.unty]
+version = "0.0.4"
+
+[lints.rust]
+dead_code = "allow"
+deprecated = "allow"
+mismatched_lifetime_syntaxes = "allow"

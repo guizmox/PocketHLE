@@ -418,7 +418,9 @@ mod legacy {
                     .unwrap();
                 let mut kernel_bytes = Vec::new();
                 Plan::new(&state).unwrap().write(&mut kernel_bytes).unwrap();
-                self.snapshot = Some((kernel_bytes, bincode::serialize(&arm).unwrap(), point));
+                let mut arm_bytes = Vec::new();
+                pocket_snapshot::write_value(&mut arm_bytes, &arm).unwrap();
+                self.snapshot = Some((kernel_bytes, arm_bytes, point));
             }
         }
 
@@ -457,7 +459,7 @@ mod legacy {
         let kernel = KernelSnapshot::read_archive(&mut kernel_bytes.as_slice()).unwrap();
         assert!(kernel.restore(&mut process.state).unwrap().is_none());
         let arm: pocket_core::cpu::unicorn::ArmExecutionSnapshot =
-            bincode::deserialize(&arm_bytes).unwrap();
+            pocket_snapshot::read_value(arm_bytes.as_slice(), arm_bytes.len() as u64).unwrap();
         let (mut cpu, pc) = arm.restore(process.state.heap.image_page_budget()).unwrap();
         assert_eq!(pc, point.pc);
         assert!(process

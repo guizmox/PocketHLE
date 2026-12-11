@@ -1,0 +1,10 @@
+[package]
+name = "paste"
+version = "1.0.15"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+description = "Compatibility exports for the maintained pastey macros."
+publish = false
+
+[dependencies]
+pastey = "=0.2.3"

@@ -1,5 +1,5 @@
 [workspace]
-exclude = ["vendor/eframe", "vendor/egui"]
+exclude = ["vendor/eframe", "vendor/egui", "vendor/grovedb-bincode"]
 resolver = "2"
 members = [
     "crates/pocket-cab",
@@ -63,6 +63,8 @@ opt-level = 1
 unicorn-engine-sys = { path = "vendor/unicorn-engine-sys" }
 newtua-nsis = { path = "vendor/newtua-nsis" }
 rmp3 = { path = "vendor/rmp3" }
+# Keep existing macro imports in the PVRTC and Metal dependencies.
+paste = { path = "vendor/paste-compat" }
 
 # Native image-driven desktop presentation.
 eframe = { path = "vendor/eframe" }

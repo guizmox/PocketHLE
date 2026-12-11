@@ -279,7 +279,55 @@ impl Session<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bincode::Options;
+    fn encoded_value(value: &impl serde::Serialize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        pocket_snapshot::write_value(&mut bytes, value).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn managed_checkpoint_envelope_preserves_guest_metadata_and_services() {
+        let size = (16, 12);
+        let mut forms = forms::Forms::default();
+        forms.set_display_size(size);
+        let saved = ManagedSnapshot {
+            version: 1,
+            executable: identity(b"synthetic managed assembly"),
+            environment: BTreeMap::from([("Device".into(), "Pocket PC".into())]),
+            program_path: "\\Program Files\\Fixture.exe".into(),
+            elapsed_ms: 257,
+            machine: vm::Machine::new(100).checkpoint().unwrap(),
+            forms,
+            graphics: graphics::Graphics::new(size, (false, 1))
+                .checkpoint()
+                .unwrap(),
+            system: Default::default(),
+            sensors: Default::default(),
+            strings: vec!["État".into()],
+            streams: vec![None],
+            storage: storage::Storage::default().checkpoint().unwrap(),
+            tables: BTreeMap::new(),
+            resource_types: BTreeMap::new(),
+            pen_widths: BTreeMap::new(),
+            drawing_colors: BTreeMap::new(),
+            fmod: Default::default(),
+            audio: pocket_kernel::audio::AudioEngine::new()
+                .capture_snapshot()
+                .unwrap(),
+            data_slots: vec![("score".into(), vm::Value::Int(-7))],
+            forms_frame: None,
+            forms_canvas: None,
+            next_collection: 3,
+            uptime: Duration::from_millis(250),
+        };
+        let mut archive = Vec::new();
+        saved.write(&mut archive).unwrap();
+        assert_eq!(&archive[..8], MAGIC);
+        let reopened = ManagedSnapshot::read(archive.as_slice()).unwrap();
+        assert_eq!(encoded_value(&saved), encoded_value(&reopened));
+        assert!(ManagedSnapshot::read(&archive[..archive.len() - 3]).is_err());
+    }
+
     #[test]
     #[ignore = "requires supplied POCKETHLE_DIAMOND_BEER_EXE and a native GL driver"]
     fn diamond_beer_cold_checkpoint_continues_without_replaying_main() {
@@ -322,12 +370,8 @@ mod tests {
         let environment = BTreeMap::from([("Device".into(), "Pocket PC".into())]);
         let mut before = session.frame().expect("live game frame").2.to_vec();
         assert!(before.chunks_exact(2).any(|p| p != [0, 0]));
-        let mut vm = pocket_snapshot::codec()
-            .serialize(&session.machine.checkpoint().unwrap())
-            .unwrap();
-        let mut services = pocket_snapshot::codec()
-            .serialize(&session.startup.system)
-            .unwrap();
+        let mut vm = encoded_value(&session.machine.checkpoint().unwrap());
+        let mut services = encoded_value(&session.startup.system);
         let mut encoded = Vec::new();
         session
             .checkpoint(2500, environment.clone())
@@ -354,18 +398,11 @@ mod tests {
                 "frame after cold restore {cycle}"
             );
             assert_eq!(
-                pocket_snapshot::codec()
-                    .serialize(&resumed.machine.checkpoint().unwrap())
-                    .unwrap(),
+                encoded_value(&resumed.machine.checkpoint().unwrap()),
                 vm,
                 "VM after cold restore {cycle}"
             );
-            assert_eq!(
-                pocket_snapshot::codec()
-                    .serialize(&resumed.startup.system)
-                    .unwrap(),
-                services
-            );
+            assert_eq!(encoded_value(&resumed.startup.system), services);
             resumed.set_acceleration([-3.0, 7.5, 1.0]);
             for t in (2500 + cycle * 500..3000 + cycle * 500).step_by(25) {
                 resumed.tick(t, 500_000).unwrap();
@@ -382,12 +419,8 @@ mod tests {
             let recaptured = ManagedSnapshot::read(again.as_slice()).unwrap();
             assert_eq!(recaptured.executable(), identity(&bytes));
             before = resumed.frame().unwrap().2.to_vec();
-            vm = pocket_snapshot::codec()
-                .serialize(&resumed.machine.checkpoint().unwrap())
-                .unwrap();
-            services = pocket_snapshot::codec()
-                .serialize(&resumed.startup.system)
-                .unwrap();
+            vm = encoded_value(&resumed.machine.checkpoint().unwrap());
+            services = encoded_value(&resumed.startup.system);
             encoded = again;
         }
     }

@@ -1,7 +1,7 @@
 # Vendored Rust crates
 
-The workspace [Cargo manifest](../Cargo.toml) selects these five local copies
-through `[patch.crates-io]`. The release links and SHA-256 values below identify
+The workspace [Cargo manifest](../Cargo.toml) selects local patches and
+`pocket-snapshot` depends directly on the vendored codec. The release links and SHA-256 values below identify
 the original crates.io archives. The revisions come from each archive's
 `.cargo_vcs_info.json`. Use the packaged sources as the comparison baseline
 because Cargo packages may differ from their source checkouts.
@@ -13,6 +13,7 @@ because Cargo packages may differ from their source checkouts.
 | [rmp3 0.3.1][rmp3] | [`e47c3ee1c060c2c8b2e2f4ddcb7e6c79be75fb49`][rmp3-rev] | `d3d9fb2c89a819645c57007782fd4db5bfa1abe290e1df5f530a441dc21ab1ad` |
 | [eframe 0.27.2][eframe] | [`014327e36535deeca0839b6aca2646191f2bd2fb`][egui-rev] | `020e2ccef6bbcec71dbc542f7eed64a5846fc3076727f5746da8fd307c91bab2` |
 | [egui 0.27.2][egui] | [`014327e36535deeca0839b6aca2646191f2bd2fb`][egui-rev] | `584c5d1bf9a67b25778a3323af222dbe1a1feb532190e103901187f92c7fe29a` |
+| [grovedb-bincode 2.1.0][grovedb-bincode] | [`52ae761f86c7c26215755f282dc52b19cc20e30c`][grovedb-bincode-rev] | `ce912028682ecc5870a5ad609ea456b76b0bf4ec1ba1eb649400b64ff73a7782` |
 
 ## Unicorn CPU backend
 
@@ -27,9 +28,10 @@ feature selection when updating the backend.
 The manifest declares GPL-2.0. Bundled notices include
 [COPYING](unicorn-engine-sys/COPYING), [COPYING.LGPL2](unicorn-engine-sys/COPYING.LGPL2),
 [COPYING_GLIB](unicorn-engine-sys/COPYING_GLIB), [QEMU COPYING](unicorn-engine-sys/qemu/COPYING)
-[QEMU LICENSE](unicorn-engine-sys/qemu/LICENSE), and
-[QEMU COPYING.LIB](unicorn-engine-sys/qemu/COPYING.LIB) (LGPL 2.1), copied from
-the published 2.1.5 archive.
+and [QEMU LICENSE](unicorn-engine-sys/qemu/LICENSE). The published 2.1.5 archive
+also contains `qemu/COPYING.LIB` (LGPL 2.1). That path is absent from the local
+tree and its contents differ from the bundled `COPYING*` files. Track restoration
+of the upstream file as a separate packaging change.
 
 ## Legacy NSIS installers
 
@@ -67,6 +69,25 @@ Both manifests declare MIT OR Apache-2.0. See the eframe
 [MIT](eframe/LICENSE-MIT) and [Apache-2.0](eframe/LICENSE-APACHE) texts and the
 egui [MIT](egui/LICENSE-MIT) and [Apache-2.0](egui/LICENSE-APACHE) texts.
 
+## Checkpoint codec
+
+[GroveDB's bincode fork](grovedb-bincode/GROVEDB.md) supplies the maintained
+Serde implementation. PocketHLE uses its fixed-width little-endian configuration.
+The [local decoder change](grovedb-bincode/src/de/decoder.rs) adds a budget
+derived from the length of the current archive record. Keep the byte claim
+before allocating heap-backed strings and byte buffers. The local manifest
+omits upstream development dependencies and test and benchmark targets. See the
+[MIT license](grovedb-bincode/LICENSE.md).
+
+## Token-pasting compatibility
+
+The [local `paste` package](paste-compat/src/lib.rs) re-exports the three macros
+from [pastey 0.2.3][pastey]. It preserves the dependency interface used by
+`texture2ddecoder` and `metal` without carrying the archived macro code.
+Check the decoder on Linux and the Metal branch on an Apple host before
+upgrading the macro implementation. Remove the adapter when neither consumer
+imports the legacy package.
+
 ## Updating a fork
 
 1. Download the old and candidate `.crate` archives from crates.io. Verify
@@ -89,6 +110,7 @@ egui [MIT](egui/LICENSE-MIT) and [Apache-2.0](egui/LICENSE-APACHE) texts.
 | newtua-nsis | `cargo test --locked -p pocket-library --lib installer`. | Import a known legacy NSIS installer and compare the extracted CAB and installed paths with the previous build. |
 | rmp3 | `cargo test --locked -p pocket-kernel --lib mas_` and `cargo test --locked -p pocket-kernel --lib snapshot_preserves_mas_alias_and_partial_frame`. | Play MP3 audio through the emulated MAS device and resume a snapshot captured during playback. Compare the decoded audio before and after the update. |
 | eframe and egui | `cargo check --locked -p pocket-desktop --all-targets`. Run `cargo test --manifest-path vendor/egui/Cargo.toml --lib tooltip_repaint_tests` in a scratch checkout so the standalone manifest can generate its own lockfile. | Test native desktop presentation on Linux and Windows. Check menu tooltips, image-driven Run updates, input during a static guest image and fullscreen transitions. |
+| grovedb-bincode | `cargo test --locked -p pocket-snapshot --lib` and `cargo test --locked -p pocket-core --features unicorn --lib snapshot`. | Read frozen native and managed checkpoints, verify the wire format against the previous writer, and check runtime decode bounds. |
 
 [unicorn]: https://crates.io/crates/unicorn-engine-sys/2.1.5
 [unicorn-rev]: https://github.com/unicorn-engine/unicorn/tree/9efb73db65a789def3a0c2a5e3c6825660cc92b1
@@ -99,3 +121,6 @@ egui [MIT](egui/LICENSE-MIT) and [Apache-2.0](egui/LICENSE-APACHE) texts.
 [eframe]: https://crates.io/crates/eframe/0.27.2
 [egui]: https://crates.io/crates/egui/0.27.2
 [egui-rev]: https://github.com/emilk/egui/tree/014327e36535deeca0839b6aca2646191f2bd2fb
+[grovedb-bincode]: https://crates.io/crates/grovedb-bincode/2.1.0
+[grovedb-bincode-rev]: https://github.com/dashpay/grovedb/tree/52ae761f86c7c26215755f282dc52b19cc20e30c/grovedb-bincode
+[pastey]: https://crates.io/crates/pastey/0.2.3
