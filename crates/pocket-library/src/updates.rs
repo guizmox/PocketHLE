@@ -93,15 +93,20 @@ pub fn from_json(json: &str, installed: &str, platform: Platform) -> Option<Upda
 }
 
 #[cfg(feature = "release-updates")]
-pub fn check(installed: &str, platform: Platform) -> Option<Update> {
-    use std::{io::Read, time::Duration};
+fn release_roots(native: rustls_native_certs::CertificateResult) -> rustls::RootCertStore {
     // Keep public roots on Proton even if its Windows certificate store is
     // empty, and also honor system trust/proxies on managed PCs.
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Ok(certificates) = rustls_native_certs::load_native_certs() {
-        roots.add_parsable_certificates(certificates);
-    }
+    // Keep roots found in readable stores even if another source failed.
+    roots.add_parsable_certificates(native.certs);
+    roots
+}
+
+#[cfg(feature = "release-updates")]
+pub fn check(installed: &str, platform: Platform) -> Option<Update> {
+    use std::{io::Read, time::Duration};
+    let roots = release_roots(rustls_native_certs::load_native_certs());
     let tls = rustls::ClientConfig::builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
@@ -141,6 +146,24 @@ pub fn check(installed: &str, platform: Platform) -> Option<Update> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "release-updates")]
+    #[test]
+    fn release_roots_keep_public_and_readable_native_certificates() {
+        let directory = tempfile::tempdir().unwrap();
+        let pem = directory.path().join("root.pem");
+        std::fs::write(&pem, include_bytes!("../tests/data/update-test-root.pem")).unwrap();
+        let missing = directory.path().join("missing");
+
+        let public_count = webpki_roots::TLS_SERVER_ROOTS.len();
+        let missing_only = rustls_native_certs::load_certs_from_paths(Some(&missing), None);
+        assert!(!missing_only.errors.is_empty());
+        assert_eq!(release_roots(missing_only).len(), public_count);
+
+        let partial = rustls_native_certs::load_certs_from_paths(Some(&pem), Some(&missing));
+        assert!(!partial.errors.is_empty());
+        assert_eq!(release_roots(partial).len(), public_count + 1);
+    }
+
     #[test]
     fn shared_android_release_cases() {
         let cases: serde_json::Value =

@@ -21,7 +21,7 @@ serde_json.workspace = true
 semver = "1"
 ureq = { version = "2.12", optional = true, default-features = false, features = ["tls"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "ring", "tls12"] }
-rustls-native-certs = { version = "0.7", optional = true }
+rustls-native-certs = { version = "0.8.5", optional = true }
 webpki-roots = { version = "0.26", optional = true }
 thiserror.workspace = true
 directories = "5"

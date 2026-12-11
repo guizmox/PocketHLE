@@ -172,6 +172,28 @@ pub fn read_document<T: serde::de::DeserializeOwned>(
 mod tests {
     use super::*;
     const MAGIC: &[u8; 8] = b"PHTEST01";
+
+    #[test]
+    fn legacy_checkpoint_values_keep_their_encoded_layout() {
+        #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        enum State {
+            Ready,
+            Paused { name: String, delta: Option<i32> },
+        }
+
+        // bincode 1.3.3, fixed-width little-endian. The variant tag is a u32,
+        // the string length a u64 and the Option discriminant a single byte.
+        let legacy = b"\x01\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00CE\x01\xfe\xff\xff\xff";
+        let expected = State::Paused {
+            name: "CE".into(),
+            delta: Some(-2),
+        };
+        assert_eq!(codec().deserialize::<State>(legacy).unwrap(), expected);
+        let mut written = Vec::new();
+        write_value(&mut written, &expected).unwrap();
+        assert_eq!(written, legacy);
+    }
+
     #[test]
     fn document_requires_complete_payload_and_valid_checksum() {
         let value = vec![7u8; 4096];

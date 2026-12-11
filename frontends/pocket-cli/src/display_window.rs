@@ -107,6 +107,8 @@ impl DisplayHook {
                 resize: true,
                 scale: minifb::Scale::X2,
                 scale_mode: minifb::ScaleMode::AspectRatioStretch,
+                // Preserve the software presentation path on Wayland.
+                use_gpu: minifb::UseGPU::Disabled,
                 ..WindowOptions::default()
             },
         )
