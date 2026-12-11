@@ -7727,7 +7727,6 @@ fn wcsrchr(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 
 fn wtol(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    // Mini-Dogfight stores fullscreen sprite sizes as `100%`; strict whole-string parsing made both dimensions zero.
     let ptr = ctx.arg_u32(0)?;
     let s = read_wstr(ctx, ptr, 0x1000)?;
     let text = String::from_utf16_lossy(&s);
@@ -7737,19 +7736,29 @@ fn wtol(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 fn parse_wtol_prefix(text: &str) -> i32 {
     let text = text.trim_start();
-    let bytes = text.as_bytes();
-    let mut end = usize::from(matches!(bytes.first(), Some(b'+') | Some(b'-')));
-    let digits_start = end;
-    while bytes.get(end).is_some_and(|byte| byte.is_ascii_digit()) {
-        end += 1;
+    // CE's _wtol skips an initial zero before checking for x/X. Both
+    // branches accumulate in a 32-bit register and stop at the first
+    // invalid digit. This preserves high bits in hexadecimal DWORDs.
+    let text = text.strip_prefix('0').unwrap_or(text);
+    if let Some(hex) = text.strip_prefix(['x', 'X']) {
+        return hex
+            .chars()
+            .map_while(|digit| digit.to_digit(16))
+            .fold(0u32, |value, digit| (value << 4) | digit) as i32;
     }
-    if end == digits_start {
-        return 0;
+
+    let decimal = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let value = decimal
+        .chars()
+        .map_while(|digit| digit.to_digit(10))
+        .fold(0i32, |value, digit| {
+            value.wrapping_mul(10).wrapping_add(digit as i32)
+        });
+    if text.starts_with('-') {
+        value.wrapping_neg()
+    } else {
+        value
     }
-    text[..end]
-        .parse::<i64>()
-        .unwrap_or(0)
-        .clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 
 /// Parse the numeric prefix used by Pocket PC resource-property values.
@@ -28848,6 +28857,42 @@ mod pointer_capture_tests {
         );
         assert_pcm(3);
     }
+    #[test]
+    fn wtol_reads_windows_ce_hex_dwords_and_decimal_prefixes() {
+        use crate::bluetooth::tests::{call, setup};
+        use pocket_cpu::Cpu;
+
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        for (text, value) in [
+            ("0xFFFDFFFD", 0xFFFD_FFFD),
+            ("  0X13B113B1;", 0x13B1_13B1),
+            ("0x3", 3),
+            ("Xf", 15),
+            ("100%", 100),
+            ("  -75%", (-75i32) as u32),
+            ("4294967296", 0),
+        ] {
+            let input: Vec<_> = text
+                .encode_utf16()
+                .chain(Some(0))
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            cpu.write_mem(0x1000, &input).unwrap();
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    "_wtol",
+                    &[0x1000],
+                ),
+                DispatchOutcome::ReturnedR0(value),
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn wide_long_obeys_bases_limits_and_exact_end_pointer() {
         for (text, base, value, end) in [
