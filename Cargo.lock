@@ -3162,6 +3162,7 @@ dependencies = [
  "flate2",
  "getrandom 0.3.4",
  "image 0.25.10",
+ "libc",
  "log",
  "md5",
  "newtua-nsis",
