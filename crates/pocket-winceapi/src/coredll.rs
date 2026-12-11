@@ -23027,7 +23027,8 @@ pub(crate) fn read_guest_wstr_lossy(
 
 use pocket_kernel::audio::decode_pcm_wave;
 
-const OSVERSIONINFOW_BYTES: u32 = 4 + 4 * 4 + 128 * 2;
+const OSVERSIONINFO_HEADER_BYTES: u32 = 5 * 4;
+const OSVERSIONINFOW_BYTES: u32 = OSVERSIONINFO_HEADER_BYTES + 128 * 2;
 
 /// `BOOL GetVersionExW(LPOSVERSIONINFOW lpVersionInformation)`.
 /// Reports Windows CE 5.2 / Windows Mobile 6.1, the platform family
@@ -23037,27 +23038,37 @@ fn get_version_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
     if p == 0 {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let header = ctx.cpu.read_mem(p, 4)?;
-    let cb = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
-    // We accept any reasonable `cb` — Pocket PC games sometimes set
-    // it to `sizeof(OSVERSIONINFOW)` (276), sometimes to the smaller
-    // `OSVERSIONINFOEXW` ANSI shape, and sometimes to 0 (lazy init).
-    // Real Windows would reject `cb == 0`, but here we'd rather fill
-    // what we can and return success so the guest doesn't take a
-    // failure-only code path.
-    let want = if cb >= OSVERSIONINFOW_BYTES {
-        OSVERSIONINFOW_BYTES
-    } else {
-        cb.max(20)
+    let mut header = [0; 4];
+    if !crate::guest_memory::access(ctx, p, header.len() as u32, Prot::READ)? {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    ctx.cpu.read_mem_into(p, &mut header)?;
+    let cb = u32::from_le_bytes(header);
+    let want = match cb {
+        // Legacy Pocket PC callers sometimes leave the size uninitialized.
+        // Keep their fixed-header response, but validate the entire write below.
+        0 => OSVERSIONINFO_HEADER_BYTES,
+        1..OSVERSIONINFO_HEADER_BYTES => {
+            set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        // Retain the shared ANSI and wide compatibility behavior. The CSD
+        // string is empty in either encoding, and no extension fields are used.
+        _ => cb.min(OSVERSIONINFOW_BYTES),
     };
-    let mut buf = vec![0u8; want as usize];
+    if !crate::guest_memory::access(ctx, p, want, Prot::WRITE)? {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let mut buf = [0u8; OSVERSIONINFOW_BYTES as usize];
     buf[0..4].copy_from_slice(&want.to_le_bytes());
     let (major, minor, build) = ctx.kernel.ce_version.unwrap_or((5, 2, 19208));
     buf[4..8].copy_from_slice(&major.to_le_bytes());
     buf[8..12].copy_from_slice(&minor.to_le_bytes());
     buf[12..16].copy_from_slice(&build.to_le_bytes());
     buf[16..20].copy_from_slice(&3u32.to_le_bytes());
-    ctx.cpu.write_mem(p, &buf)?;
+    ctx.cpu.write_mem(p, &buf[..want as usize])?;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -32539,6 +32550,111 @@ mod tests {
         Heap, KernelState, Thunk,
     };
     use pocket_pe::ImportBinding;
+
+    #[test]
+    fn get_version_ex_exports_keep_legacy_sizes_and_reject_short_headers() {
+        use pocket_kernel::Dispatcher;
+
+        let address = 0x2100;
+        let mut cpu = StubCpu::new();
+        cpu.map_region(0x2000, 4096, Prot::READ | Prot::WRITE)
+            .unwrap();
+        let mut kernel = fresh_kernel();
+        let mut dispatcher = WinCeDispatcher::new();
+        let exports = [
+            ("GetVersionExW", None, [5, 2, 19208]),
+            ("GetVersionExA", Some((4, 2, 1081)), [4, 2, 1081]),
+            ("GetVersionEx", None, [5, 2, 19208]),
+        ];
+        for (index, (name, profile, [major, minor, build])) in exports.into_iter().enumerate() {
+            kernel.ce_version = profile;
+            let thunk = Thunk {
+                thunk_va: 0x7000_0000 + index as u32 * 4,
+                binding: ImportBinding::Name(name.into()),
+                ..dummy_thunk()
+            };
+            for (size, written) in [
+                (0u32, 20u32),
+                (1, 0),
+                (4, 0),
+                (16, 0),
+                (19, 0),
+                (20, 20),
+                (148, 148),
+                (156, 156),
+                (276, 276),
+                (284, 276),
+            ] {
+                let mut before = [0xa5; 288];
+                before[..4].copy_from_slice(&size.to_le_bytes());
+                cpu.write_mem(address, &before).unwrap();
+                cpu.write_reg(ArmReg::R0, address).unwrap();
+                kernel.thread_last_errors.insert(kernel.current_thread, 123);
+                let outcome = dispatcher.dispatch(&mut cpu, &thunk, &mut kernel).unwrap();
+                let last_error = kernel.thread_last_errors[&kernel.current_thread];
+                let actual = cpu.read_mem(address, before.len() as u32).unwrap();
+                if written == 0 {
+                    assert_eq!(
+                        outcome,
+                        DispatchOutcome::ReturnedR0(0),
+                        "{name}, size {size}"
+                    );
+                    assert_eq!(last_error, ERROR_INVALID_PARAMETER);
+                    assert_eq!(actual, before);
+                } else {
+                    assert_eq!(
+                        outcome,
+                        DispatchOutcome::ReturnedR0(1),
+                        "{name}, size {size}"
+                    );
+                    assert_eq!(last_error, 123);
+                    let header: Vec<u8> = [written, major, minor, build, 3]
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes)
+                        .collect();
+                    assert_eq!(&actual[..20], header);
+                    assert!(actual[20..written as usize].iter().all(|&byte| byte == 0));
+                    assert_eq!(&actual[written as usize..], &before[written as usize..]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn get_version_ex_checks_the_entire_output_before_writing() {
+        let exercise = |cpu: &mut dyn Cpu| {
+            let address = 0x2ff0;
+            cpu.map_region(0x2000, 8192, Prot::READ | Prot::WRITE)
+                .unwrap();
+            cpu.protect_region(0x3000, 4096, Prot::READ).unwrap();
+            let mut kernel = fresh_kernel();
+            let thunk = dummy_thunk();
+            for size in [0u32, 20] {
+                let mut before = [0xa5; 20];
+                before[..4].copy_from_slice(&size.to_le_bytes());
+                cpu.write_mem(address, &before).unwrap();
+                cpu.write_reg(ArmReg::R0, address).unwrap();
+                let mut ctx = CallCtx {
+                    cpu,
+                    thunk: &thunk,
+                    kernel: &mut kernel,
+                };
+                assert_eq!(
+                    get_version_ex_w(&mut ctx).unwrap(),
+                    DispatchOutcome::ReturnedR0(0)
+                );
+                assert_eq!(cpu.read_mem(address, 20).unwrap(), before);
+                assert_eq!(
+                    kernel.thread_last_errors[&kernel.current_thread],
+                    ERROR_INVALID_PARAMETER
+                );
+            }
+        };
+
+        exercise(&mut StubCpu::new());
+        #[cfg(feature = "unicorn-tests")]
+        exercise(&mut pocket_cpu::unicorn::UnicornCpu::new().unwrap());
+    }
 
     #[test]
     fn guest_volume_apis_update_music_pcm_and_report_the_applied_value() {
