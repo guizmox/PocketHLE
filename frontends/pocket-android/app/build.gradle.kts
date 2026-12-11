@@ -1,3 +1,5 @@
+import javax.inject.Inject
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -93,3 +95,37 @@ val verifyNativeLibraries by tasks.registering {
     }
 }
 tasks.named("preBuild").configure { dependsOn(verifyNativeLibraries) }
+
+@CacheableTask
+abstract class GenerateLauncherIcons : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val iconFile: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val resourceDirectory: DirectoryProperty
+
+    @get:Inject
+    abstract val fileSystem: FileSystemOperations
+
+    @TaskAction
+    fun generate() {
+        fileSystem.sync {
+            into(resourceDirectory)
+            for (density in listOf("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi")) {
+                from(iconFile) { into("mipmap-$density") }
+            }
+        }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val icons = tasks.register<GenerateLauncherIcons>(
+            "generate${variant.name.replaceFirstChar { it.uppercaseChar() }}LauncherIcons"
+        ) {
+            iconFile.set(layout.projectDirectory.file("src/main/launcher-icon/ic_launcher.png"))
+        }
+        variant.sources.res?.addGeneratedSourceDirectory(icons, GenerateLauncherIcons::resourceDirectory)
+    }
+}
