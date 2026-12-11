@@ -10,6 +10,20 @@ use egui_winit::{EventResponse, WindowSettings};
 
 use crate::{epi, Theme};
 
+pub(super) fn handle_platform_output(
+    state: &mut egui_winit::State,
+    window: &winit::window::Window,
+    mut output: egui::PlatformOutput,
+) {
+    let open_url = output.open_url.take();
+    state.handle_platform_output(window, output);
+    if let Some(open_url) = open_url {
+        if let Err(error) = webbrowser::open(&open_url.url) {
+            log::warn!("Failed to open URL: {error}");
+        }
+    }
+}
+
 pub fn viewport_builder<E>(
     egui_zoom_factor: f32,
     event_loop: &EventLoopWindowTarget<E>,

@@ -11,7 +11,7 @@
 
 [package]
 edition = "2021"
-rust-version = "1.72"
+rust-version = "1.85"
 name = "eframe"
 version = "0.27.2"
 authors = ["Emil Ernerfeldt <emil.ernerfeldt@gmail.com>"]
@@ -184,10 +184,7 @@ default-features = false
 
 [target."cfg(not(target_arch = \"wasm32\"))".dependencies.egui-winit]
 version = "0.27.2"
-features = [
-    "clipboard",
-    "links",
-]
+features = ["clipboard"]
 default-features = false
 
 [target."cfg(not(target_arch = \"wasm32\"))".dependencies.glutin]
@@ -233,6 +230,10 @@ version = "1.7"
 version = "0.27.2"
 optional = true
 default-features = false
+
+[target."cfg(not(target_arch = \"wasm32\"))".dependencies.webbrowser]
+version = "1.2.2"
+features = ["hardened"]
 
 [target."cfg(target_arch = \"wasm32\")".dependencies.js-sys]
 version = "0.3"
