@@ -54,7 +54,7 @@ mod tests {
     }
 
     #[test]
-    fn gprs_dial_exposes_a_connection_until_hangup() {
+    fn gprs_dial_uses_host_internet_without_modem_data_until_hangup() {
         use pocket_kernel::{device_status::RadioMode, internet};
         use std::sync::Arc;
 
@@ -72,7 +72,7 @@ mod tests {
         kernel.internet = internet::State::with_backend(Arc::new(Host));
         kernel.internet.attached_ras_profile = Some("Test APN".into());
         kernel.vfs.set_radio_mode(RadioMode::Simulated {
-            data_connected: true,
+            data_connected: false,
             operator: "Test".into(),
             signal_percent: 50,
             identity: Default::default(),
@@ -106,9 +106,37 @@ mod tests {
             DispatchOutcome::ReturnedR0(0)
         );
         let args = [0, 0, 0x2800, u32::MAX, 0x1234, 0x3200];
+        let pal = kernel.vfs.open_pal(3, 3, 3).unwrap();
+        put_word(&mut cpu, 0x3700, 0x8000_0036);
+        let query = [pal, 0x8000_e000, 0x3700, 4, 0x3710, 1, 0x3720, 0];
+        assert_eq!(
+            api!("DeviceIoControl", &query),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_eq!(cpu.read_mem(0x3710, 1).unwrap(), [0]);
         assert_eq!(api!("RasDial", &args), DispatchOutcome::ReturnedR0(633));
         kernel.internet.set_gprs_enabled(true);
         assert_eq!(api!("RasDial", &args), DispatchOutcome::ReturnedR0(0));
+        assert_eq!(
+            api!("DeviceIoControl", &query),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_eq!(cpu.read_mem(0x3710, 1).unwrap(), [1]);
+        kernel.registry.set_volatile_value(
+            r"HKLM\Software\uPhone\Config",
+            "FlightMode",
+            RegistryValue::Dword(1),
+        );
+        assert_eq!(
+            api!("DeviceIoControl", &query),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_eq!(cpu.read_mem(0x3710, 1).unwrap(), [0]);
+        kernel.registry.set_volatile_value(
+            r"HKLM\Software\uPhone\Config",
+            "FlightMode",
+            RegistryValue::Dword(0),
+        );
         assert_eq!(cpu.read_u32_le(0x3200).unwrap(), GPRS_CONNECTION);
         assert!(kernel
             .posted_messages
@@ -130,6 +158,11 @@ mod tests {
             api!("RasHangUp", &[GPRS_CONNECTION]),
             DispatchOutcome::ReturnedR0(0)
         );
+        assert_eq!(
+            api!("DeviceIoControl", &query),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_eq!(cpu.read_mem(0x3710, 1).unwrap(), [0]);
         assert_eq!(
             api!("RasGetConnectStatus", &[GPRS_CONNECTION, 0x3300]),
             DispatchOutcome::ReturnedR0(6)
@@ -533,13 +566,17 @@ fn enumerate(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, Kern
     })())
 }
 
-fn active_gprs<'a>(ctx: &'a CallCtx<'_>) -> Option<&'a str> {
-    let radio = crate::pal::radio_mode(ctx).status();
-    (ctx.kernel.internet.gprs_shell_network_available() == Some(true)
-        && radio.airplane != Some(true)
-        && radio.sim == 5)
-        .then_some(ctx.kernel.internet.gprs_ras_entry.as_deref())
-        .flatten()
+fn can_connect_gprs(ctx: &CallCtx<'_>, name: &str) -> bool {
+    let status = crate::pal::radio_mode(ctx).status();
+    status.airplane != Some(true) && status.sim == 5 && ctx.kernel.internet.supports_ras_entry(name)
+}
+
+pub(crate) fn active_gprs<'a>(ctx: &'a CallCtx<'_>) -> Option<&'a str> {
+    ctx.kernel
+        .internet
+        .gprs_ras_entry
+        .as_deref()
+        .filter(|name| can_connect_gprs(ctx, name))
 }
 
 fn dial(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelError> {
@@ -559,11 +596,7 @@ fn dial(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelErr
         let name = string(&params[4..46])?;
         load(ctx, &key(&name)?)?;
         access(ctx, connection, 4, Prot::WRITE)?;
-        let radio = crate::pal::radio_mode(ctx).status();
-        if !ctx.kernel.internet.supports_ras_entry(&name)
-            || radio.airplane == Some(true)
-            || radio.sim != 5
-        {
+        if !can_connect_gprs(ctx, &name) {
             return Err(633);
         }
         if active_gprs(ctx).is_some_and(|entry| !entry.eq_ignore_ascii_case(&name)) {

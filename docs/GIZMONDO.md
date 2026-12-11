@@ -541,7 +541,10 @@ a new profile first detects a network.
 
 PAL1 exposes SIM readiness, network registration, the operator, signal and
 cellular data status. The **GPRS/data** setting controls guest Internet
-access separately. PIN facility status is read-only. Use the same import ZIP
+access separately. With a ready SIM and Flight Mode off, **GPS & Web Services**
+and **SmartAdds** can use the host Internet connection over Wi-Fi, Ethernet
+or mobile data. Android can carry the connection over Wi-Fi with mobile
+data turned off. PIN facility status is read-only. Use the same import ZIP
 and native DAL setup as above.
 
 PAL1 supports both radio power-up completion requests, including

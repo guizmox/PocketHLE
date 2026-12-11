@@ -131,12 +131,10 @@ impl<'a> Devices<'a> {
             .map_err(|error| SetupError::Identity(error.to_string()))?;
         if self.gizmondo {
             state.internet.set_gprs_enabled(config.gprs_enabled);
-            if self.game.is_gizmondo_shell()
-                && state.internet.gprs_shell_network_available() == Some(true)
-                && self.radio.radio().data_connected == Some(true)
-            {
+            if self.game.is_gizmondo_shell() {
                 // GTShell uses its stock GPRS phone-book entry for web services
-                // and SmartAdds. WinINet carries both over the host provider.
+                // and SmartAdds. Provision it independently of the current
+                // modem state. WinINet carries both over the host provider.
                 state.internet.attached_ras_profile = Some("GPRS".into());
             }
             let server = if self.colors {

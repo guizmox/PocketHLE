@@ -188,19 +188,15 @@ pub(crate) fn control(
                     publish_sim_notice(ctx, status);
                 }
                 QUERY_DATA => {
-                    let mode = radio_mode(ctx);
-                    let status = mode.status();
-                    let internet = &ctx.kernel.internet;
-                    // Radio data availability alone does not keep a guest RAS
-                    // connection active after RasHangUp.
-                    let ras_connected = internet.attached_ras_profile.is_none()
-                        || internet
-                            .gprs_ras_entry
-                            .as_deref()
-                            .is_some_and(|entry| internet.supports_ras_entry(entry));
-                    response[0] = u8::from(
-                        ready(status) && mode.radio().data_connected == Some(true) && ras_connected,
-                    );
+                    let connected = if ctx.kernel.internet.attached_ras_profile.is_some() {
+                        // WinINet can route the guest RAS connection over any
+                        // host Internet transport, including Wi-Fi.
+                        crate::ce_phonebook::active_gprs(ctx).is_some()
+                    } else {
+                        let mode = radio_mode(ctx);
+                        ready(mode.status()) && mode.radio().data_connected == Some(true)
+                    };
+                    response[0] = u8::from(connected);
                 }
                 NEXT_EVENT => {
                     let Some([code, data]) = open.next_event() else {
