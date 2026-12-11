@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use zip::{write::FileOptions, ZipArchive, ZipWriter};
+use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 const MARKER: &str = "__pockethle_backup__.json";
 const MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
@@ -52,8 +52,8 @@ pub fn save(root: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn options() -> FileOptions {
-    FileOptions::default()
+fn options() -> SimpleFileOptions {
+    SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .unix_permissions(0o600)
 }
@@ -122,6 +122,10 @@ pub(crate) fn safe_path(name: &str) -> Result<PathBuf> {
 
 fn unpack(archive: &Path, target: &Path) -> Result<()> {
     let mut zip = ZipArchive::new(File::open(archive)?)?;
+    // The archive index only exposes one entry per exact name.
+    if zip.has_duplicate_names() {
+        bail!("Duplicate backup path in ZIP central directory");
+    }
     if zip.len() > MAX_ENTRIES {
         bail!("Too many backup entries");
     }
@@ -129,10 +133,11 @@ fn unpack(archive: &Path, target: &Path) -> Result<()> {
     let mut total = 0_u64;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index)?;
-        let relative = safe_path(entry.name())?;
+        let name = entry.name()?;
+        let relative = safe_path(&name)?;
         let key = relative.to_string_lossy().to_lowercase();
         if !paths.insert(key) {
-            bail!("Duplicate backup path: {}", entry.name());
+            bail!("Duplicate backup path: {name}");
         }
         if let Some(mode) = entry.unix_mode() {
             let ty = mode & 0o170000;
@@ -146,7 +151,7 @@ fn unpack(archive: &Path, target: &Path) -> Result<()> {
         if total > MAX_BYTES {
             bail!("Backup exceeds 64 GiB uncompressed");
         }
-        if entry.name() == MARKER {
+        if name == MARKER {
             let mut text = String::new();
             entry.take(4097).read_to_string(&mut text)?;
             let marker: serde_json::Value = serde_json::from_str(&text)?;
@@ -645,7 +650,6 @@ mod tests {
             vec!["/absolute"],
             vec!["C:/escape"],
             vec!["..\\escape"],
-            vec!["duplicate", "duplicate"],
             vec!["Case", "case"],
         ] {
             let temp = tempfile::tempdir().unwrap();
@@ -662,6 +666,28 @@ mod tests {
             assert!(root.join("games/original/extracted/game.exe").exists());
             assert!(!temp.path().join("escape").exists());
         }
+    }
+
+    #[test]
+    fn legacy_deflated_backup_restores_and_exact_duplicates_are_rejected() {
+        // Both ZIP fixtures were written with zip 0.6.6 and a v1 backup marker.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("library");
+        library(&root, "original", "keep");
+        let archive = temp.path().join("legacy.zip");
+        fs::write(&archive, include_bytes!("../tests/data/legacy-backup.zip")).unwrap();
+        restore(&root, &archive, RestoreMode::Replace).unwrap();
+        let saved = root.join("saves/legacy.dat");
+        assert_eq!(fs::read(&saved).unwrap(), b"bytes from the old ZIP writer");
+
+        fs::write(
+            &archive,
+            include_bytes!("../tests/data/legacy-backup-duplicate.zip"),
+        )
+        .unwrap();
+        let error = restore(&root, &archive, RestoreMode::Replace).unwrap_err();
+        assert!(format!("{error:#}").contains("Duplicate backup path"));
+        assert_eq!(fs::read(saved).unwrap(), b"bytes from the old ZIP writer");
     }
 
     #[test]

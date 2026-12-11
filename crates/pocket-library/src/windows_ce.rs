@@ -89,7 +89,7 @@ pub(crate) fn prepare(
         }
         for i in 0..zip.len() {
             let entry = zip.by_index(i)?;
-            let name = entry.name().replace('\\', "/");
+            let name = entry.name()?.replace('\\', "/");
             if name.to_ascii_lowercase().ends_with("windows/coredll.dll") {
                 let path = crate::backup::safe_path(&name)
                     .map_err(|e| LibraryError::InvalidSettings(e.to_string()))?;
@@ -347,7 +347,7 @@ mod tests {
             ("ce-data/wince6/registry.json", b"old device".to_vec()),
         ] {
             writer
-                .start_file(name, zip::write::FileOptions::default())
+                .start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             writer.write_all(&bytes).unwrap();
         }

@@ -418,12 +418,16 @@ fn unpack(source: &Path, content: &Path) -> Result<()> {
 
 pub(crate) fn unpack_subtree(source: &Path, content: &Path, prefix: Option<&Path>) -> Result<()> {
     let mut zip = zip::ZipArchive::new(File::open(source)?)?;
+    ensure!(
+        !zip.has_duplicate_names(),
+        "Duplicate ZIP path in central directory"
+    );
     ensure!(zip.len() <= MAX_ENTRIES, "Too many ZIP entries");
     let mut seen = std::collections::HashSet::new();
     let mut total = 0u64;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index)?;
-        let name = entry.name().replace('\\', "/");
+        let name = entry.name()?.replace('\\', "/");
         let relative = crate::backup::safe_path(&name)?;
         let relative = if let Some(prefix) = prefix {
             match relative.strip_prefix(prefix) {
@@ -591,7 +595,7 @@ mod tests {
         let source = root.join("data.zip");
         let mut zip = zip::ZipWriter::new(File::create(&source).unwrap());
         for (name, bytes) in entries {
-            zip.start_file(*name, zip::write::FileOptions::default())
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             zip.write_all(bytes).unwrap();
         }

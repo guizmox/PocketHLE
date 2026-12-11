@@ -218,7 +218,7 @@ fn find_root(source: &Path) -> Result<Option<PathBuf>, LibraryError> {
     let mut root = None;
     for index in 0..archive.len() {
         let entry = archive.by_index(index)?;
-        let name = entry.name().replace('\\', "/");
+        let name = entry.name()?.replace('\\', "/");
         let parts: Vec<_> = name.split('/').collect();
         let [.., flash, shell] = parts.as_slice() else {
             continue;
@@ -389,14 +389,14 @@ mod tests {
             ("Profile/Windows/coredll.dll", fs::read(&dll).unwrap()),
             ("Profile/SD Card/autorun.exe", b"card".to_vec()),
         ] {
-            zip.start_file(name, zip::write::FileOptions::default())
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             zip.write_all(&bytes).unwrap();
         }
         if mfc {
             zip.start_file(
                 "Profile/FLASH DISK2/MFCCE400.dll",
-                zip::write::FileOptions::default(),
+                zip::write::SimpleFileOptions::default(),
             )
             .unwrap();
             zip.write_all(&fs::read(dll).unwrap()).unwrap();

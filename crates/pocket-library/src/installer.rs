@@ -171,7 +171,7 @@ fn layer(
             if entry.size() > *budget as u64 {
                 return Err("Installer archive exceeds size limit".into());
             }
-            let child_name = entry.name().to_owned();
+            let child_name = entry.name().map_err(|e| e.to_string())?.into_owned();
             let mut data = Vec::new();
             (&mut entry)
                 .take(*budget as u64 + 1)

@@ -25,7 +25,7 @@ rustls-native-certs = { version = "0.7", optional = true }
 webpki-roots = { version = "0.26", optional = true }
 thiserror.workspace = true
 directories = "5"
-zip = { version = "0.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 rars = "0.4.9"
 newtua-nsis = "0.1.1"
 flate2.workspace = true

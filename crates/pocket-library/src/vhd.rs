@@ -599,7 +599,7 @@ mod tests {
         pocket_pe::load_file(raw.executable_path(root.path())).unwrap();
         let zip_path = root.path().join("Encrypted-card.zip");
         let mut zip = zip::ZipWriter::new(File::create(&zip_path).unwrap());
-        zip.start_file("autorun.exe", zip::write::FileOptions::default())
+        zip.start_file("autorun.exe", zip::write::SimpleFileOptions::default())
             .unwrap();
         zip.write_all(&before).unwrap();
         zip.finish().unwrap();

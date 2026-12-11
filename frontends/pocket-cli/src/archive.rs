@@ -256,7 +256,7 @@ fn prepare_installshield_sfx(path: &Path) -> Result<Launcher> {
     let mut data_z_path = None;
     for index in 0..outer.len() {
         let mut entry = outer.by_index(index)?;
-        let Some(name) = entry.enclosed_name().map(Path::to_path_buf) else {
+        let Some(name) = entry.enclosed_name() else {
             continue;
         };
         if entry.is_dir() {
@@ -629,7 +629,7 @@ fn extract_payload_archives(root: &Path) -> Result<()> {
         let mut extracted = 0usize;
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index)?;
-            let Some(relative) = entry.enclosed_name().map(Path::to_path_buf) else {
+            let Some(relative) = entry.enclosed_name() else {
                 continue;
             };
             if relative.as_os_str().is_empty() {
@@ -1020,7 +1020,7 @@ fn prepare_zip(path: &Path) -> Result<Launcher> {
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let Some(rel) = entry.enclosed_name().map(Path::to_path_buf) else {
+        let Some(rel) = entry.enclosed_name() else {
             continue;
         };
         if rel.as_os_str().is_empty() {
@@ -1398,7 +1398,7 @@ mod tests {
         let path = dir.join(name);
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         for (entry, contents) in entries {
-            zip.start_file(*entry, zip::write::FileOptions::default())
+            zip.start_file(*entry, zip::write::SimpleFileOptions::default())
                 .unwrap();
             zip.write_all(contents).unwrap();
         }

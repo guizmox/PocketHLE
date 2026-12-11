@@ -2999,7 +2999,7 @@ impl Library {
             let mut written = Vec::with_capacity(archive.len());
             for i in 0..archive.len() {
                 let mut entry = archive.by_index(i)?;
-                let Some(rel) = entry.enclosed_name().map(Path::to_path_buf) else {
+                let Some(rel) = entry.enclosed_name() else {
                     continue;
                 };
                 if rel.as_os_str().is_empty() {
@@ -4439,19 +4439,19 @@ fn is_desktop_cab_bundle(path: &Path) -> Result<bool, LibraryError> {
     let mut is_headers = Vec::new();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
-        if entry.is_dir() || !entry.name().to_ascii_lowercase().ends_with(".hdr") {
+        if entry.is_dir() || !entry.name()?.to_ascii_lowercase().ends_with(".hdr") {
             continue;
         }
         let mut signature = [0u8; 4];
         if entry.read(&mut signature)? == 4 && signature == *b"ISc(" {
-            is_headers.push(entry.name().to_owned());
+            is_headers.push(entry.name()?.into_owned());
         }
     }
     for header in is_headers {
         let volume = format!("{}.cab", &header[..header.len() - 4]);
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index)?;
-            if entry.name().eq_ignore_ascii_case(&volume) {
+            if entry.name()?.eq_ignore_ascii_case(&volume) {
                 let mut signature = [0u8; 4];
                 if entry.read(&mut signature)? == 4 && signature == *b"ISc(" {
                     return Ok(true);
@@ -4467,7 +4467,7 @@ fn is_desktop_cab_bundle(path: &Path) -> Result<bool, LibraryError> {
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_ascii_lowercase();
+        let name = entry.name()?.to_ascii_lowercase();
         if name.ends_with(".cab") {
             cabinets += 1;
             continue;
@@ -6401,7 +6401,7 @@ mod tests {
                 ),
                 ("wrapper/data1.cab", b"ISc(".as_slice()),
             ] {
-                zip.start_file(name, zip::write::FileOptions::default())
+                zip.start_file(name, zip::write::SimpleFileOptions::default())
                     .unwrap();
                 zip.write_all(bytes).unwrap();
             }
@@ -6432,7 +6432,7 @@ mod tests {
                 archive
                     .start_file(
                         format!("{wrapper}{name}"),
-                        zip::write::FileOptions::default(),
+                        zip::write::SimpleFileOptions::default(),
                     )
                     .unwrap();
                 archive.write_all(data).unwrap();
@@ -6539,7 +6539,7 @@ mod tests {
             ("GZGA200001/GZGA200001", b"marker".to_vec()),
         ] {
             archive
-                .start_file(name, zip::write::FileOptions::default())
+                .start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             archive.write_all(&data).unwrap();
         }
@@ -6579,7 +6579,7 @@ mod tests {
                 archive
                     .start_file(
                         format!("{wrapper}{name}"),
-                        zip::write::FileOptions::default(),
+                        zip::write::SimpleFileOptions::default(),
                     )
                     .unwrap();
                 archive.write_all(data).unwrap();
@@ -6665,7 +6665,7 @@ mod tests {
             let mut archive = zip::ZipWriter::new(fs::File::create(&archive_path).unwrap());
             for name in ["GZGA900013/autorun.exe", "GZGA900049/autorun.exe", extra] {
                 archive
-                    .start_file(name, zip::write::FileOptions::default())
+                    .start_file(name, zip::write::SimpleFileOptions::default())
                     .unwrap();
                 archive.write_all(&pe).unwrap();
             }
@@ -6693,7 +6693,7 @@ mod tests {
             (format!("{id}/data.bin"), payload),
         ] {
             archive
-                .start_file(name, zip::write::FileOptions::default())
+                .start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             archive.write_all(bytes).unwrap();
         }
@@ -6817,7 +6817,7 @@ mod tests {
             ("Movies/trailer.wmv", b"external".as_slice()),
         ] {
             archive
-                .start_file(name, zip::write::FileOptions::default())
+                .start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             archive.write_all(bytes).unwrap();
         }
@@ -6884,7 +6884,7 @@ mod tests {
             ("GZHD999989/vfs/asset.bin", b"VFS fixture".as_slice()),
         ] {
             archive
-                .start_file(name, zip::write::FileOptions::default())
+                .start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             archive.write_all(bytes).unwrap();
         }
@@ -6920,7 +6920,7 @@ mod tests {
             ("Wrapper/GZVT999998/GZVT999998", b"mark".as_slice()),
         ] {
             archive
-                .start_file(name, zip::write::FileOptions::default())
+                .start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             archive.write_all(bytes).unwrap();
         }
@@ -7002,7 +7002,7 @@ mod tests {
             archive
                 .start_file(
                     "Wrapper/Nested/Autorun.exe",
-                    zip::write::FileOptions::default(),
+                    zip::write::SimpleFileOptions::default(),
                 )
                 .unwrap();
             archive.write_all(&pe).unwrap();
@@ -7010,7 +7010,7 @@ mod tests {
                 archive
                     .add_directory(
                         format!("Wrapper/Nested/{serial}/"),
-                        zip::write::FileOptions::default(),
+                        zip::write::SimpleFileOptions::default(),
                     )
                     .unwrap();
             }
@@ -7052,7 +7052,7 @@ mod tests {
             ("Agaju/data.bin", b"game2".as_slice()),
         ] {
             archive
-                .start_file(name, zip::write::FileOptions::default())
+                .start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             archive.write_all(data).unwrap();
         }
@@ -7130,12 +7130,15 @@ mod tests {
             archive
                 .start_file(
                     format!("{id}/Autorun.exe"),
-                    zip::write::FileOptions::default(),
+                    zip::write::SimpleFileOptions::default(),
                 )
                 .unwrap();
             archive.write_all(&pe).unwrap();
             archive
-                .start_file(format!("{id}/{id}"), zip::write::FileOptions::default())
+                .start_file(
+                    format!("{id}/{id}"),
+                    zip::write::SimpleFileOptions::default(),
+                )
                 .unwrap();
             archive.write_all(b"serial").unwrap();
             archive.finish().unwrap();
@@ -7178,7 +7181,7 @@ mod tests {
             let path = root.join(format!("{}.zip", id.to_ascii_lowercase()));
             let mut archive = zip::ZipWriter::new(fs::File::create(&path).unwrap());
             archive
-                .start_file("Autorun.exe", zip::write::FileOptions::default())
+                .start_file("Autorun.exe", zip::write::SimpleFileOptions::default())
                 .unwrap();
             archive.write_all(&pe).unwrap();
             archive.finish().unwrap();
@@ -7446,11 +7449,14 @@ mod tests {
             let image = fs::read(pe).unwrap();
             let archive = root.path().join("unmarked.zip");
             let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
-            zip.start_file("Bundle/Reader.exe", zip::write::FileOptions::default())
-                .unwrap();
+            zip.start_file(
+                "Bundle/Reader.exe",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
             zip.write_all(&image).unwrap();
             zip.write_all(&[0; 128]).unwrap();
-            zip.start_file(launcher, zip::write::FileOptions::default())
+            zip.start_file(launcher, zip::write::SimpleFileOptions::default())
                 .unwrap();
             zip.write_all(&image).unwrap();
             zip.finish().unwrap();
@@ -7481,7 +7487,7 @@ mod tests {
             write_pe_importing(&pe, &[]);
             let archive = root.path().join("unmarked.zip");
             let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
-            zip.start_file("Autorun.exe", zip::write::FileOptions::default())
+            zip.start_file("Autorun.exe", zip::write::SimpleFileOptions::default())
                 .unwrap();
             zip.write_all(&fs::read(pe).unwrap()).unwrap();
             zip.finish().unwrap();
@@ -7778,7 +7784,7 @@ mod tests {
             ("hardware.exe", &["libGLES_CL.dll"][..]),
         ] {
             write_pe_importing(&exe, imports);
-            zip.start_file(name, zip::write::FileOptions::default())
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             zip.write_all(&fs::read(&exe).unwrap()).unwrap();
         }
