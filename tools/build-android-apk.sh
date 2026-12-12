@@ -43,7 +43,44 @@ if [[ ! -x "$android_gradle_dir/bin/gradle" ]]; then
     unzip -q -o "$android_download" -d "$android_root/target/tools"
 fi
 python3 "$android_root/tools/check-android-native.py"
-"$android_gradle_dir/bin/gradle" -p "$android_root/frontends/pocket-android" --no-daemon testDebugUnitTest "$android_gradle_task"
+gradle_command=("$android_gradle_dir/bin/gradle" -p "$android_root/frontends/pocket-android"
+                --no-daemon testDebugUnitTest "$android_gradle_task")
+
+# Only retry failed dependency transfers. Keep native builds and signing checks
+# outside this loop, and inspect only the current attempt's failure report.
+run_gradle_ci() (
+    local log status delay
+    log="$(mktemp)"
+    trap 'rm -f "$log"' EXIT
+    for delay in 30 90 0; do
+        if "${gradle_command[@]}" 2>&1 | tee "$log"; then
+            return 0
+        else
+            status=$?
+        fi
+        if (( delay == 0 )) || ! awk '
+            /^\* What went wrong:/ { failure = 1 }
+            /^\* Try:/ { failure = 0 }
+            failure && /Could not (GET|HEAD) / { transfer = 1 }
+            failure && transfer && /Received status code [45][0-9][0-9] from server/ {
+                if (/status code (408|429|500|502|503|504) /) retry = 1
+                else permanent = 1
+            }
+            failure && transfer && /Read timed out|Connect timed out|Connection reset|Temporary failure in name resolution/ { retry = 1 }
+            END { exit (!retry || permanent) }
+        ' "$log"; then
+            return "$status"
+        fi
+        echo "::warning::Gradle dependency download failed. Retrying in ${delay}s."
+        sleep "$delay"
+    done
+)
+
+if [[ "${GITHUB_ACTIONS:-false}" == true ]]; then
+    run_gradle_ci
+else
+    "${gradle_command[@]}"
+fi
 android_apk_dir="$android_root/frontends/pocket-android/app/build/outputs/apk/$android_build_type"
 android_version="$(python3 - "$android_root/Cargo.toml" <<'PYVERSION'
 import pathlib, re, sys

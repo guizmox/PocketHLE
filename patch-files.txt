@@ -1,4 +1,6 @@
-tools/tests/unicorn-code-hooks.c
-vendor/unicorn-engine-sys/POCKETHLE.md
-vendor/unicorn-engine-sys/include/uc_priv.h
-vendor/unicorn-engine-sys/uc.c
+.github/actions/build-android-native/action.yml
+Cargo.lock
+Cargo.toml
+docs/BUILD.md
+frontends/pocket-android/app/build.gradle.kts
+tools/build-android-apk.sh

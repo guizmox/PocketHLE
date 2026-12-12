@@ -135,6 +135,12 @@ and 16 KiB alignment. Versions: AGP 8.7.3, Gradle 8.10.2, Kotlin 2.1.21,
 SDK 35, Build Tools 35.0.0, NDK r28c. Minimum Android version is 7.0 (API 24);
 targetSdk remains 34. `4` sets the FFmpeg build's parallel job count.
 
+Both Android workflows cache Gradle dependencies through `actions/setup-java`.
+If Gradle reports a temporary download failure such as HTTP 429, GitHub Actions
+retries the Gradle invocation after 30 seconds and then 90 seconds. Native
+compilation runs once. Local builds and ordinary compilation or unit test
+failures do not trigger this retry loop.
+
 Output:
 
 ```text
