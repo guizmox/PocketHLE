@@ -198,26 +198,11 @@ pub struct Session {
     state: Arc<SessionState>,
     input_tx: Sender<InputCommand>,
     worker: Option<JoinHandle<()>>,
-    diagnostic_enabled: bool,
-    diagnostic: Mutex<pocket_core::winceapi::gles::graphics_diagnostic::Profiler>,
 }
 
 impl Session {
     pub(crate) fn presentation(&self) -> Option<Arc<crate::graphics::Presentation>> {
         self.state.presentation.clone()
-    }
-    pub fn diagnostic_enabled(&self) -> bool {
-        self.diagnostic_enabled
-    }
-    pub fn record_jni(&self, elapsed: std::time::Duration) {
-        if self.diagnostic_enabled {
-            if let Ok(mut p) = self.diagnostic.lock() {
-                p.record(
-                    pocket_core::winceapi::gles::graphics_diagnostic::Stage::Jni,
-                    elapsed,
-                );
-            }
-        }
     }
     pub fn wait_cursor(&self) -> bool {
         self.state.visual.waiting()
@@ -393,7 +378,6 @@ pub(crate) fn start_with_presentation(
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("unknown game id {game_id}"))?;
 
-    let diagnostic_enabled = lib.config().android_graphics_diagnostics;
     let mut state = SessionState::new();
     state.presentation = presentation;
     let state = Arc::new(state);
@@ -403,10 +387,8 @@ pub(crate) fn start_with_presentation(
     let worker = std::thread::Builder::new()
         .name(format!("pockethle-emu-{game_id}"))
         .spawn(move || {
-            let summary = pocket_core::winceapi::gles::graphics_diagnostic::with_enabled(
-                diagnostic_enabled,
-                || run_game_to_completion(&library_root, &entry, &state_for_worker, input_rx),
-            );
+            let summary =
+                run_game_to_completion(&library_root, &entry, &state_for_worker, input_rx);
             if let Ok(mut slot) = state_for_worker.summary.lock() {
                 *slot = Some(summary);
             }
@@ -420,13 +402,6 @@ pub(crate) fn start_with_presentation(
         state,
         input_tx,
         worker: Some(worker),
-        diagnostic_enabled,
-        diagnostic: Mutex::new(
-            pocket_core::winceapi::gles::graphics_diagnostic::Profiler::new(
-                diagnostic_enabled,
-                "jni",
-            ),
-        ),
     })
 }
 
@@ -860,16 +835,6 @@ fn run_process_inner(
         2 => log::LevelFilter::Debug,
         _ => log::LevelFilter::Trace,
     });
-    if pocket_core::winceapi::gles::graphics_diagnostic::enabled() {
-        log::info!(
-            "GPU_DIAG session_start game={} requested_gpu={} internal_policy={} filter={} measure_ips={}",
-            entry.id,
-            programmable || launcher_config.gpu_renderer,
-            launcher_config.gles_internal_resolution,
-            entry.settings.upscale_filter,
-            launcher_config.show_ips
-        );
-    }
     use pocket_session::devices::{Devices, SetupError};
     let devices = Devices::new(entry, library_root, &launcher_config, is_gizmondo);
     if let Some(process) = emu.process_mut() {
@@ -1935,9 +1900,6 @@ impl FrameHook for SessionHook {
                         },
                     );
                 } else {
-                    let materialize = pocket_core::winceapi::gles::graphics_diagnostic::Span::new(
-                        pocket_core::winceapi::gles::graphics_diagnostic::Stage::Materialize,
-                    );
                     let black = match kernel.framebuffer.cpu() {
                         Ok(frame) => frame.is_all_black(),
                         Err(error) => {
@@ -1978,13 +1940,8 @@ impl FrameHook for SessionHook {
                             return FrameAction::Stop;
                         }
                     };
-                    drop(materialize);
-                    let pack = pocket_core::winceapi::gles::graphics_diagnostic::Span::new(
-                        pocket_core::winceapi::gles::graphics_diagnostic::Stage::Pack,
-                    );
                     let frame =
                         FrameSnapshot::from_framebuffer_into(&presentation, &mut self.scratch);
-                    drop(pack);
                     push_frame(&self.state, frame);
                 }
             }

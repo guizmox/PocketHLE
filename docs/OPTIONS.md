@@ -67,7 +67,6 @@ available on both platforms and is a separate feature.
 | **Clean up CAB install files** | Both. Moves verified redundant installer aliases into `cab-alias-backup-*` under the library root, preserving their game-relative paths. The result reports the backup path and skipped/failed folders. It does not delete files merely because they have a numbered extension. Run while no game/import is active. |
 | **Verbosity (0..3)** / **Log verbosity** | Both; normal default 1. Higher levels produce more diagnostic output and can affect timing. |
 | **Log unimplemented APIs** / **Unimplemented API report** | Both. Separate missing-API report: Desktop `pockethle-unimplemented-apis.log`, Android `pockethle-unimplemented.log`, under the library root. Desktop applies after Save, including a running game. |
-| **Graphics diagnostics** | Android only; off by default, next launch. Collects CPU/transfer timings and sampled GPU timings. Disable after the investigation; see [collecting and interpreting logs](ANDROID-GRAPHICS-DIAGNOSTICS.md). |
 
 The cleanup operation and imports use the common CAB/library implementation.
 Backups are retained on disk; the button is not an automatic backup deletion tool.

@@ -77,9 +77,6 @@ impl SharedReadback {
                 }
                 (self.gl.PixelStorei)(0x0d05, 1);
                 {
-                    let _diagnostic = crate::graphics_diagnostic::Span::new(
-                        crate::graphics_diagnostic::Stage::ReadPixels,
-                    );
                     (self.gl.ReadPixels)(
                         0,
                         0,
@@ -254,9 +251,6 @@ impl SharedReadback {
                     (processor.gl.BindFramebuffer)(0x8d40, processor.fbo);
                     (processor.gl.PixelStorei)(0x0d05, 1);
                     {
-                        let _diagnostic = crate::graphics_diagnostic::Span::new(
-                            crate::graphics_diagnostic::Stage::ReadPixels,
-                        );
                         (processor.gl.ReadPixels)(
                             0,
                             0,

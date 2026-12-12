@@ -18,7 +18,6 @@ pub mod consts;
 pub mod context;
 pub mod fixed;
 pub mod gpu;
-pub mod graphics_diagnostic;
 pub mod lighting;
 pub mod matrix;
 pub mod ordinals;

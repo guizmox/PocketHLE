@@ -30,7 +30,6 @@ pub use pocket_gles::gpu::{
     with_shared_context_source, ExternalGpuContext, SharedConsumer, SharedContextSource,
     SharedFrame, RGB565_DISPLAY_FRAGMENT, SHARED_DISPLAY_FRAGMENT,
 };
-pub use pocket_gles::graphics_diagnostic;
 use pocket_gles::matrix::Matrix4;
 use pocket_gles::ordinals as gles_ord;
 use pocket_gles::{
@@ -963,7 +962,6 @@ fn gl_fogxv(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 // ---- clear and current values ----------------------------------------------
 
 fn gl_clear(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let _diagnostic = graphics_diagnostic::Span::new(graphics_diagnostic::Stage::GuestClear);
     let mask = ctx.arg_u32(0)?;
     with_ctx(|c| c.clear(mask));
     Ok(VOID)
@@ -1663,7 +1661,6 @@ fn gl_tex_envxv(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 // ---- drawing ---------------------------------------------------------------
 
 fn gl_draw_arrays(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let _diagnostic = graphics_diagnostic::Span::new(graphics_diagnostic::Stage::GuestDraw);
     let (mode, first, count) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?, ctx.arg_u32(2)?);
     let mut mem = CpuMem(ctx.cpu);
     with_ctx(|c| c.draw_arrays(&mut mem, mode, first, count));
@@ -1671,7 +1668,6 @@ fn gl_draw_arrays(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
 }
 
 fn gl_draw_elements(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let _diagnostic = graphics_diagnostic::Span::new(graphics_diagnostic::Stage::GuestDraw);
     let (mode, count, ty, ptr) = (
         ctx.arg_u32(0)?,
         ctx.arg_u32(1)?,
@@ -1765,9 +1761,6 @@ fn gl_get_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
         }
     };
     if name == pocket_gles::GL_EXTENSIONS {
-        if pocket_gles::graphics_diagnostic::enabled() {
-            nv_combiner::diagnostic_extensions();
-        }
         let vbo = goforce_5500_enabled();
         let combiners = nv_combiner::enabled();
         if vbo || combiners {
@@ -2963,7 +2956,6 @@ pub(crate) fn publish_shared_window(
 /// Converts the RGBA8888 render target down to the kernel
 /// framebuffer's RGB565 and marks it dirty so the frontend picks it up.
 pub(crate) fn egl_swap_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let _diagnostic = graphics_diagnostic::Span::new(graphics_diagnostic::Stage::Swap);
     if !egl_config_display(ctx)? {
         return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
     }

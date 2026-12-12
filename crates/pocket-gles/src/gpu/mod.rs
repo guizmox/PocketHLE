@@ -1,7 +1,6 @@
 //! OpenGL 2.1 / GLES 2 offscreen rasterizer. Guest pointers never reach a driver.
 pub mod checkpoint_transfer;
 mod depth_bias;
-mod diagnostic;
 mod fixed_vertices;
 mod platform;
 mod surface_snapshot;
@@ -1396,7 +1395,6 @@ type ProgramState = (u32, HashMap<String, i32>, HashMap<i32, Vec<u32>>);
 
 pub struct Renderer {
     renderer_name: String,
-    diagnostic: Option<std::rc::Rc<RefCell<diagnostic::Timer>>>,
     host: Host,
     gl: Gl,
     program: u32,
@@ -1627,10 +1625,8 @@ impl Renderer {
                 (gl.GetIntegerv)(GL_COMPRESSED_TEXTURE_FORMATS, formats.as_mut_ptr());
             }
             let compressed_formats = formats.into_iter().map(|n| n as u32).collect();
-            let diagnostic = diagnostic::Timer::new(&host, &gl);
             let mut r = Self {
                 renderer_name: String::new(),
-                diagnostic,
                 host,
                 gl,
                 program: 0,
@@ -2912,8 +2908,6 @@ impl Renderer {
         guest_indices: Option<&[u16]>,
         stream: Option<&VertexStream>,
     ) -> Result<(), String> {
-        let _diagnostic =
-            crate::graphics_diagnostic::Span::new(crate::graphics_diagnostic::Stage::Submit);
         // A sampled high unit still needs its white fallback when its image
         // is incomplete and therefore absent from the enabled stage list.
         let wide_draw = stages.iter().any(|s| s.unit >= 4)
@@ -2960,7 +2954,6 @@ impl Renderer {
             offset_units /= state.polygon_offset_resolution() * step;
             replay_offset_units /= state.polygon_offset_resolution() * step;
         }
-        let _gpu_diagnostic = diagnostic::Timer::scope(&self.diagnostic);
         self.scratch.clear();
         // Packed guest streams already retain their native component count.
         // Only expanded vertices carrying nondefault r/q need a larger payload.
@@ -4002,9 +3995,6 @@ impl Renderer {
             (self.gl.BindFramebuffer)(0x8d40, self.fbo);
             (self.gl.PixelStorei)(0x0d05, 1);
             {
-                let _diagnostic = crate::graphics_diagnostic::Span::new(
-                    crate::graphics_diagnostic::Stage::ReadPixels,
-                );
                 (self.gl.ReadPixels)(
                     0,
                     0,
@@ -4113,9 +4103,6 @@ impl Drop for Renderer {
         }
         self.retire_shared_frames();
         unsafe {
-            if let Some(timer) = self.diagnostic.take() {
-                timer.borrow_mut().release();
-            }
             self.delete_transfers();
             if let Some(resolve) = self.logical_resolve.take() {
                 resolve.delete(&self.gl);

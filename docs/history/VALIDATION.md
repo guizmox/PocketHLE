@@ -4,9 +4,8 @@ These records preserve their original dates, environments, test counts and
 limits. They are evidence for the recorded revisions, not current build recipes
 or certification of the current release. Some original reports remain in their supplied
 language. Superseded commands and delivery ZIP references are retained only as
-historical context; use [Build and release](../BUILD.md), the
-[HARDWARE DIAG manual](../../tools/hardware-diag/README.md) and
-[Android graphics diagnostics](../ANDROID-GRAPHICS-DIAGNOSTICS.md) for current work.
+historical context; use [Build and release](../BUILD.md) and the
+[HARDWARE DIAG manual](../../tools/hardware-diag/README.md) for current work.
 
 <a id="storage-memory-validation-2026-10-19"></a>
 ## Storage/memory validation — 2026-10-19

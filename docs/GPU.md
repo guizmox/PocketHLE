@@ -551,9 +551,6 @@ start, end and cancel still wake immediately. See the [original investigation](h
 
 ## Validation and compatibility boundaries
 
-For Android performance investigations, use the current
-[graphics log collection guide](ANDROID-GRAPHICS-DIAGNOSTICS.md).
-
 HARDWARE DIAG samples costly paths; it is not exhaustive OpenGL ES conformance.
 Compare software/GPU geometry, lighting, alpha, textures/mips, HUD, offscreen
 surfaces, read/copy operations, child/parent return, rotation and captures.

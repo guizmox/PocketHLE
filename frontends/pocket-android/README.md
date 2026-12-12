@@ -8,7 +8,6 @@ owner of settings or build policy.
 - [All emulator and per-game options](../../docs/OPTIONS.md)
 - [Settings workflows, touch layouts and automatic display fitting](../../docs/FRONTENDS.md)
 - [Rendering, filters and per-game GPU profiles](../../docs/GPU.md)
-- [Graphics log collection](../../docs/ANDROID-GRAPHICS-DIAGNOSTICS.md)
 - [Gizmondo services, shell profiles and Colors](../../docs/GIZMONDO.md)
 
 From the repository root after installing the documented prerequisites:

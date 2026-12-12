@@ -1129,55 +1129,47 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativePollFrame<'loca
             .map(|a| a.into_raw())
             .unwrap_or(std::ptr::null_mut());
     }
-    let started = session.diagnostic_enabled().then(std::time::Instant::now);
-    let result = (|| {
-        // Native (1x) keeps the original eight-byte wire header. High resolution
-        // has a negative marker, logical dimensions and physical texture dimensions.
-        let words = if frame.rgb565 {
-            vec![u32::MAX - 2, frame.width, frame.height, frame.backlight]
-        } else if (frame.width, frame.height) == (frame.texture_width, frame.texture_height) {
-            vec![frame.width, frame.height]
-        } else {
-            vec![
-                u32::MAX,
-                frame.width,
-                frame.height,
-                frame.texture_width,
-                frame.texture_height,
-            ]
-        };
-        let header: Vec<i8> = words
-            .iter()
-            .flat_map(|word| word.to_le_bytes().map(|byte| byte as i8))
-            .collect();
-        let total = header.len().saturating_add(frame.rgba.len());
-        let Ok(total) = i32::try_from(total) else {
-            return std::ptr::null_mut();
-        };
-        let array = match env.new_byte_array(total) {
-            Ok(array) => array,
-            Err(e) => {
-                log::error!("could not allocate jbyteArray: {e}");
-                return std::ptr::null_mut();
-            }
-        };
-        let rgba = unsafe {
-            std::slice::from_raw_parts(frame.rgba.as_ptr() as *const i8, frame.rgba.len())
-        };
-        if env.set_byte_array_region(&array, 0, &header).is_err()
-            || env
-                .set_byte_array_region(&array, header.len() as i32, rgba)
-                .is_err()
-        {
-            log::error!("could not fill jbyteArray");
+    // Native (1x) keeps the original eight-byte wire header. High resolution
+    // has a negative marker, logical dimensions and physical texture dimensions.
+    let words = if frame.rgb565 {
+        vec![u32::MAX - 2, frame.width, frame.height, frame.backlight]
+    } else if (frame.width, frame.height) == (frame.texture_width, frame.texture_height) {
+        vec![frame.width, frame.height]
+    } else {
+        vec![
+            u32::MAX,
+            frame.width,
+            frame.height,
+            frame.texture_width,
+            frame.texture_height,
+        ]
+    };
+    let header: Vec<i8> = words
+        .iter()
+        .flat_map(|word| word.to_le_bytes().map(|byte| byte as i8))
+        .collect();
+    let total = header.len().saturating_add(frame.rgba.len());
+    let Ok(total) = i32::try_from(total) else {
+        return std::ptr::null_mut();
+    };
+    let array = match env.new_byte_array(total) {
+        Ok(array) => array,
+        Err(e) => {
+            log::error!("could not allocate jbyteArray: {e}");
             return std::ptr::null_mut();
         }
-        array.into_raw()
-    })();
-    if let Some(start) = started {
-        session.record_jni(start.elapsed());
+    };
+    let rgba =
+        unsafe { std::slice::from_raw_parts(frame.rgba.as_ptr() as *const i8, frame.rgba.len()) };
+    if env.set_byte_array_region(&array, 0, &header).is_err()
+        || env
+            .set_byte_array_region(&array, header.len() as i32, rgba)
+            .is_err()
+    {
+        log::error!("could not fill jbyteArray");
+        return std::ptr::null_mut();
     }
-    result
+    array.into_raw()
 }
 
 /// `nativeAudioFormat` — the guest PCM format packed as
@@ -1561,46 +1553,6 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativePollDependencyN
     env.new_string(message)
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
-}
-
-/// Android exposes timer queries through EGL, but its Java GLES facade has no
-/// 64-bit query-result entry point. The GL-thread caller checks availability.
-#[no_mangle]
-pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativeGpuQueryResult(
-    _env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    query: jint,
-) -> jlong {
-    #[cfg(target_os = "android")]
-    {
-        type GetResult = unsafe extern "system" fn(u32, u32, *mut u64);
-        #[link(name = "EGL")]
-        unsafe extern "C" {
-            fn eglGetProcAddress(name: *const std::ffi::c_char) -> *const std::ffi::c_void;
-        }
-        static GET: std::sync::OnceLock<Option<GetResult>> = std::sync::OnceLock::new();
-        let get = GET.get_or_init(|| unsafe {
-            let p = eglGetProcAddress(c"glGetQueryObjectui64vEXT".as_ptr());
-            if p.is_null() {
-                None
-            } else {
-                Some(std::mem::transmute::<*const std::ffi::c_void, GetResult>(p))
-            }
-        });
-        if let Some(get) = get {
-            if query == 0 {
-                return 0;
-            }
-            let mut ns = 0;
-            unsafe {
-                get(query as u32, 0x8866, &mut ns);
-            }
-            return i64::try_from(ns).unwrap_or(-1);
-        }
-    }
-    #[cfg(not(target_os = "android"))]
-    let _ = query;
-    -1
 }
 
 /// Snapshot UI commands are asynchronous; the worker owns all CPU/GL state.

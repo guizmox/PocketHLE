@@ -5530,9 +5530,8 @@ old delivery; they are not implicitly present in the current checkout.
 
 ## NV combiner and EGL investigation (2026-11-09)
 
-Current contracts are in [GPU.md](../GPU.md#egl-surfaces-and-shared-objects), virtual
-WinMM mixer behavior in [AGENTS.md](../AGENTS.md#12-audio--two-transports), and the
-retained Android diagnostic interface in [ANDROID-GRAPHICS-DIAGNOSTICS.md](../ANDROID-GRAPHICS-DIAGNOSTICS.md).
+Current graphics contracts are in [GPU.md](../GPU.md#egl-surfaces-and-shared-objects).
+Virtual WinMM mixer behavior is documented in [AGENTS.md](../AGENTS.md#12-audio--two-transports).
 The following is historical evidence, not a launch recipe or conformance claim.
 
 DoomGLES requested alpha-capable pbuffers and shared NV program bodies. Adding
@@ -5593,8 +5592,8 @@ was not suppressed. Original diagnostic/benchmark fixtures were local tools,
 not game payloads or required runtime files.
 
 Temporary desktop profiling, per-program aggregation and delivery-specific
-notes were subsequently removed/merged into the owning guides. Functional
-regression tests and the pre-existing opt-in Android diagnostics are retained.
+notes were subsequently removed or merged into the owning guides. The
+functional regression tests became part of the regular suite.
 
 The subsequent water-logo investigation and the withdrawal of the first
 RGBA8-window restriction are recorded below. The earlier single-game water fix

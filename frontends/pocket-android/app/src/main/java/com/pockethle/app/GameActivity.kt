@@ -465,7 +465,7 @@ class GameActivity : AppCompatActivity() {
         loadingOverlay = findViewById(R.id.game_loading)
         presentationHandle = NativeBridge.nativeCreatePresentation()
         glRenderer = AndroidFrameRenderer(
-            this, launchSettings.upscaleFilter, showFps, !gizmondoGame, config.graphicsDiagnostics,
+            this, launchSettings.upscaleFilter, showFps, !gizmondoGame,
             presentationHandle,
             firstFrameDrawn = { mainHandler.post { loadingOverlay.visibility = View.GONE } },
         ) {

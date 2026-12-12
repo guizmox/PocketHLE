@@ -12,10 +12,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /** Desktop shaders, including reference three-pass SMAA; filtering never alters guest geometry. */
-internal class AndroidFrameRenderer(context: Context, private var filter: String, private val countFps: Boolean = false, private val pocketPc: Boolean = false, private val diagnostics: Boolean = false, private val presentation: Long = 0, private val firstFrameDrawn: () -> Unit = {}, private val ready: () -> Unit = {}) : GLSurfaceView.Renderer {
-    private val timing = GraphicsTiming(diagnostics) { Log.i("PocketHLE", it) }
-    private var gpuTimer: AndroidGpuTimer? = null
-    private var previousDraw = 0L
+internal class AndroidFrameRenderer(context: Context, private var filter: String, private val countFps: Boolean = false, private val pocketPc: Boolean = false, private val presentation: Long = 0, private val firstFrameDrawn: () -> Unit = {}, private val ready: () -> Unit = {}) : GLSurfaceView.Renderer {
     private var uploadKind = 0
     var sharedContextAvailable: () -> Boolean = { false }
     @Volatile private var stopped = false
@@ -58,9 +55,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         // Context recreation destroys old GL names; do not try to delete them in the new context.
         smaa = null
         sharedProgram=0;sharedFbo=0;sharedFrame=null;packedProgram=0;packedTexture=0
-        if (diagnostics) Log.i("PocketHLE", "GPU_DIAG domain=android renderer=${glGetString(GL_RENDERER)} vendor=${glGetString(GL_VENDOR)} version=${glGetString(GL_VERSION)}")
-        gpuTimer = if (diagnostics) AndroidGpuTimer(timing) else null
-        previousDraw = 0L;uploadKind=0
+        uploadKind=0
         try {
             program = compileProgram(asset("reconstruction.vert"), asset("reconstruction.frag"))
             val names = IntArray(1); glGenVertexArrays(1,names,0); vao=names[0]; glBindVertexArray(vao)
@@ -81,9 +76,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if (stopped || failed) return
         val frame = pending ?: return
         if (frame.sharedToken != 0L) {
-            val handoff = timing.start()
-            val drawn = try { NativeBridge.nativeDrawPresentation(presentation,this) }
-                finally { timing.end(GraphicsTiming.Stage.SHARED_HANDOFF,handoff) }
+            val drawn = NativeBridge.nativeDrawPresentation(presentation,this)
             if (!drawn) uploaded?.let { renderFrame(it) }
         } else renderFrame(frame)
     }
@@ -101,22 +94,13 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,viewW,viewH)
         glDisable(GL_SCISSOR_TEST);glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST)
         glClearColor(0f,0f,0f,1f);glClear(GL_COLOR_BUFFER_BIT)
-        if (diagnostics) {
-            val now = System.nanoTime()
-            if (previousDraw != 0L) timing.record(GraphicsTiming.Stage.DRAW_GAP, now - previousDraw, now)
-            previousDraw = now
-        }
         try {
             if ((filter=="smaa" || filter=="smaa_soft") && smaa==null) smaa=Smaa()
             glBindVertexArray(vao)
             if (uploaded !== frame) {
                 if (sharedTexture != 0) {
-                    gpuTimer?.begin()
-                    val convert=timing.start()
                     convertSharedTexture(sharedTexture,frame.textureWidth,frame.textureHeight,backlight,sharedRgb565)
-                    timing.end(GraphicsTiming.Stage.SHARED_CONVERT,convert)
                 } else {
-                    val prepare = timing.start()
                     val packed = frame.rgb565 && packedProgram!=0 && filter!="xbrz"
                     var bytes = if(frame.rgb565 && !packed) expandRgb565(frame.rgba,frame.rgbaOffset,frame.textureWidth,frame.textureHeight,frame.backlight)
                         else frame.rgba.copyOfRange(frame.rgbaOffset,frame.rgbaOffset+frame.textureWidth*frame.textureHeight*(if(packed) 2 else 4))
@@ -126,8 +110,6 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                         bytes = NativeBridge.upscaleXbrz(bytes,frame.textureWidth,frame.textureHeight) ?: error("xBRZ failed")
                     }
                     val pixels = direct(bytes)
-                    timing.end(GraphicsTiming.Stage.PREPARE, prepare)
-                    gpuTimer?.begin()
                     if (packed) {
                         try { uploadRgb565(pixels,uploadW,uploadH,frame.backlight) }
                         catch(e:Exception) {
@@ -146,12 +128,9 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                     }
                     NativeBridge.nativeReleasePresentationFrame(presentation)
                 }
-                val filterStart = timing.start()
                 filtered = if(filter=="smaa" || filter=="smaa_soft") smaa!!.process(texture,textureW,textureH,filter == "smaa_soft") else texture
-                timing.end(GraphicsTiming.Stage.FILTER, filterStart)
                 uploaded=frame
-            } else { gpuTimer?.begin() }
-            val draw = timing.start()
+            }
             glBindFramebuffer(GL_FRAMEBUFFER,0)
             val rect = renderedDisplayRect(viewW,viewH,frame.width,frame.height,
                 frame.presentationWidth,frame.presentationHeight,turn,pocketPc,controllerFullscreen)
@@ -166,17 +145,15 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             val uv = when(turn) { 90 -> floatArrayOf(0f,1f,0f,-1f,1f,0f);180 -> floatArrayOf(1f,1f,-1f,0f,0f,-1f);270 -> floatArrayOf(1f,0f,0f,1f,-1f,0f);else -> floatArrayOf(0f,0f,1f,0f,0f,1f) }
             listOf("u_origin","u_dx","u_dy").forEachIndexed { i,name -> glUniform2f(glGetUniformLocation(program,name),uv[i*2],uv[i*2+1]) }
             glDrawArrays(GL_TRIANGLES,0,3)
-            timing.end(GraphicsTiming.Stage.DRAW, draw)
             if (countFps) frameCounter.presented(frame)
             if (!drewFirstFrame) {
                 drewFirstFrame = true
                 firstFrameDrawn()
             }
-            gpuTimer?.end()
         } catch (e: Exception) {
             if (sharedTexture != 0) { uploaded=null; throw e }
             fail(e)
-        } finally { gpuTimer?.end() }
+        }
     }
     private fun convertSharedTexture(source:Int,w:Int,h:Int,backlight:Int,rgb565:Boolean) {
         check(source != texture && glIsTexture(source)) { "Shared texture is not visible in the consumer context" }
@@ -202,14 +179,12 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         check(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE) { "Shared conversion framebuffer incomplete" }
     }
     private fun uploadRgba(pixels:ByteBuffer,w:Int,h:Int) {
-        val upload=timing.start();textureW=w;textureH=h
+        textureW=w;textureH=h
         glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture)
         glPixelStorei(GL_UNPACK_ALIGNMENT,1)
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels)
-        timing.end(GraphicsTiming.Stage.UPLOAD,upload)
     }
     private fun uploadRgb565(pixels:ByteBuffer,w:Int,h:Int,backlight:Int) {
-        val upload=timing.start()
         glActiveTexture(GL_TEXTURE0)
         if(packedTexture==0) {
             val names=IntArray(1);glGenTextures(1,names,0);packedTexture=names[0]
@@ -220,17 +195,14 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         glPixelStorei(GL_UNPACK_ALIGNMENT,1)
         glTexImage2D(GL_TEXTURE_2D,0,GL_R16UI,w,h,0,GL_RED_INTEGER,GL_UNSIGNED_SHORT,pixels)
         check(glGetError()==GL_NO_ERROR) { "Integer RGB565 upload failed" }
-        timing.end(GraphicsTiming.Stage.UPLOAD,upload)
-        val convert=timing.start()
         bindConversionTarget(w,h)
         glViewport(0,0,w,h);glUseProgram(packedProgram)
         glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,packedTexture)
         glUniform1i(glGetUniformLocation(packedProgram,"u_source"),0)
         glUniform1i(glGetUniformLocation(packedProgram,"u_backlight"),backlight)
         glDrawArrays(GL_TRIANGLES,0,3)
-        timing.end(GraphicsTiming.Stage.RGB565_CONVERT,convert)
     }
-    /** Root is current and shares the old UI namespace; never delete its local FBO/VAO/query names. */
+    /** Root is current and shares the old UI namespace; never delete its local FBO/VAO names. */
     fun releaseSharedObjects() {
         if(texture!=0) glDeleteTextures(1,intArrayOf(texture),0)
         if(program!=0) glDeleteProgram(program)

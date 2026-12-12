@@ -193,9 +193,6 @@ impl Renderer {
                 if read_pixels {
                     (self.gl.PixelStorei)(0x0d05, 1);
                     {
-                        let _diagnostic = crate::graphics_diagnostic::Span::new(
-                            crate::graphics_diagnostic::Stage::ReadPixels,
-                        );
                         (self.gl.ReadPixels)(
                             0,
                             0,

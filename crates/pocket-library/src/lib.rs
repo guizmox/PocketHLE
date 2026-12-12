@@ -1361,9 +1361,6 @@ fn identity_revision() -> u8 {
 /// `<library_root>/config.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LauncherConfig {
-    /// Android timing diagnostics; opt-in, applied at next launch.
-    #[serde(default)]
-    pub android_graphics_diagnostics: bool,
     /// Opt in to approximate native ARM scalar VFP arithmetic on launch.
     #[serde(default)]
     pub experimental_vfp: bool,
@@ -1725,7 +1722,6 @@ fn default_desktop_vsync() -> bool {
 impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
-            android_graphics_diagnostics: false,
             experimental_vfp: false,
             frame_rate_limit: FrameRateLimit::Fps60,
             desktop_vsync: true,
@@ -5935,14 +5931,11 @@ mod tests {
     fn save_and_reload_round_trips() {
         let root = tmpdir("roundtrip");
         let mut lib = Library::open(&root).unwrap();
-        assert!(!lib.config().android_graphics_diagnostics);
-        lib.config_mut().android_graphics_diagnostics = true;
         lib.config_mut().verbosity = 2;
         lib.config_mut().show_fps = false;
         lib.save().unwrap();
 
         let lib2 = Library::open(&root).unwrap();
-        assert!(lib2.config().android_graphics_diagnostics);
         assert_eq!(lib2.config().verbosity, 2);
         assert!(!lib2.config().show_fps);
 

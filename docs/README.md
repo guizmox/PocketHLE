@@ -17,7 +17,6 @@ retain their spelling.
 | Import Gizmondo cards/VHDs, use hardware, GTShell and Colors | [Gizmondo](GIZMONDO.md) |
 | Import an extracted Windows CE filesystem and launch its desktop | [Windows CE](WINDOWS-CE.md) |
 | Build Linux/Windows/Android, sign an APK or publish an update | [Build and release](BUILD.md) |
-| Collect Android graphics/NV logs | [Graphics diagnostics](ANDROID-GRAPHICS-DIAGNOSTICS.md) |
 
 ## Contributor references
 

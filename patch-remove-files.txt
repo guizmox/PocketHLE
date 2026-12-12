@@ -1,0 +1,7 @@
+crates/pocket-gles/src/context/diagnostic.rs
+crates/pocket-gles/src/gpu/diagnostic.rs
+crates/pocket-gles/src/graphics_diagnostic.rs
+docs/ANDROID-GRAPHICS-DIAGNOSTICS.md
+frontends/pocket-android/app/src/main/java/com/pockethle/app/AndroidGpuTimer.kt
+frontends/pocket-android/app/src/main/java/com/pockethle/app/GraphicsTiming.kt
+frontends/pocket-android/app/src/test/java/com/pockethle/app/GraphicsTimingTest.kt

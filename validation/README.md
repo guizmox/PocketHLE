@@ -7,8 +7,7 @@ current installation or patch instructions. Some refer to old revisions or
 local tools; inspect those assumptions before reusing them. File names alone do
 not establish a test date, host or PASS for the current revision.
 
-Current operating instructions belong in [Build and release](../docs/BUILD.md),
-[Graphics diagnostics](../docs/ANDROID-GRAPHICS-DIAGNOSTICS.md) and the
+Current operating instructions belong in [Build and release](../docs/BUILD.md) and
 [HARDWARE DIAG manual](../tools/hardware-diag/README.md). Recorded conclusions and
 limitations belong in [dated validation notes](../docs/testing/README.md) or
 [historical validation](../docs/history/VALIDATION.md), with game captures under
