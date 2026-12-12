@@ -23,6 +23,7 @@ mod gamepad_host;
 mod gizmondo_layout;
 mod host_gpu;
 mod host_shortcuts;
+mod host_usage;
 mod latest_frame;
 mod launch_args;
 mod native_share;

@@ -238,6 +238,7 @@ data class LauncherConfig(
     val lastImportDir: String?,
     val showFps: Boolean,
     val showIps: Boolean = false,
+    val showCpuGpu: Boolean = false,
     val fullscreen: Boolean,
     val fullscreenMode: String,
     val orientation: String,
@@ -318,6 +319,7 @@ data class LauncherConfig(
         if (lastImportDir != null) put("last_import_dir", lastImportDir) else put("last_import_dir", JSONObject.NULL)
         put("show_fps", showFps)
         put("show_ips", showIps)
+        put("show_cpu_gpu", showCpuGpu)
         put("fullscreen", fullscreen)
         put("fullscreen_mode", fullscreenMode)
         put("orientation", orientation)
@@ -373,6 +375,7 @@ data class LauncherConfig(
             lastImportDir = obj.optString("last_import_dir").takeIf { !obj.isNull("last_import_dir") && it.isNotEmpty() },
             showFps = obj.optBoolean("show_fps", true),
             showIps = obj.optBoolean("show_ips", false),
+            showCpuGpu = obj.optBoolean("show_cpu_gpu", false),
             fullscreen = obj.optBoolean("fullscreen", false),
             fullscreenMode = obj.optString("fullscreen_mode", "with_controls"),
             orientation = obj.optString("orientation", "auto"),

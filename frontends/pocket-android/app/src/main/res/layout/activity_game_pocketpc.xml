@@ -40,6 +40,7 @@
 
             <TextView android:id="@+id/fps_overlay" style="@style/GameFpsOverlay" />
             <TextView android:id="@+id/ips_overlay" style="@style/GameFpsOverlay" />
+            <TextView android:id="@+id/usage_overlay" style="@style/GameFpsOverlay" />
 
             <include layout="@layout/game_loading" />
             <TextView

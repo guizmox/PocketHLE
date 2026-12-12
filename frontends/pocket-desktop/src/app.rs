@@ -401,6 +401,7 @@ pub struct PocketLauncher {
     last_frame_status: Option<String>,
     frame_stats: FrameStats,
     rate_badge: Option<(Instant, String)>,
+    host_usage: Option<crate::host_usage::Monitor>,
     /// How far the presented frame is turned. Initialised from the
     /// running game's persisted [`RotationPref`] and editable live on
     /// the Run screen, where a change is written straight back to the
@@ -1131,6 +1132,7 @@ impl PocketLauncher {
             last_frame_status: None,
             frame_stats: FrameStats::default(),
             rate_badge: None,
+            host_usage: None,
             game_rotation: RotationPref::None,
             running_game_id: None,
             running_is_gizmondo: false,
@@ -1458,6 +1460,7 @@ impl PocketLauncher {
                     self.pointer_down_at = None;
                     self.right_pointer_down_at = None;
                     self.running_game = None;
+                    self.host_usage = None;
                     self.upscale_filter = UpscaleFilter::None;
                     self.restoring_snapshot = false;
                     if self.game_viewport_active && self.pending_run.is_none() {
@@ -3442,6 +3445,10 @@ impl PocketLauncher {
                     .on_hover_text("Applies on next launch. Uses CPU pixel readback for OpenGL ES.");
                 crate::controller_ui::checkbox(ui, &mut draft.show_ips, "");
                 ui.end_row();
+                ui.label("Show CPU/GPU usage")
+                    .on_hover_text("PocketHLE CPU usage and system GPU load. N/A means the driver provides no accessible counter.");
+                crate::controller_ui::checkbox(ui, &mut draft.show_cpu_gpu, "");
+                ui.end_row();
                 ui.label("Experimental VFP fast mode")
                     .on_hover_text("Applies on next launch. Can produce incorrect ARM floating-point results or flags.");
                 crate::controller_ui::checkbox(ui, &mut draft.experimental_vfp, "");
@@ -4276,6 +4283,13 @@ impl PocketLauncher {
     /// and internal GLES resolution. Captures above keep the original image.
     fn paint_rate_indicators(&mut self, ui: &egui::Ui, rect: Rect) {
         let config = self.library.config();
+        if config.show_cpu_gpu && self.running_game.is_some() {
+            let usage = self.host_usage.get_or_insert_with(crate::host_usage::Monitor::start);
+            Self::paint_rate_badge(ui, rect, usage.label(), egui::Align::LEFT);
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        } else {
+            self.host_usage = None;
+        }
         if config.show_ips {
             let Some(frame) = &self.last_frame_snapshot else {
                 return;
@@ -4296,7 +4310,7 @@ impl PocketLauncher {
                 self.rate_badge = Some((now, text));
             }
             if let Some((sampled_at, text)) = &self.rate_badge {
-                Self::paint_rate_badge(ui, rect, text.clone());
+                Self::paint_rate_badge(ui, rect, text.clone(), egui::Align::RIGHT);
                 ui.ctx()
                     .request_repaint_after(interval - now.duration_since(*sampled_at));
             }
@@ -4305,11 +4319,12 @@ impl PocketLauncher {
                 ui,
                 rect,
                 format!("{:.1} FPS", self.frame_stats.current_fps()),
+                egui::Align::RIGHT,
             );
         }
     }
 
-    fn paint_rate_badge(ui: &egui::Ui, rect: Rect, text: String) {
+    fn paint_rate_badge(ui: &egui::Ui, rect: Rect, text: String, align: egui::Align) {
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let galley = painter.layout_no_wrap(
             text,
@@ -4317,7 +4332,8 @@ impl PocketLauncher {
             Color32::from_white_alpha(220),
         );
         let size = galley.size() + Vec2::new(10.0, 6.0);
-        let origin = rect.right_top() + Vec2::new(-size.x - 6.0, 6.0);
+        let origin = align.align_size_within_range(size.x, rect.shrink(6.0).x_range()).min;
+        let origin = egui::pos2(origin, rect.top() + 6.0);
         let badge = Rect::from_min_size(origin, size);
         painter.rect_filled(badge, 3.0, Color32::from_black_alpha(115));
         painter.galley(badge.min + Vec2::new(5.0, 3.0), galley, Color32::WHITE);
@@ -4334,7 +4350,12 @@ impl PocketLauncher {
             return;
         }
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        let origin = rect.left_top() + Vec2::new(14.0, 14.0);
+        let offset = if self.library.config().show_cpu_gpu {
+            2.0 * ui.fonts(|f| f.row_height(&egui::FontId::proportional(13.0))) + 6.0
+        } else {
+            0.0
+        };
+        let origin = rect.left_top() + Vec2::new(14.0, 14.0 + offset);
         if ui.ctx().input(|i| i.time).rem_euclid(1.0) < 0.5 {
             painter.circle_filled(origin, 5.0, Color32::from_rgb(255, 45, 45));
         }

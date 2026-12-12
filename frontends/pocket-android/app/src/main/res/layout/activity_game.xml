@@ -5,6 +5,7 @@
   <include layout="@layout/game_loading" />
   <TextView android:id="@+id/fps_overlay" style="@style/GameFpsOverlay" />
   <TextView android:id="@+id/ips_overlay" style="@style/GameFpsOverlay" />
+  <TextView android:id="@+id/usage_overlay" style="@style/GameFpsOverlay" />
   <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone"/>
  </FrameLayout>
  <com.pockethle.app.GizmondoControls android:id="@+id/game_controls" android:layout_width="match_parent" android:layout_height="match_parent"/>

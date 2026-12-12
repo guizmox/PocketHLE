@@ -1463,6 +1463,8 @@ pub struct LauncherConfig {
     #[serde(default)]
     pub show_ips: bool,
     #[serde(default)]
+    pub show_cpu_gpu: bool,
+    #[serde(default)]
     pub fullscreen: bool,
     #[serde(default = "default_fullscreen_mode")]
     pub fullscreen_mode: String,
@@ -1757,6 +1759,7 @@ impl Default for LauncherConfig {
             last_import_dir: None,
             show_fps: default_show_fps(),
             show_ips: false,
+            show_cpu_gpu: false,
             fullscreen: false,
             fullscreen_mode: default_fullscreen_mode(),
             orientation: default_orientation(),
@@ -5933,11 +5936,13 @@ mod tests {
         let mut lib = Library::open(&root).unwrap();
         lib.config_mut().verbosity = 2;
         lib.config_mut().show_fps = false;
+        lib.config_mut().show_cpu_gpu = true;
         lib.save().unwrap();
 
         let lib2 = Library::open(&root).unwrap();
         assert_eq!(lib2.config().verbosity, 2);
         assert!(!lib2.config().show_fps);
+        assert!(lib2.config().show_cpu_gpu);
 
         lib.config_mut().orientation = "landscape".to_string();
         lib.save().unwrap();
@@ -5988,6 +5993,7 @@ mod tests {
         .unwrap();
         let lib2 = Library::open(&root2).unwrap();
         assert!(lib2.config().show_fps);
+        assert!(!lib2.config().show_cpu_gpu);
     }
 
     #[test]

@@ -76,6 +76,9 @@ class GameActivity : AppCompatActivity() {
     private var showFps = false
     private lateinit var ipsOverlay: TextView
     private var showIps = false
+    private lateinit var usageOverlay: TextView
+    private var showCpuGpu = false
+    private var hostUsage: HostUsage? = null
     private var lastIpsUpdateNs = 0L
     private var activityResumed = false
     private lateinit var gameControls: View
@@ -290,34 +293,50 @@ class GameActivity : AppCompatActivity() {
     private var snapshotOperationPending = false
 
     private fun positionRateOverlays() {
-        if (!showFps && !showIps) return
+        if (!showFps && !showIps && !showCpuGpu) return
         val frame = lastFrame ?: return
         val parent = surface.parent as? FrameLayout ?: return
         if (surface.width <= 0 || surface.height <= 0) return
         val rect = renderedDisplayRect(surface.width, surface.height, frame.width, frame.height,
             frame.presentationWidth, frame.presentationHeight, rotationDegrees, !gizmondoGame, controllerFullscreenHost.active)
         val gap = (6 * resources.displayMetrics.density).toInt()
-        var top = surface.top + rect.top + gap
-        // When the image fills the physical corner, keep the rate badge below L.
-        val corner = if (::snapshotControls.isInitialized) snapshotControls.loadBoundsInWindow() else null
-        if (corner != null) {
-            val origin = IntArray(2).also { parent.getLocationInWindow(it) }
-            val badgeRight = origin[0] + surface.left + rect.left + rect.width - gap
-            val badgeTop = origin[1] + top
-            if (badgeRight > corner.left && badgeTop < corner.bottom && badgeTop >= corner.top) {
-                top = corner.bottom - origin[1] + gap
+        val bounds = rect.overlayBounds(surface.left, surface.top, gap)
+        val origin = IntArray(2).also { parent.getLocationInWindow(it) }
+        val rightMargin = parent.width - bounds.left - bounds.width
+        val bottomMargin = parent.height - bounds.top - bounds.height
+        fun place(overlay: TextView, right: Boolean) {
+            if (overlay.parent !== parent) return
+            val layout = overlay.layoutParams as? FrameLayout.LayoutParams ?: return
+            val edge = if (right) bounds.left + bounds.width else bounds.left
+            var top = bounds.top
+            // Leave room for the snapshot control at the corresponding physical corner.
+            val corner = if (::snapshotControls.isInitialized) snapshotControls.boundsInWindow(right) else null
+            if (corner != null && origin[0] + edge in corner.left..corner.right &&
+                origin[1] + top in corner.top until corner.bottom) {
+                top = (corner.bottom - origin[1] + gap).coerceAtMost(bounds.top + bounds.height)
             }
-        }
-        val right = (parent.width - surface.left - rect.left - rect.width + gap).coerceAtLeast(gap)
-        for (overlay in listOf(fpsOverlay, ipsOverlay)) {
-            if (overlay.parent !== parent) continue
-            val layout = overlay.layoutParams as? FrameLayout.LayoutParams ?: continue
-            if (layout.topMargin != top || layout.rightMargin != right || layout.gravity != (android.view.Gravity.TOP or android.view.Gravity.RIGHT)) {
-                layout.gravity = android.view.Gravity.TOP or android.view.Gravity.RIGHT
-                layout.topMargin = top; layout.rightMargin = right
+            val gravity = android.view.Gravity.TOP or (if (right) android.view.Gravity.RIGHT else android.view.Gravity.LEFT)
+            if (layout.topMargin != top || layout.leftMargin != bounds.left ||
+                layout.rightMargin != rightMargin || layout.bottomMargin != bottomMargin || layout.gravity != gravity) {
+                layout.gravity = gravity
+                layout.setMargins(bounds.left, top, rightMargin, bottomMargin)
                 overlay.layoutParams = layout
             }
         }
+        if (showIps) place(ipsOverlay, true) else if (showFps) place(fpsOverlay, true)
+        if (showCpuGpu && activityResumed) {
+            val monitor = hostUsage ?: HostUsage().also { hostUsage = it }
+            place(usageOverlay, false)
+            val label = monitor.label
+            if (usageOverlay.text != label) usageOverlay.text = label
+            usageOverlay.visibility = View.VISIBLE
+        }
+    }
+
+    private fun stopHostUsage() {
+        hostUsage?.close()
+        hostUsage = null
+        if (::usageOverlay.isInitialized) usageOverlay.visibility = View.GONE
     }
 
     private fun updateSnapshotControls() {
@@ -420,6 +439,7 @@ class GameActivity : AppCompatActivity() {
         stylusBindings = StylusBindings(config)
         showFps = config.showFps
         showIps = config.showIps
+        showCpuGpu = config.showCpuGpu
         controlsOpacity = config.controlsOpacity
         gameId = intent.getStringExtra(EXTRA_GAME_ID) ?: ""
         gameRoot = LibraryPaths.root(this)
@@ -487,6 +507,7 @@ class GameActivity : AppCompatActivity() {
         status = findViewById(R.id.status)
         fpsOverlay = findViewById(R.id.fps_overlay)
         ipsOverlay = findViewById(R.id.ips_overlay)
+        usageOverlay = findViewById(R.id.usage_overlay)
 
         findViewById<View>(R.id.btn_stop_emulation).apply {
             setOnTouchListener { view, event ->
@@ -687,6 +708,7 @@ class GameActivity : AppCompatActivity() {
         SmsHost.pause(this)
         (getSystemService(INPUT_SERVICE) as android.hardware.input.InputManager).unregisterInputDeviceListener(stylusDeviceListener)
         activityResumed = false
+        stopHostUsage()
         if (::fpsOverlay.isInitialized) fpsOverlay.visibility = View.GONE
         if (::ipsOverlay.isInitialized) ipsOverlay.visibility = View.GONE
         if (::surface.isInitialized) surface.onPause()
@@ -765,6 +787,7 @@ class GameActivity : AppCompatActivity() {
         snapshotOperationPending = false
         if (::snapshotControls.isInitialized) { snapshotControls.busy(false); snapshotControls.place(null) }
         glRenderer.stopPresentation()
+        stopHostUsage()
         fpsOverlay.visibility = View.GONE
         ipsOverlay.visibility = View.GONE
         CameraHost.closeAll()

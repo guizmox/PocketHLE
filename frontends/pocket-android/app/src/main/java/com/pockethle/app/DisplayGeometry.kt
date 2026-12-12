@@ -79,3 +79,8 @@ internal fun gizmondoPresentationSize(nativeW:Int,nativeH:Int,textureW:Int,textu
     val scale = if(maxOf(nativeW,nativeH) > 8192 / requested) 1 else requested
     return maxOf(textureW,nativeW*scale) to maxOf(textureH,nativeH*scale)
 }
+
+/** Inset both sides of the actual image, excluding letterboxing and controls. */
+internal fun DisplayRect.overlayBounds(surfaceLeft: Int, surfaceTop: Int, gap: Int): DisplayRect =
+    DisplayRect(surfaceLeft + left + gap, surfaceTop + top + gap,
+        (width - 2 * gap).coerceAtLeast(0), (height - 2 * gap).coerceAtLeast(0))

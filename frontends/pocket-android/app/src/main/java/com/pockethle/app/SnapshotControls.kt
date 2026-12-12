@@ -53,10 +53,11 @@ internal class SnapshotControls(
             }
         }
     }
-    fun loadBoundsInWindow(): Rect? {
-        if (restore.visibility != View.VISIBLE) return null
+    fun boundsInWindow(right: Boolean): Rect? {
+        val corner = if (right) restore else save
+        if (corner.visibility != View.VISIBLE) return null
         val origin = IntArray(2).also { host.getLocationInWindow(it) }
-        val layout = restore.layoutParams as FrameLayout.LayoutParams
+        val layout = corner.layoutParams as FrameLayout.LayoutParams
         return Rect(origin[0] + layout.leftMargin, origin[1] + layout.topMargin,
             origin[0] + layout.leftMargin + layout.width, origin[1] + layout.topMargin + layout.height)
     }
