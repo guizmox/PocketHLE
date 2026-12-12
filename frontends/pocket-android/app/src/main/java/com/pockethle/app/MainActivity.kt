@@ -190,6 +190,8 @@ class MainActivity : HostKeyActivity() {
 
     private val importOptionsQueue = java.util.ArrayDeque<JSONObject>()
     private var importOptionsDialog: AlertDialog? = null
+    private var confirmingImportNames = false
+    private var nameDialog: AlertDialog? = null
     private var waitingForImportSettings = false
     private val importSettings = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         waitingForImportSettings = false
@@ -441,20 +443,37 @@ class MainActivity : HostKeyActivity() {
         editGameName(entry.id, entry.displayName, "Rename application")
     }
 
-    private fun editGameName(id: String, detectedName: String, title: String, afterClose: (() -> Unit)? = null) {
+    private fun editGameName(id: String, detectedName: String, title: String, afterClose: ((String) -> Unit)? = null) {
+        var savedName = detectedName
         val input = android.widget.EditText(this).apply { setText(detectedName); selectAll(); isSingleLine = true }
         val dialog = AlertDialog.Builder(this).setTitle(title).setView(input)
             .setNegativeButton(android.R.string.cancel,null).setPositiveButton("Save",null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val name=input.text.toString().trim()
-                if(name.isBlank()) { input.error="Le nom est obligatoire"; return@setOnClickListener }
-                val result=runCatching { JSONObject(NativeBridge.renameGame(rootDir,id,name)) }.getOrNull()
-                if(result?.optBoolean("ok",false)==true) { dialog.dismiss(); refreshLibrary() }
-                else input.error=result?.optString("error") ?: "Could not save settings"
+                val name = input.text.toString().trim()
+                if (name.isBlank()) {
+                    input.error = "Enter a name"
+                    return@setOnClickListener
+                }
+                if (name == detectedName) {
+                    dialog.dismiss()
+                    return@setOnClickListener
+                }
+                val result = runCatching { JSONObject(NativeBridge.renameGame(rootDir, id, name)) }.getOrNull()
+                if (result?.optBoolean("ok", false) == true) {
+                    savedName = name
+                    dialog.dismiss()
+                    refreshLibrary()
+                } else {
+                    input.error = result?.optString("error") ?: "Could not save the name"
+                }
             }
         }
-        dialog.setOnDismissListener { afterClose?.invoke() }
+        dialog.setOnDismissListener {
+            nameDialog = null
+            afterClose?.invoke(savedName)
+        }
+        nameDialog = dialog
         dialog.show()
     }
 
@@ -507,6 +526,9 @@ class MainActivity : HostKeyActivity() {
         importOptionsDialog?.setOnDismissListener(null)
         importOptionsDialog?.dismiss()
         importOptionsDialog = null
+        nameDialog?.setOnDismissListener(null)
+        nameDialog?.dismiss()
+        nameDialog = null
         dataDialog?.dismiss()
         dataDialog = null
         busyDialog?.dismiss()
@@ -525,7 +547,7 @@ class MainActivity : HostKeyActivity() {
     }
 
     private fun handleImport(uri: Uri) {
-        if (libraryBusy) return
+        if (libraryBusy || confirmingImportNames) return
         setLibraryBusy("Importing applications…")
         val name = queryDisplayName(uri) ?: "import.cab"
         val snack = Snackbar.make(recycler, R.string.import_in_progress, Snackbar.LENGTH_INDEFINITE)
@@ -768,7 +790,7 @@ class MainActivity : HostKeyActivity() {
                 setLibraryBusy(null)
             }
             result.fold(onSuccess = { raw ->
-                handleImportResult(raw, !allowUpdates)
+                handleImportResult(raw, allowUpdates)
                 refreshLibrary()
             }, onFailure = { err ->
                 Snackbar.make(recycler, getString(R.string.import_failed, err.message ?: "unknown"), Snackbar.LENGTH_LONG).show()
@@ -841,6 +863,7 @@ class MainActivity : HostKeyActivity() {
     }
 
     private fun showNextImportOptions() {
+        if (confirmingImportNames) return
         if (firstImportActive) { showNextFirstImportSetup(); return }
         if (isFinishing || isDestroyed || libraryBusy || waitingForImportSettings ||
             importOptionsDialog != null || dataDialog?.isShowing == true) return
@@ -932,18 +955,40 @@ class MainActivity : HostKeyActivity() {
             ?: dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).requestFocus()
     }
 
-    private fun handleImportResult(raw: String, confirmName: Boolean = true) {
+    private fun confirmImportedNames(entries: List<JSONObject>, afterClose: () -> Unit) {
+        val remaining = entries.iterator()
+        confirmingImportNames = true
+        fun showNext() {
+            if (isFinishing || isDestroyed) return
+            if (!remaining.hasNext()) {
+                confirmingImportNames = false
+                afterClose()
+                return
+            }
+            val entry = remaining.next()
+            val id = entry.getString("id")
+            val name = entry.optString("display_name", id)
+            editGameName(id, name, "Confirm application name") { selectedName ->
+                entry.put("display_name", selectedName)
+                recycler.post { showNext() }
+            }
+        }
+        showNext()
+    }
+
+    private fun handleImportResult(raw: String, updated: Boolean) {
         try {
             if (raw.trimStart().startsWith("[")) {
                 val entries = GameEntry.listFromJson(raw)
                 val imported = JSONArray(raw)
-                enqueueImportOptions((0 until imported.length()).map { imported.getJSONObject(it) })
+                val names = (0 until imported.length()).map { imported.getJSONObject(it) }
+                confirmImportedNames(names) { enqueueImportOptions(names) }
                 ceTab = entries.firstOrNull()?.isWindowsCe ?: false
                 gizmondoTab = entries.firstOrNull()?.isGizmondo ?: true
                 findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs).getTabAt(if (ceTab) 2 else if (gizmondoTab) 0 else 1)?.select()
                 val message = when {
                     entries.any { it.isGizmondoShell } -> "Gizmondo GTShell profile imported."
-                    confirmName -> "Imported ${entries.size} applications."
+                    !updated -> "Imported ${entries.size} applications."
                     else -> "Imported or updated ${entries.size} applications. Saves and settings kept."
                 }
                 Snackbar.make(recycler, message, Snackbar.LENGTH_LONG).show()
@@ -956,37 +1001,43 @@ class MainActivity : HostKeyActivity() {
             }
             val name = obj.optString("display_name", obj.optString("id", "?"))
             val id = obj.getString("id")
-            if (confirmName && NativeBridge.isDemoCard(rootDir,id)) {
+            val imported = listOf(obj)
+            if (!updated && NativeBridge.isDemoCard(rootDir, id)) {
                 AlertDialog.Builder(this).setTitle("Import demo card")
                     .setMessage("Keep the original launcher or create a separate directory and library entry for each game?")
                     .setCancelable(false)
-                    .setNegativeButton("Keep launcher") { _,_ -> editGameName(id,name,"Confirm application name") { enqueueImportOptions(listOf(obj)) } }
+                    .setNegativeButton("Keep launcher") { _, _ -> confirmImportedNames(imported) { enqueueImportOptions(imported) } }
                     .setPositiveButton("Separate games") { _,_ ->
                         setLibraryBusy("Separating demo card games…")
                         lifecycleScope.launch {
                             val split = try {
                                 withContext(Dispatchers.IO) {
-                                    runCatching { GameEntry.listFromJson(NativeBridge.splitDemoCard(rootDir, id)) }
+                                    runCatching {
+                                        val rawSplit = NativeBridge.splitDemoCard(rootDir, id)
+                                        if (!rawSplit.trimStart().startsWith("[")) {
+                                            error(JSONObject(rawSplit).optString("error", "Could not split card"))
+                                        }
+                                        val games = JSONArray(rawSplit)
+                                        (0 until games.length()).map { games.getJSONObject(it) }
+                                    }
                                 }
                             } finally {
                                 setLibraryBusy(null)
                             }
                             split.fold(onSuccess={ entries ->
                                 refreshLibrary()
-                                enqueueImportOptions(listOf(obj))
-                                Snackbar.make(recycler,"Imported ${entries.size} separate games. Names can be edited from each game menu.",Snackbar.LENGTH_LONG).show()
+                                confirmImportedNames(entries) { enqueueImportOptions(imported) }
+                                Snackbar.make(recycler, "Imported ${entries.size} separate games.", Snackbar.LENGTH_LONG).show()
                             },onFailure={ e ->
-                                enqueueImportOptions(listOf(obj))
+                                confirmImportedNames(imported) { enqueueImportOptions(imported) }
                                 Snackbar.make(recycler,"Could not split card: ${e.message}",Snackbar.LENGTH_LONG).show()
                             })
                         }
                     }.show()
-            } else if (confirmName && obj.optBoolean("is_gizmondo")) editGameName(id, name, "Confirm application name") {
-                enqueueImportOptions(listOf(obj))
-            } else enqueueImportOptions(listOf(obj))
+            } else confirmImportedNames(imported) { enqueueImportOptions(imported) }
             Snackbar.make(
                 recycler,
-                if (confirmName) getString(R.string.import_success, name) else "Updated $name; saves and settings kept.",
+                if (updated) "Updated $name; saves and settings kept." else getString(R.string.import_success, name),
                 Snackbar.LENGTH_SHORT,
             ).show()
         } catch (e: Exception) {

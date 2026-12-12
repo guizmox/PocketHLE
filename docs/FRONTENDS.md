@@ -74,7 +74,11 @@ storage; it does not change emulation settings. See [Windows CE images](WINDOWS-
 The import and executable-selection workflow below applies to both Desktop and
 Android; Desktop additionally manages focus between its toolbar and dialogs.
 
-Import keeps the detected game name; use **Rename** in the game menu to change it.
+After import, confirm or edit the suggested library name. For collections and
+split demo cards, PocketHLE prompts for each entry in turn. An update starts with
+the name kept from the library, including any previous rename. Cancel keeps the
+suggested name and the installed entry. You can also use **Rename** in the game
+menu later.
 If a [Pocket PC installer](../README-DETAILED.md#pocket-pc-installers) contains
 several CABs, select the target CAB first.
 If several launchable executables are found, choose one before completing import.

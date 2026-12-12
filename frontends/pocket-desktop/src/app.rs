@@ -317,6 +317,7 @@ pub struct PocketLauncher {
     controller_ui: crate::controller_ui::Navigation,
     recordings_gallery: crate::recordings_gallery::Gallery,
     rename_draft: Option<(String, String, bool)>,
+    import_names: std::collections::VecDeque<(String, String)>,
     remove_game: Option<crate::remove_game::Prompt>,
     add_data: Option<DataPrompt>,
     data_game: Option<String>,
@@ -1061,6 +1062,7 @@ impl PocketLauncher {
             library_columns: 1,
             deck_nav_repeat: None,
             rename_draft: None,
+            import_names: Default::default(),
             remove_game: None,
             add_data: None,
             data_game: None,
@@ -1395,15 +1397,10 @@ impl PocketLauncher {
                             crate::deck_navigation::LibraryTab::PocketPc
                         };
                         self.selected_game = Some(id.clone());
-                        if !updated && self.library.is_demo_card(&id) {
+                        if !updated && entries.len() == 1 && self.library.is_demo_card(&id) {
                             self.demo_import = Some((id, name));
-                        } else if !updated
-                            && entries.len() == 1
-                            && is_gizmondo_game(game, self.library.root())
-                            && !game.is_gizmondo_shell()
-                            && !game.source_cab.starts_with("gzga-collection:")
-                        {
-                            self.rename_draft = Some((id, name, true));
+                        } else {
+                            self.queue_import_names(&entries);
                         }
                     }
                 }
@@ -1426,6 +1423,7 @@ impl PocketLauncher {
                         Ok(entries) => {
                             self.status = format!("Imported {} separate games.", entries.len());
                             self.selected_game = entries.first().map(|e| e.id.clone());
+                            self.queue_import_names(&entries);
                         }
                         Err(e) => {
                             self.status = format!("Could not split card: {e}");
@@ -3140,7 +3138,26 @@ impl PocketLauncher {
         }
     }
 
+    fn queue_import_names(&mut self, entries: &[GameEntry]) {
+        self.import_names.extend(
+            entries
+                .iter()
+                .map(|entry| (entry.id.clone(), entry.display_name.clone())),
+        );
+        self.advance_import_name();
+    }
+
+    fn advance_import_name(&mut self) {
+        if self.rename_draft.is_none() {
+            self.rename_draft = self
+                .import_names
+                .pop_front()
+                .map(|(id, name)| (id, name, true));
+        }
+    }
+
     fn ui_rename_game(&mut self, ctx: &egui::Context) {
+        self.advance_import_name();
         let Some((id, mut name, first_frame)) = self.rename_draft.take() else {
             return;
         };
@@ -3172,13 +3189,24 @@ impl PocketLauncher {
                     cancel = true;
                 }
             });
-        if cancel || !open {
+        if cancel
+            || !open
+            || (save
+                && self
+                    .library
+                    .get(&id)
+                    .is_some_and(|entry| entry.display_name == name.trim()))
+        {
+            self.advance_import_name();
+            ctx.request_repaint();
             return;
         }
         if save {
             match self.library.rename_game(&id, &name) {
                 Ok(()) => {
                     self.status = format!("Renamed application to {}", name.trim());
+                    self.advance_import_name();
+                    ctx.request_repaint();
                     return;
                 }
                 Err(error) => {
@@ -6941,7 +6969,9 @@ impl PocketLauncher {
     }
 
     fn ui_gtshell_startup(&mut self, ctx: &egui::Context) {
-        use pocket_library::gizmondo_profile::{HOST_RADIO_HINT, SHOW_IMSI_FIELD, SIM_EMULATION_LABEL};
+        use pocket_library::gizmondo_profile::{
+            HOST_RADIO_HINT, SHOW_IMSI_FIELD, SIM_EMULATION_LABEL,
+        };
 
         if self.gtshell_card_import.is_some() {
             self.ui_gtshell_card_import(ctx);
@@ -7029,7 +7059,9 @@ impl PocketLauncher {
                         if crate::controller_ui::button(
                             ui,
                             pocket_library::gizmondo_profile::IMPORT_SD_CARD_LABEL,
-                        ).clicked() {
+                        )
+                        .clicked()
+                        {
                             import = Some(crate::file_dialog::Purpose::GtshellCard);
                         }
                         if let Some(notice) = &self.gtshell_data_notice {
@@ -7070,7 +7102,9 @@ impl PocketLauncher {
     }
 
     fn ui_gtshell_card_import(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.gtshell_card_import.as_ref() else { return };
+        let Some(path) = self.gtshell_card_import.as_ref() else {
+            return;
+        };
         let mut cancel = ctx.input(|input| input.key_pressed(egui::Key::Escape));
         let mut confirm = false;
         egui::CentralPanel::default().show(ctx, |_| {});
@@ -7089,14 +7123,19 @@ impl PocketLauncher {
             self.gtshell_card_import = None;
             self.controller_ui.stop_repeat();
         } else if confirm {
-            let Some((game, _)) = self.gtshell_startup.as_ref() else { return };
+            let Some((game, _)) = self.gtshell_startup.as_ref() else {
+                return;
+            };
             if self.running_game.is_some() || self.pending_run.is_some() {
                 self.gtshell_card_import = None;
-                self.gtshell_data_notice = Some("Stop the running game before importing an SD card.".into());
+                self.gtshell_data_notice =
+                    Some("Stop the running game before importing an SD card.".into());
                 return;
             }
             let id = game.id.clone();
-            let Some(path) = self.gtshell_card_import.take() else { return };
+            let Some(path) = self.gtshell_card_import.take() else {
+                return;
+            };
             self.controller_ui.stop_repeat();
             self.gtshell_data_importing = true;
             self.gtshell_data_notice = Some("Importing SD card…".into());
@@ -7105,11 +7144,14 @@ impl PocketLauncher {
             let tx = self.events_tx.clone();
             std::thread::spawn(move || {
                 let result = (|| -> anyhow::Result<std::path::PathBuf> {
-                    let name = path.file_name().and_then(|name| name.to_str())
+                    let name = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
                         .ok_or_else(|| anyhow::anyhow!("Invalid SD card filename"))?;
                     let mut library = Library::open_with_profile(root, profile)?;
                     pocket_library::add_data::import_gtshell_card(&mut library, &id, &path, name)
-                })().map_err(|error| format!("{error:#}"));
+                })()
+                .map_err(|error| format!("{error:#}"));
                 let _ = tx.send(UiEvent::GtshellCardImported(result));
             });
         }
