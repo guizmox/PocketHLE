@@ -4,13 +4,14 @@ use super::{BufferedTransfer, Client, RequestSpec, ResponseHead, Result, Transfe
 use std::{
     collections::VecDeque,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant, SystemTime},
 };
 
-const ENTRY_LIMIT: usize = 16;
+const ENTRY_LIMIT: usize = 32;
+const STAGING_LIMIT: usize = 1024 * 1024;
 const HEADER_LIMIT: usize = 16 * 1024;
 const MAX_RESIDENCE: Duration = Duration::from_secs(3600);
 const SUPPORTED_FLAGS: u32 = 0x0080_0000 // SECURE
@@ -21,7 +22,49 @@ const SUPPORTED_FLAGS: u32 = 0x0080_0000 // SECURE
     | 0x0000_0200; // NO_UI
 
 #[derive(Clone, Default)]
-pub(super) struct Cache(Arc<Mutex<VecDeque<Entry>>>);
+pub(super) struct Cache(Arc<CacheState>);
+
+#[derive(Default)]
+struct CacheState {
+    entries: Mutex<VecDeque<Entry>>,
+    staged: AtomicUsize,
+}
+
+// Reserve the declared size once, only when a read precedes completion.
+// The provider still owns the unread suffix used by checkpoints.
+struct Prefix {
+    cache: Cache,
+    reserved: usize,
+    bytes: Vec<u8>,
+}
+
+impl Prefix {
+    fn new(cache: &Cache, length: usize) -> Option<Self> {
+        cache
+            .0
+            .staged
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                (used + length <= STAGING_LIMIT).then_some(used + length)
+            })
+            .ok()?;
+        let mut prefix = Self {
+            cache: cache.clone(),
+            reserved: length,
+            bytes: Vec::new(),
+        };
+        prefix.bytes.try_reserve_exact(length).ok()?;
+        Some(prefix)
+    }
+}
+
+impl Drop for Prefix {
+    fn drop(&mut self) {
+        self.cache
+            .0
+            .staged
+            .fetch_sub(self.reserved, Ordering::Relaxed);
+    }
+}
 
 #[derive(PartialEq, Eq)]
 struct Key {
@@ -97,20 +140,20 @@ impl Cache {
     }
 
     pub(super) fn remove_session(&self, session: u32) {
-        if let Ok(mut entries) = self.0.lock() {
+        if let Ok(mut entries) = self.0.entries.lock() {
             entries.retain(|entry| entry.key.session != session);
         }
     }
 
     pub(super) fn clear(&self) {
-        if let Ok(mut entries) = self.0.lock() {
+        if let Ok(mut entries) = self.0.entries.lock() {
             entries.clear();
         }
     }
 
     fn get(&self, key: &Key, revision: &AtomicU64) -> Option<BufferedTransfer> {
         let now = Instant::now();
-        let mut entries = self.0.lock().ok()?;
+        let mut entries = self.0.entries.lock().ok()?;
         entries.retain(|entry| entry.expires > now);
         let revision = revision.load(Ordering::Acquire);
         let index = entries
@@ -131,7 +174,7 @@ impl Cache {
     }
 
     fn insert(&self, entry: Entry, revision: &AtomicU64) {
-        let Ok(mut entries) = self.0.lock() else {
+        let Ok(mut entries) = self.0.entries.lock() else {
             return;
         };
         if revision.load(Ordering::Acquire) != entry.revision {
@@ -178,7 +221,8 @@ impl Client for CachedClient {
             expected_revision,
             key: Some(key),
             started,
-            saw_head: false,
+            length: None,
+            prefix: None,
         }))
     }
 }
@@ -190,31 +234,47 @@ struct ObservedTransfer {
     expected_revision: u64,
     key: Option<Key>,
     started: Instant,
-    saw_head: bool,
+    length: Option<usize>,
+    prefix: Option<Prefix>,
 }
 
 impl ObservedTransfer {
     fn observe_head(&mut self, head: &ResponseHead) {
-        if self.saw_head {
+        if self.key.is_none() || self.length.is_some() {
             return;
         }
-        self.saw_head = true;
-        if self.key.is_some()
-            && (!self.transfer.is_direct_response() || cache_policy(head).is_none())
-        {
+        if self.transfer.is_direct_response() {
+            self.length = cache_policy(head).map(|policy| policy.length);
+        }
+        if self.length.is_none() {
             self.key = None;
         }
     }
 
+    fn remember(&mut self, bytes: &[u8]) -> Option<()> {
+        let length = self.length?;
+        if self.prefix.is_none() {
+            self.prefix = Prefix::new(&self.cache, length);
+        }
+        let prefix = self.prefix.as_mut()?;
+        if bytes.len() > length - prefix.bytes.len() {
+            return None;
+        }
+        prefix.bytes.extend_from_slice(bytes);
+        Some(())
+    }
+
     fn capture_if_complete(&mut self, available: usize, done: bool) {
-        if !done || !self.saw_head {
+        if !done || self.length.is_none() {
             return;
         }
         let Some(key) = self.key.take() else { return };
-        if available == 0 || available > BUFFER_LIMIT {
+        let mut prefix = self.prefix.take();
+        let consumed = prefix.as_ref().map_or(0, |p| p.bytes.len());
+        if available.checked_add(consumed) != self.length {
             return;
         }
-        let Ok(response) = self.transfer.capture_checkpoint() else {
+        let Ok(mut response) = self.transfer.capture_checkpoint() else {
             return;
         };
         let Ok(head) = &response.head else { return };
@@ -222,10 +282,14 @@ impl ObservedTransfer {
             return;
         };
         if response.end.is_err()
-            || response.bytes.len() != policy.length
-            || policy.length != available
+            || response.bytes.len() != available
+            || Some(policy.length) != self.length
         {
             return;
+        }
+        if let Some(prefix) = &mut prefix {
+            prefix.bytes.extend_from_slice(&response.bytes);
+            response.bytes = std::mem::take(&mut prefix.bytes);
         }
         let stored = Instant::now();
         let apparent_age = policy
@@ -260,7 +324,7 @@ impl ObservedTransfer {
     }
 
     fn capture_buffer(&mut self) {
-        if self.key.is_some() && self.saw_head {
+        if self.key.is_some() && self.length.is_some() {
             if let Ok((available, done)) = self.transfer.available() {
                 self.capture_if_complete(available, done);
             }
@@ -286,10 +350,19 @@ impl Transfer for ObservedTransfer {
     fn read(&mut self, out: &mut [u8]) -> Result<Option<usize>> {
         self.capture_buffer();
         let result = self.transfer.read(out);
-        if matches!(result, Ok(Some(1..)) | Err(_)) {
-            // A consumed prefix can no longer be reconstructed from a
-            // provider checkpoint. Never cache an incomplete response.
-            self.key = None;
+        if self.key.is_some() {
+            let keep = match result {
+                Ok(Some(n @ 1..)) => out
+                    .get(..n)
+                    .and_then(|bytes| self.remember(bytes))
+                    .is_some(),
+                Err(_) => false,
+                _ => true,
+            };
+            if !keep {
+                self.key = None;
+                self.prefix = None;
+            }
         }
         result
     }
@@ -502,6 +575,81 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_prefixes_share_a_bounded_budget() {
+        let cache = Cache::default();
+        let mut prefixes: Vec<_> = (0..STAGING_LIMIT / BUFFER_LIMIT)
+            .map(|_| Prefix::new(&cache, BUFFER_LIMIT).unwrap())
+            .collect();
+        assert!(Prefix::new(&cache, 1).is_none());
+        prefixes.pop();
+        assert!(Prefix::new(&cache, BUFFER_LIMIT).is_some());
+        drop(prefixes);
+        assert_eq!(cache.0.staged.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn streamed_images_keep_only_unread_bytes_in_snapshots() {
+        for (consume_tail, end) in [(true, Ok(())), (false, Ok(())), (false, Err(12030))] {
+            let origin = Arc::new(Origin {
+                sends: AtomicUsize::new(0),
+                channel: Channel::default(),
+            });
+            let client = Cache::default().wrap(1, origin.clone());
+            let mut first = client.start(request(), Vec::new()).unwrap();
+            origin.channel.publish_response(response(), true);
+            origin.channel.push(b"GI").unwrap();
+            first.head().unwrap().unwrap();
+            assert_eq!(first.read(&mut [0; 4]).unwrap(), Some(2));
+            origin.channel.push(b"F!").unwrap();
+            assert_eq!(first.capture_checkpoint().unwrap().bytes, b"F!");
+            if consume_tail {
+                assert_eq!(first.read(&mut [0; 4]).unwrap(), Some(2));
+            }
+            origin.channel.finish(end);
+            drop(first);
+            let mut next = client.start(request(), Vec::new()).unwrap();
+            if end.is_ok() {
+                assert_eq!(origin.sends.load(Ordering::Relaxed), 1);
+                let mut bytes = [0; 4];
+                assert_eq!(next.read(&mut bytes).unwrap(), Some(4));
+                assert_eq!(&bytes, b"GIF!");
+            } else {
+                assert_eq!(origin.sends.load(Ordering::Relaxed), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn revisiting_two_image_lists_reuses_all_fresh_responses() {
+        struct ImageServer(AtomicUsize);
+        impl Client for ImageServer {
+            fn start(&self, _: RequestSpec, _: Vec<u8>) -> Result<Box<dyn Transfer>> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                let channel = Channel::default();
+                channel.publish_response(response(), true);
+                channel.push(b"GIF!")?;
+                channel.finish(Ok(()));
+                Ok(channel.transfer(|| {}))
+            }
+        }
+        let origin = Arc::new(ImageServer(AtomicUsize::new(0)));
+        let client = Cache::default().wrap(1, origin.clone());
+        for _ in 0..2 {
+            for i in 0..19 {
+                let mut spec = request();
+                spec.path = format!("/{i}.gif");
+                client
+                    .start(spec, Vec::new())
+                    .unwrap()
+                    .head()
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+        assert_eq!(origin.0.load(Ordering::Relaxed), 19);
+    }
+
+    #[test]
     fn bypasses_redirects_partial_transfers_and_expired_responses() {
         for (direct, partial, aged) in [
             (false, false, false),
@@ -526,7 +674,6 @@ mod tests {
             assert!(first.head().unwrap().is_some());
             if partial {
                 assert_eq!(first.read(&mut [0; 4]).unwrap(), Some(2));
-                origin.channel.push(b"F!").unwrap();
             }
             origin.channel.finish(Ok(()));
             drop(first);

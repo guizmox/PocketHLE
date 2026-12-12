@@ -110,11 +110,17 @@ connection. When the image supplies MSHTML, SHDOCVW and URLMON, PocketHLE
 fills missing HTTP and HTTPS document-view registrations in the private
 registry and preserves existing values.
 
-WinINet can reuse small, complete HTTP and HTTPS images that explicitly allow
-caching. The in-memory cache is private to the guest's WinINet session.
-Reloads and conditional requests still go to the host provider. Snapshots
-retain the unread bytes of open requests and reopen sessions with a cold
-cache.
+WinINet can reuse up to 32 small HTTP or HTTPS images across its sessions.
+Each entry is private to the session that requested it. A direct, successful
+GET needs an image content type, a known length of 1–65,536 bytes and a
+positive `Cache-Control: max-age`. Entries expire within one hour. Responses
+with `no-store`, `no-cache`, `Vary` or `Set-Cookie` bypass the cache, as do
+reloads and conditional requests.
+
+Reading an image in chunks is supported. Only complete responses are reused.
+If concurrent reads exhaust the 1 MiB temporary buffer budget, further
+downloads continue without caching. Snapshots retain the unread bytes of
+open requests and reopen sessions with a cold cache.
 
 Bluetooth Classic/RFCOMM depends on the platform provider and its permissions.
 The Winsock 2 emulation resolves hostnames to IPv4 addresses through the host

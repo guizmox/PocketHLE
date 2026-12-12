@@ -1,4 +1,2 @@
-crates/pocket-library/src/gizmondo_profile.rs
-frontends/pocket-android/app/src/main/java/com/pockethle/app/MainActivity.kt
-frontends/pocket-android/app/src/main/res/values/strings.xml
-frontends/pocket-desktop/src/app.rs
+crates/pocket-kernel/src/internet/cache.rs
+docs/WINDOWS-CE.md
