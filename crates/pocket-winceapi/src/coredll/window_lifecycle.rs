@@ -589,6 +589,12 @@ pub(super) fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
             parent
         },
     );
+    if !ctx.kernel.window_aux.classic.enabled && style & 0x4000_0000 == 0 {
+        ctx.kernel
+            .window_aux
+            .classic
+            .raise(hwnd, ex_style & 8 != 0, &ctx.kernel.window_styles);
+    }
     ctx.kernel
         .window_visibility
         .insert(hwnd, style & 0x1000_0000 != 0);
@@ -1058,6 +1064,11 @@ pub(super) fn apply_window_pos_values(
         ctx.kernel.controls.set_child_z_order(hwnd, insert_after);
         if ctx.kernel.window_aux.classic.enabled
             || matches!(insert_after, HWND_TOPMOST | HWND_NOTOPMOST)
+            || ctx
+                .kernel
+                .window_styles
+                .get(&hwnd)
+                .is_some_and(|s| s.0 & 0x4000_0000 == 0)
         {
             ctx.kernel.window_aux.classic.position(
                 hwnd,
@@ -3021,7 +3032,12 @@ pub(super) fn input_window(kernel: &KernelState) -> u32 {
 /// Activating a top-level panel must keep its child dialogs above its
 /// background. Ownership of another popup is not a child relationship.
 pub(super) fn raise_window_panels(kernel: &mut KernelState, hwnd: u32) {
-    if kernel.window_aux.classic.enabled {
+    if kernel.window_aux.classic.enabled
+        || kernel
+            .window_styles
+            .get(&hwnd)
+            .is_some_and(|s| s.0 & 0x4000_0000 == 0)
+    {
         let top = kernel
             .window_styles
             .get(&hwnd)

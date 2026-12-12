@@ -3657,10 +3657,10 @@ impl KernelState {
             }
         };
         let mut surf = gdi::Surface::Screen(frame);
-        // The non-classic renderer shares native topmost placement with
-        // SetWindowPos. Keep a topmost root's child backings above ordinary
-        // roots as well, even when those backings have newer handles.
-        layers.sort_by_key(|layer| {
+        // Keep each root and its child backings together in USER z-order.
+        // HWND allocation order cannot track later activation or placement.
+        let stack = &self.window_aux.classic.z_order;
+        layers.sort_by_cached_key(|layer| {
             let mut root = layer.0;
             for _ in 0..64 {
                 if !self
@@ -3676,7 +3676,11 @@ impl KernelState {
                 root = parent;
             }
             let topmost = self.window_styles.get(&root).is_some_and(|s| s.1 & 8 != 0);
-            (topmost, layer.0)
+            let position = stack
+                .iter()
+                .position(|&hwnd| hwnd == root)
+                .map_or((false, root as usize), |index| (true, index));
+            (topmost, position, layer.0)
         });
         controls.render_composited_with_images(&mut surf, &self.gdi, |owner, surface| {
             for (hwnd, parent, x, y, bm, clip) in &layers {

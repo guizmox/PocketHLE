@@ -533,6 +533,69 @@ fn top_level_neighbours_follow_z_order_without_treating_owners_as_parents() {
 }
 
 #[test]
+fn show_window_raises_an_older_native_window_above_a_newer_peer() {
+    let mut kernel = fresh_kernel();
+    let mut cpu = StubCpu::new();
+    let thunk = dummy_thunk();
+    let main = 0xdead1000;
+    let overlay = 0xdead1001;
+    for (hwnd, color) in [(main, 0x07e0), (overlay, 0xffff)] {
+        let dc = kernel.gdi.create_memory_dc();
+        let bitmap = kernel.gdi.create_compatible_bitmap(20, 20);
+        kernel.gdi.select_into(dc, bitmap);
+        Surface::Bitmap(kernel.gdi.bitmap_mut(bitmap).unwrap()).fill_rect(0, 0, 20, 20, color);
+        kernel.window_dcs.insert(hwnd, dc);
+        kernel.window_rects.insert(hwnd, (0, 0, 20, 20));
+        kernel.window_styles.insert(hwnd, (0x1000_0000, 0));
+        kernel.window_visibility.insert(hwnd, true);
+        kernel.window_procs.insert(hwnd, 0x10000);
+        raise_window_panels(&mut kernel, hwnd);
+    }
+    kernel.active_window = overlay;
+    let pixel = |kernel: &KernelState| {
+        let offset = ((5 * kernel.framebuffer.width + 5) * 2) as usize;
+        let pixels = &kernel.framebuffer.resident_cpu().unwrap().pixels;
+        u16::from_le_bytes([pixels[offset], pixels[offset + 1]])
+    };
+    kernel.present_window_surfaces();
+    assert_eq!(pixel(&kernel), 0xffff);
+
+    cpu.write_reg(ArmReg::R0, main).unwrap();
+    cpu.write_reg(ArmReg::R1, 1).unwrap();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    assert_eq!(
+        show_window(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(1)
+    );
+    let dc = ctx.kernel.window_dcs[&main];
+    let bitmap = ctx.kernel.gdi.dc(dc).unwrap().selected_bitmap.unwrap();
+    Surface::Bitmap(ctx.kernel.gdi.bitmap_mut(bitmap).unwrap()).fill_rect(0, 0, 20, 20, 0x001f);
+    ctx.kernel.present_window_surfaces();
+    assert_eq!(pixel(ctx.kernel), 0x001f);
+    assert_eq!(classic_window::window_at(ctx.kernel, 5, 5), Some(main));
+
+    validate_window_paint(ctx.kernel, main);
+    queue_window_paint(ctx.kernel, overlay);
+    let paint = (overlay, WM_PAINT, 0, 0);
+    assert!(!posted_message_belongs_to(ctx.kernel, &paint, 0));
+    assert!(invalidated_window_paint(&mut ctx, 0, 0, 0).is_none());
+    assert!(ctx.kernel.gdi.pending_window_updates.contains_key(&overlay));
+
+    ctx.cpu.write_reg(ArmReg::R0, main).unwrap();
+    ctx.cpu.write_reg(ArmReg::R1, 0).unwrap();
+    assert_eq!(
+        show_window(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(1)
+    );
+    assert!(posted_message_belongs_to(ctx.kernel, &paint, 0));
+    assert_eq!(invalidated_window_paint(&mut ctx, 0, 0, 0), Some(paint));
+}
+
+#[test]
 fn set_window_pos_puts_a_topmost_popup_above_an_existing_native_window() {
     let mut kernel = fresh_kernel();
     let mut cpu = StubCpu::new();

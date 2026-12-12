@@ -1066,6 +1066,13 @@ pub(super) fn posted_message_belongs_to(
     message: &(u32, u32, u32, u32),
     owner: usize,
 ) -> bool {
+    if message.1 == WM_PAINT
+        && kernel.gdi.generated_window_paints.contains(&message.0)
+        && kernel.gdi.pending_window_updates.contains_key(&message.0)
+        && generated_paint_occluded(kernel, message.0)
+    {
+        return false;
+    }
     if matches!(message.1, COMBO_NOTIFICATION | LIST_SELECTION_NOTIFY) {
         return window_thread(kernel, message.0) == owner;
     }

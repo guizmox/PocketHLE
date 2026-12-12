@@ -494,6 +494,62 @@ pub(super) fn queue_generated_paint(kernel: &mut KernelState, hwnd: u32, invalid
     }
 }
 
+/// An opaque top-level backing can completely cover another native window.
+/// Keep its invalid region pending so it can repaint when it is exposed.
+pub(super) fn generated_paint_occluded(kernel: &KernelState, hwnd: u32) -> bool {
+    const WS_CHILD: u32 = 0x4000_0000;
+    const WS_EX_TRANSPARENT: u32 = 0x20;
+    const WS_EX_LAYERED: u32 = 0x0008_0000;
+    let order = &kernel.window_aux.classic.z_order;
+    let Some(index) = order.iter().position(|&window| window == hwnd) else {
+        return false;
+    };
+    if kernel.window_aux.classic.enabled
+        || kernel
+            .window_styles
+            .get(&hwnd)
+            .is_none_or(|s| s.0 & WS_CHILD != 0)
+    {
+        return false;
+    }
+    let Some((x, y, w, h)) = kernel.native_window_screen_rect(hwnd) else {
+        return false;
+    };
+    order[index + 1..].iter().copied().any(|above| {
+        let Some((style, ex_style)) = kernel.window_styles.get(&above) else {
+            return false;
+        };
+        if style & WS_CHILD != 0
+            || ex_style & (WS_EX_TRANSPARENT | WS_EX_LAYERED) != 0
+            || !window_is_visible(kernel, above)
+            || kernel.window_aux.regions.contains_key(&above)
+        {
+            return false;
+        }
+        let Some((left, top, width, height)) = kernel.native_window_screen_rect(above) else {
+            return false;
+        };
+        left <= x
+            && top <= y
+            && left.saturating_add(width) >= x.saturating_add(w)
+            && top.saturating_add(height) >= y.saturating_add(h)
+            && kernel
+                .window_dcs
+                .get(&above)
+                .and_then(|&dc| kernel.gdi.dc(dc))
+                .and_then(|dc| dc.selected_bitmap)
+                .and_then(|bitmap| kernel.gdi.bitmap(bitmap))
+                .is_some_and(|bitmap| {
+                    bitmap.width as i32 == width
+                        && bitmap.height as i32 == height
+                        && bitmap
+                            .painted
+                            .as_ref()
+                            .is_none_or(|mask| !mask.contains(&0))
+                })
+    })
+}
+
 /// A real invalidation is level-triggered. Ultima's WM_PAINT handler draws
 /// through GAPI without BeginPaint: polling must keep offering that update,
 /// while input and explicitly posted messages remain higher priority.
@@ -516,6 +572,7 @@ pub(super) fn invalidated_window_paint(
         .filter(|hwnd| {
             message_queue::matches(ctx.kernel, (*hwnd, WM_PAINT, 0, 0), window, low, high)
         })
+        .filter(|hwnd| !generated_paint_occluded(ctx.kernel, *hwnd))
         .min()?;
     ctx.kernel.gdi.generated_window_paints.insert(hwnd);
     Some((hwnd, WM_PAINT, 0, 0))

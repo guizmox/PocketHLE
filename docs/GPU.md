@@ -730,6 +730,12 @@ Device-specific presentation and later gameplay still need separate validation.
 
 ## Native window repaint and GAPI presentation
 
+The GDI compositor uses the top-level USER window order for native window
+backings. Activating an older window brings its painted backing and native
+children above ordinary siblings while preserving the topmost group.
+When an opaque native window fully covers a sibling, the lower window's
+invalidated region remains pending until it is exposed.
+
 A dispatched WM_PAINT is a native window redraw, not an additional game-frame
 boundary. GXEndDraw in that callback publishes real guest pixels through the
 same readback path as other GAPI writes, without a second LCD wait or completed
