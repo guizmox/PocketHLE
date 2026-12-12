@@ -371,9 +371,9 @@ absent from this dump. The trace recorded an unsuccessful load of
 `\Windows\mfcce400i.dll`.
 
 PocketHLE reads the version from `GTShell.exe` and uses it in the library
-title, for example **GTShell - 1.3.0015**. If the executable has no readable
-version, it appears as **GTShell**. Reimporting refreshes the generated name
-and keeps a title you set manually.
+title, for example **GTShell - 1.3.0015** or **GTShell - 0.095 RC5**.
+If the executable has no readable version, it appears as **GTShell**.
+Reimporting refreshes the generated name and keeps a title you set manually.
 
 ### GPS & Web Services
 

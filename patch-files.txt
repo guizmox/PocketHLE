@@ -1,6 +1,11 @@
+crates/pocket-core/src/ce_image.rs
 crates/pocket-kernel/src/lib.rs
+crates/pocket-library/src/gizmondo_profile.rs
+crates/pocket-library/src/gizmondo_profile/version.rs
 crates/pocket-winceapi/src/coredll/message_dispatch.rs
 crates/pocket-winceapi/src/coredll/tests.rs
 crates/pocket-winceapi/src/coredll/window_lifecycle.rs
 crates/pocket-winceapi/src/coredll/window_paint.rs
+docs/GIZMONDO.md
 docs/GPU.md
+docs/WINCE-RUNTIME.md

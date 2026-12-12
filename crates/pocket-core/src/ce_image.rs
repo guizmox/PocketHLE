@@ -140,14 +140,17 @@ pub fn rom_data_start_in(path: &Path, legacy_slot: bool) -> Option<u32> {
     if pocket_pe::runtime_module_has_relocations(&image, &bytes).ok()? {
         return None;
     }
-    if image.image_base < 0x0200_0000 && !legacy_slot {
-        return None;
-    }
-    if image
+    let rom_metadata = image
         .sections
         .iter()
-        .any(|section| section.name == ".cerom")
-    {
+        .any(|section| section.name == ".cerom" && section.data.starts_with(b"CER1"));
+    // A fixed DLL with ROM metadata can occupy this slot even on CE 4 and
+    // later. Treating it as ordinary application code leaves the range free
+    // for thread stacks, which can prevent the DLL from loading later.
+    if image.image_base < 0x0200_0000 && !legacy_slot && !rom_metadata {
+        return None;
+    }
+    if rom_metadata {
         let base = image.image_base;
         pocket_pe::prepare_runtime_module(&mut image, &bytes, base).ok()?;
     }

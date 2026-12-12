@@ -735,6 +735,8 @@ backings. Activating an older window brings its painted backing and native
 children above ordinary siblings while preserving the topmost group.
 When an opaque native window fully covers a sibling, the lower window's
 invalidated region remains pending until it is exposed.
+`ShowWindow` invalidates newly shown windows. A repeated show of an already
+visible window does not generate another paint from inside its paint handler.
 
 A dispatched WM_PAINT is a native window redraw, not an additional game-frame
 boundary. GXEndDraw in that callback publishes real guest pixels through the

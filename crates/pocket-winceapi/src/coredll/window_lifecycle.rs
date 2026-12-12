@@ -839,7 +839,8 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     // Time and Score readouts this way.
     let cmd_show = ctx.arg_u32(1).unwrap_or(1);
     let show = cmd_show != SW_HIDE;
-    if show && !window_is_visible(ctx.kernel, hwnd) {
+    let newly_shown = show && !window_is_visible(ctx.kernel, hwnd);
+    if newly_shown {
         system_sound::window_event(
             ctx.kernel,
             hwnd,
@@ -875,9 +876,10 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
         let id = child.id;
         let exposed_parent = (!show && child.visible).then_some(child.parent);
+        let newly_shown = show && !child.visible;
         child.visible = show;
         child.style = (child.style & !0x1000_0000) | if show { 0x1000_0000 } else { 0 };
-        if show {
+        if newly_shown {
             queue_visible_window_paints(ctx.kernel, hwnd);
         }
         if let Some(parent) = exposed_parent {
@@ -888,17 +890,20 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
     if let Some(panel) = ctx.kernel.controls.panel_mut(hwnd) {
+        let changed = panel.visible != show;
         panel.visible = show;
-        if show {
+        if show && changed {
             queue_visible_window_paints(ctx.kernel, hwnd);
         }
-        if ctx.kernel.wnd_proc != 0 {
+        if changed && ctx.kernel.wnd_proc != 0 {
             ctx.kernel.pending_message = Some((synthetic_paint_target(ctx.kernel), WM_PAINT, 0, 0));
         }
         repaint_controls(ctx);
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
-    if show {
+    // Calling ShowWindow from WM_PAINT on a window that is already visible
+    // must not invalidate it again and keep the message queue busy forever.
+    if newly_shown && window_is_visible(ctx.kernel, hwnd) {
         queue_visible_window_paints(ctx.kernel, hwnd);
     }
     let wnd_proc = ctx.kernel.window_procs.get(&hwnd).copied().unwrap_or(0);

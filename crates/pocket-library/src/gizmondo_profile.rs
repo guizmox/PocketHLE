@@ -8,6 +8,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+mod version;
+
 pub const DEFAULT_OPERATOR: &str = "PocketHLE-Telecom";
 pub const DEFAULT_SIGNAL: u8 = 50;
 pub const SIM_EMULATION_LABEL: &str = "SIM Emulation";
@@ -166,14 +168,16 @@ fn native_shell_version(bytes: &[u8]) -> Option<String> {
 }
 
 fn shell_version(bytes: &[u8]) -> Option<String> {
-    native_shell_version(bytes).or_else(|| {
-        let [major, minor, build, revision] = pocket_pe::file_fixed_version(bytes)?;
-        match (major, minor, build, revision) {
-            (0, 0, 0, 0) => None,
-            (_, _, _, 0) => Some(format!("{major}.{minor}.{build:04}")),
-            _ => Some(format!("{major}.{minor}.{build}.{revision}")),
-        }
-    })
+    native_shell_version(bytes)
+        .or_else(|| version::prototype(bytes))
+        .or_else(|| {
+            let [major, minor, build, revision] = pocket_pe::file_fixed_version(bytes)?;
+            match (major, minor, build, revision) {
+                (0, 0, 0, 0) => None,
+                (_, _, _, 0) => Some(format!("{major}.{minor}.{build:04}")),
+                _ => Some(format!("{major}.{minor}.{build}.{revision}")),
+            }
+        })
 }
 
 fn display_title(executable: &Path) -> String {

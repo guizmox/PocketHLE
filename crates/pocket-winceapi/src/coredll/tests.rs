@@ -5629,6 +5629,41 @@ fn send_message_to_desktop_does_not_enter_application_wndproc() {
 }
 
 #[test]
+fn show_window_invalidates_a_newly_visible_window_once() {
+    let mut cpu = StubCpu::new();
+    let mut kernel = fresh_kernel();
+    kernel.synthetic_size_sent = true;
+    kernel.window_procs.insert(FAKE_HWND, 0x10000);
+    kernel.window_rects.insert(FAKE_HWND, (0, 0, 320, 240));
+    kernel.window_styles.insert(FAKE_HWND, (0, 0));
+    kernel.window_visibility.insert(FAKE_HWND, false);
+    let thunk = dummy_thunk();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    ctx.cpu.write_reg(ArmReg::R0, FAKE_HWND).unwrap();
+    ctx.cpu.write_reg(ArmReg::R1, 5).unwrap(); // SW_SHOW
+    show_window(&mut ctx).unwrap();
+    assert!(ctx
+        .kernel
+        .gdi
+        .pending_window_updates
+        .contains_key(&FAKE_HWND));
+
+    ctx.kernel.gdi.pending_window_updates.remove(&FAKE_HWND);
+    ctx.kernel.posted_messages.clear();
+    show_window(&mut ctx).unwrap();
+    assert!(!ctx
+        .kernel
+        .gdi
+        .pending_window_updates
+        .contains_key(&FAKE_HWND));
+    assert!(ctx.kernel.posted_messages.is_empty());
+}
+
+#[test]
 fn visible_pocket_pc_creation_sends_focus_but_defers_activation_until_message_pump() {
     for (action, visible) in [
         (pocket_kernel::gapi::VK_RETURN, true),

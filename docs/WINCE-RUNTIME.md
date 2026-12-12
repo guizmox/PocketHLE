@@ -35,7 +35,9 @@ defined in the [record registry](SNAPSHOT-WINCE-FORMAT.md).
   DllMain.
 - Fixed-address ROM DLLs constrain initial private slot bounds. CER1 metadata
   places split writable sections at their recorded RAM addresses and translates
-  IAT and data exports in memory. Runtime mapping validates and charges each range.
+  IAT and data exports in memory. Sections already assigned to the private slot
+  by a CER1 module also constrain the heap and thread stacks before the DLL is
+  loaded. Runtime mapping validates and charges each range.
 
 - Child applications run with separate CPU, heaps and GUI state and share
   the device VFS, registry and service context. CreateProcess separates the
