@@ -1,2 +1,5 @@
 crates/pocket-kernel/src/internet/cache.rs
+crates/pocket-kernel/src/internet/windows.rs
+crates/pocket-winceapi/src/wininet.rs
+crates/pocket-winceapi/src/wininet/notifications.rs
 docs/WINDOWS-CE.md

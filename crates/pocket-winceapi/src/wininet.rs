@@ -140,8 +140,18 @@ fn done(ctx: &mut CallCtx<'_>, v: u32) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(v))
 }
 fn fail(ctx: &mut CallCtx<'_>, e: u32) -> Result<DispatchOutcome, KernelError> {
+    if !matches!(e, 122 | 997) {
+        log::debug!("WinINet {} failed with error {e}", ctx.thunk.label());
+    }
     crate::coredll::set_thread_error(ctx, e);
     done(ctx, 0)
+}
+fn response_head(transfer: &mut dyn net::Transfer) -> net::Result<Option<net::ResponseHead>> {
+    let head = transfer.head()?;
+    if let Some(head) = &head {
+        log::debug!("WinINet response HTTP {}", head.status);
+    }
+    Ok(head)
 }
 fn probe(ctx: &mut CallCtx<'_>, p: u32, n: u32, prot: Prot) -> bool {
     p != 0 && p.checked_add(n).is_some() && ctx.cpu.check_guest_access(p, n, prot).is_ok()
@@ -586,7 +596,7 @@ fn open_url(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         handle
     };
     let request = ctx.kernel.internet.request(handle).unwrap();
-    match request.transfer.as_mut().unwrap().head() {
+    match response_head(request.transfer.as_deref_mut().unwrap()) {
         Ok(Some(_)) => {
             request.sending = None;
             done(ctx, handle)
@@ -688,16 +698,14 @@ fn send(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
     if asynchronous {
         ctx.kernel.internet.request(h).unwrap().sending = None;
-        ctx.kernel
-            .internet
-            .notifications
-            .get_mut(&h)
-            .unwrap()
-            .pending = PendingNotification::Send;
+        // A worker can send a request opened by another guest thread.
+        let notification = ctx.kernel.internet.notifications.get_mut(&h).unwrap();
+        notification.thread = ctx.kernel.current_thread;
+        notification.pending = PendingNotification::Send;
         return fail(ctx, 997);
     }
     let r = ctx.kernel.internet.request(h).unwrap();
-    let head = r.transfer.as_mut().unwrap().head();
+    let head = response_head(r.transfer.as_deref_mut().unwrap());
     match head {
         Ok(Some(_)) => {
             r.sending = None;
@@ -1010,6 +1018,92 @@ mod tests {
             panic!("pending")
         };
         v
+    }
+
+    #[test]
+    fn concurrent_sends_complete_on_the_sending_thread_in_response_order() {
+        #[derive(Clone, Default)]
+        struct Server(Arc<Mutex<Vec<net::Channel>>>);
+        impl net::Backend for Server {
+            fn open(&self, _: &SessionSpec) -> net::Result<Arc<dyn net::Client>> {
+                Ok(Arc::new(self.clone()))
+            }
+        }
+        impl net::Client for Server {
+            fn start(&self, _: RequestSpec, _: Vec<u8>) -> net::Result<Box<dyn net::Transfer>> {
+                let channel = net::Channel::default();
+                self.0.lock().unwrap().push(channel.clone());
+                Ok(channel.transfer(|| {}))
+            }
+        }
+
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let server = Server::default();
+        kernel.internet = net::State::with_backend(Arc::new(server.clone()));
+        cpu.map_region(0x5000_0000, 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        cpu.map_region(0x6000, 0x1000, Prot::READ | Prot::EXEC)
+            .unwrap();
+        cpu.write_mem(0x1000, b"example.org\0").unwrap();
+        kernel.dynamic_exports.insert(
+            1,
+            [
+                (crate::guest_callbacks::WINCE.continue_name.into(), 0x6100),
+                ("__PocketHLE_InternetCallback".into(), 0x6200),
+            ]
+            .into(),
+        );
+        macro_rules! api {
+            ($name:expr, $args:expr) => {
+                value(call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "wininet.dll",
+                    $name,
+                    $args,
+                ))
+            };
+        }
+        let session = api!("InternetOpenA", &[0, 1, 0, 0, 0x1000_0000]);
+        assert_eq!(api!("InternetSetStatusCallbackA", &[session, 0x6000]), 0);
+        let conn = api!("InternetConnectA", &[session, 0x1000, 443, 0, 0, 3, 0, 0]);
+        kernel.current_thread = 1;
+        let requests = [1, 2].map(|context| {
+            api!(
+                "HttpOpenRequestA",
+                &[conn, 0, 0, 0, 0, 0, INTERNET_FLAG_SECURE, context]
+            )
+        });
+        kernel.current_thread = 0;
+        for request in requests {
+            assert_eq!(api!("HttpSendRequestA", &[request, 0, 0, 0, 0]), 0);
+            assert_eq!(kernel.thread_last_errors.get(&0), Some(&997));
+        }
+        let channels = server.0.lock().unwrap().clone();
+        assert_eq!(channels.len(), 2);
+        assert!(kernel.internet.pending_notification(0));
+        assert!(!kernel.internet.pending_notification(1));
+        channels[1].publish(net::ResponseHead {
+            status: 200,
+            version: "HTTP/1.1".into(),
+            reason: "OK".into(),
+            headers: vec![],
+        });
+        let result = call(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "coredll.dll",
+            "Sleep",
+            &[0],
+        );
+        assert!(matches!(result, DispatchOutcome::JumpTo(0x6000)));
+        assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), requests[1]);
+        assert_eq!(cpu.read_reg(ArmReg::R1).unwrap(), 2);
+        assert_eq!(cpu.read_reg(ArmReg::R2).unwrap(), 100);
+        assert!(kernel.internet.notifications[&requests[0]].pending == PendingNotification::Send);
+        assert!(kernel.internet.notifications[&requests[1]].pending == PendingNotification::None);
     }
 
     #[test]

@@ -110,7 +110,15 @@ connection. When the image supplies MSHTML, SHDOCVW and URLMON, PocketHLE
 fills missing HTTP and HTTPS document-view registrations in the private
 registry and preserves existing values.
 
-WinINet can reuse up to 32 small HTTP or HTTPS images across its sessions.
+Asynchronous WinINet sends can overlap. PocketHLE delivers completion
+callbacks on the thread that sent each request, even if another thread
+opened its handle. The guest application controls how many requests it
+starts. On Windows, WinHTTP can negotiate HTTP/2 for HTTPS GET and HEAD
+requests that specify HTTP/1.1 and have no body or connection-specific
+headers. HTTP/1.1 remains available when HTTP/2 is unavailable. Android
+uses the system HTTP transport.
+
+The WinINet cache holds up to 32 small HTTP or HTTPS images per process.
 Each entry is private to the session that requested it. A direct, successful
 GET needs an image content type, a known length of 1–65,536 bytes and a
 positive `Cache-Control: max-age`. Entries expire within one hour. Responses

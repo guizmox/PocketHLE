@@ -170,6 +170,28 @@ fn wait(rx: &mpsc::Receiver<Event>, channel: &Channel, expected: u8) -> Result<u
         }
     }
 }
+// Keep the guest's legacy HTTP/1.0 and connection-specific semantics intact.
+// Only offer multiplexing for ordinary HTTPS reads, before any bytes are sent.
+fn can_offer_http2(spec: &RequestSpec, body: &[u8]) -> bool {
+    const CONNECTION_HEADERS: &[&str] = &[
+        "Connection",
+        "Proxy-Connection",
+        "Keep-Alive",
+        "Transfer-Encoding",
+        "TE",
+        "Upgrade",
+    ];
+    spec.secure
+        && spec.version == "HTTP/1.1"
+        && matches!(spec.method.as_str(), "GET" | "HEAD")
+        && body.is_empty()
+        && !spec.headers.iter().any(|(name, _)| {
+            CONNECTION_HEADERS
+                .iter()
+                .any(|h| name.eq_ignore_ascii_case(h))
+        })
+}
+
 unsafe fn request(
     client: Arc<Native>,
     spec: RequestSpec,
@@ -198,6 +220,20 @@ unsafe fn request(
     }
     let handle = RequestHandle(handle as usize);
     let raw = handle.0 as *mut c_void;
+    if can_offer_http2(&spec, &body) {
+        // This is an optional protocol offer. Older WinHTTP versions can
+        // reject the option and still send the original request once.
+        let protocols = WINHTTP_PROTOCOL_FLAG_HTTP2;
+        if WinHttpSetOption(
+            raw,
+            WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL,
+            std::ptr::from_ref(&protocols).cast(),
+            std::mem::size_of_val(&protocols) as u32,
+        ) == 0
+        {
+            log::debug!("WinHTTP declined HTTP/2 option (error {})", GetLastError());
+        }
+    }
     let disable = (if spec.flags & 0x00200000 != 0 {
         WINHTTP_DISABLE_REDIRECTS
     } else {
@@ -358,4 +394,39 @@ unsafe fn request(
         channel.push(&(&*context.buffer.get())[..n as usize])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_offer_http2_for_compatible_https_reads() {
+        let mut spec = RequestSpec {
+            server: "example.org".into(),
+            port: 443,
+            secure: true,
+            method: "GET".into(),
+            path: "/".into(),
+            version: "HTTP/1.1".into(),
+            user: String::new(),
+            password: String::new(),
+            headers: vec![("Accept".into(), "image/jpeg".into())],
+            flags: 0,
+        };
+        assert!(can_offer_http2(&spec, &[]));
+        assert!(!can_offer_http2(&spec, b"body"));
+        spec.secure = false;
+        assert!(!can_offer_http2(&spec, &[]));
+        spec.secure = true;
+        spec.method = "POST".into();
+        assert!(!can_offer_http2(&spec, &[]));
+        spec.method = "HEAD".into();
+        assert!(can_offer_http2(&spec, &[]));
+        spec.version = "HTTP/1.0".into();
+        assert!(!can_offer_http2(&spec, &[]));
+        spec.version = "HTTP/1.1".into();
+        spec.headers.push(("cOnNeCtIoN".into(), "close".into()));
+        assert!(!can_offer_http2(&spec, &[]));
+    }
 }

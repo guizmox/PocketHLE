@@ -42,49 +42,40 @@ fn set(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     done(ctx, previous)
 }
 pub(crate) fn service(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
-    if ctx.kernel.internet.notifications.is_empty() {
-        return Ok(None);
-    }
-    let ids: Vec<_> = ctx
-        .kernel
-        .internet
-        .notifications
-        .iter()
-        .filter(|(_, n)| {
-            n.pending != PendingNotification::None && n.thread == ctx.kernel.current_thread
-        })
-        .map(|(&id, _)| id)
-        .collect();
-    for id in ids {
-        let value = ctx.kernel.internet.notifications[&id];
-        let transfer = match ctx.kernel.internet.request(id) {
-            Ok(request) => request.transfer.as_mut().ok_or_else(|| {
-                KernelError::Dispatch("Pending Internet callback has no transfer".into())
-            })?,
-            Err(_) => continue,
+    let internet = &mut ctx.kernel.internet;
+    // Poll in place. A slow response must not block other ready handles.
+    for (&id, notification) in &mut internet.notifications {
+        if notification.pending == PendingNotification::None
+            || notification.thread != ctx.kernel.current_thread
+        {
+            continue;
+        }
+        let Some(Handle::Request(request)) = internet.handles.get_mut(&id) else {
+            continue;
         };
+        let transfer = request.transfer.as_mut().ok_or_else(|| {
+            KernelError::Dispatch("Pending Internet callback has no transfer".into())
+        })?;
+        let value = *notification;
         let ready = match value.pending {
             PendingNotification::None => continue,
-            PendingNotification::Send => transfer.head().map(|head| head.is_some()),
+            PendingNotification::Send => {
+                response_head(transfer.as_mut()).map(|head| head.is_some())
+            }
             PendingNotification::ReadReady => {
                 transfer.available().map(|(bytes, end)| bytes != 0 || end)
             }
         };
-        let ready = match ready {
-            Ok(true) => Some(Ok(())),
-            Ok(false) => None,
-            Err(error) => Some(Err(error)),
-        };
-        let Some(result) = ready else {
-            continue;
+        let result = match ready {
+            Ok(true) => Ok(()),
+            Ok(false) => continue,
+            Err(error) => {
+                log::debug!("WinINet callback failed with error {error}");
+                Err(error)
+            }
         };
         if value.callback == 0 || value.context == 0 {
-            ctx.kernel
-                .internet
-                .notifications
-                .get_mut(&id)
-                .unwrap()
-                .pending = PendingNotification::None;
+            notification.pending = PendingNotification::None;
             continue;
         }
         let owner = crate::guest_callbacks::owner(ctx, WINCE.continue_name)?;
