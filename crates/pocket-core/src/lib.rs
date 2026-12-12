@@ -76,7 +76,12 @@ impl Emulator {
 
     #[cfg(feature = "unicorn")]
     pub fn with_unicorn_cpu_for_arch(arch: pocket_cpu::Arch) -> Result<Self> {
-        let cpu = pocket_cpu::unicorn::UnicornCpu::new_for_arch(arch)
+        Self::with_unicorn_vfp_mode(arch, false)
+    }
+
+    #[cfg(feature = "unicorn")]
+    pub fn with_unicorn_vfp_mode(arch: pocket_cpu::Arch, experimental_vfp: bool) -> Result<Self> {
+        let cpu = pocket_cpu::unicorn::UnicornCpu::new_with_vfp_mode(arch, experimental_vfp)
             .context("creating unicorn-engine CPU instance")?;
         Ok(Self {
             cpu: Box::new(cpu),

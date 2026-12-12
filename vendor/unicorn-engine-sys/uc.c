@@ -3064,6 +3064,25 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
         break;
     }
 
+    /* Private PocketHLE ARM scalar VFP policy. Existing translations
+     * depend on this setting and must be discarded when it changes. */
+    case 0x504C: {
+        UC_INIT(uc);
+        if (rw != UC_CTL_IO_WRITE || uc->arch != UC_ARCH_ARM || uc->nested_level) {
+            err = UC_ERR_ARG;
+        } else {
+            unsigned int enabled = va_arg(args, unsigned int);
+            if (enabled > 1) {
+                err = UC_ERR_ARG;
+            } else if (uc->ph_experimental_vfp != (enabled != 0)) {
+                uc->tb_flush(uc);
+                uc->ph_experimental_vfp = enabled != 0;
+            }
+        }
+        restore_jit_state(uc);
+        break;
+    }
+
     case UC_CTL_TCG_BUFFER_SIZE: {
         if (rw == UC_CTL_IO_WRITE) {
             uint32_t size = va_arg(args, uint32_t);

@@ -256,3 +256,64 @@ fn double_writes_invalidate_overlapping_single_register_values() {
     );
     assert_eq!(result(&mut cpu), 0x4006000000000000);
 }
+
+#[test]
+fn double_multiply_accumulate_preserves_both_rounding_points() {
+    for experimental in [false, true] {
+        let mut cpu = UnicornCpu::new_with_vfp_mode(pocket_cpu::Arch::Arm, experimental).unwrap();
+        cpu.map_region(ENTRY, 0x2000, Prot::ALL).unwrap();
+        cpu.add_code_hook(STOP).unwrap();
+        code(
+            &mut cpu,
+            &[
+                0xec410b12, // VMOV D2,R0,R1
+                0xec432b11, // VMOV D1,R2,R3
+                0xec454b10, // VMOV D0,R4,R5
+                0xee020b01, // VMLA D0,D2,D1
+                0xec510b10, // VMOV R0,R1,D0
+                0xe12fff1e,
+            ],
+        );
+        // (1 + 2^-52) * (1 - 2^-52) minus 1 is zero only when
+        // the multiplication is rounded before the addition.
+        operands(&mut cpu, 0x3ff0000000000001, 0x3feffffffffffffe);
+        cpu.write_reg(ArmReg::R4, 0).unwrap();
+        cpu.write_reg(ArmReg::R5, 0xbff00000).unwrap();
+        cpu.write_fpscr(0).unwrap();
+        assert_eq!(
+            cpu.run_until_hook(ENTRY, 0).unwrap(),
+            StopReason::Hook(STOP)
+        );
+        assert_eq!(result(&mut cpu), 0);
+    }
+}
+
+#[test]
+fn double_division_and_sqrt_preserve_full_precision() {
+    for experimental in [false, true] {
+        let mut cpu = UnicornCpu::new_with_vfp_mode(pocket_cpu::Arch::Arm, experimental).unwrap();
+        cpu.map_region(ENTRY, 0x2000, Prot::ALL).unwrap();
+        cpu.add_code_hook(STOP).unwrap();
+        for (opcode, a, b, expected) in [
+            (
+                0xee820b01,
+                0x3ff0000000000001,
+                1.0_f64.to_bits(),
+                0x3ff0000000000001,
+            ),
+            (0xeeb10bc1, 0, 0x3ff0000000000004, 0x3ff0000000000002),
+        ] {
+            code(
+                &mut cpu,
+                &[0xec410b12, 0xec432b11, opcode, 0xec510b10, 0xe12fff1e],
+            );
+            operands(&mut cpu, a, b);
+            cpu.write_fpscr(0).unwrap();
+            assert_eq!(
+                cpu.run_until_hook(ENTRY, 0).unwrap(),
+                StopReason::Hook(STOP)
+            );
+            assert_eq!(result(&mut cpu), expected);
+        }
+    }
+}

@@ -2386,6 +2386,19 @@ static inline void tcg_out_op(TCGContext *s, TCGOpcode opc,
         tcg_out_vex_modrm(s, 0x59 | P_EXT | P_SIMDF2, a0, a1, a2);
         break;
 
+    case INDEX_op_pocket_fdiv32_i32:
+        tcg_out_vex_modrm(s, 0x5e | P_EXT | P_SIMDF3, a0, a1, a2);
+        break;
+    case INDEX_op_pocket_fsqrt32_i32:
+        tcg_out_vex_modrm(s, 0x51 | P_EXT | P_SIMDF3, a0, a1, a1);
+        break;
+    case INDEX_op_pocket_fdiv64_i64:
+        tcg_out_vex_modrm(s, 0x5e | P_EXT | P_SIMDF2, a0, a1, a2);
+        break;
+    case INDEX_op_pocket_fsqrt64_i64:
+        tcg_out_vex_modrm(s, 0x51 | P_EXT | P_SIMDF2, a0, a1, a1);
+        break;
+
     OP_32_64(add):
         /* For 3-operand addition, use LEA.  */
         if (a0 != a1) {
@@ -3065,7 +3078,12 @@ static const TCGTargetOpDef *tcg_target_op_def(TCGOpcode op)
     case INDEX_op_pocket_fadd64_i64:
     case INDEX_op_pocket_fsub64_i64:
     case INDEX_op_pocket_fmul64_i64:
+    case INDEX_op_pocket_fdiv32_i32:
+    case INDEX_op_pocket_fdiv64_i64:
         return &x_x_x;
+    case INDEX_op_pocket_fsqrt32_i32:
+    case INDEX_op_pocket_fsqrt64_i64:
+        return &x_x;
 
     case INDEX_op_add_i32:
     case INDEX_op_add_i64:

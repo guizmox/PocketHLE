@@ -238,6 +238,7 @@ data class LauncherConfig(
     val logUnimplementedApis: Boolean = true,
     val gpuRenderer: Boolean = true,
     val executableHeap: Boolean = true,
+    val experimentalVfp: Boolean = false,
     val glesInternalResolution: Int = 1,
     val lastImportDir: String?,
     val showFps: Boolean,
@@ -319,6 +320,7 @@ data class LauncherConfig(
         put("log_unimplemented_apis", logUnimplementedApis)
         put("gpu_renderer", gpuRenderer)
         put("executable_heap", executableHeap)
+        put("experimental_vfp", experimentalVfp)
         put("gles_internal_resolution", glesInternalResolution)
         if (lastImportDir != null) put("last_import_dir", lastImportDir) else put("last_import_dir", JSONObject.NULL)
         put("show_fps", showFps)
@@ -374,6 +376,7 @@ data class LauncherConfig(
             logUnimplementedApis = obj.optBoolean("log_unimplemented_apis", true),
             gpuRenderer = obj.optBoolean("gpu_renderer", true),
             executableHeap = obj.optBoolean("executable_heap", true),
+            experimentalVfp = obj.optBoolean("experimental_vfp", false),
             frameRateLimit = obj.optString("frame_rate_limit", "60").takeIf { it in listOf("10","15","20","30","45","60","120","unlimited") } ?: "60",
             glesInternalResolution = obj.optInt("gles_internal_resolution", 1).takeIf { it in 1..7 } ?: 1,
             lastImportDir = obj.optString("last_import_dir").takeIf { !obj.isNull("last_import_dir") && it.isNotEmpty() },

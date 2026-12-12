@@ -298,3 +298,96 @@ fn vfp_forwarding_respects_source_overwrites_aliases_predication_and_observers()
     );
     assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 0x12345678);
 }
+
+#[test]
+fn multiply_accumulate_rounds_the_product_before_adding() {
+    // (1 + 2^-23) * (1 - 2^-23) rounds to 1, but a fused calculation
+    // would leave a nonzero result after subtracting 1.
+    for experimental in [false, true] {
+        let mut cpu = UnicornCpu::new_with_vfp_mode(pocket_cpu::Arch::Arm, experimental).unwrap();
+        cpu.map_region(ENTRY, 0x2000, Prot::ALL).unwrap();
+        cpu.add_code_hook(STOP).unwrap();
+        for (opcode, acc, expected) in [
+            (0xee010a20, 0xbf800000, 0),          // VMLA
+            (0xee010a60, 0x3f800000, 0),          // VMLS
+            (0xee110a60, 0xbf800000, 0),          // VNMLA
+            (0xee110a20, 0x3f800000, 0),          // VNMLS
+            (0xee210a60, 0x3f800000, 0xbf800000), // VNMUL
+        ] {
+            code(
+                &mut cpu,
+                ENTRY,
+                &[
+                    0xee010a10, 0xee001a90, 0xee002a10, opcode, 0xee100a10, 0xe12fff1e,
+                ],
+            );
+            cpu.write_reg(ArmReg::R0, 0x3f800001).unwrap();
+            cpu.write_reg(ArmReg::R1, 0x3f7ffffe).unwrap();
+            cpu.write_reg(ArmReg::R2, acc).unwrap();
+            cpu.write_reg(ArmReg::Lr, STOP).unwrap();
+            cpu.write_fpscr(0).unwrap();
+            assert_eq!(
+                cpu.run_until_hook(ENTRY, 0).unwrap(),
+                StopReason::Hook(STOP)
+            );
+            assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn absolute_and_negate_preserve_nan_payload_and_flags() {
+    for (opcode, operand, expected) in [
+        (0xeeb00ae0, 0xff812345, 0x7f812345), // VABS S0,S1
+        (0xeeb10a60, 0x7f812345, 0xff812345), // VNEG S0,S1
+    ] {
+        let mut cpu = setup();
+        code(
+            &mut cpu,
+            ENTRY,
+            &[0xee000a90, opcode, 0xee100a10, 0xe12fff1e],
+        );
+        cpu.write_reg(ArmReg::R0, operand).unwrap();
+        cpu.write_reg(ArmReg::Lr, STOP).unwrap();
+        cpu.write_fpscr(0x02000000).unwrap(); // DN set
+        assert_eq!(
+            cpu.run_until_hook(ENTRY, 0).unwrap(),
+            StopReason::Hook(STOP)
+        );
+        assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), expected);
+        assert_eq!(cpu.read_fpscr().unwrap(), 0x02000000);
+    }
+}
+
+#[test]
+fn single_division_and_sqrt_run_in_both_modes() {
+    for experimental in [false, true] {
+        let mut cpu = UnicornCpu::new_with_vfp_mode(pocket_cpu::Arch::Arm, experimental).unwrap();
+        cpu.map_region(ENTRY, 0x2000, Prot::ALL).unwrap();
+        cpu.add_code_hook(STOP).unwrap();
+        code(
+            &mut cpu,
+            ENTRY,
+            &[
+                0xee010a10, // VMOV S2,R0
+                0xee001a90, // VMOV S1,R1
+                0xee810a20, // VDIV S0,S2,S1
+                0xee100a10, // VMOV R0,S0
+                0xeeb10ae0, // VSQRT S0,S1
+                0xee102a10, // VMOV R2,S0
+                0xe12fff1e,
+            ],
+        );
+        cpu.write_reg(ArmReg::R0, 9.0_f32.to_bits()).unwrap();
+        cpu.write_reg(ArmReg::R1, 4.0_f32.to_bits()).unwrap();
+        cpu.write_reg(ArmReg::Lr, STOP).unwrap();
+        cpu.write_fpscr(0).unwrap();
+        assert_eq!(
+            cpu.run_until_hook(ENTRY, 0).unwrap(),
+            StopReason::Hook(STOP)
+        );
+        assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 2.25_f32.to_bits());
+        assert_eq!(cpu.read_reg(ArmReg::R2).unwrap(), 2.0_f32.to_bits());
+        assert_eq!(cpu.read_fpscr().unwrap(), 0);
+    }
+}

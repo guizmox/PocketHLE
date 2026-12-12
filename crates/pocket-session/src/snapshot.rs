@@ -28,6 +28,7 @@ pub struct ProcessSnapshots {
     pub restore_group: Option<Arc<DeviceRestoreGroup>>,
     pub restore: Option<SessionSnapshot>,
     pub launch_config: Option<pocket_library::LauncherConfig>,
+    experimental_vfp: Option<bool>,
     pub managed_restore: Option<pocket_netcf::snapshot::ManagedSnapshot>,
     pub requests: Vec<Reply>,
     pub synchronous_launch: bool,
@@ -39,10 +40,16 @@ impl ProcessSnapshots {
             .map(SessionSnapshot::program_path)
             .or_else(|| self.managed_restore.as_ref().map(|s| s.program_path()))
     }
+    /// Each process in a session must use the VFP mode selected at launch.
+    pub fn pin_vfp_mode(&mut self, config: &mut pocket_library::LauncherConfig) {
+        config.experimental_vfp = *self.experimental_vfp.get_or_insert(config.experimental_vfp);
+    }
+
     pub fn child(&self) -> Self {
         let mut child = Self::default();
         child.domain = self.domain.clone();
         child.launch_config = self.launch_config.clone();
+        child.experimental_vfp = self.experimental_vfp;
         child
     }
     pub fn requested(&self, pid: u32, active: bool) -> bool {

@@ -236,6 +236,23 @@ translation-block lookup as a major cost in the baseline. The [execution
 optimization contract](../AGENTS.md#always-on-execution-optimizations) describes
 when Unicorn can reuse the cached RAM offset.
 
+A separate comparison of **Experimental VFP fast mode** used the same
+instrumented CLI binary and interpolated completed presentations 750–1450 within
+Electopia's Attract Mode. Standard mode averaged 22.4 and 22.7 FPS, while the
+experimental arithmetic and multiply-accumulate variant averaged 22.9 and 22.4
+FPS. The two comparisons show no reproducible gain in this scene.
+
+Isolated ARM loops on the same x86-64 host measured the following median
+nanoseconds per guest instruction. The divide and square-root runs used normal
+operands and a preset guest inexact flag, allowing the standard helper to use
+host arithmetic. The experimental variant retained host FP control checks.
+
+| Instruction group | F32 standard → experimental | F64 standard → experimental |
+| --- | ---: | ---: |
+| VMLA/VMLS/VNMUL | 10.85 → 2.62 | 10.13 → 4.60 |
+| VDIV | 3.19 → 2.06 | 4.26 → 2.28 |
+| VSQRT | 2.29 → 1.73 | 2.66 → 2.29 |
+
 | Change | Workload and observed result |
 | --- | --- |
 | Adreno 200 context and state dispatch (`2ffdf8f`) | Electopia, 800×480, 10–20 s of attract mode. Context checks took about one-third as long per call in both comparisons. The first pass went from 19.2 to 21.1 FPS, with host load varying across passes. |

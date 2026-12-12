@@ -306,6 +306,14 @@ class SettingsActivity : HostKeyActivity() {
                     true
                 }
             })
+            findPreference<SwitchPreferenceCompat>("experimental_vfp")?.apply {
+                isChecked = current.experimentalVfp
+                setOnPreferenceChangeListener { _, value ->
+                    current = current.copy(experimentalVfp = value as Boolean)
+                    writeConfig()
+                    true
+                }
+            }
             findPreference<androidx.preference.PreferenceCategory>("misc_options")!!.addPreference(SwitchPreferenceCompat(requireContext()).apply {
                 key = "show_fps"; title = "Show FPS"; isPersistent = false; isChecked = current.showFps
                 summary = "Shows a small counter of rendered frames on the game screen. Applies on the next launch."

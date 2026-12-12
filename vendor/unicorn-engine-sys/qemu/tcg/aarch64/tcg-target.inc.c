@@ -2293,6 +2293,20 @@ static void tcg_out_op(TCGContext *s, TCGOpcode opc,
                      opc == INDEX_op_pocket_fsub64_i64 ? 0x1e603800 : 0x1e600800)
                      | ((a2 & 31) << 16) | ((a1 & 31) << 5) | (a0 & 31));
         break;
+    case INDEX_op_pocket_fdiv32_i32:
+        tcg_out32(s, 0x1e201800
+                    | ((a2 & 31) << 16) | ((a1 & 31) << 5) | (a0 & 31));
+        break;
+    case INDEX_op_pocket_fsqrt32_i32:
+        tcg_out32(s, 0x1e21c000 | ((a1 & 31) << 5) | (a0 & 31));
+        break;
+    case INDEX_op_pocket_fdiv64_i64:
+        tcg_out32(s, 0x1e601800
+                    | ((a2 & 31) << 16) | ((a1 & 31) << 5) | (a0 & 31));
+        break;
+    case INDEX_op_pocket_fsqrt64_i64:
+        tcg_out32(s, 0x1e61c000 | ((a1 & 31) << 5) | (a0 & 31));
+        break;
     case INDEX_op_pocket_fp_control_i32:
         tcg_out32(s, 0xd53b4400 | a0); /* mrs Xd,FPCR */
         /* Only the default FPCR is eligible, conservatively including new
@@ -2732,7 +2746,12 @@ static const TCGTargetOpDef *tcg_target_op_def(TCGOpcode op)
     case INDEX_op_pocket_fadd64_i64:
     case INDEX_op_pocket_fsub64_i64:
     case INDEX_op_pocket_fmul64_i64:
+    case INDEX_op_pocket_fdiv32_i32:
+    case INDEX_op_pocket_fdiv64_i64:
         return &w_w_w;
+    case INDEX_op_pocket_fsqrt32_i32:
+    case INDEX_op_pocket_fsqrt64_i64:
+        return &w_w;
     case INDEX_op_pocket_fp_control_i32:
         return &r;
 

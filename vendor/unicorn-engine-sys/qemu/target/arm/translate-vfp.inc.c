@@ -1267,9 +1267,17 @@ static bool do_vfp_3op_sp(DisasContext *s, VFPGen3OpSPFn *fn,
     }
 
     f0 = tcg_temp_new_i32(tcg_ctx);
-    f1 = tcg_temp_new_i32(tcg_ctx);
+    /* Broadcast operands and FP status can span branchy native fast paths
+     * when another lane follows in a legacy VFP short-vector instruction. */
+    f1 = veclen ? tcg_temp_local_new_i32(tcg_ctx) : tcg_temp_new_i32(tcg_ctx);
     fd = tcg_temp_new_i32(tcg_ctx);
     fpst = get_fpstatus_ptr(tcg_ctx, 0);
+    if (veclen) {
+        TCGv_ptr local_status = tcg_temp_local_new_ptr(tcg_ctx);
+        tcg_gen_addi_ptr(tcg_ctx, local_status, fpst, 0);
+        tcg_temp_free_ptr(tcg_ctx, fpst);
+        fpst = local_status;
+    }
 
     neon_load_reg32(tcg_ctx, f0, vn);
     neon_load_reg32(tcg_ctx, f1, vm);
@@ -1351,9 +1359,17 @@ static bool do_vfp_3op_dp(DisasContext *s, VFPGen3OpDPFn *fn,
     }
 
     f0 = tcg_temp_new_i64(tcg_ctx);
-    f1 = tcg_temp_new_i64(tcg_ctx);
+    /* Broadcast operands and FP status can span branchy native fast paths
+     * when another lane follows in a legacy VFP short-vector instruction. */
+    f1 = veclen ? tcg_temp_local_new_i64(tcg_ctx) : tcg_temp_new_i64(tcg_ctx);
     fd = tcg_temp_new_i64(tcg_ctx);
     fpst = get_fpstatus_ptr(tcg_ctx, 0);
+    if (veclen) {
+        TCGv_ptr local_status = tcg_temp_local_new_ptr(tcg_ctx);
+        tcg_gen_addi_ptr(tcg_ctx, local_status, fpst, 0);
+        tcg_temp_free_ptr(tcg_ctx, fpst);
+        fpst = local_status;
+    }
 
     neon_load_reg64(tcg_ctx, f0, vn);
     neon_load_reg64(tcg_ctx, f1, vm);
@@ -1540,150 +1556,6 @@ static bool do_vfp_2op_dp(DisasContext *s, VFPGen2OpDPFn *fn, int vd, int vm)
     return true;
 }
 
-static void gen_VMLA_sp(TCGContext *tcg_ctx, TCGv_i32 vd, TCGv_i32 vn, TCGv_i32 vm, TCGv_ptr fpst)
-{
-    /* Note that order of inputs to the add matters for NaNs */
-    TCGv_i32 tmp = tcg_temp_new_i32(tcg_ctx);
-
-    gen_helper_vfp_muls(tcg_ctx, tmp, vn, vm, fpst);
-    gen_helper_vfp_adds(tcg_ctx, vd, vd, tmp, fpst);
-    tcg_temp_free_i32(tcg_ctx, tmp);
-}
-
-static bool trans_VMLA_sp(DisasContext *s, arg_VMLA_sp *a)
-{
-    return do_vfp_3op_sp(s, gen_VMLA_sp, a->vd, a->vn, a->vm, true);
-}
-
-static void gen_VMLA_dp(TCGContext *tcg_ctx, TCGv_i64 vd, TCGv_i64 vn, TCGv_i64 vm, TCGv_ptr fpst)
-{
-    /* Note that order of inputs to the add matters for NaNs */
-    TCGv_i64 tmp = tcg_temp_new_i64(tcg_ctx);
-
-    gen_helper_vfp_muld(tcg_ctx, tmp, vn, vm, fpst);
-    gen_helper_vfp_addd(tcg_ctx, vd, vd, tmp, fpst);
-    tcg_temp_free_i64(tcg_ctx, tmp);
-}
-
-static bool trans_VMLA_dp(DisasContext *s, arg_VMLA_dp *a)
-{
-    return do_vfp_3op_dp(s, gen_VMLA_dp, a->vd, a->vn, a->vm, true);
-}
-
-static void gen_VMLS_sp(TCGContext *tcg_ctx, TCGv_i32 vd, TCGv_i32 vn, TCGv_i32 vm, TCGv_ptr fpst)
-{
-    /*
-     * VMLS: vd = vd + -(vn * vm)
-     * Note that order of inputs to the add matters for NaNs.
-     */
-    TCGv_i32 tmp = tcg_temp_new_i32(tcg_ctx);
-
-    gen_helper_vfp_muls(tcg_ctx, tmp, vn, vm, fpst);
-    gen_helper_vfp_negs(tcg_ctx, tmp, tmp);
-    gen_helper_vfp_adds(tcg_ctx, vd, vd, tmp, fpst);
-    tcg_temp_free_i32(tcg_ctx, tmp);
-}
-
-static bool trans_VMLS_sp(DisasContext *s, arg_VMLS_sp *a)
-{
-    return do_vfp_3op_sp(s, gen_VMLS_sp, a->vd, a->vn, a->vm, true);
-}
-
-static void gen_VMLS_dp(TCGContext *tcg_ctx, TCGv_i64 vd, TCGv_i64 vn, TCGv_i64 vm, TCGv_ptr fpst)
-{
-    /*
-     * VMLS: vd = vd + -(vn * vm)
-     * Note that order of inputs to the add matters for NaNs.
-     */
-    TCGv_i64 tmp = tcg_temp_new_i64(tcg_ctx);
-
-    gen_helper_vfp_muld(tcg_ctx, tmp, vn, vm, fpst);
-    gen_helper_vfp_negd(tcg_ctx, tmp, tmp);
-    gen_helper_vfp_addd(tcg_ctx, vd, vd, tmp, fpst);
-    tcg_temp_free_i64(tcg_ctx, tmp);
-}
-
-static bool trans_VMLS_dp(DisasContext *s, arg_VMLS_dp *a)
-{
-    return do_vfp_3op_dp(s, gen_VMLS_dp, a->vd, a->vn, a->vm, true);
-}
-
-static void gen_VNMLS_sp(TCGContext *tcg_ctx, TCGv_i32 vd, TCGv_i32 vn, TCGv_i32 vm, TCGv_ptr fpst)
-{
-    /*
-     * VNMLS: -fd + (fn * fm)
-     * Note that it isn't valid to replace (-A + B) with (B - A) or similar
-     * plausible looking simplifications because this will give wrong results
-     * for NaNs.
-     */
-    TCGv_i32 tmp = tcg_temp_new_i32(tcg_ctx);
-
-    gen_helper_vfp_muls(tcg_ctx, tmp, vn, vm, fpst);
-    gen_helper_vfp_negs(tcg_ctx, vd, vd);
-    gen_helper_vfp_adds(tcg_ctx, vd, vd, tmp, fpst);
-    tcg_temp_free_i32(tcg_ctx, tmp);
-}
-
-static bool trans_VNMLS_sp(DisasContext *s, arg_VNMLS_sp *a)
-{
-    return do_vfp_3op_sp(s, gen_VNMLS_sp, a->vd, a->vn, a->vm, true);
-}
-
-static void gen_VNMLS_dp(TCGContext *tcg_ctx, TCGv_i64 vd, TCGv_i64 vn, TCGv_i64 vm, TCGv_ptr fpst)
-{
-    /*
-     * VNMLS: -fd + (fn * fm)
-     * Note that it isn't valid to replace (-A + B) with (B - A) or similar
-     * plausible looking simplifications because this will give wrong results
-     * for NaNs.
-     */
-    TCGv_i64 tmp = tcg_temp_new_i64(tcg_ctx);
-
-    gen_helper_vfp_muld(tcg_ctx, tmp, vn, vm, fpst);
-    gen_helper_vfp_negd(tcg_ctx, vd, vd);
-    gen_helper_vfp_addd(tcg_ctx, vd, vd, tmp, fpst);
-    tcg_temp_free_i64(tcg_ctx, tmp);
-}
-
-static bool trans_VNMLS_dp(DisasContext *s, arg_VNMLS_dp *a)
-{
-    return do_vfp_3op_dp(s, gen_VNMLS_dp, a->vd, a->vn, a->vm, true);
-}
-
-static void gen_VNMLA_sp(TCGContext *tcg_ctx, TCGv_i32 vd, TCGv_i32 vn, TCGv_i32 vm, TCGv_ptr fpst)
-{
-    /* VNMLA: -fd + -(fn * fm) */
-    TCGv_i32 tmp = tcg_temp_new_i32(tcg_ctx);
-
-    gen_helper_vfp_muls(tcg_ctx, tmp, vn, vm, fpst);
-    gen_helper_vfp_negs(tcg_ctx, tmp, tmp);
-    gen_helper_vfp_negs(tcg_ctx, vd, vd);
-    gen_helper_vfp_adds(tcg_ctx, vd, vd, tmp, fpst);
-    tcg_temp_free_i32(tcg_ctx, tmp);
-}
-
-static bool trans_VNMLA_sp(DisasContext *s, arg_VNMLA_sp *a)
-{
-    return do_vfp_3op_sp(s, gen_VNMLA_sp, a->vd, a->vn, a->vm, true);
-}
-
-static void gen_VNMLA_dp(TCGContext *tcg_ctx, TCGv_i64 vd, TCGv_i64 vn, TCGv_i64 vm, TCGv_ptr fpst)
-{
-    /* VNMLA: -fd + (fn * fm) */
-    TCGv_i64 tmp = tcg_temp_new_i64(tcg_ctx);
-
-    gen_helper_vfp_muld(tcg_ctx, tmp, vn, vm, fpst);
-    gen_helper_vfp_negd(tcg_ctx, tmp, tmp);
-    gen_helper_vfp_negd(tcg_ctx, vd, vd);
-    gen_helper_vfp_addd(tcg_ctx, vd, vd, tmp, fpst);
-    tcg_temp_free_i64(tcg_ctx, tmp);
-}
-
-static bool trans_VNMLA_dp(DisasContext *s, arg_VNMLA_dp *a)
-{
-    return do_vfp_3op_dp(s, gen_VNMLA_dp, a->vd, a->vn, a->vm, true);
-}
-
 /* Native scalar arithmetic follows SoftFloat's conservative hardfloat
  * domain. Unsupported hosts and all exceptional/control cases retain the
  * complete helper. Guest and host controls are checked on every operation. */
@@ -1691,6 +1563,15 @@ static bool pocket_direct_fp_supported(TCGOpcode opc)
 {
     return tcg_op_supported(opc) &&
            tcg_op_supported(INDEX_op_pocket_fp_control_i32);
+}
+
+static void gen_pocket_host_fp_guard(TCGContext *ctx, TCGv_i32 test,
+                                     TCGLabel *slow)
+{
+    /* Retain the host control check in experimental mode too. In
+     * particular, a guest FP operation must not raise a host FP trap. */
+    tcg_gen_op1_i32(ctx, INDEX_op_pocket_fp_control_i32, test);
+    tcg_gen_brcondi_i32(ctx, TCG_COND_NE, test, 0, slow);
 }
 
 static void gen_pocket_guest_fp_guard(TCGContext *ctx, TCGv_ptr status,
@@ -1735,26 +1616,24 @@ static void gen_pocket_f32(TCGContext *ctx, TCGv_i32 vd, TCGv_i32 vn,
     tcg_gen_mov_i32(ctx, b, vm);
     tcg_gen_addi_ptr(ctx, status, fpst, 0);
 
-    gen_pocket_guest_fp_guard(ctx, status, test, slow);
+    if (!ctx->uc->ph_experimental_vfp) {
+        gen_pocket_guest_fp_guard(ctx, status, test, slow);
 
-    /* exp==0 and exp==255 are the only excluded exponent fields. Adding
-     * one exponent unit then testing the high seven exponent bits rejects
-     * both, without depending on sign or mantissa. */
-    tcg_gen_addi_i32(ctx, test, a, 0x00800000);
-    tcg_gen_andi_i32(ctx, test, test, 0x7f000000);
-    tcg_gen_brcondi_i32(ctx, TCG_COND_EQ, test, 0, slow);
-    tcg_gen_addi_i32(ctx, test, b, 0x00800000);
-    tcg_gen_andi_i32(ctx, test, test, 0x7f000000);
-    tcg_gen_brcondi_i32(ctx, TCG_COND_EQ, test, 0, slow);
-
-    /* This pure control read neither changes host state nor requires a
-     * guest-global synchronization. The generated result is consumed here. */
-    tcg_gen_op1_i32(ctx, INDEX_op_pocket_fp_control_i32, test);
-    tcg_gen_brcondi_i32(ctx, TCG_COND_NE, test, 0, slow);
+        /* Adding one exponent unit rejects exp==0 and exp==255. */
+        tcg_gen_addi_i32(ctx, test, a, 0x00800000);
+        tcg_gen_andi_i32(ctx, test, test, 0x7f000000);
+        tcg_gen_brcondi_i32(ctx, TCG_COND_EQ, test, 0, slow);
+        tcg_gen_addi_i32(ctx, test, b, 0x00800000);
+        tcg_gen_andi_i32(ctx, test, test, 0x7f000000);
+        tcg_gen_brcondi_i32(ctx, TCG_COND_EQ, test, 0, slow);
+    }
+    gen_pocket_host_fp_guard(ctx, test, slow);
     tcg_gen_op3_i32(ctx, opc, result, a, b);
-    tcg_gen_andi_i32(ctx, test, result, 0x7fffffff);
-    tcg_gen_subi_i32(ctx, test, test, 0x00800001);
-    tcg_gen_brcondi_i32(ctx, TCG_COND_GEU, test, 0x7effffff, slow);
+    if (!ctx->uc->ph_experimental_vfp) {
+        tcg_gen_andi_i32(ctx, test, result, 0x7fffffff);
+        tcg_gen_subi_i32(ctx, test, test, 0x00800001);
+        tcg_gen_brcondi_i32(ctx, TCG_COND_GEU, test, 0x7effffff, slow);
+    }
     tcg_gen_br(ctx, done);
     gen_set_label(ctx, slow);
     fallback(ctx, result, a, b, status);
@@ -1807,23 +1686,25 @@ static void gen_pocket_f64(TCGContext *ctx, TCGv_i64 vd, TCGv_i64 vn,
     tcg_gen_mov_i64(ctx, a, vn);
     tcg_gen_mov_i64(ctx, b, vm);
     tcg_gen_addi_ptr(ctx, status, fpst, 0);
-    gen_pocket_guest_fp_guard(ctx, status, control, slow);
+    if (!ctx->uc->ph_experimental_vfp) {
+        gen_pocket_guest_fp_guard(ctx, status, control, slow);
 
-    /* The same normal-exponent test as F32, with the binary64 field width.
-     * Never narrow operands/results to single precision. */
-    tcg_gen_addi_i64(ctx, test, a, UINT64_C(0x0010000000000000));
-    tcg_gen_andi_i64(ctx, test, test, UINT64_C(0x7fe0000000000000));
-    tcg_gen_brcondi_i64(ctx, TCG_COND_EQ, test, 0, slow);
-    tcg_gen_addi_i64(ctx, test, b, UINT64_C(0x0010000000000000));
-    tcg_gen_andi_i64(ctx, test, test, UINT64_C(0x7fe0000000000000));
-    tcg_gen_brcondi_i64(ctx, TCG_COND_EQ, test, 0, slow);
-    tcg_gen_op1_i32(ctx, INDEX_op_pocket_fp_control_i32, control);
-    tcg_gen_brcondi_i32(ctx, TCG_COND_NE, control, 0, slow);
+        /* Same exponent test as F32, at the full binary64 width. */
+        tcg_gen_addi_i64(ctx, test, a, UINT64_C(0x0010000000000000));
+        tcg_gen_andi_i64(ctx, test, test, UINT64_C(0x7fe0000000000000));
+        tcg_gen_brcondi_i64(ctx, TCG_COND_EQ, test, 0, slow);
+        tcg_gen_addi_i64(ctx, test, b, UINT64_C(0x0010000000000000));
+        tcg_gen_andi_i64(ctx, test, test, UINT64_C(0x7fe0000000000000));
+        tcg_gen_brcondi_i64(ctx, TCG_COND_EQ, test, 0, slow);
+    }
+    gen_pocket_host_fp_guard(ctx, control, slow);
     tcg_gen_op3_i64(ctx, opc, result, a, b);
-    tcg_gen_andi_i64(ctx, test, result, UINT64_C(0x7fffffffffffffff));
-    tcg_gen_subi_i64(ctx, test, test, UINT64_C(0x0010000000000001));
-    tcg_gen_brcondi_i64(ctx, TCG_COND_GEU, test,
-                       UINT64_C(0x7fdfffffffffffff), slow);
+    if (!ctx->uc->ph_experimental_vfp) {
+        tcg_gen_andi_i64(ctx, test, result, UINT64_C(0x7fffffffffffffff));
+        tcg_gen_subi_i64(ctx, test, test, UINT64_C(0x0010000000000001));
+        tcg_gen_brcondi_i64(ctx, TCG_COND_GEU, test,
+                           UINT64_C(0x7fdfffffffffffff), slow);
+    }
     tcg_gen_br(ctx, done);
     gen_set_label(ctx, slow);
     fallback(ctx, result, a, b, status);
@@ -1858,6 +1739,182 @@ static void gen_pocket_subd(TCGContext *ctx, TCGv_i64 vd, TCGv_i64 vn,
                    INDEX_op_pocket_fsub64_i64, gen_helper_vfp_subd);
 }
 
+/* Sign operations preserve the entire payload, including signaling NaNs. */
+static void gen_vfp_neg_sp(TCGContext *ctx, TCGv_i32 vd, TCGv_i32 vm)
+{
+    tcg_gen_xori_i32(ctx, vd, vm, UINT32_C(0x80000000));
+}
+
+static void gen_vfp_neg_dp(TCGContext *ctx, TCGv_i64 vd, TCGv_i64 vm)
+{
+    tcg_gen_xori_i64(ctx, vd, vm, UINT64_C(0x8000000000000000));
+}
+
+static void gen_vfp_abs_sp(TCGContext *ctx, TCGv_i32 vd, TCGv_i32 vm)
+{
+    tcg_gen_andi_i32(ctx, vd, vm, UINT32_C(0x7fffffff));
+}
+
+static void gen_vfp_abs_dp(TCGContext *ctx, TCGv_i64 vd, TCGv_i64 vm)
+{
+    tcg_gen_andi_i64(ctx, vd, vm, UINT64_C(0x7fffffffffffffff));
+}
+
+/* VFP multiply-accumulate instructions round the product before the add.
+ * The sign changes and add operand order are significant for NaNs. */
+static void gen_vfp_accumulate_sp(TCGContext *ctx, TCGv_i32 vd,
+                                  TCGv_i32 vn, TCGv_i32 vm, TCGv_ptr fpst,
+                                  bool negate_acc, bool negate_product,
+                                  bool native)
+{
+    TCGv_i32 product = tcg_temp_new_i32(ctx);
+    if (native) {
+        tcg_gen_op3_i32(ctx, INDEX_op_pocket_fmul32_i32, product, vn, vm);
+    } else {
+        gen_helper_vfp_muls(ctx, product, vn, vm, fpst);
+    }
+    if (negate_product) {
+        gen_vfp_neg_sp(ctx, product, product);
+    }
+    if (negate_acc) {
+        gen_vfp_neg_sp(ctx, vd, vd);
+    }
+    if (native) {
+        tcg_gen_op3_i32(ctx, INDEX_op_pocket_fadd32_i32, vd, vd, product);
+    } else {
+        gen_helper_vfp_adds(ctx, vd, vd, product, fpst);
+    }
+    tcg_temp_free_i32(ctx, product);
+}
+
+static void gen_pocket_accumulate_sp(TCGContext *ctx, TCGv_i32 vd,
+                                     TCGv_i32 vn, TCGv_i32 vm, TCGv_ptr fpst,
+                                     bool negate_acc, bool negate_product)
+{
+    if (!ctx->uc->ph_experimental_vfp ||
+        !pocket_direct_fp_supported(INDEX_op_pocket_fmul32_i32) ||
+        !tcg_op_supported(INDEX_op_pocket_fadd32_i32)) {
+        gen_vfp_accumulate_sp(ctx, vd, vn, vm, fpst, negate_acc, negate_product,
+                              false);
+        return;
+    }
+
+    TCGv_i32 a = tcg_temp_local_new_i32(ctx);
+    TCGv_i32 b = tcg_temp_local_new_i32(ctx);
+    TCGv_i32 acc = tcg_temp_local_new_i32(ctx);
+    TCGv_ptr status = tcg_temp_local_new_ptr(ctx);
+    TCGv_i32 test = tcg_temp_new_i32(ctx);
+    TCGLabel *slow = gen_new_label(ctx);
+    TCGLabel *done = gen_new_label(ctx);
+    tcg_gen_mov_i32(ctx, a, vn);
+    tcg_gen_mov_i32(ctx, b, vm);
+    tcg_gen_mov_i32(ctx, acc, vd);
+    tcg_gen_addi_ptr(ctx, status, fpst, 0);
+    gen_pocket_host_fp_guard(ctx, test, slow);
+    gen_vfp_accumulate_sp(ctx, acc, a, b, status, negate_acc, negate_product,
+                          true);
+    tcg_gen_br(ctx, done);
+    gen_set_label(ctx, slow);
+    gen_vfp_accumulate_sp(ctx, acc, a, b, status, negate_acc, negate_product,
+                          false);
+    gen_set_label(ctx, done);
+    tcg_gen_mov_i32(ctx, vd, acc);
+    tcg_temp_free_i32(ctx, test);
+    tcg_temp_free_ptr(ctx, status);
+    tcg_temp_free_i32(ctx, acc);
+    tcg_temp_free_i32(ctx, b);
+    tcg_temp_free_i32(ctx, a);
+}
+
+static void gen_vfp_accumulate_dp(TCGContext *ctx, TCGv_i64 vd,
+                                  TCGv_i64 vn, TCGv_i64 vm, TCGv_ptr fpst,
+                                  bool negate_acc, bool negate_product,
+                                  bool native)
+{
+    TCGv_i64 product = tcg_temp_new_i64(ctx);
+    if (native) {
+        tcg_gen_op3_i64(ctx, INDEX_op_pocket_fmul64_i64, product, vn, vm);
+    } else {
+        gen_helper_vfp_muld(ctx, product, vn, vm, fpst);
+    }
+    if (negate_product) {
+        gen_vfp_neg_dp(ctx, product, product);
+    }
+    if (negate_acc) {
+        gen_vfp_neg_dp(ctx, vd, vd);
+    }
+    if (native) {
+        tcg_gen_op3_i64(ctx, INDEX_op_pocket_fadd64_i64, vd, vd, product);
+    } else {
+        gen_helper_vfp_addd(ctx, vd, vd, product, fpst);
+    }
+    tcg_temp_free_i64(ctx, product);
+}
+
+static void gen_pocket_accumulate_dp(TCGContext *ctx, TCGv_i64 vd,
+                                     TCGv_i64 vn, TCGv_i64 vm, TCGv_ptr fpst,
+                                     bool negate_acc, bool negate_product)
+{
+    if (!ctx->uc->ph_experimental_vfp ||
+        !pocket_direct_fp_supported(INDEX_op_pocket_fmul64_i64) ||
+        !tcg_op_supported(INDEX_op_pocket_fadd64_i64)) {
+        gen_vfp_accumulate_dp(ctx, vd, vn, vm, fpst, negate_acc, negate_product,
+                              false);
+        return;
+    }
+
+    TCGv_i64 a = tcg_temp_local_new_i64(ctx);
+    TCGv_i64 b = tcg_temp_local_new_i64(ctx);
+    TCGv_i64 acc = tcg_temp_local_new_i64(ctx);
+    TCGv_ptr status = tcg_temp_local_new_ptr(ctx);
+    TCGv_i32 test = tcg_temp_new_i32(ctx);
+    TCGLabel *slow = gen_new_label(ctx);
+    TCGLabel *done = gen_new_label(ctx);
+    tcg_gen_mov_i64(ctx, a, vn);
+    tcg_gen_mov_i64(ctx, b, vm);
+    tcg_gen_mov_i64(ctx, acc, vd);
+    tcg_gen_addi_ptr(ctx, status, fpst, 0);
+    gen_pocket_host_fp_guard(ctx, test, slow);
+    gen_vfp_accumulate_dp(ctx, acc, a, b, status, negate_acc, negate_product,
+                          true);
+    tcg_gen_br(ctx, done);
+    gen_set_label(ctx, slow);
+    gen_vfp_accumulate_dp(ctx, acc, a, b, status, negate_acc, negate_product,
+                          false);
+    gen_set_label(ctx, done);
+    tcg_gen_mov_i64(ctx, vd, acc);
+    tcg_temp_free_i32(ctx, test);
+    tcg_temp_free_ptr(ctx, status);
+    tcg_temp_free_i64(ctx, acc);
+    tcg_temp_free_i64(ctx, b);
+    tcg_temp_free_i64(ctx, a);
+}
+
+#define DO_VFP_ACCUMULATE(NAME, PREC, TYPE, NEG_ACC, NEG_PRODUCT)            \
+static void gen_##NAME##_##PREC(TCGContext *ctx, TYPE vd, TYPE vn, TYPE vm,  \
+                               TCGv_ptr fpst)                             \
+{                                                                        \
+    gen_pocket_accumulate_##PREC(ctx, vd, vn, vm, fpst,                    \
+                                 NEG_ACC, NEG_PRODUCT);                  \
+}                                                                        \
+                                                                         \
+static bool trans_##NAME##_##PREC(DisasContext *s,                         \
+                                  arg_##NAME##_##PREC *a)                \
+{                                                                        \
+    return do_vfp_3op_##PREC(s, gen_##NAME##_##PREC,                       \
+                             a->vd, a->vn, a->vm, true);                  \
+}
+
+DO_VFP_ACCUMULATE(VMLA, sp, TCGv_i32, false, false)
+DO_VFP_ACCUMULATE(VMLS, sp, TCGv_i32, false, true)
+DO_VFP_ACCUMULATE(VNMLA, sp, TCGv_i32, true, true)
+DO_VFP_ACCUMULATE(VNMLS, sp, TCGv_i32, true, false)
+DO_VFP_ACCUMULATE(VMLA, dp, TCGv_i64, false, false)
+DO_VFP_ACCUMULATE(VMLS, dp, TCGv_i64, false, true)
+DO_VFP_ACCUMULATE(VNMLA, dp, TCGv_i64, true, true)
+DO_VFP_ACCUMULATE(VNMLS, dp, TCGv_i64, true, false)
+#undef DO_VFP_ACCUMULATE
+
 static bool trans_VMUL_sp(DisasContext *s, arg_VMUL_sp *a)
 {
     return do_vfp_3op_sp(s, gen_pocket_muls, a->vd, a->vn, a->vm, false);
@@ -1871,8 +1928,12 @@ static bool trans_VMUL_dp(DisasContext *s, arg_VMUL_dp *a)
 static void gen_VNMUL_sp(TCGContext *tcg_ctx, TCGv_i32 vd, TCGv_i32 vn, TCGv_i32 vm, TCGv_ptr fpst)
 {
     /* VNMUL: -(fn * fm) */
-    gen_helper_vfp_muls(tcg_ctx, vd, vn, vm, fpst);
-    gen_helper_vfp_negs(tcg_ctx, vd, vd);
+    if (tcg_ctx->uc->ph_experimental_vfp) {
+        gen_pocket_muls(tcg_ctx, vd, vn, vm, fpst);
+    } else {
+        gen_helper_vfp_muls(tcg_ctx, vd, vn, vm, fpst);
+    }
+    gen_vfp_neg_sp(tcg_ctx, vd, vd);
 }
 
 static bool trans_VNMUL_sp(DisasContext *s, arg_VNMUL_sp *a)
@@ -1883,8 +1944,12 @@ static bool trans_VNMUL_sp(DisasContext *s, arg_VNMUL_sp *a)
 static void gen_VNMUL_dp(TCGContext *tcg_ctx, TCGv_i64 vd, TCGv_i64 vn, TCGv_i64 vm, TCGv_ptr fpst)
 {
     /* VNMUL: -(fn * fm) */
-    gen_helper_vfp_muld(tcg_ctx, vd, vn, vm, fpst);
-    gen_helper_vfp_negd(tcg_ctx, vd, vd);
+    if (tcg_ctx->uc->ph_experimental_vfp) {
+        gen_pocket_muld(tcg_ctx, vd, vn, vm, fpst);
+    } else {
+        gen_helper_vfp_muld(tcg_ctx, vd, vn, vm, fpst);
+    }
+    gen_vfp_neg_dp(tcg_ctx, vd, vd);
 }
 
 static bool trans_VNMUL_dp(DisasContext *s, arg_VNMUL_dp *a)
@@ -1912,14 +1977,32 @@ static bool trans_VSUB_dp(DisasContext *s, arg_VSUB_dp *a)
     return do_vfp_3op_dp(s, gen_pocket_subd, a->vd, a->vn, a->vm, false);
 }
 
+static void gen_pocket_divs(TCGContext *ctx, TCGv_i32 vd, TCGv_i32 vn,
+                            TCGv_i32 vm, TCGv_ptr fpst)
+{
+    gen_pocket_f32(ctx, vd, vn, vm, fpst,
+                   INDEX_op_pocket_fdiv32_i32, gen_helper_vfp_divs);
+}
+
 static bool trans_VDIV_sp(DisasContext *s, arg_VDIV_sp *a)
 {
-    return do_vfp_3op_sp(s, gen_helper_vfp_divs, a->vd, a->vn, a->vm, false);
+    VFPGen3OpSPFn *fn = s->uc->ph_experimental_vfp ?
+                           gen_pocket_divs : gen_helper_vfp_divs;
+    return do_vfp_3op_sp(s, fn, a->vd, a->vn, a->vm, false);
+}
+
+static void gen_pocket_divd(TCGContext *ctx, TCGv_i64 vd, TCGv_i64 vn,
+                            TCGv_i64 vm, TCGv_ptr fpst)
+{
+    gen_pocket_f64(ctx, vd, vn, vm, fpst,
+                   INDEX_op_pocket_fdiv64_i64, gen_helper_vfp_divd);
 }
 
 static bool trans_VDIV_dp(DisasContext *s, arg_VDIV_dp *a)
 {
-    return do_vfp_3op_dp(s, gen_helper_vfp_divd, a->vd, a->vn, a->vm, false);
+    VFPGen3OpDPFn *fn = s->uc->ph_experimental_vfp ?
+                           gen_pocket_divd : gen_helper_vfp_divd;
+    return do_vfp_3op_dp(s, fn, a->vd, a->vn, a->vm, false);
 }
 
 static bool trans_VMINNM_sp(DisasContext *s, arg_VMINNM_sp *a)
@@ -2261,27 +2344,48 @@ static bool trans_VMOV_reg_dp(DisasContext *s, arg_VMOV_reg_dp *a)
 
 static bool trans_VABS_sp(DisasContext *s, arg_VABS_sp *a)
 {
-    return do_vfp_2op_sp(s, gen_helper_vfp_abss, a->vd, a->vm);
+    return do_vfp_2op_sp(s, gen_vfp_abs_sp, a->vd, a->vm);
 }
 
 static bool trans_VABS_dp(DisasContext *s, arg_VABS_dp *a)
 {
-    return do_vfp_2op_dp(s, gen_helper_vfp_absd, a->vd, a->vm);
+    return do_vfp_2op_dp(s, gen_vfp_abs_dp, a->vd, a->vm);
 }
 
 static bool trans_VNEG_sp(DisasContext *s, arg_VNEG_sp *a)
 {
-    return do_vfp_2op_sp(s, gen_helper_vfp_negs, a->vd, a->vm);
+    return do_vfp_2op_sp(s, gen_vfp_neg_sp, a->vd, a->vm);
 }
 
 static bool trans_VNEG_dp(DisasContext *s, arg_VNEG_dp *a)
 {
-    return do_vfp_2op_dp(s, gen_helper_vfp_negd, a->vd, a->vm);
+    return do_vfp_2op_dp(s, gen_vfp_neg_dp, a->vd, a->vm);
 }
 
 static void gen_VSQRT_sp(TCGContext *tcg_ctx, TCGv_i32 vd, TCGv_i32 vm)
 {
-    gen_helper_vfp_sqrts(tcg_ctx, vd, vm, tcg_ctx->cpu_env);
+    TCGOpcode opcode = INDEX_op_pocket_fsqrt32_i32;
+    if (!tcg_ctx->uc->ph_experimental_vfp || !pocket_direct_fp_supported(opcode)) {
+        gen_helper_vfp_sqrts(tcg_ctx, vd, vm, tcg_ctx->cpu_env);
+        return;
+    }
+
+    TCGv_i32 operand = tcg_temp_local_new_i32(tcg_ctx);
+    TCGv_i32 result = tcg_temp_local_new_i32(tcg_ctx);
+    TCGv_i32 test = tcg_temp_new_i32(tcg_ctx);
+    TCGLabel *slow = gen_new_label(tcg_ctx);
+    TCGLabel *done = gen_new_label(tcg_ctx);
+    tcg_gen_mov_i32(tcg_ctx, operand, vm);
+    gen_pocket_host_fp_guard(tcg_ctx, test, slow);
+    tcg_gen_op2_i32(tcg_ctx, opcode, result, operand);
+    tcg_gen_br(tcg_ctx, done);
+    gen_set_label(tcg_ctx, slow);
+    gen_helper_vfp_sqrts(tcg_ctx, result, operand, tcg_ctx->cpu_env);
+    gen_set_label(tcg_ctx, done);
+    tcg_gen_mov_i32(tcg_ctx, vd, result);
+    tcg_temp_free_i32(tcg_ctx, test);
+    tcg_temp_free_i32(tcg_ctx, result);
+    tcg_temp_free_i32(tcg_ctx, operand);
 }
 
 static bool trans_VSQRT_sp(DisasContext *s, arg_VSQRT_sp *a)
@@ -2291,7 +2395,28 @@ static bool trans_VSQRT_sp(DisasContext *s, arg_VSQRT_sp *a)
 
 static void gen_VSQRT_dp(TCGContext *tcg_ctx, TCGv_i64 vd, TCGv_i64 vm)
 {
-    gen_helper_vfp_sqrtd(tcg_ctx, vd, vm, tcg_ctx->cpu_env);
+    TCGOpcode opcode = INDEX_op_pocket_fsqrt64_i64;
+    if (!tcg_ctx->uc->ph_experimental_vfp || !pocket_direct_fp_supported(opcode)) {
+        gen_helper_vfp_sqrtd(tcg_ctx, vd, vm, tcg_ctx->cpu_env);
+        return;
+    }
+
+    TCGv_i64 operand = tcg_temp_local_new_i64(tcg_ctx);
+    TCGv_i64 result = tcg_temp_local_new_i64(tcg_ctx);
+    TCGv_i32 test = tcg_temp_new_i32(tcg_ctx);
+    TCGLabel *slow = gen_new_label(tcg_ctx);
+    TCGLabel *done = gen_new_label(tcg_ctx);
+    tcg_gen_mov_i64(tcg_ctx, operand, vm);
+    gen_pocket_host_fp_guard(tcg_ctx, test, slow);
+    tcg_gen_op2_i64(tcg_ctx, opcode, result, operand);
+    tcg_gen_br(tcg_ctx, done);
+    gen_set_label(tcg_ctx, slow);
+    gen_helper_vfp_sqrtd(tcg_ctx, result, operand, tcg_ctx->cpu_env);
+    gen_set_label(tcg_ctx, done);
+    tcg_gen_mov_i64(tcg_ctx, vd, result);
+    tcg_temp_free_i32(tcg_ctx, test);
+    tcg_temp_free_i64(tcg_ctx, result);
+    tcg_temp_free_i64(tcg_ctx, operand);
 }
 
 static bool trans_VSQRT_dp(DisasContext *s, arg_VSQRT_dp *a)

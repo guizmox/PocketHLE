@@ -645,11 +645,18 @@ fn run_process_inner(
         let pinned = hook.snapshots.launch_config.clone();
         #[cfg(not(feature = "unicorn"))]
         let pinned: Option<pocket_library::LauncherConfig> = None;
-        pinned.unwrap_or_else(|| {
+        let config = pinned.unwrap_or_else(|| {
             pocket_library::Library::open(library_root)
                 .map(|l| l.config().clone())
                 .unwrap_or_default()
-        })
+        });
+        #[cfg(feature = "unicorn")]
+        let config = {
+            let mut config = config;
+            hook.snapshots.pin_vfp_mode(&mut config);
+            config
+        };
+        config
     };
 
     if !entry.is_windows_ce() {
@@ -700,15 +707,16 @@ fn run_process_inner(
     // what is persisted in their library.json.
     let requested_backend = entry.settings.cpu_backend;
     let mut effective_backend = requested_backend;
+    let unicorn = build_unicorn_for_machine(machine, launcher_config.experimental_vfp);
     let mut emu = match requested_backend {
-        CpuBackendPref::Unicorn => match build_unicorn_for_machine(machine) {
+        CpuBackendPref::Unicorn => match unicorn {
             Ok(emu) => emu,
             Err(e) => {
                 summary_lines.push(format!("Unicorn unavailable: {e}"));
                 return (summary_lines.join("\n"), 0xc0000135);
             }
         },
-        CpuBackendPref::Stub => match build_unicorn_for_machine(machine) {
+        CpuBackendPref::Stub => match unicorn {
             Ok(emu) => {
                 summary_lines.push(
                     "Saved CPU backend was Stub (trace-only); promoting to \
@@ -1189,19 +1197,19 @@ fn run_process_inner(
 }
 
 #[cfg(feature = "unicorn")]
-fn build_unicorn_for_machine(machine: u16) -> anyhow::Result<Emulator> {
+fn build_unicorn_for_machine(machine: u16, experimental_vfp: bool) -> anyhow::Result<Emulator> {
     if matches!(
         machine,
         pocket_core::pe::machine::MIPS_R3000 | pocket_core::pe::machine::MIPS_R4000
     ) {
         Emulator::with_unicorn_cpu_for_arch(pocket_core::cpu::Arch::Mips)
     } else {
-        Emulator::with_unicorn_cpu_for_arch(pocket_core::cpu::Arch::Arm)
+        Emulator::with_unicorn_vfp_mode(pocket_core::cpu::Arch::Arm, experimental_vfp)
     }
 }
 
 #[cfg(not(feature = "unicorn"))]
-fn build_unicorn_for_machine(_machine: u16) -> anyhow::Result<Emulator> {
+fn build_unicorn_for_machine(_machine: u16, _experimental_vfp: bool) -> anyhow::Result<Emulator> {
     Err(anyhow::anyhow!(
         "binary was not compiled with the `unicorn` feature"
     ))

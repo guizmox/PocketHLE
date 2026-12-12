@@ -184,6 +184,11 @@ impl UnicornCpu {
     }
 
     pub fn new_for_arch(arch: Arch) -> Result<Self, CpuError> {
+        Self::new_with_vfp_mode(arch, false)
+    }
+
+    /// The experimental mode relaxes ARM scalar floating-point semantics.
+    pub fn new_with_vfp_mode(arch: Arch, experimental_vfp: bool) -> Result<Self, CpuError> {
         let (uc_arch, mode) = match arch {
             Arch::Arm => (UcArch::ARM, Mode::LITTLE_ENDIAN),
             Arch::Mips => (UcArch::MIPS, Mode::MIPS32 | Mode::LITTLE_ENDIAN),
@@ -197,6 +202,21 @@ impl UnicornCpu {
             // Set the granularity before any operation initializes Unicorn.
             uc.ctl_set_page_size(4096)
                 .map_err(|e| CpuError::Backend(format!("ARM page size: {e:?}")))?;
+            if experimental_vfp {
+                // Private ARM scalar VFP control (one unsigned int argument).
+                let result = unsafe {
+                    ::unicorn_engine::uc_ctl(
+                        uc.get_handle(),
+                        ::unicorn_engine::ControlType(0x4400_504c_u32 as _),
+                        1u32,
+                    )
+                };
+                if result as u32 != 0 {
+                    return Err(CpuError::Backend(format!(
+                        "configuring experimental VFP mode: {result:?}"
+                    )));
+                }
+            }
             let _ = uc.reg_write(RegisterARM::FPEXC, 0x4000_0000);
             let _ = uc.reg_write(RegisterARM::C1_C0_2, 0x00F0_0000);
         }

@@ -909,10 +909,9 @@ fixture-dependent ARM suites and frontend runner checks.
 
 ## Always-on execution optimizations
 
-Host optimizations are always active on desktop, Steam Deck and Android. There
-are no optimization switches in the settings, configuration model or execution
-policies. Legacy `optimizations` JSON members are ignored and dropped on save.
-These changes do not change the emulated CPU speed, FPS limit or FPS counter.
+The optimizations below are active by default on desktop, Steam Deck and
+Android. Legacy `optimizations` JSON members are ignored and dropped on save.
+These paths preserve the emulated CPU speed, FPS limit and FPS counter.
 
 | Optimization | Fixed behavior |
 | --- | --- |
@@ -935,10 +934,19 @@ never fused. Double-precision operations retain all 64 bits; they are never
 narrowed to single precision.
 Subtraction retains the original operand order; cancellation and signed-zero
 results use the complete subtraction helper.
-Host control settings are read, not changed. There is no cross-operation guard
-cache, environment selector or experimental mode. MIPS translation is unchanged.
-The forwarding pass has translation-only bookkeeping and keeps no state across
-blocks, processes or snapshots. No snapshot-format change is introduced.
+Host control checks read the current settings without modifying them. The
+forwarding pass has translation-only bookkeeping and keeps no state across
+blocks, processes or snapshots.
+
+**Experimental VFP fast mode** is a per-engine opt-in. On compatible x86-64 AVX
+and AArch64 hosts, it skips the guest rounding, operand, result and exception
+checks for VADD/VSUB/VMUL, and emits the same operations for VMLA/VMLS/VNMLA/VNMLS
+and VNMUL. It emits native VDIV and VSQRT in both precisions. Multiply-accumulate
+keeps two operations in order and preserves both rounding points. The host control check, fallback helpers, architectural VFP
+access checks and guest memory permissions still apply. The mode applies on
+launch, leaves MIPS unchanged and participates in native snapshot compatibility
+without changing the snapshot format. VABS/VNEG use exact sign-bit operations
+in both modes.
 
 The old private Unicorn optimization control, conservative RAM flag, legacy jump
 execution/helper routines and message-pump specialization have been removed.

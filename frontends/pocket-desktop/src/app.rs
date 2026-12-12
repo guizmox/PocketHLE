@@ -3454,6 +3454,10 @@ impl PocketLauncher {
                 ui.label("");
                 ui.add(egui::Label::new(EXECUTABLE_HEAP_HELP).wrap(true));
                 ui.end_row();
+                ui.label("Experimental VFP fast mode")
+                    .on_hover_text("Applies on next launch. Can produce incorrect ARM floating-point results or flags.");
+                crate::controller_ui::checkbox(ui, &mut draft.experimental_vfp, "");
+                ui.end_row();
                 ui.label("Library root");
                 let cleanup_available = !self.library_busy
                     && self.running_game.is_none()

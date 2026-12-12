@@ -1373,6 +1373,9 @@ pub struct LauncherConfig {
     pub android_graphics_diagnostics: bool,
     #[serde(default = "default_executable_heap")]
     pub executable_heap: bool,
+    /// Opt in to approximate native ARM scalar VFP arithmetic on launch.
+    #[serde(default)]
+    pub experimental_vfp: bool,
     /// Default presentation ceiling for games that inherit emulator settings.
     #[serde(default)]
     pub frame_rate_limit: FrameRateLimit,
@@ -1737,6 +1740,7 @@ impl Default for LauncherConfig {
         Self {
             android_graphics_diagnostics: false,
             executable_heap: default_executable_heap(),
+            experimental_vfp: false,
             frame_rate_limit: FrameRateLimit::Fps60,
             desktop_vsync: true,
             pocketpc_processor: default_pocketpc_processor(),

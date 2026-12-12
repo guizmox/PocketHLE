@@ -60,6 +60,10 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
         config.gles_internal_resolution.to_string(),
     );
     if native {
+        // Preserve the saved environment of snapshots made in standard mode.
+        if config.experimental_vfp {
+            fields.insert("ARM floating-point mode".into(), "Experimental".into());
+        }
         fields.insert(
             "Executable heap".into(),
             (gizmondo || game.settings.effective_executable_heap(config)).to_string(),
@@ -169,6 +173,25 @@ mod policy_tests {
             config: Default::default(),
         }
     }
+    #[test]
+    fn experimental_vfp_snapshots_require_the_same_mode() {
+        let standard = fixture();
+        let mut experimental = standard.clone();
+        experimental.config.experimental_vfp = true;
+        let saved = environment(&standard, Engine::Arm);
+        let changed = environment(&experimental, Engine::Arm);
+        assert!(validate(&saved, &saved).is_ok());
+        assert!(validate(&changed, &changed).is_ok());
+        assert!(validate(&saved, &changed)
+            .unwrap_err()
+            .contains("ARM floating-point mode"));
+        assert!(validate(&changed, &saved).is_err());
+        assert_eq!(
+            environment(&standard, Engine::CompactFramework),
+            environment(&experimental, Engine::CompactFramework)
+        );
+    }
+
     #[test]
     fn ce_device_identity_and_abi_profile_are_restore_requirements() {
         let mut context = fixture();

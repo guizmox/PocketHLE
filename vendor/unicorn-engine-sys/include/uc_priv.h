@@ -283,6 +283,7 @@ struct uc_struct {
     struct code_hook_cache_entry code_hook_cache[UC_CODE_HOOK_CACHE_SIZE];
     /* Private opt-in: caller guarantees identity virtual mappings. */
     bool ph_arm_identity_chaining;
+    bool ph_experimental_vfp;
     bool ph_mips_mapping_tlb;
 
     uc_arch arch;

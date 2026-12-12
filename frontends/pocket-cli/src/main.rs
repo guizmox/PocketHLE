@@ -86,6 +86,10 @@ enum Command {
         /// CPU backend.
         #[arg(long, default_value = DEFAULT_CPU_BACKEND)]
         cpu: CpuBackend,
+        /// Relax ARM VFP result and flag accuracy to use native arithmetic.
+        #[cfg(feature = "unicorn")]
+        #[arg(long)]
+        experimental_vfp: bool,
         /// Halt as soon as the guest calls an unimplemented API.
         #[arg(long, default_value_t = false)]
         halt_on_unimplemented: bool,
@@ -297,6 +301,8 @@ fn main() -> Result<()> {
             ce,
             adreno200,
             cpu,
+            #[cfg(feature = "unicorn")]
+            experimental_vfp,
             halt_on_unimplemented,
             max_slices,
             instructions_per_slice,
@@ -323,6 +329,8 @@ fn main() -> Result<()> {
             &path,
             &ce,
             cpu,
+            #[cfg(feature = "unicorn")]
+            experimental_vfp,
             adreno200,
             halt_on_unimplemented,
             max_slices,
@@ -632,6 +640,7 @@ fn cmd_run(
     path: &std::path::Path,
     ce: &CeOptions,
     backend: CpuBackend,
+    #[cfg(feature = "unicorn")] experimental_vfp: bool,
     adreno200: bool,
     halt_on_unimplemented: bool,
     max_slices: u64,
@@ -660,7 +669,9 @@ fn cmd_run(
     let mut emu = match backend {
         CpuBackend::Stub => Emulator::with_stub_cpu(),
         #[cfg(feature = "unicorn")]
-        CpuBackend::Unicorn => Emulator::with_unicorn_cpu()?,
+        CpuBackend::Unicorn => {
+            Emulator::with_unicorn_vfp_mode(pocket_core::cpu::Arch::Arm, experimental_vfp)?
+        }
         #[cfg(feature = "unicorn")]
         CpuBackend::Mips => Emulator::with_unicorn_cpu_for_arch(pocket_core::cpu::Arch::Mips)?,
     };
