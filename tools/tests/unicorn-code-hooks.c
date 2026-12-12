@@ -99,6 +99,38 @@ static void semantics(void) {
 static void count(uc_engine *uc, uint64_t address, uint32_t size, void *data) {
     (void)uc; (void)address; (void)size; ++*(unsigned *)data;
 }
+static void translation_pages(void) {
+    uc_engine *uc = arm();
+    /* Pages 1 and 0x100 share a cache slot. Revisit both after mutations. */
+    const uint64_t far = 0x100000;
+    const uint32_t mov = 0xe3a00007;
+    unsigned hits = 0, blocks = 0;
+    uc_hook crossing, block, all;
+    ok(uc_mem_map(uc, far, 0x1000, UC_PROT_ALL));
+    ok(uc_mem_write(uc, far, &mov, sizeof(mov)));
+    ok(uc_hook_add(uc, &block, UC_HOOK_BLOCK, (void *)count, &blocks, 1, 0));
+    ok(uc_emu_start(uc, 0x1000, 0x1004, 0, 0));
+    assert(blocks == 1);
+    /* Force new translations, independently of Unicorn's TB reuse policy. */
+    ok(uc_ctl_remove_cache(uc, 0x1000, 0x1008));
+    ok(uc_hook_add(uc, &crossing, UC_HOOK_CODE, (void *)count, &hits,
+                   0xffc, 0x1000));
+    ok(uc_emu_start(uc, 0x1000, 0x1004, 0, 0));
+    assert(hits == 1);
+    ok(uc_emu_start(uc, far, far + 4, 0, 0));
+    assert(hits == 1);
+    ok(uc_ctl_remove_cache(uc, 0x1000, 0x1008));
+    ok(uc_emu_start(uc, 0x1000, 0x1004, 0, 0));
+    assert(hits == 2);
+    ok(uc_hook_del(uc, crossing));
+    ok(uc_emu_start(uc, 0x1000, 0x1004, 0, 0));
+    assert(hits == 2);
+    ok(uc_hook_add(uc, &all, UC_HOOK_CODE, (void *)count, &hits, 1, 0));
+    ok(uc_ctl_remove_cache(uc, 0x1000, 0x1008));
+    ok(uc_emu_start(uc, 0x1000, 0x1004, 0, 0));
+    assert(hits == 3 && blocks == 6);
+    ok(uc_close(uc));
+}
 static void other_arch(uc_arch arch, uc_mode mode, const uint32_t *code,
                        unsigned bytes, int lr_id, uint64_t end) {
     uc_engine *uc; ok(uc_open(arch, mode, &uc));
@@ -238,6 +270,7 @@ static void benchmark(void) {
     ok(uc_close(uc));
 }
 int main(void) {
+    translation_pages();
     semantics(); wildcard_and_independent_engines(); thumb_it(); full_width_addresses(); nested_callbacks();
     const uint32_t a64[] = {0x528000e0, 0xd65f03c0};
     other_arch(UC_ARCH_ARM64, UC_MODE_ARM, a64, sizeof(a64), UC_ARM64_REG_X30, 0x1008);

@@ -251,7 +251,7 @@ typedef enum uc_hook_idx {
 
 #define HOOK_EXISTS(uc, idx) ((uc)->hook[idx##_IDX].head != NULL)
 #define HOOK_EXISTS_BOUNDED(uc, idx, addr)                                     \
-    _hook_exists_bounded((uc)->hook[idx##_IDX].head, addr)
+    hook_exists_at((uc), idx##_IDX, (addr))
 
 static inline bool _hook_exists_bounded(struct list_item *cur, uint64_t addr)
 {
@@ -271,6 +271,7 @@ typedef struct TCGContext TCGContext;
 
 /* Per-engine code-hook lookup cache. Entries retain list order, not callbacks. */
 #define UC_CODE_HOOK_CACHE_SIZE 256
+#define UC_CODE_HOOK_CACHE_MIN 16
 struct code_hook_cache_entry {
     uint64_t address;
     uint64_t generation;
@@ -449,7 +450,46 @@ struct uc_struct {
     bool thread_executable_entry;
     bool current_executable;
     bool skip_sync_pc_on_exit;
+    struct {
+        uint64_t generation;
+        uint64_t page;
+        bool covered;
+    } code_hook_pages[UC_CODE_HOOK_CACHE_SIZE];
 };
+
+/* Translation checks consecutive addresses. Group them into 4 KiB ranges
+ * independently of guest page size. Only a disjoint range can skip the exact
+ * walk. Pending deletions may conservatively keep a range covered. */
+static inline bool code_hooks_possible(uc_engine *uc, uint64_t addr)
+{
+    const uint64_t page = addr >> 12;
+    const unsigned slot = (page ^ (page >> 8)) & (UC_CODE_HOOK_CACHE_SIZE - 1);
+    struct list_item *cur;
+
+    if (uc->hooks_count[UC_HOOK_CODE_IDX] < UC_CODE_HOOK_CACHE_MIN) {
+        return true;
+    }
+    if (uc->code_hook_pages[slot].generation != uc->code_hook_generation ||
+        uc->code_hook_pages[slot].page != page) {
+        for (cur = uc->hook[UC_HOOK_CODE_IDX].head; cur; cur = cur->next) {
+            const struct hook *h = cur->data;
+            if (h->begin > h->end ||
+                ((h->begin >> 12) <= page && page <= (h->end >> 12))) {
+                break;
+            }
+        }
+        uc->code_hook_pages[slot].page = page;
+        uc->code_hook_pages[slot].covered = cur != NULL;
+        uc->code_hook_pages[slot].generation = uc->code_hook_generation;
+    }
+    return uc->code_hook_pages[slot].covered;
+}
+
+static inline bool hook_exists_at(uc_engine *uc, int index, uint64_t addr)
+{
+    return (index != UC_HOOK_CODE_IDX || code_hooks_possible(uc, addr)) &&
+           _hook_exists_bounded(uc->hook[index].head, addr);
+}
 
 // Metadata stub for the variable-size cpu context used with uc_context_*()
 struct uc_context {
@@ -532,8 +572,10 @@ static inline void hooked_regions_check_single(struct list_item *cur,
 static inline void hooked_regions_check(uc_engine *uc, uint64_t start,
                                         uint64_t length)
 {
-    // Only UC_HOOK_BLOCK and UC_HOOK_CODE might be wrongle cached!
-    hooked_regions_check_single(uc->hook[UC_HOOK_CODE_IDX].head, start, length);
+    if (code_hooks_possible(uc, start)) {
+        hooked_regions_check_single(uc->hook[UC_HOOK_CODE_IDX].head, start,
+                                    length);
+    }
     hooked_regions_check_single(uc->hook[UC_HOOK_BLOCK_IDX].head, start,
                                 length);
 }

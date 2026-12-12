@@ -1,5 +1,4 @@
-crates/pocket-kernel/src/internet/cache.rs
-crates/pocket-kernel/src/internet/windows.rs
-crates/pocket-winceapi/src/wininet.rs
-crates/pocket-winceapi/src/wininet/notifications.rs
-docs/WINDOWS-CE.md
+tools/tests/unicorn-code-hooks.c
+vendor/unicorn-engine-sys/POCKETHLE.md
+vendor/unicorn-engine-sys/include/uc_priv.h
+vendor/unicorn-engine-sys/uc.c

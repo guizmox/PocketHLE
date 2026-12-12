@@ -77,6 +77,7 @@ static void invalidate_code_hook_cache(uc_engine *uc)
 {
     if (++uc->code_hook_generation == 0) {
         memset(uc->code_hook_cache, 0, sizeof(uc->code_hook_cache));
+        memset(uc->code_hook_pages, 0, sizeof(uc->code_hook_pages));
         uc->code_hook_generation = 1;
     }
 }
@@ -2180,7 +2181,7 @@ void helper_uc_tracecode(int32_t size, uc_hook_idx index, void *handle,
     cur = uc->hook[index].head;
     // Small lists and the instruction-counter sentinel retain the simple walk.
     if (index == UC_HOOK_CODE_IDX && size != 0 &&
-        uc->hooks_count[UC_HOOK_CODE_IDX] >= 16) {
+        uc->hooks_count[UC_HOOK_CODE_IDX] >= UC_CODE_HOOK_CACHE_MIN) {
         struct code_hook_cache_entry *entry = code_hook_bounds(uc, address);
         cur = entry->first;
         last = entry->last;

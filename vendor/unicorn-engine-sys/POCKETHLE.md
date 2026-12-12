@@ -75,6 +75,15 @@ continues the original traversal, preserving callbacks appended during dispatch;
 nested notifications cannot overwrite the outer traversal's local bounds. The
 callback order, stop flags and instruction-count behavior are unchanged.
 
+During translation, a second per-engine cache groups guest addresses into
+4 KiB ranges. With at least 16 code hooks, it records whether any hook could
+overlap each range (256 entries, 6 KiB on 64-bit hosts). Disjoint ranges skip
+the code-hook list for instruction checks and region tracking. Covered ranges
+retain exact checks, including wildcard hooks. Block hooks remain independent.
+Both caches use the same generation and reset on counter wrap. The range
+cache stores address coverage only, independent of mappings and guest memory.
+It adds no serialized state to snapshots.
+
 Run `tools/tests/unicorn-code-hooks.c` against the rebuilt engine for matching,
 mutation, deletion/reuse, Thumb IT, nested callbacks and cross-architecture
 regressions. It also prints a checked repeated-hook microbenchmark; those numbers
