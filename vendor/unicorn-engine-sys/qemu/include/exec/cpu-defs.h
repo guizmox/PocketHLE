@@ -145,6 +145,7 @@ typedef struct CPUIOTLBEntry {
      */
     hwaddr addr;
     MemTxAttrs attrs;
+    bool private_ram;
 } CPUIOTLBEntry;
 
 /*

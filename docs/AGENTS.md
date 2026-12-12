@@ -956,6 +956,11 @@ ARM-only direct block chaining and lazy image paging remain architecture-guarded
 `POCKETHLE_JUMP_CACHE_BITS=12`, `14` or `16` remains a build-time cache capacity,
 not a runtime switch.
 
+Translation-block lookup uses the RAM offset already stored in the I/O TLB
+(IOTLB) for Unicorn-owned memory. The offset follows the TLB entry through
+victim swaps and refills. Externally supplied memory keeps the host-pointer
+lookup because multiple mappings can share the same backing.
+
 ### Focused validation
 
 `tools/tests/unicorn-optimizations.c` verifies the fixed native path, including

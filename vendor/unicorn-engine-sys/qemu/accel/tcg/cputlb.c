@@ -936,6 +936,8 @@ void tlb_set_page_with_attrs(CPUState *cpu, target_ulong vaddr,
      */
     desc->iotlb[index].addr = iotlb - vaddr_page;
     desc->iotlb[index].attrs = attrs;
+    desc->iotlb[index].private_ram = is_ram &&
+        !(section->mr->ram_block->flags & RAM_PREALLOC);
 
     /* Now calculate the new entry */
     tn.addend = addend - vaddr_page;
@@ -1150,6 +1152,7 @@ tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, target_ulong addr,
     uintptr_t mmu_idx = cpu_mmu_index(env, true);
     uintptr_t index = tlb_index(env, mmu_idx, addr);
     CPUTLBEntry *entry = tlb_entry(env, mmu_idx, addr);
+    CPUIOTLBEntry *io;
     void *p;
 
     if (unlikely(!tlb_hit(uc, entry->addr_code, addr))) {
@@ -1180,6 +1183,12 @@ tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, target_ulong addr,
     p = (void *)((uintptr_t)addr + entry->addend);
     if (hostp) {
         *hostp = p;
+    }
+    io = &env_tlb(env)->d[mmu_idx].iotlb[index];
+    if (io->private_ram) {
+        /* Refill already resolved the RAMBlock and its offset. External
+         * backing can be shared by multiple blocks; keep its reverse lookup. */
+        return io->addr + addr;
     }
     return qemu_ram_addr_from_host_nofail(env->uc, p);
 }

@@ -1,3 +1,4 @@
-docs/FRONTENDS.md
-frontends/pocket-android/app/src/main/java/com/pockethle/app/MainActivity.kt
-frontends/pocket-desktop/src/app.rs
+docs/AGENTS.md
+docs/history/VALIDATION.md
+vendor/unicorn-engine-sys/qemu/accel/tcg/cputlb.c
+vendor/unicorn-engine-sys/qemu/include/exec/cpu-defs.h

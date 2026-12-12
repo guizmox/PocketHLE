@@ -226,6 +226,16 @@ Local instrumented CLI runs on Linux x86-64 with Mesa llvmpipe. Timing rows
 compare the stated workload and presentation mode. They describe software
 OpenGL runs and leave physical GPU performance unverified.
 
+In Electopia's Attract Mode at 800×480, completed presentations from about
+5 to 30 seconds after opening the demo averaged 28.2 FPS at `d243f1d`, 26.6 FPS
+at `1d68be8` and 24.2 FPS at `27310f6`. The `11dc5e5` baseline averaged 16.8 FPS
+between two runs of the private RAM IOTLB change. Those runs averaged 24.6 and
+25.2 FPS, using the same game data and Mesa desktop OpenGL backend. Sampling
+the emulation thread identified the host-pointer RAM block scan during
+translation-block lookup as a major cost in the baseline. The [execution
+optimization contract](../AGENTS.md#always-on-execution-optimizations) describes
+when Unicorn can reuse the cached RAM offset.
+
 | Change | Workload and observed result |
 | --- | --- |
 | Adreno 200 context and state dispatch (`2ffdf8f`) | Electopia, 800×480, 10–20 s of attract mode. Context checks took about one-third as long per call in both comparisons. The first pass went from 19.2 to 21.1 FPS, with host load varying across passes. |
