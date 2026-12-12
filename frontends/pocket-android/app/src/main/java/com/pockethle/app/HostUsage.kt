@@ -13,9 +13,10 @@ internal class HostUsage : AutoCloseable {
     private var lastTime = System.nanoTime()
     private var lastCpu = Process.getElapsedCpuTime()
     private val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+    private val status = File("/proc/self/status")
     private val counters by lazy { gpuCounters().filter { it.canRead() } }
 
-    @Volatile var label = "CPU N/A\nGPU N/A"
+    @Volatile var label = "CPU N/A\nGPU N/A\nRAM N/A"
         private set
 
     init {
@@ -28,8 +29,11 @@ internal class HostUsage : AutoCloseable {
         val percent = cpuPercent(cpu - lastCpu, now - lastTime, cores)
         lastTime = now
         lastCpu = cpu
-        val busy = counters.firstNotNullOfOrNull(::read)
-        label = "CPU ${percent?.let { "$it%" } ?: "N/A"}\nGPU ${busy?.let { "$it%" } ?: "N/A"}"
+        val busy = counters.firstNotNullOfOrNull { file ->
+            readCounter(file)?.let { gpuPercent(it, file.name == "gpubusy") }
+        }
+        val ram = readCounter(status)?.let(::residentMiB)?.let { "$it MiB" } ?: "N/A"
+        label = "CPU ${percent?.let { "$it%" } ?: "N/A"}\nGPU ${busy?.let { "$it%" } ?: "N/A"}\nRAM $ram"
     }
 
     override fun close() {
@@ -49,8 +53,8 @@ internal class HostUsage : AutoCloseable {
         ) + drivers.filter { it.name.contains("gpu", ignoreCase = true) }.map { File(it, "load") }
     }
 
-    private fun read(file: File): Int? = try {
-        gpuPercent(file.readText(), file.name == "gpubusy")
+    private fun readCounter(file: File): String? = try {
+        file.readText()
     } catch (_: IOException) {
         null
     } catch (_: SecurityException) {
@@ -58,6 +62,14 @@ internal class HostUsage : AutoCloseable {
     }
 
     companion object {
+        internal fun residentMiB(status: String): Long? {
+            val line = status.lineSequence().firstOrNull { it.startsWith("VmRSS:") } ?: return null
+            if (!line.endsWith(" kB")) return null
+            val kib = line.removePrefix("VmRSS:").removeSuffix(" kB").trim().toLongOrNull() ?: return null
+            if (kib < 0) return null
+            return kib / 1024 + if (kib % 1024 >= 512) 1 else 0
+        }
+
         internal fun cpuPercent(cpuMs: Long, elapsedNs: Long, cores: Int): Int? {
             if (cpuMs < 0 || elapsedNs <= 0 || cores <= 0) return null
             return (cpuMs * 100_000_000.0 / elapsedNs / cores).roundToInt().coerceIn(0, 100)

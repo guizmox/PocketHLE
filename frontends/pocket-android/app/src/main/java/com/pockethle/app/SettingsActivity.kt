@@ -321,8 +321,8 @@ class SettingsActivity : HostKeyActivity() {
                 }
             })
             findPreference<androidx.preference.PreferenceCategory>("misc_options")!!.addPreference(SwitchPreferenceCompat(requireContext()).apply {
-                key = "show_cpu_gpu"; title = "Show CPU/GPU usage"; isPersistent = false; isChecked = current.showCpuGpu
-                summary = "Shows PocketHLE CPU usage and system GPU load at the top left. GPU shows N/A when unavailable. Applies on next launch."
+                key = "show_cpu_gpu"; title = "Show CPU/GPU/RAM usage"; isPersistent = false; isChecked = current.showCpuGpu
+                summary = "Shows PocketHLE CPU and resident RAM usage plus system GPU load at the top left. GPU shows N/A when unavailable. Applies on next launch."
                 setOnPreferenceChangeListener { _, value ->
                     current = current.copy(showCpuGpu = value as Boolean)
                     writeConfig()

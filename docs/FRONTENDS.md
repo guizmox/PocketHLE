@@ -391,7 +391,7 @@ buttons in landscape and centres it at the bottom in portrait.
 Gizmondo has a D-pad, action buttons, L/R and five device-function buttons, plus
 host EXIT/FULL. Its optional control-overflow setting allows overlap with the game.
 Bigger controls can reduce the fitted image size. Layout previews use the same
-controls and geometry as gameplay. FPS/IPS and CPU/GPU counters stay inside the game image. Snapshot
+controls and geometry as gameplay. FPS/IPS and CPU/GPU/RAM counters stay inside the game image. Snapshot
 S/L stay at the physical window corners.
 
 Imported Windows CE images use the available display area without the onscreen

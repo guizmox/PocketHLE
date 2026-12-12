@@ -3445,8 +3445,8 @@ impl PocketLauncher {
                     .on_hover_text("Applies on next launch. Uses CPU pixel readback for OpenGL ES.");
                 crate::controller_ui::checkbox(ui, &mut draft.show_ips, "");
                 ui.end_row();
-                ui.label("Show CPU/GPU usage")
-                    .on_hover_text("PocketHLE CPU usage and system GPU load. N/A means the driver provides no accessible counter.");
+                ui.label("Show CPU/GPU/RAM usage")
+                    .on_hover_text("PocketHLE CPU and resident RAM usage plus system GPU load. N/A means the driver provides no accessible counter.");
                 crate::controller_ui::checkbox(ui, &mut draft.show_cpu_gpu, "");
                 ui.end_row();
                 ui.label("Experimental VFP fast mode")
@@ -4351,7 +4351,7 @@ impl PocketLauncher {
         }
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let offset = if self.library.config().show_cpu_gpu {
-            2.0 * ui.fonts(|f| f.row_height(&egui::FontId::proportional(13.0))) + 6.0
+            3.0 * ui.fonts(|f| f.row_height(&egui::FontId::proportional(13.0))) + 6.0
         } else {
             0.0
         };

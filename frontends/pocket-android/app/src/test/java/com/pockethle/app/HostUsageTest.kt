@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HostUsageTest {
+    @Test fun memoryUsesCurrentResidentPagesOnly() {
+        assertEquals(129L, HostUsage.residentMiB("VmSize: 999999 kB\nVmHWM: 262144 kB\nVmRSS:\t131584 kB\n"))
+        assertNull(HostUsage.residentMiB("VmHWM: 65536 kB"))
+        assertNull(HostUsage.residentMiB("VmRSS: -1 kB"))
+        assertNull(HostUsage.residentMiB("VmRSS: 123 bytes"))
+    }
+
     @Test fun processTimeIsNormalizedAcrossCores() {
         assertEquals(25, HostUsage.cpuPercent(1000, 1_000_000_000L, 4))
         assertEquals(100, HostUsage.cpuPercent(4100, 1_000_000_000L, 4))

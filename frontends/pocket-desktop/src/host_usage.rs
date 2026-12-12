@@ -11,7 +11,7 @@ pub struct Monitor {
 impl Monitor {
     pub fn start() -> Self {
         let (stop, rx) = mpsc::channel();
-        let label = Arc::new(Mutex::new(format_label(None, None)));
+        let label = Arc::new(Mutex::new(format_label(None, None, None)));
         let output = Arc::clone(&label);
         if let Err(error) = std::thread::Builder::new()
             .name("host-usage".into())
@@ -34,7 +34,11 @@ impl Monitor {
                                 / cores as f64
                         });
                     last = now;
-                    let sample = format_label(cpu, gpu.as_mut().and_then(platform::Gpu::read));
+                    let sample = format_label(
+                        cpu,
+                        gpu.as_mut().and_then(platform::Gpu::read),
+                        platform::resident_kib(),
+                    );
                     *output.lock().unwrap_or_else(|e| e.into_inner()) = sample;
                 }
             })
@@ -49,14 +53,18 @@ impl Monitor {
     }
 }
 
-fn format_label(cpu: Option<f64>, gpu: Option<f64>) -> String {
+fn format_label(cpu: Option<f64>, gpu: Option<f64>, resident_kib: Option<u64>) -> String {
     fn percent(value: Option<f64>) -> String {
         match value {
             Some(v) if v.is_finite() && v >= 0.0 => format!("{:.0}%", v.min(100.0)),
             _ => "N/A".into(),
         }
     }
-    format!("CPU {}\nGPU {}", percent(cpu), percent(gpu))
+    let ram = resident_kib.map_or_else(
+        || "N/A".into(),
+        |kib| format!("{} MiB", kib.saturating_add(512) / 1024),
+    );
+    format!("CPU {}\nGPU {}\nRAM {ram}", percent(cpu), percent(gpu))
 }
 
 #[cfg(target_os = "linux")]
@@ -71,6 +79,16 @@ mod platform {
         // SAFETY: ts is writable and the process clock includes every thread.
         let result = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
         (result == 0).then(|| Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
+    }
+
+    pub fn resident_kib() -> Option<u64> {
+        let status = fs::read_to_string("/proc/self/status").ok()?;
+        let mut fields = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmRSS:"))?
+            .split_whitespace();
+        let kib = fields.next()?.parse().ok()?;
+        (fields.next() == Some("kB")).then_some(kib)
     }
 
     pub struct Gpu(Vec<PathBuf>);
@@ -111,6 +129,7 @@ mod platform {
             Foundation::FILETIME,
             System::{
                 Performance::*,
+                ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
                 Threading::{GetCurrentProcess, GetProcessTimes},
             },
         },
@@ -133,6 +152,17 @@ mod platform {
             .ok()?
         };
         Some(Duration::from_nanos((ticks(kernel) + ticks(user)) * 100))
+    }
+
+    pub fn resident_kib() -> Option<u64> {
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: size,
+            ..Default::default()
+        };
+        // SAFETY: the pseudo-handle is valid and size matches the writable buffer.
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size).ok()? };
+        Some(counters.WorkingSetSize as u64 / 1024)
     }
 
     pub struct Gpu {
@@ -225,6 +255,9 @@ mod platform {
     pub fn cpu_time() -> Option<std::time::Duration> {
         None
     }
+    pub fn resident_kib() -> Option<u64> {
+        None
+    }
     pub struct Gpu;
     impl Gpu {
         pub fn open() -> Option<Self> {
@@ -240,10 +273,13 @@ mod platform {
 mod tests {
     #[test]
     fn label_distinguishes_idle_and_unavailable() {
-        assert_eq!(super::format_label(Some(0.0), None), "CPU 0%\nGPU N/A");
         assert_eq!(
-            super::format_label(Some(33.7), Some(100.2)),
-            "CPU 34%\nGPU 100%"
+            super::format_label(Some(0.0), None, None),
+            "CPU 0%\nGPU N/A\nRAM N/A"
+        );
+        assert_eq!(
+            super::format_label(Some(33.7), Some(100.2), Some(131_584)),
+            "CPU 34%\nGPU 100%\nRAM 129 MiB"
         );
     }
 }

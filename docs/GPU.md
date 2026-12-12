@@ -485,7 +485,7 @@ once per second at the top right. Both rates are independent of physical scanout
 EGL uses its CPU pixel presentation path while measuring IPS, including when
 shared textures would otherwise be available. This can affect performance.
 
-**Show CPU/GPU usage** updates once per second inside the top-left corner
+**Show CPU/GPU/RAM usage** updates once per second inside the top-left corner
 of the displayed image. Its worker runs independently of frame presentation
 and requires no pixel readback. CPU is PocketHLE process time divided by
 elapsed time and available logical processors. One fully occupied core on
@@ -493,6 +493,10 @@ a four-core device reads about 25%. GPU is system-wide and includes other
 applications. Windows reports the busiest GPU engine across processes.
 Linux uses the highest available DRM `gpu_busy_percent`. Android reads
 accessible KGSL, DRM or GPU devfreq counters without additional permissions.
+RAM shows the current resident memory of the PocketHLE process in MiB,
+including shared pages. It uses the working set on Windows and `VmRSS` on
+Linux and Android. This value can differ from private memory and includes
+host allocations beyond the emulated RAM.
 A missing or restricted counter displays **N/A**. The counters stay outside
 guest memory, recordings and snapshots.
 
