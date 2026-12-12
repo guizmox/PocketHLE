@@ -16,6 +16,9 @@
     <string name="action_more">More options</string>
     <string name="remove_title">Remove application?</string>
     <string name="remove_message">This permanently deletes %1$s, its installed files, saves and settings.</string>
+    <string name="removing_application">Removing application…</string>
+    <string name="removed_application">Removed %1$s</string>
+    <string name="remove_failed">Could not remove application.</string>
     <string name="remove">Remove</string>
     <string name="run_failed_no_id">No application ID supplied.</string>
     <string name="menu_settings">Settings</string>

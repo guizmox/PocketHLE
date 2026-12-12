@@ -1057,16 +1057,34 @@ class MainActivity : HostKeyActivity() {
             .setTitle(R.string.remove_title)
             .setMessage(getString(R.string.remove_message, entry.displayName))
             .setPositiveButton(R.string.remove) { _, _ ->
-                val raw = NativeBridge.removeGame(rootDir, entry.id)
-                val obj = runCatching { JSONObject(raw) }.getOrNull()
-                if (obj?.optBoolean("ok") == true) {
-                    refreshLibrary()
-                } else {
-                    Snackbar.make(
-                        recycler,
-                        obj?.optString("error") ?: raw,
-                        Snackbar.LENGTH_LONG,
-                    ).show()
+                setLibraryBusy(getString(R.string.removing_application))
+                lifecycleScope.launch {
+                    val result = try {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val response = JSONObject(NativeBridge.removeGame(rootDir, entry.id))
+                                check(response.optBoolean("ok")) {
+                                    response.optString("error", getString(R.string.remove_failed))
+                                }
+                            }
+                        }
+                    } finally {
+                        setLibraryBusy(null)
+                    }
+                    result.fold(onSuccess = {
+                        refreshLibrary()
+                        Snackbar.make(
+                            recycler,
+                            getString(R.string.removed_application, entry.displayName),
+                            Snackbar.LENGTH_SHORT,
+                        ).show()
+                    }, onFailure = { error ->
+                        Snackbar.make(
+                            recycler,
+                            error.message ?: getString(R.string.remove_failed),
+                            Snackbar.LENGTH_LONG,
+                        ).show()
+                    })
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)

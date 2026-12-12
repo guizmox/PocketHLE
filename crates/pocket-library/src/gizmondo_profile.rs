@@ -492,6 +492,32 @@ mod tests {
     }
 
     #[test]
+    fn remove_imported_profile_from_apps_and_persist_removal() {
+        let workspace = tempfile::tempdir().unwrap();
+        let source = workspace.path().join("console.zip");
+        profile(
+            &source,
+            crate::IMAGE_FILE_MACHINE_ARM,
+            true,
+            Some("1.3.0021"),
+        );
+        let root = workspace.path().join("library");
+        let mut library = Library::open(&root).unwrap();
+        let pending = library.prepare_import(&source).unwrap();
+        let game = library
+            .apply_prepared_import(pending, false)
+            .unwrap()
+            .remove(0);
+        assert_eq!(game.storage_category(), "apps");
+        assert!(game.save_dir(&root).is_dir());
+        library.remove(&game.id).unwrap();
+        assert!(library.get(&game.id).is_none());
+        assert!(!root.join(game.relative_dir()).exists());
+        let reopened = Library::open(&root).unwrap();
+        assert!(reopened.get(&game.id).is_none());
+    }
+
+    #[test]
     fn host_radio_is_the_default_and_older_profiles_load_identity_defaults() {
         let workspace = tempfile::tempdir().unwrap();
         let source = workspace.path().join("console.zip");

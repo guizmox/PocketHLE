@@ -8015,20 +8015,36 @@ impl eframe::App for PocketLauncher {
             let actions = std::mem::take(&mut self.deck_library_actions);
             if let Some(confirm) = prompt.show(ctx, &actions) {
                 let prompt = self.remove_game.take().unwrap();
-                if confirm && self.running_game.is_some() {
-                    self.status = "Stop the running game before removing a library entry.".into();
-                } else if confirm {
-                    match self.library.remove(&prompt.id) {
-                        Ok(()) => {
-                            self.analysis_cache.remove(&prompt.id);
-                            if self.selected_game.as_deref() == Some(&prompt.id) {
-                                self.selected_game = None;
+                if confirm {
+                    // Process a finished session before deciding whether its
+                    // installation is still in use.
+                    self.drain_events(ctx);
+                    let error = if self.running_game.is_some() {
+                        Some("Stop the running game before removing a library entry.".into())
+                    } else {
+                        match self.library.remove(&prompt.id) {
+                            Ok(()) => {
+                                self.analysis_cache.remove(&prompt.id);
+                                self.screen_cache.remove(&prompt.id);
+                                self.game_card_metadata.remove(&prompt.id);
+                                if self.selected_game.as_deref() == Some(&prompt.id) {
+                                    self.selected_game = None;
+                                }
+                                self.status = format!("Removed {}", prompt.name);
+                                None
                             }
-                            self.status = format!("Removed {}", prompt.name);
+                            Err(error) => Some(error.to_string()),
                         }
-                        Err(error) => self.status = format!("Remove failed: {error}"),
+                    };
+                    if let Some(message) = error {
+                        self.status = format!("Remove failed: {message}");
+                        self.add_data = Some(DataPrompt::Notice {
+                            title: "Could not remove application",
+                            message,
+                        });
                     }
                 }
+                ctx.request_repaint();
             }
             return;
         }
