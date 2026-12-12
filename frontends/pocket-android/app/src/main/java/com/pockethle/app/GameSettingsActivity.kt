@@ -319,28 +319,6 @@ class GameSettingsActivity : HostKeyActivity() {
                     true
                 }
             }
-            findPreference<ListPreference>("executable_heap")?.apply {
-                isVisible = !NativeBridge.isGizmondoGame(rootDir, gameId)
-                entries = arrayOf("Use emulator setting", "Enabled", "Disabled")
-                entryValues = arrayOf("inherit", "enabled", "disabled")
-                value = when (current.executableHeap) {
-                    null -> "inherit"
-                    true -> "enabled"
-                    false -> "disabled"
-                }
-                summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> { pref ->
-                    "${pref.entry ?: "Use emulator setting"}. ${getString(R.string.executable_heap_help)}"
-                }
-                setOnPreferenceChangeListener { _, newValue ->
-                    current = current.copy(executableHeap = when (newValue) {
-                        "enabled" -> true
-                        "disabled" -> false
-                        else -> null
-                    })
-                    writeGameSettings()
-                    true
-                }
-            }
         }
 
         private fun readGameSettings(): GameSettings? {
@@ -358,11 +336,9 @@ class GameSettingsActivity : HostKeyActivity() {
             val result = runCatching { org.json.JSONObject(NativeBridge.writeGameSettings(rootDir, gameId, current.toJson().toString())) }.getOrNull()
             val saved = runCatching { org.json.JSONObject(NativeBridge.readGameSettings(rootDir, gameId)) }.getOrNull()
             val frameLimitSaved = saved != null && saved.has("frame_rate_limit") && (if (saved.isNull("frame_rate_limit")) null else saved.optString("frame_rate_limit")) == current.frameRateLimit
-            val heapSaved = saved != null &&
-                (if (saved.isNull("executable_heap")) null else saved.optBoolean("executable_heap")) == current.executableHeap
             val eglFormatSaved = saved?.optString("egl_surface_format") == current.eglSurfaceFormat
             val filterSaved = saved?.optString("upscale_filter") == current.upscaleFilter
-            val succeeded = result?.optBoolean("ok", false) == true && frameLimitSaved && heapSaved && eglFormatSaved && filterSaved
+            val succeeded = result?.optBoolean("ok", false) == true && frameLimitSaved && eglFormatSaved && filterSaved
             if (!succeeded) {
                 android.widget.Toast.makeText(context, "Could not save settings. Rebuild and install the updated native libraries and APK.", android.widget.Toast.LENGTH_LONG).show()
             }

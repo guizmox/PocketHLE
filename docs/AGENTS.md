@@ -236,7 +236,7 @@ at load time, and its answer is frozen into guest memory. Reserve this strategy
 for answers that are independent of mutable state.
 
 The dynamic-export DLL list in step 6 is maintained in `Process::map_into` /
-`map_into_with_executable_heap` in `crates/pocket-kernel/src/lib.rs`. It includes
+`map_into_with_ce_layout` in `crates/pocket-kernel/src/lib.rs`. It includes
 the EGL/GLES2, sensor, shell, networking and utility modules as well as core
 WinCE, GAPI, DirectDraw and GLES1 modules. Consult that list and the dispatcher's
 `dynamic_names` tables when adding an HLE module; handler registration alone

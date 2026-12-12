@@ -511,7 +511,6 @@ impl Runner {
             game,
             library_root,
             &exe,
-            is_gizmondo || game.settings.effective_executable_heap(&launcher_config),
         ) {
             summary_lines.push(format!("load_pe failed: {e:#}"));
             return (

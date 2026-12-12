@@ -849,8 +849,6 @@ pub struct GameSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gtshell_identity: Option<gizmondo_profile::ProfileIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub executable_heap: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows_ce: Option<windows_ce::Profile>,
     /// Optional Gizmondo SD Card/Storage Card host directory for both frontends.
     /// Relative paths resolve against the library root; None keeps the imported card.
@@ -1004,10 +1002,6 @@ impl GameSettings {
         *self != standard
     }
 
-    pub fn effective_executable_heap(&self, config: &LauncherConfig) -> bool {
-        self.executable_heap.unwrap_or(config.executable_heap)
-    }
-
     pub fn effective_frame_rate_limit(&self, config: &LauncherConfig) -> Option<u32> {
         self.frame_rate_limit
             .unwrap_or(config.frame_rate_limit)
@@ -1098,7 +1092,6 @@ impl Default for GameSettings {
         Self {
             gtshell: None,
             gtshell_identity: None,
-            executable_heap: None,
             windows_ce: None,
             storage_card_dir: None,
             frame_rate_limit: None,
@@ -1371,8 +1364,6 @@ pub struct LauncherConfig {
     /// Android timing diagnostics; opt-in, applied at next launch.
     #[serde(default)]
     pub android_graphics_diagnostics: bool,
-    #[serde(default = "default_executable_heap")]
-    pub executable_heap: bool,
     /// Opt in to approximate native ARM scalar VFP arithmetic on launch.
     #[serde(default)]
     pub experimental_vfp: bool,
@@ -1731,15 +1722,10 @@ fn default_desktop_vsync() -> bool {
     true
 }
 
-fn default_executable_heap() -> bool {
-    true
-}
-
 impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
             android_graphics_diagnostics: false,
-            executable_heap: default_executable_heap(),
             experimental_vfp: false,
             frame_rate_limit: FrameRateLimit::Fps60,
             desktop_vsync: true,
@@ -5226,10 +5212,6 @@ mod tests {
         assert!(!settings.has_custom_settings(&config));
         settings.pocketpc_controls = Some(super::stylus_grid::ControlsMode::Normal);
         assert!(!settings.has_custom_settings(&config));
-        settings.executable_heap = Some(config.executable_heap);
-        assert!(settings.has_custom_settings(&config));
-        settings.executable_heap = None;
-        assert!(!settings.has_custom_settings(&config));
         settings.rotation = super::RotationPref::Cw90;
         assert!(settings.has_custom_settings(&config));
         settings = super::GameSettings::default();
@@ -8487,27 +8469,6 @@ mod resource_destination_tests {
         assert!(!matches(r"\Games\Example", r"\Games\Example\..\Other"));
         assert!(!matches(r"\Games\Example", r"Games\Example"));
         assert!(!matches(r"\", r"\Games\Example"));
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn executable_heap_inherits_and_round_trips_an_explicit_override() {
-    let mut config: LauncherConfig = serde_json::from_str("{}").unwrap();
-    let inherited: GameSettings = serde_json::from_str("{}").unwrap();
-    assert!(inherited.effective_executable_heap(&config));
-    config.executable_heap = false;
-    assert!(!inherited.effective_executable_heap(&config));
-
-    for enabled in [false, true] {
-        config.executable_heap = !enabled;
-        let game = GameSettings {
-            executable_heap: Some(enabled),
-            ..Default::default()
-        };
-        let restored: GameSettings =
-            serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
-        assert_eq!(restored.effective_executable_heap(&config), enabled);
     }
 }
 

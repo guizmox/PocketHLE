@@ -64,10 +64,6 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
         if config.experimental_vfp {
             fields.insert("ARM floating-point mode".into(), "Experimental".into());
         }
-        fields.insert(
-            "Executable heap".into(),
-            (gizmondo || game.settings.effective_executable_heap(config)).to_string(),
-        );
         let (preset, platform) = config.device_identity_hex(gizmondo);
         let preset = if !gizmondo && !game.settings.pocketpc_preset_id.trim().is_empty() {
             game.settings.pocketpc_preset_id.trim()
@@ -119,6 +115,13 @@ pub fn validate(
         .filter_map(|key| {
             let before = saved.get(key);
             let now = current.get(key);
+            // Older snapshots record the default legacy ARM CE heap policy.
+            if key == "Executable heap"
+                && before.is_some_and(|value| value == "true")
+                && now.is_none()
+            {
+                return None;
+            }
             (before != now).then(|| {
                 format!(
                     "{key}: saved {}, current {}",
@@ -141,6 +144,14 @@ pub fn validate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_snapshot_heap_policy_must_match_the_loader_default() {
+        let current = BTreeMap::new();
+        let legacy = |value: &str| BTreeMap::from([("Executable heap".into(), value.into())]);
+        assert!(validate(&legacy("true"), &current).is_ok());
+        assert!(validate(&legacy("false"), &current).is_err());
+    }
+
     #[test]
     fn mismatches_are_complete_and_deterministic() {
         let saved = BTreeMap::from([

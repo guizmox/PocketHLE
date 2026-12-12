@@ -109,7 +109,6 @@ const GAME_MENU_LABELS: [&str; 8] = [
     "Remove",
     "Application ID",
 ];
-const EXECUTABLE_HEAP_HELP: &str = "Some games need this setting to start or run correctly. It can slow down other games. If a game runs slowly, try turning it off in that game’s settings.";
 
 impl UpscaleFilter {
     const ALL: [Self; 9] = [
@@ -3443,17 +3442,6 @@ impl PocketLauncher {
                     .on_hover_text("Applies on next launch. Uses CPU pixel readback for OpenGL ES.");
                 crate::controller_ui::checkbox(ui, &mut draft.show_ips, "");
                 ui.end_row();
-                ui.label("Executable heap");
-                crate::controller_ui::ComboBox::from_id_source("emulator_executable_heap")
-                    .selected_text(if draft.executable_heap { "Enabled" } else { "Disabled" })
-                    .show_ui(ui, |ui| {
-                        crate::controller_ui::selectable_value(ui, &mut draft.executable_heap, true, "Enabled");
-                        crate::controller_ui::selectable_value(ui, &mut draft.executable_heap, false, "Disabled");
-                    });
-                ui.end_row();
-                ui.label("");
-                ui.add(egui::Label::new(EXECUTABLE_HEAP_HELP).wrap(true));
-                ui.end_row();
                 ui.label("Experimental VFP fast mode")
                     .on_hover_text("Applies on next launch. Can produce incorrect ARM floating-point results or flags.");
                 crate::controller_ui::checkbox(ui, &mut draft.experimental_vfp, "");
@@ -3991,45 +3979,6 @@ impl PocketLauncher {
         ui.heading("Sound");
         ui.label("No per-game sound options yet.");
         if !is_gizmondo {
-            ui.add_space(10.0);
-            ui.separator();
-            ui.heading("Misc");
-            egui::Grid::new("game_settings_misc")
-                .num_columns(2)
-                .spacing(Vec2::new(12.0, 8.0))
-                .show(ui, |ui| {
-                    ui.label("Executable heap");
-                    crate::controller_ui::ComboBox::from_id_source("game_executable_heap")
-                        .selected_text(match draft.executable_heap {
-                            None => "Use emulator setting",
-                            Some(true) => "Enabled",
-                            Some(false) => "Disabled",
-                        })
-                        .show_ui(ui, |ui| {
-                            crate::controller_ui::selectable_value(
-                                ui,
-                                &mut draft.executable_heap,
-                                None,
-                                "Use emulator setting",
-                            );
-                            crate::controller_ui::selectable_value(
-                                ui,
-                                &mut draft.executable_heap,
-                                Some(true),
-                                "Enabled",
-                            );
-                            crate::controller_ui::selectable_value(
-                                ui,
-                                &mut draft.executable_heap,
-                                Some(false),
-                                "Disabled",
-                            );
-                        });
-                    ui.end_row();
-                    ui.label("");
-                    ui.add(egui::Label::new(EXECUTABLE_HEAP_HELP).wrap(true));
-                    ui.end_row();
-                });
             ui.add_space(10.0);
             ui.separator();
             ui.heading("Device Identity");

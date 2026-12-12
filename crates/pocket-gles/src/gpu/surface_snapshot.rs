@@ -93,6 +93,7 @@ impl Renderer {
     /// Return an error if the receiving context cannot provide that depth format.
     pub fn restore_native_surface(&mut self, frame: &NativeSurfaceSnapshot) -> Result<(), String> {
         frame.validate()?;
+        self.destination_valid_channels = 0;
         let source_uses_es = !frame.es_depth.is_empty();
         if self.host.es != source_uses_es
             || self.width != frame.width

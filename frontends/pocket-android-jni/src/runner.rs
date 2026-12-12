@@ -749,13 +749,7 @@ fn run_process_inner(
             );
         }
     };
-    if let Err(e) = pocket_session::ce::load_executable(
-        &mut emu,
-        entry,
-        library_root,
-        &exe,
-        is_gizmondo || entry.settings.effective_executable_heap(&launcher_config),
-    ) {
+    if let Err(e) = pocket_session::ce::load_executable(&mut emu, entry, library_root, &exe) {
         summary_lines.push(format!("load_pe failed: {e:#}"));
         return (summary_lines.join("\n"), 0xc0000135);
     }

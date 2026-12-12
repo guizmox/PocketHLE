@@ -62,7 +62,6 @@ available on both platforms and is a separate feature.
 | --- | --- |
 | **Show FPS on game screen** / **Show FPS** | Both; on by default. Displays the presentation counter inside the game image. It is not a count of game simulation steps or unique visual changes. |
 | **Show IPS on game screen** / **Show IPS** | Both; off by default. Changed images per second, based on the logical RGB565 image. GLES measurement uses CPU pixel readback and can affect performance; this is not an instruction counter. |
-| **Executable heap** | Both; Enabled or Disabled, default Enabled. Some games require executable heap memory; others can run faster with it disabled. PocketPC games can override it individually. |
 | **Experimental VFP fast mode** | Both. Off by default and applied on the next launch. Relaxes ARM floating-point accuracy for speed on supported hosts. Results, rounding and flags can differ, which can affect gameplay. Use the same mode when saving and restoring a snapshot. |
 | **Library root** / **Game library folder** | Both; read-only display of the active library directory. Not a folder picker. Desktop can select a custom root with `POCKETHLE_LIBRARY`; see [library storage](../README-DETAILED.md#library). |
 | **Clean up CAB install files** | Both. Moves verified redundant installer aliases into `cab-alias-backup-*` under the library root, preserving their game-relative paths. The result reports the backup path and skipped/failed folders. It does not delete files merely because they have a numbered extension. Run while no game/import is active. |
@@ -214,7 +213,6 @@ detection. See [import workflows](FRONTENDS.md#desktop-focus-and-import-launch-s
 
 | Option | Choices and behavior |
 | --- | --- |
-| **Executable heap** | **Use emulator setting**, **Enabled**, **Disabled**. Under Misc on Desktop and Graphics on Android. |
 | **OEM model (readable text)** | Optional reported device model override. |
 | **Platform type (readable text)** | Optional reported platform override. |
 | **Random seed override (compatibility)** | Empty uses normal behavior; a decimal value 0–4294967295 forces the supplied seed for intercepted `srand` calls. Not a hardware identifier. |
@@ -248,8 +246,8 @@ dependency information, not an editable DLL-override setting.
 Gizmondo uses the GoForce 4500 driver profile and its RGB565 EGL catalogue.
 There is no per-game GPU-profile selector or EGL surface-format override. Global
 GPU rendering and GLES internal-resolution choices still apply. Gizmondo has no
-PocketPC Control mode, phone-key swap, executable-heap override or per-game
-PocketPC identity section. Its hardware and identity defaults live in the global
+PocketPC Control mode, phone-key swap or per-game PocketPC identity section.
+Its hardware and identity defaults live in the global
 Gizmondo options. Sound has no per-game options.
 
 ## Other launcher and in-game actions

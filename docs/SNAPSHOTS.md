@@ -71,9 +71,9 @@ Every saved process executable is resolved below current application mounts and
 its raw bytes are checked against the captured SHA-256 identity.
 
 The semantic manifest compares the requested device/display policy, host rendering
-policy and internal resolution. Native sessions additionally compare processor,
-executable heap, EGL/vendor profile and device-identity requirements. CF does not
-inherit irrelevant ARM CPU or vendor-driver restrictions. Presentation rotation,
+policy and internal resolution. Native sessions additionally compare the
+processor, ARM floating-point mode, EGL/vendor profile and device identity.
+Presentation rotation,
 FPS limits, keyboard/controller/grid assignments and physical-provider enablement
 are deliberately outside this manifest. Native restore applies the current host
 presentation ceiling while preserving explicit guest waits.

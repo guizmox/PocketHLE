@@ -111,7 +111,6 @@ data class GameSettings(
     val upscaleFilter: String = PresentationFilters.DEFAULT,
     val gpuCompatibilityProfile: String = "generic",
     val windowsCe: String? = null,
-    val executableHeap: Boolean? = null,
     val dpadDeadzone: String = "large",
     val pocketpcTouchSteering: Boolean = false,
     val pocketpcTiltInput: TiltInput? = null,
@@ -141,7 +140,6 @@ data class GameSettings(
         remove("gpu_renderer")
         put("gpu_compatibility_profile", gpuCompatibilityProfile)
         put("windows_ce", windowsCe ?: JSONObject.NULL)
-        put("executable_heap", executableHeap ?: JSONObject.NULL)
         put("dpad_deadzone", dpadDeadzone)
         put("cpu_backend", cpuBackend)
         put("max_slices", maxSlices)
@@ -197,7 +195,6 @@ data class GameSettings(
                 ?: PresentationFilters.DEFAULT,
             dpadDeadzone = obj.optString("dpad_deadzone", "large"),
             frameRateLimit = if (obj.isNull("frame_rate_limit")) null else obj.optString("frame_rate_limit", "unlimited").takeUnless { it == "inherit" },
-            executableHeap = if (obj.isNull("executable_heap")) null else obj.optBoolean("executable_heap"),
             pocketpcTouchSteering = obj.optBoolean("pocketpc_touch_steering", false),
             pocketpcTiltInput = TiltInput.fromId(obj.optString("pocketpc_tilt_input")),
             accelerometerOutput = obj.optString("accelerometer_output", "arrows").takeIf { it in listOf("arrows", "stick") } ?: "arrows",
@@ -237,7 +234,6 @@ data class LauncherConfig(
     val graphicsDiagnostics: Boolean = false,
     val logUnimplementedApis: Boolean = true,
     val gpuRenderer: Boolean = true,
-    val executableHeap: Boolean = true,
     val experimentalVfp: Boolean = false,
     val glesInternalResolution: Int = 1,
     val lastImportDir: String?,
@@ -319,7 +315,6 @@ data class LauncherConfig(
         put("android_graphics_diagnostics", graphicsDiagnostics)
         put("log_unimplemented_apis", logUnimplementedApis)
         put("gpu_renderer", gpuRenderer)
-        put("executable_heap", executableHeap)
         put("experimental_vfp", experimentalVfp)
         put("gles_internal_resolution", glesInternalResolution)
         if (lastImportDir != null) put("last_import_dir", lastImportDir) else put("last_import_dir", JSONObject.NULL)
@@ -375,7 +370,6 @@ data class LauncherConfig(
             graphicsDiagnostics = obj.optBoolean("android_graphics_diagnostics", false),
             logUnimplementedApis = obj.optBoolean("log_unimplemented_apis", true),
             gpuRenderer = obj.optBoolean("gpu_renderer", true),
-            executableHeap = obj.optBoolean("executable_heap", true),
             experimentalVfp = obj.optBoolean("experimental_vfp", false),
             frameRateLimit = obj.optString("frame_rate_limit", "60").takeIf { it in listOf("10","15","20","30","45","60","120","unlimited") } ?: "60",
             glesInternalResolution = obj.optInt("gles_internal_resolution", 1).takeIf { it in 1..7 } ?: 1,

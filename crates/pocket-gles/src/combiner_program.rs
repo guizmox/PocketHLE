@@ -754,6 +754,10 @@ impl BasicProgram {
         diagnostic_fingerprint(description.as_bytes())
     }
 
+    pub(crate) fn framebuffer_channel_mask(&self) -> u8 {
+        self.framebuffer_reads
+    }
+
     pub fn reads_framebuffer(&self) -> bool {
         self.reads_framebuffer
     }

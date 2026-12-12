@@ -12,14 +12,13 @@ pub fn load_executable(
     game: &GameEntry,
     root: &Path,
     executable: &Path,
-    executable_heap: bool,
 ) -> Result<()> {
     let rom_data_start = if game.is_gizmondo_shell() {
         crate::gizmondo_profile::rom_data_start(game, root)?
     } else {
         None
     };
-    emu.load_pe_with_rom_layout(executable, executable_heap, rom_data_start)?;
+    emu.load_pe_with_rom_layout(executable, rom_data_start)?;
     Ok(())
 }
 

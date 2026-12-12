@@ -294,18 +294,6 @@ class SettingsActivity : HostKeyActivity() {
             })
 
 
-            findPreference<androidx.preference.PreferenceCategory>("misc_options")!!.addPreference(SwitchPreferenceCompat(requireContext()).apply {
-                key = "executable_heap"
-                title = "Executable heap"
-                isPersistent = false
-                isChecked = current.executableHeap
-                setSummary(R.string.executable_heap_help)
-                setOnPreferenceChangeListener { _, value ->
-                    current = current.copy(executableHeap = value as Boolean)
-                    writeConfig()
-                    true
-                }
-            })
             findPreference<SwitchPreferenceCompat>("experimental_vfp")?.apply {
                 isChecked = current.experimentalVfp
                 setOnPreferenceChangeListener { _, value ->
@@ -439,11 +427,6 @@ class SettingsActivity : HostKeyActivity() {
             }
             if (result?.optBoolean("ok", false) == true && saved?.optString("android_pocketpc_controls_size", "") != current.pocketpcControlsSize) {
                 android.widget.Toast.makeText(context, "Control size was not saved. Rebuild and install the updated native libraries and APK.", android.widget.Toast.LENGTH_LONG).show()
-            }
-            if (result?.optBoolean("ok", false) == true &&
-                (saved == null || !saved.has("executable_heap") ||
-                    saved.optBoolean("executable_heap") != current.executableHeap)) {
-                android.widget.Toast.makeText(context, "Executable heap setting was not saved. Rebuild the native libraries and APK together.", android.widget.Toast.LENGTH_LONG).show()
             }
             if (!gpuSaved) android.widget.Toast.makeText(context, "GPU setting was not saved. Rebuild and install the updated native libraries and APK.", android.widget.Toast.LENGTH_LONG).show()
             current = saved?.let { runCatching { LauncherConfig.fromJson(it) }.getOrNull() } ?: current

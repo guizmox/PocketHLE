@@ -1432,6 +1432,8 @@ pub struct Renderer {
     transfers: HashMap<(u32, bool, transfer::Quantization), transfer::TransferPass>,
     logic_destination: u32,
     destination_format: Option<(u32, u32, bool)>,
+    // Channels in logic_destination that still match this renderer's color attachment.
+    destination_valid_channels: u8,
     rgb565: bool,
     color: u32,
     depth: u32,
@@ -1661,6 +1663,7 @@ impl Renderer {
                 transfers: HashMap::new(),
                 logic_destination: 0,
                 destination_format: None,
+                destination_valid_channels: 0,
                 rgb565: false,
                 color: 0,
                 depth: 0,
@@ -2318,6 +2321,7 @@ impl Renderer {
         if w == 0 || h == 0 || w > MAX_RENDER_DIMENSION || h > MAX_RENDER_DIMENSION {
             return Err("unsupported GPU target size".into());
         }
+        self.destination_valid_channels = 0;
         self.host.make_current()?;
         unsafe {
             (self.gl.ActiveTexture)(GL_TEXTURE0);
@@ -2397,6 +2401,7 @@ impl Renderer {
             return Err("incompatible native pixmap upload".into());
         }
         self.host.make_current()?;
+        self.destination_valid_channels = 0;
         if !self.upload_transfer_failed {
             let uploaded = (|| unsafe {
                 if self.upload_source == 0 {
@@ -2510,6 +2515,9 @@ impl Renderer {
                 f(depth as f64);
             }
             (self.gl.Clear)(mask & (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
+            if mask & GL_COLOR_BUFFER_BIT != 0 {
+                self.destination_valid_channels = 0;
+            }
             (self.gl.DepthMask)(state.depth_write as u8);
             self.dirty = true;
             self.check()
@@ -2860,6 +2868,7 @@ impl Renderer {
     }
 
     unsafe fn copy_destination(&mut self, reuse: bool) {
+        self.destination_valid_channels = 0xf;
         let format = (self.width, self.height, self.rgb565);
         if reuse && self.destination_format == Some(format) {
             if let Some(copy) = self.gl.CopyTexSubImage2D {
@@ -3716,8 +3725,16 @@ impl Renderer {
                 );
             }
             if framebuffer_fetch && !ordered {
-                // The sampled channels are immutable for this entire draw.
-                self.copy_destination(true);
+                // A previous draw may have changed other channels without
+                // invalidating any value that this combiner will sample.
+                let channels = combiner
+                    .as_ref()
+                    .map_or(0xf, |(program, _)| program.framebuffer_channel_mask());
+                if channels & self.destination_valid_channels != channels
+                    || self.destination_format != Some((self.width, self.height, self.rgb565))
+                {
+                    self.copy_destination(true);
+                }
             }
             if indexed {
                 let indices = stream
@@ -3807,6 +3824,11 @@ impl Renderer {
                         self.loc("alphaRef"),
                         (state.alpha_ref.clamp(0., 1.) * 255. + 0.5).floor(),
                     );
+                }
+            }
+            for (index, writes) in feedback_writes.into_iter().enumerate() {
+                if writes {
+                    self.destination_valid_channels &= !(1 << index);
                 }
             }
             self.dirty = true;
@@ -7328,6 +7350,116 @@ mod tests {
                     assert_eq!(&native.color[i..i + 4], &[0; 4]);
                 }
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires host OpenGL and GLES2 drivers"]
+    fn native_feedback_tracks_channels_across_draws_and_surface_changes() {
+        use crate::combiner_program::{Architecture, Program, Stage};
+        // Read destination alpha into RGB and leave alpha intact, as with
+        // DoomGLES's reflection passes.
+        let program = std::sync::Arc::new(
+            Program {
+                architecture: Architecture::Ar11,
+                flags: 0,
+                stages: vec![Stage {
+                    alpha_output: 0,
+                    alpha_inputs: 0,
+                    flags: 0x20,
+                    color_output: 0x8070,
+                    color_input_modifiers: 0x0400,
+                    color_inputs: 0xff08_0000,
+                    color_input_modes: 0x8100,
+                    texture_routing: 0x7fff_ffff,
+                }],
+            }
+            .compile_basic()
+            .unwrap(),
+        );
+        let vertices = triangle([1., 1., 1., 0.5], 0.);
+        let textures = HashMap::new();
+        let mut state = PipelineState {
+            viewport: (0, 0, 32, 32),
+            ..Default::default()
+        };
+        for es in [false, true] {
+            let mut gpu = if es {
+                Renderer::with_host(Host::es_for_test().unwrap(), 32, 32).unwrap()
+            } else {
+                Renderer::new(32, 32).unwrap()
+            };
+            let mut target = RenderTarget::new(32, 32);
+            gpu.clear(32, 32, &state, [0., 0., 0., 0.25], 1., GL_COLOR_BUFFER_BIT)
+                .unwrap();
+            state.color_mask = [true, true, true, false];
+            gpu.set_combiner(Some(&program), [[0.; 4]; 4]);
+            for _ in 0..2 {
+                gpu.draw(
+                    &target,
+                    &state,
+                    GL_TRIANGLES,
+                    &vertices,
+                    &[],
+                    &textures,
+                    [0; 6],
+                )
+                .unwrap();
+                assert_eq!(gpu.destination_valid_channels, 0b1000);
+            }
+            gpu.read(&mut target).unwrap();
+            let center = (16 * 32 + 16) * 4;
+            assert_eq!(&target.color[center..center + 4], &[64; 4]);
+
+            gpu.set_combiner(None, [[0.; 4]; 4]);
+            state.color_mask = [false, false, false, true];
+            gpu.draw(
+                &target,
+                &state,
+                GL_TRIANGLES,
+                &vertices,
+                &[],
+                &textures,
+                [0; 6],
+            )
+            .unwrap();
+            assert_eq!(gpu.destination_valid_channels, 0);
+
+            gpu.set_combiner(Some(&program), [[0.; 4]; 4]);
+            state.color_mask = [true, true, true, false];
+            gpu.draw(
+                &target,
+                &state,
+                GL_TRIANGLES,
+                &vertices,
+                &[],
+                &textures,
+                [0; 6],
+            )
+            .unwrap();
+            gpu.read(&mut target).unwrap();
+            assert_eq!(&target.color[center..center + 4], &[128; 4]);
+            state.color_mask = [true; 4];
+            gpu.clear(32, 32, &state, [0., 0., 0., 0.75], 1., GL_COLOR_BUFFER_BIT)
+                .unwrap();
+            assert_eq!(gpu.destination_valid_channels, 0);
+            state.color_mask = [true, true, true, false];
+            gpu.draw(
+                &target,
+                &state,
+                GL_TRIANGLES,
+                &vertices,
+                &[],
+                &textures,
+                [0; 6],
+            )
+            .unwrap();
+            gpu.read(&mut target).unwrap();
+            assert_eq!(&target.color[center..center + 4], &[191; 4]);
+            gpu.resize(16, 16).unwrap();
+            assert_eq!(gpu.destination_valid_channels, 0);
+            state.color_mask = [true; 4];
         }
     }
 

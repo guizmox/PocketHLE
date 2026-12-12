@@ -408,11 +408,13 @@ active uniforms retain their per-program value cache. These rules preserve
 NV/fixed-function transitions rather than changing guest texture state.
 
 Framebuffer reads use a conservative channel-dependency mask computed at load.
-When a draw cannot write any channel the program reads, capture the destination
-once and batch the draw in native order. RGB565 has no writable alpha channel.
-True read/write hazards and logic operations retain the existing per-primitive
-snapshot/order path. Depth, blending and color masks remain effective. No extra
-per-draw program decode, screenshot comparison or GPU readback is introduced.
+When a draw cannot write a sampled channel, the native renderer batches it and
+reuses its destination copy while those channels are valid. Each draw
+invalidates the channels it can write. Color clears, surface reallocation,
+native pixmap uploads and checkpoint restores invalidate the whole copy.
+RGB565 has no writable alpha channel. True read/write hazards and logic
+operations still capture the destination per primitive, preserving depth,
+blending and color masks.
 
 ## Internal resolution
 

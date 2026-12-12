@@ -5244,24 +5244,7 @@ impl Process {
         ordinal_resolver: &dyn Fn(&str, u16) -> Option<String>,
         dispatcher: &dyn Dispatcher,
     ) -> Result<Self, KernelError> {
-        Self::map_into_with_executable_heap(image, cpu, ordinal_resolver, dispatcher, true)
-    }
-
-    pub fn map_into_with_executable_heap(
-        image: LoadedImage,
-        cpu: &mut dyn Cpu,
-        ordinal_resolver: &dyn Fn(&str, u16) -> Option<String>,
-        dispatcher: &dyn Dispatcher,
-        executable_heap: bool,
-    ) -> Result<Self, KernelError> {
-        Self::map_into_with_ce_layout(
-            image,
-            cpu,
-            ordinal_resolver,
-            dispatcher,
-            executable_heap,
-            None,
-        )
+        Self::map_into_with_ce_layout(image, cpu, ordinal_resolver, dispatcher, None)
     }
 
     pub fn map_into_with_ce_layout(
@@ -5269,7 +5252,6 @@ impl Process {
         cpu: &mut dyn Cpu,
         ordinal_resolver: &dyn Fn(&str, u16) -> Option<String>,
         dispatcher: &dyn Dispatcher,
-        executable_heap: bool,
         rom_data_start: Option<u32>,
     ) -> Result<Self, KernelError> {
         image.ce_entry_thumb = image.ce_pdata_entry_uses_thumb();
@@ -5645,7 +5627,7 @@ impl Process {
         // load code into malloc storage. Virtual allocations retain the
         // protections requested by the guest.
         let mut heap_prot = Prot::READ | Prot::WRITE;
-        if executable_heap && image_memory::legacy_arm_ce(image.machine, image.subsystem) {
+        if image_memory::legacy_arm_ce(image.machine, image.subsystem) {
             heap_prot |= Prot::EXEC;
         }
         cpu.map_region(HEAP_BASE, HEAP_SIZE, heap_prot)?;
