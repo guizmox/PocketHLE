@@ -1013,6 +1013,24 @@ pub(super) fn switch_guest_fp(ctx: &mut CallCtx<'_>, next: usize) -> Result<(), 
     Ok(())
 }
 
+// ARM FPSCR cumulative exceptions (IOC through IXC) have the reverse
+// bit order of the five IEEE exception flags returned by the CE CRT.
+fn crt_fp_status(fpscr: u32) -> u32 {
+    fpscr.reverse_bits() >> 27
+}
+
+pub(super) fn status_fp(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(crt_fp_status(
+        ctx.cpu.read_fpscr()?,
+    )))
+}
+
+pub(super) fn clear_fp(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let fpscr = ctx.cpu.read_fpscr()?;
+    ctx.cpu.write_fpscr(fpscr & !0x1f)?;
+    Ok(DispatchOutcome::ReturnedR0(crt_fp_status(fpscr)))
+}
+
 pub(super) fn crt_fp_word(fpscr: u32) -> u32 {
     let masks = [0x10, 0x08, 0x04, 0x02, 0x01, 0x80000];
     let mut word = 0;

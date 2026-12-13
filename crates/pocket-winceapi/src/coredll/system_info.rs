@@ -434,13 +434,6 @@ pub(super) fn keyboard_layout(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     Ok(DispatchOutcome::ReturnedR0(0x0409_0409))
 }
 
-/// `LANGID GetUserDefaultUILanguage()` — 0x0409 = en-US.
-pub(super) fn user_default_ui_language(
-    _ctx: &mut CallCtx<'_>,
-) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(0x0409))
-}
-
 /// `int GetKeyboardLayoutNameW(LPWSTR name)` — the 8-hex-digit KLID of
 /// the US layout.
 pub(super) fn get_keyboard_layout_name_w(
@@ -456,7 +449,7 @@ pub(super) fn get_keyboard_layout_name_w(
 
 /// US-English locale id (`0x0409`) for the `GetUser*Language` family.
 pub(super) fn en_us_lang_id(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(0x0409))
+    Ok(DispatchOutcome::ReturnedR0(nls::DEFAULT_LOCALE))
 }
 
 // ---------- CRT random ----------

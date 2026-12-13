@@ -34,7 +34,7 @@ For detailed Gizmondo results and known issues, see the
 * EverQuest® for the Pocket PC
 * Fade
 * Flight
-* FPSE CE
+* FPSE CE — Opens the disc picker and starts Destruction Derby from an ISO.
 * Gameloft Ferrari GT Evolution Demo
 * Gameloft Prince of Persia
 * Gameloft SA Brothers in arms 3D

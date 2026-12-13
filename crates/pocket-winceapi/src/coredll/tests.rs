@@ -16383,3 +16383,137 @@ fn wait_parameter_failures_set_error_without_consuming_signals() {
     ));
     assert_eq!(ctx.kernel.thread_last_errors[&1], 87);
 }
+
+#[test]
+fn explicit_empty_class_does_not_match_an_unreadable_pointer() {
+    let mut cpu = StubCpu::new();
+    cpu.map_region(0x5000_0000, 0x10000, Prot::READ | Prot::WRITE)
+        .unwrap();
+    let mut kernel = fresh_kernel();
+    let thunk = dummy_thunk();
+    cpu.map_region(0x10000, 0x4000, Prot::READ | Prot::WRITE)
+        .unwrap();
+    cpu.write_reg(ArmReg::Sp, 0x13000).unwrap();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    let mut fields = [0; 10];
+    fields[1] = 0x1234_5678;
+    fields[9] = 0x11000;
+    ctx.cpu.write_reg(ArmReg::R1, fields[9]).unwrap();
+    assert_eq!(
+        create_window_ex_w(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(0)
+    );
+    let atom = register_window_class(&mut ctx, fields, None).unwrap();
+    assert_ne!(atom, 0);
+    ctx.cpu.write_reg(ArmReg::R1, 0x15100).unwrap();
+    assert_eq!(
+        create_window_ex_w(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(0)
+    );
+    ctx.cpu.write_reg(ArmReg::R1, fields[9]).unwrap();
+    assert_eq!(
+        create_window_ex_w(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(fields[1])
+    );
+}
+
+#[test]
+fn clearfp_returns_previous_exceptions_and_preserves_controls() {
+    use crate::bluetooth::tests::{call, setup};
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    let controls = 0x01c0_1f80;
+    cpu.write_fpscr(controls | 3).unwrap();
+    for (name, expected) in [("_statusfp", 0x18), ("_clearfp", 0x18), ("_clearfp", 0)] {
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                name,
+                &[]
+            ),
+            DispatchOutcome::ReturnedR0(expected)
+        );
+    }
+    assert_eq!(cpu.read_fpscr().unwrap(), controls);
+}
+
+#[test]
+fn destroy_dsa_accepts_null_and_releases_both_blocks_once() {
+    use crate::bluetooth::tests::{call, setup};
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    cpu.map_region(0x5000_0000, 0x10000, Prot::READ | Prot::WRITE)
+        .unwrap();
+    let DispatchOutcome::ReturnedR0(handle) = call(
+        &mut cpu,
+        &mut kernel,
+        &mut dispatcher,
+        "coredll.dll",
+        "DSA_Create",
+        &[4, 0],
+    ) else {
+        panic!()
+    };
+    assert_ne!(handle, 0);
+    assert_eq!(cpu.read_u32_le(handle + 16).unwrap(), 1);
+    let DispatchOutcome::ReturnedR0(data) = call(
+        &mut cpu,
+        &mut kernel,
+        &mut dispatcher,
+        "coredll.dll",
+        "LocalAlloc",
+        &[0, 16],
+    ) else {
+        panic!()
+    };
+    assert_ne!(data, 0);
+    cpu.write_mem(handle + 4, &data.to_le_bytes()).unwrap();
+    cpu.write_mem(handle + 8, &4u32.to_le_bytes()).unwrap();
+    for (ptr, expected) in [(0, 1), (handle, 1), (handle, 0)] {
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "DSA_Destroy",
+                &[ptr]
+            ),
+            DispatchOutcome::ReturnedR0(expected)
+        );
+    }
+    assert_eq!(kernel.heap.msize(handle), None);
+    assert_eq!(kernel.heap.msize(data), None);
+}
+
+#[test]
+fn locale_validation_uses_ce6_image_and_checks_flags() {
+    use crate::bluetooth::tests::{call, setup};
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    let dir = tempfile::tempdir().unwrap();
+    let table: Vec<_> = [1u32, 1, 3, 0, 0, 0x40c, 28, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    std::fs::write(dir.path().join("wince.nls"), table).unwrap();
+    kernel.ce_version = Some((6, 0, 0));
+    kernel.vfs.mount_read_only(r"\Windows\", dir.path());
+    for (id, flags, expected) in [(0x40c, 1, 1), (0x40c, 2, 1), (0x409, 1, 0), (0x40c, 3, 0)] {
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "IsValidLocale",
+                &[id, flags]
+            ),
+            DispatchOutcome::ReturnedR0(expected)
+        );
+    }
+}

@@ -13,8 +13,9 @@ pub(super) fn register_collation(d: &mut WinCeDispatcher, dll: &str) {
 }
 
 pub(super) fn register_locale(d: &mut WinCeDispatcher, dll: &str) {
-    d.register_handler(dll, "GetSystemDefaultLangID", get_system_default_lang_id);
-    d.register_handler(dll, "GetThreadLocale", get_thread_locale);
+    d.register_handler(dll, "GetSystemDefaultLangID", super::en_us_lang_id);
+    d.register_handler(dll, "GetThreadLocale", super::en_us_lang_id);
+    d.register_handler(dll, "IsValidLocale", is_valid_locale);
     d.register_handler(dll, "GetLocaleInfoW", get_locale_info_w);
     d.register_handler(dll, "GetACP", get_acp);
     d.register_handler(dll, "IsValidCodePage", is_valid_code_page);
@@ -248,12 +249,55 @@ fn compare_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
     }))
 }
 
-fn get_system_default_lang_id(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(0x0409))
+pub(super) const DEFAULT_LOCALE: u32 = 0x0409;
+
+// CE 6 wince.nls starts with five DWORDs followed by (LCID, data offset)
+// pairs. Inspect the index only. Do not treat code-page entries as locales.
+fn image_locale(kernel: &mut pocket_kernel::KernelState, locale: u32) -> Option<bool> {
+    if !matches!(kernel.ce_version, Some((6, _, _))) {
+        return None;
+    }
+    let vfs = &mut kernel.vfs;
+    let handle = vfs
+        .open_file(r"\Windows\wince.nls", 1, 1, 3, false, 0)
+        .ok()?
+        .handle;
+    let found = (|| {
+        let size = vfs.size(handle)?;
+        let mut header = [0; 20];
+        if vfs.read(handle, &mut header)? != header.len() {
+            return None;
+        }
+        let count = u32::from_le_bytes(header[..4].try_into().ok()?);
+        if !(1..=4096).contains(&count) {
+            return None;
+        }
+        let mut entries = vec![0; count as usize * 8];
+        if vfs.read(handle, &mut entries)? != entries.len() {
+            return None;
+        }
+        let mut valid = false;
+        for entry in entries.chunks_exact(8) {
+            let offset = u32::from_le_bytes(entry[4..].try_into().ok()?);
+            if u64::from(offset) >= size || offset < 20 + count * 8 {
+                return None;
+            }
+            valid |= entry[..4] == locale.to_le_bytes();
+        }
+        Some(valid)
+    })();
+    vfs.close(handle);
+    found
 }
 
-fn get_thread_locale(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(0x0409))
+fn is_valid_locale(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let locale = ctx.arg_u32(0)?;
+    let flags = ctx.arg_u32(1)?;
+    // CE tests its installed table for both LCID_INSTALLED and LCID_SUPPORTED.
+    let valid = matches!(flags, 1 | 2)
+        && locale != 0
+        && image_locale(ctx.kernel, locale).unwrap_or(locale == DEFAULT_LOCALE);
+    Ok(DispatchOutcome::ReturnedR0(u32::from(valid)))
 }
 
 fn get_locale_info_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

@@ -60,50 +60,50 @@ pub(crate) fn register_window_class(
             let name = String::from_utf16_lossy(&chars)
                 .trim_end_matches('\0')
                 .to_string();
-            if !name.is_empty() {
-                if let Some(address) = prototype {
-                    if let Some(kind) = ctx
-                        .kernel
-                        .control_class_prototypes
-                        .remove(&(ctx.kernel.current_thread, address))
-                    {
-                        ctx.kernel.window_class_controls.insert(name.clone(), kind);
-                    }
-                }
-                for (field, index) in [-26, -24, -20, -18, -16, -14, -12, -10, -8]
-                    .into_iter()
-                    .enumerate()
+            // A readable, explicitly empty class name is still a registration.
+            // Keep it distinct from a missing pointer or an unknown class.
+            if let Some(address) = prototype {
+                if let Some(kind) = ctx
+                    .kernel
+                    .control_class_prototypes
+                    .remove(&(ctx.kernel.current_thread, address))
                 {
-                    let value = if index == -16 && fields[field] == 0 {
-                        FAKE_MODULE_HANDLE
-                    } else {
-                        fields[field]
-                    };
-                    ctx.kernel
-                        .gdi
-                        .class_values
-                        .insert((name.to_lowercase(), index), value);
+                    ctx.kernel.window_class_controls.insert(name.clone(), kind);
                 }
-                let key = (name.to_lowercase(), -32);
-                atom = ctx.kernel.gdi.class_values.get(&key).copied().unwrap_or(0);
-                if atom == 0 {
-                    atom = (1..0xc000)
-                        .find(|candidate| {
-                            !ctx.kernel
-                                .gdi
-                                .class_values
-                                .iter()
-                                .any(|((_, index), value)| *index == -32 && value == candidate)
-                        })
-                        .unwrap_or(0);
-                    if atom == 0 {
-                        set_thread_error(ctx, 8);
-                        return Ok(0);
-                    }
-                    ctx.kernel.gdi.class_values.insert(key, atom);
-                }
-                ctx.kernel.window_class_procs.insert(name, procedure);
             }
+            for (field, index) in [-26, -24, -20, -18, -16, -14, -12, -10, -8]
+                .into_iter()
+                .enumerate()
+            {
+                let value = if index == -16 && fields[field] == 0 {
+                    FAKE_MODULE_HANDLE
+                } else {
+                    fields[field]
+                };
+                ctx.kernel
+                    .gdi
+                    .class_values
+                    .insert((name.to_lowercase(), index), value);
+            }
+            let key = (name.to_lowercase(), -32);
+            atom = ctx.kernel.gdi.class_values.get(&key).copied().unwrap_or(0);
+            if atom == 0 {
+                atom = (1..0xc000)
+                    .find(|candidate| {
+                        !ctx.kernel
+                            .gdi
+                            .class_values
+                            .iter()
+                            .any(|((_, index), value)| *index == -32 && value == candidate)
+                    })
+                    .unwrap_or(0);
+                if atom == 0 {
+                    set_thread_error(ctx, 8);
+                    return Ok(0);
+                }
+                ctx.kernel.gdi.class_values.insert(key, atom);
+            }
+            ctx.kernel.window_class_procs.insert(name, procedure);
         }
     }
     log::info!(
@@ -432,18 +432,22 @@ pub(super) fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
         }
     }
     let class_arg = ctx.arg_u32(1)?;
-    let class_name = if class_arg != 0 && class_arg <= 0xffff {
-        registered_class_atom_name(ctx.kernel, class_arg).unwrap_or_else(|| {
-            String::from_utf16_lossy(&read_wstr(ctx, class_arg, 128).unwrap_or_default())
-        })
-    } else if class_arg != 0 {
-        String::from_utf16_lossy(&read_wstr(ctx, class_arg, 128).unwrap_or_default())
-            .trim_end_matches('\0')
-            .to_string()
-    } else {
-        String::new()
+    let class_name = match class_arg {
+        0 => None,
+        1..=0xffff => registered_class_atom_name(ctx.kernel, class_arg).or_else(|| {
+            read_wstr(ctx, class_arg, 128)
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|s| String::from_utf16_lossy(&s))
+        }),
+        _ => read_wstr(ctx, class_arg, 128)
+            .ok()
+            .map(|s| String::from_utf16_lossy(&s)),
     };
-    let class_info = window_class_info(ctx.kernel, &class_name);
+    let class_info = class_name
+        .as_deref()
+        .and_then(|name| window_class_info(ctx.kernel, name));
+    let class_name = class_name.unwrap_or_default();
     if class_arg != 0 && class_info.is_none() {
         // A missing class has no window procedure. Native MSHTML requests
         // an optional tooltip window and handles a null HWND.

@@ -165,6 +165,10 @@ nonlocal return distinct when changing an owner.
 
 ## VFS and stores
 
+On CE 6, `IsValidLocale` checks the image's `\Windows\wince.nls` index for
+both installed and supported locales. Without a readable, valid CE 6 index,
+only the emulated default locale (en-US) is reported.
+
 The installed tree and writable overlay share a normalized guest
 namespace. Respect whiteouts, read-only overlays and the most specific
 canonical mount boundary, including symlinks. `vfs_contract.rs` owns sharing,
@@ -243,6 +247,11 @@ URL path. HTTP and HTTPS use the host provider described in
 [connectivity](WINDOWS-CE.md#desktop-applications-and-connectivity).
 
 ## Shell, windows and waits
+
+A window class explicitly registered with an empty UTF-16 string can be
+created by that name or its atom. An unreadable pointer cannot select it.
+Unknown class names still fail with `ERROR_CANNOT_FIND_WND_CLASS` (1407),
+including optional tooltip classes requested by MSHTML.
 
 Explorer registers the device desktop HWND. Shell execution resolves image
 shortcuts, icons and file associations through the device VFS/registry.

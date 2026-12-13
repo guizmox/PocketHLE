@@ -151,6 +151,70 @@ pub(super) fn local_alloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     do_alloc(ctx, size)
 }
 
+// CE COREDLL arrays use LocalAlloc for both the header and its item buffer.
+// Keep the layout in guest memory so snapshots need no separate handle table.
+const DSA_BYTES: u32 = 20;
+
+pub(super) fn dsa_create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let item_size = ctx.arg_u32(0)?;
+    let grow = ctx.arg_u32(1)?.max(1);
+    let allocation = do_alloc(ctx, DSA_BYTES)?;
+    if let DispatchOutcome::ReturnedR0(handle) = allocation {
+        if handle != 0 {
+            let mut fields = [0; 8];
+            fields[..4].copy_from_slice(&item_size.to_le_bytes());
+            fields[4..].copy_from_slice(&grow.to_le_bytes());
+            if let Err(error) = ctx.cpu.write_mem(handle + 12, &fields) {
+                do_free(ctx, handle);
+                return Err(error.into());
+            }
+        }
+    }
+    Ok(allocation)
+}
+
+pub(super) fn dsa_destroy(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let handle = ctx.arg_u32(0)?;
+    if handle == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(1));
+    }
+    let owned = |kernel: &pocket_kernel::KernelState, ptr| {
+        kernel.heap.owns_global_block(ptr) && !kernel.owns_system_block(ptr)
+    };
+    let valid = if owned(ctx.kernel, handle)
+        && ctx.kernel.heap.msize(handle) == Some(DSA_BYTES)
+        && crate::guest_memory::access(ctx, handle, DSA_BYTES, Prot::READ)?
+    {
+        ctx.cpu.read_mem(handle, DSA_BYTES).ok().and_then(|bytes| {
+            let field = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+            let (len, data, capacity, item_size, grow) =
+                (field(0), field(4), field(8), field(12), field(16));
+            let size = capacity.checked_mul(item_size)?;
+            (len <= capacity
+                && grow != 0
+                && (if data == 0 {
+                    capacity == 0
+                } else {
+                    data != handle
+                        && owned(ctx.kernel, data)
+                        && ctx.kernel.heap.msize(data)? >= size
+                }))
+            .then_some(data)
+        })
+    } else {
+        None
+    };
+    let Some(data) = valid else {
+        set_thread_error(ctx, 6);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    if data != 0 {
+        do_free(ctx, data);
+    }
+    do_free(ctx, handle);
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
+
 pub(super) fn local_free(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let p = ctx.arg_u32(0)?;
     if p != 0 {

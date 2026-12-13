@@ -427,6 +427,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     // entry point for a 16-byte LMEM_ZEROINIT allocation. The allocation
     // must use the same heap, zero-fill, RAM accounting and failure path.
     d.register_handler(dll, "LocalAllocTrace", local_alloc);
+    d.register_handler(dll, "DSA_Create", dsa_create);
+    d.register_handler(dll, "DSA_Destroy", dsa_destroy);
     d.register_handler(dll, "LocalFree", local_free);
     d.register_handler(dll, "LocalReAlloc", local_realloc);
     d.register_handler(dll, "LocalSize", local_size);
@@ -739,8 +741,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "LoadKeyboardLayoutW", keyboard_layout);
     d.register_handler(dll, "ActivateKeyboardLayout", keyboard_layout);
     d.register_handler(dll, "GetKeyboardLayoutNameW", get_keyboard_layout_name_w);
-    d.register_handler(dll, "GetUserDefaultUILanguage", user_default_ui_language);
-    d.register_handler(dll, "GetUserDefaultLangID", user_default_ui_language);
+    d.register_handler(dll, "GetUserDefaultUILanguage", en_us_lang_id);
+    d.register_handler(dll, "GetUserDefaultLangID", en_us_lang_id);
     d.register_handler(dll, "ReleaseMutex", release_mutex);
     d.register_handler(dll, "OpenMutexW", open_mutex_w);
     // SDL 1.2's windib video driver builds its mode list from
@@ -972,6 +974,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     // `coredll.dll` itself. Pocket PC games that link against
     // `MMTimer.dll` expect `timeGetTime` to behave like
     // `GetTickCount`.
+    d.register_handler(dll, "_clearfp", clear_fp);
+    d.register_handler(dll, "_statusfp", status_fp);
     d.register_handler(dll, "_controlfp", control_fp);
     for timer_dll in [dll, "MMTimer.dll", "winmm.dll"] {
         d.register_handler(timer_dll, "timeBeginPeriod", time_begin_period);
