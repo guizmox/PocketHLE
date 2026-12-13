@@ -1,6 +1,6 @@
 # Compatibility
 
-**163 entries** · 99 PocketPC / Windows Mobile · 64 Gizmondo
+**164 entries** · 101 PocketPC / Windows Mobile · 63 Gizmondo
 The lists include games, demos, benchmarks, utilities and GTShell versions.
 For detailed Gizmondo results and known issues, see the
 [Gizmondo compatibility table](GIZMONDO.md#reported-game-compatibility).
@@ -12,6 +12,7 @@ For detailed Gizmondo results and known issues, see the
 * Argentum
 * Aspyr Media THPS2
 * Astraware Brad Mitchum
+* Bubble Bash
 * Caywen Kevtris 2
 * CG DiamondBeerV2
 * Chix
@@ -77,6 +78,7 @@ For detailed Gizmondo results and known issues, see the
 * Quake3 1.1b
 * Racing Days
 * Radium
+* Rayman Ultimate
 * RedSector 2112
 * SC15 Demos
 * Sce X51v Patch
@@ -110,7 +112,6 @@ For detailed Gizmondo results and known issues, see the
 ## Gizmondo
 
 * 00 - HARDWARE DIAG
-* 01 - GTShell + SD Card
 * GTShell - 0.089
 * GTShell - 0.091RC4
 * GTShell - 0.095RC5
