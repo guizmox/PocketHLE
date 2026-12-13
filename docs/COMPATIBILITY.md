@@ -1,7 +1,7 @@
 # Compatibility
 
-**150 listed titles: 95 PocketPC / Windows Mobile and 55 Gizmondo.**
-The lists include games, demos, benchmarks and utilities.
+**163 entries** · 99 PocketPC / Windows Mobile · 64 Gizmondo
+The lists include games, demos, benchmarks, utilities and GTShell versions.
 For detailed Gizmondo results and known issues, see the
 [Gizmondo compatibility table](GIZMONDO.md#reported-game-compatibility).
 
@@ -35,12 +35,14 @@ For detailed Gizmondo results and known issues, see the
 * Fade
 * Flight
 * FPSE CE — Opens the disc picker and starts Destruction Derby from an ISO.
+* Gameloft SA Asphalt 2 3D
 * Gameloft Ferrari GT Evolution Demo
 * Gameloft Prince of Persia
 * Gameloft SA Brothers in arms 3D
 * Gapi Benchmark V2 0 Arm
 * Geo Rally 2005
 * GeoRally EX
+* Geometry Dash X50v 1.0
 * GhostWorld
 * GoForce 5500 Demos
 * GXmark
@@ -66,6 +68,7 @@ For detailed Gizmondo results and known issues, see the
 * OmniGSoft Eternal Throne 1.1
 * PhoenixStudio
 * Pocket Athlete
+* PocketGnuboy
 * Pocket Mixer
 * Pocketpc Mark V1 03
 * Pvr Racer
@@ -77,6 +80,7 @@ For detailed Gizmondo results and known issues, see the
 * RedSector 2112
 * SC15 Demos
 * Sce X51v Patch
+* Siberian Strike X
 * Siege [pack by iChanz]
 * Simcity 2000
 * Snails
@@ -107,6 +111,11 @@ For detailed Gizmondo results and known issues, see the
 
 * 00 - HARDWARE DIAG
 * 01 - GTShell + SD Card
+* GTShell - 0.089
+* GTShell - 0.091RC4
+* GTShell - 0.095RC5
+* GTShell - 1.3.0015
+* GTShell - 1.3.0021
 * Agaju
 * Agaju (august 2005)
 * Agaju (E3 demo)
@@ -132,6 +141,7 @@ For detailed Gizmondo results and known issues, see the
 * Furious Phil
 * Gametrac IPSM
 * Gizmondo Navigator (UK)
+* Gizmondo Navigator (USA)
 * GZAP200002 - PolNav
 * GZAP200003 - Tomtom
 * GZAP200004 - Tomtom 6
@@ -140,12 +150,15 @@ For detailed Gizmondo results and known issues, see the
 * Hockey Rage 2005
 * Homebrew - Duke Nukem 3D
 * Homebrew - GizAR Demo
+* Homebrew - GizBoy 0.1.0
 * Homebrew - GizDoom
+* Homebrew - PicoDrive Giz 151b
 * Homebrew - Rayman Ultimate
 * Interstellar Flames 2
 * Johnny Whatever
 * Johnny Whatever (august 2005)
 * Jump
+* Kiosk Demo Card - AX05037XP
 * London Store Demo Card
 * Motocross 2005
 * POD

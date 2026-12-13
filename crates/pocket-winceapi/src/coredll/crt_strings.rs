@@ -1162,21 +1162,26 @@ pub(super) fn strrev_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
     Ok(DispatchOutcome::ReturnedR0(ptr))
 }
 
-/// Windows CE long is signed 32-bit, irrespective of the host architecture.
-pub(super) fn wcstol_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+/// CE wcstol and wcstoul both return 32-bit values on every host.
+pub(super) fn wide_long_handler<const UNSIGNED: bool>(
+    ctx: &mut CallCtx<'_>,
+) -> Result<DispatchOutcome, KernelError> {
     let ptr = ctx.arg_u32(0)?;
     let end = ctx.arg_u32(1)?;
     let base = ctx.arg_u32(2)?;
     let text = read_wstr(ctx, ptr, 0x100000)?;
-    let (value, consumed) = parse_wide_long(&text, base);
+    let (value, consumed) = parse_wide_long(&text, base, UNSIGNED);
     if end != 0 {
+        if !crate::guest_memory::access(ctx, end, 4, Prot::WRITE)? {
+            return Err(pocket_cpu::CpuError::BadMemory { va: end, size: 4 }.into());
+        }
         ctx.cpu
             .write_mem(end, &ptr.wrapping_add(consumed as u32 * 2).to_le_bytes())?;
     }
-    Ok(DispatchOutcome::ReturnedR0(value as u32))
+    Ok(DispatchOutcome::ReturnedR0(value))
 }
 
-pub(super) fn parse_wide_long(text: &[u16], mut base: u32) -> (i32, usize) {
+pub(super) fn parse_wide_long(text: &[u16], mut base: u32, unsigned: bool) -> (u32, usize) {
     if base != 0 && !(2..=36).contains(&base) {
         return (0, 0);
     }
@@ -1206,28 +1211,34 @@ pub(super) fn parse_wide_long(text: &[u16], mut base: u32) -> (i32, usize) {
         base = if at(i) == 48 { 8 } else { 10 };
     }
     let start = i;
-    let limit = if negative {
-        2147483648u64
+    let limit = if unsigned {
+        u32::MAX
+    } else if negative {
+        i32::MIN.unsigned_abs()
     } else {
-        2147483647u64
+        i32::MAX as u32
     };
     let mut magnitude = 0u64;
     while let Some(d) = digit(at(i)).filter(|d| *d < base) {
         magnitude = magnitude
             .saturating_mul(u64::from(base))
             .saturating_add(u64::from(d))
-            .min(limit);
+            .min(u64::from(limit));
         i += 1;
     }
     if i == start {
         return (0, 0);
     }
-    let value = if negative {
-        -(magnitude as i64)
-    } else {
-        magnitude as i64
-    };
-    (value as i32, i)
+    // CE 6 applies the sign after clamping the magnitude, even for wcstoul.
+    let magnitude = magnitude as u32;
+    (
+        if negative {
+            magnitude.wrapping_neg()
+        } else {
+            magnitude
+        },
+        i,
+    )
 }
 
 /// `long strtol(const char *s, char **end, int base)`.

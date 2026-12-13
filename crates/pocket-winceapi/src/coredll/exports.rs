@@ -413,7 +413,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "__rt_srem", rt_srem);
 
     // ---- ANSI CRT helpers used by SDL-based ports ----
-    d.register_handler(dll, "wcstol", wcstol_handler);
+    d.register_handler(dll, "wcstol", wide_long_handler::<false>);
+    d.register_handler(dll, "wcstoul", wide_long_handler::<true>);
     d.register_handler(dll, "_strrev", strrev_handler);
     d.register_handler(dll, "strtol", strtol_handler);
     d.register_handler(dll, "strtoul", strtol_handler);

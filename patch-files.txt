@@ -1,9 +1,14 @@
+Cargo.lock
+Cargo.toml
 crates/pocket-winceapi/src/coredll/compiler_runtime.rs
+crates/pocket-winceapi/src/coredll/crt_strings.rs
 crates/pocket-winceapi/src/coredll/exports.rs
 crates/pocket-winceapi/src/coredll/nls.rs
+crates/pocket-winceapi/src/coredll/pointer_capture_tests.rs
 crates/pocket-winceapi/src/coredll/system_info.rs
 crates/pocket-winceapi/src/coredll/tests.rs
 crates/pocket-winceapi/src/coredll/virtual_memory.rs
 crates/pocket-winceapi/src/coredll/window_lifecycle.rs
 docs/COMPATIBILITY.md
 docs/WINCE-RUNTIME.md
+frontends/pocket-android/app/build.gradle.kts

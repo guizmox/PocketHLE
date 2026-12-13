@@ -166,8 +166,8 @@ fn wide_long_obeys_bases_limits_and_exact_end_pointer() {
         ("z!", 36, 35, 1),
     ] {
         assert_eq!(
-            parse_wide_long(&text.encode_utf16().collect::<Vec<_>>(), base),
-            (value, end),
+            parse_wide_long(&text.encode_utf16().collect::<Vec<_>>(), base, false),
+            (value as u32, end),
             "{text}"
         );
     }
@@ -481,4 +481,46 @@ fn capture_is_thread_owned_and_destroy_clears_it() {
         get_capture(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(0)
     );
+}
+
+#[test]
+fn wcstoul_handles_the_full_unsigned_range_and_utf16_end_pointer() {
+    use crate::bluetooth::tests::{call, setup};
+    use pocket_cpu::Cpu;
+    let (mut cpu, mut k, mut d) = setup();
+    for (text, base, value, units) in [
+        ("  +0x80000000!", 0, 0x8000_0000, 13),
+        ("4294967295%", 10, u32::MAX, 10),
+        ("4294967296789x", 10, u32::MAX, 13),
+        ("-4294967296", 10, 1, 11),
+        ("-2", 10, u32::MAX - 1, 2),
+        ("0779", 0, 63, 3),
+        (" +?", 10, 0, 0),
+        ("123", 37, 0, 0),
+        ("Z!", 36, 35, 1),
+    ] {
+        let bytes: Vec<_> = text
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        cpu.write_mem(0x1000, &bytes).unwrap();
+        for end in [0x1800, 0] {
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "coredll.dll",
+                    "wcstoul",
+                    &[0x1000, end, base]
+                ),
+                DispatchOutcome::ReturnedR0(value),
+                "{text}"
+            );
+            if end != 0 {
+                assert_eq!(cpu.read_u32_le(end).unwrap(), 0x1000 + 2 * units, "{text}");
+            }
+        }
+    }
 }
