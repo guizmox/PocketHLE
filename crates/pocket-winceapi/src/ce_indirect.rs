@@ -627,7 +627,7 @@ mod tests {
                 0x6000,
                 4096,
                 Prot::READ | Prot::WRITE,
-                vec![65, 0, 0, 0],
+                &[65, 0, 0, 0],
                 std::sync::Arc::new(NoRam),
             )
             .unwrap();

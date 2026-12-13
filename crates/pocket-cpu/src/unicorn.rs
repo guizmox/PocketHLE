@@ -793,12 +793,12 @@ impl Cpu for UnicornCpu {
         va: u32,
         size: u32,
         prot: Prot,
-        bytes: Vec<u8>,
+        bytes: &[u8],
         budget: std::sync::Arc<dyn crate::image_pages::ImagePageBudget>,
     ) -> Result<bool, CpuError> {
         if self.arch != Arch::Arm {
             self.map_region(va, size, prot)?;
-            self.write_mem(va, &bytes)?;
+            self.write_mem(va, bytes)?;
             return Ok(false);
         }
         let end = u64::from(va) + u64::from(size);
@@ -2249,7 +2249,7 @@ mod tests {
         let budget = crate::image_pages::tests::Budget::new(1);
         // A rejected overlapping mapping must not discard the active helper.
         assert!(cpu
-            .map_image_region(0x1000, 0x1000, Prot::ALL, vec![], budget)
+            .map_image_region(0x1000, 0x1000, Prot::ALL, &[], budget)
             .is_err());
         assert_eq!(cpu.inline_arithmetic.len(), 1);
         cpu.add_code_hook(0x1100).unwrap();

@@ -540,7 +540,7 @@ fn exhausted_image_ram_is_propagated_without_publishing_a_message() {
             0x6000,
             4096,
             Prot::READ,
-            vec![b'x', 0, 0, 0],
+            &[b'x', 0, 0, 0],
             kernel.heap.image_page_budget()
         )
         .unwrap());

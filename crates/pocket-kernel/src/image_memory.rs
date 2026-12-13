@@ -139,7 +139,7 @@ mod tests {
             0x30000000,
             6 * 4096,
             Prot::ALL,
-            vec![17],
+            &[17],
             heap.image_page_budget(),
         )
         .unwrap();

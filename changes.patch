@@ -1,0 +1,292 @@
+diff --git a/crates/pocket-cpu/src/image_batch.rs b/crates/pocket-cpu/src/image_batch.rs
+index 62f2ba0..405d89f 100644
+--- a/crates/pocket-cpu/src/image_batch.rs
++++ b/crates/pocket-cpu/src/image_batch.rs
+@@ -225,7 +225,7 @@ mod tests {
+     ) {
+         images
+             .borrow_mut()
+-            .reserve(at, pages * PAGE, prot, bytes, budget.clone())
++            .reserve(at, pages * PAGE, prot, &bytes, budget.clone())
+             .unwrap();
+     }
+     #[test]
+diff --git a/crates/pocket-cpu/src/image_pages.rs b/crates/pocket-cpu/src/image_pages.rs
+index d733053..cf6e8a3 100644
+--- a/crates/pocket-cpu/src/image_pages.rs
++++ b/crates/pocket-cpu/src/image_pages.rs
+@@ -31,7 +31,7 @@ impl ImagePages {
+         va: u32,
+         size: u32,
+         prot: Prot,
+-        bytes: Vec<u8>,
++        bytes: &[u8],
+         budget: Arc<dyn ImagePageBudget>,
+     ) -> Result<(), CpuError> {
+         let end = va
+@@ -116,8 +116,9 @@ pub(crate) mod tests {
+         data[0] = 17;
+         data[0x1fff] = 23;
+         assert!(cpu
+-            .map_image_region(0x1000, 0x5000, Prot::ALL, data, budget.clone())
++            .map_image_region(0x1000, 0x5000, Prot::ALL, &data, budget.clone())
+             .unwrap());
++        data.fill(0); // Deferred pages own their bytes after mapping.
+         assert_eq!(budget.count(), 0);
+         assert_eq!(cpu.read_u8(0x1000).unwrap(), 17);
+         assert_eq!(budget.count(), 1);
+@@ -134,7 +135,7 @@ pub(crate) mod tests {
+         cpu.unmap_region(0x1000, 0x5000).unwrap();
+         assert_eq!(budget.count(), 0);
+         assert!(cpu.read_u8(0x1000).is_err());
+-        cpu.map_image_region(0x1000, 4096, Prot::ALL, vec![29], budget.clone())
++        cpu.map_image_region(0x1000, 4096, Prot::ALL, &[29], budget.clone())
+             .unwrap();
+         assert_eq!(cpu.read_u8(0x1000).unwrap(), 29);
+         cpu.unmap_region(0x1000, 4096).unwrap();
+@@ -142,7 +143,7 @@ pub(crate) mod tests {
+     }
+     fn out_of_ram(cpu: &mut dyn crate::Cpu) {
+         let budget = Budget::new(1);
+-        cpu.map_image_region(0x1000, 0x3000, Prot::ALL, vec![7], budget.clone())
++        cpu.map_image_region(0x1000, 0x3000, Prot::ALL, &[7], budget.clone())
+             .unwrap();
+         assert_eq!(cpu.read_u8(0x1000).unwrap(), 7);
+         assert!(cpu.read_u8(0x2000).is_err());
+@@ -179,8 +180,8 @@ pub(crate) mod tests {
+         let mut cpu = crate::unicorn::UnicornCpu::new().unwrap();
+         let budget = Budget::new(8);
+         let words = [0xe59f1008u32, 0xe3a0004d, 0xe5810000, 0xe12fff1e, 0x2000];
+-        let code = words.into_iter().flat_map(u32::to_le_bytes).collect();
+-        cpu.map_image_region(0x1000, 0x3000, Prot::ALL, code, budget.clone())
++        let code: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
++        cpu.map_image_region(0x1000, 0x3000, Prot::ALL, &code, budget.clone())
+             .unwrap();
+         cpu.map_region(0x9000, 4096, Prot::ALL).unwrap();
+         cpu.add_code_hook(0x9000).unwrap();
+@@ -197,7 +198,7 @@ pub(crate) mod tests {
+     }
+     fn api_permissions(cpu: &mut dyn crate::Cpu) {
+         let budget = Budget::new(8);
+-        cpu.map_image_region(0x1000, 4096, Prot::READ, vec![7], budget.clone())
++        cpu.map_image_region(0x1000, 4096, Prot::READ, &[7], budget.clone())
+             .unwrap();
+         assert!(cpu.check_guest_access(0x1000, 4096, Prot::READ).is_ok());
+         assert!(cpu.check_guest_access(0x1000, 1, Prot::WRITE).is_err());
+@@ -239,7 +240,7 @@ pub(crate) mod tests {
+         // Deferred image pages are currently supported by the ARM backend only.
+         let mut cpu = crate::unicorn::UnicornCpu::new_for_arch(crate::Arch::Arm).unwrap();
+         let budget = Budget::new(3);
+-        cpu.map_image_region(0x1000, 0x3000, Prot::ALL, vec![7; 0x3000], budget.clone())
++        cpu.map_image_region(0x1000, 0x3000, Prot::ALL, &[7; 0x3000], budget.clone())
+             .unwrap();
+         assert_eq!(cpu.read_mem(0x1000, 0x3000).unwrap(), vec![7; 0x3000]);
+         assert_eq!(budget.count(), 3);
+diff --git a/crates/pocket-cpu/src/lib.rs b/crates/pocket-cpu/src/lib.rs
+index 5fcba23..8854ab8 100644
+--- a/crates/pocket-cpu/src/lib.rs
++++ b/crates/pocket-cpu/src/lib.rs
+@@ -251,11 +251,11 @@ pub trait Cpu: std::any::Any {
+         va: u32,
+         size: u32,
+         prot: Prot,
+-        bytes: Vec<u8>,
++        bytes: &[u8],
+         _budget: std::sync::Arc<dyn image_pages::ImagePageBudget>,
+     ) -> Result<bool, CpuError> {
+         self.map_region(va, size, prot)?;
+-        if let Err(error) = self.write_mem(va, &bytes) {
++        if let Err(error) = self.write_mem(va, bytes) {
+             let _ = self.unmap_region(va, size);
+             return Err(error);
+         }
+diff --git a/crates/pocket-cpu/src/stub.rs b/crates/pocket-cpu/src/stub.rs
+index bfc24ad..8d85670 100644
+--- a/crates/pocket-cpu/src/stub.rs
++++ b/crates/pocket-cpu/src/stub.rs
+@@ -95,7 +95,7 @@ impl Cpu for StubCpu {
+         va: u32,
+         size: u32,
+         prot: Prot,
+-        bytes: Vec<u8>,
++        bytes: &[u8],
+         budget: std::sync::Arc<dyn crate::image_pages::ImagePageBudget>,
+     ) -> Result<bool, CpuError> {
+         let end = va
+diff --git a/crates/pocket-cpu/src/unicorn.rs b/crates/pocket-cpu/src/unicorn.rs
+index 1ac5b29..287b6a8 100644
+--- a/crates/pocket-cpu/src/unicorn.rs
++++ b/crates/pocket-cpu/src/unicorn.rs
+@@ -793,12 +793,12 @@ impl Cpu for UnicornCpu {
+         va: u32,
+         size: u32,
+         prot: Prot,
+-        bytes: Vec<u8>,
++        bytes: &[u8],
+         budget: std::sync::Arc<dyn crate::image_pages::ImagePageBudget>,
+     ) -> Result<bool, CpuError> {
+         if self.arch != Arch::Arm {
+             self.map_region(va, size, prot)?;
+-            self.write_mem(va, &bytes)?;
++            self.write_mem(va, bytes)?;
+             return Ok(false);
+         }
+         let end = u64::from(va) + u64::from(size);
+@@ -2249,7 +2249,7 @@ mod tests {
+         let budget = crate::image_pages::tests::Budget::new(1);
+         // A rejected overlapping mapping must not discard the active helper.
+         assert!(cpu
+-            .map_image_region(0x1000, 0x1000, Prot::ALL, vec![], budget)
++            .map_image_region(0x1000, 0x1000, Prot::ALL, &[], budget)
+             .is_err());
+         assert_eq!(cpu.inline_arithmetic.len(), 1);
+         cpu.add_code_hook(0x1100).unwrap();
+diff --git a/crates/pocket-cpu/src/unicorn_memory_snapshot.rs b/crates/pocket-cpu/src/unicorn_memory_snapshot.rs
+index 9610df3..4369fbc 100644
+--- a/crates/pocket-cpu/src/unicorn_memory_snapshot.rs
++++ b/crates/pocket-cpu/src/unicorn_memory_snapshot.rs
+@@ -412,7 +412,7 @@ mod tests {
+             0x1000,
+             2 * PAGE,
+             Prot::READ | Prot::EXEC,
+-            vec![5; PAGE as usize + 1],
++            &[5; PAGE as usize + 1],
+             source_budget.clone(),
+         )
+         .unwrap();
+diff --git a/crates/pocket-kernel/src/image_memory.rs b/crates/pocket-kernel/src/image_memory.rs
+index 2eb6edb..2527f7a 100644
+--- a/crates/pocket-kernel/src/image_memory.rs
++++ b/crates/pocket-kernel/src/image_memory.rs
+@@ -139,7 +139,7 @@ mod tests {
+             0x30000000,
+             6 * 4096,
+             Prot::ALL,
+-            vec![17],
++            &[17],
+             heap.image_page_budget(),
+         )
+         .unwrap();
+diff --git a/crates/pocket-kernel/src/lib.rs b/crates/pocket-kernel/src/lib.rs
+index 006d7e8..2c931bf 100644
+--- a/crates/pocket-kernel/src/lib.rs
++++ b/crates/pocket-kernel/src/lib.rs
+@@ -5286,7 +5286,7 @@ impl Process {
+                 image.image_base + s.virtual_address,
+                 aligned,
+                 prot,
+-                s.data.clone(),
++                &s.data,
+                 image_memory.clone(),
+             )? {
+                 eager_images.push((image.image_base + s.virtual_address, aligned));
+diff --git a/crates/pocket-winceapi/src/ce_indirect.rs b/crates/pocket-winceapi/src/ce_indirect.rs
+index 9ebb4ca..d3e1028 100644
+--- a/crates/pocket-winceapi/src/ce_indirect.rs
++++ b/crates/pocket-winceapi/src/ce_indirect.rs
+@@ -627,7 +627,7 @@ mod tests {
+                 0x6000,
+                 4096,
+                 Prot::READ | Prot::WRITE,
+-                vec![65, 0, 0, 0],
++                &[65, 0, 0, 0],
+                 std::sync::Arc::new(NoRam),
+             )
+             .unwrap();
+diff --git a/crates/pocket-winceapi/src/coredll/file_dialog.rs b/crates/pocket-winceapi/src/coredll/file_dialog.rs
+index 1d8f6fb..1aa139f 100644
+--- a/crates/pocket-winceapi/src/coredll/file_dialog.rs
++++ b/crates/pocket-winceapi/src/coredll/file_dialog.rs
+@@ -1418,7 +1418,7 @@ mod image_memory_tests {
+                 0x10000,
+                 4096,
+                 Prot::READ | Prot::WRITE,
+-                vec![0; 4096],
++                &[0; 4096],
+                 std::sync::Arc::new(NoRam),
+             )
+             .unwrap();
+diff --git a/crates/pocket-winceapi/src/coredll/format_message/tests.rs b/crates/pocket-winceapi/src/coredll/format_message/tests.rs
+index 512185e..af3b7d6 100644
+--- a/crates/pocket-winceapi/src/coredll/format_message/tests.rs
++++ b/crates/pocket-winceapi/src/coredll/format_message/tests.rs
+@@ -540,7 +540,7 @@ fn exhausted_image_ram_is_propagated_without_publishing_a_message() {
+             0x6000,
+             4096,
+             Prot::READ,
+-            vec![b'x', 0, 0, 0],
++            &[b'x', 0, 0, 0],
+             kernel.heap.image_page_budget()
+         )
+         .unwrap());
+diff --git a/crates/pocket-winceapi/src/coredll/module_loader.rs b/crates/pocket-winceapi/src/coredll/module_loader.rs
+index 2f083a5..62af6a6 100644
+--- a/crates/pocket-winceapi/src/coredll/module_loader.rs
++++ b/crates/pocket-winceapi/src/coredll/module_loader.rs
+@@ -1401,7 +1401,7 @@ pub(super) fn map_resource_module_inner(
+                     address,
+                     aligned,
+                     prot,
+-                    s.data.clone(),
++                    &s.data,
+                     ctx.kernel.heap.image_page_budget(),
+                 )?;
+             } else {
+diff --git a/crates/pocket-winceapi/src/coredll/strsafe.rs b/crates/pocket-winceapi/src/coredll/strsafe.rs
+index b7fefb9..6dc276c 100644
+--- a/crates/pocket-winceapi/src/coredll/strsafe.rs
++++ b/crates/pocket-winceapi/src/coredll/strsafe.rs
+@@ -390,7 +390,7 @@ mod ansi_tests {
+                 0x6000,
+                 4096,
+                 Prot::READ,
+-                vec![b'x', 0],
++                &[b'x', 0],
+                 kernel.heap.image_page_budget()
+             )
+             .unwrap());
+diff --git a/crates/pocket-winceapi/src/coredll/tests.rs b/crates/pocket-winceapi/src/coredll/tests.rs
+index 5b5fd69..ce330bd 100644
+--- a/crates/pocket-winceapi/src/coredll/tests.rs
++++ b/crates/pocket-winceapi/src/coredll/tests.rs
+@@ -7987,7 +7987,7 @@ fn write_file_preserves_image_oom_without_writing() {
+         0x3000,
+         4096,
+         Prot::READ,
+-        b"data".to_vec(),
++        b"data",
+         kernel.heap.image_page_budget(),
+     )
+     .unwrap();
+@@ -16268,7 +16268,7 @@ fn wait_parameter_failures_set_error_without_consuming_signals() {
+         0x2000,
+         4096,
+         Prot::READ,
+-        vec![0; 4],
++        &[0; 4],
+         std::sync::Arc::new(NoRam),
+     )
+     .unwrap();
+diff --git a/docs/AGENTS.md b/docs/AGENTS.md
+index 763a411..c034599 100644
+--- a/docs/AGENTS.md
++++ b/docs/AGENTS.md
+@@ -713,11 +713,13 @@ import binding, attachment order, unload roots and transactional failures.
+ 
+ ## 19. Demand commitment of ARM image pages
+ 
+-Cpu::map_image_region reserves page-aligned image ranges and defers backend
+-storage. A cold page contains only its initialized backing bytes (or no bytes
+-for zero-fill) and its original protection. First guest fetch/read/write or
+-an HLE host read/write commits that page, restores initialized data and zeros
+-the rest, then discards the backing copy. Subsequent writes remain in the
++The loader passes each section to `Cpu::map_image_region` as a borrowed
++slice. The backend reserves a page-aligned range without cloning the
++whole section. Each cold page owns its initialized bytes (none for
++zero-fill) and retains its original protection. The first guest fetch,
++read or write, or an HLE host access, commits that page, restores its
++initialized data, zeros the rest and discards the backing copy.
++Subsequent writes remain in the
+ resident backend page; never restore old backing over dirty data. The PE is
+ still parsed and relocated at load time; this is deferred physical commitment,
+ not a new disk-streaming reader or an eviction mechanism.

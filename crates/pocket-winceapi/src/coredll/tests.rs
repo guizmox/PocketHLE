@@ -7987,7 +7987,7 @@ fn write_file_preserves_image_oom_without_writing() {
         0x3000,
         4096,
         Prot::READ,
-        b"data".to_vec(),
+        b"data",
         kernel.heap.image_page_budget(),
     )
     .unwrap();
@@ -16268,7 +16268,7 @@ fn wait_parameter_failures_set_error_without_consuming_signals() {
         0x2000,
         4096,
         Prot::READ,
-        vec![0; 4],
+        &[0; 4],
         std::sync::Arc::new(NoRam),
     )
     .unwrap();

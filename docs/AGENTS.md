@@ -713,11 +713,13 @@ import binding, attachment order, unload roots and transactional failures.
 
 ## 19. Demand commitment of ARM image pages
 
-Cpu::map_image_region reserves page-aligned image ranges and defers backend
-storage. A cold page contains only its initialized backing bytes (or no bytes
-for zero-fill) and its original protection. First guest fetch/read/write or
-an HLE host read/write commits that page, restores initialized data and zeros
-the rest, then discards the backing copy. Subsequent writes remain in the
+The loader passes each section to `Cpu::map_image_region` as a borrowed
+slice. The backend reserves a page-aligned range without cloning the
+whole section. Each cold page owns its initialized bytes (none for
+zero-fill) and retains its original protection. The first guest fetch,
+read or write, or an HLE host access, commits that page, restores its
+initialized data, zeros the rest and discards the backing copy.
+Subsequent writes remain in the
 resident backend page; never restore old backing over dirty data. The PE is
 still parsed and relocated at load time; this is deferred physical commitment,
 not a new disk-streaming reader or an eviction mechanism.

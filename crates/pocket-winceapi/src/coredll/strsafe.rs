@@ -390,7 +390,7 @@ mod ansi_tests {
                 0x6000,
                 4096,
                 Prot::READ,
-                vec![b'x', 0],
+                &[b'x', 0],
                 kernel.heap.image_page_budget()
             )
             .unwrap());

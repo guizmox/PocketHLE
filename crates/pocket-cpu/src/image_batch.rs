@@ -225,7 +225,7 @@ mod tests {
     ) {
         images
             .borrow_mut()
-            .reserve(at, pages * PAGE, prot, bytes, budget.clone())
+            .reserve(at, pages * PAGE, prot, &bytes, budget.clone())
             .unwrap();
     }
     #[test]

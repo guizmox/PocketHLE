@@ -95,7 +95,7 @@ impl Cpu for StubCpu {
         va: u32,
         size: u32,
         prot: Prot,
-        bytes: Vec<u8>,
+        bytes: &[u8],
         budget: std::sync::Arc<dyn crate::image_pages::ImagePageBudget>,
     ) -> Result<bool, CpuError> {
         let end = va

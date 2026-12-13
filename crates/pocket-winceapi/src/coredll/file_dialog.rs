@@ -1418,7 +1418,7 @@ mod image_memory_tests {
                 0x10000,
                 4096,
                 Prot::READ | Prot::WRITE,
-                vec![0; 4096],
+                &[0; 4096],
                 std::sync::Arc::new(NoRam),
             )
             .unwrap();

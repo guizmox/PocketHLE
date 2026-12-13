@@ -412,7 +412,7 @@ mod tests {
             0x1000,
             2 * PAGE,
             Prot::READ | Prot::EXEC,
-            vec![5; PAGE as usize + 1],
+            &[5; PAGE as usize + 1],
             source_budget.clone(),
         )
         .unwrap();

@@ -31,7 +31,7 @@ impl ImagePages {
         va: u32,
         size: u32,
         prot: Prot,
-        bytes: Vec<u8>,
+        bytes: &[u8],
         budget: Arc<dyn ImagePageBudget>,
     ) -> Result<(), CpuError> {
         let end = va
@@ -116,8 +116,9 @@ pub(crate) mod tests {
         data[0] = 17;
         data[0x1fff] = 23;
         assert!(cpu
-            .map_image_region(0x1000, 0x5000, Prot::ALL, data, budget.clone())
+            .map_image_region(0x1000, 0x5000, Prot::ALL, &data, budget.clone())
             .unwrap());
+        data.fill(0); // Deferred pages own their bytes after mapping.
         assert_eq!(budget.count(), 0);
         assert_eq!(cpu.read_u8(0x1000).unwrap(), 17);
         assert_eq!(budget.count(), 1);
@@ -134,7 +135,7 @@ pub(crate) mod tests {
         cpu.unmap_region(0x1000, 0x5000).unwrap();
         assert_eq!(budget.count(), 0);
         assert!(cpu.read_u8(0x1000).is_err());
-        cpu.map_image_region(0x1000, 4096, Prot::ALL, vec![29], budget.clone())
+        cpu.map_image_region(0x1000, 4096, Prot::ALL, &[29], budget.clone())
             .unwrap();
         assert_eq!(cpu.read_u8(0x1000).unwrap(), 29);
         cpu.unmap_region(0x1000, 4096).unwrap();
@@ -142,7 +143,7 @@ pub(crate) mod tests {
     }
     fn out_of_ram(cpu: &mut dyn crate::Cpu) {
         let budget = Budget::new(1);
-        cpu.map_image_region(0x1000, 0x3000, Prot::ALL, vec![7], budget.clone())
+        cpu.map_image_region(0x1000, 0x3000, Prot::ALL, &[7], budget.clone())
             .unwrap();
         assert_eq!(cpu.read_u8(0x1000).unwrap(), 7);
         assert!(cpu.read_u8(0x2000).is_err());
@@ -179,8 +180,8 @@ pub(crate) mod tests {
         let mut cpu = crate::unicorn::UnicornCpu::new().unwrap();
         let budget = Budget::new(8);
         let words = [0xe59f1008u32, 0xe3a0004d, 0xe5810000, 0xe12fff1e, 0x2000];
-        let code = words.into_iter().flat_map(u32::to_le_bytes).collect();
-        cpu.map_image_region(0x1000, 0x3000, Prot::ALL, code, budget.clone())
+        let code: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        cpu.map_image_region(0x1000, 0x3000, Prot::ALL, &code, budget.clone())
             .unwrap();
         cpu.map_region(0x9000, 4096, Prot::ALL).unwrap();
         cpu.add_code_hook(0x9000).unwrap();
@@ -197,7 +198,7 @@ pub(crate) mod tests {
     }
     fn api_permissions(cpu: &mut dyn crate::Cpu) {
         let budget = Budget::new(8);
-        cpu.map_image_region(0x1000, 4096, Prot::READ, vec![7], budget.clone())
+        cpu.map_image_region(0x1000, 4096, Prot::READ, &[7], budget.clone())
             .unwrap();
         assert!(cpu.check_guest_access(0x1000, 4096, Prot::READ).is_ok());
         assert!(cpu.check_guest_access(0x1000, 1, Prot::WRITE).is_err());
@@ -239,7 +240,7 @@ pub(crate) mod tests {
         // Deferred image pages are currently supported by the ARM backend only.
         let mut cpu = crate::unicorn::UnicornCpu::new_for_arch(crate::Arch::Arm).unwrap();
         let budget = Budget::new(3);
-        cpu.map_image_region(0x1000, 0x3000, Prot::ALL, vec![7; 0x3000], budget.clone())
+        cpu.map_image_region(0x1000, 0x3000, Prot::ALL, &[7; 0x3000], budget.clone())
             .unwrap();
         assert_eq!(cpu.read_mem(0x1000, 0x3000).unwrap(), vec![7; 0x3000]);
         assert_eq!(budget.count(), 3);

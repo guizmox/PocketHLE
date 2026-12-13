@@ -251,11 +251,11 @@ pub trait Cpu: std::any::Any {
         va: u32,
         size: u32,
         prot: Prot,
-        bytes: Vec<u8>,
+        bytes: &[u8],
         _budget: std::sync::Arc<dyn image_pages::ImagePageBudget>,
     ) -> Result<bool, CpuError> {
         self.map_region(va, size, prot)?;
-        if let Err(error) = self.write_mem(va, &bytes) {
+        if let Err(error) = self.write_mem(va, bytes) {
             let _ = self.unmap_region(va, size);
             return Err(error);
         }

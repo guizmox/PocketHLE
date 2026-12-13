@@ -1401,7 +1401,7 @@ pub(super) fn map_resource_module_inner(
                     address,
                     aligned,
                     prot,
-                    s.data.clone(),
+                    &s.data,
                     ctx.kernel.heap.image_page_budget(),
                 )?;
             } else {

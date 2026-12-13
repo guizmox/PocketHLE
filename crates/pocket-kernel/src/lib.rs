@@ -5286,7 +5286,7 @@ impl Process {
                 image.image_base + s.virtual_address,
                 aligned,
                 prot,
-                s.data.clone(),
+                &s.data,
                 image_memory.clone(),
             )? {
                 eager_images.push((image.image_base + s.virtual_address, aligned));
