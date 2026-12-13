@@ -1,6 +1,1 @@
 crates/pocket-kernel/src/lib.rs
-crates/pocket-winceapi/src/coredll/classic_window.rs
-crates/pocket-winceapi/src/coredll/input_dispatch.rs
-crates/pocket-winceapi/src/coredll/window_lifecycle.rs
-crates/pocket-winceapi/src/coredll/window_services_tests.rs
-docs/FRONTENDS.md
