@@ -415,6 +415,19 @@ pub fn set_egl_surface_format(format: EglSurfaceFormat) {
     });
 }
 
+/// Session setup can precede any guest EGL use, including applications
+/// that only present GDI frames. Keep the requested policy in the existing
+/// context so suspension and checkpoints preserve it without a host renderer.
+pub fn configure_gpu_renderer(enabled: bool) {
+    if enabled && !SURFACES.with(|s| s.borrow().initialized) {
+        with_ctx(|c| c.set_egl_gpu_policy(true));
+        update_stored_contexts(|c| c.set_egl_gpu_policy(true));
+    } else {
+        set_gpu_renderer(enabled);
+    }
+}
+
+/// Apply a live backend change or activate the requested backend at eglInitialize.
 pub fn set_gpu_renderer(enabled: bool) {
     with_ctx(|c| {
         if enabled {
@@ -6172,6 +6185,74 @@ mod tests {
             .collect();
         assert!(cm.contains("glFrustumf"));
         assert!(cm.contains("glFrustumx"));
+    }
+
+    #[test]
+    fn pending_renderer_survives_suspension_and_snapshot_without_activation() {
+        let _g = guard();
+        reset_for_session();
+        configure_gpu_renderer(true);
+        set_internal_resolution(2);
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        assert_eq!(
+            call(&mut cpu, &mut kernel, egl_initialize, &[0xdead, 0, 0]),
+            EGL_FALSE
+        );
+        assert!(with_ctx(|c| c.gpu_requested() && !c.gpu_active()));
+        let parent = suspend();
+        assert!(with_ctx(|c| !c.gpu_requested() && !c.gpu_active()));
+        resume(parent);
+        let saved = capture_egl_session().unwrap();
+        reset_for_session();
+        saved.restore().unwrap();
+        with_ctx(|c| {
+            assert!(c.gpu_requested() && !c.gpu_active());
+            assert_eq!(c.render_resolution_policy(), 2);
+        });
+        configure_gpu_renderer(false);
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                egl_initialize,
+                &[DISPLAY_HANDLE, 0, 0]
+            ),
+            EGL_TRUE
+        );
+        assert!(with_ctx(|c| !c.gpu_requested() && !c.gpu_active()));
+        reset_for_session();
+    }
+
+    #[test]
+    #[ignore = "requires host OpenGL for scaled EGL rendering"]
+    fn first_egl_initialization_uses_pending_resolution() {
+        let _g = guard();
+        reset_for_session();
+        configure_gpu_renderer(true);
+        set_internal_resolution(2);
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        let display = call(&mut cpu, &mut kernel, egl_get_display, &[0]);
+        assert!(with_ctx(|c| !c.gpu_active()));
+        assert_eq!(
+            call(&mut cpu, &mut kernel, egl_initialize, &[display, 0, 0]),
+            EGL_TRUE
+        );
+        with_ctx(|c| {
+            assert!(c.gpu_active());
+            c.clear_color = [1., 0., 0., 1.];
+            c.clear(pocket_gles::GL_COLOR_BUFFER_BIT);
+            let mut guest = vec![0; 240 * 320 * 2];
+            c.present_rgb565(&mut guest);
+            assert_eq!(&guest[..2], &0xf800u16.to_le_bytes());
+            let mut scaled = Vec::new();
+            assert_eq!(c.scaled_rgb565_into(&mut scaled), Some((480, 640)));
+            assert_eq!(&scaled[..2], &0xf800u16.to_le_bytes());
+        });
+        configure_gpu_renderer(false);
+        assert!(with_ctx(|c| !c.gpu_active()));
+        reset_for_session();
     }
 
     #[test]

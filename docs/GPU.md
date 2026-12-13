@@ -12,6 +12,14 @@ rendering moves supported transforms, lighting, rasterization and texture work
 to the native backend; guest memory validation, unsupported format preparation
 and dispatch remain CPU work. Software GLES is a separate supported backend.
 
+Desktop and Android record the GLES 1.x backend preference at launch.
+The first successful guest EGL initialization activates the requested host
+renderer with the configured internal resolution. GDI and GAPI applications
+that never initialize EGL avoid that renderer. GLES 2 has its own context
+lifecycle. The frontend still uses its presentation context for upscaling
+and filters on both uploaded frames and shared textures. A pending GLES
+preference survives child-process suspension and snapshot restoration.
+
 Shared presentation passes an immutable GPU image to a compatible UI consumer.
 It avoids the normal CPU pixel readback/upload round trip when that path is
 available. CPU presentation remains necessary for real CPU/GDI composition,

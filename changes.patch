@@ -1,3 +1,16 @@
+diff --git a/crates/pocket-core/src/lib.rs b/crates/pocket-core/src/lib.rs
+index ecfb05a..9381001 100644
+--- a/crates/pocket-core/src/lib.rs
++++ b/crates/pocket-core/src/lib.rs
+@@ -166,7 +166,7 @@ impl Emulator {
+ 
+     /// Experimental host GPU rasterizer, configured on the running thread.
+     pub fn set_gpu_renderer(&mut self, enabled: bool) {
+-        pocket_winceapi::gles::set_gpu_renderer(enabled);
++        pocket_winceapi::gles::configure_gpu_renderer(enabled);
+     }
+ 
+     /// Select observed Gizmondo GoForce driver semantics for this session.
 diff --git a/crates/pocket-cpu/src/image_batch.rs b/crates/pocket-cpu/src/image_batch.rs
 index 62f2ba0..405d89f 100644
 --- a/crates/pocket-cpu/src/image_batch.rs
@@ -425,6 +438,105 @@ index 5b5fd69..ed2d41f 100644
          std::sync::Arc::new(NoRam),
      )
      .unwrap();
+diff --git a/crates/pocket-winceapi/src/gles.rs b/crates/pocket-winceapi/src/gles.rs
+index 9a57102..9e6f90f 100644
+--- a/crates/pocket-winceapi/src/gles.rs
++++ b/crates/pocket-winceapi/src/gles.rs
+@@ -415,6 +415,19 @@ pub fn set_egl_surface_format(format: EglSurfaceFormat) {
+     });
+ }
+ 
++/// Session setup can precede any guest EGL use, including applications
++/// that only present GDI frames. Keep the requested policy in the existing
++/// context so suspension and checkpoints preserve it without a host renderer.
++pub fn configure_gpu_renderer(enabled: bool) {
++    if enabled && !SURFACES.with(|s| s.borrow().initialized) {
++        with_ctx(|c| c.set_egl_gpu_policy(true));
++        update_stored_contexts(|c| c.set_egl_gpu_policy(true));
++    } else {
++        set_gpu_renderer(enabled);
++    }
++}
++
++/// Apply a live backend change or activate the requested backend at eglInitialize.
+ pub fn set_gpu_renderer(enabled: bool) {
+     with_ctx(|c| {
+         if enabled {
+@@ -6174,6 +6187,74 @@ mod tests {
+         assert!(cm.contains("glFrustumx"));
+     }
+ 
++    #[test]
++    fn pending_renderer_survives_suspension_and_snapshot_without_activation() {
++        let _g = guard();
++        reset_for_session();
++        configure_gpu_renderer(true);
++        set_internal_resolution(2);
++        let mut cpu = fresh_cpu();
++        let mut kernel = fresh_kernel();
++        assert_eq!(
++            call(&mut cpu, &mut kernel, egl_initialize, &[0xdead, 0, 0]),
++            EGL_FALSE
++        );
++        assert!(with_ctx(|c| c.gpu_requested() && !c.gpu_active()));
++        let parent = suspend();
++        assert!(with_ctx(|c| !c.gpu_requested() && !c.gpu_active()));
++        resume(parent);
++        let saved = capture_egl_session().unwrap();
++        reset_for_session();
++        saved.restore().unwrap();
++        with_ctx(|c| {
++            assert!(c.gpu_requested() && !c.gpu_active());
++            assert_eq!(c.render_resolution_policy(), 2);
++        });
++        configure_gpu_renderer(false);
++        assert_eq!(
++            call(
++                &mut cpu,
++                &mut kernel,
++                egl_initialize,
++                &[DISPLAY_HANDLE, 0, 0]
++            ),
++            EGL_TRUE
++        );
++        assert!(with_ctx(|c| !c.gpu_requested() && !c.gpu_active()));
++        reset_for_session();
++    }
++
++    #[test]
++    #[ignore = "requires host OpenGL for scaled EGL rendering"]
++    fn first_egl_initialization_uses_pending_resolution() {
++        let _g = guard();
++        reset_for_session();
++        configure_gpu_renderer(true);
++        set_internal_resolution(2);
++        let mut cpu = fresh_cpu();
++        let mut kernel = fresh_kernel();
++        let display = call(&mut cpu, &mut kernel, egl_get_display, &[0]);
++        assert!(with_ctx(|c| !c.gpu_active()));
++        assert_eq!(
++            call(&mut cpu, &mut kernel, egl_initialize, &[display, 0, 0]),
++            EGL_TRUE
++        );
++        with_ctx(|c| {
++            assert!(c.gpu_active());
++            c.clear_color = [1., 0., 0., 1.];
++            c.clear(pocket_gles::GL_COLOR_BUFFER_BIT);
++            let mut guest = vec![0; 240 * 320 * 2];
++            c.present_rgb565(&mut guest);
++            assert_eq!(&guest[..2], &0xf800u16.to_le_bytes());
++            let mut scaled = Vec::new();
++            assert_eq!(c.scaled_rgb565_into(&mut scaled), Some((480, 640)));
++            assert_eq!(&scaled[..2], &0xf800u16.to_le_bytes());
++        });
++        configure_gpu_renderer(false);
++        assert!(with_ctx(|c| !c.gpu_active()));
++        reset_for_session();
++    }
++
+     #[test]
+     fn egl_initialize_reports_one_point_one() {
+         let _g = guard();
 diff --git a/crates/pocket-winceapi/src/gles2/renderer.rs b/crates/pocket-winceapi/src/gles2/renderer.rs
 index 40af06b..a32e203 100644
 --- a/crates/pocket-winceapi/src/gles2/renderer.rs
@@ -512,10 +624,25 @@ index 763a411..051bffa 100644
    code. Test both the CPU-local exit flag and Unicorn's persistent stop
    request. Actual exits still call the helper with a return address in the
 diff --git a/docs/GPU.md b/docs/GPU.md
-index 8357364..3c2830f 100644
+index 8357364..b84086b 100644
 --- a/docs/GPU.md
 +++ b/docs/GPU.md
-@@ -156,7 +156,10 @@ for GLSL 1.20.
+@@ -12,6 +12,14 @@ rendering moves supported transforms, lighting, rasterization and texture work
+ to the native backend; guest memory validation, unsupported format preparation
+ and dispatch remain CPU work. Software GLES is a separate supported backend.
+ 
++Desktop and Android record the GLES 1.x backend preference at launch.
++The first successful guest EGL initialization activates the requested host
++renderer with the configured internal resolution. GDI and GAPI applications
++that never initialize EGL avoid that renderer. GLES 2 has its own context
++lifecycle. The frontend still uses its presentation context for upscaling
++and filters on both uploaded frames and shared textures. A pending GLES
++preference survives child-process suspension and snapshot restoration.
++
+ Shared presentation passes an immutable GPU image to a compatible UI consumer.
+ It avoids the normal CPU pixel readback/upload round trip when that path is
+ available. CPU presentation remains necessary for real CPU/GDI composition,
+@@ -156,7 +164,10 @@ for GLSL 1.20.
    guest memory and respects pack alignment, including padding between rows.
  - **Textures.** The renderer submits compressed ATC blocks directly when the
    host driver reports support for the requested format. The CPU decoder

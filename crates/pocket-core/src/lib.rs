@@ -166,7 +166,7 @@ impl Emulator {
 
     /// Experimental host GPU rasterizer, configured on the running thread.
     pub fn set_gpu_renderer(&mut self, enabled: bool) {
-        pocket_winceapi::gles::set_gpu_renderer(enabled);
+        pocket_winceapi::gles::configure_gpu_renderer(enabled);
     }
 
     /// Select observed Gizmondo GoForce driver semantics for this session.
