@@ -1011,6 +1011,12 @@ These are architecture-guarded fast paths, not user switches:
   Alignment failures, page-boundary cases, framebuffer destinations and
   other sizes use the hooked host tail with the original arguments. Small
   `memset` operations also use a bounded guest path.
+- For host-side CRT `memset`, Unicorn prepares the full destination and
+  checks that it is mapped before splitting fills of 256 KiB or more into
+  128 KiB writes. This keeps a single large fill from growing the reusable
+  scratch buffer to the size of the destination. Other memory operations
+  may still grow that buffer. Preserve host write semantics, including
+  deferred image and framebuffer handling, when changing this path.
 - On x86-64 hosts translating ARM32, emit the common stop check in translated
   code. Test both the CPU-local exit flag and Unicorn's persistent stop
   request. Actual exits still call the helper with a return address in the

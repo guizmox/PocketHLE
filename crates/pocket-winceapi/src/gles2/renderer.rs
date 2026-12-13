@@ -1576,18 +1576,18 @@ impl Renderer {
                 if self.host.es {
                     self.preserve_native_errors()?;
                 }
-                let mut stored_format = format;
-                let mut stored_blocks = pixels.clone();
                 use pocket_gles::{
                     GL_ATC_RGBA_EXPLICIT_ALPHA_AMD, GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD,
                     GL_ATC_RGB_AMD,
                 };
-                if matches!(
+                let (stored_format, stored_blocks) = if matches!(
                     format,
                     GL_ATC_RGB_AMD
                         | GL_ATC_RGBA_EXPLICIT_ALPHA_AMD
                         | GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD
-                ) && !self.native_compressed_formats.contains(&(format as i32))
+                ) && !self
+                    .native_compressed_formats
+                    .contains(&(format as i32))
                 {
                     let Some(bytes) = texture_size(width, height, RGBA, UNSIGNED_BYTE, 1) else {
                         return Ok(self.reject(0x0501));
@@ -1605,18 +1605,19 @@ impl Renderer {
                     }) else {
                         return Ok(self.reject(0x0501));
                     };
-                    stored_format = RGBA;
-                    stored_blocks = None;
+                    drop(pixels);
                     invoke!(self, "glPixelStorei", (0x0cf5 => u32, 1 => i32), ());
                     invoke!(self, "glTexImage2D", (target => u32, level => i32, RGBA as i32 => i32,
                         width => i32, height => i32, border => i32, RGBA => u32, UNSIGNED_BYTE => u32,
                         decoded.as_ptr().cast() => *const c_void), ());
                     let align = self.unpack as i32;
                     invoke!(self, "glPixelStorei", (0x0cf5 => u32, align => i32), ());
+                    (RGBA, None)
                 } else {
                     gl!(target => u32, level => i32, format => u32, width => i32, height => i32,
                         border => i32, size => i32, data_pointer(&pixels) => *const c_void);
-                }
+                    (format, pixels)
+                };
                 if self.host.es && self.accepted_image_call()? {
                     self.defined_level(target, level, width, height, stored_format, stored_blocks)?;
                 }

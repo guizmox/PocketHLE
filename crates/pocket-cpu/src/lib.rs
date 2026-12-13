@@ -161,6 +161,15 @@ pub trait MmioDevice {
     fn write(&mut self, offset: u32, width: usize, value: u64);
 }
 
+fn fill_buffer(scratch: &mut Vec<u8>, value: u8, len: usize) -> &[u8] {
+    let existing = len.min(scratch.len());
+    scratch[..existing].fill(value);
+    if existing < len {
+        scratch.resize(len, value);
+    }
+    &scratch[..len]
+}
+
 pub trait Cpu: std::any::Any {
     fn arch(&self) -> Arch;
 
@@ -309,6 +318,17 @@ pub trait Cpu: std::any::Any {
         Ok(())
     }
     fn write_mem(&mut self, va: u32, data: &[u8]) -> Result<(), CpuError>;
+    /// Fill guest memory with the same host access rules as write_mem.
+    /// The caller can reuse scratch across bulk transfers.
+    fn fill_mem(
+        &mut self,
+        va: u32,
+        value: u8,
+        size: u32,
+        scratch: &mut Vec<u8>,
+    ) -> Result<(), CpuError> {
+        self.write_mem(va, fill_buffer(scratch, value, size as usize))
+    }
     fn read_mem(&mut self, va: u32, len: u32) -> Result<Vec<u8>, CpuError>;
 
     /// Like [`Cpu::read_mem`] but writes into a caller-provided

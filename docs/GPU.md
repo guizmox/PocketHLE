@@ -156,7 +156,10 @@ for GLSL 1.20.
   guest memory and respects pack alignment, including padding between rows.
 - **Textures.** The renderer submits compressed ATC blocks directly when the
   host driver reports support for the requested format. The CPU decoder
-  provides RGBA uploads for unsupported ATC formats.
+  provides RGBA uploads for unsupported ATC formats. In that case the
+  renderer releases the compressed input after decoding, before the upload.
+  When a native ES upload succeeds, its level metadata takes ownership of
+  the original compressed blocks without an extra copy.
 - **Geometry.** Guest buffer objects use native GPU storage. Client vertex and
   index arrays are read from guest RAM into reusable native buffers. The
   renderer skips identical uploads and updates the contiguous span covering

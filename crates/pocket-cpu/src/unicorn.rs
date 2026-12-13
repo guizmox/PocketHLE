@@ -1078,6 +1078,12 @@ impl Cpu for UnicornCpu {
                     }));
                     self.next_guest_access_region
                         .set((index + 1) % self.guest_access_regions.len());
+                    // This mapping covers the entire request, including the last byte.
+                    return if prot & permissions == permissions {
+                        Ok(())
+                    } else {
+                        Err(denied)
+                    };
                 }
                 prot & permissions == permissions
             } else {
@@ -1160,6 +1166,32 @@ impl Cpu for UnicornCpu {
         self.uc
             .mem_write(va as u64, data)
             .map_err(|e| CpuError::Backend(format!("mem_write: {e:?}")))
+    }
+
+    fn fill_mem(
+        &mut self,
+        va: u32,
+        value: u8,
+        size: u32,
+        scratch: &mut Vec<u8>,
+    ) -> Result<(), CpuError> {
+        const BLOCK: u32 = 128 * 1024;
+        if size < 2 * BLOCK {
+            return self.write_mem(va, crate::fill_buffer(scratch, value, size as usize));
+        }
+        // Prepare the entire range before the first write. Splitting a write
+        // must not change a deferred page fault or partially fill a mapped
+        // prefix when the end is missing. Host writes ignore guest permissions.
+        self.prepare_host_write(va, size)?;
+        self.check_guest_access(va, size, Prot::empty())?;
+        let block = crate::fill_buffer(scratch, value, BLOCK as usize);
+        for offset in (0..size).step_by(BLOCK as usize) {
+            let count = (size - offset).min(BLOCK) as usize;
+            self.uc
+                .mem_write(u64::from(va) + u64::from(offset), &block[..count])
+                .map_err(|e| CpuError::Backend(format!("mem_write: {e:?}")))?;
+        }
+        Ok(())
     }
 
     fn read_mem(&mut self, va: u32, len: u32) -> Result<Vec<u8>, CpuError> {
@@ -1409,6 +1441,25 @@ impl Cpu for UnicornCpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_fill_preserves_neighbors_and_checks_the_entire_range() {
+        let mut cpu = UnicornCpu::new().unwrap();
+        let base = 0x10000;
+        let size = 0x60000;
+        let mut scratch = vec![0x11; 8];
+        cpu.map_region(base, size, Prot::READ).unwrap();
+        cpu.fill_mem(base + 1, 0xab, size - 2, &mut scratch)
+            .unwrap();
+        assert!(scratch.len() < size as usize);
+        let before = cpu.read_mem(base, size).unwrap();
+        assert_eq!(before[0], 0);
+        assert_eq!(before[before.len() - 1], 0);
+        assert!(before[1..before.len() - 1].iter().all(|&b| b == 0xab));
+        assert!(cpu.fill_mem(base, 0, size + 1, &mut scratch).is_err());
+        assert_eq!(cpu.read_mem(base, size).unwrap(), before);
+        assert!(cpu.fill_mem(u32::MAX - 1, 0, size, &mut scratch).is_err());
+    }
 
     #[test]
     fn six_call_arguments_preserve_arm_and_mips_abi_across_stack_pages() {

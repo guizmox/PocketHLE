@@ -7,9 +7,12 @@ crates/pocket-cpu/src/unicorn_memory_snapshot.rs
 crates/pocket-kernel/src/image_memory.rs
 crates/pocket-kernel/src/lib.rs
 crates/pocket-winceapi/src/ce_indirect.rs
+crates/pocket-winceapi/src/coredll/crt_memory.rs
 crates/pocket-winceapi/src/coredll/file_dialog.rs
 crates/pocket-winceapi/src/coredll/format_message/tests.rs
 crates/pocket-winceapi/src/coredll/module_loader.rs
 crates/pocket-winceapi/src/coredll/strsafe.rs
 crates/pocket-winceapi/src/coredll/tests.rs
+crates/pocket-winceapi/src/gles2/renderer.rs
 docs/AGENTS.md
+docs/GPU.md

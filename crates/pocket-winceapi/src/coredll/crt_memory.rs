@@ -3,23 +3,12 @@
 use super::*;
 
 // ---------- mem / string CRT ----------
-pub(super) fn fill_memset_scratch(scratch: &mut Vec<u8>, len: usize, value: u8) {
-    if scratch.len() < len {
-        scratch.resize(len, 0);
-    }
-    scratch[..len].fill(value);
-}
-
 pub(super) fn memset(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let dst = ctx.arg_u32(0)?;
     let val = ctx.arg_u32(1)? as u8;
-    let len = ctx.arg_u32(2)? as usize;
-    // Reuse the kernel-wide scratch buffer instead of allocating a
-    // fresh `vec![val; len]` per call, but overwrite the whole requested
-    // range after every resize so stale bytes cannot leak into the guest.
-    let scratch = &mut ctx.kernel.mem_op_scratch;
-    fill_memset_scratch(scratch, len, val);
-    ctx.cpu.write_mem(dst, &scratch[..len])?;
+    let len = ctx.arg_u32(2)?;
+    ctx.cpu
+        .fill_mem(dst, val, len, &mut ctx.kernel.mem_op_scratch)?;
     Ok(DispatchOutcome::ReturnedR0(dst))
 }
 

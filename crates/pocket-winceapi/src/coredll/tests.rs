@@ -15856,12 +15856,15 @@ fn delayed_keyboard_repeat_does_not_deliver_a_catchup_burst() {
 
 #[test]
 fn memset_growing_scratch_is_filled_with_the_new_value() {
+    let mut cpu = StubCpu::new();
+    cpu.map_region(0x1000, 4096, Prot::ALL).unwrap();
     let mut scratch = vec![0x11; 4];
-    fill_memset_scratch(&mut scratch, 8, 0x22);
-    assert_eq!(&scratch[..8], &[0x22; 8]);
-
-    fill_memset_scratch(&mut scratch, 3, 0x33);
-    assert_eq!(&scratch[..3], &[0x33; 3]);
+    cpu.fill_mem(0x1000, 0x22, 8, &mut scratch).unwrap();
+    cpu.fill_mem(0x1000, 0x33, 3, &mut scratch).unwrap();
+    assert_eq!(
+        cpu.read_mem(0x1000, 8).unwrap(),
+        [0x33, 0x33, 0x33, 0x22, 0x22, 0x22, 0x22, 0x22]
+    );
 }
 
 /// Two keys held at once is a diagonal on the D-pad; both have to
