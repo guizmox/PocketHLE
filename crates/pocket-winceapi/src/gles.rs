@@ -6225,6 +6225,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires host OpenGL to reproduce a legacy eager renderer"]
+    fn legacy_snapshot_defers_only_an_unused_renderer() {
+        let _g = guard();
+        reset_for_session();
+        set_gpu_renderer(true);
+        assert!(with_ctx(|c| c.gpu_active()));
+        let saved = capture_egl_session().unwrap();
+        reset_for_session();
+        saved.restore().unwrap();
+        assert!(with_ctx(|c| c.gpu_requested() && !c.gpu_active()));
+
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        let display = call(&mut cpu, &mut kernel, egl_get_display, &[0]);
+        assert_eq!(
+            call(&mut cpu, &mut kernel, egl_initialize, &[display, 0, 0]),
+            EGL_TRUE
+        );
+        assert!(with_ctx(|c| c.gpu_active()));
+        let saved = capture_egl_session().unwrap();
+        reset_for_session();
+        saved.restore().unwrap();
+        assert!(with_ctx(|c| c.gpu_active()));
+        reset_for_session();
+    }
+
+    #[test]
     #[ignore = "requires host OpenGL for scaled EGL rendering"]
     fn first_egl_initialization_uses_pending_resolution() {
         let _g = guard();

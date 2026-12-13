@@ -24,6 +24,7 @@ pub struct Reconstruction {
     image_id: Option<u64>,
     drawn_image_id: Option<u64>,
     smaa: Option<crate::smaa::Smaa>,
+    smaa_failed: bool,
     smaa_dirty: bool,
     smaa_mode: i32,
     consumer: Option<pocket_core::winceapi::gles::SharedConsumer>,
@@ -109,13 +110,6 @@ impl Reconstruction {
                     return Err(e);
                 }
             };
-            let smaa = match crate::smaa::Smaa::new(gl) {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    log::warn!("SMAA unavailable, using reconstruction: {e}");
-                    None
-                }
-            };
             let mut copy_program = None;
             let mut copy_fbo = None;
             if consumer.is_some() && shared_requested {
@@ -147,7 +141,8 @@ impl Reconstruction {
                 session_cleanup_pending: false,
                 image_id: None,
                 drawn_image_id: None,
-                smaa,
+                smaa: None,
+                smaa_failed: false,
                 smaa_dirty: true,
                 smaa_mode: -1,
                 consumer,
@@ -333,6 +328,17 @@ impl Reconstruction {
                 _ => filter,
             };
             if filter == 5 || filter == 7 {
+                // Compile the three passes only on first use. Remember errors
+                // for this GL context so fallback never retries every frame.
+                if self.smaa.is_none() && !self.smaa_failed {
+                    match crate::smaa::Smaa::new(gl) {
+                        Ok(smaa) => self.smaa = Some(smaa),
+                        Err(error) => {
+                            self.smaa_failed = true;
+                            log::warn!("SMAA unavailable, using reconstruction: {error}");
+                        }
+                    }
+                }
                 if let Some(smaa) = self.smaa.as_mut() {
                     if self.smaa_dirty || self.smaa_mode != filter {
                         if let Err(e) = smaa.process(gl, self.texture, self.size, filter == 7) {
@@ -738,6 +744,7 @@ mod session_lifetime_tests {
             image_id: Some(5),
             drawn_image_id: Some(5),
             smaa: None,
+            smaa_failed: false,
             smaa_dirty: false,
             smaa_mode: 5,
             consumer: None,

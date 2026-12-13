@@ -628,11 +628,13 @@ fn presenter_recreates_from_cached_pixels_without_reusing_old_gpu_names() {
             .unwrap();
             let (texture, out) = output(&gl, 96, 64);
             let uv = [0., 0., 1., 0., 0., 1.];
+            assert!(recreated.smaa.is_none());
             for filter in [0, 5, 6, 7] {
                 assert_eq!(
                     paint(&gl, &mut recreated, &detached, filter, uv, out),
                     paint(&gl, &mut reference, &detached, filter, uv, out)
                 );
+                assert_eq!(recreated.smaa.is_some(), filter != 0);
             }
             assert!(
                 policy.load(Ordering::Relaxed),

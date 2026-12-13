@@ -28,6 +28,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     @Volatile private var pending: GameActivity.FrameSnapshot? = null
     @Volatile private var turn = 0
     @Volatile var controllerFullscreen = false
+    private val uploadBuffer = FrameUploadBuffer()
     private var uploaded: GameActivity.FrameSnapshot? = null
     private var texture = 0
     private var program = 0
@@ -102,14 +103,24 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                     convertSharedTexture(sharedTexture,frame.textureWidth,frame.textureHeight,backlight,sharedRgb565)
                 } else {
                     val packed = frame.rgb565 && packedProgram!=0 && filter!="xbrz"
-                    var bytes = if(frame.rgb565 && !packed) expandRgb565(frame.rgba,frame.rgbaOffset,frame.textureWidth,frame.textureHeight,frame.backlight)
-                        else frame.rgba.copyOfRange(frame.rgbaOffset,frame.rgbaOffset+frame.textureWidth*frame.textureHeight*(if(packed) 2 else 4))
-                    val uploadW=frame.textureWidth*(if(filter=="xbrz") 3 else 1)
-                    val uploadH=frame.textureHeight*(if(filter=="xbrz") 3 else 1)
-                    if (filter == "xbrz") {
-                        bytes = NativeBridge.upscaleXbrz(bytes,frame.textureWidth,frame.textureHeight) ?: error("xBRZ failed")
+                    val width = frame.textureWidth
+                    val height = frame.textureHeight
+                    val scale = if (filter == "xbrz") 3 else 1
+                    val uploadW = width * scale
+                    val uploadH = height * scale
+                    val pixels = if (packed || (!frame.rgb565 && scale == 1)) {
+                        val length = width * height * (if (packed) 2 else 4)
+                        uploadBuffer.stage(frame.rgba, frame.rgbaOffset, length)
+                    } else {
+                        val rgba = if (frame.rgb565) {
+                            expandRgb565(frame.rgba, frame.rgbaOffset, width, height, frame.backlight)
+                        } else {
+                            frame.rgba.copyOfRange(frame.rgbaOffset, frame.rgbaOffset + width * height * 4)
+                        }
+                        val output = if (scale == 1) rgba else
+                            NativeBridge.upscaleXbrz(rgba, width, height) ?: error("xBRZ failed")
+                        uploadBuffer.stage(output)
                     }
-                    val pixels = direct(bytes)
                     if (packed) {
                         try { uploadRgb565(pixels,uploadW,uploadH,frame.backlight) }
                         catch(e:Exception) {
@@ -118,7 +129,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                             if(packedTexture!=0) glDeleteTextures(1,intArrayOf(packedTexture),0)
                             packedTexture=0
                             val rgba=expandRgb565(frame.rgba,frame.rgbaOffset,frame.textureWidth,frame.textureHeight,frame.backlight)
-                            uploadRgba(direct(rgba),uploadW,uploadH)
+                            uploadRgba(uploadBuffer.stage(rgba),uploadW,uploadH)
                         }
                     } else uploadRgba(pixels,uploadW,uploadH)
                     val kind=if(packed && packedProgram!=0) 1 else if(frame.rgb565) 2 else 3
@@ -209,6 +220,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if(sharedProgram!=0) glDeleteProgram(sharedProgram)
         if(packedProgram!=0) glDeleteProgram(packedProgram)
         if(packedTexture!=0) glDeleteTextures(1,intArrayOf(packedTexture),0)
+        uploadBuffer.release()
         smaa?.releaseSharedObjects()
         texture=0;program=0;sharedProgram=0;packedProgram=0;packedTexture=0;smaa=null;uploaded=null
     }

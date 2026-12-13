@@ -61,3 +61,23 @@ internal fun decodeFramePayload(raw: ByteArray): FramePayload? {
     if (pixels > (raw.size.toLong() - offset) / 4) return null
     return FramePayload(width, height, textureWidth, textureHeight, offset)
 }
+
+/** GL-thread staging for synchronous texture uploads. The next upload may
+ * overwrite the bytes as soon as glTexImage2D returns. */
+internal class FrameUploadBuffer {
+    private var storage: ByteBuffer? = null
+
+    fun stage(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset): ByteBuffer {
+        require(offset >= 0 && length >= 0 && offset <= bytes.size - length)
+        val buffer = storage?.takeIf { it.capacity() == length }
+            ?: ByteBuffer.allocateDirect(length).also { storage = it }
+        buffer.clear()
+        buffer.put(bytes, offset, length)
+        buffer.flip()
+        return buffer
+    }
+
+    fun release() {
+        storage = null
+    }
+}

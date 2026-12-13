@@ -2234,11 +2234,20 @@ impl PocketLauncher {
     }
 
     fn ui_library(&mut self, ui: &mut egui::Ui) {
-        let all: Vec<GameEntry> = self.library.games().to_vec();
-        let (wince, all): (Vec<_>, Vec<_>) = all.into_iter().partition(GameEntry::is_windows_ce);
-        let (gizmondo, pocketpc): (Vec<_>, Vec<_>) = all
-            .into_iter()
-            .partition(|g| self.cached_game_card_metadata(g).0);
+        // Catalogue changes are applied outside the grid. Keep indices for this
+        // frame and copy a full entry only for a visible card or a launch.
+        let mut wince = Vec::new();
+        let mut gizmondo = Vec::new();
+        let mut pocketpc = Vec::new();
+        for index in 0..self.library.games().len() {
+            if self.library.games()[index].is_windows_ce() {
+                wince.push(index);
+            } else if self.cached_game_card_metadata(index).0 {
+                gizmondo.push(index);
+            } else {
+                pocketpc.push(index);
+            }
+        }
         let previous_tab = self.library_tab;
         ui.horizontal(|ui| {
             crate::controller_ui::selectable_value(
@@ -2289,7 +2298,7 @@ impl PocketLauncher {
         if self
             .game_menu
             .as_ref()
-            .is_some_and(|(id, _)| !games.iter().any(|g| &g.id == id))
+            .is_some_and(|(id, _)| !games.iter().any(|&i| &self.library.games()[i].id == id))
         {
             self.game_menu = None;
             ui.memory_mut(|m| m.close_popup());
@@ -2323,16 +2332,20 @@ impl PocketLauncher {
         if self
             .selected_game
             .as_ref()
-            .is_none_or(|id| !games.iter().any(|g| &g.id == id))
+            .is_none_or(|id| !games.iter().any(|&i| &self.library.games()[i].id == id))
         {
-            self.selected_game = games.first().map(|g| g.id.clone());
+            self.selected_game = games.first().map(|&i| self.library.games()[i].id.clone());
         }
         {
             for control in std::mem::take(&mut self.deck_library_actions) {
                 let index = self
                     .selected_game
                     .as_ref()
-                    .and_then(|id| games.iter().position(|g| &g.id == id))
+                    .and_then(|id| {
+                        games
+                            .iter()
+                            .position(|&i| &self.library.games()[i].id == id)
+                    })
                     .unwrap_or(0);
                 if let Some((_, selection)) = self.game_menu.as_mut() {
                     match control.as_str() {
@@ -2359,13 +2372,13 @@ impl PocketLauncher {
                     continue;
                 }
                 if control == "South" {
-                    let game = games[index].clone();
+                    let game = self.library.games()[games[index]].clone();
                     self.deck_nav_repeat = None;
                     self.spawn_run(&game);
                     return;
                 }
                 if control == "North" {
-                    let game = &games[index];
+                    let game = &self.library.games()[games[index]];
                     self.game_menu = Some((game.id.clone(), 0));
                     self.game_menu_activate = false;
                     ui.memory_mut(|m| m.open_popup(egui::Id::new("library_game_menu")));
@@ -2378,7 +2391,7 @@ impl PocketLauncher {
                     self.library_columns,
                     &control,
                 ) {
-                    self.selected_game = Some(games[next].id.clone());
+                    self.selected_game = Some(self.library.games()[games[next]].id.clone());
                     self.deck_scroll_selection |= next != index;
                 }
             }
@@ -2401,12 +2414,12 @@ impl PocketLauncher {
                 .min_row_height(card_size.y)
                 .spacing(Vec2::splat(gap))
                 .show(ui, |ui| {
-                    for (index, game) in games.iter().enumerate() {
+                    for (index, &game) in games.iter().enumerate() {
                         self.ui_game_card(
                             ui,
                             game,
                             card_size,
-                            selected.as_deref() == Some(&game.id),
+                            selected.as_deref() == Some(&self.library.games()[game].id),
                         );
                         if (index + 1) % columns == 0 {
                             ui.end_row();
@@ -2450,13 +2463,13 @@ impl PocketLauncher {
         }
     }
 
-    fn cached_game_card_metadata(&mut self, game: &GameEntry) -> (bool, Option<String>) {
-        self.game_card_metadata
-            .entry(game.id.clone())
-            .or_insert_with(|| {
-                pocket_library::analysis::game_card_identity(game, self.library.root())
-            })
-            .clone()
+    fn cached_game_card_metadata(&mut self, index: usize) -> &(bool, Option<String>) {
+        let game = &self.library.games()[index];
+        if !self.game_card_metadata.contains_key(&game.id) {
+            let metadata = pocket_library::analysis::game_card_identity(game, self.library.root());
+            self.game_card_metadata.insert(game.id.clone(), metadata);
+        }
+        &self.game_card_metadata[&game.id]
     }
 
     fn cached_game_icon(
@@ -2479,7 +2492,7 @@ impl PocketLauncher {
             .map(|texture| (texture.id(), texture.size_vec2()))
     }
 
-    fn ui_game_card(&mut self, ui: &mut egui::Ui, game: &GameEntry, size: Vec2, selected: bool) {
+    fn ui_game_card(&mut self, ui: &mut egui::Ui, game_index: usize, size: Vec2, selected: bool) {
         let (card_rect, card_response) = ui.allocate_exact_size(size, Sense::click());
         if selected && self.deck_scroll_selection {
             ui.scroll_to_rect(card_rect, Some(egui::Align::Center));
@@ -2488,6 +2501,7 @@ impl PocketLauncher {
         if !ui.is_rect_visible(card_rect) {
             return;
         }
+        let game = &self.library.games()[game_index].clone();
         let stroke = if selected {
             egui::Stroke::new(2.0_f32, Color32::from_rgb(95, 170, 225))
         } else {
@@ -2611,7 +2625,7 @@ impl PocketLauncher {
             Pos2::new(card_rect.left(), card_rect.top() + 4.0),
             Vec2::new(size.x, 126.0),
         );
-        let (giz, title_id) = self.cached_game_card_metadata(game);
+        let (giz, title_id) = self.cached_game_card_metadata(game_index).clone();
         if giz {
             let artwork = if game.icon.as_deref() == Some(std::path::Path::new("cartridge.png")) {
                 self.cached_game_icon(ui.ctx(), game)
@@ -4281,7 +4295,9 @@ impl PocketLauncher {
     fn paint_rate_indicators(&mut self, ui: &egui::Ui, rect: Rect) {
         let config = self.library.config();
         if config.show_cpu_gpu && self.running_game.is_some() {
-            let usage = self.host_usage.get_or_insert_with(crate::host_usage::Monitor::start);
+            let usage = self
+                .host_usage
+                .get_or_insert_with(crate::host_usage::Monitor::start);
             Self::paint_rate_badge(ui, rect, usage.label(), egui::Align::LEFT);
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         } else {
@@ -4329,7 +4345,9 @@ impl PocketLauncher {
             Color32::from_white_alpha(220),
         );
         let size = galley.size() + Vec2::new(10.0, 6.0);
-        let origin = align.align_size_within_range(size.x, rect.shrink(6.0).x_range()).min;
+        let origin = align
+            .align_size_within_range(size.x, rect.shrink(6.0).x_range())
+            .min;
         let origin = egui::pos2(origin, rect.top() + 6.0);
         let badge = Rect::from_min_size(origin, size);
         painter.rect_filled(badge, 3.0, Color32::from_black_alpha(115));

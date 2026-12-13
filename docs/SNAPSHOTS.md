@@ -139,6 +139,11 @@ byte representation. Their Serde reader requests a byte buffer, so bincode can
 read the whole blob into owned storage through the buffered zlib reader. The
 reader still checks section bounds. The subsequent Unicorn restore preserves
 guest addresses, permissions, lazy image residency and deferred memory ranges.
+Fresh Unicorn mappings already read as zero. Restore skips all-zero 64 KiB
+blocks and copies adjacent populated blocks together. This avoids committing
+unused heap pages on hosts with demand paging. The decoder still holds the
+uncompressed bytes until restore consumes them. No scan runs during gameplay.
+
 Executable virtual-TLB promotions use ARMv5/v6's 1 KiB tiny-page granularity,
 independently of the 4 KiB allocation and image pages. Snapshot validation must
 accept these sub-page addresses, while retaining sorted, unique, aligned and
@@ -316,7 +321,12 @@ its diagnostic distinct from user cancellation.
 ## Graphics and performance
 
 Fixed-function EGL restores its context and resources through the fixed-function
-snapshot path. On both desktop OpenGL and host OpenGL ES 3 contexts, GLES 2.0 captures live resources
+snapshot path. Older snapshots may include a host renderer even if the guest
+never initialized EGL. When only the unused bootstrap surface exists, restore
+keeps the rendering policy and defers host allocation until eglInitialize.
+Initialized sessions retain their native attachments.
+
+On both desktop OpenGL and host OpenGL ES 3 contexts, GLES 2.0 captures live resources
 and context state at the checkpoint boundary: shader sources and linked executable
 sources, uniforms and attribute locations, buffer storage, texture faces and
 mipmap levels, compressed texture bytes, renderbuffer contents, framebuffer

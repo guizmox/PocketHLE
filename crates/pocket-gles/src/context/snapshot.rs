@@ -69,6 +69,12 @@ impl SurfaceSnapshot {
         self.native.is_some()
     }
 
+    /// Discard the host attachment of an unused EGL bootstrap surface.
+    /// Restore still validates the software buffers and their geometry.
+    pub fn discard_native_attachment(&mut self) {
+        self.native = None;
+    }
+
     fn capture(
         target: &RenderTarget,
         renderer: Option<&crate::gpu::Renderer>,

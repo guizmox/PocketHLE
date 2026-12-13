@@ -159,8 +159,25 @@ pub fn capture_egl_session() -> Result<EglSessionSnapshot, String> {
 impl EglSessionSnapshot {
     /// Recreate the graph of guest contexts, surfaces and shared resources.
     /// Keep the current session intact until all new native resources exist.
-    pub fn restore(self) -> Result<(), String> {
+    pub fn restore(mut self) -> Result<(), String> {
         self.validate()?;
+        // Older sessions allocated a native renderer before eglInitialize.
+        // Only the untouched bootstrap surface can use the current lazy path.
+        // The context keeps its requested backend and resolution policy.
+        if !self.initialized
+            && !self.config_locked
+            && !self.window_issued
+            && !self.bound
+            && self.contexts.is_empty()
+            && self.groups.is_empty()
+            && self.images.len() == 1
+            && self.active == SURFACE_HANDLE
+            && self.images.get(&SURFACE_HANDLE).is_some_and(|image| {
+                image.window.is_none() && image.pixmap.is_none() && image.buffers.is_none()
+            })
+        {
+            self.loaded_surface.discard_native_attachment();
+        }
         let contexts = self
             .contexts
             .into_iter()

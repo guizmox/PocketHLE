@@ -189,9 +189,13 @@ impl UnicornCpu {
                     map_prot(permissions(mapping.permissions)?),
                 )
                 .map_err(memory_snapshot_error)?;
-            self.uc
-                .mem_write(base, &mapping.bytes)
-                .map_err(memory_snapshot_error)?;
+            // Fresh Unicorn mappings read as zero. Avoid faulting in untouched
+            // heap pages during restore, without changing guest permissions.
+            for (offset, bytes) in populated_ranges(&mapping.bytes) {
+                self.uc
+                    .mem_write(base + offset as u64, bytes)
+                    .map_err(memory_snapshot_error)?;
+            }
         }
         let mut images = self.images.borrow_mut();
         for image in snapshot.images {
@@ -319,10 +323,43 @@ fn memory_snapshot_error(error: impl std::fmt::Debug) -> CpuError {
     CpuError::Backend(format!("ARM memory snapshot: {error:?}"))
 }
 
+// Compare large blocks against a shared zero buffer. Batch adjacent writes
+// so a populated image still needs just one call into Unicorn.
+fn populated_ranges(bytes: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
+    const BLOCK: usize = 64 * 1024;
+    static ZERO: [u8; BLOCK] = [0; BLOCK];
+    let mut chunks = bytes.chunks(BLOCK).enumerate();
+    std::iter::from_fn(move || {
+        let start = chunks.find(|(_, block)| *block != &ZERO[..block.len()])?.0 * BLOCK;
+        let end = chunks
+            .find(|(_, block)| *block == &ZERO[..block.len()])
+            .map_or(bytes.len(), |(index, _)| index * BLOCK);
+        Some((start, &bytes[start..end]))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::image_pages::tests::Budget;
+
+    #[test]
+    fn sparse_restore_preserves_data_and_batches_adjacent_blocks() {
+        let block = 64 * 1024;
+        let mut bytes = vec![0; 5 * block + PAGE as usize];
+        assert_eq!(populated_ranges(&bytes).count(), 0);
+        for index in [block, 3 * block - 1, bytes.len() - 1] {
+            bytes[index] = 1;
+        }
+        let mut restored = vec![0; bytes.len()];
+        let mut writes = 0;
+        for (start, data) in populated_ranges(&bytes) {
+            restored[start..start + data.len()].copy_from_slice(data);
+            writes += 1;
+        }
+        assert_eq!(writes, 2);
+        assert_eq!(restored, bytes);
+    }
 
     #[test]
     fn memory_snapshot_restores_executable_arm_tiny_pages() {

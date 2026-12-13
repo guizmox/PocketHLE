@@ -61,4 +61,27 @@ class FramePayloadTest {
         assertNull(decodeFramePayload(payload(-1, 2, 1, 4, 2, pixelBytes = 31)))
         assertNull(decodeFramePayload(payload(-1, 2, 1, 8, 4, pixelBytes = 127)))
     }
+
+    @Test fun uploadReusesStorageAndSkipsHeadersAndTrailingBytes() {
+        val uploads = FrameUploadBuffer()
+        val raw = byteArrayOf(0, 1, 2, 3, 4, 5)
+        val packed = uploads.stage(raw, 2, 2)
+        org.junit.Assert.assertTrue(packed.isDirect)
+        assertEquals(2, packed.remaining())
+        assertEquals(2, packed.get().toInt())
+        val next = uploads.stage(raw, 3, 2)
+        org.junit.Assert.assertSame(packed, next)
+        assertEquals(0, next.position())
+        assertEquals(3, next.get().toInt())
+        val rgba = uploads.stage(raw, 1, 4)
+        assertEquals(4, rgba.remaining())
+        assertEquals(4, rgba.get(3).toInt())
+        uploads.release()
+        org.junit.Assert.assertNotSame(rgba, uploads.stage(raw, 1, 4))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun uploadRejectsTruncatedPixels() {
+        FrameUploadBuffer().stage(ByteArray(10), 8, 4)
+    }
 }
