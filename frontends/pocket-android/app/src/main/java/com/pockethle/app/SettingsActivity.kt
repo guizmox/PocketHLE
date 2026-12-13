@@ -139,10 +139,12 @@ class SettingsActivity : HostKeyActivity() {
                     true
                 }
             })
-            identityField(ppc, "device_preset_id", "Device name (Preset ID — WinCE)")
-            identityField(ppc, "device_platform_id", "Console identifier (Platform ID — hexadecimal, WinCE)")
-            identityField(giz, "gizmondo_preset_id", "Device name (Preset ID — Gizmondo)")
-            identityField(giz, "gizmondo_platform_id", "Console identifier (Platform ID — hexadecimal, Gizmondo)")
+            if (SHOW_GLOBAL_DEVICE_IDENTITY) {
+                identityField(ppc, "device_preset_id", "Device name (Preset ID — WinCE)")
+                identityField(ppc, "device_platform_id", "Console identifier (Platform ID — hexadecimal, WinCE)")
+                identityField(giz, "gizmondo_preset_id", "Device name (Preset ID — Gizmondo)")
+                identityField(giz, "gizmondo_platform_id", "Console identifier (Platform ID — hexadecimal, Gizmondo)")
+            }
             fun toggle(keyName: String, label: String, checked: Boolean, update: (Boolean) -> Unit) {
                 giz.addPreference(SwitchPreferenceCompat(requireContext()).apply {
                     key = keyName; title = label; isPersistent = false; isChecked = checked
@@ -239,11 +241,6 @@ class SettingsActivity : HostKeyActivity() {
                     }
                 })
             }
-            findPreference<androidx.preference.PreferenceCategory>("diagnostic_options")!!.addPreference(SwitchPreferenceCompat(requireContext()).apply {
-                key="log_unimplemented_apis";title="Unimplemented API report";isPersistent=false;isChecked=current.logUnimplementedApis
-                summary="Writes pockethle-unimplemented.log in the library folder."
-                setOnPreferenceChangeListener { _,v -> current=current.copy(logUnimplementedApis=v as Boolean);writeConfig();true }
-            })
             findPreference<androidx.preference.PreferenceCategory>("graphics_options")!!.addPreference(SwitchPreferenceCompat(requireContext()).apply {
                 key="gpu_renderer"; title="GPU rendering"; isPersistent=false; isChecked=current.gpuRenderer
                 summary="Host OpenGL for OpenGL ES 1.x. Takes effect the next time a game launches."
@@ -436,3 +433,5 @@ class SettingsActivity : HostKeyActivity() {
         }
     }
 }
+
+private const val SHOW_GLOBAL_DEVICE_IDENTITY = false

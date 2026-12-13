@@ -918,7 +918,7 @@ The original experiment and its limited headless measurements are retained in
 
 ## PocketPC Preset ID
 
-See the [settings reference](OPTIONS.md#misc-sound-and-identity) for the override
+See the [settings reference](OPTIONS.md#misc-and-device-identity) for the override
 and the [runtime DEVICE_ID contract](WINCE-RUNTIME.md#pocketpc-device-identity)
 for IOCTL behavior.
 

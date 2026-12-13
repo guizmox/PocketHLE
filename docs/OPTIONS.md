@@ -71,7 +71,9 @@ available on both platforms and is a separate feature.
 | **Library root** / **Game library folder** | Both; read-only display of the active library directory. Not a folder picker. Desktop can select a custom root with `POCKETHLE_LIBRARY`; see [library storage](../README-DETAILED.md#library). |
 | **Clean up CAB install files** | Both. Moves verified redundant installer aliases into `cab-alias-backup-*` under the library root, preserving their game-relative paths. The result reports the backup path and skipped/failed folders. It does not delete files merely because they have a numbered extension. Run while no game/import is active. |
 | **Verbosity (0..3)** / **Log verbosity** | Both; normal default 1. Higher levels produce more diagnostic output and can affect timing. |
-| **Log unimplemented APIs** / **Unimplemented API report** | Both. Separate missing-API report: Desktop `pockethle-unimplemented-apis.log`, Android `pockethle-unimplemented.log`, under the library root. Desktop applies after Save, including a running game. |
+
+PocketHLE automatically logs missing APIs in the library folder. Desktop writes
+`pockethle-unimplemented-apis.log` and Android writes `pockethle-unimplemented.log`.
 
 The cleanup operation and imports use the common CAB/library implementation.
 Backups are retained on disk; the button is not an automatic backup deletion tool.
@@ -110,8 +112,6 @@ Android groups the layout choice under **Touch controls**.
 | --- | --- |
 | **Processor profile** | **Intel PXA270 (Dell Axim X51v)**, **Intel PXA255**, **StrongARM SA-1110**, **Generic ARM**. Changes the reported processor identity, not CPU execution speed or the CPU backend. A MIPS executable retains its MIPS identity. |
 | **Tilt input (accelerometer)** | **Use physical accelerometer**, **Simulate left/right tilt with arrows**, **Simulate tilt in four directions with arrows**. Per-game PocketPC settings can override this default. |
-| **Device name (Preset ID)** | Readable device name, encoded as the PocketPC identity. Desktop labels it ASCII; Android labels it WinCE. |
-| **Console identifier (Platform ID — hexadecimal)** | Platform identifier bytes in hexadecimal. Identity fields are validated; changing identity can affect software that stores registrations or device-specific configuration. |
 | **Touch layout** | Android only: **Classic** or **Controller**, default Classic. Same guest commands, different on-screen arrangement; independent of per-game Control mode. |
 
 Tilt input supplies the *guest accelerometer*. It is different from the
@@ -130,8 +130,6 @@ to Gizmondo entries, including imported GTShell profiles.
 | **GPRS/data** | On by default. Lets supported Gizmondo apps use the host's Internet connection, including Wi-Fi or Ethernet. Works independently of **Telephony (PAL1)**. Relaunch the entry after changing it. |
 | **Bluetooth hardware (Classic / RFCOMM)** | Enables the supported real Bluetooth Classic provider; does not emulate a remote peer. Requires host hardware, service and permissions. |
 | **Camera hardware (CAM1)** | Allows the game to acquire the host camera when requested. Android uses the supported device camera provider. |
-| **Device name (Preset ID)** | Readable Gizmondo device identity; encoded for the Gizmondo API rather than PocketPC's ASCII identity. |
-| **Console identifier (Platform ID — hexadecimal)** | Gizmondo platform identifier bytes. Separate from PocketPC's identity. |
 | **Maximize screen size by allowing controls to overflow it** | Android only. Allows controls to overlap the game to leave a larger image; aspect ratio is preserved. Off by default. |
 
 GPS, Bluetooth and camera access default to on. The host still needs supported
@@ -213,7 +211,7 @@ is still user-selectable. Changing the profile does not translate a GLES1 binary
 into a GLES2 application. Information uses the selected launch executable for
 detection. See [import workflows](FRONTENDS.md#desktop-focus-and-import-launch-settings-prompt).
 
-### Misc, sound and identity
+### Misc and device identity
 
 | Option | Choices and behavior |
 | --- | --- |
@@ -232,8 +230,7 @@ name and shared registry identity keep their individual values. Use the
 registration code associated with the selected identity.
 [DEVICE_ID details](WINCE-RUNTIME.md#pocketpc-device-identity)
 
-**Sound** currently states **No per-game sound options yet**. A game's own
-Enable sounds prompt is guest UI. **Support libraries**, where shown, is imported
+**Support libraries**, where shown, is imported
 dependency information, not an editable DLL-override setting.
 
 ## Per-game Gizmondo options
@@ -251,8 +248,8 @@ Gizmondo uses the GoForce 4500 driver profile and its RGB565 EGL catalogue.
 There is no per-game GPU-profile selector or EGL surface-format override. Global
 GPU rendering and GLES internal-resolution choices still apply. Gizmondo has no
 PocketPC Control mode, phone-key swap or per-game PocketPC identity section.
-Its hardware and identity defaults live in the global
-Gizmondo options. Sound has no per-game options.
+Use **Gizmondo Options** to configure hardware. PocketHLE preserves the stored
+console identity automatically.
 
 ## Other launcher and in-game actions
 

@@ -1,4 +1,15 @@
+Cargo.lock
+Cargo.toml
 crates/pocket-kernel/src/lib.rs
 crates/pocket-kernel/src/tls.rs
+crates/pocket-library/src/lib.rs
 crates/pocket-winceapi/src/coredll/module_lifecycle_tests.rs
 docs/AGENTS.md
+docs/BUILD.md
+docs/OPTIONS.md
+docs/WINCE-RUNTIME.md
+frontends/pocket-android/app/build.gradle.kts
+frontends/pocket-android/app/src/main/java/com/pockethle/app/GameEntry.kt
+frontends/pocket-android/app/src/main/java/com/pockethle/app/SettingsActivity.kt
+frontends/pocket-android/app/src/main/res/xml/preferences_game.xml
+frontends/pocket-desktop/src/app.rs

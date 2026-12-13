@@ -2200,7 +2200,12 @@ impl PocketLauncher {
         self.screen = Screen::Library;
         ctx.request_repaint();
     }
+    const SHOW_GLOBAL_DEVICE_IDENTITY: bool = false;
+
     fn settings_draft(&mut self) -> LauncherConfig {
+        if !Self::SHOW_GLOBAL_DEVICE_IDENTITY {
+            return self.library.config().clone();
+        }
         let mut draft = self.library.config().clone();
         for (file, platform) in [
             ("registry-pocketpc.json", &mut draft.device_platform_id),
@@ -3490,15 +3495,11 @@ impl PocketLauncher {
                 crate::controller_ui::track_focus(ui, &slider);
                 ui.end_row();
 
-                ui.label("Log unimplemented APIs");
-                crate::controller_ui::checkbox(ui, &mut draft.log_unimplemented_apis,"")
-                    .on_hover_text("Write game, process and missing API details to pockethle-unimplemented-apis.log next to the main log. Changes apply after Save, including a running game.");
-                ui.end_row();
         });
         ui.add_space(12.0);
         }
 
-        if gizmondo || pocketpc {
+        if Self::SHOW_GLOBAL_DEVICE_IDENTITY && (gizmondo || pocketpc) {
         ui.separator();
         ui.label("Device identity");
         ui.label(if gizmondo { "Used instead of the WinCE identity for Gizmondo titles." } else { "Used by WinCE applications outside the Gizmondo profile." });
@@ -3529,7 +3530,7 @@ impl PocketLauncher {
         });
         crate::controller_ui::scroll_focus(ui);
         });
-        if save_clicked && (gizmondo || pocketpc) {
+        if save_clicked && Self::SHOW_GLOBAL_DEVICE_IDENTITY && (gizmondo || pocketpc) {
             if draft
                 .preset_text(gizmondo)
                 .map(|s| s.is_empty())
@@ -3981,10 +3982,6 @@ impl PocketLauncher {
                     ui.end_row();
                 }
             });
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Sound");
-        ui.label("No per-game sound options yet.");
         if !is_gizmondo {
             ui.add_space(10.0);
             ui.separator();

@@ -159,9 +159,8 @@ adb install -r frontends/pocket-android/app/build/outputs/apk/debug/app-debug.ap
 adb logcat -s PocketHLE
 ```
 
-Windows adb can install an APK copied out of WSL2. Unimplemented APIs are also
-reported in the library's `pockethle-unimplemented.log`, controlled by the option
-in Emulator Settings. The manual Android workflow and the main CI workflow
+Windows adb can install an APK copied out of WSL2. PocketHLE automatically logs missing APIs
+in the library's `pockethle-unimplemented.log`. The manual Android workflow and the main CI workflow
 share the [Android native build action](../.github/actions/build-android-native/action.yml)
 and the APK packaging script. Both use the SDK and NDK paths set by the shared
 action. See [Android release signing](#android-release-signing) for the local debug,

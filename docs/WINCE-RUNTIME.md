@@ -328,7 +328,7 @@ default to an empty override; Android preserves it when editing other fields.
 The IOCTL accepts a 20-byte header-only probe as well as a zero-`dwSize` query,
 returns the required size in `dwSize`, and leaves the payload untouched during
 size negotiation. Successful identity retrieval clears the probe error.
-[Per-game identity settings](OPTIONS.md#misc-sound-and-identity)
+[Per-game identity settings](OPTIONS.md#misc-and-device-identity)
 
 ## Snapshots and validation
 

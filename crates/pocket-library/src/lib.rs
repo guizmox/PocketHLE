@@ -1408,7 +1408,7 @@ pub struct LauncherConfig {
     #[serde(default)]
     pub verbosity: u8,
     /// Append missing API reports beside the main launcher log.
-    #[serde(default = "default_log_unimplemented_apis")]
+    #[serde(skip_deserializing, default = "default_log_unimplemented_apis")]
     pub log_unimplemented_apis: bool,
     #[serde(default)]
     pub bluetooth_enabled: bool,
@@ -5966,17 +5966,20 @@ mod tests {
     }
 
     #[test]
-    fn missing_api_logging_defaults_on_for_old_configs_and_persists_off() {
+    fn missing_api_logging_stays_enabled_for_legacy_configs() {
         let root = tmpdir("missing_api_log");
         let mut lib = Library::open(&root).unwrap();
         assert!(lib.config().log_unimplemented_apis);
         fs::write(root.join(CONFIG_FILE_NAME), br#"{"schema_version":1}"#).unwrap();
         lib = Library::open(&root).unwrap();
         assert!(lib.config().log_unimplemented_apis);
-        lib.config_mut().log_unimplemented_apis = false;
-        lib.save().unwrap();
+        fs::write(
+            root.join(CONFIG_FILE_NAME),
+            br#"{"schema_version":1,"log_unimplemented_apis":false}"#,
+        )
+        .unwrap();
         assert!(
-            !Library::open(&root)
+            Library::open(&root)
                 .unwrap()
                 .config()
                 .log_unimplemented_apis

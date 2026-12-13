@@ -231,7 +231,6 @@ data class LauncherConfig(
     val schemaVersion: Int,
     val defaultCpuBackend: String,
     val verbosity: Int,
-    val logUnimplementedApis: Boolean = true,
     val gpuRenderer: Boolean = true,
     val experimentalVfp: Boolean = false,
     val glesInternalResolution: Int = 1,
@@ -312,7 +311,6 @@ data class LauncherConfig(
         put("schema_version", schemaVersion)
         put("default_cpu_backend", defaultCpuBackend)
         put("verbosity", verbosity)
-        put("log_unimplemented_apis", logUnimplementedApis)
         put("gpu_renderer", gpuRenderer)
         put("experimental_vfp", experimentalVfp)
         put("gles_internal_resolution", glesInternalResolution)
@@ -367,7 +365,6 @@ data class LauncherConfig(
             schemaVersion = obj.optInt("schema_version", 1),
             defaultCpuBackend = obj.optString("default_cpu_backend", "unicorn"),
             verbosity = obj.optInt("verbosity", 1),
-            logUnimplementedApis = obj.optBoolean("log_unimplemented_apis", true),
             gpuRenderer = obj.optBoolean("gpu_renderer", true),
             experimentalVfp = obj.optBoolean("experimental_vfp", false),
             frameRateLimit = obj.optString("frame_rate_limit", "60").takeIf { it in listOf("10","15","20","30","45","60","120","unlimited") } ?: "60",
