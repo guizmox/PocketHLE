@@ -43,9 +43,7 @@ j92580498-max, to make the two projects easy to distinguish.
 
 > [!NOTE]
 > PocketHLE-Reborn runs games for **Windows CE**, **Pocket PC 2000, 2002 and 2003**,
-> **Windows Mobile** and **Gizmondo**. Graphics support includes games targeting
-> **NVIDIA GoForce 4500**, **NVIDIA GoForce 5500** and **Intel 2700G**, as well as
-> **OpenGL ES 2.0** games.
+> **Windows Mobile** and **Gizmondo**.
 >
 > It imports Pocket PC CABs directly or extracts CABs and game files from
 > [supported Windows installers](README-DETAILED.md#pocket-pc-installers) (InstallShield 5–13,
@@ -59,10 +57,27 @@ j92580498-max, to make the two projects easy to distinguish.
 
 ## Info
 
-Native ARM/MIPS games run through the CPU backend; supported .NET Compact
-Framework games use the managed interpreter. Windows CE API calls are implemented
-on the host. Extracted ARM Windows CE filesystems can also launch their original
-Explorer; see the [Windows CE import guide](docs/WINDOWS-CE.md).
+PocketHLE-Reborn runs native ARM and MIPS games and includes an interpreter
+for supported .NET Compact Framework games.
+
+### Graphics compatibility
+
+| API or library | Support |
+| --- | --- |
+| GDI, GAPI (`gx.dll`) and raw framebuffer access (`GETRAWFRAMEBUFFER`) | 2D drawing and direct screen updates |
+| DirectDraw | Partial support for surfaces, blits and palettes |
+| SDL 1.2 | Partial support for software surfaces |
+| GapiDraw | Compatibility depends on the underlying Windows CE APIs the game uses |
+| System.Drawing | Partial support in the .NET Compact Framework interpreter |
+| OpenGL ES 1.0 and 1.1 | Common and Common-Lite profiles, with a software fallback |
+| OpenGL ES 2.0 | Programmable rendering on the host GPU |
+| EGL | Display, surface and context management for OpenGL ES |
+| Direct3D Mobile | Detected by the game library. Rendering is unimplemented. |
+
+[GPU profiles](docs/GPU.md) cover generic OpenGL ES, NVIDIA GoForce 4500
+and 5500, and Intel 2700G.
+
+### Project influences
 
 The project is inspired by [touchHLE](https://github.com/touchHLE/touchHLE) and [EKA2L1](https://github.com/EKA2L1/EKA2L1), with a launcher and library workflow influenced by [j2me-loader](https://github.com/nikita36078/j2me-loader).
 
