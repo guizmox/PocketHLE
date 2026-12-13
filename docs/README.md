@@ -1,5 +1,7 @@
 # Documentation
 
+New here? [Choose what to import](../README.md#install--import).
+
 Start here for current behavior. Each subject has one owning guide; link to it
 instead of copying settings, build commands or default bindings into another file.
 Documentation prose is English. Source identifiers and original product names

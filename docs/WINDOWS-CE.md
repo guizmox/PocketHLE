@@ -8,29 +8,29 @@ import. Raw ROM files such as `.bin` and `.nb0` require extraction first.
 
 ## Import and launch
 
-1. On Desktop or Android, choose **Import** and select the image ZIP.
-2. Select the Windows CE profile that matches the system that supplied the image.
-   The PE subsystem version is an application's minimum requirement.
-3. Keep the suggested executable or select another. Explorer is preferred when
-   present. The first import shows a short guide.
+**Before importing**, open the ZIP and look for `Windows/coredll.dll`.
+Keep the rest of the extracted filesystem together, including DLLs,
+resources, fonts and any supplied registry files (`boot.hv`, `default.hv`,
+`user.hv` or extracted `default.fdf`). A single enclosing folder is fine.
+If you want the desktop, check for `Windows/explorer.exe` too.
 
-The ZIP must contain one filesystem with `Windows/coredll.dll`. A wrapper
-folder is accepted. Keep the companion DLLs, resources, fonts and
-`boot.hv`, `default.hv`, `user.hv` and extracted `default.fdf` when supplied.
-Import validation checks the image and its launch target.
-A trimmed image can pass that check and
-still lack files needed by Explorer or an app. Import multiple images
-separately. When importing a larger backup as an image, the importer
-uses the filesystem subtree.
+1. Choose **Import** and select the ZIP. Import each image separately.
+2. Select the CE version of the original device. An app's minimum CE
+   version can differ from the version installed on that device.
+3. Choose Explorer for the desktop, or select an application to launch
+   directly. PocketHLE suggests Explorer when available.
+4. Open the entry in **Windows CE**. To change the startup program, use
+   **Switch Launch Executable**. To change the CE profile, use **Settings**.
+
+If import succeeds but the desktop fails to open, check that you kept
+Explorer's companion files. Import validates the image and launch target
+but cannot check every file an application might need. For a larger backup,
+the importer uses the filesystem subtree.
 
 On CE 2.11 and 3, if the default Programs folder is missing, PocketHLE
 can populate it in the private overlay from executable shortcuts already
 present in `Windows`. Keep the original directory layout when it is
 available.
-
-Entries appear under **Windows CE**. Change the profile in **Settings**.
-Use **Switch Launch Executable** to pick another application from the
-image or its private overlay.
 
 ## Files and isolation
 

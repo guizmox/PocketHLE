@@ -15,7 +15,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 Additional compatibility probes and rendering captures are available under [`proof/`](proof), including Asphalt 2 3D, Crazy Taxi, Diamond Twister, Splinter Cell Conviction and other Windows Mobile titles.
 
 The [maintainer's compatibility and test library](docs/COMPATIBILITY.md) records
-reported titles, dates and evidence limits. It includes games, demos, benchmarks
+reported titles by platform. It includes games, demos, benchmarks
 and utilities; the catalogue is not a current all-platform certification.
 
 ## Status
@@ -106,12 +106,18 @@ When a native game starts:
 
 ### Import a Windows CE, Pocket PC or Windows Mobile game
 
-1. [Download PocketHLE-Reborn](https://github.com/guizmox/PocketHLE/releases) for your platform, open the library and choose **Import**.
-2. Select the game's CAB, archive or supported installer. PocketHLE extracts
-   the game files without running the Windows setup program.
-3. If prompted, select the architecture that matches the game. Choose
-   **STRONGARM** for an ARM Pocket PC or **MIPS4000** for a MIPS device.
-4. Confirm or edit the suggested name, then open the game in your library.
+Start with the **base game**. You can leave a `.cab` or ZIP compressed.
+If you have a Windows setup program, select the original installer. PocketHLE
+extracts [supported installers](#pocket-pc-installers) without running them.
+
+1. Choose **Import** in the library and select the game file.
+2. If several CABs are offered, choose the one for the original handheld.
+   **STRONGARM** means ARM and **MIPS4000** means MIPS. This choice refers
+   to the game, regardless of which computer or phone you use today.
+3. If asked to choose an executable, select the game itself. You can change
+   this later with **Switch Launch Executable** in the game's menu.
+4. Confirm or edit the name. If the launch settings appear, **Continue**
+   keeps the current settings. Open the game from the **PocketPC** library.
 
 For separate manual or video CABs, see [Manuals and video add-ons](docs/FRONTENDS.md#manuals-and-video-add-ons).
 

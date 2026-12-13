@@ -184,7 +184,12 @@ resources, writable-file rollback, process groups and external-service limits.
 
 ## Factory input profiles
 
-These are effective defaults; saved assignments can override ordinary inputs.
+Use the column for the emulated device. For example, on a keyboard,
+**Down Arrow** sends **Action** to PocketPC and **Play** to Gizmondo.
+To change a key or button, open the [input editor](#visual-input-editor--desktop-and-android).
+For on-screen buttons, see [touch controls](#touch-zone-mapping).
+
+Saved assignments can override these defaults.
 Number-row keys work with AZERTY and QWERTY layouts.
 
 | Physical input | PocketPC | Gizmondo |
@@ -478,8 +483,10 @@ a temporary presentation copy so dismissal reveals the original game image.
 
 ## .NET Compact Framework games
 
-Supported managed applications run through the common interpreter on Desktop and
-Android, sharing VFS, forms, resources, audio, graphics, sensors and snapshots.
+Use the [Pocket PC game import steps](../README-DETAILED.md#using) on Desktop
+or Android. Keep the game's DLLs and resources with its executable. If asked,
+select the game's `.exe`. PocketHLE automatically uses its built-in interpreter
+for supported .NET Compact Framework games.
 Static metadata can identify System.Drawing, OpenGL ES and supported sensor use
 in **Information**. This indicates interface use, not host hardware availability.
 Managed GLES uses the selected GPU/internal-resolution settings, with software

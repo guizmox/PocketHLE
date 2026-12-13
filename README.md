@@ -30,15 +30,25 @@ j92580498-max, to make the two projects easy to distinguish.
 
 ## Install & Import
 
-[Download PocketHLE-Reborn](https://github.com/guizmox/PocketHLE/releases),
-open the library and choose **Import**. Select a guide below for step-by-step instructions.
+[Download PocketHLE-Reborn](https://github.com/guizmox/PocketHLE/releases)
+for your device.
 
-| What do you want to import? | What to select |
+- **Windows** — Extract the Windows x86_64 ZIP and open `pockethle-gui.exe`.
+- **Linux** — Extract the Linux x86_64 `.tar.gz` and run `pockethle-gui`.
+- **Android (ARM64)** — Install the APK and open PocketHLE-Reborn.
+
+Once the library opens, choose a guide below. It explains what to prepare
+before you select **Import**.
+
+You can play a game directly without installing a complete operating system.
+Choose **GTShell** for the Gizmondo menus or **Windows CE image** for a Windows CE desktop.
+
+| What do you want to import? | What you need |
 | --- | --- |
-| [A Gizmondo game](docs/GIZMONDO.md#imports-and-game-information) | A ZIP or an `.exe` with the original game folders. |
-| [A Gizmondo collection or demo card](docs/GIZMONDO.md#collections-and-demo-cards) | A collection ZIP, demo card ZIP or fixed `.vhd` image. |
-| [GTShell (Gizmondo OS)](docs/GIZMONDO.md#gtshell-profiles) | A profile ZIP with `Flash Disk2/GTShell.exe` and the required Windows files. |
-| [A Windows CE, Pocket PC or Windows Mobile game](README-DETAILED.md#using) | A game `.cab`, ZIP or supported Windows installer. |
+| [A Gizmondo game](docs/GIZMONDO.md#imports-and-game-information) | A game ZIP or an `.exe` with its original data folders. |
+| [A Gizmondo collection or demo card](docs/GIZMONDO.md#collections-and-demo-cards) | A ZIP or fixed `.vhd` card image. For a demo ZIP, choose between the card menu and separate games. |
+| [GTShell (Gizmondo OS)](docs/GIZMONDO.md#gtshell-profiles) | A ready-made profile ZIP or your console dump to prepare one. A game card alone is insufficient. |
+| [A Windows CE, Pocket PC or Windows Mobile game](README-DETAILED.md#using) | A game `.cab`, ZIP or supported Windows installer. Start with the base game before adding a manual or videos. |
 | [A Windows CE image](docs/WINDOWS-CE.md#import-and-launch) | An extracted ARM filesystem ZIP with `Windows/coredll.dll` (CE 2.11, 3, 4, 5 or 6). |
 
 > [!WARNING]
@@ -52,7 +62,6 @@ open the library and choose **Import**. Select a guide below for step-by-step in
 | Change emulator or device settings | [Settings reference](docs/OPTIONS.md) |
 | Configure controls | [Input profiles and bindings](docs/FRONTENDS.md#factory-input-profiles) |
 | Run a .NET game | [.NET Compact Framework guide](docs/FRONTENDS.md#net-compact-framework-games) |
-| Build or contribute | [Developer guide](docs/BUILD.md) |
 | Explore compatibility and project plans | [Detailed project guide](README-DETAILED.md) |
 | Find another guide | [Documentation index](docs/README.md) |
 
@@ -110,6 +119,8 @@ covers shell setup and Bluetooth file transfer.
 PocketHLE-Reborn is dual-licensed under [Apache-2.0](LICENSE-APACHE) **OR** [MIT](LICENSE-MIT), at your option.
 
 ## Contributing
+
+[Build PocketHLE-Reborn from source](docs/BUILD.md).
 
 Bug reports, compatibility results, API traces and pull requests are welcome. Please include the game version, target screen size, frontend, CPU backend, command line and relevant logs or frame captures when reporting a problem.
 

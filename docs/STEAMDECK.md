@@ -1,18 +1,16 @@
 # PocketHLE-Reborn — Steam Deck profile
 
-The desktop uses one executable. The Steam Deck profile is selected at launch
-with `--steam-deck`; it is not a separate Cargo feature or executable.
-
 ## CI artifact and startup
 
-Download **PocketHLE-Reborn-windows-x86_64** and extract its ZIP. The Deck uses the
-standard `pockethle-gui.exe`; there is no separate Deck archive.
-Point the existing Steam shortcut at that executable, select **Proton** or **Proton Experimental** and
-a Gamepad Steam Input layout, and put this in Steam's launch options:
-
-```text
---steam-deck
-```
+1. In Desktop Mode, download `PocketHLE-Reborn-windows-x86_64.zip` from
+   [Releases](https://github.com/guizmox/PocketHLE/releases) and extract it.
+   Keep the extracted folder together.
+2. In Steam, add `pockethle-gui.exe` as a non-Steam game. If you already
+   have a shortcut, update its target to that executable.
+3. In the shortcut's **Properties → Compatibility**, select **Proton** or
+   **Proton Experimental**. In **General → Launch Options**, enter `--steam-deck`.
+4. Choose a **Gamepad** layout in Steam Input and launch the shortcut.
+   Once the library opens, [choose an import guide](https://github.com/guizmox/PocketHLE#install--import).
 
 This selects `config-steamdeck.json` and the controller profile previously used
 by the dedicated build. Both PC and Deck start in a normal, non-maximized window:

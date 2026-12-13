@@ -16,6 +16,8 @@ for bindings and controller navigation, see [Controls](FRONTENDS.md).
 ## Imports and game information
 
 1. Keep the executable and its data files together in their original folders.
+   If your ZIP contains several games or a card menu, follow the
+   [collection and demo card instructions](#collections-and-demo-cards).
 2. In the library, choose **Import** and select the game archive or executable.
 3. Confirm or edit the suggested name, then open the game in the Gizmondo library.
 
@@ -26,7 +28,9 @@ features may not appear in this list.
 
 ### Collections and demo cards
 
-Choose **Import** in the library and select the entire ZIP or VHD file.
+To add entries to the **Gizmondo library**, choose **Import** and select
+the entire ZIP or VHD file. To play the card **inside GTShell**, use
+[its launch menu](#gtshell-launch-options) instead.
 You can leave the ZIP compressed and the VHD unmounted.
 
 | What you have | What to expect |
@@ -35,8 +39,9 @@ You can leave the ZIP compressed and the VHD unmounted.
 | Demo card ZIP with `autorun.exe` and `multiboot.hog` at the root | Choose **Keep launcher** for the original card menu and shared files. Choose **Separate games** for individual library entries, settings and saves. |
 | Fixed VHD image | PocketHLE imports the whole card as one entry and keeps its launcher. The suggested name comes from the image filename. The original image stays unchanged. |
 
-If games share files, choose **Keep launcher** when prompted. Other ZIP
-layouts follow the single-game import process.
+If games share files, choose **Keep launcher** when prompted. Confirm or
+edit the name for each entry, then open it in **Gizmondo**.
+Other ZIP layouts follow the single-game import process.
 
 A VHD must contain one FAT12, FAT16 or FAT32 partition, or an unpartitioned
 FAT volume. Dynamic VHD, differencing VHD and VHDX are unsupported.
@@ -51,7 +56,8 @@ Some launcher packs require system files. WinCE MM Revolution's single
 menu item starts `Windows_CE.exe`, reads `LocknLoad.ini` and requests
 `\Windows\explorer.exe`. The card pack does not supply Explorer. The
 standalone Gizmondo profile has no system-image mount for that executable.
-[Windows CE image import](WINDOWS-CE.md)
+To use that launcher, [prepare GTShell with the desktop files](#windows-files-to-copy)
+and import the card from the GTShell launch menu.
 
 ### Encrypted executables
 
@@ -160,51 +166,144 @@ also depend on host permissions, connected devices and available services.
 
 ## GTShell profiles
 
-1. If you have a GTShell ZIP, keep it compressed. If you have files from
-   a console dump, prepare the ZIP using the steps below.
-2. Choose **Import** and select the ZIP. Check that PocketHLE identifies
-   it as a **Gizmondo GTShell profile**, then confirm the name.
-3. Open GTShell in the Gizmondo library and choose a language. If GTShell
-   closes, open the same entry again to continue with your saved choice.
+Choose GTShell if you want to start at the Gizmondo main menu. To play
+just one game, you can [import it directly](#imports-and-game-information).
+
+| What you have | Start here |
+| --- | --- |
+| A ready-made profile ZIP | [Import and launch](#import-and-launch-gtshell). Leave the ZIP compressed. |
+| `disk2.zip` plus either extracted Windows files or the matching `krnl.bin` | [Prepare the ZIP](#make-your-own-zip-from-prepared-files). |
+| An installed profile missing a feature | [Check the files](#windows-files-to-copy), then [add them to the profile](#update-an-existing-profile). |
+| An SD card for an installed profile | Open GTShell and choose **Import SD Card (ZIP or VHD image)…**. [Back up the current card first](#storage-and-adding-data). |
+
+[Launch options](#gtshell-launch-options) · [Storage and cards](#storage-and-adding-data) · [GPS & Web Services](#gps--web-services) · [SmartAdds](#smartadds-and-profile-identity)
 
 ### Make your own ZIP from prepared files
 
-1. Create a working folder called `device`. Inside it, create `Flash Disk2`
-   and extract the contents of `disk2.zip` there. Opening `Flash Disk2` should
-   show `GTShell.exe` directly.
-2. Put the prepared `mfcce400.dll` beside `GTShell.exe`. If you only have
-   `krnl.bin`, use the [advanced ROM extraction guide](#getting-mfc-from-a-120012-fts-dump)
-   to prepare this DLL.
-3. Create a `Windows` folder next to `Flash Disk2`. Copy the
-   [Windows files for your profile](#windows-files-to-copy) from the same
-   Gizmondo ROM.
-4. Select `Flash Disk2` and the folders you added, then compress them together
-   into one ZIP. Choose **Import** in the library and select the ZIP.
+Use one Gizmondo dump throughout. `disk2.zip` contains the shell. You also
+need Windows files from the same firmware. A raw `krnl.bin` alone does
+not contain the whole profile.
 
-| Folder in the ZIP | Contents |
-| --- | --- |
-| `Flash Disk2/` | Required. Keep the original contents of `disk2.zip`, including the ARM `GTShell.exe`, `ipworks5.dll`, `gpsActiveX.ocx`, skins and language files. Add the prepared ARM `mfcce400.dll` beside `GTShell.exe`. |
-| `Flash Disk/` | Optional. Copy the directories and stock sounds from `disk1.zip`. |
-| `Windows/` | Include the [Windows files for your profile](#windows-files-to-copy). |
-| `SD Card/` | Optional. Copy the card files and launcher here, or attach a separate card in the entry's settings. |
-
-Use files from your Gizmondo dump. PocketHLE-Reborn detects
-`Flash Disk2/GTShell.exe` at the ZIP root or inside a single enclosing folder.
-Folder names are matched case-insensitively.
+1. Create a folder named `device`. Inside it, create two folders named
+   `Flash Disk2` and `Windows`.
+2. Extract **all** of `disk2.zip` into `Flash Disk2`. Open that folder.
+   You should see `GTShell.exe` immediately, alongside the original libraries
+   (including `ipworks5.dll` and `gpsActiveX.ocx`), skins and language files.
+3. Put a loadable ARM `mfcce400.dll` beside `GTShell.exe`. If you only have
+   the raw **1.2.0012 FTS** ROM for the Windows files, follow the
+   [extraction steps](#getting-mfc-from-a-120012-fts-dump) now, then continue below.
 
 #### Windows files to copy
 
-| Purpose | Files to put in `Windows/` |
-| --- | --- |
-| GTShell startup | The original `dalgzmdo.dll` and the Windows binaries required by your GTShell build. For 1.2.0012 FTS, use the [complete Windows file list](#windows-files-for-the-120012-fts-profile). GTShell loads the DAL even when Telephony is off. |
-| Native Windows CE desktop and launcher | `explorer.exe`, `ceshell.dll`, `shcore.dll` and `launcher.exe`. Explorer also uses `coredll.dll`, `commctrl.dll`, `ole32.dll` and `oleaut32.dll` from the profile. |
-| Windows CE Control Panel | `control.exe`, `ctlpnl.exe` and `cplmain.cpl` from the same dump if the desktop installation does not already supply them. |
-| GPS & Web Services | The [browser DLLs and registry hive](#gps--web-services) from the same ROM. |
+The following checklist is for **1.2.0012 FTS**. It lists the files in a
+tested profile. Requirements can vary by version. For other versions, keep the
+matching Windows files and prepared MFC library from your own build.
+Do not apply the FTS conversion script to a different ROM.
 
-Use **Add/Replace Data → Windows** to add files to an existing profile.
+**Base profile — 29 files in `device/Windows/`**
+
+1. Copy the **prepared** `mfcce400.dll` from `Flash Disk2` into `Windows`.
+   Keep it in both folders. The raw copy in the extracted ROM needs preparation.
+2. Copy these **28 files** from the ROM's Windows folder
+   (`device/rom/fs/Windows/` in the extraction example) into `device/Windows/`.
+   The list includes `dalgzmdo.dll` because the shell loads it even with
+   Telephony turned off.
+
+```text
+backup.exe
+btdrt.dll
+commctrl.dll
+commdlg.dll
+coredll.dll
+dalgzmdo.dll
+gfsdk.dll
+gprstsp.dll
+inetcpl.cpl
+iphlpapi.dll
+libgles_cm.dll
+nvddi.dll
+ole32.dll
+oleaut32.dll
+olece400.dll
+phonetsp.dll
+pmsevent.dll
+pmsmessaging.dll
+pmsphone.dll
+pmsphoneconfig.dll
+pmssecurity.dll
+PMSSimToolkit.dll
+pmsutility.dll
+sdlaunch.dll
+shlwapi.dll
+wininet.dll
+winsock.dll
+ws2.dll
+```
+
+**Optional features — add these files to the same `device/Windows/` folder**
+
+| I want to use… | Additional files from the same ROM |
+| --- | --- |
+| Windows CE desktop and launcher | `explorer.exe`, `ceshell.dll`, `shcore.dll`, `launcher.exe` |
+| Control Panel on that desktop | `control.exe`, `ctlpnl.exe`, `cplmain.cpl`. Add `power.cpl` if available for the native battery page. |
+| GPS & Web Services | `shdocvw.dll`, `mshtml.dll`, `urlmon.dll`, `IECEExt.dll`, `msls31.dll`, `mlang.dll`, `shdoclc.dll`, `jscript.dll` and **`default.hv`**. |
+
+For the browser, copy the eight DLLs as extracted. The ninth file,
+`default.hv`, comes from **`device/rom/Registry/`**. Put it directly in
+`device/Windows/` with the DLLs. The base profile plus the browser alone
+gives you **38 files** in that folder.
+
+#### Create and check the ZIP
+
+Optionally extract `disk1.zip` into `device/Flash Disk/` for the original
+folders and sounds. You can include a card in `device/SD Card/` or add
+one later from the launch menu.
+
+Inside `device`, select **only the volume folders** and compress them
+together as one ZIP. Open the ZIP and check these paths.
+
+| Path inside the ZIP | What to check |
+| --- | --- |
+| `Flash Disk2/GTShell.exe` | One copy, with the rest of the extracted shell files. |
+| `Flash Disk2/mfcce400.dll` | The prepared ARM library next to the executable. |
+| `Windows/` | The base files and any optional features you chose. |
+| `Flash Disk/` and `SD Card/` | Optional. A card launcher belongs at `SD Card/autorun.exe`. |
+
+A single enclosing folder is accepted. A nested `disk2.zip` or a path
+such as `Flash Disk2/disk2/GTShell.exe` prevents detection.
+
+### Import and launch GTShell
+
+1. Choose **Import** in the library and select the profile ZIP.
+2. Check that PocketHLE identifies a **Gizmondo GTShell profile**. Confirm
+   or edit the name. The suggested
+   name includes the version when available, for example **GTShell - 1.3.0015**.
+   Otherwise it is **GTShell**.
+3. Open the entry in **Gizmondo**, review the [launch options](#gtshell-launch-options)
+   and choose **Launch**. Select a language. If the shell closes, reopen
+   the same entry to reach the main menu. Your language choice is saved.
+
+If the profile is not detected, [check the ZIP paths](#create-and-check-the-zip).
+If import reports an MFC error, check the copy beside the executable.
+Import checks the ARM executable and its MFC library. A successful import
+does not guarantee that all Windows dependencies are present. If the shell
+will not start, check the [base files](#windows-files-to-copy) first.
+
+### Update an existing profile
+
+Use **Add/Replace Data → Windows** for missing Windows files. Select **Merge**
+if prompted to keep unrelated files. Restart the profile from the library
+to load the changes. For the browser, continue with [GPS & Web Services](#gps--web-services).
+
 PocketHLE exposes the imported `extracted/Windows/` files and the writable
 `saves/windows/` files through the same guest volume, `\Windows\`. The
 writable copy takes precedence.
+Reimporting refreshes the generated name and keeps a title you set manually.
+If you used a snapshot from an older phone device configuration, launch
+the updated profile normally and create a fresh snapshot.
+
+### Using the Windows CE desktop
+
 The taskbar battery shortcut uses the native `power.cpl` when present.
 Otherwise PocketHLE supplies a Power page showing the available battery and
 external power status.
@@ -284,121 +383,10 @@ loading on demand. Reimport a ZIP with the same filename to replace the
 read-only base while preserving the writable volumes and settings. Give a
 ZIP a different filename to create another profile.
 
-### Getting MFC from a 1.2.0012 FTS dump
-
-This advanced procedure uses Python 3, Git and Windows CMD.
-
-The tested 1.2.0012 FTS dump supplies the shell in `disk2.zip` and the MFC
-module in the XIP ROM `krnl.bin`. Put the extracted MFC DLL in `Flash Disk2`
-beside `GTShell.exe`.
-
-For this ROM, `ECEC` is at file offset `0x40`, the ROM base is `0x8C400000`,
-and the ROMHDR file offset is `0x13B3490`. Set the offset at `0x48` in a
-scratch copy before extraction. Use an XIP extractor that emits ARM PE DLLs.
-The following CMD example uses Git and a pinned revision of
-[`extract-wince-rom`](https://github.com/gweslab/extract-wince-rom/tree/4d03004fb2c9642afac657583746d747eadd1121).
-Put the dump's `krnl.bin` in `device` first.
-
-```cmd
-git clone https://github.com/gweslab/extract-wince-rom.git ..\extract-wince-rom
-git -C ..\extract-wince-rom checkout 4d03004fb2c9642afac657583746d747eadd1121
-git -C ..\extract-wince-rom config submodule.wince_decompr.url https://github.com/KodaSec/wince-decompr.git
-git -C ..\extract-wince-rom submodule update --init
-py -3 -c "from pathlib import Path; p=bytearray(Path('device/krnl.bin').read_bytes()); assert p[0x40:0x4c] == bytes.fromhex('4543454390347b8dffffffff'); p[0x48:0x4c]=(0x13B3490).to_bytes(4,'little'); Path('device/krnl-xip.nb0').write_bytes(p)"
-py -3 ..\extract-wince-rom\extract_wince_rom.py --fs=raw --sections=no -o device\rom device\krnl-xip.nb0
-```
-
-The raw PE leaves MFC's writable data at RVA `0x5A000`. The guest code uses
-the ROM's actual RAM address, `0x01F5E000`. Give the section the corresponding
-wrapping RVA, `0xFE74E000` relative to the DLL base `0x03810000`, and update
-the IAT and PE references into that section. Save the following as
-`prepare-gtshell-mfc.py` and run it from the checkout with
-`py -3 prepare-gtshell-mfc.py`. The hash check restricts the file offsets to
-the exact extraction they were verified against.
-
-```python
-from hashlib import sha256
-from pathlib import Path
-from struct import pack_into, unpack_from
-
-dll = bytearray(Path("device/rom/fs/Windows/mfcce400.dll").read_bytes())
-if sha256(dll).hexdigest() != "362c78215e63679b27f1627757031067e244cb448700dc970b8d8df3b9e24f5c":
-    raise SystemExit("Unexpected MFC extraction. Use the specified ROM and extractor revision.")
-
-# IAT directory, section RVA, import thunks and exported data RVAs.
-data_rva_fields = (
-    0x118, 0x194, 0x53450, 0x53464, 0x539B8, 0x539C4, 0x539E0, 0x53B58,
-    0x562C4, 0x562CC, 0x562D0, 0x562F0, 0x562F4, 0x56364, 0x56368,
-    0x563A0, 0x563B4, 0x56438, 0x56440, 0x56444, 0x56448, 0x5644C,
-)
-for offset in data_rva_fields:
-    (old_rva,) = unpack_from("<I", dll, offset)
-    pack_into("<I", dll, offset, old_rva - 0x5A000 + 0xFE74E000)
-
-Path("device/Flash Disk2/mfcce400.dll").write_bytes(dll)
-```
-
-### Windows files for the 1.2.0012 FTS profile
-
-Create `device/Windows/` next to `device/Flash Disk2/` and copy the following
-files from `device/rom/fs/Windows/`. For `mfcce400.dll`, use the prepared copy
-from `device/Flash Disk2/` in both folders. The tested native DAL profile uses
-these 29 Windows binaries.
-
-| How the files were identified | Files to put in `Windows/` |
-| --- | --- |
-| PE imports of the `disk2` executables, DLLs and GPS control, including transitive dependencies | `btdrt.dll`, `commctrl.dll`, `coredll.dll`, `mfcce400.dll`, `ole32.dll`, `oleaut32.dll`, `olece400.dll`, `pmsevent.dll`, `pmsmessaging.dll`, `pmsphone.dll`, `pmsphoneconfig.dll`, `pmssecurity.dll`, `PMSSimToolkit.dll`, `pmsutility.dll`, `shlwapi.dll`, `wininet.dll`, `winsock.dll`, `ws2.dll` |
-| uPhone device layer loaded by PMS at run time | `dalgzmdo.dll` |
-| Additional filenames referenced by the `disk2` binaries and found in the ROM | `backup.exe`, `commdlg.dll`, `gfsdk.dll`, `gprstsp.dll`, `inetcpl.cpl`, `iphlpapi.dll`, `libgles_cm.dll`, `nvddi.dll`, `phonetsp.dll`, `sdlaunch.dll` |
-
-Select the prepared volume folders together, create a ZIP and choose
-**Import** in PocketHLE-Reborn. The headless test reached the main menu
-after the initial language selection. PMS loads the original Gizmondo
-`dalgzmdo.dll`. PocketHLE supplies the PAL1 radio interface used by the
-firmware libraries.
-
-For an existing profile, add the DLL to the **Windows** volume using
-**Add/Replace Data**, or reimport a ZIP with the same filename and the
-DLL at `Windows/dalgzmdo.dll`. Both procedures preserve the profile's saved
-data. Restart GTShell after adding it. Create a new emulator snapshot
-after updating PocketHLE, since earlier GTShell snapshots use an older
-phone device layer configuration.
-
-`mfcce400i.dll`, `tcpcfg.dll` and `wsock32.dll` are referenced by name and
-absent from this dump. The trace recorded an unsuccessful load of
-`\Windows\mfcce400i.dll`.
-
-PocketHLE reads the version from `GTShell.exe` and uses it in the library
-title, for example **GTShell - 1.3.0015** or **GTShell - 0.095 RC5**.
-If the executable has no readable version, it appears as **GTShell**.
-Reimporting refreshes the generated name and keeps a title you set manually.
-
 ### GPS & Web Services
 
-The GTShell main menu uses a smaller set of Windows DLLs than its native
-browser. To use **GPS & Web → GPS & Web Services** with the 1.2.0012 FTS
-profile, add these eight DLLs from the same
-[XIP extraction](#getting-mfc-from-a-120012-fts-dump) to the profile's
-**Windows** volume.
-
-- `shdocvw.dll`, `mshtml.dll` and `urlmon.dll`
-- `IECEExt.dll`, `msls31.dll`, `mlang.dll`, `shdoclc.dll` and `jscript.dll`
-
-Copy `default.hv` from the extraction's `Registry/` folder to the same
-**Windows** volume. PocketHLE imports the browser settings that the profile
-does not already have. Keep the DLLs in the format emitted by the raw
-extractor. They use the original ROM addresses.
-
-For an existing profile, use **Add/Replace Data** and choose **Windows**.
-For a new import, put all nine files in the ZIP's `Windows/` folder
-alongside the [base files](#windows-files-for-the-120012-fts-profile).
-With the directories from the extraction example, these Windows CMD
-commands prepare those additions.
-
-```cmd
-for %F in (shdocvw.dll mshtml.dll urlmon.dll IECEExt.dll msls31.dll mlang.dll shdoclc.dll jscript.dll) do copy "device\rom\fs\Windows\%F" "device\Windows\"
-copy "device\rom\Registry\default.hv" "device\Windows\"
-```
+Install the [browser files](#windows-files-to-copy) first. On launch,
+PocketHLE reads missing browser settings from the registry file.
 
 Start the profile from the library so PocketHLE can reserve the ROM address
 ranges before launching GTShell. Enable **GPRS/data** in **Gizmondo Options**
@@ -595,6 +583,72 @@ Enable Bluetooth on both hosts before launching GTShell. On the receiver, open
 **Send → Bluetooth**, select the receiving host and accept the transfer there.
 Follow the host permissions, discoverability and pairing steps above.
 Received images appear in the gallery or `MyPictures` on the profile's Flash Disk.
+
+### Getting MFC from a 1.2.0012 FTS dump
+
+Use these steps only for the matching **1.2.0012 FTS** dump. You need
+Python 3 and Git. Open Windows CMD in the **parent** folder of `device`
+and run all commands from there. Stop if a command fails or
+either file check fails. Other ROMs can use different addresses.
+
+The tested 1.2.0012 FTS dump supplies the shell in `disk2.zip` and the MFC
+module in the XIP ROM `krnl.bin`. The script below writes the prepared
+DLL beside `GTShell.exe`. Make sure `device/Flash Disk2/` already exists.
+
+For this ROM, `ECEC` is at file offset `0x40`, the ROM base is `0x8C400000`,
+and the ROMHDR file offset is `0x13B3490`. The commands below set the
+offset at `0x48` in a scratch copy and extract ARM PE DLLs.
+The following CMD example uses Git and a pinned revision of
+[`extract-wince-rom`](https://github.com/gweslab/extract-wince-rom/tree/4d03004fb2c9642afac657583746d747eadd1121).
+Put the dump's `krnl.bin` in `device` first.
+
+```cmd
+git clone https://github.com/gweslab/extract-wince-rom.git ..\extract-wince-rom
+git -C ..\extract-wince-rom checkout 4d03004fb2c9642afac657583746d747eadd1121
+git -C ..\extract-wince-rom config submodule.wince_decompr.url https://github.com/KodaSec/wince-decompr.git
+git -C ..\extract-wince-rom submodule update --init
+py -3 -c "from pathlib import Path; p=bytearray(Path('device/krnl.bin').read_bytes()); assert p[0x40:0x4c] == bytes.fromhex('4543454390347b8dffffffff'); p[0x48:0x4c]=(0x13B3490).to_bytes(4,'little'); Path('device/krnl-xip.nb0').write_bytes(p)"
+py -3 ..\extract-wince-rom\extract_wince_rom.py --fs=raw --sections=no -o device\rom device\krnl-xip.nb0
+```
+
+The raw PE leaves MFC's writable data at RVA `0x5A000`. The guest code uses
+the ROM's actual RAM address, `0x01F5E000`. Give the section the corresponding
+wrapping RVA, `0xFE74E000` relative to the DLL base `0x03810000`, and update
+the IAT and PE references into that section. Save the following as
+`prepare-gtshell-mfc.py` and run it from that same parent folder with
+`py -3 prepare-gtshell-mfc.py`. The hash check restricts the file offsets to
+the exact extraction they were verified against.
+
+```python
+from hashlib import sha256
+from pathlib import Path
+from struct import pack_into, unpack_from
+
+dll = bytearray(Path("device/rom/fs/Windows/mfcce400.dll").read_bytes())
+if sha256(dll).hexdigest() != "362c78215e63679b27f1627757031067e244cb448700dc970b8d8df3b9e24f5c":
+    raise SystemExit("Unexpected MFC extraction. Use the specified ROM and extractor revision.")
+
+# IAT directory, section RVA, import thunks and exported data RVAs.
+data_rva_fields = (
+    0x118, 0x194, 0x53450, 0x53464, 0x539B8, 0x539C4, 0x539E0, 0x53B58,
+    0x562C4, 0x562CC, 0x562D0, 0x562F0, 0x562F4, 0x56364, 0x56368,
+    0x563A0, 0x563B4, 0x56438, 0x56440, 0x56444, 0x56448, 0x5644C,
+)
+for offset in data_rva_fields:
+    (old_rva,) = unpack_from("<I", dll, offset)
+    pack_into("<I", dll, offset, old_rva - 0x5A000 + 0xFE74E000)
+
+Path("device/Flash Disk2/mfcce400.dll").write_bytes(dll)
+```
+
+The tested dump lacks `mfcce400i.dll`, `tcpcfg.dll` and `wsock32.dll`.
+These names occur in the binaries but the tested shell reached the main
+menu without them.
+
+Return to the [Windows checklist](#windows-files-to-copy). The extracted
+files are in `device/rom/fs/Windows/`. The script writes the prepared MFC
+copy to `device/Flash Disk2/`. Keep the original ROM and the extraction
+directory outside the ZIP.
 
 ## Colors
 

@@ -3,7 +3,11 @@
 This is the reference for settings exposed by the Desktop and Android interfaces.
 It covers emulator defaults and settings for individual PocketPC, Gizmondo and
 Windows CE entries.
-For import, controller navigation and the live grid editor, see [Frontend workflows](FRONTENDS.md).
+For one game, open its menu and choose **Settings**. For defaults, choose
+[Emulator](#emulator-options), [PocketPC](#global-pocketpc-options) or
+[Gizmondo](#global-gizmondo-options). To change a GTShell profile's SIM,
+server or SD card, [open that profile](GIZMONDO.md#gtshell-launch-options).
+For controls, see [Frontend workflows](FRONTENDS.md#factory-input-profiles).
 For rendering details and limits, see [Graphics](GPU.md).
 
 Unless marked **Desktop only** or **Android only**, settings apply to both host
