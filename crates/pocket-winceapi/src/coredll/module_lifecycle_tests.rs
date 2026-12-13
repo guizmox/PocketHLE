@@ -83,8 +83,7 @@ fn nested_module_release_keeps_outer_detach_resident_until_its_return() {
 fn ce_inline_identities_follow_the_same_thread_ids_as_coredll_and_retry_failed_writes() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
-    // Legacy profiles do not require new KData writes.
-    kernel.sync_thread_tls(&mut cpu).unwrap();
+    assert!(kernel.sync_thread_tls(&mut cpu).is_err());
     assert_eq!(kernel.inline_kernel_ids, None);
     cpu.map_region(
         pocket_kernel::USER_KDATA_PAGE_BASE,
@@ -92,7 +91,7 @@ fn ce_inline_identities_follow_the_same_thread_ids_as_coredll_and_retry_failed_w
         Prot::READ | Prot::WRITE,
     )
     .unwrap();
-    kernel.window_aux.classic.enabled = true;
+    assert!(!kernel.window_aux.classic.enabled);
     kernel.sync_thread_tls(&mut cpu).unwrap();
     let base = pocket_kernel::USER_KDATA_STRUCT_VA;
     assert_eq!(
@@ -123,4 +122,17 @@ fn ce_inline_identities_follow_the_same_thread_ids_as_coredll_and_retry_failed_w
     kernel.sync_thread_tls(&mut cpu).unwrap();
     assert_eq!(cpu.read_u32_le(base + 8).unwrap(), 77);
     assert_eq!(kernel.tls_owner, 1);
+    // Returning to the main thread must restore its identity before it
+    // calls a DLL that compares the current thread to its startup thread.
+    kernel.current_thread = 0;
+    kernel.sync_thread_tls(&mut cpu).unwrap();
+    assert_eq!(
+        cpu.read_u32_le(base + 8).unwrap(),
+        kernel.current_guest_thread_id()
+    );
+    assert_ne!(cpu.read_u32_le(base + 8).unwrap(), 77);
+    kernel.window_aux.classic.enabled = true;
+    kernel.current_thread = 1;
+    kernel.sync_thread_tls(&mut cpu).unwrap();
+    assert_eq!(cpu.read_u32_le(base + 8).unwrap(), 77);
 }

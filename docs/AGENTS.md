@@ -783,6 +783,12 @@ Unicorn process-exit variants still run all DLL lifecycle/dependency tests.
 ## 20. TLS context and API errors
 
 TLS slot allocation is per process (64-bit bitmap); slot values are per thread.
+All profiles publish the active thread and process IDs at KData +0x08
+and +0x0C. Inline CE accessors must agree with GetCurrentThreadId and
+GetCurrentProcessId. A constant pseudo-handle can make the FMOD mixer
+wait for itself at a song change in Age of Empires. Snapshot restore
+invalidates the cached IDs before the next guest instruction.
+
 The KData lpvTls pointer still addresses the active guest array at 0xFFFFCB00.
 KernelState.tls_owner identifies that array's owner. On a context switch, save
 its contents and restore the target thread's snapshot (or zeros on first entry)

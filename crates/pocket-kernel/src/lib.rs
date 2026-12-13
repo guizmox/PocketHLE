@@ -247,9 +247,9 @@ pub const USER_KDATA_TLS_ARRAY_VA: u32 = 0xFFFF_CB00;
 /// (`TLS_MINIMUM_AVAILABLE`), and slots are 4 bytes each, so the
 /// array fits in 256 bytes.
 pub const TLS_SLOT_COUNT: u32 = 64;
-/// Fake (non-zero) handle stored at `ahSys[SH_CURTHREAD]`.
+/// Pseudo-handle returned by `GetCurrentThread`.
 pub const FAKE_CURRENT_THREAD_HANDLE: u32 = 0xC0DE_0001;
-/// Fake (non-zero) handle stored at `ahSys[SH_CURPROC]`.
+/// Pseudo-handle returned by `GetCurrentProcess`.
 pub const FAKE_CURRENT_PROCESS_HANDLE: u32 = 0xC0DE_0002;
 
 /// `HINSTANCE` of the game module. Handed to the guest entry point in
@@ -5796,14 +5796,6 @@ impl Process {
             &mut kdata_page[struct_off..struct_off + 4],
             USER_KDATA_TLS_ARRAY_VA,
         );
-        LittleEndian::write_u32(
-            &mut kdata_page[struct_off + 8..struct_off + 12],
-            FAKE_CURRENT_THREAD_HANDLE,
-        );
-        LittleEndian::write_u32(
-            &mut kdata_page[struct_off + 12..struct_off + 16],
-            FAKE_CURRENT_PROCESS_HANDLE,
-        );
         cpu.write_mem(USER_KDATA_PAGE_BASE, &kdata_page)?;
 
         let resources = std::mem::take(&mut image.resources);
@@ -5825,7 +5817,7 @@ impl Process {
         for section in &mut image.sections {
             section.data = Vec::new();
         }
-        let process = Process {
+        let mut process = Process {
             image,
             executable_fingerprint: None,
             thunks,
@@ -6060,6 +6052,9 @@ impl Process {
                 sub_menus: HashMap::new(),
             },
         };
+        // Seed SH_CURTHREAD and SH_CURPROC through the same path used on
+        // thread switches, including before the first guest instruction.
+        process.state.sync_thread_tls(cpu)?;
         process
             .state
             .object_handles
