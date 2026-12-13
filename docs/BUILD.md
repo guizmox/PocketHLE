@@ -5,6 +5,7 @@ belong to [Frontends](FRONTENDS.md), renderer policy to [Graphics](GPU.md), and
 Deck installation to [Steam Deck](STEAMDECK.md). Do not apply historical delivery
 instructions to a current checkout.
 
+- [Architecture and contributor guidance](AGENTS.md)
 - [Linux desktop](#linux-desktop)
 - [Windows desktop](#windows-desktop)
 - [Android / WSL2](#android)

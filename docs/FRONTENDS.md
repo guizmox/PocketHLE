@@ -95,6 +95,28 @@ EXE. Both paths reuse the same launch advice when needed, without a permanent
 library rescan. File pickers, choices and confirmations support controller
 navigation independently of gameplay bindings.
 
+## Manuals and video add-ons
+
+Import the base game first. Use **Import** again for each companion CAB,
+then confirm the update to the existing game. This installs the files and
+registers their locations. For example, after importing the Manual and Video
+CABs for Age of Empires, open its launcher and choose **View Manual** or
+**View Intro Video**. Confirm the game's prompt to start the movie.
+
+When the guest has no file association, PocketHLE can open these local files
+from the game through `ShellExecuteEx`.
+
+- **HTML help** (.htm or .html) opens in a basic offline reader. Tap blue
+  links to change pages, **Up** or **Down** to scroll, **Back** to return
+  and **Close** to resume the game. It displays text and local images.
+  Scripts, remote pages and downloads are disabled.
+- **Video** (.wmv, .asf, .avi, .mp4, .mpg or .mpeg) opens in the built-in
+  player when the build includes static FFmpeg and supports the codecs.
+  Enter pauses or resumes playback. Escape stops it.
+
+Registered guest applications keep priority. Neither viewer launches an
+application on the host.
+
 ## Adding data to an installed game
 
 Open **Add/Replace Data** from a PocketPC, Gizmondo or Windows CE entry's menu.

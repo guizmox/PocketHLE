@@ -1013,7 +1013,7 @@ fn draw_impl(ctx: &mut CallCtx<'_>, extended: bool) -> Result<DispatchOutcome, K
             0xff00_0000
         };
         let color = if foreground == 0xff00_0000 {
-            sys_color(13)
+            ctx.kernel.gdi.system_color(13)
         } else {
             foreground
         };

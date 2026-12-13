@@ -632,6 +632,92 @@ fn set_window_pos_puts_a_topmost_popup_above_an_existing_native_window() {
 }
 
 #[test]
+fn system_colors_validate_batches_and_update_saved_selections() {
+    let mut cpu = StubCpu::new();
+    cpu.map_region(0x1000, 0x1000, Prot::READ | Prot::WRITE)
+        .unwrap();
+    let mut kernel = fresh_kernel();
+    kernel.window_procs.insert(12, 0x1234);
+    kernel.window_procs.insert(13, 0x1234);
+    let brush = kernel.gdi.system_brush(5);
+    let dc = kernel.gdi.create_memory_dc();
+    kernel.gdi.select_into(dc, brush);
+    kernel.gdi.save_dc(dc).unwrap();
+    let thunk = dummy_thunk();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    ctx.cpu.write_reg(ArmReg::R0, 2).unwrap();
+    ctx.cpu.write_reg(ArmReg::R1, 0x1000).unwrap();
+    ctx.cpu.write_reg(ArmReg::R2, 0x1010).unwrap();
+    ctx.cpu
+        .write_mem(0x1000, &[5, 0, 0, 0x40, 99, 0, 0, 0])
+        .unwrap();
+    ctx.cpu
+        .write_mem(0x1010, &[1, 2, 3, 0, 4, 5, 6, 0])
+        .unwrap();
+    assert_eq!(
+        set_sys_colors(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(0)
+    );
+    assert_eq!(ctx.kernel.gdi.system_color(5), 0xffffff);
+    assert!(ctx.kernel.posted_messages.is_empty());
+    ctx.cpu.write_mem(0x1004, &13u32.to_le_bytes()).unwrap();
+    assert_eq!(
+        set_sys_colors(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(1)
+    );
+    assert_eq!(ctx.kernel.gdi.system_brush(5), brush);
+    assert_eq!(ctx.kernel.gdi.system_color(13), 0x060504);
+    assert_eq!(class_background_color(&ctx, 6), Some(0x030201));
+    assert_eq!(ctx.kernel.gdi.dc(dc).unwrap().brush_color, 0x030201);
+    assert!(ctx.kernel.gdi.restore_dc(dc, -1));
+    assert_eq!(ctx.kernel.gdi.dc(dc).unwrap().brush_color, 0x030201);
+    assert_eq!(
+        ctx.kernel
+            .posted_messages
+            .iter()
+            .filter(|m| m.1 == 0x15)
+            .map(|m| m.0)
+            .collect::<Vec<_>>(),
+        [12, 13]
+    );
+}
+
+#[test]
+fn all_keys_temporarily_bypasses_registered_hotkeys() {
+    let mut cpu = StubCpu::new();
+    let mut kernel = fresh_kernel();
+    kernel
+        .window_aux
+        .hotkeys
+        .push(pocket_kernel::window_aux::HotKey {
+            window: 2,
+            thread: 0,
+            id: 1,
+            modifiers: 0,
+            key: 0xc1,
+        });
+    let thunk = dummy_thunk();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    let event = InputEvent::KeyDown { vk: 0xc1 };
+    for capture in [false, true, false] {
+        ctx.cpu.write_reg(ArmReg::R0, u32::from(capture)).unwrap();
+        assert_eq!(all_keys(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(1));
+        assert_eq!(
+            matches!(local_hotkey(ctx.kernel, event), InputEvent::KeyDown { .. }),
+            capture
+        );
+    }
+}
+
+#[test]
 fn navigator_rendering_system_colors_and_cached_brushes_agree() {
     let mut cpu = StubCpu::new();
     let mut kernel = fresh_kernel();
@@ -5879,6 +5965,10 @@ pub(super) fn fresh_kernel() -> KernelState {
         dib_sync_scratch: Vec::new(),
         dib_decode_scratch: Vec::new(),
         gx_last_pushed_counter: 0,
+        local_document: None,
+        gx_suspended: false,
+        gx_input_open: false,
+        all_keys: false,
         gx_draw_active: false,
         gx_draw_thread: 0,
         gx_explicit_present: false,

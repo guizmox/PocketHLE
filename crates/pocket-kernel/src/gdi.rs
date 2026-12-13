@@ -994,6 +994,51 @@ impl GdiState {
         h
     }
 
+    /// Stock brushes are snapshot-owned and retain their identity across color changes.
+    pub fn system_color(&self, index: i32) -> u32 {
+        let index = index & !0x4000_0000;
+        self.system_brushes
+            .get(&index)
+            .and_then(|&h| self.brush(h))
+            .map_or_else(
+                || crate::gdi_frame::system_color(index),
+                |brush| brush.color,
+            )
+    }
+
+    pub fn system_brush(&mut self, index: i32) -> u32 {
+        let index = index & !0x4000_0000;
+        if let Some(&h) = self.system_brushes.get(&index) {
+            return h;
+        }
+        let h = self.create_solid_brush(crate::gdi_frame::system_color(index));
+        self.system_brushes.insert(index, h);
+        h
+    }
+
+    pub fn set_system_colors(&mut self, changes: &[(i32, u32)]) {
+        for &(index, color) in changes {
+            let handle = self.system_brush(index);
+            if let Some(GdiObject::Brush(brush)) = self.objects.get_mut(&handle) {
+                brush.color = color;
+            }
+        }
+        // SelectObject caches the RGB value in both live and saved DCs.
+        let live = self.objects.values_mut().filter_map(|obj| match obj {
+            GdiObject::Dc(dc) => Some(dc),
+            _ => None,
+        });
+        for dc in live.chain(self.saved_dcs.values_mut().flatten()) {
+            if let Some((_, color)) = changes
+                .iter()
+                .rev()
+                .find(|(index, _)| self.system_brushes.get(index) == Some(&dc.selected_brush))
+            {
+                dc.brush_color = *color;
+            }
+        }
+    }
+
     pub fn create_solid_brush(&mut self, color: u32) -> u32 {
         let h = self.alloc_handle();
         self.objects.insert(h, GdiObject::Brush(Brush { color }));

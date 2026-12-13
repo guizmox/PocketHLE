@@ -534,6 +534,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "GetPaletteEntries", palette::get_entries);
     d.register_handler(dll, "SetPaletteEntries", palette::set_entries);
     d.register_handler(dll, "SelectPalette", palette::select);
+    d.register_handler(dll, "GetNearestPaletteIndex", palette::nearest_index);
     d.register_handler(dll, "GetNearestColor", palette::nearest_color);
     d.register_handler(dll, "SetWindowTextW", set_window_text_w);
     d.register_handler(dll, "SetWindowTextA", set_window_text_a);
@@ -758,6 +759,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_constant(dll, "GetDIBits", 0, zero_returning);
     d.register_handler(dll, "GetPixel", get_pixel);
     d.register_handler(dll, "SetPixel", set_pixel);
+    d.register_handler(dll, "SetSysColors", set_sys_colors);
     d.register_handler(dll, "GetSysColor", get_sys_color);
     d.register_handler(dll, "GetSysColorBrush", get_sys_color_brush);
 
@@ -1038,10 +1040,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "SipShowIM", sip_show_im);
     d.register_handler(dll, "SipSetInfo", crate::shell_keyboard::sip_set_info);
     d.register_constant(dll, "SipStatus", 0, zero_returning);
-    // `AllKeys(BOOL)` toggles whether the shell forwards every key
-    // (incl. Power / Today) to the foreground app. PocketHLE is
-    // single-app so the flag is a no-op; report success.
-    d.register_constant(dll, "AllKeys", 1, one_returning);
+    d.register_handler(dll, "AllKeys", all_keys);
 
     // Coredll exports four ordinals every modern Pocket PC binary
     // (Zuma, Bejeweled, Asphalt, Peggle, …) imports. Pocket PC 2003

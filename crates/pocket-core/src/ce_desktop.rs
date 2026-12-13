@@ -51,6 +51,7 @@ pub struct ProcessFrame {
     pub layers: Vec<Layer>,
     window_regions: WindowRegions,
     hotkeys: Vec<HotKey>,
+    all_keys: bool,
     window_outline: Option<[[i32; 4]; 4]>,
     pub text_input: bool,
     pub console_owner: Option<u32>,
@@ -247,6 +248,7 @@ impl ProcessFrame {
             layers,
             window_regions: state.window_aux.regions.clone(),
             hotkeys: state.window_aux.hotkeys.clone(),
+            all_keys: state.captures_all_keys(),
             window_outline,
             text_input,
             console_owner,
@@ -475,13 +477,20 @@ impl Desktop {
             .get(&u32::try_from(key.1).ok()?)
             .map(Vec::as_slice)
     }
-    fn hotkey_input(&mut self, vk: u16, down: bool) -> Option<(u32, InputEvent)> {
+    fn hotkey_input(&mut self, vk: u16, down: bool, focused: u32) -> Option<(u32, InputEvent)> {
         if matches!(vk, 0x10..=0x12 | 0x5b..=0x5c | 0xa0..=0xa5) {
             if down {
                 self.pressed_modifiers.insert(vk);
             } else {
                 self.pressed_modifiers.remove(&vk);
             }
+        }
+        // Preserve the original owner through key-up, even if capture changes.
+        let owner = self.key_owners.get(&vk).copied().unwrap_or(focused);
+        if !self.held_hotkeys.contains_key(&vk)
+            && self.frames.get(&owner).is_some_and(|frame| frame.all_keys)
+        {
+            return None;
         }
         let modifiers = window_aux::key_modifiers(|key| self.pressed_modifiers.contains(&key));
         let matching = self
@@ -605,7 +614,7 @@ impl Desktop {
     }
     pub fn queue_keyboard(&mut self, event: InputEvent, focused: u32) -> u32 {
         if let Some((vk, down)) = event.key_edge() {
-            if let Some((owner, event)) = self.hotkey_input(vk, down) {
+            if let Some((owner, event)) = self.hotkey_input(vk, down, focused) {
                 self.input.push_back((owner, event));
                 return owner;
             }
@@ -791,6 +800,7 @@ mod tests {
             window_outline: None,
             window_regions: WindowRegions::new(),
             hotkeys: Vec::new(),
+            all_keys: false,
             logical: [8, 6],
             image: [8, 6],
             rgba: vec![color; 8 * 6 * 4].into(),
@@ -842,6 +852,28 @@ mod tests {
         let image = desktop.compose().unwrap().unwrap().rgba;
         assert_eq!(image[(8 * 5 + 2) * 4], 200);
         assert_eq!(desktop.queue(InputEvent::PointerDown { x: 2, y: 5 }, 2), 1);
+    }
+
+    #[test]
+    fn focused_capture_prevents_background_hotkey_interception() {
+        let mut desktop = Desktop::default();
+        let mut background = frame(20, &[]);
+        background.hotkeys.push(HotKey {
+            window: 2,
+            thread: 0,
+            id: 8,
+            modifiers: 0,
+            key: 0xc1,
+        });
+        desktop.publish(2, background).unwrap();
+        let mut foreground = frame(21, &[]);
+        foreground.all_keys = true;
+        desktop.publish(1, foreground).unwrap();
+        let down = InputEvent::KeyDown { vk: 0xc1 };
+        assert_eq!(desktop.queue_keyboard(down, 1), 1);
+        assert_eq!(desktop.queue_keyboard(InputEvent::KeyUp { vk: 0xc1 }, 1), 1);
+        desktop.publish(1, frame(22, &[])).unwrap();
+        assert_eq!(desktop.queue_keyboard(down, 1), 2);
     }
 
     #[test]
@@ -1176,6 +1208,7 @@ mod overlay_tests {
             window_outline: None,
             window_regions: WindowRegions::new(),
             hotkeys: Vec::new(),
+            all_keys: false,
             logical: [8, 6],
             image: [8, 6],
             rgba: rgba.into(),

@@ -42,9 +42,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "?GXBeginDraw@@YAPAXXZ", gx_begin_draw);
     d.register_handler(dll, "?GXEndDraw@@YAHXZ", gx_end_draw);
     d.register_handler(dll, "?GXSuspend@@YAHXZ", gx_suspend);
-    d.register_constant(dll, "?GXSuspend@@YAHXZ", 1, gx_suspend);
     d.register_handler(dll, "?GXResume@@YAHXZ", gx_resume);
-    d.register_constant(dll, "?GXResume@@YAHXZ", 1, gx_resume);
     d.register_handler(dll, "?GXOpenInput@@YAHXZ", gx_open_input);
     d.register_handler(dll, "?GXCloseInput@@YAHXZ", gx_close_input);
     d.register_handler(
@@ -146,6 +144,7 @@ pub(crate) fn ensure_fb_mapped(ctx: &mut CallCtx<'_>) -> Result<(), KernelError>
 }
 
 fn gx_open_display(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    ctx.kernel.gx_suspended = false;
     ctx.kernel.gx_explicit_present = false;
     ensure_fb_mapped(ctx)?;
     if ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN {
@@ -185,6 +184,7 @@ fn gx_open_display(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 fn gx_close_display(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     ctx.kernel.gx_draw_active = false;
     ctx.kernel.framebuffer.presentation_stats.reset();
+    ctx.kernel.gx_suspended = false;
     ctx.kernel.gx_explicit_present = false;
     ctx.kernel.controls.direct_surface_hwnd = 0;
     ctx.kernel.gdi.shell_menus.gx_fullscreen = false;
@@ -264,6 +264,9 @@ fn merge_fullscreen_window_backing(ctx: &mut CallCtx<'_>) -> Result<bool, Kernel
 }
 
 fn gx_begin_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if ctx.kernel.gx_suspended {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     ensure_fb_mapped(ctx)?;
     let merged_gdi = merge_fullscreen_window_backing(ctx)?;
     // Push the current host framebuffer state into the guest mapping
@@ -333,6 +336,9 @@ fn gx_begin_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
 }
 
 fn gx_end_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if ctx.kernel.gx_suspended {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     if !ctx.kernel.fb_mapped {
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
@@ -374,7 +380,8 @@ fn gx_end_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 pub(crate) fn publish_held_framebuffer(
     ctx: &mut CallCtx<'_>,
 ) -> Result<Option<DispatchOutcome>, KernelError> {
-    if ctx.kernel.gx_draw_thread == ctx.kernel.current_thread
+    if !ctx.kernel.gx_suspended
+        && ctx.kernel.gx_draw_thread == ctx.kernel.current_thread
         && ctx.kernel.fb_mapped
         && ctx.kernel.gx_draw_active
     {
@@ -497,23 +504,23 @@ fn sample_signature(bytes: &[u8], stride_bytes: usize) -> u64 {
     hash
 }
 
-fn gx_suspend(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+fn gx_suspend(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    ctx.kernel.gx_suspended = true;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
-/// `GXResume()` — called by the foreground app when the OS sends it
-/// `WM_ACTIVATE`. We're always foreground, so success is the only
-/// answer. Without this stub Zuma exits its message-pump after the
-/// first `WM_ACTIVATE` because GAPI returns `0`.
-fn gx_resume(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+fn gx_resume(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    ctx.kernel.gx_suspended = false;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
-fn gx_open_input(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+fn gx_open_input(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    ctx.kernel.gx_input_open = true;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
-fn gx_close_input(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+fn gx_close_input(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    ctx.kernel.gx_input_open = false;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -678,6 +685,10 @@ pub(crate) mod tests {
             dib_sync_scratch: Vec::new(),
             dib_decode_scratch: Vec::new(),
             gx_last_pushed_counter: 0,
+            local_document: None,
+            gx_suspended: false,
+            gx_input_open: false,
+            all_keys: false,
             gx_draw_active: false,
             gx_draw_thread: 0,
             gx_explicit_present: false,
@@ -901,6 +912,48 @@ pub(crate) mod tests {
             gx_set_viewport(&mut c).unwrap(),
             DispatchOutcome::ReturnedR0(1)
         );
+    }
+
+    #[test]
+    fn suspend_retains_draw_memory_and_releases_only_gapi_input() {
+        let mut cpu = StubCpu::new();
+        let mut kernel = fresh_kernel();
+        let t = dummy_thunk();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &t,
+        };
+        gx_open_display(&mut ctx).unwrap();
+        gx_open_input(&mut ctx).unwrap();
+        assert!(ctx.kernel.captures_all_keys());
+        gx_begin_draw(&mut ctx).unwrap();
+        gx_suspend(&mut ctx).unwrap();
+        assert!(!ctx.kernel.captures_all_keys());
+        ctx.kernel.all_keys = true;
+        assert!(ctx.kernel.captures_all_keys());
+        ctx.kernel.all_keys = false;
+        ctx.cpu.write_mem(SYNTHETIC_FB_BASE, &[0x1f, 0xf8]).unwrap();
+        let before = ctx.kernel.framebuffer.frame_counter;
+        assert_eq!(
+            gx_begin_draw(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(
+            gx_end_draw(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(publish_held_framebuffer(&mut ctx).unwrap(), None);
+        assert_eq!(ctx.kernel.framebuffer.frame_counter, before);
+        gx_resume(&mut ctx).unwrap();
+        assert!(ctx.kernel.captures_all_keys());
+        gx_end_draw(&mut ctx).unwrap();
+        assert_eq!(
+            &ctx.kernel.framebuffer.cpu().unwrap().pixels[..2],
+            &[0x1f, 0xf8]
+        );
+        gx_close_input(&mut ctx).unwrap();
+        assert!(!ctx.kernel.captures_all_keys());
     }
 
     #[test]

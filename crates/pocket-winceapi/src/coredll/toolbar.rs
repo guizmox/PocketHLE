@@ -11,7 +11,7 @@ pub(super) fn standard_bitmap(ctx: &mut CallCtx<'_>, id: u32) -> Option<(u32, u3
         5 => (true, 24, 12),
         _ => return None,
     };
-    let face = colorref_to_rgb565(sys_color(15));
+    let face = colorref_to_rgb565(ctx.kernel.gdi.system_color(15));
     let mut strip = Bitmap::new(size * count, size);
     for i in 0..count {
         let mut icon = Bitmap::new(16, 16);

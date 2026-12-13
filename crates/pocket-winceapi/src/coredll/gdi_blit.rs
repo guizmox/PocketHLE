@@ -37,7 +37,8 @@ pub(super) fn complete_gapi_transfer(ctx: &CallCtx<'_>, dst: u32, len: usize) ->
     // GapiDraw/Strip4You copies its background before drawing menu controls.
     // Once GXEndDraw is used, respect that explicit publication boundary.
     // GXMark's retained-pointer path never announces one and keeps its fallback.
-    !ctx.kernel.gx_explicit_present
+    !ctx.kernel.gx_suspended
+        && !ctx.kernel.gx_explicit_present
         && ctx.kernel.fb_mapped
         && dst == SYNTHETIC_FRAMEBUFFER_BASE
         && len == ctx.kernel.framebuffer.byte_size() as usize
@@ -58,7 +59,8 @@ pub(super) fn sync_direct_framebuffer_write(
     // neither identifies a completed transfer. Padded displays need a
     // row-aware commit and must not take this packed-buffer path.
     let complete_gapi_transfer = complete_gapi_transfer(ctx, dst, len);
-    if (ctx.kernel.gx_draw_active && !complete_gapi_transfer)
+    if ctx.kernel.gx_suspended
+        || (ctx.kernel.gx_draw_active && !complete_gapi_transfer)
         || !ctx.kernel.framebuffer.directdraw.primary_locks.is_empty()
     {
         return Ok(());

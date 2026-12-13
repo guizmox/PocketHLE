@@ -125,6 +125,9 @@ pub struct KernelSnapshot {
     0x0505, 1 => direct_fb_frames: u64;
     0x0506, 1 => gapi_column_major: bool;
     0x0507, 1 => gx_last_pushed_counter: u64;
+    0x0514, 1 => gx_suspended: bool = false;
+    0x0515, 1 => gx_input_open: bool = false;
+    0x0516, 1 => all_keys: bool = false;
     0x0508, 1 => gx_draw_active: bool;
     0x0509, 1 => gx_draw_thread: usize;
     0x050a, 1 => gx_explicit_present: bool;
@@ -214,6 +217,7 @@ pub struct KernelSnapshot {
     0x082a, 1 => status_bar: Option<StatusBar>;
     0x082b, 1 => controls: controls::Controls;
     0x082c, 1 => modal: Option<msgbox::MessageBox>;
+    0x0853, 1 => local_document: Option<local_document::Navigation> = None;
     0x082d, 1 => shell_keyboard: shell_keyboard::ShellKeyboard;
     0x0845, 1 => sip_default_rect: Option<[i32;4]> = None;
     0x082e, 1 => message_box_spins: u32;
@@ -516,6 +520,9 @@ impl KernelState {
             direct_fb_frames: self.direct_fb_frames,
             gapi_column_major: self.gapi_column_major,
             gx_last_pushed_counter: self.gx_last_pushed_counter,
+            gx_suspended: self.gx_suspended,
+            gx_input_open: self.gx_input_open,
+            all_keys: self.all_keys,
             gx_draw_active: self.gx_draw_active,
             gx_draw_thread: self.gx_draw_thread,
             gx_explicit_present: self.gx_explicit_present,
@@ -603,6 +610,10 @@ impl KernelState {
             indeterminate_checks: self.controls.snapshot_checks(),
             modal: self.modal.clone(),
             modal_interaction: self.modal.as_ref().map(|m| m.interaction.clone()),
+            local_document: self
+                .local_document
+                .as_ref()
+                .map(|doc| doc.navigation.clone()),
             shell_keyboard: self.shell_keyboard.clone(),
             sip_default_rect: self.shell_keyboard.default_sip_rect,
             message_box_spins: self.message_box_spins,
@@ -1394,6 +1405,9 @@ impl KernelSnapshot {
         state.pending_gapi_copy = false;
         state.gapi_column_major = self.gapi_column_major;
         state.gx_last_pushed_counter = self.gx_last_pushed_counter;
+        state.gx_suspended = self.gx_suspended;
+        state.gx_input_open = self.gx_input_open;
+        state.all_keys = self.all_keys;
         state.gx_draw_active = self.gx_draw_active;
         state.gx_draw_thread = self.gx_draw_thread;
         state.gx_explicit_present = self.gx_explicit_present;
@@ -1489,6 +1503,12 @@ impl KernelSnapshot {
         if let (Some(modal), Some(interaction)) = (&mut state.modal, self.modal_interaction) {
             modal.interaction = interaction;
         }
+        state.local_document = self.local_document.map(|navigation| {
+            Box::new(local_document::Document {
+                navigation,
+                view: None,
+            })
+        });
         state.shell_keyboard = self.shell_keyboard;
         state.shell_keyboard.default_sip_rect = self.sip_default_rect;
         state.message_box_spins = self.message_box_spins;

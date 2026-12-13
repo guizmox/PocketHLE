@@ -109,19 +109,22 @@ fn scratch(ctx: &mut CallCtx<'_>) -> Result<u32, KernelError> {
 
 fn save_menu_draw_dc(gdi: &mut pocket_kernel::gdi::GdiState, dc: u32, state: u32) -> Option<u32> {
     let saved = gdi.save_dc(dc)?;
-    let dc = gdi.dc_mut(dc)?;
+
     // GWES initializes an owner-draw menu HDC for the item state. Explorer's
     // compact task selector sets the highlight text color and relies on the
     // supplied background color when drawing the title in OPAQUE mode.
     let selected = state & 1 != 0;
-    dc.bk_color = sys_color(if selected { 13 } else { 4 });
-    dc.text_color = sys_color(if state & 6 != 0 {
+    let background = gdi.system_color(if selected { 13 } else { 4 });
+    let text = gdi.system_color(if state & 6 != 0 {
         17
     } else if selected {
         14
     } else {
         7
     });
+    let dc = gdi.dc_mut(dc)?;
+    dc.bk_color = background;
+    dc.text_color = text;
     Some(saved)
 }
 
@@ -254,7 +257,7 @@ fn prepare_paint(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, Kerne
             .gdi
             .create_compatible_bitmap(layout.width as u32, layout.height as u32);
         ctx.kernel.gdi.select_into(dc, bitmap);
-        let color = colorref_to_rgb565(sys_color(4));
+        let color = colorref_to_rgb565(ctx.kernel.gdi.system_color(4));
         let bm = ctx.kernel.gdi.bitmap_mut(bitmap).unwrap();
         Surface::Bitmap(bm).fill_rect(0, 0, layout.width, layout.height, color);
         ctx.kernel

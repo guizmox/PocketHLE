@@ -534,7 +534,7 @@ fn attach(ctx: &mut CallCtx<'_>, h: u32, menu: u32) -> Result<DispatchOutcome, K
             owner,
             menu,
             sip: false,
-            background: colorref_to_rgb565(sys_color(4)),
+            background: colorref_to_rgb565(ctx.kernel.gdi.system_color(4)),
             bounds,
             close_button: close,
         },

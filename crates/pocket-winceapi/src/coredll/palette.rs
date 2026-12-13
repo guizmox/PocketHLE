@@ -98,6 +98,32 @@ pub(super) fn realize(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
+/// Compare logical RGB values before any device-specific quantization.
+/// A strict improvement keeps the first entry on ties.
+pub(super) fn nearest_index(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let palette = ctx.arg_u32(0)?;
+    let [red, green, blue, _] = ctx.arg_u32(1)?.to_le_bytes();
+    let Some(entries) = ctx.kernel.gdi.palette(palette) else {
+        set_thread_error(ctx, 6);
+        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
+    };
+    let mut best = u32::MAX;
+    let mut index = u32::MAX;
+    for (i, &[r, g, b, _]) in entries.iter().enumerate() {
+        let distance = u32::from(r.abs_diff(red)).pow(2)
+            + u32::from(g.abs_diff(green)).pow(2)
+            + u32::from(b.abs_diff(blue)).pow(2);
+        if distance < best {
+            index = i as u32;
+            best = distance;
+            if best == 0 {
+                break;
+            }
+        }
+    }
+    Ok(DispatchOutcome::ReturnedR0(index))
+}
+
 /// Resolve COLORREF against the selected logical palette, then report the
 /// representable color of our true-color RGB565 device. This query must not
 /// acquire pixel write authority or publish a frame.
@@ -132,6 +158,49 @@ mod tests {
     use super::*;
     use crate::coredll::tests::{dummy_thunk, fresh_kernel};
     use pocket_cpu::{stub::StubCpu, Cpu};
+    #[test]
+    fn nearest_index_dispatches_by_name_and_ordinal_without_drawing() {
+        use pocket_kernel::Dispatcher;
+        use pocket_pe::ImportBinding;
+
+        let mut cpu = StubCpu::new();
+        let mut kernel = fresh_kernel();
+        let mut dispatcher = crate::WinCeDispatcher::new();
+        let mut thunk = dummy_thunk();
+        let frame = kernel.framebuffer.frame_counter;
+        let custom = kernel.gdi.create_palette(vec![
+            [0, 0, 0, 0],
+            [4, 0, 0, 4],
+            [0, 0, 4, 0],
+            [255, 255, 255, 0],
+        ]);
+        for binding in [
+            ImportBinding::Name("GetNearestPaletteIndex".into()),
+            ImportBinding::Ordinal(948),
+        ] {
+            thunk.binding = binding;
+            for (handle, color, expected) in [
+                (custom, 0, 0),
+                (custom, 4, 1),
+                (custom, 3, 1),
+                (custom, 2, 0),
+                (custom, 0x0204_0000, 2),
+                (custom, 0x00ff_ffff, 3),
+                (pocket_kernel::gdi::STOCK_DEFAULT_PALETTE, 0xff, 13),
+                (GDI_SCREEN_DC, 0, u32::MAX),
+            ] {
+                cpu.write_reg(ArmReg::R0, handle).unwrap();
+                cpu.write_reg(ArmReg::R1, color).unwrap();
+                assert_eq!(
+                    dispatcher.dispatch(&mut cpu, &thunk, &mut kernel).unwrap(),
+                    DispatchOutcome::ReturnedR0(expected)
+                );
+            }
+            assert_eq!(kernel.thread_last_errors.get(&0), Some(&6));
+        }
+        assert_eq!(kernel.framebuffer.frame_counter, frame);
+    }
+
     #[test]
     fn nearest_color_resolves_selected_palette_and_rgb565_without_drawing() {
         let mut cpu = StubCpu::new();

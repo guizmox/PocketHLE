@@ -718,7 +718,20 @@ a scheduled pointer tap opens class selection/name entry. Further gameplay and
 device-specific behavior require separate validation.
 No game executable, image asset or registration check is modified.
 
-## GDI nearest-color queries
+## GDI system colors and nearest-color queries
+
+`SetSysColors` validates the index and COLORREF arrays before applying a batch.
+`GetSysColor` and `GetSysColorBrush` share the process's stock brushes. Changes
+preserve handles and update both selected and saved DCs. The message queue
+delivers `WM_SYSCOLORCHANGE` to top-level windows and schedules repainting.
+Colors persist in the GDI snapshot and remain local to the guest process.
+
+
+`GetNearestPaletteIndex` (COREDLL ordinal 948) searches the supplied logical
+palette using squared RGB distance. It returns the first closest index,
+including zero, or `CLR_INVALID` for an invalid palette handle. It reads
+the current entries directly, so `SetPaletteEntries` takes effect immediately.
+The lookup requires no DC, RGB565 conversion or framebuffer access.
 
 `GetNearestColor` is a read-only query of the requested DC. PALETTEINDEX resolves
 through its selected logical palette (the stock palette by default); RGB and
@@ -737,6 +750,18 @@ but implementing it alone is not evidence that a reported gameplay artifact is
 fixed; compare the same scene before and after.
 
 ## GAPI drawing threads and retained-pointer publication
+
+`GXSuspend` keeps the mapped display and pauses frame publication, including
+retained-pointer updates. During suspension `GXBeginDraw` returns NULL and
+`GXEndDraw` returns zero. `GXResume` allows drawing and publication again.
+
+`AllKeys(TRUE)` routes guest keyboard input to the foreground application
+before registered hotkeys. `AllKeys(FALSE)` releases this request.
+`GXOpenInput` independently requests capture until `GXCloseInput` and releases
+it temporarily during GAPI suspension. Host shortcuts remain under frontend
+control. Snapshots retain these flags. Older snapshots default to active
+drawing with no key capture.
+
 
 GXBeginDraw records the acquiring thread. A message-pump poll or nonzero Sleep may
 publish a retained display pointer only on the thread that acquired that active

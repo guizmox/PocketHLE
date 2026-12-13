@@ -1252,6 +1252,9 @@ pub(super) fn pending_input_is_available(ctx: &CallCtx<'_>) -> bool {
 }
 
 fn pending_input_is_available_for(kernel: &KernelState, owner: usize, thunk: u32) -> bool {
+    if let Some(doc) = &kernel.local_document {
+        return (doc.navigation.owner.0, doc.navigation.owner.1) == (owner, thunk);
+    }
     if kernel
         .control_panel
         .as_ref()

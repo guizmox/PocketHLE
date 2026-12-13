@@ -2370,6 +2370,10 @@ mod tests {
         source.cpu.write_reg(ArmReg::R0, 40).unwrap();
         let state = &mut source.process.as_mut().unwrap().state;
         state.random_seed = 12345;
+        state.gx_suspended = true;
+        state.gx_input_open = true;
+        state.all_keys = true;
+        state.gdi.set_system_colors(&[(5, 0x123456)]);
         state.held_keys.push(0x27);
         state.pressed_keys[0x27] = true;
         state.pressed_keys[1] = true;
@@ -2405,6 +2409,8 @@ mod tests {
             12345
         );
         let state = &destination.process.as_ref().unwrap().state;
+        assert!(state.gx_suspended && state.gx_input_open && state.all_keys);
+        assert_eq!(state.gdi.system_color(5), 0x123456);
         assert!(state.held_keys.is_empty());
         assert!(!state.async_keys.is_down(0x27));
         assert_eq!(

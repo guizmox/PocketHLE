@@ -178,6 +178,10 @@ pub(super) fn dialog_box_indirect_param_w(
         }
     }
 
+    // A modal launcher can open a movie without returning to GetMessage.
+    // Keep decoding while its private message pump owns the UI thread.
+    crate::directshow::service(ctx)?;
+
     // Feed the dialog's controls every queued input event. It is modal,
     // so nothing here may reach the application underneath.
     let modal_hwnd = ctx

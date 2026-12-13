@@ -1184,6 +1184,11 @@ pub(super) fn next_host_input_message(ctx: &mut CallCtx<'_>) -> Option<(u32, u32
     next_routed_input(ctx)
 }
 
+pub(super) fn all_keys(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    ctx.kernel.all_keys = ctx.arg_u32(0)? != 0;
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
+
 pub(super) fn local_hotkey(kernel: &KernelState, event: InputEvent) -> InputEvent {
     use pocket_kernel::window_aux::key_modifiers;
     if matches!(event, InputEvent::HotKey { .. }) {
@@ -1192,6 +1197,9 @@ pub(super) fn local_hotkey(kernel: &KernelState, event: InputEvent) -> InputEven
     let Some((vk, down)) = event.key_edge() else {
         return event;
     };
+    if kernel.captures_all_keys() && !kernel.window_aux.held_hotkeys.contains_key(&vk) {
+        return event;
+    }
     let modifiers = key_modifiers(|key| {
         if key == vk {
             down

@@ -104,10 +104,16 @@ When a native game starts:
 
 ## Using
 
-Download a release archive for your platform, import a legally obtained Pocket PC
-CAB or supported Windows installer, and choose the game in the desktop or Android
-launcher. PocketHLE-Reborn extracts the Windows CE payload without running the Windows
-setup program.
+### Import a Windows CE, Pocket PC or Windows Mobile game
+
+1. [Download PocketHLE-Reborn](https://github.com/guizmox/PocketHLE/releases) for your platform, open the library and choose **Import**.
+2. Select the game's CAB, archive or supported installer. PocketHLE extracts
+   the game files without running the Windows setup program.
+3. If prompted, select the architecture that matches the game. Choose
+   **STRONGARM** for an ARM Pocket PC or **MIPS4000** for a MIPS device.
+4. Confirm or edit the suggested name, then open the game in your library.
+
+For separate manual or video CABs, see [Manuals and video add-ons](docs/FRONTENDS.md#manuals-and-video-add-ons).
 
 ### Pocket PC installers
 
@@ -125,10 +131,8 @@ The Pocket PC importer supports these installer and archive families:
 Support depends on the actual installer variant and its payload. Keep matching
 header and volume files together in the archive when the installer uses a set.
 
-When an installer contains several Pocket PC CABs, import it in the desktop or
-Android launcher and select the target architecture. For example, the PocketSetup
-installer for **Siberian Strike X** offers **STRONGARM** and **MIPS4000**. Choose
-**STRONGARM** for an ARM Pocket PC profile. Both CABs were verified through import.
+The PocketSetup installer for **Siberian Strike X** includes both **STRONGARM**
+and **MIPS4000** CABs. Both have been verified through import.
 
 ### Command-line runs
 

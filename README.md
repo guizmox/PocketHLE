@@ -28,37 +28,37 @@ project. We chose the name together with PocketHLE's original author,
 j92580498-max, to make the two projects easy to distinguish.
 [Original PocketHLE project](https://github.com/j92580498-max/PocketHLE).
 
-| If you want to… | Start here |
+## Install & Import
+
+[Download PocketHLE-Reborn](https://github.com/guizmox/PocketHLE/releases),
+open the library and choose **Import**. Select a guide below for step-by-step instructions.
+
+| What do you want to import? | What to select |
 | --- | --- |
-| Install and import a game | [Using PocketHLE-Reborn](README-DETAILED.md#using) |
-| Import an extracted Windows CE 2.11, 3, 4, 5 or 6 ARM image and run its desktop or apps | [Windows CE image guide](docs/WINDOWS-CE.md) |
-| Set up a Steam Deck | [Steam Deck guide](docs/STEAMDECK.md) |
-| Find emulator, PocketPC and Gizmondo options | [Settings reference](docs/OPTIONS.md) |
-| Configure controls or run a .NET game | [Frontend guide](docs/FRONTENDS.md) |
-| Build or contribute | [Build and release](docs/BUILD.md) · [Architecture](docs/AGENTS.md) |
-| Read the detailed project guide | [Compatibility evidence, status, architecture and roadmap](README-DETAILED.md) |
-| Find another guide | [Documentation index](docs/README.md) |
-
----
-
-> [!NOTE]
-> PocketHLE-Reborn runs games for **Windows CE**, **Pocket PC 2000, 2002 and 2003**,
-> **Windows Mobile** and **Gizmondo**.
->
-> It imports Pocket PC CABs directly or extracts CABs and game files from
-> [supported Windows installers](README-DETAILED.md#pocket-pc-installers) (InstallShield 5–13,
-> NSIS, Inno Setup 2.0.11, Wise DEFLATE, VISE ESIV, PocketSetup PS2/EC2,
-> and ZIP/RAR 3 self-extracting archives), without running the installer.
-> It also supports user-provided Gizmondo game and shell profiles. Compatibility,
-> performance and input behavior vary by game and host platform.
+| [A Gizmondo game](docs/GIZMONDO.md#imports-and-game-information) | A ZIP or an `.exe` with the original game folders. |
+| [A Gizmondo collection or demo card](docs/GIZMONDO.md#collections-and-demo-cards) | A collection ZIP, demo card ZIP or fixed `.vhd` image. |
+| [GTShell (Gizmondo OS)](docs/GIZMONDO.md#gtshell-profiles) | A profile ZIP with `Flash Disk2/GTShell.exe` and the required Windows files. |
+| [A Windows CE, Pocket PC or Windows Mobile game](README-DETAILED.md#using) | A game `.cab`, ZIP or supported Windows installer. |
+| [A Windows CE image](docs/WINDOWS-CE.md#import-and-launch) | An extracted ARM filesystem ZIP with `Windows/coredll.dll` (CE 2.11, 3, 4, 5 or 6). |
 
 > [!WARNING]
 > PocketHLE-Reborn is developed for research and educational purposes. It does not include Microsoft system files, firmware or game data. Use only legally obtained game copies and archives.
 
+## Other guides
+
+| If you want to… | Start here |
+| --- | --- |
+| Set up a Steam Deck | [Steam Deck guide](docs/STEAMDECK.md) |
+| Change emulator or device settings | [Settings reference](docs/OPTIONS.md) |
+| Configure controls | [Input profiles and bindings](docs/FRONTENDS.md#factory-input-profiles) |
+| Run a .NET game | [.NET Compact Framework guide](docs/FRONTENDS.md#net-compact-framework-games) |
+| Build or contribute | [Developer guide](docs/BUILD.md) |
+| Explore compatibility and project plans | [Detailed project guide](README-DETAILED.md) |
+| Find another guide | [Documentation index](docs/README.md) |
+
 ## Info
 
-PocketHLE-Reborn runs native ARM and MIPS games and includes an interpreter
-for supported .NET Compact Framework games.
+PocketHLE-Reborn runs native ARM and MIPS games.
 
 ### Graphics compatibility
 

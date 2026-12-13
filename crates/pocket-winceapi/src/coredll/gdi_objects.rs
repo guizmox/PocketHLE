@@ -666,10 +666,54 @@ pub(super) fn get_device_caps(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
 /// silver.
 pub(super) fn get_sys_color(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let idx = ctx.arg_u32(0)? as i32;
-    Ok(DispatchOutcome::ReturnedR0(sys_color(idx)))
+    Ok(DispatchOutcome::ReturnedR0(
+        ctx.kernel.gdi.system_color(idx),
+    ))
 }
 
-/// The system palette, as a `COLORREF`.
+const MAX_SYS_COLOR: u32 = 32;
+
+pub(super) fn set_sys_colors(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let count = ctx.arg_u32(0)?;
+    let elements = ctx.arg_u32(1)?;
+    let values = ctx.arg_u32(2)?;
+    let invalid = |ctx: &mut CallCtx<'_>| {
+        set_thread_error(ctx, 87); // ERROR_INVALID_PARAMETER
+        Ok(DispatchOutcome::ReturnedR0(0))
+    };
+    if !(1..=MAX_SYS_COLOR).contains(&count) || elements == 0 || values == 0 {
+        return invalid(ctx);
+    }
+    let size = count * 4;
+    if elements.checked_add(size - 1).is_none() || values.checked_add(size - 1).is_none() {
+        return invalid(ctx);
+    }
+    let (Ok(indices), Ok(colors)) = (
+        ctx.cpu.read_mem(elements, size),
+        ctx.cpu.read_mem(values, size),
+    ) else {
+        return invalid(ctx);
+    };
+    // Validate the entire request before mutating stock objects or notifying windows.
+    let mut changes = Vec::with_capacity(count as usize);
+    for (index, color) in indices.chunks_exact(4).zip(colors.chunks_exact(4)) {
+        let index = u32::from_le_bytes(index.try_into().unwrap()) & !0x4000_0000;
+        if index >= MAX_SYS_COLOR {
+            return invalid(ctx);
+        }
+        changes.push((
+            index as i32,
+            u32::from_le_bytes(color.try_into().unwrap()) & 0x00ff_ffff,
+        ));
+    }
+    ctx.kernel.gdi.set_system_colors(&changes);
+    const WM_SYSCOLORCHANGE: u32 = 0x0015;
+    enqueue_window_message(ctx.kernel, 0xffff, WM_SYSCOLORCHANGE, 0, 0);
+    invalidate_all_windows(ctx.kernel, true);
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
+
+#[cfg(test)]
 pub(super) fn sys_color(idx: i32) -> u32 {
     pocket_kernel::gdi_frame::system_color(idx)
 }
@@ -689,12 +733,9 @@ pub(super) fn sys_color(idx: i32) -> u32 {
 /// against. Masking the tag off gives `COLOR_WINDOW + 1` — white,
 /// which is what the reference screenshot shows.
 pub(super) fn class_background_color(ctx: &CallCtx<'_>, hbr: u32) -> Option<u32> {
-    /// The largest `COLOR_xxx` index any Pocket PC SDK defines, with
-    /// room to spare; the `+ 1` shorthand can reach one past it.
-    const MAX_SYS_COLOR: u32 = 32;
     match hbr {
         0 => None,
-        1..=MAX_SYS_COLOR => Some(sys_color(hbr as i32 - 1)),
+        1..=MAX_SYS_COLOR => Some(ctx.kernel.gdi.system_color(hbr as i32 - 1)),
         _ => {
             if let Some(b) = ctx.kernel.gdi.brush(hbr) {
                 return Some(b.color);
@@ -702,7 +743,7 @@ pub(super) fn class_background_color(ctx: &CallCtx<'_>, hbr: u32) -> Option<u32>
             // Not a handle we issued — try the tagged shorthand.
             let untagged = hbr & !0x4000_0000;
             (untagged != hbr && (1..=MAX_SYS_COLOR).contains(&untagged))
-                .then(|| sys_color(untagged as i32 - 1))
+                .then(|| ctx.kernel.gdi.system_color(untagged as i32 - 1))
         }
     }
 }
@@ -711,12 +752,6 @@ pub(super) fn class_background_color(ctx: &CallCtx<'_>, hbr: u32) -> Option<u32>
 /// handle so subsequent `SelectObject` calls have something to do.
 pub(super) fn get_sys_color_brush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let idx = ctx.arg_u32(0)? as i32 & !0x4000_0000;
-    let h = if let Some(h) = ctx.kernel.gdi.system_brushes.get(&idx) {
-        *h
-    } else {
-        let h = ctx.kernel.gdi.create_solid_brush(sys_color(idx));
-        ctx.kernel.gdi.system_brushes.insert(idx, h);
-        h
-    };
+    let h = ctx.kernel.gdi.system_brush(idx);
     Ok(DispatchOutcome::ReturnedR0(h))
 }

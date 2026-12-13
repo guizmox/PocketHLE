@@ -249,7 +249,7 @@ pub(super) fn erase_child_background(
             .controls
             .get(hwnd)
             .filter(|c| c.class == ControlClass::Toolbar)
-            .map(|_| sys_color(15))
+            .map(|_| ctx.kernel.gdi.system_color(15))
     });
     let paint = window_class_brush_paint(ctx, hwnd, dc).or_else(|| {
         color.map(|color| pocket_kernel::gdi::BrushPaint::Solid(colorref_to_rgb565(color)))
@@ -783,6 +783,17 @@ pub(super) fn invalidate_rect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
+pub(super) fn invalidate_all_windows(kernel: &mut KernelState, erase: bool) {
+    let mut windows: Vec<_> = kernel.window_procs.keys().copied().collect();
+    windows.sort_unstable();
+    for window in windows {
+        queue_window_paint(kernel, window);
+        if erase {
+            kernel.gdi.pending_window_erases.insert(window);
+        }
+    }
+}
+
 /// `BOOL InvalidateRgn(HWND, HRGN, BOOL)`.
 /// Agaju calls this with NULL window/region: invalidate known visible windows,
 /// without drawing or manufacturing a presented frame. The existing update
@@ -803,14 +814,7 @@ pub(super) fn invalidate_rgn(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         }
     }
     if hwnd == 0 {
-        let mut windows: Vec<_> = ctx.kernel.window_procs.keys().copied().collect();
-        windows.sort_unstable();
-        for window in windows {
-            queue_window_paint(ctx.kernel, window);
-            if erase {
-                ctx.kernel.gdi.pending_window_erases.insert(window);
-            }
-        }
+        invalidate_all_windows(ctx.kernel, erase);
     } else {
         queue_window_paint(ctx.kernel, hwnd);
         if erase {

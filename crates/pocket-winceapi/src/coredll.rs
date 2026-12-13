@@ -9,6 +9,7 @@
 //! Compiler runtime helpers such as `__chkstk`, `_setjmp`, `longjmp`,
 //! and `_except_handler3` follow the guest compiler's calling conventions.
 
+mod local_reader;
 #[path = "shell_execute.rs"]
 mod shell_execute;
 pub use shell_execute::shortcut_icon_target as resolve_ce_shortcut;

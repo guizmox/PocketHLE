@@ -20,6 +20,7 @@ audio-cpal = ["pocket-kernel/audio-cpal", "dep:cpal"]
 video-static = []
 
 [dependencies]
+quick-xml = "0.41"
 getrandom = "0.3"
 des = "0.9"
 crc32fast = "1"

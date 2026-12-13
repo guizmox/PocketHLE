@@ -6,7 +6,8 @@ For option values, see [Gizmondo settings](OPTIONS.md#global-gizmondo-options);
 for bindings and controller navigation, see [Controls](FRONTENDS.md).
 
 - [Importing games](#imports-and-game-information)
-- [VHD images](#vhd-card-images) and [encrypted executables](#encrypted-executables)
+- [Collections and demo cards](#collections-and-demo-cards)
+- [Encrypted executables](#encrypted-executables)
 - [Hardware](#bluetooth) and [telephony](#telephony-pal1)
 - [Game compatibility](#reported-game-compatibility)
 - [GTShell](#gtshell-profiles)
@@ -14,15 +15,31 @@ for bindings and controller navigation, see [Controls](FRONTENDS.md).
 
 ## Imports and game information
 
-Import a game archive or executable through the library's **Import** action.
-Keep the card's data files and directory structure with its executable.
-Demo cards offer **Keep launcher** or **Separate games**. Separate games have
-their own library entries, settings and saves.
+1. Keep the executable and its data files together in their original folders.
+2. In the library, choose **Import** and select the game archive or executable.
+3. Confirm or edit the suggested name, then open the game in the Gizmondo library.
 
 Known card IDs supply catalogue names. You can rename entries without changing
 their save locations. A BMP beside the executable can supply card artwork.
 **Information** shows detected graphics and hardware use; dynamically loaded
 features may not appear in this list.
+
+### Collections and demo cards
+
+Choose **Import** in the library and select the entire ZIP or VHD file.
+You can leave the ZIP compressed and the VHD unmounted.
+
+| What you have | What to expect |
+| --- | --- |
+| Collection ZIP | Each playable `GZGA######` folder becomes a separate game. A single enclosing folder is fine. Only files inside each game folder are copied. |
+| Demo card ZIP with `autorun.exe` and `multiboot.hog` at the root | Choose **Keep launcher** for the original card menu and shared files. Choose **Separate games** for individual library entries, settings and saves. |
+| Fixed VHD image | PocketHLE imports the whole card as one entry and keeps its launcher. The suggested name comes from the image filename. The original image stays unchanged. |
+
+If games share files, choose **Keep launcher** when prompted. Other ZIP
+layouts follow the single-game import process.
+
+A VHD must contain one FAT12, FAT16 or FAT32 partition, or an unpartitioned
+FAT volume. Dynamic VHD, differencing VHD and VHDX are unsupported.
 
 ### SD-card launchers
 
@@ -35,27 +52,6 @@ menu item starts `Windows_CE.exe`, reads `LocknLoad.ini` and requests
 `\Windows\explorer.exe`. The card pack does not supply Explorer. The
 standalone Gizmondo profile has no system-image mount for that executable.
 [Windows CE image import](WINDOWS-CE.md)
-
-### GZGA collection ZIP imports
-
-A ZIP containing runnable `GZGA######` directories can import several games at
-once, including directories inside a wrapper folder. Each game receives its own
-directory contents; files outside those game directories are not included.
-For cards that depend on shared resources, keep the demo-card launcher layout.
-
-A root `autorun.exe` plus `multiboot.hog` identifies a demo card and offers the
-launcher/separate-games choice. Other ZIP layouts use ordinary single-game import.
-
-### VHD card images
-
-Import a Gizmondo SD-card dump directly from a **fixed `.vhd` image**. Supported
-images contain a single FAT12, FAT16 or FAT32 partition, or an unpartitioned FAT
-volume. Dynamic VHD, differencing VHD and VHDX are not supported.
-
-PocketHLE-Reborn extracts the complete card into the library, keeping its folder
-structure and launcher rather than splitting its games. A root `autorun.exe`
-takes priority. The image filename supplies the initial library name.
-You do not need to mount the image in the host OS; the source VHD is unchanged.
 
 ### Encrypted executables
 
@@ -164,10 +160,12 @@ also depend on host permissions, connected devices and available services.
 
 ## GTShell profiles
 
-If you already have a prepared GTShell ZIP, select it in **Import**.
-PocketHLE-Reborn identifies it as a **Gizmondo GTShell profile** and adds it to
-the Gizmondo library. If GTShell closes after you choose a language on the
-first launch, open the same entry again to continue with your saved choice.
+1. If you have a GTShell ZIP, keep it compressed. If you have files from
+   a console dump, prepare the ZIP using the steps below.
+2. Choose **Import** and select the ZIP. Check that PocketHLE identifies
+   it as a **Gizmondo GTShell profile**, then confirm the name.
+3. Open GTShell in the Gizmondo library and choose a language. If GTShell
+   closes, open the same entry again to continue with your saved choice.
 
 ### Make your own ZIP from prepared files
 
@@ -181,7 +179,7 @@ first launch, open the same entry again to continue with your saved choice.
    [Windows files for your profile](#windows-files-to-copy) from the same
    Gizmondo ROM.
 4. Select `Flash Disk2` and the folders you added, then compress them together
-   into one ZIP. In PocketHLE-Reborn, choose **Import** and select that ZIP.
+   into one ZIP. Choose **Import** in the library and select the ZIP.
 
 | Folder in the ZIP | Contents |
 | --- | --- |

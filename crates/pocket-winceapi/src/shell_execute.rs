@@ -142,12 +142,19 @@ fn association_command(
     Ok((expanded, file_placeholder, args_placeholder))
 }
 
+#[derive(Debug, PartialEq)]
+enum Launch {
+    Guest(String, String),
+    Media(String),
+    Document(String),
+}
+
 fn resolve_launch(
     kernel: &mut KernelState,
     file: &str,
     parameters: &str,
     verb: &str,
-) -> Result<(String, String), u32> {
+) -> Result<Launch, u32> {
     let mut file = file.trim().trim_matches('"').to_owned();
     let mut parameters = parameters.to_owned();
     let mut associated = false;
@@ -174,7 +181,7 @@ fn resolve_launch(
             {
                 return Err(1155);
             }
-            return Ok((file, parameters));
+            return Ok(Launch::Guest(file, parameters));
         }
         file = existing_path(kernel, &file)?.ok_or(2u32)?;
         if !visited.insert(file.replace('/', "\\").to_ascii_lowercase()) {
@@ -196,7 +203,7 @@ fn resolve_launch(
             if !associated && !verb.is_empty() && !verb.eq_ignore_ascii_case("open") {
                 return Err(1155);
             }
-            return Ok((file, parameters));
+            return Ok(Launch::Guest(file, parameters));
         }
         let directory = kernel.vfs.attributes(&file).is_ok_and(|a| a & 0x10 != 0);
         let class = if directory {
@@ -218,7 +225,7 @@ fn resolve_launch(
         if directory
             && (operation.eq_ignore_ascii_case("open") || operation.eq_ignore_ascii_case("explore"))
         {
-            return Ok((file, parameters));
+            return Ok(Launch::Guest(file, parameters));
         }
         let command = class.as_ref().and_then(|class| {
             registry_text(kernel, &format!(r"HKCR\{class}\shell\{operation}\command"))
@@ -243,7 +250,21 @@ fn resolve_launch(
             parameters = args;
             associated = true;
         } else {
-            return Err(1155);
+            // Only supply a default viewer for a local, unassociated open.
+            // Never replace a registered command, an explicit verb or a broken association.
+            if directory || associated || class.is_some() || !operation.eq_ignore_ascii_case("open")
+            {
+                return Err(1155);
+            }
+            return match file
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("htm" | "html") => Ok(Launch::Document(file)),
+                Some("wmv" | "asf" | "avi" | "mp4" | "mpg" | "mpeg") => Ok(Launch::Media(file)),
+                _ => Err(1155),
+            };
         }
     }
     Err(13)
@@ -386,7 +407,19 @@ fn failed(ctx: &mut CallCtx<'_>, ptr: u32, error: u32) -> Result<DispatchOutcome
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
+fn open_media(ctx: &mut CallCtx<'_>, ptr: u32, path: &str) -> Result<DispatchOutcome, KernelError> {
+    if let Err(error) = crate::directshow::play_system_media(ctx, path) {
+        return failed(ctx, ptr, error);
+    }
+    // ShellExecute success is greater than 32. In-process viewers have no child handle.
+    ctx.cpu.write_mem(ptr + 32, &33u32.to_le_bytes())?;
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
+
 pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if ctx.kernel.local_document.is_some() {
+        return local_reader::pump(ctx);
+    }
     if let Some(result) = finish_native_folder(ctx)? {
         return Ok(result);
     }
@@ -494,16 +527,18 @@ pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         if path.is_empty() {
             return failed(ctx, ptr, ERROR_INVALID_PARAMETER);
         }
-        if let Err(error) = crate::directshow::play_system_media(ctx, path) {
-            return failed(ctx, ptr, error);
-        }
-        // ShellExecute success uses a value greater than 32. There is no
-        // child process handle for an in-process system command.
-        ctx.cpu.write_mem(ptr + 32, &33u32.to_le_bytes())?;
-        return Ok(DispatchOutcome::ReturnedR0(1));
+        return open_media(ctx, ptr, path);
     }
     let (mut file, mut parameters) = match resolve_launch(ctx.kernel, &file, &parameters, &verb) {
-        Ok(v) => v,
+        Ok(Launch::Guest(file, args)) => (file, args),
+        Ok(Launch::Media(path)) => return open_media(ctx, ptr, &path),
+        Ok(Launch::Document(path)) => {
+            if let Err(error) = local_reader::open(ctx, key, path) {
+                return failed(ctx, ptr, error);
+            }
+            ctx.cpu.write_mem(ptr + 32, &33u32.to_le_bytes())?;
+            return local_reader::pump(ctx);
+        }
         Err(e) => {
             log::debug!("ShellExecuteEx: could not resolve {file:?}, verb={verb:?}: {e}");
             return failed(ctx, ptr, e);
@@ -697,6 +732,48 @@ mod resolution_tests {
     use super::*;
     use pocket_kernel::registry::RegistryValue;
     #[test]
+    fn local_viewers_only_handle_unassociated_open_requests() {
+        let root = tempfile::tempdir().unwrap();
+        let mut kernel = super::super::tests::fresh_kernel();
+        kernel.vfs.mount_read_only(r"\Data", root.path());
+        for name in ["help.HTM", "movie.wmv", "viewer.exe"] {
+            std::fs::write(root.path().join(name), b"data").unwrap();
+        }
+        let doc = r"\Data\help.HTM";
+        let movie = r"\Data\movie.wmv";
+        assert_eq!(
+            resolve_launch(&mut kernel, doc, "", ""),
+            Ok(Launch::Document(doc.into()))
+        );
+        assert_eq!(
+            resolve_launch(&mut kernel, movie, "", "open"),
+            Ok(Launch::Media(movie.into()))
+        );
+        assert_eq!(resolve_launch(&mut kernel, movie, "", "edit"), Err(1155));
+        assert_eq!(
+            resolve_launch(&mut kernel, r"\Data\absent.htm", "", ""),
+            Err(2)
+        );
+        kernel.registry.set_value(
+            r"HKCR\.htm",
+            "default",
+            RegistryValue::Sz("LocalHelp".into()),
+        );
+        kernel.registry.set_value(
+            r"HKCR\LocalHelp\shell\open\command",
+            "default",
+            RegistryValue::Sz(r#"\Data\viewer.exe "%1""#.into()),
+        );
+        assert_eq!(
+            resolve_launch(&mut kernel, doc, "", ""),
+            Ok(Launch::Guest(
+                r"\Data\viewer.exe".into(),
+                format!("\"{doc}\"")
+            ))
+        );
+    }
+
+    #[test]
     fn shortcuts_associations_and_private_overrides_preserve_arguments() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("viewer.exe"), b"guest").unwrap();
@@ -719,7 +796,11 @@ mod resolution_tests {
             "default",
             RegistryValue::Sz(r#""\Data\viewer.exe" "%1" %*"#.into()),
         );
-        let (file, args) = resolve_launch(&mut kernel, r"\Data\open.lnk", "-outside", "").unwrap();
+        let Launch::Guest(file, args) =
+            resolve_launch(&mut kernel, r"\Data\open.lnk", "-outside", "").unwrap()
+        else {
+            panic!("expected guest application")
+        };
         assert_eq!(file, r"\Data\viewer.exe");
         assert_eq!(args, r#""\Data\file%1.dat" -inside -outside"#);
         assert_eq!(
@@ -770,7 +851,7 @@ mod resolution_tests {
         );
         assert_eq!(
             resolve_launch(&mut kernel, r"\Data\Recent.lnk", "", "").unwrap(),
-            (r"\Data\viewer.exe".into(), command.into())
+            Launch::Guest(r"\Data\viewer.exe".into(), command.into())
         );
         assert_eq!(std::fs::read(root.path().join("Recent.lnk")).unwrap(), link);
         assert!(kernel.vfs.open_handles().is_empty());

@@ -95,6 +95,7 @@ pub mod image_metadata;
 pub mod imaging;
 pub mod internet;
 pub mod ipv4;
+pub mod local_document;
 pub mod memory_division;
 mod mips_native_thunks;
 pub mod msgbox;
@@ -1500,6 +1501,11 @@ pub struct KernelState {
     /// GXBeginDraw owns guest pixels until GXEndDraw publishes the frame.
     /// Raw framebuffer polling must not expose an unfinished GAPI draw.
     pub gx_draw_active: bool,
+    /// GAPI suspension preserves the mapping and any retained draw pointer.
+    pub gx_suspended: bool,
+    pub gx_input_open: bool,
+    /// Explicit AllKeys request, independent of GAPI input ownership.
+    pub all_keys: bool,
     /// Thread that acquired the active GAPI display pointer. Another thread
     /// yielding cannot declare its unfinished draw complete.
     pub gx_draw_thread: usize,
@@ -1678,6 +1684,7 @@ pub struct KernelState {
     /// it owns its own frame, its own caption bar and the input focus.
     pub modal: Option<msgbox::MessageBox>,
     pub shell_keyboard: shell_keyboard::ShellKeyboard,
+    pub local_document: Option<Box<local_document::Document>>,
     /// Re-dispatch counter for the parked `MessageBoxW`.
     ///
     /// A modal box on a device waits forever, which is right in front of
@@ -1912,6 +1919,10 @@ pub struct MainThreadState {
 }
 
 impl KernelState {
+    pub fn captures_all_keys(&self) -> bool {
+        self.all_keys || (self.gx_input_open && !self.gx_suspended)
+    }
+
     /// The selected platform identity is process-local and survives snapshots.
     pub fn is_gizmondo(&self) -> bool {
         matches!(
@@ -2668,6 +2679,7 @@ impl KernelState {
         self.gdi.owner_draw_states.clear();
         self.accelerator_frames.clear();
         self.shell_status = None;
+        self.local_document = None;
         self.shell_keyboard = shell_keyboard::ShellKeyboard::default();
         self.internet.gprs_connected = false;
         self.sync_transferred_handles();
@@ -2717,6 +2729,21 @@ impl KernelState {
         &mut self,
         drag: bool,
     ) -> Result<std::borrow::Cow<'_, Framebuffer>, String> {
+        if self
+            .local_document
+            .as_ref()
+            .is_some_and(|doc| doc.view.is_some())
+        {
+            let view = self
+                .local_document
+                .as_mut()
+                .and_then(|doc| doc.view.as_mut())
+                .unwrap();
+            view.frame.frame_counter = self.framebuffer.frame_counter;
+            view.frame
+                .set_backlight_level(self.framebuffer.backlight_level());
+            return Ok(std::borrow::Cow::Borrowed(&view.frame));
+        }
         self.sync_window_bars()?;
         let menu = self.presentation_menu_handle();
         let window_outline = drag.then(|| self.window_outline_borders()).flatten();
@@ -3067,7 +3094,8 @@ impl KernelState {
         ))
     }
     pub fn requires_cpu_presentation_overlay(&self) -> bool {
-        self.shell_keyboard.visible
+        self.local_document.is_some()
+            || self.shell_keyboard.visible
             || self.presentation_menu_handle().is_some()
             || self.native_caret().is_some()
             || self.window_aux.classic.enabled
@@ -3093,6 +3121,7 @@ impl KernelState {
             && window_outline.is_none()
             && self.window_aux.regions.is_empty()
             && self.window_aux.hotkeys.is_empty()
+            && !self.captures_all_keys()
         {
             return Ok(0);
         }
@@ -3100,6 +3129,7 @@ impl KernelState {
         self.controls.list_marquee_stamp().hash(&mut h);
         self.window_aux.regions.hash(&mut h);
         self.window_aux.hotkeys.hash(&mut h);
+        self.captures_all_keys().hash(&mut h);
         if let Some(borders) = window_outline {
             borders.hash(&mut h);
         }
@@ -5857,6 +5887,10 @@ impl Process {
                 dib_sync_scratch: Vec::new(),
                 dib_decode_scratch: Vec::new(),
                 gx_last_pushed_counter: 0,
+                local_document: None,
+                gx_suspended: false,
+                gx_input_open: false,
+                all_keys: false,
                 gx_draw_active: false,
                 gx_draw_thread: 0,
                 gx_explicit_present: false,
@@ -6119,6 +6153,7 @@ fn sync_guest_framebuffer(cpu: &mut dyn Cpu, state: &mut KernelState) {
         return;
     }
     if !state.fb_mapped
+        || state.gx_suspended
         || state.gx_draw_active
         || !state.framebuffer.directdraw.primary_locks.is_empty()
     {
