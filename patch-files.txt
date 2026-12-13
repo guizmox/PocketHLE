@@ -1,10 +1,4 @@
-crates/pocket-cab/src/lib.rs
-crates/pocket-cpu/src/unicorn.rs
-crates/pocket-kernel/src/lib.rs
-crates/pocket-kernel/src/native_thunks.rs
-crates/pocket-library/src/lib.rs
-crates/pocket-winceapi/src/coredll/tests.rs
-crates/pocket-winceapi/src/coredll/thread_scheduler.rs
-crates/pocket-winceapi/src/coredll/wave_out.rs
-docs/AGENTS.md
-docs/WINCE-RUNTIME.md
+.github/workflows/ci.yml
+docs/BUILD.md
+docs/GPU.md
+frontends/pocket-desktop/src/runner.rs

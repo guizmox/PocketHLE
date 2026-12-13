@@ -488,7 +488,9 @@ under `assets/shaders/smaa/` and verifies the packaged bytes.
 
 **Show FPS** measures image identities drawn by the frontend. **Show IPS**
 measures changes to the logical RGB565 image. GX compares completed images
-using the existing readback. EGL measures completed window swaps, and GDI
+using the existing readback. On desktop and Android, an unchanged GX present
+still follows the display clock but does not count as a new image. A change
+to a guest overlay can still produce a new image. EGL measures completed window swaps, and GDI
 measures published images after drawing operations have been grouped.
 With both options enabled, the badge combines these measurements and updates
 once per second at the top right. Both rates are independent of physical scanout.

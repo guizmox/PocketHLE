@@ -225,6 +225,12 @@ build/tests. Android packaging runs its unit/resource/ABI/signature/alignment
 checks through `tools/build-android-apk.sh`. These are distinct from testing an
 installed app on physical Windows/Deck/Android hardware.
 
+The Linux `cargo test` job runs the workspace tests sequentially. Cargo builds
+the test binaries directly. This job keeps release assertion and overflow
+settings with optimization level 1, 16 codegen units, no LTO and no debug
+symbols. It caches the installed FFmpeg and OpenH264 libraries by build script
+and source archive. Release artifact jobs still use the full release profile.
+
 The Linux Clippy job on pull requests compares the workspace against the PR
 base using Rust 1.90.0. It fails on new Clippy warning occurrences in
 `crates/` and `frontends/`. Line shifts and repeated reports for the same

@@ -1926,13 +1926,15 @@ impl FrameHook for RunHook {
                         return FrameAction::Stop;
                     }
                 };
-                let guest_changed = state.framebuffer.frame_counter != self.last_frame;
                 let counter = state.framebuffer.frame_counter;
+                let guest_changed = counter != self.last_frame;
                 let completed = state.framebuffer.presentation_stats.completed();
-                if counter != self.last_frame
-                    || completed != self.last_completed
-                    || overlay != self.last_overlay
-                {
+                // Tomb Raider can finish GXEndDraw without changing the image.
+                // Consume that boundary so it cannot promote a later GDI draw
+                // to an explicit present. Keep throttled image changes pending.
+                if !guest_changed && overlay == self.last_overlay {
+                    self.last_completed = completed;
+                } else {
                     let explicit = completed != self.last_completed;
                     let interval = self
                         .frame_interval
@@ -2827,6 +2829,37 @@ mod deferred_read_tests {
             });
         });
     }
+    #[test]
+    fn unchanged_gx_presents_do_not_publish_or_accelerate_the_next_gdi_draw() {
+        let (tx, rx) = crate::latest_frame::channel();
+        let mut hook = RunHook::new(Some(tx), None);
+        hook.frame_interval = frame_interval(Some(0));
+        let mut process = process();
+        let kernel = &mut process.state;
+        kernel.framebuffer.resize(3, 2);
+        kernel.gx_explicit_present = true;
+        for tick in 0..60 {
+            let changed = tick % 12 < 5;
+            if changed {
+                kernel.framebuffer.fill(0x001f + tick);
+            }
+            kernel.framebuffer.presentation_stats.record_present();
+            assert!(matches!(hook.on_frame(kernel), FrameAction::Continue));
+            assert_eq!(rx.try_recv().is_ok(), changed);
+        }
+        kernel.framebuffer.presentation_stats.record_present();
+        hook.on_frame(kernel);
+        assert!(rx.try_recv().is_err());
+        kernel.gx_explicit_present = false;
+        hook.last_emit_at = Some(Instant::now() + Duration::from_secs(60));
+        kernel.framebuffer.fill(0x001f);
+        hook.on_frame(kernel);
+        assert!(rx.try_recv().is_err());
+        hook.last_emit_at = None;
+        hook.on_frame(kernel);
+        assert!(rx.try_recv().is_ok());
+    }
+
     #[test]
     fn unlimited_publishes_completed_frames_without_flooding_intermediate_gdi_updates() {
         let (tx, rx) = crate::latest_frame::channel();
