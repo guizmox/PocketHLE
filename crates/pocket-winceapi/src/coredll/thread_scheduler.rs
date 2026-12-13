@@ -605,9 +605,15 @@ pub(crate) fn wake_due_worker(
 ) -> Result<Option<DispatchOutcome>, KernelError> {
     let background_drivers =
         !ctx.kernel.wave_out.live_loops.is_empty() || !ctx.kernel.multimedia_timers.is_empty();
+    // A worker can render indefinitely without pumping messages. Let the
+    // main pump deliver consumed function callbacks at the next quantum.
+    let audio_pending = ctx.kernel.current_thread != 0
+        && (!ctx.kernel.wave_out.pending.is_empty()
+            || !ctx.kernel.wave_out.function_done.is_empty());
     // Preserve the cheap silent-worker path when there is no UI work at all.
     if ctx.kernel.current_thread != 0
         && !background_drivers
+        && !audio_pending
         && ctx.kernel.pending_input.is_empty()
         && ctx.kernel.posted_messages.is_empty()
         && ctx.kernel.pending_message.is_none()
@@ -640,7 +646,8 @@ pub(crate) fn wake_due_worker(
                 .pending_message
                 .as_ref()
                 .is_some_and(|message| posted_message_belongs_to(ctx.kernel, message, 0));
-        if !main_messages_waiting {
+        if !(main_messages_waiting || audio_pending && wave_out::function_callback_due(ctx.kernel))
+        {
             return Ok(None);
         }
     }

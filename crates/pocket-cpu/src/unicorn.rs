@@ -710,6 +710,18 @@ impl UnicornCpu {
                     }
                     Err(CpuError::Backend(details))
                 } else {
+                    // An identity-mapped page can reject the fetch after the
+                    // virtual TLB lookup, without a MEM_INVALID notification.
+                    if e == ::unicorn_engine::unicorn_const::uc_error::FETCH_PROT
+                        && self.arch == Arch::Arm
+                    {
+                        let address = self.read_reg(ArmReg::Pc)?;
+                        return Err(CpuError::GuestAccess {
+                            address,
+                            access: crate::GuestAccess::Execute,
+                            details: format!("emu_start: {e:?} at guest address 0x{address:08x}"),
+                        });
+                    }
                     Err(CpuError::Backend(format!("emu_start: {e:?}")))
                 }
             }

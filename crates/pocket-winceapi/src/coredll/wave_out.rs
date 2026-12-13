@@ -711,6 +711,26 @@ pub(super) fn service_wave_out(ctx: &mut CallCtx<'_>) -> Result<(), KernelError>
     retire_completed_wave_buffers(ctx)
 }
 
+/// Only poll after the worker quantum expires. Leave retirement and guest
+/// entry to the normal message pump, preserving the interrupted worker.
+pub(super) fn function_callback_due(kernel: &KernelState) -> bool {
+    let wave = &kernel.wave_out;
+    // Buffers retire in submission order per handle. Read the host
+    // playback cursor only once per active function device.
+    !wave.function_done.is_empty()
+        || wave.devices.iter().any(|(&handle, device)| {
+            device.callback_kind == WaveCallbackKind::Function
+                && !device.paused
+                && wave
+                    .pending
+                    .iter()
+                    .find(|buffer| buffer.handle == handle)
+                    .is_some_and(|buffer| {
+                        buffer.end_cursor <= kernel.audio.wave_playback_cursor(handle)
+                    })
+        })
+}
+
 /// Publish host-consumed buffers without media decoding, live-loop copies or
 /// guest callback entry. Safe to poll at the existing scheduling boundaries.
 pub(super) fn retire_completed_wave_buffers(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {

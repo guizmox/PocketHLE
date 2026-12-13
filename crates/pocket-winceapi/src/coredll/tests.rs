@@ -16517,3 +16517,61 @@ fn locale_validation_uses_ce6_image_and_checks_flags() {
         );
     }
 }
+
+#[test]
+fn busy_worker_yields_only_for_a_due_function_callback_and_keeps_its_call() {
+    let mut cpu = StubCpu::new();
+    let mut kernel = fresh_kernel();
+    let mut worker = GuestThread::new(
+        0x10000, 0, 0x20000, 0x1000, 0x30000, 0x40000, 0xdead7c00, [0; 17],
+    );
+    worker.started = true;
+    worker.saved_regs[15] = 0x70001000;
+    kernel.threads.push(worker);
+    kernel.current_thread = 1;
+    cpu.write_reg(ArmReg::Pc, 0x10200).unwrap();
+    cpu.write_reg(ArmReg::R0, 77).unwrap();
+    let format = pocket_kernel::audio::GuestFormat::default();
+    kernel.audio.open_wave_stream(1, format);
+    let tap = kernel.audio.tap();
+    let mut out = [0i16; 8];
+    tap.drain_into(&mut out);
+    kernel.audio.push_wave_samples(1, &[1; 8]);
+    kernel.wave_out.devices.insert(
+        1,
+        pocket_kernel::WaveOutDevice {
+            callback_kind: WaveCallbackKind::Function,
+            callback_target: 0x12000,
+            instance: 0,
+            owner_thread: 1,
+            format,
+            paused: false,
+        },
+    );
+    kernel
+        .wave_out
+        .pending
+        .push_back(pocket_kernel::PendingWaveBuffer {
+            handle: 1,
+            hdr: 0,
+            end_cursor: 8,
+        });
+    let mut schedule = |k: &mut pocket_kernel::KernelState| {
+        k.worker_preempt_after_ms = 0;
+        schedule_audio_cpu_slice(&mut cpu, k).unwrap()
+    };
+    assert_eq!(schedule(&mut kernel), None);
+    tap.drain_into(&mut out);
+    kernel.wave_out.devices.get_mut(&1).unwrap().paused = true;
+    assert_eq!(schedule(&mut kernel), None);
+    kernel.wave_out.devices.get_mut(&1).unwrap().paused = false;
+    kernel.wave_out.devices.get_mut(&1).unwrap().callback_kind = WaveCallbackKind::Event;
+    assert_eq!(schedule(&mut kernel), None);
+    kernel.wave_out.devices.get_mut(&1).unwrap().callback_kind = WaveCallbackKind::Function;
+    assert_eq!(schedule(&mut kernel), Some(0x70001000));
+    assert_eq!(kernel.current_thread, 0);
+    assert_eq!(kernel.threads[0].worker_regs[0], 77);
+    assert_eq!(kernel.threads[0].worker_regs[15], 0x10200);
+    assert_eq!(kernel.wave_out.pending.len(), 1);
+    assert!(kernel.wave_out.function_done.is_empty());
+}

@@ -248,6 +248,13 @@ URL path. HTTP and HTTPS use the host provider described in
 
 ## Shell, windows and waits
 
+Some ARM applications register a callback adapter on the active stack
+using `DWL_DLGPROC` or `GWL_WNDPROC`. On an execute fault, PocketHLE can
+interpret the two literal loads that supply the object pointer and branch
+to an executable procedure. It checks the current HWND, stack bounds,
+instruction sequence and target permissions on every use. Stack pages
+remain non-executable.
+
 A window class explicitly registered with an empty UTF-16 string can be
 created by that name or its atom. An unreadable pointer cannot select it.
 Unknown class names still fail with `ERROR_CANNOT_FIND_WND_CLASS` (1407),

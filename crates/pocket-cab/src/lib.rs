@@ -453,7 +453,16 @@ fn parse_dirs(
         if parts.is_empty() {
             continue;
         }
-        out.insert(id, canonicalise_install_dir(&parts.join("\\")));
+        // MSCE stores the install macro in the first string of a DIRS
+        // record. Keep the remaining path components subject to normal checks.
+        let mut raw = parts.join("\\");
+        if parts[0].contains("..") {
+            if let Some(prefix) = normalized_program_dir(&canonicalise_install_dir(parts[0])) {
+                raw.replace_range(..parts[0].len(), prefix.trim_end_matches('\\'));
+            }
+        }
+        let dir = canonicalise_install_dir(&raw);
+        out.insert(id, dir);
     }
     out
 }
@@ -986,7 +995,7 @@ impl WinCeSetupScript {
             let line = line.trim();
             if let Some(name) = parm_value(line, "InstallDir") {
                 if script.install_dir.is_none() && !name.eq_ignore_ascii_case("%InstallDir%") {
-                    script.install_dir = Some(canonicalise_install_dir(&name));
+                    script.install_dir = Some(declared_install_dir(&name));
                 }
             } else if let Some(value) = parm_value(line, "ProcessorType") {
                 script.processor_type = parse_setup_integer(&value);
@@ -1249,6 +1258,38 @@ fn canonicalise_shortcut_target(raw: &str) -> String {
         None => return raw.to_string(),
     };
     format!("{}{}", canonicalise_install_dir(&dir), file)
+}
+
+/// Resolve parent steps in a CAB's declared application directory only.
+/// The result must remain under Program Files. Do not apply this to archive
+/// members or host paths. Return None for unchanged or invalid declarations.
+pub fn normalized_program_dir(dir: &str) -> Option<String> {
+    let relative = dir.strip_prefix(r"\Program Files\")?;
+    if !relative.split('\\').any(|p| p == "..") {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in relative.split('\\') {
+        match part {
+            ".." => {
+                parts.pop()?;
+            }
+            "" | "." => (),
+            _ if part.contains(['%', ':', '/', '\0']) => return None,
+            _ => parts.push(part),
+        }
+    }
+    let mut path = String::from(r"\Program Files\");
+    for part in parts {
+        path.push_str(part);
+        path.push('\\');
+    }
+    Some(path)
+}
+
+fn declared_install_dir(raw: &str) -> String {
+    let dir = canonicalise_install_dir(raw);
+    normalized_program_dir(&dir).unwrap_or(dir)
 }
 
 /// `\Program Files\Astraware\Zuma` -> `\Program Files\Astraware\Zuma\`.
@@ -2527,6 +2568,24 @@ mod tests {
             ])),
             Some(r"\Program Files\RaymanUltimate\".to_string())
         );
+    }
+
+    #[test]
+    fn install_macro_cancels_only_directories_below_the_ce_folder() {
+        let script = WinCeSetupScript::parse_bytes(
+            br#"<parm name="InstallDir" value="%CE1%\App\.." />
+<characteristic type="%InstallDir%\Vendor\App" translation="install">
+<characteristic type="MakeDir" />
+</characteristic>"#,
+        );
+        assert_eq!(
+            script.install_root().as_deref(),
+            Some(r"\Program Files\Vendor\App")
+        );
+        assert_eq!(declared_install_dir(r"%CE1%\A\..\B"), r"\Program Files\B\");
+        for raw in [r"%CE1%\..\Windows", r"%CE1%\A\..\..\B", r"\A\..\B"] {
+            assert_eq!(declared_install_dir(raw), canonicalise_install_dir(raw));
+        }
     }
 
     #[test]

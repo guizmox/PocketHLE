@@ -2426,6 +2426,21 @@ impl Library {
         let mut changed = Vec::new();
         for game in &mut next.games {
             let mut migrated = false;
+            // Older CAB imports persisted the unexpanded parent step in
+            // every mount. Repair only guest prefixes, never move save data.
+            if let Some((old, dir)) = game.install_dir.as_deref().and_then(|old| {
+                let dir = pocket_cab::normalized_program_dir(old)?;
+                (dir != r"\Program Files\").then_some((old, dir))
+            }) {
+                let old_prefix = format!("{}\\", old.trim_end_matches('\\'));
+                for mount in &mut game.install_dirs {
+                    if let Some(suffix) = mount.strip_prefix(&old_prefix) {
+                        *mount = format!("{dir}{suffix}");
+                    }
+                }
+                game.install_dir = Some(dir);
+                migrated = true;
+            }
             // Upgrade ID placeholders and corrected catalogue names.
             // Other user-edited names are preserved.
             let title_candidate = is_gizmondo_title_id(&game.display_name)
@@ -6118,6 +6133,35 @@ mod tests {
     fn pretty_id_titlecases_words() {
         assert_eq!(pretty_id("jumpy_ball"), "Jumpy Ball");
         assert_eq!(pretty_id("foo-bar.baz"), "Foo Bar Baz");
+    }
+
+    #[test]
+    fn legacy_cab_parent_step_repairs_mounts_only_inside_the_installation() {
+        let root = tmpdir("cab-parent");
+        fs::create_dir_all(root.join("games/legacy")).unwrap();
+        let data = serde_json::json!({"schema_version":1,"games":[{
+            "id":"legacy","display_name":"Example","provider":null,
+            "executable":"extracted/App.exe","source_cab":"sample.cab","imported_at":0,
+            "install_dir":r"\Program Files\App\..\Vendor\App\",
+            "install_dirs":[r"\Program Files\App\..\Vendor\App\Data\",r"\Windows\Start Menu\"]
+        }]});
+        fs::write(
+            root.join("library.json"),
+            serde_json::to_vec(&data).unwrap(),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let lib = Library::open(&root).unwrap();
+            let game = lib.get("legacy").unwrap();
+            assert_eq!(
+                game.install_dir.as_deref(),
+                Some(r"\Program Files\Vendor\App\")
+            );
+            assert_eq!(
+                game.install_dirs,
+                [r"\Program Files\Vendor\App\Data\", r"\Windows\Start Menu\"]
+            );
+        }
     }
 
     #[test]

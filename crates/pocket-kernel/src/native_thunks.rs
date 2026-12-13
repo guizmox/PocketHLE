@@ -142,6 +142,67 @@ const CHAR_NEXT_W: [u32; 8] = [
 const CHAR_NEXT_W_LOAD_OFFSET: u32 = 12;
 const HYBRID_FALLBACK_OFFSET: u32 = 28;
 
+/// ARM window libraries can install a two-load adapter in a live stack
+/// frame. Interpret just that registered adapter, without granting EXEC to
+/// the stack or caching literals that the guest can subsequently change.
+pub(crate) fn window_callback(
+    process: &crate::Process,
+    cpu: &mut dyn pocket_cpu::Cpu,
+    address: u32,
+) -> Result<Option<u32>, pocket_cpu::CpuError> {
+    use pocket_cpu::{regs::ArmReg, Arch, Prot};
+    if cpu.arch() != Arch::Arm
+        || address & 3 != 0
+        || cpu.read_reg(ArmReg::Pc)? != address
+        || cpu.read_reg(ArmReg::Cpsr)? & 0x20 != 0
+    {
+        return Ok(None);
+    }
+    let state = &process.state;
+    let hwnd = cpu.read_reg(ArmReg::R0)?;
+    // DWL_DLGPROC and GWL_WNDPROC, respectively.
+    if state.window_extra.get(&(hwnd, 4)) != Some(&address)
+        && state.window_procs.get(&hwnd) != Some(&address)
+    {
+        return Ok(None);
+    }
+    let (top, size) = match state.current_thread {
+        0 => (process.stack_top, process.stack_size),
+        id => {
+            let Some(thread) = state.threads.get(id - 1) else {
+                return Ok(None);
+            };
+            (thread.stack_top, thread.stack_size)
+        }
+    };
+    let sp = cpu.read_reg(ArmReg::Sp)?;
+    if sp < top.saturating_sub(size)
+        || address < sp
+        || address.checked_add(16).is_none_or(|end| end > top)
+        || cpu.check_guest_access(address, 16, Prot::READ).is_err()
+    {
+        return Ok(None);
+    }
+    let mut bytes = [0u8; 16];
+    cpu.read_mem_into(address, &mut bytes)?;
+    let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+    // LDR r0, [pc, #0] ; LDR pc, [pc, #0] ; context ; procedure
+    if word(0) != 0xe59f0000 || word(4) != 0xe59ff000 {
+        return Ok(None);
+    }
+    let target = word(12);
+    if target == 0
+        || target & 3 == 2
+        || cpu
+            .check_guest_access(target & !1, if target & 1 == 0 { 4 } else { 2 }, Prot::EXEC)
+            .is_err()
+    {
+        return Ok(None);
+    }
+    cpu.write_reg(ArmReg::R0, word(8))?;
+    Ok(Some(target))
+}
+
 /// The HLE handler owns read failures as well as unusual pointers. Only
 /// recover when the faulting instruction belongs to a registered load thunk.
 pub(crate) fn char_next_read_fallback(

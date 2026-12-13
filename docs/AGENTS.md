@@ -183,6 +183,12 @@ when the requested image base is not free.
 
 ## 4. Loading, and the three IAT strategies
 
+CAB import reads both `_setup.xml` and the MSCE directory table. A declared
+install path such as `%CE1%\App\..\Vendor\App` resolves inside `\Program Files`
+before mount selection. The catalogue migration updates the guest installation
+prefix and matching submounts without moving files. Archive members and VFS
+paths still go through their existing traversal checks.
+
 **Which file to load is a decision of its own.** A cabinet from this era
 often ships one executable per 3D chip and leaves the choice to a setup
 DLL that runs at install time. Call of Duty 2's `SETUPDLL.999` probes
@@ -426,6 +432,12 @@ never resumed (`frame_counter` stayed `0`).
 before the pump's synthetic answer, resuming it once and re-entering
 the pump afterwards; `GuestThread::parked_in_pump` preserves the
 primary thread's `GetMessageW` call site across that hand-off.
+
+A rendering worker may run without polling any messages. At an expired
+quantum, a pending WinMM function notification or a consumed buffer for an
+unpaused function device allows the worker to yield to the main pump.
+Polling the cursor does not retire the header or call guest code. The pump
+retains callback ownership and the worker retries the interrupted call.
 
 **`CreateThread` parks the new thread and returns the handle to its
 creator** (invariant 9). It does not enter the thread, `CREATE_SUSPENDED`
