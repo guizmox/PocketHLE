@@ -767,6 +767,38 @@ fn activate_visible_created_window(kernel: &mut KernelState, hwnd: u32) {
     }
 }
 
+const WS_MINIMIZE: u32 = 0x2000_0000;
+const SW_SHOWNORMAL: u32 = 1;
+const SW_SHOW: u32 = 5;
+const SW_MINIMIZE: u32 = 6;
+const SW_RESTORE: u32 = 9;
+const WM_KILLFOCUS: u32 = 8;
+
+fn minimize_pocket_pc(kernel: &mut KernelState, hwnd: u32) {
+    // Prince of Persia HD pauses on key release. Its own WM_ACTIVATE
+    // handler restarts audio and requests fullscreen when selected again.
+    kernel.active_window = 0;
+    let focus = std::mem::take(&mut kernel.controls.focus);
+    // Deactivate the still-restored window before committing the minimized
+    // style. The high word describes its state at the activation transition.
+    kernel.posted_messages.push_back((hwnd, WM_ACTIVATE, 0, 0));
+    kernel
+        .posted_messages
+        .push_back((if focus == 0 { hwnd } else { focus }, WM_KILLFOCUS, 0, 0));
+    kernel.window_styles.entry(hwnd).or_default().0 |= WS_MINIMIZE;
+    kernel.invalidate_presentation();
+}
+
+pub(super) fn restore_pocket_pc(kernel: &mut KernelState, hwnd: u32) -> bool {
+    if hwnd != FAKE_HWND || !kernel.pocket_pc_minimized() || kernel.posted_messages.len() > 253 {
+        return false;
+    }
+    kernel.window_styles.entry(hwnd).or_default().0 &= !WS_MINIMIZE;
+    classic_window::activate(kernel, hwnd);
+    kernel.invalidate_presentation();
+    true
+}
+
 /// `BOOL ShowWindow(HWND hWnd, int nCmdShow)`.
 ///
 /// Real Windows sizes the window here and dispatches `WM_SIZE`
@@ -838,10 +870,31 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         }
     }
     let hwnd = ctx.arg_u32(0)?;
-    // A control or panel: `ShowWindow` is how an app hides part of a
-    // dialog it built from a template. Solitaire shows and hides its
-    // Time and Score readouts this way.
     let cmd_show = ctx.arg_u32(1).unwrap_or(1);
+    if cmd_show == SW_MINIMIZE
+        && active_window(ctx.kernel) == hwnd
+        && ctx.kernel.pocket_pc_main_window(hwnd)
+    {
+        if ctx.kernel.posted_messages.len() > 254 {
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        minimize_pocket_pc(ctx.kernel, hwnd);
+        return Ok(DispatchOutcome::ReturnedR0(1));
+    }
+    // SW_SHOW preserves the current size state. A nested request from
+    // WM_KILLFOCUS must not reactivate the window and loop back into it.
+    if hwnd == FAKE_HWND && ctx.kernel.pocket_pc_minimized() {
+        match cmd_show {
+            SW_MINIMIZE | SW_SHOW => return Ok(DispatchOutcome::ReturnedR0(1)),
+            SW_SHOWNORMAL | SW_RESTORE => {
+                return Ok(DispatchOutcome::ReturnedR0(u32::from(restore_pocket_pc(
+                    ctx.kernel, hwnd,
+                ))));
+            }
+            _ => {}
+        }
+    }
+    // Solitaire hides individual controls in a dialog using ShowWindow.
     let show = cmd_show != SW_HIDE;
     let newly_shown = show && !window_is_visible(ctx.kernel, hwnd);
     if newly_shown {
@@ -2940,7 +2993,7 @@ pub(super) fn get_desktop_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
 }
 
 pub(super) fn active_window(kernel: &KernelState) -> u32 {
-    if kernel.active_window != 0 {
+    if kernel.active_window != 0 || kernel.pocket_pc_minimized() {
         kernel.active_window
     } else {
         FAKE_HWND
@@ -3031,11 +3084,7 @@ pub(super) fn input_window(kernel: &KernelState) -> u32 {
             }
         }
     }
-    if kernel.active_window != 0 {
-        kernel.active_window
-    } else {
-        FAKE_HWND
-    }
+    active_window(kernel)
 }
 
 /// Activating a top-level panel must keep its child dialogs above its
@@ -3074,6 +3123,10 @@ pub(super) fn set_active_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
 
 fn activate_window(ctx: &mut CallCtx<'_>, hwnd: u32) -> u32 {
     let previous = active_window(ctx.kernel);
+    if hwnd == FAKE_HWND && ctx.kernel.pocket_pc_minimized() {
+        restore_pocket_pc(ctx.kernel, hwnd);
+        return previous;
+    }
     let style = ctx
         .kernel
         .controls

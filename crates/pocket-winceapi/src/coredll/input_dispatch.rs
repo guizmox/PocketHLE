@@ -93,13 +93,20 @@ pub(super) fn controls_take_input(
             _ => {}
         }
     }
-    if ctx.kernel.pocket_pc_taskbar_visible() && !ctx.kernel.gdi.shell_menus.start_icon_hidden {
+    let minimized = ctx.kernel.pocket_pc_minimized();
+    if minimized
+        || (ctx.kernel.pocket_pc_taskbar_visible() && !ctx.kernel.gdi.shell_menus.start_icon_hidden)
+    {
         if let InputEvent::PointerDown { y, .. } = ev {
             if i32::from(y) < pocket_kernel::shell_menu::HEIGHT {
                 ctx.kernel.gdi.shell_menus.taskbar_captured = true;
+                restore_pocket_pc(ctx.kernel, FAKE_HWND);
                 return Some(None);
             }
         }
+    }
+    if minimized {
+        return Some(None);
     }
     ctx.kernel.refresh_control_visibility();
     if let InputEvent::PointerDown { x, y } = ev {
@@ -641,7 +648,7 @@ pub(super) fn get_focus(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
     let focus = ctx.kernel.controls.focus;
     Ok(DispatchOutcome::ReturnedR0(if focus != 0 {
         focus::current(ctx.kernel)
-    } else if ctx.kernel.window_aux.classic.enabled {
+    } else if ctx.kernel.window_aux.classic.enabled || ctx.kernel.pocket_pc_minimized() {
         0
     } else {
         FAKE_HWND

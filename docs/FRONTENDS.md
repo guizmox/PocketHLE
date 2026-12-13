@@ -206,6 +206,11 @@ Number-row keys work with AZERTY and QWERTY layouts.
 | Guide/Mode short press | Tab | Unassigned |
 | Extra/Misc1 short press | Rotation | Rotation |
 
+Some PocketPC games, including *Prince of Persia HD*, minimize when you
+release **Action**. To resume, tap or click the PocketPC title bar. With
+90° counter-clockwise rotation, the bar runs along the left edge. The first
+tap restores the application. Use a separate tap to select an item in the game.
+
 Guide and Extra are customizable and have no default hold action. Extra requires
 an OS-delivered input; Android has no standard adapter for it. Controller prompts
 use markings supplied by SDL3 on Desktop or Android's input metadata, falling

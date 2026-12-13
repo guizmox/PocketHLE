@@ -1681,3 +1681,100 @@ fn taskbar_routes_a_minimized_explorer_window_through_the_shared_activation() {
     assert_eq!(restored.window_rects[&local], bounds);
     assert_eq!(restored.active_window, local);
 }
+
+fn pocket_pc_application(k: &mut KernelState) {
+    k.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
+    k.window_classes.insert(FAKE_HWND, "Application".into());
+    k.window_rects.insert(FAKE_HWND, (0, 0, 240, 320));
+    k.window_visibility.insert(FAKE_HWND, true);
+    k.window_styles.insert(FAKE_HWND, (0x1000_0000, 0));
+    k.window_procs.insert(FAKE_HWND, 0x1234);
+    k.synthetic_size_sent = true;
+    k.active_window = FAKE_HWND;
+    k.gdi.shell_menus.taskbar_visibility = pocket_kernel::shell_menu::TaskbarVisibility::Shown;
+}
+
+#[test]
+fn pocket_pc_taskbar_reactivates_once_after_a_cold_restore() {
+    let (mut cpu, mut k, mut d) = fixture();
+    pocket_pc_application(&mut k);
+    let bounds = k.window_rects[&FAKE_HWND];
+    for cmd in [6, 6, 5] {
+        assert_eq!(
+            value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, cmd]),
+            1
+        );
+    }
+    assert_eq!(value(&mut cpu, &mut k, &mut d, "GetActiveWindow", &[]), 0);
+    assert_eq!(value(&mut cpu, &mut k, &mut d, "GetFocus", &[]), 0);
+    assert_eq!(k.posted_messages.len(), 2);
+    assert_eq!(
+        k.posted_messages.pop_front(),
+        Some((FAKE_HWND, WM_ACTIVATE, 0, 0))
+    );
+    assert_eq!(k.posted_messages.pop_front(), Some((FAKE_HWND, 8, 0, 0)));
+    let mut k = cold(&mut k);
+    let thunk = tests::dummy_thunk();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut k,
+        thunk: &thunk,
+    };
+    for ev in [
+        InputEvent::PointerDown { x: 120, y: 80 },
+        InputEvent::PointerUp { x: 120, y: 80 },
+    ] {
+        assert_eq!(controls_take_input(&mut ctx, ev), Some(None));
+        assert!(ctx.kernel.pocket_pc_minimized());
+    }
+    for ev in [
+        InputEvent::PointerDown { x: 120, y: 10 },
+        InputEvent::PointerMove { x: 120, y: 40 },
+        InputEvent::PointerUp { x: 120, y: 40 },
+    ] {
+        assert_eq!(controls_take_input(&mut ctx, ev), Some(None));
+    }
+    assert_eq!(k.active_window, FAKE_HWND);
+    assert_eq!(k.controls.focus, FAKE_HWND);
+    assert_eq!(k.window_rects[&FAKE_HWND], bounds);
+    assert_eq!(k.window_styles[&FAKE_HWND].0, 0x1000_0000);
+    assert_eq!(
+        k.posted_messages.pop_front(),
+        Some((FAKE_HWND, WM_ACTIVATE, 1, 0))
+    );
+    assert_eq!(
+        k.posted_messages.pop_front(),
+        Some((FAKE_HWND, WM_SETFOCUS, 0, 0))
+    );
+    assert!(!k.gdi.shell_menus.taskbar_captured);
+}
+
+#[test]
+fn pocket_pc_restore_keeps_fullscreen_preferences_and_excludes_other_shells() {
+    for restore in ["ShowWindow", "SetForegroundWindow"] {
+        let (mut cpu, mut k, mut d) = fixture();
+        pocket_pc_application(&mut k);
+        k.gdi.shell_menus.taskbar_visibility = pocket_kernel::shell_menu::TaskbarVisibility::Hidden;
+        k.gdi.shell_menus.start_icon_hidden = true;
+        assert!(!k.pocket_pc_taskbar_visible());
+        value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
+        assert!(k.pocket_pc_taskbar_visible());
+        value(&mut cpu, &mut k, &mut d, restore, &[FAKE_HWND, 9]);
+        assert_eq!(k.active_window, FAKE_HWND);
+        assert!(!k.pocket_pc_taskbar_visible());
+        assert_eq!(k.window_styles[&FAKE_HWND].0, 0x1000_0000);
+    }
+    for classic in [false, true] {
+        let (mut cpu, mut k, mut d) = fixture();
+        pocket_pc_application(&mut k);
+        if classic {
+            k.set_classic_windows(true);
+        } else {
+            k.gapi_action_key = pocket_kernel::gapi::VK_A;
+        }
+        value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
+        assert_eq!(k.active_window, FAKE_HWND);
+        assert!(k.posted_messages.is_empty());
+        assert_eq!(k.window_styles[&FAKE_HWND].0, 0x1000_0000);
+    }
+}

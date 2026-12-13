@@ -87,7 +87,7 @@ pub(super) fn window_at(kernel: &KernelState, x: i32, y: i32) -> Option<u32> {
         .map(|(_, h)| h)
 }
 
-fn activate(kernel: &mut KernelState, hwnd: u32) {
+pub(super) fn activate(kernel: &mut KernelState, hwnd: u32) {
     if kernel.posted_messages.len() > 253 {
         return;
     }

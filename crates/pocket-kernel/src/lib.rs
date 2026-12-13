@@ -2904,12 +2904,38 @@ impl KernelState {
             }
         }
     }
+    /// The standalone Pocket PC taskbar represents the main application.
+    /// CE desktop images and classic windows have their own task selection.
+    pub fn pocket_pc_main_window(&self, hwnd: u32) -> bool {
+        hwnd == 0xdead0001
+            && self.gapi_action_key == gapi::VK_RETURN
+            && self.ce_version.is_none()
+            && !self.window_aux.classic.enabled
+            && self.shell_registration.taskbar.is_none()
+            && self.window_procs.contains_key(&hwnd)
+            && self.is_taskbar_application_window(hwnd)
+    }
+
+    pub fn pocket_pc_minimized(&self) -> bool {
+        self.active_window == 0
+            && self
+                .window_styles
+                .get(&0xdead0001)
+                .is_some_and(|s| s.0 & 0x2000_0000 != 0)
+            && self.pocket_pc_main_window(0xdead0001)
+    }
+
     /// CE images provide their own shell. In PocketPC mode, explicit
     /// SHFullScreen requests control synthetic shell z-order. Otherwise a
     /// visible, borderless native window covering the physical panel occupies
     /// the navigation strip too. Work-area windows and native dialogs retain it.
     pub fn pocket_pc_taskbar_visible(&self) -> bool {
         use shell_menu::TaskbarVisibility;
+        // A minimized app no longer owns fullscreen. Preserve its shell
+        // preferences so they apply again when it returns to the foreground.
+        if self.pocket_pc_minimized() {
+            return true;
+        }
         if self.ce_version.is_some()
             || self
                 .shell_registration
@@ -6524,14 +6550,6 @@ pub fn resume_main_loop(
                     address, access, ..
                 } = &e
                 {
-                    if matches!(access, pocket_cpu::GuestAccess::Execute) {
-                        if let Some(target) =
-                            native_thunks::window_callback(process, cpu, *address)?
-                        {
-                            pc = target;
-                            continue;
-                        }
-                    }
                     if process.state.ce_runtime.exception_filter != 0
                         || !process.state.image_metadata.ce_function_tables.is_empty()
                     {
@@ -8877,48 +8895,6 @@ mod tests {
         }
         let stub = return_stub_bytes(Arch::Arm);
         assert_eq!(cpu.read_mem(exports["#2027"], 8).unwrap(), stub);
-    }
-
-    #[test]
-    fn arm_window_adapter_requires_registration_live_stack_and_executable_target() {
-        use native_thunks::window_callback;
-        let mut cpu = StubCpu::new();
-        let mut process = Process::map_into(
-            image_based_at(0x10000, 0x1000),
-            &mut cpu,
-            &|_, _| None,
-            &NullDispatcher,
-        )
-        .unwrap();
-        let pc = process.stack_top - 32;
-        cpu.write_reg(ArmReg::Pc, pc).unwrap();
-        cpu.write_reg(ArmReg::Sp, pc - 64).unwrap();
-        cpu.write_reg(ArmReg::R0, 123).unwrap();
-        cpu.write_reg(ArmReg::Lr, 0x11100).unwrap();
-        let adapter: Vec<_> = [0xe59f0000u32, 0xe59ff000, 456, 0x11000]
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        cpu.write_mem(pc, &adapter).unwrap();
-        assert_eq!(window_callback(&process, &mut cpu, pc).unwrap(), None);
-        process.state.window_extra.insert((123, 4), pc);
-        cpu.write_mem(pc + 12, &pc.to_le_bytes()).unwrap();
-        assert_eq!(window_callback(&process, &mut cpu, pc).unwrap(), None);
-        cpu.write_mem(pc, &adapter).unwrap();
-        cpu.write_mem(pc, &[1]).unwrap();
-        assert_eq!(window_callback(&process, &mut cpu, pc).unwrap(), None);
-        cpu.write_mem(pc, &adapter).unwrap();
-        cpu.write_reg(ArmReg::Sp, pc + 4).unwrap();
-        assert_eq!(window_callback(&process, &mut cpu, pc).unwrap(), None);
-        cpu.write_reg(ArmReg::Sp, pc - 64).unwrap();
-        assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 123);
-        assert_eq!(
-            window_callback(&process, &mut cpu, pc).unwrap(),
-            Some(0x11000)
-        );
-        assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 456);
-        assert_eq!(cpu.read_reg(ArmReg::Lr).unwrap(), 0x11100);
-        assert!(cpu.check_guest_access(pc, 4, Prot::EXEC).is_err());
     }
 
     #[test]
