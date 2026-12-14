@@ -702,7 +702,20 @@ pub fn native_thunk_for(dll: &str, name: &str) -> Option<[u32; 8]> {
 
         // ---- f32 conversions --------------------------------------------
         "__stoi" => pad(&[0xEE00_0A10, 0xEEBD_0AC0, 0xEE10_0A10, BX_LR]),
-        "__stou" => pad(&[0xEE00_0A10, 0xEEBC_0AC0, 0xEE10_0A10, BX_LR]),
+        // WinCE fixed-point code can pass a negative float to __stou
+        // and subtract the resulting word. VCVT.U32 alone clips it to zero.
+        // Keep the full positive u32 range and use signed truncation for
+        // negative values representable as i32. See soft_stou.
+        "__stou" => [
+            0xe350_04cf, // cmp r0, #0xcf000000 (bits of -2^31)
+            0x83a0_0000, // movhi r0, #0
+            0xee00_0a10, // vmov s0, r0
+            0xe350_0000, // cmp r0, #0
+            0x4ebd_0ac0, // vcvtmi.s32.f32 s0, s0
+            0x5ebc_0ac0, // vcvtpl.u32.f32 s0, s0
+            0xee10_0a10, // vmov r0, s0
+            BX_LR,
+        ],
         "__itos" => pad(&[0xEE00_0A10, 0xEEB8_0AC0, 0xEE10_0A10, BX_LR]),
         "__utos" => pad(&[0xEE00_0A10, 0xEEB8_0A40, 0xEE10_0A10, BX_LR]),
 
@@ -835,6 +848,35 @@ mod tests {
                 StopReason::Hook(stop)
             );
             assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), result);
+        }
+    }
+
+    #[cfg(feature = "unicorn-tests")]
+    #[test]
+    fn stou_keeps_negative_fixed_point_words_and_high_unsigned_values() {
+        use pocket_cpu::{regs::ArmReg, Cpu, Prot, StopReason};
+        let mut cpu = pocket_cpu::unicorn::UnicornCpu::new().unwrap();
+        cpu.map_region(0x1000, 0x1000, Prot::ALL).unwrap();
+        let words = native_thunk_for("coredll.dll", "__stou").unwrap();
+        cpu.write_mem(0x1200, &thunk_bytes(&words)).unwrap();
+        cpu.add_code_hook(0x1100).unwrap();
+        for (v, expected) in [
+            (-51471.86_f32, (-51471_i32) as u32),
+            (-1.75, u32::MAX),
+            (-0.5, 0),
+            (i32::MIN as f32, 0x8000_0000),
+            (f32::NEG_INFINITY, 0),
+            (f32::NAN, 0),
+            (3.75, 3),
+            (3221225472.0, 0xc000_0000),
+        ] {
+            cpu.write_reg(ArmReg::R0, v.to_bits()).unwrap();
+            cpu.write_reg(ArmReg::Lr, 0x1100).unwrap();
+            assert_eq!(
+                cpu.run_until_hook(0x1200, 0).unwrap(),
+                StopReason::Hook(0x1100)
+            );
+            assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), expected, "{v}");
         }
     }
 

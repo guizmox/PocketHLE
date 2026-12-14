@@ -11,6 +11,7 @@ retain their spelling.
 
 | Task | Guide |
 | --- | --- |
+| Check supported Pocket PC installers, including InstallShield PackageForTheWeb | [Installer formats](../README-DETAILED.md#pocket-pc-installers) |
 | Install on Steam Deck through Proton | [Steam Deck](STEAMDECK.md) |
 | Find every exposed emulator and per-game setting | [Settings reference](OPTIONS.md) |
 | Configure games, controls, touch layouts and the desktop toolbar | [Frontends](FRONTENDS.md) |

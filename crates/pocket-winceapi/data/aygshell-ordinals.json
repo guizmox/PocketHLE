@@ -21,6 +21,8 @@
     "188": "SHFindMenuBar",
     "333": "RegistryGetDWORD",
     "340": "RegistryNotifyMsgQueue",
-    "341": "RegistryCloseNotification"
+    "341": "RegistryCloseNotification",
+    "2015": "Vibrate",
+    "2016": "VibrateStop"
   }
 }

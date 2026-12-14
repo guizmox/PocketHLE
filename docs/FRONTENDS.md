@@ -76,12 +76,16 @@ Android; Desktop additionally manages focus between its toolbar and dialogs.
 
 ### Import a game, collection or operating system
 
+For a [supported Windows installer](../README-DETAILED.md#pocket-pc-installers)
+such as **Harry Putters Crazy Golf v1.0** (PackageForTheWeb) or **Geopod 1.0** (nested InstallShield),
+select the original `.exe` in **Import**. PocketHLE extracts the game directly.
+
 Follow the prompts that apply to your file. PocketHLE skips choices it can
 resolve automatically. You can cancel before installation.
 
 ```mermaid
 flowchart TD
-    A[Import] --> B[Select a CAB if the installer contains several]
+    A[Import] --> B[Select a CAB if offered a choice]
     B --> C[Choose a platform if detection is ambiguous]
     C --> D{What are you importing?}
     D -->|Pocket PC or mobile game| E[Choose the launch EXE if asked]
@@ -162,7 +166,12 @@ This is separate from adding files to a folder.
 
 ## Manuals and video add-ons
 
-Import the base game first. Use **Import** again for each companion CAB,
+When a supported Windows installer bundles data CABs targeting the game's
+folder or its subfolders, PocketHLE installs them alongside the game. If an
+older import is missing files, reimport the original installer and confirm the
+update. For example, this restores `movies\b.vsp` for **Strippoker II**.
+
+For separate CABs, import the base game first. Use **Import** again for each companion CAB,
 then confirm the update to the existing game. This installs the files and
 registers their locations. For example, after importing the Manual and Video
 CABs for Age of Empires, open its launcher and choose **View Manual** or

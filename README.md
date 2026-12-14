@@ -48,7 +48,7 @@ Choose **GTShell** for the Gizmondo menus or **Windows CE image** for a Windows 
 | [A Gizmondo game](docs/GIZMONDO.md#imports-and-game-information) | A game ZIP or an `.exe` with its original data folders. |
 | [A Gizmondo collection or demo card](docs/GIZMONDO.md#collections-and-demo-cards) | A ZIP or fixed `.vhd` card image. For a demo ZIP, choose between the card menu and separate games. |
 | [GTShell (Gizmondo OS)](docs/GIZMONDO.md#gtshell-profiles) | A ready-made profile ZIP or your console dump to prepare one. A game card alone is insufficient. |
-| [A Windows CE, Pocket PC or Windows Mobile game](README-DETAILED.md#using) | A game `.cab`, ZIP or supported Windows installer. Start with the base game before adding a manual or videos. |
+| [A Windows CE, Pocket PC or Windows Mobile game](README-DETAILED.md#using) | A game `.cab`, ZIP or [supported Windows installer](README-DETAILED.md#pocket-pc-installers), including some InstallShield PackageForTheWeb EXEs. Import the base game before separate add-ons. |
 | [A Windows CE image](docs/WINDOWS-CE.md#import-and-launch) | An extracted ARM filesystem ZIP with `Windows/coredll.dll` (CE 2.11, 3, 4, 5 or 6). |
 
 > [!WARNING]

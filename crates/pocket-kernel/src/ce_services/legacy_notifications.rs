@@ -138,6 +138,11 @@ impl Context {
         })
     }
 
+    /// Snapshot the bounded, ordered handle set without consuming any alerts.
+    pub fn user_alert_handles(&self) -> Result<Vec<u32>, u32> {
+        self.with(|s| Ok(s.legacy_notifications.user_alerts.keys().copied().collect()))
+    }
+
     pub fn set_user_alert(&self, handle: u32, app: String, deadline: u64) -> Result<u32, u32> {
         self.with(|s| {
             let state = &mut s.legacy_notifications;

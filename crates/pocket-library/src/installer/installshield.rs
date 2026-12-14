@@ -16,26 +16,48 @@ fn wide(b: &[u8], p: usize) -> Result<usize> {
 }
 
 pub(super) fn extract(entries: &[(String, Vec<u8>)], budget: &mut usize) -> Result<Vec<Cabinet>> {
-    let files = extract_files(entries, budget, false)?;
+    let files = extract_files(entries, budget, Selection::Cabinets)?;
     // Preserve existing CAB imports; rebuild only when no prebuilt CAB exists.
     if !files
         .iter()
         .any(|f| f.name.to_ascii_lowercase().ends_with(".cab"))
         && files.iter().any(super::cabwiz::is_manifest)
     {
-        let assets = extract_files(entries, budget, true)?;
+        let assets = extract_files(entries, budget, Selection::Assets)?;
         return super::cabwiz::extract(&assets, budget);
     }
-    Ok(files
+    let cabinets: Vec<_> = files
         .into_iter()
         .filter(|f| f.name.to_ascii_lowercase().ends_with(".cab"))
-        .collect())
+        .collect();
+    if !cabinets.is_empty() {
+        return Ok(cabinets);
+    }
+    // A desktop bootstrapper can carry another desktop installer as its
+    // payload. Feed only verified x86 PE files back into the bounded layer
+    // reader. Neither executable is launched or written to an installer path.
+    let mut nested = extract_files(entries, budget, Selection::Launchers)?;
+    nested.retain(|file| {
+        let bytes = &file.bytes;
+        bytes.starts_with(b"MZ")
+            && u32_at(bytes, 60)
+                .and_then(|pe| bytes.get(pe..))
+                .is_some_and(|header| header.starts_with(b"PE\0\0\x4c\x01"))
+    });
+    Ok(nested)
+}
+
+#[derive(Clone, Copy)]
+enum Selection {
+    Cabinets,
+    Assets,
+    Launchers,
 }
 
 fn extract_files(
     entries: &[(String, Vec<u8>)],
     budget: &mut usize,
-    assets: bool,
+    selection: Selection,
 ) -> Result<Vec<Cabinet>> {
     let mut out = Vec::new();
     let headers: Vec<_> = entries
@@ -148,13 +170,15 @@ fn extract_files(
                 .position(|b| *b == 0)
                 .ok_or("Unterminated InstallShield filename")?;
             let mut name = String::from_utf8_lossy(&name[..end]).into_owned();
-            if !assets
-                && !name.to_ascii_lowercase().ends_with(".cab")
-                && !name.to_ascii_lowercase().ends_with(".inf")
-            {
-                continue;
+            let lower = name.to_ascii_lowercase();
+            match selection {
+                Selection::Cabinets if !lower.ends_with(".cab") && !lower.ends_with(".inf") => {
+                    continue
+                }
+                Selection::Launchers if !lower.ends_with(".exe") => continue,
+                _ => {}
             }
-            if assets {
+            if matches!(selection, Selection::Assets) {
                 if major > 5 {
                     return Err(
                         "Raw CabWiz payloads require InstallShield 5 directory metadata".into(),
@@ -322,6 +346,40 @@ mod tests {
         volume.extend(data);
         vec![("data1.hdr".into(), header), ("data2.cab".into(), volume)]
     }
+    #[test]
+    fn nested_x86_installers_keep_the_outer_integrity_and_depth_checks() {
+        let (mut pe, mobile) = super::super::tests::desktop_installer();
+        for machine in [0x014cu16, 0x01c0] {
+            pe[68..70].copy_from_slice(&machine.to_le_bytes());
+            let mut entries = fixture(false);
+            let header = &mut entries[0].1;
+            header[167..173].copy_from_slice(b"x.exe\0");
+            header[82..90].copy_from_slice(&(pe.len() as u64).to_le_bytes());
+            header[90..98].copy_from_slice(&(pe.len() as u64).to_le_bytes());
+            header[106..122].copy_from_slice(&md5::compute(&pe).0);
+            entries[1].1.truncate(128);
+            entries[1].1.extend_from_slice(&pe);
+            let mut out = Vec::new();
+            super::super::archive_layers(entries.clone(), 0, &mut 65536, &mut out).unwrap();
+            if machine == 0x014c {
+                assert_eq!(out.len(), 1);
+                assert_eq!(out[0].bytes, mobile);
+                assert!(super::super::archive_layers(
+                    entries.clone(),
+                    super::super::DEPTH,
+                    &mut 65536,
+                    &mut Vec::new()
+                )
+                .is_err());
+                assert!(extract(&entries, &mut 1).is_err());
+                entries[1].1[128] ^= 1;
+                assert!(extract(&entries, &mut 65536).unwrap_err().contains("MD5"));
+            } else {
+                assert!(out.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn stored_and_deflated_payloads_are_verified() {
         for compressed in [false, true] {

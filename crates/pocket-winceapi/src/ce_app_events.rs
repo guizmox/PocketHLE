@@ -11,6 +11,7 @@ pub fn register(d: &mut WinCeDispatcher) {
         ("CeEventHasOccurred", emit),
         ("CeHandleAppNotifications", acknowledge),
         ("PegHandleAppNotifications", acknowledge),
+        ("CeGetUserNotificationHandles", user_notification_handles),
         ("CeSetUserNotification", set_user_notification),
         ("PegSetUserNotification", set_user_notification),
         ("CeClearUserNotification", clear_user_notification),
@@ -39,6 +40,34 @@ fn acknowledge(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         Ok(()) => Ok(DispatchOutcome::ReturnedR0(1)),
         Err(error) => fail(ctx, error),
     }
+}
+
+fn user_notification_handles(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let buffer = ctx.arg_u32(0)?;
+    let capacity = ctx.arg_u32(1)?;
+    let needed = ctx.arg_u32(2)?;
+    if !crate::guest_memory::access(ctx, needed, 4, pocket_cpu::Prot::WRITE)? {
+        return fail(ctx, 87);
+    }
+    let handles = match ctx.kernel.object_handles.services.user_alert_handles() {
+        Ok(handles) => handles,
+        Err(error) => return fail(ctx, error),
+    };
+    // cHandles counts 32-bit handles, not bytes. Never size a host allocation
+    // from guest capacity. The service limits the number of registered alerts.
+    let count = handles.len() as u32;
+    ctx.cpu.write_mem(needed, &count.to_le_bytes())?;
+    if capacity < count {
+        return fail(ctx, 122);
+    }
+    if count != 0 {
+        if !crate::guest_memory::access(ctx, buffer, count * 4, pocket_cpu::Prot::WRITE)? {
+            return fail(ctx, 87);
+        }
+        let bytes: Vec<_> = handles.into_iter().flat_map(u32::to_le_bytes).collect();
+        ctx.cpu.write_mem(buffer, &bytes)?;
+    }
+    Ok(DispatchOutcome::ReturnedR0(1))
 }
 
 fn set_user_notification(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -155,6 +184,46 @@ mod tests {
         )
         .unwrap();
     }
+    #[test]
+    fn notification_handles_support_count_queries_and_clear() {
+        let (mut cpu, mut k, mut d) = setup();
+        let service = k.object_handles.services.clone();
+        macro_rules! query {
+            ($ptr:expr, $capacity:expr, $out:expr, $expected:expr) => {
+                assert_eq!(
+                    call(
+                        &mut cpu,
+                        &mut k,
+                        &mut d,
+                        "coredll.dll",
+                        "#1353",
+                        &[$ptr, $capacity, $out]
+                    ),
+                    DispatchOutcome::ReturnedR0($expected)
+                )
+            };
+        }
+        cpu.write_mem(0x1100, &[0xff; 4]).unwrap();
+        query!(0, 0, 0x1100, 1);
+        assert_eq!(cpu.read_u32_le(0x1100).unwrap(), 0);
+        let a = service.set_user_alert(0, "a.exe".into(), 1).unwrap();
+        let b = service.set_user_alert(0, "b.exe".into(), 2).unwrap();
+        query!(0, 0, 0x1100, 0);
+        assert_eq!(cpu.read_u32_le(0x1100).unwrap(), 2);
+        cpu.write_mem(0x1200, &[0xaa; 8]).unwrap();
+        query!(0x1200, 1, 0x1100, 0);
+        assert_eq!(cpu.read_u32_le(0x1200).unwrap(), 0xaaaaaaaa);
+        query!(0x1200, 2, 0x1100, 1);
+        assert_eq!(cpu.read_u32_le(0x1200).unwrap(), a);
+        assert_eq!(cpu.read_u32_le(0x1204).unwrap(), b);
+        service.clear_user_alert(a).unwrap();
+        query!(0x1200, 2, 0x1100, 1);
+        assert_eq!(cpu.read_u32_le(0x1100).unwrap(), 1);
+        assert_eq!(cpu.read_u32_le(0x1200).unwrap(), b);
+        query!(0, 2, 0x1100, 0);
+        query!(0x1200, 2, 0, 0);
+    }
+
     #[test]
     fn clock_notifications_use_the_shared_launcher_and_restore_pending_requests() {
         let (mut cpu, mut k, mut d) = setup();

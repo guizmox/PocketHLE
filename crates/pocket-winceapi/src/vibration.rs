@@ -1,4 +1,4 @@
-//! NLED API and the VIB1 stream-driver ABI from the Gizmondo SDK.
+//! Windows Mobile shell vibration, NLED API and the VIB1 stream-driver ABI from the Gizmondo SDK.
 use crate::{CallCtx, WinCeDispatcher};
 use pocket_cpu::Prot;
 use pocket_kernel::{
@@ -6,9 +6,46 @@ use pocket_kernel::{
     DispatchOutcome, KernelError,
 };
 pub fn register(d: &mut WinCeDispatcher) {
+    // Windows Mobile 5 ARM aygshell.lib imports VibrateStop by ordinal 2016.
+    for name in ["Vibrate", "?Vibrate@@YAJKPBUVIBRATENOTE@@HK@Z"] {
+        d.register_handler("aygshell.dll", name, vibrate);
+    }
+    for name in ["VibrateStop", "?VibrateStop@@YAJXZ"] {
+        d.register_handler("aygshell.dll", name, vibrate_stop);
+    }
     d.register_handler("coredll.dll", "NLedGetDeviceInfo", get);
     d.register_handler("coredll.dll", "NLedSetDevice", set);
 }
+// The shared motor supports continuous vibration until VibrateStop.
+// Do not turn finite requests or custom note sequences into endless vibration.
+fn vibrate(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if ctx.arg_u32(0)? != 0 || ctx.arg_u32(1)? != 0 || ctx.arg_u32(3)? != u32::MAX {
+        return Ok(DispatchOutcome::ReturnedR0(0x8007_0032)); // ERROR_NOT_SUPPORTED
+    }
+    shell_motor(ctx, 1)
+}
+
+fn vibrate_stop(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    shell_motor(ctx, 0)
+}
+
+fn shell_motor(ctx: &mut CallCtx<'_>, mode: u32) -> Result<DispatchOutcome, KernelError> {
+    let service = ctx.kernel.vfs.vibration_service();
+    let result = if service.settings().mode == mode {
+        0
+    } else {
+        match service.set(Settings {
+            mode,
+            ..Default::default()
+        }) {
+            Ok(()) => 0,
+            Err(error) if (error as i32) < 0 => error,
+            Err(error) => 0x8007_0000 | (error & 0xffff),
+        }
+    };
+    Ok(DispatchOutcome::ReturnedR0(result))
+}
+
 fn finish(ctx: &mut CallCtx<'_>, result: Result<(), u32>) -> Result<DispatchOutcome, KernelError> {
     match result {
         Ok(()) => Ok(DispatchOutcome::ReturnedR0(1)),
@@ -179,6 +216,45 @@ mod tests {
         };
         v
     }
+    #[test]
+    fn shell_stop_cancels_the_shared_motor_and_is_idempotent() {
+        let (mut cpu, mut k, mut d) = setup();
+        let service = k.vfs.vibration_service();
+        for name in ["ord:2016", "#2016", "VibrateStop", "?VibrateStop@@YAJXZ"] {
+            assert_eq!(
+                value(call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "aygshell.dll",
+                    "ord:2015",
+                    &[0, 0, 1, 100]
+                )),
+                0x8007_0032
+            );
+            assert_eq!(service.settings().mode, 0);
+            assert_eq!(
+                value(call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "aygshell.dll",
+                    "ord:2015",
+                    &[0, 0, 1, u32::MAX]
+                )),
+                0
+            );
+            assert_eq!(service.settings().mode, 1);
+            for _ in 0..2 {
+                assert_eq!(
+                    value(call(&mut cpu, &mut k, &mut d, "aygshell.dll", name, &[])),
+                    0
+                );
+                assert_eq!(service.settings().mode, 0);
+            }
+        }
+    }
+
     #[test]
     fn sdk_device_and_nled_share_state_close_does_not_stop_motor() {
         let (mut cpu, mut k, mut d) = setup();

@@ -649,8 +649,11 @@ pub(super) fn soft_stoi(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
 
 pub(super) fn soft_stou(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let v = read_f32(ctx, 0)?;
-    let r = if v < 0.0 || !v.is_finite() {
+    // Match the native ARM __stou path for signed fixed-point intermediates.
+    let r = if v < i32::MIN as f32 || !v.is_finite() {
         0
+    } else if v < 0.0 {
+        (v as i32) as u32
     } else {
         v as u32
     };
@@ -1091,4 +1094,29 @@ pub(super) fn control_fp(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
         .guest_fpscr
         .insert(ctx.kernel.current_thread, fpscr);
     Ok(DispatchOutcome::ReturnedR0(crt_fp_word(fpscr)))
+}
+
+#[test]
+fn stou_dispatch_preserves_signed_words_and_unsigned_range() {
+    use crate::bluetooth::tests::{call, setup};
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    for (value, word) in [
+        (-51471.86_f32, (-51471_i32) as u32),
+        (-0.5, 0),
+        (3.75, 3),
+        (3221225472.0, 0xc000_0000),
+        (f32::NEG_INFINITY, 0),
+    ] {
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "__stou",
+                &[value.to_bits()]
+            ),
+            DispatchOutcome::ReturnedR0(word)
+        );
+    }
 }

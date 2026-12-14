@@ -130,7 +130,13 @@ The Pocket PC importer supports these installer and archive families:
 * standalone Windows CE CABs and supported embedded CABs in Windows executables.
 * ZIP and ZIP self-extracting archives, plus supported RAR 3 self-extracting archives.
 * InstallShield 5 and 6–13 cabinet sets, including supported InstallShield 5
-  CabWiz INF layouts without a prebuilt CE CAB.
+  CabWiz INF layouts without a prebuilt CE CAB. If a set contains a second
+  Windows installer instead of a CE CAB, PocketHLE can inspect it recursively.
+  For **Geopod 1.0**, select the original `Geopod1.0.exe` in **Import**.
+* InstallShield PackageForTheWeb (PFTW) executables with an encoded outer
+  Microsoft cabinet containing a Windows CE CAB. Select the original Windows
+  `.exe` in **Import**. PocketHLE extracts the CAB without running Windows
+  Setup. Import and reimport were verified with **Harry Putters Crazy Golf v1.0**.
 * NSIS installers, including supported solid and legacy bzip2 variants.
 * Legacy Inno Setup 2.0.11 installers with internal zlib payloads.
 * Supported Wise sequential DEFLATE and VISE ESIV installers.

@@ -409,7 +409,7 @@ fn archive_layers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn desktop_installer() -> (Vec<u8>, Vec<u8>) {
+    pub(super) fn desktop_installer() -> (Vec<u8>, Vec<u8>) {
         use std::io::Write;
         fn cabinet(name: &str, data: &[u8]) -> Vec<u8> {
             let mut builder = cab::CabinetBuilder::new();
