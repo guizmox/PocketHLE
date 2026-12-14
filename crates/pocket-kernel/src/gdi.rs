@@ -1153,13 +1153,14 @@ impl GdiState {
         if self.pending_bitmap_deletes.contains(&handle) {
             return false;
         }
-        // Selected GDI objects remain owned by their DC. In particular the
-        // DIB's guest pixel allocation must remain live after a failed delete.
-        if self.objects.values().any(|object| {
-            matches!(object, GdiObject::Dc(dc)
-            if dc.selected_bitmap == Some(handle)
-                || dc.selected_palette == handle || dc.selected_brush == handle
-                || dc.selected_pen == handle || dc.selected_font == handle)
+        // SaveDC retains all selections until RestoreDC consumes the frame
+        // or the DC is destroyed. Keep the same ownership rule for both.
+        if self.live_and_saved_dcs().any(|dc| {
+            dc.selected_bitmap == Some(handle)
+                || dc.selected_palette == handle
+                || dc.selected_brush == handle
+                || dc.selected_pen == handle
+                || dc.selected_font == handle
         }) {
             return false;
         }
@@ -1167,15 +1168,19 @@ impl GdiState {
         self.regions.remove(&handle).is_some() || self.objects.remove(&handle).is_some()
     }
 
-    fn bitmap_is_referenced(&self, handle: u32) -> bool {
+    fn live_and_saved_dcs(&self) -> impl Iterator<Item = &Dc> {
         self.objects
             .values()
-            .any(|object| matches!(object, GdiObject::Dc(dc) if dc.selected_bitmap == Some(handle)))
-            || self
-                .saved_dcs
-                .values()
-                .flatten()
-                .any(|dc| dc.selected_bitmap == Some(handle))
+            .filter_map(|obj| match obj {
+                GdiObject::Dc(dc) => Some(dc),
+                _ => None,
+            })
+            .chain(self.saved_dcs.values().flatten())
+    }
+
+    fn bitmap_is_referenced(&self, handle: u32) -> bool {
+        self.live_and_saved_dcs()
+            .any(|dc| dc.selected_bitmap == Some(handle))
     }
 
     /// Accept a bitmap deletion without invalidating pixels still used by a DC.
@@ -2313,6 +2318,49 @@ mod tests {
         let p = g.create_pen(0x00_ff_ff_ff, 1);
         assert!(g.delete(p));
         assert!(g.get(p).is_none());
+    }
+
+    #[test]
+    fn saved_selections_survive_deletion_attempts_and_snapshot_round_trip() {
+        let mut g = GdiState::new();
+        let dc = g.create_memory_dc();
+        let brush = g.create_solid_brush(0x443322);
+        let pen = g.create_pen(0x112233, 3);
+        let font = g.create_font(18);
+        let palette = g.create_palette(vec![[1, 2, 3, 0]]);
+        let handles = [brush, pen, font, palette];
+        assert_eq!(g.save_dc(dc), Some(1));
+        for h in [brush, pen, font] {
+            assert_ne!(g.select_into(dc, h), 0);
+        }
+        g.dc_mut(dc).unwrap().selected_palette = palette;
+        assert_eq!(g.save_dc(dc), Some(2));
+        for h in [STOCK_WHITE_BRUSH, STOCK_BLACK_PEN, STOCK_SYSTEM_FONT] {
+            g.select_into(dc, h);
+        }
+        g.dc_mut(dc).unwrap().selected_palette = STOCK_DEFAULT_PALETTE;
+        for h in handles {
+            assert!(!g.delete(h));
+        }
+        let mut g = g.capture_snapshot().unwrap().restore().unwrap();
+        assert!(g.restore_dc(dc, -1));
+        let state = g.dc(dc).unwrap();
+        assert_eq!(
+            [
+                state.selected_brush,
+                state.selected_pen,
+                state.selected_font,
+                state.selected_palette
+            ],
+            handles
+        );
+        for h in handles {
+            assert!(!g.delete(h));
+        }
+        assert!(g.restore_dc(dc, 1));
+        for h in handles {
+            assert!(g.delete(h));
+        }
     }
 
     #[test]

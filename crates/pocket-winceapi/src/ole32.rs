@@ -1,5 +1,7 @@
 //! Minimal OLE32 and Windows Media Player compatibility layer.
 
+use crate::guest_memory::access;
+use pocket_cpu::Prot;
 use pocket_kernel::{DispatchOutcome, KernelError};
 
 use crate::{coredll, CallCtx, WinCeDispatcher};
@@ -75,31 +77,116 @@ fn zero_returning(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
-fn wmp_export_address(ctx: &CallCtx<'_>, name: &str) -> u32 {
-    ctx.kernel
-        .dynamic_exports
-        .get(&pocket_kernel::OLE32_MODULE_HANDLE)
-        .and_then(|exports| exports.get(name).copied())
-        .unwrap_or(0)
+const CLSID_WMP: [u8; 16] = [
+    0x52, 0x2a, 0xf5, 0x6b, 0x4a, 0x39, 0xd3, 0x11, 0xb1, 0x53, 0x00, 0xc0, 0x4f, 0x79, 0xfa, 0xa6,
+];
+const IID_WMP_PLAYER: [u8; 16] = [
+    0x4f, 0x2a, 0xf5, 0x6b, 0x4a, 0x39, 0xd3, 0x11, 0xb1, 0x53, 0x00, 0xc0, 0x4f, 0x79, 0xfa, 0xa6,
+];
+const UNKNOWN: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+const DISPATCH: [u8; 16] = [0, 4, 2, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+const E_POINTER: u32 = 0x8000_4003;
+const E_NOINTERFACE: u32 = 0x8000_4002;
+const E_OUTOFMEMORY: u32 = 0x8007_000e;
+const TAIL: u32 = 4 + WMP_CHILD_SLOTS as u32 * 4;
+const PLAYER: u32 = u32::from_le_bytes(*b"WMP1");
+const CHILD: u32 = u32::from_le_bytes(*b"WMC1");
+
+fn publish(ctx: &mut CallCtx<'_>, out: u32, kind: u32) -> Result<DispatchOutcome, KernelError> {
+    if !access(ctx, out, 4, Prot::WRITE)? {
+        return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
+    }
+    ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
+    // The compatibility children expose the common IDispatch prefix. Keep
+    // all subsequent slots callable for games probing collection methods.
+    let mut methods = [WMP_CHILD_METHOD; WMP_CHILD_SLOTS];
+    let count = if kind == PLAYER { WMP_METHODS.len() } else { 7 };
+    methods[..count].copy_from_slice(&WMP_METHODS[..count]);
+    let mut tail = [0u8; 8];
+    tail[..4].copy_from_slice(&kind.to_le_bytes());
+    tail[4..].copy_from_slice(&1u32.to_le_bytes());
+    let Some(this) = crate::native_com::object_with_tail(ctx, &methods, &tail)? else {
+        return Ok(DispatchOutcome::ReturnedR0(E_OUTOFMEMORY));
+    };
+    if let Err(e) = ctx.cpu.write_mem(out, &this.to_le_bytes()) {
+        ctx.kernel.heap.free(this);
+        return Err(e.into());
+    }
+    Ok(DispatchOutcome::ReturnedR0(0))
 }
 
-fn alloc_child(ctx: &mut CallCtx<'_>) -> Result<u32, KernelError> {
-    let vtable = ctx
-        .kernel
-        .heap
-        .alloc((WMP_CHILD_SLOTS * 4) as u32)
-        .unwrap_or(0);
-    let object = ctx.kernel.heap.alloc(4).unwrap_or(0);
-    if vtable == 0 || object == 0 {
-        return Ok(0);
+fn reference(ctx: &mut CallCtx<'_>, method: &str) -> Result<DispatchOutcome, KernelError> {
+    let this = ctx.arg_u32(0)?;
+    let query = method == "wmp_query_interface";
+    let out = if query {
+        let p = ctx.arg_u32(2)?;
+        if !access(ctx, p, 4, Prot::WRITE)? {
+            return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
+        }
+        ctx.cpu.write_mem(p, &0u32.to_le_bytes())?;
+        p
+    } else {
+        0
+    };
+    // Previous snapshots used a separate four-byte player and table. Never
+    // read a counter past such an allocation or free its untracked table.
+    let (kind, refs) = match ctx.kernel.heap.msize(this) {
+        Some(4) => {
+            let table = ctx.cpu.read_u32_le(this)?;
+            if ctx.kernel.heap.msize(table) != Some(TAIL - 4) {
+                return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
+            }
+            (PLAYER, None)
+        }
+        Some(size) if size == TAIL + 8 => {
+            if ctx.cpu.read_u32_le(this)? != this + 4 {
+                return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
+            }
+            let tag = ctx.cpu.read_u32_le(this + TAIL)?;
+            let n = ctx.cpu.read_u32_le(this + TAIL + 4)?;
+            if !matches!(tag, PLAYER | CHILD) || n == 0 {
+                return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
+            }
+            (tag, Some(n))
+        }
+        _ => return Ok(DispatchOutcome::ReturnedR0(E_POINTER)),
+    };
+    if query {
+        let iid = ctx.arg_u32(1)?;
+        if !access(ctx, iid, 16, Prot::READ)? {
+            return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
+        }
+        let id = ctx.cpu.read_mem(iid, 16)?;
+        if id != UNKNOWN && id != DISPATCH && !(kind == PLAYER && id == IID_WMP_PLAYER) {
+            return Ok(DispatchOutcome::ReturnedR0(E_NOINTERFACE));
+        }
     }
-    let address = wmp_export_address(ctx, WMP_CHILD_METHOD);
-    for index in 0..WMP_CHILD_SLOTS {
-        ctx.cpu
-            .write_mem(vtable + (index as u32) * 4, &address.to_le_bytes())?;
+    let mut count = 1;
+    if let Some(n) = refs {
+        count = if method == "wmp_release" {
+            n - 1
+        } else {
+            let Some(next) = n.checked_add(1) else {
+                return Ok(DispatchOutcome::ReturnedR0(E_OUTOFMEMORY));
+            };
+            next
+        };
+        if count == 0 {
+            ctx.kernel.heap.free(this);
+        } else {
+            ctx.cpu.write_mem(this + TAIL + 4, &count.to_le_bytes())?;
+        }
     }
-    ctx.cpu.write_mem(object, &vtable.to_le_bytes())?;
-    Ok(object)
+    if query {
+        if let Err(e) = ctx.cpu.write_mem(out, &this.to_le_bytes()) {
+            if let Some(n) = refs {
+                ctx.cpu.write_mem(this + TAIL + 4, &n.to_le_bytes())?;
+            }
+            return Err(e.into());
+        }
+        count = 0;
+    }
+    Ok(DispatchOutcome::ReturnedR0(count))
 }
 
 fn co_create_instance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -111,25 +198,19 @@ fn co_create_instance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
             .ok_or_else(|| KernelError::Dispatch("native COM continuation lost".into()));
     }
 
-    const CLSID_WMP: [u8; 16] = [
-        0x52, 0x2a, 0xf5, 0x6b, 0x4a, 0x39, 0xd3, 0x11, 0xb1, 0x53, 0x00, 0xc0, 0x4f, 0x79, 0xfa,
-        0xa6,
-    ];
-    const IID_WMP_PLAYER: [u8; 16] = [
-        0x4f, 0x2a, 0xf5, 0x6b, 0x4a, 0x39, 0xd3, 0x11, 0xb1, 0x53, 0x00, 0xc0, 0x4f, 0x79, 0xfa,
-        0xa6,
-    ];
     let clsid = ctx.arg_u32(0)?;
     let outer = ctx.arg_u32(1)?;
     let iid = ctx.arg_u32(3)?;
     let out = ctx.arg_u32(4)?;
-    if clsid == 0 || iid == 0 || out == 0 {
-        if out != 0 {
-            ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
-        }
-        return Ok(DispatchOutcome::ReturnedR0(0x8000_4002));
+    if !access(ctx, out, 4, Prot::WRITE)? {
+        return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
+    }
+    if !access(ctx, clsid, 16, Prot::READ)? || !access(ctx, iid, 16, Prot::READ)? {
+        ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
+        return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
     }
     if outer != 0 {
+        ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
         return Ok(crate::native_com::activate(ctx, true)?
             .unwrap_or(DispatchOutcome::ReturnedR0(0x80040110)));
     }
@@ -155,53 +236,26 @@ fn co_create_instance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     if let Some(outcome) = crate::web_browser::try_create(ctx, &clsid_bytes, &iid_bytes, out)? {
         return Ok(outcome);
     }
-    if clsid_bytes != CLSID_WMP || iid_bytes != IID_WMP_PLAYER {
+    let base_interface = clsid_bytes == CLSID_WMP
+        && (iid_bytes == UNKNOWN || iid_bytes == DISPATCH)
+        && crate::native_com::registered(ctx, &clsid_bytes).is_none();
+    if clsid_bytes != CLSID_WMP || (iid_bytes != IID_WMP_PLAYER && !base_interface) {
         if let Some(result) = crate::native_com::activate(ctx, true)? {
             return Ok(result);
         }
         ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
         return Ok(DispatchOutcome::ReturnedR0(0x8000_4002));
     }
-    let vtable_slots = WMP_CHILD_SLOTS.max(WMP_METHODS.len());
-    let vtable = ctx
-        .kernel
-        .heap
-        .alloc((vtable_slots * 4) as u32)
-        .unwrap_or(0);
-    let object = ctx.kernel.heap.alloc(4).unwrap_or(0);
-    if vtable == 0 || object == 0 {
-        ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
-        return Ok(DispatchOutcome::ReturnedR0(0x8000_4005));
-    }
-    for index in 0..vtable_slots {
-        let name = WMP_METHODS.get(index).copied().unwrap_or(WMP_CHILD_METHOD);
-        let address = wmp_export_address(ctx, name);
-        ctx.cpu
-            .write_mem(vtable + (index as u32) * 4, &address.to_le_bytes())?;
-    }
-    ctx.cpu.write_mem(object, &vtable.to_le_bytes())?;
-    ctx.cpu.write_mem(out, &object.to_le_bytes())?;
-    log::info!(
-        "CoCreateInstance: created Windows Media Player compatibility object 0x{object:08x}"
-    );
-    Ok(DispatchOutcome::ReturnedR0(0))
+    publish(ctx, out, PLAYER)
 }
 
 fn wmp_method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let method = ctx.thunk.friendly_name.as_deref().unwrap_or_default();
-    match method {
-        "wmp_get_type_info_count" | "wmp_get_type_info" | "wmp_get_ids_of_names" | "wmp_invoke" => {
+    let method = crate::import_name(ctx.thunk);
+    match method.as_ref() {
+        "wmp_get_type_info" | "wmp_get_ids_of_names" | "wmp_invoke" => {
             Ok(DispatchOutcome::ReturnedR0(0x8000_4001))
         }
-        "wmp_query_interface" => {
-            let out = ctx.arg_u32(2)?;
-            if out != 0 {
-                let this = ctx.arg_u32(0)?;
-                ctx.cpu.write_mem(out, &this.to_le_bytes())?;
-            }
-            Ok(DispatchOutcome::ReturnedR0(0))
-        }
-        "wmp_add_ref" | "wmp_release" => Ok(DispatchOutcome::ReturnedR0(1)),
+        "wmp_query_interface" | "wmp_add_ref" | "wmp_release" => reference(ctx, &method),
         "wmp_get_controls"
         | "wmp_get_settings"
         | "wmp_get_current_media"
@@ -214,36 +268,34 @@ fn wmp_method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         | "wmp_get_error"
         | "wmp_get_player_application" => {
             let out = ctx.arg_u32(1)?;
-            if out != 0 {
-                let child = alloc_child(ctx)?;
-                ctx.cpu.write_mem(out, &child.to_le_bytes())?;
-            }
-            Ok(DispatchOutcome::ReturnedR0(0))
+            publish(ctx, out, CHILD)
         }
-        "wmp_get_open_state"
-        | "wmp_get_play_state"
-        | "wmp_get_is_online"
+        // A VARIANT_BOOL occupies just two bytes, including on 32-bit ARM.
+        "wmp_get_is_online"
         | "wmp_get_enabled"
         | "wmp_get_full_screen"
         | "wmp_get_enable_context_menu"
         | "wmp_get_stretch_to_fit"
         | "wmp_get_windowless_video"
-        | "wmp_get_is_remote" => {
-            let out = ctx.arg_u32(1)?;
-            if out != 0 {
-                ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
-            }
-            Ok(DispatchOutcome::ReturnedR0(0))
-        }
-        "wmp_get_url" | "wmp_get_version_info" | "wmp_get_status" | "wmp_get_ui_mode" => {
-            let out = ctx.arg_u32(1)?;
-            if out != 0 {
-                ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
-            }
-            Ok(DispatchOutcome::ReturnedR0(0))
-        }
+        | "wmp_get_is_remote" => zero_property(ctx, 2),
+        "wmp_get_type_info_count"
+        | "wmp_get_open_state"
+        | "wmp_get_play_state"
+        | "wmp_get_url"
+        | "wmp_get_version_info"
+        | "wmp_get_status"
+        | "wmp_get_ui_mode" => zero_property(ctx, 4),
         _ => Ok(DispatchOutcome::ReturnedR0(0)),
     }
+}
+
+fn zero_property(ctx: &mut CallCtx<'_>, size: u32) -> Result<DispatchOutcome, KernelError> {
+    let out = ctx.arg_u32(1)?;
+    if !access(ctx, out, size, Prot::WRITE)? {
+        return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
+    }
+    ctx.cpu.write_mem(out, &[0; 4][..size as usize])?;
+    Ok(DispatchOutcome::ReturnedR0(0))
 }
 
 fn wmp_child_method(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -287,7 +339,159 @@ fn co_create_guid(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
 
 #[cfg(test)]
 mod tests {
-    use super::WMP_METHODS;
+    use super::*;
+    use crate::bluetooth::tests::{call, setup};
+    use pocket_cpu::Cpu;
+    use pocket_kernel::DispatchOutcome::ReturnedR0;
+
+    fn fixture() -> (
+        pocket_cpu::stub::StubCpu,
+        pocket_kernel::KernelState,
+        WinCeDispatcher,
+    ) {
+        let (mut cpu, mut k, d) = setup();
+        cpu.map_region(0x50000000, 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        k.heap = pocket_kernel::Heap::new(0x50000000, 0x10000);
+        k.dynamic_exports.insert(
+            pocket_kernel::OLE32_MODULE_HANDLE,
+            WMP_METHODS
+                .iter()
+                .copied()
+                .chain([WMP_CHILD_METHOD])
+                .enumerate()
+                .map(|(i, name)| (name.to_string(), 0x6000 + i as u32 * 32))
+                .collect(),
+        );
+        cpu.write_mem(0x1100, &CLSID_WMP).unwrap();
+        cpu.write_mem(0x1200, &IID_WMP_PLAYER).unwrap();
+        (cpu, k, d)
+    }
+
+    #[test]
+    fn player_identity_and_children_have_independent_lifetimes() {
+        let (mut cpu, mut k, mut d) = fixture();
+        let free = k.heap.free_bytes();
+        macro_rules! invoke {
+            ($name:expr,$args:expr,$want:expr) => {
+                assert_eq!(
+                    call(&mut cpu, &mut k, &mut d, "ole32.dll", $name, &$args),
+                    ReturnedR0($want)
+                )
+            };
+        }
+        invoke!("CoCreateInstance", [0x1100, 0, 1, 0x1200, 0x1300], 0);
+        let player = cpu.read_u32_le(0x1300).unwrap();
+        for iid in [UNKNOWN, DISPATCH, IID_WMP_PLAYER] {
+            cpu.write_mem(0x1200, &iid).unwrap();
+            invoke!("wmp_query_interface", [player, 0x1200, 0x1304], 0);
+            assert_eq!(cpu.read_u32_le(0x1304).unwrap(), player);
+            invoke!("wmp_release", [player], 1);
+        }
+        invoke!(
+            "wmp_query_interface",
+            [player, 0x1100, 0x1304],
+            E_NOINTERFACE
+        );
+        assert_eq!(cpu.read_u32_le(0x1304).unwrap(), 0);
+        invoke!("wmp_query_interface", [player, 0x1200, 0], E_POINTER);
+        invoke!("wmp_add_ref", [player], 2);
+        invoke!("wmp_release", [player], 1);
+        cpu.write_mem(0x1400, &[0xAA; 4]).unwrap();
+        invoke!("wmp_get_enabled", [player, 0x1400], 0);
+        assert_eq!(cpu.read_u32_le(0x1400).unwrap(), 0xAAAA_0000);
+        invoke!("wmp_get_type_info_count", [player, 0x1400], 0);
+        assert_eq!(cpu.read_u32_le(0x1400).unwrap(), 0);
+        invoke!("wmp_get_media_collection", [player, 0x1304], 0);
+        let child = cpu.read_u32_le(0x1304).unwrap();
+        let table = cpu.read_u32_le(child).unwrap();
+        assert_eq!(cpu.read_u32_le(table + 8).unwrap(), 0x6040);
+        invoke!(
+            "wmp_query_interface",
+            [child, 0x1200, 0x1304],
+            E_NOINTERFACE
+        );
+        invoke!("wmp_get_playlist_collection", [player, 0x1308], 0);
+        let playlist = cpu.read_u32_le(0x1308).unwrap();
+        invoke!("wmp_child_method", [playlist, 0], 0);
+        invoke!("wmp_release", [playlist], 0);
+        invoke!("wmp_release", [player], 0);
+        invoke!("wmp_child_method", [child, 100], 0);
+        invoke!("wmp_release", [child], 0);
+        assert_eq!(k.heap.free_bytes(), free);
+    }
+
+    #[test]
+    fn activation_checks_guest_ranges_and_supports_base_interfaces() {
+        let (mut cpu, mut k, mut d) = fixture();
+        let free = k.heap.free_bytes();
+        for (clsid, iid, out) in [
+            (0x4fff, 0x1200, 0x1300),
+            (0x1100, 0x4fff, 0x1300),
+            (0x1100, 0x1200, 0x4fff),
+        ] {
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "ole32.dll",
+                    "CoCreateInstance",
+                    &[clsid, 0, 1, iid, out]
+                ),
+                ReturnedR0(E_POINTER)
+            );
+        }
+        for iid in [UNKNOWN, DISPATCH] {
+            cpu.write_mem(0x1200, &iid).unwrap();
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "ole32.dll",
+                    "CoCreateInstance",
+                    &[0x1100, 0, 1, 0x1200, 0x1300]
+                ),
+                ReturnedR0(0)
+            );
+            let p = cpu.read_u32_le(0x1300).unwrap();
+            assert_eq!(
+                call(&mut cpu, &mut k, &mut d, "ole32.dll", "wmp_release", &[p]),
+                ReturnedR0(0)
+            );
+        }
+        assert_eq!(k.heap.free_bytes(), free);
+    }
+
+    #[test]
+    fn failed_player_creation_clears_output_and_legacy_players_remain_borrowed() {
+        let (mut cpu, mut k, mut d) = fixture();
+        k.heap = pocket_kernel::Heap::new(0x50000000, 384);
+        let table = k.heap.alloc(64 * 4).unwrap();
+        let old = k.heap.alloc(4).unwrap();
+        cpu.write_mem(old, &table.to_le_bytes()).unwrap();
+        let free = k.heap.free_bytes();
+        cpu.write_mem(0x1300, &[0xFF; 4]).unwrap();
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "ole32.dll",
+                "CoCreateInstance",
+                &[0x1100, 0, 1, 0x1200, 0x1300]
+            ),
+            ReturnedR0(E_OUTOFMEMORY)
+        );
+        assert_eq!(cpu.read_u32_le(0x1300).unwrap(), 0);
+        assert_eq!(
+            call(&mut cpu, &mut k, &mut d, "ole32.dll", "wmp_release", &[old]),
+            ReturnedR0(1)
+        );
+        assert_eq!(k.heap.free_bytes(), free);
+        assert_eq!(k.heap.msize(old), Some(4));
+    }
 
     #[test]
     fn player_methods_follow_the_automation_slots() {

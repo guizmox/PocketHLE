@@ -224,6 +224,14 @@ has a process-lifetime pin. COM tracks per-thread initialization and
 apartment choice. Proxies, cross-apartment marshalling and native
 out-of-process activation are outside this broker's API surface.
 
+The Windows Media Player compatibility object accepts IUnknown, IDispatch
+and its existing player IID. Each new player or child owns a single guest
+allocation containing its 64-slot table and reference count. A successful
+QueryInterface retains the object. Final Release frees the allocation.
+Older snapshots with separate player and table allocations retain their
+original borrowed lifetime. Collection methods remain compatibility stubs.
+Boolean getters write a two-byte VARIANT_BOOL.
+
 Reference scopes carry actual IUnknown references. Reentrancy checks and
 reference removal before Release prevent double retirement. Bind contexts
 retain bound and named objects. HGLOBAL stream clones share backing bytes
@@ -272,6 +280,12 @@ have device-unique handles with copied titles, styles and class icons.
 An activation is applied by the process that owns the window. Taskbar
 identities, queued notifications and pending activation survive a
 checkpoint. The desktop rebuilds the cross-process view after restore.
+
+SaveDC retains selected objects until the saved state is consumed or
+the DC is destroyed. DeleteDC cannot destroy a bitmap or a DC borrowed
+from DirectDraw. DeleteObject cannot destroy a DC. GetObjectW reports
+the effective solid or null brush and pen as a 12-byte LOGBRUSH or
+16-byte LOGPEN. The pen model does not retain dash styles.
 
 Classic CE pumps actual paint invalidations and posted messages. USER
 retires windows, DCs, menus, clipboard/drag ownership and scratch frames

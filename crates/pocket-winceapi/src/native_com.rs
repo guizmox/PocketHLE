@@ -660,6 +660,16 @@ pub(crate) fn begin(
 /// One protected allocation contains the object pointer and immutable vtable.
 /// Addresses come from this process' registered OLE exports, not host COM.
 pub(crate) fn object(ctx: &mut CallCtx<'_>, methods: &[&str]) -> Result<Option<u32>, KernelError> {
+    object_with_tail(ctx, methods, &[])
+}
+
+/// Keep optional private data in the same guest allocation as the vtable.
+/// This preserves the first slot and makes snapshot and release ownership atomic.
+pub(crate) fn object_with_tail(
+    ctx: &mut CallCtx<'_>,
+    methods: &[&str],
+    tail: &[u8],
+) -> Result<Option<u32>, KernelError> {
     let exports = ctx
         .kernel
         .dynamic_exports
@@ -670,7 +680,7 @@ pub(crate) fn object(ctx: &mut CallCtx<'_>, methods: &[&str]) -> Result<Option<u
         .map(|name| exports.get(*name).copied().filter(|p| *p != 0))
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| KernelError::Dispatch("OLE vtable service missing".into()))?;
-    let size = 4 + methods.len() as u32 * 4;
+    let size = 4 + methods.len() as u32 * 4 + tail.len() as u32;
     let DispatchOutcome::ReturnedR0(p) = coredll::do_alloc(ctx, size)? else {
         return Ok(None);
     };
@@ -682,6 +692,7 @@ pub(crate) fn object(ctx: &mut CallCtx<'_>, methods: &[&str]) -> Result<Option<u
     for address in addresses {
         bytes.extend_from_slice(&address.to_le_bytes());
     }
+    bytes.extend_from_slice(tail);
     if let Err(e) = ctx.cpu.write_mem(p, &bytes) {
         ctx.kernel.heap.free(p);
         return Err(e.into());

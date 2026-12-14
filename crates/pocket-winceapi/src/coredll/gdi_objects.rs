@@ -208,6 +208,9 @@ pub(crate) fn delete_gdi_object(
     ctx: &mut CallCtx<'_>,
     h: u32,
 ) -> Result<DispatchOutcome, KernelError> {
+    if ctx.kernel.gdi.dc(h).is_some() {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     if ctx.kernel.paint_regions.values().any(|&region| region == h) {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -223,12 +226,10 @@ pub(crate) fn delete_gdi_object(
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     if ctx.kernel.owned_window_dcs().any(|d| {
-        d == h
-            || ctx
-                .kernel
-                .gdi
-                .dc(d)
-                .is_some_and(|dc| dc.selected_bitmap == Some(h))
+        ctx.kernel
+            .gdi
+            .dc(d)
+            .is_some_and(|dc| dc.selected_bitmap == Some(h))
     }) {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -245,7 +246,19 @@ pub(crate) fn delete_gdi_object(
 
 pub(super) fn delete_dc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;
-    if ctx.kernel.owned_window_dcs().any(|d| d == h) {
+    if ctx.kernel.gdi.dc(h).is_none() {
+        set_thread_error(ctx, 6);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if ctx.kernel.owned_window_dcs().any(|d| d == h)
+        || ctx
+            .kernel
+            .framebuffer
+            .directdraw
+            .surface_dcs
+            .values()
+            .any(|&(dc, _)| dc == h)
+    {
         set_thread_error(ctx, 87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -347,45 +360,58 @@ pub(super) fn set_text_align(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
     Ok(DispatchOutcome::ReturnedR0(previous))
 }
 
-/// `int GetObjectW(HGDIOBJ h, int cb, LPVOID p)` — return the selected
-/// bitmap's CE `BITMAP` or a font's `LOGFONTW` when requested.
+/// CE uses 32-bit handles and pointers, even on a 64-bit host.
 pub(super) fn get_object_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    use pocket_kernel::gdi::GdiObject;
     let h = ctx.arg_u32(0)?;
     let cb = ctx.arg_u32(1)?;
     let p = ctx.arg_u32(2)?;
+    let output = |ctx: &mut CallCtx<'_>, bytes: &[u8]| -> Result<DispatchOutcome, KernelError> {
+        let length = bytes.len() as u32;
+        if p != 0 {
+            if (cb as i32) < length as i32
+                || !crate::guest_memory::access(ctx, p, length, pocket_cpu::Prot::WRITE)?
+            {
+                return Ok(DispatchOutcome::ReturnedR0(0));
+            }
+            ctx.cpu.write_mem(p, bytes)?;
+        }
+        Ok(DispatchOutcome::ReturnedR0(length))
+    };
     if let Some(entries) = ctx.kernel.gdi.palette(h) {
-        if p == 0 {
-            return Ok(DispatchOutcome::ReturnedR0(2));
-        }
-        if cb < 2 {
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        }
-        ctx.cpu
-            .write_mem(p, &(entries.len() as u16).to_le_bytes())?;
-        return Ok(DispatchOutcome::ReturnedR0(2));
+        let count = entries.len() as u16;
+        return output(ctx, &count.to_le_bytes());
     }
-    if let Some(pocket_kernel::gdi::GdiObject::Font(font)) = ctx.kernel.gdi.get(h) {
-        // Chopper Fight reads font height to lay out menu labels.
-        const LOGFONTW_SIZE: u32 = 92;
-        if p == 0 {
-            return Ok(DispatchOutcome::ReturnedR0(LOGFONTW_SIZE));
+    match ctx.kernel.gdi.get(h) {
+        Some(GdiObject::Font(font)) => {
+            let raw = font.logfont;
+            return output(ctx, &raw);
         }
-        if cb < LOGFONTW_SIZE {
-            return Ok(DispatchOutcome::ReturnedR0(0));
+        Some(GdiObject::Brush(brush)) => {
+            let mut raw = [0u8; 12]; // LOGBRUSH, hatch unused
+            if h == STOCK_NULL_BRUSH {
+                raw[0] = 1;
+            } else {
+                raw[4..8].copy_from_slice(&brush.color.to_le_bytes());
+            }
+            return output(ctx, &raw);
         }
-        ctx.cpu.write_mem(p, &font.logfont)?;
-        return Ok(DispatchOutcome::ReturnedR0(LOGFONTW_SIZE));
+        Some(GdiObject::Pen(pen)) => {
+            let mut raw = [0u8; 16]; // LOGPEN, width.y unused
+            if h == STOCK_NULL_PEN {
+                raw[0] = 5;
+            } else {
+                raw[4..8].copy_from_slice(&pen.width.to_le_bytes());
+                raw[12..].copy_from_slice(&pen.color.to_le_bytes());
+            }
+            return output(ctx, &raw);
+        }
+        _ => {}
     }
     let (w, ht, bpp, bits_va) = match ctx.kernel.gdi.bitmap(h) {
         Some(b) => (b.width, b.height, b.bpp, b.dib_bits_va.unwrap_or(0)),
         None => return Ok(DispatchOutcome::ReturnedR0(0)),
     };
-    if p == 0 {
-        return Ok(DispatchOutcome::ReturnedR0(24));
-    }
-    if cb < 24 {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
     // Bejeweled writes directly through `BITMAP.bmBits`, so DIB sections must expose the guest buffer.
     let bpp = if bpp == 0 { 16 } else { bpp };
     let stride = (w * u32::from(bpp)).div_ceil(32) * 4;
@@ -397,8 +423,7 @@ pub(super) fn get_object_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
     buf[16..18].copy_from_slice(&1u16.to_le_bytes());
     buf[18..20].copy_from_slice(&bpp.to_le_bytes());
     buf[20..24].copy_from_slice(&bits_va.to_le_bytes());
-    ctx.cpu.write_mem(p, &buf)?;
-    Ok(DispatchOutcome::ReturnedR0(24))
+    output(ctx, &buf)
 }
 
 // ---------- additional GDI handlers ----------
@@ -754,4 +779,85 @@ pub(super) fn get_sys_color_brush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
     let idx = ctx.arg_u32(0)? as i32 & !0x4000_0000;
     let h = ctx.kernel.gdi.system_brush(idx);
     Ok(DispatchOutcome::ReturnedR0(h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STOCK_NULL_BRUSH, STOCK_NULL_PEN};
+    use crate::bluetooth::tests::{call, setup};
+    use pocket_cpu::Cpu;
+    use pocket_kernel::DispatchOutcome::ReturnedR0;
+
+    #[test]
+    fn get_object_reports_ce_pen_and_brush_layouts_without_overwriting_neighbors() {
+        let (mut cpu, mut k, mut d) = setup();
+        let pen = k.gdi.create_pen(0x00112233, 3);
+        let brush = k.gdi.create_solid_brush(0x00445566);
+        for (h, words) in [
+            (pen, vec![0u32, 3, 0, 0x00112233]),
+            (brush, vec![0, 0x00445566, 0]),
+            (STOCK_NULL_BRUSH, vec![1, 0, 0]),
+            (STOCK_NULL_PEN, vec![5, 0, 0, 0]),
+        ] {
+            let size = words.len() as u32 * 4;
+            cpu.write_mem(0x1100, &[0xAA; 20]).unwrap();
+            for (cb, out, want) in [
+                (0, 0, size),
+                (size - 1, 0x1100, 0),
+                (u32::MAX, 0x1100, 0),
+                (size, 0x4fff, 0),
+                (size, 0x1100, size),
+            ] {
+                assert_eq!(
+                    call(
+                        &mut cpu,
+                        &mut k,
+                        &mut d,
+                        "coredll.dll",
+                        "GetObjectW",
+                        &[h, cb, out]
+                    ),
+                    ReturnedR0(want)
+                );
+                if want == 0 {
+                    assert_eq!(cpu.read_mem(0x1100, 20).unwrap(), [0xAA; 20]);
+                }
+            }
+            for (i, w) in words.iter().enumerate() {
+                assert_eq!(cpu.read_u32_le(0x1100 + i as u32 * 4).unwrap(), *w);
+            }
+            assert_eq!(cpu.read_u32_le(0x1100 + size).unwrap(), 0xAAAA_AAAA);
+        }
+    }
+
+    #[test]
+    fn deletion_respects_handle_types_and_directdraw_ownership() {
+        let (mut cpu, mut k, mut d) = setup();
+        let dc = k.gdi.create_memory_dc();
+        let bitmap = k.gdi.create_compatible_bitmap(2, 2);
+        k.framebuffer
+            .directdraw
+            .surface_dcs
+            .insert(0x1234, (dc, bitmap));
+        for (name, h) in [
+            ("DeleteDC", bitmap),
+            ("DeleteObject", dc),
+            ("DeleteDC", dc),
+            ("DeleteObject", bitmap),
+        ] {
+            assert_eq!(
+                call(&mut cpu, &mut k, &mut d, "coredll.dll", name, &[h]),
+                ReturnedR0(0)
+            );
+        }
+        assert!(k.gdi.dc(dc).is_some());
+        assert!(k.gdi.bitmap(bitmap).is_some());
+        k.framebuffer.directdraw.surface_dcs.remove(&0x1234);
+        for (name, h) in [("DeleteDC", dc), ("DeleteObject", bitmap)] {
+            assert_eq!(
+                call(&mut cpu, &mut k, &mut d, "coredll.dll", name, &[h]),
+                ReturnedR0(1)
+            );
+        }
+    }
 }
