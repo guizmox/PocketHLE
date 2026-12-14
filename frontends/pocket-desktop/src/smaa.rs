@@ -2,7 +2,6 @@
 //! Runs at guest resolution and caches the result until a new snapshot arrives.
 use eframe::glow::{self, HasContext};
 const COMMON: &str = include_str!("../../shared-assets/shaders/smaa/SMAA.glsl");
-const VERTEX: &str = include_str!("shaders/reconstruction.vert");
 const EDGES: &str = include_str!("../../shared-assets/shaders/smaa/edges.frag");
 const WEIGHTS: &str = include_str!("../../shared-assets/shaders/smaa/weights.frag");
 const BLEND: &str = include_str!("../../shared-assets/shaders/smaa/blend.frag");
@@ -16,62 +15,20 @@ pub struct Smaa {
     size: [u32; 2],
     valid: bool,
 }
-fn prefix(gl: &glow::Context) -> &'static str {
-    if gl.version().is_embedded {
-        "#version 300 es\nprecision highp float;\nprecision highp int;\n"
-    } else {
-        "#version 140\n"
-    }
-}
 fn program(gl: &glow::Context, fragment: &str) -> Result<glow::Program, String> {
-    unsafe {
-        let p = gl.create_program()?;
-        let mut shaders = Vec::new();
-        let header=format!("{}\nuniform vec4 u_metrics;\nuniform float u_threshold;\n#define SMAA_RT_METRICS u_metrics\n#define SMAA_GLSL_3 1\n#define SMAA_MAX_SEARCH_STEPS 16\n#define SMAA_MAX_SEARCH_STEPS_DIAG 8\n#define SMAA_CORNER_ROUNDING 25\n#define SMAA_THRESHOLD u_threshold\n",prefix(gl));
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, format!("{}{VERTEX}", prefix(gl))),
-            (
-                glow::FRAGMENT_SHADER,
-                format!("{header}{COMMON}\n{fragment}"),
-            ),
-        ] {
-            let s = match gl.create_shader(kind) {
-                Ok(s) => s,
-                Err(e) => {
-                    for s in shaders {
-                        gl.delete_shader(s);
-                    }
-                    gl.delete_program(p);
-                    return Err(e);
-                }
-            };
-            gl.shader_source(s, &source);
-            gl.compile_shader(s);
-            if !gl.get_shader_compile_status(s) {
-                let e = gl.get_shader_info_log(s);
-                gl.delete_shader(s);
-                for s in shaders {
-                    gl.delete_shader(s);
-                }
-                gl.delete_program(p);
-                return Err(e);
-            }
-            gl.attach_shader(p, s);
-            shaders.push(s);
-        }
-        gl.link_program(p);
-        for s in shaders {
-            gl.detach_shader(p, s);
-            gl.delete_shader(s);
-        }
-        if !gl.get_program_link_status(p) {
-            let e = gl.get_program_info_log(p);
-            gl.delete_program(p);
-            return Err(e);
-        }
-        Ok(p)
-    }
+    const HEADER: &str = "
+uniform vec4 u_metrics;
+uniform float u_threshold;
+#define SMAA_RT_METRICS u_metrics
+#define SMAA_GLSL_3 1
+#define SMAA_MAX_SEARCH_STEPS 16
+#define SMAA_MAX_SEARCH_STEPS_DIAG 8
+#define SMAA_CORNER_ROUNDING 25
+#define SMAA_THRESHOLD u_threshold
+";
+    crate::display_program::link(gl, &format!("{HEADER}{COMMON}\n{fragment}"))
 }
+
 fn texture(
     gl: &glow::Context,
     size: [u32; 2],

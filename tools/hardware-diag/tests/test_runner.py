@@ -57,10 +57,11 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(calls[-2:], self.invoke(["--only", "arm"], [(5, 0)] * 2)[1])
 
     def test_mesa_requires_all_cases_and_success(self):
-        for count, status in [(None, 0), (2, 0), (3, 1), (3, 0)]:
+        total = len(RUN["MESA_TESTS"])
+        for count, status in [(None, 0), (total - 1, 0), (total, 1), (total, 0)]:
             with self.subTest(count=count, status=status):
                 code, calls, _ = self.invoke(["--only", "mesa"], [(count, status)])
-                self.assertEqual(code == 0, count == 3 and status == 0)
+                self.assertEqual(code == 0, count == total and status == 0)
                 self.assertIn("--exact", calls[0])
                 self.assertIn("--ignored", calls[0])
 

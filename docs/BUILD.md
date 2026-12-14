@@ -152,6 +152,19 @@ Missing native libraries or invalid ABI/alignment/JIT checks fail the build.
 Without Unicorn, game launch fails explicitly; it does not fall back to a
 trace-only CPU.
 
+The native build records a fingerprint of JNI and Rust sources, embedded data,
+local dependency patches, build configuration and the FFmpeg source archive.
+After changing these inputs or upgrading from the previous fingerprint format,
+run `bash tools/build-android-native.sh 4` before rebuilding the APK.
+Changes to the shared frontend shaders alone only require repackaging the APK.
+
+Run `python3 tools/tests/test_android_assets.py` without an SDK to check asset
+ownership, notice consistency and the validation logic using synthetic APKs.
+To check an actual package, run `python3 tools/check-android-apk.py PATH_TO_APK`.
+The packaging script runs this automatically before copying the APK. It checks
+the arm64 bridge, shader inputs, controller and keyboard resources, default
+bindings and notices. Signing and alignment checks remain separate.
+
 With a phone accessible through adb:
 
 ```bash

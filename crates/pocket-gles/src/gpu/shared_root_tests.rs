@@ -67,19 +67,40 @@ fn persistent_root_recreates_consumer_and_keeps_deferred_readback_valid() {
     }
 }
 
+const RECONSTRUCTION_VERTEX: &str =
+    include_str!("../../../../frontends/shared-assets/shaders/reconstruction.vert");
+const RECONSTRUCTION_FRAGMENT: &str =
+    include_str!("../../../../frontends/shared-assets/shaders/reconstruction.frag");
+const ES_PREFIX: &str = "#version 300 es\nprecision highp float;\nprecision highp int;\n";
+
 #[test]
 #[ignore = "requires native EGL GLES3"]
 fn android_conversion_program_links_with_the_actual_vertex_shader() {
     let ui = Renderer::new_es_for_test(8, 6).unwrap();
-    let prefix = "#version 300 es\nprecision highp float;\nprecision highp int;\n";
-    let vertex = include_str!(
-        "../../../../frontends/pocket-android/app/src/main/assets/shaders/reconstruction.vert"
+    check_program(&ui, ES_PREFIX, SHARED_DISPLAY_FRAGMENT);
+}
+
+#[test]
+#[ignore = "requires desktop OpenGL and GLES3"]
+fn shared_reconstruction_program_links_on_desktop_and_es() {
+    check_program(
+        &Renderer::new(8, 6).unwrap(),
+        "#version 140\n",
+        RECONSTRUCTION_FRAGMENT,
     );
+    check_program(
+        &Renderer::new_es_for_test(8, 6).unwrap(),
+        ES_PREFIX,
+        RECONSTRUCTION_FRAGMENT,
+    );
+}
+
+fn check_program(ui: &Renderer, prefix: &str, fragment: &str) {
     unsafe {
-        let vs = ui.shader(0x8b31, &format!("{prefix}{vertex}")).unwrap();
-        let fs = ui
-            .shader(0x8b30, &format!("{prefix}{SHARED_DISPLAY_FRAGMENT}"))
+        let vs = ui
+            .shader(0x8b31, &format!("{prefix}{RECONSTRUCTION_VERTEX}"))
             .unwrap();
+        let fs = ui.shader(0x8b30, &format!("{prefix}{fragment}")).unwrap();
         let program = (ui.gl.CreateProgram)();
         (ui.gl.AttachShader)(program, vs);
         (ui.gl.AttachShader)(program, fs);
@@ -89,7 +110,7 @@ fn android_conversion_program_links_with_the_actual_vertex_shader() {
         (ui.gl.DeleteShader)(vs);
         (ui.gl.DeleteShader)(fs);
         (ui.gl.DeleteProgram)(program);
-        assert_eq!(linked, 1, "Android shared conversion program must link");
+        assert_eq!(linked, 1, "display program must link with {prefix}");
         assert_eq!((ui.gl.GetError)(), 0);
     }
 }
@@ -99,13 +120,12 @@ fn android_conversion_program_links_with_the_actual_vertex_shader() {
 fn packed_rgb565_shader_matches_all_colors_backlights_and_odd_rows() {
     for (w, h) in [(256, 256), (3, 2)] {
         let ui = Renderer::new_es_for_test(w, h).unwrap();
-        let prefix = "#version 300 es\nprecision highp float;\nprecision highp int;\n";
-        let vertex = include_str!(
-            "../../../../frontends/pocket-android/app/src/main/assets/shaders/reconstruction.vert"
-        );
+        let prefix = ES_PREFIX;
         let source: Vec<u8> = (0..w * h).flat_map(|i| (i as u16).to_le_bytes()).collect();
         unsafe {
-            let vs = ui.shader(0x8b31, &format!("{prefix}{vertex}")).unwrap();
+            let vs = ui
+                .shader(0x8b31, &format!("{prefix}{RECONSTRUCTION_VERTEX}"))
+                .unwrap();
             let fs = ui
                 .shader(0x8b30, &format!("{prefix}{RGB565_DISPLAY_FRAGMENT}"))
                 .unwrap();

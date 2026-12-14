@@ -96,7 +96,7 @@ jobs:
           '
 
   markdown-links:
-    name: Markdown links
+    name: Markdown links and shared assets
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +105,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/markdown-links"
           "$RUNNER_TEMP/markdown-links/bin/python" -m pip install -r tools/requirements-markdown-links.txt
           "$RUNNER_TEMP/markdown-links/bin/python" tools/check-markdown-links.py
+      - name: Check shared assets, APK contents and Android native inputs
+        run: python3 tools/tests/test_android_assets.py
       - name: Verify proof capture manifests
         run: python3 proof/restore-capture-series.py --verify-all
 

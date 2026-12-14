@@ -55,3 +55,8 @@ target-copilot-check
 /tools/hardware-diag/suites/*/dist/fixtures/
 /tools/hardware-diag/suites/*/*.zip
 /tools/hardware-diag/suites/*/dist/*.zip
+
+# Local packages, diagnostic logs and the temporary patch deletion list
+/dist/
+/verification/storage-memory-local/
+/remove-files.txt

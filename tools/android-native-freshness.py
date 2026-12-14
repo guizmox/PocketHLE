@@ -9,20 +9,35 @@ ROOT = Path(__file__).resolve().parent.parent
 STAMP = ROOT / 'target/android-native-build.json'
 
 
-def fingerprint():
+# Include data compiled by include_str!/include_bytes! and patched native code.
+# The APK-only frontend assets are checked against the finished ZIP separately.
+SOURCE_DIRS = (
+    'crates', 'frontends/pocket-android-jni', 'build-support',
+    'vendor/unicorn-engine-sys', 'vendor/grovedb-bincode', 'vendor/newtua-nsis',
+    'vendor/rmp3', 'vendor/paste-compat',
+)
+TEXT = {'.rs', '.toml', '.lock', '.c', '.cpp', '.h', '.cmake', '.inc', '.def',
+        '.sh', '.mak', '.py', '.json', '.frag', '.vert', '.glsl'}
+SPECIAL = {'CMakeLists.txt', 'configure', 'create_config'}
+BINARY = {'.png', '.ttf', '.otf', '.bin', '.xz', '.gz'}
+
+
+def fingerprint(root=ROOT):
+    paths = [root / name for name in ('Cargo.toml', 'Cargo.lock', '.cargo/config.toml')]
+    for folder in SOURCE_DIRS:
+        for path in (root / folder).rglob('*'):
+            if path.name in SPECIAL or path.suffix in TEXT or path.suffix in BINARY:
+                if path.is_file() and path.relative_to(root / folder).parts[0] != 'target':
+                    paths.append(path)
+    paths.extend((root / 'tools').glob('build-*.sh'))
+    paths.extend((root / 'third-party/ffmpeg').glob('*.tar.xz'))
     digest = hashlib.sha256()
-    paths = [ROOT / 'Cargo.toml', ROOT / 'Cargo.lock']
-    for folder in ('crates', 'frontends/pocket-android-jni', 'build-support'):
-        paths.extend(p for p in (ROOT / folder).rglob('*')
-                     if p.is_file() and p.suffix in ('.rs', '.toml', '.c', '.h', '.cmake'))
-    paths.extend((ROOT / 'tools').glob('build-*.sh'))
-    # pathlib orders Windows paths without case sensitivity, unlike POSIX.
-    # Use the same relative string order in both checkouts.
-    for path in sorted(paths, key=lambda p: p.relative_to(ROOT).as_posix()):
-        digest.update(path.relative_to(ROOT).as_posix().encode() + b'\0')
-        # Windows checkouts and Linux/WSL build copies use different EOLs.
-        # Source content must match; checkout line endings do not change code.
-        digest.update(path.read_bytes().replace(b'\r\n', b'\n'))
+    for path in sorted(paths, key=lambda p: p.relative_to(root).as_posix()):
+        digest.update(path.relative_to(root).as_posix().encode() + b'\0')
+        data = path.read_bytes()
+        if path.suffix not in BINARY:
+            data = data.replace(b'\r\n', b'\n')
+        digest.update(hashlib.sha256(data).digest())
     return digest.hexdigest()
 
 

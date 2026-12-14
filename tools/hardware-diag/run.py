@@ -12,6 +12,8 @@ from cargo_checks import ARM_MINIMUM, arm_command, checked_count
 
 
 MESA_TESTS = [
+    "gpu::shared_root_tests::shared_reconstruction_program_links_on_desktop_and_es",
+    "gpu::shared_root_tests::android_conversion_program_links_with_the_actual_vertex_shader",
     "gpu::tests::host_renderer_identity_matches_the_current_desktop_and_es_driver",
     "gpu::tests::simple_fragment_matches_complete_rgb565_for_textures_alpha_and_blending",
     "gpu::tests::untextured_shader_preserves_rgba_and_rgb565_color_precision",

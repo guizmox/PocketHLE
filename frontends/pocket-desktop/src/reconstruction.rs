@@ -43,58 +43,11 @@ impl Reconstruction {
         export_policy: std::sync::Arc<std::sync::atomic::AtomicBool>,
         shared_requested: bool,
     ) -> Result<Self, String> {
-        let prefix = if gl.version().is_embedded {
-            "#version 300 es\nprecision highp float;\nprecision highp int;\n"
-        } else {
-            "#version 140\n"
-        };
+        let program = crate::display_program::link(
+            gl,
+            include_str!("../../shared-assets/shaders/reconstruction.frag"),
+        )?;
         unsafe {
-            let program = gl.create_program()?;
-            let mut shaders = Vec::new();
-            for (kind, source) in [
-                (
-                    glow::VERTEX_SHADER,
-                    include_str!("shaders/reconstruction.vert"),
-                ),
-                (
-                    glow::FRAGMENT_SHADER,
-                    include_str!("shaders/reconstruction.frag"),
-                ),
-            ] {
-                let shader = match gl.create_shader(kind) {
-                    Ok(s) => s,
-                    Err(error) => {
-                        for s in shaders {
-                            gl.delete_shader(s);
-                        }
-                        gl.delete_program(program);
-                        return Err(error);
-                    }
-                };
-                gl.shader_source(shader, &format!("{prefix}{source}"));
-                gl.compile_shader(shader);
-                if !gl.get_shader_compile_status(shader) {
-                    let error = gl.get_shader_info_log(shader);
-                    gl.delete_shader(shader);
-                    for s in shaders {
-                        gl.delete_shader(s);
-                    }
-                    gl.delete_program(program);
-                    return Err(error);
-                }
-                gl.attach_shader(program, shader);
-                shaders.push(shader);
-            }
-            gl.link_program(program);
-            for shader in shaders {
-                gl.detach_shader(program, shader);
-                gl.delete_shader(shader);
-            }
-            if !gl.get_program_link_status(program) {
-                let error = gl.get_program_info_log(program);
-                gl.delete_program(program);
-                return Err(error);
-            }
             let vao = match gl.create_vertex_array() {
                 Ok(v) => v,
                 Err(e) => {
@@ -113,11 +66,14 @@ impl Reconstruction {
             let mut copy_program = None;
             let mut copy_fbo = None;
             if consumer.is_some() && shared_requested {
-                match shared_program(gl, prefix).and_then(|p| match gl.create_framebuffer() {
-                    Ok(f) => Ok((p, f)),
-                    Err(e) => {
-                        gl.delete_program(p);
-                        Err(e)
+                let fragment = pocket_core::winceapi::gles::SHARED_DISPLAY_FRAGMENT;
+                match crate::display_program::link(gl, fragment).and_then(|p| {
+                    match gl.create_framebuffer() {
+                        Ok(f) => Ok((p, f)),
+                        Err(e) => {
+                            gl.delete_program(p);
+                            Err(e)
+                        }
                     }
                 }) {
                     Ok((p, f)) => {
@@ -604,45 +560,6 @@ impl Reconstruction {
             gl.delete_program(self.program);
         }
     }
-}
-
-unsafe fn shared_program(gl: &glow::Context, prefix: &str) -> Result<glow::Program, String> {
-    let program = gl.create_program()?;
-    let mut shaders = Vec::new();
-    let result = (|| {
-        for (kind, source) in [
-            (
-                glow::VERTEX_SHADER,
-                include_str!("shaders/reconstruction.vert"),
-            ),
-            (
-                glow::FRAGMENT_SHADER,
-                pocket_core::winceapi::gles::SHARED_DISPLAY_FRAGMENT,
-            ),
-        ] {
-            let shader = gl.create_shader(kind)?;
-            shaders.push(shader);
-            gl.shader_source(shader, &format!("{prefix}{source}"));
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                return Err(gl.get_shader_info_log(shader));
-            }
-            gl.attach_shader(program, shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            return Err(gl.get_program_info_log(program));
-        }
-        Ok(program)
-    })();
-    for shader in shaders {
-        gl.detach_shader(program, shader);
-        gl.delete_shader(shader);
-    }
-    if result.is_err() {
-        gl.delete_program(program);
-    }
-    result
 }
 
 fn prepare_frame(frame: &FrameSnapshot, filter: i32) -> Result<FrameSnapshot, String> {

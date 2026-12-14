@@ -477,9 +477,13 @@ including display fitting. xBRZ preprocesses pixels on the CPU and can lower the
 presentation rate. Changing filters invalidates the upload, including xBRZ
 output dimensions. SMAA runs while selected and reuses the active GL context.
 
-Desktop and Android share the [SMAA shaders, lookup textures and license](../frontends/shared-assets/shaders/smaa).
-Desktop embeds these resources at compile time. The Android build packages them
-under `assets/shaders/smaa/` and verifies the packaged bytes.
+Desktop and Android use the same [reconstruction shaders](../frontends/shared-assets/shaders)
+and [SMAA shaders, lookup textures and license](../frontends/shared-assets/shaders/smaa).
+Edit the shared files only. Desktop embeds them at compile time and uses one
+[program builder](../frontends/pocket-desktop/src/display_program.rs) for reconstruction,
+shared display conversion and SMAA. Android keeps the same runtime paths under
+`assets/shaders/` and `assets/shaders/smaa/`. The APK check compares each entry
+with its source and rejects duplicates.
 
 ## FPS and frame limits
 
