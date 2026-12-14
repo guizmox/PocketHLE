@@ -72,6 +72,20 @@ pub mod updates;
 
 pub use keybindings::{GuestButton, KeyBinding, KeyBindings};
 
+/// Community credits shared by the desktop and Android About screens.
+pub const SPECIAL_THANKS: &[&str] = &[
+    "Nekomo",
+    "OLego",
+    "TimofeyLednev",
+    "Benoît (FX-man)",
+    "Jérôme (SoldatGG)",
+    "Tim (Firefly)",
+    "Marat",
+    "torrenia",
+    "raptor264",
+    "FannyBaws",
+];
+
 /// Errors returned by [`Library`] operations.
 #[derive(Debug, Error)]
 pub enum LibraryError {

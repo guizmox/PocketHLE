@@ -53,7 +53,7 @@ same game may need different settings.
 | Gameloft Ferrari GT Evolution Demo | 480×800 | 90° CCW | Default | Generic ES 2.0 |
 | Gameloft Prince of Persia HD (WVGA) | 480×800 | 90° CCW | 15 | — |
 | Gameloft Prince of Persia HD 1.03 | Auto | 0° | Default | — |
-| Gameloft SA Big Range Hunting 3D | 320×240 | 0° | Default | — |
+| Gameloft SA Big Range Hunting 3D | 320×240 | 0° | 10 | — |
 | Gameloft SA Brothers in arms 3D | 480×640 | 0° | Default | — |
 | Gapi Benchmark V2 0 Arm | Auto | 0° | Default | — |
 | Geo Rally 2005 | Auto | 0° | Default | — |
@@ -127,7 +127,7 @@ same game may need different settings.
 ### Notes on specific builds
 
 - **FPSE CE** opens the disc picker and starts Destruction Derby from an ISO.
-- **Big Range Hunting 3D** (`Hunting3D.exe`) requires **Landscape, 320×240**. Keep **0°** rotation and **Linear scanlines**, then restart the game. The warning asks for portrait even when the resolution is the problem. The main menu and challenge selection were reached with these settings.
+- **Big Range Hunting 3D** (`Hunting3D.exe`) requires **Landscape, 320×240** despite its portrait warning. Keep **0°** rotation and **Linear scanlines**, then restart. Try **10 FPS** if movement feels too fast. In the first tutorial, **15 FPS** and **30 FPS** gave nearly the same movement speed. The original device speed is unverified.
 - **Siege [pack by iChanz]** uses the **RGBA8888** EGL surface format.
 - **Spider-Man - Toxic City** displays at 800×480 after rotation.
 

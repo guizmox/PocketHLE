@@ -2148,14 +2148,10 @@ impl PocketLauncher {
                 egui::Grid::new("about_thanks")
                     .num_columns(2)
                     .show(ui, |ui| {
-                        for names in [
-                            ["Nekomo", "OLego"],
-                            ["TimofeyLednev", "Benoît (FX-man)"],
-                            ["Jérôme (SoldatGG)", "Tim (Firefly)"],
-                            ["Marat", "torrenia"],
-                        ] {
-                            ui.label(names[0]);
-                            ui.label(names[1]);
+                        for row in pocket_library::SPECIAL_THANKS.chunks(2) {
+                            for &name in row {
+                                ui.label(name);
+                            }
                             ui.end_row();
                         }
                     });

@@ -1,5 +1,7 @@
 Cargo.lock
+Cargo.toml
 README-DETAILED.md
+README.md
 crates/pocket-kernel/src/vfs.rs
 crates/pocket-library/src/add_data.rs
 crates/pocket-library/src/analysis.rs
@@ -21,6 +23,7 @@ docs/OPTIONS.md
 docs/STEAMDECK.md
 frontends/pocket-android-jni/src/lib.rs
 frontends/pocket-android-jni/src/runner.rs
+frontends/pocket-android/app/build.gradle.kts
 frontends/pocket-android/app/src/main/java/com/pockethle/app/AddDataModel.kt
 frontends/pocket-android/app/src/main/java/com/pockethle/app/GameActivity.kt
 frontends/pocket-android/app/src/main/java/com/pockethle/app/GameSettingsActivity.kt
