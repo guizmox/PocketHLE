@@ -160,15 +160,7 @@ class PocketPcControls(context: Context, attrs: AttributeSet? = null) : ViewGrou
         }
         geometry=PocketPcGeometry.calculate(w,h,dp,bigDirectionalControls,controllerLayout)
         if (smartphoneLayout) {
-            // Swap existing slots only; keep the screen, D-pad and stick unchanged.
-            val a=geometry.actions
-            val tools=geometry.auxiliary
-            geometry=geometry.copy(
-                // *, 3, Enter, 1, 9, 0, 7, #.
-                actions=listOf(tools[0],a[6],a[5],a[1],a[7],tools[1],a[2],tools[2]),
-                // F1, F2, 5; emulator buttons retain their existing slots.
-                auxiliary=listOf(a[3],a[4],a[0])+tools.drop(3),
-            )
+            geometry = geometry.withSmartphoneKeys(controllerLayout)
         }
         (actions + auxiliary).forEach { id ->
             if (smartphoneLayout || controllerLayout || id in auxiliary) {

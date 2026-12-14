@@ -495,12 +495,12 @@ fn pocketpc_virtual_buttons(smartphone: bool, swapped: bool) -> [(&'static str, 
         [
             ("TAB", Soft1),
             ("P1", PocketPcApp1),
+            ("Action", Action),
+            ("P3", PocketPcApp3),
             ("P2", PocketPcApp2),
             ("ESC", Soft2),
-            ("TURBO", Turbo),
             ("P4", PocketPcApp4),
-            ("P3", PocketPcApp3),
-            ("Action", Action),
+            ("TURBO", Turbo),
             ("A", ButtonA),
             ("C", ButtonC),
             ("B", ButtonB),
@@ -8522,11 +8522,11 @@ mod tests {
         let phone = pocketpc_virtual_buttons(true, false);
         assert_eq!(
             phone.map(|(text, _)| text),
-            ["F1", "1", "3", "F2", "5", "9", "7", "Enter", "*", "0", "#"]
+            ["F1", "1", "Enter", "7", "3", "F2", "9", "5", "*", "0", "#"]
         );
         assert_eq!(
             phone.map(|(_, button)| key(button.vk())),
-            [0x70, 0x31, 0x33, 0x71, 0x35, 0x39, 0x37, 0x0d, 0x77, 0x30, 0x78]
+            [0x70, 0x31, 0x0d, 0x37, 0x33, 0x71, 0x39, 0x35, 0x77, 0x30, 0x78]
         );
         let classic = pocketpc_virtual_buttons(false, false);
         assert_eq!(

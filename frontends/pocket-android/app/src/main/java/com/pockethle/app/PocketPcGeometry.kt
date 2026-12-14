@@ -9,6 +9,25 @@ internal data class PocketPcGeometry(
     val dpad: ControlRect,
     val stick: ControlRect,
 ) {
+    /** Place logical keys in existing touch targets before applying any bank swap. */
+    fun withSmartphoneKeys(controller: Boolean): PocketPcGeometry {
+        val a = actions
+        val t = auxiliary
+        // Logical order: *, 3, Enter, 1, 9, 0, 7, #. Toolbar keeps *, 0, #.
+        if (controller) {
+            return copy(
+                actions = listOf(t[0], a[6], a[5], a[1], a[7], t[1], a[2], t[2]),
+                auxiliary = listOf(a[3], a[4], a[0]) + t.drop(3),
+            )
+        }
+        // Classic uses the same two 2x2 banks in portrait and landscape.
+        // Left: F1, 1 / Enter, 7. Right: 3, F2 / 9, 5.
+        return copy(
+            actions = listOf(t[0], a[4], a[2], a[1], a[6], t[1], a[3], t[2]),
+            auxiliary = listOf(a[0], a[5], a[7]) + t.drop(3),
+        )
+    }
+
     companion object {
         fun hostActions(width: Int, height: Int, density: Float, count: Int): PocketPcGeometry {
             require(count > 0)

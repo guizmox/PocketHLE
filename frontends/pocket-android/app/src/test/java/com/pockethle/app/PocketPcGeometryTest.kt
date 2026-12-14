@@ -4,6 +4,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PocketPcGeometryTest {
+    @Test fun classicSmartphoneRowsAndTouchTargetsMatchInBothOrientations() {
+        for ((w, h) in listOf(360 to 800, 800 to 360, 800 to 1200, 1200 to 800)) {
+            for (big in listOf(false, true)) {
+                val base = PocketPcGeometry.calculate(w, h, 1f, big, false)
+                val phone = base.withSmartphoneKeys(false)
+                val keys = (phone.actions + phone.auxiliary.take(3))
+                    .zip(pocketPcActionLabels(true) + listOf("F1", "F2", "5")).toMap()
+                assertEquals(11, keys.size)
+                val rows = base.actions.sortedWith(compareBy<ControlRect> { it.y }.thenBy { it.x })
+                assertEquals(listOf("F1", "1", "3", "F2", "Enter", "7", "9", "5"),
+                    rows.map { keys.getValue(it) })
+                assertEquals(listOf("*", "0", "#"), base.auxiliary.take(3).map { keys.getValue(it) })
+                assertEquals(base.auxiliary.drop(3), phone.auxiliary.drop(3))
+                assertEquals(base.screen, phone.screen)
+                assertEquals(base.dpad, phone.dpad)
+                assertEquals(base.stick, phone.stick)
+            }
+        }
+    }
+
+    @Test fun controllerSmartphoneRetainsTheOriginalDiamond() {
+        for ((w, h) in listOf(360 to 800, 800 to 360)) {
+            val base = PocketPcGeometry.calculate(w, h, 1f, false, true)
+            val phone = base.withSmartphoneKeys(true)
+            val a = base.actions
+            val t = base.auxiliary
+            assertEquals(listOf(t[0], a[6], a[5], a[1], a[7], t[1], a[2], t[2]), phone.actions)
+            assertEquals(listOf(a[3], a[4], a[0]) + t.drop(3), phone.auxiliary)
+        }
+    }
+
     @Test fun hostActionsReserveOnlyTheirOwnRowInBothOrientations() {
         for ((w, h) in listOf(360 to 800, 800 to 360, 132 to 250, 250 to 132)) {
             val layout = PocketPcGeometry.hostActions(w, h, 1f, 3)

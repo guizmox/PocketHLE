@@ -404,16 +404,19 @@ The option also permutes virtual button positions. Each moved button retains its
 logical identity and delivered phone key; screen, directional controls and button
 slot dimensions are unchanged. With **Swap action / P buttons** disabled:
 
-| Position | Desktop (left to right in each row) | Android Controller layout |
+| Layout | Top row | Bottom row |
 | --- | --- | --- |
-| Left bank | F1 / 1 above 3 / F2 | F1 / 1 |
-| Right bank | 5 / 9 above 7 / Enter | 3 / F2 above the diamond |
-| Right diamond | Existing rectangular bank retained | 5 top, 7 left, 9 right, Enter bottom |
-| Guest toolbar | *, 0, # | *, 0, # |
+| Android Classic portrait | F1 · 1 · 3 · F2 | Enter · 7 · 9 · 5 |
+| Desktop and Android Classic landscape, left bank | F1 · 1 | Enter · 7 |
+| Desktop and Android Classic landscape, right bank | 3 · F2 | 9 · 5 |
 
-Android reuses the slots of the selected Classic/Controller layout, in Normal or
-Big size. The Controller layout is the one shown in the table; Classic keeps its
-existing slot geometry. Host Exit, Full and Rotate controls retain their actions
+Desktop keeps both banks beside the game regardless of window shape. Android
+Classic uses the same keys in Normal and Big sizes. Android Controller keeps
+F1 and 1 on the left, 3 and F2 above the right diamond, and 5, 7, 9 and Enter
+at the top, left, right and bottom of that diamond. The guest toolbar keeps
+`*`, `0` and `#` in all three layouts.
+
+Host Exit, Full and Rotate controls retain their actions
 and positions, as do the game screen, D-pad and stylus stick. The desktop toolbar
 stays above the game; the Android portrait toolbar stays below the controls.
 
