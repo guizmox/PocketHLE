@@ -487,6 +487,38 @@ fn swapped_pocketpc_physical_vk(vk: u16, enabled: bool) -> u16 {
     }
 }
 
+// Slider positions are UI-only. Keep the existing serialized limits and
+// distinguish an inherited game setting from an explicit unlimited override.
+fn frame_rate_slider(
+    ui: &mut egui::Ui,
+    selected: Option<pocket_library::FrameRateLimit>,
+    inherited: Option<pocket_library::FrameRateLimit>,
+) -> Option<pocket_library::FrameRateLimit> {
+    use pocket_library::FrameRateLimit;
+    let limits = FrameRateLimit::ALL;
+    let offset = usize::from(inherited.is_some());
+    let mut index = limits
+        .iter()
+        .position(|v| Some(*v) == selected)
+        .map_or(0, |i| i + offset);
+    let last = limits.len() - 1 + offset;
+    crate::controller_ui::add_enabled(
+        ui,
+        true,
+        egui::Slider::new(&mut index, 0..=last)
+            .integer()
+            .custom_formatter(move |value, _| {
+                let step = value.round().clamp(0.0, last as f64) as usize;
+                if let Some(global) = inherited.filter(|_| step == 0) {
+                    format!("Default ({})", global.label())
+                } else {
+                    limits[step - offset].label().to_owned()
+                }
+            }),
+    );
+    index.checked_sub(offset).map(|i| limits[i])
+}
+
 // Bank slots (left then right), followed by the three guest toolbar slots.
 // Swap button identities, so labels and delivered keys move together.
 fn pocketpc_virtual_buttons(smartphone: bool, swapped: bool) -> [(&'static str, GuestButton); 11] {
@@ -3410,13 +3442,7 @@ impl PocketLauncher {
                 ui.add(egui::Label::new("Limits window presentation to the display refresh rate and prevents tearing. Restart PocketHLE-Reborn after changing this setting.").wrap(true));
                 ui.end_row();
                 ui.label("Frame rate limit");
-                crate::controller_ui::ComboBox::from_id_source("global_frame_rate_limit")
-                    .selected_text(draft.frame_rate_limit.label())
-                    .show_ui(ui, |ui| {
-                        for value in pocket_library::FrameRateLimit::ALL {
-                            crate::controller_ui::selectable_value(ui, &mut draft.frame_rate_limit, value, value.label());
-                        }
-                    });
+                draft.frame_rate_limit = frame_rate_slider(ui, Some(draft.frame_rate_limit), None).unwrap_or_default();
                 ui.end_row();
                 ui.label("");
                 ui.add(egui::Label::new("Default maximum game FPS. Games can inherit this limit or choose another value, including Unlimited. Applies next launch.").wrap(true));
@@ -3899,15 +3925,7 @@ impl PocketLauncher {
                 }
 
                 ui.label("Frame rate limit");
-                let inherited_limit_label = format!("Emulator default ({})", self.library.config().frame_rate_limit.label());
-                crate::controller_ui::ComboBox::from_id_source("game_frame_rate_limit")
-                    .selected_text(draft.frame_rate_limit.map(|v| v.label().to_owned()).unwrap_or_else(|| inherited_limit_label.clone()))
-                    .show_ui(ui, |ui| {
-                        crate::controller_ui::selectable_value(ui, &mut draft.frame_rate_limit, None, inherited_limit_label.as_str());
-                        for value in pocket_library::FrameRateLimit::ALL {
-                            crate::controller_ui::selectable_value(ui, &mut draft.frame_rate_limit, Some(value), value.label());
-                        }
-                    });
+                draft.frame_rate_limit = frame_rate_slider(ui, draft.frame_rate_limit, Some(self.library.config().frame_rate_limit));
                 ui.end_row();
                 ui.label("");
                 ui.vertical(|ui| {
@@ -3973,6 +3991,20 @@ impl PocketLauncher {
                 .num_columns(2)
                 .spacing(Vec2::new(12.0, 8.0))
                 .show(ui, |ui| {
+                    if !is_windows_ce {
+                        use pocket_library::windows_ce::PocketPcVersion;
+                        ui.label("Windows CE version");
+                        crate::controller_ui::ComboBox::from_id_source("pocketpc_version")
+                            .selected_text(draft.pocketpc_version.map_or("Default (5.2)", PocketPcVersion::label))
+                            .show_ui(ui, |ui| {
+                                crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_version, None, "Default (5.2)");
+                                for version in PocketPcVersion::ALL {
+                                    crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_version, Some(version), version.label());
+                                }
+                            })
+                            .response.on_hover_text("Version reported to this application. Restart the application to apply.");
+                        ui.end_row();
+                    }
                     ui.label("OEM model (readable text)");
                     crate::controller_ui::text_edit(ui, &mut draft.pocketpc_oem_info, "Default device identity");
                     ui.end_row();
@@ -7357,7 +7389,9 @@ impl PocketLauncher {
         // landscape title is unplayable until it is turned, and the user
         // should not have to re-pick that on every launch.
         self.running_is_gizmondo = is_gizmondo_game(game, self.library.root());
-        self.game_rotation = game.settings.presentation_rotation(self.running_is_gizmondo);
+        self.game_rotation = game
+            .settings
+            .presentation_rotation(self.running_is_gizmondo);
         self.gamepad_rx.set_deadzone(game.settings.dpad_deadzone);
         self.screen = Screen::Run;
         self.game_viewport_active = true;

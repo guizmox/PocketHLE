@@ -491,7 +491,7 @@ fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPan
         .window_threads
         .insert(tab, ctx.kernel.current_thread);
     let read_only_pages = if index == 4 {
-        let version = ctx.kernel.ce_version.unwrap_or((5, 2, 19208));
+        let version = ctx.kernel.reported_ce_version();
         let description = format!(
             "Windows CE {}.{} (Build {})\nDisplay: {} x {}",
             version.0,

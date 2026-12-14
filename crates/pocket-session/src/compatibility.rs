@@ -85,6 +85,14 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
                 "EGL formats".into(),
                 format!("{:?}", game.settings.egl_surface_format),
             );
+            // Keep the existing snapshot fingerprint for the default identity.
+            if let Some(version) = game
+                .settings
+                .pocketpc_version
+                .filter(|_| !game.is_windows_ce())
+            {
+                fields.insert("Reported OS version".into(), version.label().into());
+            }
             fields.insert(
                 "GAPI columns".into(),
                 game.settings.pocketpc_gapi_columns.to_string(),

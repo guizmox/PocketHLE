@@ -905,6 +905,9 @@ pub struct GameSettings {
     /// Exchange action/application button slots and the corresponding physical input bindings.
     #[serde(default)]
     pub pocketpc_swap_button_groups: bool,
+    /// Optional version reported to Pocket PC applications, independent of CE images.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pocketpc_version: Option<windows_ce::PocketPcVersion>,
     /// Smartphone keypad mapping for PocketPC logical buttons.
     /// Retain the existing serialized key so enabled game settings keep their choice.
     #[serde(default)]
@@ -1141,6 +1144,7 @@ impl Default for GameSettings {
             accelerometer_output: AccelerometerOutput::Arrows,
             pocketpc_controls: None,
             pocketpc_swap_button_groups: false,
+            pocketpc_version: None,
             pocketpc_phone_softkeys: false,
             pocketpc_stylus_grid: Default::default(),
             pocketpc_owner_name: String::new(),
@@ -5097,6 +5101,22 @@ mod tests {
                 restored.effective_tilt_axes(&config).is_none(),
                 mode.enabled()
             );
+        }
+    }
+
+    #[test]
+    fn reported_version_is_optional_and_independent_of_ce_images() {
+        let saved = serde_json::to_value(GameSettings::default()).unwrap();
+        assert!(saved.get("pocketpc_version").is_none());
+        let mut settings: GameSettings = serde_json::from_value(saved).unwrap();
+        assert!(settings.pocketpc_version.is_none());
+        for version in windows_ce::PocketPcVersion::ALL {
+            settings.pocketpc_version = Some(version);
+            let value = serde_json::to_value(&settings).unwrap();
+            assert_eq!(value["pocketpc_version"], version.label());
+            let restored: GameSettings = serde_json::from_value(value).unwrap();
+            assert_eq!(restored.pocketpc_version, Some(version));
+            assert!(restored.windows_ce.is_none());
         }
     }
 

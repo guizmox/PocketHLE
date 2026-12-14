@@ -46,6 +46,64 @@ impl std::str::FromStr for Profile {
     }
 }
 
+/// Compatibility identity for a single Pocket PC application. Keep these
+/// choices separate from the profiles supported by the native image loader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PocketPcVersion {
+    #[serde(rename = "2.11")]
+    Ce211,
+    #[serde(rename = "3.0")]
+    Ce30,
+    #[serde(rename = "4.0")]
+    Ce40,
+    #[serde(rename = "4.2")]
+    Ce42,
+    #[serde(rename = "5.0")]
+    Ce50,
+    #[serde(rename = "5.1")]
+    Ce51,
+    #[serde(rename = "5.2")]
+    Ce52,
+    #[serde(rename = "6.0")]
+    Ce60,
+}
+impl PocketPcVersion {
+    pub const ALL: [Self; 8] = [
+        Self::Ce211,
+        Self::Ce30,
+        Self::Ce40,
+        Self::Ce42,
+        Self::Ce50,
+        Self::Ce51,
+        Self::Ce52,
+        Self::Ce60,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ce211 => "2.11",
+            Self::Ce30 => "3.0",
+            Self::Ce40 => "4.0",
+            Self::Ce42 => "4.2",
+            Self::Ce50 => "5.0",
+            Self::Ce51 => "5.1",
+            Self::Ce52 => "5.2",
+            Self::Ce60 => "6.0",
+        }
+    }
+    pub fn version(self) -> (u32, u32, u32) {
+        match self {
+            Self::Ce211 => (2, 11, 0),
+            Self::Ce30 => (3, 0, 0),
+            Self::Ce40 => (4, 0, 0),
+            Self::Ce42 => (4, 2, 1081),
+            Self::Ce50 => (5, 0, 0),
+            Self::Ce51 => (5, 1, 0),
+            Self::Ce52 => (5, 2, 19208),
+            Self::Ce60 => (6, 0, 0),
+        }
+    }
+}
+
 use crate::{
     GameEntry, GamePlatform, GameSettings, ImportExecutableChoice, Library, LibraryError,
     PreparedImport, ScreenPref,

@@ -151,8 +151,7 @@ const OSVERSIONINFO_HEADER_BYTES: u32 = 5 * 4;
 const OSVERSIONINFOW_BYTES: u32 = OSVERSIONINFO_HEADER_BYTES + 128 * 2;
 
 /// `BOOL GetVersionExW(LPOSVERSIONINFOW lpVersionInformation)`.
-/// Reports Windows CE 5.2 / Windows Mobile 6.1, the platform family
-/// required by newer native Windows Mobile games such as Zenonia.
+/// Uses the same device identity as the packed GetVersion query.
 pub(super) fn get_version_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let p = ctx.arg_u32(0)?;
     if p == 0 {
@@ -183,7 +182,7 @@ pub(super) fn get_version_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     }
     let mut buf = [0u8; OSVERSIONINFOW_BYTES as usize];
     buf[0..4].copy_from_slice(&want.to_le_bytes());
-    let (major, minor, build) = ctx.kernel.ce_version.unwrap_or((5, 2, 19208));
+    let (major, minor, build) = ctx.kernel.reported_ce_version();
     buf[4..8].copy_from_slice(&major.to_le_bytes());
     buf[8..12].copy_from_slice(&minor.to_le_bytes());
     buf[12..16].copy_from_slice(&build.to_le_bytes());
@@ -194,7 +193,7 @@ pub(super) fn get_version_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
 
 /// `DWORD GetVersion()` — packed legacy Windows CE form.
 pub(super) fn get_version(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let (major, minor, build) = ctx.kernel.ce_version.unwrap_or((5, 2, 19208));
+    let (major, minor, build) = ctx.kernel.reported_ce_version();
     Ok(DispatchOutcome::ReturnedR0(
         (build << 16) | (minor << 8) | major,
     ))

@@ -1,6 +1,6 @@
 # Compatibility
 
-**171 entries** · 108 PocketPC / Windows Mobile · 63 Gizmondo
+**172 entries** · 109 PocketPC / Windows Mobile · 63 Gizmondo
 
 The lists include games, demos, benchmarks, utilities and GTShell versions.
 For detailed Gizmondo results and known issues, see the
@@ -26,6 +26,7 @@ same game may need different settings.
 | Aspyr Media THPS2 | Portrait | Auto | 0° | Default | Intel 2700G |
 | Astraware Bejeweled 2 | Portrait | Auto | 0° | Default | — |
 | Astraware Brad Mitchum | Portrait | Auto | 90° CW | Default | — |
+| Astraware Cubis v1.11 (ARM) | Portrait | 480×640 | TBD | Default | — |
 | Bubble Bash | Portrait | Auto | 0° | Default | — |
 | Caywen Kevtris 2 | Portrait | Auto | 0° | Default | — |
 | CG DiamondBeerV2 | Portrait | Auto | 0° | Default | Generic ES 2.0 |
@@ -145,6 +146,8 @@ Use the package name when two editions share an executable. The import tool may 
 | Xtrakt X2 | `xtrakt_x2` | Portrait 480×640, 90° CCW. The latest library also records 480×800. |
 
 ### Notes on specific builds
+
+- **Astraware Cubis v1.11 (ARM)** — Select **Device Identity → Windows CE version → 4.2** and leave **Platform type** at `PocketPC`. Start a new session. The version check rejects the default 5.2 and exits before the menu. The 4.2 setting passes that check. Full gameplay remains unverified.
 
 - **Asphalt 2 3D** (Motorola Q9, `Asphalt2_MOTO_Q9.exe`) uses **Landscape, 320×240** with **0°** rotation.
 - **COD2** (`cod2_gles.exe`) also has a reported **Auto** configuration with **90° CW** rotation and **Intel 2700G**. The table retains the explicit 480×640 setting.

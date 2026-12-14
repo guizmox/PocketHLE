@@ -8417,6 +8417,80 @@ fn get_file_attributes_w_missing_file_is_invalid() {
 }
 
 #[test]
+fn desktop_client_rect_is_available_before_window_creation() {
+    use crate::bluetooth::tests::{call, setup};
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    let desktop = match call(
+        &mut cpu,
+        &mut kernel,
+        &mut dispatcher,
+        "coredll.dll",
+        "GetDesktopWindow",
+        &[],
+    ) {
+        DispatchOutcome::ReturnedR0(hwnd) => hwnd,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_ne!(desktop, 0);
+    for (width, height) in [(240, 320), (640, 480)] {
+        kernel.framebuffer.resize(width, height);
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "GetClientRect",
+                &[desktop, 0x2100]
+            ),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        for (index, expected) in [0, 0, width, height].into_iter().enumerate() {
+            assert_eq!(
+                cpu.read_u32_le(0x2100 + index as u32 * 4).unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn pocketpc_version_override_keeps_packed_and_structured_queries_in_sync() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    let thunk = dummy_thunk();
+    for (legacy, image, (major, minor, build)) in [
+        (false, None, (5u32, 2u32, 19208u32)),
+        (true, None, (4, 2, 1081)),
+        (true, Some((5, 0, 1400)), (5, 0, 1400)),
+    ] {
+        kernel.ce_version = image;
+        kernel.pocketpc_version = legacy.then_some((4, 2, 1081));
+        for size in [0u32, 276] {
+            cpu.write_mem(0x2100, &size.to_le_bytes()).unwrap();
+            cpu.write_reg(ArmReg::R0, 0x2100).unwrap();
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &thunk,
+            };
+            assert_eq!(
+                get_version_ex_w(&mut ctx).unwrap(),
+                DispatchOutcome::ReturnedR0(1)
+            );
+            assert_eq!(
+                get_version(&mut ctx).unwrap(),
+                DispatchOutcome::ReturnedR0((build << 16) | (minor << 8) | major)
+            );
+            assert_eq!(cpu.read_u32_le(0x2104).unwrap(), major);
+            assert_eq!(cpu.read_u32_le(0x2108).unwrap(), minor);
+            assert_eq!(cpu.read_u32_le(0x210c).unwrap(), build);
+            assert_eq!(kernel.ce_version, image);
+        }
+    }
+}
+
+#[test]
 fn get_client_rect_rejects_unknown_handles() {
     let mut cpu = StubCpu::new();
     let mut kernel = fresh_kernel();

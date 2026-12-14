@@ -127,6 +127,7 @@ data class GameSettings(
     val pocketpcOemInfo: String = "",
     val pocketpcRandomSeed: String = "",
     val pocketpcPlatformType: String = "",
+    val pocketpcVersion: String? = null,
     val pocketpcGapiColumns: Boolean = false,
     val eglSurfaceFormat: String = "auto",
     val storageCardDir: String? = null,
@@ -163,6 +164,7 @@ data class GameSettings(
         put("pocketpc_oem_info", pocketpcOemInfo)
         put("pocketpc_random_seed", pocketpcRandomSeed)
         put("pocketpc_platform_type", pocketpcPlatformType)
+        put("pocketpc_version", pocketpcVersion)
         put("pocketpc_gapi_columns", pocketpcGapiColumns)
         remove("pocketpc_egl_rgba8888_only")
         put("egl_surface_format", eglSurfaceFormat)
@@ -210,6 +212,7 @@ data class GameSettings(
             pocketpcOemInfo = obj.optString("pocketpc_oem_info", ""),
             pocketpcRandomSeed = obj.optString("pocketpc_random_seed", ""),
             pocketpcPlatformType = obj.optString("pocketpc_platform_type", ""),
+            pocketpcVersion = if (obj.isNull("pocketpc_version")) null else obj.optString("pocketpc_version"),
             pocketpcGapiColumns = obj.optBoolean("pocketpc_gapi_columns", false),
             eglSurfaceFormat = obj.optString("egl_surface_format").ifEmpty {
                 if (obj.optBoolean("pocketpc_egl_rgba8888_only")) "rgba8888_only" else "auto"

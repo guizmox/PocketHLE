@@ -281,15 +281,16 @@ class SettingsActivity : HostKeyActivity() {
                     true
                 }
             })
-            findPreference<androidx.preference.PreferenceCategory>("graphics_options")!!.addPreference(ListPreference(requireContext()).apply {
-                key="frame_rate_limit"; title="Frame rate limit"; isPersistent=false
-                entries=arrayOf("10 fps", "15 fps", "20 fps", "30 fps", "45 fps", "60 fps", "120 fps", "Unlimited")
-                entryValues=arrayOf("10", "15", "20", "30", "45", "60", "120", "unlimited")
-                value=current.frameRateLimit
-                summaryProvider=Preference.SummaryProvider<ListPreference> { pref -> "${pref.entry ?: "60 fps"}. Default maximum game FPS (or Unlimited); each game can inherit or override it. Applies next launch." }
-                setOnPreferenceChangeListener { _, v -> current=current.copy(frameRateLimit=v.toString());writeConfig();true }
-            })
-
+            findPreference<androidx.preference.PreferenceCategory>("graphics_options")!!.addPreference(
+                SeekBarPreference(requireContext()).apply {
+                    key = "frame_rate_limit"
+                    bindFrameRate(current.frameRateLimit) { selected ->
+                        current = current.copy(frameRateLimit = selected)
+                        writeConfig()
+                        current.frameRateLimit == selected
+                    }
+                }
+            )
 
             findPreference<SwitchPreferenceCompat>("experimental_vfp")?.apply {
                 isChecked = current.experimentalVfp
@@ -435,3 +436,32 @@ class SettingsActivity : HostKeyActivity() {
 }
 
 private const val SHOW_GLOBAL_DEVICE_IDENTITY = false
+
+// Keep the stored strings shared with the native launcher. Save once on release.
+internal fun SeekBarPreference.bindFrameRate(
+    selected: String,
+    global: String? = null,
+    save: (String) -> Boolean
+) {
+    val limits = listOf("10", "15", "20", "30", "45", "60", "120", "unlimited")
+    val steps = if (global == null) limits else listOf("inherit") + limits
+    fun label(limit: String) = if (limit == "unlimited") "Unlimited" else "$limit fps"
+    fun display(step: String): String {
+        val inherited = global?.takeIf { it in limits } ?: "60"
+        return if (step == "inherit") "Emulator default (${label(inherited)})" else label(step)
+    }
+    isPersistent = false
+    min = 0
+    max = steps.lastIndex
+    seekBarIncrement = 1
+    isAdjustable = true
+    value = steps.indexOf(selected).takeIf { it >= 0 } ?: steps.indexOf("60")
+    title = "Frame rate limit"
+    summary = display(steps[value])
+    setOnPreferenceChangeListener { _, newValue ->
+        val step = steps[newValue as Int]
+        val saved = save(step)
+        if (saved) summary = display(step)
+        saved
+    }
+}

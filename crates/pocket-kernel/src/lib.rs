@@ -1395,6 +1395,8 @@ pub struct KernelState {
     pub timed_send: timed_send::State,
     pub fibers: fibers::State,
     pub ce_runtime: ce_runtime::State,
+    /// Launch preference for version queries only. Never enable native CE services with it.
+    pub pocketpc_version: Option<(u32, u32, u32)>,
     pub ce_version: Option<(u32, u32, u32)>,
     pub shell_registration: windowing::ShellRegistration,
     pub crypto: crypto::CryptoState,
@@ -2977,6 +2979,14 @@ impl KernelState {
         !fullscreen
     }
 
+    /// An imported image always owns its version. A Pocket PC preference
+    /// does not switch the loader, registry or native CE services.
+    pub fn reported_ce_version(&self) -> (u32, u32, u32) {
+        self.ce_version
+            .or(self.pocketpc_version)
+            .unwrap_or((5, 2, 19208))
+    }
+
     pub fn window_client_size(&self, hwnd: u32) -> Option<(i32, i32)> {
         if let Some(c) = self.controls.get(hwnd) {
             return Some((
@@ -3005,7 +3015,9 @@ impl KernelState {
             .get(&hwnd)
             .map(|r| self.window_metrics(hwnd).client_size(r.2, r.3))
             .or_else(|| {
-                (hwnd == 0xdead0001).then_some((
+                // GetDesktopWindow returns the synthetic desktop before a shell
+                // has registered a real one. Its client is the entire display.
+                (hwnd == 0xdead0001 || hwnd == taskbar::SYNTHETIC_DESKTOP).then_some((
                     self.framebuffer.width as i32,
                     self.framebuffer.height as i32,
                 ))
@@ -5994,6 +6006,7 @@ impl Process {
                 virtual_tilt_axes: None,
                 accelerometer_to_arrows: false,
                 gapi_keys_queried: false,
+                pocketpc_version: None,
                 pocketpc_processor: None,
                 gapi_action_key: gapi::VK_A,
                 pending_message: None,

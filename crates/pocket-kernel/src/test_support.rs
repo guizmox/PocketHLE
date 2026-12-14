@@ -149,6 +149,7 @@ pub fn fresh_kernel() -> KernelState {
         virtual_tilt_axes: None,
         accelerometer_to_arrows: false,
         gapi_keys_queried: false,
+        pocketpc_version: None,
         pocketpc_processor: None,
         gapi_action_key: crate::gapi::VK_A,
         pending_message: None,

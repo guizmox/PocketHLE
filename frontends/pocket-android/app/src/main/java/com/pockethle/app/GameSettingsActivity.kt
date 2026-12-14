@@ -207,6 +207,27 @@ class GameSettingsActivity : HostKeyActivity() {
                         }
                     })
                 }
+                identityCategory.addPreference(ListPreference(requireContext()).apply {
+                    isVisible = current.windowsCe == null
+                    order = 0
+                    key = "pocketpc_version"
+                    title = "Windows CE version"
+                    isPersistent = false
+                    val versions = arrayOf("2.11", "3.0", "4.0", "4.2", "5.0", "5.1", "5.2", "6.0")
+                    entries = arrayOf("Default (5.2)", *versions)
+                    entryValues = arrayOf("default", *versions)
+                    value = current.pocketpcVersion ?: "default"
+                    summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> {
+                        "${it.entry} · Reported to this application at the next launch."
+                    }
+                    setOnPreferenceChangeListener { _, selected ->
+                        val previous = current
+                        current = current.copy(pocketpcVersion = selected.toString().takeUnless { it == "default" })
+                        val saved = writeGameSettings()
+                        if (!saved) current = previous
+                        saved
+                    }
+                })
                 identityField("pocketpc_oem_info", "OEM model (readable text)", current.pocketpcOemInfo) {current=current.copy(pocketpcOemInfo=it)}
                 identityField("pocketpc_platform_type", "Platform type (readable text)", current.pocketpcPlatformType) {current=current.copy(pocketpcPlatformType=it)}
                 findPreference<androidx.preference.PreferenceCategory>("graphics_category")!!.addPreference(ListPreference(requireContext()).apply {
@@ -291,21 +312,17 @@ class GameSettingsActivity : HostKeyActivity() {
             })
             if (!isGizmondo) controlsCategory.addPreference(outputPreference)
             if (!isGizmondo) configureDisplay(display?.optJSONArray("screens"))
-            val globalFrameLimit = runCatching { JSONObject(NativeBridge.readConfig(rootDir)).optString("frame_rate_limit", "60") }.getOrDefault("60").takeIf { it in listOf("10","15","20","30","45","60","120","unlimited") } ?: "60"
-            val inheritedLimitLabel = "Emulator default (${if (globalFrameLimit == "unlimited") "Unlimited" else "$globalFrameLimit fps"})"
-            findPreference<ListPreference>("frame_rate_limit")?.apply {
-                isPersistent = false
-                entries = arrayOf(inheritedLimitLabel, "10 fps", "15 fps", "20 fps", "30 fps", "45 fps", "60 fps", "120 fps", "Unlimited")
-                entryValues = arrayOf("inherit", "10", "15", "20", "30", "45", "60", "120", "unlimited")
-                value = current.frameRateLimit ?: "inherit"
-                summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> { pref ->
-                    "${pref.entry ?: inheritedLimitLabel}. Maximum game FPS, or Unlimited. Emulator default inherits the global limit. Completed GDI / GAPI / DirectDraw / OpenGL ES presentations; intermediate updates may be coalesced. Restart the game to apply."
-                }
-                setOnPreferenceChangeListener { _, newValue ->
-                    current = current.copy(frameRateLimit = newValue.toString().takeUnless { it == "inherit" })
-                    writeGameSettings()
-                    true
-                }
+            val globalFrameLimit = runCatching {
+                JSONObject(NativeBridge.readConfig(rootDir)).optString("frame_rate_limit", "60")
+            }.getOrDefault("60")
+            findPreference<androidx.preference.SeekBarPreference>("frame_rate_limit")?.bindFrameRate(
+                current.frameRateLimit ?: "inherit", globalFrameLimit
+            ) { selected ->
+                val previous = current
+                current = current.copy(frameRateLimit = selected.takeUnless { it == "inherit" })
+                val saved = writeGameSettings()
+                if (!saved) current = previous
+                saved
             }
             findPreference<ListPreference>("dpad_deadzone")?.apply {
                 value = current.dpadDeadzone
@@ -380,9 +397,10 @@ class GameSettingsActivity : HostKeyActivity() {
             val result = runCatching { org.json.JSONObject(NativeBridge.writeGameSettings(rootDir, gameId, current.toJson().toString())) }.getOrNull()
             val saved = runCatching { org.json.JSONObject(NativeBridge.readGameSettings(rootDir, gameId)) }.getOrNull()
             val frameLimitSaved = saved != null && saved.has("frame_rate_limit") && (if (saved.isNull("frame_rate_limit")) null else saved.optString("frame_rate_limit")) == current.frameRateLimit
+            val versionSaved = saved != null && (if (saved.isNull("pocketpc_version")) null else saved.optString("pocketpc_version")) == current.pocketpcVersion
             val eglFormatSaved = saved?.optString("egl_surface_format") == current.eglSurfaceFormat
             val filterSaved = saved?.optString("upscale_filter") == current.upscaleFilter
-            val succeeded = result?.optBoolean("ok", false) == true && frameLimitSaved && eglFormatSaved && filterSaved && saved?.optString("screen") == current.screen
+            val succeeded = result?.optBoolean("ok", false) == true && frameLimitSaved && versionSaved && eglFormatSaved && filterSaved && saved?.optString("screen") == current.screen
             if (!succeeded) {
                 android.widget.Toast.makeText(context, "Could not save settings. Rebuild and install the updated native libraries and APK.", android.widget.Toast.LENGTH_LONG).show()
             }
