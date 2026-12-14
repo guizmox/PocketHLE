@@ -5129,6 +5129,7 @@ pub fn switch_thread_fp(
 pub const SDLAUNCH_MODULE_HANDLE: u32 = 0x1000_0009;
 pub const OLE32_MODULE_HANDLE: u32 = 0x1000_0007;
 pub const WININET_MODULE_HANDLE: u32 = 0x1000_000b;
+pub const WINSOCK_MODULE_HANDLE: u32 = 0x1000_0011;
 pub const WS2_MODULE_HANDLE: u32 = 0x1000_000a;
 pub const NOTE_PRJ_MODULE_HANDLE: u32 = 0x1000_000c;
 /// Fake `HMODULE` for `libGLES_CM.dll`, the Common profile.
@@ -5231,10 +5232,16 @@ fn build_dynamic_exports(thunks: &[Thunk]) -> HashMap<u32, HashMap<String, u32>>
                 .entry(WININET_MODULE_HANDLE)
                 .or_insert_with(HashMap::new)
                 .insert(name, thunk.thunk_va);
-        } else if thunk.dll.eq_ignore_ascii_case("ws2.dll") {
-            let table = exports
-                .entry(WS2_MODULE_HANDLE)
-                .or_insert_with(HashMap::new);
+        } else if thunk.dll.eq_ignore_ascii_case("ws2.dll")
+            || thunk.dll.eq_ignore_ascii_case("winsock.dll")
+        {
+            // The CE libraries share named APIs but have different ordinal tables.
+            let module = if thunk.dll.eq_ignore_ascii_case("winsock.dll") {
+                WINSOCK_MODULE_HANDLE
+            } else {
+                WS2_MODULE_HANDLE
+            };
+            let table = exports.entry(module).or_insert_with(HashMap::new);
             table.insert(name, thunk.thunk_va);
             if let ImportBinding::Ordinal(ord) = &thunk.binding {
                 table.insert(format!("#{ord}"), thunk.thunk_va);
@@ -5561,6 +5568,7 @@ impl Process {
         ]
         .into_iter()
         .chain(device_settings::CPL_MODULES.iter().map(|&(dll, _)| dll))
+        .chain(["winsock.dll"])
         {
             dynamic_exports_to_add.extend(
                 dispatcher
@@ -9048,6 +9056,23 @@ pub struct DialogCallbackState {
 #[cfg(test)]
 mod standalone_egl_tests {
     use super::*;
+    #[test]
+    fn winsock_exports_keep_distinct_ordinal_spaces() {
+        let thunk = |dll: &str, thunk_va| Thunk {
+            dll: dll.into(),
+            binding: ImportBinding::Ordinal(4),
+            friendly_name: None,
+            thunk_va,
+            iat_va: 0,
+        };
+        let exports = build_dynamic_exports(&[
+            thunk("WINSOCK.dll", 0x70000080),
+            thunk("ws2.dll", 0x700000a0),
+        ]);
+        assert_eq!(exports[&WINSOCK_MODULE_HANDLE]["#4"], 0x70000080);
+        assert_eq!(exports[&WS2_MODULE_HANDLE]["#4"], 0x700000a0);
+    }
+
     #[test]
     fn egl_dynamic_exports_have_their_own_module_identity() {
         let thunk = Thunk {

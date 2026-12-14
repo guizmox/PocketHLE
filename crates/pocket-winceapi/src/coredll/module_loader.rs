@@ -31,6 +31,8 @@ pub(super) fn get_module_handle_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
         pocket_kernel::NOTE_PRJ_MODULE_HANDLE
     } else if name == "wininet.dll" || name == "wininet" {
         pocket_kernel::WININET_MODULE_HANDLE
+    } else if module_file_name(&name) == "winsock.dll" {
+        pocket_kernel::WINSOCK_MODULE_HANDLE
     } else if name == "ws2.dll" || name == "ws2" {
         pocket_kernel::WS2_MODULE_HANDLE
     } else if matches!(name.as_str(), "htcsensorsdk" | "htcsensorsdk.dll") {
@@ -282,6 +284,11 @@ fn load_library(
             pocket_kernel::WININET_MODULE_HANDLE,
         ));
     }
+    if basename == "winsock.dll" {
+        return Ok(DispatchOutcome::ReturnedR0(
+            pocket_kernel::WINSOCK_MODULE_HANDLE,
+        ));
+    }
     if basename == "ws2.dll" && !legacy_native_winsock(ctx.kernel, &name) {
         return Ok(DispatchOutcome::ReturnedR0(
             pocket_kernel::WS2_MODULE_HANDLE,
@@ -509,6 +516,7 @@ pub(crate) fn runtime_hle_dll(dll: &str) -> bool {
             | "doclist.dll"
             | "aygshell.dll"
             | "commctrl.dll"
+            | "imgdecmp.dll"
             | "gx.dll"
             | "ddraw.dll"
             | "ole32.dll"
@@ -523,6 +531,12 @@ pub(crate) fn runtime_hle_dll(dll: &str) -> bool {
             | "winmm.dll"
             | "zlib.dll"
     ) || gles_module_handle(&name).is_some()
+}
+
+#[test]
+fn native_modules_can_import_the_system_image_decoder() {
+    assert!(runtime_hle_dll("IMGDECMP.DLL"));
+    assert!(!runtime_hle_dll("application-decoder.dll"));
 }
 
 /// WinCE EXEs can import DLL data directly through the IAT. Resolve these

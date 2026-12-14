@@ -643,6 +643,7 @@ impl Dispatcher for WinCeDispatcher {
         } else if dll_key == "coredll.dll"
             || dll_key == "aygshell.dll"
             || dll_key == "ws2.dll"
+            || dll_key == "winsock.dll"
             || pocket_gles::ordinals::is_gles_dll(&dll_key)
         {
             for ordinal in 0..=4095u16 {

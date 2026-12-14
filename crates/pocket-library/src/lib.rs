@@ -408,12 +408,27 @@ impl GameEntry {
     /// Include the original SDK card paths as well as catalogue variant IDs.
     /// Colors E3 is filed under GZGA800015 but still opens GZGA200015 paths.
     pub fn install_mounts(&self, library_root: &Path) -> Vec<(String, PathBuf)> {
+        let extracted = self.extracted_dir(library_root);
+        let install = self
+            .guest_install_prefix()
+            .filter(|_| self.source_cab.to_ascii_lowercase().ends_with(".cab"));
         let mut mounts: Vec<_> = self
             .install_dirs
             .iter()
+            // A CAB subdirectory already present under the installed root is
+            // reached through that root. Aliasing it back to the entire image
+            // would shadow both its contents and the writable save layer.
+            .filter(|prefix| {
+                !install.as_ref().is_some_and(|root| {
+                    prefix
+                        .get(..root.len())
+                        .is_some_and(|head| head.eq_ignore_ascii_case(root))
+                        && backup::safe_path(&prefix[root.len()..].replace('\\', "/"))
+                            .is_ok_and(|relative| extracted.join(relative).is_dir())
+                })
+            })
             .map(|prefix| (prefix.clone(), self.install_mount_dir(library_root, prefix)))
             .collect();
-        let extracted = self.extracted_dir(library_root);
         let executable = self.executable_path(library_root);
         let mut roots = vec![extracted.clone()];
         if let Some(parent) = executable.parent().filter(|parent| *parent != extracted) {
@@ -746,7 +761,8 @@ impl GameEntry {
         let save_prefix = self
             .guest_launch_paths(library_root)
             .map(|paths| paths.save_prefix);
-        self.install_dirs
+        let mut mounts: Vec<_> = self
+            .install_dirs
             .iter()
             .filter_map(|prefix| {
                 if save_prefix.as_ref().is_some_and(|save| {
@@ -767,7 +783,30 @@ impl GameEntry {
                     .join(relative);
                 Some((format!("\\{prefix}\\"), path))
             })
-            .collect()
+            .collect();
+
+        // CABs can install a DLL in Windows and create application shortcuts
+        // later. Keep the Programs folder private to this installation, without
+        // granting write access to the rest of the system directory.
+        const PROGRAMS: &str = r"\Windows\Start Menu\Programs\";
+        if self.source_cab.to_ascii_lowercase().ends_with(".cab")
+            && self.install_dirs.iter().any(|dir| {
+                matches!(
+                    dir.trim_matches('\\').to_ascii_lowercase().as_str(),
+                    "windows" | r"windows\start menu" | r"windows\start menu\programs"
+                )
+            })
+            && !save_prefix.as_deref().is_some_and(|save| {
+                save.trim_end_matches('\\')
+                    .eq_ignore_ascii_case(PROGRAMS.trim_end_matches('\\'))
+            })
+        {
+            mounts.push((
+                PROGRAMS.to_owned(),
+                self.save_dir(library_root).join("programs"),
+            ));
+        }
+        mounts
     }
 
     pub fn my_documents_uses_separate_directory(&self, library_root: &Path) -> bool {
@@ -2677,7 +2716,7 @@ impl Library {
             .into_iter()
             .enumerate()
         {
-            import_resource_companion_cab(&game_dir, &extracted_dir, index, &companion);
+            import_resource_companion_cab(&game_dir, &extracted_dir, index, &companion, None);
         }
         // A cabinet stores its payload under generated 8.3 names and keeps
         // the real destination names in `_setup.xml`. The game only ever
@@ -2865,7 +2904,7 @@ impl Library {
         };
 
         for (index, companion) in resources.iter().enumerate() {
-            import_resource_companion_cab(&game_dir, &extracted_dir, index, companion);
+            import_resource_companion_cab(&game_dir, &extracted_dir, index, companion, None);
         }
         self.publish_direct_import(staging, entry, game_dir)
     }
@@ -4104,18 +4143,40 @@ fn record_extracted_libraries(extracted_dir: &Path, game_dir: &Path) -> Vec<Path
     found
 }
 
+// CabWiz can infer a data CAB's install directory from its only folder.
+// Keep that folder relative to the application when both CABs ship together.
+fn align_resource_root(root: &str, header: &mut pocket_cab::WinCeInstallHeader) {
+    let Some(dir) = header.install_dir.as_deref() else {
+        return;
+    };
+    let root = root.trim_end_matches('\\');
+    if resource_install_dir_matches(root, dir) {
+        // The CAB materialiser strips prefixes case-sensitively.
+        if let Some(prefix) = dir
+            .get(..root.len())
+            .filter(|p| p.eq_ignore_ascii_case(root))
+        {
+            header.install_dir = Some(prefix.to_owned());
+        }
+    }
+}
+
 fn import_resource_companion_cab(
     game_dir: &Path,
     extracted_dir: &Path,
     index: usize,
     companion: &Path,
+    application_root: Option<&str>,
 ) {
     let staging = game_dir.join(format!(".resource-cab-{index}"));
     if fs::create_dir_all(&staging).is_err() {
         return;
     }
     match pocket_cab::extract_for_install(companion, &staging) {
-        Ok((companion_files, companion_header)) => {
+        Ok((companion_files, mut companion_header)) => {
+            if let (Some(root), Some(header)) = (application_root, companion_header.as_mut()) {
+                align_resource_root(root, header);
+            }
             if let Some(header) = companion_header.as_ref().filter(|h| h.structured) {
                 pocket_cab::materialise_install_header_names(
                     extracted_dir,
@@ -4587,7 +4648,7 @@ fn stage_installer_cabinets(
         if let Some(dir) = dir {
             choice.resources = neutral_resources
                 .iter()
-                .filter(|(_, resource_dir, _)| resource_dir.eq_ignore_ascii_case(&dir))
+                .filter(|(_, resource_dir, _)| resource_install_dir_matches(&dir, resource_dir))
                 .map(|(path, _, _)| path.clone())
                 .collect();
         }
@@ -4697,7 +4758,13 @@ fn import_installer_choice(
     let game_dir = library.root.join("games").join(&entry.id);
     let extracted = game_dir.join("extracted");
     for (index, resource) in choice.resources.iter().enumerate() {
-        import_resource_companion_cab(&game_dir, &extracted, index, resource);
+        import_resource_companion_cab(
+            &game_dir,
+            &extracted,
+            index,
+            resource,
+            entry.install_dir.as_deref(),
+        );
     }
     Ok(entry)
 }
@@ -6177,6 +6244,36 @@ mod tests {
     fn pretty_id_titlecases_words() {
         assert_eq!(pretty_id("jumpy_ball"), "Jumpy Ball");
         assert_eq!(pretty_id("foo-bar.baz"), "Foo Bar Baz");
+    }
+
+    #[test]
+    fn installed_subdirectory_uses_parent_overlay_and_keeps_external_aliases() {
+        let root = tmpdir("cab-subdirectory");
+        fs::create_dir_all(root.join("games/app/extracted/db")).unwrap();
+        let data = serde_json::json!({"schema_version":1,"games":[{
+            "id":"app","display_name":"Example","provider":null,
+            "executable":"extracted/App.exe","source_cab":"sample.cab","imported_at":0,
+            "install_dir":r"\Program Files\App\",
+            "install_dirs":[r"\Program Files\App\db\",r"\Windows\",r"\Program Files\App\flat\"]
+        }]});
+        fs::write(
+            root.join("library.json"),
+            serde_json::to_vec(&data).unwrap(),
+        )
+        .unwrap();
+        let lib = Library::open(&root).unwrap();
+        let game = lib.get("app").unwrap();
+        let mounts = game.install_mounts(&root);
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0].0, r"\Windows\");
+        assert_eq!(mounts[1].0, r"\Program Files\App\flat\");
+        assert_eq!(
+            game.application_data_mounts(&root),
+            [(
+                r"\Windows\Start Menu\Programs\".to_owned(),
+                game.save_dir(&root).join("programs")
+            )]
+        );
     }
 
     #[test]
@@ -8514,6 +8611,34 @@ mod resource_destination_tests {
         assert!(!super::data_only_cab(&header, &files));
         header.structured = false;
         assert!(!super::data_only_cab(&header, &files));
+    }
+
+    #[test]
+    fn bundled_data_cab_preserves_child_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("data.001");
+        std::fs::write(&source, b"asset").unwrap();
+        let file = pocket_cab::CabFile {
+            short_name: "data.001".into(),
+            extracted_path: source,
+            size: 5,
+        };
+        let mut header = pocket_cab::WinCeInstallHeader {
+            install_dir: Some(r"\Apps\Example\media\".into()),
+            files: vec![pocket_cab::WinCeInstallFile {
+                source: ".001".into(),
+                file_id: 1,
+                destination: r"\Apps\Example\media\data.bin".into(),
+            }],
+            ..Default::default()
+        };
+        super::align_resource_root(r"\apps\example\", &mut header);
+        pocket_cab::materialise_install_header_names(temp.path(), &[file], &header);
+        assert_eq!(
+            std::fs::read(temp.path().join("media/data.bin")).unwrap(),
+            b"asset"
+        );
+        assert!(!temp.path().join("data.bin").exists());
     }
 
     #[test]

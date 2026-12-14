@@ -1498,9 +1498,25 @@ impl Vfs {
         let same_volume = match (source_in_ram, destination_in_ram) {
             (true, true) => true,
             (false, false) => {
-                let (_, source) = self.exact_path(from, true)?;
+                let (upper, source) = self.exact_path(from, true)?;
                 let (_, destination) = self.exact_path(to, true)?;
-                std::ptr::eq(source, destination)
+                // An installed file has no host entry in the save layer yet.
+                // Use the staged move below, then mask the original via delete.
+                // A normal rename would look for a nonexistent writable source.
+                let same = std::ptr::eq(source, destination);
+                if same && attributes & 0x10 == 0 && !upper.exists() {
+                    let normal = self.normalise_guest_path(from);
+                    if self.matching_mounts(&normal).into_iter().any(|layer| {
+                        layer.read_only
+                            && layer.prefix == source.prefix
+                            && self
+                                .host_path_for_mount(layer, &normal)
+                                .is_some_and(|path| path.is_file())
+                    }) {
+                        return self.copy_then_delete(from, to);
+                    }
+                }
+                same
             }
             _ => false,
         };
@@ -1513,11 +1529,15 @@ impl Vfs {
         if attributes & 1 != 0 {
             return Err(5);
         }
+        self.copy_then_delete(from, to)
+    }
+
+    fn copy_then_delete(&mut self, from: &str, to: &str) -> Result<(), u32> {
         self.copy_file(from, to, true)
             .map_err(|error| if error == 80 { 183 } else { error })?;
         if let Err(error) = self.delete(from) {
             if let Err(cleanup) = self.delete(to) {
-                log::error!("VFS could not roll back a cross-volume move: {cleanup}");
+                log::error!("VFS could not roll back a staged move: {cleanup}");
             }
             return Err(error);
         }
@@ -1527,6 +1547,53 @@ impl Vfs {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn move_installed_database_preserves_image_and_hides_old_name_after_remount() {
+        let installed = tempfile::tempdir().unwrap();
+        let saved = tempfile::tempdir().unwrap();
+        let db = installed.path().join("db");
+        std::fs::create_dir(&db).unwrap();
+        let bytes = b"installed database";
+        std::fs::write(db.join("Original.prc"), bytes).unwrap();
+        let mount = || {
+            let mut vfs = Vfs::new();
+            vfs.mount_read_only("/App/", installed.path());
+            vfs.mount_save_dir("/App/", saved.path());
+            vfs
+        };
+        let mut vfs = mount();
+        let from = r"\App\db\Original.prc";
+        let to = r"\App\db\New Name.prc";
+        vfs.move_guest_file(from, to).unwrap();
+        assert_eq!(vfs.attributes(from), Err(2));
+        drop(vfs);
+        let mut vfs = mount();
+        assert_eq!(vfs.attributes(from), Err(2));
+        assert_eq!(vfs.read_file_bytes(to, 4096).unwrap(), bytes);
+        assert_eq!(std::fs::read(db.join("Original.prc")).unwrap(), bytes);
+        assert!(!db.join("New Name.prc").exists());
+    }
+
+    #[test]
+    fn move_installed_file_respects_collisions_and_open_handles() {
+        let installed = tempfile::tempdir().unwrap();
+        let saved = tempfile::tempdir().unwrap();
+        std::fs::write(installed.path().join("source"), b"original").unwrap();
+        std::fs::write(saved.path().join("existing"), b"keep").unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount_read_only("/App/", installed.path());
+        vfs.mount_save_dir("/App/", saved.path());
+        let from = "/App/source";
+        let to = "/App/target";
+        assert_eq!(vfs.move_guest_file(from, "/App/Existing"), Err(183));
+        assert_eq!(vfs.read_file_bytes("/App/existing", 4).unwrap(), b"keep");
+        let handle = vfs.open_file(from, 1, 3, 3, false, 0).unwrap().handle;
+        assert_eq!(vfs.move_guest_file(from, to), Err(32));
+        vfs.close(handle);
+        assert!(vfs.attributes(to).is_err());
+        assert_eq!(vfs.read_file_bytes(from, 8).unwrap(), b"original");
+    }
+
     #[test]
     fn move_file_between_volumes_preserves_source_until_copy_succeeds() {
         use super::*;

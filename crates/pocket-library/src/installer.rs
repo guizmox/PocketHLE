@@ -78,6 +78,32 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<Option<Vec<Cabinet>>> {
     Ok(Some(out))
 }
 
+/// PackageForTheWeb stores a length-prefixed descriptor after the PE sections.
+/// This variant swaps nibbles and applies a repeating mask to the outer CAB.
+/// Match the encoded MSCF and reserved bytes only at the declared offset.
+fn package_for_the_web(overlay: &[u8], budget: &mut usize) -> Result<Option<Vec<u8>>> {
+    const MASK: [u8; 9] = [0x0a, 0xba, 0x30, 0x18, 0x8a, 0xba, 0x01, 0xb8, 0x59];
+    let Some(payload) = u32_at(overlay, 0)
+        .and_then(|size| size.checked_add(4))
+        .and_then(|start| overlay.get(start..))
+    else {
+        return Ok(None);
+    };
+    if !payload.starts_with(&[0xde, 0x8f, 0x04, 0x7c, 0x8a, 0xba, 0x01, 0xb8]) {
+        return Ok(None);
+    }
+    let decode = |index: usize| (payload[index] ^ MASK[index % MASK.len()]).rotate_left(4);
+    if payload.len() < 36 || decode(24) != 3 || decode(25) != 1 {
+        return Err("Invalid PackageForTheWeb cabinet header".into());
+    }
+    let size = u32::from_le_bytes(std::array::from_fn(|i| decode(i + 8))) as usize;
+    if !(36..=payload.len()).contains(&size) {
+        return Err("Invalid PackageForTheWeb cabinet length".into());
+    }
+    charge(size, budget)?;
+    Ok(Some((0..size).map(decode).collect()))
+}
+
 fn layer(
     b: &[u8],
     name: &str,
@@ -267,6 +293,11 @@ fn layer(
         let length = u32_at(b, p + 16).ok_or("Truncated section")?;
         overlay = overlay.max(offset.checked_add(length).ok_or("Section overflow")?);
     }
+    if let Some(bytes) = b.get(overlay..) {
+        if let Some(cabinet) = package_for_the_web(bytes, budget)? {
+            return layer(&cabinet, name, depth + 1, budget, out);
+        }
+    }
     if let Some(cabinets) = pocketsetup::extract(b, budget)? {
         for cabinet in cabinets {
             layer(&cabinet.bytes, &cabinet.name, depth + 1, budget, out)?;
@@ -378,6 +409,63 @@ fn archive_layers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn desktop_installer() -> (Vec<u8>, Vec<u8>) {
+        use std::io::Write;
+        fn cabinet(name: &str, data: &[u8]) -> Vec<u8> {
+            let mut builder = cab::CabinetBuilder::new();
+            builder
+                .add_folder(cab::CompressionType::MsZip)
+                .add_file(name);
+            let mut writer = builder.build(Cursor::new(Vec::new())).unwrap();
+            writer
+                .next_file()
+                .unwrap()
+                .unwrap()
+                .write_all(data)
+                .unwrap();
+            writer.finish().unwrap().into_inner()
+        }
+        let mobile = cabinet("TEST.000", b"fixture");
+        let outer = cabinet(r"\app.arm.CAB", &mobile);
+        let mut pe = vec![0u8; 512];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[60] = 64;
+        pe[64..70].copy_from_slice(b"PE\0\0\x4c\x01");
+        pe[70] = 1;
+        pe[88 + 16..88 + 20].copy_from_slice(&512u32.to_le_bytes());
+        pe.extend_from_slice(b"\x03\0\0\0abc");
+        let mask = [0x0a, 0xba, 0x30, 0x18, 0x8a, 0xba, 0x01, 0xb8, 0x59];
+        pe.extend(
+            outer
+                .iter()
+                .zip(mask.iter().cycle())
+                .map(|(b, m)| b.rotate_left(4) ^ m),
+        );
+        (pe, mobile)
+    }
+
+    #[test]
+    fn package_for_the_web_extracts_nested_mobile_cab_only() {
+        let (mut installer, mobile) = desktop_installer();
+        let cabinets = extract(&installer).unwrap().unwrap();
+        assert_eq!(cabinets.len(), 1);
+        assert_eq!(cabinets[0].bytes, mobile);
+        installer[68..70].copy_from_slice(&0x1c0u16.to_le_bytes());
+        assert!(extract(&installer).unwrap().is_none());
+    }
+
+    #[test]
+    fn package_for_the_web_checks_offsets_lengths_and_budget() {
+        let (mut installer, _) = desktop_installer();
+        assert!(package_for_the_web(&installer[512..], &mut 1).is_err());
+        installer.pop();
+        assert!(extract(&installer).is_err());
+        installer[512..516].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(package_for_the_web(&installer[512..], &mut 1000)
+            .unwrap()
+            .is_none());
+    }
+
     #[test]
     fn inspect_supplied_installers() {
         let Some(paths) = std::env::var_os("POCKET_INSTALLER_SAMPLES") else {

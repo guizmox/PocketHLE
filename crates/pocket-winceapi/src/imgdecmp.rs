@@ -181,6 +181,12 @@ fn render_method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     Ok(DispatchOutcome::ReturnedR0(result))
 }
 
+fn has_image_end(bytes: &[u8]) -> bool {
+    (bytes.starts_with(b"\xff\xd8") && bytes.ends_with(b"\xff\xd9"))
+        || (bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            && bytes.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82"))
+}
+
 pub(crate) fn decompress(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let thread = ctx.kernel.current_thread;
     let thunk = ctx.thunk.thunk_va;
@@ -213,7 +219,11 @@ pub(crate) fn decompress(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
             state
                 .bytes
                 .extend_from_slice(&ctx.cpu.read_mem(state.info[1], count)?);
-            return request_data(ctx, state);
+            // Some memory-backed GETDATA callbacks return the entire image
+            // on every call. Do not request EOF after a complete JPEG or PNG.
+            if !has_image_end(&state.bytes) {
+                return request_data(ctx, state);
+            }
         }
     } else {
         let ptr = ctx.arg_u32(0)?;
@@ -818,6 +828,61 @@ mod tests {
         assert!(k.gdi.bitmap(h).is_none());
         assert_eq!(k.heap.alloc(16), Some(bits));
     }
+    #[test]
+    fn memory_callback_finishes_without_an_extra_eof_request() {
+        for format in [
+            image::ImageOutputFormat::Jpeg(90),
+            image::ImageOutputFormat::Png,
+        ] {
+            let (mut cpu, mut k, mut d) = setup();
+            cpu.map_region(0x50000000, 0x10000, Prot::READ | Prot::WRITE)
+                .unwrap();
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(2, 1)
+                .write_to(&mut out, format)
+                .unwrap();
+            let bytes = out.into_inner();
+            assert!(!has_image_end(&bytes[..bytes.len() - 1]));
+            let size = bytes.len() as u32;
+            let info = [
+                60u32,
+                0x1800,
+                size,
+                0,
+                0x2000,
+                0,
+                16,
+                0,
+                0,
+                100,
+                1000,
+                1000,
+                0x123400,
+                0,
+                u32::MAX,
+            ];
+            cpu.write_mem(
+                0x1000,
+                &info
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            assert_eq!(
+                call(&mut cpu, &mut k, &mut d, "imgdecmp.dll", "ord:1", &[0x1000]),
+                DispatchOutcome::JumpTo(0x123400)
+            );
+            cpu.write_mem(0x1800, &bytes).unwrap();
+            assert_eq!(
+                call(&mut cpu, &mut k, &mut d, "imgdecmp.dll", "ord:1", &[size]),
+                DispatchOutcome::ReturnedR0(0)
+            );
+            assert!(k.gdi.image_decode_frames.is_empty());
+            assert!(k.gdi.bitmap(cpu.read_u32_le(0x2000).unwrap()).is_some());
+        }
+    }
+
     #[test]
     fn ordinal_decodes_real_stream_chunks_and_restores_callback_continuation() {
         let (mut cpu, mut k, mut d) = setup();
