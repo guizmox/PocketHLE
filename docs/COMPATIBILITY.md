@@ -127,7 +127,8 @@ same game may need different settings.
 ### Notes on specific builds
 
 - **FPSE CE** opens the disc picker and starts Destruction Derby from an ISO.
-- **Big Range Hunting 3D** (`Hunting3D.exe`) requires **Landscape, 320×240** despite its portrait warning. Keep **0°** rotation and **Linear scanlines**, then restart. Try **10 FPS** if movement feels too fast. In the first tutorial, **15 FPS** and **30 FPS** gave nearly the same movement speed. The original device speed is unverified.
+- **Big Range Hunting 3D** (`Hunting3D.exe`) — Enable **Game Options → Controls → Smartphone keypad mapping**. Select **Landscape, 320×240** despite the portrait warning. Keep **0°** rotation and **Linear scanlines**, then restart the game. Try **10 FPS** if movement feels too fast. In the first tutorial, **15 FPS** and **30 FPS** gave nearly the same movement speed. The original device speed is unverified.
+- **Brothers in Arms 3D** — Enable **Game Options → Controls → Smartphone keypad mapping**, then restart the game.
 - **Siege [pack by iChanz]** uses the **RGBA8888** EGL surface format.
 - **Spider-Man - Toxic City** displays at 800×480 after rotation.
 
