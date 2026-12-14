@@ -26,6 +26,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Package Windows, Linux and Python rescue scripts
         run: bash tools/package-android-adb-backup.sh
+      - name: Test packaged Python and Bash backups with a simulated device
+        run: python3 tools/tests/test_android_backup.py
+      - name: Check Windows backup script syntax
+        shell: pwsh
+        run: |
+          $code = Get-Content -Raw -LiteralPath tools/backup-android-adb.ps1
+          [void][scriptblock]::Create($code)
       - uses: actions/upload-artifact@v4
         with:
           name: PocketHLE-Android-ADB-Backup

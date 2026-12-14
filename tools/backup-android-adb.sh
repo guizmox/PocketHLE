@@ -14,6 +14,7 @@ finish() {
     fi
     exit "$result"
 }
+scratch=
 trap finish EXIT
 output=${1:-"PocketHLE-backup-$(date +%Y%m%d-%H%M%S).zip"}
 serial=${2:-}
@@ -24,8 +25,8 @@ This saves your games, settings and saves to a ZIP on this computer.
 It NEVER uninstalls PocketHLE or modifies its library.
 
 Before starting:
-  - Install Android Platform Tools (adb), zip, unzip and tar.
-    Debian/Ubuntu: sudo apt install adb zip unzip tar
+  - Install Android Platform Tools (adb), zip, unzip, tar and either Python 3 or jq.
+    Debian/Ubuntu: sudo apt install adb zip unzip tar python3
   - Enable USB debugging on the Android device and connect it by USB.
   - Unlock the device and accept its USB debugging authorization prompt.
   - Close any running game/import and leave enough disk space for TWO copies
@@ -53,7 +54,11 @@ INTRO
 for command in adb zip unzip tar find grep; do
     command -v "$command" >/dev/null || { echo "Missing command: $command" >&2; exit 1; }
 done
-[[ ! -e "$output" ]] || { echo "Output already exists: $output" >&2; exit 1; }
+if ! command -v python3 >/dev/null && ! command -v jq >/dev/null; then
+    echo 'Install python3 or jq to check the catalogue.' >&2
+    exit 1
+fi
+[[ ! -e "$output" && ! -L "$output" ]] || { echo "Output already exists: $output" >&2; exit 1; }
 output_dir=$(cd -- "$(dirname -- "$output")" && pwd)
 output="$output_dir/$(basename -- "$output")"
 scratch=$(mktemp -d "$output_dir/.pockethle-rescue.XXXXXXXX")
@@ -87,17 +92,35 @@ if ! "${adb_cmd[@]}" pull "$external" "$library" || [[ ! -f "$library/library.js
         fi
         rm -rf -- "$library"
     done
+    rm -f -- "$scratch/rescue.tar"
 fi
 [[ -f "$library/library.json" ]] || fail 'Android refused access; no usable backup created.'
 [[ -z "$(find "$library" ! -type d ! -type f -print -quit)" ]] || fail 'Links/special files are unsupported.'
+[[ -z "$(find "$library" -mindepth 1 -maxdepth 1 -iname '__pockethle_backup__.json' -print -quit)" ]] ||
+    fail 'Reserved backup marker in library.'
+if command -v python3 >/dev/null; then
+    python3 - "$library/library.json" <<'PYTHON' || fail 'Invalid or unsupported library.json.'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    data = json.load(stream)
+if not isinstance(data, dict) or not isinstance(data.get("games"), list):
+    sys.exit(1)
+schema = data.get("schema_version", 1)
+sys.exit(0 if type(schema) is int and schema in (0, 1) else 1)
+PYTHON
+else
+    jq -es 'length == 1 and (.[0] | type == "object" and (.games | type == "array")
+        and (has("schema_version") == false or .schema_version == 0 or .schema_version == 1))' \
+        "$library/library.json" >/dev/null || fail 'Invalid or unsupported library.json.'
+fi
 echo "[3/4] Creating the restore ZIP..."
 printf '%s\n' '{"format":"PocketHLE","version":1}' > "$library/__pockethle_backup__.json"
 (cd "$library" && zip -q -r "$scratch/backup.zip" .)
 echo "[4/4] Verifying every ZIP entry..."
 unzip -tq "$scratch/backup.zip" || fail 'ZIP validation failed.'
-unzip -Z1 "$scratch/backup.zip" | grep -qx 'library.json' || fail 'Missing catalogue.'
+unzip -Z1 "$scratch/backup.zip" | grep -Fx 'library.json' >/dev/null || fail 'Missing catalogue.'
 # Hard link publishes the verified ZIP atomically without overwriting an existing file.
-ln -- "$scratch/backup.zip" "$output" || fail 'Cannot publish ZIP (destination already exists?).'
+ln -T -- "$scratch/backup.zip" "$output" || fail 'Cannot publish ZIP (destination already exists?).'
 echo "Verified backup: $output"
 echo 'Keep a separate copy of this ZIP before uninstalling anything.'
 echo 'After installing the new APK, use PocketHLE: Restore library backup (ZIP).'

@@ -101,36 +101,45 @@ Do NOT uninstall PocketHLE until this script reports \"Verified backup\".
                 except (tarfile.TarError, OSError, ValueError) as error:
                     print(f"Could not read {source}: {error}")
                 shutil.rmtree(library, ignore_errors=True)
+            (scratch / "rescue.tar").unlink(missing_ok=True)
         catalog = library / "library.json"
         if not catalog.is_file():
             raise SystemExit("Backup failed: Android refused access. KEEP THE APP INSTALLED. No usable ZIP was created.")
+        if any(item.name.lower() == "__pockethle_backup__.json" for item in library.iterdir()):
+            raise SystemExit("Reserved backup marker in library. KEEP THE APP INSTALLED.")
         value = json.loads(catalog.read_text(encoding="utf-8"))
         if not isinstance(value, dict) or not isinstance(value.get("games"), list):
             raise SystemExit("Invalid library.json. KEEP THE APP INSTALLED.")
+        schema = value.get("schema_version", 1)
+        if type(schema) is not int or schema not in (0, 1):
+            raise SystemExit("Unsupported library schema. KEEP THE APP INSTALLED.")
         print("[3/4] Creating the restore ZIP...", flush=True)
         staged = scratch / "backup.zip"
         with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
             archive.writestr("__pockethle_backup__.json", '{"format":"PocketHLE","version":1}')
             for path in sorted(library.rglob("*")):
-                if path.is_symlink():
-                    raise SystemExit("Backup contains a symbolic link; aborting")
+                if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                    raise SystemExit("Backup contains a link or special file. KEEP THE APP INSTALLED.")
                 archive.write(path, path.relative_to(library).as_posix())
         print("[4/4] Verifying every ZIP entry...", flush=True)
         with zipfile.ZipFile(staged) as archive:
             bad = archive.testzip()
             if bad:
                 raise SystemExit(f"ZIP validation failed: {bad}")
+        # Only the temporary ADB copy is removed. Keep peak usage at two copies.
+        shutil.rmtree(library)
         # Exclusive creation also protects against another process creating this
         # filename while ADB was copying. Remove only our own partial output.
-        with output.open("xb") as dst:
-            try:
-                with staged.open("rb") as src:
-                    shutil.copyfileobj(src, dst)
+        destination = output.open("xb")
+        try:
+            with destination as dst, staged.open("rb") as src:
+                shutil.copyfileobj(src, dst)
                 dst.flush()
                 os.fsync(dst.fileno())
-            except BaseException:
-                output.unlink(missing_ok=True)
-                raise
+        except BaseException:
+            # Close the handle before cleanup, including on Windows.
+            output.unlink(missing_ok=True)
+            raise
     print(f"Verified backup: {output} ({output.stat().st_size} bytes)")
     print("Keep a separate copy of this ZIP before uninstalling anything.")
     print("After installing the new APK, use PocketHLE: Restore library backup (ZIP).")

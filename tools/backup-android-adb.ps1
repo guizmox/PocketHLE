@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $env:PATH = (Join-Path $PSScriptRoot 'platform-tools') + ';' + $PSScriptRoot + ';' + $env:PATH
 $scratch = $null
+$tar = $null
 function Invoke-Adb([string[]]$Arguments) {
     & adb @script:deviceArgs @Arguments
     if ($LASTEXITCODE -ne 0) { throw "ADB failed: $($Arguments -join ' ')" }
@@ -100,11 +101,21 @@ Do NOT uninstall PocketHLE until this script reports "Verified backup".
             Remove-Item -LiteralPath $library -Recurse -Force
         }
     }
+    if ($tar -and (Test-Path -LiteralPath $tar)) { Remove-Item -LiteralPath $tar -Force }
     $catalog = Join-Path $library 'library.json'
     if (!(Test-Path -LiteralPath $catalog)) { throw 'Android refused access; no usable backup created.' }
     $value = Get-Content -LiteralPath $catalog -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($null -eq $value -or $null -eq $value.PSObject.Properties['games'] -or $value.games -isnot [Array]) {
         throw 'Invalid library.json.'
+    }
+    if ($value.PSObject.Properties['schema_version']) {
+        $schema = $value.schema_version
+        if (($schema -isnot [int] -and $schema -isnot [long]) -or $schema -notin @(0, 1)) {
+            throw 'Unsupported library schema.'
+        }
+    }
+    if (Test-Path -LiteralPath (Join-Path $library '__pockethle_backup__.json')) {
+        throw 'Reserved backup marker in library.'
     }
     $items = @(Get-ChildItem -LiteralPath $library -Recurse -Force)
     foreach ($item in $items) {
@@ -117,6 +128,12 @@ Do NOT uninstall PocketHLE until this script reports "Verified backup".
     $staged = Join-Path $scratch 'backup.zip'
     $zip = [IO.Compression.ZipFile]::Open($staged, [IO.Compression.ZipArchiveMode]::Create)
     try {
+        foreach ($item in $items) {
+            if ($item.PSIsContainer) {
+                $name = $item.FullName.Substring($library.Length + 1).Replace('\','/')
+                $zip.CreateEntry($name + '/') | Out-Null
+            }
+        }
         foreach ($file in Get-ChildItem -LiteralPath $library -Recurse -Force -File) {
             $relative = $file.FullName.Substring($library.Length + 1).Replace('\','/')
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $relative, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
@@ -128,6 +145,7 @@ Do NOT uninstall PocketHLE until this script reports "Verified backup".
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
         foreach ($entry in $zip.Entries) {
+            if ($entry.FullName.EndsWith('/')) { continue }
             $stream = $entry.Open()
             try { $actual = [BitConverter]::ToString($sha.ComputeHash($stream)) } finally { $stream.Dispose() }
             $file = Join-Path $library ($entry.FullName.Replace('/','\'))
