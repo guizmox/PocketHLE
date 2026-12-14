@@ -753,14 +753,16 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "GetSystemDefaultUILanguage", en_us_lang_id);
     d.register_handler(dll, "GetUserDefaultLCID", en_us_lang_id);
     d.register_handler(dll, "GetSystemDefaultLCID", en_us_lang_id);
+    // Compatibility responses only. No pending GDI queue, and no
+    // per-DC raster/stretch mode in the current snapshot format.
     d.register_constant(dll, "SetROP2", 1, one_returning);
     d.register_constant(dll, "SetStretchBltMode", 1, one_returning);
     d.register_constant(dll, "GdiSetBatchLimit", 1, one_returning);
     d.register_constant(dll, "GdiFlush", 1, one_returning);
     d.register_handler(dll, "SetDIBitsToDevice", set_di_bits_to_device);
     d.register_handler(dll, "StretchDIBits", stretch_di_bits);
-    d.register_constant(dll, "SetDIBits", 1, one_returning);
-    d.register_constant(dll, "GetDIBits", 0, zero_returning);
+    d.register_handler(dll, "SetDIBits", gdi_dib_transfer::set);
+    d.register_handler(dll, "GetDIBits", gdi_dib_transfer::get);
     d.register_handler(dll, "GetPixel", get_pixel);
     d.register_handler(dll, "SetPixel", set_pixel);
     d.register_handler(dll, "SetSysColors", set_sys_colors);

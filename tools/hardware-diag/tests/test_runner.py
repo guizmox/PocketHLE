@@ -108,10 +108,15 @@ class RunnerTests(unittest.TestCase):
 
     def test_mesa_requires_all_cases_and_success(self):
         total = len(RUN["MESA_TESTS"])
-        for count, status in [(None, 0), (total - 1, 0), (total, 1), (total, 0)]:
-            with self.subTest(count=count, status=status):
-                code, calls, _ = self.invoke(["--only", "mesa"], [(count, status)])
-                self.assertEqual(code == 0, count == total and status == 0)
+        cases = RUN["MESA_TESTS"]
+        self.assertEqual(len(set(cases)), total)
+        wrong = cases[:-1] + ["gpu::tests::unrelated"]
+        for output, status in [(None, 0), (cases[:-1], 0), (wrong, 0), (cases, 1), (cases, 0)]:
+            with self.subTest(output=output, status=status):
+                code, calls, _ = self.invoke(["--only", "mesa"], [(output, status)])
+                self.assertEqual(code == 0, output == cases and status == 0)
+                for case in cases:
+                    self.assertIn(case, calls[0])
                 self.assertIn("--exact", calls[0])
                 self.assertIn("--ignored", calls[0])
 

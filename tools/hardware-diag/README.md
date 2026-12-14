@@ -119,8 +119,11 @@ from the repository root to reproduce CI on Ubuntu:
   links the hook, optimization and translation block tests with assertions enabled.
 - With Mesa EGL and llvmpipe installed, run
   `EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe python3 tools/hardware-diag/run.py --only mesa`.
-  Five tests check display program linking, renderer identity, RGB565 blending
-  and shader precision on desktop GL and GLES. This does not validate physical GPUs.
+  Seven named tests cover display program linking, renderer identity, RGB565
+  blending and precision, packed colours with odd row widths, and recreation
+  of shared consumers with deferred readback. The runner checks each test name.
+  On physical devices also exercise suspend/resume, rotation, context loss,
+  audio, input and snapshot restore. Record the device, driver and game build.
 
 The build verifies the card marker, VFS data, invalid-image probe, one ARM
 executable and twelve DLLs before replacing the public ZIP. When only member

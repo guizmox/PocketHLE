@@ -221,6 +221,7 @@ pub(crate) use file_io::read_guest_file_for;
 use file_io::*;
 
 mod gdi_blit;
+mod gdi_dib_transfer;
 pub(crate) use gdi_blit::snapshot_bitmap_pixels;
 pub(crate) use gdi_blit::stretch_blt_inner;
 pub(crate) use gdi_blit::sync_bitmap_to_guest;

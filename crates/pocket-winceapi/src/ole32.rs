@@ -70,11 +70,26 @@ pub fn register(d: &mut WinCeDispatcher) {
     }
     d.register_handler(dll, WMP_CHILD_METHOD, wmp_child_method);
     crate::directshow::register(d);
-    d.register_constant(dll, "CoGetMalloc", 0, zero_returning);
+    d.register_handler(dll, "CoGetMalloc", co_get_malloc);
 }
 
-fn zero_returning(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(0))
+const E_NOTIMPL: u32 = 0x8000_4001;
+const E_INVALIDARG: u32 = 0x8007_0057;
+
+fn co_get_malloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let context = ctx.arg_u32(0)?;
+    let out = ctx.arg_u32(1)?;
+    if !access(ctx, out, 4, Prot::WRITE)? {
+        return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
+    }
+    // CoTaskMem* is available, but we have no guest IMalloc vtable.
+    // Never let the caller dereference an unchanged output after S_OK.
+    ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
+    Ok(DispatchOutcome::ReturnedR0(if context == 1 {
+        E_NOTIMPL
+    } else {
+        E_INVALIDARG
+    }))
 }
 
 const CLSID_WMP: [u8; 16] = [
@@ -366,6 +381,37 @@ mod tests {
         cpu.write_mem(0x1100, &CLSID_WMP).unwrap();
         cpu.write_mem(0x1200, &IID_WMP_PLAYER).unwrap();
         (cpu, k, d)
+    }
+
+    #[test]
+    fn co_get_malloc_never_publishes_an_uninitialized_interface() {
+        let (mut cpu, mut k, mut d) = fixture();
+        let free = k.heap.free_bytes();
+        for (context, out, expected) in [
+            (1, 0x1300, E_NOTIMPL),
+            (0, 0x1300, E_INVALIDARG),
+            (1, 0, E_POINTER),
+            (1, u32::MAX - 2, E_POINTER),
+        ] {
+            cpu.write_mem(0x1300, &[0xaa; 8]).unwrap();
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "ole32.dll",
+                    "CoGetMalloc",
+                    &[context, out]
+                ),
+                ReturnedR0(expected)
+            );
+            assert_eq!(
+                cpu.read_u32_le(0x1300).unwrap(),
+                if out == 0x1300 { 0 } else { 0xaaaa_aaaa }
+            );
+            assert_eq!(cpu.read_u32_le(0x1304).unwrap(), 0xaaaa_aaaa);
+        }
+        assert_eq!(k.heap.free_bytes(), free);
     }
 
     #[test]

@@ -142,6 +142,14 @@ HLE state without entering the abandoned guest stack. The [RAM
 contracts](AGENTS.md#16-guest-ram-diagnostic-and-failure-contracts) document
 API errors and the real ARM diagnostic.
 
+For a non-null block and nonzero request, `HeapReAlloc` with
+`HEAP_REALLOC_IN_PLACE_ONLY` (0x10) can consume the adjacent free extent or
+return unused space. If the block cannot grow there, the old address, data and
+size remain valid. The process and private heaps share this path, including
+rollback of page charges. Only the newly exposed tail is zeroed in place.
+The CRT, null pointer and process-heap zero-size paths retain their existing
+semantics. No new fields are serialized.
+
 The legacy ARM and Thumb loader records the mapped `.pdata` range for
 each executable image. Exception dispatch walks the faulting thread's
 stack, using those records and the executed prologue or remaining
@@ -216,6 +224,11 @@ previous file and registry state until publication succeeds.
 | Standard control panel | Passive cplmain resources and shared controls implement Owner, Display, Keyboard, Mouse, System, sound and Input Panel pages. Validate the full form before durable registry publication. |
 
 ## COM, Automation and local documents
+
+The OLE32 HLE entry point `CoGetMalloc` clears a writable output and returns
+`E_NOTIMPL` for the task context (1). Invalid contexts return `E_INVALIDARG`,
+and invalid outputs return `E_POINTER`. A guest IMalloc vtable is unavailable.
+The separate CoTaskMem allocation functions remain callable.
 
 HLE media and XML providers keep their existing classes. Other native
 in-process COM classes resolve private `HKCR\CLSID\{guid}\InprocServer32`
@@ -301,6 +314,53 @@ the sender with failure. Combined message/object waits use the shared
 readiness predicate. Ordinary object waits leave pending sends in the
 GUI queue.
 
+## Bitmap transfers and compatibility responses
+
+`SetDIBits` and `GetDIBits` transfer partial or full scan lines between an
+unselected compatible RGB565 bitmap and a 40-byte BITMAPINFOHEADER with
+matching dimensions. They support DIB_RGB_COLORS, BI_RGB (16-bit RGB555,
+24-bit BGR, 32-bit BGRX) and 16-bit BI_BITFIELDS with RGB555 or RGB565 masks.
+Rows use DWORD alignment and follow the sign of the header height. A null
+GetDIBits buffer and zero bit depth request the image layout. Indexed bitmaps,
+compressed formats, guest-backed sections and selected bitmaps are rejected.
+SetDIBitsToDevice and StretchDIBits use the separate drawing path.
+
+The following table covers all explicit constant registrations in
+`coredll/exports.rs` and `coredll/wave_out.rs`. A return value alone cannot
+establish support. Trace the importing game and test the listed effect before
+replacing a compatibility response. Higher priority goes to callers that rely
+on output memory or state after an apparent success.
+
+| COREDLL API | Response | Interpretation and next functional check |
+| --- | --- | --- |
+| `GetIdleTime` | `u32::MAX` | Unsupported counter sentinel. Check the caller's fallback. |
+| `GetFileInformationByHandle` | `0` | Explicit failure. Check metadata and last error before implementing. |
+| `ImmDisableIME` | `1` | Simulated success. Verify composition after thread changes. |
+| `ClipCursor` | `1` | Simulated success. Trace cursor clipping at window edges. |
+| `GetSystemPaletteEntries` | `0` | No entries. Check indexed display fallbacks. |
+| `waveOutMessage` | `0` | Possible false success. Identify the message and any required output first. |
+| `UnregisterFunc1` | `0` | Unclassified legacy result. Identify the caller and ownership contract. |
+| `SetROP2` | `1` | No per-DC mode. Test XOR drawing twice, prior mode and SaveDC/RestoreDC. |
+| `SetStretchBltMode` | `1` | No per-DC mode. Test shrink filters and restoration. |
+| `GdiSetBatchLimit` | `1` | Immediate renderer. No queue limit is stored. |
+| `GdiFlush` | `1` | Synchronous no-op. Check visibility of writes before presentation. |
+| `SystemIdleTimerReset` | `0` | No idle timer. Preserve the fast path used by Toy Golf. |
+| `ImmEscapeW` | `0` | Unsupported escape. Check individual command contracts. |
+| `ImmSetCompositionWindow` | `1` | Simulated success. Check composition positioning. |
+| `SipSetCurrentIM` | `1` | Simulated success. Check input method selection on subsequent reads. |
+| `SipStatus` | `0` | Fixed status. Check the software keyboard lifecycle. |
+| `uncaught_exception` | `0` | Assumes no active unwind. Check native exception paths. |
+| `CacheSync` | `1` | Compatibility hint. Test code modification and translation invalidation. |
+| `ord:1825` | `0` | Unclassified ordinal. Identify the target CE image and importing binary. |
+
+Custom handlers require separate review. The fmodce prefix fallback in
+`pocket-winceapi/src/lib.rs` returns 1 by default and reports version 3.75
+to Xtrakt. This permits startup without proving audio output. Compare runs with
+and without native middleware. WMP collection slots in `ole32.rs` can also
+return compatibility results. Check output pointers before adding callers.
+Keep the CLI message-budget exception for Cops & Robbers and the Asphalt 2 CAB
+heuristic until startup and colliding short names can be tested independently.
+
 ## Device services
 
 One shared service context belongs to a device. API-set registrations
@@ -345,6 +405,10 @@ size negotiation. Successful identity retrieval clears the probe error.
 [Per-game identity settings](OPTIONS.md#misc-and-device-identity)
 
 ## Snapshots and validation
+
+Run `python3 tools/check-jni.py` after changing NativeBridge. It compares
+static Kotlin declarations with JNI exports, including arguments and returns.
+The source check does not exercise ART, packaging, nullability or callbacks.
 
 The shared restore pipeline checks device identity, file/mapping roots,
 provider ownership, heap allocations, callback roots, threads and graph

@@ -109,26 +109,68 @@ impl Heap {
         let Some(used) = heap.resized_usage(previous, size) else {
             return Ok(None);
         };
+        let Some(p) = self.resize_chunk(old.zip(previous), size, in_place, initialize)? else {
+            return Ok(None);
+        };
+        let heap = self.private.heaps.get_mut(&handle).unwrap();
+        heap.used = used;
+        if let Some(old) = old {
+            heap.blocks.remove(&old);
+        }
+        heap.blocks.insert(p, size);
+        if let (Some(old), Some(n)) = (old.filter(|&old| old != p), previous) {
+            self.release_chunk(old, n);
+        }
+        Ok(Some(p))
+    }
+
+    /// Keep the address and original allocation kind. Publish the new size
+    /// only after the guest tail has been initialized successfully.
+    pub fn resize_process_in_place<E>(
+        &mut self,
+        p: u32,
+        size: u32,
+        initialize: impl FnOnce(u32, u32) -> Result<(), E>,
+    ) -> Result<Option<u32>, E> {
+        let Some(old) = self.msize(p) else {
+            return Ok(None);
+        };
+        if self
+            .resize_chunk(Some((p, old)), size, true, initialize)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        self.live.get_mut(&p).expect("live allocation").size = size;
+        Ok(Some(p))
+    }
+
+    // Shared by both heap kinds. Ownership tables and private quotas are
+    // committed by the caller. A failed initialization rolls back page charges.
+    fn resize_chunk<E>(
+        &mut self,
+        previous: Option<(u32, u32)>,
+        size: u32,
+        in_place: bool,
+        initialize: impl FnOnce(u32, u32) -> Result<(), E>,
+    ) -> Result<Option<u32>, E> {
         let Some(need) = Self::chunk_size(size) else {
             return Ok(None);
         };
-        if let (Some(original), Some(n)) = (old, previous) {
+        if let Some((original, n)) = previous {
             let start = original - HEAP_HEADER_BYTES;
             let end = start + Self::chunk_size(n).expect("live allocation");
             if let Some(next) = start.checked_add(need) {
-                if next <= end || self.extend_private(end, next) {
+                if next <= end || self.extend_chunk(end, next) {
                     if let Err(e) = initialize(original, n) {
                         if next > end {
-                            self.trim_private(end, next);
+                            self.trim_chunk(end, next);
                         }
                         return Err(e);
                     }
                     if next < end {
-                        self.trim_private(next, end);
+                        self.trim_chunk(next, end);
                     }
-                    let heap = self.private.heaps.get_mut(&handle).unwrap();
-                    heap.blocks.insert(original, size);
-                    heap.used = used;
                     return Ok(Some(original));
                 }
             }
@@ -139,24 +181,15 @@ impl Heap {
         let Some(p) = self.reserve_chunk(size) else {
             return Ok(None);
         };
-        if let Err(e) = initialize(p, previous.unwrap_or(0)) {
+        if let Err(e) = initialize(p, previous.map_or(0, |(_, n)| n)) {
             self.release_chunk(p, size);
             return Err(e);
-        }
-        let heap = self.private.heaps.get_mut(&handle).unwrap();
-        heap.used = used;
-        if let Some(old) = old {
-            heap.blocks.remove(&old);
-        }
-        heap.blocks.insert(p, size);
-        if let (Some(old), Some(n)) = (old, previous) {
-            self.release_chunk(old, n);
         }
         Ok(Some(p))
     }
 
     // Extending a live allocation must not charge its last page twice.
-    fn extend_private(&mut self, end: u32, next: u32) -> bool {
+    fn extend_chunk(&mut self, end: u32, next: u32) -> bool {
         let Ok(i) = self.free.binary_search_by_key(&end, |&(base, _)| base) else {
             return false;
         };
@@ -177,7 +210,7 @@ impl Heap {
         true
     }
 
-    fn trim_private(&mut self, end: u32, next: u32) {
+    fn trim_chunk(&mut self, end: u32, next: u32) {
         let first = end.checked_next_multiple_of(4096).unwrap_or(next);
         if first < next {
             self.release_pages(first, next - first);
@@ -214,6 +247,26 @@ mod tests {
     fn alloc(h: &mut Heap, id: u32, size: u32) -> Option<u32> {
         h.resize_private(id, None, size, false, |_, _| Ok::<_, ()>(()))
             .unwrap()
+    }
+
+    #[test]
+    fn process_in_place_failure_restores_extent_and_owner() {
+        let mut h = Heap::new(0x10000, 0x10000);
+        let p = h.alloc_cpp(16).unwrap();
+        let free = h.free_bytes();
+        assert_eq!(h.resize_process_in_place(p, 8192, |_, _| Err(42)), Err(42));
+        assert_eq!(h.msize(p), Some(16));
+        assert_eq!(h.free_bytes(), free);
+        assert_eq!(
+            h.resize_process_in_place(p, u32::MAX, |_, _| Ok::<_, ()>(())),
+            Ok(None)
+        );
+        assert_eq!(
+            h.resize_process_in_place(p, 8, |_, _| Ok::<_, ()>(())),
+            Ok(Some(p))
+        );
+        assert!(!h.owns_global_block(p));
+        assert_eq!(h.msize(p), Some(8));
     }
 
     #[test]

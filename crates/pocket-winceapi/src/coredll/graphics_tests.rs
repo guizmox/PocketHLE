@@ -4429,3 +4429,40 @@ fn classic_combo_popup_escapes_toolbar_clip_and_restores_underlying_native_pixel
     assert_eq!(kernel.controls.get(combo).unwrap().list_selected, Some(2));
     assert_eq!(kernel.framebuffer.resident_cpu().unwrap().pixels, source);
 }
+
+#[test]
+fn immediate_gdi_writes_are_visible_before_and_after_flush() {
+    use crate::bluetooth::tests::{call as dispatch, setup};
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    let dc = kernel.gdi.create_memory_dc();
+    let bitmap = kernel.gdi.create_compatible_bitmap(2, 1);
+    kernel.gdi.select_into(dc, bitmap);
+    let mut invoke = |name: &str, args: &[u32]| {
+        dispatch(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "coredll.dll",
+            name,
+            args,
+        )
+    };
+    // These are the current compatibility replies, not evidence that
+    // other ROP or stretch modes are faithfully implemented.
+    for (name, args) in [
+        ("SetROP2", &[dc, 13][..]),
+        ("SetStretchBltMode", &[dc, 3][..]),
+        ("GdiSetBatchLimit", &[1][..]),
+    ] {
+        assert_eq!(invoke(name, args), DispatchOutcome::ReturnedR0(1));
+    }
+    let red = DispatchOutcome::ReturnedR0(0xff);
+    assert_eq!(invoke("SetPixel", &[dc, 1, 0, 0xff]), red);
+    assert_eq!(invoke("GetPixel", &[dc, 1, 0]), red);
+    assert_eq!(invoke("GdiFlush", &[]), DispatchOutcome::ReturnedR0(1));
+    assert_eq!(invoke("GetPixel", &[dc, 1, 0]), red);
+    assert_eq!(
+        invoke("GetPixel", &[dc, 0, 0]),
+        DispatchOutcome::ReturnedR0(0)
+    );
+}

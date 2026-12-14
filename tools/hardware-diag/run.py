@@ -13,6 +13,8 @@ from cargo_checks import ARM_MINIMUM, arm_command, checked_count
 
 
 MESA_TESTS = [
+    "gpu::shared_root_tests::persistent_root_recreates_consumer_and_keeps_deferred_readback_valid",
+    "gpu::shared_root_tests::packed_rgb565_shader_matches_all_colors_backlights_and_odd_rows",
     "gpu::shared_root_tests::shared_reconstruction_program_links_on_desktop_and_es",
     "gpu::shared_root_tests::android_conversion_program_links_with_the_actual_vertex_shader",
     "gpu::tests::host_renderer_identity_matches_the_current_desktop_and_es_driver",
@@ -225,6 +227,8 @@ def main():
                     required = NATIVE_CASES.get(name, ())
                 elif args.only == "frontends":
                     required = FRONTEND_CASES[name]
+                elif args.only == "mesa":
+                    required = [case.rsplit("::", 1)[-1] for case in MESA_TESTS]
                 passed = checked_count(log, minimum, cases=required)
             except (OSError, ValueError) as exc:
                 code, error = 1, str(exc)

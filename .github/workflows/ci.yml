@@ -93,6 +93,10 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Check workspace versions and dependency graph
         run: python3 tools/check-workspace.py
+      - name: Check Kotlin and Rust NativeBridge signatures
+        run: |
+          python3 tools/tests/test_jni.py
+          python3 tools/check-jni.py
       - name: Test quality checks
         run: python3 tools/tests/test_quality_checks.py
 

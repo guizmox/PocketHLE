@@ -97,9 +97,42 @@ pub(super) fn heap_realloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
     let p = ctx.arg_u32(2)?;
     let size = ctx.arg_u32(3)?;
     if handle == FAKE_PROCESS_HEAP {
-        return do_realloc(ctx, p, size);
+        // Preserve the established CRT/null/zero-size paths. A nonzero
+        // in-place request must never fall back to allocate/copy/free.
+        if flags & IN_PLACE_ONLY == 0 || p == 0 || size == 0 {
+            return do_realloc(ctx, p, size);
+        }
+        if ctx.kernel.owns_system_block(p) || ctx.kernel.heap.msize(p).is_none() {
+            return failure(ctx, 87, 0);
+        }
+        let cpu = &mut *ctx.cpu;
+        let result = ctx
+            .kernel
+            .heap
+            .resize_process_in_place(p, size, |ptr, previous| {
+                zero_tail(cpu, ptr, previous, size)
+            })?;
+        return match result {
+            Some(ptr) => Ok(DispatchOutcome::ReturnedR0(ptr)),
+            None => failure(ctx, 8, 0),
+        };
     }
     private_resize(ctx, handle, Some(p), size, flags & IN_PLACE_ONLY != 0)
+}
+
+const CHUNK: u32 = 4096;
+
+fn zero_tail(
+    cpu: &mut dyn pocket_cpu::Cpu,
+    p: u32,
+    start: u32,
+    size: u32,
+) -> Result<(), pocket_cpu::CpuError> {
+    for at in (start..size).step_by(CHUNK as usize) {
+        let count = (size - at).min(CHUNK) as usize;
+        cpu.write_mem(p + at, &[0; CHUNK as usize][..count])?;
+    }
+    Ok(())
 }
 
 fn private_resize(
@@ -120,7 +153,6 @@ fn private_resize(
         .heap
         .resize_private(handle, old, size, in_place, |p, previous| {
             // Keep host scratch bounded even for a large guest allocation.
-            const CHUNK: u32 = 4096;
             let copied = previous.min(size);
             if let Some(from) = old.filter(|&from| from != p) {
                 for at in (0..copied).step_by(CHUNK as usize) {
@@ -128,11 +160,7 @@ fn private_resize(
                     cpu.write_mem(p + at, &bytes)?;
                 }
             }
-            for at in (copied..size).step_by(CHUNK as usize) {
-                let count = (size - at).min(CHUNK) as usize;
-                cpu.write_mem(p + at, &[0; CHUNK as usize][..count])?;
-            }
-            Ok::<(), pocket_cpu::CpuError>(())
+            zero_tail(cpu, p, copied, size)
         })?;
     match result {
         Some(p) => Ok(DispatchOutcome::ReturnedR0(p)),
@@ -145,6 +173,44 @@ mod tests {
     use crate::bluetooth::tests::{call, setup};
     use pocket_cpu::{Cpu, Prot};
     use pocket_kernel::DispatchOutcome;
+
+    #[test]
+    fn process_realloc_in_place_preserves_the_original_on_failure() {
+        let (mut cpu, mut k, mut d) = setup();
+        cpu.map_region(k.heap.base(), 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        macro_rules! invoke {
+            ($name:literal,$args:expr) => {{
+                let DispatchOutcome::ReturnedR0(v) =
+                    call(&mut cpu, &mut k, &mut d, "coredll.dll", $name, &$args)
+                else {
+                    panic!("unexpected handler outcome")
+                };
+                v
+            }};
+        }
+        let h = invoke!("GetProcessHeap", []);
+        let p = invoke!("HeapAlloc", [h, 0, 16]);
+        let guard = invoke!("HeapAlloc", [h, 0, 32]);
+        assert_ne!(p, 0);
+        assert_ne!(guard, 0);
+        cpu.write_mem(p, &[0x5a; 16]).unwrap();
+        cpu.write_mem(guard, &[0xbb; 32]).unwrap();
+        let free = k.heap.free_bytes();
+        assert_eq!(invoke!("HeapReAlloc", [h, 0x10, p, 128]), 0);
+        assert_eq!(k.last_error(), 8);
+        assert_eq!(k.heap.free_bytes(), free);
+        assert_eq!(invoke!("HeapSize", [h, 0, p]), 16);
+        assert_eq!(cpu.read_mem(p, 16).unwrap(), [0x5a; 16]);
+        assert_eq!(cpu.read_mem(guard, 32).unwrap(), [0xbb; 32]);
+        assert_eq!(invoke!("HeapFree", [h, 0, guard]), 1);
+        assert_eq!(invoke!("HeapReAlloc", [h, 0x18, p, 8192]), p);
+        assert_eq!(cpu.read_mem(p, 16).unwrap(), [0x5a; 16]);
+        assert!(cpu.read_mem(p + 16, 8176).unwrap().iter().all(|&b| b == 0));
+        assert_eq!(invoke!("HeapReAlloc", [h, 0x10, p, 8]), p);
+        assert_eq!(invoke!("HeapSize", [h, 0, p]), 8);
+        assert_eq!(invoke!("HeapFree", [h, 0, p]), 1);
+    }
 
     #[test]
     fn private_heap_dispatch_rejects_foreign_and_destroyed_handles() {

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -246,6 +247,24 @@ exit "$CURRENT_STATUS"''',
     def test_without_baseline(self):
         self.invoke("workflow_dispatch", 7, CURRENT_STATUS="7")
         self.invoke("push", 0, BASE_SHA="0" * 40)
+
+
+class CompatibilityTests(unittest.TestCase):
+    def test_constant_inventory(self):
+        coredll = ROOT / "crates/pocket-winceapi/src/coredll"
+        bindings = []
+        for source in ("exports.rs", "wave_out.rs"):
+            text = (coredll / source).read_text(encoding="utf-8")
+            entries = re.findall(
+                r'\.register_constant\(\s*dll,\s*"([^"]+)",\s*([^,\s]+),', text
+            )
+            self.assertEqual(len(entries), text.count(".register_constant("), source)
+            bindings.extend(entries)
+        guide = (ROOT / "docs/WINCE-RUNTIME.md").read_text(encoding="utf-8")
+        table = guide.split("| COREDLL API | Response |", 1)[1].split("\n\n", 1)[0]
+        rows = re.findall(r"^\| `([^`]+)` \| `([^`]+)` \|", table, re.M)
+        self.assertTrue(rows)
+        self.assertCountEqual(bindings, rows, "Review the runtime guide after changing an API")
 
 
 if __name__ == "__main__":

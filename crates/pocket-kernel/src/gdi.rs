@@ -1178,7 +1178,7 @@ impl GdiState {
             .chain(self.saved_dcs.values().flatten())
     }
 
-    fn bitmap_is_referenced(&self, handle: u32) -> bool {
+    pub fn bitmap_is_referenced(&self, handle: u32) -> bool {
         self.live_and_saved_dcs()
             .any(|dc| dc.selected_bitmap == Some(handle))
     }
