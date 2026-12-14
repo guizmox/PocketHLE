@@ -98,7 +98,9 @@ jobs:
           python3 tools/tests/test_jni.py
           python3 tools/check-jni.py
       - name: Test quality checks
-        run: python3 tools/tests/test_quality_checks.py
+        run: |
+          python3 tools/tests/test_quality_checks.py
+          python3 tools/tests/test_frontend_parity.py
 
   markdown-links:
     name: Markdown links and shared assets

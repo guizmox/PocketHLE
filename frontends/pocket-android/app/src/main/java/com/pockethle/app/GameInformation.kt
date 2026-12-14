@@ -44,8 +44,23 @@ object GameInformation {
         }
         val evidence = metadata.optJSONArray("evidence")
         if (evidence != null && evidence.length() > 0) {
-            text("TECHNICAL DETAILS / DETECTION EVIDENCE", true)
-            for (i in 0 until evidence.length()) text(evidence.optString(i))
+            val details = TextView(context).apply {
+                text = (0 until evidence.length()).joinToString("\n") { evidence.optString(it) }
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+                visibility = android.view.View.GONE
+            }
+            val heading = "Technical details / detection evidence"
+            content.addView(android.widget.Button(context).apply {
+                isAllCaps = false
+                text = "▸ $heading"
+                setOnClickListener {
+                    val expand = details.visibility != android.view.View.VISIBLE
+                    details.visibility = if (expand) android.view.View.VISIBLE else android.view.View.GONE
+                    text = if (expand) "▾ $heading" else "▸ $heading"
+                }
+            })
+            content.addView(details)
         }
         AlertDialog.Builder(context).setTitle(title)
             .setView(ScrollView(context).apply { addView(content) })

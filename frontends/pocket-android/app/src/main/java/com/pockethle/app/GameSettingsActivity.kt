@@ -40,6 +40,7 @@ class GameSettingsActivity : HostKeyActivity() {
     class GamePreferencesFragment : ScrollingTitlePreferenceFragment() {
         private lateinit var rootDir: String
         private lateinit var gameId: String
+        private var supportLibraries = emptyList<String>()
         private var current: GameSettings = GameSettings.default()
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
@@ -170,7 +171,7 @@ class GameSettingsActivity : HostKeyActivity() {
                 controlsCategory.addPreference(androidx.preference.SwitchPreferenceCompat(requireContext()).apply {
                     key="pocketpc_phone_softkeys"; title="Smartphone keypad mapping"; isPersistent=false
                     isChecked=current.pocketpcPhoneSoftkeys
-                    summary="Swaps existing button positions only. In Controller layout: F1/1 left, 3/F2 right, 5/7/9/Enter in the diamond, */0/# in the toolbar. Screen, D-pad, stick and slot sizes stay unchanged. Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0; Action remains Enter. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply."
+                    summary="Classic portrait: F1 / 1 / 3 / F2 above Enter / 7 / 9 / 5. Classic landscape. Left: F1 / 1 above Enter / 7. Right: 3 / F2 above 9 / 5. Controller: F1/1 left, 3/F2 right, 5/7/9/Enter in the diamond, */0/# in the toolbar. Screen, D-pad, stick and slot sizes stay unchanged. Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0; Action remains Enter. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply."
                     setOnPreferenceChangeListener { _, value ->
                         current=current.copy(pocketpcPhoneSoftkeys=value as Boolean)
                         writeGameSettings();true
@@ -233,9 +234,9 @@ class GameSettingsActivity : HostKeyActivity() {
                 findPreference<androidx.preference.PreferenceCategory>("graphics_category")!!.addPreference(ListPreference(requireContext()).apply {
                     isVisible = current.windowsCe != null || graphics?.optBoolean("gapi") == true
                     key="pocketpc_gapi_columns";title="GAPI display compatibility";isPersistent=false
-                    entries=arrayOf("Linear scanlines (default)","Columns (early portrait LCD)")
+                    entries=arrayOf("Linear scanlines (default)","Rotated LCD columns")
                     entryValues=arrayOf("false","true");value=current.pocketpcGapiColumns.toString()
-                    summaryProvider=androidx.preference.Preference.SummaryProvider<ListPreference> { "${it.entry}\nUse Columns if a PocketPC game's image or text wraps around the screen or appears shifted. Restart the game after changing this compatibility setting." }
+                    summaryProvider=androidx.preference.Preference.SummaryProvider<ListPreference> { "${it.entry}\nUse Rotated LCD columns if the image or text wraps around the screen or appears shifted. Restart the game to apply." }
                     // AlertDialog's message hides its single-choice list.
                     // The settings-row summary already contains the help text.
                     dialogTitle="GAPI display compatibility"
@@ -332,6 +333,22 @@ class GameSettingsActivity : HostKeyActivity() {
                     true
                 }
             }
+            // Keep programmatically added controls in desktop reading order.
+            listOf(
+                "dpad_deadzone", "pocketpc_tilt_input", "accelerometer_arrows",
+                "accelerometer_output", "pocketpc_phone_softkeys", "pocketpc_swap_button_groups",
+                "pocketpc_controls", "ppc_stylus_editor", "ppc_view_grid"
+            ).forEachIndexed { index, name ->
+                findPreference<androidx.preference.Preference>(name)?.order = index
+            }
+            if (supportLibraries.isNotEmpty()) {
+                preferenceScreen.addPreference(androidx.preference.Preference(requireContext()).apply {
+                    title = "Support libraries"
+                    summary = supportLibraries.joinToString(", ")
+                    isPersistent = false
+                    isSelectable = false
+                })
+            }
         }
 
         private fun configureDisplay(json: JSONArray?) {
@@ -388,7 +405,11 @@ class GameSettingsActivity : HostKeyActivity() {
             return runCatching {
                 val obj = JSONObject(raw)
                 if (obj.has("ok") && !obj.optBoolean("ok", true)) null
-                else GameSettings.fromJson(obj)
+                else {
+                    val libraries = obj.optJSONArray("support_libraries") ?: JSONArray()
+                    supportLibraries = List(libraries.length()) { libraries.getString(it) }
+                    GameSettings.fromJson(obj)
+                }
             }.getOrNull()
         }
 

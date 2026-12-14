@@ -334,21 +334,16 @@ pub(super) fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
                     CreateStage::Size | CreateStage::InitialCreate
                 ) {
                     let hwnd = ctx.kernel.create_frame_hwnd;
-                    // Send visibility and focus before returning, so a later
-                    // synthetic focus gain cannot resume an uninitialized clock.
-                    // Keep activation on the startup queue: entering an activation
-                    // handler while CreateWindowExW is still constructing the
-                    // window can reach application state initialized by its caller.
+                    // A visible overlapped window can still be under construction.
+                    // Keep focus behind activation until its caller pumps messages.
+                    let defer_focus = defer_initial_focus(ctx.kernel, hwnd);
                     if hwnd == FAKE_HWND
                         && ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
                         && window_is_visible(ctx.kernel, hwnd)
                     {
-                        if let Some(index) = ctx
-                            .kernel
-                            .pending_startup
-                            .iter()
-                            .position(|m| matches!(m.0, WM_SHOWWINDOW | WM_SETFOCUS))
-                        {
+                        if let Some(index) = ctx.kernel.pending_startup.iter().position(|m| {
+                            m.0 == WM_SHOWWINDOW || (!defer_focus && m.0 == WM_SETFOCUS)
+                        }) {
                             if let Some(proc) = ctx
                                 .kernel
                                 .window_procs
@@ -745,6 +740,18 @@ pub(super) fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
     Ok(DispatchOutcome::ReturnedR0(hwnd))
 }
 
+// Only visible-at-creation overlapped windows follow deferred activation.
+// Popups and initially hidden windows retain synchronous first-show focus.
+fn defer_initial_focus(kernel: &KernelState, hwnd: u32) -> bool {
+    const WS_POPUP: u32 = 0x8000_0000;
+    const WS_CHILD: u32 = 0x4000_0000;
+    kernel
+        .window_styles
+        .get(&hwnd)
+        .is_some_and(|&(style, _)| style & (WS_POPUP | WS_CHILD) == 0)
+        && kernel.pending_startup.iter().any(|m| m.0 == WM_ACTIVATE)
+}
+
 fn activate_visible_created_window(kernel: &mut KernelState, hwnd: u32) {
     if window_is_visible(kernel, hwnd) {
         system_sound::window_event(kernel, hwnd, pocket_kernel::system_sound::SystemEvent::Open);
@@ -825,8 +832,8 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
             if frame.thread == ctx.kernel.current_thread
                 && ctx.cpu.read_reg(ArmReg::Sp)? >= frame.sp
             {
-                // Initial focus is a sent window notification, not a queued input
-                // event. Deliver it before returning from the first ShowWindow.
+                // Preserve synchronous focus for popups and the first reveal
+                // of a hidden window.
                 // COD2 saves its audio level on focus loss and restores it on
                 // focus gain: a late synthetic WM_SETFOCUS reaches its game loop
                 // without a preceding loss and restores an uninitialized zero.
@@ -835,6 +842,10 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
                 if ctx.kernel.create_stage == CreateStage::Size
                     && ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
                     && !matches!(frame.args[1], 0 | 4 | 8)
+                    // An already visible window receives a redundant ShowWindow.
+                    // Do not pull focus ahead of its queued activation here either.
+                    && (!defer_initial_focus(ctx.kernel, hwnd)
+                        || ctx.kernel.pending_startup.iter().any(|m| m.0 == WM_SHOWWINDOW))
                     && ctx
                         .kernel
                         .pending_startup

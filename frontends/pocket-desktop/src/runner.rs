@@ -745,15 +745,8 @@ impl Runner {
             }
         }
         if let Some((key, dir)) = pocket_library::cab_defaults::missing_save_dir(&game.registry) {
-            if emu
-                .process()
-                .is_some_and(|p| p.state.registry.value(key, "SaveDir").is_none())
-            {
-                emu.set_registry_value(
-                    key,
-                    "SaveDir",
-                    pocket_core::kernel::registry::RegistryValue::Sz(dir.to_owned()),
-                );
+            if let Some(process) = emu.process_mut() {
+                process.state.registry.apply_cab_save_default(key, dir);
             }
         }
 

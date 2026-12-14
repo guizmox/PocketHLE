@@ -106,7 +106,7 @@ class SettingsActivity : HostKeyActivity() {
                     current = current.copy(pocketpcTouchLayout = value.toString()); writeConfig(); true
                 }
             })
-            val pocketpc=androidx.preference.PreferenceCategory(requireContext()).apply { title="Device profile" }
+            val pocketpc=androidx.preference.PreferenceCategory(requireContext()).apply { title="Global device profile (all PocketPC games)" }
             ppc.addPreference(pocketpc)
             pocketpc.addPreference(ListPreference(requireContext()).apply {
                 key="pocketpc_processor"; title="Processor profile"; isPersistent=false
@@ -117,7 +117,7 @@ class SettingsActivity : HostKeyActivity() {
                 // list when both are supplied. Keep help on the settings row.
                 dialogTitle="Processor profile"
                 summaryProvider=Preference.SummaryProvider<ListPreference> { preference ->
-                    "${preference.entry ?: "Intel PXA270 (Dell Axim X51v)"}\nIdentity reported to ARM PocketPC games. Applies next launch; does not change CPU speed or backend. MIPS games retain MIPS identity."
+                    "${preference.entry ?: "Intel PXA270 (Dell Axim X51v)"}\nIdentity reported to ARM PocketPC games. Applies next launch without changing CPU speed or backend. MIPS games retain MIPS identity."
                 }
                 setOnPreferenceChangeListener { _,v ->
                     current=current.copy(originalJson=current.toJson().put("pocketpc_processor",v.toString()).toString())
@@ -301,7 +301,7 @@ class SettingsActivity : HostKeyActivity() {
                 }
             }
             findPreference<androidx.preference.PreferenceCategory>("misc_options")!!.addPreference(SwitchPreferenceCompat(requireContext()).apply {
-                key = "show_fps"; title = "Show FPS"; isPersistent = false; isChecked = current.showFps
+                key = "show_fps"; title = "Show FPS on game screen"; isPersistent = false; isChecked = current.showFps
                 summary = "Shows a small counter of rendered frames on the game screen. Applies on the next launch."
                 setOnPreferenceChangeListener { _, value ->
                     current = current.copy(showFps = value as Boolean)
@@ -310,7 +310,7 @@ class SettingsActivity : HostKeyActivity() {
                 }
             })
             findPreference<androidx.preference.PreferenceCategory>("misc_options")!!.addPreference(SwitchPreferenceCompat(requireContext()).apply {
-                key = "show_ips"; title = "Show IPS"; isPersistent = false; isChecked = current.showIps
+                key = "show_ips"; title = "Show IPS on game screen"; isPersistent = false; isChecked = current.showIps
                 summary = "Shows changed images per second at the top right. Applies on next launch. Uses CPU pixel readback for OpenGL ES."
                 setOnPreferenceChangeListener { _, value ->
                     current = current.copy(showIps = value as Boolean)
@@ -457,11 +457,16 @@ internal fun SeekBarPreference.bindFrameRate(
     isAdjustable = true
     value = steps.indexOf(selected).takeIf { it >= 0 } ?: steps.indexOf("60")
     title = "Frame rate limit"
-    summary = display(steps[value])
+    val help = if (global == null) {
+        "Default maximum game FPS. Games can inherit this limit or choose another value, including Unlimited. Applies next launch."
+    } else {
+        "Maximum game FPS, or Unlimited. Emulator default inherits the global limit. Restart the game to apply."
+    }
+    summary = display(steps[value]) + "\n" + help
     setOnPreferenceChangeListener { _, newValue ->
         val step = steps[newValue as Int]
         val saved = save(step)
-        if (saved) summary = display(step)
+        if (saved) summary = display(step) + "\n" + help
         saved
     }
 }

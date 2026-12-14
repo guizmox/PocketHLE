@@ -1,0 +1,98 @@
+"""Cross-check shared option lists without an Android SDK or a display."""
+import re
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ANDROID = ROOT / "frontends/pocket-android/app/src/main"
+APP = ANDROID / "java/com/pockethle/app"
+LIB = ROOT / "crates/pocket-library/src"
+
+
+def read(path):
+    return path.read_text(encoding="utf-8")
+
+
+def strings(text):
+    return re.findall(r'"([^"]*)"', text)
+
+
+def rust_labels(file, impl):
+    body = read(LIB / file).split(f"impl {impl} {{", 1)[1]
+    choices = body.split("pub const ALL:", 1)[1].split("= [", 1)[1].split("];", 1)[0]
+    labels = dict(re.findall(r'Self::(\w+) => "([^"]+)"', body))
+    return [labels[key] for key in re.findall(r"Self::(\w+)", choices)]
+
+
+class FrontendParity(unittest.TestCase):
+    desktop = read(ROOT / "frontends/pocket-desktop/src/app.rs")
+    game = read(APP / "GameSettingsActivity.kt")
+
+    def test_application_menu(self):
+        labels = self.desktop.split("const GAME_MENU_LABELS:", 1)[1].split("];", 1)[0]
+        resources = ET.parse(ANDROID / "res/values/strings.xml")
+        names = {node.get("name"): node.text for node in resources.findall("string")}
+        items = re.findall(
+            r'popup.menu.add\(0, (\d+), (\d+), (.+?)\)',
+            read(APP / "GameAdapter.kt"),
+        )
+        self.assertEqual(len(items), 8)
+        ordered = sorted(items, key=lambda row: int(row[1]))
+        self.assertEqual([int(row[0]) for row in ordered], [4, 2, 3, 0, 6, 7, 1, 5])
+        self.assertEqual(
+            [names[x[9:]] if x.startswith("R.string.") else x.strip('"') for _, _, x in ordered],
+            strings(labels),
+        )
+
+    def test_frame_limits(self):
+        labels = rust_labels("frame_rate.rs", "FrameRateLimit")
+        android = read(APP / "SettingsActivity.kt").split("fun SeekBarPreference.bindFrameRate", 1)[1]
+        limits = strings(android.split("val limits = listOf(", 1)[1].split(")", 1)[0])
+        self.assertEqual(limits, [s.lower().removesuffix(" fps") for s in labels])
+        self.assertIn("FrameRateLimit::ALL", self.desktop)
+        self.assertIn("bindFrameRate(", self.game)
+
+    def test_emulator_options(self):
+        android = read(APP / "SettingsActivity.kt")
+        for label in (
+            "Global device profile (all PocketPC games)", "Processor profile",
+            "Tilt input (accelerometer)", "GPU rendering", "Frame rate limit",
+            "Show FPS on game screen", "Show IPS on game screen", "Show CPU/GPU/RAM usage",
+        ):
+            self.assertIn(label, android)
+            self.assertIn(label, self.desktop)
+        for option in ("pxa270", "pxa255", "sa1110", "arm"):
+            self.assertIn(f'"{option}"', android)
+            self.assertIn(f'"{option}"', self.desktop)
+
+    def test_device_and_graphics(self):
+        versions = strings(self.game.split("val versions = arrayOf(", 1)[1].split(")", 1)[0])
+        self.assertEqual(versions, rust_labels("windows_ce.rs", "PocketPcVersion"))
+        gpu = self.game.split('("gpu_compatibility_profile")', 1)[1].split("entries = arrayOf(", 1)[1]
+        self.assertEqual(strings(gpu.splitlines()[0]), rust_labels("gpu_profile.rs", "GpuCompatibilityProfile"))
+        for label in ["Default (5.2)", "Linear scanlines (default)", "Rotated LCD columns"]:
+            self.assertIn(label, self.game)
+            self.assertIn(label, self.desktop)
+
+    def test_information(self):
+        info = read(APP / "GameInformation.kt")
+        desktop = re.findall(r'detail_section\(ui, "(.*?)", &analysis\.(\w+)\)', self.desktop)
+        self.assertEqual(len(desktop), 7)
+        self.assertEqual([(k, v) for v, k in desktop], re.findall(r'"(\w+)" to "([A-Z &]+)"', info))
+        for source in (info, self.desktop):
+            self.assertIn("Technical details / detection evidence", source)
+
+    def test_controls(self):
+        keys = strings(self.game.split(").forEachIndexed { index, name", 1)[0].rsplit("listOf(", 1)[1])
+        self.assertEqual(keys[:7], [
+            "dpad_deadzone", "pocketpc_tilt_input", "accelerometer_arrows",
+            "accelerometer_output", "pocketpc_phone_softkeys", "pocketpc_swap_button_groups",
+            "pocketpc_controls",
+        ])
+        for source in (self.game, self.desktop):
+            self.assertIn("Left: F1 / 1 above Enter / 7. Right: 3 / F2 above 9 / 5.", source)
+
+
+if __name__ == "__main__":
+    unittest.main()

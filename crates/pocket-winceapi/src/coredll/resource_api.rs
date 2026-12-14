@@ -118,6 +118,25 @@ pub(crate) fn read_wide_resource_key(
     }
 }
 
+// Some CE resource compilers emit the identifier zero as a UTF-16
+// name. Prefer a real numeric ID in the normal module search order.
+// Restrict the alias to the public API and the requested image.
+fn find_public_resource(
+    kernel: &KernelState,
+    hmodule: u32,
+    ty: &ResourceKey,
+    name: &ResourceKey,
+) -> Option<(ResourceEntry, u32)> {
+    lookup_resource(kernel, hmodule, ty, name).or_else(|| {
+        if *name != ResourceKey::Id(0) || !matches!(ty, ResourceKey::Name(_)) {
+            return None;
+        }
+        let (entries, base) = kernel.resource_scope(hmodule);
+        find_resource_entry(entries, ty, &ResourceKey::Name("0".into()))
+            .map(|entry| (entry.clone(), base))
+    })
+}
+
 pub(super) fn find_resource_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // FindResourceW(hModule, lpName, lpType)
     let hmod = ctx.arg_u32(0)?;
@@ -125,7 +144,7 @@ pub(super) fn find_resource_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
     let type_raw = ctx.arg_u32(2)?;
     let want_name = read_wide_resource_key(ctx, name_raw)?;
     let want_type = read_wide_resource_key(ctx, type_raw)?;
-    if let Some((entry, base)) = lookup_resource(ctx.kernel, hmod, &want_type, &want_name) {
+    if let Some((entry, base)) = find_public_resource(ctx.kernel, hmod, &want_type, &want_name) {
         let va = base.wrapping_add(entry.data_rva);
         log::trace!(
             "FindResourceW(name={want_name:?}, type={want_type:?}) -> 0x{va:08x} ({} bytes)",
@@ -638,4 +657,45 @@ pub(super) fn load_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
         .collect();
     ctx.cpu.write_mem(buffer, &bytes)?;
     Ok(DispatchOutcome::ReturnedR0(copied as u32))
+}
+
+#[cfg(test)]
+mod zero_name_tests {
+    use super::*;
+    #[test]
+    fn zero_alias_is_scoped_and_never_masks_a_numeric_id() {
+        let mut kernel = pocket_kernel::test_support::fresh_kernel();
+        let ty = ResourceKey::Name("map".into());
+        let entry = |name, data_rva| ResourceEntry {
+            ty: ResourceKey::Name("MAP".into()),
+            name,
+            data_rva,
+            native_leaves: Vec::new(),
+            size: 10,
+            codepage: 0,
+        };
+        kernel
+            .resources
+            .push(entry(ResourceKey::Name("0".into()), 100));
+        kernel
+            .resources
+            .push(entry(ResourceKey::Name("1".into()), 110));
+        assert!(lookup_resource(&kernel, 0, &ty, &ResourceKey::Id(0)).is_none());
+        assert_eq!(
+            find_public_resource(&kernel, 0, &ty, &ResourceKey::Id(0))
+                .unwrap()
+                .0
+                .data_rva,
+            100
+        );
+        assert!(find_public_resource(&kernel, 0, &ty, &ResourceKey::Id(1)).is_none());
+        kernel.resources.push(entry(ResourceKey::Id(0), 120));
+        assert_eq!(
+            find_public_resource(&kernel, 0, &ty, &ResourceKey::Id(0))
+                .unwrap()
+                .0
+                .data_rva,
+            120
+        );
+    }
 }

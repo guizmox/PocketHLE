@@ -5737,11 +5737,13 @@ fn show_window_invalidates_a_newly_visible_window_once() {
 }
 
 #[test]
-fn visible_pocket_pc_creation_sends_focus_but_defers_activation_until_message_pump() {
-    for (action, visible) in [
-        (pocket_kernel::gapi::VK_RETURN, true),
-        (pocket_kernel::gapi::VK_RETURN, false),
-        (pocket_kernel::gapi::VK_A, true),
+fn visible_overlapped_windows_defer_focus_with_activation_but_popups_send_it_once() {
+    const POPUP: u32 = 0x8000_0000;
+    for (action, visible, extra) in [
+        (pocket_kernel::gapi::VK_RETURN, true, POPUP),
+        (pocket_kernel::gapi::VK_RETURN, true, 0),
+        (pocket_kernel::gapi::VK_RETURN, false, 0),
+        (pocket_kernel::gapi::VK_A, true, 0),
     ] {
         let mut cpu = StubCpu::new();
         let mut kernel = fresh_kernel();
@@ -5750,7 +5752,7 @@ fn visible_pocket_pc_creation_sends_focus_but_defers_activation_until_message_pu
         kernel.window_visibility.insert(FAKE_HWND, visible);
         kernel
             .window_styles
-            .insert(FAKE_HWND, (if visible { WS_VISIBLE } else { 0 }, 0));
+            .insert(FAKE_HWND, (if visible { WS_VISIBLE | extra } else { 0 }, 0));
         let sequence = [
             (WM_SHOWWINDOW, 1, 0),
             (WM_ACTIVATE, 1, 0),
@@ -5758,7 +5760,7 @@ fn visible_pocket_pc_creation_sends_focus_but_defers_activation_until_message_pu
         ];
         kernel.pending_startup.extend(sequence);
         let frame = GuestCallFrame {
-            args: [0, 0x2000, 0x3000, WS_VISIBLE],
+            args: [0, 0x2000, 0x3000, WS_VISIBLE | extra],
             sp: 0x8000,
             lr: 0x12345678,
         };
@@ -5770,9 +5772,13 @@ fn visible_pocket_pc_creation_sends_focus_but_defers_activation_until_message_pu
             kernel: &mut kernel,
             thunk: &thunk,
         };
+        let deferred = extra == 0;
         let sent = action == pocket_kernel::gapi::VK_RETURN && visible;
         if sent {
-            for (msg, wp, lp) in sequence.into_iter().filter(|m| m.0 != WM_ACTIVATE) {
+            for (msg, wp, lp) in sequence
+                .into_iter()
+                .filter(|m| m.0 != WM_ACTIVATE && (!deferred || m.0 != WM_SETFOCUS))
+            {
                 ctx.cpu.write_reg(ArmReg::R0, 0).unwrap();
                 assert_eq!(
                     create_window_ex_w(&mut ctx).unwrap(),
@@ -5793,7 +5799,10 @@ fn visible_pocket_pc_creation_sends_focus_but_defers_activation_until_message_pu
         assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), frame.args[1]);
         assert_eq!(ctx.cpu.read_reg(ArmReg::R2).unwrap(), frame.args[2]);
         assert_eq!(ctx.cpu.read_reg(ArmReg::R3).unwrap(), frame.args[3]);
-        assert_eq!(ctx.kernel.pending_startup.len(), if sent { 1 } else { 3 });
+        assert_eq!(
+            ctx.kernel.pending_startup.len(),
+            if sent { 1 + usize::from(deferred) } else { 3 }
+        );
         if sent {
             assert_eq!(
                 ctx.kernel.pending_startup.front(),
@@ -5819,7 +5828,12 @@ fn visible_pocket_pc_creation_sends_focus_but_defers_activation_until_message_pu
                 ctx.kernel.pending_startup.front(),
                 Some(&(WM_ACTIVATE, 1, 0))
             );
-            assert_eq!(ctx.kernel.pending_startup.len(), 1);
+            let expected = if deferred {
+                &sequence[1..]
+            } else {
+                &sequence[1..2]
+            };
+            assert!(ctx.kernel.pending_startup.iter().eq(expected.iter()));
         }
     }
 }

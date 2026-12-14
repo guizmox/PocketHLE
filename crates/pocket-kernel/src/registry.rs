@@ -707,6 +707,31 @@ impl Registry {
         store.keys = keys;
         true
     }
+    /// Supply an inferred CAB location only to this launch. Preserve a user
+    /// choice unless it points exactly to another installed application's root.
+    pub fn apply_cab_save_default(&mut self, key: &str, dir: &str) {
+        const APPS: &str = r"HKLM\Software\Apps";
+        let same_dir = |a: &str, b: &str| {
+            a.trim_end_matches('\\')
+                .eq_ignore_ascii_case(b.trim_end_matches('\\'))
+        };
+        match self.value(key, "SaveDir") {
+            None => {}
+            Some(RegistryValue::Sz(saved)) if !same_dir(&saved, dir) => {
+                let foreign = self.subkeys(APPS).into_iter().any(|app| {
+                    let other = format!(r"{APPS}\{app}");
+                    !key.eq_ignore_ascii_case(&other)
+                        && matches!(self.value(&other, "InstallDir"), Some(RegistryValue::Sz(path)) if !path.is_empty() && same_dir(&path, &saved))
+                });
+                if !foreign {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        self.set_volatile_value(key, "SaveDir", RegistryValue::Sz(dir.to_owned()));
+    }
+
     /// Process/game view only. Flush serializes the device store, never these values.
     pub fn set_volatile_value(&mut self, path: &str, name: &str, value: RegistryValue) {
         self.volatile_values
@@ -1466,6 +1491,40 @@ mod tests {
         assert_eq!(reg.delete_key(0x80000001, r"Software\Example"), Err(2));
         assert_eq!(reg.delete_key(0, "Example"), Err(6));
         assert_eq!(reg.delete_key(0x80000001, ""), Err(87));
+    }
+
+    #[test]
+    fn inferred_cab_saves_are_session_local_and_respect_custom_paths() {
+        let key = r"HKLM\Software\Apps\One";
+        let dir = r"\Program Files\One";
+        let other = r"\Program Files\Two";
+        let mut game = Registry::with_device_defaults();
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("registry.json");
+        game.configure_persistence(&file).unwrap();
+        game.set_value(key, "InstallDir", RegistryValue::Sz(dir.into()));
+        game.set_value(
+            r"HKLM\Software\Apps\Two",
+            "InstallDir",
+            RegistryValue::Sz(other.into()),
+        );
+        let custom = RegistryValue::Sz(r"\My Documents\Saves".into());
+        game.set_value(key, "SaveDir", custom.clone());
+        game.apply_cab_save_default(key, dir);
+        assert_eq!(game.value(key, "SaveDir"), Some(custom));
+        game.set_value(key, "SaveDir", RegistryValue::Sz(other.into()));
+        game.apply_cab_save_default(key, dir);
+        assert_eq!(
+            game.value(key, "SaveDir"),
+            Some(RegistryValue::Sz(dir.into()))
+        );
+        game.flush().unwrap();
+        let mut restored = Registry::with_device_defaults();
+        restored.configure_persistence(&file).unwrap();
+        assert_eq!(
+            restored.value(key, "SaveDir"),
+            Some(RegistryValue::Sz(other.into()))
+        );
     }
 
     #[test]

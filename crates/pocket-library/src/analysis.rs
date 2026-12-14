@@ -659,6 +659,22 @@ fn first_matching_string(strings: &[String], pred: impl Fn(&str) -> bool) -> Opt
         .map(|s| s.trim().to_string())
 }
 
+/// Show only companion filenames, including imports made on a different host.
+pub fn support_libraries(game: &GameEntry) -> Vec<String> {
+    let mut names: Vec<_> = game
+        .companions
+        .iter()
+        .filter_map(|path| {
+            let path = path.to_string_lossy();
+            let name = path.rsplit(['/', '\\']).next()?;
+            (!matches!(name, "" | "." | "..")).then(|| name.to_owned())
+        })
+        .collect();
+    names.sort_by_key(|name| name.to_ascii_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
+
 pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
     let mut a = GameAnalysis::default();
     let giz = is_gizmondo_game(game, root);
@@ -724,6 +740,11 @@ pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
             .to_string_lossy()
             .into_owned(),
     ));
+    let libraries = support_libraries(game);
+    if !libraries.is_empty() {
+        a.executable
+            .push(("Support libraries".into(), libraries.join(", ")));
+    }
     if let Ok(img) = pocket_pe::load_file(&path) {
         a.executable
             .push(("Architecture".into(), img.machine_name().into()));
@@ -975,6 +996,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let game: GameEntry = serde_json::from_value(serde_json::json!({
             "id": "metadata", "display_name": "Library title",
+            "companions": [r"extracted\z.dll", "lib/A.dll", "lib/a.DLL"],
             "source_cab": "game.zip", "executable": "extracted/GZGA200016/AUTORUN.EXE"
         }))
         .unwrap();
@@ -987,6 +1009,9 @@ mod tests {
         let json = serde_json::to_value(&analysis).unwrap();
         assert_eq!(json["platform"], "Gizmondo");
         assert_eq!(json["title_id"], "GZGA200016");
+        assert!(analysis
+            .executable
+            .contains(&("Support libraries".into(), "A.dll, z.dll".into())));
         assert!(analysis
             .identity
             .contains(&("Developer / company".into(), "Example Studio".into())));

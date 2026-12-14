@@ -510,7 +510,7 @@ fn frame_rate_slider(
             .custom_formatter(move |value, _| {
                 let step = value.round().clamp(0.0, last as f64) as usize;
                 if let Some(global) = inherited.filter(|_| step == 0) {
-                    format!("Default ({})", global.label())
+                    format!("Emulator default ({})", global.label())
                 } else {
                     limits[step - offset].label().to_owned()
                 }
@@ -3380,7 +3380,7 @@ impl PocketLauncher {
                     });
                 ui.end_row();
                 ui.label("");
-                ui.add(egui::Label::new("Identity reported to ARM PocketPC games; applies next launch. Does not change CPU speed or backend. MIPS games retain MIPS identity.").wrap(true));
+                ui.add(egui::Label::new("Identity reported to ARM PocketPC games. Applies next launch without changing CPU speed or backend. MIPS games retain MIPS identity.").wrap(true));
                 ui.end_row();
                 ui.label("Tilt input (accelerometer)");
                 crate::controller_ui::ComboBox::from_id_source("pocketpc_tilt_input")
@@ -3480,15 +3480,15 @@ impl PocketLauncher {
         ui.separator();
         ui.heading("Misc");
         egui::Grid::new("emulator_misc").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
-                ui.label("Show FPS on game screen");
+                ui.label("Show FPS on game screen").on_hover_text("Shows a small counter of rendered frames on the game screen. Applies on the next launch.");
                 crate::controller_ui::checkbox(ui, &mut draft.show_fps, "");
                 ui.end_row();
                 ui.label("Show IPS on game screen")
-                    .on_hover_text("Applies on next launch. Uses CPU pixel readback for OpenGL ES.");
+                    .on_hover_text("Shows changed images per second at the top right. Applies on next launch. Uses CPU pixel readback for OpenGL ES.");
                 crate::controller_ui::checkbox(ui, &mut draft.show_ips, "");
                 ui.end_row();
                 ui.label("Show CPU/GPU/RAM usage")
-                    .on_hover_text("PocketHLE CPU and resident RAM usage plus system GPU load. N/A means the driver provides no accessible counter.");
+                    .on_hover_text("Shows PocketHLE CPU and resident RAM usage plus system GPU load at the top left. GPU shows N/A when unavailable. Applies on next launch.");
                 crate::controller_ui::checkbox(ui, &mut draft.show_cpu_gpu, "");
                 ui.end_row();
                 ui.label("Experimental VFP fast mode")
@@ -3837,7 +3837,7 @@ impl PocketLauncher {
                 if !is_gizmondo {
                     ui.label("Smartphone keypad mapping");
                     crate::controller_ui::checkbox(ui, &mut draft.pocketpc_phone_softkeys, "Enabled")
-                        .on_hover_text("Swaps existing virtual button slots: F1/1 above 3/F2 on the left, 5/9 above 7/Enter on the right, */0/# in the toolbar. Screen, D-pad, stick and slot sizes stay unchanged. Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0; Action remains Enter. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply.");
+                        .on_hover_text("Left: F1 / 1 above Enter / 7. Right: 3 / F2 above 9 / 5. Toolbar: * / 0 / #. Screen, D-pad, stick and slot sizes stay unchanged. Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0; Action remains Enter. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply.");
                     ui.end_row();
                     ui.label("Swap action / P buttons");
                     crate::controller_ui::checkbox(ui, &mut draft.pocketpc_swap_button_groups, "Enabled")
@@ -3930,7 +3930,7 @@ impl PocketLauncher {
                 ui.label("");
                 ui.vertical(|ui| {
                     ui.set_max_width(380.0);
-                    ui.add(egui::Label::new("Maximum game FPS, or Unlimited. Emulator default inherits the global limit; an explicit value overrides it. Restart the game to apply.").wrap(true))
+                    ui.add(egui::Label::new("Maximum game FPS, or Unlimited. Emulator default inherits the global limit. Restart the game to apply.").wrap(true))
                         .on_hover_text("Caps completed GDI, GAPI, DirectDraw and OpenGL ES presentations, not video recording FPS. Intermediate updates may be coalesced. A cap does not speed up a slow game.");
                 });
                 ui.end_row();
@@ -3954,7 +3954,7 @@ impl PocketLauncher {
                         .show_ui(ui, |ui| {
                             crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_gapi_columns, false, "Linear scanlines (default)");
                             crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_gapi_columns, true, "Rotated LCD columns");
-                        }).response.on_hover_text("Changes the physical layout of direct framebuffer memory. Use columns for software designed for a rotated LCD. Applies on next launch.");
+                        }).response.on_hover_text("Use Rotated LCD columns if the image or text wraps around the screen or appears shifted. Restart the game to apply.");
                     ui.end_row();
                 }
                 if show_gles {
@@ -4039,13 +4039,7 @@ impl PocketLauncher {
         let companions: Vec<String> = self
             .library
             .get(&id)
-            .map(|g| {
-                g.companions
-                    .iter()
-                    .filter_map(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().to_string())
-                    .collect()
-            })
+            .map(pocket_library::analysis::support_libraries)
             .unwrap_or_default();
         if !companions.is_empty() {
             ui.add_space(8.0);

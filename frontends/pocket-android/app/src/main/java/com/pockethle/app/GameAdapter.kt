@@ -81,9 +81,9 @@ class GameAdapter(
 
         private fun showOverflowMenu(anchor: View, entry: GameEntry) {
             val popup = PopupMenu(anchor.context, anchor)
-            popup.menu.add(0, 2, 0, R.string.action_play)
-            popup.menu.add(0, 4, 1, R.string.action_information)
-            popup.menu.add(0, 3, 2, "Rename")
+            popup.menu.add(0, 4, 0, R.string.action_information)
+            popup.menu.add(0, 2, 1, R.string.action_play)
+            popup.menu.add(0, 3, 2, "Rename...")
             popup.menu.add(0, 0, 3, R.string.action_settings)
             popup.menu.add(0, 6, 4, "Add/Replace Data")
             if (!entry.isGizmondo) popup.menu.add(0, 7, 5, "Switch Launch Executable")
