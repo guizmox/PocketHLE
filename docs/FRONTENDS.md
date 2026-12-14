@@ -74,26 +74,90 @@ storage; it does not change emulation settings. See [Windows CE images](WINDOWS-
 The import and executable-selection workflow below applies to both Desktop and
 Android; Desktop additionally manages focus between its toolbar and dialogs.
 
-After import, confirm or edit the suggested library name. For collections and
-split demo cards, PocketHLE prompts for each entry in turn. An update starts with
-the name kept from the library, including any previous rename. Cancel keeps the
-suggested name and the installed entry. You can also use **Rename** in the game
-menu later.
-If a [Pocket PC installer](../README-DETAILED.md#pocket-pc-installers) contains
-several CABs, select the target CAB first.
-If several launchable executables are found, choose one before completing import.
-The **Pocket PC launch settings** dialog groups screen/rotation advice, relevant
-FPS advice and a GPU selector when the OpenGL ES profile is ambiguous:
+### Import a game, collection or operating system
 
-- **Continue** keeps the current profile.
-- **Save profile** applies the selected profile.
-- **Open game settings** applies it and opens the full settings page.
+Follow the prompts that apply to your file. PocketHLE skips choices it can
+resolve automatically. You can cancel before installation.
 
-PocketPC and Windows CE's **Switch Launch Executable**, below **Add/Replace Data** in the game
-menu, changes the selection later. Adding data can also offer a newly installed
-EXE. Both paths reuse the same launch advice when needed, without a permanent
-library rescan. File pickers, choices and confirmations support controller
-navigation independently of gameplay bindings.
+```mermaid
+flowchart TD
+    A[Import] --> B[Select a CAB if the installer contains several]
+    B --> C[Choose a platform if detection is ambiguous]
+    C --> D{What are you importing?}
+    D -->|Pocket PC or mobile game| E[Choose the launch EXE if asked]
+    D -->|Windows CE image| F[Choose the CE profile if asked]
+    F --> G[Choose Explorer for the desktop or another EXE]
+    D -->|Gizmondo game or collection| E
+    D -->|GTShell profile| H[Recognize the shell and its storage]
+    E --> I[Confirm any updates to installed entries]
+    G --> I
+    H --> I
+    I --> J[Install or update]
+    J -->|New standalone demo card| K[Keep launcher or separate games]
+    J -->|Other imports| L[Confirm or edit each name]
+    K --> L
+    L --> M[First platform setup if offered]
+    M -->|Each new Pocket PC game| N[Compatibility]
+    M -->|Other entries| O[Library]
+    N --> O
+```
+
+Updates keep saves, settings and the previous name. Cancelling a rename keeps
+the suggested name and the installed entry. For a collection or split card,
+confirm each name in turn. Use **Rename** later to change it.
+
+### Pocket PC compatibility
+
+**Compatibility** opens for every new Pocket PC game, including games without
+OpenGL ES. Check the proposed settings and choose **Confirm**, or choose
+**Open game settings** to save them and see all options. Use the D-pad or
+stick to navigate and the south button to select.
+
+- **Orientation** and **Resolution** set the dimensions the game sees.
+  **Automatic** shows the detected portrait size. Choosing landscape switches
+  to a matching explicit size when available. If only the picture is sideways,
+  use the rotation button during play. It leaves the game dimensions unchanged.
+- **OpenGL ES profile** appears only when the driver is ambiguous. Keep the
+  proposed profile if unsure. [GPU profiles](GPU.md) explains detection.
+- Some games also show advice about the frame rate limit in this dialog.
+
+### Switch an executable or add files
+
+**Switch Launch Executable** selects a file already installed. To install a
+different EXE or additional files, choose **Add/Replace Data** instead.
+
+```mermaid
+flowchart TD
+    A[Switch Launch Executable] --> B[Choose an installed EXE or cancel]
+    C[Add/Replace Data] --> D[Select a file, destination and subfolder]
+    D --> E[For ZIP files, extract contents or copy unchanged]
+    E --> F[If offered, keep the current EXE or select a new one]
+    F --> G{File conflicts?}
+    G -->|Yes| H[Merge, clear folder and import, or cancel]
+    G -->|No| I[Apply data]
+    H -->|Confirmed| I
+    I -->|No EXE selected| J[Done]
+    I -->|EXE selected| K[Set launch EXE]
+    B -->|Confirmed| K
+    K -->|Pocket PC| L[Compatibility]
+    K -->|Other platforms| J
+    L --> J
+```
+
+**Merge** overwrites conflicting files and keeps the others. **Clear folder
+and import** removes everything in the selected folder, including unrelated
+files. Cancel if you need to check the destination.
+
+| Entry | Available destinations |
+| --- | --- |
+| Pocket PC | Application folder, My Documents |
+| Windows CE image | Application folder, My Documents, device root |
+| Gizmondo game | Application folder, My Documents, SD Card |
+| GTShell | Flash Disk2, Flash Disk, Windows, SD Card |
+
+To replace a whole GTShell card, use **Import SD card** in the shell launch
+options. Select a ZIP or VHD and confirm replacement if the card is nonempty.
+This is separate from adding files to a folder.
 
 ## Manuals and video add-ons
 
@@ -437,8 +501,10 @@ controls in the physical corners.
 
 ## Image geometry and input
 
-**Screen** changes the dimensions reported to the guest; **Rotate display** turns
-the displayed image and adapts touch/directions. GLES internal resolution changes
+On Desktop and Android, open **Game settings → Graphics** to change the same
+**Orientation** and **Resolution** choices used at import. Choose the orientation
+first to see only matching sizes. Restart the game to apply the new dimensions.
+**Rotate display** turns the displayed image and adapts touch and directions. GLES internal resolution changes
 rendering density. These settings are independent, and input uses logical guest
 coordinates through the displayed image rectangle with inverse rotation once.
 

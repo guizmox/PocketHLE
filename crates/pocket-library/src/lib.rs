@@ -1223,6 +1223,25 @@ pub enum ScreenPref {
 }
 
 impl ScreenPref {
+    pub const ALL: [Self; 11] = [
+        Self::Portrait,
+        Self::Qvga,
+        Self::Landscape,
+        Self::SmallPortrait,
+        Self::Wqvga,
+        Self::WqvgaLandscape,
+        Self::Vga,
+        Self::VgaLandscape,
+        Self::Wvga,
+        Self::WvgaLandscape,
+        Self::Hpc,
+    ];
+
+    pub fn is_landscape(self) -> bool {
+        let (width, height) = self.size();
+        width > height
+    }
+
     /// Gizmondo normally exposes its native landscape LCD. An explicit QVGA
     /// profile also supports software that rotates a portrait surface itself.
     pub fn gizmondo_size(self) -> (u32, u32) {
@@ -5658,6 +5677,23 @@ mod tests {
             settings: GameSettings::default(),
             icon: None,
             companions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn compatibility_is_offered_without_gles_only_for_pocket_pc() {
+        let root = tempfile::tempdir().unwrap();
+        let mut game = entry_with_install_dir(None);
+        for platform in [
+            GamePlatform::Gizmondo,
+            GamePlatform::GizmondoShell,
+            GamePlatform::WindowsCe,
+            GamePlatform::PocketPc,
+        ] {
+            game.platform = Some(platform);
+            let advice = gpu_profile::ImportAdvice::for_game(&game, root.path());
+            assert_eq!(advice.is_some(), platform == GamePlatform::PocketPc);
+            assert!(!advice.is_some_and(|options| options.choose_gpu_profile));
         }
     }
 

@@ -46,6 +46,7 @@ class GameSettingsActivity : HostKeyActivity() {
             rootDir = LibraryPaths.root(requireContext())
             gameId = arguments?.getString(EXTRA_GAME_ID).orEmpty()
             current = readGameSettings() ?: GameSettings.default()
+            val isGizmondo = NativeBridge.isGizmondoGame(rootDir, gameId)
             setPreferencesFromResource(R.xml.preferences_game, rootKey)
             findPreference<ListPreference>("upscale_filter")?.apply {
                 val filters = PresentationFilters.ids
@@ -81,11 +82,11 @@ class GameSettingsActivity : HostKeyActivity() {
                 })
             }
             findPreference<ListPreference>("screen")?.isVisible =
-                !NativeBridge.isGizmondoGame(rootDir, gameId)
+                !isGizmondo
             findPreference<androidx.preference.PreferenceCategory>("device_identity_category")?.isVisible =
-                !NativeBridge.isGizmondoGame(rootDir, gameId)
+                !isGizmondo
             findPreference<ListPreference>("gpu_compatibility_profile")?.apply {
-                isVisible = !NativeBridge.isGizmondoGame(rootDir, gameId)
+                isVisible = !isGizmondo
                 entries = arrayOf("Generic OpenGL ES (1.1, Common)", "NVIDIA GoForce 5500 (OpenGL ES 1.1, Common)", "Intel 2700G (OpenGL ES 1.0, Common-Lite)", "Generic OpenGL ES (2.0, Common)")
                 entryValues = arrayOf("generic", "nvidia_goforce5500", "intel2700g", "adreno200")
                 value = current.gpuCompatibilityProfile
@@ -95,7 +96,7 @@ class GameSettingsActivity : HostKeyActivity() {
                     writeGameSettings(); true
                 }
             }
-            if (!NativeBridge.isGizmondoGame(rootDir, gameId)) {
+            if (!isGizmondo) {
                 val controlsCategory = findPreference<androidx.preference.PreferenceCategory>("controls_category")!!
                 val identityCategory = findPreference<androidx.preference.PreferenceCategory>("device_identity_category")!!
                 val editor=androidx.preference.Preference(requireContext()).apply {
@@ -212,7 +213,7 @@ class GameSettingsActivity : HostKeyActivity() {
             }
             findPreference<androidx.preference.PreferenceCategory>("graphics_category")!!
                 .addPreference(ListPreference(requireContext()).apply {
-                    isVisible = !NativeBridge.isGizmondoGame(rootDir, gameId)
+                    isVisible = !isGizmondo
                     key = "egl_surface_format"
                     title = "OpenGL ES surface format"
                     isPersistent = false
@@ -230,7 +231,6 @@ class GameSettingsActivity : HostKeyActivity() {
                     }
                 })
             val controlsCategory = findPreference<androidx.preference.PreferenceCategory>("controls_category")!!
-            val isGizmondo = NativeBridge.isGizmondoGame(rootDir, gameId)
             val tiltPreference = ListPreference(requireContext()).apply {
                 key = "pocketpc_tilt_input"
                 title = "Tilt input (accelerometer)"
@@ -273,17 +273,7 @@ class GameSettingsActivity : HostKeyActivity() {
                 }
             })
             if (!isGizmondo) controlsCategory.addPreference(outputPreference)
-            findPreference<ListPreference>("screen")?.apply {
-                summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> { pref ->
-                    "${pref.entry}\n${getString(R.string.pref_screen_summary)}"
-                }
-                value = current.screen
-                setOnPreferenceChangeListener { _, newValue ->
-                    current = current.copy(screen = newValue.toString())
-                    writeGameSettings()
-                    true
-                }
-            }
+            if (!isGizmondo) configureDisplay()
             val globalFrameLimit = runCatching { JSONObject(NativeBridge.readConfig(rootDir)).optString("frame_rate_limit", "60") }.getOrDefault("60").takeIf { it in listOf("10","15","20","30","45","60","120","unlimited") } ?: "60"
             val inheritedLimitLabel = "Emulator default (${if (globalFrameLimit == "unlimited") "Unlimited" else "$globalFrameLimit fps"})"
             findPreference<ListPreference>("frame_rate_limit")?.apply {
@@ -321,6 +311,55 @@ class GameSettingsActivity : HostKeyActivity() {
             }
         }
 
+        private fun configureDisplay() {
+            val resolution = findPreference<ListPreference>("screen") ?: return
+            val orientation = findPreference<ListPreference>("screen_orientation") ?: return
+            orientation.isVisible = false
+            resolution.summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> {
+                "${it.entry}\n${getString(R.string.pref_screen_summary)}"
+            }
+            fun saveScreen(id: String): Boolean {
+                val previous = current
+                current = current.copy(screen = id)
+                if (writeGameSettings()) return true
+                current = previous
+                return false
+            }
+            resolution.value = current.screen
+            resolution.setOnPreferenceChangeListener { _, value -> saveScreen(value.toString()) }
+            // Windows CE images retain their existing panel selector.
+            if (current.windowsCe != null) return
+            val screens = runCatching {
+                val json = JSONArray(NativeBridge.screenChoices(rootDir, gameId))
+                List(json.length()) { json.getJSONObject(it) }
+            }.getOrNull() ?: return
+            fun selected() = screens.firstOrNull { it.getString("id") == current.screen }
+            fun refresh(screen: JSONObject) {
+                val landscape = screen.getBoolean("landscape")
+                val sizes = screens.filter { it.getBoolean("landscape") == landscape }
+                orientation.value = landscape.toString()
+                resolution.entries = sizes.map { it.getString("label") }.toTypedArray()
+                resolution.entryValues = sizes.map { it.getString("id") }.toTypedArray()
+                resolution.value = screen.getString("id")
+            }
+            val initial = selected() ?: return
+            resolution.setTitle(R.string.pref_resolution_title)
+            orientation.entries = arrayOf("Portrait", "Landscape")
+            orientation.entryValues = arrayOf("false", "true")
+            orientation.summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
+            orientation.isVisible = true
+            refresh(initial)
+            orientation.setOnPreferenceChangeListener { _, value ->
+                val old = selected() ?: return@setOnPreferenceChangeListener false
+                if (old.getBoolean("landscape").toString() == value) return@setOnPreferenceChangeListener true
+                val next = screens.firstOrNull { it.getString("id") == old.getString("rotated") }
+                    ?: return@setOnPreferenceChangeListener false
+                if (!saveScreen(next.getString("id"))) return@setOnPreferenceChangeListener false
+                refresh(next)
+                true
+            }
+        }
+
         private fun readGameSettings(): GameSettings? {
             if (gameId.isEmpty()) return null
             val raw = NativeBridge.readGameSettings(rootDir, gameId)
@@ -338,7 +377,7 @@ class GameSettingsActivity : HostKeyActivity() {
             val frameLimitSaved = saved != null && saved.has("frame_rate_limit") && (if (saved.isNull("frame_rate_limit")) null else saved.optString("frame_rate_limit")) == current.frameRateLimit
             val eglFormatSaved = saved?.optString("egl_surface_format") == current.eglSurfaceFormat
             val filterSaved = saved?.optString("upscale_filter") == current.upscaleFilter
-            val succeeded = result?.optBoolean("ok", false) == true && frameLimitSaved && eglFormatSaved && filterSaved
+            val succeeded = result?.optBoolean("ok", false) == true && frameLimitSaved && eglFormatSaved && filterSaved && saved?.optString("screen") == current.screen
             if (!succeeded) {
                 android.widget.Toast.makeText(context, "Could not save settings. Rebuild and install the updated native libraries and APK.", android.widget.Toast.LENGTH_LONG).show()
             }

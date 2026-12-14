@@ -380,6 +380,14 @@ fn draw_closed_shape(
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
+// A client may retain a GetDC handle across frames without ever calling
+// ReleaseDC or EndPaint. Only publish blits to an actual window backing.
+fn present_window_blit(ctx: &mut CallCtx<'_>, hdc: u32) {
+    if ctx.kernel.window_dcs.values().any(|&dc| dc == hdc) {
+        ctx.kernel.present_window_surfaces();
+    }
+}
+
 pub(super) fn bit_blt(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // BitBlt(hdcDest, x, y, cx, cy, hdcSrc, x1, y1, rop) → BOOL.
     let hdc_dst = ctx.arg_u32(0)?;
@@ -395,11 +403,7 @@ pub(super) fn bit_blt(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         "BitBlt(dst=0x{hdc_dst:08x} dst=({x},{y},{cx}x{cy}) src=0x{hdc_src:08x} src=({x1},{y1}) rop=0x{rop:08x})"
     );
     bit_blt_inner(ctx, hdc_dst, x, y, cx, cy, hdc_src, x1, y1, rop)?;
-    // GetDC drawings are immediately visible, even when the application keeps
-    // its DC across frames and never calls ReleaseDC or BeginPaint/EndPaint.
-    if ctx.kernel.window_dcs.values().any(|&dc| dc == hdc_dst) {
-        ctx.kernel.present_window_surfaces();
-    }
+    present_window_blit(ctx, hdc_dst);
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -1470,6 +1474,7 @@ pub(super) fn stretch_blt(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     let sh = ctx.arg_u32(9)? as i32;
     let rop = ctx.arg_u32(10)?;
     stretch_blt_inner(ctx, hdc_dst, dx, dy, dw, dh, hdc_src, sx, sy, sw, sh, rop)?;
+    present_window_blit(ctx, hdc_dst);
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -1657,6 +1662,7 @@ pub(super) fn stretch_di_bits(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
                     dst.mark_dirty();
                 }
             }
+            present_window_blit(ctx, hdc);
         }
     }
     Ok(DispatchOutcome::ReturnedR0(h_dst.max(0) as u32))
@@ -1698,6 +1704,7 @@ fn blit_dib(
         }
         dst.mark_dirty();
     }
+    present_window_blit(ctx, hdc);
     Ok(())
 }
 

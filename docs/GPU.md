@@ -122,11 +122,8 @@ Profile changes take effect on the next launch. Gizmondo uses its own driver and
 The profile labels identify guest compatibility targets. The host driver still
 determines the actual rendering device.
 
-A new Pocket PC import presents one launch-settings dialog on desktop and
-Android. It includes screen and rotation guidance, optional FPS advice, and
-a GPU profile selector when the selected executable uses OpenGL ES and its
-profile remains ambiguous. The same selector is offered after switching the
-launch executable or choosing a newly added executable in **Add/Replace Data**.
+The [Compatibility dialog](FRONTENDS.md#pocket-pc-compatibility) offers a
+GPU profile selector only when the executable's OpenGL ES profile is ambiguous.
 
 A direct `libGLESv2.dll` import, or the existing runtime-link signature
 using `libGLESv2.dll` and `glCreateShader`, selects **Generic OpenGL ES (2.0,

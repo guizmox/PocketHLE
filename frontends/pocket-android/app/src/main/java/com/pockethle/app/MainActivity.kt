@@ -870,28 +870,82 @@ class MainActivity : HostKeyActivity() {
         val entry = importOptionsQueue.peekFirst() ?: return
         val id = entry.getString("id")
         val currentProfile = entry.optString("current_profile")
-        val profiles = entry.optJSONArray("profiles")
-        val message = "${entry.optString("display_name")}\n\n${entry.optString("message")}"
-        val displayAdvice = entry.optBoolean("show_display_advice")
-        val title = if (displayAdvice) "Pocket PC launch settings" else "GPU compatibility profile"
-        val builder = AlertDialog.Builder(this).setTitle(title)
-        val choices = android.widget.RadioGroup(this)
-        if (profiles != null && profiles.length() > 0) {
-            val padding = (24 * resources.displayMetrics.density).toInt()
-            choices.setPadding(padding, 0, padding, 0)
-            choices.addView(android.widget.TextView(this).apply { text = message })
-            for (index in 0 until profiles.length()) {
-                val profile = profiles.getJSONObject(index)
-                choices.addView(android.widget.RadioButton(this).apply {
-                    this.id = android.view.View.generateViewId()
-                    text = profile.getString("label")
-                    tag = profile.getString("id")
-                    isChecked = tag == currentProfile
-                })
+        val currentScreen = entry.getString("current_screen")
+        fun options(key: String): List<JSONObject> {
+            val array = entry.getJSONArray(key)
+            return List(array.length()) { array.getJSONObject(it) }
+        }
+        val screens = options("screens")
+        val profiles = options("profiles")
+        var screen = screens.first { it.getString("id") == entry.optString("draft_screen", currentScreen) }
+        var profile = entry.optString("draft_profile", currentProfile)
+        val dialog = ControllerDialog(this, ::handleHostKeyEvent).apply {
+            setTitle("Compatibility")
+            setCancelable(false)
+            controllerCancel = false
+        }
+        val content = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        dialog.setView(android.widget.ScrollView(this).apply { addView(content) })
+        fun label(value: String) {
+            content.addView(TextView(this).apply { text = value })
+        }
+        fun selector(title: String, items: () -> List<JSONObject>, select: (JSONObject) -> Unit): android.widget.Button {
+            label(title)
+            return android.widget.Button(this).apply {
+                isAllCaps = false
+                content.addView(this)
+                setOnClickListener {
+                    val list = items()
+                    val picker = AddDataDialog(this@MainActivity, ::handleHostKeyEvent)
+                    picker.setTitle(title)
+                    picker.setChoices(list.map { it.getString("label") }) { index ->
+                        picker.dismiss()
+                        select(list[index])
+                        text = list[index].getString("label")
+                    }
+                    picker.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel") { _, _ -> picker.cancel() }
+                    picker.show()
+                }
             }
-            builder.setView(android.widget.ScrollView(this).apply { addView(choices) })
-        } else {
-            builder.setMessage(message)
+        }
+        label(entry.getString("display_name"))
+        label(entry.getString("message"))
+        label("Orientation")
+        val orientation = android.widget.RadioGroup(this).apply {
+            orientation = android.widget.RadioGroup.HORIZONTAL
+            content.addView(this)
+        }
+        for (landscape in listOf(false, true)) {
+            orientation.addView(android.widget.RadioButton(this).apply {
+                this.id = View.generateViewId()
+                text = if (landscape) "Landscape" else "Portrait"
+                tag = landscape
+                isChecked = landscape == screen.getBoolean("landscape")
+            })
+        }
+        val resolution = selector("Resolution", {
+            screens.filter { it.getBoolean("landscape") == screen.getBoolean("landscape") }
+        }) {
+            screen = it
+            entry.put("draft_screen", screen.getString("id"))
+        }
+        resolution.text = screen.getString("label")
+        orientation.setOnCheckedChangeListener { group, checked ->
+            if (group.findViewById<View>(checked)?.tag != screen.getBoolean("landscape")) {
+                screen = screens.first { it.getString("id") == screen.getString("rotated") }
+                entry.put("draft_screen", screen.getString("id"))
+                resolution.text = screen.getString("label")
+            }
+        }
+        if (profiles.isNotEmpty()) {
+            selector("OpenGL ES profile", { profiles }) {
+                profile = it.getString("id")
+                entry.put("draft_profile", profile)
+            }.text = profiles.first { it.getString("id") == profile }.getString("label")
         }
 
         fun openSettings() {
@@ -902,43 +956,45 @@ class MainActivity : HostKeyActivity() {
         }
 
         fun applyChoice(settings: Boolean) {
-            val selected = choices.findViewById<android.view.View>(choices.checkedRadioButtonId)?.tag as? String
-            if (selected == null || selected == currentProfile) {
+            val selectedScreen = screen.getString("id")
+            if (selectedScreen == currentScreen && profile == currentProfile) {
                 if (settings) openSettings()
+                dialog.dismiss()
                 return
             }
-            waitingForImportSettings = true
+            val confirm = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+            val more = dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE)
+            confirm.isEnabled = false
+            more.isEnabled = false
             lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         val config = JSONObject(NativeBridge.readGameSettings(rootDir, id))
                         check(!config.has("error")) { config.optString("error") }
-                        config.put("gpu_compatibility_profile", selected)
+                        config.put("screen", selectedScreen)
+                        if (profiles.isNotEmpty()) config.put("gpu_compatibility_profile", profile)
                         val saved = JSONObject(NativeBridge.writeGameSettings(rootDir, id, config.toString()))
                         check(saved.optBoolean("ok")) { saved.optString("error") }
                     }
                 }
-                waitingForImportSettings = false
                 result.onSuccess {
                     refreshLibrary()
-                    if (settings) openSettings() else showNextImportOptions()
+                    if (settings) openSettings()
+                    dialog.dismiss()
                 }.onFailure { error ->
-                    importOptionsQueue.addFirst(entry)
+                    confirm.isEnabled = true
+                    more.isEnabled = true
                     AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Could not save GPU profile")
+                        .setTitle("Could not save compatibility settings")
                         .setMessage(error.localizedMessage)
                         .setPositiveButton(android.R.string.ok, null)
-                        .setOnDismissListener { showNextImportOptions() }
                         .show()
                 }
             }
         }
 
-        builder.setPositiveButton("Continue") { _, _ -> applyChoice(false) }
-        if (displayAdvice) {
-            builder.setNegativeButton("Open game settings") { _, _ -> applyChoice(true) }
-        }
-        val dialog = builder.create()
+        dialog.setButton(android.content.DialogInterface.BUTTON_POSITIVE, "Confirm") { _, _ -> }
+        dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Open game settings") { _, _ -> }
         importOptionsDialog = dialog
         dialog.setOnDismissListener {
             importOptionsQueue.pollFirst()
@@ -946,13 +1002,9 @@ class MainActivity : HostKeyActivity() {
             recycler.post { showNextImportOptions() }
         }
         dialog.show()
-        val continueButton = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
-        choices.setOnCheckedChangeListener { group, checkedId ->
-            val profile = group.findViewById<android.view.View>(checkedId)?.tag
-            continueButton.text = if (profile != null && profile != currentProfile) "Save profile" else "Continue"
-        }
-        choices.findViewById<android.view.View>(choices.checkedRadioButtonId)?.requestFocus()
-            ?: dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).requestFocus()
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener { applyChoice(false) }
+        dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setOnClickListener { applyChoice(true) }
+        orientation.findViewById<View>(orientation.checkedRadioButtonId)?.requestFocus()
     }
 
     private fun confirmImportedNames(entries: List<JSONObject>, afterClose: () -> Unit) {

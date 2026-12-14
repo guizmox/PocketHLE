@@ -198,12 +198,17 @@ stylus; it does not add a multitouch API to a game.
 
 | Option | Choices and behavior |
 | --- | --- |
-| **Screen** | **Automatic (Pocket PC)**, 240×320, 320×240, 176×220, 240×400, 400×240, 480×640, 640×480, 480×800, 800×480; Desktop also exposes **480×320 (Handheld PC)**. Changes the panel dimensions reported to the guest. Automatic uses executable display metadata where available; detection cannot prove every game's desired resolution. |
+| **Orientation** | **Portrait** or **Landscape**. Switching orientation swaps the dimensions if a matching size exists. Otherwise PocketHLE uses 320×240 in landscape or Automatic in portrait. |
+| **Resolution** | **Portrait** offers Automatic (240×320 or 480×640 according to the executable), 176×220, 240×320, 240×400, 480×640 and 480×800. **Landscape** offers 320×240, 400×240, 480×320, 640×480 and 800×480. Desktop and Android use the same list. Restart the game after changing the size. |
 | **Rotate display** | 0°, 90° clockwise, 180°, 90° counterclockwise. Rotates presentation and adapts input; does not change the emulated panel dimensions. |
 | **Frame rate limit** | Emulator default, 10/15/20/30/45/60/120 fps, Unlimited. Emulator default inherits the global choice; explicit Unlimited overrides it. |
 | **GPU compatibility profile** | **Generic OpenGL ES (1.1, Common)**, **NVIDIA GoForce 5500 (OpenGL ES 1.1, Common)**, **Intel 2700G (OpenGL ES 1.0, Common-Lite)**, **Generic OpenGL ES (2.0, Common)**. Emulates guest driver capabilities; does not select the host GPU. |
 | **GAPI display compatibility** | **Linear scanlines** or **Rotated LCD columns** (Android: **Columns (early portrait LCD)**). Compatibility with guest framebuffer pitch/orientation expectations; not a general rotation control. |
 | **OpenGL ES surface format** | **Auto**, **RGB565 only**, **RGBA8888 only**. GLES 1.x configuration catalogue policy. Auto follows the chosen driver's catalogue/order and the game's EGL request; it is not a random format selection. |
+
+For **Big Range Hunting 3D** (Hunting3D.exe), choose **Landscape** and **320×240**
+and restart the game. This edition checks for landscape dimensions even though
+its warning asks for portrait. **Rotate display** alone cannot change that check.
 
 Import or an executable switch can detect GLES2 imports and select its profile.
 Ambiguous GLES1 Common applications can prompt for the driver; an imported profile

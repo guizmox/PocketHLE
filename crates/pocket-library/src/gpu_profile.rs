@@ -1,4 +1,5 @@
-//! Per-game PocketPC GPU compatibility and the single post-import settings hint.
+//! Pocket PC compatibility choices shared by import and executable selection.
+use crate::ScreenPref;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,15 +43,11 @@ impl GpuCompatibilityProfile {
 pub struct ImportAdvice {
     pub may_run_fast: bool,
     pub choose_gpu_profile: bool,
-    pub show_display_advice: bool,
+    pub display: DisplayChoices,
 }
 impl ImportAdvice {
-    pub fn for_game(
-        game: &crate::GameEntry,
-        root: &std::path::Path,
-        show_display_advice: bool,
-    ) -> Option<Self> {
-        if crate::is_gizmondo_game(game, root) {
+    pub fn for_game(game: &crate::GameEntry, root: &std::path::Path) -> Option<Self> {
+        if game.is_windows_ce() || crate::is_gizmondo_game(game, root) {
             return None;
         }
         let path = game.launch_path(root);
@@ -61,17 +58,14 @@ impl ImportAdvice {
         ) && !pocket_pe::load_file(&path)
             .ok()
             .is_some_and(|image| crate::uses_programmable_gles(&image));
-        (show_display_advice || choose_gpu_profile).then(|| Self {
-            may_run_fast: show_display_advice && crate::frame_pacing::may_run_fast(&path),
+        Some(Self {
+            may_run_fast: crate::frame_pacing::may_run_fast(&path),
             choose_gpu_profile,
-            show_display_advice,
+            display: DisplayChoices::for_game(game, root),
         })
     }
     pub fn message(self) -> String {
-        let mut paragraphs = Vec::new();
-        if self.show_display_advice {
-            paragraphs.push("If the image is sideways, stretched, or cut off, adjust Screen and Rotate display in the game settings.");
-        }
+        let mut paragraphs = vec!["Choose the screen size the game expects. If the image is sideways, use the Rotate display button during play. It turns the picture without changing the game's resolution."];
         if self.choose_gpu_profile {
             paragraphs.push("This executable uses OpenGL ES. Keep the current GPU compatibility profile if you are unsure which one the game needs.");
         }
@@ -79,6 +73,48 @@ impl ImportAdvice {
             paragraphs.push("This game may run too fast at higher frame rates. If that happens, try setting an FPS limit in the game settings.");
         }
         paragraphs.join("\n\n")
+    }
+}
+
+/// Screen choices for the compatibility dialog and per-game graphics settings.
+#[derive(Debug, Clone, Copy)]
+pub struct DisplayChoices {
+    automatic_size: (u32, u32),
+}
+
+impl DisplayChoices {
+    pub fn for_game(game: &crate::GameEntry, root: &std::path::Path) -> Self {
+        Self {
+            automatic_size: crate::analysis::default_screen_size_cached(&game.launch_path(root)),
+        }
+    }
+
+    pub fn resolution(self, screen: ScreenPref) -> String {
+        if screen == ScreenPref::Portrait {
+            let (width, height) = self.automatic_size;
+            format!("Automatic ({width}×{height})")
+        } else {
+            let (width, height) = screen.size();
+            format!("{width}×{height}")
+        }
+    }
+
+    /// Keep the pixel dimensions when possible. Auto resolves to portrait,
+    /// so landscape needs an explicit size even for high-resolution games.
+    pub fn reorient(self, screen: ScreenPref) -> ScreenPref {
+        let (width, height) = if screen == ScreenPref::Portrait {
+            self.automatic_size
+        } else {
+            screen.size()
+        };
+        ScreenPref::ALL
+            .into_iter()
+            .find(|&choice| choice != ScreenPref::Portrait && choice.size() == (height, width))
+            .unwrap_or(if screen.is_landscape() {
+                ScreenPref::Portrait
+            } else {
+                ScreenPref::Landscape
+            })
     }
 }
 
@@ -136,13 +172,41 @@ mod tests {
     }
 
     #[test]
+    fn orientation_uses_detected_size_and_keeps_explicit_modes() {
+        let advice = DisplayChoices {
+            automatic_size: (480, 640),
+        };
+        assert_eq!(
+            advice.resolution(ScreenPref::Portrait),
+            "Automatic (480×640)"
+        );
+        assert_eq!(
+            advice.reorient(ScreenPref::Portrait),
+            ScreenPref::VgaLandscape
+        );
+        assert_eq!(advice.reorient(ScreenPref::Landscape), ScreenPref::Qvga);
+        for screen in ScreenPref::ALL {
+            let other = advice.reorient(screen);
+            assert_ne!(other.is_landscape(), screen.is_landscape());
+            if !matches!(
+                screen,
+                ScreenPref::Portrait | ScreenPref::Hpc | ScreenPref::SmallPortrait
+            ) {
+                assert_eq!(advice.reorient(other), screen);
+            }
+        }
+    }
+
+    #[test]
     fn import_message_keeps_display_advice_and_adds_gpu_choice_when_needed() {
         for may_run_fast in [false, true] {
             for uses_opengl_es in [false, true] {
                 let text = ImportAdvice {
                     may_run_fast,
                     choose_gpu_profile: uses_opengl_es,
-                    show_display_advice: true,
+                    display: DisplayChoices {
+                        automatic_size: (240, 320),
+                    },
                 }
                 .message();
                 assert_eq!(text.contains("GPU compatibility profile"), uses_opengl_es);

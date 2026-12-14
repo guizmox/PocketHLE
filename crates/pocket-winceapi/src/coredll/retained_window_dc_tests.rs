@@ -1,9 +1,7 @@
 use super::tests::{dummy_thunk, fresh_kernel, scanf_cpu};
 use super::*;
 
-#[test]
-fn bitblt_to_retained_window_dc_is_visible_without_release_or_endpaint() {
-    let mut cpu = scanf_cpu();
+fn visible_window() -> pocket_kernel::KernelState {
     let mut kernel = fresh_kernel();
     kernel.framebuffer = pocket_kernel::framebuffer::deferred::DeferredFramebuffer::new(
         pocket_kernel::Framebuffer::new(240, 320),
@@ -11,6 +9,13 @@ fn bitblt_to_retained_window_dc_is_visible_without_release_or_endpaint() {
     .unwrap();
     kernel.window_rects.insert(FAKE_HWND, (0, 0, 240, 320));
     kernel.window_visibility.insert(FAKE_HWND, true);
+    kernel
+}
+
+#[test]
+fn bitblt_to_retained_window_dc_is_visible_without_release_or_endpaint() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = visible_window();
     let thunk = dummy_thunk();
     let mut ctx = CallCtx {
         cpu: &mut cpu,
@@ -68,5 +73,61 @@ fn bitblt_to_retained_window_dc_is_visible_without_release_or_endpaint() {
     assert_eq!(
         &ctx.kernel.framebuffer.cpu().unwrap().pixels[offset..offset + 2],
         &0x001fu16.to_le_bytes()
+    );
+}
+
+#[test]
+fn dib_updates_are_visible_on_a_retained_window_dc() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = visible_window();
+    let thunk = dummy_thunk();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    let window = window_dc(&mut ctx, FAKE_HWND);
+    // Top-down 2x2 RGB565 bitmap with explicit channel masks.
+    let header = [
+        40u32,
+        2,
+        (-2i32) as u32,
+        0x0010_0001,
+        3,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0xf800,
+        0x07e0,
+        0x001f,
+    ];
+    let sp = ctx.cpu.read_reg(ArmReg::Sp).unwrap();
+    let stack = [2u32, 0, 0, 0, 2, 0x1100, 0x1000, 0];
+    for (base, words) in [(0x1000, &header[..]), (sp, &stack[..])] {
+        for (index, word) in words.iter().enumerate() {
+            ctx.cpu
+                .write_mem(base + index as u32 * 4, &word.to_le_bytes())
+                .unwrap();
+        }
+    }
+    ctx.cpu.write_mem(0x1100, &[0xe0, 7].repeat(4)).unwrap();
+    for (reg, value) in [
+        (ArmReg::R0, window),
+        (ArmReg::R1, 50),
+        (ArmReg::R2, 100),
+        (ArmReg::R3, 2),
+    ] {
+        ctx.cpu.write_reg(reg, value).unwrap();
+    }
+    assert_eq!(
+        set_di_bits_to_device(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(2)
+    );
+    let offset = (100 * 240 + 50) * 2;
+    assert_eq!(
+        &ctx.kernel.framebuffer.cpu().unwrap().pixels[offset..offset + 2],
+        &0x07e0u16.to_le_bytes()
     );
 }

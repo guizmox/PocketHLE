@@ -11,6 +11,7 @@ mod stylus_controls_ui;
 use add_data_prompt::{DataPrompt, FolderRequest};
 #[path = "title_scroll.rs"]
 mod title_scroll;
+use pocket_library::gpu_profile::DisplayChoices;
 use pocket_library::stylus_grid::{ControlsMode, GridRouter, HostInput};
 use pocket_library::{analyze_game, GameAnalysis};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -390,7 +391,7 @@ pub struct PocketLauncher {
     import_error_title: &'static str,
     game_id_popup: Option<String>,
     config_draft: Option<LauncherConfig>,
-    game_settings_draft: Option<(String, GameSettings)>,
+    game_settings_draft: Option<(String, GameSettings, Option<DisplayChoices>)>,
     launch_executable_choices: Option<(String, Vec<std::path::PathBuf>)>,
     executable_picker: crate::executable_picker::Picker,
     last_frame_texture: Option<egui::TextureHandle>,
@@ -896,9 +897,8 @@ impl ImportedGames {
         let pocketpc_import_options = entries
             .iter()
             .filter(|game| !existing_ids.contains(&game.id) && !library.is_demo_card(&game.id))
-            .filter(|game| !game.is_windows_ce() && !is_gizmondo_game(game, library.root()))
             .filter_map(|game| {
-                pocket_library::gpu_profile::ImportAdvice::for_game(game, library.root(), true)
+                pocket_library::gpu_profile::ImportAdvice::for_game(game, library.root())
                     .map(|advice| (game.id.clone(), advice))
             })
             .collect();
@@ -1289,7 +1289,7 @@ impl PocketLauncher {
                             self.status = "Application data updated.".into();
                             if selected_game
                                 .as_deref()
-                                .is_some_and(|id| self.queue_executable_gpu_options(id))
+                                .is_some_and(|id| self.queue_executable_compatibility(id))
                             {
                                 continue;
                             }
@@ -1992,7 +1992,7 @@ impl PocketLauncher {
                 let game = id.and_then(|id| self.library.get(id)).cloned();
                 if let Some(game) = game {
                     self.release_all_keys();
-                    self.game_settings_draft = Some((game.id, game.settings));
+                    self.game_settings_draft = Some((game.id, game.settings, None));
                     self.screen = Screen::GameSettings;
                 }
             }
@@ -2576,7 +2576,8 @@ impl PocketLauncher {
                         self.rename_draft = Some((game.id.clone(), game.display_name.clone(), true))
                     }
                     3 => {
-                        self.game_settings_draft = Some((game.id.clone(), game.settings.clone()));
+                        self.game_settings_draft =
+                            Some((game.id.clone(), game.settings.clone(), None));
                         self.screen = Screen::GameSettings;
                     }
                     4 => {
@@ -3004,9 +3005,9 @@ impl PocketLauncher {
         }
     }
 
-    fn queue_executable_gpu_options(&mut self, id: &str) -> bool {
+    fn queue_executable_compatibility(&mut self, id: &str) -> bool {
         if let Some(advice) = self.library.get(id).and_then(|game| {
-            pocket_library::gpu_profile::ImportAdvice::for_game(game, self.library.root(), false)
+            pocket_library::gpu_profile::ImportAdvice::for_game(game, self.library.root())
         }) {
             self.pocketpc_import_options
                 .push_back((id.to_owned(), advice));
@@ -3032,20 +3033,25 @@ impl PocketLauncher {
         let id = id.clone();
         let advice = *advice;
         let name = game.display_name.clone();
-        let current = game.settings.gpu_compatibility_profile;
-        let profile_id = egui::Id::new(("launch_gpu_profile_draft", &id));
-        let mut profile = ctx
-            .data(|data| data.get_temp(profile_id))
-            .unwrap_or(current);
+        type Draft = (
+            ScreenPref,
+            pocket_library::gpu_profile::GpuCompatibilityProfile,
+            Option<String>,
+        );
+        let draft_id = egui::Id::new(("pocketpc_compatibility", &id));
+        let (mut screen, mut profile, mut error) = ctx
+            .data(|data| data.get_temp::<Draft>(draft_id))
+            .unwrap_or((
+                game.settings.screen,
+                game.settings.gpu_compatibility_profile,
+                None,
+            ));
         let mut open_settings = false;
         let mut dismiss = false;
         egui::CentralPanel::default().show(ctx, |_| {});
-        let title = if advice.show_display_advice {
-            "Pocket PC launch settings"
-        } else {
-            "GPU compatibility profile"
-        };
-        egui::Window::new(title)
+        egui::Window::new("Compatibility")
+            .id(draft_id.with("window"))
+            .vscroll(true)
             .collapsible(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
@@ -3053,7 +3059,14 @@ impl PocketLauncher {
                     ui.set_max_width(480.0);
                     ui.strong(name);
                     ui.label(advice.message());
+                    egui::Grid::new("compatibility_display")
+                        .num_columns(2)
+                        .show(ui, |ui| {
+                            compatibility_display(ui, advice.display, &mut screen);
+                            ui.end_row();
+                        });
                     if advice.choose_gpu_profile {
+                        ui.label("OpenGL ES profile");
                         crate::controller_ui::ComboBox::from_id_source("launch_gpu_profile")
                             .selected_text(profile.label())
                             .show_ui(ui, |ui| {
@@ -3069,48 +3082,35 @@ impl PocketLauncher {
                                 }
                             });
                     }
-                    let accept = if profile != current {
-                        "Save profile"
-                    } else {
-                        "Continue"
-                    };
-                    if crate::controller_ui::button(ui, accept).clicked() {
-                        dismiss = true;
+                    if let Some(message) = &error {
+                        ui.colored_label(ui.visuals().error_fg_color, message);
                     }
-                    if advice.show_display_advice
-                        && crate::controller_ui::button(ui, "Open application settings").clicked()
-                    {
-                        open_settings = true;
-                    }
+                    dismiss = crate::controller_ui::button(ui, "Confirm").clicked();
+                    open_settings =
+                        crate::controller_ui::button(ui, "Open game settings").clicked();
                 });
             });
-        ctx.data_mut(|data| data.insert_temp(profile_id, profile));
         if dismiss || open_settings {
-            if profile != current {
-                if let Some(game) = self.library.get(&id) {
-                    let mut settings = game.settings.clone();
-                    settings.gpu_compatibility_profile = profile;
-                    if let Err(error) = self.library.update_settings(&id, settings) {
-                        self.add_data = Some(DataPrompt::Notice {
-                            title: "Could not save GPU profile",
-                            message: error.to_string(),
-                        });
-                        return true;
-                    }
+            let mut settings = game.settings.clone();
+            if settings.screen != screen || settings.gpu_compatibility_profile != profile {
+                settings.screen = screen;
+                settings.gpu_compatibility_profile = profile;
+                if let Err(reason) = self.library.update_settings(&id, settings.clone()) {
+                    error = Some(format!("Could not save compatibility settings. {reason}"));
+                    ctx.data_mut(|data| data.insert_temp(draft_id, (screen, profile, error)));
+                    return true;
                 }
             }
             if open_settings {
-                if let Some(game) = self.library.get(&id) {
-                    self.selected_game = Some(id.clone());
-                    self.game_settings_draft = Some((id.clone(), game.settings.clone()));
-                    self.screen = Screen::GameSettings;
-                }
+                self.selected_game = Some(id.clone());
+                self.game_settings_draft = Some((id.clone(), settings, Some(advice.display)));
+                self.screen = Screen::GameSettings;
             }
-            ctx.data_mut(|data| {
-                data.remove::<pocket_library::gpu_profile::GpuCompatibilityProfile>(profile_id)
-            });
+            ctx.data_mut(|data| data.remove::<Draft>(draft_id));
             self.pocketpc_import_options.pop_front();
             ctx.request_repaint();
+        } else {
+            ctx.data_mut(|data| data.insert_temp(draft_id, (screen, profile, error)));
         }
         self.controller_ui.show(ctx);
         true
@@ -3275,7 +3275,8 @@ impl PocketLauncher {
                         self.spawn_run(game);
                     }
                     if crate::controller_ui::button(ui, "Application settings").clicked() {
-                        self.game_settings_draft = Some((game.id.clone(), game.settings.clone()));
+                        self.game_settings_draft =
+                            Some((game.id.clone(), game.settings.clone(), None));
                         self.screen = Screen::GameSettings;
                     }
                 });
@@ -3718,7 +3719,7 @@ impl PocketLauncher {
         }
     }
     fn ui_game_settings(&mut self, ui: &mut egui::Ui) {
-        let Some((id, mut draft)) = self.game_settings_draft.take() else {
+        let Some((id, mut draft, mut display)) = self.game_settings_draft.take() else {
             return;
         };
         let display_name = self
@@ -3879,24 +3880,16 @@ impl PocketLauncher {
                             }
                         });
                     ui.end_row();
+                } else if let Some(game) = self.library.get(&id).filter(|_| !is_windows_ce) {
+                    let choices = display.get_or_insert_with(|| DisplayChoices::for_game(game, self.library.root()));
+                    compatibility_display(ui, *choices, &mut draft.screen);
+                    ui.end_row();
                 } else {
                     ui.label("Screen");
                     crate::controller_ui::ComboBox::from_id_source("game_screen")
                         .selected_text(draft.screen.label())
                         .show_ui(ui, |ui| {
-                            for pref in [
-                                ScreenPref::Portrait,
-                                ScreenPref::Qvga,
-                                ScreenPref::Landscape,
-                                ScreenPref::SmallPortrait,
-                                ScreenPref::Wqvga,
-                                ScreenPref::WqvgaLandscape,
-                                ScreenPref::Vga,
-                                ScreenPref::VgaLandscape,
-                                ScreenPref::Wvga,
-                                ScreenPref::WvgaLandscape,
-                                ScreenPref::Hpc,
-                            ] {
+                            for pref in ScreenPref::ALL {
                                 crate::controller_ui::selectable_value(ui, &mut draft.screen, pref, pref.label());
                             }
                         });
@@ -3911,7 +3904,7 @@ impl PocketLauncher {
                 ui.end_row();
 
                 // Presentation-only: the guest keeps rendering into
-                // whatever `Screen` says. This is the knob for a
+                // the selected dimensions. This is the knob for a
                 // landscape game that shipped as a 240x320 portrait
                 // build — forcing `Screen` to 320x240 makes some of
                 // them lay out against geometry they never shipped
@@ -4114,7 +4107,7 @@ impl PocketLauncher {
                 Screen::Library
             };
         } else {
-            self.game_settings_draft = Some((id, draft));
+            self.game_settings_draft = Some((id, draft, display));
         }
     }
 
@@ -7880,7 +7873,7 @@ impl eframe::App for PocketLauncher {
                         Ok(()) => {
                             self.screen_cache.remove(&id);
                             self.analysis_cache.remove(&id);
-                            self.queue_executable_gpu_options(&id);
+                            self.queue_executable_compatibility(&id);
                             self.status = "Launch executable updated.".into();
                         }
                         Err(error) => {
@@ -8238,7 +8231,7 @@ impl eframe::App for PocketLauncher {
                     self.ui_stylus_editor(ui.ctx());
                 }
                 Screen::GameSettings if self.grid_preview => {
-                    if let Some((_, draft)) = self.game_settings_draft.as_ref() {
+                    if let Some((_, draft, _)) = self.game_settings_draft.as_ref() {
                         let grid = draft.pocketpc_stylus_grid.clone();
                         self.ui_grid_preview(ui.ctx(), &grid);
                     } else {
@@ -8325,9 +8318,79 @@ impl eframe::App for PocketLauncher {
     }
 }
 
+fn compatibility_display(ui: &mut egui::Ui, display: DisplayChoices, screen: &mut ScreenPref) {
+    ui.label("Orientation");
+    let mut landscape = screen.is_landscape();
+    ui.horizontal(|ui| {
+        for (value, label) in [(false, "Portrait"), (true, "Landscape")] {
+            crate::controller_ui::selectable_value(ui, &mut landscape, value, label);
+        }
+    });
+    if landscape != screen.is_landscape() {
+        *screen = display.reorient(*screen);
+    }
+    ui.end_row();
+    ui.label("Resolution");
+    crate::controller_ui::ComboBox::from_id_source("launch_resolution")
+        .selected_text(display.resolution(*screen))
+        .show_ui(ui, |ui| {
+            for choice in ScreenPref::ALL {
+                if choice.is_landscape() == landscape {
+                    crate::controller_ui::selectable_value(
+                        ui,
+                        screen,
+                        choice,
+                        display.resolution(choice),
+                    );
+                }
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controller_selects_landscape_in_compatibility() {
+        let game: GameEntry = serde_json::from_value(serde_json::json!({
+            "platform":"pocket_pc", "id":"test", "display_name":"Test",
+            "source_cab":"test.cab", "executable":"extracted/test.exe",
+            "imported_at":0, "settings":{}
+        }))
+        .unwrap();
+        let advice =
+            pocket_library::gpu_profile::ImportAdvice::for_game(&game, std::path::Path::new("."))
+                .unwrap();
+        let ctx = egui::Context::default();
+        let mut nav = crate::controller_ui::Navigation::default();
+        let mut screen = ScreenPref::Portrait;
+        for key in [None, None, Some("DPadRight"), Some("South")] {
+            if let Some(key) = key {
+                nav.press(key);
+            }
+            let mut raw = egui::RawInput::default();
+            nav.prepare_input(&ctx, &mut raw, true);
+            let _ = ctx.run(raw, |ctx| {
+                crate::controller_ui::begin_frame(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::controller_ui::page_scope(ui, "pocketpc_launch_options", |ui| {
+                        egui::Grid::new("compatibility_display")
+                            .num_columns(2)
+                            .show(ui, |ui| {
+                                compatibility_display(ui, advice.display, &mut screen);
+                                ui.end_row();
+                            });
+                    });
+                });
+                nav.show(ctx);
+            });
+            if let Some(key) = key {
+                nav.release(key);
+            }
+        }
+        assert_eq!(screen, ScreenPref::Landscape);
+    }
 
     fn library_restore_pass(
         saved: LibraryViewport,

@@ -110,6 +110,7 @@ object NativeBridge {
     @JvmStatic external fun finishImportSetup(libraryRoot: String, choicesJson: String): String
 
     /** Returns the per-game settings as JSON. */
+    @JvmStatic external fun screenChoices(libraryRoot: String, id: String): String
     @JvmStatic external fun readGameSettings(libraryRoot: String, id: String): String
     @JvmStatic external fun launchExecutables(libraryRoot: String, id: String, selected: String?): String
 

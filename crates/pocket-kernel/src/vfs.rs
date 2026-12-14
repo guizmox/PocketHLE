@@ -1085,18 +1085,23 @@ impl Vfs {
     /// Absolute guest spelling for profile/MRU APIs. This does not resolve a
     /// host path, require the file to exist, or cross a mount through `..`.
     pub fn full_guest_path(&self, guest_path: &str) -> String {
-        let absolute = self.absolute(guest_path);
+        Self::collapse_guest_components(&self.absolute(guest_path), true).unwrap_or_default()
+    }
+
+    fn collapse_guest_components(absolute: &str, clamp_root: bool) -> Option<String> {
         let mut parts = Vec::new();
         for part in absolute.split('\\') {
             match part {
                 "" | "." => {}
                 ".." => {
-                    parts.pop();
+                    if parts.pop().is_none() && !clamp_root {
+                        return None;
+                    }
                 }
                 _ => parts.push(part),
             }
         }
-        format!("\\{}", parts.join("\\"))
+        Some(format!("\\{}", parts.join("\\")))
     }
 
     /// Stable guest-side resource identity, including relative and DOS aliases.
@@ -1419,7 +1424,14 @@ impl Vfs {
     }
 
     fn spelled_guest_path(&self, guest_path: &str) -> String {
-        let absolute = self.absolute(guest_path);
+        let mut absolute = self.absolute(guest_path);
+        // Resolve rooted WinCE paths before selecting the mount and its write
+        // policy. Keep relative paths confined to their original mount.
+        if guest_path.starts_with(['\\', '/']) && absolute.contains("\\..") {
+            if let Some(path) = Self::collapse_guest_components(&absolute, false) {
+                absolute = path;
+            }
+        }
         let mut normalised = absolute.replace('\\', "/");
         while normalised.contains("//") {
             normalised = normalised.replace("//", "/");
@@ -3942,6 +3954,21 @@ mod tests {
         let p = v.resolve("\\Application\\hello.txt").unwrap();
         assert!(p.ends_with("hello.txt"));
         assert!(v.resolve("\\Other\\thing.txt").is_none());
+    }
+
+    #[test]
+    fn rooted_parent_selects_the_destination_mount_and_its_permissions() {
+        let docs = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        std::fs::write(app.path().join("music.wav"), b"pcm").unwrap();
+        let mut v = Vfs::new();
+        v.mount(r"\Documents", docs.path());
+        v.mount_read_only_filesystem(r"\Programs", app.path());
+        let path = r"\Documents\..\Programs\music.wav";
+        assert_eq!(v.read_file_bytes(path, 8).unwrap(), b"pcm");
+        assert!(v.open_file(path, 2, 3, 2, false, 0).is_err());
+        assert!(v.resolve(r"\Documents\..\..\Programs\music.wav").is_none());
+        assert_eq!(std::fs::read(app.path().join("music.wav")).unwrap(), b"pcm");
     }
 
     #[test]

@@ -4,10 +4,16 @@ use pocket_kernel::{DispatchOutcome, KernelError};
 
 use crate::{coredll, CallCtx, WinCeDispatcher};
 
-const WMP_METHODS: [&str; 38] = [
+// IWMPPlayer inherits IWMPCore, which derives from IDispatch. Omitting
+// the four automation slots makes close() look like get_playState(out).
+const WMP_METHODS: &[&str] = &[
     "wmp_query_interface",
     "wmp_add_ref",
     "wmp_release",
+    "wmp_get_type_info_count",
+    "wmp_get_type_info",
+    "wmp_get_ids_of_names",
+    "wmp_invoke",
     "wmp_close",
     "wmp_get_url",
     "wmp_put_url",
@@ -35,8 +41,8 @@ const WMP_METHODS: [&str; 38] = [
     "wmp_put_full_screen",
     "wmp_get_enable_context_menu",
     "wmp_put_enable_context_menu",
-    "wmp_get_ui_mode",
     "wmp_put_ui_mode",
+    "wmp_get_ui_mode",
     "wmp_get_stretch_to_fit",
     "wmp_put_stretch_to_fit",
     "wmp_get_windowless_video",
@@ -57,7 +63,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "CoCreateGuid", co_create_guid);
 
     d.register_handler(dll, "CoCreateInstance", co_create_instance);
-    for &name in &WMP_METHODS {
+    for &name in WMP_METHODS {
         d.register_handler(dll, name, wmp_method);
     }
     d.register_handler(dll, WMP_CHILD_METHOD, wmp_child_method);
@@ -163,8 +169,7 @@ fn co_create_instance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         .alloc((vtable_slots * 4) as u32)
         .unwrap_or(0);
     let object = ctx.kernel.heap.alloc(4).unwrap_or(0);
-    let child = alloc_child(ctx)?;
-    if vtable == 0 || object == 0 || child == 0 {
+    if vtable == 0 || object == 0 {
         ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
         return Ok(DispatchOutcome::ReturnedR0(0x8000_4005));
     }
@@ -185,6 +190,9 @@ fn co_create_instance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
 fn wmp_method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let method = ctx.thunk.friendly_name.as_deref().unwrap_or_default();
     match method {
+        "wmp_get_type_info_count" | "wmp_get_type_info" | "wmp_get_ids_of_names" | "wmp_invoke" => {
+            Ok(DispatchOutcome::ReturnedR0(0x8000_4001))
+        }
         "wmp_query_interface" => {
             let out = ctx.arg_u32(2)?;
             if out != 0 {
@@ -275,4 +283,24 @@ fn co_create_guid(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
     }
     ctx.cpu.write_mem(p, &buf)?;
     Ok(DispatchOutcome::ReturnedR0(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WMP_METHODS;
+
+    #[test]
+    fn player_methods_follow_the_automation_slots() {
+        // ARM clients call through byte offsets in the IWMPPlayer vtable.
+        for (offset, method) in [
+            (0x1c, "wmp_close"),
+            (0x24, "wmp_put_url"),
+            (0x2c, "wmp_get_play_state"),
+            (0x30, "wmp_get_controls"),
+            (0x34, "wmp_get_settings"),
+            (0x88, "wmp_put_ui_mode"),
+        ] {
+            assert_eq!(WMP_METHODS[offset / 4], method);
+        }
+    }
 }

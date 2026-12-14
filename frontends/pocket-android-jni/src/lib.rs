@@ -402,7 +402,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_commitPreparedImport<
                 let mut value = serde_json::to_value(entry)?;
                 value["is_gizmondo"] = pocket_library::is_gizmondo_game(entry, &root).into();
                 if !existing_ids.contains(&entry.id) && !library.is_demo_card(&entry.id) {
-                    if let Some(options) = pocketpc_launch_options(entry, &root, true)? {
+                    if let Some(options) = pocketpc_launch_options(entry, &root) {
                         value["launch_options"] = options;
                     }
                 }
@@ -572,7 +572,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_commitGameData<'local
         };
         pending.apply_with_mode(&mut library, mode)?;
         let options = match selected_game.as_deref().and_then(|id| library.get(id)) {
-            Some(game) => pocketpc_launch_options(game, &root, false)?,
+            Some(game) => pocketpc_launch_options(game, &root),
             None => None,
         };
         Ok(
@@ -756,19 +756,44 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_writeConfigChanges<'l
     }
 }
 
+fn screen_choices(display: pocket_library::gpu_profile::DisplayChoices) -> Vec<serde_json::Value> {
+    pocket_library::ScreenPref::ALL
+        .into_iter()
+        .map(|screen| {
+            serde_json::json!({
+                "id": screen, "label": display.resolution(screen),
+                "landscape": screen.is_landscape(), "rotated": display.reorient(screen),
+            })
+        })
+        .collect()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_screenChoices<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    library_root: JString<'local>,
+    id: JString<'local>,
+) -> jstring {
+    let result = (|| -> anyhow::Result<String> {
+        let root = jstring_to_path(&mut env, library_root).context("missing library root")?;
+        let id = jstring_to_string(&mut env, id).context("missing game id")?;
+        let library = Library::open(&root)?;
+        let game = library.get(&id).context("unknown game")?;
+        let display = pocket_library::gpu_profile::DisplayChoices::for_game(game, &root);
+        Ok(serde_json::to_string(&screen_choices(display))?)
+    })();
+    match result {
+        Ok(json) => new_jstring(&env, json),
+        Err(error) => new_jstring(&env, error_json(&format!("screenChoices: {error:#}"))),
+    }
+}
+
 fn pocketpc_launch_options(
     game: &pocket_library::GameEntry,
     root: &std::path::Path,
-    display_advice: bool,
-) -> anyhow::Result<Option<serde_json::Value>> {
-    if game.is_windows_ce() {
-        return Ok(None);
-    }
-    let Some(advice) =
-        pocket_library::gpu_profile::ImportAdvice::for_game(game, root, display_advice)
-    else {
-        return Ok(None);
-    };
+) -> Option<serde_json::Value> {
+    let advice = pocket_library::gpu_profile::ImportAdvice::for_game(game, root)?;
     let profiles = if advice.choose_gpu_profile {
         pocket_library::gpu_profile::GpuCompatibilityProfile::ALL
             .into_iter()
@@ -777,14 +802,15 @@ fn pocketpc_launch_options(
     } else {
         Vec::new()
     };
-    Ok(Some(serde_json::json!({
+    Some(serde_json::json!({
         "id": game.id,
         "display_name": game.display_name,
         "message": advice.message(),
-        "show_display_advice": advice.show_display_advice,
+        "screens": screen_choices(advice.display),
+        "current_screen": game.settings.screen,
         "profiles": profiles,
         "current_profile": game.settings.gpu_compatibility_profile,
-    })))
+    }))
 }
 
 #[no_mangle]
@@ -801,8 +827,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_launchExecutables<'lo
         let mut library = Library::open(&root)?;
         if let Some(path) = jstring_to_path(&mut env, selected) {
             library.switch_launch_executable(&id, &path)?;
-            let options =
-                pocketpc_launch_options(library.get(&id).context("Unknown game")?, &root, false)?;
+            let options = pocketpc_launch_options(library.get(&id).context("Unknown game")?, &root);
             return Ok(serde_json::json!({"ok": true, "launch_options": options}).to_string());
         }
         let game = library.get(&id).context("unknown game")?;

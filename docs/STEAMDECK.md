@@ -98,8 +98,8 @@ The toolbar groups Game library, Settings, Features, Snapshot and About.
 The [settings reference](OPTIONS.md) lists shared and Desktop-specific options. Directions follow
 its two-row layout; A activates and L3 switches toolbar/page. Finger scrolling
 and mouse/trackpad selection retain the page offset; controller navigation reveals
-its target. The post-import **PocketPC launch settings** prompt directly uses
-A = Not Now and B = Settings, independently of old widget focus. See
+its target. In [Compatibility](FRONTENDS.md#pocket-pc-compatibility), use the D-pad or
+stick to navigate and A to choose a value, confirm or open game settings. See
 [toolbar behavior](FRONTENDS.md#desktop-button-toolbar) and
 [focus/dialog rules](FRONTENDS.md#desktop-focus-and-import-launch-settings-prompt).
 
