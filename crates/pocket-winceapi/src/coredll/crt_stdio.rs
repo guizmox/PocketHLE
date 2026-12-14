@@ -100,7 +100,6 @@ pub(super) fn open_cstr_path(ctx: &mut CallCtx<'_>, path: &str, mode: &str) -> u
     if !matches!(mode.as_bytes().first(), Some(b'r' | b'w' | b'a')) {
         return 0;
     }
-    let create = mode.starts_with('w') || mode.starts_with('a');
     let disposition = if mode.starts_with('w') {
         2
     } else if mode.starts_with('a') {
@@ -114,104 +113,101 @@ pub(super) fn open_cstr_path(ctx: &mut CallCtx<'_>, path: &str, mode: &str) -> u
         Access::Write => 2,
         Access::ReadWrite => 3,
     };
-    // Absolute paths must stay rooted, including writes. Battlestations first
-    // tries MyGames/Midway/Midway96.sav, then creates its directories on failure.
-    // A basename fallback can falsely succeed at the Flash Disk root, skipping
-    // that recovery and leaving a save its rooted reads cannot find. It can
-    // also truncate an unrelated save or bypass a read-only card mount.
-    // The VFS itself handles wrapped-install suffix lookup for reads only.
-    if path.starts_with('\\') || path.starts_with('/') {
-        if let Some(handle) = ctx
-            .kernel
-            .vfs
-            .open_file(path, bits, 3, disposition, append, 0)
-            .ok()
-            .map(|r| r.handle)
-        {
-            if !mode.contains('b') {
-                ctx.kernel.vfs.mark_text_mode(handle);
+    let vfs = &mut ctx.kernel.vfs;
+    // The VFS resolves relative paths against the working directory and knows
+    // mounted volume names. Never retry writable opens (including r+) elsewhere.
+    let result = vfs.open_file(path, bits, 3, disposition, append, 0);
+    let handle = match result {
+        Ok(file) => Some(file.handle),
+        // A missing file on a read-only mount can also return ACCESS_DENIED.
+        Err(2 | 3 | 5) if bits == 1 && can_search_assets(path) => {
+            let mounts = vfs.mounts_snapshot();
+            let paths = asset_paths(
+                path,
+                vfs.default_dir(),
+                &ctx.kernel.module_path,
+                mounts.iter().map(|(prefix, _)| prefix.as_str()),
+            );
+            let mut found = None;
+            for candidate in paths {
+                match vfs.open_file(&candidate, 1, 3, 3, false, 0) {
+                    Ok(file) => {
+                        found = Some(file.handle);
+                        break;
+                    }
+                    Err(2 | 3 | 5) => continue,
+                    Err(_) => break,
+                }
             }
-            log::trace!("fopen({path:?}, {mode:?}) -> 0x{handle:08x}");
-            return handle;
+            found
         }
-        log::trace!("fopen({path:?}, {mode:?}) -> NULL");
-        return 0;
-    }
-    // Pocket PC games sometimes pass `Game/data.bin` without a leading
-    // backslash; the VFS expects `\Game\…`. Try both spellings so the
-    // ROM lookup succeeds. Try the working-directory path first, as
-    // CreateFileW does. RedSector writes a relative temporary JPEG with
-    // fopen and reopens it with CreateFileW. Trying the root first puts
-    // that file in the Pocket PC object store instead of the game overlay.
-    let normalized = path.replace('/', "\\").trim_start_matches('\\').to_string();
-    let normalized_lower = normalized.to_ascii_lowercase();
-    let without_program_files = normalized
-        .get(
-            normalized_lower
-                .strip_prefix("program files\\")
-                .map(|prefix| prefix.len())
-                .map(|_| "Program Files\\".len())
-                .unwrap_or(0)..,
-        )
-        .unwrap_or(&normalized);
-    let rooted = format!("\\{normalized}");
-    let mut candidates = if create {
-        vec![
-            normalized.clone(),
-            rooted.clone(),
-            format!("\\{without_program_files}"),
-        ]
-    } else {
-        vec![
-            normalized.clone(),
-            format!("\\{without_program_files}"),
-            rooted.clone(),
-        ]
+        Err(_) => None,
     };
-    candidates.extend([
-        format!("\\Application\\{normalized}"),
-        format!("\\Program Files\\{normalized}"),
-        format!("\\Program Files\\OmniGSoft\\MiniKayak1.1\\{normalized}"),
-        format!("\\Program Files\\OmniGSoft\\MiniKayak1.1\\resources\\{normalized}"),
-        format!("\\Program Files\\Game\\{normalized}"),
-        format!("\\Program Files\\Atomic Dreams\\{normalized}"),
-    ]);
-    // Last resort: look for the bare file name in every mount root.
-    //
-    // A game usually hard-codes the install directory a real setup.exe
-    // would have created -- Asphalt 2 3D opens
-    // `\Program Files\Asphalt 2 3D\light.bar` -- while a host that just
-    // mounts the extracted cabinet has the file one level up. The CLI
-    // works around this by also mounting the `_setup.xml` install dir,
-    // but the launcher (and `--rom-dir`) do not, which is why a title
-    // could run from `pockethle run game.cab` and fail from the library.
-    // Matching on the file name keeps both paths working without
-    // hard-coding another per-title prefix.
-    if let Some(basename) = normalized.rsplit('\\').next() {
-        if basename != normalized && !basename.is_empty() {
-            for (prefix, _) in ctx.kernel.vfs.mounts_snapshot() {
-                candidates.push(format!("{prefix}{basename}"));
-            }
+    if let Some(h) = handle {
+        if !mode.contains('b') {
+            vfs.mark_text_mode(h);
+        }
+        log::trace!("fopen({path:?}, {mode:?}) -> 0x{h:08x}");
+        h
+    } else {
+        log::trace!("fopen({path:?}, {mode:?}) -> NULL");
+        0
+    }
+}
+
+fn can_search_assets(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with(['/', '\\'])
+        && !path.ends_with(['/', '\\'])
+        && !path.split(['/', '\\']).any(|part| part == "..")
+}
+
+// Only guest paths are generated here. Keep the executable directory and
+// its enclosing install mount ahead of generic ROM aliases.
+fn asset_paths<'a>(
+    path: &str,
+    cwd: &str,
+    module: &str,
+    mounts: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
+    let name = path.replace('/', "\\");
+    let name = name.trim_start_matches(".\\");
+    let module = module.replace('/', "\\");
+    let directory = module.rsplit_once('\\').map_or("", |(dir, _)| dir);
+    let module_key = module.replace('\\', "/").to_ascii_lowercase();
+    let mut paths = Vec::<String>::new();
+    let mut push = |candidate: String| {
+        if !paths.iter().any(|p| p.eq_ignore_ascii_case(&candidate)) {
+            paths.push(candidate);
+        }
+    };
+    let install = mounts
+        .filter(|prefix| prefix.len() > 1 && module_key.starts_with(prefix))
+        .max_by_key(|prefix| prefix.len());
+    for dir in [Some(cwd), Some(directory), install].into_iter().flatten() {
+        let dir = dir.replace('/', "\\");
+        let dir = dir.trim_end_matches('\\');
+        if dir.starts_with('\\') {
+            push(format!(r"{dir}\{name}"));
+            push(format!(r"{dir}\resources\{name}"));
         }
     }
-    let text_mode = !mode.contains('b');
-    for cand in &candidates {
-        if let Some(h) = ctx
-            .kernel
-            .vfs
-            .open_file(cand, bits, 3, disposition, append, 0)
-            .ok()
-            .map(|r| r.handle)
-        {
-            if text_mode {
-                ctx.kernel.vfs.mark_text_mode(h);
-            }
-            log::trace!("fopen({cand:?}, {mode:?}) -> 0x{h:08x}");
-            return h;
-        }
+    const PROGRAM_FILES: &str = "Program Files\\";
+    if name
+        .get(..PROGRAM_FILES.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(PROGRAM_FILES))
+    {
+        push(format!("\\{}", &name[PROGRAM_FILES.len()..]));
     }
-    log::trace!("fopen({path:?}, {mode:?}) -> NULL");
-    0
+    for root in [
+        "",
+        r"\Application",
+        r"\Program Files",
+        r"\Program Files\Game",
+    ] {
+        push(format!(r"{root}\{name}"));
+    }
+    paths
 }
 
 pub(super) fn crt_fopen(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

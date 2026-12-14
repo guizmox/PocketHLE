@@ -3964,33 +3964,29 @@ fn forced_process_termination_does_not_enter_dll_callbacks() {
 fn bundled_middleware_is_loaded_instead_of_returning_fake_success() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("fmodce.dll"), b"not a PE").unwrap();
+    use pocket_kernel::Dispatcher;
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
+    let mut dispatcher = crate::WinCeDispatcher::new();
     let thunk = pocket_kernel::Thunk {
         dll: "fmodce.dll".into(),
         binding: pocket_pe::ImportBinding::Name("FSOUND_Init".into()),
         friendly_name: Some("FSOUND_Init".into()),
         ..dummy_thunk()
     };
-    let mut ctx = CallCtx {
-        cpu: &mut cpu,
-        kernel: &mut kernel,
-        thunk: &thunk,
-    };
+    // Only the dispatcher chooses between the fallback and a bundled DLL.
+    // Reuse the same thunk to exercise the handler cache across that change.
     assert_eq!(
-        crate::ignored_dll_stub(&mut ctx).unwrap(),
+        dispatcher.dispatch(&mut cpu, &thunk, &mut kernel).unwrap(),
         DispatchOutcome::ReturnedR0(1)
     );
-    ctx.kernel.module_search_dirs.push(dir.path().into());
+    kernel.module_search_dirs.push(dir.path().into());
     assert_eq!(
-        crate::ignored_dll_stub(&mut ctx).unwrap(),
+        dispatcher.dispatch(&mut cpu, &thunk, &mut kernel).unwrap(),
         DispatchOutcome::ReturnedR0(0)
     );
-    assert_eq!(
-        get_last_error(&mut ctx).unwrap(),
-        DispatchOutcome::ReturnedR0(193)
-    );
-    assert!(ctx.kernel.modules.is_empty());
+    assert_eq!(kernel.last_error(), 193);
+    assert!(kernel.modules.is_empty());
 }
 
 #[test]

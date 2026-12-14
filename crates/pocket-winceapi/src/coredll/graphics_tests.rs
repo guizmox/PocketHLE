@@ -4447,15 +4447,15 @@ fn immediate_gdi_writes_are_visible_before_and_after_flush() {
             args,
         )
     };
-    // These are the current compatibility replies, not evidence that
-    // other ROP or stretch modes are faithfully implemented.
-    for (name, args) in [
-        ("SetROP2", &[dc, 13][..]),
-        ("SetStretchBltMode", &[dc, 3][..]),
-        ("GdiSetBatchLimit", &[1][..]),
-    ] {
-        assert_eq!(invoke(name, args), DispatchOutcome::ReturnedR0(1));
+    // Mode setters return the previous DC mode. Restore the defaults before drawing.
+    for (name, initial) in [("SetROP2", 13), ("SetStretchBltMode", 3)] {
+        assert_eq!(invoke(name, &[dc, 1]), DispatchOutcome::ReturnedR0(initial));
+        assert_eq!(invoke(name, &[dc, initial]), DispatchOutcome::ReturnedR0(1));
     }
+    assert_eq!(
+        invoke("GdiSetBatchLimit", &[1]),
+        DispatchOutcome::ReturnedR0(1)
+    );
     let red = DispatchOutcome::ReturnedR0(0xff);
     assert_eq!(invoke("SetPixel", &[dc, 1, 0, 0xff]), red);
     assert_eq!(invoke("GetPixel", &[dc, 1, 0]), red);

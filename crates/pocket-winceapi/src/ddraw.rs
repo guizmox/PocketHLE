@@ -2153,6 +2153,14 @@ mod tests {
         use pocket_cpu::Cpu;
         use pocket_kernel::DispatchOutcome::ReturnedR0;
         let (mut cpu, mut k, mut d) = setup();
+        // The Bluetooth fixture maps only the argument buffers and stack.
+        // DirectDraw also writes COM vtables and private words to the guest heap.
+        cpu.map_region(
+            0x5000_0000,
+            0x10000,
+            pocket_cpu::Prot::READ | pocket_cpu::Prot::WRITE,
+        )
+        .unwrap();
         macro_rules! invoke {
             ($name:expr,$args:expr,$want:expr) => {
                 assert_eq!(
@@ -2164,12 +2172,15 @@ mod tests {
         cpu.write_mem(0x1200, &[1, 2, 3, 4]).unwrap();
         invoke!("ddraw_create_palette", [0, 4, 0, 0x1100, 0], 0);
         let p = cpu.read_u32_le(0x1100).unwrap();
+        assert_ne!(p, 0);
         invoke!("palette_set_entries", [p, 0, 255, 1, 0x1200], 0);
         invoke!("palette_get_entries", [p, 0, 255, 2, 0x1204], 0x8007_0057);
         invoke!("palette_get_entries", [p, 0, 255, 1, 0x1204], 0);
         assert_eq!(cpu.read_mem(0x1204, 4).unwrap(), [1, 2, 3, 4]);
+        cpu.write_mem(0x1100, &0u32.to_le_bytes()).unwrap();
         invoke!("ddraw_create_clipper", [0, 0, 0x1100, 0], 0);
         let c = cpu.read_u32_le(0x1100).unwrap();
+        assert_ne!(c, 0);
         invoke!("clipper_set_hwnd", [c, 0, 0x1234], 0);
         invoke!("clipper_get_hwnd", [c, 0x1100], 0);
         assert_eq!(cpu.read_u32_le(0x1100).unwrap(), 0x1234);

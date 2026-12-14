@@ -476,3 +476,69 @@ fn agaju_ansi_speech_paths_survive_all_narrow_formatters_and_fopen() {
         }
     }
 }
+
+#[test]
+fn crt_relative_assets_follow_module_and_install_mount() {
+    let install = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(install.path().join("bin/resources")).unwrap();
+    std::fs::create_dir_all(install.path().join("resources")).unwrap();
+    std::fs::write(install.path().join("bin/resources/tone.bin"), b"A").unwrap();
+    std::fs::write(install.path().join("resources/map.bin"), b"B").unwrap();
+    std::fs::write(install.path().join("bin/icon.bin"), b"C").unwrap();
+    std::fs::write(work.path().join("icon.bin"), b"D").unwrap();
+    let mut kernel = fresh_kernel();
+    kernel.module_path = r"\Program Files\Example\bin\app.exe".into();
+    // Exact mounts prevent the VFS suffix lookup from hiding CRT mistakes.
+    kernel
+        .vfs
+        .mount_read_only_filesystem(r"\Program Files\Example", install.path());
+    kernel.vfs.mount_filesystem(r"\Work", work.path());
+    kernel.vfs.set_default_dir(r"\Work");
+    let mut cpu = StubCpu::new();
+    let thunk = dummy_thunk();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    for (name, expected) in [("tone.bin", b'A'), ("./map.bin", b'B'), ("icon.bin", b'D')] {
+        let handle = open_cstr_path(&mut ctx, name, "rb");
+        assert_ne!(handle, 0, "{name}");
+        let mut byte = [0];
+        assert_eq!(ctx.kernel.vfs.read(handle, &mut byte), Some(1));
+        assert_eq!(byte[0], expected);
+        assert!(ctx.kernel.vfs.close(handle));
+    }
+    assert_eq!(open_cstr_path(&mut ctx, r"\Work\tone.bin", "rb"), 0);
+    assert_eq!(open_cstr_path(&mut ctx, r"..\tone.bin", "rb"), 0);
+}
+
+#[test]
+fn crt_relative_writes_do_not_retry_another_save_location() {
+    let install = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let other = saves.path().join("profile.sav");
+    std::fs::write(&other, b"preserve").unwrap();
+    let mut kernel = fresh_kernel();
+    kernel
+        .vfs
+        .mount_read_only_filesystem(r"\Work", install.path());
+    kernel
+        .vfs
+        .mount_save_dir(r"\Program Files\Game", saves.path());
+    kernel.vfs.set_default_dir(r"\Work");
+    let mut cpu = StubCpu::new();
+    let thunk = dummy_thunk();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    for name in ["profile.sav", "missing/profile.sav"] {
+        for mode in ["wb", "ab", "r+b", "w+b", "a+b"] {
+            assert_eq!(open_cstr_path(&mut ctx, name, mode), 0, "{name} {mode}");
+            assert_eq!(std::fs::read(&other).unwrap(), b"preserve");
+        }
+    }
+}
