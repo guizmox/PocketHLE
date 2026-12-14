@@ -164,8 +164,8 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun confirmData() {
-        val prompt = overwrite
-        if (prompt == null) commit(WriteMode.NO_OVERWRITE) else step.value = prompt
+        val prompt: Step.Overwrite = overwrite ?: return commit(WriteMode.NO_OVERWRITE)
+        step.value = prompt
     }
 
     fun confirmOverwrite() {

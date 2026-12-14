@@ -33,8 +33,7 @@ runs:
     - name: Install native build dependencies
       shell: bash
       run: |
-        sudo apt-get update
-        sudo apt-get install -y cmake ninja-build build-essential pkg-config libclang-dev curl unzip python3
+        bash .github/install-ubuntu-deps.sh cmake ninja-build build-essential pkg-config libclang-dev curl unzip python3
     - name: Install cargo-ndk
       shell: bash
       run: cargo install cargo-ndk --version 3.5.4 --locked

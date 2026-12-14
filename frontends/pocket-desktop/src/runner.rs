@@ -2380,11 +2380,23 @@ mod launcher_return_tests {
             .run_process(&root, &game, &card, None, None, None, None, &mut hook);
         completed.store(true, Ordering::Release);
         input.join().unwrap();
-        assert_eq!(code, 0, "{}", outcome.summary);
         let entries: Vec<_> = std::fs::read_dir(root.join("flash"))
-            .unwrap()
+            .unwrap_or_else(|e| {
+                panic!("No flash directory ({e}), exit {code}: {}", outcome.summary)
+            })
             .map(|e| e.unwrap().path())
             .collect();
+        let report_path = entries
+            .iter()
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("VFSTEST.TXT")
+            })
+            .unwrap_or_else(|| panic!("Missing VFSTEST.TXT, exit {code}: {}", outcome.summary));
+        let report = std::fs::read_to_string(report_path).unwrap();
+        assert_eq!(code, 0, "{}\n{report}", outcome.summary);
         let mut names: Vec<_> = entries
             .iter()
             .map(|path| {
@@ -2400,16 +2412,6 @@ mod launcher_return_tests {
             ["pockethle-vfstest-persist-v3.bin", "vfstest.txt"],
             "only the report and versioned persistence marker may remain"
         );
-        let report_path = entries
-            .iter()
-            .find(|path| {
-                path.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case("VFSTEST.TXT")
-            })
-            .unwrap();
-        let report = std::fs::read_to_string(report_path).unwrap();
         assert!(
             report.contains("VFSTEST_RESULT PASS checks=0x00000082 failures=0x00000000")
                 && !report.lines().any(|line| line.starts_with("FAIL ")),

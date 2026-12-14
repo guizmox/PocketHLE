@@ -128,6 +128,19 @@ Do NOT uninstall PocketHLE until this script reports "Verified backup".
     if (Test-Path -LiteralPath (Join-Path $library '__pockethle_backup__.json')) {
         throw 'Reserved backup marker in library.'
     }
+    # TEMP may use an 8.3 alias (RUNNER~1), while enumerated paths use
+    # the long user name. Derive the prefix from the same directory listing.
+    $catalogFile = Get-ChildItem -LiteralPath $library -File -Force |
+        Where-Object { $_.Name -ieq 'library.json' }
+    if (@($catalogFile).Count -ne 1) { throw 'Expected exactly one library.json.' }
+    $library = $catalogFile.Directory.FullName
+    $prefix = $library.TrimEnd('\') + '\'
+    function Get-ZipEntryName([string]$Path) {
+        if (!$Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Unexpected backup path: $Path"
+        }
+        return $Path.Substring($prefix.Length).Replace('\','/')
+    }
     $items = @(Get-ChildItem -LiteralPath $library -Recurse -Force)
     foreach ($item in $items) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Links are unsupported.' }
@@ -141,12 +154,12 @@ Do NOT uninstall PocketHLE until this script reports "Verified backup".
     try {
         foreach ($item in $items) {
             if ($item.PSIsContainer) {
-                $name = $item.FullName.Substring($library.Length + 1).Replace('\','/')
+                $name = Get-ZipEntryName $item.FullName
                 $zip.CreateEntry($name + '/') | Out-Null
             }
         }
         foreach ($file in Get-ChildItem -LiteralPath $library -Recurse -Force -File) {
-            $relative = $file.FullName.Substring($library.Length + 1).Replace('\','/')
+            $relative = Get-ZipEntryName $file.FullName
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $relative, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
         }
     } finally { $zip.Dispose() }

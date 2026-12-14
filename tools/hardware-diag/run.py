@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -202,10 +203,15 @@ def main():
         log = args.output / (name + ".log")
         print("Running " + name, flush=True)
         error = None
-        with log.open("w", encoding="utf-8") as output:
+        # Host libraries such as ALSA write to stderr in the middle of libtest
+        # status lines. Keep stdout intact for the per-test success check.
+        stderr_log = args.output / (name + ".stderr.log")
+        with log.open("w", encoding="utf-8") as output, stderr_log.open(
+            "w", encoding="utf-8"
+        ) as diagnostics:
             try:
                 code = subprocess.run(
-                    command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, timeout=args.timeout
+                    command, cwd=ROOT, stdout=output, stderr=diagnostics, timeout=args.timeout
                 ).returncode
             except (OSError, subprocess.TimeoutExpired) as exc:
                 code = 1
@@ -222,6 +228,11 @@ def main():
                 passed = checked_count(log, minimum, cases=required)
             except (OSError, ValueError) as exc:
                 code, error = 1, str(exc)
+        if stderr_log.stat().st_size:
+            with log.open("ab") as output, stderr_log.open("rb") as diagnostics:
+                output.write(b"\n--- stderr ---\n")
+                shutil.copyfileobj(diagnostics, output)
+        stderr_log.unlink()
         if code or args.only:
             print(log.read_text(encoding="utf-8", errors="replace"), flush=True)
         if error:
@@ -231,7 +242,8 @@ def main():
         )
         print(("PASS " if code == 0 else "FAIL ") + name, flush=True)
         # A failed build must not run an old diagnostic binary.
-        if code != 0:
+        # Each frontend invokes cargo test independently with its own target.
+        if code != 0 and args.only != "frontends":
             break
     report = {
         "group": args.only,

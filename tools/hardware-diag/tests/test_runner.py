@@ -24,7 +24,9 @@ class RunnerTests(unittest.TestCase):
             count, code = next(outcomes)
             if isinstance(count, list):
                 for case in count:
-                    stdout.write(f"test module::{case} ... ok\n")
+                    stdout.write(f"test module::{case} ... ")
+                    kwargs["stderr"].write("ALSA lib: cannot find card 0\n")
+                    stdout.write("ok\n")
                 count = len(count)
             if count is not None:
                 stdout.write(f"test result: ok. {count} passed; 0 failed; 0 ignored\n")
@@ -84,9 +86,16 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("pockethle-gui", calls[0])
         self.assertIn("--lib", calls[1])
         wrong = desktop[:-1] + ["other_test"]
-        code, _, suites = self.invoke(["--only", "frontends"], [(wrong, 0)])
+        code, _, suites = self.invoke(["--only", "frontends"], [(wrong, 0), (android, 0)])
         self.assertEqual(code, 1)
         self.assertIn(desktop[-1], suites[0]["error"])
+
+    def test_desktop_failure_keeps_android_evidence_and_fails_group(self):
+        android = RUN["FRONTEND_CASES"]["pocket-android-jni"]
+        code, calls, suites = self.invoke(["--only", "frontends"], [(None, 101), (android, 0)])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([suite["exit_code"] for suite in suites], [101, 0])
+        self.assertEqual(code, 1)
 
     def test_smoke_suites_are_independent_and_propagate_failures(self):
         code, calls, _ = self.invoke(["--only", "smoke"], [(None, 0)] * 5)

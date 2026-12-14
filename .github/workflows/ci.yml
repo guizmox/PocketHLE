@@ -50,8 +50,7 @@ jobs:
           workspaces: ". -> target/cargo"
       - name: Install ARM fixture and Unicorn build tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential clang cmake libclang-dev lld python3 python3-venv
+          bash .github/install-ubuntu-deps.sh build-essential clang cmake libclang-dev lld python3 python3-venv
       - name: Validate the checked-in diagnostic and archive publication
         run: python3 tools/hardware-diag/tests/test_archive.py
       - name: Build the single ARM diagnostic and verify its archive
@@ -129,8 +128,7 @@ jobs:
           workspaces: ". -> target/cargo"
       - name: install build deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          bash .github/install-ubuntu-deps.sh \
             libgtk-3-dev libxkbcommon-dev libssl-dev pkg-config \
             libwayland-dev libx11-dev libxcb1-dev libxrandr-dev libxinerama-dev libxi-dev \
             libxcursor-dev libxdamage-dev libxext-dev libxfixes-dev libxss-dev \
@@ -171,14 +169,13 @@ jobs:
           workspaces: ". -> target/cargo"
       - name: install build deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          bash .github/install-ubuntu-deps.sh \
             libgtk-3-dev libxkbcommon-dev libssl-dev pkg-config \
             libwayland-dev libx11-dev libxcb1-dev libxrandr-dev libxinerama-dev libxi-dev \
             libxcursor-dev libxdamage-dev libxext-dev libxfixes-dev libxss-dev \
             libasound2-dev \
-            cmake build-essential libclang-dev clang lld python3
-          sudo apt-get install -y libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libgles2
+            cmake build-essential libclang-dev clang lld python3 \
+            libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libgles2
       - name: cache installed media libraries
         uses: actions/cache@v4
         id: media
@@ -189,6 +186,7 @@ jobs:
         if: steps.media.outputs.cache-hit != 'true'
         run: bash tools/build-ffmpeg.sh x86_64-unknown-linux-gnu 4
       - name: run workspace tests sequentially
+        id: workspace_tests
         # Includes launcher profiles/controller navigation. Executable ARM
         # diagnostics require the non-default arm-diagnostics feature.
         run: >-
@@ -200,8 +198,10 @@ jobs:
           python3 tools/hardware-diag/suites/vfs/build.py
           python3 tools/hardware-diag/run.py --only frontends --output target/hardware-diag/frontends
       - name: Restore Python and Bash rescue backups through pocket-library
+        if: "!cancelled() && steps.workspace_tests.outcome == 'success'"
         run: python3 tools/tests/check_android_restore.py
       - name: Check offscreen OpenGL and GLES with Mesa
+        if: "!cancelled() && steps.workspace_tests.outcome == 'success'"
         env:
           EGL_PLATFORM: surfaceless
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -220,8 +220,7 @@ jobs:
           workspaces: ". -> target/cargo"
       - name: install native deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          bash .github/install-ubuntu-deps.sh \
             cmake build-essential pkg-config libclang-dev \
             libasound2-dev
       - name: build pocket-cli with unicorn feature
@@ -240,8 +239,7 @@ jobs:
           workspaces: ". -> target/cargo"
       - name: install build deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          bash .github/install-ubuntu-deps.sh \
             libgtk-3-dev libxkbcommon-dev libssl-dev pkg-config \
             libwayland-dev libx11-dev libxcb1-dev libxrandr-dev libxinerama-dev libxi-dev \
             libxcursor-dev libxdamage-dev libxext-dev libxfixes-dev libxss-dev \
