@@ -887,6 +887,18 @@ fn run_process_inner(
             emu.set_registry_value(&value.key, &value.name, registry_value);
         }
     }
+    if let Some((key, dir)) = pocket_library::cab_defaults::missing_save_dir(&entry.registry) {
+        if emu
+            .process()
+            .is_some_and(|p| p.state.registry.value(key, "SaveDir").is_none())
+        {
+            emu.set_registry_value(
+                key,
+                "SaveDir",
+                pocket_core::kernel::registry::RegistryValue::Sz(dir.to_owned()),
+            );
+        }
+    }
 
     // The tap has to be published before the guest runs: the Kotlin
     // feeder thread starts polling as soon as the surface is up.

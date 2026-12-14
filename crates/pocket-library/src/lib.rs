@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 pub mod add_data;
 pub mod backup;
 pub mod cab_cleanup;
+pub mod cab_defaults;
 mod catalogue;
 pub mod center_tap;
 pub mod colors_save;
@@ -242,7 +243,7 @@ pub struct GameEntry {
 ///
 /// ZIP repacks do not have a CAB install manifest, so the launcher detects
 /// the card by an exact `GZxx######` directory, including empty serial
-/// directories in repacks. The legacy Alien Hominid repack is retained as a narrow fallback.
+/// directories in repacks. Executable names alone do not identify a platform.
 pub fn is_gizmondo_game(entry: &GameEntry, library_root: &Path) -> bool {
     is_gizmondo_at(entry, &entry.extracted_dir(library_root))
 }
@@ -266,14 +267,6 @@ fn is_gizmondo_at(entry: &GameEntry, extracted: &Path) -> bool {
             let mut header = [0; 8];
             f.read_exact(&mut header).is_ok() && pocket_pe::gizmondo::is_encrypted(&header)
         })
-        || (entry
-            .source_cab
-            .to_ascii_lowercase()
-            .contains("alien-hominid")
-            && entry.executable.file_name().is_some_and(|name| {
-                name.to_string_lossy()
-                    .eq_ignore_ascii_case("Alien Hominid.exe")
-            }))
 }
 
 fn has_gizmondo_marker(root: &Path) -> bool {
@@ -2676,12 +2669,14 @@ impl Library {
         if let Some(h) = structured_header {
             header_names = pocket_cab::materialise_install_header_names(&extracted_dir, &files, h);
         } else {
-            materialise_legacy_assets(
-                &extracted_dir,
-                &files,
-                header.as_ref().and_then(|h| h.app_name.as_deref()),
-            );
             materialise_legacy_install_files(&extracted_dir, &files, header.as_ref());
+            if long_names.is_empty() && header.as_ref().is_none_or(|h| h.files.is_empty()) {
+                cab_defaults::legacy_assets(
+                    &extracted_dir,
+                    &files,
+                    header.as_ref().and_then(|h| h.app_name.as_deref()),
+                )?;
+            }
         }
 
         let setup = files
@@ -2804,11 +2799,6 @@ impl Library {
         if let Some(header) = header.as_ref().filter(|h| h.structured) {
             register_cab_install_dir(&mut registry, header);
         }
-        let screen = guess_screen(
-            &exe_abs,
-            &files,
-            header.as_ref().and_then(|h| h.app_name.as_deref()),
-        );
         let mut installed_names = long_names;
         installed_names.extend(header_names);
         pocket_cab::remove_materialised_cab_sources(
@@ -2827,7 +2817,7 @@ impl Library {
             source_cab,
             install_dir: setup_install_dir(&files)
                 .or_else(|| header.as_ref().and_then(|h| h.install_dir.clone()))
-                .or_else(|| infer_install_dir(&files)),
+                .or_else(|| cab_defaults::install_dir(&registry)),
             install_dirs: setup_install_dirs(&files),
             save_prefix: setup_save_dir(&files).or_else(|| {
                 header.as_ref().and_then(|h| {
@@ -2841,7 +2831,6 @@ impl Library {
             imported_at: now_unix_seconds(),
             settings: GameSettings {
                 cpu_backend: self.config.default_cpu_backend,
-                screen,
                 ..GameSettings::default()
             },
             icon: extract_icon_png(&game_dir, &exe_abs),
@@ -3400,15 +3389,6 @@ impl Library {
             if let Some(icon) = cartridge_artwork(staged, &staged.join(&entry.executable)) {
                 entry.icon = Some(icon);
             }
-        } else if previous.is_none()
-            && entry.settings.rotation == RotationPref::None
-            && entry.executable.file_stem().is_some_and(|name| {
-                name.to_string_lossy()
-                    .to_ascii_lowercase()
-                    .starts_with("cod2")
-            })
-        {
-            entry.settings.rotation = RotationPref::Cw90;
         }
         Ok(())
     }
@@ -3830,16 +3810,6 @@ impl Library {
         let game_dir = root.join(entry.relative_dir());
         apply_import_gpu_default(entry, &game_dir);
         let gizmondo = is_gizmondo_game(entry, root);
-        if !gizmondo
-            && entry.executable.file_stem().is_some_and(|name| {
-                name.to_string_lossy()
-                    .to_ascii_lowercase()
-                    .starts_with("cod2")
-            })
-            && entry.settings.rotation == RotationPref::None
-        {
-            entry.settings.rotation = RotationPref::Cw90;
-        }
         if gizmondo && !Self::is_demo_card_at(entry, root) {
             if let Some(icon) = cartridge_artwork(&game_dir, &entry.executable_path(root)) {
                 entry.icon = Some(icon);
@@ -4126,12 +4096,10 @@ fn import_resource_companion_cab(
                     header,
                 );
             } else {
-                materialise_legacy_assets(
+                materialise_legacy_install_files(
                     extracted_dir,
                     &companion_files,
-                    companion_header
-                        .as_ref()
-                        .and_then(|h| h.app_name.as_deref()),
+                    companion_header.as_ref(),
                 );
             }
             log::info!(
@@ -4184,54 +4152,6 @@ fn find_resource_companion_cabs(source: &Path) -> Vec<PathBuf> {
         .collect();
     matches.sort();
     matches
-}
-
-fn materialise_legacy_assets(root: &Path, files: &[pocket_cab::CabFile], app_name: Option<&str>) {
-    let by_short: std::collections::HashMap<String, &Path> = files
-        .iter()
-        .map(|f| {
-            (
-                f.short_name.to_ascii_uppercase(),
-                f.extracted_path.as_path(),
-            )
-        })
-        .collect();
-
-    let known_names = [
-        ("ATOMIC~3.001", "AtomicDreams.exe"),
-        ("ATOMIC~1.002", "AtomicDreams.pak"),
-    ];
-    let mut copied_known = false;
-    for (short, long) in known_names {
-        if let Some(src) = by_short.get(short) {
-            let _ = fs::copy(src, root.join(long));
-            copied_known = true;
-        }
-    }
-    if copied_known {
-        return;
-    }
-
-    let arm = files
-        .iter()
-        .filter(|f| is_arm_pe(&f.extracted_path).unwrap_or(false))
-        .max_by_key(|f| f.size);
-    let data = files
-        .iter()
-        .filter(|f| !is_arm_pe(&f.extracted_path).unwrap_or(false))
-        .filter(|f| !f.short_name.to_ascii_lowercase().ends_with(".000"))
-        .max_by_key(|f| f.size);
-    let Some(arm) = arm else { return };
-    let stem: String = app_name
-        .unwrap_or("Game")
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    let stem = if stem.is_empty() { "Game" } else { &stem };
-    let _ = fs::copy(&arm.extracted_path, root.join(format!("{stem}.exe")));
-    if let Some(data) = data {
-        let _ = fs::copy(&data.extracted_path, root.join(format!("{stem}.pak")));
-    }
 }
 
 fn materialise_legacy_install_files(
@@ -4349,14 +4269,6 @@ fn setup_install_dir(files: &[pocket_cab::CabFile]) -> Option<String> {
     // the directory form every other guest path is built against.
     let root = pocket_cab::WinCeSetupScript::parse_bytes(&data).install_root()?;
     Some(format!("{root}\\"))
-}
-
-fn infer_install_dir(files: &[pocket_cab::CabFile]) -> Option<String> {
-    let has_asphalt_exe = files.iter().any(|file| {
-        file.short_name.eq_ignore_ascii_case("ASPHAL~1.001")
-            && is_arm_pe(&file.extracted_path).unwrap_or(false)
-    });
-    has_asphalt_exe.then(|| "\\Program Files\\Asphalt 2 3D\\".to_string())
 }
 
 fn safe_archive_path(raw: &[u8]) -> Option<PathBuf> {
@@ -4923,15 +4835,6 @@ fn sniff_pe(path: &Path) -> std::io::Result<Option<PeSniff>> {
     }))
 }
 
-/// Cheap PE header sniff: is `path` an ARM or little-endian MIPS PE32.
-///
-/// Returns `Ok(false)` for non-PE / short / non-ARM files so the
-/// caller can scan a whole directory without having to discriminate
-/// between "isn't an ARM PE" and "actually failed I/O".
-fn is_arm_pe(path: &Path) -> std::io::Result<bool> {
-    Ok(sniff_pe(path)?.is_some_and(PeSniff::is_supported_guest))
-}
-
 /// Is `path` a guest PE that can serve as a process entry point —
 /// i.e. an ARM/MIPS image that is *not* a DLL?
 ///
@@ -5153,58 +5056,6 @@ fn extract_icon_png(game_dir: &Path, exe_abs: &Path) -> Option<PathBuf> {
         exe_abs.display()
     );
     Some(PathBuf::from("icon.png"))
-}
-
-/// Guess the display geometry a cabinet was built for.
-///
-/// Windows Mobile games ship one build per handset and hard-code that
-/// handset's screen: the Smartphone edition of Asphalt 2 3D draws a
-/// 240x320 portrait screen, while the Motorola Q9 edition draws 320x240
-/// landscape and gets clipped on a portrait framebuffer. Nothing in the
-/// cabinet states the resolution, but the payload is named after the
-/// target device (`Asphalt2_MOTO_Q9.exe`), so match on the handful of
-/// device tags that mean "landscape QWERTY Smartphone". Anything we do
-/// not recognise stays portrait, and the per-game Settings sheet can
-/// override the guess either way.
-/// Guess the emulated panel geometry from the file names a cabinet
-/// installs.
-///
-/// Gameloft shipped one binary per handset and put the device in the
-/// name — `Asphalt2_SPV_C600.exe` is the 240x320 portrait build,
-/// `Asphalt2_MOTO_Q9.exe` the 320x240 landscape one — and a landscape
-/// build lays its HUD out past the right edge of a portrait
-/// framebuffer, so getting this wrong visibly clips the game. The
-/// device tag is only a hint; the per-game Settings sheet is the
-/// override.
-///
-/// `entry_point` is checked first because it is the long name restored
-/// from `_setup.xml`; the raw cabinet entries only carry generated 8.3
-/// names like `ASPHAL~1.001`, which say nothing about the device.
-fn guess_screen(
-    entry_point: &Path,
-    files: &[pocket_cab::CabFile],
-    app_name: Option<&str>,
-) -> ScreenPref {
-    const LANDSCAPE_TAGS: [&str; 5] = ["moto_q", "motoq", "_q9", "_q8", "_q11"];
-    const WVGA_TAGS: [&str; 7] = [
-        "wvga", "touch_hd", "hd2", "hd7", "hd_game", "480x800", "asphalt4",
-    ];
-    let names = std::iter::once(entry_point.to_path_buf())
-        .chain(app_name.map(PathBuf::from))
-        .chain(files.iter().map(|f| f.extracted_path.clone()))
-        .filter_map(|p| {
-            p.file_name()
-                .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        });
-    for name in names {
-        if LANDSCAPE_TAGS.iter().any(|tag| name.contains(tag)) {
-            return ScreenPref::Landscape;
-        }
-        if WVGA_TAGS.iter().any(|tag| name.contains(tag)) {
-            return ScreenPref::Wvga;
-        }
-    }
-    ScreenPref::default()
 }
 
 #[cfg(test)]
@@ -5709,6 +5560,32 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&p);
         p
+    }
+
+    #[test]
+    fn import_names_do_not_select_a_profile_and_reimports_keep_user_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let library = Library::open(root).unwrap();
+        let mut game = entry_with_install_dir(None);
+        game.source_cab = "alien-hominid.zip".into();
+        game.executable = "extracted/Alien Hominid.exe".into();
+        assert!(!is_gizmondo_game(&game, root));
+        game.executable = "extracted/cod2.exe".into();
+        Library::configure_direct_import(&mut game, root);
+        assert_eq!(game.settings.rotation, RotationPref::None);
+        library
+            .preserve_import_preferences(&mut game, None, root)
+            .unwrap();
+        assert_eq!(game.settings.rotation, RotationPref::None);
+        let mut previous = game.clone();
+        previous.settings.rotation = RotationPref::Cw90;
+        previous.settings.screen = ScreenPref::Landscape;
+        library
+            .preserve_import_preferences(&mut game, Some(&previous), root)
+            .unwrap();
+        assert_eq!(game.settings.rotation, RotationPref::Cw90);
+        assert_eq!(game.settings.screen, ScreenPref::Landscape);
     }
 
     fn entry_with_install_dir(install_dir: Option<&str>) -> GameEntry {

@@ -381,8 +381,9 @@ Custom handlers require separate review. The fmodce prefix fallback in
 to Xtrakt. This permits startup without proving audio output. Compare runs with
 and without native middleware. WMP collection slots in `ole32.rs` can also
 return compatibility results. Check output pointers before adding callers.
-Keep the CLI message-budget exception for Cops & Robbers and the Asphalt 2 CAB
-heuristic until startup and colliding short names can be tested independently.
+CLI runs default to unlimited messages. Pass an explicit budget for bounded
+diagnostics. CAB imports prefer declared paths and unambiguous installer
+metadata. Choose geometry and rotation manually for handset-specific builds.
 
 ## Device services
 

@@ -348,10 +348,15 @@ fn prepare_cab(path: &Path) -> Result<Launcher> {
                 pocket_core::cab::materialise_install_header_names(tmp.path(), &files, h);
         }
     } else {
-        materialise_legacy_names(tmp.path(), &files, header.as_ref());
         if setup.is_none() {
-            materialise_legacy_install_names(tmp.path(), &files, header.as_ref());
             materialise_legacy_install_files(tmp.path(), &files, header.as_ref());
+        }
+        if long_names.is_empty() && header.as_ref().is_none_or(|h| h.files.is_empty()) {
+            pocket_library::cab_defaults::legacy_assets(
+                tmp.path(),
+                &files,
+                header.as_ref().and_then(|h| h.app_name.as_deref()),
+            )?;
         }
     }
 
@@ -412,12 +417,17 @@ fn prepare_cab(path: &Path) -> Result<Launcher> {
     // Both install formats write registry values the game reads back on
     // startup; take whichever one this cabinet carries.
     let registry = match setup.as_ref() {
-        Some(script) => script.registry.clone(),
-        None => header
+        Some(script) if !script.registry.is_empty() => script.registry.clone(),
+        _ => header
             .as_ref()
             .map(|h| h.registry.clone())
             .unwrap_or_default(),
     };
+    if extra_mounts.is_empty() {
+        if let Some(dir) = pocket_library::cab_defaults::install_dir(&registry) {
+            extra_mounts.push((dir, tmp.path().to_path_buf()));
+        }
+    }
     let save_prefix = registry
         .iter()
         .find(|value| value.name.eq_ignore_ascii_case("SaveDir"))
@@ -492,43 +502,6 @@ fn guest_exe_path(
     }
     let dir = header.install_dir.as_ref()?;
     Some(format!("{dir}{name}"))
-}
-
-fn materialise_legacy_install_names(
-    root: &Path,
-    files: &[pocket_core::cab::CabFile],
-    header: Option<&pocket_core::cab::WinCeInstallHeader>,
-) {
-    let Some(header) = header else { return };
-    let by_id: std::collections::HashMap<String, &Path> = files
-        .iter()
-        .map(|f| {
-            (
-                f.short_name.to_ascii_uppercase(),
-                f.extracted_path.as_path(),
-            )
-        })
-        .collect();
-    let names = [
-        ("ATOMIC~3.001", "AtomicDreams.exe"),
-        ("ATOMIC~1.002", "AtomicDreams.pak"),
-    ];
-    for (short, long) in names {
-        let Some(src) = by_id.get(short) else {
-            continue;
-        };
-        let dest = root.join(long);
-        if let Err(e) = std::fs::copy(src, &dest) {
-            log::debug!(
-                "legacy CAB copy {} -> {} failed: {e}",
-                short,
-                dest.display()
-            );
-        }
-    }
-    if let Some(install_dir) = &header.install_dir {
-        log::debug!("legacy CAB install directory: {install_dir}");
-    }
 }
 
 /// Try to locate `_setup.xml` among the extracted files and parse it.
@@ -749,47 +722,6 @@ fn materialise_legacy_install_files(
                     }
                 }
             }
-        }
-    }
-}
-
-/// Old Pocket PC cabinets often omit `_setup.xml` and keep only a binary
-/// `.000` header. Materialise the canonical executable and data names
-/// that the CRT and game code use at runtime.
-fn materialise_legacy_names(
-    root: &Path,
-    files: &[pocket_core::cab::CabFile],
-    header: Option<&pocket_core::cab::WinCeInstallHeader>,
-) {
-    let Some(header) = header else { return };
-    let Some(app) = header.app_name.as_deref() else {
-        return;
-    };
-    let stem: String = app.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    if stem.is_empty() {
-        return;
-    }
-
-    let exe = files
-        .iter()
-        .filter(|f| is_arm_pe(&f.extracted_path).unwrap_or(false))
-        .max_by_key(|f| f.size);
-    if let Some(exe) = exe {
-        let dest = root.join(format!("{stem}.exe"));
-        if dest != exe.extracted_path {
-            let _ = std::fs::copy(&exe.extracted_path, dest);
-        }
-    }
-
-    let pak = files
-        .iter()
-        .filter(|f| !is_arm_pe(&f.extracted_path).unwrap_or(false))
-        .filter(|f| !f.short_name.to_ascii_lowercase().ends_with(".000"))
-        .max_by_key(|f| f.size);
-    if let Some(pak) = pak {
-        let dest = root.join(format!("{stem}.pak"));
-        if dest != pak.extracted_path {
-            let _ = std::fs::copy(&pak.extracted_path, dest);
         }
     }
 }
@@ -1128,16 +1060,13 @@ pub(super) const GIZMONDO_SCREEN: (u32, u32) = (320, 240);
 /// directory named `GZxx######` holding a file of the *same* name, which
 /// is where the title reads the card's serial from. `GZGA200045` is Ball
 /// Busters, `GZGA200014` Sticky Balls, `GZGA200036` Carmageddon.
-///
-/// This used to test for `Alien Hominid.exe` next to a `Sky.bmp`, which
-/// recognised exactly one title. Every other Gizmondo dump fell through
-/// to the plain `\Program Files\Game\` mount, and because these games
-/// address their assets *relative* to the executable, that is not a
-/// cosmetic difference: Ball Busters resolved `GZGA200045\vsdata.cfl`
-/// against `\Program Files\Game\`, never found the container holding
-/// every texture and scene in the game, and sat on an empty loading bar.
+/// An encrypted executable also identifies the platform without a card ID.
 fn is_gizmondo_layout(written: &[PathBuf], exe_path: &Path) -> bool {
-    has_gizmondo_title_id_pair(written) || is_alien_hominid_layout(written, exe_path)
+    has_gizmondo_title_id_pair(written)
+        || std::fs::File::open(exe_path).ok().is_some_and(|mut f| {
+            let mut head = [0; 8];
+            f.read_exact(&mut head).is_ok() && pocket_core::pe::gizmondo::is_encrypted(&head)
+        })
 }
 
 fn has_gizmondo_title_id_pair(written: &[PathBuf]) -> bool {
@@ -1152,23 +1081,6 @@ fn has_gizmondo_title_id_pair(written: &[PathBuf]) -> bool {
                 .and_then(|n| n.to_str())
                 .is_some_and(|parent| parent.eq_ignore_ascii_case(name))
     })
-}
-
-/// The original signature, kept because it is the one dump confirmed to
-/// need it: Alien Hominid is recognised by name rather than by a
-/// catalogue-ID pair, and no dump of it is on hand to check whether it
-/// ships one.
-fn is_alien_hominid_layout(written: &[PathBuf], exe_path: &Path) -> bool {
-    let exe_name = exe_path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    exe_name == "alien hominid.exe"
-        && written.iter().any(|entry| {
-            entry
-                .file_name()
-                .is_some_and(|name| name.eq_ignore_ascii_case("Sky.bmp"))
-        })
 }
 
 /// `GZ` + two letters + six digits, e.g. `GZGA200045`. Case-insensitive:
@@ -1497,15 +1409,13 @@ mod tests {
         ));
     }
 
-    /// The Alien Hominid signature predates the catalogue-ID one and is
-    /// the only dump confirmed to need it, so it has to keep working.
     #[test]
-    fn gizmondo_layout_still_accepts_alien_hominid_by_name() {
+    fn filenames_alone_do_not_imply_gizmondo() {
         let entries = vec![
             PathBuf::from("/tmp/pockethle/Data/Sky.bmp"),
             PathBuf::from("/tmp/pockethle/Alien Hominid.exe"),
         ];
-        assert!(is_gizmondo_layout(
+        assert!(!is_gizmondo_layout(
             &entries,
             Path::new("/tmp/pockethle/Alien Hominid.exe")
         ));

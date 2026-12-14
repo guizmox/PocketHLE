@@ -471,8 +471,7 @@ impl Registry {
     ///
     /// `HKCU\ControlPanel\Owner` exists on every device (the "Owner
     /// Information" control panel), and games read the owner name to
-    /// personalise menus. MetalStrike additionally reads its own
-    /// licence pair, which earlier work established as `1739` / `0`.
+    /// personalise menus. Applications supply their own registration values.
     /// The `Drivers\BuiltIn` entries describe hardware the emulated
     /// device claims to have; a title that polls for a missing driver
     /// tends to give up and exit rather than fall back.
@@ -497,16 +496,6 @@ impl Registry {
             r"HKCU\ControlPanel\Owner",
             "Owner",
             RegistryValue::Sz("Argon".to_string()),
-        );
-        reg.set_value(
-            r"HKLM\SOFTWARE\Greatelsoft.Com\MetalStrike",
-            "SN-Key1",
-            RegistryValue::Dword(1739),
-        );
-        reg.set_value(
-            r"HKLM\SOFTWARE\Greatelsoft.Com\MetalStrike",
-            "SN-Key2",
-            RegistryValue::Dword(0),
         );
         // The emulated NMEA serial bridge is a real stream-interface device.
         // WinCE applications enumerate Drivers\Active and follow Key to its

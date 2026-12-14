@@ -199,8 +199,7 @@ enum Command {
         /// Override the synthetic `WM_PAINT` message budget. After this
         /// many `GetMessage` / `PeekMessage` calls the dispatcher posts
         /// `WM_QUIT` and the game shuts down. `0` means unlimited.
-        /// If omitted, most games use 240; Cops & Robbers uses no cap so
-        /// its long startup can finish.
+        /// Unlimited by default. Use --message-budget 240 for a bounded run.
         #[arg(long)]
         message_budget: Option<u64>,
         /// Emulated screen geometry, `<WIDTH>x<HEIGHT>`. The default
@@ -604,35 +603,8 @@ fn cmd_render_demo(out_path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-// Cops & Robbers' GLU startup exceeds the 240-message cap before its first
-// menu. The cap synthesizes WM_QUIT on its sound prompt, so select the
-// unlimited budget for this title without changing the bounded default elsewhere.
-fn resolve_message_budget(
-    explicit: Option<u64>,
-    game_path: &std::path::Path,
-    module_path: Option<&str>,
-) -> u64 {
-    if let Some(budget) = explicit {
-        return budget;
-    }
-
-    let game_path = game_path.to_string_lossy();
-    let is_cops_robbers = [game_path.as_ref(), module_path.unwrap_or("")]
-        .iter()
-        .any(|path| {
-            let compact: String = path
-                .chars()
-                .filter(|ch| ch.is_ascii_alphanumeric())
-                .collect::<String>()
-                .to_ascii_lowercase();
-            compact.contains("copsrobbers") || compact.contains("copsandrobbers")
-        });
-
-    if is_cops_robbers {
-        0
-    } else {
-        240
-    }
+fn resolve_message_budget(explicit: Option<u64>) -> u64 {
+    explicit.unwrap_or(0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -794,7 +766,7 @@ fn cmd_run(
             .unwrap_or_else(|| "\\".into());
         emu.set_default_dir(&directory);
         emu.set_startup_command_line(ce.app_args.as_deref().unwrap_or(""))?;
-        message_budget.unwrap_or(0)
+        resolve_message_budget(message_budget)
     } else {
         if let Some(dir) = rom_dir {
             emu.mount_dir(rom_prefix, dir);
@@ -831,7 +803,7 @@ fn cmd_run(
             );
         }
         let effective_module_path = module_path.or(_launcher.guest_exe_path.as_deref());
-        let message_budget = resolve_message_budget(message_budget, path, effective_module_path);
+        let message_budget = resolve_message_budget(message_budget);
         println!("Synthetic message budget: {message_budget} (0 = unlimited)");
         if let Some(path) = effective_module_path {
             emu.set_module_path(path);
@@ -846,12 +818,15 @@ fn cmd_run(
                 println!("Relative guest paths resolve against {dir:?}");
             }
         }
-        // Replay the cabinet's `_setup.xml` registry section. A real
-        // Pocket PC installer writes these values before the game's first
-        // launch, and titles read them back to locate their own data —
-        // Astraware Bejeweled calls `ExitProcess(0x42)` when
-        // `HKLM\SOFTWARE\Apps\Astraware Bejeweled\SaveDir` is missing.
+        // Replay the installer without overwriting an existing save location.
         for entry in &_launcher.registry {
+            if entry.name.eq_ignore_ascii_case("SaveDir")
+                && emu
+                    .process()
+                    .is_some_and(|p| p.state.registry.value(&entry.key, &entry.name).is_some())
+            {
+                continue;
+            }
             let value = if let Some(text) = entry.string.as_deref() {
                 pocket_core::kernel::registry::RegistryValue::Sz(text.to_string())
             } else if let Some(number) = entry.dword {
@@ -865,24 +840,17 @@ fn cmd_run(
             );
             emu.set_registry_value(&entry.key, &entry.name, value);
         }
-        let has_save_dir = _launcher
-            .registry
-            .iter()
-            .any(|entry| entry.name.eq_ignore_ascii_case("SaveDir"));
-        if !has_save_dir {
-            if let Some(install_dir) = _launcher
-                .registry
-                .iter()
-                .find(|entry| entry.name.eq_ignore_ascii_case("InstallDir"))
-                .and_then(|entry| entry.string.clone())
+        if let Some((key, dir)) =
+            pocket_library::cab_defaults::missing_save_dir(&_launcher.registry)
+        {
+            if emu
+                .process()
+                .is_some_and(|p| p.state.registry.value(key, "SaveDir").is_none())
             {
-                println!(
-                "CAB has no SaveDir; using InstallDir {install_dir:?} for the app registry fallback"
-            );
                 emu.set_registry_value(
-                    r"HKLM\SOFTWARE\Apps\Astraware Cubis",
+                    key,
                     "SaveDir",
-                    pocket_core::kernel::registry::RegistryValue::Sz(install_dir),
+                    pocket_core::kernel::registry::RegistryValue::Sz(dir.to_owned()),
                 );
             }
         }
@@ -1235,46 +1203,13 @@ mod key_name_tests {
 
 #[cfg(test)]
 mod message_budget_tests {
-    use super::resolve_message_budget;
-    use std::path::Path;
-
     #[test]
-    fn cops_and_robbers_gets_unlimited_startup_messages_by_default() {
-        assert_eq!(
-            resolve_message_budget(
-                None,
-                Path::new("Cops_RobbersQVga.cab"),
-                Some(r"\Program Files\Glu\Cops&Robbers\copsrobbers.exe"),
-            ),
-            0
-        );
-    }
-
-    #[test]
-    fn other_games_keep_the_bounded_default() {
-        assert_eq!(
-            resolve_message_budget(None, Path::new("tower-bloxx.cab"), None),
-            240
-        );
-    }
-
-    #[test]
-    fn uploaded_cops_and_robbers_archive_is_detected() {
-        assert_eq!(
-            resolve_message_budget(
-                None,
-                Path::new("Cops_and_Robbers-spaces.im-6ce99953d915.rar"),
-                None,
-            ),
-            0
-        );
-    }
-
-    #[test]
-    fn an_explicit_budget_always_wins() {
-        let path = Path::new("Cops_RobbersQVga.cab");
-        assert_eq!(resolve_message_budget(Some(240), path, None), 240);
-        assert_eq!(resolve_message_budget(Some(0), path, None), 0);
+    fn default_is_unlimited_and_explicit_limits_win() {
+        use super::resolve_message_budget;
+        assert_eq!(resolve_message_budget(None), 0);
+        for limit in [0, 1, 240, u64::MAX] {
+            assert_eq!(resolve_message_budget(Some(limit)), limit);
+        }
     }
 }
 

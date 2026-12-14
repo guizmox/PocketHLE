@@ -506,12 +506,7 @@ impl Runner {
                 );
             }
         };
-        if let Err(e) = pocket_session::ce::load_executable(
-            &mut emu,
-            game,
-            library_root,
-            &exe,
-        ) {
+        if let Err(e) = pocket_session::ce::load_executable(&mut emu, game, library_root, &exe) {
             summary_lines.push(format!("load_pe failed: {e:#}"));
             return (
                 RunOutcome {
@@ -645,11 +640,17 @@ impl Runner {
         log::info!("Gizmondo GPS configuration: gizmondo={} host_enabled={} fixed_enabled={} latitude={} longitude={}",is_gizmondo,launcher_config.gps_enabled,launcher_config.gps_fixed_enabled,launcher_config.gps_fixed_latitude,launcher_config.gps_fixed_longitude);
         use pocket_session::devices::{Devices, SetupError};
         let devices = Devices::new(game, library_root, &launcher_config, is_gizmondo);
-        let _cellular = devices.radio.is_host()
+        let _cellular = devices
+            .radio
+            .is_host()
             .then(|| crate::cellular::install(self.sms_prompts.clone()));
         if let Some(process) = emu.process_mut() {
             hook.colors_random_gps = devices.random_gps_config();
-            if let Err(error) = devices.apply(&mut process.state, ce_image.as_deref(), guest_path.is_none()) {
+            if let Err(error) = devices.apply(
+                &mut process.state,
+                ce_image.as_deref(),
+                guest_path.is_none(),
+            ) {
                 let code = match &error {
                     SetupError::Gps(_) | SetupError::Colors(_) => 87,
                     SetupError::Registry(_) | SetupError::Identity(_) => 29,
@@ -743,22 +744,15 @@ impl Runner {
                 emu.set_registry_value(&value.key, &value.name, registry_value);
             }
         }
-        if !game
-            .registry
-            .iter()
-            .any(|value| value.name.eq_ignore_ascii_case("SaveDir"))
-        {
-            if let Some(install_dir) = game
-                .registry
-                .iter()
-                .find(|value| value.name.eq_ignore_ascii_case("InstallDir"))
-                .and_then(|value| value.string.clone())
-                .or_else(|| game.install_dir.clone())
+        if let Some((key, dir)) = pocket_library::cab_defaults::missing_save_dir(&game.registry) {
+            if emu
+                .process()
+                .is_some_and(|p| p.state.registry.value(key, "SaveDir").is_none())
             {
                 emu.set_registry_value(
-                    r"HKLM\SOFTWARE\Apps\Astraware Cubis",
+                    key,
                     "SaveDir",
-                    pocket_core::kernel::registry::RegistryValue::Sz(install_dir),
+                    pocket_core::kernel::registry::RegistryValue::Sz(dir.to_owned()),
                 );
             }
         }
@@ -1807,7 +1801,9 @@ impl FrameHook for RunHook {
     }
 
     fn on_frame(&mut self, state: &mut KernelState) -> FrameAction {
-        let ce_environment = self.ce_environment.clone()
+        let ce_environment = self
+            .ce_environment
+            .clone()
             .filter(|environment| environment.active_for(self.pid, state));
 
         self.reap_children();
