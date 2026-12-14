@@ -55,7 +55,7 @@ mod tests {
                 );
                 assert_eq!(cpu.read_mem(0x1800 + needed * 2, 2).unwrap(), [0xcc; 2]);
             } else {
-                assert_eq!(k.thread_last_errors[&0], error);
+                assert_eq!(k.recorded_error(0), Some(error));
                 assert_eq!(cpu.read_mem(0x1800, 256).unwrap(), [0xcc; 256]);
             }
             let exclusive = k.vfs.open_file("\\App.lnk", 1, 0, 3, false, 0).unwrap();
@@ -73,7 +73,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(k.thread_last_errors[&0], 32);
+        assert_eq!(k.recorded_error(0), Some(32));
         assert!(k.vfs.close(exclusive.handle));
         std::fs::write(dir.path().join("App.lnk"), b"not a shortcut").unwrap();
         assert_eq!(
@@ -87,7 +87,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(k.thread_last_errors[&0], 13);
+        assert_eq!(k.recorded_error(0), Some(13));
         std::fs::remove_file(dir.path().join("App.lnk")).unwrap();
         assert_eq!(
             call(
@@ -100,7 +100,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(k.thread_last_errors[&0], 2);
+        assert_eq!(k.recorded_error(0), Some(2));
         cpu.map_region(0x6000, 0x1000, Prot::READ).unwrap();
         for (output, capacity) in [
             (0, needed),
@@ -119,7 +119,7 @@ mod tests {
                 ),
                 DispatchOutcome::ReturnedR0(0)
             );
-            assert_eq!(k.thread_last_errors[&0], 87);
+            assert_eq!(k.recorded_error(0), Some(87));
         }
     }
 

@@ -196,7 +196,7 @@ mod tests {
                     DispatchOutcome::ReturnedR0(expected)
                 );
             }
-            assert_eq!(kernel.thread_last_errors.get(&0), Some(&6));
+            assert_eq!(kernel.recorded_error(0), Some(6));
         }
         assert_eq!(kernel.framebuffer.frame_counter, frame);
     }
@@ -289,7 +289,7 @@ mod tests {
             get_entries(&mut ctx).unwrap(),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(ctx.kernel.thread_last_errors.get(&0), Some(&6));
+        assert_eq!(ctx.kernel.recorded_error(0), Some(6));
         ctx.cpu.write_reg(ArmReg::R0, 0x1000).unwrap();
         ctx.cpu.write_mem(0x1000, &[0, 3, 1, 1]).unwrap();
         assert_eq!(create(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(0));

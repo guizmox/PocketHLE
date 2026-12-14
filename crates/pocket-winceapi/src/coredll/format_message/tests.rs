@@ -81,7 +81,7 @@ fn rdp_resolution_labels_use_a_pointer_to_va_list_and_localfree_owned_storage() 
     )
     .unwrap();
     let free = kernel.heap.free_bytes();
-    kernel.thread_last_errors.insert(0, 1234);
+    kernel.set_last_error(1234);
     assert_eq!(
         call(
             &mut cpu,
@@ -95,7 +95,7 @@ fn rdp_resolution_labels_use_a_pointer_to_va_list_and_localfree_owned_storage() 
     let pointer = cpu.read_u32_le(0x2000).unwrap();
     assert_eq!(get(&mut cpu, pointer), "640 by 480 pixels");
     assert!(kernel.heap.msize(pointer).unwrap() >= 1024);
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&1234));
+    assert_eq!(kernel.recorded_error(0), Some(1234));
     assert_eq!(
         call(
             &mut cpu,
@@ -196,7 +196,7 @@ fn format_failures_preserve_outputs_and_refund_unpublished_allocations() {
         ),
         0
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&122));
+    assert_eq!(kernel.recorded_error(0), Some(122));
     assert_eq!(cpu.read_mem(0x3000, 32).unwrap(), [0xa5; 32]);
     put(&mut cpu, 0x1100, "%1");
     cpu.write_mem(0x2100, &0x7000u32.to_le_bytes()).unwrap();
@@ -218,7 +218,7 @@ fn format_failures_preserve_outputs_and_refund_unpublished_allocations() {
         ),
         0
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&87));
+    assert_eq!(kernel.recorded_error(0), Some(87));
     assert_eq!(cpu.read_mem(0x3000, 32).unwrap(), [0xa5; 32]);
     put(&mut cpu, 0x1100, "allocated");
     let free = kernel.heap.free_bytes();
@@ -303,7 +303,7 @@ fn message_tables_and_known_system_errors_fail_honestly_for_missing_ids() {
         ),
         0
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&317));
+    assert_eq!(kernel.recorded_error(0), Some(317));
     call(
         &mut cpu,
         &mut kernel,
@@ -325,7 +325,7 @@ fn message_tables_and_known_system_errors_fail_honestly_for_missing_ids() {
         ),
         0
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&317));
+    assert_eq!(kernel.recorded_error(0), Some(317));
 }
 
 #[test]
@@ -352,7 +352,7 @@ fn argument_array_rejects_64_bit_values_without_publishing_a_result() {
         ),
         0
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&87));
+    assert_eq!(kernel.recorded_error(0), Some(87));
     assert_eq!(cpu.read_mem(0x3000, 16).unwrap(), [0xa5; 16]);
 }
 
@@ -369,7 +369,7 @@ fn explicit_unknown_resource_language_is_not_silently_substituted() {
         ),
         0
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&1815));
+    assert_eq!(kernel.recorded_error(0), Some(1815));
 }
 
 #[cfg(feature = "unicorn-tests")]
@@ -490,7 +490,7 @@ fn malformed_message_table_offsets_and_unsupported_formats_fail_without_panickin
             ),
             0
         );
-        assert_eq!(kernel.thread_last_errors.get(&0), Some(&87));
+        assert_eq!(kernel.recorded_error(0), Some(87));
         assert_eq!(cpu.read_mem(0x3000, 16).unwrap(), [0xa5; 16]);
     }
 }
@@ -508,7 +508,7 @@ fn absent_message_tables_report_the_resource_error_or_use_explicit_system_fallba
         ),
         0
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&1813));
+    assert_eq!(kernel.recorded_error(0), Some(1813));
     assert!(
         call(
             &mut cpu,
@@ -592,7 +592,7 @@ fn allocation_failure_preserves_the_output_cell_and_existing_heap_owners() {
         ),
         0
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&8));
+    assert_eq!(kernel.recorded_error(0), Some(8));
     assert_eq!(cpu.read_u32_le(0x2000).unwrap(), 0x12345678);
     assert_eq!(kernel.heap.free_bytes(), free);
     assert!(kernel.heap.msize(held).is_some());

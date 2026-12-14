@@ -216,7 +216,7 @@ mod tests {
                 ),
                 DispatchOutcome::ReturnedR0(0)
             );
-            assert_eq!(kernel.thread_last_errors[&0], UNSUPPORTED);
+            assert_eq!(kernel.recorded_error(0), Some(UNSUPPORTED));
             assert_eq!(cpu.read_mem(0x1300, 8).unwrap(), [0; 8]);
             assert_eq!(cpu.read_mem(0x1200, 3).unwrap(), b"abc");
             if description != 0 {

@@ -967,8 +967,8 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(u32::MAX)
         );
-        assert_eq!(k.winsock_last_errors[&0], 10042);
-        assert!(k.thread_last_errors.is_empty());
+        assert_eq!(k.winsock_error(), 10042);
+        assert!(!k.has_recorded_errors());
         cpu.write_mem(0x1100, &1u32.to_le_bytes()).unwrap();
         assert_eq!(
             call(
@@ -1000,7 +1000,7 @@ mod tests {
             call(&mut cpu, &mut k, &mut d, dll, "accept", &[h, 0, 0]),
             DispatchOutcome::ReturnedR0(u32::MAX)
         );
-        assert_eq!(k.winsock_last_errors[&0], WOULD_BLOCK);
+        assert_eq!(k.winsock_error(), WOULD_BLOCK);
         shared.lock().unwrap().ready = true;
         // Invalid output must not consume an incoming connection.
         cpu.write_mem(0x1300, &39u32.to_le_bytes()).unwrap();
@@ -1108,7 +1108,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(u32::MAX)
         );
-        assert_eq!(k.winsock_last_errors[&0], WOULD_BLOCK);
+        assert_eq!(k.winsock_error(), WOULD_BLOCK);
         cpu.write_mem(0x1200, &1u32.to_le_bytes()).unwrap();
         assert_eq!(
             call(
@@ -1159,7 +1159,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(u32::MAX)
         );
-        assert_eq!(k.winsock_last_errors[&0], 10038);
+        assert_eq!(k.winsock_error(), 10038);
     }
     #[test]
     fn arm_address_padding_and_new_handler_registration() {
@@ -1238,7 +1238,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(u32::MAX)
         );
-        assert_eq!(k.winsock_last_errors[&0], 10060);
+        assert_eq!(k.winsock_error(), 10060);
         assert!(k.vfs.bluetooth.socket_deadlines.is_empty());
         // select preserves its input sets while waiting, then clears them on timeout.
         cpu.write_mem(0x1200, &1u32.to_le_bytes()).unwrap();
@@ -1329,7 +1329,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(u32::MAX)
         );
-        assert_eq!(k.winsock_last_errors[&0], 10050);
+        assert_eq!(k.winsock_error(), 10050);
         assert_eq!(
             call(&mut cpu, &mut k, &mut d, "ws2.dll", "closesocket", &[h]),
             DispatchOutcome::ReturnedR0(0)

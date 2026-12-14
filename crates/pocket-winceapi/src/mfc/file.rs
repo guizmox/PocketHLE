@@ -179,12 +179,7 @@ fn construct_path(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
             return Ok(DispatchOutcome::ReturnedR0(object));
         }
         Ok(DispatchOutcome::ReturnedR0(0)) => {
-            let os = ctx
-                .kernel
-                .thread_last_errors
-                .get(&ctx.kernel.current_thread)
-                .copied()
-                .unwrap_or(0);
+            let os = ctx.kernel.last_error();
             failure(ctx, object, os)
         }
         Err(error) => error,

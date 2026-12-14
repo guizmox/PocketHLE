@@ -85,15 +85,7 @@ pub(crate) fn service(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, 
         let info = f.address + 48;
         f.set(ctx, 0, u32::from(result.is_ok()))?;
         f.set(ctx, 1, result.err().unwrap_or(0))?;
-        f.set(
-            ctx,
-            2,
-            ctx.kernel
-                .thread_last_errors
-                .get(&ctx.kernel.current_thread)
-                .copied()
-                .unwrap_or(0),
-        )?;
+        f.set(ctx, 2, ctx.kernel.last_error())?;
         ctx.kernel
             .internet
             .notifications

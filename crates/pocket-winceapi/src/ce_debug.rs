@@ -12,9 +12,7 @@ pub(crate) fn register(d: &mut WinCeDispatcher) {
 }
 
 fn failed(ctx: &mut CallCtx<'_>, error: u32) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel
-        .thread_last_errors
-        .insert(ctx.kernel.current_thread, error);
+    ctx.kernel.set_last_error(error);
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
@@ -77,7 +75,7 @@ mod tests {
         }
         bytes[1088..].copy_from_slice(&0x8000_8001u32.to_le_bytes());
         cpu.write_mem(0x1800, &bytes).unwrap();
-        k.thread_last_errors.insert(0, 123);
+        k.set_last_error(123);
         assert_eq!(
             call(
                 &mut cpu,
@@ -94,7 +92,7 @@ mod tests {
         assert_eq!(state.zones[0], "Errors");
         assert_eq!(state.zones[15], "Verbose");
         assert_eq!(state.mask, 0x8000_8001);
-        assert_eq!(k.thread_last_errors[&0], 123);
+        assert_eq!(k.recorded_error(0), Some(123));
         for pointer in [0, 0x4ff0, u32::MAX] {
             assert_eq!(
                 call(
@@ -107,7 +105,7 @@ mod tests {
                 ),
                 DispatchOutcome::ReturnedR0(0)
             );
-            assert_eq!(k.thread_last_errors[&0], 87);
+            assert_eq!(k.recorded_error(0), Some(87));
             assert_eq!(k.ce_runtime.debug_zones[&k.image_base].mask, 0x8000_8001);
         }
         assert_eq!(
@@ -121,6 +119,6 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(k.thread_last_errors[&0], 6);
+        assert_eq!(k.recorded_error(0), Some(6));
     }
 }

@@ -2374,8 +2374,7 @@ mod tests {
         state.gx_input_open = true;
         state.all_keys = true;
         state.gdi.set_system_colors(&[(5, 0x123456)]);
-        state.held_keys.push(0x27);
-        state.pressed_keys[0x27] = true;
+        state.hold_key(0x27, 0);
         state.pressed_keys[1] = true;
         state.controls.cursor_position = (23, 42);
         state
@@ -2411,7 +2410,7 @@ mod tests {
         let state = &destination.process.as_ref().unwrap().state;
         assert!(state.gx_suspended && state.gx_input_open && state.all_keys);
         assert_eq!(state.gdi.system_color(5), 0x123456);
-        assert!(state.held_keys.is_empty());
+        assert!(state.held_keys().is_empty());
         assert!(!state.async_keys.is_down(0x27));
         assert_eq!(
             state.pending_input.iter().copied().collect::<Vec<_>>(),

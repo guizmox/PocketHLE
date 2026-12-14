@@ -147,10 +147,7 @@ fn ce_display_enumeration_rejects_invalid_arguments_without_partial_output() {
         );
         assert_eq!(cpu.read_mem(0x2000, 848).unwrap(), before);
         assert_eq!(cpu.read_mem(0x4ff0, 16).unwrap(), tail);
-        assert_eq!(
-            kernel.thread_last_errors.get(&kernel.current_thread),
-            Some(&87)
-        );
+        assert_eq!(kernel.recorded_error(kernel.current_thread), Some(87));
     }
     cpu.write_mem(0x2000, &840u32.to_le_bytes()).unwrap();
     cpu.write_mem(0x1100, &[b'X', 0, 0, 0]).unwrap();

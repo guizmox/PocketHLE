@@ -360,15 +360,10 @@ pub(super) fn wait_for_single_object(
 /// Slots are process-wide; values belong to the calling thread. The active
 /// KData window is authoritative so inline CRT reads/writes work too.
 pub(super) fn tls_alloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel.sync_thread_tls(ctx.cpu)?;
-    for slot in 0..TLS_SLOT_COUNT {
-        if ctx.kernel.tls_slots_used & (1u64 << slot) == 0 {
-            ctx.kernel.clear_tls_slot(ctx.cpu, slot)?;
-            ctx.kernel.tls_slots_used |= 1u64 << slot;
-            return Ok(DispatchOutcome::ReturnedR0(slot));
-        }
+    if let Some(slot) = ctx.kernel.allocate_tls_slot(ctx.cpu)? {
+        return Ok(DispatchOutcome::ReturnedR0(slot));
     }
-    set_thread_error(ctx, 8); // ERROR_NOT_ENOUGH_MEMORY
+    set_thread_error(ctx, 8);
     Ok(DispatchOutcome::ReturnedR0(u32::MAX))
 }
 
@@ -378,41 +373,36 @@ pub(super) fn tls_free(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
 }
 
 fn free_tls_slot(ctx: &mut CallCtx<'_>, slot: u32) -> Result<DispatchOutcome, KernelError> {
-    if slot >= TLS_SLOT_COUNT || ctx.kernel.tls_slots_used & (1u64 << slot) == 0 {
+    let released = ctx.kernel.release_tls_slot(ctx.cpu, slot)?;
+    if !released {
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-        return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    ctx.kernel.sync_thread_tls(ctx.cpu)?;
-    ctx.kernel.clear_tls_slot(ctx.cpu, slot)?;
-    ctx.kernel.tls_slots_used &= !(1u64 << slot);
-    Ok(DispatchOutcome::ReturnedR0(1))
+    Ok(DispatchOutcome::ReturnedR0(u32::from(released)))
 }
 
 pub(super) fn tls_get_value(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let slot = ctx.arg_u32(0)?;
-    if slot >= TLS_SLOT_COUNT {
-        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    // CE validates only the range for Get/Set, not the allocation bitmap.
-    ctx.kernel.sync_thread_tls(ctx.cpu)?;
-    let bytes = ctx.cpu.read_mem(USER_KDATA_TLS_ARRAY_VA + slot * 4, 4)?;
-    let value = u32::from_le_bytes(bytes[..4].try_into().unwrap());
-    set_thread_error(ctx, 0); // A NULL value is distinguishable from failure.
-    Ok(DispatchOutcome::ReturnedR0(value))
+    let value = ctx.kernel.read_tls_slot(ctx.cpu, slot)?;
+    // A successful NULL read must clear the caller's error.
+    set_thread_error(
+        ctx,
+        if value.is_some() {
+            0
+        } else {
+            ERROR_INVALID_PARAMETER
+        },
+    );
+    Ok(DispatchOutcome::ReturnedR0(value.unwrap_or_default()))
 }
 
 pub(super) fn tls_set_value(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let slot = ctx.arg_u32(0)?;
     let value = ctx.arg_u32(1)?;
-    if slot >= TLS_SLOT_COUNT {
+    let written = ctx.kernel.write_tls_slot(ctx.cpu, slot, value)?;
+    if !written {
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-        return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    ctx.kernel.sync_thread_tls(ctx.cpu)?;
-    ctx.cpu
-        .write_mem(USER_KDATA_TLS_ARRAY_VA + slot * 4, &value.to_le_bytes())?;
-    Ok(DispatchOutcome::ReturnedR0(1))
+    Ok(DispatchOutcome::ReturnedR0(u32::from(written)))
 }
 
 // ---------- Interlocked / atomics ----------

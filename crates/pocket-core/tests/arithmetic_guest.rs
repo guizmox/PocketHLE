@@ -54,7 +54,7 @@ fn static_ordinal_and_dynamic_arithmetic_return_without_entering_the_kernel_loop
     let dispatcher = WinCeDispatcher::new();
     let mut process = Process::map_into(image, &mut cpu, &resolve_ordinal, &dispatcher).unwrap();
     cpu.add_code_hook(0x11100).unwrap();
-    process.state.thread_last_errors.insert(0, 0x12345678);
+    process.state.set_last_error(0x12345678);
     let dividend = (-1234567890123i64) as u64;
     let divisor = 97u64;
     for name in names.into_iter().filter(|name| *name != "Sleep") {
@@ -96,5 +96,5 @@ fn static_ordinal_and_dynamic_arithmetic_return_without_entering_the_kernel_loop
         cpu.run_until_hook(sleep, 100).unwrap(),
         StopReason::Hook(sleep)
     );
-    assert_eq!(process.state.thread_last_errors[&0], 0x12345678);
+    assert_eq!(process.state.recorded_error(0), Some(0x12345678));
 }

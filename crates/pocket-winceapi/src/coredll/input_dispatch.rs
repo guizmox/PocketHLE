@@ -894,24 +894,7 @@ pub(super) fn update_key_state(ctx: &mut CallCtx<'_>, ev: pocket_kernel::InputEv
                     .recognized_holds
                     .retain(|(thread, _, _, _)| *thread != ctx.kernel.current_thread);
             }
-            if (vk as usize) < ctx.kernel.pressed_keys.len() {
-                ctx.kernel.pressed_keys[vk as usize] = true;
-            }
-            if !ctx.kernel.held_keys.contains(&vk) {
-                ctx.kernel.held_keys.push(vk);
-            }
-            // Restart the repeat clock from this press: the newest key
-            // the user pressed is the one they are waiting on, so it
-            // gets the full initial delay rather than inheriting a
-            // deadline that a key held since earlier already passed.
-            ctx.kernel.key_repeat_next_ms = Some(monotonic_ms().saturating_add(
-                if ctx.kernel.device_settings.enabled {
-                    ctx.kernel.device_settings.key_repeat_delay_ms
-                } else {
-                    KEY_REPEAT_DELAY_MS
-                },
-            ));
-            ctx.kernel.key_repeat_cursor = 0;
+            ctx.kernel.hold_key(vk, monotonic_ms());
         }
         pocket_kernel::InputEvent::KeyUp { vk } => {
             if vk == 0x0d {
@@ -920,14 +903,7 @@ pub(super) fn update_key_state(ctx: &mut CallCtx<'_>, ev: pocket_kernel::InputEv
                     .recognized_holds
                     .retain(|(thread, _, _, _)| *thread != ctx.kernel.current_thread);
             }
-            if (vk as usize) < ctx.kernel.pressed_keys.len() {
-                ctx.kernel.pressed_keys[vk as usize] = false;
-            }
-            ctx.kernel.held_keys.retain(|held| *held != vk);
-            ctx.kernel.key_repeat_cursor = 0;
-            if ctx.kernel.held_keys.is_empty() {
-                ctx.kernel.key_repeat_next_ms = None;
-            }
+            ctx.kernel.release_key(vk);
         }
         InputEvent::PointerDown { .. } => {
             ctx.kernel

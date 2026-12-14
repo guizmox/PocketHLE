@@ -109,7 +109,7 @@ fn legacy_database_calls_share_the_persistent_typed_system_volume() {
         api!("CeOpenDatabase", OID, NAME, TEXT_ID, 1, 1),
         INVALID_HANDLE
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&2));
+    assert_eq!(kernel.recorded_error(0), Some(2));
     assert_eq!(api!("CeCreateDatabase", NAME, 23, 1, 0x6000), 0);
     let db = api!("CeCreateDatabase", NAME, 23, 1, SORT);
     assert_ne!(db, 0);
@@ -118,7 +118,7 @@ fn legacy_database_calls_share_the_persistent_typed_system_volume() {
         api!("CeOpenDatabase", OID, NAME, TEXT_ID, 1, 1),
         INVALID_HANDLE
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&1400));
+    assert_eq!(kernel.recorded_error(0), Some(1400));
     assert!(kernel.cedb.generic.cursors.is_empty());
 
     let handle = api!("CeOpenDatabase", OID, NAME, TEXT_ID, 1, 0);
@@ -214,7 +214,7 @@ fn recycle_database_preserves_typed_records_and_cursor_after_buffer_negotiation(
     let ana = api!("CeWriteRecordProps", handle, 0, 4, PROPS);
     assert!(zoe > db && ana > zoe);
     assert_eq!(api!("CeWriteRecordProps", handle, 0, 4, PROPS), 0);
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&183));
+    assert_eq!(kernel.recorded_error(0), Some(183));
     assert_eq!(api!("CeSeekDatabaseEx", handle, 2, 0, 0, 0), ana);
     cpu.write_mem(0x1900, &[0; 12]).unwrap();
     assert_eq!(
@@ -383,7 +383,7 @@ fn database_mount_respects_guest_outputs_readonly_image_and_reopen() {
     std::fs::write(device.path().join("corrupt.vol"), b"foreign database").unwrap();
     wide(&mut cpu, PATH, "\\corrupt.vol");
     assert_eq!(api!("CeMountDBVol", GUID, PATH, 3), 0);
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&13));
+    assert_eq!(kernel.recorded_error(0), Some(13));
     assert_eq!(
         std::fs::read(device.path().join("corrupt.vol")).unwrap(),
         b"foreign database"

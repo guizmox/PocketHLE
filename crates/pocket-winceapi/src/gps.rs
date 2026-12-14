@@ -136,7 +136,7 @@ mod tests {
                 DispatchOutcome::ReturnedR0(0)
             );
             assert_eq!(cpu.read_u32_le(0x1200).unwrap(), 0);
-            assert_eq!(k.thread_last_errors.get(&0), Some(&e));
+            assert_eq!(k.recorded_error(0), Some(e));
         }
         assert_eq!(
             call(
@@ -149,7 +149,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(k.thread_last_errors.get(&0), Some(&5));
+        assert_eq!(k.recorded_error(0), Some(5));
         assert_eq!(
             call(
                 &mut cpu,
@@ -161,7 +161,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(k.thread_last_errors.get(&0), Some(&50));
+        assert_eq!(k.recorded_error(0), Some(50));
         assert_eq!(
             call(&mut cpu, &mut k, &mut d, "coredll.dll", "CloseHandle", &[h]),
             DispatchOutcome::ReturnedR0(1)

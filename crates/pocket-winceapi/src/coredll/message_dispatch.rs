@@ -812,25 +812,6 @@ pub(super) fn synthetic_message_for(ctx: &mut CallCtx<'_>) -> (u32, u32, u32, u3
     (target, if target == 0 { 0 } else { WM_PAINT }, 0, 0)
 }
 
-/// How long a key must be held before the guest starts seeing repeats,
-/// in milliseconds.
-///
-/// This is Windows' own default keyboard delay (`SPI_GETKEYBOARDDELAY`
-/// setting 1), and it has to be that long: JumpyBall steps its level
-/// menu once per `WM_KEYDOWN` and never polls `GetAsyncKeyState`, so
-/// every repeat is another menu row. A deliberate tap — on a keyboard
-/// or on the Android on-screen D-pad — lasts 100-250 ms, which the old
-/// 120 ms delay turned into the two or three rows of overshoot users
-/// reported. Past this point a hold still repeats, which is the only
-/// way a `WM_KEYDOWN`-driven game keeps moving while a key is down.
-pub(super) const KEY_REPEAT_DELAY_MS: u64 = 400;
-
-/// Interval between repeats once they have started, in milliseconds
-/// (~30 Hz). Matched to the rate a Pocket PC keypad repeats at, and
-/// slower than the 16 ms paint pump so a repeat never crowds out the
-/// frame it is supposed to move something in.
-pub(super) const KEY_REPEAT_INTERVAL_MS: u64 = 33;
-
 /// Fabricate the next `WM_KEYDOWN` repeat for a key the host is still
 /// holding, if one is due.
 ///
@@ -851,32 +832,8 @@ pub(super) const KEY_REPEAT_INTERVAL_MS: u64 = 33;
 /// control exists the guest is showing a dialog rather than playing, so
 /// no repeats are produced at all.
 pub(super) fn key_repeat_if_due(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32)> {
-    if ctx.kernel.held_keys.is_empty() || !ctx.kernel.controls.is_empty() {
-        return None;
-    }
-    let due_at = ctx.kernel.key_repeat_next_ms?;
-    let now = monotonic_ms();
-    if now < due_at {
-        return None;
-    }
-    // Round-robin so a diagonal (two keys held at once) repeats both.
-    let cursor = ctx.kernel.key_repeat_cursor % ctx.kernel.held_keys.len();
-    let vk = ctx.kernel.held_keys[cursor];
-    ctx.kernel.key_repeat_cursor = cursor + 1;
-    // Only charge the interval once every held key has had its turn,
-    // so holding two keys repeats each at the same rate one alone
-    // would rather than halving both.
-    if ctx.kernel.key_repeat_cursor >= ctx.kernel.held_keys.len() {
-        ctx.kernel.key_repeat_cursor = 0;
-        // Keyboard repeats do not catch up like animation timers: a slow
-        // slice must not turn one held press into several menu moves at once.
-        ctx.kernel.key_repeat_next_ms =
-            Some(now.saturating_add(if ctx.kernel.device_settings.enabled {
-                ctx.kernel.device_settings.key_repeat_interval_ms
-            } else {
-                KEY_REPEAT_INTERVAL_MS
-            }));
-    }
+    ctx.kernel.key_repeat_deadline()?;
+    let vk = ctx.kernel.take_key_repeat(monotonic_ms())?;
     Some((WM_KEYDOWN, vk as u32, 0x4000_0001))
 }
 
@@ -1385,9 +1342,7 @@ pub(super) fn classic_message_retry_delay(kernel: &KernelState, now: u64) -> std
         .map(|thread| thread.sleep_until_ms)
         .chain(kernel.wait_deadlines.values().copied())
         .filter(|&deadline| deadline > now);
-    let repeat = kernel
-        .key_repeat_next_ms
-        .filter(|_| !kernel.held_keys.is_empty() && kernel.controls.is_empty());
+    let repeat = kernel.key_repeat_deadline();
     let cap = if kernel.internet.pending_notification(owner) || !kernel.wave_out.devices.is_empty()
     {
         1

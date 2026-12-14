@@ -1768,9 +1768,7 @@ pub(super) fn monitor_from_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
     let hwnd = ctx.arg_u32(0)?;
     let flags = ctx.arg_u32(1)?;
     if flags > 2 {
-        ctx.kernel
-            .thread_last_errors
-            .insert(ctx.kernel.current_thread, 87);
+        ctx.kernel.set_last_error(87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let exists = ctx.kernel.window_rects.contains_key(&hwnd)
@@ -1789,9 +1787,7 @@ pub(super) fn get_monitor_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     let output = ctx.arg_u32(1)?;
     let size = ctx.cpu.read_u32_le(output).ok().unwrap_or(0);
     if monitor != PRIMARY_MONITOR || output == 0 || !matches!(size, 40 | 104) {
-        ctx.kernel
-            .thread_last_errors
-            .insert(ctx.kernel.current_thread, 87);
+        ctx.kernel.set_last_error(87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let w = ctx.kernel.framebuffer.width;
@@ -1806,9 +1802,7 @@ pub(super) fn get_monitor_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         }
     }
     if ctx.cpu.write_mem(output, &bytes).is_err() {
-        ctx.kernel
-            .thread_last_errors
-            .insert(ctx.kernel.current_thread, 87);
+        ctx.kernel.set_last_error(87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     Ok(DispatchOutcome::ReturnedR0(1))

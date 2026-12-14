@@ -422,7 +422,7 @@ mod tests {
                 assert_eq!(cpu.read_u32_le(0x1300).unwrap(), 0);
             }
             if let Some(error) = error {
-                assert_eq!(kernel.thread_last_errors.get(&0), Some(&error));
+                assert_eq!(kernel.recorded_error(0), Some(error));
             }
             assert_eq!(
                 pal_control(&mut cpu, &mut kernel, &mut dispatcher, 0x8000_0003),

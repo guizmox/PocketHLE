@@ -26,25 +26,15 @@ fn access(ctx: &CallCtx<'_>, p: u32, n: u32, prot: Prot) -> bool {
     p != 0 && p.checked_add(n).is_some() && ctx.cpu.check_guest_access(p, n, prot).is_ok()
 }
 fn error(ctx: &mut CallCtx<'_>, code: u32, result: u32) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel
-        .winsock_last_errors
-        .insert(ctx.kernel.current_thread, code);
+    ctx.kernel.set_winsock_error(code);
     Ok(DispatchOutcome::ReturnedR0(result))
 }
 fn last_error(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(
-        ctx.kernel
-            .winsock_last_errors
-            .get(&ctx.kernel.current_thread)
-            .copied()
-            .unwrap_or(0),
-    ))
+    Ok(DispatchOutcome::ReturnedR0(ctx.kernel.winsock_error()))
 }
 fn set_error(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let code = ctx.arg_u32(0)?;
-    ctx.kernel
-        .winsock_last_errors
-        .insert(ctx.kernel.current_thread, code);
+    ctx.kernel.set_winsock_error(code);
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 fn startup(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -308,7 +298,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(u32::MAX)
         );
-        assert_eq!(k.winsock_last_errors[&0], 10093);
+        assert_eq!(k.winsock_error(), 10093);
         assert_eq!(
             call(
                 &mut cpu,
@@ -392,7 +382,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(k.winsock_last_errors[&0], 11001);
+        assert_eq!(k.winsock_error(), 11001);
         assert_eq!(
             call(&mut cpu, &mut k, &mut d, "winsock.dll", "WSACleanup", &[]),
             DispatchOutcome::ReturnedR0(0)

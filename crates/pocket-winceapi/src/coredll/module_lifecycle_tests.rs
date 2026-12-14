@@ -84,7 +84,7 @@ fn ce_inline_identities_follow_the_same_thread_ids_as_coredll_and_retry_failed_w
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
     assert!(kernel.sync_thread_tls(&mut cpu).is_err());
-    assert_eq!(kernel.inline_kernel_ids, None);
+    assert_eq!(kernel.cached_kernel_ids(), None);
     cpu.map_region(
         pocket_kernel::USER_KDATA_PAGE_BASE,
         0x1000,
@@ -102,7 +102,7 @@ fn ce_inline_identities_follow_the_same_thread_ids_as_coredll_and_retry_failed_w
         cpu.read_u32_le(base + 12).unwrap(),
         kernel.object_handles.process_id()
     );
-    let saved = kernel.inline_kernel_ids;
+    let saved = kernel.cached_kernel_ids();
     kernel.threads.push(GuestThread::new(
         0x2100, 0, 0x9000, 0x1000, 0x2200, 0, 0xdead7c00, [0; 17],
     ));
@@ -111,8 +111,8 @@ fn ce_inline_identities_follow_the_same_thread_ids_as_coredll_and_retry_failed_w
     cpu.unmap_region(pocket_kernel::USER_KDATA_PAGE_BASE, 0x1000)
         .unwrap();
     assert!(kernel.sync_thread_tls(&mut cpu).is_err());
-    assert_eq!(kernel.inline_kernel_ids, saved);
-    assert_eq!(kernel.tls_owner, 0);
+    assert_eq!(kernel.cached_kernel_ids(), saved);
+    assert_eq!(kernel.tls_window_owner(), 0);
     cpu.map_region(
         pocket_kernel::USER_KDATA_PAGE_BASE,
         0x1000,
@@ -121,7 +121,7 @@ fn ce_inline_identities_follow_the_same_thread_ids_as_coredll_and_retry_failed_w
     .unwrap();
     kernel.sync_thread_tls(&mut cpu).unwrap();
     assert_eq!(cpu.read_u32_le(base + 8).unwrap(), 77);
-    assert_eq!(kernel.tls_owner, 1);
+    assert_eq!(kernel.tls_window_owner(), 1);
     // Returning to the main thread must restore its identity before it
     // calls a DLL that compares the current thread to its startup thread.
     kernel.current_thread = 0;

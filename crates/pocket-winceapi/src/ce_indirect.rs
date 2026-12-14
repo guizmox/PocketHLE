@@ -470,7 +470,7 @@ mod tests {
         std::fs::write(windows.join("Other.DLL"), resource_file(36, "Other")).unwrap();
         kernel.vfs.mount("\\", dir.path());
         kernel.module_search_dirs.push(windows.clone());
-        kernel.thread_last_errors.insert(0, 0x1234);
+        kernel.set_last_error(0x1234);
         for input in ["@\"\\Windows\\Names.DLL\",-35", "@NAMES.DLL,-35;v2"] {
             put(&mut cpu, 0x1000, input);
             assert_eq!(
@@ -486,7 +486,7 @@ mod tests {
             );
             assert_eq!(get(&mut cpu, 0x1000), "Параметры");
             assert!(kernel.modules.is_empty());
-            assert_eq!(kernel.thread_last_errors[&0], 0x1234);
+            assert_eq!(kernel.recorded_error(0), Some(0x1234));
         }
         for input in [
             "@Names.DLL,-36",

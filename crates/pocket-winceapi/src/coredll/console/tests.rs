@@ -246,7 +246,7 @@ fn find_file_records_retain_times_and_do_not_consume_entries_on_invalid_output()
         )),
         0
     );
-    assert_eq!(k.thread_last_errors[&0], 87);
+    assert_eq!(k.recorded_error(0), Some(87));
     assert_eq!(
         value(call(
             &mut cpu,
@@ -273,7 +273,7 @@ fn find_file_records_retain_times_and_do_not_consume_entries_on_invalid_output()
         )),
         0
     );
-    assert_eq!(k.thread_last_errors[&0], 18);
+    assert_eq!(k.recorded_error(0), Some(18));
     wide(&mut cpu, 0x1000, "\\a.txt");
     assert_ne!(
         value(call(
@@ -339,7 +339,7 @@ fn pocket_cmd_console_ioctl_uses_descriptors_and_validates_buffers_before_mutati
         0
     );
     assert_eq!(cpu.read_mem(0x1200, 4).unwrap(), [0xa5; 4]);
-    assert_eq!(k.thread_last_errors[&0], 122);
+    assert_eq!(k.recorded_error(0), Some(122));
     assert_eq!(
         value(call(
             &mut cpu,
@@ -355,7 +355,7 @@ fn pocket_cmd_console_ioctl_uses_descriptors_and_validates_buffers_before_mutati
         k.vfs.console_device().unwrap().lock().unwrap().title,
         "Pocket CMD v 6.00"
     );
-    assert_eq!(k.thread_last_errors[&0], 87);
+    assert_eq!(k.recorded_error(0), Some(87));
 }
 
 #[test]
@@ -836,7 +836,7 @@ fn held_console_editing_keys_repeat_without_a_guest_message_pump_and_stop_on_rel
     }
     k.pending_input.push_back(InputEvent::KeyDown { vk: 0x25 });
     call(&mut cpu, &mut k, &mut d, "coredll.dll", "GetTickCount", &[]);
-    k.key_repeat_next_ms = Some(monotonic_ms());
+    k.force_repeat_deadline(monotonic_ms());
     call(&mut cpu, &mut k, &mut d, "coredll.dll", "GetTickCount", &[]);
     k.pending_input.extend([
         InputEvent::KeyUp { vk: 0x25 },
@@ -862,5 +862,5 @@ fn held_console_editing_keys_repeat_without_a_guest_message_pump_and_stop_on_rel
         .take_while(|u| *u != 0)
         .collect();
     assert_eq!(String::from_utf16(&units).unwrap(), "abcXde\n");
-    assert!(k.held_keys.is_empty());
+    assert!(k.held_keys().is_empty());
 }

@@ -304,7 +304,7 @@ mod tests {
             )),
             0
         );
-        assert_eq!(kernel.thread_last_errors[&0], 1280);
+        assert_eq!(kernel.recorded_error(0), Some(1280));
         let baseline = kernel.heap.free_bytes();
         let child = value(invoke(
             &mut cpu,

@@ -67,7 +67,7 @@ mod tests {
                 .flat_map(i32::to_le_bytes)
                 .collect();
             cpu.write_mem(0x1800, &bytes).unwrap();
-            k.thread_last_errors.insert(0, 99);
+            k.set_last_error(99);
             assert_eq!(
                 call(
                     &mut cpu,
@@ -86,7 +86,7 @@ mod tests {
                     .flat_map(i32::to_le_bytes)
                     .collect::<Vec<_>>()
             );
-            assert_eq!(k.thread_last_errors[&0], 99);
+            assert_eq!(k.recorded_error(0), Some(99));
         }
         assert_eq!(k.framebuffer.frame_counter, frame);
         assert_eq!(
@@ -118,7 +118,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(k.thread_last_errors[&0], 1400);
+        assert_eq!(k.recorded_error(0), Some(1400));
         assert_eq!(cpu.read_mem(0x1800, 16).unwrap(), vec![0xa5; 16]);
         cpu.map_region(0x8000, 0x1000, Prot::READ).unwrap();
         assert_eq!(
@@ -132,7 +132,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(k.thread_last_errors[&0], 87);
+        assert_eq!(k.recorded_error(0), Some(87));
         cpu.write_mem(0x1800, &i32::MAX.to_le_bytes()).unwrap();
         let before = cpu.read_mem(0x1800, 16).unwrap();
         assert_eq!(
@@ -146,7 +146,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(k.thread_last_errors[&0], 534);
+        assert_eq!(k.recorded_error(0), Some(534));
         assert_eq!(cpu.read_mem(0x1800, 16).unwrap(), before);
         k.window_aux.discard_window(&mut k.heap, 0x111);
         assert!(!k.window_aux.dialog_units.contains_key(&0x111));

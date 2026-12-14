@@ -471,7 +471,7 @@ pub(crate) mod tests {
         assert_ne!(h, u32::MAX);
         // Exact no-input/no-output IOCTL ABI in Chicane's ARM initializer.
         k.vfs.bluetooth.service.enable(false);
-        k.thread_last_errors.insert(0, 0x1234);
+        k.set_last_error(0x1234);
         assert_eq!(
             value(call(
                 &mut cpu,
@@ -484,7 +484,7 @@ pub(crate) mod tests {
             1
         );
         assert_eq!(cpu.read_u32_le(0x1200).unwrap(), 0);
-        assert_eq!(k.thread_last_errors[&0], 0x1234);
+        assert_eq!(k.recorded_error(0), Some(0x1234));
         assert!(k.vfs.bluetooth.service.active_backend().is_ok());
         let object = k.vfs.export_handle(h).unwrap();
         let mut child = pocket_kernel::vfs::Vfs::new();
@@ -533,7 +533,7 @@ pub(crate) mod tests {
             )),
             0
         );
-        assert_eq!(k.thread_last_errors[&0], 5);
+        assert_eq!(k.recorded_error(0), Some(5));
         assert_eq!(
             value(call(
                 &mut cpu,
@@ -545,7 +545,7 @@ pub(crate) mod tests {
             )),
             0
         );
-        assert_eq!(k.thread_last_errors[&0], 50);
+        assert_eq!(k.recorded_error(0), Some(50));
         assert_eq!(
             value(call(
                 &mut cpu,
@@ -557,7 +557,7 @@ pub(crate) mod tests {
             )),
             0
         );
-        assert_eq!(k.thread_last_errors[&0], 87);
+        assert_eq!(k.recorded_error(0), Some(87));
         assert_eq!(
             value(call(
                 &mut cpu,
@@ -569,7 +569,7 @@ pub(crate) mod tests {
             )),
             0
         );
-        assert_eq!(k.thread_last_errors[&0], 50);
+        assert_eq!(k.recorded_error(0), Some(50));
         k.vfs.close_all();
         child.close_all();
         assert!(k.vfs.open_handles().is_empty());
@@ -592,7 +592,7 @@ pub(crate) mod tests {
             )),
             0
         );
-        assert_eq!(k.thread_last_errors[&0], 21);
+        assert_eq!(k.recorded_error(0), Some(21));
         k.vfs.close_all();
     }
     #[test]

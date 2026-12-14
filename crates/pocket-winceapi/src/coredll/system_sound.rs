@@ -467,7 +467,7 @@ mod tests {
         let (mut cpu, mut kernel, mut dispatcher) = setup();
         let root = tempfile::tempdir().unwrap();
         let capture = mount_sounds(&mut kernel, root.path());
-        kernel.thread_last_errors.insert(0, 0x1234);
+        kernel.set_last_error(0x1234);
         let mut expected = Vec::new();
         for (kind, value) in [
             (0, 3000),
@@ -489,7 +489,7 @@ mod tests {
             );
             expected.extend_from_slice(&wav(value, 64)[44..]);
         }
-        assert_eq!(kernel.thread_last_errors[&0], 0x1234);
+        assert_eq!(kernel.recorded_error(0), Some(0x1234));
         wide(&mut cpu, 0x1000, "SystemAsterisk");
         assert_eq!(
             call(
@@ -672,7 +672,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(kernel.thread_last_errors[&0], 87);
+        assert_eq!(kernel.recorded_error(0), Some(87));
     }
 
     #[test]

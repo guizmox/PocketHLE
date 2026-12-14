@@ -1021,7 +1021,7 @@ mod resource_and_focus_tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(kernel.thread_last_errors[&kernel.current_thread], 50);
+        assert_eq!(kernel.recorded_error(kernel.current_thread), Some(50));
     }
     #[test]
     fn shell_forwarding_tail_calls_the_focused_window_with_three_original_arguments() {

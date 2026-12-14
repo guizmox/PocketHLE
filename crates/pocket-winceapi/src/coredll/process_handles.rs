@@ -37,18 +37,11 @@ pub(super) fn set_kmode(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
 }
 
 pub(crate) fn set_thread_error(ctx: &mut CallCtx<'_>, error: u32) {
-    ctx.kernel
-        .thread_last_errors
-        .insert(ctx.kernel.current_thread, error);
+    ctx.kernel.set_last_error(error);
 }
 
 pub(super) fn get_last_error(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(
-        *ctx.kernel
-            .thread_last_errors
-            .get(&ctx.kernel.current_thread)
-            .unwrap_or(&0),
-    ))
+    Ok(DispatchOutcome::ReturnedR0(ctx.kernel.last_error()))
 }
 
 pub(super) fn set_last_error(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

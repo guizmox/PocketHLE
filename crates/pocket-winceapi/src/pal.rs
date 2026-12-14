@@ -681,7 +681,7 @@ mod tests {
                     &[handle, IOCTL_PAL_REQUEST, 0x1100, len, 0x1210, 8, 0x1300],
                 );
                 assert_eq!(result, DispatchOutcome::ReturnedR0(0));
-                assert_eq!(kernel.thread_last_errors.get(&0), Some(&error));
+                assert_eq!(kernel.recorded_error(0), Some(error));
                 assert_eq!(cpu.read_u32_le(0x1210).unwrap(), 0xfeed_face);
                 assert_eq!(cpu.read_u32_le(0x1300).unwrap(), 0);
             }
@@ -886,7 +886,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(kernel.thread_last_errors[&0], ERROR_INSUFFICIENT_BUFFER);
+        assert_eq!(kernel.recorded_error(0), Some(ERROR_INSUFFICIENT_BUFFER));
         assert_eq!(cpu.read_u32_le(0x1300).unwrap(), 0);
     }
 
@@ -959,7 +959,7 @@ mod tests {
             control(&mut cpu, &mut kernel, 4),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(kernel.thread_last_errors[&0], ERROR_NO_MORE_ITEMS);
+        assert_eq!(kernel.recorded_error(0), Some(ERROR_NO_MORE_ITEMS));
     }
 
     #[test]

@@ -43,6 +43,7 @@ pocket-kernel = { path = "../pocket-kernel", default-features = false }
 pocket-pe = { path = "../pocket-pe" }
 
 [dev-dependencies]
+pocket-kernel = { path = "../pocket-kernel", default-features = false, features = ["test-support"] }
 pocket-snapshot = { path = "../pocket-snapshot" }
 tempfile = "3"
 

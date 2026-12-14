@@ -176,6 +176,6 @@ mod tests {
         assert_eq!(cpu.read_reg(ArmReg::Sp).unwrap(), 0x5000);
         assert_eq!(cpu.read_reg(ArmReg::R4).unwrap(), 0xabc00000);
         assert_eq!(k.heap.free_bytes(), free);
-        assert_eq!(k.thread_last_errors[&0], 1114);
+        assert_eq!(k.recorded_error(0), Some(1114));
     }
 }

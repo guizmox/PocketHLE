@@ -120,21 +120,19 @@ fn find(ctx: &mut CallCtx<'_>, window: u32, low: u32, high: u32, remove: bool) -
             };
         }
         if input_window_thread(ctx.kernel) == ctx.kernel.current_thread
-            && ctx.kernel.controls.is_empty()
-            && !ctx.kernel.held_keys.is_empty()
-            && ctx
-                .kernel
-                .key_repeat_next_ms
-                .is_some_and(|t| monotonic_ms() >= t)
+            && ctx.kernel.key_repeat_deadline().is_some()
         {
-            let cursor = ctx.kernel.key_repeat_cursor % ctx.kernel.held_keys.len();
-            if let Some(m) = repeat_message(ctx.kernel, ctx.kernel.held_keys[cursor]) {
-                if accepts(ctx.kernel, m) {
-                    if remove {
-                        key_repeat_if_due(ctx)?;
-                    }
-                    return Some(m);
+            let now = monotonic_ms();
+            if let Some(m) = ctx
+                .kernel
+                .peek_key_repeat(now)
+                .and_then(|vk| repeat_message(ctx.kernel, vk))
+                .filter(|&m| accepts(ctx.kernel, m))
+            {
+                if remove {
+                    ctx.kernel.take_key_repeat(now)?;
                 }
+                return Some(m);
             }
         }
     }

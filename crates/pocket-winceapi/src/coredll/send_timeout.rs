@@ -650,7 +650,7 @@ mod tests {
             destroy_window(&mut ctx).unwrap(),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(ctx.kernel.thread_last_errors[&0], 5);
+        assert_eq!(ctx.kernel.recorded_error(0), Some(5));
         assert!(ctx.kernel.timed_send.pending.is_empty());
         assert!(ctx.kernel.window_rects.contains_key(&0x111));
     }
@@ -857,7 +857,7 @@ mod tests {
             .wait_deadlines
             .insert((p.sender, p.thunk, p.sp), 0);
         assert_eq!(send(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(0));
-        assert_eq!(ctx.kernel.thread_last_errors[&0], TIMEOUT);
+        assert_eq!(ctx.kernel.recorded_error(0), Some(TIMEOUT));
         assert_eq!(ctx.cpu.read_u32_le(0x1800).unwrap(), 0xcccccccc);
         assert!(ctx.kernel.timed_send.pending.is_empty());
         assert!(matches!(
@@ -866,7 +866,7 @@ mod tests {
         ));
         ctx.kernel.window_rects.remove(&0x111);
         assert_eq!(send(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(0));
-        assert_eq!(ctx.kernel.thread_last_errors[&0], 1400);
+        assert_eq!(ctx.kernel.recorded_error(0), Some(1400));
         assert_eq!(ctx.cpu.read_u32_le(0x1800).unwrap(), 0xcccccccc);
     }
 
@@ -892,7 +892,7 @@ mod tests {
         ctx.cpu.map_region(0x6000, 0x1000, Prot::READ).unwrap();
         args(&mut ctx, &[0x111, 0x7f, 0, 0, 0, 1000, 0x6000]);
         assert_eq!(send(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(0));
-        assert_eq!(ctx.kernel.thread_last_errors[&0], 87);
+        assert_eq!(ctx.kernel.recorded_error(0), Some(87));
         assert!(ctx.kernel.timed_send.callbacks.is_empty());
     }
 
@@ -932,7 +932,7 @@ mod tests {
         ctx.thunk = &sender;
         args(&mut ctx, &[0x111, 0x7f, 0, 0]);
         assert_eq!(send(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(0));
-        assert_eq!(ctx.kernel.thread_last_errors[&0], TIMEOUT);
+        assert_eq!(ctx.kernel.recorded_error(0), Some(TIMEOUT));
         assert_eq!(ctx.cpu.read_u32_le(0x1800).unwrap(), 0xcccccccc);
     }
     #[test]
@@ -1016,7 +1016,7 @@ mod tests {
         ctx.kernel.current_thread = 0;
         ctx.thunk = &sender;
         assert_eq!(send(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(0));
-        assert_eq!(ctx.kernel.thread_last_errors[&0], 995);
+        assert_eq!(ctx.kernel.recorded_error(0), Some(995));
         assert!(ctx.kernel.wait_deadlines.is_empty());
     }
     #[test]
@@ -1102,7 +1102,7 @@ mod tests {
         };
         args(&mut ctx, &[0x111, 0x7f, 0, 0, 0, 10000, 0x1800]);
         assert_eq!(send(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(0));
-        assert_eq!(ctx.kernel.thread_last_errors[&1], 1400);
+        assert_eq!(ctx.kernel.recorded_error(1), Some(1400));
         assert!(ctx.kernel.timed_send.pending.is_empty());
         assert!(ctx.kernel.wait_deadlines.is_empty());
     }

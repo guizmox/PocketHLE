@@ -113,7 +113,7 @@ fn power_policy_accepts_unattended_mode_and_rejects_unknown_notifications() {
             DispatchOutcome::ReturnedR0(expected)
         );
     }
-    assert_eq!(kernel.thread_last_errors[&kernel.current_thread], 50);
+    assert_eq!(kernel.recorded_error(kernel.current_thread), Some(50));
 }
 
 #[test]
@@ -171,5 +171,5 @@ fn requirements_use_the_ce_abi_and_release_returns_a_status() {
         ),
         DispatchOutcome::ReturnedR0(0)
     );
-    assert_eq!(kernel.thread_last_errors[&kernel.current_thread], 87);
+    assert_eq!(kernel.recorded_error(kernel.current_thread), Some(87));
 }

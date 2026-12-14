@@ -95,6 +95,7 @@ pub mod image_metadata;
 pub mod imaging;
 pub mod internet;
 pub mod ipv4;
+mod key_repeat;
 pub mod local_document;
 pub mod memory_division;
 mod mips_native_thunks;
@@ -112,8 +113,11 @@ pub mod shell_keyboard;
 pub mod shell_menu;
 pub mod sms;
 pub mod stylus_stick;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod text;
 mod text_input;
+mod thread_errors;
 mod tls;
 pub mod touch_steering;
 pub mod tracker;
@@ -1742,14 +1746,14 @@ pub struct KernelState {
     /// Index of the thread whose register context is currently active.
     pub current_thread: usize,
     /// Last-error values are isolated by guest thread, including main (0).
-    pub thread_last_errors: HashMap<usize, u32>,
+    thread_last_errors: HashMap<usize, u32>,
     /// WinCE access keys set by individual guest threads.
     pub thread_proc_permissions: HashMap<usize, u32>,
     /// Winsock errors belong to the calling thread and survive status reads.
     pub legacy_winsock: desktop_services::LegacyWinsock,
     pub ipv4: ipv4::State,
     pub notification_icons: HashMap<(u32, u32), desktop_services::NotificationIcon>,
-    pub winsock_last_errors: HashMap<usize, u32>,
+    winsock_last_errors: HashMap<usize, u32>,
     pub crt_new_handler: u32,
     pub crt_new_mode: u32,
     pub cpp_new_handler: u32,
@@ -1781,14 +1785,14 @@ pub struct KernelState {
     /// exactly one step per press — fine for a menu, unplayable in
     /// JumpyBall. The pump in `pocket-winceapi::coredll` walks this
     /// list to fabricate the repeats.
-    pub held_keys: Vec<u16>,
+    held_keys: Vec<u16>,
     /// Monotonic-ms deadline for the next fabricated key repeat.
     /// `None` means nothing is held, so no repeat is pending.
-    pub key_repeat_next_ms: Option<u64>,
+    key_repeat_next_ms: Option<u64>,
     /// Round-robin cursor into [`Self::held_keys`], so two keys held at
     /// once (diagonal on the D-pad) each get their share of repeats
     /// instead of the first one starving the second.
-    pub key_repeat_cursor: usize,
+    key_repeat_cursor: usize,
     /// Set by the host frontend to ask the run loop to stop cleanly
     /// at the next slice boundary. Used by the desktop GUI's "Back to
     /// library" button so the user can interrupt a running game.
@@ -1800,11 +1804,11 @@ pub struct KernelState {
     /// defined. Storage for the slot *values* lives in guest memory
     /// at [`USER_KDATA_TLS_ARRAY_VA`] so the guest can reach them
     /// through the `lpvTls` pointer in the user kdata page.
-    pub tls_slots_used: u64,
+    tls_slots_used: u64,
     /// Owner of the active guest KData TLS window; other threads are saved.
-    pub tls_owner: usize,
-    pub inline_kernel_ids: Option<(u32, u32)>,
-    pub thread_tls: HashMap<usize, [u32; TLS_SLOT_COUNT as usize]>,
+    tls_owner: usize,
+    inline_kernel_ids: Option<(u32, u32)>,
+    thread_tls: HashMap<usize, [u32; TLS_SLOT_COUNT as usize]>,
     /// In-progress per-thunk re-entry frames for the C++ vector
     /// constructor / destructor iterators (`??_L` / `??_M`).
     ///
@@ -6699,10 +6703,7 @@ pub fn resume_main_loop(
                             || matches!(process.state.ce_version, Some((6, _, _)))
                         {
                             log::warn!("Unavailable CE API set {id:#x}, method {method:#x}");
-                            process
-                                .state
-                                .thread_last_errors
-                                .insert(process.state.current_thread, 120);
+                            process.state.set_last_error(120);
                             cpu.write_reg(ArmReg::R0, 120)?;
                             pc = cpu.read_reg(ArmReg::Lr)?;
                             continue;
@@ -6722,10 +6723,7 @@ pub fn resume_main_loop(
                         }
                         // This API is not a WndProc-return trampoline. Even failure
                         // must leave an in-flight message continuation untouched.
-                        process
-                            .state
-                            .thread_last_errors
-                            .insert(process.state.current_thread, 6);
+                        process.state.set_last_error(6);
                         cpu.write_reg(ArmReg::R0, 0)?;
                         pc = cpu.read_reg(ArmReg::Lr)?;
                         continue;

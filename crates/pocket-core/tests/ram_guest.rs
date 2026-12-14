@@ -291,8 +291,8 @@ fn run_guest(executable: &[u8], expected_code: u32) {
         "test must restore the RAM partition"
     );
     assert!(emu.process().unwrap().state.modules.is_empty());
-    assert!(emu.process().unwrap().state.thread_tls.is_empty());
-    assert_eq!(emu.process().unwrap().state.tls_slots_used, 0);
+    assert!(emu.process().unwrap().state.saved_tls_windows() == 0);
+    assert_eq!(emu.process().unwrap().state.allocated_tls_slots(), 0);
     assert!(emu
         .process()
         .unwrap()

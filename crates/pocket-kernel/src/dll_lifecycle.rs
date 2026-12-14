@@ -85,7 +85,7 @@ impl KernelState {
             continuation,
             regs,
             fpscr: cpu.read_fpscr()?,
-            error: self.thread_last_errors.get(&self.current_thread).copied(),
+            error: self.recorded_error(self.current_thread),
             pending,
         });
         self.next_dll_notification(cpu)
@@ -128,14 +128,7 @@ impl KernelState {
             cpu.write_reg(*reg, frame.regs[i])?;
         }
         cpu.write_fpscr(frame.fpscr)?;
-        match frame.error {
-            Some(error) => {
-                self.thread_last_errors.insert(frame.thread, error);
-            }
-            None => {
-                self.thread_last_errors.remove(&frame.thread);
-            }
-        }
+        self.restore_thread_error(frame.thread, frame.error);
         match frame.continuation {
             DllContinuation::Resume(pc) => Ok(Some(pc)),
             DllContinuation::FinishMain(code) => {

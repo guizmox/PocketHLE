@@ -140,6 +140,9 @@ impl ScheduleSnapshot {
         let invalid = || KernelError::Loader("invalid saved guest scheduler state".into());
         if self.current_thread > self.threads.len()
             || self.tls_owner > self.threads.len()
+            // The active window is already present in guest KData. A second
+            // copy has no authoritative restore order.
+            || self.tls.contains_key(&self.tls_owner)
             || self
                 .worker_round_seen
                 .iter()
@@ -221,6 +224,19 @@ mod tests {
             &NullDispatcher,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn scheduler_rejects_duplicate_active_tls_before_mutating_the_destination() {
+        let mut state = crate::test_support::fresh_kernel();
+        let mut saved = state.capture_schedule();
+        saved
+            .tls
+            .insert(saved.tls_owner, vec![42; TLS_SLOT_COUNT as usize]);
+        state.set_last_error(91);
+        assert!(saved.restore(&mut state).is_err());
+        assert_eq!(state.last_error(), 91);
+        assert_eq!(state.saved_tls_windows(), 0);
     }
 
     #[test]

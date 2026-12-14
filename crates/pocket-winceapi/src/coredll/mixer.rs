@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn invalid_mixer_requests_do_not_change_volume_or_last_error() {
         let (mut cpu, mut kernel, mut dispatcher) = setup();
-        kernel.thread_last_errors.insert(kernel.current_thread, 123);
+        kernel.set_last_error(123);
         let before = kernel.audio.wave_volume(0);
         for (name, args, expected) in [
             (
@@ -496,7 +496,7 @@ mod tests {
             );
         }
         assert_eq!(kernel.audio.wave_volume(0), before);
-        assert_eq!(kernel.thread_last_errors[&kernel.current_thread], 123);
+        assert_eq!(kernel.recorded_error(kernel.current_thread), Some(123));
         assert!(kernel.wave_out.mixer_handles.is_empty());
     }
 }

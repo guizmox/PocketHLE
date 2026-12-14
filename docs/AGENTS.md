@@ -105,6 +105,20 @@ refactor.
     edge to arrive with the button state cleared.
 
 
+### Guest thread errors and keyboard repeats
+
+Use `KernelState::set_last_error` and `last_error` for the calling thread.
+Use `recorded_error` when an absent entry and a recorded zero have different
+meanings. Winsock uses its own per-thread channel. DLL callbacks preserve
+the presence or absence of the original error.
+
+Route host key transitions through `hold_key` and `release_key`. A message
+filter can inspect `peek_key_repeat` without consuming it. Use the same clock
+sample when consuming an accepted repeat with `take_key_repeat`. The idle
+scheduler reads `key_repeat_deadline` so built-in controls suppress both
+delivery and wakeups. The shared `test_support::fresh_kernel` fixture is
+available to WinCE handler tests through a development dependency.
+
 ## 2. Crate graph
 
 Dependencies point downward; nothing below depends on anything above.
@@ -801,7 +815,10 @@ wait for itself at a song change in Age of Empires. Snapshot restore
 invalidates the cached IDs before the next guest instruction.
 
 The KData lpvTls pointer still addresses the active guest array at 0xFFFFCB00.
-KernelState.tls_owner identifies that array's owner. On a context switch, save
+The kernel owns the slot bitmap, active owner, cached IDs and parked TLS
+windows. Use its allocate, release, read and write methods for both TlsCall
+and named imports. A saved scheduler cannot contain a parked copy of the active
+window. The kernel tracks which thread owns the live array. On a context switch, save
 its contents and restore the target thread's snapshot (or zeros on first entry)
 before executing any guest code or DllMain. Read the actual guest window rather
 than reconstructing values from TlsSetValue calls: CE CRTs write it inline.

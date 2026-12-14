@@ -78,10 +78,7 @@ fn zero_viewport_reports_the_old_origin_and_rejects_an_unsupported_translation()
         ),
         DispatchOutcome::ReturnedR0(0)
     );
-    assert_eq!(
-        kernel.thread_last_errors.get(&0),
-        Some(&ERROR_NOT_SUPPORTED)
-    );
+    assert_eq!(kernel.recorded_error(0), Some(ERROR_NOT_SUPPORTED));
 }
 
 #[test]
@@ -1617,10 +1614,7 @@ fn colors_gprs_shell_status_unblocks_host_transport_and_honors_disconnect() {
     );
 }
 use pocket_cpu::{regs::ArmReg, stub::StubCpu, Cpu, Prot};
-use pocket_kernel::{
-    vfs::{Access, Vfs},
-    Heap, KernelState, Thunk,
-};
+use pocket_kernel::{vfs::Access, Heap, KernelState, Thunk};
 use pocket_pe::ImportBinding;
 
 #[test]
@@ -1661,9 +1655,9 @@ fn get_version_ex_exports_keep_legacy_sizes_and_reject_short_headers() {
             before[..4].copy_from_slice(&size.to_le_bytes());
             cpu.write_mem(address, &before).unwrap();
             cpu.write_reg(ArmReg::R0, address).unwrap();
-            kernel.thread_last_errors.insert(kernel.current_thread, 123);
+            kernel.set_last_error(123);
             let outcome = dispatcher.dispatch(&mut cpu, &thunk, &mut kernel).unwrap();
-            let last_error = kernel.thread_last_errors[&kernel.current_thread];
+            let last_error = kernel.recorded_error(kernel.current_thread).unwrap();
             let actual = cpu.read_mem(address, before.len() as u32).unwrap();
             if written == 0 {
                 assert_eq!(
@@ -1717,7 +1711,7 @@ fn get_version_ex_checks_the_entire_output_before_writing() {
             );
             assert_eq!(cpu.read_mem(address, 20).unwrap(), before);
             assert_eq!(
-                kernel.thread_last_errors[&kernel.current_thread],
+                kernel.recorded_error(kernel.current_thread).unwrap(),
                 ERROR_INVALID_PARAMETER
             );
         }
@@ -1825,7 +1819,7 @@ fn guest_volume_apis_update_music_pcm_and_report_the_applied_value() {
 #[test]
 fn mixer_cleanup_rejects_null_and_foreign_handles_without_changing_last_error() {
     let (mut cpu, mut kernel, mut dispatcher) = crate::bluetooth::tests::setup();
-    kernel.thread_last_errors.insert(kernel.current_thread, 123);
+    kernel.set_last_error(123);
     for handle in [0, 1, 0xdead_0001, u32::MAX] {
         assert_eq!(
             crate::bluetooth::tests::call(
@@ -1838,10 +1832,7 @@ fn mixer_cleanup_rejects_null_and_foreign_handles_without_changing_last_error() 
             ),
             DispatchOutcome::ReturnedR0(5)
         );
-        assert_eq!(
-            kernel.thread_last_errors.get(&kernel.current_thread),
-            Some(&123)
-        );
+        assert_eq!(kernel.recorded_error(kernel.current_thread), Some(123));
     }
 }
 
@@ -3746,7 +3737,7 @@ fn dll_thread_opt_out_validates_handles_and_keeps_process_detach() {
             disable_test_thread_notifications(&mut cpu, &mut kernel, handle),
             0
         );
-        assert_eq!(kernel.thread_last_errors[&0], ERROR_INVALID_HANDLE);
+        assert_eq!(kernel.recorded_error(0), Some(ERROR_INVALID_HANDLE));
     }
     kernel
         .dynamic_exports
@@ -3868,7 +3859,7 @@ fn dll_thread_callbacks_restore_context_and_reverse_detach_order() {
         cpu.write_reg(ArmReg::R0, 77).unwrap();
         cpu.write_reg(ArmReg::R4, 123).unwrap();
         cpu.write_fpscr(0x400000).unwrap();
-        kernel.thread_last_errors.insert(0, 42);
+        kernel.set_last_error(42);
         let first = if reason == 2 { 0x30001000 } else { 0x31001000 };
         let second = if reason == 2 { 0x31001000 } else { 0x30001000 };
         assert_eq!(
@@ -3889,7 +3880,7 @@ fn dll_thread_callbacks_restore_context_and_reverse_detach_order() {
         cpu.write_reg(ArmReg::R0, 0).unwrap(); // ignored callback return
         cpu.write_reg(ArmReg::R4, 999).unwrap();
         cpu.write_fpscr(0).unwrap();
-        kernel.thread_last_errors.insert(0, 999);
+        kernel.set_last_error(999);
         assert_eq!(
             kernel.next_dll_notification(&mut cpu).unwrap(),
             Some(second)
@@ -3901,7 +3892,7 @@ fn dll_thread_callbacks_restore_context_and_reverse_detach_order() {
         assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 77);
         assert_eq!(cpu.read_reg(ArmReg::R4).unwrap(), 123);
         assert_eq!(cpu.read_fpscr().unwrap(), 0x400000);
-        assert_eq!(kernel.thread_last_errors[&0], 42);
+        assert_eq!(kernel.recorded_error(0), Some(42));
         assert!(kernel.dll_notification_frame.is_none());
         assert!(kernel.next_dll_notification(&mut cpu).is_err());
     }
@@ -4700,7 +4691,7 @@ fn image_entry_page_oom_rolls_back_loader_reservations() {
         map_resource_module(&mut ctx, &fixture, "pageprobe.dll").unwrap(),
         None
     );
-    assert_eq!(ctx.kernel.thread_last_errors[&0], 8);
+    assert_eq!(ctx.kernel.recorded_error(0), Some(8));
     assert_eq!(ctx.kernel.next_module_base, next);
     assert!(ctx.kernel.free_module_bases.is_empty());
     assert!(ctx.kernel.modules.is_empty());
@@ -4745,7 +4736,7 @@ fn driver_load_requires_resident_ram_and_releases_it_on_unload() {
         map_resource_module_mode(&mut ctx, &image, "driver.dll", ModuleLoadMode::Resident).unwrap(),
         None
     );
-    assert_eq!(ctx.kernel.thread_last_errors[&0], 8);
+    assert_eq!(ctx.kernel.recorded_error(0), Some(8));
     assert!(ctx.kernel.modules.is_empty());
     assert_eq!(ctx.kernel.next_module_base, next);
     assert_eq!(ram.snapshot().program_used, initial_usage);
@@ -4805,7 +4796,7 @@ fn failed_native_import_preserves_cached_dependency_and_slot_allocator() {
         assert_eq!(ctx.kernel.free_module_bases, slots);
         assert_eq!(ctx.kernel.dynamic_exports[&leaf], exports);
         assert_eq!(ctx.kernel.runtime_thunks.len(), hooks);
-        assert_eq!(ctx.kernel.thread_last_errors[&0], error);
+        assert_eq!(ctx.kernel.recorded_error(0), Some(error));
         assert!(ctx.cpu.read_mem(next + 0x1000, 1).is_err());
         assert!(ctx.cpu.read_mem(leaf + 0x1000, 1).is_ok());
     }
@@ -4840,7 +4831,7 @@ fn rejected_importer_detaches_only_new_dependencies_and_keeps_cached_leaf() {
     assert_eq!(ctx.kernel.modules[0].base, 0x30000000);
     assert_eq!(ctx.kernel.modules[0].refcount, 2);
     assert!(ctx.kernel.modules[0].attached);
-    assert_eq!(ctx.kernel.thread_last_errors[&0], 1114);
+    assert_eq!(ctx.kernel.recorded_error(0), Some(1114));
     assert!(ctx.kernel.module_attach_frames.is_empty());
 }
 
@@ -5890,224 +5881,7 @@ fn gapi_pocket_pc_focus_is_sent_before_show_returns_legacy_queue_unchanged() {
     }
 }
 
-pub(super) fn fresh_kernel() -> KernelState {
-    use pocket_kernel::audio::{AudioEngine, GuestFormat};
-    use pocket_kernel::GdiState;
-
-    KernelState {
-        com: Default::default(),
-        console: Default::default(),
-        device_settings: Default::default(),
-        system_sounds: Default::default(),
-        control_panel: None,
-        timed_send: Default::default(),
-        fibers: Default::default(),
-        ce_runtime: Default::default(),
-        ce_version: None,
-        shell_registration: Default::default(),
-        heap: Heap::new(0x5000_0000, 0x10000),
-        vfs: Vfs::new(),
-        internet: pocket_kernel::internet::State::default(),
-        registry: pocket_kernel::registry::Registry::new(),
-        find_handles: std::collections::HashMap::new(),
-        next_find_handle: 0,
-        module_path: "\\Program Files\\Game\\Game.exe".to_string(),
-        process_launch_enabled: false,
-        pending_process_launch: None,
-        suspended_process_launch: None,
-        scheduled_process_launches: Default::default(),
-        command_line_cache: None,
-        command_line: None,
-        process_launch_results: Default::default(),
-        child_processes: std::collections::HashMap::new(),
-        next_process_id: 1,
-        process_exit_code: None,
-        memory_division: None,
-        main_thread: pocket_kernel::MainThreadState::default(),
-        object_handles: pocket_kernel::handles::HandleTable::default(),
-        crypto: Default::default(),
-        cedb: Default::default(),
-        mapped_views: Default::default(),
-        msxml: Default::default(),
-        random_seed: 0x1234_abcd,
-        pending_startup: std::collections::VecDeque::new(),
-        framebuffer: pocket_kernel::framebuffer::deferred::DeferredFramebuffer::default(),
-        gdi: GdiState::new(),
-        resources: vec![],
-        image_base: 0,
-        image_size: 0,
-        image_entry: 0,
-        dynamic_exports: std::collections::HashMap::new(),
-        image_imports: Vec::new(),
-        gles_local_ordinals: std::collections::HashMap::new(),
-        runtime_thunks: std::collections::HashMap::new(),
-        module_attach_frames: Vec::new(),
-        static_module_roots: Vec::new(),
-        disabled_dll_thread_notifications: std::collections::BTreeSet::new(),
-        dll_notification_frame: None,
-        next_module_handle: 0x1000_0001,
-        modules: Vec::new(),
-        next_module_base: pocket_kernel::MODULE_REGION_BASE,
-        free_module_bases: Vec::new(),
-        image_metadata: Default::default(),
-        module_search_dirs: Vec::new(),
-        fb_mapped: false,
-        guest_fb_pitch: 0,
-        direct_fb_frames: 0,
-        pending_gapi_copy: false,
-        gx_readback_scratch: Vec::new(),
-        gx_previous_readback: Vec::new(),
-        gx_layout_scratch: Vec::new(),
-        gapi_column_major: false,
-        mem_op_scratch: Vec::new(),
-        mem_op_scratch_b: Vec::new(),
-        bit_blt_src_scratch: Vec::new(),
-        dib_sync_scratch: Vec::new(),
-        dib_decode_scratch: Vec::new(),
-        gx_last_pushed_counter: 0,
-        local_document: None,
-        gx_suspended: false,
-        gx_input_open: false,
-        all_keys: false,
-        gx_draw_active: false,
-        gx_draw_thread: 0,
-        gx_explicit_present: false,
-        gx_guest_signature: None,
-        gles_strings: std::collections::HashMap::new(),
-        synthetic_message_count: 0,
-        synthetic_message_budget: 240,
-        synthetic_peek_paint_yield: Default::default(),
-        peek_idle_observed: false,
-        wnd_proc: 0,
-        window_class_procs: std::collections::HashMap::new(),
-        window_background: None,
-        window_background_erase_pending: false,
-        pending_create: None,
-        window_procs: std::collections::HashMap::new(),
-        window_userdata: std::collections::HashMap::new(),
-        window_classes: std::collections::HashMap::new(),
-        window_titles: std::collections::HashMap::new(),
-        window_class_controls: std::collections::HashMap::new(),
-        control_class_prototypes: std::collections::HashMap::new(),
-        window_styles: std::collections::HashMap::new(),
-        window_parents: std::collections::HashMap::new(),
-        window_threads: std::collections::HashMap::new(),
-        window_input_contexts: std::collections::HashMap::new(),
-        input_contexts: Default::default(),
-        paint_regions: Default::default(),
-        window_rects: std::collections::HashMap::new(),
-        window_dcs: std::collections::HashMap::new(),
-        window_visibility: std::collections::HashMap::new(),
-        window_user_data: 0,
-        timers: Default::default(),
-        synthetic_paint_next_ms: 0,
-        synthetic_create_sent: false,
-        synthetic_size_sent: false,
-        create_frame: None,
-        create_frame_hwnd: 0,
-        create_frame_stack: Vec::new(),
-        window_create_scratch: std::collections::HashMap::new(),
-        create_stage: pocket_kernel::CreateStage::Idle,
-        dialog_frame: None,
-        dialog_frame_hwnd: 0,
-        active_window: 0,
-        window_ids: std::collections::HashMap::new(),
-        serial_ports: std::collections::HashMap::new(),
-        scroll_info: std::collections::HashMap::new(),
-        window_extra: std::collections::HashMap::new(),
-        dialog_default_frames: Vec::new(),
-        dialog_frame_stack: Vec::new(),
-        parked_dialog_callbacks: std::collections::HashMap::new(),
-        window_destroy_frames: Vec::new(),
-        control_notify_frames: Vec::new(),
-        gesture_frames: Vec::new(),
-        dialog_key_frames: Vec::new(),
-        accelerator_frames: Vec::new(),
-        shell_status: None,
-        status_bar: None,
-        message_frames: Default::default(),
-        notify_message_frames: Default::default(),
-        clipboard: pocket_kernel::clipboard::Clipboard::default(),
-        window_aux: pocket_kernel::window_aux::WindowAux::default(),
-        property_sheets: pocket_kernel::property_sheets::State::default(),
-        controls: Default::default(),
-        pending_input: std::collections::VecDeque::new(),
-        stylus_stick: Default::default(),
-        touch_steering: Default::default(),
-        virtual_tilt_axes: None,
-        accelerometer_to_arrows: false,
-        gapi_keys_queried: false,
-        pocketpc_processor: None,
-        gapi_action_key: pocket_kernel::gapi::VK_A,
-        pending_message: None,
-        threads: Vec::new(),
-        events: Default::default(),
-        semaphores: Default::default(),
-        mutexes: Default::default(),
-        current_thread: 0,
-        thread_last_errors: Default::default(),
-        thread_proc_permissions: Default::default(),
-        legacy_winsock: Default::default(),
-        ipv4: Default::default(),
-        notification_icons: Default::default(),
-        winsock_last_errors: Default::default(),
-        crt_new_handler: 0,
-        crt_new_mode: 0,
-        cpp_new_handler: 0,
-        worker_schedule_cursor: 0,
-        worker_round_seen: Vec::new(),
-        worker_preempt_after_ms: 0,
-        wait_deadlines: std::collections::HashMap::new(),
-        wait_retry_delay: None,
-        guest_fpscr: std::collections::HashMap::new(),
-        guest_nonvolatile_vfp: Default::default(),
-        timer_period_requests: std::collections::BTreeMap::new(),
-        critical_sections: std::collections::HashMap::new(),
-        pressed_keys: [false; 256],
-        async_keys: Default::default(),
-        held_keys: Vec::new(),
-        key_repeat_next_ms: None,
-        key_repeat_cursor: 0,
-        should_stop: false,
-        tls_slots_used: 0,
-        tls_owner: 0,
-        inline_kernel_ids: None,
-        thread_tls: Default::default(),
-        vector_iter_stack: Vec::new(),
-        qsort_frames: std::collections::HashMap::new(),
-        strtok_pos: 0,
-        security_cookie: 0,
-        audio: AudioEngine::new(),
-        wave_out_format: GuestFormat::default(),
-        multimedia_timer_joins: Default::default(),
-        multimedia_timers: Default::default(),
-        wave_out: Default::default(),
-        hss: Default::default(),
-        gz_files: Default::default(),
-        zlib_streams: Default::default(),
-        crt_pushback: Default::default(),
-        crt_stream_errors: Default::default(),
-        sdl: Default::default(),
-        posted_messages: Default::default(),
-        msg_queues: std::collections::HashMap::new(),
-        next_msg_queue_handle: 0xDEAD_E500,
-        registry_notifications: Default::default(),
-        power_notifications: Default::default(),
-        device_notification_queues: Default::default(),
-        next_device_notification: 0xda80_0000,
-        battery_alerts: Default::default(),
-        menus: std::collections::HashMap::new(),
-        menu_items: std::collections::HashMap::new(),
-        window_menus: std::collections::HashMap::new(),
-        next_menu_handle: 0xDEAD_2000,
-        sub_menus: std::collections::HashMap::new(),
-        modal: None,
-        shell_keyboard: pocket_kernel::shell_keyboard::ShellKeyboard::default(),
-        message_box_spins: 0,
-        outbound_sms: None,
-        modal_dialog: None,
-    }
-}
+pub(super) use pocket_kernel::test_support::fresh_kernel;
 
 pub(super) fn dummy_thunk() -> Thunk {
     Thunk {
@@ -6840,7 +6614,7 @@ fn zero_sized_dib_sections_fail_instead_of_inventing_a_display_bitmap() {
         } else {
             assert_eq!(result, DispatchOutcome::ReturnedR0(0));
             assert_eq!(cpu.read_mem(0x1100, 4).unwrap(), [0; 4]);
-            assert_eq!(kernel.thread_last_errors[&0], ERROR_INVALID_PARAMETER);
+            assert_eq!(kernel.recorded_error(0), Some(ERROR_INVALID_PARAMETER));
         }
     }
 }
@@ -8222,7 +7996,7 @@ fn get_file_attributes_ex_returns_ce_layout_and_preserves_last_error() {
     cpu.write_reg(ArmReg::R0, 0x1000).unwrap();
     cpu.write_reg(ArmReg::R1, 0).unwrap();
     cpu.write_reg(ArmReg::R2, 0x1100).unwrap();
-    kernel.thread_last_errors.insert(kernel.current_thread, 123);
+    kernel.set_last_error(123);
     let t = dummy_thunk();
     let mut ctx = CallCtx {
         cpu: &mut cpu,
@@ -8239,7 +8013,9 @@ fn get_file_attributes_ex_returns_ce_layout_and_preserves_last_error() {
     assert_eq!(ctx.cpu.read_mem(0x1124, 4).unwrap(), [0x5a; 4]);
     assert_ne!(ctx.cpu.read_mem(0x1114, 8).unwrap(), [0; 8]);
     assert_eq!(
-        ctx.kernel.thread_last_errors[&ctx.kernel.current_thread],
+        ctx.kernel
+            .recorded_error(ctx.kernel.current_thread)
+            .unwrap(),
         123
     );
     let dispatcher = crate::WinCeDispatcher::new();
@@ -8284,7 +8060,9 @@ fn get_file_attributes_ex_rejects_invalid_queries_without_touching_output() {
             DispatchOutcome::ReturnedR0(0)
         );
         assert_eq!(
-            ctx.kernel.thread_last_errors[&ctx.kernel.current_thread],
+            ctx.kernel
+                .recorded_error(ctx.kernel.current_thread)
+                .unwrap(),
             error
         );
         assert_eq!(ctx.cpu.read_mem(0x1100, 36).unwrap(), [0x5a; 36]);
@@ -9711,7 +9489,7 @@ fn shared_handles_named_mutex_spans_processes_and_releases_on_exit() {
         panic!()
     };
     assert_ne!(original, alias);
-    assert_eq!(child.thread_last_errors.get(&0), Some(&183));
+    assert_eq!(child.recorded_error(0), Some(183));
     assert!(!mutex_ready(&child, original, 0));
     parent.record_process_exit(7);
     drop(parent);
@@ -11067,7 +10845,7 @@ fn nfs_startup_apis_follow_wince_contracts() {
         flush_instruction_cache(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(0)
     );
-    assert_eq!(ctx.kernel.thread_last_errors[&0], ERROR_INVALID_HANDLE);
+    assert_eq!(ctx.kernel.recorded_error(0), Some(ERROR_INVALID_HANDLE));
 }
 
 #[test]
@@ -11474,7 +11252,7 @@ fn device_ioctl_rejects_invalid_handles_before_stack_arguments() {
     cpu.write_reg(ArmReg::Sp, 0xdead0000).unwrap();
     for handle in [0, u32::MAX, 0xdead1234] {
         cpu.write_reg(ArmReg::R0, handle).unwrap();
-        kernel.thread_last_errors.insert(0, 50);
+        kernel.set_last_error(50);
         assert_eq!(
             device_io_control(&mut CallCtx {
                 cpu: &mut cpu,
@@ -11484,7 +11262,7 @@ fn device_ioctl_rejects_invalid_handles_before_stack_arguments() {
             .unwrap(),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(kernel.thread_last_errors[&0], ERROR_INVALID_HANDLE);
+        assert_eq!(kernel.recorded_error(0), Some(ERROR_INVALID_HANDLE));
     }
 }
 
@@ -11506,7 +11284,7 @@ fn registry_enumeration_reports_device_then_end_and_checks_capacity() {
     let mut kernel = fresh_kernel();
     let mut dispatcher = WinCeDispatcher::new();
     kernel.registry = pocket_kernel::registry::Registry::with_device_defaults();
-    kernel.thread_last_errors.insert(0, 87);
+    kernel.set_last_error(87);
     let handle = kernel.registry.open(r"HKLM\Drivers\Active").unwrap();
     cpu.write_reg(ArmReg::R0, handle).unwrap();
     cpu.write_reg(ArmReg::R1, 0).unwrap();
@@ -11536,7 +11314,7 @@ fn registry_enumeration_reports_device_then_end_and_checks_capacity() {
         dispatcher.dispatch(&mut cpu, &thunk, &mut kernel).unwrap(),
         DispatchOutcome::ReturnedR0(259)
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&87));
+    assert_eq!(kernel.recorded_error(0), Some(87));
 }
 
 #[test]
@@ -14282,7 +14060,7 @@ fn peek_legacy_paints_allow_idle_without_delaying_input_posts_or_real_timers() {
     assert_eq!(message(&mut cpu), WM_KEYDOWN);
     // Keep wall-clock scheduling from introducing unrelated key repeats
     // or a second timer tick while a parallel test worker is preempted.
-    k.key_repeat_next_ms = Some(u64::MAX);
+    k.force_repeat_deadline(u64::MAX);
     k.posted_messages.push_back((FAKE_HWND, 0x8001, 42, 0));
     assert_eq!(
         poll(&mut cpu, &mut k, &mut d, 1),
@@ -15778,7 +15556,7 @@ fn a_held_key_repeats_wm_keydown_until_it_is_released() {
     });
     let (_, msg, wp, lp) = next_message_if_due(&mut c).expect("the press itself");
     assert_eq!((msg, wp, lp), (WM_KEYDOWN, VK_LEFT_CODE, 1));
-    assert_eq!(c.kernel.held_keys, vec![VK_LEFT_CODE as u16]);
+    assert_eq!(c.kernel.held_keys(), &[VK_LEFT_CODE as u16]);
     // A tap that is released inside the initial delay must stay a
     // single `WM_KEYDOWN`, so nothing repeats yet.
     assert_eq!(key_repeat_if_due(&mut c), None);
@@ -15786,11 +15564,11 @@ fn a_held_key_repeats_wm_keydown_until_it_is_released() {
     // touchscreen press lasts 100-250 ms, and JumpyBall steps its
     // menu once per `WM_KEYDOWN`, so a shorter delay overshoots the
     // row the user aimed at.
-    let delay = KEY_REPEAT_DELAY_MS;
+    let delay = KernelState::KEY_REPEAT_DELAY_MS;
     assert!(delay >= 300, "a tap must finish before the first repeat");
 
     // Make the repeat due instead of sleeping through the delay.
-    c.kernel.key_repeat_next_ms = Some(monotonic_ms());
+    c.kernel.force_repeat_deadline(monotonic_ms());
     let (_, msg, wp, lp) = next_message_if_due(&mut c).expect("a repeat");
     assert_eq!((msg, wp), (WM_KEYDOWN, VK_LEFT_CODE));
     assert_eq!(
@@ -15804,8 +15582,8 @@ fn a_held_key_repeats_wm_keydown_until_it_is_released() {
     });
     let (_, msg, ..) = next_message_if_due(&mut c).expect("the release");
     assert_eq!(msg, WM_KEYUP);
-    assert!(c.kernel.held_keys.is_empty());
-    c.kernel.key_repeat_next_ms = Some(monotonic_ms());
+    assert!(c.kernel.held_keys().is_empty());
+    c.kernel.force_repeat_deadline(monotonic_ms());
     assert_eq!(
         key_repeat_if_due(&mut c),
         None,
@@ -15828,7 +15606,7 @@ fn foreground_transfer_cancels_the_launch_keys_repeat() {
         .push_back(InputEvent::KeyDown { vk: 13 });
     let (_, msg, vk, _) = next_message_if_due(&mut ctx).unwrap();
     assert_eq!((msg, vk), (WM_KEYDOWN, 13));
-    ctx.kernel.key_repeat_next_ms = Some(monotonic_ms());
+    ctx.kernel.force_repeat_deadline(monotonic_ms());
     ctx.kernel.reset_foreground_input();
     assert!(!ctx.kernel.pressed_keys[13]);
     assert_eq!(key_repeat_if_due(&mut ctx), None);
@@ -15937,11 +15715,14 @@ fn delayed_keyboard_repeat_does_not_deliver_a_catchup_burst() {
         kernel: &mut kernel,
         thunk: &t,
     };
-    c.kernel.held_keys.push(0x25);
+    c.kernel.hold_key(0x25, 0);
     let now = monotonic_ms();
-    c.kernel.key_repeat_next_ms = Some(now.saturating_sub(80));
+    c.kernel.force_repeat_deadline(now.saturating_sub(80));
     assert!(key_repeat_if_due(&mut c).is_some());
-    assert!(c.kernel.key_repeat_next_ms.unwrap() >= now.saturating_add(KEY_REPEAT_INTERVAL_MS));
+    assert!(
+        c.kernel.key_repeat_deadline().unwrap()
+            >= now.saturating_add(KernelState::KEY_REPEAT_INTERVAL_MS)
+    );
 }
 
 #[test]
@@ -15969,16 +15750,17 @@ fn two_held_keys_repeat_round_robin() {
         thunk: &t,
         kernel: &mut kernel,
     };
-    c.kernel.held_keys = vec![0x25, 0x26];
-    c.kernel.key_repeat_next_ms = Some(monotonic_ms());
+    c.kernel.hold_key(0x25, 0);
+    c.kernel.hold_key(0x26, 0);
+    c.kernel.force_repeat_deadline(monotonic_ms());
 
     let first = key_repeat_if_due(&mut c).expect("first repeat");
     let second = key_repeat_if_due(&mut c).expect("second repeat");
     assert_eq!(first.1, 0x25);
     assert_eq!(second.1, 0x26);
     // The interval is only charged once both have had their turn.
-    assert_eq!(c.kernel.key_repeat_cursor, 0);
-    assert!(c.kernel.key_repeat_next_ms.unwrap() >= monotonic_ms());
+    assert_eq!(c.kernel.repeat_cursor(), 0);
+    assert!(c.kernel.key_repeat_deadline().unwrap() >= monotonic_ms());
 }
 fn tls_test_call(
     cpu: &mut StubCpu,
@@ -16053,14 +15835,14 @@ fn copy_and_registry_flush_failures_are_real_guest_return_values() {
         dispatcher.dispatch(&mut cpu, &thunk, &mut kernel).unwrap(),
         DispatchOutcome::ReturnedR0(0)
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&87));
+    assert_eq!(kernel.recorded_error(0), Some(87));
     thunk.binding = ImportBinding::Name("RegFlushKey".into());
     thunk.friendly_name = Some("RegFlushKey".into());
     assert_eq!(
         dispatcher.dispatch(&mut cpu, &thunk, &mut kernel).unwrap(),
         DispatchOutcome::ReturnedR0(6)
     );
-    assert_eq!(kernel.thread_last_errors.get(&0), Some(&87));
+    assert_eq!(kernel.recorded_error(0), Some(87));
     cpu.write_reg(ArmReg::R0, 0x80000001).unwrap();
     assert_eq!(
         dispatcher.dispatch(&mut cpu, &thunk, &mut kernel).unwrap(),
@@ -16192,8 +15974,11 @@ fn tls_switch_preserves_inline_writes_and_zero_initializes_new_threads() {
     let mut k = fresh_kernel();
     assert_eq!(tls_test_call(&mut cpu, &mut k, tls_alloc, &[]), 0);
     // CRT can bypass TlsSetValue through KData.lpvTls.
-    cpu.write_mem(USER_KDATA_TLS_ARRAY_VA, &0xaabbccddu32.to_le_bytes())
-        .unwrap();
+    cpu.write_mem(
+        pocket_kernel::USER_KDATA_TLS_ARRAY_VA,
+        &0xaabbccddu32.to_le_bytes(),
+    )
+    .unwrap();
     k.current_thread = 1;
     assert_eq!(tls_test_call(&mut cpu, &mut k, tls_get_value, &[0]), 0);
     assert_eq!(tls_test_call(&mut cpu, &mut k, tls_set_value, &[0, 11]), 1);
@@ -16205,7 +15990,7 @@ fn tls_switch_preserves_inline_writes_and_zero_initializes_new_threads() {
         k.sync_thread_tls(&mut cpu).unwrap();
         assert_eq!(
             u32::from_le_bytes(
-                cpu.read_mem(USER_KDATA_TLS_ARRAY_VA, 4)
+                cpu.read_mem(pocket_kernel::USER_KDATA_TLS_ARRAY_VA, 4)
                     .unwrap()
                     .try_into()
                     .unwrap()
@@ -16226,7 +16011,7 @@ fn tls_free_and_reallocation_clear_values_in_every_thread() {
     }
     assert_eq!(tls_test_call(&mut cpu, &mut k, tls_free, &[0]), 1);
     assert_eq!(tls_test_call(&mut cpu, &mut k, tls_free, &[0]), 0);
-    assert_eq!(k.thread_last_errors[&2], 87);
+    assert_eq!(k.recorded_error(2), Some(87));
     // Even a range-valid write into a free slot cannot contaminate a new allocation.
     k.current_thread = 1;
     tls_test_call(&mut cpu, &mut k, tls_set_value, &[0, 88]);
@@ -16242,31 +16027,31 @@ fn tls_free_and_reallocation_clear_values_in_every_thread() {
 fn tls_exhaustion_range_errors_and_last_error_follow_ce() {
     let mut cpu = tls_test_cpu();
     let mut k = fresh_kernel();
-    k.thread_last_errors.insert(0, 123);
+    k.set_last_error(123);
     for slot in 0..64 {
         assert_eq!(tls_test_call(&mut cpu, &mut k, tls_alloc, &[]), slot);
     }
-    assert_eq!(k.thread_last_errors[&0], 123);
+    assert_eq!(k.recorded_error(0), Some(123));
     assert_eq!(tls_test_call(&mut cpu, &mut k, tls_alloc, &[]), u32::MAX);
-    assert_eq!(k.thread_last_errors[&0], 8);
+    assert_eq!(k.recorded_error(0), Some(8));
     for slot in [64, u32::MAX] {
         for handler in [tls_get_value, tls_set_value, tls_free] {
             assert_eq!(tls_test_call(&mut cpu, &mut k, handler, &[slot, 77]), 0);
-            assert_eq!(k.thread_last_errors[&0], 87);
+            assert_eq!(k.recorded_error(0), Some(87));
         }
     }
     for slot in 0..64 {
         assert_eq!(tls_test_call(&mut cpu, &mut k, tls_free, &[slot]), 1);
     }
     assert_eq!(tls_test_call(&mut cpu, &mut k, tls_set_value, &[63, 77]), 1);
-    assert_eq!(k.thread_last_errors[&0], 87); // Successful Set preserves the error.
+    assert_eq!(k.recorded_error(0), Some(87)); // Successful Set preserves the error.
     assert_eq!(tls_test_call(&mut cpu, &mut k, tls_get_value, &[63]), 77);
-    assert_eq!(k.thread_last_errors[&0], 0);
+    assert_eq!(k.recorded_error(0), Some(0));
     k.current_thread = 1;
-    k.thread_last_errors.insert(1, 91);
+    k.set_last_error(91);
     assert_eq!(tls_test_call(&mut cpu, &mut k, tls_get_value, &[63]), 0);
-    assert_eq!(k.thread_last_errors[&1], 0);
-    assert_eq!(k.thread_last_errors[&0], 0);
+    assert_eq!(k.recorded_error(1), Some(0));
+    assert_eq!(k.recorded_error(0), Some(0));
 }
 
 #[test]
@@ -16280,7 +16065,7 @@ fn tls_failed_guest_write_does_not_consume_an_index() {
         thunk: &thunk,
     };
     assert!(tls_alloc(&mut ctx).is_err());
-    assert_eq!(ctx.kernel.tls_slots_used, 0);
+    assert_eq!(ctx.kernel.allocated_tls_slots(), 0);
 }
 
 #[test]
@@ -16292,20 +16077,20 @@ fn tls_cleanup_drops_dead_snapshots_without_freeing_pointees() {
     tls_test_call(&mut cpu, &mut k, tls_set_value, &[0, pointee]);
     k.current_thread = 1;
     k.sync_thread_tls(&mut cpu).unwrap();
-    assert!(k.thread_tls.contains_key(&0));
+    assert!(k.has_saved_tls_window(0));
     k.main_thread.exit_code = Some(11);
     k.reclaim_finished_stacks(&mut cpu).unwrap();
-    assert!(!k.thread_tls.contains_key(&0));
+    assert!(!k.has_saved_tls_window(0));
     assert_eq!(k.heap.msize(pointee), Some(16));
     // A dead outgoing owner must not be saved again on the next switch.
     k.current_thread = 0;
     k.sync_thread_tls(&mut cpu).unwrap();
     k.current_thread = 1;
     k.sync_thread_tls(&mut cpu).unwrap();
-    assert!(!k.thread_tls.contains_key(&0));
+    assert!(!k.has_saved_tls_window(0));
     k.record_process_exit(0);
-    assert!(k.thread_tls.is_empty());
-    assert_eq!(k.tls_slots_used, 0);
+    assert!(k.saved_tls_windows() == 0);
+    assert_eq!(k.allocated_tls_slots(), 0);
 }
 
 #[test]
@@ -16322,7 +16107,7 @@ fn wait_parameter_failures_set_error_without_consuming_signals() {
             tls_test_call(&mut cpu, &mut k, wait_for_multiple_objects, &args),
             u32::MAX
         );
-        assert_eq!(k.thread_last_errors[&0], 87);
+        assert_eq!(k.recorded_error(0), Some(87));
     }
     cpu.map_region(0x1000, 4096, Prot::READ | Prot::WRITE)
         .unwrap();
@@ -16337,17 +16122,17 @@ fn wait_parameter_failures_set_error_without_consuming_signals() {
             ),
             u32::MAX
         );
-        assert_eq!(k.thread_last_errors[&0], 6);
+        assert_eq!(k.recorded_error(0), Some(6));
         assert_eq!(
             tls_test_call(&mut cpu, &mut k, wait_for_single_object, &[handle, 0]),
             u32::MAX
         );
-        assert_eq!(k.thread_last_errors[&0], 6);
+        assert_eq!(k.recorded_error(0), Some(6));
     }
     k.current_thread = 1;
     tls_test_call(&mut cpu, &mut k, wait_for_multiple_objects, &[0, 0, 0, 0]);
-    assert_eq!(k.thread_last_errors[&1], 87);
-    assert_eq!(k.thread_last_errors[&0], 6);
+    assert_eq!(k.recorded_error(1), Some(87));
+    assert_eq!(k.recorded_error(0), Some(6));
     struct NoRam;
     impl pocket_cpu::image_pages::ImagePageBudget for NoRam {
         fn acquire(&self) -> bool {
@@ -16381,7 +16166,7 @@ fn wait_parameter_failures_set_error_without_consuming_signals() {
             va: 0x2000
         }))
     ));
-    assert_eq!(ctx.kernel.thread_last_errors[&1], 87);
+    assert_eq!(ctx.kernel.recorded_error(1), Some(87));
 }
 
 #[test]

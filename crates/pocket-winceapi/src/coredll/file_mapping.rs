@@ -282,7 +282,7 @@ mod tests {
                 invoke(&mut ctx, &[h, 0, 4, 0, 4, 0], create_file_mapping),
                 0
             );
-            assert_eq!(ctx.kernel.thread_last_errors.get(&0), Some(&5));
+            assert_eq!(ctx.kernel.recorded_error(0), Some(5));
             assert_eq!(ctx.kernel.vfs.is_open(h), !special);
             if !special {
                 ctx.kernel.vfs.close(h);
@@ -296,6 +296,6 @@ mod tests {
             ),
             0
         );
-        assert_eq!(ctx.kernel.thread_last_errors.get(&0), Some(&87));
+        assert_eq!(ctx.kernel.recorded_error(0), Some(87));
     }
 }

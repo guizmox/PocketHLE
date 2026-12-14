@@ -122,7 +122,7 @@ fn cross_process_packets_and_copies_have_independent_local_owners() {
             ),
             0
         );
-        assert_eq!(reader.thread_last_errors[&0], 5);
+        assert_eq!(reader.recorded_error(0), Some(5));
         assert_eq!(
             call(
                 &mut source_cpu,

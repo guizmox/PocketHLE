@@ -185,7 +185,7 @@ mod tests {
                 ),
                 DispatchOutcome::ReturnedR0(0)
             );
-            assert_eq!(k.thread_last_errors[&k.current_thread], error);
+            assert_eq!(k.recorded_error(k.current_thread), Some(error));
             assert_eq!(cpu.read_mem(0x1800, 12).unwrap(), [0xab; 12]);
         }
     }

@@ -418,9 +418,7 @@ fn loaded(
     if base == 0 {
         let e = ctx
             .kernel
-            .thread_last_errors
-            .get(&ctx.kernel.current_thread)
-            .copied()
+            .recorded_error(ctx.kernel.current_thread)
             .filter(|error| *error != 0)
             .unwrap_or(126);
         return finish(ctx, f, 0x80070000 | (e & 0xffff));

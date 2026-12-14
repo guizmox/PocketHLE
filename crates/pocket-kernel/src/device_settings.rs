@@ -13,8 +13,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
-            key_repeat_delay_ms: 400,
-            key_repeat_interval_ms: 33,
+            key_repeat_delay_ms: crate::KernelState::KEY_REPEAT_DELAY_MS,
+            key_repeat_interval_ms: crate::KernelState::KEY_REPEAT_INTERVAL_MS,
             audio: None,
             sip_visible: None,
         }
@@ -58,10 +58,22 @@ impl crate::KernelState {
             Some(crate::registry::RegistryValue::Dword(value)) => value,
             _ => fallback,
         };
-        self.device_settings.key_repeat_delay_ms =
-            u64::from(number(r"HKCU\ControlPanel\Keyboard", "InitialDelay", 400).clamp(100, 2000));
-        self.device_settings.key_repeat_interval_ms =
-            u64::from(number(r"HKCU\ControlPanel\Keyboard", "RepeatRate", 33).clamp(10, 1000));
+        self.device_settings.key_repeat_delay_ms = u64::from(
+            number(
+                r"HKCU\ControlPanel\Keyboard",
+                "InitialDelay",
+                Self::KEY_REPEAT_DELAY_MS as u32,
+            )
+            .clamp(100, 2000),
+        );
+        self.device_settings.key_repeat_interval_ms = u64::from(
+            number(
+                r"HKCU\ControlPanel\Keyboard",
+                "RepeatRate",
+                Self::KEY_REPEAT_INTERVAL_MS as u32,
+            )
+            .clamp(10, 1000),
+        );
         let audio = (
             number(r"HKCU\ControlPanel\Volume", "Volume", u32::MAX),
             number(r"HKCU\ControlPanel\Volume", "Mute", 7),

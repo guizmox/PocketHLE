@@ -450,7 +450,7 @@ fn process_version_accepts_modules_and_live_peer_ids_without_inventing_versions(
         image_loader::process_version(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(0)
     );
-    assert_eq!(ctx.kernel.thread_last_errors.get(&0), Some(&87));
+    assert_eq!(ctx.kernel.recorded_error(0), Some(87));
 }
 
 #[test]

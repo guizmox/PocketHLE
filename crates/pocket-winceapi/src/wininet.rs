@@ -1078,7 +1078,7 @@ mod tests {
         kernel.current_thread = 0;
         for request in requests {
             assert_eq!(api!("HttpSendRequestA", &[request, 0, 0, 0, 0]), 0);
-            assert_eq!(kernel.thread_last_errors.get(&0), Some(&997));
+            assert_eq!(kernel.recorded_error(0), Some(997));
         }
         let channels = server.0.lock().unwrap().clone();
         assert_eq!(channels.len(), 2);
@@ -1195,10 +1195,7 @@ mod tests {
         cpu.write_mem(length, &16u32.to_le_bytes()).unwrap();
         let args = [request, buffers, 8, 0];
         assert_eq!(api!("InternetReadFileExA", &args), 0);
-        assert_eq!(
-            kernel.thread_last_errors.get(&kernel.current_thread),
-            Some(&997)
-        );
+        assert_eq!(kernel.recorded_error(kernel.current_thread), Some(997));
         assert_eq!(cpu.read_u32_le(length).unwrap(), 16);
         channel.push(b"JPEG").unwrap();
         assert_eq!(api!("InternetReadFileExA", &args), 1);

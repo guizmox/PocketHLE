@@ -583,7 +583,7 @@ mod tests {
             invoke!("CryptVerifySignatureW", hash, 0x1200, 64, key, 0, 0),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(kernel.thread_last_errors[&0], 0x8009_0006);
+        assert_eq!(kernel.recorded_error(0), Some(0x8009_0006));
 
         blob[16..20].copy_from_slice(&2u32.to_le_bytes());
         cpu.write_mem(0x1100, &blob).unwrap();
@@ -599,7 +599,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(kernel.thread_last_errors[&0], BAD_DATA);
+        assert_eq!(kernel.recorded_error(0), Some(BAD_DATA));
         assert_eq!(cpu.read_u32_le(0x1004).unwrap(), key);
         assert_eq!(kernel.crypto.public_keys.len(), 1);
     }

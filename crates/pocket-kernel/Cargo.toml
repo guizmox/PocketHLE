@@ -9,6 +9,8 @@ authors.workspace = true
 description = "Process model, virtual memory and IAT-thunk management for PocketHLE."
 
 [features]
+# Shared test-only process fixture for the WinCE handlers.
+test-support = []
 # Native thunk execution checks, opt-in for CI/headless validation.
 unicorn-tests = ["pocket-cpu/unicorn"]
 default = ["audio-cpal"]

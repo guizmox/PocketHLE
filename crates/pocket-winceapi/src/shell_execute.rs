@@ -382,9 +382,7 @@ fn finish_native_folder(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>
     if result == 0 {
         let error = ctx
             .kernel
-            .thread_last_errors
-            .get(&ctx.kernel.current_thread)
-            .copied()
+            .recorded_error(ctx.kernel.current_thread)
             .filter(|e| *e != 0)
             .unwrap_or(2);
         return failed(ctx, ptr, error).map(Some);
@@ -576,9 +574,7 @@ pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     if outcome == DispatchOutcome::ReturnedR0(0) {
         let error = ctx
             .kernel
-            .thread_last_errors
-            .get(&ctx.kernel.current_thread)
-            .copied()
+            .recorded_error(ctx.kernel.current_thread)
             .unwrap_or(5);
         failed(ctx, ptr, error)
     } else {
@@ -694,7 +690,7 @@ mod tests {
             .unwrap(),
             DispatchOutcome::ReturnedR0(0)
         );
-        assert_eq!(kernel.thread_last_errors.get(&0), Some(&2));
+        assert_eq!(kernel.recorded_error(0), Some(2));
         assert!(kernel.pending_process_launch.is_none());
     }
 
@@ -723,7 +719,7 @@ mod tests {
         );
         assert_eq!(cpu.read_mem(0x2020, 4).unwrap(), 2u32.to_le_bytes());
         assert_eq!(cpu.read_mem(0x2038, 4).unwrap(), 0u32.to_le_bytes());
-        assert_eq!(kernel.thread_last_errors.get(&0), Some(&2));
+        assert_eq!(kernel.recorded_error(0), Some(2));
         assert!(kernel.pending_process_launch.is_none());
     }
 }

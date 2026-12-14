@@ -186,7 +186,7 @@ fn rect_adjustment_probes_outputs_before_drawing_and_queries_do_not_publish() {
         ),
         DispatchOutcome::ReturnedR0(0)
     );
-    assert_eq!(k.thread_last_errors[&0], 87);
+    assert_eq!(k.recorded_error(0), Some(87));
     assert_eq!(k.gdi.bitmap(bitmap).unwrap().pixels, before);
     assert_eq!(
         call(
@@ -199,7 +199,7 @@ fn rect_adjustment_probes_outputs_before_drawing_and_queries_do_not_publish() {
         ),
         DispatchOutcome::ReturnedR0(0)
     );
-    assert_eq!(k.thread_last_errors[&0], 50);
+    assert_eq!(k.recorded_error(0), Some(50));
 }
 #[test]
 fn frame_primitives_flush_the_selected_dib_back_to_guest_memory() {

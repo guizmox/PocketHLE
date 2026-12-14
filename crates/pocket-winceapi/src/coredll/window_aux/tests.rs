@@ -324,7 +324,7 @@ fn batch_quota_and_foreign_thread_failures_preserve_live_owners_and_release_at_e
         value(&mut cpu, &mut k, &mut d, "EndDeferWindowPos", &[h]),
         0
     );
-    assert_eq!(k.thread_last_errors[&1], 5);
+    assert_eq!(k.recorded_error(1), Some(5));
     assert!(k.window_aux.batches.contains_key(&h));
     k.current_thread = 0;
     assert_eq!(value(&mut cpu, &mut k, &mut d, "OpenClipboard", &[0]), 1);
@@ -332,7 +332,7 @@ fn batch_quota_and_foreign_thread_failures_preserve_live_owners_and_release_at_e
         value(&mut cpu, &mut k, &mut d, "SetClipboardData", &[99, h]),
         0
     );
-    assert_eq!(k.thread_last_errors[&0], 87);
+    assert_eq!(k.recorded_error(0), Some(87));
     assert!(k.window_aux.batches.contains_key(&h));
     assert_eq!(value(&mut cpu, &mut k, &mut d, "CloseClipboard", &[]), 1);
     assert_eq!(
@@ -349,7 +349,7 @@ fn batch_quota_and_foreign_thread_failures_preserve_live_owners_and_release_at_e
         value(&mut cpu, &mut k, &mut d, "BeginDeferWindowPos", &[0]),
         0
     );
-    assert_eq!(k.thread_last_errors[&0], 8);
+    assert_eq!(k.recorded_error(0), Some(8));
     k.main_thread.exit_code = Some(0);
     k.reclaim_finished_stacks(&mut cpu).unwrap();
     assert!(k.window_aux.batches.is_empty());

@@ -329,7 +329,7 @@ fn legacy_oid_info_observes_live_database_records_and_rejects_unknown_oids_witho
         0
     );
     assert_eq!(cpu.read_mem(0x1100, 544).unwrap(), [0xa5; 544]);
-    assert_eq!(k.thread_last_errors[&0], 6);
+    assert_eq!(k.recorded_error(0), Some(6));
     assert!(k.vfs.open_handles().is_empty());
 }
 #[test]
@@ -503,7 +503,7 @@ fn internet_query_reports_the_real_gate_and_bounded_result_size() {
     );
     assert_eq!(cpu.read_u32_le(0x1200).unwrap(), 0xa5a5a5a5);
     assert_eq!(cpu.read_u32_le(0x1100).unwrap(), 4);
-    assert_eq!(k.thread_last_errors[&0], 122);
+    assert_eq!(k.recorded_error(0), Some(122));
 }
 
 #[test]
@@ -767,7 +767,7 @@ fn direct_resource_strings_are_terminated_cached_and_independently_restored() {
         0,
         "resource={:?} errors={:?} bytes={:?}",
         lookup_resource(&k, 0, &ResourceKey::Id(6), &ResourceKey::Id(1)),
-        k.thread_last_errors,
+        k.recorded_error(k.current_thread),
         cpu.read_mem(0x10100, 20)
     );
     assert_eq!(

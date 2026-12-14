@@ -96,9 +96,7 @@ fn cleanup(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 fn fail(ctx: &mut CallCtx<'_>, code: u32) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel
-        .winsock_last_errors
-        .insert(ctx.kernel.current_thread, code);
+    ctx.kernel.set_winsock_error(code);
     Ok(DispatchOutcome::ReturnedR0(SOCKET_ERROR))
 }
 fn hostname(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -302,26 +300,17 @@ fn lookup_end(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 
 fn not_initialized(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel
-        .winsock_last_errors
-        .insert(ctx.kernel.current_thread, WSANOTINITIALISED);
+    ctx.kernel.set_winsock_error(WSANOTINITIALISED);
     Ok(DispatchOutcome::ReturnedR0(SOCKET_ERROR))
 }
 
 fn get_last_error(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(
-        *ctx.kernel
-            .winsock_last_errors
-            .get(&ctx.kernel.current_thread)
-            .unwrap_or(&0),
-    ))
+    Ok(DispatchOutcome::ReturnedR0(ctx.kernel.winsock_error()))
 }
 
 fn set_last_error(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let error = ctx.arg_u32(0)?;
-    ctx.kernel
-        .winsock_last_errors
-        .insert(ctx.kernel.current_thread, error);
+    ctx.kernel.set_winsock_error(error);
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
@@ -406,7 +395,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(u32::MAX)
         );
-        assert_eq!(kernel.winsock_last_errors[&0], 10110);
+        assert_eq!(kernel.winsock_error(), 10110);
         assert_eq!(cpu.read_u32_le(0x1204).unwrap(), 1024);
     }
 
@@ -626,7 +615,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(u32::MAX)
         );
-        assert_eq!(kernel.winsock_last_errors[&0], 10110);
+        assert_eq!(kernel.winsock_error(), 10110);
         assert_eq!(
             call(
                 &mut cpu,
@@ -660,7 +649,7 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0(u32::MAX)
         );
-        assert!(kernel.thread_last_errors.is_empty());
+        assert!(!kernel.has_recorded_errors());
     }
 
     #[test]
@@ -757,7 +746,7 @@ mod tests {
             call("WSAGetLastError", &mut dispatcher, &mut cpu, &mut kernel),
             DispatchOutcome::ReturnedR0(WSANOTINITIALISED)
         );
-        assert!(kernel.thread_last_errors.is_empty());
+        assert!(!kernel.has_recorded_errors());
     }
 }
 
