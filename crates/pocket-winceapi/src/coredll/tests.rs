@@ -5737,15 +5737,21 @@ fn show_window_invalidates_a_newly_visible_window_once() {
 }
 
 #[test]
-fn visible_overlapped_windows_defer_focus_with_activation_but_popups_send_it_once() {
+fn initial_focus_follows_implicit_show_but_waits_for_explicitly_positioned_windows() {
     const POPUP: u32 = 0x8000_0000;
-    for (action, visible, extra) in [
-        (pocket_kernel::gapi::VK_RETURN, true, POPUP),
-        (pocket_kernel::gapi::VK_RETURN, true, 0),
-        (pocket_kernel::gapi::VK_RETURN, false, 0),
-        (pocket_kernel::gapi::VK_A, true, 0),
+    const DEFAULT_X: u32 = 0x8000_0000;
+    for (action, visible, extra, x, deferred) in [
+        (pocket_kernel::gapi::VK_RETURN, true, POPUP, 0, false),
+        (pocket_kernel::gapi::VK_RETURN, true, 0, DEFAULT_X, false),
+        (pocket_kernel::gapi::VK_RETURN, true, 0, 0, true),
+        (pocket_kernel::gapi::VK_RETURN, true, 0, 32, true),
+        (pocket_kernel::gapi::VK_RETURN, false, 0, DEFAULT_X, false),
+        (pocket_kernel::gapi::VK_A, true, 0, DEFAULT_X, false),
     ] {
         let mut cpu = StubCpu::new();
+        let rw = pocket_cpu::Prot::READ | pocket_cpu::Prot::WRITE;
+        cpu.map_region(0x8000, 0x1000, rw).unwrap();
+        cpu.write_mem(0x8000, &x.to_le_bytes()).unwrap();
         let mut kernel = fresh_kernel();
         kernel.gapi_action_key = action;
         kernel.window_procs.insert(FAKE_HWND, 0x10000);
@@ -5772,7 +5778,6 @@ fn visible_overlapped_windows_defer_focus_with_activation_but_popups_send_it_onc
             kernel: &mut kernel,
             thunk: &thunk,
         };
-        let deferred = extra == 0;
         let sent = action == pocket_kernel::gapi::VK_RETURN && visible;
         if sent {
             for (msg, wp, lp) in sequence

@@ -334,13 +334,18 @@ pub(super) fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
                     CreateStage::Size | CreateStage::InitialCreate
                 ) {
                     let hwnd = ctx.kernel.create_frame_hwnd;
-                    // A visible overlapped window can still be under construction.
-                    // Keep focus behind activation until its caller pumps messages.
-                    let defer_focus = defer_initial_focus(ctx.kernel, hwnd);
                     if hwnd == FAKE_HWND
                         && ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
                         && window_is_visible(ctx.kernel, hwnd)
                     {
+                        // With CW_USEDEFAULT for X, WS_VISIBLE requests an implicit
+                        // show during creation. Complete its focus notification before
+                        // the caller starts its clock. The normalized window rect has
+                        // lost the sentinel, so use the original fifth argument (X).
+                        // Explicitly positioned windows may still lack their game state.
+                        const CW_USEDEFAULT: u32 = 0x8000_0000;
+                        let defer_focus = defer_initial_focus(ctx.kernel, hwnd)
+                            && !matches!(ctx.cpu.read_u32_le(frame.sp), Ok(CW_USEDEFAULT));
                         if let Some(index) = ctx.kernel.pending_startup.iter().position(|m| {
                             m.0 == WM_SHOWWINDOW || (!defer_focus && m.0 == WM_SETFOCUS)
                         }) {
@@ -740,7 +745,8 @@ pub(super) fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
     Ok(DispatchOutcome::ReturnedR0(hwnd))
 }
 
-// Only visible-at-creation overlapped windows follow deferred activation.
+// Overlapped windows can defer focus while activation is pending.
+// An implicit show consumes focus during creation, before ShowWindow.
 // Popups and initially hidden windows retain synchronous first-show focus.
 fn defer_initial_focus(kernel: &KernelState, hwnd: u32) -> bool {
     const WS_POPUP: u32 = 0x8000_0000;
