@@ -104,6 +104,23 @@ contract checks. Its hardware-provider limitations remain explicit. The
 [original validation report](../../docs/history/VALIDATION.md#original-hardware-diagnostic-validation)
 is historical; it does not certify the current application.
 
+The default runner needs no standalone RAM archive. Use these focused checks
+from the repository root to reproduce CI on Ubuntu:
+
+- Run `python3 tools/hardware-diag/build.py` first, then
+  `python3 tools/hardware-diag/run.py --only arm`. Both `ram_guest` and
+  `device_guest` must pass at least five tests each with `arm-diagnostics`.
+- After building the fixtures, run `python3 tools/tests/run-unicorn.py`.
+  It asks Cargo for the static archive from the vendored Unicorn build and
+  links the hook, optimization and translation block tests with assertions enabled.
+- With Mesa EGL and llvmpipe installed, run
+  `EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe python3 tools/hardware-diag/run.py --only mesa`.
+  Three tests check renderer identity, RGB565 blending and shader precision
+  on desktop GL and GLES. This does not validate physical GPUs.
+
+Each runner invocation replaces `target/hardware-diag/results.json`. Use
+`--output` on `run.py` for separate reports.
+
 Public use starts with the current `dist/HARDWARE-DIAG.zip`, not a historical
 standalone RAMTEST/GPSTEST/BTTEST ZIP. Suite-directory READMEs explain their
 contracts and private fixture builds; they are not separate installation guides.

@@ -53,10 +53,13 @@ jobs:
           path: tools/hardware-diag/dist/HARDWARE-DIAG.zip
           if-no-files-found: error
           retention-days: 30
+      - name: Check diagnostic runner safeguards
+        run: python3 tools/hardware-diag/tests/test_runner.py
       - name: Run ARM RAM, VFS and device diagnostics under Unicorn
-        run: >-
-          cargo test --locked -p pocket-core --no-default-features --features arm-diagnostics
-          --test ram_guest --test device_guest -- --test-threads=1
+        run: python3 tools/hardware-diag/run.py --only arm
+      - name: Check native Unicorn hooks, optimizations and TB state
+        timeout-minutes: 10
+        run: python3 tools/tests/run-unicorn.py
 
   fmt:
     name: rustfmt
@@ -181,6 +184,7 @@ jobs:
             libxcursor-dev libxdamage-dev libxext-dev libxfixes-dev libxss-dev \
             libasound2-dev \
             cmake build-essential libclang-dev clang lld python3
+          sudo apt-get install -y libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libgles2
       - name: cache installed media libraries
         uses: actions/cache@v4
         id: media
@@ -196,6 +200,12 @@ jobs:
         run: >-
           cargo test --workspace --release --locked -- --test-threads=1
           --skip compressed_recording_writes_mp4_through_native_ffmpeg
+      - name: Check offscreen OpenGL and GLES with Mesa
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+        run: python3 tools/hardware-diag/run.py --only mesa
 
   build-unicorn:
     name: build with unicorn-engine

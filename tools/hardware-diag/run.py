@@ -3,30 +3,52 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def restore_ram_fixtures():
-    """A fresh clone ignores raw DLLs; recover missing fixtures from the checked-in ZIP."""
-    directory = ROOT / "tools/hardware-diag/suites/ram/dist"
-    with zipfile.ZipFile(directory / "PocketHLE-RAMTEST.zip") as archive:
-        for member in archive.infolist():
-            parts = Path(member.filename).parts
-            if member.is_dir():
-                continue
-            if not parts or any(part in (".", "..") for part in parts):
-                raise ValueError("Unexpected RAM fixture archive layout")
-            if len(parts) != 3 or parts[:2] != ("GZHD999989", "ram"):
-                raise ValueError("Unexpected RAM fixture archive layout")
-            destination = directory / "GZRT999999" / parts[2]
-            if destination.exists():
-                continue
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(archive.read(member))
+MESA_TESTS = [
+    "gpu::tests::host_renderer_identity_matches_the_current_desktop_and_es_driver",
+    "gpu::tests::simple_fragment_matches_complete_rgb565_for_textures_alpha_and_blending",
+    "gpu::tests::untextured_shader_preserves_rgba_and_rgb565_color_precision",
+]
+
+
+def checked_count(log, minimum):
+    # Every invocation targets one libtest binary. Ignore Cargo's own colored output.
+    counts = re.findall(r"^test result: ok\. (\d+) passed;", log.read_text(encoding="utf-8", errors="replace"), re.M)
+    if len(counts) != 1 or int(counts[0]) < minimum:
+        raise ValueError(f"Expected one test summary with >= {minimum} passed, got {counts}")
+    return int(counts[0])
+
+
+def commands_for(args):
+    cargo = ["cargo", "test", "--locked"]
+    serial = ["--test-threads=1", "--color=never"]
+    if args.only == "mesa":
+        yield "mesa", cargo + ["--release", "-p", "pocket-gles", "--lib", "--",
+                               "--ignored", "--exact", *serial, *MESA_TESTS], len(MESA_TESTS)
+        return
+    if args.guest:
+        yield "build-hardware-diag", [sys.executable, str(ROOT / "tools/hardware-diag/build.py"),
+                                      "--clang", args.clang, "--lld", args.lld], 0
+    if not args.only:
+        for package in ("pocket-kernel", "pocket-winceapi", "pocket-gles", "pocket-library"):
+            yield package, cargo + ["-p", package, "--no-default-features", "--lib",
+                                    "--", "--color=never"], 1
+    if args.guest or args.only == "arm":
+        for target in ("ram_guest", "device_guest"):
+            yield target, cargo + ["-p", "pocket-core", "--no-default-features",
+                                   "--features", "arm-diagnostics", "--test", target,
+                                   "--", "--nocapture", *serial], 5
+    if args.native_gpu:
+        yield "native-gpu", cargo + ["-p", "pocket-gles", "--lib", "--", "--ignored",
+                                     *serial, "--skip", "benchmark_inside_triangle_fast_path"], 1
+        yield "native-presentation", cargo + ["-p", "pocket-winceapi", "--no-default-features",
+                                              "--lib", "gles::tests::", "--", "--ignored", *serial], 1
 
 
 def main():
@@ -37,27 +59,17 @@ def main():
     parser.add_argument("--lld", default="ld.lld")
     parser.add_argument("--timeout", type=int, default=900, help="seconds per build/test command")
     parser.add_argument("--output", type=Path, default=ROOT / "target/hardware-diag")
+    parser.add_argument("--only", choices=["arm", "mesa"],
+                        help="run just one CI group (arm requires build.py first)")
     args = parser.parse_args()
+    if args.only and (args.guest or args.native_gpu):
+        parser.error("--only cannot be combined with --guest or --native-gpu")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     args.output.mkdir(parents=True, exist_ok=True)
-    commands = []
-    if args.guest:
-        commands.append(("build-hardware-diag", [sys.executable, str(ROOT / "tools/hardware-diag/build.py"), "--clang", args.clang, "--lld", args.lld]))
-    else:
-        try:
-            restore_ram_fixtures()
-        except (OSError, ValueError, zipfile.BadZipFile) as exc:
-            parser.error("Cannot restore RAM fixtures: " + str(exc))
-    for package in ("pocket-kernel", "pocket-winceapi", "pocket-gles", "pocket-library"):
-        commands.append((package, ["cargo", "test", "--locked", "-p", package, "--no-default-features", "--lib"]))
-    if args.guest:
-        commands.append(("guest-arm", ["cargo", "test", "--locked", "-p", "pocket-core", "--no-default-features", "--features", "unicorn", "--test", "ram_guest", "--test", "device_guest", "--", "--nocapture", "--test-threads=1"]))
-    if args.native_gpu:
-        commands.append(("native-gpu", ["cargo", "test", "--locked", "-p", "pocket-gles", "--lib", "--", "--ignored", "--skip", "benchmark_inside_triangle_fast_path"]))
-        commands.append(("native-presentation", ["cargo", "test", "--locked", "-p", "pocket-winceapi", "--no-default-features", "--lib", "gles::tests::", "--", "--ignored"]))
+    commands = list(commands_for(args))
     results = []
-    for name, command in commands:
+    for name, command, minimum in commands:
         log = args.output / (name + ".log")
         print("Running " + name, flush=True)
         error = None
@@ -68,13 +80,24 @@ def main():
                 code = 1
                 error = str(exc)
                 output.write("\nRUNNER ERROR: " + error + "\n")
-        results.append({"suite": name, "exit_code": code, "log": str(log), "error": error})
+        passed = None
+        if code == 0 and minimum:
+            try:
+                passed = checked_count(log, minimum)
+            except (OSError, ValueError) as exc:
+                code, error = 1, str(exc)
+        if code or args.only:
+            print(log.read_text(encoding="utf-8", errors="replace"), flush=True)
+        if error:
+            print(error, file=sys.stderr)
+        results.append({"passed": passed, "suite": name, "exit_code": code, "log": str(log), "error": error})
         print(("PASS " if code == 0 else "FAIL ") + name, flush=True)
         # A failed build must not run an old diagnostic binary.
         if code != 0:
             break
     report = {"result": "PASS" if len(results) == len(commands) and all(r["exit_code"] == 0 for r in results) else "FAIL",
-              "guest_arm_requested": args.guest, "native_gpu_requested": args.native_gpu,
+              "guest_arm_requested": args.guest or args.only == "arm",
+              "native_gpu_requested": args.native_gpu or args.only == "mesa",
               "limits": "Default cargo ignored tests stay ignored. No physical camera/BT/GPS/audio or game run is certified. This is not an OS memory leak detector.",
               "suites": results}
     (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
