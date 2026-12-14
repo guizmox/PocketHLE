@@ -41,13 +41,13 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
         ) : Step()
         data class Zip(val folder: Folder) : Step()
         data class Executable(val paths: List<String>) : Step()
-        data class Overwrite(val paths: List<String>) : Step()
+        data class Overwrite(val folder: String, val paths: List<String>) : Step()
         data class Notice(val success: Boolean, val message: String, val launchOptions: JSONObject? = null) : Step()
     }
 
     val step = MutableLiveData<Step>(Step.Idle)
     private val root = LibraryPaths.root(application)
-    private var conflicts: List<String> = emptyList()
+    private var overwrite: Step.Overwrite? = null
     private var executables: List<String> = emptyList()
     private var executable = ""
     @Volatile private var token: Long? = null
@@ -146,7 +146,9 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
                     val array = json.getJSONArray(key)
                     return List(array.length()) { array.getString(it) }
                 }
-                conflicts = strings("conflicts")
+                overwrite = strings("conflicts").takeIf { it.isNotEmpty() }?.let {
+                    Step.Overwrite(json.getString("folder_label"), it)
+                }
                 executables = strings("executables")
                 executable = ""
                 if (executables.isNotEmpty()) step.value = Step.Executable(executables)
@@ -162,8 +164,8 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun confirmData() {
-        if (conflicts.isEmpty()) commit(WriteMode.NO_OVERWRITE)
-        else step.value = Step.Overwrite(conflicts)
+        val prompt = overwrite
+        if (prompt == null) commit(WriteMode.NO_OVERWRITE) else step.value = prompt
     }
 
     fun confirmOverwrite() {
@@ -197,7 +199,7 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
         if (step.value == Step.Busy) return
         token?.let { NativeBridge.cancelGameData(root, it) }
         token = null
-        conflicts = emptyList()
+        overwrite = null
         executables = emptyList()
         executable = ""
         step.value = Step.Idle

@@ -3087,7 +3087,7 @@ impl PocketLauncher {
                     }
                     dismiss = crate::controller_ui::button(ui, "Confirm").clicked();
                     open_settings =
-                        crate::controller_ui::button(ui, "Open game settings").clicked();
+                        crate::controller_ui::button(ui, "Save and open game settings").clicked();
                 });
             });
         if dismiss || open_settings {
@@ -3900,29 +3900,6 @@ impl PocketLauncher {
                 ui.vertical(|ui| {
                     ui.set_max_width(380.0);
                     ui.add(egui::Label::new("Screen size reported to the game. Choose the size the game was designed for; this does not rotate the picture. Restart the game to apply.").wrap(true));
-                });
-                ui.end_row();
-
-                // Presentation-only: the guest keeps rendering into
-                // the selected dimensions. This is the knob for a
-                // landscape game that shipped as a 240x320 portrait
-                // build — forcing `Screen` to 320x240 makes some of
-                // them lay out against geometry they never shipped
-                // against, turning the frame instead always works.
-                ui.label("Rotate display");
-                crate::controller_ui::ComboBox::from_id_source("game_rotation_pref")
-                    .selected_text(draft.rotation.label())
-                    .show_ui(ui, |ui| {
-                        for choice in RotationPref::ALL {
-                            crate::controller_ui::selectable_value(ui, &mut draft.rotation, choice, choice.label());
-                        }
-                    });
-                ui.end_row();
-
-                ui.label("");
-                ui.vertical(|ui| {
-                    ui.set_max_width(380.0);
-                    ui.add(egui::Label::new("Turns the picture without changing the screen size reported to the game. Use this if the picture is sideways. Touch and direction controls follow the rotation.").wrap(true));
                 });
                 ui.end_row();
 

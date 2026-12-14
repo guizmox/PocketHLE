@@ -94,6 +94,16 @@ impl PreparedData {
         &self.target
     }
 
+    /// Guest-facing folder name, independent of host storage and overlays.
+    pub fn destination_label(&self) -> String {
+        let root = self.destination.label();
+        if self.folder.is_empty() {
+            root.to_owned()
+        } else {
+            format!("{root}/{}", self.folder)
+        }
+    }
+
     pub fn conflicts(&self) -> &[String] {
         &self.conflicts
     }
@@ -913,7 +923,7 @@ mod tests {
             )
             .is_err());
         }
-        prepare_in(
+        let pending = prepare_in(
             &lib,
             "test",
             &archive,
@@ -922,9 +932,12 @@ mod tests {
             destination,
             "assets/maps",
         )
-        .unwrap()
-        .apply(&mut lib, false)
         .unwrap();
+        assert_eq!(
+            pending.destination_label(),
+            "Application Folder/assets/maps"
+        );
+        pending.apply(&mut lib, false).unwrap();
         assert_eq!(
             fs::read(dir.join("Assets/Maps/Pack/level.dat")).unwrap(),
             b"level"

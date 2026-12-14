@@ -298,17 +298,6 @@ class GameSettingsActivity : HostKeyActivity() {
                     true
                 }
             }
-            findPreference<ListPreference>("rotation")?.apply {
-                summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> { pref ->
-                    "${pref.entry}\n${getString(R.string.pref_rotation_summary)}"
-                }
-                value = current.rotation
-                setOnPreferenceChangeListener { _, newValue ->
-                    current = current.copy(rotation = newValue.toString())
-                    writeGameSettings()
-                    true
-                }
-            }
         }
 
         private fun configureDisplay() {

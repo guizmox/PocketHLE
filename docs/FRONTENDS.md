@@ -64,7 +64,7 @@ settings files.
 ## First-import setup
 
 The first Gizmondo import offers global defaults. Android also previews
-Gizmondo and PocketPC control layouts and sizes on their first import. **Keep current settings** leaves defaults
+Gizmondo and PocketPC control layouts and sizes on their first import. Rotating the Android preview only changes the preview. **Keep current settings** leaves defaults
 unchanged. A multi-game import opens the assistant once. Windows CE instead
 shows a brief introduction to the required filesystem, profile and private device
 storage; it does not change emulation settings. See [Windows CE images](WINDOWS-CE.md).
@@ -110,11 +110,11 @@ confirm each name in turn. Use **Rename** later to change it.
 
 **Compatibility** opens for every new Pocket PC game, including games without
 OpenGL ES. Check the proposed settings and choose **Confirm**, or choose
-**Open game settings** to save them and see all options. Use the D-pad or
+**Save and open game settings** to apply them before reviewing other options. Use the D-pad or
 stick to navigate and the south button to select.
 
 - **Orientation** and **Resolution** set the dimensions the game sees.
-  **Automatic** shows the detected portrait size. Choosing landscape switches
+  **Auto** estimates a portrait size from the executable. If the image is cropped, try an explicit resolution. Choosing landscape switches
   to a matching explicit size when available. If only the picture is sideways,
   use the rotation button during play. It leaves the game dimensions unchanged.
 - **OpenGL ES profile** appears only when the driver is ambiguous. Keep the
@@ -144,9 +144,10 @@ flowchart TD
     L --> J
 ```
 
-**Merge** overwrites conflicting files and keeps the others. **Clear folder
-and import** removes everything in the selected folder, including unrelated
-files. Cancel if you need to check the destination.
+Check the destination shown above the conflicts. **Merge** overwrites the
+listed files and keeps the others. **Clear folder and import** removes all
+writable files and subfolders there, including unrelated files. Read-only
+files remain available.
 
 | Entry | Available destinations |
 | --- | --- |
@@ -183,24 +184,19 @@ application on the host.
 
 ## Adding data to an installed game
 
-Open **Add/Replace Data** from a PocketPC, Gizmondo or Windows CE entry's menu.
+See [Switch an executable or add files](#switch-an-executable-or-add-files)
+for destinations and conflict handling. Choose **Use this folder** at the
+destination root or in a subfolder. **Extract contents** preserves the ZIP
+directory structure. **Copy ZIP unchanged** stores the archive as a file.
 
-1. Select a file and choose **Application Folder** or **My Documents**.
-   Gizmondo also offers **SD Card**, and Windows CE offers **Device Root**.
-2. Browse the available subfolders and choose **Use this folder**. The
-   destination root can also be selected.
-3. For a ZIP, choose **Extract contents** or **Copy ZIP unchanged**. Extraction
-   preserves folders: `test/racer.gba` becomes `my-documents/test/racer.gba`.
-4. Confirm any listed replacements. Cancel abandons the whole addition.
-5. In Application Folder or Device Root, an added EXE can replace the launch
-   selection. My Documents and SD Card only add data.
+An EXE added to **Application Folder** or **Device Root** can become the
+launch executable. **My Documents** and **SD Card** only add data.
 
 Gizmondo SD Card additions use the game's writable card backing, which is
 shared by the guest's `\SD Card` and `\Storage Card` aliases.
 
-The final notice shows the destination. Existing directories are merged and
-unrelated files remain. Unsafe archive paths and special files are rejected.
-Preparation is staged; operation errors roll back published files and manifests.
+PocketHLE rejects unsafe archive paths and special files. It stages the files
+before installation and rolls back changes if an operation fails.
 If recovery needs manual action, the error gives the retained recovery path.
 Additions are unavailable while a game is running or stopping.
 
@@ -504,7 +500,12 @@ controls in the physical corners.
 On Desktop and Android, open **Game settings → Graphics** to change the same
 **Orientation** and **Resolution** choices used at import. Choose the orientation
 first to see only matching sizes. Restart the game to apply the new dimensions.
-**Rotate display** turns the displayed image and adapts touch and directions. GLES internal resolution changes
+
+If the picture is sideways, press the rotation button during play (F7 on Desktop).
+Each press turns the image 90° clockwise and adjusts touch and directional input.
+PocketHLE remembers the angle for this game without changing its screen size.
+
+GLES internal resolution changes
 rendering density. These settings are independent, and input uses logical guest
 coordinates through the displayed image rectangle with inverse rotation once.
 

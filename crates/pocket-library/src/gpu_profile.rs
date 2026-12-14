@@ -65,7 +65,7 @@ impl ImportAdvice {
         })
     }
     pub fn message(self) -> String {
-        let mut paragraphs = vec!["Choose the screen size the game expects. If the image is sideways, use the Rotate display button during play. It turns the picture without changing the game's resolution."];
+        let mut paragraphs = vec!["Choose the size the game expects. If the picture is cut off, try another resolution. For a sideways image, use the rotation button during play. The game remembers the angle."];
         if self.choose_gpu_profile {
             paragraphs.push("This executable uses OpenGL ES. Keep the current GPU compatibility profile if you are unsure which one the game needs.");
         }
@@ -92,7 +92,7 @@ impl DisplayChoices {
     pub fn resolution(self, screen: ScreenPref) -> String {
         if screen == ScreenPref::Portrait {
             let (width, height) = self.automatic_size;
-            format!("Automatic ({width}×{height})")
+            format!("Auto (estimated {width}×{height})")
         } else {
             let (width, height) = screen.size();
             format!("{width}×{height}")
@@ -178,7 +178,7 @@ mod tests {
         };
         assert_eq!(
             advice.resolution(ScreenPref::Portrait),
-            "Automatic (480×640)"
+            "Auto (estimated 480×640)"
         );
         assert_eq!(
             advice.reorient(ScreenPref::Portrait),
@@ -211,7 +211,7 @@ mod tests {
                 .message();
                 assert_eq!(text.contains("GPU compatibility profile"), uses_opengl_es);
                 assert_eq!(text.contains("FPS limit"), may_run_fast);
-                assert!(text.contains("Rotate display"));
+                assert!(text.contains("rotation button"));
             }
         }
     }

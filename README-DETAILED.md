@@ -118,7 +118,7 @@ extracts [supported installers](#pocket-pc-installers) without running them.
    this later with **Switch Launch Executable** in the game's menu.
 4. Confirm or edit the name. For a new game, check the orientation and
    resolution in [Compatibility](docs/FRONTENDS.md#pocket-pc-compatibility).
-   Choose **Confirm** to accept the proposed settings or **Open game settings**
+   Choose **Confirm** to accept the proposed settings or **Save and open game settings**
    for more options. Launch the game from the **PocketPC** library.
 
 For separate manual or video CABs, see [Manuals and video add-ons](docs/FRONTENDS.md#manuals-and-video-add-ons).

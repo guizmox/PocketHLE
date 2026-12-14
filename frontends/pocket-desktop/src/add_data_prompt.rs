@@ -129,11 +129,12 @@ impl DataPrompt {
                             });
                         }
                         DataPrompt::Overwrite(pending) => {
+                            ui.strong(format!("Destination — {}", pending.destination_label()));
                             ui.label("Merge replaces the conflicts below. Clearing the folder removes all its writable files and subfolders before import. Read-only files remain available.");
                             egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                                 for path in pending.conflicts() { ui.label(path); }
                             });
-                            if crate::controller_ui::button(ui, "Merge and overwrite conflicts").clicked() { choice = Some(true); }
+                            if crate::controller_ui::button(ui, "Merge").clicked() { choice = Some(true); }
                             replace_folder = crate::controller_ui::button(ui, "Clear folder and import").clicked();
                         }
                         DataPrompt::Notice { message, .. } => {

@@ -528,7 +528,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_prepareGameData<'loca
             &folder,
         )?;
         let token = NEXT_IMPORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let json = serde_json::json!({"ok": true, "token": token.to_string(), "conflicts": pending.conflicts(), "executables": pending.executables()}).to_string();
+        let json = serde_json::json!({"ok": true, "token": token.to_string(), "folder_label": pending.destination_label(), "conflicts": pending.conflicts(), "executables": pending.executables()}).to_string();
         PREPARED_DATA
             .lock()
             .unwrap_or_else(|e| e.into_inner())

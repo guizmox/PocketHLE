@@ -132,12 +132,12 @@ internal class ImportSetupDialog(
                     checkbox("Allow controls over the game image", overlap) { overlap = it; refreshPreview() }
                     text("Allow overlap to keep a larger game image, including with Big controls. Controls may cover part of the picture. Leave off to keep them separate.")
                 } else {
-                    text("Preview orientation")
+                    text("Rotate the preview only")
                     choices(listOf("Portrait", "Landscape"), listOf("portrait", "landscape"), if (portrait) "portrait" else "landscape") {
                         portrait = it == "portrait"; refreshPreview()
                     }
                 }
-                text("Live layout preview — no game is running. The image adapts to the space left by the controls.")
+                text(if (gizmondo) "Preview of the space left by the controls." else "This layout applies to all Pocket PC games. Choose the game’s screen size in Compatibility next.")
                 preview = ImportControlsPreview(context).also {
                     content.addView(it, LinearLayout.LayoutParams(-1, (context.resources.displayMetrics.heightPixels * .40f).toInt()))
                 }

@@ -113,8 +113,7 @@ class GameActivity : AppCompatActivity() {
      * landscape screen but only renders correctly while it believes it
      * is on a 240x320 portrait panel — forcing `screen` to 320x240
      * breaks it. Keeping the guest portrait and rotating the *picture*
-     * gives the intended landscape view, which is what the desktop
-     * launcher's "Rotate display" combo already does.
+     * gives the intended landscape view.
      */
     private var rotationDegrees: Int = 0
     private var gizmondoGame = true

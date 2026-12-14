@@ -198,9 +198,8 @@ stylus; it does not add a multitouch API to a game.
 
 | Option | Choices and behavior |
 | --- | --- |
-| **Orientation** | **Portrait** or **Landscape**. Switching orientation swaps the dimensions if a matching size exists. Otherwise PocketHLE uses 320×240 in landscape or Automatic in portrait. |
-| **Resolution** | **Portrait** offers Automatic (240×320 or 480×640 according to the executable), 176×220, 240×320, 240×400, 480×640 and 480×800. **Landscape** offers 320×240, 400×240, 480×320, 640×480 and 800×480. Desktop and Android use the same list. Restart the game after changing the size. |
-| **Rotate display** | 0°, 90° clockwise, 180°, 90° counterclockwise. Rotates presentation and adapts input; does not change the emulated panel dimensions. |
+| **Orientation** | **Portrait** or **Landscape**. Switching orientation swaps the dimensions if a matching size exists. Otherwise PocketHLE uses 320×240 in landscape or Auto in portrait. |
+| **Resolution** | **Portrait** offers Auto (estimated 240×320 or 480×640, depending on executable metadata), 176×220, 240×320, 240×400, 480×640 and 480×800. **Landscape** offers 320×240, 400×240, 480×320, 640×480 and 800×480. Desktop and Android use the same list. Restart the game after changing the size. |
 | **Frame rate limit** | Emulator default, 10/15/20/30/45/60/120 fps, Unlimited. Emulator default inherits the global choice; explicit Unlimited overrides it. |
 | **GPU compatibility profile** | **Generic OpenGL ES (1.1, Common)**, **NVIDIA GoForce 5500 (OpenGL ES 1.1, Common)**, **Intel 2700G (OpenGL ES 1.0, Common-Lite)**, **Generic OpenGL ES (2.0, Common)**. Emulates guest driver capabilities; does not select the host GPU. |
 | **GAPI display compatibility** | **Linear scanlines** or **Rotated LCD columns** (Android: **Columns (early portrait LCD)**). Compatibility with guest framebuffer pitch/orientation expectations; not a general rotation control. |
@@ -208,7 +207,7 @@ stylus; it does not add a multitouch API to a game.
 
 For **Big Range Hunting 3D** (Hunting3D.exe), choose **Landscape** and **320×240**
 and restart the game. This edition checks for landscape dimensions even though
-its warning asks for portrait. **Rotate display** alone cannot change that check.
+its warning asks for portrait. Rotating the picture cannot change that check.
 
 Import or an executable switch can detect GLES2 imports and select its profile.
 Ambiguous GLES1 Common applications can prompt for the driver; an imported profile
@@ -246,7 +245,6 @@ dependency information, not an editable DLL-override setting.
 | Controls: **Tilt input** | Physical accelerometer; the PocketPC simulated-tilt selector is not offered. |
 | Controls: **Accelerometer → arrows** | Disabled, Low, Medium or High sensitivity. Maps real physical tilt to directional controls; no PocketPC Arrows/Stick output selector. |
 | Graphics: **Screen** | Desktop offers native **320×240** or explicit **240×320** portrait. Hidden on Android, which uses the Gizmondo panel. |
-| Graphics: **Rotate display** | Same four presentation rotations as PocketPC. |
 | Graphics: **Frame rate limit** | Emulator default or the same explicit limits as PocketPC. |
 
 Gizmondo uses the GoForce 4500 driver profile and its RGB565 EGL catalogue.
@@ -267,7 +265,7 @@ These are actions or live controls, rather than additional per-game settings.
 | **Add/Replace Data** | Desktop and Android. Choose a destination and browse its subfolders. Gizmondo adds **SD Card** and Windows CE adds **Device Root**. ZIP extraction preserves folders. |
 | **Rename**, **Remove**, **Application ID** | Both platforms; library management. Removing a title is distinct from stopping its emulation. |
 | **Upscale ×2** | Desktop action for the running session. PocketPC and Gizmondo can display the image at twice its usual windowed size when space allows. Windows CE images continue to fit the available area. The action can grow the window within the monitor bounds. |
-| **Filter**, **Rotation**, **Fullscreen** | See [per-application filters](#presentation-filter). F7 rotates the image and F12 toggles fullscreen. |
+| **Filter**, **Rotation**, **Fullscreen** | See [per-application filters](#presentation-filter). The in-game rotation button (F7 on Desktop) turns the picture 90° clockwise per press and saves the angle for this game. F12 toggles fullscreen. |
 | **Screenshot**, **Record video** | Desktop F10 and F11. Separate from snapshots and game FPS. |
 | **Save Snapshot**, **Restore Snapshot** | See [snapshot controls and slot locations](FRONTENDS.md#experimental-snapshots). |
 | **Volume**, **Brightness**, **Power**, **Geofence** | Gizmondo device controls. Colors can use the startup **Fake GPS** choice, manual coordinates or a randomized location near the Eiffel Tower; language, multiplayer origin and unlock workflow are described in [Colors](GIZMONDO.md#colors). |
