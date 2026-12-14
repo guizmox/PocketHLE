@@ -922,18 +922,10 @@ pub(super) fn seek(
     ret(id)
 }
 fn read_ex(ctx: &mut CallCtx<'_>) -> Outcome {
-    let handle = ctx.arg_u32(0)?;
     let heap = ctx.arg_u32(6)?;
-    if !matches!(heap, 0 | 0x4242_4242) {
-        return fail(ctx, 6, 0);
-    }
-    if has_handle(ctx, handle) {
-        read(ctx)
-    } else {
-        super::read(ctx)
-    }
+    super::read_with_heap(ctx, heap)
 }
-pub(super) fn read(ctx: &mut CallCtx<'_>) -> Outcome {
+pub(super) fn read(ctx: &mut CallCtx<'_>, heap: u32) -> Outcome {
     let handle = ctx.arg_u32(0)?;
     let flags = ctx.arg_u32(1)?;
     let count_ptr = ctx.arg_u32(2)?;
@@ -1035,47 +1027,15 @@ pub(super) fn read(ctx: &mut CallCtx<'_>) -> Outcome {
         data[p + 8..p + 12].copy_from_slice(&low.to_le_bytes());
         data[p + 12..p + 16].copy_from_slice(&high.to_le_bytes());
     }
-    let old = ctx.cpu.read_u32_le(buffer_ptr)?;
-    let capacity = ctx.cpu.read_u32_le(size_ptr)?;
-    let required = data.len() as u32;
-    let allocate = old == 0 || capacity < required;
-    let buffer = if allocate {
-        if flags & 1 == 0 {
-            ctx.cpu.write_mem(size_ptr, &required.to_le_bytes())?;
-            return fail(ctx, 122, 0);
-        }
-        if old != 0 && ctx.kernel.heap.msize(old).is_none() {
-            return fail(ctx, 6, 0);
-        }
-        let DispatchOutcome::ReturnedR0(buffer) = crate::coredll::do_alloc(ctx, required.max(1))?
-        else {
-            return fail(ctx, 8, 0);
-        };
-        if buffer == 0 {
-            return fail(ctx, 8, 0);
-        }
-        buffer
-    } else {
-        if !access(ctx, old, required, Prot::WRITE)? {
-            return fail(ctx, 998, 0);
-        }
-        old
+    let output = RecordOutput {
+        heap,
+        flags,
+        count_ptr,
+        buffer_ptr,
+        size_ptr,
     };
-    for (at, offset) in fixups {
-        data[at..at + 4].copy_from_slice(&(buffer + offset).to_le_bytes());
-    }
-    if let Err(error) = ctx.cpu.write_mem(buffer, &data) {
-        if allocate {
-            crate::coredll::do_free(ctx, buffer);
-        }
-        return Err(error.into());
-    }
-    ctx.cpu.write_mem(buffer_ptr, &buffer.to_le_bytes())?;
-    ctx.cpu.write_mem(size_ptr, &required.to_le_bytes())?;
-    ctx.cpu
-        .write_mem(count_ptr, &(ids.len() as u16).to_le_bytes())?;
-    if allocate && old != 0 {
-        crate::coredll::do_free(ctx, old);
+    if let Some(error) = output.publish(ctx, ids.len() as u16, data, fixups)? {
+        return fail(ctx, error, 0);
     }
     if cursor.autoincrement {
         ctx.kernel

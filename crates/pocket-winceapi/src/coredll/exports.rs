@@ -435,7 +435,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "LocalSize", local_size);
     d.register_handler(dll, "_msize", local_size);
     d.register_handler(dll, "HeapCreate", heap_create);
-    d.register_constant(dll, "HeapDestroy", 1, one_returning);
+    d.register_handler(dll, "HeapDestroy", heap_destroy);
+    d.register_handler(dll, "HeapValidate", heap_validate);
     d.register_handler(dll, "HeapAlloc", heap_alloc);
     d.register_handler(dll, "HeapFree", heap_free);
     d.register_handler(dll, "HeapReAlloc", heap_realloc);

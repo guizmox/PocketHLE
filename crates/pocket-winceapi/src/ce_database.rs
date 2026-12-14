@@ -370,10 +370,101 @@ fn delete(ctx: &mut CallCtx<'_>) -> Outcome {
     }
 }
 
+// Both database providers use the same allocation and relocation rules.
+struct RecordOutput {
+    heap: u32,
+    flags: u32,
+    count_ptr: u32,
+    buffer_ptr: u32,
+    size_ptr: u32,
+}
+
+impl RecordOutput {
+    fn publish(
+        self,
+        ctx: &mut CallCtx<'_>,
+        count: u16,
+        mut data: Vec<u8>,
+        fixups: Vec<(usize, u32)>,
+    ) -> Result<Option<u32>, KernelError> {
+        let old = ctx.cpu.read_u32_le(self.buffer_ptr)?;
+        let required = data.len() as u32;
+        let allocate = old == 0 || ctx.cpu.read_u32_le(self.size_ptr)? < required;
+        if allocate && self.flags & 1 == 0 {
+            ctx.cpu.write_mem(self.size_ptr, &required.to_le_bytes())?;
+            return Ok(Some(122));
+        }
+        let write =
+            |cpu: &mut dyn pocket_cpu::Cpu, buffer: u32| -> Result<(), pocket_cpu::CpuError> {
+                for (at, offset) in fixups {
+                    data[at..at + 4].copy_from_slice(&(buffer + offset).to_le_bytes());
+                }
+                cpu.write_mem(buffer, &data)?;
+                cpu.write_mem(self.size_ptr, &required.to_le_bytes())?;
+                cpu.write_mem(self.count_ptr, &count.to_le_bytes())?;
+                cpu.write_mem(self.buffer_ptr, &buffer.to_le_bytes())
+            };
+        if !allocate {
+            if !crate::guest_memory::access(ctx, old, required, Prot::WRITE)? {
+                return Ok(Some(998));
+            }
+            write(ctx.cpu, old)?;
+        } else if ctx.kernel.heap.has_private_heap(self.heap) {
+            let previous = (old != 0).then_some(old);
+            if old != 0 && ctx.kernel.heap.private_size(self.heap, old).is_none() {
+                return Ok(Some(6));
+            }
+            let cpu = &mut *ctx.cpu;
+            if ctx
+                .kernel
+                .heap
+                .resize_private(self.heap, previous, required.max(1), false, |p, _| {
+                    write(cpu, p)
+                })?
+                .is_none()
+            {
+                return Ok(Some(8));
+            }
+        } else {
+            if old != 0
+                && (ctx.kernel.heap.msize(old).is_none() || ctx.kernel.owns_system_block(old))
+            {
+                return Ok(Some(6));
+            }
+            let DispatchOutcome::ReturnedR0(buffer) =
+                crate::coredll::do_alloc(ctx, required.max(1))?
+            else {
+                return Ok(Some(8));
+            };
+            if buffer == 0 {
+                return Ok(Some(8));
+            }
+            if let Err(e) = write(ctx.cpu, buffer) {
+                crate::coredll::do_free(ctx, buffer);
+                return Err(e.into());
+            }
+            if old != 0 {
+                crate::coredll::do_free(ctx, old);
+            }
+        }
+        Ok(None)
+    }
+}
+
 fn read(ctx: &mut CallCtx<'_>) -> Outcome {
+    read_with_heap(ctx, 0)
+}
+
+fn read_with_heap(ctx: &mut CallCtx<'_>, heap: u32) -> Outcome {
+    if heap != 0
+        && heap != crate::coredll::FAKE_PROCESS_HEAP
+        && !ctx.kernel.heap.has_private_heap(heap)
+    {
+        return fail(ctx, 6, 0);
+    }
     let handle = ctx.arg_u32(0)?;
     if generic::has_handle(ctx, handle) {
-        return generic::read(ctx);
+        return generic::read(ctx, heap);
     }
     let flags = ctx.arg_u32(1)?;
     let count_ptr = ctx.arg_u32(2)?;
@@ -430,42 +521,15 @@ fn read(ctx: &mut CallCtx<'_>) -> Outcome {
             data[off + 6..off + 8].copy_from_slice(&0x0100u16.to_le_bytes());
         }
     }
-    let old = ctx.cpu.read_u32_le(buffer_ptr)?;
-    let capacity = ctx.cpu.read_u32_le(size_ptr)?;
-    let required = data.len() as u32;
-    let allocate = old == 0 || capacity < required;
-    let buffer = if allocate {
-        if flags & 1 == 0 {
-            ctx.cpu.write_mem(size_ptr, &required.to_le_bytes())?;
-            return fail(ctx, 122, 0);
-        }
-        if old != 0 && ctx.kernel.heap.msize(old).is_none() {
-            return fail(ctx, 6, 0);
-        }
-        let DispatchOutcome::ReturnedR0(buffer) = crate::coredll::do_alloc(ctx, required.max(1))?
-        else {
-            return fail(ctx, 8, 0);
-        };
-        if buffer == 0 {
-            return fail(ctx, 8, 0);
-        }
-        buffer
-    } else {
-        if !access(ctx, old, required, Prot::WRITE) {
-            return fail(ctx, 998, 0);
-        }
-        old
+    let output = RecordOutput {
+        heap,
+        flags,
+        count_ptr,
+        buffer_ptr,
+        size_ptr,
     };
-    for (at, offset) in fixups {
-        data[at..at + 4].copy_from_slice(&(buffer + offset).to_le_bytes());
-    }
-    ctx.cpu.write_mem(buffer, &data)?;
-    ctx.cpu.write_mem(buffer_ptr, &buffer.to_le_bytes())?;
-    ctx.cpu.write_mem(size_ptr, &required.to_le_bytes())?;
-    ctx.cpu
-        .write_mem(count_ptr, &(ids.len() as u16).to_le_bytes())?;
-    if allocate && old != 0 {
-        crate::coredll::do_free(ctx, old);
+    if let Some(error) = output.publish(ctx, ids.len() as u16, data, fixups)? {
+        return fail(ctx, error, 0);
     }
     if autoincrement {
         let ids = db.ordered_oids();
@@ -545,6 +609,31 @@ mod tests {
         );
         let value = cpu.read_u32_le(0x1608).unwrap();
         assert_eq!(cpu.read_mem(value, 8).unwrap(), wide("Zoé"));
+        cpu.map_region(kernel.heap.base(), 0x1000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        let private = invoke!("HeapCreate", 0, 0, 128);
+        assert_ne!(private, 0);
+        cpu.write_mem(0x1500, &[0; 12]).unwrap();
+        assert_eq!(
+            invoke!(
+                "CeReadRecordPropsEx",
+                h,
+                1,
+                0x1500,
+                0,
+                0x1504,
+                0x1508,
+                private
+            ),
+            zoe
+        );
+        let buffer = cpu.read_u32_le(0x1504).unwrap();
+        assert_eq!(
+            kernel.heap.private_size(private, buffer),
+            Some(cpu.read_u32_le(0x1508).unwrap())
+        );
+        assert_eq!(cpu.read_u32_le(buffer + 8).unwrap(), buffer + 16);
+        assert_eq!(invoke!("HeapDestroy", private), 1);
         cpu.write_mem(0x1400, &wide("Béa")).unwrap();
         assert_eq!(invoke!("CeWriteRecordProps", h, zoe, 1, 0x1300), zoe);
         assert_eq!(invoke!("CeSeekDatabaseEx", h, 0x20, 0x1300, 1, 0), zoe);

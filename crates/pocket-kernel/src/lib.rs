@@ -4205,6 +4205,7 @@ fn private_process_layout(image: &LoadedImage) -> Option<(u32, u32, u32)> {
 }
 
 mod heap_snapshot;
+mod private_heaps;
 pub use heap_snapshot::HeapSnapshot;
 
 #[derive(Debug)]
@@ -4222,6 +4223,7 @@ pub struct Heap {
     /// own buffer (Pocket PC games do this all the time). It also lets
     /// `Heap::msize(p)` answer in O(1).
     live: HashMap<u32, LiveAllocation>,
+    private: private_heaps::PrivateHeaps,
     ram: Option<memory_division::MemoryDivision>,
     image_memory: std::sync::Arc<image_memory::ImageMemory>,
     page_refs: HashMap<u32, u32>,
@@ -4270,6 +4272,7 @@ impl Heap {
             regions: vec![(base, size)],
             free: vec![(base, size)],
             free_may_touch: false,
+            private: Default::default(),
             live: HashMap::new(),
             ram: None,
             image_memory: std::sync::Arc::new(image_memory::ImageMemory::default()),
@@ -4393,10 +4396,6 @@ impl Heap {
         self.size
     }
 
-    fn align_up(n: u32) -> u32 {
-        n.saturating_add(HEAP_ALIGN - 1) & !(HEAP_ALIGN - 1)
-    }
-
     /// Return the user pointer (after the 8-byte header), or `None`
     /// if the heap has no large-enough free block.
     pub fn alloc(&mut self, requested: u32) -> Option<u32> {
@@ -4408,8 +4407,24 @@ impl Heap {
     }
 
     fn alloc_with_origin(&mut self, requested: u32, cpp: bool) -> Option<u32> {
-        let need = requested.max(1).checked_add(HEAP_ALIGN - 1)? & !(HEAP_ALIGN - 1);
-        let need = need.checked_add(HEAP_HEADER_BYTES)?;
+        let p = self.reserve_chunk(requested)?;
+        self.live.insert(
+            p,
+            LiveAllocation {
+                size: requested,
+                cpp,
+            },
+        );
+        Some(p)
+    }
+
+    fn chunk_size(requested: u32) -> Option<u32> {
+        let aligned = requested.max(1).checked_add(HEAP_ALIGN - 1)? & !(HEAP_ALIGN - 1);
+        aligned.checked_add(HEAP_HEADER_BYTES)
+    }
+
+    fn reserve_chunk(&mut self, requested: u32) -> Option<u32> {
+        let need = Self::chunk_size(requested)?;
         for i in 0..self.free.len() {
             let (start, sz) = self.free[i];
             if sz >= need {
@@ -4421,15 +4436,7 @@ impl Heap {
                 } else {
                     self.free[i] = (start + need, sz - need);
                 }
-                let user_ptr = start + HEAP_HEADER_BYTES;
-                self.live.insert(
-                    user_ptr,
-                    LiveAllocation {
-                        size: requested,
-                        cpp,
-                    },
-                );
-                return Some(user_ptr);
+                return Some(start + HEAP_HEADER_BYTES);
             }
         }
         None
@@ -4472,22 +4479,19 @@ impl Heap {
             return;
         }
         let allocation = entry.remove();
-        if user_ptr < self.base + HEAP_HEADER_BYTES {
-            log::warn!("heap.free: ignoring out-of-range pointer 0x{user_ptr:08x}");
-            return;
-        }
+        self.release_chunk(user_ptr, allocation.size);
+    }
+
+    // Only the two host-side live tables supply these extents. A chunk may
+    // span adjacent, coalesced regions or belong to a lower overflow arena.
+    fn release_chunk(&mut self, user_ptr: u32, size: u32) {
         let block_start = user_ptr - HEAP_HEADER_BYTES;
-        let block_size = Self::align_up(allocation.size.max(1)) + HEAP_HEADER_BYTES;
-        if !self.regions.iter().any(|&(base, size)| {
-            block_start >= base
-                && block_start
-                    .checked_add(block_size)
-                    .is_some_and(|end| end <= base + size)
-        }) {
-            log::warn!("heap.free: chunk overflows heap; ignoring");
-            return;
-        }
+        let block_size = Self::chunk_size(size).expect("validated live allocation");
         self.release_pages(block_start, block_size);
+        self.return_extent(block_start, block_size);
+    }
+
+    fn return_extent(&mut self, block_start: u32, block_size: u32) {
         let mut pos = self.free.partition_point(|(s, _)| *s < block_start);
         if self.free_may_touch {
             // Preserve the original full coalescing after a new arena is added.

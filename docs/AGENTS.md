@@ -154,7 +154,7 @@ these exact values.
 | --- | --- | --- | --- |
 | Slot 0 alias | `0x0001_0000` | `0x0002_0000` | `SLOT_ALIAS_BASE`. WinCE ran the active process aliased into slot 0; images based at `0x0001_0000` are mapped here *as well as* at their own base. |
 | Module region | `0x3000_0000` | stride `0x0100_0000`, end `0x4000_0000` | `MODULE_REGION_BASE`. Where an image goes when its requested base is taken or unusable. 16 slots. |
-| Heap | `0x5000_0000` | `0x0400_0000` | `HEAP_BASE` / `HEAP_SIZE`. Backs `malloc`, `LocalAlloc`, `VirtualAlloc`, `HeapAlloc` — one bump/free allocator, not per-heap. |
+| Heap | `0x5000_0000` | `0x0400_0000` | `HEAP_BASE` / `HEAP_SIZE`. Backs `malloc`, `LocalAlloc`, `VirtualAlloc`, `HeapAlloc` — one backing allocator with distinct private heap owners. |
 | Stack | top `0x6000_0000` | `0x40000` | `DEFAULT_STACK_TOP` / `DEFAULT_STACK_SIZE`. Grows down. Each extra thread gets its own stack below this. |
 | Thunk pool | `0x7000_0000` | `THUNK_STRIDE` = 32 | `THUNK_REGION_BASE`. One 32-byte slot per import. The slot address *is* the identity of the import — see §5. |
 | Synthetic framebuffer | `0x7800_0000` | screen-sized | `SYNTHETIC_FRAMEBUFFER_BASE`. What `GXBeginDraw` hands the guest when there is no real device buffer. |
@@ -682,8 +682,19 @@ LocalFree failure returns its input handle; HeapFree failure returns zero.
 Size queries and realloc failures must set the calling thread's error and
 preserve the original allocation. A failed realloc copy releases the new
 reservation before propagating a CPU error. Reallocated tails follow the
-existing zero-filled heap policy. This still uses one backing process heap;
-independent HeapCreate arenas and movable local handles are not implemented.
+existing zero-filled heap policy.
+
+HeapCreate assigns a process-local handle. Private heaps share arena space
+and physical page accounting with the process allocator. Each private heap
+owns its own blocks and payload quota. Initial capacity is checked against
+available space and committed on demand. A zero maximum allows growth.
+Zero-length requests consume one quota byte. A process may have 4,096 live
+private heaps. Handles are never recycled during its lifetime. HeapValidate
+checks handle and block ownership. HeapDestroy releases all remaining blocks
+of the named private heap and rejects the process handle. CeReadRecordPropsEx
+uses the requested heap when growing a buffer. Extended database notifications
+still use the process heap. Movable local handles remain unsupported.
+
 LoadLibrary errors distinguish absent modules, invalid images, exhausted RAM
 and rejected attach. Missing exports and invalid module handles set errors.
 

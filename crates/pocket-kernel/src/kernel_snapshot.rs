@@ -67,7 +67,7 @@ fn validate_ce_profile(version: Option<(u32, u32, u32)>, signature_bits: u8) -> 
 pocket_snapshot::snapshot_fields! {
 pub struct KernelSnapshot {
     // Memory.
-    0x0101, 1 => heap: HeapSnapshot;
+    0x0101, 2 => heap: HeapSnapshot, decode = heap_snapshot::read_snapshot_record;
     0x0102, 1 => memory_profile: Option<(u32, u32)>;
     // Files and handles.
     0x0201, 8 => vfs: vfs::VfsFileSnapshot, decode = vfs::read_snapshot_record;

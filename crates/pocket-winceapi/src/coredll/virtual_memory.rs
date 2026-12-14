@@ -141,7 +141,6 @@ pub(super) fn global_memory_status(ctx: &mut CallCtx<'_>) -> Result<DispatchOutc
 }
 
 // ---------- heap ----------
-pub(crate) const FAKE_PROCESS_HEAP: u32 = 0x4242_4242;
 
 pub(super) fn local_alloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // LMEM_ZEROINIT flag = 0x0040
@@ -245,55 +244,6 @@ pub(super) fn local_size(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
         }
     };
     Ok(DispatchOutcome::ReturnedR0(sz))
-}
-
-pub(super) fn heap_create(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(FAKE_PROCESS_HEAP))
-}
-
-pub(super) fn heap_alloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    // HeapAlloc(HANDLE hHeap, DWORD flags, SIZE_T size); HEAP_ZERO_MEMORY = 0x8
-    let flags = ctx.arg_u32(1)?;
-    let size = ctx.arg_u32(2)?;
-    let _ = flags; // we always zero-fill, so HEAP_ZERO_MEMORY is implied
-    do_alloc(ctx, size)
-}
-
-pub(super) fn heap_free(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let p = ctx.arg_u32(2)?;
-    if p != 0 {
-        if ctx.kernel.heap.msize(p).is_none() || ctx.kernel.owns_system_block(p) {
-            set_thread_error(ctx, 87); // ERROR_INVALID_PARAMETER
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        }
-        do_free(ctx, p);
-    }
-    Ok(DispatchOutcome::ReturnedR0(1))
-}
-
-pub(super) fn heap_realloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let p = ctx.arg_u32(2)?;
-    let size = ctx.arg_u32(3)?;
-    do_realloc(ctx, p, size)
-}
-
-pub(super) fn heap_size(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    // SIZE_T HeapSize(HANDLE hHeap, DWORD flags, LPCVOID lpMem)
-    // Win32 returns (SIZE_T)-1 on failure. PocketHLE has a single backing
-    // heap, so the heap handle/flags do not affect the lookup.
-    let p = ctx.arg_u32(2)?;
-    let size = match ctx.kernel.heap.msize(p) {
-        Some(size) => size,
-        None => {
-            set_thread_error(ctx, 87);
-            u32::MAX
-        }
-    };
-    Ok(DispatchOutcome::ReturnedR0(size))
-}
-
-pub(super) fn get_process_heap(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(DispatchOutcome::ReturnedR0(FAKE_PROCESS_HEAP))
 }
 
 /// Merge newly committed pages only. Previously committed pages must retain

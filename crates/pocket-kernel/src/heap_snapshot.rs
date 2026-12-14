@@ -6,6 +6,27 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 pub struct HeapSnapshot {
+    arena: ArenaSnapshot,
+    private: private_heaps::PrivateHeaps,
+}
+
+pub(crate) fn read_snapshot_record(
+    header: pocket_snapshot::fields::Header,
+    input: &mut dyn std::io::Read,
+) -> std::io::Result<HeapSnapshot> {
+    match header.version {
+        1 => Ok(HeapSnapshot {
+            arena: pocket_snapshot::fields::read_value(header, input)?,
+            private: Default::default(),
+        }),
+        2 => pocket_snapshot::fields::read_value(header, input),
+        version => Err(pocket_snapshot::fields::version(0x0101, "heap", version)),
+    }
+}
+
+// Frozen layout of the original version 1 allocator record.
+#[derive(Serialize, Deserialize)]
+struct ArenaSnapshot {
     base: u32,
     size: u32,
     regions: Vec<(u32, u32)>,
@@ -20,41 +41,51 @@ pub struct HeapSnapshot {
 impl Heap {
     pub fn capture_snapshot(&self) -> HeapSnapshot {
         HeapSnapshot {
-            base: self.base,
-            size: self.size,
-            regions: self.regions.clone(),
-            free: self.free.clone(),
-            free_may_touch: self.free_may_touch,
-            live: self.live.clone(),
-            page_refs: self.page_refs.clone(),
-            resident: self.resident.clone(),
-            virtual_blocks: self.virtual_blocks.clone(),
+            private: self.private.clone(),
+            arena: ArenaSnapshot {
+                base: self.base,
+                size: self.size,
+                regions: self.regions.clone(),
+                free: self.free.clone(),
+                free_may_touch: self.free_may_touch,
+                live: self.live.clone(),
+                page_refs: self.page_refs.clone(),
+                resident: self.resident.clone(),
+                virtual_blocks: self.virtual_blocks.clone(),
+            },
         }
     }
 }
 
 impl HeapSnapshot {
     pub(crate) fn has_resident_region(&self, base: u32, size: u32) -> bool {
-        self.resident.contains(&(base, size))
+        self.arena.resident.contains(&(base, size))
     }
 
     pub(crate) fn allocation_size(&self, address: u32) -> Option<u32> {
-        self.live.get(&address).filter(|a| !a.cpp).map(|a| a.size)
+        self.arena
+            .live
+            .get(&address)
+            .filter(|a| !a.cpp)
+            .map(|a| a.size)
     }
 
     pub(crate) fn has_allocation_at_least(&self, address: u32, size: u32) -> bool {
-        self.live
+        self.arena
+            .live
             .get(&address)
             .is_some_and(|a| a.size >= size && !a.cpp)
     }
 
     pub(crate) fn owns_global_block(&self, address: u32) -> bool {
-        self.live
+        self.arena
+            .live
             .get(&address)
             .is_some_and(|allocation| !allocation.cpp)
     }
     pub(crate) fn has_allocation(&self, address: u32, size: u32) -> bool {
-        self.live
+        self.arena
+            .live
             .get(&address)
             .is_some_and(|allocation| allocation.size == size && !allocation.cpp)
     }
@@ -64,19 +95,20 @@ impl HeapSnapshot {
         self,
         ram: Option<memory_division::MemoryDivision>,
     ) -> Result<Heap, KernelError> {
-        self.validate()?;
+        self.arena.validate(&self.private)?;
         let mut heap = Heap {
-            base: self.base,
-            size: self.size,
-            regions: self.regions,
-            free: self.free,
-            free_may_touch: self.free_may_touch,
-            live: self.live,
+            private: self.private,
+            base: self.arena.base,
+            size: self.arena.size,
+            regions: self.arena.regions,
+            free: self.arena.free,
+            free_may_touch: self.arena.free_may_touch,
+            live: self.arena.live,
             ram: None,
             image_memory: Default::default(),
-            page_refs: self.page_refs,
-            resident: self.resident,
-            virtual_blocks: self.virtual_blocks,
+            page_refs: self.arena.page_refs,
+            resident: self.arena.resident,
+            virtual_blocks: self.arena.virtual_blocks,
         };
         if !heap.attach_ram(ram) {
             return Err(KernelError::Loader(
@@ -85,8 +117,9 @@ impl HeapSnapshot {
         }
         Ok(heap)
     }
-
-    fn validate(&self) -> Result<(), KernelError> {
+}
+impl ArenaSnapshot {
+    fn validate(&self, private: &private_heaps::PrivateHeaps) -> Result<(), KernelError> {
         let invalid = || KernelError::Loader("invalid saved heap layout".into());
         if self.regions.first() != Some(&(self.base, self.size)) {
             return Err(invalid());
@@ -125,15 +158,17 @@ impl HeapSnapshot {
         // A virtual reservation and a heap allocation cannot share bytes,
         // even when several allocations legitimately share a physical page.
         let mut occupied = self.free.clone();
-        for (&address, allocation) in &self.live {
+        if !private.valid() {
+            return Err(invalid());
+        }
+        for (address, requested) in self
+            .live
+            .iter()
+            .map(|(&p, a)| (p, a.size))
+            .chain(private.allocations())
+        {
             let start = address.checked_sub(HEAP_HEADER_BYTES).ok_or_else(invalid)?;
-            let size = allocation
-                .size
-                .max(1)
-                .checked_add(HEAP_ALIGN - 1)
-                .ok_or_else(invalid)?
-                & !(HEAP_ALIGN - 1);
-            let size = size.checked_add(HEAP_HEADER_BYTES).ok_or_else(invalid)?;
+            let size = Heap::chunk_size(requested).ok_or_else(invalid)?;
             if !within(start, size) {
                 return Err(invalid());
             }
@@ -192,6 +227,27 @@ impl HeapSnapshot {
                 .any(|&(start, size)| size != 0 && Heap::page_range(start, size).is_none())
         {
             return Err(invalid());
+        }
+        // A shared page must retain at least one charge per live chunk.
+        // Check after disjointness bounds the total number of pages visited.
+        if private.allocations().next().is_some() {
+            let mut refs = self.page_refs.clone();
+            for (p, n) in self
+                .live
+                .iter()
+                .map(|(&p, a)| (p, a.size))
+                .chain(private.allocations())
+            {
+                let pages = Heap::page_range(
+                    p - HEAP_HEADER_BYTES,
+                    Heap::chunk_size(n).ok_or_else(invalid)?,
+                )
+                .ok_or_else(invalid)?;
+                for page in pages {
+                    let count = refs.get_mut(&page).ok_or_else(invalid)?;
+                    *count = count.checked_sub(1).ok_or_else(invalid)?;
+                }
+            }
         }
         Ok(())
     }
@@ -261,5 +317,66 @@ mod tests {
         assert_eq!(restored.free_bytes(), free - 8192);
         assert!(restored.virtual_free(address, 0, true));
         assert_eq!(restored.free_bytes(), free);
+    }
+}
+
+#[cfg(test)]
+mod private_tests {
+    use super::*;
+    use pocket_snapshot::fields::field;
+
+    #[test]
+    fn private_heap_reads_v1_and_round_trips_v2_with_shared_ram() {
+        let ram = memory_division::MemoryDivision::new(16 * 4096, 4).unwrap();
+        let mut h = Heap::new(0x10000, 0x10000);
+        let p = h.alloc(42).unwrap();
+        let legacy = h.capture_snapshot().arena;
+        let mut bytes = Vec::new();
+        pocket_snapshot::write_value(&mut bytes, &legacy).unwrap();
+        let mut h = read_snapshot_record(field(0x8101, 1, &legacy).unwrap(), &mut bytes.as_slice())
+            .unwrap()
+            .restore(None)
+            .unwrap();
+        assert_eq!(h.msize(p), Some(42));
+        let id = h.create_private_heap(0, 7200).unwrap();
+        let block = h
+            .resize_private(id, None, 7200, false, |_, _| Ok::<_, ()>(()))
+            .unwrap()
+            .unwrap();
+        let stale = h.create_private_heap(0, 0).unwrap();
+        assert!(h.destroy_private_heap(stale));
+        let snapshot = h.capture_snapshot();
+        bytes.clear();
+        pocket_snapshot::write_value(&mut bytes, &snapshot).unwrap();
+        let header = field(0x8101, 2, &snapshot).unwrap();
+        assert!(read_snapshot_record(header, &mut &bytes[..bytes.len() - 1]).is_err());
+        let mut restored = read_snapshot_record(header, &mut bytes.as_slice())
+            .unwrap()
+            .restore(Some(ram.clone()))
+            .unwrap();
+        assert_eq!(ram.snapshot().program_used, 2);
+        assert_eq!(restored.private_size(id, block), Some(7200));
+        assert!(!restored.has_private_heap(stale));
+        assert_ne!(restored.create_private_heap(0, 0), Some(stale));
+        assert!(restored.destroy_private_heap(id));
+        assert_eq!(ram.snapshot().program_used, 1);
+        assert_eq!(restored.msize(p), Some(42));
+        restored.free(p);
+        assert_eq!(ram.snapshot().program_used, 0);
+    }
+
+    #[test]
+    fn private_heap_checkpoint_rejects_free_list_overlap() {
+        let mut h = Heap::new(0x10000, 0x10000);
+        let id = h.create_private_heap(0, 0).unwrap();
+        h.resize_private(id, None, 16, false, |_, _| Ok::<_, ()>(()))
+            .unwrap()
+            .unwrap();
+        let mut snapshot = h.capture_snapshot();
+        snapshot.arena.page_refs.clear();
+        assert!(snapshot.restore(None).is_err());
+        let mut snapshot = h.capture_snapshot();
+        snapshot.arena.free = vec![(0x10000, 0x10000)];
+        assert!(snapshot.restore(None).is_err());
     }
 }

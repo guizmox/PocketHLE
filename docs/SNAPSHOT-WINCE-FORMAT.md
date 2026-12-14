@@ -72,6 +72,16 @@ A synthetic process reference fixture exercises actual kernel/GDI/callback
 state. It contains no game code or assets and must not be silently regenerated
 when a compatibility test fails.
 
+## Heap record compatibility
+
+Record `0x0101` version 2 stores the original allocator layout followed by the
+process-local private heap table, including the last issued handle, quotas
+and live block sizes. Payload bytes remain in guest memory. Restore checks
+ownership, non-overlap, quota totals and page charges before attaching RAM.
+Version 1 loads with an empty private table. Existing allocations and the
+legacy process handle keep their original meaning. Older builds that only
+understand version 1 cannot open a newly written version 2 record.
+
 ## Permanent record registry
 
 The source of truth is `KernelSnapshot` in
@@ -83,7 +93,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 
 | ID | Version | Presence | Domain | Field |
 | --- | --- | --- | --- | --- |
-| `0x0101` | 1 | Required | Memory | `heap` |
+| `0x0101` | 2 | Required | Memory | `heap` |
 | `0x0102` | 1 | Required | Memory | `memory_profile` |
 | `0x0201` | 8 | Required | Files and handles, including PAL1 subscriptions, buffered radio replies and independent SMS submission notices | `vfs` |
 | `0x0202` | 1 | Required | Files and handles | `mappings` |

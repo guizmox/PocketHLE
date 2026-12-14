@@ -322,7 +322,9 @@ pub(crate) use virtual_memory::do_free;
 pub(crate) use virtual_memory::do_realloc;
 pub(crate) use virtual_memory::operator_delete;
 pub(crate) use virtual_memory::operator_new;
-pub(crate) use virtual_memory::FAKE_PROCESS_HEAP;
+mod heaps;
+pub(crate) use heaps::FAKE_PROCESS_HEAP;
+use heaps::*;
 use virtual_memory::*;
 
 mod window_lifecycle;
