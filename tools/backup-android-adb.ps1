@@ -8,7 +8,7 @@ $env:PATH = (Join-Path $PSScriptRoot 'platform-tools') + ';' + $PSScriptRoot + '
 $scratch = $null
 $tar = $null
 function Invoke-Adb([string[]]$Arguments) {
-    & adb @script:deviceArgs @Arguments
+    & adb @deviceArgs @Arguments
     if ($LASTEXITCODE -ne 0) { throw "ADB failed: $($Arguments -join ' ')" }
 }
 function Export-Tar([string]$Source, [string]$Destination) {
@@ -77,7 +77,7 @@ Do NOT uninstall PocketHLE until this script reports "Verified backup".
     Invoke-Adb -Arguments @('shell','am','force-stop','com.pockethle.app')
     $library = Join-Path $scratch 'library'
     $external = '/sdcard/Android/data/com.pockethle.app/files/library'
-    & adb @script:deviceArgs pull $external $library
+    & adb @deviceArgs pull $external $library
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $library 'library.json'))) {
         Write-Host 'Direct access unavailable. Trying the installed debug app (run-as)...'
         if (Test-Path -LiteralPath $library) { Remove-Item -LiteralPath $library -Recurse -Force }
@@ -113,6 +113,17 @@ Do NOT uninstall PocketHLE until this script reports "Verified backup".
         if (($schema -isnot [int] -and $schema -isnot [long]) -or $schema -notin @(0, 1)) {
             throw 'Unsupported library schema.'
         }
+    }
+    # Match the case-insensitive ID uniqueness check in backup::validate_library.
+    $seen = @{}
+    foreach ($game in $value.games) {
+        if ($game.id -isnot [string] -or $game.id -cnotmatch '\A[a-zA-Z0-9._-]+\z' -or
+            $game.id -in @('.', '..') -or $seen.ContainsKey($game.id) -or
+            $game.display_name -isnot [string] -or $game.source_cab -isnot [string] -or
+            $game.executable -isnot [string] -or !$game.executable) {
+            throw 'Invalid game entry or duplicate ID.'
+        }
+        $seen[$game.id] = $true
     }
     if (Test-Path -LiteralPath (Join-Path $library '__pockethle_backup__.json')) {
         throw 'Reserved backup marker in library.'

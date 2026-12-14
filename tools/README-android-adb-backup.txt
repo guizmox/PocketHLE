@@ -24,7 +24,8 @@ Keep the other Platform-Tools files too (including DLLs on Windows).
 Alternatively, add your existing Platform-Tools folder to PATH.
 Android Studio, root, OEM unlocking and bootloader unlocking are NOT required.
 
-Linux also requires Bash, zip, unzip, tar and either Python 3 or jq. Debian/Ubuntu:
+Linux also requires Bash, zip, unzip, tar and either Python 3.9+ or jq.
+Keep backup-android-adb.py beside the Bash script when using Python. Debian/Ubuntu:
   sudo apt install adb zip unzip tar python3
 On Steam Deck, run the script from Desktop Mode in Konsole; the script does not
 install system packages or disable the read-only system. Install/provide the
@@ -81,7 +82,8 @@ backup if available. These scripts cannot bypass Android's access restrictions.
 The ZIP contains the library's games, settings, saves and Flash directories,
 including separate alternative-build saves. It is not an Android system backup.
 The tools check the games array and accept catalogue schemas 0, 1 and an
-omitted version. A reserved backup marker at the library root stops the export.
+omitted version. They check required game fields and reject duplicate IDs
+even if the case differs. A reserved marker at the root stops the export.
 A verified ZIP confirms archive integrity. Only a restore can confirm that
 PocketHLE accepts all game records and settings. Keep the original data until
 you have checked the restored library on another compatible installation.

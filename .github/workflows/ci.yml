@@ -213,6 +213,8 @@ jobs:
         run: >-
           cargo test --workspace --release --locked -- --test-threads=1
           --skip compressed_recording_writes_mp4_through_native_ffmpeg
+      - name: Restore Python and Bash rescue backups through pocket-library
+        run: python3 tools/tests/check_android_restore.py
       - name: Check offscreen OpenGL and GLES with Mesa
         env:
           EGL_PLATFORM: surfaceless
@@ -317,6 +319,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --locked -p pocket-desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Restore a Windows PowerShell rescue backup through pocket-library
+        run: python tools/tests/check_android_restore.py
       - name: stage artifacts
         shell: bash
         run: |

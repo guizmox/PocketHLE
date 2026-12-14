@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import sys
 import subprocess
@@ -14,6 +15,28 @@ import tarfile
 import tempfile
 import time
 import zipfile
+
+
+def check_catalogue(catalog):
+    """Check required GameEntry fields and IDs before advertising a rescue ZIP."""
+    value = json.loads(catalog.read_text(encoding="utf-8"))
+    if not isinstance(value, dict) or not isinstance(value.get("games"), list):
+        raise ValueError("Invalid library.json")
+    schema = value.get("schema_version", 1)
+    if type(schema) is not int or schema not in (0, 1):
+        raise ValueError("Unsupported library schema")
+    required = ("id", "display_name", "executable", "source_cab")
+    seen = set()
+    for game in value["games"]:
+        if not isinstance(game, dict) or not all(
+            isinstance(game.get(name), str) for name in required
+        ):
+            raise ValueError("Missing or invalid game fields")
+        key = game["id"]
+        if (not re.fullmatch(r"[a-zA-Z0-9._-]+", key) or key in (".", "..")
+                or key.lower() in seen or not game["executable"]):
+            raise ValueError("Invalid game entry or duplicate ID")
+        seen.add(key.lower())
 
 
 def main():
@@ -56,8 +79,8 @@ Do NOT uninstall PocketHLE until this script reports \"Verified backup\".
     os.environ["PATH"] = os.pathsep.join([str(script_dir / "platform-tools"), str(script_dir), os.environ.get("PATH", "")])
     if shutil.which("adb") is None:
         parser.error("adb was not found. Install Android Platform Tools and add adb to PATH.")
-    output = Path(args.output).resolve()
-    if output.exists():
+    output = Path(args.output).absolute()
+    if output.is_symlink() or output.exists():
         parser.error("Output already exists; choose another ZIP name")
     adb = ["adb"] + (["-s", args.serial] if args.serial else [])
     print("[1/4] Checking the ADB connection...", flush=True)
@@ -107,12 +130,7 @@ Do NOT uninstall PocketHLE until this script reports \"Verified backup\".
             raise SystemExit("Backup failed: Android refused access. KEEP THE APP INSTALLED. No usable ZIP was created.")
         if any(item.name.lower() == "__pockethle_backup__.json" for item in library.iterdir()):
             raise SystemExit("Reserved backup marker in library. KEEP THE APP INSTALLED.")
-        value = json.loads(catalog.read_text(encoding="utf-8"))
-        if not isinstance(value, dict) or not isinstance(value.get("games"), list):
-            raise SystemExit("Invalid library.json. KEEP THE APP INSTALLED.")
-        schema = value.get("schema_version", 1)
-        if type(schema) is not int or schema not in (0, 1):
-            raise SystemExit("Unsupported library schema. KEEP THE APP INSTALLED.")
+        check_catalogue(catalog)
         print("[3/4] Creating the restore ZIP...", flush=True)
         staged = scratch / "backup.zip"
         with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
@@ -170,7 +188,10 @@ def wait_before_close():
 
 if __name__ == "__main__":
     try:
-        main()
+        if len(sys.argv) == 3 and sys.argv[1] == "--check-catalogue":
+            check_catalogue(Path(sys.argv[2]))
+        else:
+            main()
     except (OSError, subprocess.CalledProcessError, ValueError, zipfile.BadZipFile) as error:
         print(f"Backup failed: {error}. KEEP THE APP INSTALLED.", file=sys.stderr, flush=True)
         raise SystemExit(1)
@@ -180,4 +201,5 @@ if __name__ == "__main__":
             raise SystemExit(1)
         raise
     finally:
-        wait_before_close()
+        if sys.argv[1:2] != ["--check-catalogue"]:
+            wait_before_close()

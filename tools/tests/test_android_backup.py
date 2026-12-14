@@ -57,12 +57,12 @@ class BackupTests(unittest.TestCase):
         self.catalog.write_text('{"games":[]}')
         self.output = self.root / "my backup.zip"
 
-    def check_scripts(self, success, fallback=False, existing=False):
+    def check_scripts(self, success, fallback=False, existing=False, dangling=False):
         py = [sys.executable, "backup-android-adb.py", str(self.output), "--serial", "test-device"]
         sh = ["bash", "backup-android-adb.sh", str(self.output), "test-device"]
         for command, jq_only in ((py, False), (sh, False), (sh, True)):
             with self.subTest(script=command[1], jq_only=jq_only):
-                if not existing:
+                if not existing and not dangling:
                     self.output.unlink(missing_ok=True)
                 env = dict(os.environ, TEST_SOURCE=str(self.source), TEST_FALLBACK="1" if fallback else "")
                 # Never reach a system adb, even if a script changes PATH handling.
@@ -119,6 +119,24 @@ class BackupTests(unittest.TestCase):
             with self.subTest(data=bad):
                 self.catalog.write_text(bad)
                 self.check_scripts(False)
+
+    def test_game_entries(self):
+        game = dict(id="Test-1", display_name="Test", source_cab="test.zip", executable="app.exe")
+        for games in ([game, dict(game, id="TEST-1")], [dict(game, id="..")],
+                      [dict(game, executable="")], [{"id": "missing-fields"}]):
+            with self.subTest(games=games):
+                self.catalog.write_text(json.dumps({"games": games}))
+                self.check_scripts(False)
+        (self.source / "Empty").mkdir()
+        self.catalog.write_text(json.dumps({"games": [game]}))
+        self.check_scripts(True)
+
+    def test_dangling_destination_is_not_followed(self):
+        target = self.root / "other.zip"
+        self.output.symlink_to(target)
+        self.check_scripts(False, dangling=True)
+        self.assertTrue(self.output.is_symlink())
+        self.assertFalse(target.exists())
 
     def test_large_listing(self):
         (self.source / "Empty").mkdir()

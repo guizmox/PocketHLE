@@ -25,7 +25,7 @@ This saves your games, settings and saves to a ZIP on this computer.
 It NEVER uninstalls PocketHLE or modifies its library.
 
 Before starting:
-  - Install Android Platform Tools (adb), zip, unzip, tar and either Python 3 or jq.
+  - Install Android Platform Tools (adb), zip, unzip, tar and either Python 3.9+ or jq.
     Debian/Ubuntu: sudo apt install adb zip unzip tar python3
   - Enable USB debugging on the Android device and connect it by USB.
   - Unlock the device and accept its USB debugging authorization prompt.
@@ -54,8 +54,13 @@ INTRO
 for command in adb zip unzip tar find grep; do
     command -v "$command" >/dev/null || { echo "Missing command: $command" >&2; exit 1; }
 done
-if ! command -v python3 >/dev/null && ! command -v jq >/dev/null; then
-    echo 'Install python3 or jq to check the catalogue.' >&2
+checker="$script_dir/backup-android-adb.py"
+if command -v python3 >/dev/null && [[ -f "$checker" ]]; then
+    validator=python
+elif command -v jq >/dev/null; then
+    validator=jq
+else
+    echo 'Keep the included Python helper with this script and install python3, or install jq.' >&2
     exit 1
 fi
 [[ ! -e "$output" && ! -L "$output" ]] || { echo "Output already exists: $output" >&2; exit 1; }
@@ -98,23 +103,24 @@ fi
 [[ -z "$(find "$library" ! -type d ! -type f -print -quit)" ]] || fail 'Links/special files are unsupported.'
 [[ -z "$(find "$library" -mindepth 1 -maxdepth 1 -iname '__pockethle_backup__.json' -print -quit)" ]] ||
     fail 'Reserved backup marker in library.'
-if command -v python3 >/dev/null; then
-    python3 - "$library/library.json" <<'PYTHON' || fail 'Invalid or unsupported library.json.'
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as stream:
-    data = json.load(stream)
-if not isinstance(data, dict) or not isinstance(data.get("games"), list):
-    sys.exit(1)
-schema = data.get("schema_version", 1)
-sys.exit(0 if type(schema) is int and schema in (0, 1) else 1)
-PYTHON
+if [[ "$validator" == python ]]; then
+    python3 "$checker" --check-catalogue "$library/library.json"
 else
-    jq -es 'length == 1 and (.[0] | type == "object" and (.games | type == "array")
-        and (has("schema_version") == false or .schema_version == 0 or .schema_version == 1))' \
+    jq -es '
+        def game:
+            type == "object" and (.display_name | type == "string")
+            and (.source_cab | type == "string")
+            and (.executable | type == "string" and length > 0)
+            and (.id | type == "string" and length > 0 and . != "." and . != ".."
+                 and (test("[^a-zA-Z0-9._-]") | not));
+        length == 1 and (.[0] | type == "object" and (.games | type == "array")
+            and (has("schema_version") == false or .schema_version == 0 or .schema_version == 1)
+            and all(.games[]; game)
+            and ((.games | length) == ([.games[].id | ascii_downcase] | unique | length)))' \
         "$library/library.json" >/dev/null || fail 'Invalid or unsupported library.json.'
 fi
 echo "[3/4] Creating the restore ZIP..."
-printf '%s\n' '{"format":"PocketHLE","version":1}' > "$library/__pockethle_backup__.json"
+printf '%s' '{"format":"PocketHLE","version":1}' > "$library/__pockethle_backup__.json"
 (cd "$library" && zip -q -r "$scratch/backup.zip" .)
 echo "[4/4] Verifying every ZIP entry..."
 unzip -tq "$scratch/backup.zip" || fail 'ZIP validation failed.'

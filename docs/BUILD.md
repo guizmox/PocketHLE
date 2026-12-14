@@ -245,6 +245,28 @@ python -m pip install -r tools/requirements-markdown-links.txt
 python tools/check-markdown-links.py
 ```
 
+### Android rescue backup checks
+
+Run these commands from the repository root on Linux with Python 3.9+, Bash,
+zip, unzip, tar and jq. The tests use a simulated ADB device in a temporary
+directory. No phone, Android SDK or commercial game is needed.
+
+```sh
+bash tools/package-android-adb-backup.sh
+python3 tools/tests/test_android_backup.py
+python3 tools/tests/check_android_restore.py
+```
+
+The last command needs Cargo. On Windows run
+`python tools/tests/check_android_restore.py` with Windows PowerShell 5.1.
+It exercises direct pull on Windows, direct pull and the tar fallback on Linux.
+The Rust test checks all three restore modes, rejection of duplicate game IDs,
+separate Flash storage for alternative builds, legacy save bytes and a second
+export and restore through the native library. It does not cover USB access,
+device permissions or actual gameplay.
+
+### Hardware diagnostic checks
+
 The HARDWARE DIAG job builds the guest fixtures, publishes the downloadable ZIP,
 runs both `pocket-core` integration suites, and checks the vendored Unicorn
 memory layout, allocator, hooks and translation blocks. Reproduce these checks
