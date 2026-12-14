@@ -113,6 +113,43 @@ fn used(root: &Path) -> Result<u64, u32> {
     }
     Ok(total)
 }
+// A removable card contains both the installed files and the save layer.
+// More specific install mounts can point inside either directory.
+fn card_usage(mounts: &[Mount], selected: &Mount) -> Result<Option<u64>, u32> {
+    let Some(card) = mounts
+        .iter()
+        .filter(|m| m.storage_card && selected.prefix.starts_with(&m.prefix))
+        .max_by_key(|m| m.prefix.len())
+    else {
+        return Ok(None);
+    };
+    let mut roots = Vec::<PathBuf>::new();
+    for mount in mounts
+        .iter()
+        .filter(|m| m.prefix == card.prefix || m.prefix == selected.prefix)
+    {
+        let root = match mount.host_dir.canonicalize() {
+            Ok(root) => root,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && mount.host_dir != selected.host_dir =>
+            {
+                continue
+            }
+            Err(e) => return Err(io_error(&e)),
+        };
+        if !roots.iter().any(|parent| root.starts_with(parent)) {
+            roots.retain(|child| !child.starts_with(&root));
+            roots.push(root);
+        }
+    }
+    let mut bytes = 0u64;
+    for root in roots {
+        bytes = bytes.saturating_add(used(&root)?);
+    }
+    Ok(Some(bytes))
+}
+
 fn busy(state: &mut Shared, key: &str) -> bool {
     state.leases.retain(|_, v| {
         v.retain(|l| l.strong_count() != 0);
@@ -1099,13 +1136,19 @@ impl Vfs {
             result => result?,
         };
         let mut state = self.shared.0.lock().unwrap();
-        let occupied = used(&m.host_dir)?;
         state.volume_usage.clear();
-        let root = m
-            .host_dir
-            .canonicalize()
-            .unwrap_or_else(|_| m.host_dir.clone());
-        state.volume_usage.insert(root, occupied);
+        // Keep the writable quota cache per host directory. Card totals span layers.
+        let occupied = if let Some(bytes) = card_usage(&self.mounts, m)? {
+            bytes
+        } else {
+            let bytes = used(&m.host_dir)?;
+            let root = m
+                .host_dir
+                .canonicalize()
+                .unwrap_or_else(|_| m.host_dir.clone());
+            state.volume_usage.insert(root, bytes);
+            bytes
+        };
         let total = if let Some((_, total)) = Self::quota(m) {
             total
         } else {
@@ -2151,6 +2194,36 @@ mod tests {
         assert_eq!(v.write(a, b"B"), None);
         assert_eq!(v.size(a), Some(1));
     }
+    #[test]
+    fn card_space_counts_install_and_saves_once_across_aliases() {
+        let base = tempfile::tempdir().unwrap();
+        let saves = tempfile::tempdir().unwrap();
+        let game = base.path().join("GZHD999989");
+        let upper = saves.path().join("GZHD999989");
+        std::fs::create_dir_all(game.join("vfs")).unwrap();
+        std::fs::create_dir(&upper).unwrap();
+        std::fs::write(game.join("asset.bin"), b"asset").unwrap();
+        let mut vfs = Vfs::new();
+        for alias in [r"\SD Card", r"\Storage Card"] {
+            let nested = format!(r"{alias}\GZHD999989\");
+            vfs.mount_read_only(&nested, game.clone());
+            vfs.mount_save_dir(&nested, upper.clone());
+            vfs.mount_read_only(alias, base.path());
+            vfs.mount_save_dir(alias, saves.path());
+        }
+        let total = 64u64 * 1024 * 1024;
+        let probe = r"\SD Card\GZHD999989\vfs\";
+        assert_eq!(vfs.disk_space(probe), Ok((total, total - 5)));
+        let save = upper.join("save.dat");
+        std::fs::write(&save, b"abc").unwrap();
+        for path in [probe, r"\Storage Card\", r"\Storage Card\GZHD999989\vfs\"] {
+            assert_eq!(vfs.disk_space(path), Ok((total, total - 8)));
+        }
+        std::fs::remove_file(save).unwrap();
+        assert_eq!(vfs.disk_space(probe), Ok((total, total - 5)));
+        assert_eq!(vfs.disk_space(r"\SD Card\absent"), Err(3));
+    }
+
     #[test]
     fn lower_directories_report_writable_space_and_accept_copies() {
         let base = tempfile::tempdir().unwrap();
