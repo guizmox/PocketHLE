@@ -132,26 +132,11 @@ pub fn resolve_ordinal_for_arch(dll: &str, ordinal: u16, arch: pocket_cpu::Arch)
     ordinals::lookup_for_arch(dll, ordinal, arch)
 }
 
-/// A third-party library we deliberately do not emulate.
-///
-/// Games bundle their own middleware — audio mixers, movie players,
-/// copy-protection shims — and a game that links one usually refuses to
-/// start when its calls come back as unimplemented (which returns 0, and
-/// 0 reads as failure to most of them). Writing a module full of
-/// hand-rolled no-ops per library is a lot of dead code for something we
-/// have no intention of implementing, so instead the library gets one
-/// line here: match its name by prefix, answer every entry point with
-/// "fine", and let the game get on with rendering.
-///
-/// Matching is by prefix on the lower-cased DLL name so that the version
-/// suffixes these libraries ship with (`fmodce.dll`, `fmodce370.dll`, …)
-/// are all covered by one entry.
+/// Compatibility replies for absent middleware. Explicit handlers and native
+/// libraries take precedence. Only numeric DLL versions share a fallback.
 struct IgnoredDll {
     /// Lower-case prefix matched against the import's DLL name.
     prefix: &'static str,
-    /// What every entry point returns. `1` is the useful default: it
-    /// reads as `TRUE` to a status check and as a non-NULL handle to
-    /// code that stores the result and hands it back to us later.
     returns: u32,
     /// Entry points that have to answer something else. Keep this to
     /// the values a game actually gates its start-up on — if a call is
@@ -172,8 +157,9 @@ impl IgnoredDll {
 const IGNORED_DLLS: &[IgnoredDll] = &[IgnoredDll {
     // FMOD CE, the audio middleware Xtrakt links against.
     prefix: "fmodce",
-    returns: 1,
+    returns: 0,
     overrides: &[
+        ("FSOUND_Init", 1),
         // Xtrakt opens `Create_FmodSoundDevice` with
         //
         //     if (FSOUND_GetVersion() < 3.75f) -> "incompatible version"
@@ -190,7 +176,15 @@ const IGNORED_DLLS: &[IgnoredDll] = &[IgnoredDll {
 
 fn ignored_dll(dll: &str) -> Option<&'static IgnoredDll> {
     let dll = dll.to_ascii_lowercase();
-    IGNORED_DLLS.iter().find(|i| dll.starts_with(i.prefix))
+    let stem = dll.strip_suffix(".dll")?;
+    IGNORED_DLLS.iter().find(|i| {
+        stem.strip_prefix(i.prefix).is_some_and(|version| {
+            version.is_empty()
+                || version
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
 }
 
 /// Handler installed for every import from an [`IgnoredDll`]. It
@@ -199,13 +193,6 @@ fn ignored_dll(dll: &str) -> Option<&'static IgnoredDll> {
 /// capture into; the table is three entries long, so the scan costs
 /// nothing next to the dispatch itself.
 fn ignored_dll_stub(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    // A supplied middleware DLL contains the actual decoder/mixer. The legacy
-    // constant fallback is only meaningful when that implementation is absent.
-    // Use the normal dependency/attach/IAT path; never fake successful audio
-    // initialization while ignoring the application's bundled FMOD CE library.
-    if coredll::native_import_available(ctx.kernel, ctx.thunk) {
-        return coredll::native_import(ctx);
-    }
     let value =
         ignored_dll(&ctx.thunk.dll).map_or(0, |i| i.value_for(import_name(ctx.thunk).as_ref()));
     Ok(DispatchOutcome::ReturnedR0(value))
@@ -779,6 +766,22 @@ impl Dispatcher for WinCeDispatcher {
                 }
             })
         };
+        let fallback = programmable_handler.is_none()
+            && thunk
+                .dll
+                .get(..6)
+                .is_some_and(|s| s.eq_ignore_ascii_case("fmodce"))
+            && ignored_dll(&thunk.dll).is_some()
+            && !self.by_name.contains_key(&(
+                thunk.dll.to_ascii_lowercase(),
+                self.profile_import_name(thunk),
+            ));
+        let native_middleware = fallback && coredll::native_import_available(kernel, thunk);
+        let handler_opt = if native_middleware {
+            Some(coredll::native_import as Handler)
+        } else {
+            handler_opt
+        };
         let report_missing = handler_opt.is_none()
             && self
                 .unimplemented_sink
@@ -958,7 +961,9 @@ impl Dispatcher for WinCeDispatcher {
             let (ret, status) = match &outcome {
                 Ok(DispatchOutcome::ReturnedR0(v)) | Ok(DispatchOutcome::ReturnedR0R1(v, _)) => (
                     *v,
-                    if ignored_dll(&thunk.dll).is_some() {
+                    if native_middleware {
+                        "native"
+                    } else if fallback {
                         "ignored"
                     } else {
                         "ok"
@@ -1299,7 +1304,17 @@ mod tests {
     fn the_prefix_covers_the_version_suffixed_spellings() {
         assert!(ignored_dll("FMODCE.DLL").is_some(), "match is case-blind");
         assert!(ignored_dll("fmodce370.dll").is_some());
-        assert!(ignored_dll("coredll.dll").is_none());
+        assert!(ignored_dll("FMODCE3.75.dll").is_some());
+        for other in [
+            "coredll.dll",
+            "fmodce_mixer.dll",
+            "fmodce37.exe",
+            "fmodce..dll",
+            "fmodce37x.dll",
+            "fmodce.dll.bak",
+        ] {
+            assert!(ignored_dll(other).is_none());
+        }
     }
 
     #[test]
@@ -1314,7 +1329,8 @@ mod tests {
             "reported {} (bits {bits:#010x})",
             f32::from_bits(bits)
         );
-        // Everything else just has to look like success.
+        assert_eq!(fmod.value_for("FSOUND_Unknown"), 0);
+        assert_eq!(fmod.value_for("FMUSIC_LoadSongEx"), 0);
         assert_eq!(fmod.value_for("FSOUND_Init"), 1);
     }
 

@@ -363,24 +363,33 @@ on output memory or state after an apparent success.
 | `GetSystemPaletteEntries` | `0` | No entries. Check indexed display fallbacks. |
 | `waveOutMessage` | `0` | Possible false success. Identify the message and any required output first. |
 | `UnregisterFunc1` | `0` | Unclassified legacy result. Identify the caller and ownership contract. |
-| `SetROP2` | `1` | No per-DC mode. Test XOR drawing twice, prior mode and SaveDC/RestoreDC. |
-| `SetStretchBltMode` | `1` | No per-DC mode. Test shrink filters and restoration. |
 | `GdiSetBatchLimit` | `1` | Immediate renderer. No queue limit is stored. |
 | `GdiFlush` | `1` | Synchronous no-op. Check visibility of writes before presentation. |
 | `SystemIdleTimerReset` | `0` | No idle timer. Preserve the fast path used by Toy Golf. |
 | `ImmEscapeW` | `0` | Unsupported escape. Check individual command contracts. |
 | `ImmSetCompositionWindow` | `1` | Simulated success. Check composition positioning. |
-| `SipSetCurrentIM` | `1` | Simulated success. Check input method selection on subsequent reads. |
-| `SipStatus` | `0` | Fixed status. Check the software keyboard lifecycle. |
 | `uncaught_exception` | `0` | Assumes no active unwind. Check native exception paths. |
 | `CacheSync` | `1` | Compatibility hint. Test code modification and translation invalidation. |
 | `ord:1825` | `0` | Unclassified ordinal. Identify the target CE image and importing binary. |
 
-Custom handlers require separate review. The fmodce prefix fallback in
-`pocket-winceapi/src/lib.rs` returns 1 by default and reports version 3.75
-to Xtrakt. This permits startup without proving audio output. Compare runs with
-and without native middleware. WMP collection slots in `ole32.rs` can also
-return compatibility results. Check output pointers before adding callers.
+The SIP handlers validate the keyboard identifier and return status 1.
+SetROP2 and SetStretchBltMode track valid selections per DC and return the
+previous mode. SaveDC and RestoreDC include those selections. Disk snapshots
+retain the previous schema and restore default modes. The rasterizer does
+not yet implement every selected operation or filter.
+
+DirectDraw palettes store entries in the guest heap. The clipper remembers
+its HWND. List operations and device identification return E_NOTIMPL.
+Enumeration callbacks and indexed rendering still need independent validation.
+
+FMOD CE fallback accepts fmodce.dll and numeric versions. Explicit handlers
+and supplied native middleware take precedence. Without a DLL, GetVersion
+reports 3.75, FSOUND_Init returns 1 and unknown symbols return zero. Neither
+this nor the nSoundX fallback produces audio. HSS group controls apply to
+active channels belonging to the addressed speaker. WMP get_URL returns an
+owned BSTR for the last accepted local path. Free it with SysFreeString.
+Collection slots remain compatibility responses.
+
 CLI runs default to unlimited messages. Pass an explicit budget for bounded
 diagnostics. CAB imports prefer declared paths and unambiguous installer
 metadata. Choose geometry and rotation manually for handset-specific builds.

@@ -80,12 +80,18 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "?volumeSounds@hssSpeaker@@QAAIXZ", get_sound_volume);
     d.register_handler(dll, "?volumeMusics@hssSpeaker@@QAAIXZ", get_music_volume);
 
-    // Pause/unpause map onto the engine's global pause; there is no
-    // per-group pause in the mixer and no game we target needs one.
-    d.register_handler(dll, "?pauseSounds@hssSpeaker@@QAAXXZ", pause);
-    d.register_handler(dll, "?pauseMusics@hssSpeaker@@QAAXXZ", pause);
-    d.register_handler(dll, "?unpauseSounds@hssSpeaker@@QAAXXZ", unpause);
-    d.register_handler(dll, "?unpauseMusics@hssSpeaker@@QAAXXZ", unpause);
+    d.register_handler(dll, "?pauseSounds@hssSpeaker@@QAAXXZ", |ctx| {
+        control(ctx, false, Some(true))
+    });
+    d.register_handler(dll, "?pauseMusics@hssSpeaker@@QAAXXZ", |ctx| {
+        control(ctx, true, Some(true))
+    });
+    d.register_handler(dll, "?unpauseSounds@hssSpeaker@@QAAXXZ", |ctx| {
+        control(ctx, false, Some(false))
+    });
+    d.register_handler(dll, "?unpauseMusics@hssSpeaker@@QAAXXZ", |ctx| {
+        control(ctx, true, Some(false))
+    });
 
     // Remaining surface with no state behind it.
     let success_stubs = ["?bufferLength@hssSpeaker@@QAAHH@Z"];
@@ -625,23 +631,38 @@ fn play(ctx: &mut CallCtx<'_>, group: u32) -> Result<DispatchOutcome, KernelErro
 
 /// `void hssSpeaker::stopSounds()`.
 fn stop_sounds(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    for channel in ctx.kernel.hss.channels.values_mut().filter(|c| !c.music) {
-        channel.stopped = true;
-        ctx.kernel.audio.stop_voice_group(channel.group);
-    }
-    ctx.kernel.audio.stop_voice_group(HSS_SOUND_GROUP);
-    Ok(DispatchOutcome::ReturnedR0(1))
+    control(ctx, false, None)
+}
+fn stop_musics(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    control(ctx, true, None)
 }
 
-/// `void hssSpeaker::stopMusics()`. Must not touch the sound effects —
-/// JumpyBall calls this on every level change while effects are still
-/// playing.
-fn stop_musics(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    for channel in ctx.kernel.hss.channels.values_mut().filter(|c| c.music) {
-        channel.stopped = true;
-        ctx.kernel.audio.stop_voice_group(channel.group);
+/// None stops the active channels. Speaker suspension remains independent.
+fn control(
+    ctx: &mut CallCtx<'_>,
+    music: bool,
+    pause: Option<bool>,
+) -> Result<DispatchOutcome, KernelError> {
+    let speaker = ctx.arg_u32(0)?;
+    for ((owner, _), channel) in &mut ctx.kernel.hss.channels {
+        if *owner != speaker || channel.music != music || channel.stopped {
+            continue;
+        }
+        if let Some(paused) = pause {
+            if channel.paused == paused {
+                continue;
+            }
+            channel.offset = channel.position();
+            channel.started = std::time::Instant::now();
+            channel.paused = paused;
+            ctx.kernel
+                .audio
+                .pause_voice_group(channel.group, paused || channel.suspended);
+        } else {
+            channel.stopped = true;
+            ctx.kernel.audio.stop_voice_group(channel.group);
+        }
     }
-    ctx.kernel.audio.stop_voice_group(HSS_MUSIC_GROUP);
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -714,16 +735,6 @@ fn close_speaker(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     ctx.kernel.hss.suspended_speakers.remove(&speaker);
     ctx.kernel.hss.opened = !ctx.kernel.hss.speakers.is_empty();
     Ok(DispatchOutcome::ReturnedR0(0))
-}
-
-fn pause(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel.audio.set_paused(true);
-    Ok(DispatchOutcome::ReturnedR0(1))
-}
-
-fn unpause(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel.audio.set_paused(false);
-    Ok(DispatchOutcome::ReturnedR0(1))
 }
 
 fn ok(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -917,6 +928,39 @@ mod tests {
             ),
             DispatchOutcome::ReturnedR0((-200i32) as u32)
         );
+    }
+
+    #[test]
+    fn speaker_commands_only_target_the_requested_pool() {
+        use crate::bluetooth::tests::{call, setup};
+        let (mut cpu, mut k, mut d) = setup();
+        for (owner, index, music) in [(1, 0, true), (1, 1, false), (2, 0, true)] {
+            let mut c = pocket_kernel::HssChannel::new(100 + owner * 2 + index);
+            c.music = music;
+            c.stopped = false;
+            c.frames = 22050;
+            k.hss.channels.insert((owner, index), c);
+        }
+        for (name, paused) in [
+            ("?pauseMusics@hssSpeaker@@QAAXXZ", true),
+            ("?unpauseMusics@hssSpeaker@@QAAXXZ", false),
+        ] {
+            call(&mut cpu, &mut k, &mut d, "hss.dll", name, &[1]);
+            assert_eq!(k.hss.channels[&(1, 0)].paused, paused);
+            assert!(!k.hss.channels[&(1, 1)].paused);
+            assert!(!k.hss.channels[&(2, 0)].paused);
+        }
+        call(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "hss.dll",
+            "?stopMusics@hssSpeaker@@QAAXXZ",
+            &[1],
+        );
+        assert!(k.hss.channels[&(1, 0)].stopped);
+        assert!(!k.hss.channels[&(1, 1)].stopped);
+        assert!(!k.hss.channels[&(2, 0)].stopped);
     }
 
     #[test]

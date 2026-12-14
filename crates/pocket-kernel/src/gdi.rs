@@ -240,8 +240,20 @@ pub struct Dc {
     pub bk_color: u32,
     pub bk_transparent: bool,
     pub current_position: (i32, i32),
+    // Transient like the original fixed responses. Keep the serialized DC
+    // layout stable while SaveDC/RestoreDC clone the live mode selections.
+    #[serde(skip, default = "copy_pen")]
+    pub rop2: u32,
+    #[serde(skip, default = "color_on_color")]
+    pub stretch_mode: u32,
 }
 
+fn copy_pen() -> u32 {
+    13
+}
+fn color_on_color() -> u32 {
+    3
+}
 impl Default for Dc {
     fn default() -> Self {
         Self {
@@ -260,6 +272,8 @@ impl Default for Dc {
             bk_color: 0x00ff_ffff,
             bk_transparent: false,
             current_position: (0, 0),
+            rop2: copy_pen(),
+            stretch_mode: color_on_color(),
         }
     }
 }

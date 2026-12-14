@@ -781,6 +781,55 @@ pub(super) fn get_sys_color_brush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
     Ok(DispatchOutcome::ReturnedR0(h))
 }
 
+pub(super) fn set_rop2(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    select_mode(ctx, true)
+}
+pub(super) fn set_stretch_blt_mode(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    select_mode(ctx, false)
+}
+fn select_mode(ctx: &mut CallCtx<'_>, rop: bool) -> Result<DispatchOutcome, KernelError> {
+    let handle = ctx.arg_u32(0)?;
+    let value = ctx.arg_u32(1)?;
+    let Some(dc) = ctx.kernel.gdi.dc_mut(handle) else {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    let (slot, highest) = if rop {
+        (&mut dc.rop2, 16)
+    } else {
+        (&mut dc.stretch_mode, 4)
+    };
+    if !(1..=highest).contains(&value) {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    Ok(DispatchOutcome::ReturnedR0(std::mem::replace(slot, value)))
+}
+#[test]
+fn modes_follow_dc_save_restore_and_reject_invalid_values() {
+    use crate::bluetooth::tests::{call, setup};
+    let (mut cpu, mut k, mut d) = setup();
+    let h = k.gdi.create_memory_dc();
+    let other = k.gdi.create_memory_dc();
+    for (name, default, invalid) in [("SetROP2", 13, 17), ("SetStretchBltMode", 3, 5)] {
+        let level = k.gdi.save_dc(h).unwrap();
+        for (dc, mode, expected) in [
+            (h, 2, default),
+            (h, invalid, 0),
+            (other, 1, default),
+            (h, 1, 2),
+        ] {
+            assert_eq!(
+                call(&mut cpu, &mut k, &mut d, "coredll.dll", name, &[dc, mode]),
+                DispatchOutcome::ReturnedR0(expected)
+            );
+        }
+        assert!(k.gdi.restore_dc(h, level as i32));
+        assert_eq!(
+            call(&mut cpu, &mut k, &mut d, "coredll.dll", name, &[h, 2]),
+            DispatchOutcome::ReturnedR0(default)
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{STOCK_NULL_BRUSH, STOCK_NULL_PEN};

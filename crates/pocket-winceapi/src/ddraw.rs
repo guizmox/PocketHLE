@@ -271,7 +271,7 @@ pub fn register(d: &mut WinCeDispatcher) {
         .chain(SURFACE_METHODS.iter())
         .chain(SURFACE_COMPAT_METHODS.iter())
     {
-        let handler = match *name {
+        let handler: crate::Handler = match *name {
             "ddraw_qi" => ddraw_qi,
             "ddraw_add_ref" => add_ref,
             "ddraw_release" => ddraw_release,
@@ -282,12 +282,12 @@ pub fn register(d: &mut WinCeDispatcher) {
             "ddraw_create_clipper" => ddraw_create_clipper,
             "ddraw_set_cooperative_level" => ddraw_set_cooperative_level,
             "ddraw_get_caps" => ddraw_get_caps,
-            "ddraw_get_fourcc_codes"
-            | "ddraw_get_monitor_frequency"
-            | "ddraw_restore_display_mode"
+            "ddraw_get_fourcc_codes" => |ctx| return_word(ctx, 0),
+            "ddraw_get_device_identifier" => unsupported_ddraw,
+            "ddraw_get_monitor_frequency" => |ctx| return_word(ctx, 60),
+            "ddraw_restore_display_mode"
             | "ddraw_restore_all_surfaces"
             | "ddraw_test_cooperative_level"
-            | "ddraw_get_device_identifier"
             | "ddraw_set_display_mode" => ddraw_ok,
             "ddraw_get_display_mode" => ddraw_get_display_mode,
             "ddraw_wait_for_vertical_blank" => ddraw_wait_for_vertical_blank,
@@ -301,12 +301,16 @@ pub fn register(d: &mut WinCeDispatcher) {
             "palette_qi" => palette_qi,
             "palette_add_ref" => add_ref,
             "palette_release" => release,
-            "palette_get_caps" | "palette_get_entries" | "palette_set_entries" => palette_ok,
+            "palette_get_caps" => palette_caps,
+            "palette_get_entries" => |ctx| palette_entries(ctx, false),
+            "palette_set_entries" => |ctx| palette_entries(ctx, true),
             "clipper_qi" => clipper_qi,
             "clipper_add_ref" => add_ref,
             "clipper_release" => release,
             "clipper_set_hwnd" => clipper_set_hwnd,
-            _ if name.starts_with("clipper_") => clipper_ok,
+            "clipper_get_hwnd" => clipper_get_hwnd,
+            "clipper_is_clip_list_changed" => |ctx| return_word(ctx, 0),
+            "clipper_get_clip_list" | "clipper_set_clip_list" => unsupported_ddraw,
             "surface_qi" => surface_qi,
             "surface_add_ref" => surface_add_ref,
             "surface_get_attached" => surface_get_attached,
@@ -503,7 +507,10 @@ fn direct_draw_create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
 
 fn ddraw_create_clipper(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let out = ctx.arg_u32(2)?;
-    let object = alloc_object(ctx, &CLIPPER_METHODS, 0xDEAD_DD04)?;
+    if !crate::guest_memory::access(ctx, out, 4, Prot::WRITE)? {
+        return Ok(DispatchOutcome::ReturnedR0(0x8000_4003));
+    }
+    let object = alloc_object_with(ctx, &CLIPPER_METHODS, 0xDEAD_DD04, &[CLIP_TAG, 0])?;
     if out != 0 {
         ctx.cpu.write_mem(out, &object.to_le_bytes())?;
     }
@@ -531,8 +538,32 @@ fn ddraw_qi(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 
 fn ddraw_create_palette(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let out = ctx.arg_u32(2)?;
-    let object = alloc_object(ctx, &PALETTE_METHODS, FAKE_PALETTE)?;
+    let flags = ctx.arg_u32(1)?;
+    let source = ctx.arg_u32(2)?;
+    let out = ctx.arg_u32(3)?;
+    if !crate::guest_memory::access(ctx, out, 4, Prot::WRITE)? {
+        return Ok(DispatchOutcome::ReturnedR0(0x8000_4003));
+    }
+    let Some((count, stride)) = palette_shape(flags) else {
+        return Ok(DispatchOutcome::ReturnedR0(0x8007_0057));
+    };
+    let len = count * stride;
+    let mut words = vec![PAL_TAG, flags];
+    if source == 0 {
+        words.resize(2 + len.div_ceil(4) as usize, 0);
+    } else {
+        if !crate::guest_memory::access(ctx, source, len, Prot::READ)? {
+            return Ok(DispatchOutcome::ReturnedR0(0x8000_4003));
+        }
+        let mut bytes = ctx.cpu.read_mem(source, len)?;
+        bytes.resize(len.div_ceil(4) as usize * 4, 0);
+        words.extend(
+            bytes
+                .chunks_exact(4)
+                .map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])),
+        );
+    }
+    let object = alloc_object_with(ctx, &PALETTE_METHODS, FAKE_PALETTE, &words)?;
     if out != 0 {
         ctx.cpu.write_mem(out, &object.to_le_bytes())?;
     }
@@ -846,11 +877,43 @@ fn clipper_qi(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
-fn clipper_ok(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+const CLIP_TAG: u32 = u32::from_le_bytes(*b"CLP1");
+const PAL_TAG: u32 = u32::from_le_bytes(*b"PAL1");
+fn unsupported_ddraw(_: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(0x8000_4001))
+}
+fn return_word(ctx: &mut CallCtx<'_>, value: u32) -> Result<DispatchOutcome, KernelError> {
+    let out = ctx.arg_u32(1)?;
+    if !crate::guest_memory::access(ctx, out, 4, Prot::WRITE)? {
+        return Ok(DispatchOutcome::ReturnedR0(0x8000_4003));
+    }
+    ctx.cpu.write_mem(out, &value.to_le_bytes())?;
     Ok(DispatchOutcome::ReturnedR0(0))
 }
-
-fn clipper_set_hwnd(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+// Objects created by earlier snapshots have only a vtable pointer.
+fn private_object(ctx: &mut CallCtx<'_>, tag: u32) -> Result<Option<u32>, KernelError> {
+    let p = ctx.arg_u32(0)?;
+    if ctx.kernel.heap.msize(p).unwrap_or(0) < 12 || ctx.cpu.read_u32_le(p + 4)? != tag {
+        return Ok(None);
+    }
+    Ok(Some(p))
+}
+fn clipper_get_hwnd(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let Some(p) = private_object(ctx, CLIP_TAG)? else {
+        return unsupported_ddraw(ctx);
+    };
+    let hwnd = ctx.cpu.read_u32_le(p + 8)?;
+    return_word(ctx, hwnd)
+}
+fn clipper_set_hwnd(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let Some(p) = private_object(ctx, CLIP_TAG)? else {
+        return unsupported_ddraw(ctx);
+    };
+    if ctx.arg_u32(1)? != 0 {
+        return Ok(DispatchOutcome::ReturnedR0(0x8007_0057));
+    }
+    let hwnd = ctx.arg_u32(2)?;
+    ctx.cpu.write_mem(p + 8, &hwnd.to_le_bytes())?;
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
@@ -863,7 +926,53 @@ fn palette_qi(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
-fn palette_ok(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+fn palette_shape(flags: u32) -> Option<(u32, u32)> {
+    let entries = match flags & 0x305 {
+        0x100 => 2,
+        0x200 => 4,
+        1 => 16,
+        4 => 256,
+        _ => return None,
+    };
+    Some((entries, if flags & 2 != 0 { 1 } else { 4 }))
+}
+fn palette_caps(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let Some(p) = private_object(ctx, PAL_TAG)? else {
+        return unsupported_ddraw(ctx);
+    };
+    let flags = ctx.cpu.read_u32_le(p + 8)?;
+    return_word(ctx, flags)
+}
+fn palette_entries(ctx: &mut CallCtx<'_>, set: bool) -> Result<DispatchOutcome, KernelError> {
+    let Some(p) = private_object(ctx, PAL_TAG)? else {
+        return unsupported_ddraw(ctx);
+    };
+    let Some((capacity, stride)) = palette_shape(ctx.cpu.read_u32_le(p + 8)?) else {
+        return unsupported_ddraw(ctx);
+    };
+    let start = ctx.arg_u32(2)?;
+    let count = ctx.arg_u32(3)?;
+    let buffer = ctx.arg_u32(4)?;
+    if ctx.arg_u32(1)? != 0
+        || start >= capacity
+        || count == 0
+        || count > capacity - start
+        || ctx.kernel.heap.msize(p).unwrap_or(0) < 12 + capacity * stride
+    {
+        return Ok(DispatchOutcome::ReturnedR0(0x8007_0057));
+    }
+    let n = count * stride;
+    if !crate::guest_memory::access(ctx, buffer, n, if set { Prot::READ } else { Prot::WRITE })? {
+        return Ok(DispatchOutcome::ReturnedR0(0x8000_4003));
+    }
+    let entries = p + 12 + start * stride;
+    let (src, dst) = if set {
+        (buffer, entries)
+    } else {
+        (entries, buffer)
+    };
+    let bytes = ctx.cpu.read_mem(src, n)?;
+    ctx.cpu.write_mem(dst, &bytes)?;
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
@@ -2037,6 +2146,34 @@ mod tests {
         pixel_format_bytes, surface_desc_bytes, CLIPPER_METHODS, DDRAW_METHODS, PALETTE_METHODS,
         SURFACE_METHODS,
     };
+
+    #[test]
+    fn palette_and_clipper_round_trip() {
+        use crate::bluetooth::tests::{call, setup};
+        use pocket_cpu::Cpu;
+        use pocket_kernel::DispatchOutcome::ReturnedR0;
+        let (mut cpu, mut k, mut d) = setup();
+        macro_rules! invoke {
+            ($name:expr,$args:expr,$want:expr) => {
+                assert_eq!(
+                    call(&mut cpu, &mut k, &mut d, "coredll.dll", $name, &$args),
+                    ReturnedR0($want)
+                )
+            };
+        }
+        cpu.write_mem(0x1200, &[1, 2, 3, 4]).unwrap();
+        invoke!("ddraw_create_palette", [0, 4, 0, 0x1100, 0], 0);
+        let p = cpu.read_u32_le(0x1100).unwrap();
+        invoke!("palette_set_entries", [p, 0, 255, 1, 0x1200], 0);
+        invoke!("palette_get_entries", [p, 0, 255, 2, 0x1204], 0x8007_0057);
+        invoke!("palette_get_entries", [p, 0, 255, 1, 0x1204], 0);
+        assert_eq!(cpu.read_mem(0x1204, 4).unwrap(), [1, 2, 3, 4]);
+        invoke!("ddraw_create_clipper", [0, 0, 0x1100, 0], 0);
+        let c = cpu.read_u32_le(0x1100).unwrap();
+        invoke!("clipper_set_hwnd", [c, 0, 0x1234], 0);
+        invoke!("clipper_get_hwnd", [c, 0x1100], 0);
+        assert_eq!(cpu.read_u32_le(0x1100).unwrap(), 0x1234);
+    }
 
     #[test]
     fn compact_caps_and_overlay_preserve_the_primary_surface() {

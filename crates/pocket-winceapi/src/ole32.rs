@@ -627,6 +627,26 @@ mod tests {
         let (p, c, _) = players[0];
         invoke!(WMP_METHODS[10], [c], 0);
         invoke!("wmp_put_url", [p, 0x1700], 0x8000_4005);
+        invoke!("wmp_get_url", [p, 0], E_POINTER);
+        invoke!("wmp_get_url", [p, 0x1400], 0);
+        let url = cpu.read_u32_le(0x1400).unwrap();
+        let expected: Vec<u8> = r"\music.mp3"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(cpu.read_u32_le(url - 4).unwrap(), expected.len() as u32);
+        assert_eq!(cpu.read_mem(url, expected.len() as u32).unwrap(), expected);
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "oleaut32.dll",
+                "SysFreeString",
+                &[url]
+            ),
+            ReturnedR0(0)
+        );
         for (player, state) in [(p, 2), (players[1].0, 3), (players[2].0, 3)] {
             invoke!("wmp_get_play_state", [player, 0x1400], 0);
             assert_eq!(cpu.read_u32_le(0x1400).unwrap(), state);

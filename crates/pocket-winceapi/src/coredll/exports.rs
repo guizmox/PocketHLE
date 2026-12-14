@@ -755,8 +755,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "GetSystemDefaultLCID", en_us_lang_id);
     // Compatibility responses only. No pending GDI queue, and no
     // per-DC raster/stretch mode in the current snapshot format.
-    d.register_constant(dll, "SetROP2", 1, one_returning);
-    d.register_constant(dll, "SetStretchBltMode", 1, one_returning);
+    d.register_handler(dll, "SetROP2", set_rop2);
+    d.register_handler(dll, "SetStretchBltMode", set_stretch_blt_mode);
     d.register_constant(dll, "GdiSetBatchLimit", 1, one_returning);
     d.register_constant(dll, "GdiFlush", 1, one_returning);
     d.register_handler(dll, "SetDIBitsToDevice", set_di_bits_to_device);
@@ -1044,10 +1044,9 @@ pub fn register(d: &mut WinCeDispatcher) {
     // size when it fails, but spelling that out here keeps the
     // trace clean.
     d.register_handler(dll, "SipGetInfo", sip_get_info);
-    d.register_constant(dll, "SipSetCurrentIM", 1, one_returning);
+    // ce_sip owns SipSetCurrentIM and SipStatus.
     d.register_handler(dll, "SipShowIM", sip_show_im);
     d.register_handler(dll, "SipSetInfo", crate::shell_keyboard::sip_set_info);
-    d.register_constant(dll, "SipStatus", 0, zero_returning);
     d.register_handler(dll, "AllKeys", all_keys);
 
     // Coredll exports four ordinals every modern Pocket PC binary

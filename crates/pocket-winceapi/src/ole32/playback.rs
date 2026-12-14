@@ -262,6 +262,27 @@ pub(super) fn dispatch(
                 write(ctx, p + PATH, 0)?;
                 0
             }
+            "wmp_get_url" => {
+                let out = ctx.arg_u32(1)?;
+                if !access(ctx, out, 4, Prot::WRITE)? {
+                    return Ok(Some(DispatchOutcome::ReturnedR0(E_POINTER)));
+                }
+                let Some(path) = crate::guest_memory::text(ctx, p + PATH, UNITS)? else {
+                    return Ok(Some(DispatchOutcome::ReturnedR0(E_POINTER)));
+                };
+                let bstr = crate::msxml::alloc_bstr(ctx, &path)?;
+                if let Err(e) = write(ctx, out, bstr) {
+                    if bstr != 0 {
+                        crate::msxml::free_bstr(ctx, bstr)?;
+                    }
+                    return Err(e);
+                }
+                if bstr == 0 {
+                    E_OUTOFMEMORY
+                } else {
+                    0
+                }
+            }
             "wmp_put_url" => {
                 let path = ctx.arg_u32(1)?;
                 let auto = ctx.cpu.read_u32_le(p + AUTO)? != 0;

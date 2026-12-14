@@ -390,7 +390,9 @@ pub(crate) fn native_import_available(kernel: &KernelState, thunk: &pocket_kerne
 // A supplied HTC SDK likewise owns its sensor handles and return-code ABI.
 pub(crate) fn native_import_preferred(kernel: &KernelState, thunk: &pocket_kernel::Thunk) -> bool {
     let mfc = thunk.dll.eq_ignore_ascii_case("mfcce300.dll");
+    // Keep every nSoundX operation on the same backend, including teardown.
     if !mfc
+        && !thunk.dll.eq_ignore_ascii_case("nsoundx.dll")
         && !legacy_native_winsock(kernel, &thunk.dll)
         && !thunk.dll.eq_ignore_ascii_case("zlib.dll")
         && !thunk.dll.eq_ignore_ascii_case("htcsensorsdk.dll")
