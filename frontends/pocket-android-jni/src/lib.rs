@@ -872,7 +872,13 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_readGameSettings<'loc
         let entry = lib
             .get(&id)
             .ok_or_else(|| anyhow::anyhow!("unknown game"))?;
-        Ok(serde_json::to_string(&entry.settings)?)
+        let mut settings = serde_json::to_value(&entry.settings)?;
+        settings["presentation_rotation_degrees"] = entry
+            .settings
+            .presentation_rotation(pocket_library::is_gizmondo_game(entry, &root))
+            .degrees()
+            .into();
+        Ok(settings.to_string())
     })();
     match result {
         Ok(j) => new_jstring(&env, j),

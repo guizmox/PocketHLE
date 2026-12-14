@@ -134,35 +134,36 @@ See the [compatibility catalogue](COMPATIBILITY.md) for additional titles and
 variants. The results below are maintainer-reported; hardware and online features
 also depend on host permissions, connected devices and available services.
 
-| Game / card | Status | Additional features |
-| --- | --- | --- |
-| Agaju — The Sacred Path of Treasure | OK | Camera |
-| Alien Hominid | OK | — |
-| Ball Busters | OK | — |
-| Battlestations | OK | — |
-| Carmageddon | OK | — |
-| Catapult | OK | Camera, Bluetooth |
-| Chicane | OK | Bluetooth |
-| Classic Compendium | OK | — |
-| Classic Compendium 2 | OK | — |
-| Colors | OK | GPS, data, camera |
-| Conflict: Vietnam | OK | — |
-| Fathammer Classics | OK | — |
-| FIFA Football 2005 | OK | — |
-| Gizmondo Demonstrations / Demo Card | OK | — |
-| Gizmondo Motocross 2005 | OK | — |
-| Hit & Myth | OK | — |
-| Kiosk Card | OK | — |
-| Pocket Ping Pong 2005 | OK | — |
-| Richard Burns Rally | OK | — |
-| Sticky Balls | OK | — |
+| Game / card | Status | Notes | Additional features |
+| --- | --- | --- | --- |
+| Agaju — The Sacred Path of Treasure | OK | — | Camera |
+| Alien Hominid | OK | — | — |
+| Ball Busters | OK | — | — |
+| Battlestations | OK | — | — |
+| Carmageddon | OK | — | — |
+| Catapult | OK | — | Camera, Bluetooth |
+| Chicane | OK | — | Bluetooth |
+| Classic Compendium | OK | — | — |
+| Classic Compendium 2 | OK | — | — |
+| Colors | OK | — | GPS, data, camera |
+| Conflict: Vietnam | OK | — | — |
+| Fathammer Classics | OK | — | — |
+| FIFA Football 2005 | OK | — | — |
+| Gizmondo Demonstrations / Demo Card | OK | — | — |
+| Gizmondo Motocross 2005 | OK | — | — |
+| Hit & Myth | OK | — | — |
+| Kiosk Card | OK | — | — |
+| Pocket Ping Pong 2005 | OK | — | — |
+| Rayman Ultimate (homebrew) | Startup tested | Enable **90° Screen Rotation** in Game Options → Graphics and restart the game. | — |
+| Richard Burns Rally | OK | — | — |
+| Sticky Balls | OK | — | — |
 | Stuntcar Extreme | Runs with a visual issue reported | Blue artifacts behind some HUD text. Use internal resolution ×1 for now. | Bluetooth |
-| Toy Golf | OK | — |
-| Trailblazer | OK | — |
-| Hockey Rage 2005 | OK | — |
-| Interstellar Flames 2 | OK | — |
-| Point of Destruction | OK | — |
-| SSX 3 | OK | — |
+| Toy Golf | OK | — | — |
+| Trailblazer | OK | — | — |
+| Hockey Rage 2005 | OK | — | — |
+| Interstellar Flames 2 | OK | — | — |
+| Point of Destruction | OK | — | — |
+| SSX 3 | OK | — | — |
 
 ## GTShell profiles
 

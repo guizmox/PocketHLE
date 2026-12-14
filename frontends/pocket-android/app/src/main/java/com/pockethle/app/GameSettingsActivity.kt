@@ -86,6 +86,17 @@ class GameSettingsActivity : HostKeyActivity() {
                     }
                 })
             }
+            findPreference<androidx.preference.SwitchPreferenceCompat>("gizmondo_rotation")?.apply {
+                isVisible = isGizmondo
+                isChecked = current.screen == "qvga"
+                setOnPreferenceChangeListener { _, value ->
+                    val previous = current
+                    current = current.copy(screen = if (value == true) "qvga" else "portrait", rotation = "none")
+                    val saved = writeGameSettings()
+                    if (!saved) current = previous
+                    saved
+                }
+            }
             findPreference<ListPreference>("screen")?.isVisible =
                 !isGizmondo
             findPreference<androidx.preference.PreferenceCategory>("device_identity_category")?.isVisible =

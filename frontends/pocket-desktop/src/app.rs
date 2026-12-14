@@ -3867,41 +3867,40 @@ impl PocketLauncher {
             .spacing(Vec2::new(12.0, 8.0))
             .show(ui, |ui| {
                 if is_gizmondo {
-                    ui.label("Screen");
-                    let portrait = draft.screen == ScreenPref::Qvga;
-                    crate::controller_ui::ComboBox::from_id_source("game_screen")
-                        .selected_text(if portrait { "QVGA portrait (240 × 320)" } else { "Gizmondo default (320 × 240)" })
-                        .show_ui(ui, |ui| {
-                            let mut choice = portrait;
-                            crate::controller_ui::selectable_value(ui, &mut choice, false, "Gizmondo default (320 × 240)");
-                            crate::controller_ui::selectable_value(ui, &mut choice, true, "QVGA portrait (240 × 320)");
-                            if choice != portrait {
-                                draft.screen = if choice { ScreenPref::Qvga } else { ScreenPref::Portrait };
-                            }
-                        });
-                    ui.end_row();
-                } else if let Some(game) = self.library.get(&id).filter(|_| !is_windows_ce) {
-                    let choices = display.get_or_insert_with(|| DisplayChoices::for_game(game, self.library.root()));
-                    compatibility_display(ui, *choices, &mut draft.screen);
+                    ui.label("90° Screen Rotation");
+                    let mut enabled = draft.screen == ScreenPref::Qvga;
+                    if crate::controller_ui::checkbox(ui, &mut enabled, "Clockwise")
+                        .on_hover_text("Use a 240×320 framebuffer for portrait homebrew. Controls stay in place. Restart the game to apply.")
+                        .changed()
+                    {
+                        draft.screen = if enabled { ScreenPref::Qvga } else { ScreenPref::Portrait };
+                        draft.rotation = RotationPref::None;
+                    }
                     ui.end_row();
                 } else {
-                    ui.label("Screen");
-                    crate::controller_ui::ComboBox::from_id_source("game_screen")
-                        .selected_text(draft.screen.label())
-                        .show_ui(ui, |ui| {
-                            for pref in ScreenPref::ALL {
-                                crate::controller_ui::selectable_value(ui, &mut draft.screen, pref, pref.label());
-                            }
-                        });
+                    if let Some(game) = self.library.get(&id).filter(|_| !is_windows_ce) {
+                        let choices = display.get_or_insert_with(|| DisplayChoices::for_game(game, self.library.root()));
+                        compatibility_display(ui, *choices, &mut draft.screen);
+                        ui.end_row();
+                    } else {
+                        ui.label("Screen");
+                        crate::controller_ui::ComboBox::from_id_source("game_screen")
+                            .selected_text(draft.screen.label())
+                            .show_ui(ui, |ui| {
+                                for pref in ScreenPref::ALL {
+                                    crate::controller_ui::selectable_value(ui, &mut draft.screen, pref, pref.label());
+                                }
+                            });
+                        ui.end_row();
+                    }
+
+                    ui.label("");
+                    ui.vertical(|ui| {
+                        ui.set_max_width(380.0);
+                        ui.add(egui::Label::new("Screen size reported to the game. Choose the size the game was designed for; this does not rotate the picture. Restart the game to apply.").wrap(true));
+                    });
                     ui.end_row();
                 }
-
-                ui.label("");
-                ui.vertical(|ui| {
-                    ui.set_max_width(380.0);
-                    ui.add(egui::Label::new("Screen size reported to the game. Choose the size the game was designed for; this does not rotate the picture. Restart the game to apply.").wrap(true));
-                });
-                ui.end_row();
 
                 ui.label("Frame rate limit");
                 let inherited_limit_label = format!("Emulator default ({})", self.library.config().frame_rate_limit.label());
@@ -4415,11 +4414,15 @@ impl PocketLauncher {
     }
 
     fn gizmondo_presentation_size(&self, frame: &FrameSnapshot) -> [u32; 2] {
-        pocket_core::winceapi::gles::gizmondo_presentation_size(
+        let mut size = pocket_core::winceapi::gles::gizmondo_presentation_size(
             self.running_gizmondo_presentation_policy,
             [frame.width, frame.height],
             [frame.texture_width, frame.texture_height],
-        )
+        );
+        if self.game_rotation.is_quarter_turn() {
+            size.swap(0, 1);
+        }
+        size
     }
 
     fn ui_fullscreen_game(&mut self, ui: &mut egui::Ui) {
@@ -7357,13 +7360,13 @@ impl PocketLauncher {
         // Start turned the way this game was saved: a portrait-rendered
         // landscape title is unplayable until it is turned, and the user
         // should not have to re-pick that on every launch.
-        self.game_rotation = game.settings.rotation;
+        self.running_is_gizmondo = is_gizmondo_game(game, self.library.root());
+        self.game_rotation = game.settings.presentation_rotation(self.running_is_gizmondo);
         self.gamepad_rx.set_deadzone(game.settings.dpad_deadzone);
         self.screen = Screen::Run;
         self.game_viewport_active = true;
         self.running_game = Some(game.display_name.clone());
         self.running_game_id = Some(game.id.clone());
-        self.running_is_gizmondo = is_gizmondo_game(game, self.library.root());
         self.running_gizmondo_presentation_policy = self.library.config().gles_internal_resolution;
         self.running_simulated_tilt = !self.running_windows_ce
             && !self.running_is_gizmondo

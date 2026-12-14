@@ -8,15 +8,19 @@ crates/pocket-library/src/lib.rs
 crates/pocket-pe/Cargo.toml
 crates/pocket-pe/src/lib.rs
 crates/pocket-pe/src/upx_metadata.rs
+crates/pocket-session/src/compatibility.rs
 crates/pocket-winceapi/src/coredll/gdi_blit.rs
 crates/pocket-winceapi/src/coredll/paint_presentation.rs
 crates/pocket-winceapi/src/coredll/retained_window_dc_tests.rs
 crates/pocket-winceapi/src/ole32.rs
+docs/COMPATIBILITY.md
 docs/FRONTENDS.md
+docs/GIZMONDO.md
 docs/GPU.md
 docs/OPTIONS.md
 docs/STEAMDECK.md
 frontends/pocket-android-jni/src/lib.rs
+frontends/pocket-android-jni/src/runner.rs
 frontends/pocket-android/app/src/main/java/com/pockethle/app/AddDataModel.kt
 frontends/pocket-android/app/src/main/java/com/pockethle/app/GameActivity.kt
 frontends/pocket-android/app/src/main/java/com/pockethle/app/GameSettingsActivity.kt
@@ -27,3 +31,4 @@ frontends/pocket-android/app/src/main/res/values/strings.xml
 frontends/pocket-android/app/src/main/res/xml/preferences_game.xml
 frontends/pocket-desktop/src/add_data_prompt.rs
 frontends/pocket-desktop/src/app.rs
+frontends/pocket-desktop/src/runner.rs

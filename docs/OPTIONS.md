@@ -257,8 +257,15 @@ dependency information, not an editable DLL-override setting.
 | Controls: **D-pad dead zone** | Small, Medium or Large, as for PocketPC. |
 | Controls: **Tilt input** | Physical accelerometer; the PocketPC simulated-tilt selector is not offered. |
 | Controls: **Accelerometer → arrows** | Disabled, Low, Medium or High sensitivity. Maps real physical tilt to directional controls; no PocketPC Arrows/Stick output selector. |
-| Graphics: **Screen** | Desktop offers native **320×240** or explicit **240×320** portrait. Hidden on Android, which uses the Gizmondo panel. |
+| Graphics: **90° Screen Rotation** | Off by default. Enable for homebrew that expects a 240×320 screen and draws sideways. Restart the game to apply. |
 | Graphics: **Frame rate limit** | Emulator default or the same explicit limits as PocketPC. |
+
+Desktop and Android show the Gizmondo controls in landscape. The default game
+resolution is **320×240**. With **90° Screen Rotation** enabled, the game draws
+at **240×320** and PocketHLE turns the picture clockwise to fit the same
+landscape screen. The D-pad, buttons and performance counters stay in place.
+Existing Gizmondo profiles with explicit QVGA already have this option enabled.
+To restore a snapshot, use the same setting as when you saved it.
 
 Gizmondo uses the GoForce 4500 driver profile and its RGB565 EGL catalogue.
 There is no per-game GPU-profile selector or EGL surface-format override. Global

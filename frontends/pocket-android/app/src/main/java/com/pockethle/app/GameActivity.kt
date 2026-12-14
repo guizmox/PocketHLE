@@ -455,7 +455,9 @@ class GameActivity : AppCompatActivity() {
         gameControls = findViewById(R.id.game_controls)
         gameControls.alpha = controlsOpacity
         val launchSettings = runCatching {
-            GameSettings.fromJson(JSONObject(NativeBridge.readGameSettings(gameRoot, gameId)))
+            val settings = JSONObject(NativeBridge.readGameSettings(gameRoot, gameId))
+            rotationDegrees = settings.optInt("presentation_rotation_degrees", 0)
+            GameSettings.fromJson(settings)
         }.getOrDefault(GameSettings.default())
         windowsCeImage = intent.getBooleanExtra(EXTRA_WINDOWS_CE, false) || launchSettings.windowsCe != null
         (gameControls as? PocketPcControls)?.apply {
@@ -557,7 +559,6 @@ class GameActivity : AppCompatActivity() {
         getSystemService(android.hardware.input.InputManager::class.java)?.registerInputDeviceListener(steeringDeviceListener, mainHandler)
         (gameControls as? GizmondoControls)?.dpad?.deadZoneRadius = dpadDeadzone.radius
         val fixedGps = config.gpsFixedEnabled && NativeBridge.isColorsGame(rootDir, id)
-        rotationDegrees = readRotationDegrees(rootDir, id)
         if (!gizmondoGame && intent.getBooleanExtra(EXTRA_CONFIGURE_GRID, false)) {
             gridRouter?.let { router ->
                 liveGrid = LiveTouchGrid(
@@ -1106,26 +1107,6 @@ class GameActivity : AppCompatActivity() {
         glRenderer.submit(frame)
         surface.requestRender()
 
-    }
-
-    /**
-     * Read `GameSettings::rotation` for this game and turn it into
-     * degrees clockwise. Presentation only: the guest keeps rendering at
-     * whatever `screen` says.
-     */
-    private fun readRotationDegrees(rootDir: String, id: String): Int {
-        val raw = NativeBridge.readGameSettings(rootDir, id)
-        val settings = runCatching {
-            val obj = JSONObject(raw)
-            if (obj.has("ok") && !obj.optBoolean("ok", true)) GameSettings.default()
-            else GameSettings.fromJson(obj)
-        }.getOrDefault(GameSettings.default())
-        return when (settings.rotation) {
-            "cw90" -> 90
-            "half" -> 180
-            "ccw90" -> 270
-            else -> 0
-        }
     }
 
     private fun hideSystemBars() {

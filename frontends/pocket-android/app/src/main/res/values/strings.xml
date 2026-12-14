@@ -63,4 +63,6 @@
     <string name="sms_send">Send SMS</string>
     <string name="sms_recipient_prefix">To</string>
     <string name="sms_carrier_charge">Your carrier may charge for sending this SMS.</string>
+    <string name="gizmondo_rotation_title">90° Screen Rotation</string>
+    <string name="gizmondo_rotation_summary">Use a 240×320 framebuffer and rotate the picture clockwise for portrait homebrew. Controls stay in place. Restart the game to apply.</string>
 </resources>

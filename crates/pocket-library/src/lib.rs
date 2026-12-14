@@ -988,6 +988,15 @@ impl DpadDeadzone {
 }
 
 impl GameSettings {
+    /// Rotate only the picture. The console controls keep their native axes.
+    pub fn presentation_rotation(&self, gizmondo: bool) -> RotationPref {
+        if gizmondo && self.screen == ScreenPref::Qvga {
+            RotationPref::Cw90
+        } else {
+            self.rotation
+        }
+    }
+
     /// Whether this game has custom settings besides its presentation filter.
     pub fn has_custom_settings(&self, config: &LauncherConfig) -> bool {
         let standard = Self {
@@ -1242,13 +1251,13 @@ impl ScreenPref {
         width > height
     }
 
-    /// Gizmondo normally exposes its native landscape LCD. An explicit QVGA
-    /// profile also supports software that rotates a portrait surface itself.
+    /// Legacy QVGA entries use a portrait framebuffer behind the landscape LCD.
+    /// The serialized "portrait" value is Auto, not an explicit QVGA request.
     pub fn gizmondo_size(self) -> (u32, u32) {
         if self == Self::Qvga {
             self.size()
         } else {
-            (320, 240)
+            Self::Landscape.size()
         }
     }
 
@@ -5282,6 +5291,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gizmondo_qvga_rotates_only_the_presented_image() {
+        for screen in ScreenPref::ALL {
+            let settings = GameSettings {
+                screen,
+                ..Default::default()
+            };
+            let (w, h) = screen.gizmondo_size();
+            let turn = settings.presentation_rotation(true);
+            if screen == ScreenPref::Qvga {
+                assert_eq!((w, h), (240, 320));
+                assert_eq!(turn, RotationPref::Cw90);
+            } else {
+                assert_eq!((w, h), (320, 240));
+                assert_eq!(turn, RotationPref::None);
+            }
+            assert_eq!(settings.presentation_rotation(false), RotationPref::None);
+        }
+        let saved = GameSettings {
+            screen: ScreenPref::Qvga,
+            rotation: RotationPref::Cw90,
+            ..Default::default()
+        };
+        assert_eq!(saved.presentation_rotation(true), RotationPref::Cw90);
+        assert_eq!(saved.presentation_rotation(false), RotationPref::Cw90);
     }
 
     #[test]
