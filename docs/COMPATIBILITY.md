@@ -6,6 +6,11 @@ The lists include games, demos, benchmarks, utilities and GTShell versions.
 For detailed Gizmondo results and known issues, see the
 [Gizmondo compatibility table](GIZMONDO.md#reported-game-compatibility).
 
+Select **★** to jump to setup notes for that game on the listed platform.
+
+Credits in parentheses identify studios, publishers or port authors. Where only
+the package supplier is known, the credit refers to that supplier.
+
 ## PocketPC / Windows Mobile
 
 These are reported settings for individual builds. Different versions of the
@@ -20,115 +25,115 @@ same game may need different settings.
 
 | Game or application | Orientation | Resolution | Rotation | FPS limit | OpenGL ES profile |
 | --- | --- | ---: | ---: | ---: | --- |
-| Age of Empires | Portrait | Auto | 90° CW | Default | — |
-| Anthelion | Portrait | Auto | 0° | Default | — |
-| Argentum | Portrait | Auto | 0° | Default | — |
-| Aspyr Media THPS2 | Portrait | Auto | 0° | Default | Intel 2700G |
-| Astraware Bejeweled 2 | Portrait | Auto | 0° | Default | — |
-| Astraware Brad Mitchum | Portrait | Auto | 90° CW | Default | — |
-| Astraware Cubis v1.11 (ARM) | Portrait | 480×640 | TBD | Default | — |
-| Bubble Bash | Portrait | Auto | 0° | Default | — |
-| Caywen Kevtris 2 | Portrait | Auto | 0° | Default | — |
-| CG DiamondBeerV2 | Portrait | Auto | 0° | Default | Generic ES 2.0 |
-| Chix | Portrait | Auto | 0° | Default | — |
-| Chopper Alley | Portrait | Auto | 0° | Default | — |
-| Chopper Fight 1.0 | Portrait | Auto | 0° | Default | Intel 2700G |
-| Christmas Rush | Portrait | Auto | 90° CW | Default | — |
-| COD2 | Portrait | 480×640 | 90° CW | Default | Intel 2700G |
-| Cops & Robbers | Landscape | 640×480 | 0° | Default | — |
-| CrazyKart | Portrait | Auto | 90° CW | Default | — |
-| Cube 2004 | Portrait | Auto | 0° | Default | Intel 2700G |
+| Age of Empires (MDM/Floodgate Entertainment) | Portrait | Auto | 90° CW | Default | — |
+| Anthelion (PDAmill) | Portrait | Auto | 0° | Default | — |
+| Argentum (Ionside) | Portrait | Auto | 0° | Default | — |
+| Asphalt 2 3D (Motorola Q9) (Gameloft) [★](#notes-on-specific-builds) | Landscape | 320×240 | 0° | Default | — |
+| Asphalt 3 Street Rules v1.0.6 (Gameloft) | Portrait | 240×320 | 0° | Default | — |
+| Asphalt 4 HD (WVGA) (Gameloft) | Portrait | 480×800 | 90° CCW | Default | — |
+| Asphalt 4 v1.0.5 (VGA) (Gameloft) | Portrait | 480×640 | 0° | Default | — |
+| Assassin’s Creed (Gameloft) | Landscape | 800×480 | 0° | 15 | — |
+| Bejeweled 2 (PopCap/Astraware) | Portrait | Auto | 0° | Default | — |
+| Big Range Hunting 3D (Gameloft) [★](#notes-on-specific-builds) | Landscape | 320×240 | 0° | 10 | — |
+| Brad Mitchum: Lost in Time (Astraware) | Portrait | Auto | 90° CW | Default | — |
+| Brothers in Arms 3D (Gameloft) [★](#notes-on-specific-builds) | Portrait | 480×640 | 0° | Default | — |
+| Bubble Bash (Gameloft) | Portrait | Auto | 0° | Default | — |
+| Call of Duty 2 (Aspyr/IonFx) | Portrait | 480×640 | 90° CW | Default | Intel 2700G |
+| Chix (AIM Productions) | Portrait | Auto | 0° | Default | — |
+| Chopper Alley (Amazing Games) | Portrait | Auto | 0° | Default | — |
+| Chopper Fight 1.0 (OmniGSoft) | Portrait | Auto | 0° | Default | Intel 2700G |
+| Christmas Rush (NDL) | Portrait | Auto | 90° CW | Default | — |
+| Cops & Robbers (Glu Mobile/Superscape Russia) | Landscape | 640×480 | 0° | Default | — |
+| CrazyKart (int13) | Portrait | Auto | 90° CW | Default | — |
+| Cube 2004 (Aardappel) | Portrait | Auto | 0° | Default | Intel 2700G |
+| Cubis v1.11 (ARM) (FreshGames/Astraware) [★](#notes-on-specific-builds) | Portrait | 480×640 | TBD | Default | — |
 | Detector Veles1 | Portrait | 480×800 | 0° | Default | NVIDIA GoForce 5500 |
-| Dgles Goforce Shw | Portrait | 480×640 | 90° CW | Default | NVIDIA GoForce 5500 |
-| Diesel FPS Technology DEMO | Portrait | Auto | 0° | Default | — |
+| Dgles Goforce Shw (Kokak) | Portrait | 480×640 | 90° CW | Default | NVIDIA GoForce 5500 |
+| DiamondBeerV2 (CG) | Portrait | Auto | 0° | Default | Generic ES 2.0 |
+| Diesel FPS Technology DEMO (Inmar Software Ltd.) | Portrait | Auto | 0° | Default | — |
 | Doom 2700G | Portrait | 480×640 | 90° CW | Default | Intel 2700G |
-| Dynamix 3D Benchmark | Portrait | Auto | 0° | Default | — |
-| EA Mobile Need for Speed Shift v1.0.2 | Portrait | 480×640 | 0° | Default | Generic ES 2.0 |
-| EA Mobile Need for Speed Shift v35.0.48 (i900) | Portrait | 240×400 | 0° | Default | — |
-| Electopia Southend Qualcomm | Landscape | 800×480 | 0° | Default | Generic ES 2.0 |
-| Enigmo Demo | Portrait | Auto | 0° | Default | Intel 2700G |
-| EverQuest® for the Pocket PC | Portrait | Auto | 0° | Default | — |
-| Fade | Portrait | Auto | 0° | Default | — |
-| Flight | Portrait | Auto | 90° CW | Default | — |
-| FPSE CE | Portrait | Auto | 90° CW | Default | — |
-| Gameloft Asphalt 2 3D (Motorola Q9) | Landscape | 320×240 | 0° | Default | — |
-| Gameloft Asphalt 3 Street Rules v1.0.6 | Portrait | 240×320 | 0° | Default | — |
-| Gameloft Asphalt 4 HD (WVGA) | Portrait | 480×800 | 90° CCW | Default | — |
-| Gameloft Asphalt 4 v1.0.5 (VGA) | Portrait | 480×640 | 0° | Default | — |
-| Gameloft Assassin’s Creed | Landscape | 800×480 | 0° | 15 | — |
-| Gameloft Ferrari GT Evolution Demo | Portrait | 480×800 | 90° CCW | Default | Generic ES 2.0 |
-| Gameloft Prince of Persia HD (WVGA) | Portrait | 480×800 | 90° CCW | 15 | — |
-| Gameloft Prince of Persia HD v1.03 | Portrait | Auto | 0° | 15 | — |
-| Gameloft SA Big Range Hunting 3D | Landscape | 320×240 | 0° | 10 | — |
-| Gameloft SA Brothers in arms 3D | Portrait | 480×640 | 0° | Default | — |
+| Dynamix 3D Benchmark (DYNAMIX Soft) | Portrait | Auto | 0° | Default | — |
+| Electopia (Qualcomm/Southend Interactive) | Landscape | 800×480 | 0° | Default | Generic ES 2.0 |
+| Empire of the Undead (MachineWorks Northwest/Robinson Technologies) | Portrait | Auto | 0° | Default | — |
+| Enigmo Demo (Aspyr/Pangea Software) | Portrait | Auto | 0° | Default | Intel 2700G |
+| Eternal Throne 1.1 (OmniGSoft) | Portrait | Auto | 0° | Default | — |
+| EverQuest® for the Pocket PC (Sony Online Entertainment/Emodiv) | Portrait | Auto | 0° | Default | — |
+| Fade (The Fade Team) | Portrait | Auto | 0° | Default | — |
+| Ferrari GT Evolution Demo (Gameloft) | Portrait | 480×800 | 90° CCW | Default | Generic ES 2.0 |
+| Flight (Smart Mobile Games) | Portrait | Auto | 90° CW | Default | — |
+| FPSE CE (schtruck/LDChen) | Portrait | Auto | 90° CW | Default | — |
 | Gapi Benchmark V2 0 Arm | Portrait | Auto | 0° | Default | — |
-| Geo Rally 2005 | Portrait | Auto | 0° | Default | — |
+| Geo Rally 2005 (IonFx) | Portrait | Auto | 0° | Default | — |
 | Geometry Dash X50v 1.0 | Portrait | Auto | 0° | Default | Intel 2700G |
-| GeoRally EX | Portrait | Auto | 90° CW | Default | Intel 2700G |
-| GhostWorld | Portrait | Auto | 0° | Default | — |
+| GeoRally EX (IonFx) | Portrait | Auto | 90° CW | Default | Intel 2700G |
+| GhostWorld (Pierre Leroy) | Portrait | Auto | 0° | Default | — |
+| GLBenchmark 1.1.6 (Kishonti Ltd) | Portrait | Auto | 0° | Default | Generic ES 1.1 |
+| GLBenchmark 2.0.3 (Kishonti Informatics) | Portrait | Auto | 0° | Default | Generic ES 2.0 |
 | GoForce 5500 Demos | Portrait | Auto | 0° | Default | NVIDIA GoForce 5500 |
-| GXmark | Portrait | Auto | 0° | Default | — |
-| HTC Teeter | Portrait | Auto | 0° | Default | — |
-| Infectious Ground | Portrait | Auto | 0° | Default | — |
-| Interstellar Flames | Portrait | Auto | 0° | Default | — |
-| Intooutland | Portrait | 480×640 | 90° CCW | Default | — |
+| GXmark (int13) | Portrait | Auto | 0° | Default | — |
+| Infectious Ground (LudiGames) | Portrait | Auto | 0° | Default | — |
+| Interstellar Flames (Xen Games) | Portrait | Auto | 0° | Default | — |
+| Into Outland (IonFx) | Portrait | 480×640 | 90° CCW | Default | — |
 | Kart 2002 | Portrait | Auto | 90° CW | Default | — |
-| Kishonti Informatics GLBenchmark 2.0.3 | Portrait | Auto | 0° | Default | Generic ES 2.0 |
-| Kishonti Ltd GLBenchmark 1.1.6 | Portrait | Auto | 0° | Default | Generic ES 1.1 |
-| Kursk | Portrait | Auto | 0° | Default | — |
-| Leo's Flight Simulator | Portrait | Auto | 0° | Default | — |
-| Machine Works Prey3D | Portrait | 240×320 | 0° | Default | — |
-| Metalion | Portrait | Auto | 0° | Default | — |
-| MetalStrike | Portrait | Auto | 0° | Default | — |
-| Mini-Dogfight 1.2 | Portrait | Auto | 0° | Default | — |
-| Mini-Kayak 1.1 | Portrait | Auto | 90° CW | 15 | — |
+| Kevtris 2 (Caywen) | Portrait | Auto | 0° | Default | — |
+| Kursk (Game Energy) | Portrait | Auto | 0° | Default | — |
+| Leo's Flight Simulator (Leo's Software) | Portrait | Auto | 0° | Default | — |
+| Metalion (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
+| MetalStrike (Greatelsoft) | Portrait | Auto | 0° | Default | — |
+| Mini-Dogfight 1.2 (OmniGSoft) | Portrait | Auto | 0° | Default | — |
+| Mini-Kayak 1.1 (OmniGSoft) | Portrait | Auto | 90° CW | 15 | — |
 | Moongba Eng 2 4 0 | Portrait | 240×320 | 0° | Default | — |
-| Motocross Stunt Racer | Portrait | Auto | 0° | Default | — |
-| MotoGear | Portrait | Auto | 0° | Default | — |
-| NFS | Portrait | Auto | 90° CW | 20 | — |
-| NFS Undercover v17.0.19 | Portrait | Auto | 0° | Default | — |
+| Motocross Stunt Racer (Digital Concepts) | Portrait | Auto | 0° | Default | — |
+| MotoGear (Mobirate) | Portrait | Auto | 0° | Default | — |
+| Need for Speed (ZIO Interactive) | Portrait | Auto | 90° CW | 20 | — |
+| Need for Speed Shift v1.0.2 (EA Mobile) | Portrait | 480×640 | 0° | Default | Generic ES 2.0 |
+| Need for Speed Shift v35.0.48 (i900) (EA Mobile) | Portrait | 240×400 | 0° | Default | — |
+| Need for Speed Undercover v17.0.19 (EA Mobile) | Portrait | Auto | 0° | Default | — |
 | Oglesvirgin | Portrait | Auto | 90° CW | Default | Intel 2700G |
-| OmniGSoft Eternal Throne 1.1 | Portrait | Auto | 0° | Default | — |
-| PhoenixStudio | Portrait | Auto | 0° | Default | — |
-| Pocket Athlete | Portrait | Auto | 0° | Default | — |
-| Pocket Mixer | Portrait | Auto | 0° | Default | — |
+| PhoenixStudio (Meloditronic) | Portrait | Auto | 0° | Default | — |
+| Pocket Athlete (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
+| Pocket Mixer (Golden Crater) | Portrait | Auto | 0° | Default | — |
 | PocketGnuboy | Portrait | Auto | 0° | Default | — |
-| Pocketpc Mark V1 03 | Portrait | Auto | 0° | Default | — |
+| Pocketpc Mark V1 03 (Anton Tomov) | Portrait | Auto | 0° | Default | — |
+| Prey 3D (MachineWorks Northwest) | Portrait | 240×320 | 0° | Default | — |
+| Prince of Persia HD (WVGA) (Gameloft) | Portrait | 480×800 | 90° CCW | 15 | — |
+| Prince of Persia HD v1.03 (Gameloft) | Portrait | Auto | 0° | 15 | — |
 | Pvr Racer | Portrait | Auto | 90° CW | Default | Intel 2700G |
 | Q3ce Reborn | Landscape | 640×480 | 0° | Default | NVIDIA GoForce 5500 |
-| Quake 3 | Landscape | 640×480 | 0° | Default | Generic ES 1.1 |
-| Quake 3 v1.1b | Landscape | 640×480 | 0° | Default | Generic ES 1.1 |
-| Racing Days | Portrait | Auto | 90° CW | Default | — |
-| Radium | Portrait | Auto | 90° CW | Default | — |
-| Rayman Ultimate | Portrait | Auto | 90° CW | Default | — |
-| RedSector 2112 | Portrait | Auto | 0° | Default | — |
+| Quake 3 (id Software/Christien Rioux) | Landscape | 640×480 | 0° | Default | Generic ES 1.1 |
+| Quake 3 v1.1b (id Software/Christien Rioux) | Landscape | 640×480 | 0° | Default | Generic ES 1.1 |
+| Racing Days (Kitt Peak) | Portrait | Auto | 90° CW | Default | — |
+| Radium (Karma Studios) | Portrait | Auto | 90° CW | Default | — |
+| Rayman Ultimate (Gameloft) | Portrait | Auto | 90° CW | Default | — |
+| RedSector 2112 (4Pockets) | Portrait | Auto | 0° | Default | — |
 | SC15 Demos | TBD | TBD | TBD | TBD | NVIDIA GoForce 5500 |
 | Sce X51v Patch | Portrait | Auto | 0° | Default | Intel 2700G |
-| Siberian Strike X | Portrait | Auto | 0° | Default | — |
-| Siege [pack by iChanz] | Portrait | 480×640 | 90° CCW | Default | NVIDIA GoForce 5500 |
-| Simcity 2000 | Portrait | Auto | 0° | Default | — |
-| Snails | Portrait | Auto | 90° CW | Default | — |
-| Southend Xtrakt (r6415) | Portrait | 480×800 | 90° CCW | Default | Generic ES 1.1 |
-| Southend Xtrakt (X2) | Portrait | 480×640 | 90° CCW | Default | Generic ES 1.1 |
-| Spawn | Portrait | Auto | 0° | Default | — |
-| Sphere mobile | Portrait | Auto | 0° | Default | — |
-| Spider-Man - Toxic City | Portrait | 480×800 | 90° CCW | 15 | — |
+| Siberian Strike X (Gameloft) | Portrait | Auto | 0° | Default | — |
+| Siege [pack by iChanz] (Denied Reality) [★](#notes-on-specific-builds) | Portrait | 480×640 | 90° CCW | Default | NVIDIA GoForce 5500 |
+| SimCity 2000 (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
+| Snails (PDAmill) | Portrait | Auto | 90° CW | Default | — |
+| Spawn (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
+| Sphere mobile (Nikita) | Portrait | Auto | 0° | Default | — |
+| Spider-Man - Toxic City (Gameloft) [★](#notes-on-specific-builds) | Portrait | 480×800 | 90° CCW | 15 | — |
 | Spirit Arm | Portrait | Auto | 0° | Default | — |
-| Springer | Portrait | Auto | 0° | Default | — |
-| Strategic Assault | Portrait | Auto | 0° | Default | — |
-| Street Duel | Portrait | Auto | 90° CW | Default | — |
+| Springer (PlayObject) | Portrait | Auto | 0° | Default | — |
+| Strategic Assault (Xen Games) | Portrait | Auto | 0° | Default | — |
+| Street Duel (Pixelogic) | Portrait | Auto | 90° CW | Default | — |
 | Strip4You | Portrait | Auto | 0° | Default | — |
-| Stuntcar Extreme | Portrait | Auto | 90° CW | Default | — |
-| TechPreview01 | Portrait | Auto | 0° | Default | — |
-| The Mark | Portrait | Auto | 0° | 20 | — |
-| Tomb Raider | Portrait | Auto | 90° CW | Default | — |
-| Tots'N'Togs | Portrait | Auto | 0° | Default | — |
-| TrailBlazer [pack by iChanz] | Portrait | 480×640 | 90° CCW | Default | NVIDIA GoForce 5500 |
-| Ultima Underworld | Portrait | Auto | 90° CW | Default | — |
-| Undead | Portrait | Auto | 0° | Default | — |
-| V-Rally | Portrait | Auto | 0° | 20 | — |
+| Stuntcar Extreme (Fathammer) | Portrait | Auto | 90° CW | Default | — |
+| TechPreview01 (Fathammer) | Portrait | Auto | 0° | Default | — |
+| Teeter (HTC) | Portrait | Auto | 0° | Default | — |
+| The Mark (Flux) | Portrait | Auto | 0° | 20 | — |
+| Tomb Raider (Eidos/Ideaworks3D) | Portrait | Auto | 90° CW | Default | — |
+| Tony Hawk’s Pro Skater 2 (Aspyr) | Portrait | Auto | 0° | Default | Intel 2700G |
+| Tots'N'Togs (Handy Entertainment) | Portrait | Auto | 0° | Default | — |
+| TrailBlazer [pack by iChanz] (Denied Reality) | Portrait | 480×640 | 90° CCW | Default | NVIDIA GoForce 5500 |
+| Ultima Underworld (ZIO Interactive) | Portrait | Auto | 90° CW | Default | — |
+| V-Rally (Palmtop BV) | Portrait | Auto | 0° | 20 | — |
 | Warcraft 2 | Landscape | 640×480 | 0° | Default | — |
-| Worms | Landscape | 320×240 | 0° | Default | — |
+| Worms World Party (JAMDAT) | Landscape | 320×240 | 0° | Default | — |
+| Xtrakt (r6415) (Southend Interactive) | Portrait | 480×800 | 90° CCW | Default | Generic ES 1.1 |
+| Xtrakt (X2) (Southend Interactive) | Portrait | 480×640 | 90° CCW | Default | Generic ES 1.1 |
 | Yeti X51v | Portrait | Auto | 90° CW | Default | Intel 2700G |
 
 ### Identifying different builds
@@ -148,13 +153,10 @@ Use the package name when two editions share an executable. The import tool may 
 
 ### Notes on specific builds
 
-- **Astraware Cubis v1.11 (ARM)** — Select **Device Identity → Windows CE version → 4.2** and leave **Platform type** at `PocketPC`. Start a new session. The version check rejects the default 5.2 and exits before the menu. The 4.2 setting passes that check. Full gameplay remains unverified.
-
 - **Asphalt 2 3D** (Motorola Q9, `Asphalt2_MOTO_Q9.exe`) uses **Landscape, 320×240** with **0°** rotation.
-- **COD2** (`cod2_gles.exe`) also has a reported **Auto** configuration with **90° CW** rotation and **Intel 2700G**. The table retains the explicit 480×640 setting.
-- **FPSE CE** opens the disc picker and starts Destruction Derby from an ISO.
 - **Big Range Hunting 3D** (`Hunting3D.exe`) — Enable **Game Options → Controls → Smartphone keypad mapping**. Select **Landscape, 320×240** despite the portrait warning. Keep **0°** rotation and **Linear scanlines**, then restart the game. Try **10 FPS** if movement feels too fast. In the first tutorial, **15 FPS** and **30 FPS** gave nearly the same movement speed. The original device speed is unverified.
 - **Brothers in Arms 3D** — Enable **Game Options → Controls → Smartphone keypad mapping**, then restart the game.
+- **Cubis v1.11 (ARM)** — Select **Device Identity → Windows CE version → 4.2** and leave **Platform type** at `PocketPC`. Start a new session. The version check rejects the default 5.2 and exits before the menu. The 4.2 setting passes that check. Full gameplay remains unverified.
 - **Siege [pack by iChanz]** uses the **RGBA8888** EGL surface format.
 - **Spider-Man - Toxic City** displays at 800×480 after rotation.
 
@@ -166,62 +168,64 @@ Use the package name when two editions share an executable. The import tool may 
 * GTShell - 0.095RC5
 * GTShell - 1.3.0015
 * GTShell - 1.3.0021
-* Agaju
-* Agaju (august 2005)
-* Agaju (E3 demo)
-* Alien Hominid
-* Battlestations: Midway
-* Carmageddon
+* Agaju (Gizmondo Studios)
+* Agaju (august 2005) (Gizmondo Studios)
+* Agaju (E3 demo) (Gizmondo Studios)
+* Alien Hominid (The Behemoth/Tuna Technologies)
+* Battlestations: Midway (SCi Games)
+* Carmageddon (SCi/Stainless Games)
 * Catapult
 * Catapult (august 2005)
-* Chicane (E3 Demo)
-* Chicane (early demo)
-* Chicane (licensed cars)
-* Chicane Shizmo
-* Classic Compendium 1
-* Classic Compendium 2
-* Colors
-* Colors (E3 demo)
-* Colors (early demo)
-* Conflict Vietnam
-* Conflict Vietnam (Interim Demo)
-* Fathammer Classics
+* Chicane (E3 Demo) (Gizmondo Studios Helsingborg)
+* Chicane (early demo) (Gizmondo Studios Helsingborg)
+* Chicane (licensed cars) (Gizmondo Studios Helsingborg)
+* Chicane Shizmo (Gizmondo Studios Helsingborg)
+* Classic Compendium 1 (AI Factory)
+* Classic Compendium 2 (AI Factory)
+* Colors (Indie Studios)
+* Colors (E3 demo) (Indie Studios)
+* Colors (early demo) (Indie Studios)
+* Conflict Vietnam (SCi Games)
+* Conflict Vietnam (Interim Demo) (SCi Games)
+* Fathammer Classics (Fathammer/Ninai Games/Vasara Games)
 * February 2005 Demo Card
-* Fifa 2005
-* Furious Phil
+* FIFA 2005 (EA Canada/Exient Entertainment)
+* Furious Phil (Gizmondo Studios)
 * Gametrac IPSM
-* Gizmondo Navigator (UK)
-* Gizmondo Navigator (USA)
-* GZAP200002 - PolNav
-* GZAP200003 - Tomtom
-* GZAP200004 - Tomtom 6
-* Hit &amp; Myth
-* Hit &amp; Myth (may 2005)
-* Hockey Rage 2005
+* Gizmondo Navigator (UK) (ALK Technologies)
+* Gizmondo Navigator (USA) (ALK Technologies)
+* GZAP200002 - PolNav (Polstar)
+* GZAP200003 - Tomtom (TomTom)
+* GZAP200004 - Tomtom 6 (TomTom)
+* Hit &amp; Myth (Gizmondo Studios)
+* Hit &amp; Myth (may 2005) (Gizmondo Studios)
+* Hockey Rage 2005 (Chairman & Board)
 * Homebrew - Duke Nukem 3D
 * Homebrew - GizAR Demo
-* Homebrew - GizBoy 0.1.0
+* Homebrew - GizBoy 0.1.0 (critical)
 * Homebrew - GizDoom
-* Homebrew - PicoDrive Giz 151b
-* Homebrew - Rayman Ultimate [^rayman]
-* Interstellar Flames 2
-* Johnny Whatever
-* Johnny Whatever (august 2005)
-* Jump
+* Homebrew - PicoDrive Giz 151b (notaz)
+* Homebrew - Rayman Ultimate [★](#gizmondo-notes)
+* Interstellar Flames 2 (Xen Games)
+* Johnny Whatever (Warthog Games)
+* Johnny Whatever (august 2005) (Warthog Games)
+* Jump (Gizmondo Studios)
 * Kiosk Demo Card - AX05037XP
 * London Store Demo Card
-* Motocross 2005
-* POD
-* Richard Burns Rally
-* Richard Burns Rally (april 2005)
-* Sega Classics
+* Motocross 2005 (Fathammer/Housemarque)
+* POD (Gizmondo Studios Manchester)
+* Richard Burns Rally (Gizmondo Studios Manchester)
+* Richard Burns Rally (april 2005) (Gizmondo Studios Manchester)
+* Sega Classics (Sega)
 * SkyStriker
-* SSX3
-* Supernaturals
-* Toy Golf
-* Trailblazer
+* SSX 3 (EA/Exient Entertainment)
+* Supernaturals (Gizmondo Studios)
+* Toy Golf (Fathammer/Ninai Games)
+* Trailblazer (Gizmondo Studios Manchester)
 * Unfinished Business (Gametrac Demo)
-* Virtual Squash
+* Virtual Squash (Fathammer)
 * Xrick 021212 Gizmondo
 
-[^rayman]: **Rayman Ultimate (Gizmondo homebrew)** — Enable **90° Screen Rotation** in **Game Options → Graphics**, then restart the game.
+### Gizmondo notes
+
+- **Rayman Ultimate (Gizmondo homebrew)** — Enable **90° Screen Rotation** in **Game Options → Graphics**, then restart the game.
