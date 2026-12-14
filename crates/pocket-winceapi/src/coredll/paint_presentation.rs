@@ -1,10 +1,18 @@
-//! Apply an explicit game FPS ceiling at a completed native window repaint.
+//! Apply the game FPS ceiling to GDI painting and full canvas copies.
 //!
 //! A self-invalidating WM_PAINT loop (V-Rally) has no GX/EGL swap or Sleep to
 //! pay the ceiling. Pace the paired transaction, not its individual drawing
 //! calls. Arbitrary GDI repaint transactions remain image updates, not FPS.
 use super::*;
 use pocket_kernel::gdi::{DcSurface, PaintPresentation};
+
+fn has_frame_limit(kernel: &KernelState) -> bool {
+    kernel
+        .framebuffer
+        .directdraw
+        .frame_rate_limit
+        .is_some_and(|fps| fps > 0)
+}
 
 fn bitmap_revision(kernel: &KernelState, dc: u32) -> Option<(u32, u64)> {
     let handle = kernel.gdi.dc(dc)?.selected_bitmap?;
@@ -13,13 +21,7 @@ fn bitmap_revision(kernel: &KernelState, dc: u32) -> Option<(u32, u64)> {
 
 pub(super) fn begin(ctx: &mut CallCtx<'_>, hwnd: u32, dc: u32) {
     let key = (ctx.kernel.current_thread, hwnd);
-    if !ctx
-        .kernel
-        .framebuffer
-        .directdraw
-        .frame_rate_limit
-        .is_some_and(|fps| fps > 0)
-    {
+    if !has_frame_limit(ctx.kernel) {
         ctx.kernel.gdi.paint_presentations.remove(&key);
         return;
     }
@@ -33,9 +35,6 @@ pub(super) fn begin(ctx: &mut CallCtx<'_>, hwnd: u32, dc: u32) {
 }
 
 fn changed_visible_destination(kernel: &KernelState, hwnd: u32, stamp: PaintPresentation) -> bool {
-    if !window_is_visible(kernel, hwnd) {
-        return false;
-    }
     let Some(dc) = kernel.gdi.dc(stamp.dc) else {
         return false;
     };
@@ -62,11 +61,17 @@ fn changed_visible_destination(kernel: &KernelState, hwnd: u32, stamp: PaintPres
             )
         }
     };
+    changed && visible_client(kernel, hwnd, width, height)
+}
+
+fn visible_client(kernel: &KernelState, hwnd: u32, width: u32, height: u32) -> bool {
+    if !window_is_visible(kernel, hwnd) {
+        return false;
+    }
     let Some((x, y)) = kernel.window_client_origin(hwnd) else {
         return false;
     };
-    changed
-        && width > 0
+    width > 0
         && height > 0
         && i64::from(x) < i64::from(kernel.framebuffer.width)
         && i64::from(y) < i64::from(kernel.framebuffer.height)
@@ -95,6 +100,104 @@ fn clear_pending_wait(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {
     Ok(())
 }
 
+fn wait_for_frame(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
+    if let Some(outcome) = crate::ddraw::wait_display(ctx, None)? {
+        return Ok(Some(outcome));
+    }
+    ctx.kernel.framebuffer.directdraw.last_present = Some(std::time::Instant::now());
+    Ok(None)
+}
+
+/// A source copy replacing the whole visible canvas can end a frame even
+/// when the application keeps its DC for the lifetime of the window. Wait
+/// before touching pixels so a parked thunk can safely re-read its arguments.
+pub(super) fn before_copy(
+    ctx: &mut CallCtx<'_>,
+    dst: u32,
+    [x, y, w, h]: [i32; 4],
+    source: CopySource,
+    rop: u32,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    if !has_frame_limit(ctx.kernel)
+        || rop3::table(rop) != rop3::table(rop3::SRCCOPY)
+        || x > 0
+        || y > 0
+        || w <= 0
+        || h <= 0
+        || !covers_canvas(ctx.kernel, dst, [x, y, w, h], source)
+    {
+        // The destination may have been hidden, destroyed or resized by
+        // another worker while this copy was waiting.
+        clear_pending_wait(ctx)?;
+        return Ok(None);
+    }
+    wait_for_frame(ctx)
+}
+
+pub(super) enum CopySource {
+    Bitmap(u32),
+    Dib,
+}
+
+fn covers_canvas(
+    kernel: &KernelState,
+    dst: u32,
+    [x, y, w, h]: [i32; 4],
+    source: CopySource,
+) -> bool {
+    let Some(dc) = kernel.gdi.dc(dst) else {
+        return false;
+    };
+    if let CopySource::Bitmap(src) = source {
+        let Some(source) = kernel.gdi.dc(src) else {
+            return false;
+        };
+        if !matches!(source.surface, DcSurface::Memory)
+            || src == dst
+            || source.selected_bitmap == dc.selected_bitmap
+            || source
+                .selected_bitmap
+                .and_then(|id| kernel.gdi.bitmap(id))
+                .is_none()
+        {
+            return false;
+        }
+    }
+    if kernel
+        .gdi
+        .paint_presentations
+        .iter()
+        .any(|(&(thread, _), stamp)| thread == kernel.current_thread && stamp.dc == dst)
+    {
+        // EndPaint owns the entire transaction.
+        return false;
+    }
+    let (width, height) = match dc.surface {
+        DcSurface::Screen => (kernel.framebuffer.width, kernel.framebuffer.height),
+        DcSurface::Memory => {
+            let Some(bitmap) = dc.selected_bitmap.and_then(|id| kernel.gdi.bitmap(id)) else {
+                return false;
+            };
+            if !kernel.window_dcs.iter().any(|(&hwnd, &hdc)| {
+                hdc == dst && visible_client(kernel, hwnd, bitmap.width, bitmap.height)
+            }) {
+                return false;
+            }
+            (bitmap.width, bitmap.height)
+        }
+    };
+    let (width, height) = (i64::from(width), i64::from(height));
+    width > 0
+        && height > 0
+        && i64::from(x) + i64::from(w) >= width
+        && i64::from(y) + i64::from(h) >= height
+        && dc.clip_rects.as_ref().is_none_or(|rects| {
+            rects.iter().any(|&[left, top, right, bottom]| {
+                left <= 0 && top <= 0 && i64::from(right) >= width && i64::from(bottom) >= height
+            })
+        })
+}
+
 pub(super) fn finish(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
     let hwnd = ctx.arg_u32(0)?;
     let key = (ctx.kernel.current_thread, hwnd);
@@ -103,22 +206,18 @@ pub(super) fn finish(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, K
         clear_pending_wait(ctx)?;
         return Ok(None);
     };
-    let capped = ctx
-        .kernel
-        .framebuffer
-        .directdraw
-        .frame_rate_limit
-        .is_some_and(|fps| fps > 0);
     let already_presented =
         ctx.kernel.framebuffer.presentation_stats.completed() != stamp.completed_presentations;
-    if capped && !already_presented && changed_visible_destination(ctx.kernel, hwnd, stamp) {
-        if let Some(outcome) = crate::ddraw::wait_display(ctx, None)? {
+    if has_frame_limit(ctx.kernel)
+        && !already_presented
+        && changed_visible_destination(ctx.kernel, hwnd, stamp)
+    {
+        if let Some(outcome) = wait_for_frame(ctx)? {
             // A cooperative retry must retain both the paint anchor and the
             // existing display deadline. Neither publication nor a new paint
             // has completed yet.
             return Ok(Some(outcome));
         }
-        ctx.kernel.framebuffer.directdraw.last_present = Some(std::time::Instant::now());
     }
     // Another thread may have completed a real swap while this paint waited,
     // or hidden/destroyed its window. Cancel only this EndPaint's old wait.
@@ -182,6 +281,117 @@ mod tests {
             bitmap.painted.as_mut().unwrap()[0] = 1;
             bitmap.mark_painted();
         }
+    }
+
+    #[test]
+    fn retained_copy_uses_one_deadline_and_writes_only_after_resume() {
+        for screen in [true, false] {
+            let (mut cpu, mut kernel, mut thunk) = fixture(screen);
+            thunk.binding = ImportBinding::Name("BitBlt".into());
+            let dst = kernel.window_dcs[&FAKE_HWND];
+            let src = kernel.gdi.create_memory_dc();
+            let bmp = kernel.gdi.create_compatible_bitmap(240, 320);
+            kernel.gdi.bitmap_mut(bmp).unwrap().pixels.fill(255);
+            kernel.gdi.dc_mut(src).unwrap().selected_bitmap = Some(bmp);
+            for (reg, value) in [
+                (ArmReg::R0, dst),
+                (ArmReg::R1, 0),
+                (ArmReg::R2, 0),
+                (ArmReg::R3, 240),
+            ] {
+                cpu.write_reg(reg, value).unwrap();
+            }
+            for (i, arg) in [320u32, src, 0, 0, rop3::SRCCOPY].into_iter().enumerate() {
+                cpu.write_mem(0x4000 + i as u32 * 4, &arg.to_le_bytes())
+                    .unwrap();
+            }
+            let anchor = Instant::now() + Duration::from_secs(60);
+            kernel.framebuffer.directdraw.last_present = Some(anchor);
+            let key = (0, thunk.thunk_va, 0x4000);
+            let start = kernel.framebuffer.frame_counter;
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &thunk,
+            };
+            for _ in 0..2 {
+                assert_eq!(
+                    bit_blt(&mut ctx).unwrap(),
+                    DispatchOutcome::JumpTo(thunk.thunk_va)
+                );
+                assert_eq!(
+                    ctx.kernel.framebuffer.directdraw.pending[&key],
+                    anchor + Duration::from_millis(50)
+                );
+                assert_eq!(ctx.kernel.framebuffer.frame_counter, start);
+            }
+            ctx.kernel
+                .framebuffer
+                .directdraw
+                .pending
+                .insert(key, Instant::now());
+            assert_eq!(bit_blt(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(1));
+            assert!(ctx.kernel.framebuffer.directdraw.pending.is_empty());
+            assert_ne!(ctx.kernel.framebuffer.directdraw.last_present, Some(anchor));
+            assert_eq!(ctx.kernel.framebuffer.presentation_stats.completed(), 0);
+            assert_eq!(
+                &ctx.kernel.framebuffer.cpu().unwrap().pixels[..2],
+                &[255, 255]
+            );
+        }
+    }
+
+    #[test]
+    fn copy_wait_skips_intermediate_work_and_cancels_stale_targets() {
+        let (mut cpu, mut kernel, thunk) = fixture(false);
+        let dst = kernel.window_dcs[&FAKE_HWND];
+        let mem = kernel.gdi.create_memory_dc();
+        let bmp = kernel.gdi.create_compatible_bitmap(240, 320);
+        kernel.gdi.dc_mut(mem).unwrap().selected_bitmap = Some(bmp);
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        let anchor = Instant::now() + Duration::from_secs(60);
+        ctx.kernel.framebuffer.directdraw.last_present = Some(anchor);
+        let full = [0, 0, 240, 320];
+        for cap in [None, Some(0)] {
+            ctx.kernel.framebuffer.directdraw.frame_rate_limit = cap;
+            assert_eq!(
+                before_copy(&mut ctx, dst, full, CopySource::Dib, rop3::SRCCOPY).unwrap(),
+                None
+            );
+        }
+        ctx.kernel.framebuffer.directdraw.frame_rate_limit = Some(15);
+        for (dc, rect, source, op) in [
+            (mem, full, CopySource::Dib, rop3::SRCCOPY),
+            (dst, full, CopySource::Bitmap(dst), rop3::SRCCOPY),
+            (dst, full, CopySource::Bitmap(GDI_SCREEN_DC), rop3::SRCCOPY),
+            (dst, full, CopySource::Dib, rop3::SRCAND),
+            (dst, [0, 0, 239, 320], CopySource::Dib, rop3::SRCCOPY),
+            (dst, [1, 0, 240, 320], CopySource::Dib, rop3::SRCCOPY),
+        ] {
+            assert_eq!(before_copy(&mut ctx, dc, rect, source, op).unwrap(), None);
+        }
+        ctx.kernel.gdi.dc_mut(dst).unwrap().clip_rects = Some(vec![[0, 0, 20, 20]]);
+        let copy = |ctx: &mut CallCtx<'_>| {
+            before_copy(ctx, dst, [0, 0, 240, 330], CopySource::Dib, rop3::SRCCOPY).unwrap()
+        };
+        assert_eq!(copy(&mut ctx), None);
+        ctx.kernel.gdi.dc_mut(dst).unwrap().clip_rects = None;
+        begin(&mut ctx, FAKE_HWND, dst);
+        assert_eq!(copy(&mut ctx), None);
+        assert_eq!(finish(&mut ctx).unwrap(), None);
+        assert_eq!(ctx.kernel.framebuffer.directdraw.last_present, Some(anchor));
+        assert_eq!(
+            copy(&mut ctx),
+            Some(DispatchOutcome::JumpTo(thunk.thunk_va))
+        );
+        ctx.kernel.window_visibility.insert(FAKE_HWND, false);
+        assert_eq!(copy(&mut ctx), None);
+        assert!(ctx.kernel.framebuffer.directdraw.pending.is_empty());
+        assert_eq!(ctx.kernel.framebuffer.directdraw.last_present, Some(anchor));
     }
 
     #[test]

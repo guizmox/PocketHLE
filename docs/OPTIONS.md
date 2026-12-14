@@ -41,7 +41,7 @@ contracts, not a promise that every platform exposes the same controls.
 | **GPU rendering** | On by default. Selects host OpenGL for GLES 1.x; off selects PocketHLE's software rasterizer for GLES 1.x. GLES 2.0 uses host OpenGL regardless. This does not change GDI/GAPI software drawing into GPU game rendering. |
 | **OpenGL ES internal resolution (host OpenGL)** | **Native**, **2×**, **3×**, **4×**; default Native. Multiplies the native EGL surface size for supported GLES 1.x and 2.0 rendering. Driver/engine limits still apply. For Gizmondo, the selected multiplier also sets the non-GLES presentation size floor; see [internal resolution](GPU.md#internal-resolution). |
 | **Apply to all resolutions, including sizes other than 320×240** | With a multiplier selected, unchecked restricts scaling to 320×240 and 240×320. Checked also scales other surface sizes. It does not force the guest to report another screen size. |
-| **Frame rate limit** | **10**, **15**, **20**, **30**, **45**, **60**, **120 fps**, **Unlimited**; default 60. The default for games without an override. Caps completed presentations, including eligible GDI paint completion, GAPI, DirectDraw and EGL; intermediate updates can be coalesced. A limit cannot speed up a slow game and is independent of recording FPS. |
+| **Frame rate limit** | **10**, **15**, **20**, **30**, **45**, **60**, **120 fps**, **Unlimited**; default 60. The default for games without an override. Caps completed presentations, including GDI window repaints and full-canvas copies, GAPI, DirectDraw and EGL. Intermediate updates can be coalesced. A limit cannot speed up a slow game and is independent of recording FPS. |
 
 Host OpenGL can itself be implemented by a software driver. PocketHLE does not
 bundle a selectable llvmpipe backend. See [rendering and presentation](GPU.md#rendering-and-presentation)
@@ -212,6 +212,11 @@ because they can launch different applications.
 | **GPU compatibility profile** | **Generic OpenGL ES (1.1, Common)**, **NVIDIA GoForce 5500 (OpenGL ES 1.1, Common)**, **Intel 2700G (OpenGL ES 1.0, Common-Lite)**, **Generic OpenGL ES (2.0, Common)**. Emulates guest driver capabilities; does not select the host GPU. |
 | **GAPI display compatibility** | **Linear scanlines** or **Rotated LCD columns** (Android: **Columns (early portrait LCD)**). Compatibility with guest framebuffer pitch/orientation expectations; not a general rotation control. |
 | **OpenGL ES surface format** | **Auto**, **RGB565 only**, **RGBA8888 only**. GLES 1.x configuration catalogue policy. Auto follows the chosen driver's catalogue/order and the game's EGL request; it is not a random format selection. |
+
+If a game runs too fast, try **Frame rate limit → 15 fps** or **30 fps**
+for that game. The limit can slow gameplay when the game advances one step
+per image. It leaves the system clock and audio rate unchanged. **Unlimited**
+removes the wait. See [GDI frame pacing](GPU.md#gdi-frame-pacing) for details.
 
 For **Big Range Hunting 3D** (Hunting3D.exe), choose **Landscape** and **320×240**
 and restart the game. This edition checks for landscape dimensions even though

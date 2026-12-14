@@ -1,5 +1,6 @@
 //! GDI raster operations, bitmap conversion and framebuffer transfers.
 
+use super::paint_presentation::{before_copy, CopySource};
 use super::*;
 
 pub(super) fn gapi_transfer_changes(
@@ -399,6 +400,15 @@ pub(super) fn bit_blt(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     let x1 = ctx.arg_u32(6)? as i32;
     let y1 = ctx.arg_u32(7)? as i32;
     let rop = ctx.arg_u32(8)?;
+    if let Some(outcome) = before_copy(
+        ctx,
+        hdc_dst,
+        [x, y, cx, cy],
+        CopySource::Bitmap(hdc_src),
+        rop,
+    )? {
+        return Ok(outcome);
+    }
     log::debug!(
         "BitBlt(dst=0x{hdc_dst:08x} dst=({x},{y},{cx}x{cy}) src=0x{hdc_src:08x} src=({x1},{y1}) rop=0x{rop:08x})"
     );
@@ -1473,6 +1483,15 @@ pub(super) fn stretch_blt(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     let sw = ctx.arg_u32(8)? as i32;
     let sh = ctx.arg_u32(9)? as i32;
     let rop = ctx.arg_u32(10)?;
+    if let Some(outcome) = before_copy(
+        ctx,
+        hdc_dst,
+        [dx, dy, dw, dh],
+        CopySource::Bitmap(hdc_src),
+        rop,
+    )? {
+        return Ok(outcome);
+    }
     stretch_blt_inner(ctx, hdc_dst, dx, dy, dw, dh, hdc_src, sx, sy, sw, sh, rop)?;
     present_window_blit(ctx, hdc_dst);
     Ok(DispatchOutcome::ReturnedR0(1))
@@ -1592,6 +1611,17 @@ pub(super) fn set_di_bits_to_device(ctx: &mut CallCtx<'_>) -> Result<DispatchOut
     let p_bits = ctx.arg_u32(9)?;
     let p_bmi = ctx.arg_u32(10)?;
     let _color_use = ctx.arg_u32(11)?;
+    if p_bits != 0 && p_bmi != 0 && c_lines > 0 {
+        if let Some(outcome) = before_copy(
+            ctx,
+            hdc,
+            [x_dst, y_dst, w as i32, c_lines.min(h) as i32],
+            CopySource::Dib,
+            rop3::SRCCOPY,
+        )? {
+            return Ok(outcome);
+        }
+    }
     blit_dib(
         ctx, hdc, x_dst, y_dst, w, h, x_src, y_src, c_lines, p_bits, p_bmi,
     )?;
@@ -1620,7 +1650,14 @@ pub(super) fn stretch_di_bits(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
     let p_bits = ctx.arg_u32(9)?;
     let p_bmi = ctx.arg_u32(10)?;
     let _usage = ctx.arg_u32(11)?;
-    let _rop = ctx.arg_u32(12)?;
+    let rop = ctx.arg_u32(12)?;
+    if p_bits != 0 && p_bmi != 0 && w_src > 0 && h_src > 0 {
+        if let Some(outcome) =
+            before_copy(ctx, hdc, [x_dst, y_dst, w_dst, h_dst], CopySource::Dib, rop)?
+        {
+            return Ok(outcome);
+        }
+    }
     if w_dst == w_src && h_dst == h_src {
         blit_dib(
             ctx,

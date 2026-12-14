@@ -9,6 +9,7 @@ crates/pocket-pe/Cargo.toml
 crates/pocket-pe/src/lib.rs
 crates/pocket-pe/src/upx_metadata.rs
 crates/pocket-winceapi/src/coredll/gdi_blit.rs
+crates/pocket-winceapi/src/coredll/paint_presentation.rs
 crates/pocket-winceapi/src/coredll/retained_window_dc_tests.rs
 crates/pocket-winceapi/src/ole32.rs
 docs/FRONTENDS.md

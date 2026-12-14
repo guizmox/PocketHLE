@@ -516,6 +516,23 @@ the selected limit, including 120 fps and Unlimited. Without an explicit
 presentation boundary, Unlimited still coalesces intermediate dirty GDI updates
 at 60 Hz. Guest vertical-blank waits use the modeled display clock.
 
+### GDI frame pacing
+
+Desktop and Android share the same GDI limiter. The per-game frame rate
+overrides the global setting. A positive limit also paces a game that keeps
+a device context open and replaces the whole screen or visible window client
+with a bitmap. This applies to source copies through `BitBlt`, `StretchBlt`,
+`SetDIBitsToDevice` and `StretchDIBits`. A copy may extend beyond the canvas.
+The emulator waits before drawing, using the existing display deadline and
+cooperative scheduler. A retry rechecks the target before touching pixels.
+
+GDI has no universal frame marker. Each qualifying full copy outside a paint
+transaction counts as a pacing opportunity. A game doing several such copies
+per update may run slower than the selected rate. Partial and clipped draws,
+offscreen bitmaps and screen readbacks do not trigger this wait. A loop made
+only of partial updates outside paint transactions can still advance faster
+than its displayed images.
+
 A positive game limit also paces changed native window painting at the paired
 BeginPaint/EndPaint boundary. Drawing operations within that transaction are
 not individually paced. Empty, hidden/offscreen and unrelated memory-only
