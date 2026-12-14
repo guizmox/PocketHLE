@@ -51,7 +51,9 @@ jobs:
       - name: Install ARM fixture and Unicorn build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang cmake libclang-dev lld python3
+          sudo apt-get install -y build-essential clang cmake libclang-dev lld python3 python3-venv
+      - name: Validate the checked-in diagnostic and archive publication
+        run: python3 tools/hardware-diag/tests/test_archive.py
       - name: Build the single ARM diagnostic and verify its archive
         run: python3 tools/hardware-diag/build.py
       - uses: actions/upload-artifact@v4
@@ -68,11 +70,18 @@ jobs:
         run: |
           python3 tools/test-unicorn-flatview-gap.py
           python3 tools/test-unicorn-ram-offset.py
+      - name: Run kernel, ARM, MIPS and WinCE callback regressions
+        run: python3 tools/hardware-diag/run.py --only native --output target/hardware-diag/native
       - name: Run ARM RAM, VFS and device diagnostics under Unicorn
         run: python3 tools/hardware-diag/run.py --only arm
       - name: Check native Unicorn hooks, optimizations and TB state
         timeout-minutes: 10
         run: python3 tools/tests/run-unicorn.py
+      - name: Exercise the built ARM application with controlled API and clock shims
+        run: |
+          python3 -m venv "$RUNNER_TEMP/arm-smoke"
+          "$RUNNER_TEMP/arm-smoke/bin/python" -m pip install --only-binary=:all: -r tools/hardware-diag/tests/requirements.txt
+          "$RUNNER_TEMP/arm-smoke/bin/python" tools/hardware-diag/run.py --only smoke --output target/hardware-diag/smoke
 
   fmt:
     name: rustfmt
@@ -215,6 +224,11 @@ jobs:
         run: >-
           cargo test --workspace --release --locked -- --test-threads=1
           --skip compressed_recording_writes_mp4_through_native_ffmpeg
+      - name: Run desktop and Android host runner process and storage diagnostics
+        run: |
+          python3 tools/hardware-diag/suites/ram/build.py
+          python3 tools/hardware-diag/suites/vfs/build.py
+          python3 tools/hardware-diag/run.py --only frontends --output target/hardware-diag/frontends
       - name: Restore Python and Bash rescue backups through pocket-library
         run: python3 tools/tests/check_android_restore.py
       - name: Check offscreen OpenGL and GLES with Mesa

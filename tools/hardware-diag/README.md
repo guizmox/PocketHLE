@@ -107,6 +107,10 @@ is historical; it does not certify the current application.
 The default runner needs no standalone RAM archive. Use these focused checks
 from the repository root to reproduce CI on Ubuntu:
 
+- Run `python3 tools/hardware-diag/run.py --only native` to exercise kernel
+  conversions, both floating-point widths, memory helpers, MIPS arithmetic,
+  WinCE callbacks and cold restore with `unicorn-tests`. This group does not
+  need the diagnostic card.
 - Run `python3 tools/hardware-diag/build.py` first, then
   `python3 tools/hardware-diag/run.py --only arm`. Both `ram_guest` and
   `device_guest` must pass at least five tests each with `arm-diagnostics`.
@@ -118,6 +122,12 @@ from the repository root to reproduce CI on Ubuntu:
   Five tests check display program linking, renderer identity, RGB565 blending
   and shader precision on desktop GL and GLES. This does not validate physical GPUs.
 
+The build verifies the card marker, VFS data, invalid-image probe, one ARM
+executable and twelve DLLs before replacing the public ZIP. When only member
+timestamps differ, the existing ZIP stays untouched. Run
+`python3 tools/hardware-diag/verify.py` to check the archive without rebuilding.
+Add new public fixture names to the verifier when changing the card layout.
+
 Each runner invocation replaces `target/hardware-diag/results.json`. Use
 `--output` on `run.py` for separate reports.
 
@@ -125,10 +135,35 @@ Public use starts with the current `dist/HARDWARE-DIAG.zip`, not a historical
 standalone RAMTEST/GPSTEST/BTTEST ZIP. Suite-directory READMEs explain their
 contracts and private fixture builds; they are not separate installation guides.
 
-Optional bytecode smoke tests (controlled API/clock shims, not real-device or
-PocketHLE conformance results): install `tests/requirements.txt`, build the tool,
-then run `python tools/hardware-diag/tests/guest_smoke.py`. The normal tool build
-and public application do not require these Python packages.
+### Controlled ARM smoke tests
+
+After building the diagnostic in its default work directory, run the following
+from the repository root in an isolated Python environment.
+
+```sh
+python3 -m pip install -r tools/hardware-diag/tests/requirements.txt
+python3 tools/hardware-diag/run.py --only smoke
+```
+
+The five scripts exercise the actual ARM image using controlled API and clock
+responses. They cover the application, CPU probes, OpenGLES cost probes, memory
+workloads and score summaries. Each script can run independently. Python must
+have assertions enabled. The Python Unicorn package is only used for these
+checks. PocketHLE's native tests use the vendored engine.
+
+### Desktop and Android runner tests
+
+With the Linux workspace build dependencies installed, generate the two private
+fixture sets and exercise process lifetime and VFS persistence in the launchers.
+
+```sh
+python3 tools/hardware-diag/suites/ram/build.py
+python3 tools/hardware-diag/suites/vfs/build.py
+python3 tools/hardware-diag/run.py --only frontends
+```
+
+The Android runner executes on the build host. This does not exercise Android
+JNI calls, connected devices or physical sensors.
 
 ## OpenGLES Benchmark (separate menu entry)
 

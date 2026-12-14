@@ -20,40 +20,176 @@ MESA_TESTS = [
 ]
 
 
+# These integration binaries otherwise compile to zero tests in the default workspace.
+NATIVE_BINARIES = {"conversions": 2, "scalar_f32": 6, "scalar_f64": 5, "small_copy": 4}
+
+# Filter on function names so reorganizing Rust modules does not change coverage.
+NATIVE_CASES = {
+    "pocket-kernel": [
+        "char_next_w_guest_read_failure_returns_to_the_checked_handler",
+        "multiply_executes_with_exact_wrapping_result_and_preserves_the_abi",
+        "char_next_w_preserves_nul_and_advances_one_utf16_unit",
+        "arm_long_multiply_returns_the_wrapping_product",
+        "inflate_native_rect_handles_null_shrink_and_wrapping_without_adjacent_writes",
+        "native_point_in_rect_matches_signed_half_open_boundaries_on_read_only_memory",
+        "rectangle_helpers_are_coredll_only_and_reject_unreachable_pools",
+    ],
+    "pocket-winceapi": [
+        "ce_font_callback_executes_arm_and_thumb_and_restores_original_continuation",
+        "ce_notify_callback_executes_arm_and_thumb_and_ignores_callback_result",
+        "power_off_stops_guest_instructions_until_new_input_and_remains_snapshotable",
+        "sip_callback_cold_restores_through_common_frames_and_releases_scratch",
+        "cold_arm_restore_resumes_numeric_and_tree_callbacks_without_duplicating_changes",
+        "clipboard_lock_cache_and_caller_owned_copy_survive_a_cold_arm_restore",
+        "allocated_messages_survive_serialized_kernel_and_arm_memory_restore",
+        "deferred_callbacks_and_window_properties_survive_serialized_cold_arm_restore",
+        "a_native_ole_call_resumes_after_cold_archive_restore_and_releases_exactly_once",
+        "get_version_ex_checks_the_entire_output_before_writing",
+        "ioctl_output_fills_writable_pages_and_preserves_surrounding_bytes",
+    ],
+}
+FRONTEND_CASES = {
+    "pocket-desktop": [
+        "desktop_runner_executes_parallel_children_and_surviving_orphan",
+        "desktop_child_process_publishes_exit_before_joining_its_orphan",
+        "desktop_runner_executes_vfs_diagnostic_and_cleans_probe_files",
+    ],
+    "pocket-android-jni": [
+        "android_runner_ramtest_processes_and_orphan_complete",
+        "android_runner_vfstest_sharing_rename_quota_and_repeat_cleanup",
+        "disabled_process_launch_reproduces_android_vfs_report",
+    ],
+}
+SMOKE_SUITES = ("guest", "cpu_benchmark", "gles_benchmark", "memory_benchmark", "score_summary")
+
+
 def commands_for(args):
     cargo = ["cargo", "test", "--locked"]
     serial = ["--test-threads=1", "--color=never"]
+    if args.only == "smoke":
+        for suite in SMOKE_SUITES:
+            script = ROOT / "tools/hardware-diag/tests" / (suite + "_smoke.py")
+            yield suite, [sys.executable, "-B", str(script)], 0
+        return
+    if args.only == "native":
+        flags = ["--no-default-features", "--features", "unicorn-tests"]
+        for target, minimum in NATIVE_BINARIES.items():
+            yield target, cargo + [
+                "-p",
+                "pocket-kernel",
+                *flags,
+                "--test",
+                target,
+                "--",
+                *serial,
+            ], minimum
+        for package, cases in NATIVE_CASES.items():
+            yield package, cargo + [
+                "-p",
+                package,
+                *flags,
+                "--lib",
+                "--",
+                *serial,
+                "--format=pretty",
+                *cases,
+            ], len(cases)
+        return
+    if args.only == "frontends":
+        for package, cases in FRONTEND_CASES.items():
+            target = ["--bin", "pockethle-gui"] if package == "pocket-desktop" else ["--lib"]
+            yield package, cargo + [
+                "--release",
+                "-p",
+                package,
+                *target,
+                "--features",
+                "arm-diagnostics",
+                "--",
+                *serial,
+                "--format=pretty",
+                *cases,
+            ], len(cases)
+        return
     if args.only == "mesa":
-        yield "mesa", cargo + ["--release", "-p", "pocket-gles", "--lib", "--",
-                               "--ignored", "--exact", *serial, *MESA_TESTS], len(MESA_TESTS)
+        yield "mesa", cargo + [
+            "--release",
+            "-p",
+            "pocket-gles",
+            "--lib",
+            "--",
+            "--ignored",
+            "--exact",
+            *serial,
+            *MESA_TESTS,
+        ], len(MESA_TESTS)
         return
     if args.guest:
-        yield "build-hardware-diag", [sys.executable, str(ROOT / "tools/hardware-diag/build.py"),
-                                      "--clang", args.clang, "--lld", args.lld], 0
+        yield "build-hardware-diag", [
+            sys.executable,
+            str(ROOT / "tools/hardware-diag/build.py"),
+            "--clang",
+            args.clang,
+            "--lld",
+            args.lld,
+        ], 0
     if not args.only:
         for package in ("pocket-kernel", "pocket-winceapi", "pocket-gles", "pocket-library"):
-            yield package, cargo + ["-p", package, "--no-default-features", "--lib",
-                                    "--", "--color=never"], 1
+            yield package, cargo + [
+                "-p",
+                package,
+                "--no-default-features",
+                "--lib",
+                "--",
+                "--color=never",
+            ], 1
     if args.guest or args.only == "arm":
         for target in ("ram_guest", "device_guest"):
             yield target, arm_command("cargo", target), ARM_MINIMUM
     if args.native_gpu:
-        yield "native-gpu", cargo + ["-p", "pocket-gles", "--lib", "--", "--ignored",
-                                     *serial, "--skip", "benchmark_inside_triangle_fast_path"], 1
-        yield "native-presentation", cargo + ["-p", "pocket-winceapi", "--no-default-features",
-                                              "--lib", "gles::tests::", "--", "--ignored", *serial], 1
+        yield "native-gpu", cargo + [
+            "-p",
+            "pocket-gles",
+            "--lib",
+            "--",
+            "--ignored",
+            *serial,
+            "--skip",
+            "benchmark_inside_triangle_fast_path",
+        ], 1
+        yield "native-presentation", cargo + [
+            "-p",
+            "pocket-winceapi",
+            "--no-default-features",
+            "--lib",
+            "gles::tests::",
+            "--",
+            "--ignored",
+            *serial,
+        ], 1
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--guest", action="store_true", help="rebuild ARM fixtures and run Unicorn integration tests")
-    parser.add_argument("--native-gpu", action="store_true", help="also execute normally ignored native GPU tests (needs a working host driver)")
+    parser.add_argument(
+        "--guest",
+        action="store_true",
+        help="rebuild ARM fixtures and run Unicorn integration tests",
+    )
+    parser.add_argument(
+        "--native-gpu",
+        action="store_true",
+        help="also execute normally ignored native GPU tests (needs a working host driver)",
+    )
     parser.add_argument("--clang", default="clang")
     parser.add_argument("--lld", default="ld.lld")
     parser.add_argument("--timeout", type=int, default=900, help="seconds per build/test command")
     parser.add_argument("--output", type=Path, default=ROOT / "target/hardware-diag")
-    parser.add_argument("--only", choices=["arm", "mesa"],
-                        help="run just one CI group (arm requires build.py first)")
+    parser.add_argument(
+        "--only",
+        choices=["arm", "mesa", "native", "frontends", "smoke"],
+        help="run just one CI group (arm, frontends and smoke require build.py first)",
+    )
     args = parser.parse_args()
     if args.only and (args.guest or args.native_gpu):
         parser.error("--only cannot be combined with --guest or --native-gpu")
@@ -68,7 +204,9 @@ def main():
         error = None
         with log.open("w", encoding="utf-8") as output:
             try:
-                code = subprocess.run(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, timeout=args.timeout).returncode
+                code = subprocess.run(
+                    command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, timeout=args.timeout
+                ).returncode
             except (OSError, subprocess.TimeoutExpired) as exc:
                 code = 1
                 error = str(exc)
@@ -76,23 +214,37 @@ def main():
         passed = None
         if code == 0 and minimum:
             try:
-                passed = checked_count(log, minimum)
+                required = ()
+                if args.only == "native":
+                    required = NATIVE_CASES.get(name, ())
+                elif args.only == "frontends":
+                    required = FRONTEND_CASES[name]
+                passed = checked_count(log, minimum, cases=required)
             except (OSError, ValueError) as exc:
                 code, error = 1, str(exc)
         if code or args.only:
             print(log.read_text(encoding="utf-8", errors="replace"), flush=True)
         if error:
             print(error, file=sys.stderr)
-        results.append({"passed": passed, "suite": name, "exit_code": code, "log": str(log), "error": error})
+        results.append(
+            {"passed": passed, "suite": name, "exit_code": code, "log": str(log), "error": error}
+        )
         print(("PASS " if code == 0 else "FAIL ") + name, flush=True)
         # A failed build must not run an old diagnostic binary.
         if code != 0:
             break
-    report = {"result": "PASS" if len(results) == len(commands) and all(r["exit_code"] == 0 for r in results) else "FAIL",
-              "guest_arm_requested": args.guest or args.only == "arm",
-              "native_gpu_requested": args.native_gpu or args.only == "mesa",
-              "limits": "Default cargo ignored tests stay ignored. No physical camera/BT/GPS/audio or game run is certified. This is not an OS memory leak detector.",
-              "suites": results}
+    report = {
+        "group": args.only,
+        "result": (
+            "PASS"
+            if len(results) == len(commands) and all(r["exit_code"] == 0 for r in results)
+            else "FAIL"
+        ),
+        "guest_arm_requested": args.guest or args.only in ("arm", "frontends", "smoke"),
+        "native_gpu_requested": args.native_gpu or args.only == "mesa",
+        "limits": "Default cargo ignored tests stay ignored. No physical camera/BT/GPS/audio or game run is certified. This is not an OS memory leak detector.",
+        "suites": results,
+    }
     (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print("Report: " + str(args.output / "results.json"))
     return 0 if report["result"] == "PASS" else 1

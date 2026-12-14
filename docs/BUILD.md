@@ -288,10 +288,17 @@ on Linux with Clang, LLD, CMake, libclang, a C compiler and Rust 1.90.0:
 ```sh
 python3 tools/test-unicorn-flatview-gap.py
 python3 tools/test-unicorn-ram-offset.py
+python3 tools/hardware-diag/run.py --only native
 python3 tools/hardware-diag/build.py
 python3 tools/hardware-diag/run.py --only arm
 python3 tools/tests/run-unicorn.py
 ```
+
+The [controlled ARM checks](../tools/hardware-diag/README.md#controlled-arm-smoke-tests)
+use a separate Python environment. The Linux test job also runs the
+[desktop and Android runners](../tools/hardware-diag/README.md#desktop-and-android-runner-tests)
+with their private RAM and VFS fixtures. Named test filters must report a pass
+for every selected case, even if other tests also match.
 
 For focused storage and memory checks, run
 `python3 tools/run-storage-memory-tests.py --repeat 3 --guest`.

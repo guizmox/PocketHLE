@@ -7,10 +7,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 
+from verify import CARD, verify
+
 ROOT = Path(__file__).resolve().parent
-CARD = 'GZHD999989'
 SUITES = {'ram': 'GZRT999999', 'vfs': 'GZVT999998', 'timing': 'GZTT999995',
           'camera': 'GZCT999997', 'gps': 'GZGP999994', 'network': 'GZNT999993',
           'vibration': 'GZVB999990', 'bluetooth': 'GZBT999996'}
@@ -186,6 +188,28 @@ def compile_integrated(args, card):
          {1:(import_rva,20*(len(dlls)+1)),12:(import_rva+0x200,iat-0x200)})
 
 
+def publish_card(card, out):
+    """Keep the previous archive if validation fails or only timestamps changed."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        staged = Path(tmp) / out.name
+        with zipfile.ZipFile(staged, 'w') as archive:
+            for file in sorted(card.rglob('*')):
+                if file.is_file():
+                    entry = zipfile.ZipInfo(file.relative_to(card.parent).as_posix())
+                    entry.create_system = 3
+                    entry.external_attr = 0o100644 << 16
+                    archive.writestr(entry, file.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+        contents = verify(staged)
+        if out.is_file():
+            try:
+                if verify(out) == contents:
+                    return
+            except (ValueError, zipfile.BadZipFile):
+                pass  # Replace a damaged old archive with the validated build.
+        staged.replace(out)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--clang', default=os.environ.get('CLANG', 'clang'))
@@ -213,12 +237,7 @@ def main():
     compile_integrated(args, card)
     (card / CARD).write_bytes(b.U32(999989))
     out = ROOT / 'dist' / 'HARDWARE-DIAG.zip'
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
-        for file in sorted(card.rglob('*')):
-            if file.is_file():
-                archive.write(file, file.relative_to(card.parent).as_posix())
-    subprocess.run([sys.executable, str(ROOT / "verify.py"), str(out)], check=True)
+    publish_card(card, out)
     print(out)
 
 
