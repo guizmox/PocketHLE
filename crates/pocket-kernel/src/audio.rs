@@ -16,7 +16,9 @@
 
 #[path = "audio_conversion.rs"]
 pub mod conversion;
+mod media;
 mod mp3;
+mod wma;
 
 #[path = "audio_snapshot.rs"]
 mod snapshot;

@@ -1,4 +1,4 @@
-//! IWMPPlayer local MP3 transport. The guest heap holds the COM state and
+//! IWMPPlayer local audio transport. The guest heap holds the COM state and
 //! the regular mixer snapshot owns the decoded PCM and fractional cursor.
 use super::*;
 use pocket_kernel::VoiceParams;
@@ -121,7 +121,11 @@ fn load(ctx: &mut CallCtx<'_>, p: u32, url: u32, play: bool) -> Result<u32, Kern
         return Ok(E_FAIL);
     };
     let settings = params(ctx, p)?;
-    let Some(rate) = ctx.kernel.audio.replace_mp3_voice(&bytes, settings, !play) else {
+    let Some(rate) = ctx
+        .kernel
+        .audio
+        .replace_media_voice(&bytes, settings, !play)
+    else {
         return Ok(E_FAIL);
     };
     let encoded: Vec<_> = path

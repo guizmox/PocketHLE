@@ -3,9 +3,17 @@ use super::GuestFormat;
 mod adpcm;
 
 pub fn decode_pcm_wave(bytes: &[u8]) -> Option<(GuestFormat, Vec<i16>)> {
+    decode_limited(bytes, usize::MAX)
+}
+
+pub(super) fn decode_limited(bytes: &[u8], limit: usize) -> Option<(GuestFormat, Vec<i16>)> {
     let Some((fmt, data)) = parse_pcm_wave(bytes) else {
-        return adpcm::decode(bytes);
+        return adpcm::decode_limited(bytes, limit);
     };
+    let width = usize::from(fmt.bits_per_sample / 8);
+    if data.len() / width > limit {
+        return None;
+    }
     let samples: Vec<i16> = match fmt.bits_per_sample {
         8 => data.iter().map(|&b| (b as i16 - 128) * 256).collect(),
         16 => data
@@ -44,7 +52,7 @@ fn parse_pcm_wave(bytes: &[u8]) -> Option<(GuestFormat, &[u8])> {
         } else if id == b"data" {
             data = Some(&bytes[p + 8..end]);
         }
-        p = p + 8 + size + (size & 1);
+        p = p.checked_add(8)?.checked_add(size)?.checked_add(size & 1)?;
     }
     Some((fmt?, data?))
 }

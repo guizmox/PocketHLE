@@ -1,11 +1,7 @@
-//! Bounded, in-memory clips for local media players. No host paths or device handles.
-use super::{AudioEngine, GuestFormat, VoiceParams};
+use super::{media::MAX_SAMPLES, GuestFormat};
 use rmp3::{Decoder, Frame};
 
-const MAX_SAMPLES: usize = 8 * 1024 * 1024;
-const MAX_GROUP_SAMPLES: usize = 16 * 1024 * 1024;
-
-fn decode(data: &[u8]) -> Option<(GuestFormat, Vec<i16>)> {
+pub(super) fn decode(data: &[u8]) -> Option<(GuestFormat, Vec<i16>)> {
     let mut decoder = Decoder::new(data);
     let mut format = None;
     let mut samples = Vec::new();
@@ -32,38 +28,9 @@ fn decode(data: &[u8]) -> Option<(GuestFormat, Vec<i16>)> {
     Some((format?, samples))
 }
 
-impl AudioEngine {
-    /// Decode off the mixer lock. Publish paused clips atomically so autoStart=false
-    /// cannot leak the first audio buffer to the host before play().
-    pub fn replace_mp3_voice(&self, data: &[u8], params: VoiceParams, paused: bool) -> Option<u32> {
-        let (format, samples) = decode(data)?;
-        let mut shared = self.shared.lock().ok()?;
-        let retained: usize = shared
-            .voices
-            .iter()
-            .filter(|v| v.group != params.group)
-            .map(|v| v.samples.len())
-            .sum();
-        if retained.saturating_add(samples.len()) > MAX_GROUP_SAMPLES {
-            return None;
-        }
-        shared.stop_voice_group(params.group);
-        shared.add_voice(samples, format, params);
-        shared.voices.last_mut()?.paused = paused;
-        Some(format.sample_rate)
-    }
-
-    /// Paused voices remain present. The mixer removes a finished one-shot.
-    pub fn has_voice_group(&self, group: u32) -> bool {
-        self.shared
-            .lock()
-            .is_ok_and(|s| s.voices.iter().any(|v| v.group == group))
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::{AudioEngine, VoiceParams};
     #[test]
     fn paused_mp3_is_silent_and_one_shot_expires() {
         let engine = AudioEngine::new();
@@ -75,11 +42,11 @@ mod tests {
         let mut frame = [0; 417];
         frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0]);
         assert_eq!(
-            engine.replace_mp3_voice(&frame.repeat(3), params, true),
+            engine.replace_media_voice(&frame.repeat(3), params, true),
             Some(44100)
         );
         assert!(engine
-            .replace_mp3_voice(b"invalid", VoiceParams::default(), false)
+            .replace_media_voice(b"invalid", VoiceParams::default(), false)
             .is_none());
         let mut shared = engine.shared.lock().unwrap();
         super::super::mix_voices(&mut shared.voices, 44100);

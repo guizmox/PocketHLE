@@ -245,8 +245,16 @@ Older snapshots with separate player and table allocations retain their
 original borrowed lifetime. Collection methods remain compatibility stubs.
 Boolean getters write a two-byte VARIANT_BOOL.
 
-New players load local MP3 paths through the guest VFS (up to 511 UTF-16
-code units and 8 MiB of compressed data). Controls and settings retain the
+New players read local clips through the guest VFS (up to 511 UTF-16
+code units and 8 MiB of input). The file contents select the decoder, so
+temporary files do not need a matching extension. Supported mono and stereo
+sources are MP3, RIFF/WAVE PCM (8 or 16 bits), Microsoft ADPCM, single-stream
+Ogg Vorbis, and WMA v1/v2 in single-audio-stream ASF with fixed-size packets
+and complete, non-interleaved media objects. WMA Pro, DRM, fragmented objects,
+Ogg Opus and IMA ADPCM are outside this subset. The mixer receives signed
+16-bit PCM. Failed loads leave the previous voice intact.
+
+Controls and settings retain the
 player. Each player owns one independent mixer group. Setting the URL decodes
 the clip synchronously before replacing that group. Disabling autoStart
 preloads a paused voice. Play, pause, stop/rewind, position, loop mode and

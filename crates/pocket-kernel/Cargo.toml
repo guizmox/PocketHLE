@@ -37,6 +37,8 @@ indexmap.workspace = true
 byteorder.workspace = true
 bytemuck.workspace = true
 cpal = { version = "0.15", optional = true }
+lewton = "0.10.2"
+wmv-decoder = { version = "0.2.0", default-features = false, features = ["audio"] }
 rmp3 = { version = "0.3.1", features = ["std"] }
 quick-xml = "0.41"
 time = { version = "=0.3.47", default-features = false }

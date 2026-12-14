@@ -37,7 +37,11 @@ impl Channel {
         sample as i16
     }
 }
-pub(crate) fn decode(bytes: &[u8]) -> Option<(GuestFormat, Vec<i16>)> {
+#[cfg(test)]
+fn decode(bytes: &[u8]) -> Option<(GuestFormat, Vec<i16>)> {
+    decode_limited(bytes, LIMIT)
+}
+pub(super) fn decode_limited(bytes: &[u8], limit: usize) -> Option<(GuestFormat, Vec<i16>)> {
     if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
         return None;
     }
@@ -96,7 +100,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(GuestFormat, Vec<i16>)> {
         ));
     }
     let blocks = data.len().div_ceil(align);
-    if blocks.checked_mul(frames)?.checked_mul(channels)? > LIMIT {
+    if blocks.checked_mul(frames)?.checked_mul(channels)? > LIMIT.min(limit) {
         return None;
     }
     let mut out = Vec::new();
@@ -187,6 +191,15 @@ mod tests {
     #[test]
     fn mono_and_stereo_have_correct_seed_order_nibbles_and_fact_length() {
         let mono = wav(1, &[0, 16, 0, 0xe8, 3, 0x84, 3, 0x12], 4, 4);
+        let engine = crate::audio::AudioEngine::new();
+        assert_eq!(
+            engine.replace_media_voice(&mono, Default::default(), false),
+            Some(8000)
+        );
+        let mut output = [0; 4];
+        engine.tap().drain_into(&mut output);
+        assert_eq!(output, [900, 1000, 1016, 1048]);
+        assert!(super::decode_limited(&mono, 3).is_none());
         assert_eq!(decode(&mono).unwrap().1, [900, 1000, 1016, 1048]);
         let stereo = wav(
             2,
