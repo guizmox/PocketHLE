@@ -29,6 +29,7 @@ mod camera;
 mod ce_api_sets;
 mod ce_app_events;
 mod ce_crypto;
+pub mod startup_trace;
 pub use ce_crypto::des_ecb;
 mod ce_database;
 mod ce_debug;
@@ -938,6 +939,19 @@ impl Dispatcher for WinCeDispatcher {
             }
         };
 
+        if matches!(
+            &outcome,
+            Ok(DispatchOutcome::Halt
+                | DispatchOutcome::Unimplemented
+                | DispatchOutcome::JumpTo(pocket_kernel::PROCESS_EXIT_TRAMPOLINE_VA))
+        ) {
+            startup_trace::note(format_args!(
+                "{}!{} at return address {:#010x}",
+                thunk.dll,
+                import_name(thunk),
+                cpu.read_reg(ArmReg::Lr).unwrap_or(0) & !1
+            ));
+        }
         if report_missing {
             if let Some(sink) = self.unimplemented_sink.as_mut() {
                 sink.record(UnimplementedApiCall {

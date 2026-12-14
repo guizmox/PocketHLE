@@ -652,8 +652,29 @@ fn parse_registry(
     out
 }
 
-/// `LINKS`: return the guest path of the first link that points at a
-/// file, which is the executable the device's shell would launch.
+#[test]
+fn help_link_before_program_does_not_hide_the_launcher() {
+    let files = [(1, "help.htm"), (9, "start.exe")].map(|(file_id, name)| WinCeInstallFile {
+        file_id,
+        source: String::new(),
+        destination: name.into(),
+    });
+    let data: Vec<_> = [1u16, 2, 0, 1, 1, 2, 5, 2, 4, 0, 9, 1, 2, 6]
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(
+        parse_links(&data, 0, 2, &files).as_deref(),
+        Some("start.exe")
+    );
+    assert_eq!(
+        parse_links(&data, 0, 1, &files).as_deref(),
+        Some("help.htm")
+    );
+}
+
+/// `LINKS`: prefer the first executable shortcut, retaining the first
+/// file link as a fallback for document-only packages.
 ///
 /// Layout is `{u16 id, u16 unknown, u16 base dir, u16 target id,
 /// u16 type, u16 len, [len/2] u16 string ids}`, with type 1 meaning the
@@ -665,6 +686,7 @@ fn parse_links(
     files: &[WinCeInstallFile],
 ) -> Option<String> {
     let mut cursor = Cursor::at(data, offset);
+    let mut fallback = None;
     for _ in 0..count {
         let (Some(_id), Some(_unknown), Some(_base), Some(target), Some(kind), Some(len)) = (
             cursor.u16(),
@@ -683,10 +705,14 @@ fn parse_links(
             continue;
         }
         if let Some(file) = files.iter().find(|f| f.file_id == target) {
-            return Some(file.destination.clone());
+            // Some installers publish a help shortcut before the program.
+            if file.destination.to_ascii_lowercase().ends_with(".exe") {
+                return Some(file.destination.clone());
+            }
+            fallback.get_or_insert_with(|| file.destination.clone());
         }
     }
-    None
+    fallback
 }
 
 /// The historical best-effort reader, kept as a fallback for `.000`

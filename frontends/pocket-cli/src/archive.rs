@@ -416,22 +416,30 @@ fn prepare_cab(path: &Path) -> Result<Launcher> {
 
     // Both install formats write registry values the game reads back on
     // startup; take whichever one this cabinet carries.
-    let registry = match setup.as_ref() {
+    let mut registry = match setup.as_ref() {
         Some(script) if !script.registry.is_empty() => script.registry.clone(),
         _ => header
             .as_ref()
             .map(|h| h.registry.clone())
             .unwrap_or_default(),
     };
-    if extra_mounts.is_empty() {
-        if let Some(dir) = pocket_library::cab_defaults::install_dir(&registry) {
-            extra_mounts.push((dir, tmp.path().to_path_buf()));
-        }
+    if let Some(h) = header.as_ref().filter(|h| h.structured) {
+        pocket_library::register_cab_install_dir(&mut registry, h);
     }
     let save_prefix = registry
         .iter()
         .find(|value| value.name.eq_ignore_ascii_case("SaveDir"))
-        .and_then(|value| value.string.clone());
+        .and_then(|value| value.string.clone())
+        .or_else(|| {
+            pocket_library::cab_defaults::missing_save_dir(&registry)
+                .map(|(_, dir)| dir.to_string())
+        })
+        .or_else(|| {
+            pocket_library::cab_defaults::payload_dir(
+                setup.as_ref()?,
+                guest_exe_path.as_deref()?.rsplit('\\').next()?,
+            )
+        });
 
     Ok(Launcher {
         exe: exe_path,

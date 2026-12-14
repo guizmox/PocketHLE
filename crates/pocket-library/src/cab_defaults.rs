@@ -58,6 +58,134 @@ pub fn missing_save_dir(values: &[SetupRegistryValue]) -> Option<(&str, &str)> {
     Some((key, dir))
 }
 
+/// A system directory or common shell folder is never an application overlay.
+pub(crate) fn private_windows_dir(dir: &str) -> bool {
+    let Some(path) = dir.strip_prefix('\\') else {
+        return false;
+    };
+    let mut parts = path.trim_end_matches('\\').split('\\');
+    let (Some(root), Some(vendor), Some(app), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    root.eq_ignore_ascii_case("Windows")
+        && ![
+            "Start Menu",
+            "StartUp",
+            "Desktop",
+            "Fonts",
+            "Recent",
+            "Favorites",
+            "AppMgr",
+            "Help",
+            "Programs",
+        ]
+        .iter()
+        .any(|s| vendor.eq_ignore_ascii_case(s))
+        && [vendor, app].iter().all(|p| {
+            !p.is_empty()
+                && p.trim() == *p
+                && !p.ends_with('.')
+                && !p.contains(['/', ':', '%', '\0'])
+        })
+}
+
+/// Trust only an exact shortcut backed by a flat set of explicit extract
+/// records. A shared Windows folder, mixed payload or helper EXE is ambiguous.
+pub fn payload_dir(script: &pocket_cab::WinCeSetupScript, exe: &str) -> Option<String> {
+    let target = script.shortcut_target.as_deref()?;
+    let (parent, leaf) = target.rsplit_once('\\')?;
+    if !leaf.eq_ignore_ascii_case(exe)
+        || !leaf.to_ascii_lowercase().ends_with(".exe")
+        || !private_windows_dir(parent)
+    {
+        return None;
+    }
+    let prefix = format!("{parent}\\");
+    if !script
+        .install_dirs
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case(&prefix))
+    {
+        return None;
+    }
+    let declared = script.install_dir.as_deref()?.trim_end_matches('\\');
+    if !declared
+        .to_ascii_lowercase()
+        .starts_with("\\program files\\")
+        || !declared
+            .rsplit('\\')
+            .next()?
+            .eq_ignore_ascii_case(parent.rsplit('\\').next()?)
+    {
+        return None;
+    }
+    let mut found = false;
+    for (_, dest) in &script.renames {
+        let (dir, file) = dest.rsplit_once('\\')?;
+        if !dir.eq_ignore_ascii_case(parent)
+            || file.is_empty()
+            || file.contains(['/', ':', '\0'])
+            || matches!(file, "." | "..")
+        {
+            return None;
+        }
+        if file.to_ascii_lowercase().ends_with(".exe") {
+            if found || !file.eq_ignore_ascii_case(exe) {
+                return None;
+            }
+            found = true;
+        }
+    }
+    found.then_some(prefix)
+}
+
+pub(crate) fn installed_payload_dir(root: &Path, module: &str, dirs: &[String]) -> Option<String> {
+    let xml = root.join("_setup.xml");
+    if !pocket_cab::plain_path_below(root, &xml, false)
+        || fs::metadata(&xml).ok()?.len() > 8 * 1024 * 1024
+    {
+        return None;
+    }
+    let script = pocket_cab::WinCeSetupScript::parse_bytes(&fs::read(xml).ok()?);
+    let (directory, exe) = module.rsplit_once('\\')?;
+    if !directory.eq_ignore_ascii_case(script.install_dir.as_deref()?.trim_end_matches('\\')) {
+        return None;
+    }
+    let prefix = payload_dir(&script, exe)?;
+    dirs.iter()
+        .any(|s| s.eq_ignore_ascii_case(&prefix))
+        .then_some(prefix)
+}
+
+#[test]
+fn private_payload_requires_concordant_paths() {
+    let mut s = pocket_cab::WinCeSetupScript {
+        install_dir: Some(r"\Program Files\Example\".into()),
+        install_dirs: vec![r"\Windows\Studio\Example\".into()],
+        shortcut_target: Some(r"\Windows\Studio\Example\run.exe".into()),
+        renames: vec![("a.001".into(), r"\Windows\Studio\Example\run.exe".into())],
+        ..Default::default()
+    };
+    assert_eq!(
+        payload_dir(&s, "RUN.exe").as_deref(),
+        Some(r"\Windows\Studio\Example\")
+    );
+    assert_eq!(payload_dir(&s, "helper.exe"), None);
+    s.renames
+        .push(("b.002".into(), r"\Windows\file.dll".into()));
+    assert_eq!(payload_dir(&s, "run.exe"), None);
+    for unsafe_dir in [
+        r"\Windows\Start Menu\Example",
+        r"\Windows\..\Example",
+        r"\Windows\Studio",
+        r"\Windows\Studio\Example\sub",
+    ] {
+        assert!(!private_windows_dir(unsafe_dir));
+    }
+}
+
 fn alias(source: &Path, destination: &Path) -> io::Result<()> {
     let mut input = fs::File::open(source)?;
     let mut output = match fs::File::create_new(destination) {

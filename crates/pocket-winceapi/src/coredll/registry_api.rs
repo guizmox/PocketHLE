@@ -52,6 +52,9 @@ fn reg_open_key_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     let (subkey, path) = read_key_path(ctx, root, subkey_ptr);
     let Some(handle) = ctx.kernel.registry.open(&path) else {
         log::debug!("RegOpenKeyExW(root=0x{root:08x}, {subkey:?}) -> ERROR_FILE_NOT_FOUND");
+        crate::startup_trace::note(format_args!(
+            "RegOpenKeyExW(root=0x{root:08x}, {subkey:?}) error=2"
+        ));
         return Ok(DispatchOutcome::ReturnedR0(ERROR_NOT_FOUND));
     };
     log::debug!("RegOpenKeyExW(root=0x{root:08x}, {subkey:?}) -> 0x{handle:08x}");
@@ -103,8 +106,15 @@ fn reg_query_value_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
     };
     let Some(value) = ctx.kernel.registry.value(&path, &name) else {
         log::debug!("RegQueryValueExW({path}, {name:?}) -> ERROR_FILE_NOT_FOUND");
+        crate::startup_trace::note(format_args!("RegQueryValueExW({path}, {name:?}) error=2"));
         return Ok(DispatchOutcome::ReturnedR0(ERROR_NOT_FOUND));
     };
+    if ["SaveDir", "InstallDir", "InstlDir"]
+        .iter()
+        .any(|k| name.eq_ignore_ascii_case(k))
+    {
+        crate::startup_trace::note(format_args!("RegQueryValueExW {name} found"));
+    }
     let (bytes, kind) = match value {
         pocket_kernel::registry::RegistryValue::Raw { kind: 21, bytes } => {
             match crate::ce_indirect::registry_string(ctx, &bytes) {

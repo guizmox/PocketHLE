@@ -141,7 +141,8 @@ pub(super) fn create_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
         let file =
             ctx.kernel
                 .vfs
-                .open_file(&name, access, share, disposition, false, attributes)?;
+                .open_file(&name, access, share, disposition, false, attributes)
+.inspect_err(|error|crate::startup_trace::note(format_args!("CreateFileW {name:?} access={flags:#x} disposition={disposition} error={error}")))?;
         if matches!(disposition, 1 | 2 | 4 | 5)
             && ctx.kernel.object_handles.services.has_file_callback()
             && ctx

@@ -969,6 +969,11 @@ fn run_process_inner(
             emu.set_default_dir(&paths.working_dir);
             let save_dir = entry.save_dir(library_root);
             emu.mount_save_dir(&paths.save_prefix, &save_dir);
+            if let Some(alias) = &paths.save_alias {
+                emu.mount_save_dir(alias, &save_dir);
+                summary_lines.push(format!("CAB writable alias: {alias}"));
+            }
+            summary_lines.push(format!("Module path: {}", paths.module_path));
             if let Some(process) = emu.process_mut() {
                 process.state.cedb.path = Some(save_dir.join("cedb-contacts.json"));
             }
@@ -1095,6 +1100,19 @@ fn run_process_inner(
         environment.lease(hook.pid, hook.foreground.clone())
     });
     hook.started = true;
+    #[cfg(feature = "unicorn")]
+    let fresh = restored.is_none();
+    #[cfg(not(feature = "unicorn"))]
+    let fresh = true;
+    let watch = fresh
+        && !is_gizmondo
+        && !entry.is_windows_ce()
+        && entry.source_cab.to_ascii_lowercase().ends_with(".cab");
+    let history = watch.then(|| {
+        pocket_core::winceapi::startup_trace::Capture::start(
+            pocket_library::session_diagnostic::STARTUP_DIAGNOSTIC_WINDOW,
+        )
+    });
     let started_at = std::time::Instant::now();
     #[cfg(feature = "unicorn")]
     let run_result = if let Some(restored) = restored {
@@ -1104,8 +1122,9 @@ fn run_process_inner(
     };
     #[cfg(not(feature = "unicorn"))]
     let run_result = emu.run_with_hook(hook);
-    hook.startup_exit =
-        started_at.elapsed() < pocket_library::session_diagnostic::STARTUP_DIAGNOSTIC_WINDOW;
+    let elapsed = started_at.elapsed();
+    let early = elapsed < pocket_library::session_diagnostic::STARTUP_DIAGNOSTIC_WINDOW;
+    let events = history.map(|h| h.finish()).unwrap_or_default();
     if let Err(error) = &run_result {
         hook.runtime_error = Some(format!("{error:#}"));
     }
@@ -1129,6 +1148,7 @@ fn run_process_inner(
         }
     }
 
+    let mut final_image = false;
     // Push one last framebuffer so the UI ends up showing whatever
     // the guest left on screen even if it stopped between frames.
     if let Some(p) = emu.process_mut() {
@@ -1136,6 +1156,7 @@ fn run_process_inner(
             Ok(frame)
                 if !frame.is_all_black() && hook.foreground.load(Ordering::Acquire) == hook.pid =>
             {
+                final_image = true;
                 push_frame(&state, FrameSnapshot::from_framebuffer(&frame));
             }
             Err(error) => log::error!("final presentation failed: {error}"),
@@ -1150,6 +1171,19 @@ fn run_process_inner(
     } else {
         0xc0000005
     };
+    let blank = !hook.saw_non_black && !final_image;
+    hook.startup_exit = pocket_library::session_diagnostic::ExitPhase::for_session(
+        elapsed,
+        watch && !hook.launched_child,
+        blank,
+    );
+    if watch && (early || run_result.is_err()) {
+        summary_lines.push(format!(
+            "Startup: {} ms, no image: {blank}",
+            elapsed.as_millis()
+        ));
+        summary_lines.extend(events);
+    }
     // RAMTEST's orphan waits for its parent while remaining alive itself.
     // Refund private RAM and publish parent completion BEFORE joining children.
     let table = emu.process().map(|p| p.state.object_handles.clone());
@@ -1335,7 +1369,8 @@ struct SessionHook {
     scratch: Vec<u8>,
     saw_non_black: bool,
     started: bool,
-    startup_exit: bool,
+    startup_exit: pocket_library::session_diagnostic::ExitPhase,
+    launched_child: bool,
     runtime_error: Option<String>,
 }
 
@@ -1428,6 +1463,7 @@ impl SessionHook {
         let Some(request) = state.take_process_launch() else {
             return;
         };
+        self.launched_child = true;
         #[cfg(feature = "unicorn")]
         if !request.concurrent {
             state.pending_process_launch = Some(request);
@@ -1667,7 +1703,8 @@ impl SessionHook {
             scratch: Vec::new(),
             saw_non_black: false,
             started: false,
-            startup_exit: false,
+            startup_exit: pocket_library::session_diagnostic::ExitPhase::Normal,
+            launched_child: false,
             runtime_error: None,
         }
     }

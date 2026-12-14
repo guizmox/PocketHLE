@@ -811,6 +811,10 @@ impl Runner {
                 summary_lines.push(format!("Module path: {}", paths.module_path));
                 let save_dir = game.save_dir(library_root);
                 emu.mount_save_dir(&paths.save_prefix, &save_dir);
+                if let Some(alias) = &paths.save_alias {
+                    emu.mount_save_dir(alias, &save_dir);
+                    summary_lines.push(format!("CAB writable alias: {alias}"));
+                }
                 if let Some(process) = emu.process_mut() {
                     process.state.cedb.path = Some(save_dir.join("cedb-contacts.json"));
                 }
@@ -961,6 +965,19 @@ impl Runner {
             environment.lease(hook.pid, hook.foreground.clone())
         });
         hook.started = true;
+        #[cfg(feature = "unicorn")]
+        let fresh = restored.is_none();
+        #[cfg(not(feature = "unicorn"))]
+        let fresh = true;
+        let watch = fresh
+            && !is_gizmondo
+            && !game.is_windows_ce()
+            && game.source_cab.to_ascii_lowercase().ends_with(".cab");
+        let history = watch.then(|| {
+            pocket_core::winceapi::startup_trace::Capture::start(
+                pocket_library::session_diagnostic::STARTUP_DIAGNOSTIC_WINDOW,
+            )
+        });
         let started_at = std::time::Instant::now();
         #[cfg(feature = "unicorn")]
         let run_result = if let Some(restored) = restored {
@@ -974,8 +991,9 @@ impl Runner {
         };
         #[cfg(not(feature = "unicorn"))]
         let run_result = emu.run_with_hook(hook);
-        hook.startup_exit =
-            started_at.elapsed() < pocket_library::session_diagnostic::STARTUP_DIAGNOSTIC_WINDOW;
+        let elapsed = started_at.elapsed();
+        let early = elapsed < pocket_library::session_diagnostic::STARTUP_DIAGNOSTIC_WINDOW;
+        let events = history.map(|h| h.finish()).unwrap_or_default();
         if let Err(error) = &run_result {
             hook.runtime_error = Some(format!("{error:#}"));
         }
@@ -1014,6 +1032,19 @@ impl Runner {
         } else {
             0xc0000005
         };
+        let blank = !hook.saw_non_black && framebuffer.is_none();
+        hook.startup_exit = pocket_library::session_diagnostic::ExitPhase::for_session(
+            elapsed,
+            watch && !hook.launched_child,
+            blank,
+        );
+        if watch && (early || run_result.is_err()) {
+            summary_lines.push(format!(
+                "Startup: {} ms, no image: {blank}",
+                elapsed.as_millis()
+            ));
+            summary_lines.extend(events);
+        }
         // A surviving child may wait for this process to exit. Publish completion
         // after private RAM is refunded, BEFORE joining those surviving children.
         // Otherwise a child waiting for its parent and the host joining that child
@@ -1315,7 +1346,8 @@ struct RunHook {
     scratch: Vec<u8>,
     saw_non_black: bool,
     started: bool,
-    startup_exit: bool,
+    startup_exit: pocket_library::session_diagnostic::ExitPhase,
+    launched_child: bool,
     runtime_error: Option<String>,
     stopped_by_user: bool,
     restoring: bool,
@@ -1342,6 +1374,7 @@ impl RunHook {
         let Some(request) = state.take_process_launch() else {
             return;
         };
+        self.launched_child = true;
         #[cfg(feature = "unicorn")]
         if !request.concurrent {
             state.pending_process_launch = Some(request);
@@ -1683,7 +1716,8 @@ impl RunHook {
             scratch: Vec::new(),
             saw_non_black: false,
             started: false,
-            startup_exit: false,
+            startup_exit: pocket_library::session_diagnostic::ExitPhase::Normal,
+            launched_child: false,
             runtime_error: None,
             stopped_by_user: false,
             restoring: false,

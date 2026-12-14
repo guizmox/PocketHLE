@@ -599,5 +599,11 @@ Dialogs support the same controller navigation as other launcher choices.
 A user-requested stop is not an error. A runtime exception is an error regardless
 of exit code; an application-defined exit code alone does not establish a crash.
 Early nonzero exits or guest stderr can explain startup failures. Teardown warnings
-alone do not explain an earlier exit. For a silent failure, include the selected
+alone do not explain an earlier exit. For fresh PocketPC CAB launches, the dialog also reports a clean exit
+before two seconds with no image, or before one second with only a brief
+display. Explicit stops and child launches are excluded from this extra check.
+**Copy diagnostic** includes up to 32 recent startup events such as missing
+files, registry queries, resource lookups and guest debug messages. Some probes are optional. Review the text for private data before sharing.
+
+For a silent failure, include the selected
 executable, settings and full log when reporting it.

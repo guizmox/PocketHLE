@@ -180,6 +180,8 @@ pub struct GuestLaunchPaths {
     pub module_path: String,
     pub working_dir: String,
     pub save_prefix: String,
+    /// Optional second name for the same writable data, never a new save ID.
+    pub save_alias: Option<String>,
 }
 
 /// One installed game entry. Stored both inline in `library.json`
@@ -704,7 +706,27 @@ impl GameEntry {
             (self.install_dir.is_none() && !is_gizmondo_game(self, library_root))
                 .then(|| "\\Program Files\\Game\\".to_string())
         })?;
-        let module_path = self.executable_under_prefix(&install_prefix)?;
+        let mut module_path = self.executable_under_prefix(&install_prefix)?;
+        let mut save_alias = None;
+        // Re-evaluate the retained manifest so existing imports benefit as well.
+        if self.source_cab.to_ascii_lowercase().ends_with(".cab")
+            && !self.is_windows_ce()
+            && !is_gizmondo_game(self, library_root)
+            && self
+                .install_dirs
+                .iter()
+                .any(|d| cab_defaults::private_windows_dir(d))
+        {
+            let extracted = self.extracted_dir(library_root);
+            if let Some(prefix) =
+                cab_defaults::installed_payload_dir(&extracted, &module_path, &self.install_dirs)
+            {
+                module_path = self.executable_under_prefix(&prefix)?;
+                if self.save_prefix.is_none() {
+                    save_alias = Some(prefix);
+                }
+            }
+        }
         let working_dir = module_path.rsplit_once('\\')?.0.to_string() + "\\";
         let save_prefix = self
             .guest_save_prefix()
@@ -714,6 +736,7 @@ impl GameEntry {
             module_path,
             working_dir,
             save_prefix,
+            save_alias,
         })
     }
 
@@ -4414,7 +4437,7 @@ fn is_desktop_cab_bundle(path: &Path) -> Result<bool, LibraryError> {
 
 /// WCELOAD publishes the package's installation directory under its
 /// provider/application identity. This is installer state, not a game default.
-fn register_cab_install_dir(
+pub fn register_cab_install_dir(
     registry: &mut Vec<pocket_cab::SetupRegistryValue>,
     header: &pocket_cab::WinCeInstallHeader,
 ) {
@@ -5855,6 +5878,41 @@ mod tests {
         entry.platform = Some(GamePlatform::PocketPc);
         assert!(entry.guest_launch_paths(&root).is_some());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retained_manifest_redirects_only_the_verified_main_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut game = entry_with_install_dir(Some(r"\Program Files\Example\"));
+        game.source_cab = "example.cab".into();
+        game.executable = "extracted/start.exe".into();
+        game.install_dirs = vec![r"\Windows\Studio\Example\".into()];
+        let extracted = game.extracted_dir(root);
+        fs::create_dir_all(&extracted).unwrap();
+        fs::write(extracted.join("_setup.xml"),br#"<wap-provisioningdoc>
+        <characteristic type="Install"><parm name="InstallDir" value="%CE1%\Example" /></characteristic>
+        <characteristic type="FileOperation">
+        <characteristic type="%CE2%\Studio\Example">
+        <characteristic type="start.exe"><characteristic type="Extract"><parm name="Source" value="APP.001" /></characteristic></characteristic>
+        </characteristic>
+        <characteristic type="%CE17%"><characteristic type="Example.lnk"><characteristic type="Shortcut">
+        <parm name="Source" value="%CE2%\Studio\Example\start.exe" />
+        </characteristic></characteristic></characteristic></characteristic></wap-provisioningdoc>"#).unwrap();
+        let paths = game.guest_launch_paths(root).unwrap();
+        assert_eq!(paths.module_path, r"\Windows\Studio\Example\start.exe");
+        assert_eq!(paths.save_prefix, r"\Program Files\Example\");
+        assert_eq!(
+            paths.save_alias.as_deref(),
+            Some(r"\Windows\Studio\Example\")
+        );
+        game.save_prefix = Some(r"\My Documents\Example\".into());
+        let explicit = game.guest_launch_paths(root).unwrap();
+        assert!(explicit.save_alias.is_none());
+        assert_eq!(explicit.save_prefix, r"\My Documents\Example\");
+        game.executable = "extracted/helper.exe".into();
+        let helper = game.guest_launch_paths(root).unwrap();
+        assert_eq!(helper.module_path, r"\Program Files\Example\helper.exe");
     }
 
     #[test]

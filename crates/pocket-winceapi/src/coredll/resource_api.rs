@@ -133,6 +133,9 @@ pub(super) fn find_resource_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
         );
         return Ok(DispatchOutcome::ReturnedR0(va));
     }
+    crate::startup_trace::note(format_args!(
+        "FindResourceW {want_type:?}/{want_name:?} missing"
+    ));
     log::trace!("FindResourceW(name={want_name:?}, type={want_type:?}) -> NULL");
     Ok(DispatchOutcome::ReturnedR0(0))
 }

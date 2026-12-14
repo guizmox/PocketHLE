@@ -139,6 +139,7 @@ pub(super) fn output_debug_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOut
     if text_ptr != 0 {
         if let Ok(text) = read_wstr(ctx, text_ptr, 512) {
             let text = String::from_utf16_lossy(&text);
+            crate::startup_trace::note(format_args!("Guest debug: {}", text.trim_end()));
             log::debug!("OutputDebugStringW: {}", text.trim_end());
         }
     }
