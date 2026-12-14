@@ -7,10 +7,12 @@ import shutil
 import subprocess
 import sys
 
+from cargo_checks import ARM_MINIMUM, arm_command, checked_count
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(command, log):
+def run(command, log, minimum=0, binaries=1):
     print('+ ' + ' '.join(map(str, command)), flush=True)
     with log.open('w', encoding='utf-8') as output:
         completed = subprocess.run(command, cwd=ROOT, stdout=output,
@@ -19,6 +21,12 @@ def run(command, log):
     if completed.returncode:
         print(log.read_text(encoding='utf-8', errors='replace')[-12000:])
         raise SystemExit(completed.returncode)
+    if minimum:
+        try:
+            passed = checked_count(log, minimum, binaries)
+        except ValueError as exc:
+            raise SystemExit(f"{log}: {exc}") from exc
+        print(f"{passed} passed", flush=True)
 
 
 def main():
@@ -39,19 +47,21 @@ def main():
                 parser.error('ARM prerequisite unavailable: ' + program)
     args.logs = args.logs.resolve()
     args.logs.mkdir(parents=True, exist_ok=True)
-    units = [args.cargo, 'test', '-p', 'pocket-kernel', '-p', 'pocket-winceapi',
-             '--no-default-features', '--locked', '--lib']
-    for iteration in range(args.repeat):
-        run(units + ([] if iteration == 0 else ['diagnostic_']) +
-            ['--', '--test-threads=1'], args.logs / f'unit-{iteration + 1:03}.log')
+    units = [args.cargo, 'test', '--no-default-features', '--locked', '--lib', '-p', 'pocket-kernel']
+    serial = ['--', '--test-threads=1', '--color=never']
+    run(units + ['-p', 'pocket-winceapi'] + serial, args.logs / 'unit-001.log',
+        minimum=1, binaries=2)
+    # Only pocket-kernel defines diagnostic_* tests. Seven are portable.
+    for iteration in range(2, args.repeat + 1):
+        run(units + ['diagnostic_'] + serial, args.logs / f'unit-{iteration:03}.log',
+            minimum=7)
     if args.guest:
         # ram_guest.rs embeds TIMETEST too, even when a name filter is passed.
         for suite in ('ram', 'vfs', 'timing'):
             run([sys.executable, str(ROOT / 'tools' / 'hardware-diag' / 'suites' / suite / 'build.py'),
                  '--clang', args.clang, '--lld', args.lld], args.logs / f'build-{suite}.log')
-        run([args.cargo, 'test', '-p', 'pocket-core', '--no-default-features',
-             '--features', 'unicorn', '--locked', '--test', 'ram_guest',
-             '--', '--nocapture', '--test-threads=1'], args.logs / 'arm-unicorn.log')
+        run(arm_command(args.cargo, 'ram_guest'), args.logs / 'arm-unicorn.log',
+            minimum=ARM_MINIMUM)
     print('Requested checks completed. Inspect ignored tests in logs; host hardware is not certified.')
 
 

@@ -34,9 +34,9 @@ retain their spelling.
 | WinCE record IDs, ownership and format evolution | [WinCE snapshot records](SNAPSHOT-WINCE-FORMAT.md) |
 | Sources, local patches and upgrade checks for vendored Rust crates | [Vendored crates](../vendor/README.md) |
 
-The root [README](../README.md) is the project overview. Contributor entry points
-remain [AGENTS.md](../AGENTS.md) and [CLAUDE.md](../CLAUDE.md); neither is another
-architecture copy. The Android source-directory [README](../frontends/pocket-android/README.md)
+The root [README](../README.md) is the project overview. Contributors should
+start with the [architecture contracts](AGENTS.md). The Android source-directory
+[README](../frontends/pocket-android/README.md)
 is an entry point to these same guides.
 
 ## Tool manuals and evidence

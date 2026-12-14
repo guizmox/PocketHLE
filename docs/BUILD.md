@@ -246,14 +246,24 @@ python tools/check-markdown-links.py
 ```
 
 The HARDWARE DIAG job builds the guest fixtures, publishes the downloadable ZIP,
-and runs the two `pocket-core` integration suites under Unicorn. Run the same
-checks locally with Clang, LLD, CMake, libclang, and Rust 1.90.0:
+runs both `pocket-core` integration suites, and checks the vendored Unicorn
+memory layout, allocator, hooks and translation blocks. Reproduce these checks
+on Linux with Clang, LLD, CMake, libclang, a C compiler and Rust 1.90.0:
 
 ```sh
+python3 tools/test-unicorn-flatview-gap.py
+python3 tools/test-unicorn-ram-offset.py
 python3 tools/hardware-diag/build.py
-cargo +1.90.0 test --locked -p pocket-core --no-default-features --features arm-diagnostics \
-  --test ram_guest --test device_guest -- --test-threads=1
+python3 tools/hardware-diag/run.py --only arm
+python3 tools/tests/run-unicorn.py
 ```
+
+For focused storage and memory checks, run
+`python3 tools/run-storage-memory-tests.py --repeat 3 --guest`.
+The first pass runs both kernel and WinCE API library suites. Each additional
+pass repeats the kernel diagnostics. The optional `--guest` step builds the
+RAM, VFS and timing fixtures once and runs the five ARM tests in `ram_guest`.
+Use `--logs DIR` to keep separate logs for each invocation.
 
 The fixture-dependent `arm-diagnostics` feature enables Unicorn. Generate the
 fixtures before selecting it for `pocket-core`, `pocket-desktop` or

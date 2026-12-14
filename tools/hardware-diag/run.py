@@ -3,11 +3,12 @@
 import argparse
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from cargo_checks import ARM_MINIMUM, arm_command, checked_count
 
 
 MESA_TESTS = [
@@ -15,14 +16,6 @@ MESA_TESTS = [
     "gpu::tests::simple_fragment_matches_complete_rgb565_for_textures_alpha_and_blending",
     "gpu::tests::untextured_shader_preserves_rgba_and_rgb565_color_precision",
 ]
-
-
-def checked_count(log, minimum):
-    # Every invocation targets one libtest binary. Ignore Cargo's own colored output.
-    counts = re.findall(r"^test result: ok\. (\d+) passed;", log.read_text(encoding="utf-8", errors="replace"), re.M)
-    if len(counts) != 1 or int(counts[0]) < minimum:
-        raise ValueError(f"Expected one test summary with >= {minimum} passed, got {counts}")
-    return int(counts[0])
 
 
 def commands_for(args):
@@ -41,9 +34,7 @@ def commands_for(args):
                                     "--", "--color=never"], 1
     if args.guest or args.only == "arm":
         for target in ("ram_guest", "device_guest"):
-            yield target, cargo + ["-p", "pocket-core", "--no-default-features",
-                                   "--features", "arm-diagnostics", "--test", target,
-                                   "--", "--nocapture", *serial], 5
+            yield target, arm_command("cargo", target), ARM_MINIMUM
     if args.native_gpu:
         yield "native-gpu", cargo + ["-p", "pocket-gles", "--lib", "--", "--ignored",
                                      *serial, "--skip", "benchmark_inside_triangle_fast_path"], 1

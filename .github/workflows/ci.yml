@@ -54,7 +54,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Check diagnostic runner safeguards
-        run: python3 tools/hardware-diag/tests/test_runner.py
+        run: |
+          python3 tools/hardware-diag/tests/test_runner.py
+          python3 tools/tests/test_storage_runner.py
+      - name: Check Unicorn memory layout and RAM allocation
+        run: |
+          python3 tools/test-unicorn-flatview-gap.py
+          python3 tools/test-unicorn-ram-offset.py
       - name: Run ARM RAM, VFS and device diagnostics under Unicorn
         run: python3 tools/hardware-diag/run.py --only arm
       - name: Check native Unicorn hooks, optimizations and TB state
