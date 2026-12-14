@@ -647,12 +647,20 @@ pub(super) fn soft_stoi(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
     Ok(DispatchOutcome::ReturnedR0(read_f32(ctx, 0)? as i32 as u32))
 }
 
+// Keep the MIPS helper independent of ARM fixed-point conversion rules.
+pub(super) fn soft_fptoul(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let v = read_f32(ctx, 0)?;
+    let word = if v.is_finite() { v as u32 } else { 0 };
+    Ok(DispatchOutcome::ReturnedR0(word))
+}
+
 pub(super) fn soft_stou(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let v = read_f32(ctx, 0)?;
     // Match the native ARM __stou path for signed fixed-point intermediates.
-    let r = if v < i32::MIN as f32 || !v.is_finite() {
-        0
-    } else if v < 0.0 {
+    // Rust's saturating f32 -> u32 cast matches VCVT.U32 for positive
+    // overflow (including +infinity) and NaN. Only signed intermediates
+    // in range need conversion through i32.
+    let r = if (i32::MIN as f32..0.0).contains(&v) {
         (v as i32) as u32
     } else {
         v as u32
@@ -1097,6 +1105,32 @@ pub(super) fn control_fp(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
 }
 
 #[test]
+fn mips_fptoul_retains_its_unsigned_conversion() {
+    use crate::bluetooth::tests::{call, setup};
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    for (value, word) in [
+        (-1.75_f32, 0),
+        (f32::INFINITY, 0),
+        (f32::NAN, 0),
+        (3.75, 3),
+        (3221225472.0, 0xc000_0000),
+    ] {
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "__fptoul",
+                &[value.to_bits()]
+            ),
+            DispatchOutcome::ReturnedR0(word)
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn stou_dispatch_preserves_signed_words_and_unsigned_range() {
     use crate::bluetooth::tests::{call, setup};
     let (mut cpu, mut kernel, mut dispatcher) = setup();
@@ -1105,6 +1139,11 @@ fn stou_dispatch_preserves_signed_words_and_unsigned_range() {
         (-0.5, 0),
         (3.75, 3),
         (3221225472.0, 0xc000_0000),
+        (i32::MIN as f32, 0x8000_0000),
+        (f32::from_bits(0xcf00_0001), 0),
+        (f32::INFINITY, u32::MAX),
+        (f32::MAX, u32::MAX),
+        (f32::NAN, 0),
         (f32::NEG_INFINITY, 0),
     ] {
         assert_eq!(

@@ -181,10 +181,69 @@ fn render_method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     Ok(DispatchOutcome::ReturnedR0(result))
 }
 
+// A callback may split a stream anywhere, including after an embedded
+// thumbnail or inside a PNG chunk. Only inspect candidate end markers.
+// The image decoder remains responsible for validating the actual image.
 fn has_image_end(bytes: &[u8]) -> bool {
-    (bytes.starts_with(b"\xff\xd8") && bytes.ends_with(b"\xff\xd9"))
-        || (bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-            && bytes.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82"))
+    const IEND: &[u8] = b"\0\0\0\0IEND\xaeB\x60\x82";
+    if let Some(mut chunks) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") {
+        if !chunks.ends_with(IEND) {
+            return false;
+        }
+        while chunks.len() >= 12 {
+            if &chunks[4..8] == b"IEND" {
+                return chunks == IEND;
+            }
+            let size = u32::from_be_bytes(chunks[..4].try_into().unwrap()) as usize;
+            let Some(rest) = chunks[12..].get(size..) else {
+                return false;
+            };
+            chunks = rest;
+        }
+        return false;
+    }
+    bytes.ends_with(b"\xff\xd9") && bytes.strip_prefix(b"\xff\xd8").is_some_and(jpeg_end)
+}
+
+fn jpeg_end(mut data: &[u8]) -> bool {
+    let mut scan = false;
+    while !data.is_empty() {
+        // In entropy-coded data, FF 00 encodes a literal FF. Restart
+        // markers and fill bytes can occur before the next segment.
+        if scan {
+            let Some(offset) = data.iter().position(|&b| b == 0xff) else {
+                return false;
+            };
+            data = &data[offset..];
+        }
+        if data.first() != Some(&0xff) {
+            return false;
+        }
+        while let Some(rest) = data.strip_prefix(&[0xff]) {
+            data = rest;
+        }
+        let Some((&marker, rest)) = data.split_first() else {
+            return false;
+        };
+        data = rest;
+        match marker {
+            0xd9 => return scan && data.is_empty(),
+            0x00 | 0xd0..=0xd7 if scan => continue,
+            0x01 => continue,
+            0x00 | 0xd0..=0xd8 => return false,
+            _ => {}
+        }
+        // Segment lengths include their own two bytes. Never scan an
+        // APP/COM payload for markers, even when it contains another JPEG.
+        let [hi, lo, ..] = data else { return false };
+        let size = u16::from_be_bytes([*hi, *lo]) as usize;
+        if size < 2 || size > data.len() {
+            return false;
+        }
+        data = &data[size..];
+        scan = marker == 0xda;
+    }
+    false
 }
 
 pub(crate) fn decompress(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -257,9 +316,6 @@ pub(crate) fn decompress(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
         }
         if info[5] != 0 {
             ctx.cpu.write_mem(info[5], &0u32.to_le_bytes())?;
-        }
-        if info[3] as usize > MAX_COMPRESSED {
-            return Ok(DispatchOutcome::ReturnedR0(OUT_OF_MEMORY));
         }
         let initial = info[3];
         if initial as usize > MAX_COMPRESSED {
@@ -829,7 +885,7 @@ mod tests {
         assert_eq!(k.heap.alloc(16), Some(bits));
     }
     #[test]
-    fn memory_callback_finishes_without_an_extra_eof_request() {
+    fn memory_callback_ignores_nested_end_markers_and_stops_at_the_outer_image() {
         for format in [
             image::ImageOutputFormat::Jpeg(90),
             image::ImageOutputFormat::Png,
@@ -841,8 +897,22 @@ mod tests {
             image::DynamicImage::new_rgb8(2, 1)
                 .write_to(&mut out, format)
                 .unwrap();
-            let bytes = out.into_inner();
-            assert!(!has_image_end(&bytes[..bytes.len() - 1]));
+            let mut bytes = out.into_inner();
+            let split = if bytes.starts_with(b"\xff\xd8") {
+                bytes.splice(2..2, b"\xff\xe1\0\x08EXIF\xff\xd9".iter().copied());
+                12
+            } else {
+                // A valid private ancillary chunk containing the IEND bytes.
+                let mut chunk = b"\0\0\0\x0cpoCK\0\0\0\0IEND\xaeB\x60\x82".to_vec();
+                let crc = crc32fast::hash(&chunk[4..]);
+                chunk.extend_from_slice(&crc.to_be_bytes());
+                bytes.splice(33..33, chunk);
+                53
+            };
+            for cut in 0..bytes.len() {
+                assert!(!has_image_end(&bytes[..cut]), "premature end at {cut}");
+            }
+            assert!(has_image_end(&bytes));
             let size = bytes.len() as u32;
             let info = [
                 60u32,
@@ -873,9 +943,28 @@ mod tests {
                 call(&mut cpu, &mut k, &mut d, "imgdecmp.dll", "ord:1", &[0x1000]),
                 DispatchOutcome::JumpTo(0x123400)
             );
-            cpu.write_mem(0x1800, &bytes).unwrap();
+            cpu.write_mem(0x1800, &bytes[..split]).unwrap();
             assert_eq!(
-                call(&mut cpu, &mut k, &mut d, "imgdecmp.dll", "ord:1", &[size]),
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "imgdecmp.dll",
+                    "ord:1",
+                    &[split as u32]
+                ),
+                DispatchOutcome::JumpTo(0x123400)
+            );
+            cpu.write_mem(0x1800, &bytes[split..]).unwrap();
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "imgdecmp.dll",
+                    "ord:1",
+                    &[size - split as u32]
+                ),
                 DispatchOutcome::ReturnedR0(0)
             );
             assert!(k.gdi.image_decode_frames.is_empty());

@@ -19,29 +19,28 @@ pub fn register(d: &mut WinCeDispatcher) {
 // The shared motor supports continuous vibration until VibrateStop.
 // Do not turn finite requests or custom note sequences into endless vibration.
 fn vibrate(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if ctx.arg_u32(0)? != 0 || ctx.arg_u32(1)? != 0 || ctx.arg_u32(3)? != u32::MAX {
+    let count = ctx.arg_u32(0)?;
+    let notes = ctx.arg_u32(1)?;
+    let repeat = ctx.arg_u32(2)? != 0;
+    let timeout = ctx.arg_u32(3)?;
+    if count != 0 && notes == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(0x8007_0057)); // E_INVALIDARG
+    }
+    if count != 0 || notes != 0 || !repeat || timeout != u32::MAX {
         return Ok(DispatchOutcome::ReturnedR0(0x8007_0032)); // ERROR_NOT_SUPPORTED
     }
-    shell_motor(ctx, 1)
+    shell_motor(ctx, true)
 }
 
 fn vibrate_stop(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    shell_motor(ctx, 0)
+    shell_motor(ctx, false)
 }
 
-fn shell_motor(ctx: &mut CallCtx<'_>, mode: u32) -> Result<DispatchOutcome, KernelError> {
-    let service = ctx.kernel.vfs.vibration_service();
-    let result = if service.settings().mode == mode {
-        0
-    } else {
-        match service.set(Settings {
-            mode,
-            ..Default::default()
-        }) {
-            Ok(()) => 0,
-            Err(error) if (error as i32) < 0 => error,
-            Err(error) => 0x8007_0000 | (error & 0xffff),
-        }
+fn shell_motor(ctx: &mut CallCtx<'_>, enabled: bool) -> Result<DispatchOutcome, KernelError> {
+    let result = match ctx.kernel.vfs.vibration_service().set_continuous(enabled) {
+        Ok(()) => 0,
+        Err(error) if (error as i32) < 0 => error,
+        Err(error) => 0x8007_0000 | (error & 0xffff),
     };
     Ok(DispatchOutcome::ReturnedR0(result))
 }
@@ -217,37 +216,44 @@ mod tests {
         v
     }
     #[test]
-    fn shell_stop_cancels_the_shared_motor_and_is_idempotent() {
+    fn shell_vibration_does_not_convert_unsupported_requests_to_continuous_output() {
         let (mut cpu, mut k, mut d) = setup();
         let service = k.vfs.vibration_service();
-        for name in ["ord:2016", "#2016", "VibrateStop", "?VibrateStop@@YAJXZ"] {
-            assert_eq!(
-                value(call(
-                    &mut cpu,
-                    &mut k,
-                    &mut d,
-                    "aygshell.dll",
-                    "ord:2015",
-                    &[0, 0, 1, 100]
-                )),
-                0x8007_0032
-            );
-            assert_eq!(service.settings().mode, 0);
-            assert_eq!(
-                value(call(
-                    &mut cpu,
-                    &mut k,
-                    &mut d,
-                    "aygshell.dll",
-                    "ord:2015",
-                    &[0, 0, 1, u32::MAX]
-                )),
-                0
-            );
-            assert_eq!(service.settings().mode, 1);
+        for (start, stop) in [
+            ("ord:2015", "ord:2016"),
+            ("#2015", "#2016"),
+            ("Vibrate", "VibrateStop"),
+            ("?Vibrate@@YAJKPBUVIBRATENOTE@@HK@Z", "?VibrateStop@@YAJXZ"),
+        ] {
+            for active in [false, true] {
+                for (args, expected) in [
+                    ([0, 0, 1, 100], 0x8007_0032),
+                    ([0, 0, 0, u32::MAX], 0x8007_0032),
+                    ([1, 0x1000, 1, u32::MAX], 0x8007_0032),
+                    ([1, 0, 1, u32::MAX], 0x8007_0057),
+                ] {
+                    assert_eq!(
+                        value(call(&mut cpu, &mut k, &mut d, "aygshell.dll", start, &args)),
+                        expected
+                    );
+                    assert_eq!(service.settings().mode, u32::from(active));
+                }
+                assert_eq!(
+                    value(call(
+                        &mut cpu,
+                        &mut k,
+                        &mut d,
+                        "aygshell.dll",
+                        start,
+                        &[0, 0, 1, u32::MAX]
+                    )),
+                    0
+                );
+                assert_eq!(service.settings().mode, 1);
+            }
             for _ in 0..2 {
                 assert_eq!(
-                    value(call(&mut cpu, &mut k, &mut d, "aygshell.dll", name, &[])),
+                    value(call(&mut cpu, &mut k, &mut d, "aygshell.dll", stop, &[])),
                     0
                 );
                 assert_eq!(service.settings().mode, 0);

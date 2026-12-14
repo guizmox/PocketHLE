@@ -160,6 +160,16 @@ fn busy(state: &mut Shared, key: &str) -> bool {
 impl Vfs {
     /// Copy through guest file contracts, including sharing and volume quota.
     pub fn copy_file(&mut self, from: &str, to: &str, fail_if_exists: bool) -> Result<(), u32> {
+        self.copy_with_attributes(from, to, fail_if_exists, 0x27)
+    }
+
+    fn copy_with_attributes(
+        &mut self,
+        from: &str,
+        to: &str,
+        fail_if_exists: bool,
+        attribute_mask: u32,
+    ) -> Result<(), u32> {
         let source = self.open_file(from, 1, 1, 3, false, 0)?.handle;
         let result = (|| {
             let size = self.size(source).ok_or(30u32)?;
@@ -196,7 +206,7 @@ impl Vfs {
                     }
                 }
             }
-            let attrs = self.attributes(from)? & 0x27;
+            let attrs = self.attributes(from)? & attribute_mask;
             let times = self.file_times(source).ok_or(30u32)?;
             let attrs = if attrs == 0 { 0x80 } else { attrs };
             self.stage_file(to, fail_if_exists, Some(attrs), |vfs, dest| {
@@ -1533,7 +1543,11 @@ impl Vfs {
     }
 
     fn copy_then_delete(&mut self, from: &str, to: &str) -> Result<(), u32> {
-        self.copy_file(from, to, true)
+        // An install mount contributes a synthetic READONLY bit. A moved
+        // file must be writable in the save layer, including during rollback.
+        // delete() still enforces real file permissions and guest attributes.
+        // Cross-volume moves reject read-only files before reaching this point.
+        self.copy_with_attributes(from, to, true, 0x26)
             .map_err(|error| if error == 80 { 183 } else { error })?;
         if let Err(error) = self.delete(from) {
             if let Err(cleanup) = self.delete(to) {
@@ -1566,6 +1580,9 @@ mod tests {
         let to = r"\App\db\New Name.prc";
         vfs.move_guest_file(from, to).unwrap();
         assert_eq!(vfs.attributes(from), Err(2));
+        assert_eq!(vfs.attributes(to).unwrap() & 1, 0);
+        let handle = vfs.open_file(to, 2, 0, 3, false, 0).unwrap().handle;
+        assert!(vfs.close(handle));
         drop(vfs);
         let mut vfs = mount();
         assert_eq!(vfs.attributes(from), Err(2));
@@ -1592,6 +1609,32 @@ mod tests {
         vfs.close(handle);
         assert!(vfs.attributes(to).is_err());
         assert_eq!(vfs.read_file_bytes(from, 8).unwrap(), b"original");
+    }
+
+    #[test]
+    fn failed_overlay_delete_leaves_no_copy_or_whiteout() {
+        let installed = tempfile::tempdir().unwrap();
+        let saved = tempfile::tempdir().unwrap();
+        std::fs::write(installed.path().join("Source"), b"keep").unwrap();
+        let mount = || {
+            let mut vfs = Vfs::new();
+            vfs.mount_read_only("/App/", installed.path());
+            vfs.mount_save_dir("/App/", saved.path());
+            vfs
+        };
+        let mut vfs = mount();
+        vfs.set_attributes("/App/Source", 1).unwrap();
+        assert_eq!(vfs.move_guest_file("/App/Source", "/App/Dest"), Err(5));
+        assert!(vfs.open_handles().is_empty());
+        assert_eq!(vfs.attributes("/App/Dest"), Err(2));
+        drop(vfs);
+        let mut vfs = mount();
+        assert_eq!(vfs.read_file_bytes("/App/Source", 4).unwrap(), b"keep");
+        assert_eq!(vfs.attributes("/App/Dest"), Err(2));
+        vfs.move_guest_file("/App/Source", "/App/Dest").unwrap();
+        vfs.delete("/App/Dest").unwrap();
+        assert_eq!(vfs.attributes("/App/Source"), Err(2));
+        assert_eq!(vfs.attributes("/App/Dest"), Err(2));
     }
 
     #[test]

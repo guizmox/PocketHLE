@@ -130,7 +130,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "__fpdiv", soft_divs);
     d.register_handler(dll, "__dpdiv", soft_divd);
     d.register_handler(dll, "__fptoli", soft_stoi);
-    d.register_handler(dll, "__fptoul", soft_stou);
+    d.register_handler(dll, "__fptoul", soft_fptoul);
     d.register_handler(dll, "__litofp", soft_itos);
     d.register_handler(dll, "__ultofp", soft_utos);
     d.register_handler(dll, "__dptoli", soft_dtoi);

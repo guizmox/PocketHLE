@@ -26,7 +26,7 @@ same game may need different settings.
 | Game or application | Orientation | Resolution | Rotation | FPS limit | OpenGL ES profile |
 | --- | --- | ---: | ---: | ---: | --- |
 | Age of Empires (MDM/Floodgate Entertainment) | Portrait | Auto | 90° CW | Default | — |
-| AngelEgg Pinball v1.01 Trial (LittleWing/CECRAFT) [★](#notes-on-specific-builds) | Portrait | Auto | 0° | Default | — |
+| AngelEgg Pinball v1.01 Trial (LittleWing/CECRAFT) | Portrait | Auto | 0° | Default | — |
 | Anthelion (PDAmill) | Portrait | Auto | 0° | Default | — |
 | Argentum (Ionside) | Portrait | Auto | 0° | Default | — |
 | Asphalt 2 3D (Motorola Q9) (Gameloft) [★](#notes-on-specific-builds) | Landscape | 320×240 | 0° | Default | — |
@@ -124,9 +124,9 @@ same game may need different settings.
 | Strategic Assault (Xen Games) | Portrait | Auto | 0° | Default | — |
 | Street Duel (Pixelogic) | Portrait | Auto | 90° CW | Default | — |
 | Strip4You | Portrait | Auto | 0° | Default | — |
-| Strippoker II (AIM Productions) [★](#notes-on-specific-builds) | Portrait | Auto | 0° | Default | — |
+| Strippoker II (AIM Productions) | Portrait | Auto | 0° | Default | — |
 | Stuntcar Extreme (Fathammer) | Portrait | Auto | 90° CW | Default | — |
-| StyleTap Platform v1.1.020 (StyleTap Inc.) [★](#notes-on-specific-builds) | Portrait | Auto | 0° | Default | — |
+| StyleTap Platform v1.1.020 (StyleTap Inc.) | Portrait | Auto | 0° | Default | — |
 | TechPreview01 (Fathammer) | Portrait | Auto | 0° | Default | — |
 | Teeter (HTC) | Portrait | Auto | 0° | Default | — |
 | The Mark (Flux) | Portrait | Auto | 0° | 20 | — |
@@ -160,15 +160,12 @@ Use the package name when two editions share an executable. The import tool may 
 
 ### Notes on specific builds
 
-- **AngelEgg Pinball** — If prompted to choose an executable, select `AngelEgg.exe`.
 - **Asphalt 2 3D** (Motorola Q9, `Asphalt2_MOTO_Q9.exe`) uses **Landscape, 320×240** with **0°** rotation.
 - **Big Range Hunting 3D** (`Hunting3D.exe`) — Enable **Game Options → Controls → Smartphone keypad mapping**. Select **Landscape, 320×240** despite the portrait warning. Keep **0°** rotation and **Linear scanlines**, then restart the game. Try **10 FPS** if movement feels too fast. In the first tutorial, **15 FPS** and **30 FPS** gave nearly the same movement speed. The original device speed is unverified.
 - **Brothers in Arms 3D** — Enable **Game Options → Controls → Smartphone keypad mapping**, then restart the game.
 - **Cubis v1.11 (ARM)** — Select **Device Identity → Windows CE version → 4.2** and leave **Platform type** at `PocketPC`. Start a new session. The version check rejects the default 5.2 and exits before the menu. The 4.2 setting passes that check. Full gameplay remains unverified.
 - **Siege [pack by iChanz]** uses the **RGBA8888** EGL surface format.
 - **Spider-Man - Toxic City** displays at 800×480 after rotation.
-- **Strippoker II** — If an earlier installation is missing `movies\b.vsp`, [reimport the original Windows installer](FRONTENDS.md#manuals-and-video-add-ons) and confirm the update.
-- **StyleTap Platform** — If prompted to choose an executable, select `StyleTap.exe`.
 
 ## Gizmondo
 

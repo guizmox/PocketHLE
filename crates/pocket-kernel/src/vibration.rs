@@ -95,6 +95,21 @@ impl Service {
     pub fn settings(&self) -> Settings {
         self.0.lock().unwrap().settings
     }
+    /// Shell start/stop requests can arrive every frame. Compare and
+    /// apply under the same lock so duplicate calls never restart the motor.
+    pub fn set_continuous(&self, enabled: bool) -> Result<()> {
+        let mut inner = self.0.lock().unwrap();
+        let mode = u32::from(enabled);
+        if inner.settings.mode == mode {
+            return Ok(());
+        }
+        let settings = Settings {
+            mode,
+            ..inner.settings
+        };
+        Self::apply(&mut inner, settings)
+    }
+
     pub fn set(&self, mut value: Settings) -> Result<()> {
         let mut inner = self.0.lock().unwrap();
         // Off/On callers need not initialize fields only used for blinking.
@@ -215,6 +230,18 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn continuous_requests_are_idempotent_across_shared_handles() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let service = Service::with_backend(Arc::new(Fake(events.clone())));
+        let other = service.clone();
+        for enabled in [false, true, false] {
+            service.set_continuous(enabled).unwrap();
+            other.set_continuous(enabled).unwrap();
+        }
+        assert_eq!(*events.lock().unwrap(), vec![vec![0, 1000], vec![]]);
+    }
+
     #[test]
     fn shared_owners_preserve_motor_until_last_device_drop() {
         let events = Arc::new(Mutex::new(vec![]));
