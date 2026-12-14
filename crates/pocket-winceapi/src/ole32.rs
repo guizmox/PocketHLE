@@ -1,5 +1,7 @@
 //! Minimal OLE32 and Windows Media Player compatibility layer.
 
+mod playback;
+
 use crate::guest_memory::access;
 use pocket_cpu::Prot;
 use pocket_kernel::{DispatchOutcome, KernelError};
@@ -108,6 +110,15 @@ const PLAYER: u32 = u32::from_le_bytes(*b"WMP1");
 const CHILD: u32 = u32::from_le_bytes(*b"WMC1");
 
 fn publish(ctx: &mut CallCtx<'_>, out: u32, kind: u32) -> Result<DispatchOutcome, KernelError> {
+    publish_owned(ctx, out, kind, 0)
+}
+
+fn publish_owned(
+    ctx: &mut CallCtx<'_>,
+    out: u32,
+    kind: u32,
+    owner: u32,
+) -> Result<DispatchOutcome, KernelError> {
     if !access(ctx, out, 4, Prot::WRITE)? {
         return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
     }
@@ -117,9 +128,7 @@ fn publish(ctx: &mut CallCtx<'_>, out: u32, kind: u32) -> Result<DispatchOutcome
     let mut methods = [WMP_CHILD_METHOD; WMP_CHILD_SLOTS];
     let count = if kind == PLAYER { WMP_METHODS.len() } else { 7 };
     methods[..count].copy_from_slice(&WMP_METHODS[..count]);
-    let mut tail = [0u8; 8];
-    tail[..4].copy_from_slice(&kind.to_le_bytes());
-    tail[4..].copy_from_slice(&1u32.to_le_bytes());
+    let tail = playback::tail(kind, owner, &mut methods);
     let Some(this) = crate::native_com::object_with_tail(ctx, &methods, &tail)? else {
         return Ok(DispatchOutcome::ReturnedR0(E_OUTOFMEMORY));
     };
@@ -153,13 +162,13 @@ fn reference(ctx: &mut CallCtx<'_>, method: &str) -> Result<DispatchOutcome, Ker
             }
             (PLAYER, None)
         }
-        Some(size) if size == TAIL + 8 => {
+        Some(size) if size >= TAIL + 8 => {
             if ctx.cpu.read_u32_le(this)? != this + 4 {
                 return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
             }
             let tag = ctx.cpu.read_u32_le(this + TAIL)?;
             let n = ctx.cpu.read_u32_le(this + TAIL + 4)?;
-            if !matches!(tag, PLAYER | CHILD) || n == 0 {
+            if !playback::valid_size(tag, size) || n == 0 {
                 return Ok(DispatchOutcome::ReturnedR0(E_POINTER));
             }
             (tag, Some(n))
@@ -187,7 +196,7 @@ fn reference(ctx: &mut CallCtx<'_>, method: &str) -> Result<DispatchOutcome, Ker
             next
         };
         if count == 0 {
-            ctx.kernel.heap.free(this);
+            playback::dispose(ctx, this, kind)?;
         } else {
             ctx.cpu.write_mem(this + TAIL + 4, &count.to_le_bytes())?;
         }
@@ -266,6 +275,9 @@ fn co_create_instance(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
 
 fn wmp_method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let method = crate::import_name(ctx.thunk);
+    if let Some(result) = playback::dispatch(ctx, &method)? {
+        return Ok(result);
+    }
     match method.as_ref() {
         "wmp_get_type_info" | "wmp_get_ids_of_names" | "wmp_invoke" => {
             Ok(DispatchOutcome::ReturnedR0(0x8000_4001))
@@ -552,5 +564,87 @@ mod tests {
         ] {
             assert_eq!(WMP_METHODS[offset / 4], method);
         }
+    }
+    #[test]
+    fn local_mp3_transport_uses_independent_player_slots() {
+        let (mut cpu, mut k, mut d) = fixture();
+        let free = k.heap.free_bytes();
+        k.vfs.attach_ram(Some(Default::default()));
+        let mut frame = [0; 417];
+        frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0]);
+        k.vfs
+            .write_file_atomic(r"\music.mp3", &frame.repeat(3), false)
+            .unwrap();
+        for (addr, s) in [
+            (0x1500, r"\music.mp3"),
+            (0x1600, "loop"),
+            (0x1700, r"\missing.mp3"),
+        ] {
+            cpu.write_mem(
+                addr,
+                &s.encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        }
+        macro_rules! invoke {
+            ($name:expr,$args:expr,$want:expr) => {
+                assert_eq!(
+                    call(&mut cpu, &mut k, &mut d, "ole32.dll", $name, &$args),
+                    ReturnedR0($want)
+                )
+            };
+        }
+        let mut players = Vec::new();
+        for _ in 0..3 {
+            invoke!("CoCreateInstance", [0x1100, 0, 1, 0x1200, 0x1300], 0);
+            let p = cpu.read_u32_le(0x1300).unwrap();
+            invoke!("wmp_get_controls", [p, 0x1304], 0);
+            invoke!("wmp_get_settings", [p, 0x1308], 0);
+            let c = cpu.read_u32_le(0x1304).unwrap();
+            let s = cpu.read_u32_le(0x1308).unwrap();
+            for (obj, slot) in [(c, 8), (c, 9), (c, 10), (c, 14), (s, 9), (s, 25), (s, 27)] {
+                assert_eq!(
+                    cpu.read_u32_le(obj + 4 + 4 * slot).unwrap(),
+                    0x6000 + slot * 32
+                );
+            }
+            invoke!(WMP_METHODS[9], [s, 0], 0);
+            invoke!(WMP_METHODS[25], [s, 35], 0);
+            invoke!(WMP_METHODS[25], [s, 101], E_INVALIDARG);
+            invoke!(WMP_METHODS[24], [s, 0x1400], 0);
+            assert_eq!(cpu.read_u32_le(0x1400).unwrap(), 35);
+            invoke!("wmp_put_url", [p, 0], E_POINTER);
+            invoke!("wmp_put_url", [p, 0x1500], 0);
+            invoke!("wmp_get_play_state", [p, 0x1400], 0);
+            assert_eq!(cpu.read_u32_le(0x1400).unwrap(), 1);
+            invoke!(WMP_METHODS[27], [s, 0x1600, 0xffff], 0);
+            invoke!(WMP_METHODS[8], [c], 0);
+            players.push((p, c, s));
+        }
+        let (p, c, _) = players[0];
+        invoke!(WMP_METHODS[10], [c], 0);
+        invoke!("wmp_put_url", [p, 0x1700], 0x8000_4005);
+        for (player, state) in [(p, 2), (players[1].0, 3), (players[2].0, 3)] {
+            invoke!("wmp_get_play_state", [player, 0x1400], 0);
+            assert_eq!(cpu.read_u32_le(0x1400).unwrap(), state);
+        }
+        invoke!(WMP_METHODS[14], [c, 0, 0], 0);
+        invoke!(WMP_METHODS[8], [c], 0);
+        invoke!(WMP_METHODS[9], [c], 0);
+        invoke!("wmp_get_play_state", [p, 0x1400], 0);
+        assert_eq!(cpu.read_u32_le(0x1400).unwrap(), 1);
+        invoke!("wmp_close", [p], 0);
+        invoke!("wmp_get_play_state", [p, 0x1400], 0);
+        assert_eq!(cpu.read_u32_le(0x1400).unwrap(), 0);
+        for (p, c, s) in players {
+            invoke!("wmp_release", [p], 2);
+            invoke!("wmp_release", [s], 0);
+            invoke!("wmp_release", [c], 0);
+            assert!(!k.audio.has_voice_group(p | 0x8000_0000));
+        }
+        assert_eq!(k.heap.free_bytes(), free);
     }
 }

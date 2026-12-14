@@ -245,6 +245,21 @@ Older snapshots with separate player and table allocations retain their
 original borrowed lifetime. Collection methods remain compatibility stubs.
 Boolean getters write a two-byte VARIANT_BOOL.
 
+New players load local MP3 paths through the guest VFS (up to 511 UTF-16
+code units and 8 MiB of compressed data). Controls and settings retain the
+player. Each player owns one independent mixer group. Setting the URL decodes
+the clip synchronously before replacing that group. Disabling autoStart
+preloads a paused voice. Play, pause, stop/rewind, position, loop mode and
+volume use the shared Desktop and Android mixer. Close and final release
+discard the voice. Replaying a finished one-shot reopens its guest path.
+
+The decoder accepts up to 8,388,608 interleaved samples per clip and checks
+a combined 16,777,216-sample voice budget when admitting a clip. Network URLs,
+video and general WMP automation are unsupported. Player state lives in the
+guest allocation and the existing audio snapshot stores PCM and position.
+Legacy objects keep their original behavior until recreated. A fresh game
+launch is recommended when testing audio after upgrading.
+
 Reference scopes carry actual IUnknown references. Reentrancy checks and
 reference removal before Release prevent double retirement. Bind contexts
 retain bound and named objects. HGLOBAL stream clones share backing bytes
