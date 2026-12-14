@@ -1,6 +1,6 @@
 # Compatibility
 
-**172 entries** · 109 PocketPC / Windows Mobile · 63 Gizmondo
+**173 entries** · 110 PocketPC / Windows Mobile · 63 Gizmondo
 
 The lists include games, demos, benchmarks, utilities and GTShell versions.
 For detailed Gizmondo results and known issues, see the
@@ -52,6 +52,7 @@ same game may need different settings.
 | Flight | Portrait | Auto | 90° CW | Default | — |
 | FPSE CE | Portrait | Auto | 90° CW | Default | — |
 | Gameloft Asphalt 2 3D (Motorola Q9) | Landscape | 320×240 | 0° | Default | — |
+| Gameloft Asphalt 3 Street Rules v1.0.6 | Portrait | 240×320 | 0° | Default | — |
 | Gameloft Asphalt 4 HD (WVGA) | Portrait | 480×800 | 90° CCW | Default | — |
 | Gameloft Asphalt 4 v1.0.5 (VGA) | Portrait | 480×640 | 0° | Default | — |
 | Gameloft Assassin’s Creed | Landscape | 800×480 | 0° | 15 | — |
