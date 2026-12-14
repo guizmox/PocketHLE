@@ -9,6 +9,7 @@ authors.workspace = true
 description = "Windows CE / Windows Mobile PE32 loader for PocketHLE."
 
 [dependencies]
+adler2 = "2"
 thiserror.workspace = true
 log.workspace = true
 goblin.workspace = true

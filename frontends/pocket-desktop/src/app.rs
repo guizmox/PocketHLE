@@ -3921,7 +3921,9 @@ impl PocketLauncher {
                         .on_hover_text("Caps completed GDI, GAPI, DirectDraw and OpenGL ES presentations, not video recording FPS. Intermediate updates may be coalesced. A cap does not speed up a slow game.");
                 });
                 ui.end_row();
-                if !is_gizmondo {
+                let graphics = display.map(|choices| choices.graphics).unwrap_or_default();
+                let show_gles = !is_gizmondo && (is_windows_ce || graphics.gles);
+                if show_gles {
                     ui.label("GPU compatibility profile");
                     crate::controller_ui::ComboBox::from_id_source("game_gpu_compatibility_profile")
                         .selected_text(draft.gpu_compatibility_profile.label())
@@ -3932,7 +3934,7 @@ impl PocketLauncher {
                         }).response.on_hover_text("Choose the GPU targeted by this game. Generic OpenGL ES 2.0 uses the host GPU for OpenGL ES 2.0.");
                     ui.end_row();
                 }
-                if !is_gizmondo {
+                if !is_gizmondo && (is_windows_ce || graphics.gapi) {
                     ui.label("GAPI display compatibility");
                     crate::controller_ui::ComboBox::from_id_source("pocketpc_gapi_layout")
                         .selected_text(if draft.pocketpc_gapi_columns { "Rotated LCD columns" } else { "Linear scanlines (default)" })
@@ -3941,6 +3943,8 @@ impl PocketLauncher {
                             crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_gapi_columns, true, "Rotated LCD columns");
                         }).response.on_hover_text("Changes the physical layout of direct framebuffer memory. Use columns for software designed for a rotated LCD. Applies on next launch.");
                     ui.end_row();
+                }
+                if show_gles {
                     use pocket_library::EglSurfaceFormat::{Auto, Rgb565Only, Rgba8888Only};
                     let formats = [
                         (Auto, "Auto"),

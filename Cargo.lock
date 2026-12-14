@@ -3206,6 +3206,7 @@ dependencies = [
 name = "pocket-pe"
 version = "0.7.5"
 dependencies = [
+ "adler2",
  "byteorder",
  "goblin",
  "indexmap",

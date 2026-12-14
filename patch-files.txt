@@ -1,8 +1,13 @@
+Cargo.lock
 README-DETAILED.md
 crates/pocket-kernel/src/vfs.rs
 crates/pocket-library/src/add_data.rs
+crates/pocket-library/src/analysis.rs
 crates/pocket-library/src/gpu_profile.rs
 crates/pocket-library/src/lib.rs
+crates/pocket-pe/Cargo.toml
+crates/pocket-pe/src/lib.rs
+crates/pocket-pe/src/upx_metadata.rs
 crates/pocket-winceapi/src/coredll/gdi_blit.rs
 crates/pocket-winceapi/src/coredll/retained_window_dc_tests.rs
 crates/pocket-winceapi/src/ole32.rs

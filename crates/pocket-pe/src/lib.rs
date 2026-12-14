@@ -27,6 +27,7 @@ pub use icon::{icon_from_pe_bytes, IconImage};
 pub mod ansi;
 mod architecture;
 mod cerom;
+mod upx_metadata;
 pub use architecture::file_machine;
 pub mod resources;
 pub mod typelib;
@@ -502,7 +503,11 @@ pub fn file_metadata(bytes: &[u8]) -> Result<FileMetadata, LoadError> {
     {
         return Err(LoadError::UnsupportedMachine(machine));
     }
-    let imports = collect_imports(bytes, &pe)?;
+    let mut imports = collect_imports(bytes, &pe)?;
+    // Catalogue only. The loader still binds the original PE import table.
+    if let Some(extra) = upx_metadata::imports(bytes, &pe) {
+        imports.extend(extra);
+    }
     let high_resolution_aware = collect_resources(bytes, &pe)
         .unwrap_or_default()
         .iter()

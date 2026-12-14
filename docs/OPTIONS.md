@@ -196,6 +196,14 @@ stylus; it does not add a multitouch API to a game.
 
 ### Graphics
 
+On Desktop and Android, PocketPC game settings show **GPU compatibility
+profile** and **OpenGL ES surface format** only when PocketHLE detects OpenGL ES.
+**GAPI display compatibility** appears only for GAPI drawing. A game using
+GAPI just for buttons does not need it. A game using both graphics APIs can
+show both sets of controls. Changing the launch executable can change which
+options appear. Hidden values are preserved. Windows CE images keep both sets
+because they can launch different applications.
+
 | Option | Choices and behavior |
 | --- | --- |
 | **Orientation** | **Portrait** or **Landscape**. Switching orientation swaps the dimensions if a matching size exists. Otherwise PocketHLE uses 320×240 in landscape or Auto in portrait. |

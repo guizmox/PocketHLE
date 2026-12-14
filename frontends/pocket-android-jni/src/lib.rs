@@ -769,7 +769,7 @@ fn screen_choices(display: pocket_library::gpu_profile::DisplayChoices) -> Vec<s
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_pockethle_app_NativeBridge_screenChoices<'local>(
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_displayChoices<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     library_root: JString<'local>,
@@ -781,11 +781,14 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_screenChoices<'local>
         let library = Library::open(&root)?;
         let game = library.get(&id).context("unknown game")?;
         let display = pocket_library::gpu_profile::DisplayChoices::for_game(game, &root);
-        Ok(serde_json::to_string(&screen_choices(display))?)
+        Ok(
+            serde_json::json!({"screens":screen_choices(display),"graphics":display.graphics})
+                .to_string(),
+        )
     })();
     match result {
         Ok(json) => new_jstring(&env, json),
-        Err(error) => new_jstring(&env, error_json(&format!("screenChoices: {error:#}"))),
+        Err(error) => new_jstring(&env, error_json(&format!("displayChoices: {error:#}"))),
     }
 }
 

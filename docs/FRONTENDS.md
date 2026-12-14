@@ -497,6 +497,12 @@ controls in the physical corners.
 
 ## Image geometry and input
 
+The library card shows the main graphics API detected in the selected executable
+and its local libraries. Some compressed files hide their imports. PocketHLE can
+read ordinal imports in supported UPX WinCE files (NRV2E-8) without changing the
+file. If detection fails, the card omits the label. See [graphics settings](OPTIONS.md#graphics)
+for the options that appear for each API.
+
 On Desktop and Android, open **Game settings → Graphics** to change the same
 **Orientation** and **Resolution** choices used at import. Choose the orientation
 first to see only matching sizes. Restart the game to apply the new dimensions.

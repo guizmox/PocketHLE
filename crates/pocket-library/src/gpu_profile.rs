@@ -79,12 +79,14 @@ impl ImportAdvice {
 /// Screen choices for the compatibility dialog and per-game graphics settings.
 #[derive(Debug, Clone, Copy)]
 pub struct DisplayChoices {
+    pub graphics: crate::analysis::GraphicsOptions,
     automatic_size: (u32, u32),
 }
 
 impl DisplayChoices {
     pub fn for_game(game: &crate::GameEntry, root: &std::path::Path) -> Self {
         Self {
+            graphics: crate::analysis::graphics_options(&game.launch_path(root)),
             automatic_size: crate::analysis::default_screen_size_cached(&game.launch_path(root)),
         }
     }
@@ -174,6 +176,7 @@ mod tests {
     #[test]
     fn orientation_uses_detected_size_and_keeps_explicit_modes() {
         let advice = DisplayChoices {
+            graphics: Default::default(),
             automatic_size: (480, 640),
         };
         assert_eq!(
@@ -205,6 +208,7 @@ mod tests {
                     may_run_fast,
                     choose_gpu_profile: uses_opengl_es,
                     display: DisplayChoices {
+                        graphics: Default::default(),
                         automatic_size: (240, 320),
                     },
                 }

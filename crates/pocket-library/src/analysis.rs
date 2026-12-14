@@ -20,15 +20,35 @@ pub struct GameAnalysis {
 /// Best-effort graphics label from the selected executable and its referenced
 /// local DLLs. This describes API evidence, not a live renderer.
 pub fn detect_graphics_api(path: &std::path::Path) -> Option<&'static str> {
-    detect_from_modules(path, read_graphics_module)
+    detect_from_modules(path, false, read_graphics_module)
 }
 
 #[derive(Clone)]
 struct ModuleGraphics {
+    options: GraphicsOptions,
     label: Option<&'static str>,
     dependencies: std::collections::BTreeSet<String>,
     high_resolution_aware: bool,
     imported_gles: Option<String>,
+}
+
+/// Independent capabilities: a game's highest-priority label can hide a second API.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct GraphicsOptions {
+    pub gles: bool,
+    pub gapi: bool,
+}
+
+pub(crate) fn graphics_options(path: &std::path::Path) -> GraphicsOptions {
+    let mut cache = graphics_cache();
+    let mut options = GraphicsOptions::default();
+    detect_from_modules(path, true, |module| {
+        let found = cache.get(module, read_graphics_module)?;
+        options.gles |= found.options.gles;
+        options.gapi |= found.options.gapi;
+        Some(found)
+    });
+    options
 }
 
 const GLES_2: &str = "OpenGL ES 2.0 CM";
@@ -129,15 +149,18 @@ fn read_graphics_module(path: &std::path::Path) -> Option<ModuleGraphics> {
     }) {
         dependencies.extend(strings.iter().filter_map(|name| dll_basename(name)));
     }
-    let label = graphics_api_from_evidence(&imports, &strings);
+    let mut options = GraphicsOptions::default();
+    let label = graphics_api_from_evidence(&imports, &strings, &mut options);
     let label = GRAPHICS_PRIORITY.iter().copied().find(|candidate| {
         Some(*candidate) == label
             || dependencies
                 .iter()
                 .any(|dll| gles_driver_label(dll) == Some(*candidate))
     });
+    options.gles |= label.is_some_and(|api| api.starts_with(GLES_GENERIC));
     let label = managed.or(label);
     Some(ModuleGraphics {
+        options,
         high_resolution_aware: image.high_resolution_aware,
         imported_gles,
         label,
@@ -161,12 +184,14 @@ fn dll_basename(name: &str) -> Option<String> {
 
 fn detect_from_modules(
     path: &std::path::Path,
+    include_secondary: bool,
     mut inspect: impl FnMut(&std::path::Path) -> Option<ModuleGraphics>,
 ) -> Option<&'static str> {
     let main = inspect(path)?;
-    if main
-        .label
-        .is_some_and(|label| label != "GDI" && label != GLES_GENERIC)
+    if (!include_secondary
+        && main
+            .label
+            .is_some_and(|label| label != "GDI" && label != GLES_GENERIC))
         || main.dependencies.is_empty()
     {
         return main.label;
@@ -263,7 +288,9 @@ pub(crate) fn default_screen_size_cached(path: &std::path::Path) -> (u32, u32) {
 }
 pub fn detect_graphics_api_cached(path: &std::path::Path) -> Option<&'static str> {
     let mut cache = graphics_cache();
-    detect_from_modules(path, |module| cache.get(module, read_graphics_module))
+    detect_from_modules(path, false, |module| {
+        cache.get(module, read_graphics_module)
+    })
 }
 
 /// Catalogue identity is resolved once; ordinary Pocket PC cards do not need
@@ -312,6 +339,7 @@ pub fn game_graphics_api(game: &GameEntry, root: &std::path::Path) -> Option<&'s
 fn graphics_api_from_evidence(
     imports: &[pocket_pe::ImportSymbol],
     strings: &[String],
+    options: &mut GraphicsOptions,
 ) -> Option<&'static str> {
     let mut imports = imports.to_vec();
     let dynamic=imports.iter().any(|i| matches!(&i.binding,pocket_pe::ImportBinding::Name(name) if matches!(name.to_ascii_lowercase().as_str(),"getprocaddressw"|"getprocaddressa"|"getprocaddress")));
@@ -338,10 +366,13 @@ fn graphics_api_from_evidence(
             add("Direct3DMobileCreate");
         }
     }
-    graphics_api_from_imports(&imports)
+    classify_imports(&imports, options)
 }
 
-fn graphics_api_from_imports(imports: &[pocket_pe::ImportSymbol]) -> Option<&'static str> {
+fn classify_imports(
+    imports: &[pocket_pe::ImportSymbol],
+    options: &mut GraphicsOptions,
+) -> Option<&'static str> {
     let mut gles = None;
     let mut d3dm = false;
     let mut ddraw = false;
@@ -391,6 +422,8 @@ fn graphics_api_from_imports(imports: &[pocket_pe::ImportSymbol]) -> Option<&'st
             );
         }
     }
+    options.gles = gles.is_some();
+    options.gapi = gapi;
     if gles.is_some() {
         gles
     } else if d3dm {
@@ -1148,6 +1181,37 @@ mod serial_gps_detection_tests {
 
 #[cfg(test)]
 mod graphics_api_tests {
+    fn graphics_api_from_imports(imports: &[pocket_pe::ImportSymbol]) -> Option<&'static str> {
+        classify_imports(imports, &mut GraphicsOptions::default())
+    }
+    fn graphics_api_from_evidence(
+        imports: &[pocket_pe::ImportSymbol],
+        strings: &[String],
+    ) -> Option<&'static str> {
+        super::graphics_api_from_evidence(imports, strings, &mut GraphicsOptions::default())
+    }
+    #[test]
+    fn graphics_options_follow_rendering_even_for_mixed_imports() {
+        let mut flags = GraphicsOptions::default();
+        for (dll, name, expected) in [
+            ("coredll.dll", "BitBlt", (false, false)),
+            ("gx.dll", "GXOpenInput", (false, false)),
+            ("gx.dll", "GXBeginDraw", (false, true)),
+            ("libgles_cm.dll", "glClear", (true, false)),
+        ] {
+            classify_imports(&[import(dll, name)], &mut flags);
+            assert_eq!((flags.gles, flags.gapi), expected);
+        }
+        classify_imports(
+            &[
+                import("gx.dll", "GXOpenDisplay"),
+                import("libglesv2.dll", "glClear"),
+            ],
+            &mut flags,
+        );
+        assert!(flags.gles && flags.gapi);
+    }
+
     use super::*;
     fn import(dll: &str, name: &str) -> pocket_pe::ImportSymbol {
         pocket_pe::ImportSymbol {
@@ -1265,6 +1329,7 @@ mod catalogue_cache_tests {
                 panic!("unreferenced DLL was scanned")
             };
             Some(ModuleGraphics {
+                options: GraphicsOptions::default(),
                 high_resolution_aware: false,
                 imported_gles: None,
                 label,
@@ -1274,9 +1339,12 @@ mod catalogue_cache_tests {
                     .collect(),
             })
         };
-        assert_eq!(detect_from_modules(&main, inspect), Some("DirectDraw"));
+        assert_eq!(
+            detect_from_modules(&main, false, inspect),
+            Some("DirectDraw")
+        );
         std::fs::write(&exact, b"fixture").unwrap();
-        assert_eq!(detect_from_modules(&main, inspect), Some("GAPI"));
+        assert_eq!(detect_from_modules(&main, false, inspect), Some("GAPI"));
     }
 
     #[test]

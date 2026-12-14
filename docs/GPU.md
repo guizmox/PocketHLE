@@ -102,7 +102,7 @@ GUI thread releases these presentation resources.
 
 ## PocketPC graphics compatibility options
 
-PocketPC games select **GPU compatibility profile** in their own **Graphics**
+PocketPC games with detected OpenGL ES expose **GPU compatibility profile** in **Graphics**
 settings on desktop and Android. The global **GPU rendering** option selects the
 GLES 1.x backend for all games. Older per-game `gpu_renderer` values are ignored
 on load and removed when the game settings are saved.
@@ -338,7 +338,7 @@ Queries, configuration IDs and readback describe the actual attachments.
 Incompatible context/surface pairs return EGL_BAD_MATCH.
 
 The per-game **Graphics → OpenGL ES surface format** setting is available
-for Pocket PC on desktop and Android. **Auto** uses the selected driver
+for PocketPC games with detected OpenGL ES on Desktop and Android. **Auto** uses the selected driver
 profile's default catalog and ordering. **RGB565 only** limits EGL to configuration 1. **RGBA8888
 only** offers the RGBA configurations supported by the current profile. A
 forced format can leave some requests without a compatible configuration.

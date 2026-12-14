@@ -47,6 +47,11 @@ class GameSettingsActivity : HostKeyActivity() {
             gameId = arguments?.getString(EXTRA_GAME_ID).orEmpty()
             current = readGameSettings() ?: GameSettings.default()
             val isGizmondo = NativeBridge.isGizmondoGame(rootDir, gameId)
+            val display = if (isGizmondo || current.windowsCe != null) null else runCatching {
+                JSONObject(NativeBridge.displayChoices(rootDir, gameId))
+            }.getOrNull()
+            val graphics = display?.optJSONObject("graphics")
+            val showGles = !isGizmondo && (current.windowsCe != null || graphics?.optBoolean("gles") == true)
             setPreferencesFromResource(R.xml.preferences_game, rootKey)
             findPreference<ListPreference>("upscale_filter")?.apply {
                 val filters = PresentationFilters.ids
@@ -86,7 +91,7 @@ class GameSettingsActivity : HostKeyActivity() {
             findPreference<androidx.preference.PreferenceCategory>("device_identity_category")?.isVisible =
                 !isGizmondo
             findPreference<ListPreference>("gpu_compatibility_profile")?.apply {
-                isVisible = !isGizmondo
+                isVisible = showGles
                 entries = arrayOf("Generic OpenGL ES (1.1, Common)", "NVIDIA GoForce 5500 (OpenGL ES 1.1, Common)", "Intel 2700G (OpenGL ES 1.0, Common-Lite)", "Generic OpenGL ES (2.0, Common)")
                 entryValues = arrayOf("generic", "nvidia_goforce5500", "intel2700g", "adreno200")
                 value = current.gpuCompatibilityProfile
@@ -194,6 +199,7 @@ class GameSettingsActivity : HostKeyActivity() {
                 identityField("pocketpc_oem_info", "OEM model (readable text)", current.pocketpcOemInfo) {current=current.copy(pocketpcOemInfo=it)}
                 identityField("pocketpc_platform_type", "Platform type (readable text)", current.pocketpcPlatformType) {current=current.copy(pocketpcPlatformType=it)}
                 findPreference<androidx.preference.PreferenceCategory>("graphics_category")!!.addPreference(ListPreference(requireContext()).apply {
+                    isVisible = current.windowsCe != null || graphics?.optBoolean("gapi") == true
                     key="pocketpc_gapi_columns";title="GAPI display compatibility";isPersistent=false
                     entries=arrayOf("Linear scanlines (default)","Columns (early portrait LCD)")
                     entryValues=arrayOf("false","true");value=current.pocketpcGapiColumns.toString()
@@ -213,7 +219,7 @@ class GameSettingsActivity : HostKeyActivity() {
             }
             findPreference<androidx.preference.PreferenceCategory>("graphics_category")!!
                 .addPreference(ListPreference(requireContext()).apply {
-                    isVisible = !isGizmondo
+                    isVisible = showGles
                     key = "egl_surface_format"
                     title = "OpenGL ES surface format"
                     isPersistent = false
@@ -273,7 +279,7 @@ class GameSettingsActivity : HostKeyActivity() {
                 }
             })
             if (!isGizmondo) controlsCategory.addPreference(outputPreference)
-            if (!isGizmondo) configureDisplay()
+            if (!isGizmondo) configureDisplay(display?.optJSONArray("screens"))
             val globalFrameLimit = runCatching { JSONObject(NativeBridge.readConfig(rootDir)).optString("frame_rate_limit", "60") }.getOrDefault("60").takeIf { it in listOf("10","15","20","30","45","60","120","unlimited") } ?: "60"
             val inheritedLimitLabel = "Emulator default (${if (globalFrameLimit == "unlimited") "Unlimited" else "$globalFrameLimit fps"})"
             findPreference<ListPreference>("frame_rate_limit")?.apply {
@@ -300,7 +306,7 @@ class GameSettingsActivity : HostKeyActivity() {
             }
         }
 
-        private fun configureDisplay() {
+        private fun configureDisplay(json: JSONArray?) {
             val resolution = findPreference<ListPreference>("screen") ?: return
             val orientation = findPreference<ListPreference>("screen_orientation") ?: return
             orientation.isVisible = false
@@ -317,9 +323,8 @@ class GameSettingsActivity : HostKeyActivity() {
             resolution.value = current.screen
             resolution.setOnPreferenceChangeListener { _, value -> saveScreen(value.toString()) }
             // Windows CE images retain their existing panel selector.
-            if (current.windowsCe != null) return
+            if (json == null) return
             val screens = runCatching {
-                val json = JSONArray(NativeBridge.screenChoices(rootDir, gameId))
                 List(json.length()) { json.getJSONObject(it) }
             }.getOrNull() ?: return
             fun selected() = screens.firstOrNull { it.getString("id") == current.screen }
