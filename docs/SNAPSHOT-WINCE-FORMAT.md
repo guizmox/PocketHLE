@@ -131,6 +131,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x031a` | 1 | Optional | Process services | `ce_function_tables` |
 | `0x031b` | 1 | Optional | Process services | `taskbar_notifications` |
 | `0x031c` | 2 | Optional | Process services | `cedb_notifications` (reads version 1) |
+| `0x0321` | 1 | Optional | Process services | `ce_legacy_notifications` |
 | `0x0322` | 1 | Optional | Process services | `gprs_ras_entry` |
 | `0x0323` | 1 | Optional | Process services | `internet_response_files` |
 | `0x0401` | 1 | Required | Media | `audio` |
@@ -154,6 +155,9 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0511` | 1 | Optional | Graphics | `image_state` |
 | `0x0512` | 1 | Optional | Graphics | `menu_drawing` |
 | `0x0513` | 1 | Optional | Graphics | `resource_strings` |
+| `0x0514` | 1 | Optional | Graphics | `gx_suspended` |
+| `0x0515` | 1 | Optional | Graphics | `gx_input_open` |
+| `0x0516` | 1 | Optional | Graphics | `all_keys` |
 | `0x0601` | 1 | Required | Scheduler and continuations | `schedule` |
 | `0x0602` | 1 | Optional | Scheduler and continuations | `timed_send` |
 | `0x0603` | 1 | Optional | Scheduler and continuations | `fibers` |
@@ -260,6 +264,11 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x084c` | 1 | Optional | Windows and shell | `list_selections` |
 | `0x084d` | 1 | Optional | Windows and shell | `command_bar_adornments` |
 | `0x084e` | 1 | Optional | Windows and shell | `toolbar_labels` |
+| `0x084f` | 1 | Optional | Windows and shell | `ime_compositions` |
+| `0x0850` | 1 | Optional | Windows and shell | `window_regions` |
+| `0x0851` | 1 | Optional | Windows and shell | `hotkeys` |
+| `0x0852` | 1 | Optional | Windows and shell | `keyboard_hook` |
+| `0x0853` | 1 | Optional | Windows and shell | `local_document` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |

@@ -1,4 +1,5 @@
 """Offline regression checks for Android native inputs and packaged resources."""
+
 import runpy
 import subprocess
 import sys
@@ -11,6 +12,27 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[2]
 APK = runpy.run_path(str(ROOT / "tools/check-android-apk.py"))
 fingerprint = runpy.run_path(str(ROOT / "tools/android-native-freshness.py"))["fingerprint"]
+
+
+class ManifestTests(unittest.TestCase):
+    package = "package: name='com.pockethle.app' versionCode='32' versionName='0.7.6'"
+
+    def test_release_name(self):
+        for version in ("0.7.6", "0.8.0-rc.2+local"):
+            self.assertEqual(
+                APK["release_version"](self.package.replace("0.7.6", version)), version
+            )
+
+    def test_bad_release(self):
+        for line in (
+            "",
+            self.package.replace("32", "0"),
+            self.package.replace(".app", ".other"),
+            self.package.replace("0.7.6", "../unsafe"),
+            self.package.split(" versionName")[0],
+        ):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                APK["release_version"](line)
 
 
 class PackageTests(unittest.TestCase):
@@ -73,7 +95,9 @@ class PackageTests(unittest.TestCase):
             (desktop / "xbrz-rs-GPL-3.0.txt", android / "xBRZ-LICENSE.txt"),
         ]:
             with self.subTest(file=packaged):
-                self.assertEqual(source.read_text(encoding="utf-8"), packaged.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    source.read_text(encoding="utf-8"), packaged.read_text(encoding="utf-8")
+                )
 
 
 class NativeInputs(unittest.TestCase):
@@ -91,9 +115,14 @@ class NativeInputs(unittest.TestCase):
         return path
 
     def test_record_check_and_invalidate(self):
-        tool = self.write("tools/android-native-freshness.py", (ROOT / "tools/android-native-freshness.py").read_bytes())
-        bridge = self.write("frontends/pocket-android/app/src/main/jniLibs/arm64-v8a/libpockethle_jni.so",
-                            b"bridge")
+        tool = self.write(
+            "tools/android-native-freshness.py",
+            (ROOT / "tools/android-native-freshness.py").read_bytes(),
+        )
+        bridge = self.write(
+            "frontends/pocket-android/app/src/main/jniLibs/arm64-v8a/libpockethle_jni.so", b"bridge"
+        )
+
         def run(mode, ok):
             result = subprocess.run([sys.executable, tool, mode], capture_output=True, text=True)
             self.assertEqual(result.returncode == 0, ok, result.stderr)
@@ -114,12 +143,17 @@ class NativeInputs(unittest.TestCase):
 
     def test_changed_native_inputs(self):
         baseline = fingerprint(self.root)
-        for name in ("crates/pocket-gles/src/gpu/shaders/shared_display.frag",
-                     "crates/pocket-library/data/gizmondo-titles.json",
-                     "frontends/pocket-android-jni/src/lib.rs", "build-support/cmake/ndk.cmake",
-                     "vendor/unicorn-engine-sys/qemu/target/arm/translate.c",
-                     "vendor/unicorn-engine-sys/CMakeLists.txt", "vendor/grovedb-bincode/src/lib.rs",
-                     "third-party/ffmpeg/ffmpeg.tar.xz", "tools/build-android-native.sh"):
+        for name in (
+            "crates/pocket-gles/src/gpu/shaders/shared_display.frag",
+            "crates/pocket-library/data/gizmondo-titles.json",
+            "frontends/pocket-android-jni/src/lib.rs",
+            "build-support/cmake/ndk.cmake",
+            "vendor/unicorn-engine-sys/qemu/target/arm/translate.c",
+            "vendor/unicorn-engine-sys/CMakeLists.txt",
+            "vendor/grovedb-bincode/src/lib.rs",
+            "third-party/ffmpeg/ffmpeg.tar.xz",
+            "tools/build-android-native.sh",
+        ):
             with self.subTest(input=name):
                 path = self.write(name, b"first")
                 first = fingerprint(self.root)
@@ -130,8 +164,12 @@ class NativeInputs(unittest.TestCase):
                 self.assertEqual(baseline, fingerprint(self.root))
 
     def test_line_endings_only_normalized_for_text(self):
-        for name in ("crates/game/src/lib.rs", "crates/game/assets/test.ttf",
-                     "crates/game/assets/icon.png", "third-party/ffmpeg/test.tar.xz"):
+        for name in (
+            "crates/game/src/lib.rs",
+            "crates/game/assets/test.ttf",
+            "crates/game/assets/icon.png",
+            "third-party/ffmpeg/test.tar.xz",
+        ):
             with self.subTest(input=name):
                 path = self.write(name, b"a\r\nb")
                 before = fingerprint(self.root)

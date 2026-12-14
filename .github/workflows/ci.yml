@@ -92,17 +92,10 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
-      - name: Check workspace minimum Rust version
-        run: |
-          cargo metadata --format-version 1 --no-deps --locked | python3 -c '
-          import json, sys, tomllib
-          with open("Cargo.toml", "rb") as manifest:
-              expected = tomllib.load(manifest)["workspace"]["package"]["rust-version"]
-          for package in json.load(sys.stdin)["packages"]:
-              if package["rust_version"] != expected:
-                  name = package["name"]
-                  sys.exit(f"{name} must inherit rust-version {expected}")
-          '
+      - name: Check workspace versions and dependency graph
+        run: python3 tools/check-workspace.py
+      - name: Test quality checks
+        run: python3 tools/tests/test_quality_checks.py
 
   markdown-links:
     name: Markdown links and shared assets
@@ -145,35 +138,12 @@ jobs:
             cmake build-essential libclang-dev clang lld python3
       - name: build static FFmpeg
         run: bash tools/build-ffmpeg.sh x86_64-unknown-linux-gnu 4
-      - name: advisory clippy analysis
-        if: github.event_name != 'pull_request'
+      - name: Check Clippy regressions
         env:
-          RUSTFLAGS: ""
-        run: cargo clippy --workspace --all-targets --locked -- -A unknown-lints
-      - name: Compare Clippy to the pull request base
-        if: github.event_name == 'pull_request'
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          RUSTFLAGS: ""
-        run: |
-          if ! git cat-file -e "$BASE_SHA^{commit}"; then
-            git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          fi
-          base_dir="$RUNNER_TEMP/clippy-base"
-          git worktree add --detach "$base_dir" "$BASE_SHA"
-          trap 'git worktree remove --force "$base_dir"' EXIT
-          (
-            cd "$base_dir"
-            bash tools/build-ffmpeg.sh x86_64-unknown-linux-gnu 4
-            cargo clippy --workspace --all-targets --locked --message-format=json -- -A unknown-lints > "$RUNNER_TEMP/clippy-base.jsonl"
-          )
-          cargo clippy --workspace --all-targets --locked --message-format=json -- -A unknown-lints > "$RUNNER_TEMP/clippy-current.jsonl"
-          python3 tools/check-clippy-regressions.py \
-            "$base_dir" "$RUNNER_TEMP/clippy-base.jsonl" \
-            "$GITHUB_WORKSPACE" "$RUNNER_TEMP/clippy-current.jsonl"
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash tools/check-clippy.sh
       - name: Save Clippy diagnostics on failure
-        if: failure() && github.event_name == 'pull_request'
+        if: failure() && github.event_name != 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: clippy-diagnostics

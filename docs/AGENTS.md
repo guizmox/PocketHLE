@@ -121,23 +121,29 @@ available to WinCE handler tests through a development dependency.
 
 ## 2. Crate graph
 
-Dependencies point downward; nothing below depends on anything above.
+Cargo declares the following direct dependencies between workspace members.
+The table includes optional and platform-specific runtime dependencies. It
+omits build, test and third-party dependencies. Update it with
+`python3 tools/check-workspace.py --print-table` after changing the manifests.
 
-```
-frontends/  pocket-cli      pocket-desktop (egui)   pocket-android-jni
-                  \                |                      /
-                   +-------- pocket-core -----------------+   orchestration:
-                                  |                          load, run loop, frames
-                   +--------------+----------------+
-                   |              |                |
-            pocket-winceapi  pocket-kernel   pocket-library
-            (guest DLL         (state,         (game catalog,
-             surface)           memory map,     install metadata)
-                   |            run loop)
-                   |              |      \
-            pocket-gles     pocket-cpu    pocket-pe --- pocket-cab
-            (GL backends)   (Unicorn)     (PE32 loader)  (installers)
-```
+<!-- workspace-dependencies:start -->
+| Workspace package | Direct runtime dependencies |
+| --- | --- |
+| `pocket-android-jni` | `pocket-core`, `pocket-library`, `pocket-netcf`, `pocket-session` |
+| `pocket-cab` | None |
+| `pocket-cli` | `pocket-core`, `pocket-library`, `pocket-session` |
+| `pocket-core` | `pocket-cab`, `pocket-cpu`, `pocket-kernel`, `pocket-pe`, `pocket-snapshot`, `pocket-winceapi` |
+| `pocket-cpu` | None |
+| `pocket-desktop` | `pocket-core`, `pocket-library`, `pocket-netcf`, `pocket-session` |
+| `pocket-gles` | None |
+| `pocket-kernel` | `pocket-cpu`, `pocket-pe`, `pocket-snapshot` |
+| `pocket-library` | `pocket-cab`, `pocket-kernel`, `pocket-netcf`, `pocket-pe` |
+| `pocket-netcf` | `pocket-cab`, `pocket-gles`, `pocket-kernel`, `pocket-snapshot` |
+| `pocket-pe` | None |
+| `pocket-session` | `pocket-core`, `pocket-library`, `pocket-netcf` |
+| `pocket-snapshot` | None |
+| `pocket-winceapi` | `pocket-cpu`, `pocket-gles`, `pocket-kernel`, `pocket-pe` |
+<!-- workspace-dependencies:end -->
 
 | Crate | Responsibility |
 | --- | --- |

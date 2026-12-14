@@ -7,8 +7,14 @@ plugins {
 
 // Compare the same release number as desktop; Android's test-build suffix is
 // a packaging label and must not advertise an older stable APK as an update.
-val pocketReleaseVersion = Regex("""(?m)^version\s*=\s*"([^"]+)"""")
-    .find(rootProject.file("../../Cargo.toml").readText())!!.groupValues[1]
+val workspaceVersion = Regex("""version\s*=\s*"([^"]+)"""")
+val pocketReleaseVersion = rootProject.file("../../Cargo.toml").readLines().asSequence()
+    .map { it.substringBefore('#').trim() }
+    .dropWhile { it != "[workspace.package]" }
+    .drop(1)
+    .takeWhile { !it.startsWith("[") }
+    .mapNotNull { workspaceVersion.matchEntire(it)?.groupValues?.get(1) }
+    .single()
 
 // Supply the same keystore for every signed build. Never generate a CI key.
 val signingStore = System.getenv("POCKETHLE_KEYSTORE")

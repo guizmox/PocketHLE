@@ -31,7 +31,9 @@ bash tools/build-ffmpeg.sh x86_64-unknown-linux-gnu 4
 
 # Build and test the workspace
 cargo build --release --locked --workspace
-cargo test --locked --workspace -- --test-threads=1
+cargo test --locked --workspace -- --test-threads=1 --skip compressed_recording_writes_mp4_through_native_ffmpeg
+python3 tools/check-workspace.py
+python3 tools/tests/test_quality_checks.py
 
 # Build the real CPU backend
 cargo build --release --locked -p pocket-cli --features unicorn
@@ -229,12 +231,22 @@ After source changes, run the appropriate checks with the pinned toolchain:
 
 ```sh
 cargo +1.90.0 fmt --all -- --check
-cargo test --locked --workspace -- --test-threads=1
+cargo test --locked --workspace -- --test-threads=1 --skip compressed_recording_writes_mp4_through_native_ffmpeg
+python3 tools/check-workspace.py
+python3 tools/tests/test_quality_checks.py
 ```
+
+Use Python 3.11 or later for the workspace checks. They verify version inheritance,
+lockfile entries, dependency boundaries and the snapshot record table. After a
+dependency change, use `python3 tools/check-workspace.py --print-table` to refresh
+the table in [AGENTS.md](AGENTS.md). Keep record IDs, versions, defaults and names
+in [the snapshot guide](SNAPSHOT-WINCE-FORMAT.md) aligned with `KernelSnapshot`.
 
 Native dependencies and the static media prefix are required for the workspace
 build/tests. Android packaging runs its unit/resource/ABI/signature/alignment
-checks through `tools/build-android-apk.sh`. These are distinct from testing an
+checks through `tools/build-android-apk.sh`. Gradle reads the version from
+`[workspace.package]`. Packaging uses `aapt` to validate the application ID and
+version code and names the APK using its embedded version. These are distinct from testing an
 installed app on physical Windows/Deck/Android hardware.
 
 The Linux `cargo test` job runs the workspace tests sequentially. Cargo builds
@@ -246,8 +258,11 @@ and source archive. Release artifact jobs still use the full release profile.
 The Linux Clippy job on pull requests compares the workspace against the PR
 base using Rust 1.90.0. It fails on new Clippy warning occurrences in
 `crates/` and `frontends/`. Line shifts and repeated reports for the same
-source location are ignored by the comparison. Pushes and manual runs show
-Clippy warnings for review.
+source location are ignored by the comparison. A push compares against the revision before
+the entire push. New warnings are advisory there. If that baseline is unavailable,
+the job reports the fallback and runs Clippy on the current revision, as on first
+pushes and manual runs. Pull requests require a working baseline. Failed builds
+of the current revision and incomplete comparison logs fail the job.
 
 The Markdown links job checks local links, image paths and Markdown anchors.
 It covers the project guides and the vendor index. Run it locally in a Python

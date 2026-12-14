@@ -82,27 +82,24 @@ else
     "${gradle_command[@]}"
 fi
 android_apk_dir="$android_root/frontends/pocket-android/app/build/outputs/apk/$android_build_type"
-android_version="$(python3 - "$android_root/Cargo.toml" <<'PYVERSION'
-import pathlib, re, sys
-print(re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path(sys.argv[1]).read_text(), re.M)[1])
-PYVERSION
-)"
 mkdir -p "$android_root/dist/android"
 if [[ "$android_build_type" == debug ]]; then
     android_apk="$android_apk_dir/app-debug.apk"
-    android_output="$android_root/dist/android/PocketHLE-Reborn-$android_version-android-debug.apk"
+    android_suffix=debug
     "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$android_apk"
     echo 'Local debug APK: signed with the persistent Android SDK debug key.'
 elif [[ -n "${POCKETHLE_KEYSTORE:-}" ]]; then
     android_apk="$android_apk_dir/app-release.apk"
-    android_output="$android_root/dist/android/PocketHLE-Reborn-$android_version-android-arm64.apk"
+    android_suffix=arm64
     "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$android_apk"
 else
     android_apk="$android_apk_dir/app-release-unsigned.apk"
-    android_output="$android_root/dist/android/PocketHLE-Reborn-$android_version-android-arm64-unsigned.apk"
+    android_suffix=arm64-unsigned
     echo "No signing secrets: producing an explicitly unsigned APK. No temporary debug key is used."
 fi
-python3 "$android_root/tools/check-android-apk.py" "$android_apk"
+android_version="$(python3 "$android_root/tools/check-android-apk.py" "$android_apk" \
+    --aapt "$ANDROID_HOME/build-tools/35.0.0/aapt")"
+android_output="$android_root/dist/android/PocketHLE-Reborn-$android_version-android-$android_suffix.apk"
 LD_LIBRARY_PATH="$ANDROID_HOME/build-tools/35.0.0/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$android_apk"
 cp "$android_apk" "$android_output"

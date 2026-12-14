@@ -2,18 +2,31 @@
 """Check the final APK's ABI and exact contents of shared assets and notices."""
 from collections import Counter
 from pathlib import Path
-import sys
+import argparse
+import re
+import subprocess
 from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = "lib/arm64-v8a/libpockethle_jni.so"
 SHADERS = (
-    "reconstruction.vert", "reconstruction.frag",
-    "smaa/SMAA.glsl", "smaa/AreaTex.bin", "smaa/SearchTex.bin",
-    "smaa/edges.frag", "smaa/weights.frag", "smaa/blend.frag", "smaa/LICENSE.txt",
+    "reconstruction.vert",
+    "reconstruction.frag",
+    "smaa/SMAA.glsl",
+    "smaa/AreaTex.bin",
+    "smaa/SearchTex.bin",
+    "smaa/edges.frag",
+    "smaa/weights.frag",
+    "smaa/blend.frag",
+    "smaa/LICENSE.txt",
 )
-INPUTS = ("controller-flat.png", "keyboard-flat.png", "controller-layout.json",
-          "keyboard-layout.json", "deck-input-defaults.json")
+INPUTS = (
+    "controller-flat.png",
+    "keyboard-flat.png",
+    "controller-layout.json",
+    "keyboard-layout.json",
+    "deck-input-defaults.json",
+)
 NOTICES = ("FFmpeg-LGPL.txt", "FFmpeg.txt", "xBRZ-LICENSE.txt", "xBRZ.txt")
 
 
@@ -45,11 +58,34 @@ def verify(apk_path, root=ROOT):
                 raise ValueError(f"Missing content or byte mismatch: {asset}")
 
 
+def release_version(badging):
+    """Use the packaged manifest as the source for the distributed APK filename."""
+    package = next((line for line in badging.splitlines() if line.startswith("package: ")), "")
+    fields = dict(re.findall(r"(\w+)='([^']*)'", package))
+    if fields.get("name") != "com.pockethle.app":
+        raise ValueError("Unexpected Android application ID")
+    if not re.fullmatch(r"[1-9][0-9]*", fields.get("versionCode", "")):
+        raise ValueError("Invalid Android version code")
+    version = fields.get("versionName", "")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?(?:\+[\w.-]+)?", version, re.ASCII):
+        raise ValueError("Invalid Android release version")
+    return version
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: check-android-apk.py APK")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("apk")
+    parser.add_argument("--aapt", help="Verify manifest identity and print the packaged version")
+    args = parser.parse_args()
     try:
-        verify(sys.argv[1])
-    except (OSError, ValueError, BadZipFile) as exc:
+        verify(args.apk)
+        if args.aapt:
+            print(
+                release_version(
+                    subprocess.check_output([args.aapt, "dump", "badging", args.apk], text=True)
+                )
+            )
+        else:
+            print("Verified arm64-v8a bridge, shared shaders, textures, input layouts and notices.")
+    except (OSError, ValueError, BadZipFile, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"APK validation failed: {exc}")
-    print("Verified arm64-v8a bridge, shared shaders, textures, input layouts and notices.")
