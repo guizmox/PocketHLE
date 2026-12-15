@@ -13,6 +13,7 @@ pub(super) fn register_collation(d: &mut WinCeDispatcher, dll: &str) {
 }
 
 pub(super) fn register_locale(d: &mut WinCeDispatcher, dll: &str) {
+    d.register_handler(dll, "ConvertDefaultLocale", convert_default_locale);
     d.register_handler(dll, "GetSystemDefaultLangID", super::en_us_lang_id);
     d.register_handler(dll, "GetThreadLocale", super::en_us_lang_id);
     d.register_handler(dll, "IsValidLocale", is_valid_locale);
@@ -250,6 +251,23 @@ fn compare_string_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
 }
 
 pub(super) const DEFAULT_LOCALE: u32 = 0x0409;
+
+/// CE accepts both default LCIDs and primary languages with SUBLANG_NEUTRAL.
+/// Preserve the sort ID and leave explicit sublanguages and invariant locales alone.
+fn convert_default_locale(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    const SUBLANG_DEFAULT: u32 = 1 << 10;
+    const SUBLANG_MASK: u32 = 0xfc00;
+    let locale = ctx.arg_u32(0)?;
+    let resolved = match locale {
+        0 | 0x0400 | 0x0800 => DEFAULT_LOCALE,
+        0x007f => locale,
+        _ if locale & 0xfff0_0000 == 0 && locale & SUBLANG_MASK == 0 && locale & 0x3ff != 0 => {
+            locale | SUBLANG_DEFAULT
+        }
+        _ => locale,
+    };
+    Ok(DispatchOutcome::ReturnedR0(resolved))
+}
 
 // CE 6 wince.nls starts with five DWORDs followed by (LCID, data offset)
 // pairs. Inspect the index only. Do not treat code-page entries as locales.

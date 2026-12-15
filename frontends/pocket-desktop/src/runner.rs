@@ -1404,6 +1404,10 @@ impl RunHook {
             {
                 let mut child_game = context.game.clone();
                 child_game.executable = executable_reference;
+                child_game.settings.screen = child_game
+                    .settings
+                    .screen
+                    .for_child_display(state.framebuffer.width, state.framebuffer.height);
                 let handle_context = state.child_handle_context(request.process_handle).unwrap();
                 let table = handle_context.table.clone();
                 let child_table = table.clone();
@@ -1507,6 +1511,10 @@ impl RunHook {
             if let (Some(context), Ok(executable_reference)) = (context, executable_reference) {
                 let mut child_game = context.game.clone();
                 child_game.executable = executable_reference;
+                child_game.settings.screen = child_game
+                    .settings
+                    .screen
+                    .for_child_display(state.framebuffer.width, state.framebuffer.height);
                 state.audio.suspend_output();
                 let saved = pocket_core::suspend_host_session();
                 let mut child_hook = self.child_hook();

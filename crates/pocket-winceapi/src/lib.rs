@@ -567,7 +567,7 @@ impl Dispatcher for WinCeDispatcher {
         kernel: &mut KernelState,
     ) -> Result<Option<u32>, KernelError> {
         let owner = kernel.current_thread;
-        let result = coredll::schedule_audio_cpu_slice(cpu, kernel);
+        let result = coredll::schedule_cpu_quantum(cpu, kernel);
         if owner != kernel.current_thread {
             self.last_api_thread = None;
         }

@@ -1374,6 +1374,18 @@ impl ScreenPref {
         }
     }
 
+    /// Keep a VGA display selected by an Auto launcher when its helper
+    /// lacks HI_RES_AWARE. This is a launch-only copy, not a catalog change.
+    /// Leave Auto on smaller displays so a high-resolution child can still
+    /// opt in. Explicit profiles retain their original orientation policy.
+    pub fn for_child_display(self, width: u32, height: u32) -> Self {
+        match (self, width, height) {
+            (Self::Portrait, 480, 640) => Self::Vga,
+            (Self::Portrait, 640, 480) => Self::VgaLandscape,
+            _ => self,
+        }
+    }
+
     /// CEUX/HI_RES_AWARE is the Windows Mobile declaration that a program
     /// accepts native high-resolution coordinates. Use a VGA device for that
     /// declaration; keep legacy QVGA for unmarked software. Explicit profiles
@@ -8215,6 +8227,24 @@ mod tests {
             !pocket_pe::file_metadata(&bytes)
                 .unwrap()
                 .high_resolution_aware
+        );
+    }
+
+    #[test]
+    fn auto_vga_launcher_keeps_its_display_for_an_unmarked_child() {
+        for (width, height) in [(640, 480), (480, 640)] {
+            let child = ScreenPref::Portrait.for_child_display(width, height);
+            assert_eq!(child.resolve_image(None), (width, height));
+            for explicit in ScreenPref::ALL
+                .into_iter()
+                .filter(|p| *p != ScreenPref::Portrait)
+            {
+                assert_eq!(explicit.for_child_display(width, height), explicit);
+            }
+        }
+        assert_eq!(
+            ScreenPref::Portrait.for_child_display(240, 320),
+            ScreenPref::Portrait
         );
     }
 

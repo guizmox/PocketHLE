@@ -308,7 +308,7 @@ mod thread_scheduler;
 pub(crate) use thread_scheduler::current_thread_id;
 pub(crate) use thread_scheduler::park_worker_for_retry;
 pub(crate) use thread_scheduler::resume_worker_reenter;
-pub(crate) use thread_scheduler::schedule_audio_cpu_slice;
+pub(crate) use thread_scheduler::schedule_cpu_quantum;
 pub(crate) use thread_scheduler::schedule_idle;
 pub(crate) use thread_scheduler::sleep;
 pub(crate) use thread_scheduler::wait_display_until;

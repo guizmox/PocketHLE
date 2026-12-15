@@ -353,6 +353,10 @@ pub fn wait_for_child(
                 &context.card,
                 &request,
             )?;
+            game.settings.screen = game.settings.screen.for_child_display(
+                process.state.framebuffer.width,
+                process.state.framebuffer.height,
+            );
             let handles = process
                 .state
                 .child_handle_context(request.process_handle)

@@ -707,24 +707,40 @@ pub(crate) fn wake_due_worker(
     resume_worker_reenter(ctx)
 }
 
-/// Audio workers must remain runnable while the main thread polls mixer state
-/// in guest code. Reuse the normal quantum and callback exclusions, preserving
-/// the interrupted PC across the handoff.
-pub(crate) fn schedule_audio_cpu_slice(
+/// A CPU-only loop may never reach another API boundary. In addition to
+/// multimedia work, service expired finite sleeps on the main thread's
+/// quantum. Untimed workers still use the cooperative scheduling path.
+pub(crate) fn schedule_cpu_quantum(
     cpu: &mut dyn pocket_cpu::Cpu,
     kernel: &mut KernelState,
 ) -> Result<Option<u32>, KernelError> {
-    if (kernel.wave_out.devices.is_empty() && kernel.multimedia_timers.is_empty())
-        || kernel.threads.is_empty()
-        || monotonic_ms() < kernel.worker_preempt_after_ms
-    {
+    if kernel.threads.is_empty() {
         return Ok(None);
+    }
+    let now = monotonic_ms();
+    if now < kernel.worker_preempt_after_ms {
+        return Ok(None);
+    }
+    if kernel.wave_out.devices.is_empty() && kernel.multimedia_timers.is_empty() {
+        let due_sleep = kernel.current_thread == 0
+            && kernel.threads.iter().any(|thread| {
+                thread.started
+                    && thread.worker_saved
+                    && !thread.finished
+                    && thread.suspend_count == 0
+                    && !thread.parked_in_pump
+                    && thread.sleep_until_ms != 0
+                    && thread.sleep_until_ms <= now
+            });
+        if !due_sleep {
+            return Ok(None);
+        }
     }
     let thunk = pocket_kernel::Thunk {
         thunk_va: cpu.read_reg(ArmReg::Pc)?,
         iat_va: 0,
         dll: "coredll.dll".into(),
-        binding: pocket_pe::ImportBinding::Name("audio_cpu_slice".into()),
+        binding: pocket_pe::ImportBinding::Name("cpu_quantum".into()),
         friendly_name: None,
     };
     match wake_due_worker(&mut CallCtx {

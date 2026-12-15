@@ -14816,7 +14816,7 @@ fn audio_cpu_slice_runs_mixer_and_preserves_arm_and_thumb_continuations() {
         assert_eq!(out, [1000; 4]);
 
         assert_eq!(
-            schedule_audio_cpu_slice(&mut cpu, &mut kernel).unwrap(),
+            schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(),
             Some(0x10000)
         );
         assert_eq!(kernel.current_thread, 1);
@@ -14842,15 +14842,9 @@ fn audio_cpu_slice_runs_mixer_and_preserves_arm_and_thumb_continuations() {
         tap.drain_into(&mut out);
         assert_eq!(out, [0; 4]);
         // Keep the regular quantum and Sleep deadline after yielding.
-        assert_eq!(
-            schedule_audio_cpu_slice(&mut cpu, &mut kernel).unwrap(),
-            None
-        );
+        assert_eq!(schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(), None);
         kernel.worker_preempt_after_ms = 0;
-        assert_eq!(
-            schedule_audio_cpu_slice(&mut cpu, &mut kernel).unwrap(),
-            None
-        );
+        assert_eq!(schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(), None);
     }
 }
 
@@ -14866,10 +14860,7 @@ fn audio_cpu_slice_schedules_buffered_audio_only_when_worker_is_ready() {
     worker.worker_regs[15] = 0x10000;
     kernel.threads.push(worker);
     cpu.write_reg(ArmReg::Pc, 0x5010).unwrap();
-    assert_eq!(
-        schedule_audio_cpu_slice(&mut cpu, &mut kernel).unwrap(),
-        None
-    );
+    assert_eq!(schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(), None);
     kernel.wave_out.devices.insert(
         1,
         pocket_kernel::WaveOutDevice {
@@ -14886,27 +14877,18 @@ fn audio_cpu_slice_schedules_buffered_audio_only_when_worker_is_ready() {
         },
     );
     kernel.threads[0].sleep_until_ms = u64::MAX;
-    assert_eq!(
-        schedule_audio_cpu_slice(&mut cpu, &mut kernel).unwrap(),
-        None
-    );
+    assert_eq!(schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(), None);
     assert_eq!(kernel.current_thread, 0);
     assert_eq!(cpu.read_reg(ArmReg::Pc).unwrap(), 0x5010);
     kernel.threads[0].sleep_until_ms = 0;
     kernel.worker_preempt_after_ms = u64::MAX;
-    assert_eq!(
-        schedule_audio_cpu_slice(&mut cpu, &mut kernel).unwrap(),
-        None
-    );
+    assert_eq!(schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(), None);
     kernel.current_thread = 1;
-    assert_eq!(
-        schedule_audio_cpu_slice(&mut cpu, &mut kernel).unwrap(),
-        None
-    );
+    assert_eq!(schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(), None);
     kernel.current_thread = 0;
     kernel.worker_preempt_after_ms = 0;
     assert_eq!(
-        schedule_audio_cpu_slice(&mut cpu, &mut kernel).unwrap(),
+        schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(),
         Some(0x10000)
     );
     assert_eq!(kernel.threads[0].saved_regs[15], 0x5010);
@@ -16494,7 +16476,7 @@ fn busy_worker_yields_only_for_a_due_function_callback_and_keeps_its_call() {
         });
     let mut schedule = |k: &mut pocket_kernel::KernelState| {
         k.worker_preempt_after_ms = 0;
-        schedule_audio_cpu_slice(&mut cpu, k).unwrap()
+        schedule_cpu_quantum(&mut cpu, k).unwrap()
     };
     assert_eq!(schedule(&mut kernel), None);
     tap.drain_into(&mut out);
@@ -16664,4 +16646,68 @@ fn virtual_protect_mapped_pages_respects_view_bounds_aliases_and_unmap() {
     let reused = unsafe { kernel.mapped_views.map(&mut cpu, object, 2, 0, 0) }.unwrap();
     assert_eq!(reused, base);
     assert_eq!(kernel.mapped_views.protection_run(base), Some((4, 12288)));
+}
+
+#[test]
+fn cpu_only_main_resumes_an_expired_sleeper_without_audio() {
+    let mut cpu = StubCpu::new();
+    let mut kernel = fresh_kernel();
+    let mut worker = GuestThread::new(
+        0x10000, 0, 0x20000, 0x1000, 0x30000, 0x40000, 0xdead7c00, [0; 17],
+    );
+    worker.started = true;
+    worker.worker_saved = true;
+    worker.worker_regs[15] = 0x10000;
+    worker.worker_regs[16] = 0x10;
+    kernel.threads.push(worker);
+    cpu.write_reg(ArmReg::Pc, 0x5012).unwrap();
+    cpu.write_reg(ArmReg::Cpsr, 0x30).unwrap();
+    cpu.write_reg(ArmReg::R0, 77).unwrap();
+    kernel.threads[0].sleep_until_ms = u64::MAX;
+    assert_eq!(schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(), None);
+    if monotonic_ms() == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    kernel.threads[0].sleep_until_ms = 1;
+    kernel.threads[0].suspend_count = 1;
+    assert_eq!(schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(), None);
+    kernel.threads[0].suspend_count = 0;
+    assert_eq!(
+        schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(),
+        Some(0x10000)
+    );
+    assert_eq!(kernel.current_thread, 1);
+    let saved = &kernel.threads[0].saved_regs;
+    assert_eq!((saved[0], saved[15], saved[16]), (77, 0x5012, 0x30));
+}
+
+#[test]
+fn convert_default_locale_resolves_ce_defaults_and_preserves_explicit_ids() {
+    use crate::bluetooth::tests::{call, setup};
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    let name = crate::resolve_ordinal("coredll.dll", 210).unwrap();
+    assert_eq!(name, "ConvertDefaultLocale");
+    for (id, expected) in [
+        (0, 0x0409),
+        (0x400, 0x0409),
+        (0x800, 0x0409),
+        (0xc, 0x40c),
+        (0x10007, 0x10407),
+        (0x7f, 0x7f),
+        (0x809, 0x809),
+        (0x10407, 0x10407),
+        (u32::MAX, u32::MAX),
+    ] {
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                &name,
+                &[id]
+            ),
+            DispatchOutcome::ReturnedR0(expected)
+        );
+    }
 }
