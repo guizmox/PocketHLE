@@ -40,6 +40,26 @@ zero-copy. The correct path depends on pixel authority and the consumer.
 Initialization failure may select software; runtime GPU failure must be reported,
 not silently hidden by continuing with stale software depth or color state.
 
+## Managed Direct3D Mobile
+
+`pocket-netcf` resolves external signatures and owns managed lifetimes.
+`pocket-d3dm` implements a single windowed device, XYZ vertices with diffuse
+color, triangle lists, unlit rendering and left-handed transforms. The device
+uses an independent `pocket-gles` context. It remaps clip depth before drawing.
+`Present` publishes an RGB565 frame through the managed host path. GPU rendering
+therefore includes a readback. A session cannot mix EGL and D3DM contexts.
+
+Native COM entry points, textures, depth buffers, lighting, device reset and
+context recovery remain unsupported. The managed adapter retains event handlers
+for collection but has no reset path yet. Active D3DM sessions reject checkpoint
+capture before serialization. Existing checkpoint layouts are unchanged.
+
+Run `cargo test --locked -p pocket-d3dm` for synthetic rendering checks.
+For the optional animation test, set `POCKETHLE_MATRICES_EXE` to the original
+managed sample and run
+`cargo test --locked -p pocket-netcf animated_triangle -- --ignored`.
+Set `POCKETHLE_NETCF_TEST_GPU=1` to require the native graphics backend.
+
 ## Renderer identity
 
 For GLES 1.x, guest `glGetString(GL_RENDERER)` returns the active host OpenGL

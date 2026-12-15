@@ -1,4 +1,5 @@
 //! PE32 and CLR metadata reader.
+pub(crate) mod d3dm;
 
 use crate::vm;
 use std::str;
@@ -1043,6 +1044,9 @@ pub fn graphics_api(bytes: &[u8]) -> Option<&'static str> {
     let mut drawing = false;
     for row in 1..=assembly.rows[10] {
         let token = 0x0a000000 | row as u32;
+        if assembly.d3dm_reference(token) {
+            return Some("Direct3D Mobile");
+        }
         match assembly.member_type(token) {
             Some(("OpenGLES", "gl" | "egl")) => return Some("OpenGL ES"),
             Some(("System.Drawing", "Graphics" | "Bitmap")) => drawing = true,

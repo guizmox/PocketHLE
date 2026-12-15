@@ -96,6 +96,10 @@ impl ManagedSnapshot {
             return Err("Invalid managed string table".into());
         }
         let valid_value = |value| match value {
+            vm::Value::PositionColored(_)
+            | vm::Value::PositionColoredFormat
+            | vm::Value::DeviceCaps
+            | vm::Value::SurfaceCaps => false,
             vm::Value::Image(id) => self.forms.valid_image(id),
             vm::Value::HostString(id) => id < self.strings.len(),
             vm::Value::ResourceStream(id) => id < self.streams.len(),
@@ -183,6 +187,7 @@ impl ManagedSnapshot {
         let forms_canvas = self.forms_canvas.map(PixelSnapshot::restore).transpose()?;
         Ok(Session {
             startup: Startup {
+                d3dm: Default::default(),
                 assembly,
                 unresolved: None,
                 unresolved_type: None,
@@ -220,6 +225,9 @@ impl Session<'_> {
         environment: BTreeMap<String, String>,
     ) -> Result<ManagedSnapshot, String> {
         let startup = &self.startup;
+        if startup.d3dm.active() {
+            return Err("Managed Direct3D Mobile checkpoints are not supported".into());
+        }
         let bytes = startup.assembly.image();
         let base = bytes.as_ptr() as usize;
         let streams = startup

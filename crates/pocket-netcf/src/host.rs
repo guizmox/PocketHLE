@@ -165,6 +165,12 @@ pub fn run(
             }
             for event in events.drain(..) {
                 match event {
+                    InputEvent::KeyDown { vk: 0x1b } => {
+                        session.key_press(27, INSTRUCTIONS_PER_CALLBACK)
+                    }
+                    InputEvent::Text { character } if character.len_utf16() == 1 => {
+                        session.key_press(character as u16, INSTRUCTIONS_PER_CALLBACK)
+                    }
                     InputEvent::PointerDown { x, y } => {
                         session.pointer_down(x, y, INSTRUCTIONS_PER_CALLBACK)
                     }
@@ -177,6 +183,9 @@ pub fn run(
                     }
                 }
                 .map_err(|error| format!("Managed input: {error:?}"))?;
+                if !session.running() {
+                    return Ok(());
+                }
             }
             session.set_acceleration(if options.accelerometer_to_arrows {
                 crate::sensors::UPRIGHT_ACCELERATION

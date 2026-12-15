@@ -2,6 +2,8 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Instruction {
+    Nop,
+    ConvertByte,
     LoadArgument(u8),
     StoreArgument(u8),
     ArgumentAddress(u8),
@@ -76,6 +78,8 @@ pub fn decode(code: &[u8], offset: usize) -> Result<(Instruction, usize), Decode
     };
     use Instruction::*;
     let (instruction, size) = match opcode {
+        0 => (Nop, 1),
+        0xd2 => (ConvertByte, 1),
         0x02..=0x05 => (LoadArgument(opcode - 2), 1),
         0x10 => (StoreArgument(*operand.first().ok_or(truncated)?), 2),
         0x0f => (ArgumentAddress(*operand.first().ok_or(truncated)?), 2),
@@ -219,4 +223,14 @@ pub fn decode(code: &[u8], offset: usize) -> Result<(Instruction, usize), Decode
         _ => return Err(DecodeError::Unsupported { offset, opcode }),
     };
     Ok((instruction, offset + size))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn nop_and_unsigned_byte_conversion_advance_one_byte() {
+        for offset in 0..2 {
+            assert_eq!(super::decode(&[0, 0xd2], offset).unwrap().1, offset + 1);
+        }
+    }
 }

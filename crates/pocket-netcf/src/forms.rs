@@ -412,6 +412,10 @@ impl Forms {
         Some((self.main_form?, self.paint?))
     }
 
+    pub fn main_form(&self) -> Option<usize> {
+        self.main_form
+    }
+
     pub fn running(&self) -> bool {
         self.main_form.is_some()
     }

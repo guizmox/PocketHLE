@@ -1,0 +1,109 @@
+//! Left-handed transforms, stored as row-major D3D matrices for row vectors.
+use crate::Error;
+pub type Matrix = [f32; 16];
+pub type Vector = [f32; 3];
+
+pub fn rotation_y(angle: f32) -> Matrix {
+    let (s, c) = angle.sin_cos();
+    [c, 0., -s, 0., 0., 1., 0., 0., s, 0., c, 0., 0., 0., 0., 1.]
+}
+
+fn dot(a: Vector, b: Vector) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross([a, b, c]: Vector, [x, y, z]: Vector) -> Vector {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+fn unit(v: Vector) -> Result<Vector, Error> {
+    let length = dot(v, v).sqrt();
+    if !length.is_finite() || length == 0. {
+        return Err(Error::InvalidCall);
+    }
+    Ok(v.map(|x| x / length))
+}
+
+pub fn look_at_lh(eye: Vector, target: Vector, up: Vector) -> Result<Matrix, Error> {
+    let z = unit(std::array::from_fn(|i| target[i] - eye[i]))?;
+    let x = unit(cross(up, z))?;
+    let y = cross(z, x);
+    Ok([
+        x[0],
+        y[0],
+        z[0],
+        0.,
+        x[1],
+        y[1],
+        z[1],
+        0.,
+        x[2],
+        y[2],
+        z[2],
+        0.,
+        -dot(x, eye),
+        -dot(y, eye),
+        -dot(z, eye),
+        1.,
+    ])
+}
+pub fn perspective_fov_lh(fov: f32, aspect: f32, near: f32, far: f32) -> Result<Matrix, Error> {
+    if !(fov > 0.
+        && fov < std::f32::consts::PI
+        && aspect > 0.
+        && aspect.is_finite()
+        && near > 0.
+        && far > near
+        && far.is_finite())
+    {
+        return Err(Error::InvalidCall);
+    }
+    let y = (0.5 * fov).tan().recip();
+    let z = far / (far - near);
+    Ok([
+        y / aspect,
+        0.,
+        0.,
+        0.,
+        0.,
+        y,
+        0.,
+        0.,
+        0.,
+        0.,
+        z,
+        1.,
+        0.,
+        0.,
+        -near * z,
+        0.,
+    ])
+}
+
+// Reinterpreting the rows as GLES columns transposes each transform.
+// D3D clips at 0 <= z <= w, GLES at -w <= z <= w.
+pub(crate) fn gl_projection(mut p: Matrix) -> Matrix {
+    for row in p.chunks_exact_mut(4) {
+        row[2] = 2. * row[2] - row[3];
+    }
+    p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pocket_gles::matrix::transform;
+    #[test]
+    fn near_and_far_map_to_opposite_clip_planes() {
+        let p = gl_projection(perspective_fov_lh(1., 1., 1., 10.).unwrap());
+        for (z, want) in [(1., -1.), (10., 1.)] {
+            let [_, _, depth, w] = transform(&p, [0., 0., z, 1.]);
+            assert!((depth / w - want).abs() < 1e-5);
+        }
+        assert!(perspective_fov_lh(1., 1., 1., 1.).is_err());
+        assert!(look_at_lh([0.; 3], [0.; 3], [0., 1., 0.]).is_err());
+    }
+    #[test]
+    fn positive_rotation_moves_x_toward_negative_z() {
+        let v = transform(&rotation_y(std::f32::consts::FRAC_PI_2), [1., 0., 0., 1.]);
+        assert!(v[0].abs() < 1e-6 && (v[2] + 1.).abs() < 1e-6);
+    }
+}

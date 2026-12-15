@@ -1,0 +1,216 @@
+//! Fixed-function Direct3D Mobile. No guest handles or managed objects cross this boundary.
+pub mod math;
+mod vertex;
+use math::Matrix;
+use pocket_gles::{
+    context::Context, GL_COLOR_BUFFER_BIT, GL_MODELVIEW, GL_PROJECTION, GL_TRIANGLES, IDENTITY,
+};
+pub use vertex::{Vertex, VertexBuffer, MAX_VERTICES};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    InvalidCall,
+    OutOfMemory,
+    Unsupported,
+    Renderer,
+}
+
+pub struct Device {
+    context: Context,
+    size: (u32, u32),
+    frame: Vec<u8>,
+    generation: u64,
+    in_scene: bool,
+    pub world: Matrix,
+    pub view: Matrix,
+    pub projection: Matrix,
+    pub lighting: bool,
+    pub cull: Cull,
+}
+
+#[derive(Clone, Copy)]
+pub enum Cull {
+    None,
+    Clockwise,
+    CounterClockwise,
+}
+
+impl Device {
+    pub fn new(size: (u32, u32), gpu: bool, scale: u8) -> Result<Self, Error> {
+        let (w, h) = size;
+        if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) {
+            return Err(Error::InvalidCall);
+        }
+        let bytes = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(2))
+            .ok_or(Error::InvalidCall)?;
+        let mut frame = Vec::new();
+        frame
+            .try_reserve_exact(bytes)
+            .map_err(|_| Error::OutOfMemory)?;
+        frame.resize(bytes, 0);
+        let mut context = Context::new_rgb565(w, h);
+        if gpu {
+            context.set_internal_resolution(scale);
+            if let Err(e) = context.enable_gpu() {
+                context.disable_gpu();
+                log::warn!("D3DM software fallback: {e}");
+            }
+        }
+        vertex::configure(&mut context);
+        Ok(Self {
+            context,
+            size,
+            frame,
+            generation: 0,
+            in_scene: false,
+            world: IDENTITY,
+            view: IDENTITY,
+            projection: IDENTITY,
+            lighting: true,
+            cull: Cull::CounterClockwise,
+        })
+    }
+    pub fn gpu_active(&self) -> bool {
+        self.context.gpu_active()
+    }
+    pub fn clear_target(&mut self, argb: u32) -> Result<(), Error> {
+        let [a, r, g, b] = argb.to_be_bytes();
+        self.context.clear_color = [r, g, b, a].map(|v| f32::from(v) / 255.);
+        self.context.clear(GL_COLOR_BUFFER_BIT);
+        self.check()
+    }
+    fn check(&mut self) -> Result<(), Error> {
+        if self.context.take_error() != 0 {
+            Err(Error::Renderer)
+        } else {
+            Ok(())
+        }
+    }
+    pub fn begin_scene(&mut self) -> Result<(), Error> {
+        if self.in_scene {
+            return Err(Error::InvalidCall);
+        }
+        self.in_scene = true;
+        Ok(())
+    }
+    pub fn end_scene(&mut self) -> Result<(), Error> {
+        if !self.in_scene {
+            return Err(Error::InvalidCall);
+        }
+        self.in_scene = false;
+        Ok(())
+    }
+    pub fn draw_triangles(
+        &mut self,
+        buffer: &VertexBuffer,
+        first: u32,
+        triangles: u32,
+    ) -> Result<(), Error> {
+        let count = triangles.checked_mul(3).ok_or(Error::InvalidCall)?;
+        if !self.in_scene
+            || count == 0
+            || first
+                .checked_add(count)
+                .is_none_or(|end| end > buffer.count())
+        {
+            return Err(Error::InvalidCall);
+        }
+        if self.lighting {
+            return Err(Error::Unsupported);
+        }
+        let ctx = &mut self.context;
+        ctx.set_capability(pocket_gles::GL_CULL_FACE, !matches!(self.cull, Cull::None));
+        ctx.set_cull_face(match self.cull {
+            Cull::CounterClockwise => pocket_gles::GL_FRONT,
+            _ => pocket_gles::GL_BACK,
+        });
+        ctx.set_matrix_mode(GL_MODELVIEW);
+        ctx.load_matrix(self.view);
+        ctx.mult_matrix(self.world);
+        ctx.set_matrix_mode(GL_PROJECTION);
+        ctx.load_matrix(math::gl_projection(self.projection));
+        ctx.draw_arrays(&mut buffer.reader(), GL_TRIANGLES, first, count);
+        self.check()
+    }
+    pub fn present(&mut self) -> Result<(), Error> {
+        if self.in_scene {
+            return Err(Error::InvalidCall);
+        }
+        self.context.present_rgb565(&mut self.frame);
+        self.check()?;
+        self.generation = self.generation.wrapping_add(1);
+        Ok(())
+    }
+    pub fn frame(&self) -> Option<(u64, (u32, u32), &[u8])> {
+        (self.generation != 0).then_some((self.generation, self.size, &self.frame))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn winding_and_depth_clipping_follow_d3d_conventions() {
+        let mut d = Device::new((32, 32), false, 1).unwrap();
+        d.lighting = false;
+        for (cull, z, visible) in [
+            (Cull::Clockwise, 0.5, true),
+            (Cull::CounterClockwise, 0.5, false),
+            (Cull::None, -0.5, false),
+            (Cull::None, 1.5, false),
+        ] {
+            let vertices = [[-1., -1., z], [1., -1., z], [0., 1., z]];
+            let b = VertexBuffer::upload(vertices.into_iter().map(|position| {
+                Ok(Vertex {
+                    position,
+                    argb: 0xffffffff,
+                })
+            }))
+            .unwrap();
+            d.clear_target(0xff000000).unwrap();
+            d.cull = cull;
+            d.begin_scene().unwrap();
+            d.draw_triangles(&b, 0, 1).unwrap();
+            d.end_scene().unwrap();
+            d.present().unwrap();
+            assert_eq!(d.frame().unwrap().2.iter().any(|&v| v != 0), visible);
+        }
+    }
+
+    #[test]
+    fn scene_order_ranges_and_publication() {
+        let mut d = Device::new((32, 32), false, 1).unwrap();
+        let b = VertexBuffer::upload(
+            [[-1., -1., 0.5], [1., -1., 0.5], [0., 1., 0.5]]
+                .into_iter()
+                .map(|position| {
+                    Ok(Vertex {
+                        position,
+                        argb: 0xffff0000,
+                    })
+                }),
+        )
+        .unwrap();
+        d.cull = Cull::None;
+        d.lighting = false;
+        assert!(d.end_scene().is_err());
+        assert!(d.draw_triangles(&b, 0, 1).is_err());
+        d.clear_target(0xff0000ff).unwrap();
+        d.begin_scene().unwrap();
+        assert!(d.present().is_err());
+        assert!(d.begin_scene().is_err());
+        assert!(d.draw_triangles(&b, 1, 1).is_err());
+        assert!(d.draw_triangles(&b, 0, u32::MAX).is_err());
+        d.draw_triangles(&b, 0, 1).unwrap();
+        d.end_scene().unwrap();
+        assert!(d.frame().is_none());
+        d.present().unwrap();
+        let (generation, _, pixels) = d.frame().unwrap();
+        assert_eq!(generation, 1);
+        assert_eq!(&pixels[..2], &31u16.to_le_bytes());
+        let centre = 2 * (16 * 32 + 16);
+        assert_eq!(&pixels[centre..centre + 2], &0xf800u16.to_le_bytes());
+    }
+}

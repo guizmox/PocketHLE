@@ -50,6 +50,15 @@ pub enum Value {
         position: usize,
     },
     SensorVector([u64; 3]),
+    KeyChar(u16),
+    #[serde(skip)]
+    PositionColored([u32; 4]),
+    #[serde(skip)]
+    PositionColoredFormat,
+    #[serde(skip)]
+    DeviceCaps,
+    #[serde(skip)]
+    SurfaceCaps,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -66,6 +75,9 @@ pub enum Fault {
     InvalidBranch,
     ManagedException,
     MissingFile,
+    InvalidD3dmCall,
+    UnsupportedD3dmState,
+    D3dmRenderer,
 }
 
 #[derive(Clone, Copy)]
@@ -248,14 +260,37 @@ impl Machine {
         method: u32,
         budget: usize,
     ) -> Result<(), Fault> {
+        self.control_callback_with_args(environment, form, method, Value::EventArgs, budget)
+    }
+    pub(crate) fn control_callback_with_args<'image>(
+        &mut self,
+        environment: &mut impl Environment<'image>,
+        form: usize,
+        method: u32,
+        event: Value,
+        budget: usize,
+    ) -> Result<(), Fault> {
         self.remaining = budget;
-        self.invoke(
-            environment,
-            method,
-            &[Value::Reference(form), Value::EventArgs],
-            0,
-        )?;
+        self.invoke(environment, method, &[Value::Reference(form), event], 0)?;
         Ok(())
+    }
+
+    pub(crate) fn service_identity(&mut self) -> Result<usize, Fault> {
+        match self.allocate(Object::Instance {
+            constructor: 0,
+            fields: BTreeMap::new(),
+        })? {
+            Value::Reference(id) => Ok(id),
+            _ => Err(Fault::Reference),
+        }
+    }
+
+    pub(crate) fn service_array(&mut self, count: usize, initial: Value) -> Result<Value, Fault> {
+        self.remaining = self.remaining.checked_sub(count).ok_or(Fault::Budget)?;
+        let mut values = Vec::new();
+        values.try_reserve_exact(count).map_err(|_| Fault::Budget)?;
+        values.resize(count, initial);
+        self.allocate(Object::Array(values))
     }
 
     pub fn byte_array(&mut self, bytes: &[u8]) -> Result<Value, Fault> {
@@ -627,6 +662,16 @@ impl Machine {
                 eprintln!("{token:08x}:{instruction_offset:04x} {instruction:?} {stack:?}");
             }
             match instruction {
+                Instruction::Nop => {}
+                Instruction::ConvertByte => {
+                    let value = match stack.pop() {
+                        Some(Value::Int(v)) => v as u8,
+                        Some(Value::Float(v)) => f32::from_bits(v) as u8,
+                        Some(Value::Double(v)) => f64::from_bits(v) as u8,
+                        _ => return Err(Fault::Stack),
+                    };
+                    stack.push(Value::Int(i32::from(value)));
+                }
                 Instruction::LoadLocal(index) => stack.push(self.locals[frame][usize::from(index)]),
                 Instruction::StoreLocal(index) => {
                     self.locals[frame][usize::from(index)] = stack.pop().ok_or(Fault::Stack)?;

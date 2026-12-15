@@ -1,0 +1,13 @@
+[package]
+name = "pocket-d3dm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Direct3D Mobile device state and rendering for PocketHLE."
+
+[dependencies]
+pocket-gles = { path = "../pocket-gles" }
+log.workspace = true

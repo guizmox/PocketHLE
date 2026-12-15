@@ -443,6 +443,10 @@ impl GraphicsSnapshot {
     }
 }
 impl Graphics {
+    pub(crate) fn has_context(&self) -> bool {
+        self.context.is_some()
+    }
+
     pub(crate) fn display_size(&self) -> (u32, u32) {
         self.size
     }

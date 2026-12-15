@@ -9,6 +9,7 @@ license = "Apache-2.0 OR MIT"
 log.workspace = true
 pocket-kernel = { path = "../pocket-kernel", default-features = false }
 pocket-gles = { path = "../pocket-gles" }
+pocket-d3dm = { path = "../pocket-d3dm" }
 image = { version = "0.24", default-features = false, features = ["png", "bmp", "jpeg"] }
 pocket-cab = { path = "../pocket-cab" }
 quick-xml = "0.41"

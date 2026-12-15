@@ -134,11 +134,12 @@ omits build, test and third-party dependencies. Update it with
 | `pocket-cli` | `pocket-core`, `pocket-library`, `pocket-session` |
 | `pocket-core` | `pocket-cab`, `pocket-cpu`, `pocket-kernel`, `pocket-pe`, `pocket-snapshot`, `pocket-winceapi` |
 | `pocket-cpu` | None |
+| `pocket-d3dm` | `pocket-gles` |
 | `pocket-desktop` | `pocket-core`, `pocket-library`, `pocket-netcf`, `pocket-session` |
 | `pocket-gles` | None |
 | `pocket-kernel` | `pocket-cpu`, `pocket-pe`, `pocket-snapshot` |
 | `pocket-library` | `pocket-cab`, `pocket-kernel`, `pocket-netcf`, `pocket-pe` |
-| `pocket-netcf` | `pocket-cab`, `pocket-gles`, `pocket-kernel`, `pocket-snapshot` |
+| `pocket-netcf` | `pocket-cab`, `pocket-d3dm`, `pocket-gles`, `pocket-kernel`, `pocket-snapshot` |
 | `pocket-pe` | None |
 | `pocket-session` | `pocket-core`, `pocket-library`, `pocket-netcf` |
 | `pocket-snapshot` | None |
@@ -152,6 +153,7 @@ omits build, test and third-party dependencies. Update it with
 | `pocket-cpu` | `Cpu` trait over two backends: `stub` (trace-only) and `unicorn` (Unicorn Engine 2). |
 | `pocket-kernel` | The address space, `KernelState`, thunk/IAT machinery, the run loop, and host subsystems: VFS, registry, framebuffer, GDI, GAPI, audio, fonts, message boxes, native thunks. |
 | `pocket-winceapi` | The guest-facing API surface. One module per emulated DLL; registers handlers into `WinCeDispatcher`. |
+| `pocket-d3dm` | Direct3D Mobile transforms, vertex buffers and device commands. Uses the GLES renderer without depending on the guest runtime. |
 | `pocket-gles` | OpenGL ES 1.x emulation with software and native GPU backends: geometry, rasterization, textures, fixed-point and matrix math. Host-side only — knows nothing about guest memory. |
 | `pocket-core` | Wires loader + CPU + kernel + dispatcher into an `Emulator` the frontends drive. |
 | `pocket-session` | Shared Desktop/Android snapshot commands, verified restore targets, compatibility policy, capture rendezvous, child-job lifecycle and cold device restore. UI/JNI and presentation remain in frontend adapters. |

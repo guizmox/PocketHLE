@@ -1,5 +1,6 @@
 //! Managed startup and service dispatch.
 
+use crate::metadata::d3dm::Member;
 use crate::metadata::{aligned, dword, word, Assembly};
 use crate::{forms, graphics, sensors, storage, system, vm};
 #[path = "runtime_snapshot.rs"]
@@ -13,6 +14,7 @@ struct Startup<'a> {
     system: system::Services,
     forms: forms::Forms,
     graphics: graphics::Graphics,
+    d3dm: crate::d3dm::Graphics,
     sensors: sensors::Sensors,
     strings: Vec<std::rc::Rc<str>>,
     string_ids: std::collections::BTreeMap<std::rc::Rc<str>, usize>,
@@ -117,6 +119,19 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn catches(&self, exception: u32, fault: &vm::Fault) -> bool {
+        if *fault == vm::Fault::InvalidD3dmCall && exception >> 24 == 1 {
+            return matches!(
+                self.assembly.type_ref((exception & 0xffffff) as usize),
+                Some(
+                    ("System", "Object" | "Exception")
+                        | ("Microsoft.WindowsMobile.DirectX", "DirectXException")
+                        | (
+                            "Microsoft.WindowsMobile.DirectX.Direct3D",
+                            "InvalidCallException"
+                        )
+                )
+            );
+        }
         if exception >> 24 != 1
             || !matches!(fault, vm::Fault::MissingFile | vm::Fault::ManagedException)
         {
@@ -132,6 +147,15 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn value_field(&self, token: u32, value: vm::Value) -> Option<vm::Value> {
+        if let vm::Value::PositionColored(fields) = value {
+            return Some(match self.assembly.d3dm_member(token)? {
+                Member::X => vm::Value::Float(fields[0]),
+                Member::Y => vm::Value::Float(fields[1]),
+                Member::Z => vm::Value::Float(fields[2]),
+                Member::Color => vm::Value::Int(fields[3] as i32),
+                _ => return None,
+            });
+        }
         let vm::Value::Vector3(values) = value else {
             return None;
         };
@@ -144,6 +168,16 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         object: vm::Value,
         value: vm::Value,
     ) -> Option<vm::Value> {
+        if let vm::Value::PositionColored(mut fields) = object {
+            match (self.assembly.d3dm_member(token)?, value) {
+                (Member::X, vm::Value::Float(v)) => fields[0] = v,
+                (Member::Y, vm::Value::Float(v)) => fields[1] = v,
+                (Member::Z, vm::Value::Float(v)) => fields[2] = v,
+                (Member::Color, vm::Value::Int(v)) => fields[3] = v as u32,
+                _ => return None,
+            }
+            return Some(vm::Value::PositionColored(fields));
+        }
         let (vm::Value::Vector3(mut values), vm::Value::Float(value)) = (object, value) else {
             return None;
         };
@@ -200,6 +234,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn static_field(&mut self, token: u32) -> Result<vm::Value, vm::Fault> {
+        if self.assembly.d3dm_member(token) == Some(Member::Format) {
+            return Ok(vm::Value::PositionColoredFormat);
+        }
         self.unresolved = self.assembly.member_name(token);
         self.unresolved_type = self.assembly.member_type(token);
         if matches!(
@@ -218,6 +255,11 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         use vm::Value::{Delegate, Float, Function, Int, Null, Point, Reference, Size, SizeF};
         if self.assembly.member_name(token)? != ".ctor" {
             return None;
+        }
+        if let [Float(x), Float(y), Float(z)] = args {
+            if self.assembly.d3dm_member(token) == Some(Member::Vector) {
+                return Some(vm::Value::Vector3([*x, *y, *z]));
+            }
         }
         match (self.assembly.member_type(token)?, args) {
             (
@@ -322,6 +364,42 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         }
         let member = self.assembly.member_name(token);
         let kind = self.assembly.member_type(token);
+        if let Some(binding) = kind
+            .filter(|(ns, _)| crate::metadata::d3dm::is_namespace(ns))
+            .and_then(|_| self.assembly.d3dm_member(token))
+        {
+            if let (Member::Device, [_, _, _, vm::Value::Reference(control), _, _]) =
+                (binding, args)
+            {
+                if self.graphics.has_context() {
+                    return Err(vm::Fault::UnsupportedD3dmState);
+                }
+                if !self.forms.contains_control(*control) {
+                    return Err(vm::Fault::InvalidD3dmCall);
+                }
+            }
+            return self.d3dm.call(
+                machine,
+                &self.assembly,
+                binding,
+                args,
+                self.graphics.display_size(),
+                self.graphics.render_policy(),
+            );
+        }
+        if let (Some(("System.Drawing", "Color")), Some("ToArgb"), [addr]) = (kind, member, args) {
+            if let Some(color @ vm::Value::Int(_)) = machine.read_address(*addr) {
+                return Ok(Some(color));
+            }
+        }
+        if let (
+            Some(("System.Windows.Forms", "KeyPressEventArgs")),
+            Some("get_KeyChar"),
+            [vm::Value::KeyChar(ch)],
+        ) = (kind, member, args)
+        {
+            return Ok(Some(vm::Value::Int(i32::from(*ch))));
+        }
         if kind == Some(("System", "Environment"))
             && member == Some("get_TickCount")
             && args.is_empty()
@@ -343,7 +421,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         }
         if let (
             Some(("System.Windows.Forms", "Control" | "Form")),
-            Some(name @ ("OnPaint" | "OnClosing")),
+            Some(name @ ("OnPaint" | "OnClosing" | "OnKeyPress")),
             [Value::Reference(id), args],
         ) = (kind, member, args)
         {
@@ -1037,6 +1115,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             }
         }
         if let (Some(("OpenGLES", "egl")), Some(name)) = (kind, member) {
+            if name == "CreateContext" && self.d3dm.has_device() {
+                return Err(vm::Fault::UnsupportedD3dmState);
+            }
             if let Some(result) = self.graphics.egl(machine, name, args) {
                 return result;
             }
@@ -1179,6 +1260,10 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         }
         if kind == Some(("System.Drawing", "Color")) && args.is_empty() {
             if let Some(color) = match member {
+                Some("get_Blue") => Some(0xff0000ffu32),
+                Some("get_DarkGoldenrod") => Some(0xffb8860bu32),
+                Some("get_MediumOrchid") => Some(0xffba55d3u32),
+                Some("get_Cornsilk") => Some(0xfffff8dcu32),
                 Some("get_Gold") => Some(0xffff_d700u32),
                 Some("get_White") => Some(0xffff_ffffu32),
                 Some("get_Black") => Some(0xff00_0000u32),
@@ -1267,6 +1352,7 @@ impl<'a> Session<'a> {
             unresolved_type: None,
             system: system::Services::default(),
             forms: forms::Forms::default(),
+            d3dm: Default::default(),
             graphics: graphics::Graphics::new(size, gpu),
             sensors: sensors::Sensors::default(),
             strings: Vec::new(),
@@ -1321,8 +1407,15 @@ impl<'a> Session<'a> {
         self.startup.sensors.set_acceleration(value);
     }
 
+    fn rendered_frame(&self) -> Option<(u64, (u32, u32), &[u8])> {
+        self.startup
+            .d3dm
+            .frame()
+            .or_else(|| self.startup.graphics.frame())
+    }
+
     fn form_coordinates(&self, x: u16, y: u16) -> (u16, u16) {
-        if self.startup.graphics.frame().is_none() {
+        if self.rendered_frame().is_none() {
             let (width, height) = self.startup.forms.display_size();
             let (w, h) = self.startup.forms.canvas_size();
             (
@@ -1357,6 +1450,32 @@ impl<'a> Session<'a> {
         self.finish_close(budget)
     }
 
+    pub fn key_press(&mut self, ch: u16, budget: usize) -> Result<(), StartupError<'a>> {
+        let Some(form) = self.startup.forms.main_form() else {
+            return Ok(());
+        };
+        if let Some(method) = self
+            .machine
+            .constructor(vm::Value::Reference(form))
+            .and_then(|owner| {
+                self.startup
+                    .assembly
+                    .override_method(owner, "OnKeyPress", 1)
+            })
+        {
+            self.machine
+                .control_callback_with_args(
+                    &mut self.startup,
+                    form,
+                    method,
+                    vm::Value::KeyChar(ch),
+                    budget,
+                )
+                .map_err(|fault| self.startup.error(fault))?;
+        }
+        self.finish_close(budget)
+    }
+
     pub fn close(&mut self, budget: usize) -> Result<(), StartupError<'a>> {
         self.startup.forms.request_close();
         self.finish_close(budget)
@@ -1385,7 +1504,7 @@ impl<'a> Session<'a> {
     }
 
     pub(crate) fn paint_controls(&self, frame: &mut pocket_kernel::Framebuffer) {
-        if self.startup.graphics.frame().is_some() {
+        if self.rendered_frame().is_some() {
             self.startup
                 .forms
                 .paint_controls(frame, |token| self.startup.assembly.user_string(token));
@@ -1393,7 +1512,7 @@ impl<'a> Session<'a> {
     }
 
     fn refresh_forms_frame(&mut self) {
-        if self.startup.graphics.frame().is_some() || !self.startup.forms.running() {
+        if self.rendered_frame().is_some() || !self.startup.forms.running() {
             return;
         }
         let (width, height) = self.startup.forms.display_size();
@@ -1431,7 +1550,7 @@ impl<'a> Session<'a> {
     }
 
     pub fn frame(&self) -> Option<(u64, (u32, u32), &[u8])> {
-        self.startup.graphics.frame().or_else(|| {
+        self.rendered_frame().or_else(|| {
             let (generation, frame) = self.forms_frame.as_ref()?;
             Some((
                 *generation,
@@ -1453,7 +1572,10 @@ impl<'a> Session<'a> {
         let mut images = std::collections::BTreeSet::new();
         let mut streams = std::collections::BTreeSet::new();
         let live = self.machine.collect(roots, |value, pending| match value {
-            vm::Value::Reference(id) => self.startup.forms.trace_control(id, pending),
+            vm::Value::Reference(id) => {
+                self.startup.forms.trace_control(id, pending);
+                self.startup.d3dm.trace(id, pending);
+            }
             vm::Value::Image(id) => {
                 images.insert(id);
             }
@@ -1463,6 +1585,7 @@ impl<'a> Session<'a> {
             _ => {}
         });
         self.startup.forms.sweep(&live, &images);
+        self.startup.d3dm.sweep(&live);
         for (id, stream) in self.startup.streams.iter_mut().enumerate() {
             if !streams.contains(&id) {
                 *stream = None;
@@ -1652,5 +1775,60 @@ mod tests {
                 && left_edge.signum() != right_edge.signum(),
             "the liquid surface did not reverse slope: {left_edge}, {right_edge}"
         );
+    }
+}
+
+#[cfg(test)]
+mod managed_d3dm_tests {
+    #[test]
+    #[ignore = "requires POCKETHLE_MATRICES_EXE"]
+    fn animated_triangle_survives_collection_and_relaunch() {
+        let bytes = std::fs::read(std::env::var_os("POCKETHLE_MATRICES_EXE").unwrap()).unwrap();
+        assert_eq!(crate::graphics_api(&bytes), Some("Direct3D Mobile"));
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        for pass in 0..2 {
+            let mut session =
+                super::Session::start_in(&bytes, (240, 320), 500_000, None, None, (gpu, 1), None)
+                    .unwrap();
+            assert_eq!(session.startup.d3dm.gpu_active(), gpu);
+            assert!(session.checkpoint(0, Default::default()).is_err());
+            // Anchor the guest time before each paint instead of sleeping between frames.
+            let mut previous = 0;
+            let mut live = None;
+            for (ms, wide) in [(0, true), (250, false), (500, true), (1000, true)] {
+                session.collect_objects();
+                let count = session.machine.object_count();
+                assert_eq!(*live.get_or_insert(count), count);
+                session.startup.started =
+                    std::time::Instant::now() - std::time::Duration::from_millis(ms);
+                session.tick(ms, 500_000).unwrap();
+                let (generation, _, pixels) = session.frame().unwrap();
+                assert!(generation > previous);
+                previous = generation;
+                assert_eq!(&pixels[..2], &31u16.to_le_bytes());
+                let covered = pixels
+                    .chunks_exact(2)
+                    .filter(|p| *p != 31u16.to_le_bytes())
+                    .count();
+                assert!(
+                    if wide {
+                        (4900..=5600).contains(&covered)
+                    } else {
+                        covered < 700
+                    },
+                    "{ms} ms covers {covered} pixels"
+                );
+            }
+            session.key_press(65, 500_000).unwrap();
+            assert!(session.running());
+            if pass == 0 {
+                session.key_press(27, 500_000).unwrap()
+            } else {
+                session.close(500_000).unwrap()
+            }
+            assert!(!session.running());
+            session.collect_objects();
+            assert!(!session.startup.d3dm.active());
+        }
     }
 }

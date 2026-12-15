@@ -1,0 +1,341 @@
+//! Resolve external D3DM members by assembly, declaring type and complete CLI signature.
+use super::{coded_width, compressed, range, read_index, string_at, Assembly};
+const DX: &str = "Microsoft.WindowsMobile.DirectX";
+const D3D: &str = "Microsoft.WindowsMobile.DirectX.Direct3D";
+
+pub(crate) fn is_namespace(ns: &str) -> bool {
+    matches!(ns, DX | D3D)
+}
+
+#[derive(PartialEq, Debug, Clone, Copy)]
+pub(crate) enum Member {
+    Parameters,
+    Windowed,
+    SwapEffect,
+    Device,
+    ResetHandler,
+    Caps,
+    SurfaceCaps,
+    VideoBuffer,
+    Format,
+    Buffer,
+    CreatedHandler,
+    RenderState,
+    Cull,
+    Lighting,
+    Lock,
+    X,
+    Y,
+    Z,
+    Color,
+    Unlock,
+    Clear,
+    Begin,
+    Stream,
+    Draw,
+    End,
+    Present,
+    Transform,
+    RotationY,
+    World,
+    Vector,
+    LookAt,
+    View,
+    Perspective,
+    Projection,
+}
+
+#[derive(PartialEq, Debug, Clone, Copy)]
+enum Type<'a> {
+    Void,
+    Bool,
+    Int,
+    Float,
+    Class(&'a str, &'a str),
+    Value(&'a str, &'a str),
+}
+
+impl<'a> Assembly<'a> {
+    fn scope(&self, index: usize) -> Option<usize> {
+        let width = coded_width(&self.rows, 2, &[0, 26, 35, 1]);
+        let offset = self.type_refs.checked_add(
+            index
+                .checked_sub(1)?
+                .checked_mul(width + 2 * self.string_size)?,
+        )?;
+        read_index(self.tables, offset, width)
+    }
+    fn assembly_name(&self, scope: usize) -> Option<&'a str> {
+        let index = scope >> 2;
+        if scope & 3 != 2 || index == 0 || index > self.rows[35] {
+            return None;
+        }
+        let size = 12 + 2 * self.blob_size + 2 * self.string_size;
+        let start = self
+            .table_after_members(35)?
+            .checked_add((index - 1).checked_mul(size)?)?;
+        let row = range(self.tables, start, size)?;
+        string_at(
+            self.strings,
+            read_index(row, 12 + self.blob_size, self.string_size)?,
+        )
+    }
+    fn external(&self, index: usize) -> Option<(&'a str, &'a str)> {
+        let (ns, name) = self.type_ref(index)?;
+        let scope = self.scope(index)?;
+        if ns.is_empty() && scope & 3 == 3 && name == "PositionColored" {
+            let parent = scope >> 2;
+            if self.type_ref(parent)? == (D3D, "CustomVertex")
+                && self.assembly_name(self.scope(parent)?)? == DX
+            {
+                return Some((D3D, "CustomVertex.PositionColored"));
+            }
+            return None;
+        }
+        let expected = match ns {
+            DX | D3D => DX,
+            "System" => "mscorlib",
+            "System.Windows.Forms" | "System.Drawing" => ns,
+            _ => return None,
+        };
+        (self.assembly_name(scope)? == expected).then_some((ns, name))
+    }
+    pub(crate) fn position_colored(&self, token: u32) -> bool {
+        token >> 24 == 1
+            && self.external((token & 0xffffff) as usize)
+                == Some((D3D, "CustomVertex.PositionColored"))
+    }
+    fn owner(&self, token: u32) -> Option<(&'a str, &'a str)> {
+        let (row, size) = self.member_row(token)?;
+        let parent = read_index(row, 0, size)?;
+        if parent & 7 != 1 {
+            return None;
+        }
+        self.external(parent >> 3)
+    }
+    pub(super) fn d3dm_reference(&self, token: u32) -> bool {
+        matches!(self.member_type(token), Some((D3D, _)))
+            && matches!(self.owner(token), Some((D3D, _)))
+    }
+    fn component(&self, bytes: &mut &'a [u8]) -> Option<Type<'a>> {
+        let (&tag, rest) = bytes.split_first()?;
+        *bytes = rest;
+        Some(match tag {
+            1 => Type::Void,
+            2 => Type::Bool,
+            8 => Type::Int,
+            12 => Type::Float,
+            17 | 18 => {
+                let (coded, tail) = compressed(rest)?;
+                if coded & 3 != 1 {
+                    return None;
+                }
+                *bytes = tail;
+                let (ns, name) = self.external(coded >> 2)?;
+                if tag == 17 {
+                    Type::Value(ns, name)
+                } else {
+                    Type::Class(ns, name)
+                }
+            }
+            _ => return None,
+        })
+    }
+    pub(crate) fn d3dm_member(&self, token: u32) -> Option<Member> {
+        use Member::*;
+        use Type::{Bool, Class, Float, Int, Value, Void};
+        let (ns, owner) = self.owner(token)?;
+        if !is_namespace(ns) {
+            return None;
+        }
+        let name = self.member_name(token)?;
+        let (&flags, mut bytes) = self.method_signature_blob(token)?.split_first()?;
+        const FIELD: u8 = 0x06;
+        const INSTANCE: u8 = 0x20;
+        const STATIC: u8 = 0;
+        let count = if flags == FIELD {
+            0
+        } else {
+            let (n, tail) = compressed(bytes)?;
+            bytes = tail;
+            n
+        };
+        let ret = self.component(&mut bytes)?;
+        let mut params = [Void; 6];
+        let args = params.get_mut(..count)?;
+        for arg in args.iter_mut() {
+            *arg = self.component(&mut bytes)?;
+        }
+        if !bytes.is_empty() {
+            return None;
+        }
+        const EVENT: Type = Class("System", "EventHandler");
+        const MATRIX: Type = Value(DX, "Matrix");
+        const VECTOR: Type = Value(DX, "Vector3");
+        Some(match (ns, owner, name, flags, ret, &*args) {
+            (D3D, "PresentParameters", ".ctor", INSTANCE, Void, []) => Parameters,
+            (D3D, "PresentParameters", "set_Windowed", INSTANCE, Void, [Bool]) => Windowed,
+            (
+                D3D,
+                "PresentParameters",
+                "set_SwapEffect",
+                INSTANCE,
+                Void,
+                [Value(D3D, "SwapEffect")],
+            ) => SwapEffect,
+            (
+                D3D,
+                "Device",
+                ".ctor",
+                INSTANCE,
+                Void,
+                [Int, Value(D3D, "DeviceType"), Class("System.Windows.Forms", "Control"), Value(D3D, "CreateFlags"), Class(D3D, "PresentParameters")],
+            ) => Device,
+            (D3D, "Device", "add_DeviceReset", INSTANCE, Void, [EVENT]) => ResetHandler,
+            (D3D, "Device", "get_DeviceCaps", INSTANCE, Value(D3D, "Caps"), []) => Caps,
+            (D3D, "Caps", "get_SurfaceCaps", INSTANCE, Value(D3D, "SurfaceCaps"), []) => {
+                SurfaceCaps
+            }
+            (D3D, "SurfaceCaps", "get_SupportsVidVertexBuffer", INSTANCE, Bool, []) => VideoBuffer,
+            (
+                D3D,
+                "CustomVertex.PositionColored",
+                "Format",
+                FIELD,
+                Value(D3D, "VertexFormats"),
+                [],
+            ) => Format,
+            (D3D, "CustomVertex.PositionColored", "X", FIELD, Float, []) => X,
+            (D3D, "CustomVertex.PositionColored", "Y", FIELD, Float, []) => Y,
+            (D3D, "CustomVertex.PositionColored", "Z", FIELD, Float, []) => Z,
+            (D3D, "CustomVertex.PositionColored", "Color", FIELD, Int, []) => Color,
+            (
+                D3D,
+                "VertexBuffer",
+                ".ctor",
+                INSTANCE,
+                Void,
+                [Class("System", "Type"), Int, Class(D3D, "Device"), Value(D3D, "Usage"), Value(D3D, "VertexFormats"), Value(D3D, "Pool")],
+            ) => Buffer,
+            (D3D, "VertexBuffer", "add_Created", INSTANCE, Void, [EVENT]) => CreatedHandler,
+            (D3D, "Device", "get_RenderState", INSTANCE, Class(D3D, "RenderStateManager"), []) => {
+                RenderState
+            }
+            (D3D, "RenderStateManager", "set_CullMode", INSTANCE, Void, [Value(D3D, "Cull")]) => {
+                Cull
+            }
+            (D3D, "RenderStateManager", "set_Lighting", INSTANCE, Void, [Bool]) => Lighting,
+            (
+                D3D,
+                "VertexBuffer",
+                "Lock",
+                INSTANCE,
+                Class("System", "Array"),
+                [Int, Value(D3D, "LockFlags")],
+            ) => Lock,
+            (D3D, "VertexBuffer", "Unlock", INSTANCE, Void, []) => Unlock,
+            (
+                D3D,
+                "Device",
+                "Clear",
+                INSTANCE,
+                Void,
+                [Value(D3D, "ClearFlags"), Value("System.Drawing", "Color"), Float, Int],
+            ) => Clear,
+            (D3D, "Device", "BeginScene", INSTANCE, Void, []) => Begin,
+            (
+                D3D,
+                "Device",
+                "SetStreamSource",
+                INSTANCE,
+                Void,
+                [Int, Class(D3D, "VertexBuffer"), Int],
+            ) => Stream,
+            (
+                D3D,
+                "Device",
+                "DrawPrimitives",
+                INSTANCE,
+                Void,
+                [Value(D3D, "PrimitiveType"), Int, Int],
+            ) => Draw,
+            (D3D, "Device", "EndScene", INSTANCE, Void, []) => End,
+            (D3D, "Device", "Present", INSTANCE, Void, []) => Present,
+            (D3D, "Device", "get_Transform", INSTANCE, Class(D3D, "Transforms"), []) => Transform,
+            (DX, "Matrix", "RotationY", STATIC, MATRIX, [Float]) => RotationY,
+            (DX, "Matrix", "LookAtLH", STATIC, MATRIX, [VECTOR, VECTOR, VECTOR]) => LookAt,
+            (DX, "Matrix", "PerspectiveFovLH", STATIC, MATRIX, [Float, Float, Float, Float]) => {
+                Perspective
+            }
+            (DX, "Vector3", ".ctor", INSTANCE, Void, [Float, Float, Float]) => Vector,
+            (D3D, "Transforms", "set_World", INSTANCE, Void, [MATRIX]) => World,
+            (D3D, "Transforms", "set_View", INSTANCE, Void, [MATRIX]) => View,
+            (D3D, "Transforms", "set_Projection", INSTANCE, Void, [MATRIX]) => Projection,
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // One TypeRef, MemberRef and AssemblyRef with two-byte indices.
+    fn fixture<'a>(tables: &'a [u8], strings: &'a [u8], blobs: &'a [u8]) -> Assembly<'a> {
+        let mut rows = [0; 64];
+        rows[1] = 1;
+        rows[10] = 1;
+        rows[35] = 1;
+        Assembly {
+            tables,
+            strings,
+            blobs,
+            rows,
+            type_refs: 0,
+            members: 6,
+            string_size: 2,
+            blob_size: 2,
+            bytes: &[],
+            sections: &[],
+            runtime_version: "",
+            entry: 0,
+            user_strings: &[],
+            resources: &[],
+            methods: 0,
+            type_defs: 0,
+            type_def_size: 0,
+            fields: 0,
+        }
+    }
+
+    #[test]
+    fn member_identity_requires_external_scope_and_exact_signature() {
+        const TOKEN: u32 = 0x0a000001;
+        let mut strings = b"\0Device\0Present\0".to_vec();
+        let namespace = strings.len() as u8;
+        strings.extend_from_slice(D3D.as_bytes());
+        strings.push(0);
+        let assembly = strings.len() as u8;
+        strings.extend_from_slice(DX.as_bytes());
+        strings.push(0);
+        let mut tables = [0; 32];
+        tables[..12].copy_from_slice(&[6, 0, 1, 0, namespace, 0, 9, 0, 8, 0, 1, 0]);
+        tables[26] = assembly;
+        let valid = &[0, 3, 32, 0, 1];
+        let a = fixture(&tables, &strings, valid);
+        assert!(a.d3dm_reference(TOKEN));
+        assert_eq!(a.d3dm_member(TOKEN), Some(Member::Present));
+        for blob in [
+            &[0, 3, 0, 0, 1][..],
+            &[0, 4, 32, 1, 1, 8],
+            &[0, 3, 32, 0, 8],
+            &[0, 4, 32, 0, 1],
+            &[0, 4, 32, 0, 1, 0],
+        ] {
+            assert_eq!(fixture(&tables, &strings, blob).d3dm_member(TOKEN), None);
+        }
+        strings[assembly as usize] = b'X';
+        let other = fixture(&tables, &strings, valid);
+        assert!(!other.d3dm_reference(TOKEN));
+        assert_eq!(other.d3dm_member(TOKEN), None);
+    }
+}

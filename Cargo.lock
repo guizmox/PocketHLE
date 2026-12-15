@@ -3101,6 +3101,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pocket-d3dm"
+version = "0.7.7"
+dependencies = [
+ "log",
+ "pocket-gles",
+]
+
+[[package]]
 name = "pocket-desktop"
 version = "0.7.7"
 dependencies = [
@@ -3214,6 +3222,7 @@ dependencies = [
  "image 0.24.9",
  "log",
  "pocket-cab",
+ "pocket-d3dm",
  "pocket-gles",
  "pocket-kernel",
  "pocket-snapshot",

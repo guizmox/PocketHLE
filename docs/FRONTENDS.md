@@ -587,10 +587,12 @@ Use the [Pocket PC game import steps](../README-DETAILED.md#using) on Desktop
 or Android. Keep the game's DLLs and resources with its executable. If asked,
 select the game's `.exe`. PocketHLE automatically uses its built-in interpreter
 for supported .NET Compact Framework games.
-Static metadata can identify System.Drawing, OpenGL ES and supported sensor use
+Static metadata can identify System.Drawing, OpenGL ES, Direct3D Mobile and supported sensor use
 in **Information**. This indicates interface use, not host hardware availability.
 Managed GLES uses the selected GPU/internal-resolution settings, with software
 fallback if GPU initialization fails; forms composition can still use CPU presentation.
+Managed Direct3D Mobile currently supports a limited set of unlit colored triangles.
+[Rendering limits](GPU.md#managed-direct3d-mobile) include unavailable checkpoints.
 Detector Veles's emulated compass derives from tilt, not magnetic north.
 
 ## Desktop capture gallery
