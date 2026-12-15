@@ -166,7 +166,11 @@ for the full command list, reset behavior and immutable shortcuts.
 | **Accelerometer output** | **Arrows** or **Stick**; available when mapping is enabled. Stick uses relative aiming, without moving the visible stylus or changing grid assignments. |
 | **Smartphone keypad mapping** | Off by default. Converts PocketPC buttons to Windows Mobile smartphone keys on Desktop and Android. Existing keyboard/controller assignments keep working; on-screen labels show the resulting keys. Virtual buttons also move to the [Smartphone positions](FRONTENDS.md#smartphone-keypad-mapping) on Desktop and Android, using the existing slots and dimensions. See the mapping below. Restart the game to apply. |
 | **Swap action / P buttons** | Exchanges A/B/C/Action with P1–P4 for the supported control paths. Applied before Smartphone keypad mapping. |
-| **Control mode** | **Normal**, **Touch steering**, **Touch zone mapping**. Touch steering exposes its test workflow. Touch zone mapping exposes **Configure Grid** and **View Grid**. |
+| **Control mode** | **Normal** uses the configured bindings. **Touch steering** converts directions into stylus movements and offers a test screen. **Touch zone mapping** provides **Configure Grid** and **View Grid**. **Direct Keyboard** (Desktop only) sends physical keys to the guest. |
+
+For a PocketPC application that needs a physical keyboard, select **Game Options → Controls → Control mode → Direct Keyboard** and relaunch. If it starts another program, select the mode on the launcher entry. PocketPC applications default to **Normal**.
+
+[Direct Keyboard](FRONTENDS.md#direct-keyboard-input-on-desktop) keeps host shortcuts reserved. It temporarily disables tilt simulation, accelerometer mapping, Smartphone keypad mapping and action/P swaps. The saved values are available again when you switch modes. The PocketPC gamepad dead zone remains adjustable.
 
 With **Smartphone keypad mapping** enabled:
 
@@ -305,6 +309,8 @@ Changing the profile can invalidate a snapshot captured with the previous
 profile. Screen, rotation and the [presentation filter](#presentation-filter)
 reuse the existing per-entry settings. The guest desktop uses
 [host keyboard and pointer input](FRONTENDS.md#android-controls).
+
+On Desktop, Windows CE images default to **Direct Keyboard**. Under **Game Options → Controls → Control mode**, choose **Normal** to use the configured bindings instead. Relaunch the image after changing modes. This selector does not change Android keyboard handling.
 
 The [Windows CE guide](WINDOWS-CE.md) owns import requirements, storage isolation,
 Add/Replace Data destinations and launch-executable selection.

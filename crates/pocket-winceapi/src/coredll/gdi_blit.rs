@@ -1606,26 +1606,53 @@ pub(super) fn set_di_bits_to_device(ctx: &mut CallCtx<'_>) -> Result<DispatchOut
     let h = ctx.arg_u32(4)?;
     let x_src = ctx.arg_u32(5)? as i32;
     let y_src = ctx.arg_u32(6)? as i32;
-    let _start_scan = ctx.arg_u32(7)?;
-    let c_lines = ctx.arg_u32(8)?;
+    let start = ctx.arg_u32(7)?;
+    let count = ctx.arg_u32(8)?;
     let p_bits = ctx.arg_u32(9)?;
     let p_bmi = ctx.arg_u32(10)?;
     let _color_use = ctx.arg_u32(11)?;
-    if p_bits != 0 && p_bmi != 0 && c_lines > 0 {
-        if let Some(outcome) = before_copy(
-            ctx,
-            hdc,
-            [x_dst, y_dst, w as i32, c_lines.min(h) as i32],
-            CopySource::Dib,
-            rop3::SRCCOPY,
-        )? {
-            return Ok(outcome);
-        }
+    if count == 0 || w == 0 || h == 0 || p_bits == 0 || p_bmi == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    blit_dib(
-        ctx, hdc, x_dst, y_dst, w, h, x_src, y_src, c_lines, p_bits, p_bmi,
+    // lpvBits begins at StartScan, not at the start of the entire image.
+    // Intersect in storage order, then convert both offsets to top-down rows.
+    let Some(height_addr) = p_bmi.checked_add(8) else {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    let height = ctx.cpu.read_u32_le(height_addr)? as i32;
+    let rows = count.min(height.unsigned_abs().saturating_sub(start));
+    let band_end = i64::from(start) + i64::from(rows);
+    let source_end = i64::from(y_src) + i64::from(h);
+    let first = i64::from(start).max(i64::from(y_src));
+    let end = band_end.min(source_end);
+    if end <= first {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let lines = (end - first) as u32;
+    let (src_skip, dst_skip) = if height > 0 {
+        (band_end - end, source_end - end)
+    } else {
+        (first - i64::from(start), first - i64::from(y_src))
+    };
+    let (Ok(src_y), Ok(dst_y)) = (
+        i32::try_from(src_skip),
+        i32::try_from(i64::from(y_dst) + dst_skip),
+    ) else {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    if let Some(outcome) = before_copy(
+        ctx,
+        hdc,
+        [x_dst, dst_y, w as i32, lines as i32],
+        CopySource::Dib,
+        rop3::SRCCOPY,
+    )? {
+        return Ok(outcome);
+    }
+    let copied = blit_dib(
+        ctx, hdc, x_dst, dst_y, w, lines, x_src, src_y, rows, p_bits, p_bmi,
     )?;
-    Ok(DispatchOutcome::ReturnedR0(c_lines.max(h)))
+    Ok(DispatchOutcome::ReturnedR0(copied))
 }
 
 /// `int StretchDIBits(HDC, int xDest, int yDest, int wDest, int hDest,
@@ -1658,6 +1685,9 @@ pub(super) fn stretch_di_bits(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
             return Ok(outcome);
         }
     }
+    if w_src <= 0 || h_src <= 0 {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     if w_dst == w_src && h_dst == h_src {
         blit_dib(
             ctx,
@@ -1668,14 +1698,14 @@ pub(super) fn stretch_di_bits(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
             h_src as u32,
             x_src,
             y_src,
-            h_src.max(0) as u32,
+            u32::MAX,
             p_bits,
             p_bmi,
         )?;
     } else {
         // Render src into a host-side buffer, then sample-stretch
         // into dst surface.
-        let pixels = decode_dib(ctx, p_bmi, p_bits)?;
+        let pixels = decode_dib(ctx, p_bmi, p_bits, u32::MAX)?;
         if let Some((src_pix, sw, sh)) = pixels {
             if let Some(mut dst) = surface_for_dc(ctx.kernel, hdc) {
                 let x_src = x_src.max(0) as u32;
@@ -1714,17 +1744,16 @@ fn blit_dib(
     x_dst: i32,
     y_dst: i32,
     w: u32,
-    h: u32,
+    lines: u32,
     x_src: i32,
     y_src: i32,
-    c_lines: u32,
+    buffer_rows: u32,
     p_bits: u32,
     p_bmi: u32,
-) -> Result<(), KernelError> {
-    let lines = c_lines.max(h);
-    let pixels = match decode_dib(ctx, p_bmi, p_bits)? {
+) -> Result<u32, KernelError> {
+    let pixels = match decode_dib(ctx, p_bmi, p_bits, buffer_rows)? {
         Some(t) => t,
-        None => return Ok(()),
+        None => return Ok(0),
     };
     let (src_pix, sw, sh) = pixels;
     if let Some(mut dst) = surface_for_dc(ctx.kernel, hdc) {
@@ -1759,22 +1788,39 @@ fn blit_dib(
                 sh,
             );
         } else {
-            for row in 0..lines {
-                let sy = (y_src + row as i32).max(0) as u32;
-                for col in 0..w {
-                    let sx = (x_src + col as i32).max(0) as u32;
-                    let off = (sy * sw + sx) as usize * 2;
-                    if off + 1 < src_pix.len() {
-                        let px = u16::from_le_bytes([src_pix[off], src_pix[off + 1]]);
-                        dst.put_pixel(x_dst + col as i32, y_dst + row as i32, px);
+            // Bound the legacy clamping path by the visible destination.
+            let (left, top) = (
+                x_dst.saturating_neg().max(0) as u32,
+                y_dst.saturating_neg().max(0) as u32,
+            );
+            let right = i64::from(w).min(i64::from(dw) - i64::from(x_dst));
+            let bottom = i64::from(lines).min(i64::from(dh) - i64::from(y_dst));
+            for row in i64::from(top)..bottom {
+                let sy = (i64::from(y_src) + row).max(0);
+                if sy >= i64::from(sh) {
+                    break;
+                }
+                for col in i64::from(left)..right {
+                    let sx = (i64::from(x_src) + col).max(0);
+                    if sx >= i64::from(sw) {
+                        break;
                     }
+                    let off = (sy as usize * sw as usize + sx as usize) * 2;
+                    let px = u16::from_le_bytes([src_pix[off], src_pix[off + 1]]);
+                    dst.put_pixel(
+                        (i64::from(x_dst) + col) as i32,
+                        (i64::from(y_dst) + row) as i32,
+                        px,
+                    );
                 }
             }
             dst.mark_dirty();
         }
+    } else {
+        return Ok(0);
     }
     present_window_blit(ctx, hdc);
-    Ok(())
+    Ok(lines)
 }
 
 /// Decode a guest BITMAPINFO + pixel buffer into a host-side
@@ -1784,6 +1830,7 @@ fn decode_dib(
     ctx: &mut CallCtx<'_>,
     p_bmi: u32,
     p_bits: u32,
+    buffer_rows: u32,
 ) -> Result<Option<(Vec<u8>, u32, u32)>, KernelError> {
     if p_bmi == 0 || p_bits == 0 {
         return Ok(None);
@@ -1798,14 +1845,17 @@ fn decode_dib(
     let bi_bpp = u16::from_le_bytes([hdr[14], hdr[15]]);
     let bi_compression = u32::from_le_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]);
     let bi_colors_used = u32::from_le_bytes([hdr[32], hdr[33], hdr[34], hdr[35]]);
-    if bi_width <= 0 || bi_height == 0 || bi_compression > 3 {
+    if bi_width <= 0 || bi_height == 0 || bi_height == i32::MIN || bi_compression > 3 {
         return Ok(None);
     }
+    let Some(extra) = p_bmi.checked_add(bi_size) else {
+        return Ok(None);
+    };
     // 16 bpp under BI_RGB is RGB555; only BI_BITFIELDS with a 0x07E0
     // green mask means our native RGB565. See `create_dib_section`.
     let rgb555 = bi_bpp == 16
         && if bi_compression == 3 {
-            let masks = ctx.cpu.read_mem(p_bmi + bi_size, 12).unwrap_or_default();
+            let masks = ctx.cpu.read_mem(extra, 12).unwrap_or_default();
             if masks.len() == 12 {
                 let green = u32::from_le_bytes([masks[4], masks[5], masks[6], masks[7]]);
                 // 0x07E0 is the 6-bit green of RGB565; 0x03E0 is the
@@ -1820,17 +1870,24 @@ fn decode_dib(
         };
     let width = bi_width as u32;
     let bottom_up = bi_height > 0;
-    let height = bi_height.unsigned_abs();
-    let row_bytes = match bi_bpp {
-        1 => width.div_ceil(8),
-        4 => width.div_ceil(2),
-        8 => width,
-        16 => width * 2,
-        24 => width * 3,
-        32 => width * 4,
-        _ => return Ok(None),
-    };
+    let height = bi_height.unsigned_abs().min(buffer_rows);
+    if !matches!(bi_bpp, 1 | 4 | 8 | 16 | 24 | 32) {
+        return Ok(None);
+    }
+    let row_bytes = (u64::from(width) * u64::from(bi_bpp)).div_ceil(8);
     let row_stride = (row_bytes + 3) & !3;
+    let Some(byte_count) = row_stride
+        .checked_mul(u64::from(height))
+        .and_then(|n| u32::try_from(n).ok())
+    else {
+        return Ok(None);
+    };
+    let Some(decoded_bytes) = width.checked_mul(height).and_then(|n| n.checked_mul(2)) else {
+        return Ok(None);
+    };
+    if p_bits.checked_add(byte_count).is_none() {
+        return Ok(None);
+    }
     let palette_entries = match bi_bpp {
         1 | 4 | 8 => {
             if bi_colors_used == 0 {
@@ -1841,11 +1898,14 @@ fn decode_dib(
         }
         _ => 0,
     };
+    if palette_entries > 256 {
+        return Ok(None);
+    }
     let mut palette_565 = Vec::with_capacity(palette_entries as usize);
     if palette_entries > 0 {
         let pal_bytes = ctx
             .cpu
-            .read_mem(p_bmi + bi_size, palette_entries * 4)
+            .read_mem(extra, palette_entries * 4)
             .unwrap_or_default();
         for i in 0..palette_entries as usize {
             let p = i * 4;
@@ -1860,14 +1920,14 @@ fn decode_dib(
             }
         }
     }
-    let raw = ctx.cpu.read_mem(p_bits, row_stride * height)?;
+    let raw = ctx.cpu.read_mem(p_bits, byte_count)?;
     if bi_bpp == 16 && !rgb555 && row_stride == row_bytes && !bottom_up {
         return Ok(Some((raw, width, height)));
     }
-    let mut out = vec![0u8; (width * height * 2) as usize];
+    let mut out = vec![0u8; decoded_bytes as usize];
     for src_y in 0..height {
         let dst_y = if bottom_up { height - 1 - src_y } else { src_y };
-        let row_off = (src_y * row_stride) as usize;
+        let row_off = src_y as usize * row_stride as usize;
         let dst_row = (dst_y * width * 2) as usize;
         for x in 0..width {
             let rgb = match bi_bpp {

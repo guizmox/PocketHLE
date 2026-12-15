@@ -603,6 +603,15 @@ pub(super) fn resume_ready_worker_after_sleep(
 pub(crate) fn wake_due_worker(
     ctx: &mut CallCtx<'_>,
 ) -> Result<Option<DispatchOutcome>, KernelError> {
+    poll_worker(ctx, false)
+}
+
+// A completed CPU slice must yield even without an audio driver or queued UI
+// event. API boundaries retain the cheaper cooperative scheduling policy.
+fn poll_worker(
+    ctx: &mut CallCtx<'_>,
+    slice_expired: bool,
+) -> Result<Option<DispatchOutcome>, KernelError> {
     let background_drivers =
         !ctx.kernel.wave_out.live_loops.is_empty() || !ctx.kernel.multimedia_timers.is_empty();
     // A worker can render indefinitely without pumping messages. Let the
@@ -611,7 +620,8 @@ pub(crate) fn wake_due_worker(
         && (!ctx.kernel.wave_out.pending.is_empty()
             || !ctx.kernel.wave_out.function_done.is_empty());
     // Preserve the cheap silent-worker path when there is no UI work at all.
-    if ctx.kernel.current_thread != 0
+    if !slice_expired
+        && ctx.kernel.current_thread != 0
         && !background_drivers
         && !audio_pending
         && ctx.kernel.pending_input.is_empty()
@@ -628,7 +638,10 @@ pub(crate) fn wake_due_worker(
     // Check queues once per expired quantum, not on every drawing/memory API.
     // A silent rendering worker must yield to queued UI work too: LeoFS starts
     // its worker before main has painted the instrument panel or finished init.
-    if ctx.kernel.current_thread != 0
+    // Buffered waveOut work has its own readiness contract. A CPU timeout
+    // must not force a handoff for a paused or not-yet-due callback.
+    if (!slice_expired || audio_pending)
+        && ctx.kernel.current_thread != 0
         && !background_drivers
         && (ctx.kernel.pending_input.is_empty()
             || (ctx.kernel.window_aux.classic.enabled
@@ -671,6 +684,11 @@ pub(crate) fn wake_due_worker(
         if let Some(thread) = ctx.kernel.threads.get_mut(index) {
             // This is preemption, not an unsatisfied wait/message-pump call.
             thread.parked_in_pump = false;
+            if slice_expired && !audio_pending {
+                // Register an already-due continuation for the next main CPU
+                // slice. Zero means cooperative-only in the idle fast path.
+                thread.sleep_until_ms = now.max(1);
+            }
         }
         if !ctx.kernel.worker_round_seen.contains(&index) {
             ctx.kernel.worker_round_seen.push(index);
@@ -708,8 +726,8 @@ pub(crate) fn wake_due_worker(
 }
 
 /// A CPU-only loop may never reach another API boundary. In addition to
-/// multimedia work, service expired finite sleeps on the main thread's
-/// quantum. Untimed workers still use the cooperative scheduling path.
+/// multimedia work, service finite sleeps and rotate CPU-bound continuations.
+/// Workers that have never run still enter through the cooperative path.
 pub(crate) fn schedule_cpu_quantum(
     cpu: &mut dyn pocket_cpu::Cpu,
     kernel: &mut KernelState,
@@ -721,17 +739,19 @@ pub(crate) fn schedule_cpu_quantum(
     if now < kernel.worker_preempt_after_ms {
         return Ok(None);
     }
-    if kernel.wave_out.devices.is_empty() && kernel.multimedia_timers.is_empty() {
-        let due_sleep = kernel.current_thread == 0
-            && kernel.threads.iter().any(|thread| {
-                thread.started
-                    && thread.worker_saved
-                    && !thread.finished
-                    && thread.suspend_count == 0
-                    && !thread.parked_in_pump
-                    && thread.sleep_until_ms != 0
-                    && thread.sleep_until_ms <= now
-            });
+    if kernel.current_thread == 0
+        && kernel.wave_out.devices.is_empty()
+        && kernel.multimedia_timers.is_empty()
+    {
+        let due_sleep = kernel.threads.iter().any(|thread| {
+            thread.started
+                && thread.worker_saved
+                && !thread.finished
+                && thread.suspend_count == 0
+                && !thread.parked_in_pump
+                && thread.sleep_until_ms != 0
+                && thread.sleep_until_ms <= now
+        });
         if !due_sleep {
             return Ok(None);
         }
@@ -743,11 +763,14 @@ pub(crate) fn schedule_cpu_quantum(
         binding: pocket_pe::ImportBinding::Name("cpu_quantum".into()),
         friendly_name: None,
     };
-    match wake_due_worker(&mut CallCtx {
-        cpu,
-        kernel,
-        thunk: &thunk,
-    })? {
+    match poll_worker(
+        &mut CallCtx {
+            cpu,
+            kernel,
+            thunk: &thunk,
+        },
+        true,
+    )? {
         Some(DispatchOutcome::JumpTo(pc)) => Ok(Some(pc)),
         _ => Ok(None),
     }

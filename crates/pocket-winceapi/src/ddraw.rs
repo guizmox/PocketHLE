@@ -1110,10 +1110,31 @@ fn ddraw_get_available_vid_mem(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     // DDSCL_NORMAL also permits a null HWND. In this two-argument call
     // the fourth register is unrelated to the method, not a free-byte output.
     const DDSCL_NORMAL: u32 = 0x8;
-    if (window == 0 && total == DDSCL_NORMAL)
-        || (total != 0 && total & !0x1ff == 0 && ctx.kernel.window_procs.contains_key(&window))
-    {
-        return ddraw_set_cooperative_level(ctx);
+    let legacy_args = (window == 0 && total == DDSCL_NORMAL)
+        || (total != 0 && total & !0x1ff == 0 && ctx.kernel.window_procs.contains_key(&window));
+    if legacy_args {
+        // Only slot 20 of the compact CE table is ambiguous. A real DD4
+        // memory query uses slot 23, even if a bad pointer looks like flags.
+        let object = ctx.arg_u32(0)?;
+        let slot = dynamic_address(ctx, "ddraw_get_available_vid_mem");
+        if slot != 0 && crate::guest_memory::access(ctx, object, 4, Prot::READ)? {
+            let table = ctx.cpu.read_u32_le(object)?;
+            if let Some(addr) = table.checked_add(20 * 4) {
+                if table != 0
+                    && crate::guest_memory::access(ctx, addr, 4, Prot::READ)?
+                    && ctx.cpu.read_u32_le(addr)? == slot
+                {
+                    return ddraw_set_cooperative_level(ctx);
+                }
+            }
+        }
+        return Ok(DispatchOutcome::ReturnedR0(DDERR_INVALIDPARAMS));
+    }
+    // Probe both outputs before publishing either value.
+    for out in [total, free] {
+        if out != 0 && !crate::guest_memory::access(ctx, out, 4, Prot::WRITE)? {
+            return Ok(DispatchOutcome::ReturnedR0(DDERR_INVALIDPARAMS));
+        }
     }
     let bytes = ctx.kernel.framebuffer.byte_size().saturating_mul(4);
     if total != 0 {
@@ -3065,6 +3086,37 @@ mod tests {
         );
         assert_eq!(kernel.framebuffer.directdraw.fullscreen_owner, None);
         assert_eq!(cpu.read_u32_le(0x1404).unwrap(), 0xabcdef01);
+        kernel.framebuffer.directdraw.fullscreen_owner = Some((dd4, 0xdead0001));
+        for args in [[dd4, 0, 8, 0x1404], [dd4, 0, 0x1404, 0xfffffff0]] {
+            for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
+                .into_iter()
+                .zip(args)
+            {
+                cpu.write_reg(reg, value).unwrap();
+            }
+            assert_eq!(
+                ddraw_get_available_vid_mem(&mut CallCtx {
+                    cpu: &mut cpu,
+                    kernel: &mut kernel,
+                    thunk: &t
+                })
+                .unwrap(),
+                DispatchOutcome::ReturnedR0(DDERR_INVALIDPARAMS)
+            );
+            assert_eq!(
+                kernel.framebuffer.directdraw.fullscreen_owner,
+                Some((dd4, 0xdead0001))
+            );
+            assert_eq!(cpu.read_u32_le(0x1404).unwrap(), 0xabcdef01);
+        }
+        call(
+            &mut cpu,
+            &mut kernel,
+            ddraw_get_available_vid_mem,
+            [dd4, 0, 0x1400, 0x1404],
+        );
+        assert_eq!(cpu.read_u32_le(0x1400).unwrap(), 320 * 240 * 2 * 4);
+        cpu.write_mem(0x1404, &0xabcdef01u32.to_le_bytes()).unwrap();
         // A genuine memory query may likewise have a null caps pointer.
         call(
             &mut cpu,

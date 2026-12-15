@@ -6697,6 +6697,61 @@ fn zero_sized_dib_sections_fail_instead_of_inventing_a_display_bitmap() {
 }
 
 #[test]
+fn dib_scan_bands_only_read_supplied_rows_and_preserve_other_lines() {
+    use crate::bluetooth::tests::{call, setup};
+    for height in [-3i32, 3] {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let dc = kernel.gdi.create_memory_dc();
+        let bitmap = kernel.gdi.create_compatible_bitmap(2, 3);
+        kernel.gdi.select_into(dc, bitmap);
+        let info = [
+            40u32,
+            2,
+            height as u32,
+            0x00100001,
+            3,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0xf800,
+            0x7e0,
+            0x1f,
+        ];
+        cpu.write_mem(0x1000, &info.map(u32::to_le_bytes).concat())
+            .unwrap();
+        let bits = 0x4ffc;
+        cpu.write_mem(bits, &[1, 2, 3, 4]).unwrap();
+        for (start, count, actual) in [
+            (0, 0, 0),
+            (3, 1, 0),
+            (u32::MAX, 1, 0),
+            (0, 1, 1),
+            (1, 1, 1),
+            (2, 2, 1),
+        ] {
+            kernel.gdi.bitmap_mut(bitmap).unwrap().pixels.fill(0);
+            let result = call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "SetDIBitsToDevice",
+                &[dc, 0, 0, 2, 3, 0, 0, start, count, bits, 0x1000, 0],
+            );
+            assert_eq!(result, DispatchOutcome::ReturnedR0(actual));
+            let mut expected = [0u8; 12];
+            if actual == 1 {
+                let row = if height < 0 { start } else { 2 - start } as usize;
+                expected[row * 4..row * 4 + 4].copy_from_slice(&[1, 2, 3, 4]);
+            }
+            assert_eq!(kernel.gdi.bitmap(bitmap).unwrap().pixels, expected);
+        }
+    }
+}
+
+#[test]
 fn dib_rectangles_preserve_stride_orientation_and_untouched_pixels() {
     use crate::bluetooth::tests::{call, setup};
     // Even-width top-down RGB565 is packed. Odd widths have row padding.
@@ -16883,10 +16938,24 @@ fn cpu_only_expired_sleepers_respect_the_running_quantum() {
         assert_eq!(kernel.current_thread, 0);
         kernel.worker_preempt_after_ms = 0;
         assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), Some(0x10000));
-        kernel.worker_preempt_after_ms = 0;
+        kernel.worker_preempt_after_ms = u64::MAX;
         assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), None);
         assert_eq!(kernel.current_thread, 1);
         assert_eq!(kernel.threads[1].sleep_until_ms, 1);
+        cpu.write_reg(ArmReg::Pc, 0x10028).unwrap();
+        cpu.write_reg(ArmReg::R0, 123).unwrap();
+        kernel.worker_preempt_after_ms = 0;
+        assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), Some(0x5013));
+        assert_eq!(kernel.current_thread, 0);
+        assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 77);
+        for (next, pc) in [(2, 0x10100), (1, 0x10028)] {
+            kernel.worker_preempt_after_ms = 0;
+            assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), Some(pc));
+            assert_eq!(kernel.current_thread, next);
+            kernel.worker_preempt_after_ms = 0;
+            assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), Some(0x5013));
+        }
+        assert_eq!(kernel.threads[0].worker_regs[0], 123);
     });
 }
 

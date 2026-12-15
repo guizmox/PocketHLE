@@ -827,6 +827,8 @@ enum InputSource {
 /// either one last as long as the user holds it.
 #[derive(Debug, Default)]
 struct HeldButtons {
+    // A key and its text may arrive in consecutive egui frames.
+    pending_translation: Option<u16>,
     keyboard: std::collections::HashSet<u16>,
     pointer: std::collections::HashSet<u16>,
     gamepad: std::collections::HashSet<u16>,
@@ -880,6 +882,7 @@ impl HeldButtons {
     /// Every VK still held, forgetting all of them. Used when the window
     /// is closing so the guest is not left with a stuck key.
     fn drain_all(&mut self) -> Vec<u16> {
+        self.pending_translation = None;
         self.keyboard
             .drain()
             .chain(self.pointer.drain())
@@ -6678,9 +6681,10 @@ impl PocketLauncher {
     fn handle_direct_keyboard(&mut self, ctx: &egui::Context, text_input: bool) {
         let (events, modifiers) = ctx.input(|i| (i.events.clone(), i.modifiers));
         let source = InputSource::Keyboard;
-        let mut translated = None;
+        if text_input {
+            self.held.pending_translation = None;
+        }
         for event in events {
-            let previous = translated.take();
             match event {
                 egui::Event::Key {
                     key,
@@ -6689,6 +6693,7 @@ impl PocketLauncher {
                     modifiers,
                     ..
                 } => {
+                    self.held.pending_translation = None;
                     if key == egui::Key::Escape
                         && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
                     {
@@ -6718,8 +6723,12 @@ impl PocketLauncher {
                             self.held.press(source, vk)
                         };
                         if send_press {
-                            if !self.running_windows_ce && !text_input {
-                                translated = Some(vk);
+                            if !text_input
+                                && !modifiers.ctrl
+                                && !modifiers.alt
+                                && !modifiers.mac_cmd
+                            {
+                                self.held.pending_translation = Some(vk);
                             }
                             self.send_input(InputEvent::KeyDown { vk });
                         }
@@ -6728,15 +6737,21 @@ impl PocketLauncher {
                     }
                 }
                 egui::Event::Text(ref text)
-                    if previous.is_some_and(|vk| translated_key_text(vk, text)) => {}
+                    if self
+                        .held
+                        .pending_translation
+                        .take()
+                        .is_some_and(|vk| translated_key_text(vk, text)) => {}
                 egui::Event::Text(text)
                 | egui::Event::Paste(text)
                 | egui::Event::CompositionEnd(text) => {
+                    self.held.pending_translation = None;
                     for character in text.chars().filter(|c| !c.is_control()) {
                         self.send_input(InputEvent::Text { character });
                     }
                 }
                 egui::Event::Copy | egui::Event::Cut => {
+                    self.held.pending_translation = None;
                     let vk = if matches!(event, egui::Event::Copy) {
                         0x43
                     } else {
@@ -6745,6 +6760,9 @@ impl PocketLauncher {
                     self.sync_direct_modifiers(egui::Modifiers::CTRL);
                     self.send_input(InputEvent::KeyDown { vk });
                     self.send_input(InputEvent::KeyUp { vk });
+                }
+                egui::Event::CompositionStart | egui::Event::WindowFocused(false) => {
+                    self.held.pending_translation = None
                 }
                 _ => {}
             }
@@ -7553,12 +7571,19 @@ fn pointer_held_in(ctx: &egui::Context, rect: &Rect) -> bool {
     crate::desktop_pointer::held_in(ctx, rect)
 }
 
-// Pocket PC TranslateMessage generates WM_CHAR for these guest keydowns.
+// TranslateMessage generates WM_CHAR for these guest keydowns.
 // Keep paste, composed text and characters with no matching key event intact.
 fn translated_key_text(vk: u16, text: &str) -> bool {
-    matches!(vk, 0x20 | 0x30..=0x39 | 0x41..=0x5a)
-        && text.len() == 1
-        && u16::from(text.as_bytes()[0].to_ascii_uppercase()) == vk
+    // Number-row keys are normalized by physical position, so their text
+    // can be a different character (e.g. AZERTY 2 produces é). Outside an
+    // editor the guest owns that translation. Editors receive text only.
+    match vk {
+        0x30..=0x39 => text.chars().count() == 1,
+        0x20 | 0x41..=0x5a => {
+            text.len() == 1 && u16::from(text.as_bytes()[0].to_ascii_uppercase()) == vk
+        }
+        _ => false,
+    }
 }
 
 fn windows_ce_virtual_key(key: egui::Key) -> Option<u16> {
@@ -8733,6 +8758,15 @@ mod tests {
 
     #[test]
     fn direct_keyboard_uses_guest_virtual_keys_for_commands() {
+        assert!(translated_key_text(0x32, "é"));
+        assert!(translated_key_text(0x31, "!"));
+        assert!(!translated_key_text(0x32, "éa"));
+        let mut held = HeldButtons {
+            pending_translation: Some(0x32),
+            ..Default::default()
+        };
+        assert!(held.drain_all().is_empty());
+        assert_eq!(held.pending_translation, None);
         assert!(translated_key_text(0x56, "v"));
         assert!(translated_key_text(0x20, " "));
         assert!(!translated_key_text(0x45, "é"));
