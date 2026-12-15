@@ -273,6 +273,65 @@ fn process_namespace(kernel: &KernelState, handle: u32) -> Option<u32> {
     }
 }
 
+// Each guest address space exposes one local CE process slot. As with
+// MapPtrToProcess, never turn a remote process reference into a local VA.
+const LOCAL_PROCESS_INDEX: u32 = 0;
+const SLOT_SIZE: u32 = 1 << 25;
+
+pub(super) fn get_process_index_from_id(
+    ctx: &mut CallCtx<'_>,
+) -> Result<DispatchOutcome, KernelError> {
+    let process = ctx.arg_u32(0)?;
+    let local = ctx.kernel.object_handles.process_id();
+    if process == local || process_namespace(ctx.kernel, process) == Some(local) {
+        Ok(DispatchOutcome::ReturnedR0(LOCAL_PROCESS_INDEX))
+    } else {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        Ok(DispatchOutcome::ReturnedR0(u32::MAX))
+    }
+}
+
+pub(super) fn get_process_id_from_index(
+    ctx: &mut CallCtx<'_>,
+) -> Result<DispatchOutcome, KernelError> {
+    if ctx.arg_u32(0)? == LOCAL_PROCESS_INDEX {
+        Ok(DispatchOutcome::ReturnedR0(
+            ctx.kernel.object_handles.process_id(),
+        ))
+    } else {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        Ok(DispatchOutcome::ReturnedR0(0))
+    }
+}
+
+/// Older CE libraries qualify application callbacks with (index + 1) << 25.
+/// Only recover an unmapped alias of executable code in the local image.
+/// A real mapping at the supplied VA always wins, including non-executable data.
+pub(super) fn local_callback_address(ctx: &CallCtx<'_>, address: u32) -> u32 {
+    let entry = address & !1;
+    let base = (LOCAL_PROCESS_INDEX + 1) * SLOT_SIZE;
+    if ctx.cpu.arch() != pocket_cpu::Arch::Arm
+        || !(base..base + SLOT_SIZE).contains(&entry)
+        || matches!(ctx.kernel.ce_version, Some((6.., _, _)))
+        || !matches!(
+            ctx.cpu.check_guest_access(entry, 1, Prot::empty()),
+            Err(pocket_cpu::CpuError::BadMemory { .. })
+        )
+    {
+        return address;
+    }
+    let local = entry - base;
+    let size = if address & 1 == 0 { 4 } else { 2 };
+    if local < ctx.kernel.image_base
+        || !local.is_multiple_of(size)
+        || local + size > ctx.kernel.image_base.saturating_add(ctx.kernel.image_size)
+        || ctx.cpu.check_guest_access(local, size, Prot::EXEC).is_err()
+    {
+        return address;
+    }
+    address - base
+}
+
 pub(super) fn map_caller_ptr(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let pointer = ctx.arg_u32(0)?;
     let length = ctx.arg_u32(1)?;

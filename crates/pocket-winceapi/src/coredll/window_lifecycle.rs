@@ -1024,6 +1024,7 @@ pub(super) fn update_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
 
 pub(super) fn call_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let proc = ctx.arg_u32(0)?;
+    let proc = local_callback_address(ctx, proc);
     let hwnd = ctx.arg_u32(1)?;
     let message = ctx.arg_u32(2)?;
     let wparam = ctx.arg_u32(3)?;

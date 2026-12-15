@@ -16511,3 +16511,81 @@ fn busy_worker_yields_only_for_a_due_function_callback_and_keeps_its_call() {
     assert_eq!(kernel.wave_out.pending.len(), 1);
     assert!(kernel.wave_out.function_done.is_empty());
 }
+
+#[test]
+fn process_index_round_trips_local_identity_and_rejects_unknown_ids() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    let pid = kernel.object_handles.process_id();
+    let thunk = thunk_at(0x70001000);
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    for id in [pid, pocket_kernel::CE_CURRENT_PROCESS_HANDLE] {
+        ctx.cpu.write_reg(ArmReg::R0, id).unwrap();
+        assert!(matches!(
+            get_process_index_from_id(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(0)
+        ));
+    }
+    ctx.cpu.write_reg(ArmReg::R0, 0).unwrap();
+    assert!(
+        matches!(get_process_id_from_index(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(id) if id==pid)
+    );
+    ctx.cpu.write_reg(ArmReg::R0, 0x12345678).unwrap();
+    assert!(matches!(
+        get_process_index_from_id(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(u32::MAX)
+    ));
+    assert!(matches!(
+        get_process_id_from_index(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(0)
+    ));
+}
+
+#[test]
+fn window_proc_resolves_only_unmapped_local_arm_code_aliases() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    kernel.image_base = 0x10000;
+    kernel.image_size = 0x3000;
+    cpu.map_region(0x11000, 0x1000, Prot::READ | Prot::EXEC)
+        .unwrap();
+    cpu.map_region(0x12000, 0x1000, Prot::READ).unwrap();
+    cpu.map_region(0x13000, 0x1000, Prot::READ | Prot::EXEC)
+        .unwrap();
+    let thunk = thunk_at(0x70001000);
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    ctx.cpu.write_reg(ArmReg::R0, 0x02011000).unwrap();
+    ctx.cpu.write_reg(ArmReg::R1, 23).unwrap();
+    ctx.cpu.write_reg(ArmReg::R2, 24).unwrap();
+    ctx.cpu.write_reg(ArmReg::R3, 25).unwrap();
+    ctx.cpu.write_mem(0x9000, &26u32.to_le_bytes()).unwrap();
+    assert!(matches!(
+        call_window_proc_w(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(0x11000)
+    ));
+    for (reg, expected) in [
+        (ArmReg::R0, 23),
+        (ArmReg::R1, 24),
+        (ArmReg::R2, 25),
+        (ArmReg::R3, 26),
+    ] {
+        assert_eq!(ctx.cpu.read_reg(reg).unwrap(), expected);
+    }
+    assert_eq!(local_callback_address(&ctx, 0x02011003), 0x11003);
+    for address in [0, 0x11000, 0x04011000, 0x02011002, 0x02012000, 0x02013000] {
+        assert_eq!(local_callback_address(&ctx, address), address);
+    }
+    ctx.kernel.ce_version = Some((6, 0, 0));
+    assert_eq!(local_callback_address(&ctx, 0x02011000), 0x02011000);
+    ctx.kernel.ce_version = Some((5, 0, 0));
+    ctx.cpu.map_region(0x02011000, 0x1000, Prot::READ).unwrap();
+    assert_eq!(local_callback_address(&ctx, 0x02011000), 0x02011000);
+}

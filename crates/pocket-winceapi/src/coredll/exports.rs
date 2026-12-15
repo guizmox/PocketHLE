@@ -899,6 +899,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "GetCurrentProcessId", get_current_process_id);
     d.register_handler(dll, "GetCurrentProcess", get_current_process);
     d.register_handler(dll, "GetCallerProcess", get_current_process);
+    d.register_handler(dll, "GetProcessIndexFromID", get_process_index_from_id);
+    d.register_handler(dll, "GetProcessIDFromIndex", get_process_id_from_index);
     d.register_handler(dll, "MapPtrToProcess", map_ptr_to_process);
     if pocket_kernel::ce_runtime::native_api_sets_requested() {
         d.register_handler(dll, "MapCallerPtr", map_caller_ptr);
