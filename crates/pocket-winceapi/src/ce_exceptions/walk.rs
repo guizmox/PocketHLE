@@ -1,9 +1,9 @@
 //! Two-pass exception dispatch. All pending state lives in a shared WinCE
 //! frame and its owned guest allocation, including across checkpoints.
 use super::{
-    filter_target, guest_callbacks, read, restore_context, stop, unwind, ArmReg, CallCtx,
-    DispatchOutcome, Frame, KernelError, Prot, CONTEXT_BYTES, CONTEXT_OFFSET, FILTER_PHASE,
-    NONCONTINUABLE, RECORD_OFFSET, WINCE,
+    filter_target, guest_callbacks, handler_target, read, restore_context, stop, unwind, ArmReg,
+    CallCtx, DispatchOutcome, Frame, KernelError, Prot, CONTEXT_BYTES, CONTEXT_OFFSET,
+    FILTER_PHASE, HANDLER_PHASE, NONCONTINUABLE, RECORD_OFFSET, WINCE,
 };
 
 const SEARCH: u32 = 0x45585331;
@@ -49,7 +49,7 @@ fn registers(ctx: &mut CallCtx<'_>, context: u32) -> Result<[u32; 17], KernelErr
 }
 
 pub(super) fn is_walking(phase: u32) -> bool {
-    matches!(phase, SEARCH | UNWIND)
+    matches!(phase, SEARCH | UNWIND | HANDLER_PHASE)
 }
 
 pub(super) fn start(
@@ -62,6 +62,31 @@ pub(super) fn start(
         if let Some(outcome) = step(ctx, frame, buffer, SEARCH, false)? {
             return Ok(Some(outcome));
         }
+    }
+    fallback(ctx, frame, buffer)
+}
+
+// Try the registered CE routine after frame handlers. Unlike the top-level
+// filter it takes four arguments and returns EXCEPTION_DISPOSITION.
+fn fallback(
+    ctx: &mut CallCtx<'_>,
+    frame: &Frame,
+    buffer: u32,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    if let Some(target) = handler_target(ctx)? {
+        let context = buffer + CONTEXT_OFFSET;
+        let sp = get(ctx, context + 56)?;
+        let pc = get(ctx, context + 64)?;
+        // There is no RUNTIME_FUNCTION for a process-level fallback.
+        put(ctx, buffer + DISPATCHER, &[pc, 0, sp, context])?;
+        return frame
+            .call(
+                ctx,
+                HANDLER_PHASE,
+                target,
+                [buffer + RECORD_OFFSET, sp, context, buffer + DISPATCHER],
+            )
+            .map(Some);
     }
     filter(ctx, frame, buffer)
 }
@@ -199,6 +224,20 @@ fn resume_inner(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<Action, KernelEr
     let phase = frame.phase(ctx)?;
     let buffer = frame.get(ctx, 2)?;
     let result = ctx.cpu.read_reg(ArmReg::R0)?;
+    if phase == HANDLER_PHASE {
+        return match result {
+            CONTINUE_EXECUTION if frame.get(ctx, 1)? & 1 != 0 => Ok(Action::Halt(NONCONTINUABLE)),
+            CONTINUE_EXECUTION => Ok(Action::Restore(
+                registers(ctx, buffer + CONTEXT_OFFSET)?,
+                frame.get(ctx, 4)?,
+            )),
+            CONTINUE_SEARCH => match filter(ctx, frame, buffer)? {
+                Some(outcome) => Ok(Action::Call(outcome)),
+                None => Ok(Action::Halt(frame.get(ctx, 0)?)),
+            },
+            _ => Ok(Action::Halt(INVALID_DISPOSITION)),
+        };
+    }
     let location = frame.get(ctx, LOCATION)?;
     let current = registers(ctx, buffer + VIRTUAL)?;
     let target = phase == UNWIND
@@ -245,7 +284,7 @@ fn resume_inner(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<Action, KernelEr
         return Ok(Action::Call(outcome));
     }
     if phase == SEARCH {
-        if let Some(outcome) = filter(ctx, frame, buffer)? {
+        if let Some(outcome) = fallback(ctx, frame, buffer)? {
             return Ok(Action::Call(outcome));
         }
     }

@@ -107,6 +107,7 @@ pub struct KernelSnapshot {
     0x031b, 1 => taskbar_notifications: crate::taskbar::TaskbarState = Default::default();
     0x031c, 2 => cedb_notifications: cedb::notifications::ProcessNotifications, decode = cedb::notifications::read_snapshot_record = Default::default();
     0x0311, 1 => ce_version: Option<(u32, u32, u32)> = None;
+    0x0324, 1 => ce_exception_handler: u32 = 0;
     0x0319, 1 => ce_exception_filter: u32 = 0;
     0x031a, 1 => ce_function_tables: std::collections::BTreeMap<u32, (u32, u32)> = Default::default();
     0x0310, 1 => ce_runtime: crate::ce_runtime::State = crate::ce_runtime::State::default();
@@ -447,6 +448,7 @@ impl KernelState {
             ce_legacy_notifications: ce_services.legacy_notifications.clone(),
             ce_services,
             ce_runtime: self.ce_runtime.clone(),
+            ce_exception_handler: self.ce_runtime.exception_handler,
             ce_exception_filter: self.ce_runtime.exception_filter,
             ce_function_tables: self.image_metadata.ce_function_tables.clone(),
             ce_version: self.ce_version,
@@ -1315,6 +1317,7 @@ impl KernelSnapshot {
             state.object_handles.services.finish_restore()?;
         }
         state.ce_runtime = self.ce_runtime;
+        state.ce_runtime.exception_handler = self.ce_exception_handler;
         state.ce_runtime.exception_filter = self.ce_exception_filter;
         state.ce_version = self.ce_version;
         state.shell_registration = self.shell_registration;

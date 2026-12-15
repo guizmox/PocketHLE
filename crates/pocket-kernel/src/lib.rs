@@ -6610,6 +6610,7 @@ pub fn resume_main_loop(
                         }
                     }
                     if process.state.ce_runtime.exception_filter != 0
+                        || process.state.ce_runtime.exception_handler != 0
                         || !process.state.image_metadata.ce_function_tables.is_empty()
                     {
                         let _guard = process_gate.lock().unwrap_or_else(|e| e.into_inner());

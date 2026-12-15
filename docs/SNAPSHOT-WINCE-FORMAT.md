@@ -128,6 +128,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0316` | 1 | Optional | Process services | `com_errors` |
 | `0x0317` | 2 | Optional | Process services | `internet_notifications` |
 | `0x0318` | 2 | Optional | Process services | `automation_arrays` |
+| `0x0324` | 1 | Optional | Process services | `ce_exception_handler` |
 | `0x0319` | 1 | Optional | Process services | `ce_exception_filter` |
 | `0x031a` | 1 | Optional | Process services | `ce_function_tables` |
 | `0x031b` | 1 | Optional | Process services | `taskbar_notifications` |
@@ -527,6 +528,11 @@ existing heap and CPU memory records. The version 1 reader restores each
 historical vector with one dimension. A missing record defaults to an empty
 array map. Restore validates each array's backing allocation and rejects
 conflicting ownership with Automation metadata and other COM allocations.
+
+Record `0x0324` stores the ARM/Thumb routine registered by
+`SetExceptionHandler` for this guest process. It defaults to zero on older
+snapshots. The WinCE callback frame holds the pending disposition and
+guest exception data. The target is checked again before each call.
 
 Record `0x0319` stores the registered process exception-filter address,
 including the ARM/Thumb state bit. Older snapshots default to no registered

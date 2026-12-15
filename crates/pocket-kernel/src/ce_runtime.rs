@@ -18,6 +18,8 @@ pub struct State {
     pub probe_caller_aliases: BTreeMap<(u32, u32, u32), u32>,
     #[serde(skip)]
     pub exception_filter: u32,
+    #[serde(skip)]
+    pub exception_handler: u32,
     pub debug_zones: BTreeMap<u32, DebugZones>,
     pub power_calls: BTreeMap<(usize, u32, u32), u64>,
     #[serde(skip)]

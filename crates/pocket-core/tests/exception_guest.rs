@@ -10,19 +10,6 @@ use pocket_core::{
 
 #[test]
 fn arm_exception_filter_reads_the_fault_address_and_resumes_at_the_edited_pc() {
-    let entry = [
-        0xe1a0400e, // mov r4, lr
-        0xe59f0018, // ldr r0, =filter
-        0xe59fc018, // ldr r12, =IAT slot
-        0xe59cc000, // ldr r12, [r12]
-        0xe12fff3c, // blx r12 (SetUnhandledExceptionFilter)
-        0xe3a01004, // mov r1, #4
-        0xe5910000, // ldr r0, [r1] (access violation)
-        0xe3a0002a, // mov r0, #42
-        0xe12fff14, // bx r4
-        0x00011100, // filter
-        0x00011800, // IAT slot
-    ];
     let filter = [
         0xe5902000, // ldr r2, [r0]      (EXCEPTION_RECORD)
         0xe5923018, // ldr r3, [r2, #24] (fault address)
@@ -36,8 +23,49 @@ fn arm_exception_filter_reads_the_fault_address_and_resumes_at_the_edited_pc() {
         0xe3e00000, // mvn r0, #0         (continue execution)
         0xe12fff1e, // bx lr
     ];
+    run_guest_fault(
+        ImportBinding::Name("SetUnhandledExceptionFilter".into()),
+        &filter,
+    );
+}
+
+#[test]
+fn arm_ce_handler_can_edit_context_and_continue_after_a_real_fault() {
+    let routine = [
+        0xe590c018, // ldr ip, [r0, #24] (fault address)
+        0xe35c0004, // cmp ip, #4
+        0x0592c038, // ldreq ip, [r2, #56] (original SP)
+        0x015c0001, // cmpeq ip, r1
+        0x0593c00c, // ldreq ip, [r3, #12] (dispatcher context)
+        0x015c0002, // cmpeq ip, r2
+        0x13a00001, // movne r0, #1 (continue search)
+        0x112fff1e, // bxne lr
+        0xe5921040, // ldr r1, [r2, #64]
+        0xe2811004, // add r1, r1, #4
+        0xe5821040, // str r1, [r2, #64] (skip faulting load)
+        0xe3a00000, // mov r0, #0 (ExceptionContinueExecution)
+        0xe12fff1e, // bx lr
+    ];
+    run_guest_fault(ImportBinding::Name("SetExceptionHandler".into()), &routine);
+    run_guest_fault(ImportBinding::Ordinal(583), &routine);
+}
+
+fn run_guest_fault(binding: ImportBinding, filter: &[u32]) {
+    let entry = [
+        0xe1a0400e, // mov r4, lr
+        0xe59f0018, // ldr r0, =filter
+        0xe59fc018, // ldr r12, =IAT slot
+        0xe59cc000, // ldr r12, [r12]
+        0xe12fff3c, // blx r12 (register callback)
+        0xe3a01004, // mov r1, #4
+        0xe5910000, // ldr r0, [r1] (access violation)
+        0xe3a0002a, // mov r0, #42
+        0xe12fff14, // bx r4
+        0x00011100, // filter
+        0x00011800, // IAT slot
+    ];
     let mut code = vec![0; 0x1000];
-    for (offset, words) in [(0, entry.as_slice()), (0x100, filter.as_slice())] {
+    for (offset, words) in [(0, entry.as_slice()), (0x100, filter)] {
         for (index, &word) in words.iter().enumerate() {
             let at = offset + 4 * index;
             code[at..at + 4].copy_from_slice(&u32::to_le_bytes(word));
@@ -62,7 +90,7 @@ fn arm_exception_filter_reads_the_fault_address_and_resumes_at_the_edited_pc() {
         }],
         imports: vec![ImportSymbol {
             dll: "COREDLL.dll".into(),
-            binding: ImportBinding::Name("SetUnhandledExceptionFilter".into()),
+            binding,
             iat_va: 0x11800,
         }],
         exports: Default::default(),

@@ -596,6 +596,28 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_restores_distinct_ce_handler_and_filter() {
+        let mut source = fixture(3);
+        let process = source.process.as_mut().unwrap();
+        process.state.ce_runtime.exception_handler = 0x11001;
+        process.state.ce_runtime.exception_filter = 0x11008;
+        let point = ResumePoint {
+            main_entry: 0x11000,
+            pc: 0x11000,
+        };
+        let saved = SessionSnapshot::capture(source.cpu.as_mut(), process, point).unwrap();
+        let mut bytes = Vec::new();
+        saved.write(&mut bytes).unwrap();
+        let mut destination = fixture(3);
+        destination
+            .restore_snapshot(SessionSnapshot::read(bytes.as_slice()).unwrap())
+            .unwrap();
+        let runtime = &destination.process.as_ref().unwrap().state.ce_runtime;
+        assert_eq!(runtime.exception_handler, 0x11001);
+        assert_eq!(runtime.exception_filter, 0x11008);
+    }
+
+    #[test]
     fn device_checkpoint_cold_restores_shared_sections_and_wait_objects() {
         use pocket_kernel::{file_mapping::FileMapping, handles::HandleObject, EventObject};
         use std::sync::{Arc, Barrier};

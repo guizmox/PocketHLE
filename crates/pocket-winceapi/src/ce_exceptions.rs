@@ -15,6 +15,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     for (name, handler) in [
         ("__CxxThrowException", throw as crate::Handler),
         ("RaiseException", raise_exception),
+        ("SetExceptionHandler", set_handler),
         ("SetUnhandledExceptionFilter", set_filter),
         ("UnhandledExceptionFilter", unhandled_filter),
         (FAULT_RETURN, resume_fault),
@@ -75,6 +76,7 @@ fn exception_type(cpu: &mut dyn Cpu, p: u32) -> Result<Option<String>, KernelErr
     Ok(None)
 }
 const FAULT_RETURN: &str = "__PocketHLEExceptionFilterReturn";
+const HANDLER_PHASE: u32 = 0x45584844;
 const FILTER_PHASE: u32 = 0x45584350;
 const AV: u32 = 0xc0000005;
 const NONCONTINUABLE: u32 = 0xc0000025;
@@ -121,7 +123,38 @@ fn set_filter(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(previous))
 }
 
-fn active_filter(ctx: &mut CallCtx<'_>) -> Result<bool, KernelError> {
+// pkfuncs.h: void SetExceptionHandler(PEXCEPTION_ROUTINE).
+// Scope the fallback to this emulated process. Never install a host handler.
+fn set_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let target = ctx.arg_u32(0)?;
+    if target == 0 || valid_handler(ctx, target)? {
+        ctx.kernel.ce_runtime.exception_handler = target;
+    } else {
+        crate::coredll::set_thread_error(ctx, 87);
+    }
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
+
+fn valid_handler(ctx: &mut CallCtx<'_>, target: u32) -> Result<bool, KernelError> {
+    if ctx.cpu.arch() != pocket_cpu::Arch::Arm || target < 0x1000 || target & 3 == 2 {
+        return Ok(false);
+    }
+    let size = if target & 1 == 0 { 4 } else { 2 };
+    crate::guest_memory::access(ctx, target & !1, size, Prot::EXEC)
+}
+
+fn handler_target(ctx: &mut CallCtx<'_>) -> Result<Option<u32>, KernelError> {
+    let target = ctx.kernel.ce_runtime.exception_handler;
+    if !valid_handler(ctx, target)?
+        || active_phase(ctx, HANDLER_PHASE)?
+        || active_phase(ctx, FILTER_PHASE)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(target))
+}
+
+fn active_phase(ctx: &mut CallCtx<'_>, phase: u32) -> Result<bool, KernelError> {
     let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
     let prefix = format!("{}{}:", WINCE.root, ctx.kernel.current_thread);
     let locations = ctx.kernel.dynamic_exports[&owner]
@@ -129,7 +162,7 @@ fn active_filter(ctx: &mut CallCtx<'_>) -> Result<bool, KernelError> {
         .filter_map(|(name, &address)| name.starts_with(&prefix).then_some(address))
         .collect::<Vec<_>>();
     for address in locations {
-        if ctx.cpu.read_u32_le(address + 28)? == FILTER_PHASE {
+        if ctx.cpu.read_u32_le(address + 28)? == phase {
             return Ok(true);
         }
     }
@@ -141,7 +174,7 @@ fn filter_target(ctx: &mut CallCtx<'_>) -> Result<Option<u32>, KernelError> {
     if ctx.cpu.arch() != pocket_cpu::Arch::Arm
         || target == 0
         || !crate::guest_memory::access(ctx, target & !1, 2, Prot::EXEC)?
-        || active_filter(ctx)?
+        || active_phase(ctx, FILTER_PHASE)?
     {
         return Ok(None);
     }
@@ -162,6 +195,7 @@ fn dispatch_exception(
 ) -> Result<Option<DispatchOutcome>, KernelError> {
     if ctx.cpu.arch() != pocket_cpu::Arch::Arm
         || (ctx.kernel.image_metadata.ce_function_tables.is_empty()
+            && handler_target(ctx)?.is_none()
             && filter_target(ctx)?.is_none())
     {
         return Ok(None);
@@ -426,6 +460,113 @@ fn throw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 mod tests {
     use super::*;
     use crate::bluetooth::tests::{call, setup};
+    #[test]
+    fn handler_registration_checks_code_and_supports_replacement_and_removal() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        cpu.map_region(0x6000, 0x1000, Prot::ALL).unwrap();
+        for (requested, expected) in [
+            (0x6001, 0x6001),
+            (0x6002, 0x6001),
+            (0x88000, 0x6001),
+            (0x6004, 0x6004),
+            (0, 0),
+        ] {
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "SetExceptionHandler",
+                &[requested],
+            );
+            assert_eq!(kernel.ce_runtime.exception_handler, expected);
+            assert_eq!(kernel.ce_runtime.exception_filter, 0);
+        }
+    }
+
+    #[test]
+    fn handler_dispositions_chain_once_and_release_the_callback_frame() {
+        use pocket_kernel::Dispatcher;
+        for (result, flags, expected) in [
+            (1, 0, 0xe1234567),
+            (0, 1, NONCONTINUABLE),
+            (99, 0, 0xc0000026),
+        ] {
+            let (mut cpu, mut kernel, mut dispatcher) = setup();
+            cpu.map_region(0x6000, 0x2000, Prot::ALL).unwrap();
+            cpu.map_region(0x50000000, 0x20000, Prot::READ | Prot::WRITE)
+                .unwrap();
+            cpu.write_reg(ArmReg::Lr, 0x6000).unwrap();
+            kernel
+                .dynamic_exports
+                .entry(pocket_kernel::PROCESS_INSTANCE_HANDLE)
+                .or_default()
+                .insert(WINCE.continue_name.into(), 0x70000020);
+            let thunk = |name: &str, thunk_va| pocket_kernel::Thunk {
+                thunk_va,
+                iat_va: 0,
+                dll: "coredll.dll".into(),
+                binding: pocket_pe::ImportBinding::Name(name.into()),
+                friendly_name: Some(name.into()),
+            };
+            let cont = thunk(WINCE.continue_name, 0x70000020);
+            let raise = thunk("RaiseException", 0x70000000);
+            let free = kernel.heap.free_bytes();
+            for (name, target) in [
+                ("SetExceptionHandler", 0x6004),
+                ("SetUnhandledExceptionFilter", 0x6008),
+            ] {
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    name,
+                    &[target],
+                );
+            }
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    "RaiseException",
+                    &[0xe1234567, flags, 0, 0]
+                ),
+                DispatchOutcome::JumpTo(0x6004)
+            );
+            let record = cpu.read_reg(ArmReg::R0).unwrap();
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &raise,
+            };
+            assert_eq!(handler_target(&mut ctx).unwrap(), None);
+            cpu.write_reg(ArmReg::R0, result).unwrap();
+            assert_eq!(
+                dispatcher.dispatch(&mut cpu, &cont, &mut kernel).unwrap(),
+                DispatchOutcome::JumpTo(raise.thunk_va)
+            );
+            if result == 1 {
+                assert_eq!(
+                    dispatcher.dispatch(&mut cpu, &raise, &mut kernel).unwrap(),
+                    DispatchOutcome::JumpTo(0x6008)
+                );
+                let pointers = cpu.read_reg(ArmReg::R0).unwrap();
+                assert_eq!(cpu.read_u32_le(pointers).unwrap(), record);
+                cpu.write_reg(ArmReg::R0, 0).unwrap();
+                dispatcher.dispatch(&mut cpu, &cont, &mut kernel).unwrap();
+            }
+            assert_eq!(
+                dispatcher.dispatch(&mut cpu, &raise, &mut kernel).unwrap(),
+                DispatchOutcome::Halt
+            );
+            assert_eq!(kernel.process_exit_code, Some(expected));
+            assert_eq!(kernel.heap.free_bytes(), free);
+        }
+    }
+
     #[test]
     fn software_filter_can_continue_and_noncontinuable_cpp_throws_cannot() {
         let (mut cpu, mut kernel, mut dispatcher) = setup();
