@@ -792,6 +792,15 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         }
         use vm::Value;
         if let (Some(("System.Collections.Generic", "List`1")), Some(name)) = (kind, member) {
+            if let ("Remove", [list, value]) = (name, args) {
+                let removed = machine.list_remove(
+                    *list,
+                    *value,
+                    |field| self.assembly.field_default(field),
+                    |s| self.resolve_string(s),
+                )?;
+                return Ok(Some(Value::Int(i32::from(removed))));
+            }
             if let Some(result) = machine.list(name, args) {
                 return result;
             }
@@ -3035,10 +3044,22 @@ mod viewer_tests {
                 }
                 s.collect_objects();
                 let caps = s.startup.forms.tree_labels(cx + 5, cy + 5);
-                assert_eq!(caps.len(), 11);
+                assert_eq!(caps.len(), 18);
                 assert_eq!(caps[0], "AdapterOrdinal: 0");
                 assert_eq!(caps[2], "SupportsHardwareTransformAndLight: False");
-                assert_eq!(caps[10], "SupportsGreaterEqual: True");
+                assert_eq!(
+                    &caps[10..],
+                    [
+                        "SupportsNever: True",
+                        "SupportsLess: True",
+                        "SupportsEqual: True",
+                        "SupportsLessEqual: True",
+                        "SupportsGreater: True",
+                        "SupportsNotEqual: True",
+                        "SupportsGreaterEqual: True",
+                        "SupportsAlways: True",
+                    ]
+                );
                 let before = s.frame().unwrap().2.to_vec();
                 let (tw, th) = if portrait { (240, 106) } else { (160, 216) };
                 s.click(tw * 3 / 8, th - 8, BUDGET).unwrap();

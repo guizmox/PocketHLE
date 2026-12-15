@@ -3,6 +3,74 @@
 use super::{Fault, Machine, Object, Value};
 use std::collections::BTreeMap;
 
+// A record ID identifies storage, not a boxed object. Compare the union of
+// explicit fields, resolving omitted fields from their declared CLI types.
+pub(super) struct Equality<'a> {
+    pub objects: &'a [Option<Object>],
+    pub remaining: &'a mut usize,
+    pub default: &'a dyn Fn(u32) -> Value,
+    pub string: &'a dyn Fn(Value) -> Option<String>,
+}
+
+impl<'a> Equality<'a> {
+    fn fields(&self, id: Option<usize>) -> Result<&'a BTreeMap<u32, Value>, Fault> {
+        static EMPTY: BTreeMap<u32, Value> = BTreeMap::new();
+        let Some(id) = id else { return Ok(&EMPTY) };
+        match self.objects.get(id) {
+            Some(Some(Object::Instance { fields, .. })) => Ok(fields),
+            _ => Err(Fault::Reference),
+        }
+    }
+
+    pub fn equal(&mut self, a: Value, b: Value, depth: usize) -> Result<bool, Fault> {
+        use Value::*;
+        if depth >= 64 {
+            return Err(Fault::Budget);
+        }
+        *self.remaining = self.remaining.checked_sub(1).ok_or(Fault::Budget)?;
+        if a == b {
+            return Ok(true);
+        }
+        match (a, b) {
+            (Record(x), Record(y)) => {
+                let (left, right) = (self.fields(x)?, self.fields(y)?);
+                for key in left
+                    .keys()
+                    .chain(right.keys().filter(|k| !left.contains_key(k)))
+                {
+                    let read = |map: &BTreeMap<u32, Value>| {
+                        map.get(key)
+                            .copied()
+                            .unwrap_or_else(|| (self.default)(*key))
+                    };
+                    if !self.equal(read(left), read(right), depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (Float(x), Float(y)) => {
+                let (x, y) = (f32::from_bits(x), f32::from_bits(y));
+                Ok(x == y || (x.is_nan() && y.is_nan()))
+            }
+            (Double(x), Double(y)) => {
+                let (x, y) = (f64::from_bits(x), f64::from_bits(y));
+                Ok(x == y || (x.is_nan() && y.is_nan()))
+            }
+            (StringToken(_) | HostString(_), StringToken(_) | HostString(_)) => {
+                let x = (self.string)(a).ok_or(Fault::Reference)?;
+                let y = (self.string)(b).ok_or(Fault::Reference)?;
+                *self.remaining = self
+                    .remaining
+                    .checked_sub(x.len().max(y.len()))
+                    .ok_or(Fault::Budget)?;
+                Ok(x == y)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
 impl Machine {
     pub(super) fn record_field(&mut self, record: Value, field: u32) -> Option<Value> {
         let Value::Record(Some(id)) = record else {
@@ -83,5 +151,42 @@ mod tests {
         assert_eq!(m.record_field(original, 2), Some(Value::Int(7)));
         m.collect([nested], |_, _| {});
         assert_eq!(m.read_address(nested), Some(Value::Int(8)));
+    }
+    #[test]
+    fn remove_compares_record_fields() {
+        let mut m = Machine::new(1024);
+        let empty = Value::Record(None);
+        let a = m.with_field(empty, 1, Value::Int(7)).unwrap();
+        let b = m.with_field(empty, 1, Value::Int(7)).unwrap();
+        let b = m.with_field(b, 2, Value::Int(0)).unwrap();
+        let first = m.with_field(empty, 3, a).unwrap();
+        let second = m.with_field(empty, 3, b).unwrap();
+        let list = Value::Reference(m.service_identity().unwrap());
+        m.list(".ctor", &[list]).unwrap().unwrap();
+        for v in [first, a] {
+            m.list("Add", &[list, v]).unwrap().unwrap();
+        }
+        let mut remove = |v| m.list_remove(list, v, |_| Value::Int(0), |_| None).unwrap();
+        assert!(!remove(empty));
+        assert!(remove(second));
+        assert!(!remove(second));
+        assert!(remove(b));
+    }
+    #[test]
+    fn remove_preserves_reference_identity_and_is_atomic_on_budget_failure() {
+        let mut m = Machine::new(1024);
+        let list = Value::Reference(m.service_identity().unwrap());
+        let a = Value::Reference(m.service_identity().unwrap());
+        let b = Value::Reference(m.service_identity().unwrap());
+        m.list(".ctor", &[list]).unwrap().unwrap();
+        m.list("Add", &[list, a]).unwrap().unwrap();
+        assert!(!m.list_remove(list, b, |_| Value::Null, |_| None).unwrap());
+        m.reset_budget(0);
+        assert_eq!(
+            m.list_remove(list, a, |_| Value::Null, |_| None),
+            Err(Fault::Budget)
+        );
+        m.reset_budget(10);
+        assert!(m.list_remove(list, a, |_| Value::Null, |_| None).unwrap());
     }
 }

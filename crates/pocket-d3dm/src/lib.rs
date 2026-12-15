@@ -30,6 +30,7 @@ pub enum Primitive {
 
 pub struct Device {
     depth_surface: bool,
+    texture_owner: std::sync::Arc<()>,
     bound_texture: u32,
     sampler: Sampler,
     context: Context,
@@ -81,6 +82,7 @@ impl Device {
 
         Ok(Self {
             depth_surface: false,
+            texture_owner: Default::default(),
             bound_texture: 0,
             sampler: Sampler::default(),
             context,

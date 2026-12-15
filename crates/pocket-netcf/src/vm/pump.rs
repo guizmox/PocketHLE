@@ -154,4 +154,16 @@ mod tests {
         assert_eq!(m.resume(&mut Program, 0), Err(Fault::Budget));
         assert!(!m.suspended());
     }
+
+    #[test]
+    fn stopping_a_parked_loop_drops_its_roots_and_prevents_reentry() {
+        let mut m = Machine::new(32);
+        m.run(&mut Program, 1).unwrap();
+        assert!(m.suspended());
+        m.stop_pump();
+        m.resume(&mut Program, 0).unwrap();
+        m.collect([], |_, _| {});
+        assert_eq!(m.object_count(), 0);
+        assert!(!m.suspended());
+    }
 }

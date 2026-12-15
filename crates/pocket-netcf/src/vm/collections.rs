@@ -64,6 +64,38 @@ impl Machine {
         *revision = revision.wrapping_add(1);
         Ok(())
     }
+    pub(crate) fn list_remove(
+        &mut self,
+        list: Value,
+        value: Value,
+        default: impl Fn(u32) -> Value,
+        string: impl Fn(Value) -> Option<String>,
+    ) -> Result<bool, Fault> {
+        let Value::Reference(id) = list else {
+            return Err(Fault::Reference);
+        };
+        let Some(Some(Object::List { items, .. })) = self.objects.get(id) else {
+            return Err(Fault::Reference);
+        };
+        let mut equality = super::records::Equality {
+            objects: &self.objects,
+            remaining: &mut self.remaining,
+            default: &default,
+            string: &string,
+        };
+        for (index, &item) in items.iter().enumerate() {
+            if equality.equal(item, value, 0)? {
+                let Some(Object::List { items, revision }) = &mut self.objects[id] else {
+                    return Err(Fault::Reference);
+                };
+                items.remove(index);
+                *revision = revision.wrapping_add(1);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn list(&mut self, name: &str, args: &[Value]) -> Option<Result<Option<Value>, Fault>> {
         self.list_call(name, args, false)
     }
@@ -116,14 +148,6 @@ impl Machine {
                     items.clear();
                     *revision = revision.wrapping_add(1);
                     Ok(None)
-                }
-                ("Remove", [value]) if !array_list => {
-                    let index = items.iter().position(|v| v == value);
-                    if let Some(i) = index {
-                        items.remove(i);
-                        *revision = revision.wrapping_add(1);
-                    }
-                    Ok(Some(Value::Int(index.is_some() as i32)))
                 }
                 ("RemoveAt", [Value::Int(i)]) if array_list => {
                     let index = *i as usize;

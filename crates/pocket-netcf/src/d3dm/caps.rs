@@ -66,6 +66,14 @@ const fn field(owner: Group, name: &'static str, getter: Member, value: Value) -
         value,
     }
 }
+const fn comparison(index: usize) -> Property {
+    field(
+        Alpha,
+        crate::metadata::d3dm::ALPHA_COMPARISONS[index],
+        Member::AlphaComparison(index),
+        Boolean(true),
+    )
+}
 use Group::*;
 use Value::Boolean;
 pub const PROPERTIES: &[Property] = &[
@@ -126,12 +134,14 @@ pub const PROPERTIES: &[Property] = &[
         Member::VideoIndexBuffer,
         Boolean(false),
     ),
-    field(
-        Alpha,
-        "SupportsGreaterEqual",
-        Member::SupportsGreaterEqual,
-        Boolean(true),
-    ),
+    comparison(0),
+    comparison(1),
+    comparison(2),
+    comparison(3),
+    comparison(4),
+    comparison(5),
+    comparison(6),
+    comparison(7),
 ];
 
 #[cfg(test)]

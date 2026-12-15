@@ -1254,18 +1254,25 @@ pub fn references_accelerometer(bytes: &[u8]) -> bool {
 
 /// Graphics APIs referenced in managed metadata.
 pub fn graphics_api(bytes: &[u8]) -> Option<&'static str> {
-    let assembly = Assembly::read(bytes)?;
-    let mut drawing = false;
+    graphics_api_for(&Assembly::read(bytes)?)
+}
+
+// MemberRef order is arbitrary. A D3DM reference also selects the geometry
+// setup budget, even in assemblies that import GLES helpers first.
+fn graphics_api_for(assembly: &Assembly<'_>) -> Option<&'static str> {
+    let mut fallback = None;
     for row in 1..=assembly.rows[10] {
         let token = 0x0a000000 | row as u32;
-        if assembly.d3dm_reference(token) {
-            return Some("Direct3D Mobile");
-        }
         match assembly.member_type(token) {
-            Some(("OpenGLES", "gl" | "egl")) => return Some("OpenGL ES"),
-            Some(("System.Drawing", "Graphics" | "Bitmap")) => drawing = true,
+            Some((d3dm::D3D, _)) if assembly.d3dm_reference(token) => {
+                return Some("Direct3D Mobile")
+            }
+            Some(("OpenGLES", "gl" | "egl")) => fallback = Some("OpenGL ES"),
+            Some(("System.Drawing", "Graphics" | "Bitmap")) if fallback.is_none() => {
+                fallback = Some("System.Drawing")
+            }
             _ => {}
         }
     }
-    drawing.then_some("System.Drawing")
+    fallback
 }

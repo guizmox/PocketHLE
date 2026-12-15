@@ -4,11 +4,17 @@ use crate::{
     metadata::binary::Member,
     vm::{Fault, Machine, Value},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_OPEN_STREAMS: usize = 256;
+const MAX_STREAM_IDENTITIES: usize = 16_384;
 
 #[derive(Default)]
 pub(super) struct Files {
     streams: BTreeMap<usize, Stream>,
+    // A closed identity can still be referenced by a reader. Keep only its
+    // identity until the next collection, outside the open stream quota.
+    closed: BTreeSet<usize>,
     readers: BTreeMap<usize, usize>,
 }
 struct Stream {
@@ -18,11 +24,10 @@ struct Stream {
 enum Source {
     File(Vec<u8>),
     Memory(Value),
-    Closed,
 }
 impl Files {
     pub(super) fn active(&self) -> bool {
-        !self.streams.is_empty()
+        !self.streams.is_empty() || !self.closed.is_empty()
     }
     pub(super) fn trace(&self, id: usize, roots: &mut Vec<Value>) {
         if let Some(stream) = self.readers.get(&id) {
@@ -37,19 +42,25 @@ impl Files {
         }
     }
     pub(super) fn sweep(&mut self, live: &[bool]) {
+        self.closed.retain(|&id| live[id]);
         self.streams.retain(|&id, _| live[id]);
         self.readers.retain(|&id, _| live[id]);
     }
     pub(super) fn close(&mut self, id: usize) -> bool {
-        if let Some(stream) = self.streams.get_mut(&id) {
-            stream.source = Source::Closed;
+        if self.streams.remove(&id).is_some() {
+            self.closed.insert(id);
             true
         } else {
-            false
+            self.closed.contains(&id)
         }
     }
     fn insert(&mut self, id: usize, source: Source) -> Result<(), Fault> {
-        if self.streams.len() >= 256 {
+        if self.closed.contains(&id) || self.streams.contains_key(&id) {
+            return Err(Fault::StreamIo);
+        }
+        if self.streams.len() >= MAX_OPEN_STREAMS
+            || self.streams.len() + self.closed.len() >= MAX_STREAM_IDENTITIES
+        {
             return Err(Fault::Budget);
         }
         self.streams.insert(
@@ -74,7 +85,6 @@ impl Files {
         let bytes = match &stream.source {
             Source::Memory(a) => machine.bytes(*a).ok_or(Fault::Reference)?,
             Source::File(data) => data.as_slice(),
-            Source::Closed => return Err(Fault::StreamIo),
         };
         let pos = stream.position;
         match (op, params) {
@@ -106,7 +116,6 @@ impl Files {
                     Source::File(data) => machine.bytes_mut(*array).ok_or(Fault::Reference)?[span]
                         [..n]
                         .copy_from_slice(&data[pos..pos + n]),
-                    Source::Closed => return Err(Fault::StreamIo),
                 }
                 stream.position += n;
                 Ok(Int(n as i32))
@@ -118,13 +127,15 @@ impl Files {
 
 // Root-relative CE asset names stay within the application's read-only mount.
 fn asset_path(program: &str, path: &str) -> Option<String> {
-    let directory = program.rsplit_once(['\\', '/'])?.0;
+    let directory = program.rsplit_once(['\\', '/'])?.0.replace('/', "\\");
     let path = path.replace('/', "\\");
     if path.len() > 1024 || path.contains([':', '\0']) {
         return None;
     }
     let relative = path
-        .strip_prefix(directory)
+        .get(..directory.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(&directory))
+        .map(|_| &path[directory.len()..])
         .and_then(|p| p.strip_prefix('\\'))
         .or_else(|| path.strip_prefix('\\'))
         .unwrap_or(&path);
@@ -173,6 +184,11 @@ impl Startup<'_> {
             (Memory, [Ref(id), array]) if machine.bytes(*array).is_some() => {
                 self.files.insert(*id, Source::Memory(*array))?;
                 Ok(None)
+            }
+            (Reader, [Ref(_), Ref(id)]) | (Length | Position | Read, [Ref(id), ..])
+                if self.files.closed.contains(id) =>
+            {
+                Err(Fault::StreamIo)
             }
             (Reader, [Ref(id), Ref(stream)]) if self.files.streams.contains_key(stream) => {
                 self.files.readers.insert(*id, *stream);
@@ -245,6 +261,39 @@ mod tests {
         assert!(files.close(id) && files.close(id));
         assert_eq!(
             files.read(&mut m, id, Member::Length, &[]),
+            Err(Fault::StreamIo)
+        );
+    }
+    #[test]
+    fn absolute_asset_prefix_ignores_case() {
+        assert_eq!(
+            asset_path(r"\Apps\Example\run.exe", r"\apps\example\data\file").unwrap(),
+            r"\Apps\Example\data\file"
+        );
+        assert_eq!(
+            asset_path("/Apps/Example/run.exe", "/APPS/example2/data").unwrap(),
+            r"\Apps\Example\APPS\example2\data"
+        );
+        assert!(asset_path("/Apps/Example/run.exe", "/APPS/example/../data").is_none());
+    }
+    #[test]
+    fn closed_streams_do_not_consume_open_slots() {
+        let mut f = Files::default();
+        for id in 1..=257 {
+            assert!(f.insert(id, Source::File(vec![])).is_ok(), "id {id}");
+            assert!(f.close(id) && f.close(id));
+        }
+        assert!(f.active());
+        f.sweep(&[false; 258]);
+        assert!(!f.active());
+        for id in 1..=MAX_OPEN_STREAMS {
+            f.insert(id, Source::File(vec![])).unwrap();
+        }
+        assert_eq!(f.insert(257, Source::File(vec![])), Err(Fault::Budget));
+        assert!(f.close(1));
+        f.insert(257, Source::File(vec![])).unwrap();
+        assert_eq!(
+            f.read(&mut Machine::new(1), 1, Member::Length, &[]),
             Err(Fault::StreamIo)
         );
     }

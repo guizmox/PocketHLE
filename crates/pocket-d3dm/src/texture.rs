@@ -49,7 +49,10 @@ pub fn decode_dds(data: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
     Ok((w, h, rgba))
 }
 
+#[derive(Debug)]
 pub struct Texture {
+    // GLES names are local to the creating context and can be reused after teardown.
+    owner: std::sync::Arc<()>,
     name: u32,
     bytes: usize,
 }
@@ -76,16 +79,17 @@ impl Texture {
 }
 
 impl Device {
-    pub fn upload_rgba(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<Texture, Error> {
+    /// Transfer decoded pixels without retaining another copy during replacement.
+    pub fn upload_rgba(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    ) -> Result<Texture, Error> {
         let bytes = Texture::storage_bytes(width, height)?;
-        if (width * height * 4) as usize != rgba.len() {
+        if (width * height * 4) as usize != pixels.len() {
             return Err(Error::InvalidCall);
         }
-        let mut pixels = Vec::new();
-        pixels
-            .try_reserve_exact(rgba.len())
-            .map_err(|_| Error::OutOfMemory)?;
-        pixels.extend_from_slice(rgba);
         // Use the renderer's decoded storage directly. D3DM resources may have
         // non-power-of-two dimensions that a guest ES 1.x upload must reject.
         let ctx = &mut self.context;
@@ -94,9 +98,16 @@ impl Device {
             .entry(name)
             .or_default()
             .set_level(0, width, height, pixels);
-        Ok(Texture { name, bytes })
+        Ok(Texture {
+            owner: self.texture_owner.clone(),
+            name,
+            bytes,
+        })
     }
     pub fn bind_texture(&mut self, texture: Option<&Texture>) -> Result<(), Error> {
+        if texture.is_some_and(|t| !std::sync::Arc::ptr_eq(&t.owner, &self.texture_owner)) {
+            return Err(Error::InvalidCall);
+        }
         let name = texture.map_or(0, |t| t.name);
         if name == self.bound_texture {
             return Ok(());
@@ -172,12 +183,17 @@ impl Device {
         self.check()
     }
 
-    pub fn release_texture(&mut self, texture: Texture) {
+    /// Return a foreign texture intact so its owner can still release it.
+    pub fn release_texture(&mut self, texture: Texture) -> Result<(), Texture> {
+        if !std::sync::Arc::ptr_eq(&texture.owner, &self.texture_owner) {
+            return Err(texture);
+        }
         if self.bound_texture == texture.name {
             self.bound_texture = 0;
             self.context.set_capability(GL_TEXTURE_2D, false);
         }
         self.context.delete_textures(&[texture.name]);
+        Ok(())
     }
 }
 
@@ -226,9 +242,9 @@ mod tests {
         d.select_texture_alpha(true).unwrap();
         d.set_alpha_test(true, 8, 7).unwrap();
         d.set_blend(true, 5, 6).unwrap();
-        let rejected = d.upload_rgba(3, 2, &[255, 0, 0, 7].repeat(6)).unwrap();
-        let translucent = d.upload_rgba(3, 2, &[255, 0, 0, 128].repeat(6)).unwrap();
-        let opaque = d.upload_rgba(1, 1, &[0, 255, 0, 255]).unwrap();
+        let rejected = d.upload_rgba(3, 2, [255, 0, 0, 7].repeat(6)).unwrap();
+        let translucent = d.upload_rgba(3, 2, [255, 0, 0, 128].repeat(6)).unwrap();
+        let opaque = d.upload_rgba(1, 1, vec![0, 255, 0, 255]).unwrap();
         assert_eq!(translucent.bytes(), 28);
         for write in [true, false] {
             d.clear(Some(0xff0000ff), Some(1.)).unwrap();
@@ -292,13 +308,13 @@ mod tests {
             .upload_rgba(
                 2,
                 2,
-                &[
+                vec![
                     255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
                 ],
             )
             .unwrap();
         d.bind_texture(Some(&tex)).unwrap();
-        let white = d.upload_rgba(1, 1, &[255; 4]).unwrap();
+        let white = d.upload_rgba(1, 1, vec![255; 4]).unwrap();
         d.begin_scene().unwrap();
         d.draw(Primitive::TriangleStrip, &strip(0.3), 0, 2).unwrap();
         d.bind_texture(Some(&white)).unwrap();
@@ -313,8 +329,8 @@ mod tests {
     #[test]
     fn invalid_texture_depth_and_strip_inputs_are_rejected() {
         let mut d = Device::new((16, 16), false, 1).unwrap();
-        assert!(d.upload_rgba(2, 2, &[0; 15]).is_err());
-        assert!(d.upload_rgba(u32::MAX, 1, &[]).is_err());
+        assert!(d.upload_rgba(2, 2, vec![0; 15]).is_err());
+        assert!(d.upload_rgba(u32::MAX, 1, vec![]).is_err());
         assert!(d.set_depth_test(true).is_err());
         assert!(d.clear(None, Some(1.)).is_err());
         d.enable_depth_surface();
@@ -327,6 +343,64 @@ mod tests {
                 d.draw(Primitive::TriangleStrip, &v, 0, n),
                 Err(Error::InvalidCall)
             );
+        }
+    }
+    #[test]
+    fn foreign_texture_cannot_alias_a_local_name() {
+        let mut a = Device::new((8, 8), false, 1).unwrap();
+        let mut b = Device::new((8, 8), false, 1).unwrap();
+        let x = a.upload_rgba(1, 1, vec![255, 0, 0, 255]).unwrap();
+        let y = b.upload_rgba(1, 1, vec![0, 255, 0, 255]).unwrap();
+        assert_eq!(x.name, y.name);
+        b.bind_texture(Some(&y)).unwrap();
+        assert_eq!(b.bind_texture(Some(&x)), Err(Error::InvalidCall));
+        let x = b.release_texture(x).unwrap_err();
+        assert!(b.context.textures.contains_key(&y.name));
+        assert_eq!(b.bound_texture, y.name);
+        a.release_texture(x).unwrap();
+        drop(b);
+        let mut c = Device::new((8, 8), false, 1).unwrap();
+        assert_eq!(c.bind_texture(Some(&y)), Err(Error::InvalidCall));
+    }
+
+    #[test]
+    fn alpha_comparisons_select_the_expected_pixels() {
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        let mut d = Device::new((16, 16), gpu, 1).unwrap();
+        assert_eq!(d.gpu_active(), gpu);
+        d.cull = Cull::None;
+        d.lighting = false;
+        d.select_texture_alpha(true).unwrap();
+        let vertices = strip(0.5);
+        // Alpha below, equal to and above the reference.
+        for (alpha, reference, passes) in [
+            (0, 128, [false, true, false, true, false, true, false, true]),
+            (
+                255,
+                255,
+                [false, false, true, true, false, false, true, true],
+            ),
+            (
+                255,
+                128,
+                [false, false, false, false, true, true, true, true],
+            ),
+        ] {
+            let tex = d.upload_rgba(1, 1, vec![255, 0, 0, alpha]).unwrap();
+            d.bind_texture(Some(&tex)).unwrap();
+            for (index, pass) in passes.into_iter().enumerate() {
+                d.set_alpha_test(true, reference, index as u32 + 1).unwrap();
+                d.clear(Some(0xff0000ff), None).unwrap();
+                d.begin_scene().unwrap();
+                d.draw(Primitive::TriangleStrip, &vertices, 0, 2).unwrap();
+                assert_eq!(
+                    corners(&mut d),
+                    [if pass { 0xf800 } else { 0x001f }; 4],
+                    "alpha {alpha}, reference {reference}, comparison {}",
+                    index + 1
+                );
+            }
+            d.release_texture(tex).unwrap();
         }
     }
 }

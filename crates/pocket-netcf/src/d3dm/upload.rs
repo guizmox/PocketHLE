@@ -193,26 +193,25 @@ impl Display {
             }
             (Member::TextureUnlock, [Ref(id), Int(0)]) | (Member::Unlock, [Ref(id)]) => {
                 let r = uploads.resources.get_mut(id).ok_or(INVALID)?;
-                let lock = r
-                    .lock
-                    .as_ref()
-                    .filter(|l| l.bytes.len() == r.size)
-                    .ok_or(Fault::InvalidD3dmCall)?;
+                if !matches!(
+                    (&r.target, member),
+                    (Target::Vertex { .. }, Member::Unlock)
+                        | (Target::Texture { .. }, Member::TextureUnlock)
+                ) {
+                    return Err(INVALID);
+                }
+                // A short write can be completed. A full stream is exhausted
+                // even if validation fails, just as for mesh streams.
+                let lock = r.lock.take_if(|l| l.bytes.len() == r.size).ok_or(INVALID)?;
+                uploads.owners.remove(&lock.stream);
                 machine.charge(r.size / 2)?;
                 match &mut r.target {
-                    Target::Vertex { format, data } if member == Member::Unlock => {
+                    Target::Vertex { format, data } => {
                         *data =
                             Some(VertexBuffer::from_packed(*format, &lock.bytes).map_err(fault)?);
                     }
-                    Target::Texture { width, height } if member == Member::TextureUnlock => {
-                        let cost = Texture::storage_bytes(*width, *height).map_err(fault)?;
-                        if self.textures.len() >= 256
-                            || self.textures.values().map(Texture::bytes).sum::<usize>() + cost
-                                > 64 * 1024 * 1024
-                        {
-                            return Err(Fault::Budget);
-                        }
-                        self.textures.try_reserve(1).map_err(|_| Fault::Budget)?;
+                    Target::Texture { width, height } => {
+                        Self::reserve_texture(&mut self.textures, Some(*id), *width, *height)?;
                         let mut rgba = Vec::new();
                         rgba.try_reserve_exact(r.size * 2)
                             .map_err(|_| Fault::Budget)?;
@@ -223,16 +222,13 @@ impl Display {
                         }
                         let texture = self
                             .device
-                            .upload_rgba(*width, *height, &rgba)
+                            .upload_rgba(*width, *height, rgba)
                             .map_err(fault)?;
                         if let Some(old) = self.textures.insert(*id, texture) {
-                            self.device.release_texture(old);
+                            Self::retire_texture(&mut self.device, old);
                         }
                     }
-                    _ => return Err(INVALID),
                 }
-                uploads.owners.remove(&lock.stream);
-                r.lock = None;
             }
             _ => return Err(Fault::UnsupportedD3dmState),
         }
@@ -246,16 +242,8 @@ mod tests {
     use Value::{Int, Reference as Ref};
     #[test]
     fn rgb565_lock_checks_pitch_capacity_and_publication() {
-        let mut m = Machine::new(1024);
-        let device = m.service_identity().unwrap();
-        let control = m.service_identity().unwrap();
-        let mut d = Display::new(
-            &mut m,
-            device,
-            control,
-            pocket_d3dm::Device::new((8, 8), false, 1).unwrap(),
-        )
-        .unwrap();
+        let (mut m, mut d, device) = setup();
+        let control = d.control;
         let id = m.service_identity().unwrap();
         d.upload_call(
             &mut m,
@@ -298,5 +286,99 @@ mod tests {
         assert!(d
             .upload_call(&mut m, Member::TextureUnlock, &unlock)
             .is_err());
+    }
+    fn setup() -> (Machine, Display, usize) {
+        let mut m = Machine::new(100000);
+        let device = m.service_identity().unwrap();
+        let control = m.service_identity().unwrap();
+        let d = Display::new(
+            &mut m,
+            device,
+            control,
+            pocket_d3dm::Device::new((8, 8), false, 1).unwrap(),
+        )
+        .unwrap();
+        (m, d, device)
+    }
+    #[test]
+    fn invalid_full_upload_retires_stream_and_preserves_vertices() {
+        let (mut m, mut d, device) = setup();
+        let id = m.service_identity().unwrap();
+        d.upload_call(
+            &mut m,
+            Member::RawBuffer,
+            &[Ref(id), Ref(device), Int(20), Int(0), Int(257), Int(1)],
+        )
+        .unwrap();
+        let args = [Ref(id), Int(0), Int(20), Int(0)];
+        for (u, published) in [(f32::NAN, false), (0., true), (f32::NAN, true), (1., true)] {
+            let Some(Ref(stream)) = d
+                .upload_call(&mut m, Member::VertexStreamLock, &args)
+                .unwrap()
+            else {
+                panic!()
+            };
+            let mut bytes = [0u8; 20];
+            bytes[12..16].copy_from_slice(&u.to_le_bytes());
+            let array = m.byte_array(&bytes).unwrap();
+            d.uploads.write(&mut m, stream, array, 0, 20).unwrap();
+            let result = d.upload_call(&mut m, Member::Unlock, &[Ref(id)]);
+            if u.is_nan() {
+                assert_eq!(result, Err(Fault::InvalidD3dmCall));
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(d.uploads.vertex(id).is_some(), published);
+            assert!(!d.uploads.write(&mut m, stream, array, 0, 1).unwrap());
+        }
+    }
+    #[test]
+    fn replacing_a_texture_at_the_identity_limit_succeeds() {
+        let (mut m, mut d, device) = setup();
+        let bytes = m.byte_array(&[1, 2]).unwrap();
+        let pitch = Value::FieldAddress(d.control, 1);
+        let publish = |m: &mut Machine, d: &mut Display, id| {
+            let Some(Ref(stream)) = d
+                .upload_call(m, Member::TextureLock, &[Ref(id), Int(0), Int(0), pitch])
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert!(d.uploads.write(m, stream, bytes, 0, 2).unwrap());
+            d.upload_call(m, Member::TextureUnlock, &[Ref(id), Int(0)])
+                .unwrap();
+        };
+        let first = m.service_identity().unwrap();
+        for index in 0..super::super::MAX_TEXTURES {
+            let id = if index == 0 {
+                first
+            } else {
+                m.service_identity().unwrap()
+            };
+            d.upload_call(
+                &mut m,
+                Member::RawTexture,
+                &[
+                    Ref(id),
+                    Ref(device),
+                    Int(1),
+                    Int(1),
+                    Int(1),
+                    Int(16),
+                    Int(4),
+                    Int(0),
+                ],
+            )
+            .unwrap();
+            publish(&mut m, &mut d, id);
+        }
+        assert_eq!(
+            Display::reserve_texture(&mut d.textures, None, 1, 1),
+            Err(Fault::Budget)
+        );
+        m.bytes_mut(bytes).unwrap().copy_from_slice(&[3, 4]);
+        publish(&mut m, &mut d, first);
+        assert_eq!(d.textures.len(), super::super::MAX_TEXTURES);
+        assert!(!d.uploads.locked(first));
     }
 }

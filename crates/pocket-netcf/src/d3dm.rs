@@ -169,7 +169,36 @@ struct Display {
     device: Device,
 }
 
+const TEXTURE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TEXTURES: usize = 256;
+
 impl Display {
+    // Charge only the final resident set. The previous version stays live until
+    // conversion succeeds. Raw replacements are bounded by the packed upload cap.
+    fn reserve_texture(
+        textures: &mut HashMap<usize, Texture>,
+        replacement: Option<usize>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), Fault> {
+        let old = replacement.and_then(|id| textures.get(&id));
+        let resident =
+            textures.values().map(Texture::bytes).sum::<usize>() - old.map_or(0, Texture::bytes);
+        let cost = Texture::storage_bytes(width, height).map_err(fault)?;
+        if cost > TEXTURE_BYTES - resident || (old.is_none() && textures.len() >= MAX_TEXTURES) {
+            return Err(Fault::Budget);
+        }
+        if old.is_none() {
+            textures.try_reserve(1).map_err(|_| Fault::Budget)?;
+        }
+        Ok(())
+    }
+    fn retire_texture(device: &mut Device, texture: Texture) {
+        if device.release_texture(texture).is_err() {
+            log::error!("D3DM texture belongs to another device");
+        }
+    }
+
     fn new(
         machine: &mut Machine,
         id: usize,
@@ -346,7 +375,7 @@ impl Graphics {
             d.sprites.ids.retain(|&id| live[id]);
             d.fonts.retain(|&id, _| live[id]);
             for (_, texture) in d.textures.extract_if(|&id, _| !live[id]) {
-                d.device.release_texture(texture);
+                Display::retire_texture(&mut d.device, texture);
             }
         }
     }
@@ -358,8 +387,7 @@ impl Graphics {
         data: &[u8],
     ) -> Result<Value, Fault> {
         let d = self.display(device)?;
-        const LIMIT: usize = 64 * 1024 * 1024;
-        if d.textures.len() >= 256 || data.len() > LIMIT {
+        if d.textures.len() >= MAX_TEXTURES || data.len() > TEXTURE_BYTES {
             return Err(Fault::Budget);
         }
         let image = if data.starts_with(b"DDS ") {
@@ -369,17 +397,11 @@ impl Graphics {
             crate::graphics::decode_image(data)
         }
         .ok_or(Fault::InvalidD3dmCall)?;
-        if d.textures.values().map(Texture::bytes).sum::<usize>()
-            + Texture::storage_bytes(image.width(), image.height()).map_err(fault)?
-            > LIMIT
-        {
-            return Err(Fault::Budget);
-        }
-        d.textures.try_reserve(1).map_err(|_| Fault::Budget)?;
+        Display::reserve_texture(&mut d.textures, None, image.width(), image.height())?;
         let id = machine.service_identity()?;
         let texture = d
             .device
-            .upload_rgba(image.width(), image.height(), image.as_raw())
+            .upload_rgba(image.width(), image.height(), image.into_raw())
             .map_err(fault)?;
         d.textures.insert(id, texture);
         Ok(Value::Reference(id))

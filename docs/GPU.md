@@ -78,7 +78,10 @@ non-power-of-two dimensions. Stage zero supports perspective-correct UVs,
 point or linear minification and magnification, optional linear mip filtering,
 and independent wrap or clamp addressing. The device retains its bound texture
 across collections. The 64 MiB limit covers up to 256 decoded RGBA textures
-including space for mip levels generated on demand.
+including space for mip levels generated on demand. Replacing a texture
+counts its new storage once against this limit. Conversion temporarily
+retains the old version until the replacement succeeds. A texture belongs
+to its creating device even when another context uses the same GLES name.
 
 Stage zero can select texture alpha or preserve incoming alpha. The device
 supports alpha testing, source and destination blend factors 1 through 10,
@@ -115,7 +118,10 @@ with two bytes per pixel and no row padding. Both use full, write-only
 locks. A complete upload is required before unlock. The device limits
 these resources to 256 identities and 16 MiB of packed data in total.
 Vertex conversion and texture upload finish before replacing the
-previous data. Drawing from a locked buffer is unsupported.
+previous data. A short write leaves the stream open for completion. An
+exhausted stream closes even if validation fails. A new lock can retry the
+upload and any previously published data remains usable in the meantime.
+Drawing from a locked buffer is unsupported.
 
 Standalone index buffers accept full Int16 uploads in system memory.
 `DrawIndexedPrimitives` supports solid triangle lists with a zero base vertex.
@@ -141,7 +147,9 @@ owns volatile GPU data. Clears and geometry after text are unsupported.
 
 For managed D3DM applications, the host allows up to four million instructions
 for startup and pointer release to accommodate procedural geometry. Frame and
-timer callbacks retain the 500,000 instruction limit. The shared allocation
+timer callbacks retain the 500,000 instruction limit. For assemblies that
+reference both GLES and D3DM, D3DM takes priority for detection and the
+startup budget regardless of metadata order. The shared allocation
 budget is 500,000 units per callback. During bulk setup with a live D3DM
 device, a zero-filled byte array costs one unit per four bytes, rounded up.
 Other arrays retain the per-element charge. Mesh stream uploads charge one
@@ -153,7 +161,10 @@ RGB565 mode, a refresh rate of zero (unspecified), and the package version
 as the virtual driver version. It has no PCI identity. Direct calls and
 property reflection share the same capability table. Reflection covers the
 adapter ordinal, device, vertex processing, surface and alpha comparison
-groups and their implemented flags. Missing properties are omitted.
+groups and their implemented flags. Alpha comparison exposes all eight
+functions from Never through Always. The adapter reports no guaranteed
+video memory for vertex or index buffers. A missing property is omitted
+from enumeration and differs from an explicit false result.
 This describes the emulated device, independent of host GL acceleration.
 
 In a managed tree view, tap a row to select it or its expander to show
@@ -212,6 +223,7 @@ For the sensor-driven model, set `POCKETHLE_VIEWER_EXE` and run
 The test varies gravity, restores the initial pose, zooms in and out at
 constant tilt, and closes with Escape. The same GPU switch applies.
 The default upright sensor position gives a close overhead view.
+A flat device with positive Z acceleration gives a frontal view.
 
 For standalone streams and a guest-driven render loop, set
 `POCKETHLE_DRIVING_EXE` to the original executable with its adjacent
@@ -226,7 +238,6 @@ run `cargo test --locked -p pocket-netcf adapter_diagnostics -- --ignored`.
 The test selects the adapter, expands the mode and capability groups, scrolls,
 repeats detection, moves the splitter and closes in both orientations.
 This path uses Forms without creating a graphics device.
-A flat device with positive Z acceleration gives a frontal view.
 
 To check the guest loader separately, set `POCKETHLE_MESHES_EXE` to the original
 sample and run `cargo test --locked -p pocket-netcf embedded_mesh_loader -- --ignored`.

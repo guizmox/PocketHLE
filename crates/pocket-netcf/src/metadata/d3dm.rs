@@ -7,6 +7,18 @@ use pocket_d3dm::Layout;
 pub(super) const DX: &str = "Microsoft.WindowsMobile.DirectX";
 pub(crate) const D3D: &str = "Microsoft.WindowsMobile.DirectX.Direct3D";
 
+// Indexed in D3D comparison order, from Never to Always.
+pub(crate) const ALPHA_COMPARISONS: [&str; 8] = [
+    "SupportsNever",
+    "SupportsLess",
+    "SupportsEqual",
+    "SupportsLessEqual",
+    "SupportsGreater",
+    "SupportsNotEqual",
+    "SupportsGreaterEqual",
+    "SupportsAlways",
+];
+
 pub(crate) fn is_namespace(ns: &str) -> bool {
     matches!(ns, DX | D3D)
 }
@@ -153,7 +165,7 @@ pub(crate) enum Member {
     AlphaFunction,
     DepthWrite,
     ComparisonCaps,
-    SupportsGreaterEqual,
+    AlphaComparison(usize),
     Subtract,
     GetView,
     MatrixElement(usize),
@@ -781,8 +793,9 @@ impl<'a> Assembly<'a> {
             (D3D, "Caps", "get_AlphaCompareCaps", INSTANCE, Value(D3D, "ComparisonCaps"), []) => {
                 ComparisonCaps
             }
-            (D3D, "ComparisonCaps", "get_SupportsGreaterEqual", INSTANCE, Bool, []) => {
-                SupportsGreaterEqual
+            (D3D, "ComparisonCaps", getter, INSTANCE, Bool, []) => {
+                let name = getter.strip_prefix("get_")?;
+                AlphaComparison(ALPHA_COMPARISONS.iter().position(|&n| n == name)?)
             }
             (D3D, "RenderStateManager", "set_ZBufferWriteEnable", INSTANCE, Void, [Bool]) => {
                 DepthWrite
@@ -1106,5 +1119,81 @@ mod tests {
         let other = fixture(&tables, &strings, valid);
         assert!(!other.d3dm_reference(TOKEN));
         assert_eq!(other.d3dm_member(TOKEN), None);
+    }
+
+    #[test]
+    fn comparison_getters_match_reflection_and_require_an_instance_boolean() {
+        use crate::{
+            d3dm::{caps, Graphics},
+            vm::{Machine, Value},
+        };
+        const TOKEN: u32 = 0x0a000001;
+        let mut m = Machine::new(1024);
+        let addr = Value::FieldAddress(m.service_identity().unwrap(), 1);
+        m.write_address(addr, Value::ComparisonCaps).unwrap();
+        let properties = caps::Group::Alpha.properties(&mut m).unwrap();
+        let properties = m.array(properties).unwrap().to_vec();
+        assert_eq!(properties.len(), ALPHA_COMPARISONS.len());
+        for prop in properties {
+            let Value::CapsProperty(index) = prop else {
+                panic!()
+            };
+            let property = &caps::PROPERTIES[index];
+            let mut strings = b"\0ComparisonCaps\0".to_vec();
+            let getter = strings.len() as u8;
+            strings.extend_from_slice(format!("get_{}\0", property.name).as_bytes());
+            let namespace = strings.len() as u8;
+            strings.extend_from_slice(D3D.as_bytes());
+            strings.push(0);
+            let assembly = strings.len() as u8;
+            strings.extend_from_slice(DX.as_bytes());
+            strings.push(0);
+            let mut tables = [0; 32];
+            tables[..12].copy_from_slice(&[6, 0, 1, 0, namespace, 0, 9, 0, getter, 0, 1, 0]);
+            tables[26] = assembly;
+            let a = fixture(&tables, &strings, &[0, 3, INSTANCE, 0, 2]);
+            let member = a.d3dm_member(TOKEN).unwrap();
+            assert_eq!(caps::property(member).unwrap().name, property.name);
+            let direct = Graphics::default()
+                .call(&mut m, &a, member, &[addr], (240, 320), (false, 1))
+                .unwrap();
+            assert_eq!(direct, Some(Value::Int(1)));
+            assert_eq!(
+                property.read(Value::ComparisonCaps),
+                Ok(Value::Boolean(true))
+            );
+            for blob in [[0, 3, STATIC, 0, 2], [0, 3, INSTANCE, 0, 8]] {
+                assert_eq!(fixture(&tables, &strings, &blob).d3dm_member(TOKEN), None);
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_graphics_references_are_order_independent() {
+        // Two TypeRefs followed by two MemberRefs and one AssemblyRef.
+        let mut strings = b"\0Device\0gl\0OpenGLES\0".to_vec();
+        let ns = strings.len() as u8;
+        strings.extend_from_slice(D3D.as_bytes());
+        strings.push(0);
+        let dx = strings.len() as u8;
+        strings.extend_from_slice(DX.as_bytes());
+        strings.push(0);
+        for parents in [[9, 17], [17, 9], [17, 17]] {
+            let mut tables = [0; 44];
+            tables[..12].copy_from_slice(&[6, 0, 1, 0, ns, 0, 6, 0, 8, 0, 11, 0]);
+            tables[12] = parents[0];
+            tables[18] = parents[1];
+            tables[38] = dx;
+            let mut a = fixture(&tables, &strings, &[]);
+            a.members = 12;
+            a.rows[1] = 2;
+            a.rows[10] = 2;
+            let expected = if parents.contains(&9) {
+                "Direct3D Mobile"
+            } else {
+                "OpenGL ES"
+            };
+            assert_eq!(super::super::graphics_api_for(&a), Some(expected));
+        }
     }
 }

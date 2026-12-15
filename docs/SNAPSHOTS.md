@@ -102,9 +102,12 @@ using those tags. Active Direct3D Mobile sessions, live managed HTC sensors,
 tree views or detached tree nodes, and heaps containing rectangular Double
 arrays reject capture before serialization. Tree selection, scrolling and
 node identities are transient even when no 3D device has been created.
-Suspended managed event loops, live binary asset or memory streams and
-local structure values backed by managed field maps also prevent capture.
-The serialized format has no representation for those transient objects.
+Suspended managed event loops, local structure values (including default
+values) and retained D3DM capability objects also prevent capture.
+Binary asset and memory streams block capture until collection removes
+their identities. Closing a stream releases its data, but a reader can
+still keep the closed identity alive. The serialized format has no
+representation for those transient objects.
 
 CF capture runs between completed IL callbacks. It retains object IDs and aliases,
 free slots, statics and initialized types; forms/controls, images/bitmaps, fonts and
