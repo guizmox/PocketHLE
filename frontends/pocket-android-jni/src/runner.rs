@@ -373,11 +373,16 @@ pub(crate) fn start_with_presentation(
     presentation: Option<Arc<crate::graphics::Presentation>>,
 ) -> anyhow::Result<Session> {
     let lib = Library::open(&library_root).context("Library::open")?;
-    let entry = lib
+    let mut entry = lib
         .get(&game_id)
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("unknown game id {game_id}"))?;
 
+    if entry.settings.effective_direct_keyboard(entry.is_windows_ce())
+        && !is_gizmondo_game(&entry, &library_root)
+    {
+        entry.settings.apply_direct_keyboard_controls();
+    }
     let mut state = SessionState::new();
     state.presentation = presentation;
     let state = Arc::new(state);

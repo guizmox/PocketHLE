@@ -43,6 +43,8 @@ class PocketPcGeometryTest {
             assertEquals(0, layout.dpad.w)
             assertEquals(0, layout.stick.w)
             assertEquals(3, layout.auxiliary.size)
+            val last = layout.auxiliary.last()
+            assertTrue(kotlin.math.abs(layout.auxiliary.first().x - (w - last.x - last.w)) <= 1)
             layout.auxiliary.forEach { button ->
                 assertTrue(button.x >= 0 && button.x + button.w <= w)
                 assertTrue(button.y >= layout.screen.h && button.y + button.h <= h)

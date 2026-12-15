@@ -350,10 +350,12 @@ are Desktop-only. PocketPC also reserves the controller's right-stick directions
 and R3. Reserving a physical host key does not reserve its guest virtual-key code:
 Gizmondo Power can still send guest F11 through the default keyboard **5**.
 
-## Direct keyboard input on Desktop
+## Direct keyboard input
 
 In **Game Options → Controls → Control mode**, choose **Direct Keyboard** and relaunch
-the application to send keys directly to it. This is the default for Windows CE
+the application to send keys directly to it. On Desktop and Android, only the
+centered orange system buttons remain visible in this mode. Select **Normal**
+to restore the on-screen controls. Direct Keyboard is the default for Windows CE
 images. Pocket PC applications use game bindings by default. For a virtual
 machine launched by a Pocket PC application, enable this on the launcher entry.
 The setting also applies to its child processes.

@@ -6,6 +6,32 @@ import org.junit.Test
 
 class WindowsCeSettingsTest {
     @Test
+    fun directKeyboardControlsLayoutIndependentlyOfPlatform() {
+        for (ce in listOf(false, true)) {
+            val initial = GameSettings.default().copy(windowsCe = if (ce) "ce5" else null)
+            assertEquals(ce, initial.directKeyboard())
+            for (mode in listOf("normal", "direct")) {
+                val json = initial.withControlsMode(mode).toJson()
+                assertEquals((mode == "direct") != ce, json.has("direct_keyboard_input"))
+                val restored = GameSettings.fromJson(json)
+                assertEquals(mode, restored.controlsMode())
+                assertEquals(mode == "direct", restored.directKeyboard(ce))
+                assertFalse(restored.withControlsMode(if (ce) "direct" else "normal")
+                    .toJson().has("direct_keyboard_input"))
+            }
+        }
+    }
+
+    @Test
+    fun directKeyboardKeepsTheSavedGrid() {
+        val grid = GameSettings.default().withControlsMode("grid")
+        val direct = GameSettings.fromJson(grid.withControlsMode("direct").toJson())
+        assertEquals("grid", direct.pocketpcControls)
+        assertEquals("direct", direct.controlsMode())
+        assertEquals("grid", direct.withControlsMode("grid").controlsMode())
+    }
+
+    @Test
     fun profileAndFutureMetadataSurviveUnrelatedSettingsChanges() {
         for (profile in listOf("ce211", "ce3", "ce4", "ce5", "ce6")) {
             val source = JSONObject().put("windows_ce", profile)

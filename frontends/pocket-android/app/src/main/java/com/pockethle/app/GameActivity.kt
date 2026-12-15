@@ -83,6 +83,7 @@ class GameActivity : AppCompatActivity() {
     private var activityResumed = false
     private lateinit var gameControls: View
     private var windowsCeImage = false
+    private var directKeyboard = false
     private var secondaryPointer: Pair<Int, Int>? = null
     private lateinit var glRenderer: AndroidFrameRenderer
     private lateinit var bindings: InputBindings
@@ -121,8 +122,6 @@ class GameActivity : AppCompatActivity() {
     private var accelerometerAim = false
     private var gameId = ""
     private var gameRoot = ""
-    private var pocketPcFullscreen = false
-    private var pocketPcFullscreenMode = "with_controls"
     private var dpadDeadzone = ControlDeadzone.LARGE
 
     /** Android keycode -> guest virtual key currently held. */
@@ -460,8 +459,9 @@ class GameActivity : AppCompatActivity() {
             GameSettings.fromJson(settings)
         }.getOrDefault(GameSettings.default())
         windowsCeImage = intent.getBooleanExtra(EXTRA_WINDOWS_CE, false) || launchSettings.windowsCe != null
+        directKeyboard = !gizmondoGame && launchSettings.directKeyboard(windowsCeImage)
         (gameControls as? PocketPcControls)?.apply {
-            hostActionsOnly = windowsCeImage
+            hostActionsOnly = directKeyboard
             if (!hostActionsOnly) configure(config, launchSettings)
         }
         (gameControls as? GizmondoControls)?.apply {
@@ -472,8 +472,6 @@ class GameActivity : AppCompatActivity() {
             androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
             hideSystemBars()
         } else {
-            pocketPcFullscreen = !windowsCeImage && config.fullscreen
-            pocketPcFullscreenMode=config.fullscreenMode
             val toolbar=findViewById<androidx.appcompat.widget.Toolbar>(R.id.toolbar)
             setSupportActionBar(toolbar)
             updatePocketPcLayout()
@@ -530,7 +528,7 @@ class GameActivity : AppCompatActivity() {
 
         snapshotControls = SnapshotControls(this, findViewById(android.R.id.content), ::requestSnapshot)
         wireSurfaceTouchInput()
-        if (!windowsCeImage) wireVirtualGamepad()
+        if (!directKeyboard) wireVirtualGamepad()
 
         val id = intent.getStringExtra(EXTRA_GAME_ID)
         if (id == null) {
@@ -542,7 +540,7 @@ class GameActivity : AppCompatActivity() {
         val rootDir = gameRoot
         val isGizmondo = gizmondoGame
         val gameSettings = launchSettings
-        val pocketPcControlsEnabled = !windowsCeImage && !isGizmondo
+        val pocketPcControlsEnabled = !directKeyboard && !windowsCeImage && !isGizmondo
         accelerometerAim = pocketPcControlsEnabled && gameSettings.accelerometerArrows != "disabled" &&
             gameSettings.accelerometerOutput == "stick"
         simulateAccelerometerTilt = pocketPcControlsEnabled && gameSettings.accelerometerArrows == "disabled" &&
@@ -589,10 +587,6 @@ class GameActivity : AppCompatActivity() {
         BatteryHost.initialize(this)
         DeviceStatusHost.initialize(this)
         VibrationHost.initialize(this)
-        if (!gizmondoGame && liveGrid == null && pocketPcFullscreen && pocketPcFullscreenMode=="without_controls") {
-            controllerFullscreenHost.setDisplaySize(240,320)
-            setControllerFullscreen(true)
-        }
         val permissions = (if (config.bluetoothEnabled) BluetoothHost.permissions().toList() else emptyList()) +
             (if (config.cameraEnabled) CameraHost.permissions().toList() else emptyList()) +
             (if (config.gpsEnabled && !fixedGps) GpsHost.permissions().toList() else emptyList()) +
@@ -615,7 +609,7 @@ class GameActivity : AppCompatActivity() {
     private fun startSession(rootDir: String, id: String) {
         if (!presentationReady) { presentationStart = rootDir to id; return }
         if (isFinishing || isDestroyed) return
-        if (!windowsCeImage && !simulateAccelerometerTilt) accelerometer.start()
+        if (!directKeyboard && !windowsCeImage && !simulateAccelerometerTilt) accelerometer.start()
         val startup = runCatching {
             org.json.JSONObject(NativeBridge.nativeStartGameWithDiagnostic(rootDir, id, presentationHandle))
         }.getOrNull()
@@ -699,7 +693,7 @@ class GameActivity : AppCompatActivity() {
         VibrationHost.resume()
         val handle = session
         if (handle != 0L) {
-            if (!windowsCeImage && !simulateAccelerometerTilt) accelerometer.start()
+            if (!directKeyboard && !windowsCeImage && !simulateAccelerometerTilt) accelerometer.start()
             if (!audioRunning) startAudio(handle)
         }
     }
@@ -740,12 +734,6 @@ class GameActivity : AppCompatActivity() {
             return
         }
         if (controllerFullscreenHost.active) { setControllerFullscreen(false); return }
-        if (!gizmondoGame && pocketPcFullscreen) {
-            releaseHeldInput()
-            pocketPcFullscreen=false
-            updatePocketPcLayout()
-            return
-        }
 
         // Ask the emulator to wind down gracefully; the polling
         // tick will notice the worker exited and call finishSession.
@@ -1055,11 +1043,8 @@ class GameActivity : AppCompatActivity() {
     private fun updatePocketPcLayout() {
         if (gizmondoGame) return
         findViewById<View>(R.id.toolbar).visibility=View.GONE
-        gameControls.visibility = if (
-            liveGrid == null && pocketPcFullscreen && pocketPcFullscreenMode == "without_controls"
-        ) View.GONE else View.VISIBLE
-        // Both PPC layouts are immersive game screens. The fullscreen preference
-        // only changes the controls policy; it must not reserve a status bar.
+        // The layout owns the system row even when Direct Keyboard hides guest controls.
+        gameControls.visibility = View.VISIBLE
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
         hideSystemBars()
         findViewById<View>(R.id.game_root).requestLayout()
@@ -1074,7 +1059,6 @@ class GameActivity : AppCompatActivity() {
             controllerFullscreenHost.enter(display)
         } else {
             controllerFullscreenHost.leave()
-            pocketPcFullscreen=false
             if(!gizmondoGame) updatePocketPcLayout()
         }
         hideSystemBars()
@@ -1247,12 +1231,12 @@ class GameActivity : AppCompatActivity() {
             if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) setControllerFullscreen(false)
             return true
         }
-        val sources = if (windowsCeImage) event.source else event.device?.sources ?: event.source
+        val sources = if (directKeyboard) event.source else event.device?.sources ?: event.source
         val isController = sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD || sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
-        if (windowsCeImage) {
-            if (isController) return true
-            return dispatchWindowsCeKey(event) || super.dispatchKeyEvent(event)
+        if (directKeyboard && !isController) {
+            return dispatchDirectKey(event) || super.dispatchKeyEvent(event)
         }
+        if (windowsCeImage && directKeyboard && isController) return true
         val controllerName=if(isController) InputBindings.controllerName(event.keyCode) else null
         if(controllerName=="RightThumb" && !gizmondoGame) {
             if(event.repeatCount==0 && session!=0L && activityResumed && hasWindowFocus()) {
@@ -1306,7 +1290,7 @@ class GameActivity : AppCompatActivity() {
         return pocketPcPhysicalKey(vk, controls.swapButtonGroups, controls.controllerLayout)
     }
 
-    private fun dispatchWindowsCeKey(event: KeyEvent): Boolean {
+    private fun dispatchDirectKey(event: KeyEvent): Boolean {
         val handle = session
         if (handle == 0L) return false
         val code = event.keyCode
@@ -1379,7 +1363,7 @@ class GameActivity : AppCompatActivity() {
      * button can be held at once without one release cancelling both.
      */
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (windowsCeImage) return super.onGenericMotionEvent(event)
+        if (windowsCeImage && directKeyboard) return super.onGenericMotionEvent(event)
         if (liveGrid?.motion(event) == true) return true
         val joystick =
             event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK ||
@@ -1659,7 +1643,7 @@ class GameActivity : AppCompatActivity() {
     }
 
     private fun updateStylusAim() {
-        if (windowsCeImage || liveGrid?.editing == true) return
+        if (directKeyboard || liveGrid?.editing == true) return
         if(gizmondoGame || session==0L || !::stylusBindings.isInitialized) return
         val strengths=stylusTouch.copyOf()
         stylusKeys.values.forEach { strengths[it]=1f }

@@ -111,6 +111,7 @@ data class GameSettings(
     val upscaleFilter: String = PresentationFilters.DEFAULT,
     val gpuCompatibilityProfile: String = "generic",
     val windowsCe: String? = null,
+    val directKeyboardInput: Boolean? = null,
     val dpadDeadzone: String = "large",
     val pocketpcTouchSteering: Boolean = false,
     val pocketpcTiltInput: TiltInput? = null,
@@ -141,6 +142,7 @@ data class GameSettings(
         remove("gpu_renderer")
         put("gpu_compatibility_profile", gpuCompatibilityProfile)
         put("windows_ce", windowsCe ?: JSONObject.NULL)
+        put("direct_keyboard_input", directKeyboardInput)
         put("dpad_deadzone", dpadDeadzone)
         put("cpu_backend", cpuBackend)
         put("max_slices", maxSlices)
@@ -171,8 +173,24 @@ data class GameSettings(
         if (storageCardDir == null) remove("storage_card_dir") else put("storage_card_dir", storageCardDir)
     }
 
-    fun controlsMode() = pocketpcControls ?: if(pocketpcTouchSteering) "zones" else "normal"
+    fun directKeyboard(isWindowsCe: Boolean = windowsCe != null) = directKeyboardInput ?: isWindowsCe
+
+    fun controlsMode() = when {
+        directKeyboard() -> "direct"
+        windowsCe != null -> "normal"
+        else -> pocketpcControls ?: if (pocketpcTouchSteering) "zones" else "normal"
+    }
+
+    fun withControlsMode(mode: String): GameSettings {
+        val direct = mode == "direct"
+        val updated = copy(directKeyboardInput = direct.takeIf { it != (windowsCe != null) })
+        return if (direct) updated else updated.copy(
+            pocketpcControls = mode, pocketpcTouchSteering = mode == "zones"
+        )
+    }
+
     fun controlsDescription() = when(controlsMode()) {
+        "direct" -> "Send physical keys to the guest. Only the orange system buttons stay visible."
         "zones" -> "Arrows / D-pad hold fixed touch zones; left-stick tilt positions the touch progressively, including diagonals. Release returns to the centre. Other buttons work normally.\nExample: steer in Racing Days."
         "grid" -> "Map keys, controller buttons or stick directions to touch zones. Hold to press; release to lift. Only assigned inputs are replaced; the last held zone takes priority.\nExample: map Tomb Raider's on-screen actions to controller buttons."
         else -> "Standard keyboard/controller bindings and touch controls. No button is converted into a screen-zone press."
@@ -217,6 +235,7 @@ data class GameSettings(
             eglSurfaceFormat = obj.optString("egl_surface_format").ifEmpty {
                 if (obj.optBoolean("pocketpc_egl_rgba8888_only")) "rgba8888_only" else "auto"
             },
+            directKeyboardInput = if (obj.isNull("direct_keyboard_input")) null else obj.getBoolean("direct_keyboard_input"),
             windowsCe = if (obj.isNull("windows_ce")) null else obj.optString("windows_ce").ifEmpty { null },
             gpuCompatibilityProfile = when (val profile = obj.optString("gpu_compatibility_profile", "generic")) {
                 "generic", "nvidia_goforce5500", "intel2700g", "adreno200" -> profile

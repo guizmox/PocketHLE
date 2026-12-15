@@ -69,9 +69,28 @@ pub fn aspect_fit(available: [u32; 2], native: [u32; 2]) -> [u32; 4] {
     ]
 }
 
+pub const EXIT_WIDTH: f32 = 48.0;
+pub const ROTATE_WIDTH: f32 = 28.0;
+
+pub fn host_actions_padding(available: f32, gap: f32) -> f32 {
+    ((available - EXIT_WIDTH - gap - ROTATE_WIDTH) / 2.0).max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_keyboard_centers_the_system_buttons() {
+        for width in [240.0, 481.0, 1280.0] {
+            for gap in [5.0, 8.0] {
+                let left = host_actions_padding(width, gap);
+                let right = width - (left + EXIT_WIDTH + gap + ROTATE_WIDTH);
+                assert_eq!(left, right);
+            }
+        }
+        assert_eq!(host_actions_padding(60.0, 8.0), 0.0);
+    }
+
     #[test]
     fn deck_fullscreen_uses_whole_qvga_steps_at_every_render_resolution() {
         for rendered in [[320, 240], [640, 480], [960, 720], [1280, 960]] {

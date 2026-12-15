@@ -3811,7 +3811,7 @@ impl PocketLauncher {
             .show(ui, |ui| {
                 let mut direct = !is_gizmondo && draft.effective_direct_keyboard(is_windows_ce);
                 if !is_gizmondo {
-                    // Direct Keyboard is a Desktop input route, not a new Android stylus mode.
+                    // Keep the saved stylus profile when switching to Direct Keyboard.
                     let saved = if is_windows_ce { ControlsMode::Normal } else { draft.controls_mode() };
                     let previous = (!direct).then_some(saved);
                     let mut selected = previous;
@@ -3838,7 +3838,7 @@ impl PocketLauncher {
                         ui.label("");
                         ui.vertical(|ui| {
                             ui.set_max_width(380.0);
-                            ui.add(egui::Label::new("Send physical keys directly to the guest. Host shortcuts remain reserved. Disabled settings are kept for other modes.").wrap(true));
+                            ui.add(egui::Label::new("Send physical keys directly to the guest. Only the orange system buttons stay visible. Host shortcuts remain reserved. Disabled settings are kept for other modes.").wrap(true));
                             ui.label(RichText::new("Applies at the next launch.").small().color(Color32::GRAY));
                         });
                         ui.end_row();
@@ -4186,7 +4186,7 @@ impl PocketLauncher {
     }
 
     fn paint_stylus_pointer(&self, ui: &egui::Ui, rect: Rect) {
-        if self.running_windows_ce || self.running_is_gizmondo || !self.stylus_pointer.pointer {
+        if self.direct_keyboard || self.running_is_gizmondo || !self.stylus_pointer.pointer {
             return;
         }
         let (Some(frame), Some((x, y))) = (
@@ -4512,8 +4512,14 @@ impl PocketLauncher {
     }
 
     fn ui_fullscreen_game(&mut self, ui: &mut egui::Ui) {
-        if self.running_windows_ce {
-            ui.horizontal(|ui| self.ui_pocketpc_host_actions(ui));
+        if self.direct_keyboard {
+            ui.horizontal(|ui| {
+                ui.add_space(crate::fullscreen_layout::host_actions_padding(
+                    ui.available_width(),
+                    ui.spacing().item_spacing.x,
+                ));
+                self.ui_pocketpc_host_actions(ui);
+            });
         }
         let Some(frame) = self.last_frame_snapshot.as_ref() else {
             self.paint_game_loading(ui, ui.available_rect_before_wrap());
@@ -4559,6 +4565,7 @@ impl PocketLauncher {
     }
 
     fn ui_pocketpc_host_actions(&mut self, ui: &mut egui::Ui) {
+        use crate::fullscreen_layout::{EXIT_WIDTH, ROTATE_WIDTH};
         let button = |label| {
             egui::Button::new(label)
                 .fill(Color32::from_rgb(169, 89, 45))
@@ -4566,13 +4573,13 @@ impl PocketLauncher {
                 .rounding(8.0)
         };
         if ui
-            .add_sized(Vec2::new(48.0, 24.0), button("EXIT"))
+            .add_sized(Vec2::new(EXIT_WIDTH, 24.0), button("EXIT"))
             .clicked()
         {
             self.return_to_library(ui.ctx());
         }
         if ui
-            .add_sized(Vec2::new(28.0, 24.0), button("↻"))
+            .add_sized(Vec2::new(ROTATE_WIDTH, 24.0), button("↻"))
             .on_hover_text("Rotate the screen clockwise")
             .clicked()
         {
@@ -4582,7 +4589,7 @@ impl PocketLauncher {
 
     fn ui_run(&mut self, ui: &mut egui::Ui) {
         self.grow_window_for_upscale(ui);
-        if self.running_windows_ce {
+        if self.direct_keyboard {
             self.ui_fullscreen_game(ui);
         } else if self.running_is_gizmondo {
             self.ui_gizmondo(ui);
@@ -5158,7 +5165,7 @@ impl PocketLauncher {
 
     fn stylus_button(&mut self, down: bool) {
         if self.screen != Screen::Run
-            || self.running_windows_ce
+            || self.direct_keyboard
             || self.running_is_gizmondo
             || self
                 .last_frame_snapshot
@@ -5186,7 +5193,7 @@ impl PocketLauncher {
     }
 
     fn update_stylus_input(&mut self, ctx: &egui::Context) {
-        if self.running_windows_ce {
+        if self.direct_keyboard {
             return;
         }
         let mut strengths = self.stylus_touch;
@@ -7476,6 +7483,7 @@ impl PocketLauncher {
         // A launch owns a copy. Keep the saved game profile intact for the next toggle.
         let mut game = game.clone();
         if self.direct_keyboard {
+            self.live_grid = false;
             game.settings.apply_direct_keyboard_controls();
         }
         self.game_rotation = game

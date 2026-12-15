@@ -151,18 +151,29 @@ class GameSettingsActivity : HostKeyActivity() {
                 }
                 fun updateEditor() {
                     viewGrid.isVisible = current.controlsMode() == "grid"
-                    editor.isVisible=current.controlsMode()!="normal"
+                    editor.isVisible = current.controlsMode() in listOf("zones", "grid")
+                    updateKeyboardOptions()
                     editor.title=if(current.controlsMode()=="zones") "Test controls…" else "Configure Grid"
                     editor.summary=if(current.controlsMode()=="zones") "Test arrows / D-pad and progressive left-stick movement without starting a game." else "Start the game and configure the touch grid over the live game screen."
                 }
                 controlsCategory.addPreference(ListPreference(requireContext()).apply {
                     key="pocketpc_controls";title="Control mode";isPersistent=false
-                    entries=arrayOf("Normal","Touch steering","Touch zone mapping")
-                    entryValues=arrayOf("normal","zones","grid");value=current.controlsMode()
+                    if (current.windowsCe != null) {
+                        entries = arrayOf("Normal", "Direct Keyboard")
+                        entryValues = arrayOf("normal", "direct")
+                    } else {
+                        entries = arrayOf("Normal", "Touch steering", "Touch zone mapping", "Direct Keyboard")
+                        entryValues = arrayOf("normal", "zones", "grid", "direct")
+                    }
+                    value = current.controlsMode()
                     summaryProvider=androidx.preference.Preference.SummaryProvider<ListPreference> { current.controlsDescription() }
                     setOnPreferenceChangeListener {_,v->
-                        current=current.copy(pocketpcControls=v.toString(),pocketpcTouchSteering=v.toString()=="zones")
-                        writeGameSettings();updateEditor();true
+                        val previous = current
+                        current = current.withControlsMode(v.toString())
+                        val saved = writeGameSettings()
+                        if (!saved) current = previous
+                        updateEditor()
+                        saved
                     }
                 })
                 controlsCategory.addPreference(editor)
@@ -341,6 +352,7 @@ class GameSettingsActivity : HostKeyActivity() {
             ).forEachIndexed { index, name ->
                 findPreference<androidx.preference.Preference>(name)?.order = index
             }
+            if (!isGizmondo) updateKeyboardOptions()
             if (supportLibraries.isNotEmpty()) {
                 preferenceScreen.addPreference(androidx.preference.Preference(requireContext()).apply {
                     title = "Support libraries"
@@ -413,6 +425,19 @@ class GameSettingsActivity : HostKeyActivity() {
             }.getOrNull()
         }
 
+        private fun updateKeyboardOptions() {
+            val enabled = !current.directKeyboard()
+            fun enable(key: String, available: Boolean) {
+                findPreference<androidx.preference.Preference>(key)?.isEnabled = available
+            }
+            enable("pocketpc_swap_button_groups", enabled)
+            enable("pocketpc_phone_softkeys", enabled)
+            enable("accelerometer_arrows", enabled)
+            enable("accelerometer_output", enabled && current.accelerometerArrows != "disabled")
+            enable("pocketpc_tilt_input", enabled && current.accelerometerArrows == "disabled")
+            enable("dpad_deadzone", enabled || current.windowsCe == null)
+        }
+
         private fun writeGameSettings(): Boolean {
             if (gameId.isEmpty()) return false
             val result = runCatching { org.json.JSONObject(NativeBridge.writeGameSettings(rootDir, gameId, current.toJson().toString())) }.getOrNull()
@@ -421,7 +446,9 @@ class GameSettingsActivity : HostKeyActivity() {
             val versionSaved = saved != null && (if (saved.isNull("pocketpc_version")) null else saved.optString("pocketpc_version")) == current.pocketpcVersion
             val eglFormatSaved = saved?.optString("egl_surface_format") == current.eglSurfaceFormat
             val filterSaved = saved?.optString("upscale_filter") == current.upscaleFilter
-            val succeeded = result?.optBoolean("ok", false) == true && frameLimitSaved && versionSaved && eglFormatSaved && filterSaved && saved?.optString("screen") == current.screen
+            val keyboardSaved = saved != null && (if (saved.isNull("direct_keyboard_input")) null
+                else saved.optBoolean("direct_keyboard_input")) == current.directKeyboardInput
+            val succeeded = keyboardSaved && result?.optBoolean("ok", false) == true && frameLimitSaved && versionSaved && eglFormatSaved && filterSaved && saved?.optString("screen") == current.screen
             if (!succeeded) {
                 android.widget.Toast.makeText(context, "Could not save settings. Rebuild and install the updated native libraries and APK.", android.widget.Toast.LENGTH_LONG).show()
             }
