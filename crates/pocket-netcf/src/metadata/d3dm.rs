@@ -1,8 +1,8 @@
 //! Resolve external D3DM members by assembly, declaring type and complete CLI signature.
-use super::{coded_width, compressed, range, read_index, string_at, Assembly};
+use super::{compressed, Assembly};
 use pocket_d3dm::Layout;
-const DX: &str = "Microsoft.WindowsMobile.DirectX";
-const D3D: &str = "Microsoft.WindowsMobile.DirectX.Direct3D";
+pub(super) const DX: &str = "Microsoft.WindowsMobile.DirectX";
+pub(super) const D3D: &str = "Microsoft.WindowsMobile.DirectX.Direct3D";
 
 pub(crate) fn is_namespace(ns: &str) -> bool {
     matches!(ns, DX | D3D)
@@ -19,7 +19,30 @@ pub(crate) enum Member {
     SurfaceCaps,
     VideoBuffer,
     Format(Layout),
-    TexturedField(usize),
+    VertexFloat(Layout, usize),
+    Adapters,
+    AdapterOrdinal,
+    AdapterItem,
+    AdapterInformation,
+    Description,
+    DeviceId,
+    VendorId,
+    Identifier,
+    DriverName,
+    HardwareCaps,
+    HardwareRasterization,
+    HardwareLighting,
+    MaterialDiffuse,
+    MaterialAmbient,
+    SetMaterial,
+    Lights,
+    LightItem,
+    LightType,
+    LightDiffuse,
+    LightDirection,
+    LightEnabled,
+    Ambient,
+
     AutoDepth,
     DepthFormat,
     DepthTest,
@@ -39,9 +62,6 @@ pub(crate) enum Member {
     Cull,
     Lighting,
     Lock,
-    X,
-    Y,
-    Z,
     Color,
     Unlock,
     Clear,
@@ -66,76 +86,32 @@ enum Type<'a> {
     Bool,
     Int,
     Float,
+    Text,
     Class(&'a str, &'a str),
     Value(&'a str, &'a str),
 }
 
+fn vertex_layout(name: &str) -> Option<Layout> {
+    match name {
+        "CustomVertex.PositionColored" => Some(Layout::PositionColored),
+        "CustomVertex.PositionNormal" => Some(Layout::PositionNormal),
+        "CustomVertex.PositionNormalTextured" => Some(Layout::PositionNormalTextured),
+        _ => None,
+    }
+}
 impl<'a> Assembly<'a> {
-    fn scope(&self, index: usize) -> Option<usize> {
-        let width = coded_width(&self.rows, 2, &[0, 26, 35, 1]);
-        let offset = self.type_refs.checked_add(
-            index
-                .checked_sub(1)?
-                .checked_mul(width + 2 * self.string_size)?,
-        )?;
-        read_index(self.tables, offset, width)
-    }
-    fn assembly_name(&self, scope: usize) -> Option<&'a str> {
-        let index = scope >> 2;
-        if scope & 3 != 2 || index == 0 || index > self.rows[35] {
-            return None;
-        }
-        let size = 12 + 2 * self.blob_size + 2 * self.string_size;
-        let start = self
-            .table_after_members(35)?
-            .checked_add((index - 1).checked_mul(size)?)?;
-        let row = range(self.tables, start, size)?;
-        string_at(
-            self.strings,
-            read_index(row, 12 + self.blob_size, self.string_size)?,
-        )
-    }
-    fn external(&self, index: usize) -> Option<(&'a str, &'a str)> {
-        let (ns, name) = self.type_ref(index)?;
-        let scope = self.scope(index)?;
-        if ns.is_empty() && scope & 3 == 3 {
-            let parent = scope >> 2;
-            if self.type_ref(parent)? == (D3D, "CustomVertex")
-                && self.assembly_name(self.scope(parent)?)? == DX
-            {
-                return match name {
-                    "PositionColored" => Some((D3D, "CustomVertex.PositionColored")),
-                    "PositionNormalTextured" => Some((D3D, "CustomVertex.PositionNormalTextured")),
-                    _ => None,
-                };
-            }
-            return None;
-        }
-        let expected = match ns {
-            DX | D3D => DX,
-            "System" | "System.IO" => "mscorlib",
-            "System.Windows.Forms" | "System.Drawing" => ns,
-            _ => return None,
-        };
-        (self.assembly_name(scope)? == expected).then_some((ns, name))
+    pub(crate) fn is_material(&self, token: u32) -> bool {
+        token >> 24 == 1 && self.external((token & 0xffffff) as usize) == Some((D3D, "Material"))
     }
     pub(crate) fn vertex_layout(&self, token: u32) -> Option<Layout> {
         if token >> 24 != 1 {
             return None;
         }
-        match self.external((token & 0xffffff) as usize)? {
-            (D3D, "CustomVertex.PositionColored") => Some(Layout::PositionColored),
-            (D3D, "CustomVertex.PositionNormalTextured") => Some(Layout::PositionNormalTextured),
-            _ => None,
-        }
-    }
-    fn owner(&self, token: u32) -> Option<(&'a str, &'a str)> {
-        let (row, size) = self.member_row(token)?;
-        let parent = read_index(row, 0, size)?;
-        if parent & 7 != 1 {
+        let (ns, name) = self.external((token & 0xffffff) as usize)?;
+        if ns != D3D {
             return None;
         }
-        self.external(parent >> 3)
+        vertex_layout(name)
     }
     pub(super) fn d3dm_reference(&self, token: u32) -> bool {
         matches!(self.member_type(token), Some((D3D, _)))
@@ -149,6 +125,7 @@ impl<'a> Assembly<'a> {
             2 => Type::Bool,
             8 => Type::Int,
             12 => Type::Float,
+            14 => Type::Text,
             17 | 18 => {
                 let (coded, tail) = compressed(rest)?;
                 if coded & 3 != 1 {
@@ -196,7 +173,77 @@ impl<'a> Assembly<'a> {
         const EVENT: Type = Class("System", "EventHandler");
         const MATRIX: Type = Value(DX, "Matrix");
         const VECTOR: Type = Value(DX, "Vector3");
+        const COLOR: Type = Value("System.Drawing", "Color");
         Some(match (ns, owner, name, flags, ret, &*args) {
+            (D3D, owner, "Format", FIELD, Value(D3D, "VertexFormats"), []) => {
+                Format(vertex_layout(owner)?)
+            }
+            (D3D, owner, field, FIELD, Float, []) => {
+                let layout = vertex_layout(owner)?;
+                let components = match layout {
+                    Layout::PositionColored => 3,
+                    Layout::PositionNormal => 6,
+                    Layout::PositionNormalTextured => 8,
+                };
+                let index = ["X", "Y", "Z", "Nx", "Ny", "Nz", "Tu", "Tv"][..components]
+                    .iter()
+                    .position(|&n| n == field)?;
+                VertexFloat(layout, index)
+            }
+            (D3D, "Manager", "get_Adapters", STATIC, Class(D3D, "AdapterListCollection"), []) => {
+                Adapters
+            }
+            (D3D, "Caps", "get_AdapterOrdinal", INSTANCE, Int, []) => AdapterOrdinal,
+            (
+                D3D,
+                "AdapterListCollection",
+                "get_Item",
+                INSTANCE,
+                Class(D3D, "AdapterInformation"),
+                [Int],
+            ) => AdapterItem,
+            (
+                D3D,
+                "AdapterInformation",
+                "get_Information",
+                INSTANCE,
+                Value(D3D, "AdapterDetails"),
+                [],
+            ) => AdapterInformation,
+            (D3D, "AdapterDetails", "get_Description", INSTANCE, Type::Text, []) => Description,
+            (D3D, "AdapterDetails", "get_DeviceId", INSTANCE, Int, []) => DeviceId,
+            (
+                D3D,
+                "AdapterDetails",
+                "get_DeviceIdentifier",
+                INSTANCE,
+                Value("System", "Guid"),
+                [],
+            ) => Identifier,
+            (D3D, "AdapterDetails", "get_DriverName", INSTANCE, Type::Text, []) => DriverName,
+            (D3D, "AdapterDetails", "get_VendorId", INSTANCE, Int, []) => VendorId,
+            (D3D, "Caps", "get_DeviceCaps", INSTANCE, Value(D3D, "DeviceCaps"), []) => HardwareCaps,
+            (D3D, "DeviceCaps", "get_SupportsHardwareRasterization", INSTANCE, Bool, []) => {
+                HardwareRasterization
+            }
+            (D3D, "DeviceCaps", "get_SupportsHardwareTransformAndLight", INSTANCE, Bool, []) => {
+                HardwareLighting
+            }
+            (D3D, "Material", "set_Diffuse", INSTANCE, Void, [COLOR]) => MaterialDiffuse,
+            (D3D, "Material", "set_Ambient", INSTANCE, Void, [COLOR]) => MaterialAmbient,
+            (D3D, "Device", "set_Material", INSTANCE, Void, [Value(D3D, "Material")]) => {
+                SetMaterial
+            }
+            (D3D, "Device", "get_Lights", INSTANCE, Class(D3D, "LightsCollection"), []) => Lights,
+            (D3D, "LightsCollection", "get_Item", INSTANCE, Class(D3D, "Light"), [Int]) => {
+                LightItem
+            }
+            (D3D, "Light", "set_Type", INSTANCE, Void, [Value(D3D, "LightType")]) => LightType,
+            (D3D, "Light", "set_Diffuse", INSTANCE, Void, [COLOR]) => LightDiffuse,
+            (D3D, "Light", "set_Direction", INSTANCE, Void, [VECTOR]) => LightDirection,
+            (D3D, "Light", "set_Enabled", INSTANCE, Void, [Bool]) => LightEnabled,
+            (D3D, "RenderStateManager", "set_Ambient", INSTANCE, Void, [COLOR]) => Ambient,
+
             (D3D, "PresentParameters", ".ctor", INSTANCE, Void, []) => Parameters,
             (D3D, "PresentParameters", "set_Windowed", INSTANCE, Void, [Bool]) => Windowed,
             (
@@ -221,27 +268,6 @@ impl<'a> Assembly<'a> {
                 SurfaceCaps
             }
             (D3D, "SurfaceCaps", "get_SupportsVidVertexBuffer", INSTANCE, Bool, []) => VideoBuffer,
-            (
-                D3D,
-                "CustomVertex.PositionColored",
-                "Format",
-                FIELD,
-                Value(D3D, "VertexFormats"),
-                [],
-            ) => Format(Layout::PositionColored),
-            (
-                D3D,
-                "CustomVertex.PositionNormalTextured",
-                "Format",
-                FIELD,
-                Value(D3D, "VertexFormats"),
-                [],
-            ) => Format(Layout::PositionNormalTextured),
-            (D3D, "CustomVertex.PositionNormalTextured", field, FIELD, Float, []) => TexturedField(
-                ["X", "Y", "Z", "Nx", "Ny", "Nz", "Tu", "Tv"]
-                    .iter()
-                    .position(|&n| n == field)?,
-            ),
             (D3D, "PresentParameters", "set_EnableAutoDepthStencil", INSTANCE, Void, [Bool]) => {
                 AutoDepth
             }
@@ -317,9 +343,6 @@ impl<'a> Assembly<'a> {
                 [Value(D3D, "TextureArgument")],
             ) => ColorArgument2,
             (DX, "Matrix", "RotationAxis", STATIC, MATRIX, [VECTOR, Float]) => RotationAxis,
-            (D3D, "CustomVertex.PositionColored", "X", FIELD, Float, []) => X,
-            (D3D, "CustomVertex.PositionColored", "Y", FIELD, Float, []) => Y,
-            (D3D, "CustomVertex.PositionColored", "Z", FIELD, Float, []) => Z,
             (D3D, "CustomVertex.PositionColored", "Color", FIELD, Int, []) => Color,
             (
                 D3D,

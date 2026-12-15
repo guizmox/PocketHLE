@@ -7,6 +7,7 @@ use crate::{forms, graphics, sensors, storage, system, vm};
 pub(crate) mod snapshot;
 
 struct Startup<'a> {
+    dialog: Option<&'a dyn Fn(&str) -> bool>,
     assembly: Assembly<'a>,
     unresolved: Option<&'a str>,
     streams: Vec<Option<&'a [u8]>>,
@@ -147,20 +148,16 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn value_field(&self, token: u32, value: vm::Value) -> Option<vm::Value> {
-        if let vm::Value::PositionNormalTextured(fields) = value {
-            let Member::TexturedField(i) = self.assembly.d3dm_member(token)? else {
-                return None;
+        if let vm::Value::Vertex(layout, fields) = value {
+            return match self.assembly.d3dm_member(token)? {
+                Member::VertexFloat(expected, i) if layout == expected => {
+                    Some(vm::Value::Float(*fields.get(i)?))
+                }
+                Member::Color if layout == pocket_d3dm::Layout::PositionColored => {
+                    Some(vm::Value::Int(fields[3] as i32))
+                }
+                _ => None,
             };
-            return Some(vm::Value::Float(*fields.get(i)?));
-        }
-        if let vm::Value::PositionColored(fields) = value {
-            return Some(match self.assembly.d3dm_member(token)? {
-                Member::X => vm::Value::Float(fields[0]),
-                Member::Y => vm::Value::Float(fields[1]),
-                Member::Z => vm::Value::Float(fields[2]),
-                Member::Color => vm::Value::Int(fields[3] as i32),
-                _ => return None,
-            });
         }
         let vm::Value::Vector3(values) = value else {
             return None;
@@ -174,24 +171,19 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         object: vm::Value,
         value: vm::Value,
     ) -> Option<vm::Value> {
-        if let (vm::Value::PositionNormalTextured(mut fields), vm::Value::Float(v)) =
-            (object, value)
-        {
-            let Member::TexturedField(i) = self.assembly.d3dm_member(token)? else {
-                return None;
-            };
-            *fields.get_mut(i)? = v;
-            return Some(vm::Value::PositionNormalTextured(fields));
-        }
-        if let vm::Value::PositionColored(mut fields) = object {
+        if let vm::Value::Vertex(layout, mut fields) = object {
             match (self.assembly.d3dm_member(token)?, value) {
-                (Member::X, vm::Value::Float(v)) => fields[0] = v,
-                (Member::Y, vm::Value::Float(v)) => fields[1] = v,
-                (Member::Z, vm::Value::Float(v)) => fields[2] = v,
-                (Member::Color, vm::Value::Int(v)) => fields[3] = v as u32,
+                (Member::VertexFloat(expected, i), vm::Value::Float(v)) if layout == expected => {
+                    *fields.get_mut(i)? = v
+                }
+                (Member::Color, vm::Value::Int(v))
+                    if layout == pocket_d3dm::Layout::PositionColored =>
+                {
+                    fields[3] = v as u32
+                }
                 _ => return None,
             }
-            return Some(vm::Value::PositionColored(fields));
+            return Some(vm::Value::Vertex(layout, fields));
         }
         let (vm::Value::Vector3(mut values), vm::Value::Float(value)) = (object, value) else {
             return None;
@@ -240,6 +232,11 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         self.assembly.field_default(token)
     }
 
+    fn initial_value(&self, token: u32) -> Option<vm::Value> {
+        self.assembly
+            .is_material(token)
+            .then(|| vm::Value::Material(Default::default()))
+    }
     fn array_element_default(&self, token: u32) -> vm::Value {
         self.assembly.array_element_default(token)
     }
@@ -393,6 +390,17 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                     return Err(vm::Fault::InvalidD3dmCall);
                 }
             }
+            if let (Member::Description | Member::DriverName, [address]) = (binding, args) {
+                if machine.read_address(*address) != Some(vm::Value::AdapterDetails) {
+                    return Err(vm::Fault::InvalidD3dmCall);
+                }
+                let name = if binding == Member::Description {
+                    "PocketHLE Direct3D Mobile"
+                } else {
+                    "pocket-d3dm"
+                };
+                return self.intern(name.to_owned()).map(Some);
+            }
             if binding == Member::FromStream {
                 let [vm::Value::Reference(device), vm::Value::ResourceStream(stream)] = args else {
                     return Err(vm::Fault::InvalidD3dmCall);
@@ -478,6 +486,61 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             _ => None,
         };
         let text = match (kind, member, args) {
+            (Some(("System.Windows.Forms", "MessageBox")), Some("Show"), [value])
+                if self.assembly.message_box_show(token).is_some() =>
+            {
+                let message = string(*value).ok_or(vm::Fault::InvalidSignature)?;
+                if message.len() > 4096 {
+                    return Err(vm::Fault::Budget);
+                }
+                let show = self.dialog.ok_or(vm::Fault::UnsupportedCall(token))?;
+                if !show(&message) {
+                    return Err(vm::Fault::HostStopped);
+                }
+                return Ok(Some(Value::Int(1))); // DialogResult.OK
+            }
+            (Some(("System", "Int32" | "Boolean")), Some("ToString"), [address])
+                if self.assembly.primitive_to_string(token) =>
+            {
+                let Some(Value::Int(n)) = machine.read_address(*address) else {
+                    return Err(vm::Fault::InvalidSignature);
+                };
+                Some(match kind {
+                    Some((_, "Boolean")) => if n == 0 { "False" } else { "True" }.to_owned(),
+                    _ => n.to_string(),
+                })
+            }
+            (Some(("System", "String")), Some("Concat"), [array])
+                if self.assembly.object_concat(token) =>
+            {
+                let items = machine.array(*array).ok_or(vm::Fault::Reference)?;
+                let mut out = String::new();
+                for &value in items {
+                    let text = match value {
+                        Value::Null => continue,
+                        Value::Int(n) => n.to_string(),
+                        Value::Guid(bytes) => {
+                            let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+                            format!(
+                                "{}-{}-{}-{}-{}",
+                                &hex[..8],
+                                &hex[8..12],
+                                &hex[12..16],
+                                &hex[16..20],
+                                &hex[20..]
+                            )
+                        }
+                        _ => string(value).ok_or(vm::Fault::InvalidSignature)?,
+                    };
+                    if text.len() > 16 * 1024 * 1024 - out.len() {
+                        return Err(vm::Fault::Budget);
+                    }
+                    out.try_reserve(text.len()).map_err(|_| vm::Fault::Budget)?;
+                    out.push_str(&text);
+                }
+                Some(out)
+            }
+
             (Some(("System.Text", "Encoding")), Some("get_Default"), []) => {
                 return Ok(Some(Value::DefaultEncoding))
             }
@@ -1006,22 +1069,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             _ => {}
         }
         if let Some(text) = text {
-            if let Some(&index) = self.string_ids.get(text.as_str()) {
-                return Ok(Some(Value::HostString(index)));
-            }
-            let bytes = self
-                .string_bytes
-                .checked_add(text.len())
-                .ok_or(vm::Fault::Budget)?;
-            if bytes > 16 * 1024 * 1024 || self.strings.len() >= 262_144 {
-                return Err(vm::Fault::Budget);
-            }
-            let index = self.strings.len();
-            let text: std::rc::Rc<str> = text.into();
-            self.string_ids.insert(text.clone(), index);
-            self.strings.push(text);
-            self.string_bytes = bytes;
-            return Ok(Some(Value::HostString(index)));
+            return self.intern(text).map(Some);
         }
         if let (Some(("System.Windows.Forms", "Application")), Some("Run"), [form]) =
             (kind, member, args)
@@ -1287,6 +1335,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         }
         if kind == Some(("System.Drawing", "Color")) && args.is_empty() {
             if let Some(color) = match member {
+                Some("get_DarkTurquoise") => Some(0xff00ced1u32),
                 Some("get_Blue") => Some(0xff0000ffu32),
                 Some("get_DarkGoldenrod") => Some(0xffb8860bu32),
                 Some("get_MediumOrchid") => Some(0xffba55d3u32),
@@ -1360,11 +1409,25 @@ impl<'a> Session<'a> {
         gpu: (bool, u8),
         asset_root: Option<std::path::PathBuf>,
     ) -> Result<Self, StartupError<'a>> {
+        let mut session =
+            Self::prepare(bytes, size, budget, save_root, guest_path, gpu, asset_root)?;
+        session.initialize(budget)?;
+        Ok(session)
+    }
+    pub(crate) fn prepare(
+        bytes: &'a [u8],
+        size: (u32, u32),
+        budget: usize,
+        save_root: Option<std::path::PathBuf>,
+        guest_path: Option<String>,
+        gpu: (bool, u8),
+        asset_root: Option<std::path::PathBuf>,
+    ) -> Result<Self, StartupError<'a>> {
         if !(1..=2048).contains(&size.0) || !(1..=2048).contains(&size.1) {
             return Err(StartupError::InvalidScreen);
         }
         let assembly = Assembly::read(bytes).ok_or(StartupError::Assembly)?;
-        let entry = assembly.entry_point().ok_or(StartupError::Assembly)?.token;
+
         let program_path =
             guest_path.unwrap_or_else(|| r"\Program Files\Application\application.exe".into());
         let mut assets = pocket_kernel::vfs::Vfs::new();
@@ -1373,6 +1436,7 @@ impl<'a> Session<'a> {
             assets.mount_read_only(directory, root);
         }
         let mut startup = Startup {
+            dialog: None,
             assembly,
             unresolved: None,
             streams: Vec::new(),
@@ -1399,31 +1463,42 @@ impl<'a> Session<'a> {
         };
         startup.storage.root = save_root;
         startup.forms.set_display_size(size);
-        let mut machine = vm::Machine::new(budget);
+        Ok(Self {
+            startup,
+            machine: vm::Machine::new(budget),
+            forms_frame: None,
+            forms_canvas: None,
+            next_collection: 1000,
+        })
+    }
+    pub(crate) fn set_dialog(&mut self, dialog: &'a dyn Fn(&str) -> bool) {
+        self.startup.dialog = Some(dialog);
+    }
+    pub(crate) fn initialize(&mut self, budget: usize) -> Result<(), StartupError<'a>> {
+        let startup = &mut self.startup;
+        let machine = &mut self.machine;
+        let entry = startup
+            .assembly
+            .entry_point()
+            .ok_or(StartupError::Assembly)?
+            .token;
         machine
-            .run(&mut startup, entry)
+            .run(startup, entry)
             .map_err(|fault| startup.error(fault))?;
         for (sender, handler) in startup.forms.initial_events() {
             machine
-                .event(&mut startup, sender, handler, budget)
+                .event(startup, sender, handler, budget)
                 .map_err(|fault| startup.error(fault))?;
         }
         if startup.forms.take_invalidated() {
             if let Some((form, paint)) = startup.forms.paint_callback() {
                 machine
-                    .control_callback(&mut startup, form, paint, budget)
+                    .control_callback(startup, form, paint, budget)
                     .map_err(|fault| startup.error(fault))?;
             }
         }
-        let mut session = Self {
-            startup,
-            machine,
-            forms_frame: None,
-            forms_canvas: None,
-            next_collection: 1000,
-        };
-        session.refresh_forms_frame();
-        Ok(session)
+        self.refresh_forms_frame();
+        Ok(())
     }
 
     pub(crate) fn audio(&mut self) -> &mut pocket_kernel::AudioEngine {
@@ -1654,6 +1729,24 @@ impl<'a> Session<'a> {
 }
 
 impl<'a> Startup<'a> {
+    fn intern(&mut self, text: String) -> Result<vm::Value, vm::Fault> {
+        if let Some(&index) = self.string_ids.get(text.as_str()) {
+            return Ok(vm::Value::HostString(index));
+        }
+        let bytes = self
+            .string_bytes
+            .checked_add(text.len())
+            .ok_or(vm::Fault::Budget)?;
+        if bytes > 16 * 1024 * 1024 || self.strings.len() >= 262_144 {
+            return Err(vm::Fault::Budget);
+        }
+        let index = self.strings.len();
+        let text: std::rc::Rc<str> = text.into();
+        self.string_ids.insert(text.clone(), index);
+        self.strings.push(text);
+        self.string_bytes = bytes;
+        Ok(vm::Value::HostString(index))
+    }
     fn error(&self, fault: vm::Fault) -> StartupError<'a> {
         StartupError::Execution {
             fault,
@@ -1857,6 +1950,36 @@ mod managed_d3dm_tests {
             session.collect_objects();
             assert!(!session.startup.d3dm.active());
         }
+    }
+
+    #[test]
+    #[ignore = "requires POCKETHLE_LIGHTS_EXE"]
+    fn directional_lighting_survives_collection_and_shutdown() {
+        let bytes = std::fs::read(std::env::var_os("POCKETHLE_LIGHTS_EXE").unwrap()).unwrap();
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        let prompts = std::cell::RefCell::new(Vec::new());
+        let accept = |text: &str| {
+            prompts.borrow_mut().push(text.to_owned());
+            true
+        };
+        let mut session =
+            super::Session::prepare(&bytes, (240, 320), 500_000, None, None, (gpu, 1), None)
+                .unwrap();
+        session.set_dialog(&accept);
+        session.initialize(500_000).unwrap();
+        assert_eq!(session.startup.d3dm.gpu_active(), gpu);
+        assert_eq!(prompts.borrow().len(), 4);
+        assert!(prompts.borrow()[0].contains("pocket-d3dm"));
+        let mut count = None;
+        for ms in [0, 500, 1300, 2600] {
+            session.collect_objects();
+            let live = session.machine.object_count();
+            assert_eq!(*count.get_or_insert(live), live);
+            session.tick(ms, 500_000).unwrap();
+        }
+        session.close(500_000).unwrap();
+        session.collect_objects();
+        assert!(!session.startup.d3dm.active());
     }
 
     #[test]

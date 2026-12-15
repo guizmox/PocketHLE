@@ -591,7 +591,13 @@ Static metadata can identify System.Drawing, OpenGL ES, Direct3D Mobile and supp
 in **Information**. This indicates interface use, not host hardware availability.
 Managed GLES uses the selected GPU/internal-resolution settings, with software
 fallback if GPU initialization fails; forms composition can still use CPU presentation.
-Managed Direct3D Mobile currently supports unlit triangle lists and strips with diffuse color or a single texture.
+The shared managed host displays single-button `MessageBox.Show(string)` dialogs
+and waits for a tap on the button, Enter, Space or Escape. Long messages span
+pages. The maximum message size is 4096 UTF-8 bytes. Checkpoints are unavailable
+during a modal call.
+
+Managed Direct3D Mobile supports triangle lists and strips, diffuse color,
+a single texture and directional lighting.
 [Rendering limits](GPU.md#managed-direct3d-mobile) include unavailable checkpoints.
 Detector Veles's emulated compass derives from tilt, not magnetic north.
 

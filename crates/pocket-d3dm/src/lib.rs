@@ -1,4 +1,6 @@
 //! Fixed-function Direct3D Mobile. No guest handles or managed objects cross this boundary.
+mod lighting;
+pub use lighting::{DirectionalLight, Material, MAX_LIGHTS};
 pub mod math;
 mod texture;
 mod vertex;
@@ -35,6 +37,9 @@ pub struct Device {
     pub view: Matrix,
     pub projection: Matrix,
     pub lighting: bool,
+    pub ambient: u32,
+    pub material: Material,
+    pub lights: [DirectionalLight; MAX_LIGHTS],
     pub cull: Cull,
 }
 
@@ -81,6 +86,9 @@ impl Device {
             view: IDENTITY,
             projection: IDENTITY,
             lighting: true,
+            ambient: 0,
+            material: Material::default(),
+            lights: [DirectionalLight::default(); MAX_LIGHTS],
             cull: Cull::CounterClockwise,
         })
     }
@@ -165,9 +173,7 @@ impl Device {
         {
             return Err(Error::InvalidCall);
         }
-        if self.lighting {
-            return Err(Error::Unsupported);
-        }
+        self.apply_lighting();
         let ctx = &mut self.context;
         buffer.configure(ctx, self.bound_texture != 0)?;
         ctx.set_capability(pocket_gles::GL_CULL_FACE, !matches!(self.cull, Cull::None));

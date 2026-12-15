@@ -27,13 +27,7 @@ impl Buffer {
         if self.locked.is_some() {
             return Err(Fault::InvalidD3dmCall);
         }
-        let values = machine.service_array(
-            self.count,
-            match self.layout {
-                Layout::PositionColored => Value::PositionColored([0; 4]),
-                Layout::PositionNormalTextured => Value::PositionNormalTextured([0; 8]),
-            },
-        )?;
+        let values = machine.service_array(self.count, Value::Vertex(self.layout, [0; 8]))?;
         if let Some(data) = &self.data {
             for (dst, v) in machine
                 .array_mut(values)
@@ -41,19 +35,22 @@ impl Buffer {
                 .iter_mut()
                 .zip(data.vertices())
             {
-                *dst = match v {
+                let fields = match v {
                     Vertex::Colored { position, argb } => {
                         let [x, y, z] = position.map(f32::to_bits);
-                        Value::PositionColored([x, y, z, argb])
+                        [x, y, z, argb, 0, 0, 0, 0]
                     }
+                    Vertex::Normal {
+                        position: [x, y, z],
+                        normal: [nx, ny, nz],
+                    } => [x, y, z, nx, ny, nz, 0., 0.].map(f32::to_bits),
                     Vertex::Textured {
                         position: [x, y, z],
                         normal: [nx, ny, nz],
                         uv: [u, v],
-                    } => {
-                        Value::PositionNormalTextured([x, y, z, nx, ny, nz, u, v].map(f32::to_bits))
-                    }
+                    } => [x, y, z, nx, ny, nz, u, v].map(f32::to_bits),
                 };
+                *dst = Value::Vertex(self.layout, fields);
             }
         }
         self.locked = Some(values);
@@ -65,17 +62,23 @@ impl Buffer {
         let array = machine
             .array(self.locked.ok_or(Fault::InvalidD3dmCall)?)
             .ok_or(Fault::Reference)?;
-        let vertices = array.iter().map(|value| match *value {
-            Value::PositionColored([x, y, z, argb]) => Ok(Vertex::Colored {
-                position: [x, y, z].map(f32::from_bits),
-                argb,
-            }),
-            Value::PositionNormalTextured([x, y, z, nx, ny, nz, u, v]) => Ok(Vertex::Textured {
-                position: [x, y, z].map(f32::from_bits),
-                normal: [nx, ny, nz].map(f32::from_bits),
-                uv: [u, v].map(f32::from_bits),
-            }),
-            _ => Err(Error::InvalidCall),
+        let vertices = array.iter().map(|&value| {
+            let Value::Vertex(layout, [x, y, z, a, b, c, u, v]) = value else {
+                return Err(Error::InvalidCall);
+            };
+            let position = [x, y, z].map(f32::from_bits);
+            Ok(match layout {
+                Layout::PositionColored => Vertex::Colored { position, argb: a },
+                Layout::PositionNormal => Vertex::Normal {
+                    position,
+                    normal: [a, b, c].map(f32::from_bits),
+                },
+                Layout::PositionNormalTextured => Vertex::Textured {
+                    position,
+                    normal: [a, b, c].map(f32::from_bits),
+                    uv: [u, v].map(f32::from_bits),
+                },
+            })
         });
         self.data = Some(VertexBuffer::upload(self.layout, vertices).map_err(fault)?);
         self.locked = None;
@@ -89,6 +92,8 @@ struct Display {
     control: usize,
     state: usize,
     transforms: usize,
+    light_collection: usize,
+    lights: [Option<usize>; pocket_d3dm::MAX_LIGHTS],
     texture_state: usize,
     stage: usize,
     textures: HashMap<usize, Texture>,
@@ -106,6 +111,8 @@ impl Display {
         device: Device,
     ) -> Result<Self, Fault> {
         Ok(Self {
+            light_collection: machine.service_identity()?,
+            lights: [None; pocket_d3dm::MAX_LIGHTS],
             texture_state: machine.service_identity()?,
             stage: machine.service_identity()?,
             textures: HashMap::new(),
@@ -174,13 +181,30 @@ impl Graphics {
         let Some(d) = &self.display else { return };
         if id == d.id {
             roots.extend(
-                [d.control, d.state, d.transforms, d.texture_state, d.stage].map(Value::Reference),
+                [
+                    d.control,
+                    d.state,
+                    d.transforms,
+                    d.light_collection,
+                    d.texture_state,
+                    d.stage,
+                ]
+                .map(Value::Reference),
             );
+            roots.extend(d.lights.iter().flatten().copied().map(Value::Reference));
             roots.extend(d.bound.map(Value::Reference));
             roots.extend(d.stream.map(Value::Reference));
             roots.extend(d.reset.iter().copied());
         }
-        if [d.state, d.transforms, d.texture_state, d.stage].contains(&id)
+        if [
+            d.state,
+            d.transforms,
+            d.light_collection,
+            d.texture_state,
+            d.stage,
+        ]
+        .contains(&id)
+            || d.lights.contains(&Some(id))
             || d.textures.contains_key(&id)
         {
             roots.push(Value::Reference(d.id));
@@ -245,6 +269,15 @@ impl Graphics {
             .ok_or(Fault::InvalidD3dmCall)
     }
 
+    fn light(&mut self, id: usize) -> Result<&mut pocket_d3dm::DirectionalLight, Fault> {
+        let d = self.display.as_mut().ok_or(Fault::InvalidD3dmCall)?;
+        let index = d
+            .lights
+            .iter()
+            .position(|&slot| slot == Some(id))
+            .ok_or(Fault::InvalidD3dmCall)?;
+        Ok(&mut d.device.lights[index])
+    }
     fn matrix(&mut self, machine: &mut Machine, m: math::Matrix) -> Result<Value, Fault> {
         if !m.iter().all(|v| v.is_finite()) {
             return Err(Fault::InvalidD3dmCall);
@@ -303,6 +336,45 @@ impl Graphics {
             }
             (Member::ResetHandler, [Ref(id), handler @ Delegate { .. }]) => {
                 subscribe(&mut self.display(*id)?.reset, *handler)?
+            }
+            (Member::Adapters, []) => return Ok(Some(Value::AdapterList)),
+            (Member::AdapterOrdinal, [address])
+                if machine.read_address(*address) == Some(Value::DeviceCaps) =>
+            {
+                return Ok(Some(Int(0)))
+            }
+            (Member::AdapterItem, [Value::AdapterList, Int(index)]) => {
+                if *index != 0 {
+                    return Err(invalid);
+                }
+                return Ok(Some(Value::Adapter));
+            }
+            (Member::AdapterInformation, [Value::Adapter]) => {
+                return Ok(Some(Value::AdapterDetails))
+            }
+            // The virtual adapter has a stable identity and no PCI vendor or device.
+            (Member::DeviceId | Member::VendorId, [address])
+                if machine.read_address(*address) == Some(Value::AdapterDetails) =>
+            {
+                return Ok(Some(Int(0)))
+            }
+            (Member::Identifier, [address])
+                if machine.read_address(*address) == Some(Value::AdapterDetails) =>
+            {
+                return Ok(Some(Value::Guid(
+                    0x9edf17c6_1913_4c65_b1b0_249b7998d822u128.to_be_bytes(),
+                )))
+            }
+            (Member::HardwareCaps, [address])
+                if machine.read_address(*address) == Some(Value::DeviceCaps) =>
+            {
+                return Ok(Some(Value::HardwareCaps))
+            }
+            // A host GL context does not guarantee hardware acceleration.
+            (Member::HardwareLighting | Member::HardwareRasterization, [address])
+                if machine.read_address(*address) == Some(Value::HardwareCaps) =>
+            {
+                return Ok(Some(Int(0)))
             }
             (Member::Caps, [Ref(id)]) => {
                 self.display(*id)?;
@@ -379,6 +451,57 @@ impl Graphics {
                     _ => return Err(invalid),
                 }
             }
+            (Member::MaterialAmbient | Member::MaterialDiffuse, [address, Int(color)]) => {
+                let Some(Value::Material(mut material)) = machine.read_address(*address) else {
+                    return Err(invalid);
+                };
+                if member == Member::MaterialAmbient {
+                    material.ambient = *color as u32;
+                } else {
+                    material.diffuse = *color as u32;
+                }
+                machine.write_address(*address, Value::Material(material))?;
+            }
+            (Member::SetMaterial, [Ref(id), Value::Material(material)]) => {
+                self.display(*id)?.device.material = *material
+            }
+            (Member::Lights, [Ref(id)]) => {
+                return Ok(Some(Ref(self.display(*id)?.light_collection)))
+            }
+            (Member::LightItem, [Ref(id), Int(index)]) => {
+                let d = self
+                    .display
+                    .as_mut()
+                    .filter(|d| d.light_collection == *id)
+                    .ok_or(invalid)?;
+                let slot = d
+                    .lights
+                    .get_mut(*index as usize)
+                    .ok_or(Fault::InvalidD3dmCall)?;
+                if let Some(key) = *slot {
+                    return Ok(Some(Ref(key)));
+                }
+                let key = machine.service_identity()?;
+                *slot = Some(key);
+                return Ok(Some(Ref(key)));
+            }
+            // Directional is the only supported source type.
+            (Member::LightType, [Ref(id), Int(3)]) => {
+                self.light(*id)?;
+            }
+            (Member::LightDiffuse, [Ref(id), Int(color)]) => {
+                self.light(*id)?.diffuse = *color as u32
+            }
+            (Member::LightDirection, [Ref(id), Vector3(direction)]) => self
+                .light(*id)?
+                .set_direction(direction.map(f32::from_bits))
+                .map_err(fault)?,
+            (Member::LightEnabled, [Ref(id), Int(enabled)]) => {
+                self.light(*id)?.enabled = *enabled != 0
+            }
+            (Member::Ambient, [Ref(id), Int(color)]) => {
+                self.render_state(*id)?.ambient = *color as u32
+            }
             (Member::Lighting, [Ref(id), Int(v)]) => self.render_state(*id)?.lighting = *v != 0,
             (Member::DepthTest, [Ref(id), Int(v)]) => self
                 .render_state(*id)?
@@ -399,7 +522,7 @@ impl Graphics {
                     .ok_or(invalid)?;
                 return Ok(Some(Ref(d.stage)));
             }
-            // The unlit stage implements MODULATE(texture, diffuse), alpha disabled on RGB565.
+            // Stage zero implements MODULATE(texture, diffuse), alpha disabled on RGB565.
             (Member::ColorOperation, [Ref(id), Int(4)])
             | (Member::ColorArgument1, [Ref(id), Int(2)])
             | (Member::ColorArgument2, [Ref(id), Int(0)])
@@ -520,7 +643,10 @@ mod tests {
         assert_eq!(buffer.unlock(&machine), Err(Fault::InvalidD3dmCall));
         let array = buffer.lock(&mut machine).unwrap();
         assert_eq!(buffer.lock(&mut machine), Err(Fault::InvalidD3dmCall));
-        let vertex = Value::PositionColored([1f32.to_bits(), 0, 0, 0x78123456]);
+        let vertex = Value::Vertex(
+            Layout::PositionColored,
+            [1f32.to_bits(), 0, 0, 0x78123456, 0, 0, 0, 0],
+        );
         machine.array_mut(array).unwrap()[0] = vertex;
         buffer.unlock(&machine).unwrap();
         machine.array_mut(array).unwrap()[0] = Value::Null;

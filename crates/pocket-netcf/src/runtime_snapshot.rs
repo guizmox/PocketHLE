@@ -96,11 +96,16 @@ impl ManagedSnapshot {
             return Err("Invalid managed string table".into());
         }
         let valid_value = |value| match value {
-            vm::Value::PositionColored(_)
+            vm::Value::Vertex(..)
             | vm::Value::VertexFormat(_)
-            | vm::Value::PositionNormalTextured(_)
             | vm::Value::DeviceCaps
-            | vm::Value::SurfaceCaps => false,
+            | vm::Value::SurfaceCaps
+            | vm::Value::Material(_)
+            | vm::Value::AdapterList
+            | vm::Value::Adapter
+            | vm::Value::AdapterDetails
+            | vm::Value::HardwareCaps
+            | vm::Value::Guid(_) => false,
             vm::Value::Image(id) => self.forms.valid_image(id),
             vm::Value::HostString(id) => id < self.strings.len(),
             vm::Value::ResourceStream(id) => id < self.streams.len(),
@@ -188,6 +193,7 @@ impl ManagedSnapshot {
         let forms_canvas = self.forms_canvas.map(PixelSnapshot::restore).transpose()?;
         Ok(Session {
             startup: Startup {
+                dialog: None,
                 d3dm: Default::default(),
                 assembly,
                 unresolved: None,

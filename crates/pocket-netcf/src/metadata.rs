@@ -768,6 +768,84 @@ impl<'a> Assembly<'a> {
         ))
     }
 
+    fn scope(&self, index: usize) -> Option<usize> {
+        let width = coded_width(&self.rows, 2, &[0, 26, 35, 1]);
+        let offset = self.type_refs.checked_add(
+            index
+                .checked_sub(1)?
+                .checked_mul(width + 2 * self.string_size)?,
+        )?;
+        read_index(self.tables, offset, width)
+    }
+    fn assembly_name(&self, scope: usize) -> Option<&'a str> {
+        let index = scope >> 2;
+        if scope & 3 != 2 || index == 0 || index > self.rows[35] {
+            return None;
+        }
+        let size = 12 + 2 * self.blob_size + 2 * self.string_size;
+        let start = self
+            .table_after_members(35)?
+            .checked_add((index - 1).checked_mul(size)?)?;
+        let row = range(self.tables, start, size)?;
+        string_at(
+            self.strings,
+            read_index(row, 12 + self.blob_size, self.string_size)?,
+        )
+    }
+    fn external(&self, index: usize) -> Option<(&'a str, &'a str)> {
+        use d3dm::{D3D, DX};
+        let (ns, name) = self.type_ref(index)?;
+        let scope = self.scope(index)?;
+        if ns.is_empty() && scope & 3 == 3 {
+            let parent = scope >> 2;
+            if self.type_ref(parent)? == (D3D, "CustomVertex")
+                && self.assembly_name(self.scope(parent)?)? == DX
+            {
+                return match name {
+                    "PositionColored" => Some((D3D, "CustomVertex.PositionColored")),
+                    "PositionNormal" => Some((D3D, "CustomVertex.PositionNormal")),
+                    "PositionNormalTextured" => Some((D3D, "CustomVertex.PositionNormalTextured")),
+                    _ => None,
+                };
+            }
+            return None;
+        }
+        let expected = match ns {
+            DX | D3D => DX,
+            "System" | "System.IO" => "mscorlib",
+            "System.Windows.Forms" | "System.Drawing" => ns,
+            _ => return None,
+        };
+        (self.assembly_name(scope)? == expected).then_some((ns, name))
+    }
+    fn owner(&self, token: u32) -> Option<(&'a str, &'a str)> {
+        let (row, size) = self.member_row(token)?;
+        let parent = read_index(row, 0, size)?;
+        if parent & 7 != 1 {
+            return None;
+        }
+        self.external(parent >> 3)
+    }
+    pub(crate) fn primitive_to_string(&self, token: u32) -> bool {
+        matches!(self.owner(token), Some(("System", "Boolean" | "Int32")))
+            && self.method_signature_blob(token) == Some(&[0x20, 0, 14])
+    }
+    pub(crate) fn message_box_show(&self, token: u32) -> Option<()> {
+        const FORMS: &str = "System.Windows.Forms";
+        if self.owner(token)? != (FORMS, "MessageBox") || self.member_name(token)? != "Show" {
+            return None;
+        }
+        let bytes = self
+            .method_signature_blob(token)?
+            .strip_prefix(&[0, 1, 0x11])?;
+        let (coded, tail) = compressed(bytes)?;
+        (coded & 3 == 1 && self.external(coded >> 2)? == (FORMS, "DialogResult") && tail == [14])
+            .then_some(())
+    }
+    pub(crate) fn object_concat(&self, token: u32) -> bool {
+        self.owner(token) == Some(("System", "String"))
+            && self.method_signature_blob(token) == Some(&[0, 1, 14, 0x1d, 0x1c])
+    }
     fn method_signature_blob(&self, token: u32) -> Option<&[u8]> {
         let token = self.method_spec(token).map_or(token, |(target, _)| target);
         let (row, offset) = if token >> 24 == 6 {

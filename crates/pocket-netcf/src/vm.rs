@@ -52,19 +52,31 @@ pub enum Value {
     SensorVector([u64; 3]),
     KeyChar(u16),
     #[serde(skip)]
-    PositionColored([u32; 4]),
-    #[serde(skip)]
-    PositionNormalTextured([u32; 8]),
+    Vertex(pocket_d3dm::Layout, [u32; 8]),
     #[serde(skip)]
     VertexFormat(pocket_d3dm::Layout),
     #[serde(skip)]
     DeviceCaps,
     #[serde(skip)]
     SurfaceCaps,
+    #[serde(skip)]
+    Material(pocket_d3dm::Material),
+    #[serde(skip)]
+    AdapterList,
+    #[serde(skip)]
+    Adapter,
+    #[serde(skip)]
+    AdapterDetails,
+    #[serde(skip)]
+    HardwareCaps,
+    #[serde(skip)]
+    Guid([u8; 16]),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fault {
+    HostStopped,
+    UnsupportedValueType(u32),
     Decode(il::DecodeError),
     Stack,
     Argument,
@@ -125,6 +137,9 @@ pub trait Environment<'image> {
     }
     fn field_default(&self, _token: u32) -> Value {
         Value::Null
+    }
+    fn initial_value(&self, _token: u32) -> Option<Value> {
+        None
     }
     fn array_element_default(&self, _token: u32) -> Value {
         Value::Null
@@ -871,6 +886,14 @@ impl Machine {
                     };
                     self.fields(Value::Reference(object))?;
                     stack.push(Value::FieldAddress(object, field));
+                }
+                Instruction::InitObject(ty) => {
+                    let address = stack.pop().ok_or(Fault::Stack)?;
+                    let ty = environment.resolve_type(token, ty);
+                    let value = environment
+                        .initial_value(ty)
+                        .ok_or(Fault::UnsupportedValueType(ty))?;
+                    self.write_address(address, value)?;
                 }
                 Instruction::StoreIndirectFloat | Instruction::StoreObject => {
                     let value = stack.pop().ok_or(Fault::Stack)?;

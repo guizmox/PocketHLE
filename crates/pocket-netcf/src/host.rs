@@ -99,8 +99,8 @@ pub struct Options {
 pub fn run(
     executable: &Path,
     options: Options,
-    mut poll: impl FnMut(&mut Vec<InputEvent>, &mut Vec<CaptureRequest>) -> Poll,
-    mut present: impl FnMut(&Framebuffer),
+    poll: impl FnMut(&mut Vec<InputEvent>, &mut Vec<CaptureRequest>) -> Poll,
+    present: impl FnMut(&Framebuffer),
     audio_ready: impl FnOnce(&mut pocket_kernel::AudioEngine),
 ) -> Result<(), String> {
     use std::io::Read;
@@ -115,6 +115,23 @@ pub fn run(
         return Err("Managed image exceeds the 32 MiB limit".into());
     }
     let offset = options.restore.as_ref().map_or(0, |s| s.elapsed_ms());
+    // Modal calls borrow the same host callbacks as the outer event loop.
+    let poll = std::cell::RefCell::new(poll);
+    let present = std::cell::RefCell::new(present);
+    let stopped = std::cell::Cell::new(false);
+    let redraw = std::cell::Cell::new(false);
+    let dialog = |message: &str| {
+        let accepted = crate::dialog::show(
+            options.size,
+            message,
+            &mut *poll.borrow_mut(),
+            &mut *present.borrow_mut(),
+        );
+        stopped.set(!accepted);
+        redraw.set(true);
+        accepted
+    };
+    let fresh = options.restore.is_none();
     let mut session = match options.restore {
         Some(saved) => saved.restore(
             &bytes,
@@ -123,7 +140,7 @@ pub fn run(
             executable.parent().map(Path::to_path_buf),
             (options.gpu_renderer, options.gles_internal_resolution),
         )?,
-        None => Session::start_in(
+        None => Session::prepare(
             &bytes,
             options.size,
             INSTRUCTIONS_PER_CALLBACK,
@@ -134,6 +151,14 @@ pub fn run(
         )
         .map_err(|e| format!("Managed startup: {e:?}"))?,
     };
+    session.set_dialog(&dialog);
+    if fresh {
+        let init = session.initialize(INSTRUCTIONS_PER_CALLBACK);
+        if stopped.get() {
+            return Ok(());
+        }
+        init.map_err(|e| format!("Managed startup: {e:?}"))?;
+    }
     audio_ready(session.audio());
     let mut framebuffer = Framebuffer::new(options.size.0, options.size.1);
     let mut generation = 0;
@@ -149,7 +174,7 @@ pub fn run(
         .map(|fps| Duration::from_secs_f64(1.0 / f64::from(fps)));
     let run = (|| {
         while session.running() {
-            match poll(&mut events, &mut captures) {
+            match poll.borrow_mut()(&mut events, &mut captures) {
                 Poll::Continue => {}
                 Poll::Stop => break,
                 Poll::Discard => {
@@ -204,12 +229,12 @@ pub fn run(
                 .is_none_or(|(last, interval)| now.duration_since(last) >= interval)
             {
                 if let Some((next, size, pixels)) = session.frame() {
-                    if next != generation && size == options.size {
+                    if (redraw.replace(false) || next != generation) && size == options.size {
                         framebuffer.pixels.copy_from_slice(pixels);
                         session.paint_controls(&mut framebuffer);
                         framebuffer.mark_dirty();
                         framebuffer.presentation_stats.record_present();
-                        present(&framebuffer);
+                        present.borrow_mut()(&framebuffer);
                         last_present = Some(now);
                         generation = next;
                     }
@@ -219,6 +244,9 @@ pub fn run(
         }
         Ok(())
     })();
+    if stopped.get() {
+        return Ok(());
+    }
     let close = if discard {
         Ok(())
     } else {
@@ -260,5 +288,72 @@ mod tests {
             assert_eq!(input.acceleration(None), expected);
         }
         accelerometer::publish(false, None);
+    }
+
+    #[test]
+    #[ignore = "requires POCKETHLE_LIGHTS_EXE"]
+    fn managed_d3dm_modal_prompts_precede_animated_lighting() {
+        let path = std::env::var_os("POCKETHLE_LIGHTS_EXE").unwrap();
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        let mut polls = 0;
+        let mut frames = 0;
+        let mut lit = 0;
+        let mut first = None;
+        let mut changed = false;
+        let options = Options {
+            size: (240, 320),
+            restore: None,
+            save_root: None,
+            guest_path: None,
+            tilt: None,
+            accelerometer_to_arrows: false,
+            gpu_renderer: gpu,
+            gles_internal_resolution: 1,
+            frame_rate_limit: None,
+        };
+        run(
+            Path::new(&path),
+            options,
+            |events, _| {
+                polls += 1;
+                if polls <= 4 {
+                    events.push(InputEvent::KeyDown { vk: 13 });
+                }
+                if polls == 11 {
+                    events.push(InputEvent::KeyDown { vk: 27 });
+                }
+                if polls > 12 {
+                    Poll::Stop
+                } else {
+                    Poll::Continue
+                }
+            },
+            |frame| {
+                frames += 1;
+                if frames > 4 {
+                    let initial = first.get_or_insert_with(|| frame.pixels.clone());
+                    changed |= *initial != frame.pixels;
+
+                    let turquoise = frame
+                        .pixels
+                        .chunks_exact(2)
+                        .filter(|p| {
+                            let c = u16::from_le_bytes([p[0], p[1]]);
+                            (c >> 11) <= 5 && ((c >> 5) & 63) > 18 && (c & 31) > 9
+                        })
+                        .count();
+                    if turquoise > 100 {
+                        lit += 1;
+                    }
+                } else {
+                    assert!(frame.pixels.windows(2).any(|p| p == [0, 0]));
+                }
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(polls, 11);
+        assert_eq!(frames, 10);
+        assert!(lit > 0 && changed);
     }
 }

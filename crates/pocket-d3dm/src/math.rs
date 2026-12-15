@@ -14,7 +14,7 @@ fn dot(a: Vector, b: Vector) -> f32 {
 fn cross([a, b, c]: Vector, [x, y, z]: Vector) -> Vector {
     [b * z - c * y, c * x - a * z, a * y - b * x]
 }
-fn unit(v: Vector) -> Result<Vector, Error> {
+pub(crate) fn unit(v: Vector) -> Result<Vector, Error> {
     let length = dot(v, v).sqrt();
     if !length.is_finite() || length == 0. {
         return Err(Error::InvalidCall);

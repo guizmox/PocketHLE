@@ -48,6 +48,7 @@ pub enum Instruction {
     FieldAddress(u32),
     StoreIndirectFloat,
     StoreObject,
+    InitObject(u32),
     ConvertFloat,
     Negate,
     Arithmetic(u8),
@@ -194,6 +195,16 @@ pub fn decode(code: &[u8], offset: usize) -> Result<(Instruction, usize), Decode
             5
         }),
         0x8d => (NewArray(token()?), 5),
+        0xfe if operand.first() == Some(&0x15) => (
+            InitObject(u32::from_le_bytes(
+                operand
+                    .get(1..5)
+                    .ok_or(truncated)?
+                    .try_into()
+                    .map_err(|_| truncated)?,
+            )),
+            6,
+        ),
         0xfe if matches!(operand.first(), Some(6 | 7)) => (
             (if operand[0] == 6 {
                 LoadFunction
@@ -227,6 +238,17 @@ pub fn decode(code: &[u8], offset: usize) -> Result<(Instruction, usize), Decode
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn initobj_requires_a_complete_type_token() {
+        let bytes = [0xfe, 0x15, 0x30, 0, 0, 1];
+        for len in 0..6 {
+            assert!(super::decode(&bytes[..len], 0).is_err());
+        }
+        assert_eq!(
+            super::decode(&bytes, 0).unwrap(),
+            (super::Instruction::InitObject(0x01000030), 6)
+        );
+    }
     #[test]
     fn nop_and_unsigned_byte_conversion_advance_one_byte() {
         for offset in 0..2 {

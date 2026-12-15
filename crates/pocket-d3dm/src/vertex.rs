@@ -1,4 +1,4 @@
-//! Convert managed vertex data once at upload. Both layouts use little-endian floats.
+//! Convert managed vertex data once at upload. All layouts use little-endian floats.
 use crate::Error;
 use pocket_gles::{
     context::{Context, GuestMemory},
@@ -11,12 +11,14 @@ pub const MAX_VERTICES: usize = 65536;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
     PositionColored,
+    PositionNormal,
     PositionNormalTextured,
 }
 impl Layout {
     fn stride(self) -> usize {
         match self {
             Self::PositionColored => 16,
+            Self::PositionNormal => 24,
             Self::PositionNormalTextured => 32,
         }
     }
@@ -27,6 +29,10 @@ pub enum Vertex {
     Colored {
         position: [f32; 3],
         argb: u32,
+    },
+    Normal {
+        position: [f32; 3],
+        normal: [f32; 3],
     },
     Textured {
         position: [f32; 3],
@@ -68,6 +74,10 @@ impl VertexBuffer {
                 Ok(())
             };
             match (layout, v?) {
+                (Layout::PositionNormal, Vertex::Normal { position, normal }) => {
+                    floats(&position)?;
+                    floats(&normal)?;
+                }
                 (Layout::PositionColored, Vertex::Colored { position, argb }) => {
                     floats(&position)?;
                     let [a, r, g, b] = argb.to_be_bytes();
@@ -98,6 +108,10 @@ impl VertexBuffer {
             let component = |i: usize| f32::from_le_bytes(v[i * 4..i * 4 + 4].try_into().unwrap());
             let position = std::array::from_fn(component);
             match self.layout {
+                Layout::PositionNormal => Vertex::Normal {
+                    position,
+                    normal: std::array::from_fn(|i| component(i + 3)),
+                },
                 Layout::PositionColored => Vertex::Colored {
                     position,
                     argb: u32::from_be_bytes([v[15], v[12], v[13], v[14]]),
@@ -118,17 +132,24 @@ impl VertexBuffer {
     }
     pub(crate) fn configure(&self, ctx: &mut Context, texture: bool) -> Result<(), Error> {
         let textured = self.layout == Layout::PositionNormalTextured;
-        if texture && !textured {
+        let colored = self.layout == Layout::PositionColored;
+        if (texture && !textured) || (ctx.lighting.enabled && colored) {
             return Err(Error::Unsupported);
         }
         let stride = self.layout.stride() as u32;
         ctx.set_vertex_pointer(3, GL_FLOAT, stride, BASE);
         ctx.set_client_state(GL_VERTEX_ARRAY, true);
-        ctx.set_client_state(GL_COLOR_ARRAY, !textured);
+        ctx.set_client_state(GL_COLOR_ARRAY, colored);
+        ctx.set_client_state(pocket_gles::GL_NORMAL_ARRAY, ctx.lighting.enabled);
+        if ctx.lighting.enabled {
+            ctx.set_normal_pointer(GL_FLOAT, stride, BASE + 12);
+        }
         ctx.set_client_state(GL_TEXTURE_COORD_ARRAY, texture);
-        if textured {
-            ctx.current_color = [1.; 4];
+        if texture {
             ctx.set_texcoord_pointer(2, GL_FLOAT, stride, BASE + 24);
+        }
+        if !colored {
+            ctx.current_color = [1.; 4];
         } else {
             ctx.set_color_pointer(4, GL_UNSIGNED_BYTE, stride, BASE + 12);
         }
