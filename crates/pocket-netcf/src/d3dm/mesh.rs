@@ -63,7 +63,8 @@ impl Graphics {
         if span.len() > lock.capacity - lock.bytes.len() {
             return Err(Fault::StreamIo);
         }
-        machine.charge(span.len())?;
+        // The stream copies packed data in bulk, without guest element dispatch.
+        machine.charge(span.len().div_ceil(4))?;
         lock.bytes
             .extend_from_slice(&machine.bytes(array).ok_or(Fault::Reference)?[span]);
         Ok(())

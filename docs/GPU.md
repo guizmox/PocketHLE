@@ -49,6 +49,10 @@ selects the renderer's depth buffer. Precision depends on the backend. The devic
 uses an independent `pocket-gles` context. It remaps clip depth before drawing.
 `Present` publishes an RGB565 frame through the managed host path. GPU rendering
 therefore includes a readback. A session cannot mix EGL and D3DM contexts.
+Windowed presentation accepts discard and full-frame copy with vertical
+synchronization. For the latter, the host approximates retrace by limiting
+publication to 60 Hz or the lower configured frame rate. There is no physical
+scanout synchronization.
 
 `PositionColored` and `PositionNormalColored` supply unlit diffuse ARGB.
 The latter retains normals across buffer locks. `PositionNormal` and
@@ -122,8 +126,21 @@ owns volatile GPU data. Clears and geometry after text are unsupported.
 
 For managed D3DM applications, the host allows up to four million instructions
 for startup and pointer release to accommodate procedural geometry. Frame and
-timer callbacks retain the 500,000 instruction limit. The aggregate array
-allocation limit remains 500,000 elements per callback.
+timer callbacks retain the 500,000 instruction limit. The shared allocation
+budget is 500,000 units per callback. During bulk setup with a live D3DM
+device, a zero-filled byte array costs one unit per four bytes, rounded up.
+Other arrays retain the per-element charge. Mesh stream uploads charge one
+instruction per four bytes. Resource reads still charge per byte.
+
+Managed HTC sensor wrappers linked into the guest can read the existing
+accelerometer and subscribe to navigation ring rotation. The adapter checks
+the wrapper types, method signatures and SDK imports. It handles the managed
+interface directly. It does not expose a native HTC driver, registry
+notifications or a window procedure hook. With a ring listener, Pocket PC buttons
+P1 and P2 supply opposite wheel steps. A wheel delta of 120 maps to 1/16
+turn. The first event has no measured rate. The guest controls
+camera filtering and zoom. Synchronous managed sleep is limited to 100 ms
+in total per callback, including a minimum charge of 1 ms for a yield.
 
 Native COM entry points, fog, multiple texture stages,
 stencil, custom render targets, point and spot lights, device reset and
@@ -159,6 +176,13 @@ The test checks repeated presentation of a static image, paragraph wrapping,
 six sprite lines and resource release in portrait and landscape. The same
 GPU switch applies. At 320 × 240 the sample positions the red line and the
 first white line at the same height. Use 240 × 320 to see them separately.
+
+For the sensor-driven model, set `POCKETHLE_VIEWER_EXE` and run
+`cargo test --locked -p pocket-netcf sensor_viewer -- --ignored`.
+The test varies gravity, restores the initial pose, zooms in and out at
+constant tilt, and closes with Escape. The same GPU switch applies.
+The default upright sensor position gives a close overhead view.
+A flat device with positive Z acceleration gives a frontal view.
 
 To check the guest loader separately, set `POCKETHLE_MESHES_EXE` to the original
 sample and run `cargo test --locked -p pocket-netcf embedded_mesh_loader -- --ignored`.

@@ -20,8 +20,14 @@ impl Machine {
         self.allocate(Object::Array(values))
     }
 
-    pub(super) fn new_bytes(&mut self, len: usize) -> Result<Value, Fault> {
-        self.charge_array(len)?;
+    pub(super) fn new_bytes(&mut self, len: usize, packed_upload: bool) -> Result<Value, Fault> {
+        // During bulk setup, charge zero-filled contiguous buffers in 32-bit
+        // words. Regular callbacks and tagged arrays retain per-element costs.
+        self.charge_array(if packed_upload && self.bulk_setup {
+            len.div_ceil(4)
+        } else {
+            len
+        })?;
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(len).map_err(|_| Fault::Budget)?;
         bytes.resize(len, 0);
@@ -202,7 +208,7 @@ mod tests {
     #[test]
     fn byte_addresses_round_trip_and_keep_their_buffer_live() {
         let mut m = Machine::new(8);
-        let array = m.new_bytes(2).unwrap();
+        let array = m.new_bytes(2, false).unwrap();
         let Value::Reference(id) = array else {
             panic!()
         };

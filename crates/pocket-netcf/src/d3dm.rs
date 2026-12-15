@@ -144,6 +144,7 @@ struct Display {
     transforms: usize,
     light_collection: usize,
     presentation: usize,
+    copy_vsync: bool,
     overlay: Option<pocket_kernel::gdi::Bitmap>,
     sprites: text::Sprites,
     fonts: BTreeMap<usize, pocket_kernel::gdi::Font>,
@@ -172,6 +173,7 @@ impl Display {
         Ok(Self {
             light_collection: machine.service_identity()?,
             presentation: machine.service_identity()?,
+            copy_vsync: false,
             overlay: None,
             sprites: Default::default(),
             fonts: BTreeMap::new(),
@@ -249,6 +251,9 @@ impl Graphics {
     #[cfg(test)]
     pub fn gpu_active(&self) -> bool {
         self.display.as_ref().is_some_and(|d| d.device.gpu_active())
+    }
+    pub fn copy_vsync(&self) -> bool {
+        self.display.as_ref().is_some_and(|d| d.copy_vsync)
     }
     pub fn has_device(&self) -> bool {
         self.display.is_some()
@@ -468,7 +473,10 @@ impl Graphics {
             }
             (Member::Device, [Ref(id), Int(0), Int(0), Ref(control), Int(0), Ref(p)]) => {
                 let p = self.parameters.get(p).ok_or(invalid)?;
-                if self.display.is_some() || !p.windowed || p.swap != 1 {
+                const DISCARD: i32 = 1;
+                const COPY_VSYNC: i32 = 4;
+                if self.display.is_some() || !p.windowed || !matches!(p.swap, DISCARD | COPY_VSYNC)
+                {
                     return Err(Fault::UnsupportedD3dmState);
                 }
                 if p.auto_depth && p.depth_format != 24 {
@@ -478,7 +486,9 @@ impl Graphics {
                 if p.auto_depth {
                     device.enable_depth_surface();
                 }
-                self.display = Some(Box::new(Display::new(machine, *id, *control, device)?));
+                let mut display = Display::new(machine, *id, *control, device)?;
+                display.copy_vsync = p.swap == COPY_VSYNC;
+                self.display = Some(Box::new(display));
             }
             (Member::ResetHandler, [Ref(id), handler @ Delegate { .. }]) => {
                 subscribe(&mut self.display(*id)?.reset, *handler)?

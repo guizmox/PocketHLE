@@ -2,6 +2,7 @@
 pub(crate) mod binary;
 pub(crate) mod d3dm;
 pub(crate) mod framework;
+pub(crate) mod htc;
 mod signature;
 
 use crate::vm;
@@ -364,6 +365,12 @@ impl<'a> Assembly<'a> {
         let methods = index_width(self.rows[5].max(self.rows[6]));
         let fields = index_width(self.rows[3].max(self.rows[4]));
         read_index(row, row.len().checked_sub(methods + fields)?, fields)
+    }
+
+    fn local_type_name(&self, index: usize) -> Option<(&'a str, &'a str)> {
+        let row = self.type_row(index)?;
+        let name = |offset| string_at(self.strings, read_index(row, offset, self.string_size)?);
+        Some((name(4 + self.string_size)?, name(4)?))
     }
 
     fn type_row(&self, index: usize) -> Option<&'a [u8]> {
@@ -840,7 +847,9 @@ impl<'a> Assembly<'a> {
         }
         let expected = match ns {
             DX | D3D => DX,
-            "System" | "System.IO" | "System.Text" | "System.Collections" => "mscorlib",
+            "System" | "System.Threading" | "System.IO" | "System.Text" | "System.Collections" => {
+                "mscorlib"
+            }
             "System.Windows.Forms" | "System.Drawing" => ns,
             _ => return None,
         };
@@ -940,15 +949,7 @@ impl<'a> Assembly<'a> {
             4 if self.generic_member_type(index)? & 3 == 1 => {
                 self.type_ref(self.generic_member_type(index)? >> 2)
             }
-            0 | 4 => self.local_member_owner(token).and_then(|index| {
-                let row = self.type_row(index)?;
-                let name = string_at(self.strings, read_index(row, 4, self.string_size)?)?;
-                let namespace = string_at(
-                    self.strings,
-                    read_index(row, 4 + self.string_size, self.string_size)?,
-                )?;
-                Some((namespace, name))
-            }),
+            0 | 4 => self.local_type_name(self.local_member_owner(token)?),
             _ => None,
         }
     }

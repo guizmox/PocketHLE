@@ -200,6 +200,9 @@ pub trait Environment<'image> {
     fn initial_value(&self, _token: u32) -> Option<Value> {
         None
     }
+    fn packed_uploads(&self) -> bool {
+        false
+    }
     fn byte_element(&self, _token: u32) -> bool {
         false
     }
@@ -263,7 +266,9 @@ pub struct Machine {
     objects: Vec<Option<Object>>,
     free_objects: Vec<usize>,
     remaining: usize,
+    sleep_ms: u32,
     array_budget: usize,
+    bulk_setup: bool,
     statics: BTreeMap<u32, Value>,
     initialized: BTreeSet<u32>,
     locals: Vec<[Value; 256]>,
@@ -272,11 +277,13 @@ pub struct Machine {
 }
 
 impl Machine {
-    // Larger instruction allowances must not expand the per-callback heap allowance.
+    // A tagged element always consumes one unit, regardless of the instruction allowance.
     const ARRAY_BUDGET: usize = 500_000;
     fn reset_budget(&mut self, instructions: usize) {
         self.remaining = instructions;
+        self.sleep_ms = Self::SLEEP_BUDGET_MS;
         self.array_budget = Self::ARRAY_BUDGET;
+        self.bulk_setup = instructions > Self::ARRAY_BUDGET;
     }
 
     #[cfg(test)]
@@ -289,7 +296,9 @@ impl Machine {
             objects: Vec::new(),
             free_objects: Vec::new(),
             remaining: instruction_budget,
+            sleep_ms: Self::SLEEP_BUDGET_MS,
             array_budget: Self::ARRAY_BUDGET,
+            bulk_setup: instruction_budget > Self::ARRAY_BUDGET,
             statics: BTreeMap::new(),
             initialized: BTreeSet::new(),
             locals: Vec::new(),
@@ -304,6 +313,32 @@ impl Machine {
         entry: u32,
     ) -> Result<Option<Value>, Fault> {
         self.invoke(environment, entry, &[], 0)
+    }
+
+    const SLEEP_BUDGET_MS: u32 = 100;
+    pub(crate) fn sleep(&mut self, ms: i32) -> Result<(), Fault> {
+        let ms = u32::try_from(ms).map_err(|_| Fault::Budget)?;
+        self.sleep_ms = self.sleep_ms.checked_sub(ms.max(1)).ok_or(Fault::Budget)?;
+        if ms == 0 {
+            std::thread::yield_now()
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(ms.into()))
+        }
+        Ok(())
+    }
+    /// Dispatch one multicast event under a shared callback budget.
+    pub(crate) fn dispatch_pair<'image>(
+        &mut self,
+        environment: &mut impl Environment<'image>,
+        handlers: &[Value],
+        args: [Value; 2],
+        budget: usize,
+    ) -> Result<(), Fault> {
+        self.reset_budget(budget);
+        for &handler in handlers {
+            self.invoke_pair(environment, handler, args, 0)?;
+        }
+        Ok(())
     }
 
     pub fn event<'image>(
@@ -336,15 +371,30 @@ impl Machine {
         event: Value,
         depth: usize,
     ) -> Result<(), Fault> {
+        self.invoke_pair(
+            environment,
+            handler,
+            [Value::Reference(sender), event],
+            depth,
+        )
+    }
+    fn invoke_pair<'image>(
+        &mut self,
+        environment: &mut impl Environment<'image>,
+        handler: Value,
+        [first, second]: [Value; 2],
+        depth: usize,
+    ) -> Result<(), Fault> {
         let Value::Delegate { target, method } = handler else {
             return Err(Fault::Reference);
         };
-        let mut args = Vec::with_capacity(3);
-        if let Some(target) = target {
-            args.push(Value::Reference(target));
-        }
-        args.extend([Value::Reference(sender), event]);
-        self.invoke(environment, method, &args, depth)?;
+        let args = [target.map_or(Value::Null, Value::Reference), first, second];
+        self.invoke(
+            environment,
+            method,
+            &args[usize::from(target.is_none())..],
+            depth,
+        )?;
         Ok(())
     }
 
@@ -802,19 +852,10 @@ impl Machine {
                         _ => None,
                     };
                     let jump = match (left, right) {
-                        (Value::Int(left), Value::Int(right)) => match operation {
-                            0 => left == right,
-                            1 => left >= right,
-                            2 => left > right,
-                            3 => left <= right,
-                            4 => left < right,
-                            5 => left != right,
-                            6 => (left as u32) >= (right as u32),
-                            7 => (left as u32) > (right as u32),
-                            8 => (left as u32) <= (right as u32),
-                            9 => (left as u32) < (right as u32),
-                            _ => return Err(Fault::InvalidBranch),
-                        },
+                        (Value::Int(a), Value::Int(b)) => {
+                            integer_branch(operation, i64::from(a), i64::from(b))?
+                        }
+                        (Value::Long(a), Value::Long(b)) => integer_branch(operation, a, b)?,
                         _ => {
                             let (left, right) =
                                 float(left).zip(float(right)).ok_or(Fault::Stack)?;
@@ -1218,7 +1259,7 @@ impl Machine {
                     let length = usize::try_from(length).map_err(|_| Fault::ArrayLength)?;
                     let ty = environment.resolve_type(token, element_type);
                     let array = if environment.byte_element(ty) {
-                        self.new_bytes(length)?
+                        self.new_bytes(length, environment.packed_uploads())?
                     } else {
                         self.service_array(length, environment.array_element_default(ty))?
                     };
@@ -1537,5 +1578,63 @@ impl Machine {
         args: &[Value],
     ) -> Result<Option<Value>, Fault> {
         self.invoke(environment, token, args, 0)
+    }
+}
+
+// Sign extension preserves the ordering of both signed and unsigned i32 pairs.
+fn integer_branch(op: u8, a: i64, b: i64) -> Result<bool, Fault> {
+    let order = if op >= 6 {
+        (a as u64).cmp(&(b as u64))
+    } else {
+        a.cmp(&b)
+    };
+    Ok(match op {
+        0 => order.is_eq(),
+        1 | 6 => order.is_ge(),
+        2 | 7 => order.is_gt(),
+        3 | 8 => order.is_le(),
+        4 | 9 => order.is_lt(),
+        5 => order.is_ne(),
+        _ => return Err(Fault::InvalidBranch),
+    })
+}
+
+#[cfg(test)]
+mod budget_and_branch_tests {
+    use super::*;
+    #[test]
+    fn integer_branches_preserve_width_and_signedness() {
+        for value in [i64::MIN, i64::from(i32::MIN), -1] {
+            assert!(integer_branch(4, value, 0).unwrap());
+            assert!(integer_branch(7, value, 0).unwrap());
+            assert!(!integer_branch(6, 0, value).unwrap());
+        }
+        assert!(integer_branch(2, 1 << 32, 0).unwrap());
+        assert!(integer_branch(1, i64::MAX, i64::MAX).unwrap());
+        assert_eq!(integer_branch(10, 0, 0), Err(Fault::InvalidBranch));
+    }
+    #[test]
+    fn sleeps_have_a_cumulative_callback_limit() {
+        let mut m = Machine::new(500);
+        assert_eq!(m.sleep(-1), Err(Fault::Budget));
+        m.sleep(0).unwrap();
+        assert_eq!(m.sleep(100), Err(Fault::Budget));
+        m.reset_budget(500);
+        assert_eq!(m.sleep_ms, Machine::SLEEP_BUDGET_MS);
+    }
+    #[test]
+    fn packed_setup_arrays_share_the_tagged_allocation_limit() {
+        let mut m = Machine::new(crate::host::GEOMETRY_BUDGET);
+        assert_eq!(m.new_bytes(500_001, false), Err(Fault::Budget));
+        m.reset_budget(crate::host::GEOMETRY_BUDGET);
+        assert_eq!(m.new_bytes(2_000_001, true), Err(Fault::Budget));
+        m.reset_budget(crate::host::GEOMETRY_BUDGET);
+        assert!(m.new_bytes(1_999_995, true).is_ok());
+        assert!(m.service_array(1, Value::Null).is_ok());
+        assert_eq!(m.new_bytes(1, true), Err(Fault::Budget));
+        m.reset_budget(500_000);
+        assert_eq!(m.new_bytes(500_001, true), Err(Fault::Budget));
+        m.reset_budget(crate::host::GEOMETRY_BUDGET);
+        assert_eq!(m.service_array(500_001, Value::Null), Err(Fault::Budget));
     }
 }

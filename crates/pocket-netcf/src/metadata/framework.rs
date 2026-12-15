@@ -122,3 +122,21 @@ impl Assembly<'_> {
             })
     }
 }
+
+impl Assembly<'_> {
+    pub(crate) fn thread_sleep(&self, token: u32) -> bool {
+        self.owner(token) == Some(("System.Threading", "Thread"))
+            && self.member_name(token) == Some("Sleep")
+            && self.method_signature_blob(token) == Some(&[STATIC, 1, 1, 8])
+    }
+    pub(crate) fn single_is_nan(&self, token: u32) -> bool {
+        self.owner(token) == Some(("System", "Single"))
+            && self.member_name(token) == Some("IsNaN")
+            && self.method_signature_blob(token) == Some(&[STATIC, 1, 2, 12])
+    }
+    pub(crate) fn single_max(&self, token: u32) -> bool {
+        self.owner(token) == Some(("System", "Math"))
+            && self.member_name(token) == Some("Max")
+            && self.method_signature_blob(token) == Some(&[STATIC, 2, 12, 12, 12])
+    }
+}

@@ -41,27 +41,32 @@ impl Sensors {
         Some(Value::SensorVector([*x, *y, *z]))
     }
 
+    pub(crate) fn sample(&self) -> Value {
+        Value::Acceleration(self.acceleration.map(f32::to_bits))
+    }
+    pub(crate) fn component(vector: Value, index: usize) -> Option<Value> {
+        let bits = match vector {
+            Value::SensorVector(values) => *values.get(index)?,
+            Value::Acceleration(values) => f64::from(f32::from_bits(*values.get(index)?)).to_bits(),
+            _ => return None,
+        };
+        Some(Value::Double(bits))
+    }
+
     pub fn call(&self, kind: &str, method: &str, args: &[Value]) -> Option<Option<Value>> {
         match (kind, method, args) {
             ("IGSensor" | "IDisposable", "Dispose", [Value::Sensor]) => Some(None),
             ("GSensorFactory", "CreateGSensor", []) => Some(Some(Value::Sensor)),
-            ("IGSensor", "get_CurrentValue" | "GetGVector", [Value::Sensor]) => Some(Some(
-                Value::Acceleration(self.acceleration.map(f32::to_bits)),
-            )),
+            ("IGSensor", "get_CurrentValue" | "GetGVector", [Value::Sensor]) => {
+                Some(Some(self.sample()))
+            }
             ("GVector", "get_X" | "get_Y" | "get_Z", [vector]) => {
                 let index = match method {
                     "get_X" => 0,
                     "get_Y" => 1,
                     _ => 2,
                 };
-                let bits = match vector {
-                    Value::SensorVector(sample) => sample[index],
-                    Value::Acceleration(sample) => {
-                        f64::from(f32::from_bits(sample[index])).to_bits()
-                    }
-                    _ => return None,
-                };
-                Some(Some(Value::Double(bits)))
+                Some(Some(Self::component(*vector, index)?))
             }
             _ => None,
         }

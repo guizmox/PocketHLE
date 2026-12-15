@@ -17,6 +17,7 @@ struct Startup<'a> {
     graphics: graphics::Graphics,
     d3dm: crate::d3dm::Graphics,
     sensors: sensors::Sensors,
+    htc: crate::htc::Services,
     strings: Vec<std::rc::Rc<str>>,
     string_ids: std::collections::BTreeMap<std::rc::Rc<str>, usize>,
     string_bytes: usize,
@@ -45,9 +46,11 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn body(&self, token: u32) -> Option<&'image [u8]> {
-        self.assembly
-            .method(self.assembly.local_method(token).unwrap_or(token))
-            .map(|method| method.il)
+        let token = self.assembly.local_method(token).unwrap_or(token);
+        if self.htc.method(token).is_some() {
+            return None;
+        }
+        self.assembly.method(token).map(|method| method.il)
     }
 
     fn exception_clauses(&self, token: u32) -> Vec<vm::ExceptionClause> {
@@ -294,6 +297,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             .d3dm_default(token)
             .or_else(|| self.assembly.time_default(token))
     }
+    fn packed_uploads(&self) -> bool {
+        self.d3dm.has_device()
+    }
     fn byte_element(&self, token: u32) -> bool {
         self.assembly.byte_element(token)
     }
@@ -328,7 +334,26 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn construct_value(&self, token: u32, args: &[vm::Value]) -> Option<vm::Value> {
+        use crate::metadata::htc::Method;
         use vm::Value::{Delegate, Float, Function, Int, Null, Point, Reference, Size, SizeF};
+        match (self.htc.method(token), args) {
+            (Some(Method::Vector), _) => return sensors::Sensors::construct_vector(args),
+            (Some(Method::Handler), [receiver, Function(method)]) => {
+                let target = match receiver {
+                    Reference(id) => Some(*id),
+                    Null => None,
+                    _ => return None,
+                };
+                return self
+                    .assembly
+                    .rotation_callback(*method, target.is_some())
+                    .then_some(Delegate {
+                        target,
+                        method: *method,
+                    });
+            }
+            _ => {}
+        }
         if self.assembly.member_name(token)? != ".ctor" {
             return None;
         }
@@ -400,6 +425,14 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 return Ok(None);
             }
         }
+        if let Some(method) = self
+            .htc
+            .method(self.assembly.local_method(token).unwrap_or(token))
+        {
+            return self
+                .htc
+                .call(method, args, machine, &self.forms, &self.sensors);
+        }
         if let Some((module, name)) = self.assembly.pinvoke(token) {
             if module.eq_ignore_ascii_case("fmodce.dll") || module.eq_ignore_ascii_case("fmodce") {
                 use vm::Value::{Int, Reference};
@@ -440,6 +473,30 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         }
         let member = self.assembly.member_name(token);
         let kind = self.assembly.member_type(token);
+        match (member, args) {
+            (Some("Sleep"), [vm::Value::Int(ms)]) if self.assembly.thread_sleep(token) => {
+                machine.sleep(*ms)?;
+                return Ok(None);
+            }
+            (Some("IsNaN"), [vm::Value::Float(bits)]) if self.assembly.single_is_nan(token) => {
+                return Ok(Some(vm::Value::Int(i32::from(
+                    f32::from_bits(*bits).is_nan(),
+                ))))
+            }
+            (Some("Max"), [vm::Value::Float(a), vm::Value::Float(b)])
+                if self.assembly.single_max(token) =>
+            {
+                let x = f32::from_bits(*a);
+                return Ok(Some(vm::Value::Float(
+                    if x.is_nan() || x > f32::from_bits(*b) {
+                        *a
+                    } else {
+                        *b
+                    },
+                )));
+            }
+            _ => {}
+        }
         if kind.is_none() {
             if let Some(operation) = self.assembly.double_array_member(token) {
                 return machine.double_array(operation, args);
@@ -1558,6 +1615,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 Some("get_CornflowerBlue") => Some(0xff6495edu32),
                 Some("get_Cornsilk") => Some(0xfffff8dcu32),
                 Some("get_Gold") => Some(0xffff_d700u32),
+                Some("get_Wheat") => Some(0xfff5deb3u32),
                 Some("get_White") => Some(0xffff_ffffu32),
                 Some("get_Black") => Some(0xff00_0000u32),
                 _ => None,
@@ -1654,6 +1712,7 @@ impl<'a> Session<'a> {
         }
         let mut startup = Startup {
             dialog: None,
+            htc: crate::htc::Services::new(&assembly),
             assembly,
             unresolved: None,
             streams: Vec::new(),
@@ -1723,6 +1782,10 @@ impl<'a> Session<'a> {
         &mut self.startup.audio
     }
 
+    pub(crate) fn copy_vsync(&self) -> bool {
+        self.startup.d3dm.copy_vsync()
+    }
+
     pub fn set_acceleration(&mut self, value: [f32; 3]) {
         self.startup.sensors.set_acceleration(value);
     }
@@ -1785,6 +1848,27 @@ impl<'a> Session<'a> {
                 .map_err(|fault| self.startup.error(fault))?;
         }
         self.refresh_forms_frame();
+        self.finish_close(budget)
+    }
+
+    pub(crate) fn navigation_wheel(
+        &mut self,
+        delta: i16,
+        budget: usize,
+    ) -> Result<(), StartupError<'a>> {
+        let Some(form) = self.startup.forms.main_form() else {
+            return Ok(());
+        };
+        let Some((handlers, args)) =
+            self.startup
+                .htc
+                .wheel(form, delta, self.startup.started.elapsed())
+        else {
+            return Ok(());
+        };
+        self.machine
+            .dispatch_pair(&mut self.startup, &handlers, args, budget)
+            .map_err(|fault| self.startup.error(fault))?;
         self.finish_close(budget)
     }
 
@@ -1911,6 +1995,7 @@ impl<'a> Session<'a> {
         let mut streams = std::collections::BTreeSet::new();
         let live = self.machine.collect(roots, |value, pending| match value {
             vm::Value::Reference(id) => {
+                self.startup.htc.trace(id, pending);
                 self.startup.forms.trace_control(id, pending);
                 self.startup.d3dm.trace(id, pending);
             }
@@ -1923,6 +2008,7 @@ impl<'a> Session<'a> {
             _ => {}
         });
         self.startup.forms.sweep(&live, &images);
+        self.startup.htc.sweep(&live);
         self.startup.d3dm.sweep(&live);
         for (id, stream) in self.startup.streams.iter_mut().enumerate() {
             if !streams.contains(&id) {
@@ -2729,5 +2815,69 @@ mod text3d_tests {
             assert!(!session.startup.d3dm.active());
         }
         assert!(paragraph_bottoms[0] > paragraph_bottoms[1]);
+    }
+}
+
+#[cfg(test)]
+mod viewer_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires POCKETHLE_VIEWER_EXE"]
+    fn sensor_viewer_moves_and_closes() {
+        let bytes = std::fs::read(std::env::var_os("POCKETHLE_VIEWER_EXE").unwrap()).unwrap();
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        let mut session = Session::start_in(
+            &bytes,
+            (240, 320),
+            crate::host::GEOMETRY_BUDGET,
+            None,
+            None,
+            (gpu, 1),
+            None,
+        )
+        .unwrap();
+        assert_eq!(session.startup.d3dm.gpu_active(), gpu);
+        assert!(session.copy_vsync());
+        let background = pocket_kernel::framebuffer::pack_rgb565(245, 222, 179).to_le_bytes();
+        let mut live = None;
+        let mut serial = 0;
+        let mut paint = |s: &mut Session<'_>, sample, delta| {
+            s.set_acceleration(sample);
+            s.navigation_wheel(delta, 500_000).unwrap();
+            // The guest averages three successive gravity measurements.
+            for _ in 0..3 {
+                s.tick(serial * 50, 500_000).unwrap();
+                let next = s.frame().unwrap().0;
+                assert!(next > serial);
+                serial = next;
+            }
+            s.collect_objects();
+            let count = s.machine.object_count();
+            assert_eq!(count, *live.get_or_insert(count));
+            let (_, size, pixels) = s.frame().unwrap();
+            assert_eq!(size, (240, 320));
+            let covered = pixels.chunks_exact(2).filter(|p| *p != background).count();
+            assert!((5000..50000).contains(&covered));
+            let colors = pixels
+                .chunks_exact(2)
+                .collect::<std::collections::HashSet<_>>();
+            assert!(colors.len() > 100);
+            (pixels.to_vec(), covered)
+        };
+        let flat = [0., 0., 9.8];
+        let (front, count) = paint(&mut session, flat, 0);
+        let (side, _) = paint(&mut session, [5., 2., 8.], 0);
+        assert!(side != front);
+        let (restored, _) = paint(&mut session, flat, 0);
+        assert!(restored == front);
+        let (zoomed, larger) = paint(&mut session, flat, 120);
+        assert!(zoomed != front && larger > count);
+        let (restored, _) = paint(&mut session, flat, -120);
+        assert!(restored == front);
+        session.key_press(27, 500_000).unwrap();
+        assert!(!session.running());
+        session.collect_objects();
+        assert!(!session.startup.d3dm.active());
+        assert!(!session.startup.htc.active());
     }
 }

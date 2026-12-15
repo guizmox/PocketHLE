@@ -203,6 +203,19 @@ pub fn run(
                     InputEvent::Text { character } if character.len_utf16() == 1 => {
                         session.key_press(character as u16, INSTRUCTIONS_PER_CALLBACK)
                     }
+                    // Pocket PC hardware buttons can drive the ring on
+                    // frontends that do not forward a physical mouse wheel.
+                    InputEvent::KeyDown { vk: 0xc1 } => {
+                        session.navigation_wheel(120, INSTRUCTIONS_PER_CALLBACK)
+                    }
+                    InputEvent::KeyDown { vk: 0xc2 } => {
+                        session.navigation_wheel(-120, INSTRUCTIONS_PER_CALLBACK)
+                    }
+                    InputEvent::MouseMessage {
+                        message: 0x020a,
+                        data,
+                        ..
+                    } => session.navigation_wheel(data, INSTRUCTIONS_PER_CALLBACK),
                     InputEvent::PointerDown { x, y } => {
                         session.pointer_down(x, y, INSTRUCTIONS_PER_CALLBACK)
                     }
@@ -229,8 +242,19 @@ pub fn run(
                     INSTRUCTIONS_PER_CALLBACK,
                 )
                 .map_err(|error| format!("Managed event: {error:?}"))?;
+            // The managed host copies the whole back buffer. Approximate
+            // vertical retrace at 60 Hz unless a lower host limit applies.
+            let presentation_interval = if session.copy_vsync() {
+                Some(
+                    interval
+                        .unwrap_or_default()
+                        .max(Duration::from_secs_f64(1. / 60.)),
+                )
+            } else {
+                interval
+            };
             if last_present
-                .zip(interval)
+                .zip(presentation_interval)
                 .is_none_or(|(last, interval)| now.duration_since(last) >= interval)
             {
                 if let Some((next, size, pixels)) = session.frame() {

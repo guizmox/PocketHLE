@@ -201,6 +201,7 @@ impl ManagedSnapshot {
             startup: Startup {
                 dialog: None,
                 d3dm: Default::default(),
+                htc: crate::htc::Services::new(&assembly),
                 assembly,
                 unresolved: None,
                 unresolved_type: None,
@@ -240,6 +241,9 @@ impl Session<'_> {
         let startup = &self.startup;
         if startup.d3dm.active() {
             return Err("Managed Direct3D Mobile checkpoints are not supported".into());
+        }
+        if startup.htc.active() {
+            return Err("Active HTC sensor checkpoints are not supported".into());
         }
         let bytes = startup.assembly.image();
         let base = bytes.as_ptr() as usize;

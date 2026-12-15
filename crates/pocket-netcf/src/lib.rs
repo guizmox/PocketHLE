@@ -7,6 +7,7 @@ mod dialog;
 mod forms;
 mod graphics;
 pub mod host;
+mod htc;
 pub mod il;
 mod metadata;
 mod runtime;
