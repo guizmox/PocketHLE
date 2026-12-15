@@ -1,22 +1,47 @@
-//! Interleaved XYZ and diffuse colour. Convert ARGB once on upload.
+//! Convert managed vertex data once at upload. Both layouts use little-endian floats.
 use crate::Error;
 use pocket_gles::{
     context::{Context, GuestMemory},
-    GL_COLOR_ARRAY, GL_FLOAT, GL_UNSIGNED_BYTE, GL_VERTEX_ARRAY,
+    GL_COLOR_ARRAY, GL_FLOAT, GL_TEXTURE_COORD_ARRAY, GL_UNSIGNED_BYTE, GL_VERTEX_ARRAY,
 };
 
-const STRIDE: u32 = 16;
 const BASE: u32 = 16;
 pub const MAX_VERTICES: usize = 65536;
 
-pub struct Vertex {
-    pub position: [f32; 3],
-    pub argb: u32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    PositionColored,
+    PositionNormalTextured,
+}
+impl Layout {
+    fn stride(self) -> usize {
+        match self {
+            Self::PositionColored => 16,
+            Self::PositionNormalTextured => 32,
+        }
+    }
 }
 
-pub struct VertexBuffer(Vec<u8>);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Vertex {
+    Colored {
+        position: [f32; 3],
+        argb: u32,
+    },
+    Textured {
+        position: [f32; 3],
+        normal: [f32; 3],
+        uv: [f32; 2],
+    },
+}
+
+pub struct VertexBuffer {
+    layout: Layout,
+    bytes: Vec<u8>,
+}
 impl VertexBuffer {
     pub fn upload(
+        layout: Layout,
         vertices: impl ExactSizeIterator<Item = Result<Vertex, Error>>,
     ) -> Result<Self, Error> {
         let count = vertices.len();
@@ -24,43 +49,90 @@ impl VertexBuffer {
             return Err(Error::InvalidCall);
         }
         let bytes = count
-            .checked_mul(STRIDE as usize)
+            .checked_mul(layout.stride())
             .ok_or(Error::InvalidCall)?;
         let mut out = Vec::new();
         out.try_reserve_exact(bytes)
             .map_err(|_| Error::OutOfMemory)?;
         for v in vertices {
-            let v = v?;
-            if out.len() >= bytes || !v.position.iter().all(|x| x.is_finite()) {
+            if out.len() >= bytes {
                 return Err(Error::InvalidCall);
             }
-            for x in v.position {
-                out.extend_from_slice(&x.to_le_bytes());
+            let mut floats = |values: &[f32]| -> Result<(), Error> {
+                for x in values {
+                    if !x.is_finite() {
+                        return Err(Error::InvalidCall);
+                    }
+                    out.extend_from_slice(&x.to_le_bytes());
+                }
+                Ok(())
+            };
+            match (layout, v?) {
+                (Layout::PositionColored, Vertex::Colored { position, argb }) => {
+                    floats(&position)?;
+                    let [a, r, g, b] = argb.to_be_bytes();
+                    out.extend_from_slice(&[r, g, b, a]);
+                }
+                (
+                    Layout::PositionNormalTextured,
+                    Vertex::Textured {
+                        position,
+                        normal,
+                        uv,
+                    },
+                ) => {
+                    floats(&position)?;
+                    floats(&normal)?;
+                    floats(&uv)?;
+                }
+                _ => return Err(Error::InvalidCall),
             }
-            let [a, r, g, b] = v.argb.to_be_bytes();
-            out.extend_from_slice(&[r, g, b, a]);
         }
         if out.len() != bytes {
             return Err(Error::InvalidCall);
         }
-        Ok(Self(out))
+        Ok(Self { layout, bytes: out })
     }
     pub fn vertices(&self) -> impl Iterator<Item = Vertex> + '_ {
-        self.0.chunks_exact(16).map(|v| {
-            let [r, g, b, a] = [v[12], v[13], v[14], v[15]];
-            Vertex {
-                position: std::array::from_fn(|i| {
-                    f32::from_le_bytes(v[i * 4..i * 4 + 4].try_into().unwrap())
-                }),
-                argb: u32::from_be_bytes([a, r, g, b]),
+        self.bytes.chunks_exact(self.layout.stride()).map(|v| {
+            let component = |i: usize| f32::from_le_bytes(v[i * 4..i * 4 + 4].try_into().unwrap());
+            let position = std::array::from_fn(component);
+            match self.layout {
+                Layout::PositionColored => Vertex::Colored {
+                    position,
+                    argb: u32::from_be_bytes([v[15], v[12], v[13], v[14]]),
+                },
+                Layout::PositionNormalTextured => Vertex::Textured {
+                    position,
+                    normal: std::array::from_fn(|i| component(i + 3)),
+                    uv: [component(6), component(7)],
+                },
             }
         })
     }
     pub(crate) fn count(&self) -> u32 {
-        self.0.len() as u32 / STRIDE
+        (self.bytes.len() / self.layout.stride()) as u32
     }
     pub(crate) fn reader(&self) -> impl GuestMemory + '_ {
-        Reader(&self.0)
+        Reader(&self.bytes)
+    }
+    pub(crate) fn configure(&self, ctx: &mut Context, texture: bool) -> Result<(), Error> {
+        let textured = self.layout == Layout::PositionNormalTextured;
+        if texture && !textured {
+            return Err(Error::Unsupported);
+        }
+        let stride = self.layout.stride() as u32;
+        ctx.set_vertex_pointer(3, GL_FLOAT, stride, BASE);
+        ctx.set_client_state(GL_VERTEX_ARRAY, true);
+        ctx.set_client_state(GL_COLOR_ARRAY, !textured);
+        ctx.set_client_state(GL_TEXTURE_COORD_ARRAY, texture);
+        if textured {
+            ctx.current_color = [1.; 4];
+            ctx.set_texcoord_pointer(2, GL_FLOAT, stride, BASE + 24);
+        } else {
+            ctx.set_color_pointer(4, GL_UNSIGNED_BYTE, stride, BASE + 12);
+        }
+        Ok(())
     }
 }
 struct Reader<'a>(&'a [u8]);
@@ -80,10 +152,4 @@ impl GuestMemory for Reader<'_> {
         out.extend_from_slice(bytes);
         true
     }
-}
-pub(crate) fn configure(ctx: &mut Context) {
-    ctx.set_vertex_pointer(3, GL_FLOAT, STRIDE, BASE);
-    ctx.set_color_pointer(4, GL_UNSIGNED_BYTE, STRIDE, BASE + 12);
-    ctx.set_client_state(GL_VERTEX_ARRAY, true);
-    ctx.set_client_state(GL_COLOR_ARRAY, true);
 }

@@ -4,6 +4,19 @@ use crate::vm::{Fault, Machine, Value};
 use pocket_gles::context::{Context, GuestMemory};
 use std::collections::BTreeMap;
 
+pub(crate) fn decode_image(data: &[u8]) -> Option<image::RgbaImage> {
+    use std::io::Cursor;
+    let mut reader = image::io::Reader::new(Cursor::new(data))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::io::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    Some(reader.decode().ok()?.into_rgba8())
+}
+
 pub struct Graphics {
     size: (u32, u32),
     gpu: (bool, u8),
@@ -161,17 +174,8 @@ impl Graphics {
     }
 
     pub fn texture(&mut self, data: &[u8], linear: bool) -> Option<u32> {
-        use std::io::Cursor;
         let context = self.context.as_mut().filter(|_| self.current)?;
-        let mut reader = image::io::Reader::new(Cursor::new(data))
-            .with_guessed_format()
-            .ok()?;
-        let mut limits = image::io::Limits::default();
-        limits.max_image_width = Some(4096);
-        limits.max_image_height = Some(4096);
-        limits.max_alloc = Some(64 * 1024 * 1024);
-        reader.limits(limits);
-        let image = reader.decode().ok()?.to_rgba8();
+        let image = decode_image(data)?;
         let name = *context.gen_textures(1).first()?;
         context.bind_texture(0x0de1, name);
         context.tex_image_2d(

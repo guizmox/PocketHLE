@@ -1,11 +1,13 @@
 //! Fixed-function Direct3D Mobile. No guest handles or managed objects cross this boundary.
 pub mod math;
+mod texture;
 mod vertex;
 use math::Matrix;
 use pocket_gles::{
     context::Context, GL_COLOR_BUFFER_BIT, GL_MODELVIEW, GL_PROJECTION, GL_TRIANGLES, IDENTITY,
 };
-pub use vertex::{Vertex, VertexBuffer, MAX_VERTICES};
+pub use texture::Texture;
+pub use vertex::{Layout, Vertex, VertexBuffer, MAX_VERTICES};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -15,7 +17,15 @@ pub enum Error {
     Renderer,
 }
 
+#[derive(Clone, Copy)]
+pub enum Primitive {
+    TriangleList,
+    TriangleStrip,
+}
+
 pub struct Device {
+    depth_surface: bool,
+    bound_texture: u32,
     context: Context,
     size: (u32, u32),
     frame: Vec<u8>,
@@ -58,8 +68,10 @@ impl Device {
                 log::warn!("D3DM software fallback: {e}");
             }
         }
-        vertex::configure(&mut context);
+
         Ok(Self {
+            depth_surface: false,
+            bound_texture: 0,
             context,
             size,
             frame,
@@ -75,10 +87,41 @@ impl Device {
     pub fn gpu_active(&self) -> bool {
         self.context.gpu_active()
     }
+    pub fn enable_depth_surface(&mut self) {
+        self.depth_surface = true;
+        self.context.set_depth_func(pocket_gles::GL_LEQUAL);
+        self.context
+            .set_capability(pocket_gles::GL_DEPTH_TEST, true);
+    }
+    pub fn set_depth_test(&mut self, enabled: bool) -> Result<(), Error> {
+        if enabled && !self.depth_surface {
+            return Err(Error::InvalidCall);
+        }
+        self.context
+            .set_capability(pocket_gles::GL_DEPTH_TEST, enabled);
+        self.check()
+    }
     pub fn clear_target(&mut self, argb: u32) -> Result<(), Error> {
-        let [a, r, g, b] = argb.to_be_bytes();
-        self.context.clear_color = [r, g, b, a].map(|v| f32::from(v) / 255.);
-        self.context.clear(GL_COLOR_BUFFER_BIT);
+        self.clear(Some(argb), None)
+    }
+    pub fn clear(&mut self, color: Option<u32>, depth: Option<f32>) -> Result<(), Error> {
+        let mut mask = 0;
+        if let Some(z) = depth {
+            if !self.depth_surface || !(0.0..=1.0).contains(&z) {
+                return Err(Error::InvalidCall);
+            }
+            self.context.clear_depth = z;
+            mask |= pocket_gles::GL_DEPTH_BUFFER_BIT;
+        }
+        if let Some(argb) = color {
+            let [a, r, g, b] = argb.to_be_bytes();
+            self.context.clear_color = [r, g, b, a].map(|v| f32::from(v) / 255.);
+            mask |= GL_COLOR_BUFFER_BIT;
+        }
+        if mask == 0 {
+            return Err(Error::InvalidCall);
+        }
+        self.context.clear(mask);
         self.check()
     }
     fn check(&mut self) -> Result<(), Error> {
@@ -102,15 +145,20 @@ impl Device {
         self.in_scene = false;
         Ok(())
     }
-    pub fn draw_triangles(
+    pub fn draw(
         &mut self,
+        primitive: Primitive,
         buffer: &VertexBuffer,
         first: u32,
         triangles: u32,
     ) -> Result<(), Error> {
-        let count = triangles.checked_mul(3).ok_or(Error::InvalidCall)?;
+        let (mode, count) = match primitive {
+            Primitive::TriangleList => (GL_TRIANGLES, triangles.checked_mul(3)),
+            Primitive::TriangleStrip => (pocket_gles::GL_TRIANGLE_STRIP, triangles.checked_add(2)),
+        };
+        let count = count.ok_or(Error::InvalidCall)?;
         if !self.in_scene
-            || count == 0
+            || triangles == 0
             || first
                 .checked_add(count)
                 .is_none_or(|end| end > buffer.count())
@@ -121,6 +169,7 @@ impl Device {
             return Err(Error::Unsupported);
         }
         let ctx = &mut self.context;
+        buffer.configure(ctx, self.bound_texture != 0)?;
         ctx.set_capability(pocket_gles::GL_CULL_FACE, !matches!(self.cull, Cull::None));
         ctx.set_cull_face(match self.cull {
             Cull::CounterClockwise => pocket_gles::GL_FRONT,
@@ -131,7 +180,7 @@ impl Device {
         ctx.mult_matrix(self.world);
         ctx.set_matrix_mode(GL_PROJECTION);
         ctx.load_matrix(math::gl_projection(self.projection));
-        ctx.draw_arrays(&mut buffer.reader(), GL_TRIANGLES, first, count);
+        ctx.draw_arrays(&mut buffer.reader(), mode, first, count);
         self.check()
     }
     pub fn present(&mut self) -> Result<(), Error> {
@@ -162,17 +211,20 @@ mod tests {
             (Cull::None, 1.5, false),
         ] {
             let vertices = [[-1., -1., z], [1., -1., z], [0., 1., z]];
-            let b = VertexBuffer::upload(vertices.into_iter().map(|position| {
-                Ok(Vertex {
-                    position,
-                    argb: 0xffffffff,
-                })
-            }))
+            let b = VertexBuffer::upload(
+                Layout::PositionColored,
+                vertices.into_iter().map(|position| {
+                    Ok(Vertex::Colored {
+                        position,
+                        argb: 0xffffffff,
+                    })
+                }),
+            )
             .unwrap();
             d.clear_target(0xff000000).unwrap();
             d.cull = cull;
             d.begin_scene().unwrap();
-            d.draw_triangles(&b, 0, 1).unwrap();
+            d.draw(Primitive::TriangleList, &b, 0, 1).unwrap();
             d.end_scene().unwrap();
             d.present().unwrap();
             assert_eq!(d.frame().unwrap().2.iter().any(|&v| v != 0), visible);
@@ -183,10 +235,11 @@ mod tests {
     fn scene_order_ranges_and_publication() {
         let mut d = Device::new((32, 32), false, 1).unwrap();
         let b = VertexBuffer::upload(
+            Layout::PositionColored,
             [[-1., -1., 0.5], [1., -1., 0.5], [0., 1., 0.5]]
                 .into_iter()
                 .map(|position| {
-                    Ok(Vertex {
+                    Ok(Vertex::Colored {
                         position,
                         argb: 0xffff0000,
                     })
@@ -196,14 +249,14 @@ mod tests {
         d.cull = Cull::None;
         d.lighting = false;
         assert!(d.end_scene().is_err());
-        assert!(d.draw_triangles(&b, 0, 1).is_err());
+        assert!(d.draw(Primitive::TriangleList, &b, 0, 1).is_err());
         d.clear_target(0xff0000ff).unwrap();
         d.begin_scene().unwrap();
         assert!(d.present().is_err());
         assert!(d.begin_scene().is_err());
-        assert!(d.draw_triangles(&b, 1, 1).is_err());
-        assert!(d.draw_triangles(&b, 0, u32::MAX).is_err());
-        d.draw_triangles(&b, 0, 1).unwrap();
+        assert!(d.draw(Primitive::TriangleList, &b, 1, 1).is_err());
+        assert!(d.draw(Primitive::TriangleList, &b, 0, u32::MAX).is_err());
+        d.draw(Primitive::TriangleList, &b, 0, 1).unwrap();
         d.end_scene().unwrap();
         assert!(d.frame().is_none());
         d.present().unwrap();

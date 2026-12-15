@@ -1,5 +1,6 @@
 //! Resolve external D3DM members by assembly, declaring type and complete CLI signature.
 use super::{coded_width, compressed, range, read_index, string_at, Assembly};
+use pocket_d3dm::Layout;
 const DX: &str = "Microsoft.WindowsMobile.DirectX";
 const D3D: &str = "Microsoft.WindowsMobile.DirectX.Direct3D";
 
@@ -17,7 +18,21 @@ pub(crate) enum Member {
     Caps,
     SurfaceCaps,
     VideoBuffer,
-    Format,
+    Format(Layout),
+    TexturedField(usize),
+    AutoDepth,
+    DepthFormat,
+    DepthTest,
+    TexturePerspective,
+    FromStream,
+    SetTexture,
+    TextureState,
+    TextureStage,
+    ColorOperation,
+    ColorArgument1,
+    ColorArgument2,
+    AlphaOperation,
+    RotationAxis,
     Buffer,
     CreatedHandler,
     RenderState,
@@ -83,27 +98,36 @@ impl<'a> Assembly<'a> {
     fn external(&self, index: usize) -> Option<(&'a str, &'a str)> {
         let (ns, name) = self.type_ref(index)?;
         let scope = self.scope(index)?;
-        if ns.is_empty() && scope & 3 == 3 && name == "PositionColored" {
+        if ns.is_empty() && scope & 3 == 3 {
             let parent = scope >> 2;
             if self.type_ref(parent)? == (D3D, "CustomVertex")
                 && self.assembly_name(self.scope(parent)?)? == DX
             {
-                return Some((D3D, "CustomVertex.PositionColored"));
+                return match name {
+                    "PositionColored" => Some((D3D, "CustomVertex.PositionColored")),
+                    "PositionNormalTextured" => Some((D3D, "CustomVertex.PositionNormalTextured")),
+                    _ => None,
+                };
             }
             return None;
         }
         let expected = match ns {
             DX | D3D => DX,
-            "System" => "mscorlib",
+            "System" | "System.IO" => "mscorlib",
             "System.Windows.Forms" | "System.Drawing" => ns,
             _ => return None,
         };
         (self.assembly_name(scope)? == expected).then_some((ns, name))
     }
-    pub(crate) fn position_colored(&self, token: u32) -> bool {
-        token >> 24 == 1
-            && self.external((token & 0xffffff) as usize)
-                == Some((D3D, "CustomVertex.PositionColored"))
+    pub(crate) fn vertex_layout(&self, token: u32) -> Option<Layout> {
+        if token >> 24 != 1 {
+            return None;
+        }
+        match self.external((token & 0xffffff) as usize)? {
+            (D3D, "CustomVertex.PositionColored") => Some(Layout::PositionColored),
+            (D3D, "CustomVertex.PositionNormalTextured") => Some(Layout::PositionNormalTextured),
+            _ => None,
+        }
     }
     fn owner(&self, token: u32) -> Option<(&'a str, &'a str)> {
         let (row, size) = self.member_row(token)?;
@@ -204,7 +228,95 @@ impl<'a> Assembly<'a> {
                 FIELD,
                 Value(D3D, "VertexFormats"),
                 [],
-            ) => Format,
+            ) => Format(Layout::PositionColored),
+            (
+                D3D,
+                "CustomVertex.PositionNormalTextured",
+                "Format",
+                FIELD,
+                Value(D3D, "VertexFormats"),
+                [],
+            ) => Format(Layout::PositionNormalTextured),
+            (D3D, "CustomVertex.PositionNormalTextured", field, FIELD, Float, []) => TexturedField(
+                ["X", "Y", "Z", "Nx", "Ny", "Nz", "Tu", "Tv"]
+                    .iter()
+                    .position(|&n| n == field)?,
+            ),
+            (D3D, "PresentParameters", "set_EnableAutoDepthStencil", INSTANCE, Void, [Bool]) => {
+                AutoDepth
+            }
+            (
+                D3D,
+                "PresentParameters",
+                "set_AutoDepthStencilFormat",
+                INSTANCE,
+                Void,
+                [Value(D3D, "DepthFormat")],
+            ) => DepthFormat,
+            (D3D, "RenderStateManager", "set_ZBufferEnable", INSTANCE, Void, [Bool]) => DepthTest,
+            (D3D, "RenderStateManager", "set_TexturePerspective", INSTANCE, Void, [Bool]) => {
+                TexturePerspective
+            }
+            (
+                D3D,
+                "TextureLoader",
+                "FromStream",
+                STATIC,
+                Class(D3D, "Texture"),
+                [Class(D3D, "Device"), Class("System.IO", "Stream")],
+            ) => FromStream,
+            (D3D, "Device", "SetTexture", INSTANCE, Void, [Int, Class(D3D, "BaseTexture")]) => {
+                SetTexture
+            }
+            (
+                D3D,
+                "Device",
+                "get_TextureState",
+                INSTANCE,
+                Class(D3D, "TextureStateManagerCollection"),
+                [],
+            ) => TextureState,
+            (
+                D3D,
+                "TextureStateManagerCollection",
+                "get_Item",
+                INSTANCE,
+                Class(D3D, "TextureStateManager"),
+                [Int],
+            ) => TextureStage,
+            (
+                D3D,
+                "TextureStateManager",
+                "set_ColorOperation",
+                INSTANCE,
+                Void,
+                [Value(D3D, "TextureOperation")],
+            ) => ColorOperation,
+            (
+                D3D,
+                "TextureStateManager",
+                "set_AlphaOperation",
+                INSTANCE,
+                Void,
+                [Value(D3D, "TextureOperation")],
+            ) => AlphaOperation,
+            (
+                D3D,
+                "TextureStateManager",
+                "set_ColorArgument1",
+                INSTANCE,
+                Void,
+                [Value(D3D, "TextureArgument")],
+            ) => ColorArgument1,
+            (
+                D3D,
+                "TextureStateManager",
+                "set_ColorArgument2",
+                INSTANCE,
+                Void,
+                [Value(D3D, "TextureArgument")],
+            ) => ColorArgument2,
+            (DX, "Matrix", "RotationAxis", STATIC, MATRIX, [VECTOR, Float]) => RotationAxis,
             (D3D, "CustomVertex.PositionColored", "X", FIELD, Float, []) => X,
             (D3D, "CustomVertex.PositionColored", "Y", FIELD, Float, []) => Y,
             (D3D, "CustomVertex.PositionColored", "Z", FIELD, Float, []) => Z,

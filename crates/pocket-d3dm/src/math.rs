@@ -22,6 +22,33 @@ fn unit(v: Vector) -> Result<Vector, Error> {
     Ok(v.map(|x| x / length))
 }
 
+pub fn rotation_axis(axis: Vector, angle: f32) -> Result<Matrix, Error> {
+    let [x, y, z] = unit(axis)?;
+    if !angle.is_finite() {
+        return Err(Error::InvalidCall);
+    }
+    let (s, c) = angle.sin_cos();
+    let t = 1. - c;
+    Ok([
+        t * x * x + c,
+        t * x * y + s * z,
+        t * x * z - s * y,
+        0.,
+        t * x * y - s * z,
+        t * y * y + c,
+        t * y * z + s * x,
+        0.,
+        t * x * z + s * y,
+        t * y * z - s * x,
+        t * z * z + c,
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
+    ])
+}
+
 pub fn look_at_lh(eye: Vector, target: Vector, up: Vector) -> Result<Matrix, Error> {
     let z = unit(std::array::from_fn(|i| target[i] - eye[i]))?;
     let x = unit(cross(up, z))?;
@@ -103,6 +130,9 @@ mod tests {
     }
     #[test]
     fn positive_rotation_moves_x_toward_negative_z() {
+        assert_eq!(rotation_axis([0., 2., 0.], 1.).unwrap(), rotation_y(1.));
+        assert!(rotation_axis([0.; 3], 1.).is_err());
+        assert!(rotation_axis([1., 0., 0.], f32::INFINITY).is_err());
         let v = transform(&rotation_y(std::f32::consts::FRAC_PI_2), [1., 0., 0., 1.]);
         assert!(v[0].abs() < 1e-6 && (v[2] + 1.).abs() < 1e-6);
     }

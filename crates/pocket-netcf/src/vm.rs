@@ -54,7 +54,9 @@ pub enum Value {
     #[serde(skip)]
     PositionColored([u32; 4]),
     #[serde(skip)]
-    PositionColoredFormat,
+    PositionNormalTextured([u32; 8]),
+    #[serde(skip)]
+    VertexFormat(pocket_d3dm::Layout),
     #[serde(skip)]
     DeviceCaps,
     #[serde(skip)]

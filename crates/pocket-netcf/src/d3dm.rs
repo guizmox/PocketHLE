@@ -1,16 +1,21 @@
 //! Compact Framework bindings. Device state and geometry live in pocket-d3dm.
 use crate::metadata::{d3dm::Member, Assembly};
 use crate::vm::{Fault, Machine, Value};
-use pocket_d3dm::{math, Cull, Device, Error, Vertex, VertexBuffer, MAX_VERTICES};
-use std::collections::BTreeMap;
+use pocket_d3dm::{
+    math, Cull, Device, Error, Layout, Primitive, Texture, Vertex, VertexBuffer, MAX_VERTICES,
+};
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default)]
 struct Parameters {
     windowed: bool,
     swap: i32,
+    auto_depth: bool,
+    depth_format: i32,
 }
 
 struct Buffer {
+    layout: Layout,
     count: usize,
     data: Option<VertexBuffer>,
     locked: Option<Value>,
@@ -22,7 +27,13 @@ impl Buffer {
         if self.locked.is_some() {
             return Err(Fault::InvalidD3dmCall);
         }
-        let values = machine.service_array(self.count, Value::PositionColored([0; 4]))?;
+        let values = machine.service_array(
+            self.count,
+            match self.layout {
+                Layout::PositionColored => Value::PositionColored([0; 4]),
+                Layout::PositionNormalTextured => Value::PositionNormalTextured([0; 8]),
+            },
+        )?;
         if let Some(data) = &self.data {
             for (dst, v) in machine
                 .array_mut(values)
@@ -30,8 +41,19 @@ impl Buffer {
                 .iter_mut()
                 .zip(data.vertices())
             {
-                let [x, y, z] = v.position.map(f32::to_bits);
-                *dst = Value::PositionColored([x, y, z, v.argb]);
+                *dst = match v {
+                    Vertex::Colored { position, argb } => {
+                        let [x, y, z] = position.map(f32::to_bits);
+                        Value::PositionColored([x, y, z, argb])
+                    }
+                    Vertex::Textured {
+                        position: [x, y, z],
+                        normal: [nx, ny, nz],
+                        uv: [u, v],
+                    } => {
+                        Value::PositionNormalTextured([x, y, z, nx, ny, nz, u, v].map(f32::to_bits))
+                    }
+                };
             }
         }
         self.locked = Some(values);
@@ -44,13 +66,18 @@ impl Buffer {
             .array(self.locked.ok_or(Fault::InvalidD3dmCall)?)
             .ok_or(Fault::Reference)?;
         let vertices = array.iter().map(|value| match *value {
-            Value::PositionColored([x, y, z, argb]) => Ok(Vertex {
+            Value::PositionColored([x, y, z, argb]) => Ok(Vertex::Colored {
                 position: [x, y, z].map(f32::from_bits),
                 argb,
             }),
+            Value::PositionNormalTextured([x, y, z, nx, ny, nz, u, v]) => Ok(Vertex::Textured {
+                position: [x, y, z].map(f32::from_bits),
+                normal: [nx, ny, nz].map(f32::from_bits),
+                uv: [u, v].map(f32::from_bits),
+            }),
             _ => Err(Error::InvalidCall),
         });
-        self.data = Some(VertexBuffer::upload(vertices).map_err(fault)?);
+        self.data = Some(VertexBuffer::upload(self.layout, vertices).map_err(fault)?);
         self.locked = None;
         Ok(())
     }
@@ -62,9 +89,44 @@ struct Display {
     control: usize,
     state: usize,
     transforms: usize,
+    texture_state: usize,
+    stage: usize,
+    textures: HashMap<usize, Texture>,
+    bound: Option<usize>,
     stream: Option<usize>,
     reset: Vec<Value>,
     device: Device,
+}
+
+impl Display {
+    fn new(
+        machine: &mut Machine,
+        id: usize,
+        control: usize,
+        device: Device,
+    ) -> Result<Self, Fault> {
+        Ok(Self {
+            texture_state: machine.service_identity()?,
+            stage: machine.service_identity()?,
+            textures: HashMap::new(),
+            bound: None,
+            id,
+            control,
+            state: machine.service_identity()?,
+            transforms: machine.service_identity()?,
+            stream: None,
+            reset: Vec::new(),
+            device,
+        })
+    }
+    fn set_texture(&mut self, bound: Option<usize>) -> Result<(), Fault> {
+        let texture = bound
+            .map(|key| self.textures.get(&key).ok_or(Fault::InvalidD3dmCall))
+            .transpose()?;
+        self.device.bind_texture(texture).map_err(fault)?;
+        self.bound = bound;
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -111,11 +173,16 @@ impl Graphics {
     pub fn trace(&self, id: usize, roots: &mut Vec<Value>) {
         let Some(d) = &self.display else { return };
         if id == d.id {
-            roots.extend([d.control, d.state, d.transforms].map(Value::Reference));
+            roots.extend(
+                [d.control, d.state, d.transforms, d.texture_state, d.stage].map(Value::Reference),
+            );
+            roots.extend(d.bound.map(Value::Reference));
             roots.extend(d.stream.map(Value::Reference));
             roots.extend(d.reset.iter().copied());
         }
-        if id == d.state || id == d.transforms {
+        if [d.state, d.transforms, d.texture_state, d.stage].contains(&id)
+            || d.textures.contains_key(&id)
+        {
             roots.push(Value::Reference(d.id));
         }
         if let Some(b) = self.buffers.get(&id) {
@@ -131,7 +198,36 @@ impl Graphics {
         self.matrices.retain(|&id, _| live[id]);
         if self.display.as_ref().is_some_and(|d| !live[d.id]) {
             self.display = None;
+        } else if let Some(d) = self.display.as_mut() {
+            for (_, texture) in d.textures.extract_if(|&id, _| !live[id]) {
+                d.device.release_texture(texture);
+            }
         }
+    }
+
+    pub fn load_texture(
+        &mut self,
+        machine: &mut Machine,
+        device: usize,
+        data: &[u8],
+    ) -> Result<Value, Fault> {
+        let d = self.display(device)?;
+        const LIMIT: usize = 64 * 1024 * 1024;
+        if d.textures.len() >= 256 || data.len() > LIMIT {
+            return Err(Fault::Budget);
+        }
+        let image = crate::graphics::decode_image(data).ok_or(Fault::InvalidD3dmCall)?;
+        if d.textures.values().map(Texture::bytes).sum::<usize>() + image.as_raw().len() > LIMIT {
+            return Err(Fault::Budget);
+        }
+        d.textures.try_reserve(1).map_err(|_| Fault::Budget)?;
+        let id = machine.service_identity()?;
+        let texture = d
+            .device
+            .upload_rgba(image.width(), image.height(), image.as_raw())
+            .map_err(fault)?;
+        d.textures.insert(id, texture);
+        Ok(Value::Reference(id))
     }
 
     fn display(&mut self, id: usize) -> Result<&mut Display, Fault> {
@@ -185,20 +281,25 @@ impl Graphics {
             (Member::SwapEffect, [Ref(id), Int(v)]) => {
                 self.parameters.get_mut(id).ok_or(invalid)?.swap = *v
             }
+            (Member::AutoDepth, [Ref(id), Int(v)]) => {
+                self.parameters.get_mut(id).ok_or(invalid)?.auto_depth = *v != 0
+            }
+            (Member::DepthFormat, [Ref(id), Int(v)]) => {
+                self.parameters.get_mut(id).ok_or(invalid)?.depth_format = *v
+            }
             (Member::Device, [Ref(id), Int(0), Int(0), Ref(control), Int(0), Ref(p)]) => {
                 let p = self.parameters.get(p).ok_or(invalid)?;
                 if self.display.is_some() || !p.windowed || p.swap != 1 {
                     return Err(Fault::UnsupportedD3dmState);
                 }
-                self.display = Some(Box::new(Display {
-                    id: *id,
-                    control: *control,
-                    state: machine.service_identity()?,
-                    transforms: machine.service_identity()?,
-                    stream: None,
-                    reset: Vec::new(),
-                    device: Device::new(size, gpu.0, gpu.1).map_err(fault)?,
-                }));
+                if p.auto_depth && p.depth_format != 24 {
+                    return Err(Fault::UnsupportedD3dmState);
+                }
+                let mut device = Device::new(size, gpu.0, gpu.1).map_err(fault)?;
+                if p.auto_depth {
+                    device.enable_depth_surface();
+                }
+                self.display = Some(Box::new(Display::new(machine, *id, *control, device)?));
             }
             (Member::ResetHandler, [Ref(id), handler @ Delegate { .. }]) => {
                 subscribe(&mut self.display(*id)?.reset, *handler)?
@@ -220,10 +321,10 @@ impl Graphics {
             }
             (
                 Member::Buffer,
-                [Ref(id), Value::ManagedType(ty), Int(count), Ref(device), Int(0), Value::PositionColoredFormat, Int(1)],
+                [Ref(id), Value::ManagedType(ty), Int(count), Ref(device), Int(0 | 128), Value::VertexFormat(layout), Int(1)],
             ) => {
                 self.display(*device)?;
-                if !assembly.position_colored(*ty) {
+                if assembly.vertex_layout(*ty) != Some(*layout) {
                     return Err(Fault::UnsupportedD3dmState);
                 }
                 let count = usize::try_from(*count).map_err(|_| Fault::InvalidD3dmCall)?;
@@ -239,6 +340,7 @@ impl Graphics {
                 self.buffers.insert(
                     *id,
                     Buffer {
+                        layout: *layout,
                         count,
                         data: None,
                         locked: None,
@@ -278,11 +380,52 @@ impl Graphics {
                 }
             }
             (Member::Lighting, [Ref(id), Int(v)]) => self.render_state(*id)?.lighting = *v != 0,
-            (Member::Clear, [Ref(id), Int(1), Int(argb), Float(_), Int(_)]) => self
-                .display(*id)?
-                .device
-                .clear_target(*argb as u32)
+            (Member::DepthTest, [Ref(id), Int(v)]) => self
+                .render_state(*id)?
+                .set_depth_test(*v != 0)
                 .map_err(fault)?,
+            // Perspective-correct interpolation is intrinsic to the renderer.
+            (Member::TexturePerspective, [Ref(id), Int(1)]) => {
+                self.render_state(*id)?;
+            }
+            (Member::TextureState, [Ref(id)]) => {
+                return Ok(Some(Ref(self.display(*id)?.texture_state)))
+            }
+            (Member::TextureStage, [Ref(id), Int(0)]) => {
+                let d = self
+                    .display
+                    .as_ref()
+                    .filter(|d| d.texture_state == *id)
+                    .ok_or(invalid)?;
+                return Ok(Some(Ref(d.stage)));
+            }
+            // The unlit stage implements MODULATE(texture, diffuse), alpha disabled on RGB565.
+            (Member::ColorOperation, [Ref(id), Int(4)])
+            | (Member::ColorArgument1, [Ref(id), Int(2)])
+            | (Member::ColorArgument2, [Ref(id), Int(0)])
+            | (Member::AlphaOperation, [Ref(id), Int(1)]) => {
+                if self.display.as_ref().is_none_or(|d| d.stage != *id) {
+                    return Err(invalid);
+                }
+            }
+            (Member::SetTexture, [Ref(id), Int(0), value]) => {
+                let d = self.display(*id)?;
+                let bound = match value {
+                    Ref(key) => Some(*key),
+                    Value::Null => None,
+                    _ => return Err(invalid),
+                };
+                d.set_texture(bound)?;
+            }
+            (Member::Clear, [Ref(id), Int(flags @ 1..=3), Int(argb), Float(z), Int(_)]) => {
+                self.display(*id)?
+                    .device
+                    .clear(
+                        (flags & 1 != 0).then_some(*argb as u32),
+                        (flags & 2 != 0).then_some(f32::from_bits(*z)),
+                    )
+                    .map_err(fault)?;
+            }
             (Member::Begin, [Ref(id)]) => self.display(*id)?.device.begin_scene().map_err(fault)?,
             (Member::Stream, [Ref(id), Int(0), Ref(buffer), Int(0)]) => {
                 if !self.buffers.contains_key(buffer) {
@@ -290,7 +433,12 @@ impl Graphics {
                 }
                 self.display(*id)?.stream = Some(*buffer);
             }
-            (Member::Draw, [Ref(id), Int(4), Int(first), Int(count)]) => {
+            (Member::Draw, [Ref(id), Int(kind), Int(first), Int(count)]) => {
+                let primitive = match kind {
+                    4 => Primitive::TriangleList,
+                    5 => Primitive::TriangleStrip,
+                    _ => return Err(Fault::UnsupportedD3dmState),
+                };
                 let d = self
                     .display
                     .as_mut()
@@ -303,11 +451,16 @@ impl Graphics {
                     .and_then(|b| b.data.as_ref())
                     .ok_or(invalid)?;
                 d.device
-                    .draw_triangles(b, *first as u32, *count as u32)
+                    .draw(primitive, b, *first as u32, *count as u32)
                     .map_err(fault)?;
             }
             (Member::End, [Ref(id)]) => self.display(*id)?.device.end_scene().map_err(fault)?,
             (Member::Present, [Ref(id)]) => self.display(*id)?.device.present().map_err(fault)?,
+            (Member::RotationAxis, [Vector3(axis), Float(a)]) => {
+                let m = math::rotation_axis(axis.map(f32::from_bits), f32::from_bits(*a))
+                    .map_err(fault)?;
+                return self.matrix(machine, m).map(Some);
+            }
             (Member::RotationY, [Float(a)]) => {
                 return self
                     .matrix(machine, math::rotation_y(f32::from_bits(*a)))
@@ -358,6 +511,7 @@ mod tests {
     fn lock_rejects_reentry_and_preserves_committed_data() {
         let mut machine = Machine::new(32);
         let mut buffer = Buffer {
+            layout: Layout::PositionColored,
             count: 1,
             data: None,
             locked: None,
@@ -375,9 +529,65 @@ mod tests {
         machine.array_mut(next).unwrap()[0] = Value::Null;
         assert_eq!(buffer.unlock(&machine), Err(Fault::InvalidD3dmCall));
         assert_eq!(buffer.locked, Some(next));
-        assert_eq!(
-            buffer.data.unwrap().vertices().next().unwrap().argb,
-            0x78123456
-        );
+        assert!(matches!(
+            buffer.data.unwrap().vertices().next(),
+            Some(Vertex::Colored {
+                argb: 0x78123456,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn only_reachable_textures_survive_collection() {
+        let mut machine = Machine::new(32);
+        let id = machine.service_identity().unwrap();
+        let control = machine.service_identity().unwrap();
+        let display = Display::new(
+            &mut machine,
+            id,
+            control,
+            Device::new((16, 16), false, 1).unwrap(),
+        )
+        .unwrap();
+        let mut graphics = Graphics {
+            display: Some(Box::new(display)),
+            ..Graphics::default()
+        };
+        for bytes in [&[][..], b"BM"] {
+            assert_eq!(
+                graphics.load_texture(&mut machine, id, bytes),
+                Err(Fault::InvalidD3dmCall)
+            );
+        }
+        let mut bmp = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(2, 2)
+            .write_to(&mut bmp, image::ImageOutputFormat::Bmp)
+            .unwrap();
+        let Value::Reference(key) = graphics
+            .load_texture(&mut machine, id, bmp.get_ref())
+            .unwrap()
+        else {
+            panic!()
+        };
+        graphics
+            .display(id)
+            .unwrap()
+            .set_texture(Some(key))
+            .unwrap();
+        let mut roots = Vec::new();
+        graphics.trace(id, &mut roots);
+        assert!(roots.contains(&Value::Reference(key)));
+        let mut live = vec![true; key + 1];
+        graphics.display(id).unwrap().set_texture(None).unwrap();
+        roots.clear();
+        graphics.trace(id, &mut roots);
+        assert!(!roots.contains(&Value::Reference(key)));
+        live[key] = false;
+        graphics.sweep(&live);
+        graphics.sweep(&live);
+        let d = graphics.display(id).unwrap();
+        assert!(d.textures.is_empty());
+        assert_eq!(d.set_texture(Some(key)), Err(Fault::InvalidD3dmCall));
     }
 }

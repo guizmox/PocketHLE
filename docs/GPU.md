@@ -43,21 +43,30 @@ not silently hidden by continuing with stale software depth or color state.
 ## Managed Direct3D Mobile
 
 `pocket-netcf` resolves external signatures and owns managed lifetimes.
-`pocket-d3dm` implements a single windowed device, XYZ vertices with diffuse
-color, triangle lists, unlit rendering and left-handed transforms. The device
+`pocket-d3dm` implements a single windowed device, unlit triangle lists and
+strips, left-handed transforms and optional depth testing. Depth format 24
+selects the renderer's depth buffer. Precision depends on the backend. The device
 uses an independent `pocket-gles` context. It remaps clip depth before drawing.
 `Present` publishes an RGB565 frame through the managed host path. GPU rendering
 therefore includes a readback. A session cannot mix EGL and D3DM contexts.
 
-Native COM entry points, textures, depth buffers, lighting, device reset and
+`PositionColored` supplies diffuse ARGB. `PositionNormalTextured` stores XYZ,
+normal and UV. Normals are preserved but do not affect unlit shading.
+`TextureLoader.FromStream` reads embedded images through the bounded managed
+image decoder. Stage zero uses perspective-correct UVs, point sampling and
+texture modulation with white diffuse color. Only this stage configuration
+is supported. A device retains its bound texture across collections. Each
+device permits up to 256 textures and 64 MiB of decoded RGBA data.
+
+Native COM entry points, lighting, device reset and
 context recovery remain unsupported. The managed adapter retains event handlers
 for collection but has no reset path yet. Active D3DM sessions reject checkpoint
 capture before serialization. Existing checkpoint layouts are unchanged.
 
 Run `cargo test --locked -p pocket-d3dm` for synthetic rendering checks.
-For the optional animation test, set `POCKETHLE_MATRICES_EXE` to the original
-managed sample and run
-`cargo test --locked -p pocket-netcf animated_triangle -- --ignored`.
+For the optional animation tests, set `POCKETHLE_MATRICES_EXE` and
+`POCKETHLE_TEXTURE_EXE` to the corresponding original managed samples and run
+`cargo test --locked -p pocket-netcf managed_d3dm_tests -- --ignored`.
 Set `POCKETHLE_NETCF_TEST_GPU=1` to require the native graphics backend.
 
 ## Renderer identity

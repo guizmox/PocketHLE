@@ -147,6 +147,12 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn value_field(&self, token: u32, value: vm::Value) -> Option<vm::Value> {
+        if let vm::Value::PositionNormalTextured(fields) = value {
+            let Member::TexturedField(i) = self.assembly.d3dm_member(token)? else {
+                return None;
+            };
+            return Some(vm::Value::Float(*fields.get(i)?));
+        }
         if let vm::Value::PositionColored(fields) = value {
             return Some(match self.assembly.d3dm_member(token)? {
                 Member::X => vm::Value::Float(fields[0]),
@@ -168,6 +174,15 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         object: vm::Value,
         value: vm::Value,
     ) -> Option<vm::Value> {
+        if let (vm::Value::PositionNormalTextured(mut fields), vm::Value::Float(v)) =
+            (object, value)
+        {
+            let Member::TexturedField(i) = self.assembly.d3dm_member(token)? else {
+                return None;
+            };
+            *fields.get_mut(i)? = v;
+            return Some(vm::Value::PositionNormalTextured(fields));
+        }
         if let vm::Value::PositionColored(mut fields) = object {
             match (self.assembly.d3dm_member(token)?, value) {
                 (Member::X, vm::Value::Float(v)) => fields[0] = v,
@@ -234,8 +249,8 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn static_field(&mut self, token: u32) -> Result<vm::Value, vm::Fault> {
-        if self.assembly.d3dm_member(token) == Some(Member::Format) {
-            return Ok(vm::Value::PositionColoredFormat);
+        if let Some(Member::Format(layout)) = self.assembly.d3dm_member(token) {
+            return Ok(vm::Value::VertexFormat(layout));
         }
         self.unresolved = self.assembly.member_name(token);
         self.unresolved_type = self.assembly.member_type(token);
@@ -377,6 +392,18 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 if !self.forms.contains_control(*control) {
                     return Err(vm::Fault::InvalidD3dmCall);
                 }
+            }
+            if binding == Member::FromStream {
+                let [vm::Value::Reference(device), vm::Value::ResourceStream(stream)] = args else {
+                    return Err(vm::Fault::InvalidD3dmCall);
+                };
+                let data = self
+                    .streams
+                    .get(*stream)
+                    .copied()
+                    .flatten()
+                    .ok_or(vm::Fault::InvalidD3dmCall)?;
+                return self.d3dm.load_texture(machine, *device, data).map(Some);
             }
             return self.d3dm.call(
                 machine,
@@ -1830,5 +1857,51 @@ mod managed_d3dm_tests {
             session.collect_objects();
             assert!(!session.startup.d3dm.active());
         }
+    }
+
+    #[test]
+    #[ignore = "requires POCKETHLE_TEXTURE_EXE"]
+    fn textured_strip_animates_after_collection() {
+        let bytes = std::fs::read(std::env::var_os("POCKETHLE_TEXTURE_EXE").unwrap()).unwrap();
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        let mut session =
+            super::Session::start_in(&bytes, (240, 320), 500_000, None, None, (gpu, 1), None)
+                .unwrap();
+        assert_eq!(session.startup.d3dm.gpu_active(), gpu);
+        let mut first = Vec::new();
+        let mut live = None;
+        for ms in [0, 800, 1800] {
+            session.collect_objects();
+            let count = session.machine.object_count();
+            assert_eq!(*live.get_or_insert(count), count);
+            session.startup.started =
+                std::time::Instant::now() - std::time::Duration::from_millis(ms);
+            session.tick(ms, 500_000).unwrap();
+            let (_, _, pixels) = session.frame().unwrap();
+            assert_eq!(pixels[..2], 31u16.to_le_bytes());
+            assert!(
+                pixels
+                    .chunks_exact(2)
+                    .filter(|p| *p != 31u16.to_le_bytes())
+                    .count()
+                    > 3000
+            );
+            assert!(
+                pixels
+                    .chunks_exact(2)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    > 40
+            );
+            if first.is_empty() {
+                first = pixels.to_vec()
+            } else {
+                assert!(first != pixels)
+            }
+        }
+        session.key_press(27, 500_000).unwrap();
+        assert!(!session.running());
+        session.collect_objects();
+        assert!(!session.startup.d3dm.active());
     }
 }

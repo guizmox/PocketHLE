@@ -591,7 +591,7 @@ Static metadata can identify System.Drawing, OpenGL ES, Direct3D Mobile and supp
 in **Information**. This indicates interface use, not host hardware availability.
 Managed GLES uses the selected GPU/internal-resolution settings, with software
 fallback if GPU initialization fails; forms composition can still use CPU presentation.
-Managed Direct3D Mobile currently supports a limited set of unlit colored triangles.
+Managed Direct3D Mobile currently supports unlit triangle lists and strips with diffuse color or a single texture.
 [Rendering limits](GPU.md#managed-direct3d-mobile) include unavailable checkpoints.
 Detector Veles's emulated compass derives from tilt, not magnetic north.
 

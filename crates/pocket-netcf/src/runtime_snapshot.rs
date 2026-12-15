@@ -97,7 +97,8 @@ impl ManagedSnapshot {
         }
         let valid_value = |value| match value {
             vm::Value::PositionColored(_)
-            | vm::Value::PositionColoredFormat
+            | vm::Value::VertexFormat(_)
+            | vm::Value::PositionNormalTextured(_)
             | vm::Value::DeviceCaps
             | vm::Value::SurfaceCaps => false,
             vm::Value::Image(id) => self.forms.valid_image(id),
