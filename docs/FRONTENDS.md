@@ -596,6 +596,10 @@ and waits for a tap on the button, Enter, Space or Escape. Long messages span
 pages. The maximum message size is 4096 UTF-8 bytes. Checkpoints are unavailable
 during a modal call.
 
+The managed wall clock uses UTC. `DateTime.Now` and `TimeSpan` use 100 ns
+ticks. Actual clock resolution depends on the host. `Environment.TickCount`
+uses elapsed session time.
+
 Managed Direct3D Mobile supports triangle lists and strips, indexed meshes,
 diffuse color, a single texture and directional lighting.
 [Rendering limits](GPU.md#managed-direct3d-mobile) include unavailable checkpoints.

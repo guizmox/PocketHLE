@@ -1,6 +1,7 @@
 //! PE32 and CLR metadata reader.
 pub(crate) mod binary;
 pub(crate) mod d3dm;
+pub(crate) mod framework;
 mod signature;
 
 use crate::vm;
@@ -508,6 +509,13 @@ impl<'a> Assembly<'a> {
                 0x0c => Value::Float(0),
                 0x0d => Value::Double(0),
                 0x11 if self.local_enum(signature.get(2..)?) => Value::Int(0),
+                0x11 => {
+                    let (ty, tail) = compressed(signature.get(2..)?)?;
+                    if ty & 3 != 1 || !tail.is_empty() {
+                        return None;
+                    }
+                    self.time_default(0x01000000 | u32::try_from(ty >> 2).ok()?)?
+                }
                 _ => Value::Null,
             })
         };
@@ -818,7 +826,7 @@ impl<'a> Assembly<'a> {
         }
         let expected = match ns {
             DX | D3D => DX,
-            "System" | "System.IO" | "System.Text" => "mscorlib",
+            "System" | "System.IO" | "System.Text" | "System.Collections" => "mscorlib",
             "System.Windows.Forms" | "System.Drawing" => ns,
             _ => return None,
         };

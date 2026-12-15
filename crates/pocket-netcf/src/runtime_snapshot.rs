@@ -340,6 +340,12 @@ mod tests {
                 ("stream".into(), stream),
                 ("bytes".into(), bytes),
                 ("elapsed".into(), vm::Value::Long(i64::MAX)),
+                ("legacy_date".into(), vm::Value::DateTime(123)),
+                (
+                    "date".into(),
+                    vm::Value::DateTimeTicks(621_355_968_000_000_123),
+                ),
+                ("span".into(), vm::Value::TimeSpan(-40)),
             ],
             forms_frame: None,
             forms_canvas: None,

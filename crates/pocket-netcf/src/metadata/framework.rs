@@ -1,0 +1,91 @@
+//! Exact mscorlib overloads for managed time and non-generic collections.
+use super::{
+    signature::{Type, INSTANCE, STATIC},
+    Assembly,
+};
+use crate::vm::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClockMember {
+    Now,
+    Ticks,
+    Date,
+    Subtract,
+    FromTicks,
+    FromComponents,
+    Add,
+    Greater,
+    Milliseconds,
+}
+
+impl Assembly<'_> {
+    pub(crate) fn framework_type(&self, token: u32) -> Option<(&str, &str)> {
+        if token >> 24 != 1 {
+            return None;
+        }
+        self.external((token & 0xffffff) as usize)
+    }
+
+    pub(crate) fn time_default(&self, token: u32) -> Option<Value> {
+        match self.framework_type(token)? {
+            ("System", "DateTime") => Some(Value::DateTimeTicks(0)),
+            ("System", "TimeSpan") => Some(Value::TimeSpan(0)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn clock_member(&self, token: u32) -> Option<ClockMember> {
+        use ClockMember::*;
+        use Type::{Bool, Double, Int, Long, Void};
+        const DATE: Type = Type::Value("System", "DateTime");
+        const SPAN: Type = Type::Value("System", "TimeSpan");
+        let ("System", owner) = self.owner(token)? else {
+            return None;
+        };
+        let sig = self.external_signature(token)?;
+        Some(
+            match (
+                owner,
+                self.member_name(token)?,
+                sig.flags,
+                sig.ret,
+                sig.args(),
+            ) {
+                ("DateTime", "get_Now", STATIC, DATE, []) => Now,
+                ("DateTime", "get_Date", INSTANCE, DATE, []) => Date,
+                ("DateTime", "get_Ticks", INSTANCE, Long, []) => Ticks,
+                ("DateTime", "op_Subtraction", STATIC, SPAN, [DATE, DATE]) => Subtract,
+                ("TimeSpan", ".ctor", INSTANCE, Void, [Long]) => FromTicks,
+                ("TimeSpan", ".ctor", INSTANCE, Void, [Int, Int, Int]) => FromComponents,
+                ("TimeSpan", "op_Addition", STATIC, SPAN, [SPAN, SPAN]) => Add,
+                ("TimeSpan", "op_GreaterThan", STATIC, Bool, [SPAN, SPAN]) => Greater,
+                ("TimeSpan", "get_TotalMilliseconds", INSTANCE, Double, []) => Milliseconds,
+                _ => return None,
+            },
+        )
+    }
+
+    pub(crate) fn collection_member(&self, token: u32) -> Option<(&str, &str)> {
+        use Type::{Bool, Class, Int, Object, Void};
+        let ("System.Collections", owner) = self.owner(token)? else {
+            return None;
+        };
+        let name = self.member_name(token)?;
+        let sig = self.external_signature(token)?;
+        if sig.flags != INSTANCE {
+            return None;
+        }
+        match (owner, name, sig.ret, sig.args()) {
+            ("ArrayList", ".ctor", Void, [])
+            | ("ArrayList", "get_Count", Int, [])
+            | ("ArrayList", "Add", Int, [Object])
+            | ("ArrayList", "RemoveAt", Void, [Int])
+            | ("ArrayList", "get_Item", Object, [Int])
+            | ("ArrayList", "set_Item", Void, [Int, Object])
+            | ("ArrayList", "GetEnumerator", Class("System.Collections", "IEnumerator"), [])
+            | ("IEnumerator", "get_Current", Object, [])
+            | ("IEnumerator", "MoveNext", Bool, []) => Some((owner, name)),
+            _ => None,
+        }
+    }
+}

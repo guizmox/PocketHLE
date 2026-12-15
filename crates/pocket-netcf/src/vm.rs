@@ -1,6 +1,7 @@
 //! Stack execution for the subset of IL used during managed startup.
 
 mod arrays;
+mod collections;
 mod exceptions;
 use crate::il::{self, Instruction};
 use exceptions::Exception;
@@ -57,6 +58,8 @@ pub enum Value {
     // Append serialized variants so earlier checkpoint discriminants remain stable.
     Long(i64),
     UnicodeEncoding,
+    DateTimeTicks(i64),
+    TimeSpan(i64),
     #[serde(skip)]
     Vertex(pocket_d3dm::Layout, [u32; 8]),
     #[serde(skip)]
@@ -116,6 +119,9 @@ pub enum Fault {
         constructor: u32,
         base: u32,
     },
+    TimeOverflow,
+    ArgumentOutOfRange,
+    InvalidOperation,
     StreamIo,
     InvalidRange,
     MissingFile,
@@ -154,6 +160,9 @@ pub trait Environment<'image> {
         None
     }
     fn store_value_field(&self, _token: u32, _object: Value, _value: Value) -> Option<Value> {
+        None
+    }
+    fn is_instance(&self, _machine: &Machine, _ty: u32, _value: Value) -> Option<bool> {
         None
     }
     fn unbox_any(&self, _machine: &Machine, _method: u32, _ty: u32, _value: Value) -> bool {
@@ -217,6 +226,11 @@ pub(crate) enum Object {
     },
     Bytes(Vec<u8>),
     Exception(Box<Exception>),
+    ArrayListEnumerator {
+        list: usize,
+        revision: u32,
+        position: usize,
+    },
 }
 
 pub struct Machine {
@@ -339,103 +353,6 @@ impl Machine {
         })? {
             Value::Reference(id) => Ok(id),
             _ => Err(Fault::Reference),
-        }
-    }
-
-    pub fn list(&mut self, name: &str, args: &[Value]) -> Option<Result<Option<Value>, Fault>> {
-        let [Value::Reference(id), values @ ..] = args else {
-            return None;
-        };
-        Some((|| {
-            let object = self
-                .objects
-                .get_mut(*id)
-                .and_then(Option::as_mut)
-                .ok_or(Fault::Reference)?;
-            if name == ".ctor" && values.is_empty() && matches!(object, Object::Instance { .. }) {
-                *object = Object::List {
-                    items: Vec::new(),
-                    revision: 0,
-                };
-                return Ok(None);
-            }
-            let Object::List { items, revision } = object else {
-                return Err(Fault::Reference);
-            };
-            match (name, values) {
-                ("Add", [value]) => {
-                    if items.len() >= 1_048_576 {
-                        return Err(Fault::ArrayLength);
-                    }
-                    items.try_reserve(1).map_err(|_| Fault::Budget)?;
-                    items.push(*value);
-                    *revision = revision.wrapping_add(1);
-                    Ok(None)
-                }
-                ("get_Count", []) => Ok(Some(Value::Int(items.len() as i32))),
-                ("get_Item", [Value::Int(index)]) => items
-                    .get(*index as usize)
-                    .copied()
-                    .map(Some)
-                    .ok_or(Fault::ManagedException),
-                ("GetEnumerator", []) => Ok(Some(Value::ListEnumerator {
-                    list: *id,
-                    revision: *revision,
-                    position: 0,
-                })),
-                _ => Err(Fault::InvalidSignature),
-            }
-        })())
-    }
-
-    pub fn list_enumerator(
-        &mut self,
-        name: &str,
-        args: &[Value],
-    ) -> Option<Result<Option<Value>, Fault>> {
-        let [value] = args else { return None };
-        let Value::ListEnumerator {
-            list,
-            revision,
-            position,
-        } = self.read_address(*value).unwrap_or(*value)
-        else {
-            return None;
-        };
-        let Some(Object::List {
-            items,
-            revision: current,
-        }) = self.objects.get(list)?.as_ref()
-        else {
-            return Some(Err(Fault::Reference));
-        };
-        if revision != *current {
-            return Some(Err(Fault::ManagedException));
-        }
-        match name {
-            "get_Current" => Some(
-                position
-                    .checked_sub(1)
-                    .and_then(|i| items.get(i))
-                    .copied()
-                    .map(Some)
-                    .ok_or(Fault::ManagedException),
-            ),
-            "MoveNext" => {
-                let more = position < items.len();
-                let next = if more { position + 1 } else { items.len() + 1 };
-                let result = self.write_address(
-                    *value,
-                    Value::ListEnumerator {
-                        list,
-                        revision,
-                        position: next,
-                    },
-                );
-                Some(result.map(|()| Some(Value::Int(i32::from(more)))))
-            }
-            "Dispose" => Some(Ok(None)),
-            _ => None,
         }
     }
 
@@ -599,6 +516,9 @@ impl Machine {
             }
             trace(Value::Reference(id), &mut pending);
             match self.objects[id].as_ref() {
+                Some(Object::ArrayListEnumerator { list, .. }) => {
+                    pending.push(Value::Reference(*list))
+                }
                 Some(Object::Exception(e)) => {
                     pending.push(e.message);
                     pending.extend(e.fields.values().copied());
@@ -744,6 +664,16 @@ impl Machine {
                 }
                 Instruction::EndFinally => {
                     offset = finally_resume.take().ok_or(Fault::InvalidBranch)?;
+                }
+                Instruction::IsInstance(ty) => {
+                    let value = stack.last_mut().ok_or(Fault::Stack)?;
+                    if *value != Value::Null
+                        && !environment
+                            .is_instance(self, ty, *value)
+                            .ok_or(Fault::UnsupportedValueType(ty))?
+                    {
+                        *value = Value::Null;
+                    }
                 }
                 Instruction::CastClass(_) => match stack.last() {
                     Some(Value::Reference(_) | Value::Image(_) | Value::Null) => {}
@@ -1409,9 +1339,14 @@ pub(crate) trait ObjectGraph {
                     _ => false,
                 }
             }
-            Value::ListEnumerator { list, .. } => {
-                matches!(self.objects().get(list), Some(Some(Object::List { .. })))
+            Value::ListEnumerator {
+                list,
+                revision,
+                position,
+            } => {
+                matches!(self.objects().get(list), Some(Some(Object::List { items,revision:current })) if revision!=*current || position<=items.len()+1)
             }
+            Value::DateTimeTicks(ticks) => (0..=crate::clock::MAX_TICKS).contains(&ticks),
             Value::LocalAddress(..) | Value::ArgumentAddress(..) => false,
             _ => true,
         }
@@ -1423,6 +1358,15 @@ pub(crate) trait ObjectGraph {
         for object in self.objects().iter().flatten() {
             let valid = match object {
                 Object::Bytes(_) => true,
+                Object::ArrayListEnumerator {
+                    list,
+                    revision,
+                    position,
+                } => test(Value::ListEnumerator {
+                    list: *list,
+                    revision: *revision,
+                    position: *position,
+                }),
                 Object::Exception(e) => {
                     matches!(e.message, Value::HostString(_) | Value::StringToken(_))
                         && test(e.message)
@@ -1485,5 +1429,17 @@ impl MachineSnapshot {
         machine.statics = self.statics;
         machine.initialized = self.initialized;
         Ok(machine)
+    }
+}
+
+#[cfg(test)]
+impl Machine {
+    pub(crate) fn invoke_test<'image>(
+        &mut self,
+        environment: &mut impl Environment<'image>,
+        token: u32,
+        args: &[Value],
+    ) -> Result<Option<Value>, Fault> {
+        self.invoke(environment, token, args, 0)
     }
 }

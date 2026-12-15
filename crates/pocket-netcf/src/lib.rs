@@ -1,6 +1,7 @@
 //! Compact Framework IL execution and guest services for PocketHLE.
 
 mod binary;
+mod clock;
 mod d3dm;
 mod dialog;
 mod forms;

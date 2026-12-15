@@ -19,6 +19,7 @@ pub enum Instruction {
     LoadElementAddress,
     LoadObject,
     CastClass(u32),
+    IsInstance(u32),
     EndFinally,
     Throw,
     ConvertInt,
@@ -152,6 +153,7 @@ pub fn decode(code: &[u8], offset: usize) -> Result<(Instruction, usize), Decode
             5
         }),
         0x74 => (CastClass(token()?), 5),
+        0x75 => (IsInstance(token()?), 5),
         0xdc => (EndFinally, 1),
         0x7a => (Throw, 1),
         0x90..=0x9a => (LoadElement, 1),

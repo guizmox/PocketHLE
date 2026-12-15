@@ -13,6 +13,8 @@ pub(super) enum Type<'a> {
     IntArray,
     ValueArray(&'a str, &'a str),
     Float,
+    Double,
+    Object,
     Text,
     Class(&'a str, &'a str),
     Value(&'a str, &'a str),
@@ -53,6 +55,8 @@ impl<'a> Assembly<'a> {
                 Type::ValueArray(ns, name)
             }
             12 => Type::Float,
+            13 => Type::Double,
+            28 => Type::Object,
             14 => Type::Text,
             17 | 18 => {
                 let (coded, tail) = compressed(rest)?;

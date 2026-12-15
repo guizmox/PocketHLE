@@ -120,6 +120,25 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn catches(&self, exception: u32, fault: &vm::Fault) -> bool {
+        if matches!(
+            fault,
+            vm::Fault::TimeOverflow | vm::Fault::ArgumentOutOfRange | vm::Fault::InvalidOperation
+        ) {
+            let Some(("System", kind)) = self.assembly.framework_type(exception) else {
+                return false;
+            };
+            return matches!(kind, "Object" | "Exception" | "SystemException")
+                || matches!(
+                    (fault, kind),
+                    (
+                        vm::Fault::TimeOverflow,
+                        "ArithmeticException" | "OverflowException"
+                    ) | (
+                        vm::Fault::ArgumentOutOfRange,
+                        "ArgumentException" | "ArgumentOutOfRangeException"
+                    ) | (vm::Fault::InvalidOperation, "InvalidOperationException")
+                );
+        }
         if let vm::Fault::Thrown {
             constructor, base, ..
         } = fault
@@ -212,6 +231,17 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         Some(vm::Value::Vector3(values))
     }
 
+    fn is_instance(&self, machine: &vm::Machine, ty: u32, value: vm::Value) -> Option<bool> {
+        match self.assembly.framework_type(ty)? {
+            ("System", "Object") => Some(true),
+            ("System", "IDisposable") if machine.array_list_cursor(value).is_some() => Some(false),
+            ("System.Collections", "IEnumerator") if machine.array_list_cursor(value).is_some() => {
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
     fn unbox_any(&self, machine: &vm::Machine, method: u32, ty: u32, value: vm::Value) -> bool {
         use vm::Value;
         let ty = self.resolve_type(method, ty);
@@ -224,6 +254,14 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             }
             1 => match self.assembly.type_ref((ty & 0xffffff) as usize) {
                 Some(("System", "Object")) => true,
+                Some(("System", "TimeSpan")) => {
+                    self.assembly.framework_type(ty).is_some()
+                        && matches!(value, Value::TimeSpan(_))
+                }
+                Some(("System", "DateTime")) => {
+                    self.assembly.framework_type(ty).is_some()
+                        && matches!(value, Value::DateTimeTicks(_) | Value::DateTime(_))
+                }
                 Some(("System", "Single")) => matches!(value, Value::Float(_)),
                 Some(("System", "Double")) => matches!(value, Value::Double(_)),
                 Some(("System", "Int32")) => matches!(value, Value::Int(_)),
@@ -253,14 +291,15 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn initial_value(&self, token: u32) -> Option<vm::Value> {
-        self.assembly.d3dm_default(token)
+        self.assembly
+            .d3dm_default(token)
+            .or_else(|| self.assembly.time_default(token))
     }
     fn byte_element(&self, token: u32) -> bool {
         self.assembly.byte_element(token)
     }
     fn array_element_default(&self, token: u32) -> vm::Value {
-        self.assembly
-            .d3dm_default(token)
+        self.initial_value(token)
             .unwrap_or_else(|| self.assembly.array_element_default(token))
     }
 
@@ -290,6 +329,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         use vm::Value::{Delegate, Float, Function, Int, Null, Point, Reference, Size, SizeF};
         if self.assembly.member_name(token)? != ".ctor" {
             return None;
+        }
+        if self.assembly.member_type(token) == Some(("System", "TimeSpan")) {
+            return crate::clock::construct(self.assembly.clock_member(token)?, args).ok();
         }
         if let [Float(r), Float(g), Float(b), Float(a)] = args {
             if self.assembly.d3dm_member(token) == Some(Member::ColorValue) {
@@ -392,6 +434,25 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         }
         let member = self.assembly.member_name(token);
         let kind = self.assembly.member_type(token);
+        if matches!(kind, Some(("System", "TimeSpan" | "DateTime"))) {
+            if let Some(binding) = self.assembly.clock_member(token) {
+                return crate::clock::call(machine, binding, args).map(Some);
+            }
+        }
+        if matches!(
+            kind,
+            Some(("System.Collections", "ArrayList" | "IEnumerator"))
+        ) {
+            match self.assembly.collection_member(token) {
+                Some(("ArrayList", name)) => return machine.array_list(name, args),
+                Some(("IEnumerator", name)) => {
+                    if let Some(result) = machine.list_enumerator(name, args) {
+                        return result;
+                    }
+                }
+                _ => {}
+            }
+        }
         if matches!(
             kind,
             Some(
@@ -638,7 +699,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 Value::Int(n) => Some(n.to_string()),
                 Value::Float(n) => Some(f32::from_bits(*n).to_string()),
                 Value::Double(n) => Some(f64::from_bits(*n).to_string()),
-                Value::DateTime(n) => Some(system::date_text(*n)),
+                Value::DateTime(_) | Value::DateTimeTicks(_) => {
+                    crate::clock::unix_seconds(*value).map(system::date_text)
+                }
                 _ => None,
             },
             (Some(("Microsoft.VisualBasic", "DateAndTime")), Some("get_Now"), []) => {
@@ -647,22 +710,20 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                     .map_or(0, |d| d.as_secs());
                 return Ok(Some(Value::DateTime(seconds)));
             }
-            (Some(("System", "DateTime")), Some("get_Date"), [address]) => {
-                if let Some(Value::DateTime(seconds)) = machine.read_address(*address) {
-                    return Ok(Some(Value::DateTime(seconds / 86400 * 86400)));
-                }
-                return Err(vm::Fault::Reference);
-            }
             (
                 Some(("Microsoft.VisualBasic", "Strings")),
                 Some("Format"),
-                [Value::DateTime(seconds), pattern],
-            ) if string(*pattern).as_deref() == Some("HH:mm:ss") => Some(format!(
-                "{:02}:{:02}:{:02}",
-                seconds / 3600 % 24,
-                seconds / 60 % 60,
-                seconds % 60
-            )),
+                [date @ (Value::DateTime(_) | Value::DateTimeTicks(_)), pattern],
+            ) if string(*pattern).as_deref() == Some("HH:mm:ss") => {
+                crate::clock::unix_seconds(*date).map(|seconds| {
+                    format!(
+                        "{:02}:{:02}:{:02}",
+                        seconds / 3600 % 24,
+                        seconds / 60 % 60,
+                        seconds % 60
+                    )
+                })
+            }
             (
                 Some(("System.Windows.Forms", "Control")),
                 Some("get_Font"),
@@ -2192,5 +2253,75 @@ mod mesh_tests {
         assert_eq!(materials[0].sharpness, 50.);
 
         assert!(session.startup.strings.iter().any(|s| &**s == "tiger.bmp"));
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use super::*;
+    use vm::Value::{FieldAddress, Float, Int, Reference};
+
+    #[test]
+    #[ignore = "requires original Lighting, Fractal and Billboard samples"]
+    fn guest_frame_timers_rotate_fifty_samples_and_compute_average() {
+        // MethodDef, FieldDef and MemberRef tokens belong to the original fixtures.
+        // Exercise the guest timer methods independently of font and device creation.
+        for (path, start, first, ctor) in [
+            ("POCKETHLE_LIGHTING_EXE", 0x0600000b, 0x0400000f, 0x0a000057),
+            ("POCKETHLE_FRACTAL_EXE", 0x06000018, 0x0400001b, 0x0a000062),
+            (
+                "POCKETHLE_BILLBOARD_EXE",
+                0x06000029,
+                0x0400001f,
+                0x0a000003,
+            ),
+        ] {
+            let bytes = std::fs::read(std::env::var_os(path).unwrap()).unwrap();
+            let mut s = Session::prepare(&bytes, (240, 320), 500_000, None, None, (false, 1), None)
+                .unwrap();
+            let timer = s.machine.service_identity().unwrap();
+            let list = Reference(s.machine.service_identity().unwrap());
+            s.machine
+                .invoke_test(&mut s.startup, ctor, &[list])
+                .unwrap();
+            for (field, value) in [(first, Int(50)), (first + 5, list)] {
+                s.machine
+                    .write_address(FieldAddress(timer, field), value)
+                    .unwrap();
+            }
+            let run = |s: &mut Session<'_>, method| {
+                s.machine
+                    .invoke_test(&mut s.startup, method, &[Reference(timer)])
+                    .unwrap()
+            };
+            let average = start + 3;
+            assert_eq!(run(&mut s, average), Some(Float(0)));
+            for _ in 0..50 {
+                run(&mut s, start);
+                run(&mut s, start + 1);
+            }
+            assert_eq!(
+                s.machine.array_list("get_Count", &[list]),
+                Ok(Some(Int(50)))
+            );
+            // Replace measured durations with 10 and 30 ms, for a 20 ms mean.
+            for i in 0..50 {
+                let ticks = if i % 2 == 0 { 100_000 } else { 300_000 };
+                s.machine
+                    .array_list("set_Item", &[list, Int(i), vm::Value::TimeSpan(ticks)])
+                    .unwrap();
+            }
+            assert_eq!(run(&mut s, average), Some(Float(50f32.to_bits())));
+            run(&mut s, start);
+            run(&mut s, start + 1);
+            assert_eq!(
+                s.machine.array_list("get_Count", &[list]),
+                Ok(Some(Int(50)))
+            );
+            assert_eq!(
+                s.machine.array_list("get_Item", &[list, Int(0)]),
+                Ok(Some(vm::Value::TimeSpan(300_000)))
+            );
+        }
     }
 }
