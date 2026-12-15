@@ -6,7 +6,13 @@ use pocket_kernel::{
     DispatchOutcome, KernelError,
 };
 pub fn register(d: &mut WinCeDispatcher) {
-    // Windows Mobile 5 ARM aygshell.lib imports VibrateStop by ordinal 2016.
+    // Windows Mobile 5 ARM aygshell.lib exports ordinals 2015 through 2017.
+    for name in [
+        "VibrateGetDeviceCaps",
+        "?VibrateGetDeviceCaps@@YAHW4VIBRATEDEVICECAPS@@@Z",
+    ] {
+        d.register_handler("aygshell.dll", name, vibrate_caps);
+    }
     for name in ["Vibrate", "?Vibrate@@YAJKPBUVIBRATENOTE@@HK@Z"] {
         d.register_handler("aygshell.dll", name, vibrate);
     }
@@ -16,33 +22,91 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", "NLedGetDeviceInfo", get);
     d.register_handler("coredll.dll", "NLedSetDevice", set);
 }
-// The shared motor supports continuous vibration until VibrateStop.
-// Do not turn finite requests or custom note sequences into endless vibration.
+// The emulated NLED motor has binary amplitude and no tunable frequency.
+fn vibrate_caps(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(match ctx.arg_u32(0)? {
+        0 | 1 => 1,
+        _ => u32::MAX,
+    }))
+}
+
+const INVALID_ARG: u32 = 0x8007_0057;
+const MAX_NOTES: u32 = 1024;
+
+// VIBRATENOTE is a little-endian WORD duration (ms), amplitude and frequency.
+// A level of 0xff selects the default. Quantize nonzero levels to on and
+// merge adjacent equal states. Both hosts repeat even-length off/on pairs.
+fn note_pattern(bytes: &[u8]) -> Option<(Vec<i64>, u32)> {
+    let mut timings = vec![0i64];
+    let mut duration = 0u32;
+    for note in bytes.chunks_exact(4) {
+        let ms = u16::from_le_bytes([note[0], note[1]]);
+        if !matches!(note[2], 0..=7 | 255) || !matches!(note[3], 0..=7 | 255) {
+            return None;
+        }
+        if ms == 0 {
+            continue;
+        }
+        duration = duration.checked_add(u32::from(ms))?;
+        let on = note[2] != 0;
+        if on != (timings.len() % 2 == 0) {
+            timings.push(0);
+        }
+        *timings.last_mut()? += i64::from(ms);
+    }
+    if duration == 0 {
+        return None;
+    }
+    if timings.len() % 2 != 0 {
+        timings.push(0);
+    }
+    Some((timings, duration))
+}
+
 fn vibrate(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let count = ctx.arg_u32(0)?;
     let notes = ctx.arg_u32(1)?;
     let repeat = ctx.arg_u32(2)? != 0;
     let timeout = ctx.arg_u32(3)?;
-    if count != 0 && notes == 0 {
-        return Ok(DispatchOutcome::ReturnedR0(0x8007_0057)); // E_INVALIDARG
+    let service = ctx.kernel.vfs.vibration_service();
+    if count == 0 && notes == 0 {
+        return match timeout {
+            u32::MAX if repeat => shell_result(service.set_continuous(true)),
+            u32::MAX => Ok(DispatchOutcome::ReturnedR0(INVALID_ARG)),
+            ms => shell_result(service.play_pattern(&[0, i64::from(ms)], Some(ms))),
+        };
     }
-    if count != 0 || notes != 0 || !repeat || timeout != u32::MAX {
-        return Ok(DispatchOutcome::ReturnedR0(0x8007_0032)); // ERROR_NOT_SUPPORTED
+    if count == 0
+        || count > MAX_NOTES
+        || !crate::guest_memory::access(ctx, notes, count * 4, Prot::READ)?
+    {
+        return Ok(DispatchOutcome::ReturnedR0(INVALID_ARG));
     }
-    shell_motor(ctx, true)
+    let bytes = ctx.cpu.read_mem(notes, count * 4)?;
+    let Some((mut timings, duration)) = note_pattern(&bytes) else {
+        return Ok(DispatchOutcome::ReturnedR0(INVALID_ARG));
+    };
+    let limit = if repeat {
+        (timeout != u32::MAX).then_some(timeout)
+    } else {
+        // Hosts loop waveforms. Keep the motor silent at the end of a
+        // one-shot even if the cancellation worker is scheduled late.
+        timings.extend([i64::from(u32::MAX), 0]);
+        Some(timeout.min(duration))
+    };
+    shell_result(service.play_pattern(&timings, limit))
 }
 
 fn vibrate_stop(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    shell_motor(ctx, false)
+    shell_result(ctx.kernel.vfs.vibration_service().set_continuous(false))
 }
 
-fn shell_motor(ctx: &mut CallCtx<'_>, enabled: bool) -> Result<DispatchOutcome, KernelError> {
-    let result = match ctx.kernel.vfs.vibration_service().set_continuous(enabled) {
+fn shell_result(result: Result<(), u32>) -> Result<DispatchOutcome, KernelError> {
+    Ok(DispatchOutcome::ReturnedR0(match result {
         Ok(()) => 0,
         Err(error) if (error as i32) < 0 => error,
         Err(error) => 0x8007_0000 | (error & 0xffff),
-    };
-    Ok(DispatchOutcome::ReturnedR0(result))
+    }))
 }
 
 fn finish(ctx: &mut CallCtx<'_>, result: Result<(), u32>) -> Result<DispatchOutcome, KernelError> {
@@ -216,47 +280,68 @@ mod tests {
         v
     }
     #[test]
-    fn shell_vibration_does_not_convert_unsupported_requests_to_continuous_output() {
+    fn shell_notes_merge_adjacent_levels_and_preserve_silence() {
+        assert_eq!(
+            note_pattern(&[10, 0, 1, 1, 20, 0, 255, 255, 5, 0, 0, 0, 1, 1, 7, 1]),
+            Some((vec![0, 30, 5, 257], 292))
+        );
+        assert_eq!(
+            note_pattern(&[2, 0, 0, 0, 3, 0, 0, 0]),
+            Some((vec![5, 0], 5))
+        );
+        assert_eq!(note_pattern(&[1, 0, 8, 1]), None);
+        assert_eq!(note_pattern(&[1, 0, 1, 8]), None);
+        assert_eq!(note_pattern(&[0, 0, 1, 1]), None);
+    }
+
+    #[test]
+    fn shell_vibration_supports_capabilities_timers_notes_and_stop() {
         let (mut cpu, mut k, mut d) = setup();
         let service = k.vfs.vibration_service();
+        macro_rules! invoke {
+            ($name:expr,$args:expr) => {
+                value(call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "aygshell.dll",
+                    $name,
+                    &$args,
+                ))
+            };
+        }
+        assert_eq!(invoke!("ord:2017", [0]), 1);
+        assert_eq!(invoke!("VibrateGetDeviceCaps", [1]), 1);
+        assert_eq!(invoke!("#2017", [2]), u32::MAX);
+        cpu.write_mem(0x1100, &[255, 255, 1, 1, 10, 0, 0, 0])
+            .unwrap();
         for (start, stop) in [
             ("ord:2015", "ord:2016"),
             ("#2015", "#2016"),
             ("Vibrate", "VibrateStop"),
             ("?Vibrate@@YAJKPBUVIBRATENOTE@@HK@Z", "?VibrateStop@@YAJXZ"),
         ] {
-            for active in [false, true] {
-                for (args, expected) in [
-                    ([0, 0, 1, 100], 0x8007_0032),
-                    ([0, 0, 0, u32::MAX], 0x8007_0032),
-                    ([1, 0x1000, 1, u32::MAX], 0x8007_0032),
-                    ([1, 0, 1, u32::MAX], 0x8007_0057),
-                ] {
-                    assert_eq!(
-                        value(call(&mut cpu, &mut k, &mut d, "aygshell.dll", start, &args)),
-                        expected
-                    );
-                    assert_eq!(service.settings().mode, u32::from(active));
-                }
-                assert_eq!(
-                    value(call(
-                        &mut cpu,
-                        &mut k,
-                        &mut d,
-                        "aygshell.dll",
-                        start,
-                        &[0, 0, 1, u32::MAX]
-                    )),
-                    0
-                );
+            for args in [
+                [0, 0, 1, u32::MAX],
+                [0, 0, 0, 5000],
+                [2, 0x1100, 0, u32::MAX],
+                [2, 0x1100, 1, 5000],
+                [2, 0x1100, 1, u32::MAX],
+            ] {
+                assert_eq!(invoke!(start, args), 0);
                 assert_eq!(service.settings().mode, 1);
-            }
-            for _ in 0..2 {
-                assert_eq!(
-                    value(call(&mut cpu, &mut k, &mut d, "aygshell.dll", stop, &[])),
-                    0
-                );
-                assert_eq!(service.settings().mode, 0);
+                for bad in [
+                    [1, 0, 1, 1],
+                    [MAX_NOTES + 1, 0x1100, 1, 1],
+                    [1, 0xffff_fffe, 0, 1],
+                ] {
+                    assert_eq!(invoke!(start, bad), INVALID_ARG);
+                    assert_eq!(service.settings().mode, 1);
+                }
+                for _ in 0..2 {
+                    assert_eq!(invoke!(stop, []), 0);
+                    assert_eq!(service.settings().mode, 0);
+                }
             }
         }
     }

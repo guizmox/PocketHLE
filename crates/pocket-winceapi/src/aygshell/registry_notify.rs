@@ -12,6 +12,8 @@ const UNSUPPORTED_TYPE: u32 = 0x8007_065e;
 pub(super) fn register(dispatcher: &mut WinCeDispatcher) {
     for (name, handler) in [
         ("RegistryGetDWORD", get_dword as crate::Handler),
+        ("RegistryGetString", get_string),
+        ("RegistrySetString", set_string),
         ("RegistryNotifyMsgQueue", notify_msg_queue),
         ("RegistryCloseNotification", close_notification),
     ] {
@@ -19,19 +21,23 @@ pub(super) fn register(dispatcher: &mut WinCeDispatcher) {
     }
 }
 
-fn optional_string(ctx: &mut CallCtx<'_>, ptr: u32) -> Result<String, KernelError> {
+fn optional_string(ctx: &mut CallCtx<'_>, ptr: u32) -> Result<Option<String>, KernelError> {
     if ptr == 0 {
-        return Ok(String::new());
+        return Ok(Some(String::new()));
     }
-    Ok(String::from_utf16_lossy(&read_wstr(ctx, ptr, 260)?))
+    crate::guest_memory::text(ctx, ptr, 32768)
 }
 
 fn target(ctx: &mut CallCtx<'_>) -> Result<Option<(String, String)>, KernelError> {
     let key = ctx.arg_u32(0)?;
     let subkey = ctx.arg_u32(1)?;
     let name = ctx.arg_u32(2)?;
-    let subkey = optional_string(ctx, subkey)?;
-    let name = optional_string(ctx, name)?;
+    let Some(subkey) = optional_string(ctx, subkey)? else {
+        return Ok(None);
+    };
+    let Some(name) = optional_string(ctx, name)? else {
+        return Ok(None);
+    };
     Ok(ctx
         .kernel
         .registry
@@ -56,6 +62,63 @@ fn get_dword(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         None => FILE_NOT_FOUND,
     };
     Ok(DispatchOutcome::ReturnedR0(result))
+}
+
+// WM5 regext.h. cchData counts UTF-16 code units including the terminator.
+// Both functions open the existing key. A failed read leaves the buffer intact.
+fn get_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let dst = ctx.arg_u32(3)?;
+    let capacity = ctx.arg_u32(4)?;
+    if dst == 0 || capacity == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(E_INVALIDARG));
+    }
+    let Some((path, name)) = target(ctx)? else {
+        return Ok(DispatchOutcome::ReturnedR0(E_INVALIDARG));
+    };
+    let text = match ctx.kernel.registry.value(&path, &name) {
+        Some(RegistryValue::Sz(text)) => text,
+        Some(_) => return Ok(DispatchOutcome::ReturnedR0(UNSUPPORTED_TYPE)),
+        None => return Ok(DispatchOutcome::ReturnedR0(FILE_NOT_FOUND)),
+    };
+    let units = text.encode_utf16().count() + 1;
+    if units > capacity as usize {
+        return Ok(DispatchOutcome::ReturnedR0(0x8007_00ea));
+    } // ERROR_MORE_DATA
+    let Some(bytes) = (units as u32).checked_mul(2) else {
+        return Ok(DispatchOutcome::ReturnedR0(E_OUTOFMEMORY));
+    };
+    if !crate::guest_memory::access(ctx, dst, bytes, Prot::WRITE)? {
+        return Ok(DispatchOutcome::ReturnedR0(E_INVALIDARG));
+    }
+    let encoded: Vec<_> = text
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    ctx.cpu.write_mem(dst, &encoded)?;
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
+
+fn set_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let src = ctx.arg_u32(3)?;
+    let Some((path, name)) = target(ctx)? else {
+        return Ok(DispatchOutcome::ReturnedR0(E_INVALIDARG));
+    };
+    if !ctx.kernel.registry.contains_key(&path) {
+        return Ok(DispatchOutcome::ReturnedR0(FILE_NOT_FOUND));
+    }
+    let Some(text) = crate::guest_memory::text(ctx, src, 32768)? else {
+        return Ok(DispatchOutcome::ReturnedR0(E_INVALIDARG));
+    };
+    let stored = ctx
+        .kernel
+        .registry
+        .set_value(&path, &name, RegistryValue::Sz(text));
+    Ok(DispatchOutcome::ReturnedR0(if stored {
+        0
+    } else {
+        E_OUTOFMEMORY
+    }))
 }
 
 fn notify_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -112,6 +175,53 @@ mod tests {
     use super::*;
     use crate::bluetooth::tests::{call, setup};
     use pocket_cpu::Cpu;
+
+    #[test]
+    fn registry_strings_open_existing_keys_and_preserve_failed_outputs() {
+        let (mut cpu, mut k, mut d) = setup();
+        for (addr, text) in [(0x1100, "Software\\Example"), (0x1200, "A🎮")] {
+            let bytes: Vec<_> = text
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            cpu.write_mem(addr, &bytes).unwrap();
+        }
+        let path = r"HKCU\Software\Example";
+        macro_rules! invoke {
+            ($name:expr, $args:expr, $expected:expr) => {
+                assert_eq!(
+                    call(&mut cpu, &mut k, &mut d, "aygshell.dll", $name, &$args),
+                    DispatchOutcome::ReturnedR0($expected)
+                )
+            };
+        }
+        let set = [0x80000001, 0x1100, 0, 0x1200];
+        invoke!("#336", set, FILE_NOT_FOUND);
+        assert!(!k.registry.contains_key(path));
+        let key = k.registry.create_and_open(path);
+        invoke!("ord:336", set, 0);
+        cpu.write_mem(0x1300, &[0xaa; 10]).unwrap();
+        invoke!("#334", [key, 0, 0, 0x1300, 3], 0x8007_00ea);
+        invoke!(
+            "RegistryGetString",
+            [key, 0, 0, 0xffff_fffe, 4],
+            E_INVALIDARG
+        );
+        assert_eq!(cpu.read_mem(0x1300, 10).unwrap(), [0xaa; 10]);
+        invoke!("ord:334", [key, 0, 0, 0x1300, 4], 0);
+        assert_eq!(
+            cpu.read_mem(0x1300, 10).unwrap(),
+            [65, 0, 0x3c, 0xd8, 0xae, 0xdf, 0, 0, 0xaa, 0xaa]
+        );
+        invoke!("RegistrySetString", [key, 0, 0, 0], E_INVALIDARG);
+        assert_eq!(
+            k.registry.value(path, ""),
+            Some(RegistryValue::Sz("A🎮".into()))
+        );
+        k.registry.set_value(path, "", RegistryValue::Dword(1));
+        invoke!("#334", [key, 0, 0, 0x1300, 4], UNSUPPORTED_TYPE);
+    }
 
     #[test]
     fn dword_reads_and_change_messages_follow_the_guest_registry() {

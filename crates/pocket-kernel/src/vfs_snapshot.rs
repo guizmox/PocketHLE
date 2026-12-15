@@ -576,7 +576,7 @@ impl Vfs {
                 )
                 .collect(),
             mas_decoders,
-            vibration: self.vibration_service().settings(),
+            vibration: self.vibration_service().snapshot_settings(),
             default_dir: self.default_dir.clone(),
             stdio_modes: self.stdio_text_modes,
             next_handle: self.next_handle,

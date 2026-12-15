@@ -100,6 +100,62 @@ impl Datagram {
         Ok(())
     }
 
+    /// Zero-time probe for guest select. A restored descriptor can be
+    /// bound lazily. Polling must leave even a zero-length packet queued.
+    pub fn readiness(&mut self) -> io::Result<(bool, bool, bool)> {
+        self.ensure_bound()?;
+        let socket = self.socket.as_ref().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let mut fd = libc::pollfd {
+                fd: socket.as_raw_fd(),
+                events: libc::POLLIN | libc::POLLOUT | libc::POLLPRI,
+                revents: 0,
+            };
+            // SAFETY: fd is a single writable pollfd and socket stays borrowed.
+            if unsafe { libc::poll(&mut fd, 1, 0) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if fd.revents & libc::POLLNVAL != 0 {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Ok((
+                fd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP) != 0,
+                fd.revents & (libc::POLLOUT | libc::POLLERR) != 0,
+                fd.revents & libc::POLLPRI != 0,
+            ))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawSocket;
+            use windows_sys::Win32::Networking::WinSock::{
+                select, WSAGetLastError, FD_SET, SOCKET_ERROR, TIMEVAL,
+            };
+            let mut read = FD_SET::default();
+            read.fd_count = 1;
+            read.fd_array[0] = socket.as_raw_socket() as usize;
+            let mut write = read;
+            let mut except = read;
+            let timeout = TIMEVAL::default();
+            // SAFETY: independent stack sets, each containing one live socket.
+            if unsafe { select(0, &mut read, &mut write, &mut except, &timeout) } == SOCKET_ERROR {
+                // SAFETY: WSAGetLastError takes no pointers.
+                return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+            }
+            Ok((
+                read.fd_count != 0,
+                write.fd_count != 0,
+                except.fd_count != 0,
+            ))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = socket;
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     pub fn send(&mut self, data: &[u8], target: Option<SocketAddrV4>) -> io::Result<usize> {
         self.ensure_bound()?;
         let socket = self.socket.as_ref().unwrap();

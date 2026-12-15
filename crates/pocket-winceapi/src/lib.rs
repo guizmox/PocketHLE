@@ -377,7 +377,7 @@ impl WinCeDispatcher {
         htcsensor::register(&mut d);
         ole32::register(&mut d);
         msxml::register(&mut d);
-        for dll in ["coredll.dll", "ws2.dll", "aygshell.dll"] {
+        for dll in ["coredll.dll", "ws2.dll", "winsock.dll", "aygshell.dll"] {
             for ordinal in 0..=4095u16 {
                 if let Some(name) = ordinals::lookup(dll, ordinal) {
                     let source = (dll.to_string(), name);

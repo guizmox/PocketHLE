@@ -1,6 +1,7 @@
 //! Gizmondo's single NLED motor. Settings belong to the emulated device,
 //! not the VIB1 open handle: the SDK closes that handle before sleeping.
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 pub type Result<T> = std::result::Result<T, u32>;
 pub trait Motor: Send {
     fn apply(&mut self, timings_ms: &[i64]) -> Result<()>;
@@ -68,6 +69,9 @@ struct Inner {
     settings: Settings,
     backend: Option<Arc<dyn Backend>>,
     motor: Option<Box<dyn Motor>>,
+    shell_pattern: bool,
+    deadline: Option<Instant>,
+    wake: Option<mpsc::SyncSender<()>>,
 }
 #[derive(Clone)]
 pub struct Service(Arc<Mutex<Inner>>);
@@ -87,6 +91,9 @@ impl Service {
             settings: Settings::default(),
             backend,
             motor: None,
+            shell_pattern: false,
+            deadline: None,
+            wake: None,
         })))
     }
     pub fn with_backend(backend: Arc<dyn Backend>) -> Self {
@@ -100,7 +107,7 @@ impl Service {
     pub fn set_continuous(&self, enabled: bool) -> Result<()> {
         let mut inner = self.0.lock().unwrap();
         let mode = u32::from(enabled);
-        if inner.settings.mode == mode {
+        if inner.settings.mode == mode && !inner.shell_pattern {
             return Ok(());
         }
         let settings = Settings {
@@ -108,6 +115,86 @@ impl Service {
             ..inner.settings
         };
         Self::apply(&mut inner, settings)
+    }
+
+    // A shell note sequence is transient. Restoring its mode alone would
+    // change a short pulse into permanent vibration. Preserve NLED settings.
+    pub(crate) fn snapshot_settings(&self) -> Settings {
+        let inner = self.0.lock().unwrap();
+        let mut settings = inner.settings;
+        if inner.shell_pattern {
+            settings.mode = 0;
+        }
+        settings
+    }
+
+    /// The host repeats alternating off/on millisecond pairs. An optional
+    /// deadline bounds the whole pattern, independently of guest execution.
+    pub fn play_pattern(&self, timings: &[i64], timeout_ms: Option<u32>) -> Result<()> {
+        if timings.is_empty()
+            || timings.len() > 2050
+            || timings.len() % 2 != 0
+            || timings
+                .iter()
+                .any(|&v| !(0..=i64::from(u32::MAX)).contains(&v))
+        {
+            return Err(87);
+        }
+        if timeout_ms == Some(0) || timings.iter().skip(1).step_by(2).all(|&v| v == 0) {
+            return self.set_continuous(false);
+        }
+        let mut inner = self.0.lock().unwrap();
+        if timeout_ms.is_some() && inner.wake.is_none() {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let device = Arc::downgrade(&self.0);
+            std::thread::Builder::new()
+                .name("vibration-stop".into())
+                .spawn(move || {
+                    // One worker per device, never one per pulse. Recheck the
+                    // current deadline under the lock after every replacement.
+                    while rx.recv().is_ok() {
+                        loop {
+                            let delay = {
+                                let Some(state) = device.upgrade() else {
+                                    return;
+                                };
+                                let Ok(mut state) = state.lock() else { return };
+                                let Some(deadline) = state.deadline else {
+                                    break;
+                                };
+                                let now = Instant::now();
+                                if now >= deadline {
+                                    if Self::output(&mut state, &[]).is_err() {
+                                        state.motor.take();
+                                    }
+                                    state.settings.mode = 0;
+                                    state.shell_pattern = false;
+                                    state.deadline = None;
+                                    break;
+                                }
+                                deadline - now
+                            };
+                            if matches!(
+                                rx.recv_timeout(delay),
+                                Err(mpsc::RecvTimeoutError::Disconnected)
+                            ) {
+                                return;
+                            }
+                        }
+                    }
+                })
+                .map_err(|_| 8u32)?;
+            inner.wake = Some(tx);
+        }
+        Self::output(&mut inner, timings)?;
+        inner.settings.mode = 1;
+        inner.shell_pattern = true;
+        inner.deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms.into()));
+        if let Some(tx) = inner.wake.as_ref() {
+            // A full channel already contains a request to read the new deadline.
+            let _ = tx.try_send(());
+        }
+        Ok(())
     }
 
     pub fn set(&self, mut value: Settings) -> Result<()> {
@@ -128,6 +215,18 @@ impl Service {
 
     fn apply(inner: &mut Inner, value: Settings) -> Result<()> {
         let waveform = value.waveform()?;
+        Self::output(inner, &waveform)?;
+        inner.settings = value;
+        inner.shell_pattern = false;
+        if inner.deadline.take().is_some() {
+            if let Some(tx) = inner.wake.as_ref() {
+                let _ = tx.try_send(());
+            }
+        }
+        Ok(())
+    }
+
+    fn output(inner: &mut Inner, waveform: &[i64]) -> Result<()> {
         let was_closed = inner.motor.is_none();
         if was_closed && !waveform.is_empty() {
             if let Some(b) = &inner.backend {
@@ -135,17 +234,16 @@ impl Service {
             }
         }
         if let Some(motor) = &mut inner.motor {
-            if let Err(error) = motor.apply(&waveform) {
+            if let Err(error) = motor.apply(waveform) {
                 if was_closed {
                     inner.motor.take();
                 }
                 return Err(error);
             }
         }
-        if value.mode == 0 {
+        if waveform.is_empty() {
             inner.motor.take();
         }
-        inner.settings = value;
         Ok(())
     }
 }
@@ -230,6 +328,28 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn timed_patterns_expire_and_do_not_stop_the_next_owner() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let service = Service::with_backend(Arc::new(Fake(events.clone())));
+        service.play_pattern(&[0, 10, 5, 20], Some(20)).unwrap();
+        assert_eq!(service.snapshot_settings().mode, 0);
+        let limit = Instant::now() + Duration::from_secs(3);
+        while service.settings().mode != 0 && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*events.lock().unwrap(), vec![vec![0, 10, 5, 20], vec![]]);
+        service.play_pattern(&[0, 30], Some(30)).unwrap();
+        service.set_continuous(true).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(service.settings().mode, 1);
+        assert_eq!(service.snapshot_settings().mode, 1);
+        assert_eq!(events.lock().unwrap().last().unwrap(), &vec![0, 1000]);
+        service.set_continuous(false).unwrap();
+        assert_eq!(service.play_pattern(&[0, -1], None), Err(87));
+        assert_eq!(service.play_pattern(&[1], None), Err(87));
+    }
+
     #[test]
     fn continuous_requests_are_idempotent_across_shared_handles() {
         let events = Arc::new(Mutex::new(Vec::new()));

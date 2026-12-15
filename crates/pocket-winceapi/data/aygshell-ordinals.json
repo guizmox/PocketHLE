@@ -20,9 +20,12 @@
     "183": "SHNavigateBack",
     "188": "SHFindMenuBar",
     "333": "RegistryGetDWORD",
+    "334": "RegistryGetString",
+    "336": "RegistrySetString",
     "340": "RegistryNotifyMsgQueue",
     "341": "RegistryCloseNotification",
     "2015": "Vibrate",
-    "2016": "VibrateStop"
+    "2016": "VibrateStop",
+    "2017": "VibrateGetDeviceCaps"
   }
 }

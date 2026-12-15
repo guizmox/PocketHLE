@@ -74,7 +74,7 @@ fn write_address(
     Ok(())
 }
 
-fn io_error(error: &io::Error) -> u32 {
+pub(super) fn io_error(error: &io::Error) -> u32 {
     if let Some(code @ 10000..=11999) = error.raw_os_error() {
         return code as u32;
     }
@@ -331,6 +331,57 @@ mod tests {
     use pocket_cpu::Cpu;
     use pocket_kernel::DispatchOutcome;
     use std::{net::UdpSocket, time::Duration};
+
+    #[test]
+    fn winsock_select_preserves_even_empty_udp_packets() {
+        let (mut cpu, mut k, mut d) = setup();
+        macro_rules! invoke {
+            ($name:literal,$args:expr) => {{
+                let DispatchOutcome::ReturnedR0(value) =
+                    call(&mut cpu, &mut k, &mut d, "winsock.dll", $name, &$args)
+                else {
+                    panic!("unexpected wait")
+                };
+                value
+            }};
+        }
+        assert_eq!(invoke!("WSAStartup", [0x101, 0x3000]), 0);
+        let id = invoke!("socket", [2, 2, 0]);
+        let address = [2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        cpu.write_mem(0x1000, &address).unwrap();
+        assert_eq!(invoke!("bind", [id, 0x1000, 16]), 0);
+        let local = k.ipv4.sockets[&id].descriptor.bound.unwrap();
+        let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let set = [1u32.to_le_bytes(), id.to_le_bytes()].concat();
+        cpu.write_mem(0x1100, &set).unwrap();
+        cpu.write_mem(0x1200, &set).unwrap();
+        cpu.write_mem(0x1300, &[0; 8]).unwrap();
+        assert_eq!(invoke!("select", [0, 0x1100, 0x1200, 0, 0x1300]), 1);
+        assert_eq!(invoke!("__WSAFDIsSet", [id, 0x1100]), 0);
+        assert_eq!(invoke!("__WSAFDIsSet", [id, 0x1200]), 1);
+        for packet in [&b"ping"[..], &[]] {
+            peer.send_to(packet, local).unwrap();
+            let mut ready = 0;
+            for _ in 0..100 {
+                cpu.write_mem(0x1100, &set).unwrap();
+                ready = invoke!("select", [0, 0x1100, 0, 0, 0x1300]);
+                if ready != 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(ready, 1);
+            assert_eq!(invoke!("__WSAFDIsSet", [id, 0x1100]), 1);
+            assert_eq!(
+                invoke!("recvfrom", [id, 0x2000, 16, 0, 0, 0]),
+                packet.len() as u32
+            );
+            assert_eq!(cpu.read_mem(0x2000, packet.len() as u32).unwrap(), packet);
+        }
+        assert_eq!(invoke!("closesocket", [id]), 0);
+        assert_eq!(invoke!("select", [0, 0x1100, 0, 0, 0x1300]), u32::MAX);
+        assert_eq!(invoke!("WSACleanup", []), 0);
+    }
 
     #[test]
     fn ws2_ipv4_datagrams_round_trip_with_ce_sockaddr_and_close_on_cleanup() {
