@@ -1,5 +1,6 @@
 //! Compact Framework bindings. Device state and geometry live in pocket-d3dm.
 mod material;
+mod mesh;
 use crate::metadata::{d3dm::Member, Assembly};
 use crate::vm::{Fault, Machine, Value};
 use pocket_d3dm::{
@@ -97,6 +98,7 @@ struct Display {
     lights: [Option<usize>; pocket_d3dm::MAX_LIGHTS],
     texture_state: usize,
     stage: usize,
+    meshes: mesh::Meshes,
     textures: HashMap<usize, Texture>,
     bound: Option<usize>,
     stream: Option<usize>,
@@ -116,6 +118,7 @@ impl Display {
             lights: [None; pocket_d3dm::MAX_LIGHTS],
             texture_state: machine.service_identity()?,
             stage: machine.service_identity()?,
+            meshes: Default::default(),
             textures: HashMap::new(),
             bound: None,
             id,
@@ -184,6 +187,7 @@ impl Graphics {
     }
     pub fn trace(&self, id: usize, roots: &mut Vec<Value>) {
         let Some(d) = &self.display else { return };
+        d.meshes.trace(id, d.id, roots);
         if id == d.id {
             roots.extend(
                 [
@@ -229,6 +233,7 @@ impl Graphics {
         if self.display.as_ref().is_some_and(|d| !live[d.id]) {
             self.display = None;
         } else if let Some(d) = self.display.as_mut() {
+            d.meshes.sweep(live);
             for (_, texture) in d.textures.extract_if(|&id, _| !live[id]) {
                 d.device.release_texture(texture);
             }
@@ -308,6 +313,20 @@ impl Graphics {
         use Value::{Delegate, Float, Int, Reference as Ref, Vector3};
         let invalid = Fault::InvalidD3dmCall;
         match (member, args) {
+            (Member::Mesh(method), _) => {
+                let d = self.display.as_mut().ok_or(invalid)?;
+                return d.meshes.call(machine, d.id, &mut d.device, method, args);
+            }
+            (Member::Diffuse, [address]) => {
+                let Some(Value::Material(key)) = machine.read_address(*address) else {
+                    return Err(invalid);
+                };
+                let [r, g, b, a] = self
+                    .material(key)?
+                    .diffuse
+                    .map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
+                return Ok(Some(Int(i32::from_be_bytes([a, r, g, b]))));
+            }
             (Member::Parameters, [Ref(id)]) => {
                 if self.parameters.len() >= 1024 {
                     return Err(Fault::Budget);
@@ -439,7 +458,15 @@ impl Graphics {
                     .map(Some)
             }
             (Member::Unlock, [Ref(id)]) => {
-                self.buffers.get_mut(id).ok_or(invalid)?.unlock(machine)?
+                if let Some(buffer) = self.buffers.get_mut(id) {
+                    buffer.unlock(machine)?;
+                } else {
+                    self.display
+                        .as_mut()
+                        .ok_or(invalid)?
+                        .meshes
+                        .unlock_vertices(*id)?;
+                }
             }
             (Member::RenderState | Member::Transform, [Ref(id)]) => {
                 let display = self.display(*id)?;

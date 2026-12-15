@@ -399,6 +399,16 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             )
         ) {
             if let Some(binding) = self.assembly.binary_member(token) {
+                if binding == crate::metadata::binary::Member::Write {
+                    let [vm::Value::Reference(stream), array, vm::Value::Int(offset), vm::Value::Int(count)] =
+                        args
+                    else {
+                        return Err(vm::Fault::InvalidSignature);
+                    };
+                    self.d3dm
+                        .write_stream(machine, *stream, *array, *offset, *count)?;
+                    return Ok(None);
+                }
                 if binding == crate::metadata::binary::Member::GetString {
                     let [vm::Value::UnicodeEncoding, array, vm::Value::Int(offset), vm::Value::Int(count)] =
                         args
@@ -1959,6 +1969,56 @@ mod tests {
 #[cfg(test)]
 mod managed_d3dm_tests {
     #[test]
+    #[ignore = "requires POCKETHLE_MESHES_EXE"]
+    fn indexed_mesh_animates_after_collection() {
+        let bytes = std::fs::read(std::env::var_os("POCKETHLE_MESHES_EXE").unwrap()).unwrap();
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        let mut session =
+            super::Session::start_in(&bytes, (240, 320), 500_000, None, None, (gpu, 1), None)
+                .unwrap();
+        assert_eq!(session.startup.d3dm.gpu_active(), gpu);
+        let mut live = None;
+        let mut generation = 0;
+        // Front and side views have different silhouettes. Allow for edge rasterization
+        // and a small tick interval between setting the clock and reading it in IL.
+        for (ms, coverage) in [
+            (0, 6900..=8200),
+            (750, 13500..=14900),
+            (1500, 12900..=14200),
+            (3000, 6000..=7300),
+        ] {
+            session.collect_objects();
+            let count = session.machine.object_count();
+            assert_eq!(*live.get_or_insert(count), count);
+            session.startup.started =
+                std::time::Instant::now() - std::time::Duration::from_millis(ms);
+            session.tick(ms, 500_000).unwrap();
+            let (next, _, pixels) = session.frame().unwrap();
+            assert!(next > generation);
+            generation = next;
+            assert_eq!(&pixels[..2], &31u16.to_le_bytes());
+            let mut colors = std::collections::BTreeSet::new();
+            let mut covered = 0;
+            for pixel in pixels.chunks_exact(2) {
+                let rgb = u16::from_le_bytes([pixel[0], pixel[1]]);
+                if rgb != 31 {
+                    covered += 1;
+                    colors.insert(rgb);
+                }
+            }
+            assert!(
+                coverage.contains(&covered),
+                "{ms} ms covers {covered} pixels"
+            );
+            assert!(colors.len() > 100, "missing texture detail");
+        }
+        session.key_press(27, 500_000).unwrap();
+        assert!(!session.running());
+        session.collect_objects();
+        assert!(!session.startup.d3dm.active());
+    }
+
+    #[test]
     #[ignore = "requires POCKETHLE_MATRICES_EXE"]
     fn animated_triangle_survives_collection_and_relaunch() {
         let bytes = std::fs::read(std::env::var_os("POCKETHLE_MATRICES_EXE").unwrap()).unwrap();
@@ -2097,7 +2157,7 @@ mod mesh_tests {
         let bytes = std::fs::read(std::env::var_os("POCKETHLE_MESHES_EXE").unwrap()).unwrap();
         let mut session =
             Session::prepare(&bytes, (240, 320), 500_000, None, None, (false, 1), None).unwrap();
-        let result = session.initialize(500_000);
+        session.initialize(500_000).unwrap();
         use vm::{Object, ObjectGraph, Value};
         let resource = session
             .startup
@@ -2124,14 +2184,8 @@ mod mesh_tests {
             }
         }
         // Independently measured section boundaries in the supplied sample.
-        assert!(
-            buffers.contains(&&resource[52..6112]),
-            "vertex bytes: {result:?}"
-        );
-        assert!(
-            buffers.contains(&&resource[6112..9724]),
-            "index bytes: {result:?}"
-        );
+        assert!(buffers.contains(&&resource[52..6112]), "vertex bytes");
+        assert!(buffers.contains(&&resource[6112..9724]), "index bytes");
         assert_eq!(ranges, [[0, 0, 602, 0, 303]]);
         assert_eq!(materials.len(), 1);
         assert_eq!(materials[0].diffuse[0].to_bits(), 0x3f31b1b8);

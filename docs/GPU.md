@@ -66,7 +66,17 @@ device permits up to 256 textures and 64 MiB of decoded RGBA data.
 Managed code can read embedded mesh data through seekable resource streams,
 decode little-endian values and UTF-16LE names, and populate attribute ranges
 and materials. Specular color and sharpness are retained but do not contribute
-to lighting yet. Mesh construction and indexed subset drawing are unsupported.
+to lighting yet.
+
+Meshes support XYZ and one UV pair, with optional normals. Lighting without
+normals is limited to ambient light. The managed adapter accepts full sequential
+vertex and 16-bit index uploads, one lock per mesh, and a face ID array on
+attribute unlock. It does not support partial updates or reading locked buffers.
+A complete upload replaces the previous data only after validation. The attribute
+table must cover every face in order, agree with face IDs and contain every
+referenced vertex within its declared range. `DrawSubset` reuses the converted
+indices. Each device allows up to 256 meshes within a separate 64 MiB budget
+that includes space for uploads and replacement tables.
 
 Native COM entry points, point and spot lights, device reset and
 context recovery remain unsupported. The managed adapter retains event handlers
@@ -75,7 +85,7 @@ capture before serialization.
 
 Run `cargo test --locked -p pocket-d3dm` for synthetic rendering checks.
 For the optional animation tests, set `POCKETHLE_MATRICES_EXE`,
-`POCKETHLE_TEXTURE_EXE` and `POCKETHLE_LIGHTS_EXE` to the corresponding original
+`POCKETHLE_TEXTURE_EXE`, `POCKETHLE_LIGHTS_EXE` and `POCKETHLE_MESHES_EXE` to the corresponding original
 managed samples and run
 `cargo test --locked -p pocket-netcf managed_d3dm -- --ignored --test-threads=1`.
 Set `POCKETHLE_NETCF_TEST_GPU=1` to require the native graphics backend.

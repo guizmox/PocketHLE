@@ -596,8 +596,8 @@ and waits for a tap on the button, Enter, Space or Escape. Long messages span
 pages. The maximum message size is 4096 UTF-8 bytes. Checkpoints are unavailable
 during a modal call.
 
-Managed Direct3D Mobile supports triangle lists and strips, diffuse color,
-a single texture and directional lighting.
+Managed Direct3D Mobile supports triangle lists and strips, indexed meshes,
+diffuse color, a single texture and directional lighting.
 [Rendering limits](GPU.md#managed-direct3d-mobile) include unavailable checkpoints.
 Detector Veles's emulated compass derives from tilt, not magnetic north.
 

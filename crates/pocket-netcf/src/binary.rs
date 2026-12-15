@@ -21,7 +21,7 @@ pub(crate) fn nul_terminated_utf8(machine: &Machine, array: Value) -> Option<Cow
     String::from_utf8(bytes).ok().map(Cow::Owned)
 }
 
-fn range(offset: i32, count: i32, len: usize) -> Result<Range<usize>, Fault> {
+pub(crate) fn range(offset: i32, count: i32, len: usize) -> Result<Range<usize>, Fault> {
     let start = usize::try_from(offset).map_err(|_| Fault::InvalidRange)?;
     let size = usize::try_from(count).map_err(|_| Fault::InvalidRange)?;
     let end = start

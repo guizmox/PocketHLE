@@ -8,6 +8,7 @@ use super::{
 pub(crate) enum Member {
     Seek,
     Read,
+    Write,
     Length,
     Position,
     ToInt32,
@@ -38,6 +39,7 @@ impl Assembly<'_> {
                     Long,
                     [Long, Value("System.IO", "SeekOrigin")],
                 ) => Seek,
+                ("System.IO", "Stream", "Write", INSTANCE, Void, [Bytes, Int, Int]) => Write,
                 ("System.IO", "Stream", "Read", INSTANCE, Int, [Bytes, Int, Int]) => Read,
                 ("System.IO", "Stream", "get_Length", INSTANCE, Long, []) => Length,
                 ("System.IO", "Stream", "get_Position", INSTANCE, Long, []) => Position,

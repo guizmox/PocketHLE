@@ -1,6 +1,8 @@
 //! Fixed-function Direct3D Mobile. No guest handles or managed objects cross this boundary.
 mod lighting;
+mod mesh;
 pub use lighting::{rgba, DirectionalLight, Material, MAX_LIGHTS};
+pub use mesh::{AttributeRange, Mesh};
 pub mod math;
 mod texture;
 mod vertex;
@@ -173,6 +175,14 @@ impl Device {
         {
             return Err(Error::InvalidCall);
         }
+        let view = buffer.view();
+        self.prepare_draw(&view)?;
+        self.context
+            .draw_arrays(&mut view.reader(), mode, first, count);
+        self.check()
+    }
+
+    fn prepare_draw(&mut self, buffer: &vertex::VertexView<'_>) -> Result<(), Error> {
         self.apply_lighting();
         let ctx = &mut self.context;
         buffer.configure(ctx, self.bound_texture != 0)?;
@@ -186,8 +196,7 @@ impl Device {
         ctx.mult_matrix(self.world);
         ctx.set_matrix_mode(GL_PROJECTION);
         ctx.load_matrix(math::gl_projection(self.projection));
-        ctx.draw_arrays(&mut buffer.reader(), mode, first, count);
-        self.check()
+        Ok(())
     }
     pub fn present(&mut self) -> Result<(), Error> {
         if self.in_scene {

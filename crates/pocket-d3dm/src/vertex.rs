@@ -15,11 +15,11 @@ pub enum Layout {
     PositionNormalTextured,
 }
 // The untransformed position is implicit. Each standard UV set is two floats.
-const NORMAL: u32 = 0x08;
+pub(super) const NORMAL: u32 = 0x08;
 const DIFFUSE: u32 = 0x40;
 const SPECULAR: u32 = 0x80;
 const TEXTURE_COUNT: u32 = 0x700;
-const TEX1: u32 = 1 << 8;
+pub(super) const TEX1: u32 = 1 << 8;
 
 pub fn format_size(flags: u32) -> Result<u32, Error> {
     let sets = (flags & TEXTURE_COUNT) >> 8;
@@ -150,26 +150,44 @@ impl VertexBuffer {
     pub(crate) fn count(&self) -> u32 {
         (self.bytes.len() / self.layout.stride()) as u32
     }
+    pub(crate) fn view(&self) -> VertexView<'_> {
+        VertexView {
+            flags: self.layout.flags(),
+            bytes: &self.bytes,
+        }
+    }
+}
+
+pub(crate) struct VertexView<'a> {
+    pub flags: u32,
+    pub bytes: &'a [u8],
+}
+
+impl VertexView<'_> {
     pub(crate) fn reader(&self) -> impl GuestMemory + '_ {
-        Reader(&self.bytes)
+        Reader(self.bytes)
     }
     pub(crate) fn configure(&self, ctx: &mut Context, texture: bool) -> Result<(), Error> {
-        let textured = self.layout == Layout::PositionNormalTextured;
-        let colored = self.layout == Layout::PositionColored;
+        let textured = self.flags & TEX1 != 0;
+        let colored = self.flags & DIFFUSE != 0;
+        let normals = self.flags & NORMAL != 0;
         if (texture && !textured) || (ctx.lighting.enabled && colored) {
             return Err(Error::Unsupported);
         }
-        let stride = self.layout.stride() as u32;
+        let stride = xyz_stride(self.flags);
         ctx.set_vertex_pointer(3, GL_FLOAT, stride, BASE);
         ctx.set_client_state(GL_VERTEX_ARRAY, true);
         ctx.set_client_state(GL_COLOR_ARRAY, colored);
-        ctx.set_client_state(pocket_gles::GL_NORMAL_ARRAY, ctx.lighting.enabled);
-        if ctx.lighting.enabled {
+        ctx.set_client_state(
+            pocket_gles::GL_NORMAL_ARRAY,
+            ctx.lighting.enabled && normals,
+        );
+        if ctx.lighting.enabled && normals {
             ctx.set_normal_pointer(GL_FLOAT, stride, BASE + 12);
         }
         ctx.set_client_state(GL_TEXTURE_COORD_ARRAY, texture);
         if texture {
-            ctx.set_texcoord_pointer(2, GL_FLOAT, stride, BASE + 24);
+            ctx.set_texcoord_pointer(2, GL_FLOAT, stride, BASE + stride - 8);
         }
         if !colored {
             ctx.current_color = [1.; 4];

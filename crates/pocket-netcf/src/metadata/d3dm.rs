@@ -48,7 +48,9 @@ pub(crate) enum Member {
     RangeField(usize),
     ColorValue,
     MaterialField(MaterialProperty),
+    Diffuse,
     SetMaterial,
+    Mesh(MeshMember),
     Lights,
     LightItem,
     LightType,
@@ -92,6 +94,21 @@ pub(crate) enum Member {
     View,
     Perspective,
     Projection,
+}
+
+#[derive(PartialEq, Debug, Clone, Copy)]
+pub(crate) enum MeshMember {
+    New,
+    VertexBuffer,
+    IndexBuffer,
+    LockVertices,
+    LockIndices,
+    UnlockIndices,
+    LockAttributes,
+    UnlockAttributes,
+    SetTable,
+    DrawSubset,
+    Dispose,
 }
 
 fn vertex_layout(name: &str) -> Option<Layout> {
@@ -144,7 +161,48 @@ impl<'a> Assembly<'a> {
         const VECTOR: Type = Value(DX, "Vector3");
         const COLOR: Type = Value("System.Drawing", "Color");
         const RGBA: Type = Value(D3D, "ColorValue");
+        use MeshMember as M;
+        const STREAM: Type = Class(DX, "GraphicsStream");
+        const LOCK: Type = Value(D3D, "LockFlags");
         Some(match (ns, owner, name, flags, ret, args) {
+            (D3D, "Material", "get_Diffuse", INSTANCE, COLOR, []) => Diffuse,
+            (
+                D3D,
+                "Mesh",
+                ".ctor",
+                INSTANCE,
+                Void,
+                [Int, Int, Value(D3D, "MeshFlags"), Value(D3D, "VertexFormats"), Class(D3D, "Device")],
+            ) => Mesh(M::New),
+            (D3D, "BaseMesh", "get_VertexBuffer", INSTANCE, Class(D3D, "VertexBuffer"), []) => {
+                Mesh(M::VertexBuffer)
+            }
+            (D3D, "BaseMesh", "get_IndexBuffer", INSTANCE, Class(D3D, "IndexBuffer"), []) => {
+                Mesh(M::IndexBuffer)
+            }
+            (D3D, "VertexBuffer", "Lock", INSTANCE, STREAM, [Int, Int, LOCK]) => {
+                Mesh(M::LockVertices)
+            }
+            (D3D, "IndexBuffer", "Lock", INSTANCE, STREAM, [Int, Int, LOCK]) => {
+                Mesh(M::LockIndices)
+            }
+            (D3D, "IndexBuffer", "Unlock", INSTANCE, Void, []) => Mesh(M::UnlockIndices),
+            (D3D, "Mesh", "LockAttributeBuffer", INSTANCE, STREAM, [LOCK]) => {
+                Mesh(M::LockAttributes)
+            }
+            (D3D, "Mesh", "UnlockAttributeBuffer", INSTANCE, Void, [Type::IntArray]) => {
+                Mesh(M::UnlockAttributes)
+            }
+            (
+                D3D,
+                "Mesh",
+                "SetAttributeTable",
+                INSTANCE,
+                Void,
+                [Type::ValueArray(D3D, "AttributeRange")],
+            ) => Mesh(M::SetTable),
+            (D3D, "BaseMesh", "DrawSubset", INSTANCE, Void, [Int]) => Mesh(M::DrawSubset),
+            (D3D, "BaseMesh", "Dispose", INSTANCE, Void, []) => Mesh(M::Dispose),
             (
                 D3D,
                 "VertexInformation",
