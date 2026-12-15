@@ -51,6 +51,8 @@ pub struct DirectDrawTiming {
     pub pending: std::collections::HashMap<(usize, u32, u32), std::time::Instant>,
     pub recent_blank: std::collections::HashMap<usize, std::time::Instant>,
     pub paced_primary_locks: std::collections::HashSet<u32>,
+    /// Host-only grace period for retained primary locks. Restart after restore.
+    pub primary_writer: Option<(usize, std::time::Instant)>,
     pub primary_locks: std::collections::HashSet<u32>,
     pub overlay: Option<DirectDrawOverlay>,
     pub surface_dcs: std::collections::HashMap<u32, (u32, u32)>,
@@ -65,6 +67,7 @@ impl Default for DirectDrawTiming {
             pending: Default::default(),
             recent_blank: Default::default(),
             paced_primary_locks: Default::default(),
+            primary_writer: None,
             primary_locks: Default::default(),
             overlay: None,
             surface_dcs: Default::default(),

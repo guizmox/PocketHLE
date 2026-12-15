@@ -1708,6 +1708,10 @@ fn surface_lock(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         }
     }
     if record.primary {
+        if record.pixels == SYNTHETIC_FRAMEBUFFER_BASE {
+            ctx.kernel.framebuffer.directdraw.primary_writer =
+                Some((ctx.kernel.current_thread, std::time::Instant::now()));
+        }
         ctx.kernel
             .framebuffer
             .directdraw
@@ -2440,6 +2444,62 @@ mod tests {
             .recent_blank
             .contains_key(&0));
         assert!(ctx.kernel.framebuffer.directdraw.pending.is_empty());
+    }
+
+    #[test]
+    fn retained_primary_publishes_only_at_owner_boundaries() {
+        use super::*;
+        use pocket_cpu::{regs::ArmReg, stub::StubCpu, Cpu};
+        use pocket_kernel::Thunk;
+        use pocket_pe::ImportBinding;
+        let mut cpu = StubCpu::new();
+        let mut kernel = crate::gx::tests::fresh_kernel();
+        let thunk = Thunk {
+            thunk_va: 0x70002000,
+            iat_va: 0,
+            dll: "ddraw.dll".into(),
+            binding: ImportBinding::Name("surface_lock".into()),
+            friendly_name: None,
+        };
+        cpu.write_reg(ArmReg::R0, FAKE_SURFACE).unwrap();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        surface_lock(&mut ctx).unwrap();
+        ctx.cpu
+            .write_mem(SYNTHETIC_FRAMEBUFFER_BASE, &[0xff, 0xff])
+            .unwrap();
+
+        let before = ctx.kernel.framebuffer.frame_counter;
+        let check = |ctx: &mut CallCtx<'_>, expected| {
+            assert_eq!(crate::gx::publish_held_framebuffer(ctx).unwrap(), None);
+            assert_eq!(ctx.kernel.framebuffer.frame_counter, expected);
+        };
+        check(&mut ctx, before);
+        ctx.kernel.framebuffer.directdraw.primary_writer = Some((
+            0,
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+        ));
+        ctx.kernel.current_thread = 1;
+        check(&mut ctx, before);
+        ctx.kernel.current_thread = 0;
+        check(&mut ctx, before + 1);
+        check(&mut ctx, before + 1);
+        assert!(ctx
+            .kernel
+            .framebuffer
+            .directdraw
+            .primary_locks
+            .contains(&SYNTHETIC_FRAMEBUFFER_BASE));
+        surface_unlock(&mut ctx).unwrap();
+        assert!(ctx.kernel.framebuffer.directdraw.primary_locks.is_empty());
+        surface_lock(&mut ctx).unwrap();
+        ctx.cpu
+            .write_mem(SYNTHETIC_FRAMEBUFFER_BASE, &[0, 0])
+            .unwrap();
+        check(&mut ctx, before + 1);
     }
 
     #[test]

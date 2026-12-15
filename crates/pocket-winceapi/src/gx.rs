@@ -372,6 +372,31 @@ fn gx_end_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
+// Some DirectDraw applications keep the panel pointer across their entire
+// message loop. Give normal Lock/Unlock pairs exclusive access first. Only
+// sample at voluntary main-loop boundaries, never on a CPU slice or worker.
+fn retained_primary(ctx: &mut CallCtx<'_>) -> bool {
+    if ctx.kernel.current_thread != 0
+        || pocket_kernel::gapi_uses_columns(ctx.kernel)
+        || guest_pitch_bytes(ctx) != ctx.kernel.framebuffer.stride_bytes()
+    {
+        return false;
+    }
+    let clock = &mut ctx.kernel.framebuffer.directdraw;
+    if clock.overlay.is_some()
+        || clock.primary_locks.len() != 1
+        || !clock.primary_locks.contains(&SYNTHETIC_FB_BASE)
+        || !clock.paced_primary_locks.contains(&SYNTHETIC_FB_BASE)
+    {
+        return false;
+    }
+    // Restored locks have no host timestamp. Restart the grace period.
+    let (writer, since) = *clock
+        .primary_writer
+        .get_or_insert_with(|| (0, std::time::Instant::now()));
+    writer == ctx.kernel.current_thread && since.elapsed() >= std::time::Duration::from_millis(250)
+}
+
 /// GAPI exposes display memory, which remains visible while held. A voluntary
 /// drawing-thread sleep or message-pump poll is a presentation boundary for direct writers that retain
 /// that pointer across frames. Unlimited keeps the existing immediate readback.
@@ -380,11 +405,15 @@ fn gx_end_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 pub(crate) fn publish_held_framebuffer(
     ctx: &mut CallCtx<'_>,
 ) -> Result<Option<DispatchOutcome>, KernelError> {
-    if !ctx.kernel.gx_suspended
-        && ctx.kernel.gx_draw_thread == ctx.kernel.current_thread
-        && ctx.kernel.fb_mapped
-        && ctx.kernel.gx_draw_active
-    {
+    if ctx.kernel.gx_suspended || !ctx.kernel.fb_mapped {
+        return Ok(None);
+    }
+    let held = if ctx.kernel.gx_draw_active {
+        ctx.kernel.gx_draw_thread == ctx.kernel.current_thread
+    } else {
+        retained_primary(ctx)
+    };
+    if held {
         if ctx.kernel.framebuffer.directdraw.frame_rate_limit.is_some() {
             read_guest_framebuffer(ctx)?;
             if ctx.kernel.gx_readback_scratch
