@@ -50,7 +50,8 @@ uses an independent `pocket-gles` context. It remaps clip depth before drawing.
 `Present` publishes an RGB565 frame through the managed host path. GPU rendering
 therefore includes a readback. A session cannot mix EGL and D3DM contexts.
 
-`PositionColored` supplies unlit diffuse ARGB. `PositionNormal` and
+`PositionColored` and `PositionNormalColored` supply unlit diffuse ARGB.
+The latter retains normals across buffer locks. `PositionNormal` and
 `PositionNormalTextured` supply XYZ and normals, with UVs on the latter.
 Up to eight directional lights use the renderer's per-vertex lighting path
 with ambient and diffuse material colors. D3DM light directions describe
@@ -89,8 +90,23 @@ optimization for a single subset. The optimizer visits neighboring faces
 together and remaps vertices in order of first use. Adjacency generation
 stops after eight million candidate comparisons.
 
-Managed fonts retain the source font for the lifetime of the resource.
-Text drawing, native COM entry points, point and spot lights, device reset and
+Standalone index buffers accept full Int16 uploads in system memory.
+`DrawIndexedPrimitives` supports solid triangle lists with a zero base vertex.
+It checks the index slice and the declared vertex range before drawing.
+Each device allows 256 standalone index buffers and 1,048,576 indices in total.
+
+`Font.DrawText` accepts opaque text without a sprite, using either a point
+or two integer coordinates. The first call resolves the scene to a private
+RGB565 buffer. Additional lines use the kernel text renderer on that buffer.
+`Present` publishes the result. Clears and geometry after text are unsupported.
+
+For managed D3DM applications, the host allows up to four million instructions
+for startup and pointer release to accommodate procedural geometry. Frame and
+timer callbacks retain the 500,000 instruction limit. The aggregate array
+allocation limit remains 500,000 elements per callback.
+
+Native COM entry points, alpha blending, fog, multiple texture stages,
+stencil, custom render targets, point and spot lights, device reset and
 context recovery remain unsupported. The managed adapter retains event handlers
 for collection but has no reset path yet. Active D3DM sessions reject checkpoint
 capture before serialization.
@@ -106,6 +122,11 @@ For the animated room, set `POCKETHLE_LIGHTING_EXE` and run
 `cargo test --locked -p pocket-netcf animated_lighting_uses -- --ignored`.
 The test checks wall and floor colors across two light selection cycles,
 live object counts and device release. The same GPU switch applies.
+
+For procedural terrain, set `POCKETHLE_FRACTAL_EXE` and run
+`cargo test --locked -p pocket-netcf indexed_terrain -- --ignored`.
+The test checks replacement of the height array on click, frame changes,
+live object counts and shutdown. It uses the same GPU switch.
 
 To check the guest loader separately, set `POCKETHLE_MESHES_EXE` to the original
 sample and run `cargo test --locked -p pocket-netcf embedded_mesh_loader -- --ignored`.

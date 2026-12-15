@@ -7,6 +7,8 @@ use pocket_kernel::{Framebuffer, InputEvent};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+// Device setup and explicit scene rebuilds may generate geometry in managed loops.
+pub(crate) const GEOMETRY_BUDGET: usize = 4_000_000;
 const INSTRUCTIONS_PER_CALLBACK: usize = 500_000;
 
 #[derive(Default)]
@@ -132,6 +134,11 @@ pub fn run(
         accepted
     };
     let fresh = options.restore.is_none();
+    let setup_budget = if crate::graphics_api(&bytes) == Some("Direct3D Mobile") {
+        GEOMETRY_BUDGET
+    } else {
+        INSTRUCTIONS_PER_CALLBACK
+    };
     let mut session = match options.restore {
         Some(saved) => saved.restore(
             &bytes,
@@ -143,7 +150,7 @@ pub fn run(
         None => Session::prepare(
             &bytes,
             options.size,
-            INSTRUCTIONS_PER_CALLBACK,
+            setup_budget,
             options.save_root,
             options.guest_path,
             (options.gpu_renderer, options.gles_internal_resolution),
@@ -199,9 +206,7 @@ pub fn run(
                     InputEvent::PointerDown { x, y } => {
                         session.pointer_down(x, y, INSTRUCTIONS_PER_CALLBACK)
                     }
-                    InputEvent::PointerUp { x, y } => {
-                        session.click(x, y, INSTRUCTIONS_PER_CALLBACK)
-                    }
+                    InputEvent::PointerUp { x, y } => session.click(x, y, setup_budget),
                     _ => {
                         input.accept(event);
                         continue;

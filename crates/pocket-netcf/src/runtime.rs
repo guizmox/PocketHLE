@@ -197,8 +197,8 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 Member::VertexFloat(expected, i) if layout == expected => {
                     Some(vm::Value::Float(*fields.get(i)?))
                 }
-                Member::Color if layout == pocket_d3dm::Layout::PositionColored => {
-                    Some(vm::Value::Int(fields[3] as i32))
+                Member::Color(expected, i) if layout == expected => {
+                    Some(vm::Value::Int(fields[i] as i32))
                 }
                 _ => None,
             };
@@ -224,10 +224,8 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 (Member::VertexFloat(expected, i), vm::Value::Float(v)) if layout == expected => {
                     *fields.get_mut(i)? = v
                 }
-                (Member::Color, vm::Value::Int(v))
-                    if layout == pocket_d3dm::Layout::PositionColored =>
-                {
-                    fields[3] = v as u32
+                (Member::Color(expected, i), vm::Value::Int(v)) if layout == expected => {
+                    fields[i] = v as u32
                 }
                 _ => return None,
             }
@@ -446,6 +444,11 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         }
         let member = self.assembly.member_name(token);
         let kind = self.assembly.member_type(token);
+        if kind.is_none() {
+            if let Some(operation) = self.assembly.double_array_member(token) {
+                return machine.double_array(operation, args);
+            }
+        }
         if matches!(kind, Some(("System", "TimeSpan" | "DateTime"))) {
             if let Some(binding) = self.assembly.clock_member(token) {
                 return crate::clock::call(machine, binding, args).map(Some);
@@ -521,6 +524,16 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                     "pocket-d3dm"
                 };
                 return self.intern(name.to_owned()).map(Some);
+            }
+            if binding == Member::DrawText {
+                let [_, _, text, ..] = args else {
+                    return Err(vm::Fault::InvalidD3dmCall);
+                };
+                let string = self
+                    .resolve_string(*text)
+                    .ok_or(vm::Fault::InvalidD3dmCall)?;
+                machine.charge(string.len())?;
+                return self.d3dm.draw_text(args, &string).map(Some);
             }
             if binding == Member::Font {
                 let [vm::Value::Reference(id), vm::Value::Reference(device), vm::Value::Reference(font)] =
@@ -611,11 +624,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 }
             }
         }
-        let string = |value| match value {
-            Value::StringToken(token) => self.assembly.user_string(token),
-            Value::HostString(index) => self.strings.get(index).map(|text| text.to_string()),
-            _ => None,
-        };
+        let string = |value| self.resolve_string(value);
         let text = match (kind, member, args) {
             (Some(("System", _)), Some(".ctor"), [object, message])
                 if self.assembly.exception_constructor(token) =>
@@ -1226,6 +1235,11 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 _ => None,
             };
             let result = match (member, args) {
+                (Some("Pow"), [Value::Double(x), Value::Double(y)])
+                    if self.assembly.is_double_power(token) =>
+                {
+                    Some(f64::from_bits(*x).powf(f64::from_bits(*y)))
+                }
                 (Some("Atan2"), [y, x]) => float(*y).zip(float(*x)).map(|(y, x)| y.atan2(x)),
                 (Some("Abs"), [value]) => float(*value).map(f64::abs),
                 (Some("Sin"), [value]) => float(*value).map(f64::sin),
@@ -1480,6 +1494,12 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         if kind == Some(("System.Drawing", "Color")) && args.is_empty() {
             if let Some(color) = match member {
                 Some("get_DarkTurquoise") => Some(0xff00ced1u32),
+                Some("get_DarkGray") => Some(0xffa9a9a9u32),
+                Some("get_DarkGreen") => Some(0xff006400u32),
+                Some("get_Green") => Some(0xff008000u32),
+                Some("get_MediumBlue") => Some(0xff0000cdu32),
+                Some("get_Purple") => Some(0xff800080u32),
+                Some("get_Red") => Some(0xffff0000u32),
                 Some("get_Gray") => Some(0xff808080u32),
                 Some("get_Blue") => Some(0xff0000ffu32),
                 Some("get_DarkGoldenrod") => Some(0xffb8860bu32),
@@ -1630,6 +1650,7 @@ impl<'a> Session<'a> {
         machine
             .run(startup, entry)
             .map_err(|fault| startup.error(fault))?;
+
         for (sender, handler) in startup.forms.initial_events() {
             machine
                 .event(startup, sender, handler, budget)
@@ -1688,7 +1709,25 @@ impl<'a> Session<'a> {
     pub fn click(&mut self, x: u16, y: u16, budget: usize) -> Result<(), StartupError<'a>> {
         let (x, y) = self.form_coordinates(x, y);
         self.startup.forms.set_pointer(x, y);
-        for (sender, handler, event) in self.startup.forms.click_events(x, y) {
+        let (x, y) = (i32::from(x), i32::from(y));
+        let Some((target, (left, top))) = self.startup.forms.hit_test(x, y) else {
+            return self.finish_close(budget);
+        };
+        let method = self
+            .machine
+            .constructor(vm::Value::Reference(target))
+            .and_then(|owner| self.startup.assembly.click_override(owner));
+        let mouse = vm::Value::MouseEvent(x.saturating_sub(left), y.saturating_sub(top));
+        let events = self
+            .startup
+            .forms
+            .click_events(target, mouse, method.is_some());
+        if let Some(method) = method {
+            self.machine
+                .control_callback(&mut self.startup, target, method, budget)
+                .map_err(|fault| self.startup.error(fault))?;
+        }
+        for (sender, handler, event) in events {
             self.machine
                 .event_with_args(&mut self.startup, sender, handler, event, budget)
                 .map_err(|fault| self.startup.error(fault))?;
@@ -1884,6 +1923,14 @@ impl<'a> Startup<'a> {
         let bytes = self.streams.get(slot)?.as_ref()?.get(start..)?;
         Some((slot, start, bytes))
     }
+    fn resolve_string(&self, value: vm::Value) -> Option<String> {
+        match value {
+            vm::Value::StringToken(token) => self.assembly.user_string(token),
+            vm::Value::HostString(index) => self.strings.get(index).map(|text| text.to_string()),
+            _ => None,
+        }
+    }
+
     fn intern(&mut self, text: String) -> Result<vm::Value, vm::Fault> {
         if let Some(&index) = self.string_ids.get(text.as_str()) {
             return Ok(vm::Value::HostString(index));
@@ -2414,6 +2461,56 @@ mod lighting_tests {
             let count = session.machine.object_count();
             assert_eq!(count, *live.get_or_insert(count));
         }
+        session.close(500_000).unwrap();
+        session.collect_objects();
+        assert!(!session.startup.d3dm.active());
+    }
+}
+
+#[cfg(test)]
+mod terrain_tests {
+    #[test]
+    #[ignore = "requires POCKETHLE_FRACTAL_EXE"]
+    fn indexed_terrain_responds_to_clicks() {
+        let bytes = std::fs::read(std::env::var_os("POCKETHLE_FRACTAL_EXE").unwrap()).unwrap();
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        let mut session = super::Session::start_in(
+            &bytes,
+            (240, 320),
+            crate::host::GEOMETRY_BUDGET,
+            None,
+            None,
+            (gpu, 1),
+            None,
+        )
+        .unwrap();
+        assert_eq!(session.startup.d3dm.gpu_active(), gpu);
+        let form = session.startup.forms.main_form().unwrap();
+        let grid = |s: &mut super::Session<'_>| {
+            let Some(super::vm::Value::Reference(id)) = s
+                .machine
+                .field(super::vm::Value::Reference(form), 0x04000015)
+                .unwrap()
+            else {
+                panic!("missing height array")
+            };
+            id
+        };
+        let first = grid(&mut session);
+        session.collect_objects();
+        let before = session.machine.object_count();
+        session.tick(100, 500_000).unwrap();
+        let initial = session.frame().unwrap().2.to_vec();
+        session
+            .click(120, 160, crate::host::GEOMETRY_BUDGET)
+            .unwrap();
+        assert_ne!(grid(&mut session), first);
+        session.tick(200, 500_000).unwrap();
+        let (_, _, pixels) = session.frame().unwrap();
+        assert!(initial[80 * 240 * 2..] != pixels[80 * 240 * 2..]);
+        assert!(pixels.chunks_exact(2).filter(|p| *p != [0, 0]).count() > 10000);
+        session.collect_objects();
+        assert_eq!(before, session.machine.object_count());
         session.close(500_000).unwrap();
         session.collect_objects();
         assert!(!session.startup.d3dm.active());

@@ -147,7 +147,7 @@ impl Forms {
         self.pointer = (i32::from(x), i32::from(y));
     }
 
-    fn hit_test(&self, x: i32, y: i32) -> Option<(usize, (i32, i32))> {
+    pub fn hit_test(&self, x: i32, y: i32) -> Option<(usize, (i32, i32))> {
         let root = self.main_form?;
         let mut pending = vec![(root, (0i32, 0i32))];
         let mut seen = std::collections::BTreeSet::new();
@@ -196,11 +196,12 @@ impl Forms {
             .collect()
     }
 
-    pub fn click_events(&mut self, x: u16, y: u16) -> Vec<(usize, Value, Value)> {
-        let (x, y) = (i32::from(x), i32::from(y));
-        let Some((hit, position)) = self.hit_test(x, y) else {
-            return Vec::new();
-        };
+    pub fn click_events(
+        &mut self,
+        hit: usize,
+        mouse: Value,
+        overridden: bool,
+    ) -> Vec<(usize, Value, Value)> {
         let Some(control) = self.controls.get_mut(&hit) else {
             return Vec::new();
         };
@@ -227,7 +228,13 @@ impl Forms {
         let mut events = Vec::new();
         if let Some(handlers) = changed
             .and_then(|event| control.handlers.get(event))
-            .or_else(|| control.handlers.get("Click"))
+            .or_else(|| {
+                if overridden {
+                    None
+                } else {
+                    control.handlers.get("Click")
+                }
+            })
         {
             events.extend(
                 handlers
@@ -236,9 +243,7 @@ impl Forms {
             );
         }
         if let Some(handlers) = control.handlers.get("MouseUp") {
-            let args =
-                Value::MouseEvent(x.saturating_sub(position.0), y.saturating_sub(position.1));
-            events.extend(handlers.iter().map(|handler| (hit, *handler, args)));
+            events.extend(handlers.iter().map(|handler| (hit, *handler, mouse)));
         }
         events
     }

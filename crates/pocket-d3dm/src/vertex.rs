@@ -12,6 +12,7 @@ pub const MAX_VERTICES: usize = 65536;
 pub enum Layout {
     PositionColored,
     PositionNormal,
+    PositionNormalColored,
     PositionNormalTextured,
 }
 // The untransformed position is implicit. Each standard UV set is two floats.
@@ -38,6 +39,7 @@ impl Layout {
     pub fn flags(self) -> u32 {
         match self {
             Self::PositionColored => DIFFUSE,
+            Self::PositionNormalColored => NORMAL | DIFFUSE,
             Self::PositionNormal => NORMAL,
             Self::PositionNormalTextured => NORMAL | TEX1,
         }
@@ -51,6 +53,11 @@ impl Layout {
 pub enum Vertex {
     Colored {
         position: [f32; 3],
+        argb: u32,
+    },
+    NormalColored {
+        position: [f32; 3],
+        normal: [f32; 3],
         argb: u32,
     },
     Normal {
@@ -101,6 +108,19 @@ impl VertexBuffer {
                     floats(&position)?;
                     floats(&normal)?;
                 }
+                (
+                    Layout::PositionNormalColored,
+                    Vertex::NormalColored {
+                        position,
+                        normal,
+                        argb,
+                    },
+                ) => {
+                    floats(&position)?;
+                    floats(&normal)?;
+                    let [a, r, g, b] = argb.to_be_bytes();
+                    out.extend_from_slice(&[r, g, b, a]);
+                }
                 (Layout::PositionColored, Vertex::Colored { position, argb }) => {
                     floats(&position)?;
                     let [a, r, g, b] = argb.to_be_bytes();
@@ -131,6 +151,11 @@ impl VertexBuffer {
             let component = |i: usize| f32::from_le_bytes(v[i * 4..i * 4 + 4].try_into().unwrap());
             let position = std::array::from_fn(component);
             match self.layout {
+                Layout::PositionNormalColored => Vertex::NormalColored {
+                    position,
+                    normal: std::array::from_fn(|i| component(i + 3)),
+                    argb: u32::from_be_bytes([v[27], v[24], v[25], v[26]]),
+                },
                 Layout::PositionNormal => Vertex::Normal {
                     position,
                     normal: std::array::from_fn(|i| component(i + 3)),
@@ -192,7 +217,12 @@ impl VertexView<'_> {
         if !colored {
             ctx.current_color = [1.; 4];
         } else {
-            ctx.set_color_pointer(4, GL_UNSIGNED_BYTE, stride, BASE + 12);
+            ctx.set_color_pointer(
+                4,
+                GL_UNSIGNED_BYTE,
+                stride,
+                BASE + if normals { 24 } else { 12 },
+            );
         }
         Ok(())
     }

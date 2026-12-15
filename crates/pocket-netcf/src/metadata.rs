@@ -817,6 +817,7 @@ impl<'a> Assembly<'a> {
             {
                 return match name {
                     "PositionColored" => Some((D3D, "CustomVertex.PositionColored")),
+                    "PositionNormalColored" => Some((D3D, "CustomVertex.PositionNormalColored")),
                     "PositionNormal" => Some((D3D, "CustomVertex.PositionNormal")),
                     "PositionNormalTextured" => Some((D3D, "CustomVertex.PositionNormalTextured")),
                     _ => None,
@@ -956,7 +957,7 @@ impl<'a> Assembly<'a> {
         }
     }
 
-    fn generic_member_type(&self, index: usize) -> Option<usize> {
+    fn type_specification(&self, index: usize) -> Option<&[u8]> {
         if !(1..=self.rows[27]).contains(&index) {
             return None;
         }
@@ -965,8 +966,34 @@ impl<'a> Assembly<'a> {
             .checked_add((index - 1).checked_mul(self.blob_size)?)?;
         let blob = read_index(self.tables, offset, self.blob_size)?;
         let (length, signature) = compressed(self.blobs.get(blob..)?)?;
+        signature.get(..length)
+    }
+
+    pub(crate) fn double_array_member(&self, token: u32) -> Option<vm::ArrayOperation> {
+        let (row, width) = self.member_row(token)?;
+        let parent = read_index(row, 0, width)?;
+        // ARRAY R8, rank two, no explicit sizes, two zero lower bounds.
+        if parent & 7 != 4 || self.type_specification(parent >> 3)? != [0x14, 0x0d, 2, 0, 2, 0, 0] {
+            return None;
+        }
+        use vm::ArrayOperation::*;
+        match (self.member_name(token)?, self.method_signature_blob(token)?) {
+            (".ctor", [0x20, 2, 1, 8, 8]) => Some(Create),
+            ("Get", [0x20, 2, 13, 8, 8]) => Some(Get),
+            ("Set", [0x20, 3, 1, 8, 8, 13]) => Some(Set),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_double_power(&self, token: u32) -> bool {
+        self.owner(token) == Some(("System", "Math"))
+            && self.method_signature_blob(token) == Some(&[0, 2, 13, 13, 13])
+    }
+
+    fn generic_member_type(&self, index: usize) -> Option<usize> {
+        let signature = self.type_specification(index)?;
         // GENERICINST followed by CLASS or VALUETYPE and a TypeDefOrRef.
-        let [0x15, 0x11 | 0x12, ty @ ..] = signature.get(..length)? else {
+        let [0x15, 0x11 | 0x12, ty @ ..] = signature else {
             return None;
         };
         Some(compressed(ty)?.0)

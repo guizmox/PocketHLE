@@ -1,7 +1,9 @@
 //! Compact Framework bindings. Device state and geometry live in pocket-d3dm.
+mod index;
 mod light;
 mod material;
 mod mesh;
+mod text;
 use crate::metadata::{
     d3dm::{Member, MeshMember},
     Assembly,
@@ -46,6 +48,15 @@ impl Buffer {
                         let [x, y, z] = position.map(f32::to_bits);
                         [x, y, z, argb, 0, 0, 0, 0]
                     }
+                    Vertex::NormalColored {
+                        position,
+                        normal,
+                        argb,
+                    } => {
+                        let [x, y, z] = position.map(f32::to_bits);
+                        let [nx, ny, nz] = normal.map(f32::to_bits);
+                        [x, y, z, nx, ny, nz, argb, 0]
+                    }
                     Vertex::Normal {
                         position: [x, y, z],
                         normal: [nx, ny, nz],
@@ -75,6 +86,11 @@ impl Buffer {
             let position = [x, y, z].map(f32::from_bits);
             Ok(match layout {
                 Layout::PositionColored => Vertex::Colored { position, argb: a },
+                Layout::PositionNormalColored => Vertex::NormalColored {
+                    position,
+                    normal: [a, b, c].map(f32::from_bits),
+                    argb: u,
+                },
                 Layout::PositionNormal => Vertex::Normal {
                     position,
                     normal: [a, b, c].map(f32::from_bits),
@@ -100,6 +116,7 @@ struct Display {
     transforms: usize,
     light_collection: usize,
     presentation: usize,
+    overlay: Option<pocket_kernel::gdi::Bitmap>,
     fonts: BTreeMap<usize, pocket_kernel::gdi::Font>,
     texture_enabled: bool,
     lights: [Option<light::Light>; pocket_d3dm::MAX_LIGHTS],
@@ -109,6 +126,8 @@ struct Display {
     textures: HashMap<usize, Texture>,
     bound: Option<usize>,
     stream: Option<usize>,
+    indices: Option<usize>,
+    index_buffers: BTreeMap<usize, index::Buffer>,
     reset: Vec<Value>,
     device: Device,
 }
@@ -123,6 +142,7 @@ impl Display {
         Ok(Self {
             light_collection: machine.service_identity()?,
             presentation: machine.service_identity()?,
+            overlay: None,
             fonts: BTreeMap::new(),
             texture_enabled: true,
             lights: [None; pocket_d3dm::MAX_LIGHTS],
@@ -136,10 +156,23 @@ impl Display {
             state: machine.service_identity()?,
             transforms: machine.service_identity()?,
             stream: None,
+            indices: None,
+            index_buffers: BTreeMap::new(),
             reset: Vec::new(),
             device,
         })
     }
+    fn vertex_data<'a>(
+        &self,
+        buffers: &'a BTreeMap<usize, Buffer>,
+    ) -> Result<&'a VertexBuffer, Fault> {
+        self.stream
+            .and_then(|key| buffers.get(&key))
+            .filter(|b| b.locked.is_none())
+            .and_then(|b| b.data.as_ref())
+            .ok_or(Fault::InvalidD3dmCall)
+    }
+
     fn set_texture(&mut self, bound: Option<usize>) -> Result<(), Fault> {
         let texture = bound
             .map(|key| self.textures.get(&key).ok_or(Fault::InvalidD3dmCall))
@@ -215,6 +248,7 @@ impl Graphics {
             );
             roots.extend(d.lights.iter().flatten().map(|l| Value::Reference(l.id)));
             roots.extend(d.bound.map(Value::Reference));
+            roots.extend(d.indices.map(Value::Reference));
             roots.extend(d.stream.map(Value::Reference));
             roots.extend(d.reset.iter().copied());
         }
@@ -232,6 +266,10 @@ impl Graphics {
         {
             roots.push(Value::Reference(d.id));
         }
+        if let Some(b) = d.index_buffers.get(&id) {
+            roots.push(Value::Reference(d.id));
+            roots.extend(b.created.iter().copied());
+        }
         if let Some(b) = self.buffers.get(&id) {
             roots.push(Value::Reference(d.id));
             roots.extend(b.locked);
@@ -248,6 +286,7 @@ impl Graphics {
             self.display = None;
         } else if let Some(d) = self.display.as_mut() {
             d.meshes.sweep(live);
+            d.index_buffers.retain(|&id, _| live[id]);
             d.fonts.retain(|&id, _| live[id]);
             for (_, texture) in d.textures.extract_if(|&id, _| !live[id]) {
                 d.device.release_texture(texture);
@@ -459,7 +498,7 @@ impl Graphics {
             {
                 return Ok(Some(Value::SurfaceCaps))
             }
-            // This implementation always backs managed vertex buffers with system memory.
+            // This implementation always backs managed vertex and index buffers with system memory.
             (Member::VideoBuffer, [addr])
                 if machine.read_address(*addr) == Some(Value::SurfaceCaps) =>
             {
@@ -661,6 +700,19 @@ impl Graphics {
                 }
                 self.display(*id)?.stream = Some(*buffer);
             }
+            (Member::FillMode, [Ref(id), Int(3)]) => {
+                self.render_state(*id)?;
+            }
+            (
+                Member::IndexBuffer
+                | Member::IndexCreated
+                | Member::IndexData
+                | Member::Indices
+                | Member::DrawIndexed,
+                _,
+            ) => {
+                self.index_call(machine, assembly, member, args)?;
+            }
             (Member::Draw, [Ref(id), Int(kind), Int(first), Int(count)]) => {
                 let primitive = match kind {
                     4 => Primitive::TriangleList,
@@ -672,18 +724,13 @@ impl Graphics {
                     .as_mut()
                     .filter(|d| d.id == *id)
                     .ok_or(Fault::InvalidD3dmCall)?;
-                let b = d
-                    .stream
-                    .and_then(|i| self.buffers.get(&i))
-                    .filter(|b| b.locked.is_none())
-                    .and_then(|b| b.data.as_ref())
-                    .ok_or(invalid)?;
+                let b = d.vertex_data(&self.buffers)?;
                 d.device
                     .draw(primitive, b, *first as u32, *count as u32)
                     .map_err(fault)?;
             }
             (Member::End, [Ref(id)]) => self.display(*id)?.device.end_scene().map_err(fault)?,
-            (Member::Present, [Ref(id)]) => self.display(*id)?.device.present().map_err(fault)?,
+            (Member::Present, [Ref(id)]) => self.display(*id)?.present()?,
             (Member::TransformSlot, [Ref(id), Int(slot), Ref(key)]) => {
                 let m = *self.matrices.get(key).ok_or(Fault::Reference)?;
                 let device = &mut self.display(*id)?.device;

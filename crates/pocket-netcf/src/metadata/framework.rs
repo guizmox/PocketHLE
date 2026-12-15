@@ -91,6 +91,17 @@ impl Assembly<'_> {
 }
 
 impl Assembly<'_> {
+    pub(crate) fn click_override(&self, owner: u32) -> Option<u32> {
+        let method = self.override_method(owner, "OnClick", 1)?;
+        let flags = super::word(self.method_row(method)?, 6)?;
+        let sig = self.external_signature(method)?;
+        // Virtual, reusing an existing slot: ignore unrelated OnClick overloads.
+        (flags & 0x0140 == 0x0040
+            && sig.flags == INSTANCE
+            && sig.ret == Type::Void
+            && sig.args() == [Type::Class("System", "EventArgs")])
+        .then_some(method)
+    }
     pub(crate) fn empty_event_args(&self, token: u32) -> bool {
         self.owner(token) == Some(("System", "EventArgs"))
             && self.member_name(token) == Some("Empty")

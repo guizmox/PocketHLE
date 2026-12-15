@@ -99,12 +99,19 @@ pub(crate) enum Member {
     Cull,
     Lighting,
     Lock,
-    Color,
+    Color(Layout, usize),
     Unlock,
     Clear,
     Begin,
     Stream,
     Draw,
+    DrawIndexed,
+    IndexBuffer,
+    IndexCreated,
+    IndexData,
+    Indices,
+    FillMode,
+    DrawText,
     End,
     Present,
     Transform,
@@ -141,6 +148,7 @@ pub(crate) enum MeshMember {
 fn vertex_layout(name: &str) -> Option<Layout> {
     match name {
         "CustomVertex.PositionColored" => Some(Layout::PositionColored),
+        "CustomVertex.PositionNormalColored" => Some(Layout::PositionNormalColored),
         "CustomVertex.PositionNormal" => Some(Layout::PositionNormal),
         "CustomVertex.PositionNormalTextured" => Some(Layout::PositionNormalTextured),
         _ => None,
@@ -197,6 +205,42 @@ impl<'a> Assembly<'a> {
         const ARRAY: Type = Class("System", "Array");
         const TYPE: Type = Class("System", "Type");
         Some(match (ns, owner, name, flags, ret, args) {
+            (
+                D3D,
+                "IndexBuffer",
+                ".ctor",
+                INSTANCE,
+                Void,
+                [TYPE, Int, DEVICE, Value(D3D, "Usage"), Value(D3D, "Pool")],
+            ) => IndexBuffer,
+            (D3D, "IndexBuffer", "add_Created", INSTANCE, Void, [EVENT]) => IndexCreated,
+            (D3D, "IndexBuffer", "SetData", INSTANCE, Void, [Type::Object, Int, LOCK]) => IndexData,
+            (D3D, "Device", "set_Indices", INSTANCE, Void, [Class(D3D, "IndexBuffer")]) => Indices,
+            (
+                D3D,
+                "Device",
+                "DrawIndexedPrimitives",
+                INSTANCE,
+                Void,
+                [Value(D3D, "PrimitiveType"), Int, Int, Int, Int, Int],
+            ) => DrawIndexed,
+            (
+                D3D,
+                "RenderStateManager",
+                "set_FillMode",
+                INSTANCE,
+                Void,
+                [Value(D3D, "FillMode")],
+            ) => FillMode,
+            (
+                D3D,
+                "Font",
+                "DrawText",
+                INSTANCE,
+                Int,
+                [Class(D3D, "Sprite"), Type::Text, Value("System.Drawing", "Point"), COLOR]
+                | [Class(D3D, "Sprite"), Type::Text, Int, Int, COLOR],
+            ) => DrawText,
             (D3D, "Font", ".ctor", INSTANCE, Void, [DEVICE, Class("System.Drawing", "Font")]) => {
                 Font
             }
@@ -262,7 +306,9 @@ impl<'a> Assembly<'a> {
             (D3D, "Light", "get_Direction", INSTANCE, VECTOR, []) => GetDirection,
             (D3D, "Light", "Update", INSTANCE, Void, []) => LightUpdate,
             (DX, "Matrix", "get_Identity", STATIC, MATRIX, []) => Identity,
-            (DX, "Matrix", "op_Multiply", STATIC, MATRIX, [MATRIX, MATRIX]) => Multiply,
+            (DX, "Matrix", "op_Multiply" | "Multiply", STATIC, MATRIX, [MATRIX, MATRIX]) => {
+                Multiply
+            }
             (DX, "Matrix", "Invert", STATIC, MATRIX, [MATRIX]) => Invert,
             (DX, "Matrix", "Translation", STATIC, MATRIX, [Float, Float, Float]) => Translation,
             (DX, "Matrix", "RotationX", STATIC, MATRIX, [Float]) => RotationX,
@@ -347,7 +393,7 @@ impl<'a> Assembly<'a> {
                 let layout = vertex_layout(owner)?;
                 let components = match layout {
                     Layout::PositionColored => 3,
-                    Layout::PositionNormal => 6,
+                    Layout::PositionNormal | Layout::PositionNormalColored => 6,
                     Layout::PositionNormalTextured => 8,
                 };
                 let index = ["X", "Y", "Z", "Nx", "Ny", "Nz", "Tu", "Tv"][..components]
@@ -436,7 +482,14 @@ impl<'a> Assembly<'a> {
             (D3D, "Caps", "get_SurfaceCaps", INSTANCE, Value(D3D, "SurfaceCaps"), []) => {
                 SurfaceCaps
             }
-            (D3D, "SurfaceCaps", "get_SupportsVidVertexBuffer", INSTANCE, Bool, []) => VideoBuffer,
+            (
+                D3D,
+                "SurfaceCaps",
+                "get_SupportsVidVertexBuffer" | "get_SupportsVidIndexBuffer",
+                INSTANCE,
+                Bool,
+                [],
+            ) => VideoBuffer,
             (D3D, "PresentParameters", "set_EnableAutoDepthStencil", INSTANCE, Void, [Bool]) => {
                 AutoDepth
             }
@@ -512,7 +565,12 @@ impl<'a> Assembly<'a> {
                 [Value(D3D, "TextureArgument")],
             ) => ColorArgument2,
             (DX, "Matrix", "RotationAxis", STATIC, MATRIX, [VECTOR, Float]) => RotationAxis,
-            (D3D, "CustomVertex.PositionColored", "Color", FIELD, Int, []) => Color,
+            (D3D, "CustomVertex.PositionColored", "Color", FIELD, Int, []) => {
+                Color(Layout::PositionColored, 3)
+            }
+            (D3D, "CustomVertex.PositionNormalColored", "Color", FIELD, Int, []) => {
+                Color(Layout::PositionNormalColored, 6)
+            }
             (
                 D3D,
                 "VertexBuffer",

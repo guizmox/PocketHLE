@@ -1,6 +1,7 @@
 //! Stack execution for the subset of IL used during managed startup.
 
 mod arrays;
+pub(crate) use arrays::ArrayOperation;
 mod collections;
 mod exceptions;
 use crate::il::{self, Instruction};
@@ -235,12 +236,19 @@ pub(crate) enum Object {
         revision: u32,
         position: usize,
     },
+    #[serde(skip)]
+    DoubleArray {
+        rows: usize,
+        columns: usize,
+        data: Vec<u64>,
+    },
 }
 
 pub struct Machine {
     objects: Vec<Option<Object>>,
     free_objects: Vec<usize>,
     remaining: usize,
+    array_budget: usize,
     statics: BTreeMap<u32, Value>,
     initialized: BTreeSet<u32>,
     locals: Vec<[Value; 256]>,
@@ -249,6 +257,13 @@ pub struct Machine {
 }
 
 impl Machine {
+    // Larger instruction allowances must not expand the per-callback heap allowance.
+    const ARRAY_BUDGET: usize = 500_000;
+    fn reset_budget(&mut self, instructions: usize) {
+        self.remaining = instructions;
+        self.array_budget = Self::ARRAY_BUDGET;
+    }
+
     #[cfg(test)]
     pub fn object_count(&self) -> usize {
         self.objects.len() - self.free_objects.len()
@@ -259,6 +274,7 @@ impl Machine {
             objects: Vec::new(),
             free_objects: Vec::new(),
             remaining: instruction_budget,
+            array_budget: Self::ARRAY_BUDGET,
             statics: BTreeMap::new(),
             initialized: BTreeSet::new(),
             locals: Vec::new(),
@@ -293,7 +309,7 @@ impl Machine {
         event: Value,
         budget: usize,
     ) -> Result<(), Fault> {
-        self.remaining = budget;
+        self.reset_budget(budget);
         self.invoke_event(environment, sender, handler, event, 0)
     }
 
@@ -345,7 +361,7 @@ impl Machine {
         event: Value,
         budget: usize,
     ) -> Result<(), Fault> {
-        self.remaining = budget;
+        self.reset_budget(budget);
         self.invoke(environment, method, &[Value::Reference(form), event], 0)?;
         Ok(())
     }
@@ -534,7 +550,7 @@ impl Machine {
                 Some(
                     Object::ResourceReader { stream, .. } | Object::ResourceStream { stream, .. },
                 ) => pending.push(Value::ResourceStream(*stream)),
-                None | Some(Object::Bytes(_)) => {}
+                None | Some(Object::Bytes(_) | Object::DoubleArray { .. }) => {}
             }
         }
         for (id, (object, &live)) in self.objects.iter_mut().zip(&live).enumerate() {
@@ -1006,7 +1022,7 @@ impl Machine {
                     };
                     stack.push(Value::Long(n))
                 }
-                Instruction::ConvertInt => {
+                Instruction::ConvertShort | Instruction::ConvertInt => {
                     let value = match stack.pop().ok_or(Fault::Stack)? {
                         Value::Int(value) => value,
                         Value::Long(value) => value as i32,
@@ -1015,10 +1031,25 @@ impl Machine {
                             continue;
                         }
                         Value::Float(value) => f32::from_bits(value) as i32,
-                        Value::Double(value) => f64::from_bits(value) as i32,
+                        Value::Double(value) => {
+                            // Use the signed minimum for unchecked overflow, including 2^31.
+                            // Rust's saturating cast would instead return i32::MAX.
+                            let n = f64::from_bits(value).trunc();
+                            if n >= 2147483648. || !n.is_finite() {
+                                i32::MIN
+                            } else {
+                                n as i32
+                            }
+                        }
                         _ => return Err(Fault::Stack),
                     };
-                    stack.push(Value::Int(value));
+                    stack.push(Value::Int(
+                        if matches!(instruction, Instruction::ConvertShort) {
+                            value as i16 as i32
+                        } else {
+                            value
+                        },
+                    ));
                 }
                 Instruction::LoadArgument(index) => {
                     stack.push(
@@ -1330,6 +1361,14 @@ impl Machine {
         if !self.locals.is_empty() || !self.arguments.is_empty() {
             return Err("Managed checkpoint requires an event boundary".into());
         }
+        if self
+            .objects
+            .iter()
+            .flatten()
+            .any(|o| matches!(o, Object::DoubleArray { .. }))
+        {
+            return Err("Managed multidimensional array checkpoints are not supported".into());
+        }
         Ok(MachineSnapshot {
             objects: self.objects.clone(),
             free_objects: self.free_objects.clone(),
@@ -1380,6 +1419,7 @@ pub(crate) trait ObjectGraph {
         for object in self.objects().iter().flatten() {
             let valid = match object {
                 Object::Bytes(_) => true,
+                Object::DoubleArray { .. } => false,
                 Object::ArrayListEnumerator {
                     list,
                     revision,

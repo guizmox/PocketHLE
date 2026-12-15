@@ -24,6 +24,7 @@ pub enum Instruction {
     IsInstance(u32),
     EndFinally,
     Throw,
+    ConvertShort,
     ConvertInt,
     ConvertLong,
     LoadIndirectRef,
@@ -142,6 +143,7 @@ pub fn decode(code: &[u8], offset: usize) -> Result<(Instruction, usize), Decode
         0x65 => (Negate, 1),
         0x6b => (ConvertFloat, 1),
         0x7c => (FieldAddress(token()?), 5),
+        0x68 => (ConvertShort, 1),
         0x69 | 0xd3 | 0xe0 => (ConvertInt, 1),
         0x8e => (ArrayLength, 1),
         0x8f => (LoadElementAddress, {

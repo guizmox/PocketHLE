@@ -36,6 +36,7 @@ pub struct Device {
     frame: Vec<u8>,
     generation: u64,
     in_scene: bool,
+    overlay: bool,
     pub world: Matrix,
     pub view: Matrix,
     pub projection: Matrix,
@@ -85,6 +86,7 @@ impl Device {
             frame,
             generation: 0,
             in_scene: false,
+            overlay: false,
             world: IDENTITY,
             view: IDENTITY,
             projection: IDENTITY,
@@ -120,6 +122,9 @@ impl Device {
         self.clear(Some(argb), None)
     }
     pub fn clear(&mut self, color: Option<u32>, depth: Option<f32>) -> Result<(), Error> {
+        if self.overlay {
+            return Err(Error::Unsupported);
+        }
         let mut mask = 0;
         if let Some(z) = depth {
             if !self.depth_surface || !(0.0..=1.0).contains(&z) {
@@ -147,7 +152,7 @@ impl Device {
         }
     }
     pub fn begin_scene(&mut self) -> Result<(), Error> {
-        if self.in_scene {
+        if self.in_scene || self.overlay {
             return Err(Error::InvalidCall);
         }
         self.in_scene = true;
@@ -187,7 +192,32 @@ impl Device {
         self.check()
     }
 
+    /// Triangle lists with zero base vertex. The declared range constrains every index.
+    pub fn draw_indexed(
+        &mut self,
+        buffer: &VertexBuffer,
+        indices: &[u32],
+        vertices: std::ops::Range<u32>,
+    ) -> Result<(), Error> {
+        if !self.in_scene
+            || indices.is_empty()
+            || !indices.len().is_multiple_of(3)
+            || vertices.end > buffer.count()
+            || indices.iter().any(|i| !vertices.contains(i))
+        {
+            return Err(Error::InvalidCall);
+        }
+        let view = buffer.view();
+        self.prepare_draw(&view)?;
+        self.context
+            .draw_elements(&mut view.reader(), GL_TRIANGLES, indices);
+        self.check()
+    }
+
     fn prepare_draw(&mut self, buffer: &vertex::VertexView<'_>) -> Result<(), Error> {
+        if self.overlay {
+            return Err(Error::Unsupported);
+        }
         self.apply_lighting();
         let ctx = &mut self.context;
         buffer.configure(ctx, self.bound_texture != 0)?;
@@ -203,8 +233,39 @@ impl Device {
         ctx.load_matrix(math::gl_projection(self.projection));
         Ok(())
     }
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+    pub fn overlay_active(&self) -> bool {
+        self.overlay
+    }
+
+    /// Resolve geometry once. The caller composites text into this private back
+    /// buffer until Present. Drawing geometry after an overlay is unsupported.
+    pub fn begin_overlay(&mut self, pixels: &mut [u8]) -> Result<(), Error> {
+        if !self.in_scene || pixels.len() != self.frame.len() {
+            return Err(Error::InvalidCall);
+        }
+        if !self.overlay {
+            self.context.present_rgb565(pixels);
+            self.check()?;
+            self.overlay = true;
+        }
+        Ok(())
+    }
+
+    pub fn present_overlay(&mut self, pixels: &mut Vec<u8>) -> Result<(), Error> {
+        if self.in_scene || !self.overlay || pixels.len() != self.frame.len() {
+            return Err(Error::InvalidCall);
+        }
+        std::mem::swap(&mut self.frame, pixels);
+        self.overlay = false;
+        self.generation = self.generation.wrapping_add(1);
+        Ok(())
+    }
+
     pub fn present(&mut self) -> Result<(), Error> {
-        if self.in_scene {
+        if self.in_scene || self.overlay {
             return Err(Error::InvalidCall);
         }
         self.context.present_rgb565(&mut self.frame);
@@ -220,6 +281,50 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn indexed_colors_and_text_publish_together() {
+        let mut d = Device::new((16, 16), false, 1).unwrap();
+        d.lighting = false;
+        d.cull = Cull::None;
+        let vertices = [[-1., -1., 0.5], [1., -1., 0.5], [0., 1., 0.5]].map(|position| {
+            Vertex::NormalColored {
+                position,
+                normal: [0., 0., 1.],
+                argb: 0xffff0000,
+            }
+        });
+        let buffer =
+            VertexBuffer::upload(Layout::PositionNormalColored, vertices.into_iter().map(Ok))
+                .unwrap();
+        assert!(buffer.vertices().eq(vertices));
+        let mut image = vec![0; 16 * 16 * 2];
+        assert!(d.begin_overlay(&mut image).is_err());
+        d.clear_target(0xff000000).unwrap();
+        d.begin_scene().unwrap();
+        assert_eq!(
+            d.draw_indexed(&buffer, &[0, 1, 2], 1..3),
+            Err(Error::InvalidCall)
+        );
+        assert_eq!(
+            d.draw_indexed(&buffer, &[0, 1, 3], 0..3),
+            Err(Error::InvalidCall)
+        );
+        d.draw_indexed(&buffer, &[0, 1, 2], 0..3).unwrap();
+        d.begin_overlay(&mut image).unwrap();
+        let center = (8 * 16 + 8) * 2;
+        assert_eq!(image[center..center + 2], 0xf800u16.to_le_bytes());
+        image[..2].copy_from_slice(&0xffffu16.to_le_bytes());
+        d.begin_overlay(&mut image).unwrap();
+        assert!(d.clear_target(0).is_err());
+        assert!(d.draw_indexed(&buffer, &[0, 1, 2], 0..3).is_err());
+        assert!(d.frame().is_none());
+        d.end_scene().unwrap();
+        assert!(d.present().is_err());
+        d.present_overlay(&mut image).unwrap();
+        assert_eq!(&d.frame().unwrap().2[..2], &[255, 255]);
+        assert!(!d.overlay_active());
+    }
+
     #[test]
     fn winding_and_depth_clipping_follow_d3d_conventions() {
         let mut d = Device::new((32, 32), false, 1).unwrap();
