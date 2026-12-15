@@ -978,6 +978,9 @@ pub struct GameSettings {
     /// None migrates the legacy touch-steering checkbox without changing old games.
     #[serde(default)]
     pub pocketpc_controls: Option<stylus_grid::ControlsMode>,
+    /// Desktop physical keyboard override. Unset follows the imported platform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_keyboard_input: Option<bool>,
     /// Exchange action/application button slots and the corresponding physical input bindings.
     #[serde(default)]
     pub pocketpc_swap_button_groups: bool,
@@ -1126,6 +1129,19 @@ impl GameSettings {
             .fps()
     }
 
+    pub fn effective_direct_keyboard(&self, is_windows_ce: bool) -> bool {
+        self.direct_keyboard_input.unwrap_or(is_windows_ce)
+    }
+
+    /// Desktop launch copy only. Do not persist these temporary control choices.
+    pub fn apply_direct_keyboard_controls(&mut self) {
+        self.pocketpc_phone_softkeys = false;
+        self.pocketpc_swap_button_groups = false;
+        self.set_controls_mode(stylus_grid::ControlsMode::Normal);
+        self.pocketpc_tilt_input = Some(TiltInput::Accelerometer);
+        self.accelerometer_arrows = AccelerometerArrows::Disabled;
+    }
+
     pub fn effective_tilt_input(&self, config: &LauncherConfig) -> TiltInput {
         if self.accelerometer_arrows.enabled() {
             TiltInput::Accelerometer
@@ -1219,6 +1235,7 @@ impl Default for GameSettings {
             accelerometer_arrows: AccelerometerArrows::Disabled,
             accelerometer_output: AccelerometerOutput::Arrows,
             pocketpc_controls: None,
+            direct_keyboard_input: None,
             pocketpc_swap_button_groups: false,
             pocketpc_version: None,
             pocketpc_phone_softkeys: false,
@@ -5238,6 +5255,53 @@ mod tests {
             let restored: GameSettings = serde_json::from_value(value).unwrap();
             assert_eq!(restored.pocketpc_version, Some(version));
             assert!(restored.windows_ce.is_none());
+        }
+    }
+
+    #[test]
+    fn direct_keyboard_launch_suspends_conflicting_controls_without_erasing_the_profile() {
+        use super::*;
+        let saved = GameSettings {
+            direct_keyboard_input: Some(true),
+            pocketpc_phone_softkeys: true,
+            pocketpc_swap_button_groups: true,
+            pocketpc_tilt_input: Some(TiltInput::FourDirections),
+            accelerometer_arrows: AccelerometerArrows::High,
+            pocketpc_touch_steering: true,
+            ..GameSettings::default()
+        };
+        let mut run = saved.clone();
+        run.apply_direct_keyboard_controls();
+        assert_eq!(run.controls_mode(), stylus_grid::ControlsMode::Normal);
+        assert!(
+            !run.pocketpc_touch_steering
+                && !run.pocketpc_phone_softkeys
+                && !run.pocketpc_swap_button_groups
+        );
+        assert!(!run.accelerometer_arrows.enabled());
+        assert_eq!(
+            run.effective_tilt_input(&LauncherConfig::default()),
+            TiltInput::Accelerometer
+        );
+        assert!(saved.pocketpc_phone_softkeys && saved.pocketpc_swap_button_groups);
+        assert_eq!(saved.controls_mode(), stylus_grid::ControlsMode::Zones);
+    }
+
+    #[test]
+    fn direct_keyboard_inherits_platform_and_roundtrips_both_overrides() {
+        let mut settings: GameSettings = serde_json::from_str("{}").unwrap();
+        assert!(serde_json::to_value(&settings)
+            .unwrap()
+            .get("direct_keyboard_input")
+            .is_none());
+        for ce in [false, true] {
+            assert_eq!(settings.effective_direct_keyboard(ce), ce);
+            settings.direct_keyboard_input = Some(!ce);
+            let restored: GameSettings =
+                serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+            assert_eq!(restored.effective_direct_keyboard(ce), !ce);
+            assert!(restored.has_custom_settings(&super::LauncherConfig::default()));
+            settings = GameSettings::default();
         }
     }
 

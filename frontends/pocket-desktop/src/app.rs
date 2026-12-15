@@ -417,6 +417,7 @@ pub struct PocketLauncher {
     /// True while the current title is a Gizmondo game.
     running_is_gizmondo: bool,
     running_windows_ce: bool,
+    direct_keyboard: bool,
     running_gizmondo_presentation_policy: u8,
     /// Guest button waiting for the user to press the host key that
     /// should drive it, while the keybinding editor is in "press a
@@ -1173,6 +1174,7 @@ impl PocketLauncher {
             running_game_id: None,
             running_is_gizmondo: false,
             running_windows_ce: false,
+            direct_keyboard: false,
             running_gizmondo_presentation_policy: 1,
             input_gestures: Default::default(),
             input_gesture_clock: Instant::now(),
@@ -3804,6 +3806,44 @@ impl PocketLauncher {
             .num_columns(2)
             .spacing(Vec2::new(12.0, 8.0))
             .show(ui, |ui| {
+                let mut direct = !is_gizmondo && draft.effective_direct_keyboard(is_windows_ce);
+                if !is_gizmondo {
+                    // Direct Keyboard is a Desktop input route, not a new Android stylus mode.
+                    let saved = if is_windows_ce { ControlsMode::Normal } else { draft.controls_mode() };
+                    let previous = (!direct).then_some(saved);
+                    let mut selected = previous;
+                    ui.label("Control mode");
+                    crate::controller_ui::ComboBox::from_id_source("ppc_controls_mode")
+                        .selected_text(selected.map_or("Direct Keyboard", ControlsMode::label))
+                        .show_ui(ui, |ui| {
+                            for mode in ControlsMode::ALL {
+                                if !is_windows_ce || mode == ControlsMode::Normal {
+                                    crate::controller_ui::selectable_value(ui, &mut selected, Some(mode), mode.label());
+                                }
+                            }
+                            crate::controller_ui::selectable_value(ui, &mut selected, None, "Direct Keyboard");
+                        });
+                    ui.end_row();
+                    if selected != previous {
+                        direct = selected.is_none();
+                        draft.direct_keyboard_input = (direct != is_windows_ce).then_some(direct);
+                        if let Some(mode) = selected {
+                            draft.set_controls_mode(mode);
+                        }
+                    }
+                    if direct {
+                        ui.label("");
+                        ui.vertical(|ui| {
+                            ui.set_max_width(380.0);
+                            ui.add(egui::Label::new("Send physical keys directly to the guest. Host shortcuts remain reserved. Disabled settings are kept for other modes.").wrap(true));
+                            ui.label(RichText::new("Applies at the next launch.").small().color(Color32::GRAY));
+                        });
+                        ui.end_row();
+                    }
+                }
+                if direct && is_windows_ce {
+                    ui.set_enabled(false);
+                }
                 ui.label("D-pad dead zone");
                 crate::controller_ui::ComboBox::from_id_source("game_dpad_deadzone")
                     .selected_text(draft.dpad_deadzone.label())
@@ -3813,6 +3853,9 @@ impl PocketLauncher {
                         }
                     });
                 ui.end_row();
+                if direct {
+                    ui.set_enabled(false);
+                }
                 if !is_gizmondo {
                     ui.label("Tilt input (accelerometer)");
                     ui.add_enabled_ui(!draft.accelerometer_arrows.enabled(), |ui| {
@@ -3866,42 +3909,37 @@ impl PocketLauncher {
                     crate::controller_ui::checkbox(ui, &mut draft.pocketpc_swap_button_groups, "Enabled")
                         .on_hover_text("Exchange A/B/C/Action with P1–P4 on the on-screen controls. Also swaps configured keyboard and gamepad inputs. Applies on the next launch.");
                     ui.end_row();
-                    ui.label("Control mode");
-                    let mut mode=draft.controls_mode();
-                    crate::controller_ui::ComboBox::from_id_source("ppc_controls_mode")
-                        .selected_text(mode.label()).show_ui(ui,|ui|{
-                            for value in ControlsMode::ALL {crate::controller_ui::selectable_value(ui,&mut mode,value,value.label());}
-                        });
-                    draft.set_controls_mode(mode);
-                    ui.end_row();
-                    ui.label("");
-                    ui.vertical(|ui|{
-                        ui.set_max_width(380.0);
-                        ui.add(egui::Label::new(mode.description()).wrap(true));
-                        ui.label(RichText::new("Follows screen rotation. Applies at the next game launch.").small().color(Color32::GRAY));
-                        match mode {
-                            ControlsMode::Grid => {
-                                ui.horizontal(|ui| {
-                                    if crate::controller_ui::button(ui, "Configure Grid").clicked() {
-                                        self.grid_launch_confirmation = true;
-                                    }
-                                    if crate::controller_ui::button(ui, "View Grid").clicked() {
-                                        self.grid_preview = true;
-                                    }
-                                });
-                            }
-                            ControlsMode::Zones => {
-                                if crate::controller_ui::button(ui, "Test controls…").clicked() {
-                                    let (width, height) = draft.screen.size();
-                                    let portrait = (height > width) ^ draft.rotation.is_quarter_turn();
-                                    self.controller_ui.stop_repeat();
-                                    self.stylus_editor = Some(StylusEditor::new(true, portrait));
+                    if !direct {
+                        let mode = if is_windows_ce { ControlsMode::Normal } else { draft.controls_mode() };
+                        ui.label("");
+                        ui.vertical(|ui|{
+                            ui.set_max_width(380.0);
+                            ui.add(egui::Label::new(mode.description()).wrap(true));
+                            ui.label(RichText::new("Follows screen rotation. Applies at the next game launch.").small().color(Color32::GRAY));
+                            match mode {
+                                ControlsMode::Grid => {
+                                    ui.horizontal(|ui| {
+                                        if crate::controller_ui::button(ui, "Configure Grid").clicked() {
+                                            self.grid_launch_confirmation = true;
+                                        }
+                                        if crate::controller_ui::button(ui, "View Grid").clicked() {
+                                            self.grid_preview = true;
+                                        }
+                                    });
                                 }
+                                ControlsMode::Zones => {
+                                    if crate::controller_ui::button(ui, "Test controls…").clicked() {
+                                        let (width, height) = draft.screen.size();
+                                        let portrait = (height > width) ^ draft.rotation.is_quarter_turn();
+                                        self.controller_ui.stop_repeat();
+                                        self.stylus_editor = Some(StylusEditor::new(true, portrait));
+                                    }
+                                }
+                                ControlsMode::Normal => {}
                             }
-                            ControlsMode::Normal => {}
-                        }
-                    });
-                    ui.end_row();
+                        });
+                        ui.end_row();
+                    }
                 }
             });
         ui.add_space(10.0);
@@ -6463,7 +6501,7 @@ impl PocketLauncher {
             return;
         }
         if !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
-            if self.screen == Screen::Run && self.running_windows_ce {
+            if self.screen == Screen::Run && self.direct_keyboard {
                 self.release_all_keys();
             }
             return;
@@ -6474,8 +6512,8 @@ impl PocketLauncher {
                 .last_frame_snapshot
                 .as_ref()
                 .is_some_and(|f| f.text_input);
-        if self.screen == Screen::Run && self.running_windows_ce {
-            self.handle_windows_ce_keyboard(ctx, text_input);
+        if self.screen == Screen::Run && self.direct_keyboard {
+            self.handle_direct_keyboard(ctx, text_input);
             return;
         }
         if !text_input {
@@ -6620,7 +6658,7 @@ impl PocketLauncher {
         }
     }
 
-    fn sync_windows_ce_modifiers(&mut self, modifiers: egui::Modifiers) {
+    fn sync_direct_modifiers(&mut self, modifiers: egui::Modifiers) {
         for (vk, down) in [
             (0x10, modifiers.shift),
             (0x11, modifiers.ctrl || modifiers.mac_cmd),
@@ -6637,10 +6675,12 @@ impl PocketLauncher {
         }
     }
 
-    fn handle_windows_ce_keyboard(&mut self, ctx: &egui::Context, text_input: bool) {
+    fn handle_direct_keyboard(&mut self, ctx: &egui::Context, text_input: bool) {
         let (events, modifiers) = ctx.input(|i| (i.events.clone(), i.modifiers));
         let source = InputSource::Keyboard;
+        let mut translated = None;
         for event in events {
+            let previous = translated.take();
             match event {
                 egui::Event::Key {
                     key,
@@ -6657,7 +6697,7 @@ impl PocketLauncher {
                         }
                         continue;
                     }
-                    self.sync_windows_ce_modifiers(modifiers);
+                    self.sync_direct_modifiers(modifiers);
                     let Some(vk) = windows_ce_virtual_key(key) else {
                         continue;
                     };
@@ -6678,12 +6718,17 @@ impl PocketLauncher {
                             self.held.press(source, vk)
                         };
                         if send_press {
+                            if !self.running_windows_ce && !text_input {
+                                translated = Some(vk);
+                            }
                             self.send_input(InputEvent::KeyDown { vk });
                         }
                     } else if self.held.release(source, vk) {
                         self.send_input(InputEvent::KeyUp { vk });
                     }
                 }
+                egui::Event::Text(ref text)
+                    if previous.is_some_and(|vk| translated_key_text(vk, text)) => {}
                 egui::Event::Text(text)
                 | egui::Event::Paste(text)
                 | egui::Event::CompositionEnd(text) => {
@@ -6697,14 +6742,14 @@ impl PocketLauncher {
                     } else {
                         0x58
                     };
-                    self.sync_windows_ce_modifiers(egui::Modifiers::CTRL);
+                    self.sync_direct_modifiers(egui::Modifiers::CTRL);
                     self.send_input(InputEvent::KeyDown { vk });
                     self.send_input(InputEvent::KeyUp { vk });
                 }
                 _ => {}
             }
         }
-        self.sync_windows_ce_modifiers(modifiers);
+        self.sync_direct_modifiers(modifiers);
     }
 
     fn spawn_backup_dialog(&mut self, restore: bool) {
@@ -7406,6 +7451,15 @@ impl PocketLauncher {
         // landscape title is unplayable until it is turned, and the user
         // should not have to re-pick that on every launch.
         self.running_is_gizmondo = is_gizmondo_game(game, self.library.root());
+        self.direct_keyboard = !self.running_is_gizmondo
+            && game
+                .settings
+                .effective_direct_keyboard(self.running_windows_ce);
+        // A launch owns a copy. Keep the saved game profile intact for the next toggle.
+        let mut game = game.clone();
+        if self.direct_keyboard {
+            game.settings.apply_direct_keyboard_controls();
+        }
         self.game_rotation = game
             .settings
             .presentation_rotation(self.running_is_gizmondo);
@@ -7460,7 +7514,6 @@ impl PocketLauncher {
         self.pointer_down_at = None;
         self.right_pointer_down_at = None;
         let library_root = self.library.root().to_path_buf();
-        let game = game.clone();
         let tx = self.events_tx.clone();
         let runner = self.runner.clone();
         let repaint = self.run_repaint_context.clone();
@@ -7498,6 +7551,14 @@ impl PocketLauncher {
 /// their thumb across a D-pad expects.
 fn pointer_held_in(ctx: &egui::Context, rect: &Rect) -> bool {
     crate::desktop_pointer::held_in(ctx, rect)
+}
+
+// Pocket PC TranslateMessage generates WM_CHAR for these guest keydowns.
+// Keep paste, composed text and characters with no matching key event intact.
+fn translated_key_text(vk: u16, text: &str) -> bool {
+    matches!(vk, 0x20 | 0x30..=0x39 | 0x41..=0x5a)
+        && text.len() == 1
+        && u16::from(text.as_bytes()[0].to_ascii_uppercase()) == vk
 }
 
 fn windows_ce_virtual_key(key: egui::Key) -> Option<u16> {
@@ -8667,6 +8728,25 @@ mod tests {
             ] {
                 assert_eq!(rotate_direction_vk(button.vk(), inverse), button.vk());
             }
+        }
+    }
+
+    #[test]
+    fn direct_keyboard_uses_guest_virtual_keys_for_commands() {
+        assert!(translated_key_text(0x56, "v"));
+        assert!(translated_key_text(0x20, " "));
+        assert!(!translated_key_text(0x45, "é"));
+        assert!(!translated_key_text(0x56, "ver"));
+        assert!(!translated_key_text(0x56, "w"));
+        use egui::Key;
+        for (key, vk) in [
+            (Key::V, 0x56),
+            (Key::E, 0x45),
+            (Key::R, 0x52),
+            (Key::Enter, 13),
+            (Key::Space, 32),
+        ] {
+            assert_eq!(windows_ce_virtual_key(key), Some(vk));
         }
     }
 
