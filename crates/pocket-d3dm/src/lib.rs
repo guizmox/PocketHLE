@@ -10,7 +10,7 @@ use math::Matrix;
 use pocket_gles::{
     context::Context, GL_COLOR_BUFFER_BIT, GL_MODELVIEW, GL_PROJECTION, GL_TRIANGLES, IDENTITY,
 };
-pub use texture::Texture;
+pub use texture::{decode_dds, Sampler, Texture};
 pub use vertex::{format_size, Layout, Vertex, VertexBuffer, MAX_VERTICES};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,6 +31,7 @@ pub enum Primitive {
 pub struct Device {
     depth_surface: bool,
     bound_texture: u32,
+    sampler: Sampler,
     context: Context,
     size: (u32, u32),
     frame: Vec<u8>,
@@ -81,6 +82,7 @@ impl Device {
         Ok(Self {
             depth_surface: false,
             bound_texture: 0,
+            sampler: Sampler::default(),
             context,
             size,
             frame,
@@ -108,6 +110,46 @@ impl Device {
     }
     pub fn set_dither(&mut self, enabled: bool) -> Result<(), Error> {
         self.context.set_capability(pocket_gles::GL_DITHER, enabled);
+        self.check()
+    }
+    pub fn set_depth_write(&mut self, enabled: bool) {
+        self.context.state.depth_write = enabled;
+    }
+    pub fn set_alpha_test(
+        &mut self,
+        enabled: bool,
+        reference: u8,
+        comparison: u32,
+    ) -> Result<(), Error> {
+        if !(1..=8).contains(&comparison) {
+            return Err(Error::InvalidCall);
+        }
+        self.context.set_alpha_func(
+            pocket_gles::GL_NEVER + comparison - 1,
+            f32::from(reference) / 255.,
+        );
+        self.context
+            .set_capability(pocket_gles::GL_ALPHA_TEST, enabled);
+        self.check()
+    }
+    pub fn set_blend(&mut self, enabled: bool, src: u32, dst: u32) -> Result<(), Error> {
+        fn factor(value: u32) -> Result<u32, Error> {
+            match value {
+                1 => Ok(pocket_gles::GL_ZERO),
+                2 => Ok(pocket_gles::GL_ONE),
+                3 => Ok(pocket_gles::GL_SRC_COLOR),
+                4 => Ok(pocket_gles::GL_ONE_MINUS_SRC_COLOR),
+                5 => Ok(pocket_gles::GL_SRC_ALPHA),
+                6 => Ok(pocket_gles::GL_ONE_MINUS_SRC_ALPHA),
+                7 => Ok(pocket_gles::GL_DST_ALPHA),
+                8 => Ok(pocket_gles::GL_ONE_MINUS_DST_ALPHA),
+                9 => Ok(pocket_gles::GL_DST_COLOR),
+                10 => Ok(pocket_gles::GL_ONE_MINUS_DST_COLOR),
+                _ => Err(Error::Unsupported),
+            }
+        }
+        self.context.set_blend_func(factor(src)?, factor(dst)?);
+        self.context.set_capability(pocket_gles::GL_BLEND, enabled);
         self.check()
     }
     pub fn set_depth_test(&mut self, enabled: bool) -> Result<(), Error> {
@@ -141,7 +183,11 @@ impl Device {
         if mask == 0 {
             return Err(Error::InvalidCall);
         }
+        // The D3DM clear operation is independent of the draw write mask.
+        let depth_write = self.context.state.depth_write;
+        self.context.state.depth_write = true;
         self.context.clear(mask);
+        self.context.state.depth_write = depth_write;
         self.check()
     }
     fn check(&mut self) -> Result<(), Error> {

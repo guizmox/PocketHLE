@@ -1,6 +1,69 @@
 //! List<T> returns a value cursor. ArrayList returns a shared IEnumerator object.
 use super::{Fault, Machine, Object, Value};
 impl Machine {
+    // Keep callbacks outside any borrow of the list. A failed comparison or
+    // reentrant mutation must never publish a partially sorted permutation.
+    pub(crate) fn sort_list<'image>(
+        &mut self,
+        environment: &mut impl super::Environment<'image>,
+        depth: usize,
+        list: usize,
+        comparer: Value,
+        method: u32,
+    ) -> Result<(), Fault> {
+        let Some(Some(Object::List { items, revision })) = self.objects.get(list) else {
+            return Err(Fault::Reference);
+        };
+        let before = *revision;
+        let n = items.len();
+        if n > 65536 {
+            return Err(Fault::Budget);
+        }
+        self.charge(n * 2)?;
+        let Some(Some(Object::List { items, .. })) = self.objects.get(list) else {
+            return Err(Fault::Reference);
+        };
+        let mut source = Vec::new();
+        let mut scratch = Vec::new();
+        source.try_reserve_exact(n).map_err(|_| Fault::Budget)?;
+        scratch.try_reserve_exact(n).map_err(|_| Fault::Budget)?;
+        source.extend_from_slice(items);
+        scratch.resize(n, Value::Null);
+        let mut width = 1;
+        while width < n {
+            for (input, output) in source.chunks(width * 2).zip(scratch.chunks_mut(width * 2)) {
+                let (mut a, mut b) = input.split_at(width.min(input.len()));
+                for dst in output {
+                    let take_left = match (a.first(), b.first()) {
+                        (None, _) => false,
+                        (_, None) => true,
+                        (Some(x), Some(y)) => {
+                            let Some(Value::Int(order)) =
+                                self.invoke(environment, method, &[comparer, *x, *y], depth + 1)?
+                            else {
+                                return Err(Fault::InvalidSignature);
+                            };
+                            order <= 0
+                        }
+                    };
+                    let run = if take_left { &mut a } else { &mut b };
+                    *dst = run[0];
+                    *run = &run[1..];
+                }
+            }
+            std::mem::swap(&mut source, &mut scratch);
+            width *= 2;
+        }
+        let Some(Some(Object::List { items, revision })) = self.objects.get_mut(list) else {
+            return Err(Fault::Reference);
+        };
+        if *revision != before {
+            return Err(Fault::InvalidOperation);
+        }
+        *items = source;
+        *revision = revision.wrapping_add(1);
+        Ok(())
+    }
     pub fn list(&mut self, name: &str, args: &[Value]) -> Option<Result<Option<Value>, Fault>> {
         self.list_call(name, args, false)
     }

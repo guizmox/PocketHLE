@@ -65,6 +65,16 @@ impl Assembly<'_> {
         )
     }
 
+    pub(crate) fn comparer_method(&self, owner: u32) -> Option<u32> {
+        self.find_method(self.declaring_type(owner)?, "Compare", |token| {
+            self.external_signature(token).is_some_and(|sig| {
+                sig.flags == INSTANCE
+                    && sig.ret == Type::Int
+                    && sig.args() == [Type::Object, Type::Object]
+            })
+        })
+    }
+
     pub(crate) fn collection_member(&self, token: u32) -> Option<(&str, &str)> {
         use Type::{Bool, Class, Int, Object, Void};
         let ("System.Collections", owner) = self.owner(token)? else {
@@ -78,6 +88,7 @@ impl Assembly<'_> {
         match (owner, name, sig.ret, sig.args()) {
             ("ArrayList", ".ctor", Void, [])
             | ("ArrayList", "get_Count", Int, [])
+            | ("ArrayList", "Sort", Void, [Class("System.Collections", "IComparer")])
             | ("ArrayList", "Add", Int, [Object])
             | ("ArrayList", "RemoveAt", Void, [Int])
             | ("ArrayList", "get_Item", Object, [Int])

@@ -307,6 +307,8 @@ impl Meshes {
                 .map_err(fault)?;
                 self.insert(machine, *id, mesh)?;
             }
+            (VertexCount, []) => return Ok(Some(Int(self.unlocked(*id)?.vertex_count() as i32))),
+            (VertexFormat, []) => return Ok(Some(Int(self.unlocked(*id)?.format() as i32))),
             (Dispose, []) => {
                 if let Some(entry) = self.entries.remove(id) {
                     self.owners.remove(&entry.vertex);

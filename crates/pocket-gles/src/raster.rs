@@ -963,12 +963,29 @@ fn raster_clipped(
             let w1 = ((sv[0].x - sv[2].x) * (sy - sv[2].y) - (sv[0].y - sv[2].y) * (sx - sv[2].x))
                 * inv_area;
             let w2 = 1.0 - w0 - w1;
-            // Negative weights are outside the triangle. The tiny
-            // epsilon keeps shared edges from dropping a pixel column
-            // between two triangles of a strip.
-            const EDGE_EPS: f32 = -1e-6;
-            if w0 < EDGE_EPS || w1 < EDGE_EPS || w2 < EDGE_EPS {
+            // On shared edges only the top or left triangle edge owns
+            // the sample. Recheck near-zero weights in window coordinates
+            // so rounding in w2 cannot blend the diagonal of a strip twice.
+            const EDGE_EPS: f32 = 1e-6;
+            if w0 < -EDGE_EPS || w1 < -EDGE_EPS || w2 < -EDGE_EPS {
                 continue;
+            }
+            if w0 <= EDGE_EPS || w1 <= EDGE_EPS || w2 <= EDGE_EPS {
+                let inside = |i: usize, j: usize| {
+                    let (a, b) = if area > 0. {
+                        (&sv[i], &sv[j])
+                    } else {
+                        (&sv[j], &sv[i])
+                    };
+                    let dx = f64::from(b.x) - f64::from(a.x);
+                    let dy = f64::from(b.y) - f64::from(a.y);
+                    let edge = dx * (f64::from(sy) - f64::from(a.y))
+                        - dy * (f64::from(sx) - f64::from(a.x));
+                    edge > 0. || (edge == 0. && (dy < 0. || (dy == 0. && dx > 0.)))
+                };
+                if !inside(1, 2) || !inside(2, 0) || !inside(0, 1) {
+                    continue;
+                }
             }
 
             let idx = py as usize * stride + px as usize;
@@ -2158,6 +2175,26 @@ mod tests {
             0
         );
         assert!(draw_triangle(&mut t, &s, &no_texture, &[], big_tri([1.0, 1.0, 1.0, 0.75])) > 0);
+    }
+
+    #[test]
+    fn shared_diagonal_blends_once_for_either_winding() {
+        let [a, b, c] = big_tri([1., 1., 1., 0.5]);
+        let d = Vertex {
+            pos: [1., 1., 0., 1.],
+            ..a
+        };
+        for triangles in [[[a, b, c], [b, d, c]], [[c, b, a], [c, d, b]]] {
+            let mut t = RenderTarget::new(16, 16);
+            let mut state = full_viewport(&t);
+            state.blend = true;
+            state.blend_src = BlendFactor::SrcAlpha;
+            state.blend_dst = BlendFactor::OneMinusSrcAlpha;
+            for triangle in triangles {
+                draw_triangle(&mut t, &state, &no_texture, &[], triangle);
+            }
+            assert!(t.color.chunks_exact(4).all(|p| p[0] == 128));
+        }
     }
 
     #[test]

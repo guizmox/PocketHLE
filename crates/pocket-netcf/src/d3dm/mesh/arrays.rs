@@ -23,6 +23,17 @@ impl Meshes {
         let (target, initial) = match method {
             MeshMember::VertexArray
                 if *id == entry.vertex
+                    && mesh.format() == Layout::PositionTextured.flags()
+                    && *count as usize == mesh.vertex_count()
+                    && assembly.vertex_layout(*ty) == Some(Layout::PositionTextured) =>
+            {
+                (
+                    Target::Vertices,
+                    Value::Vertex(Layout::PositionTextured, [0; 8]),
+                )
+            }
+            MeshMember::VertexArray
+                if *id == entry.vertex
                     && mesh.format() == Layout::PositionNormal.flags()
                     && *count as usize == mesh.vertex_count() =>
             {
@@ -43,6 +54,15 @@ impl Meshes {
         let array = machine.service_array(*count as usize, initial)?;
         let items = machine.array_mut(array).ok_or(Fault::Reference)?;
         match initial {
+            Value::Vertex(layout, _) => {
+                for (item, vertex) in items.iter_mut().zip(mesh.vertex_data().chunks_exact(20)) {
+                    let mut fields = [0; 8];
+                    for (dst, src) in fields.iter_mut().zip(vertex.chunks_exact(4)) {
+                        *dst = u32::from_le_bytes(src.try_into().unwrap());
+                    }
+                    *item = Value::Vertex(layout, fields);
+                }
+            }
             Value::VectorPair(keys, _) => {
                 for (item, vertex) in items.iter_mut().zip(mesh.vertex_data().chunks_exact(24)) {
                     let vectors = std::array::from_fn(|i| {
@@ -79,6 +99,15 @@ impl Entry {
                     .try_reserve_exact(self.mesh.vertex_bytes())
                     .map_err(|_| Fault::Budget)?;
                 for item in items {
+                    if self.mesh.format() == Layout::PositionTextured.flags() {
+                        let Value::Vertex(Layout::PositionTextured, fields) = item else {
+                            return Err(Fault::InvalidD3dmCall);
+                        };
+                        for v in &fields[..5] {
+                            bytes.extend(v.to_le_bytes());
+                        }
+                        continue;
+                    }
                     let Value::VectorPair(_, vectors) = item else {
                         return Err(Fault::InvalidD3dmCall);
                     };

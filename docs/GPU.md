@@ -53,6 +53,8 @@ therefore includes a readback. A session cannot mix EGL and D3DM contexts.
 `PositionColored` and `PositionNormalColored` supply unlit diffuse ARGB.
 The latter retains normals across buffer locks. `PositionNormal` and
 `PositionNormalTextured` supply XYZ and normals, with UVs on the latter.
+`PositionTextured` and `PositionColoredTextured` carry one UV pair without
+normals. The latter modulates the texture with diffuse ARGB.
 Up to eight directional lights use the renderer's per-vertex lighting path
 with ambient and diffuse material colors. D3DM light directions describe
 rays in world space. The device reverses them and applies the view transform
@@ -62,10 +64,17 @@ enable. This allows an application to select a directional light after checking
 device capabilities. Committing a point or spot light fails.
 
 `TextureLoader.FromStream` reads embedded images through the bounded managed
-image decoder. Stage zero uses perspective-correct UVs, point sampling and
-modulation with the vertex lighting result or unlit white. The stage can also
-be disabled. A device retains its bound texture across collections. Each
-device permits up to 256 textures and 64 MiB of decoded RGBA data.
+image decoder or a single-level 2D DXT3 DDS decoder. Textures can have
+non-power-of-two dimensions. Stage zero supports perspective-correct UVs,
+point or linear minification and magnification, optional linear mip filtering,
+and independent wrap or clamp addressing. The device retains its bound texture
+across collections. The 64 MiB limit covers up to 256 decoded RGBA textures
+including space for mip levels generated on demand.
+
+Stage zero can select texture alpha or preserve incoming alpha. The device
+supports alpha testing, source and destination blend factors 1 through 10,
+and independent depth writes. Managed code can sort an `ArrayList` with its
+own comparer before submitting translucent geometry.
 
 Managed code can read embedded mesh data through seekable resource streams,
 decode little-endian values and UTF-16LE names, and populate attribute ranges
@@ -75,8 +84,9 @@ to lighting yet.
 Meshes support XYZ with normals, one UV pair or both. Lighting without
 normals is limited to ambient light. The managed adapter accepts full sequential
 vertex and 16-bit index uploads, one lock per mesh, and a face ID array on
-attribute unlock. Typed locks expose the full position/normal or UInt16 index
-array. The vertex type must contain two sequential Vector3 fields. Stream
+attribute unlock. Typed locks expose full position/normal, position/UV or
+UInt16 index arrays. Position/normal vertices contain two sequential Vector3
+fields. Position/UV vertices use the 20-byte `PositionTextured` layout. Stream
 locks are write-only. Partial updates are unsupported.
 A complete upload replaces the previous data only after validation. The attribute
 table must cover every face in order, agree with face IDs and contain every
@@ -105,7 +115,7 @@ for startup and pointer release to accommodate procedural geometry. Frame and
 timer callbacks retain the 500,000 instruction limit. The aggregate array
 allocation limit remains 500,000 elements per callback.
 
-Native COM entry points, alpha blending, fog, multiple texture stages,
+Native COM entry points, fog, multiple texture stages,
 stencil, custom render targets, point and spot lights, device reset and
 context recovery remain unsupported. The managed adapter retains event handlers
 for collection but has no reset path yet. Active D3DM sessions reject checkpoint
@@ -127,6 +137,11 @@ For procedural terrain, set `POCKETHLE_FRACTAL_EXE` and run
 `cargo test --locked -p pocket-netcf indexed_terrain -- --ignored`.
 The test checks replacement of the height array on click, frame changes,
 live object counts and shutdown. It uses the same GPU switch.
+
+For the forest scene, set `POCKETHLE_BILLBOARD_EXE` and run
+`cargo test --locked -p pocket-netcf sorted_billboards -- --ignored`.
+The test checks the order of all 75 trees against the camera direction,
+frame changes, live object counts and shutdown. The same GPU switch applies.
 
 To check the guest loader separately, set `POCKETHLE_MESHES_EXE` to the original
 sample and run `cargo test --locked -p pocket-netcf embedded_mesh_loader -- --ignored`.

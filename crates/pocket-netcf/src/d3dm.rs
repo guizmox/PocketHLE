@@ -3,6 +3,7 @@ mod index;
 mod light;
 mod material;
 mod mesh;
+mod state;
 mod text;
 use crate::metadata::{
     d3dm::{Member, MeshMember},
@@ -44,6 +45,14 @@ impl Buffer {
                 .zip(data.vertices())
             {
                 let fields = match v {
+                    Vertex::PositionUv {
+                        position: [x, y, z],
+                        uv: [u, v],
+                    } => [x, y, z, u, v, 0., 0., 0.].map(f32::to_bits),
+                    Vertex::ColoredUv { position, uv, argb } => {
+                        let [x, y, z] = position.map(f32::to_bits);
+                        [x, y, z, argb, uv[0].to_bits(), uv[1].to_bits(), 0, 0]
+                    }
                     Vertex::Colored { position, argb } => {
                         let [x, y, z] = position.map(f32::to_bits);
                         [x, y, z, argb, 0, 0, 0, 0]
@@ -79,12 +88,30 @@ impl Buffer {
         let array = machine
             .array(self.locked.ok_or(Fault::InvalidD3dmCall)?)
             .ok_or(Fault::Reference)?;
+        self.upload(array)?;
+        self.locked = None;
+        Ok(())
+    }
+
+    fn upload(&mut self, array: &[Value]) -> Result<(), Fault> {
+        if array.len() != self.count {
+            return Err(Fault::InvalidD3dmCall);
+        }
         let vertices = array.iter().map(|&value| {
             let Value::Vertex(layout, [x, y, z, a, b, c, u, v]) = value else {
                 return Err(Error::InvalidCall);
             };
             let position = [x, y, z].map(f32::from_bits);
             Ok(match layout {
+                Layout::PositionTextured => Vertex::PositionUv {
+                    position,
+                    uv: [a, b].map(f32::from_bits),
+                },
+                Layout::PositionColoredTextured => Vertex::ColoredUv {
+                    position,
+                    argb: a,
+                    uv: [b, c].map(f32::from_bits),
+                },
                 Layout::PositionColored => Vertex::Colored { position, argb: a },
                 Layout::PositionNormalColored => Vertex::NormalColored {
                     position,
@@ -103,7 +130,7 @@ impl Buffer {
             })
         });
         self.data = Some(VertexBuffer::upload(self.layout, vertices).map_err(fault)?);
-        self.locked = None;
+
         Ok(())
     }
 }
@@ -118,6 +145,7 @@ struct Display {
     presentation: usize,
     overlay: Option<pocket_kernel::gdi::Bitmap>,
     fonts: BTreeMap<usize, pocket_kernel::gdi::Font>,
+    alpha: state::Alpha,
     texture_enabled: bool,
     lights: [Option<light::Light>; pocket_d3dm::MAX_LIGHTS],
     texture_state: usize,
@@ -144,6 +172,7 @@ impl Display {
             presentation: machine.service_identity()?,
             overlay: None,
             fonts: BTreeMap::new(),
+            alpha: Default::default(),
             texture_enabled: true,
             lights: [None; pocket_d3dm::MAX_LIGHTS],
             texture_state: machine.service_identity()?,
@@ -305,8 +334,17 @@ impl Graphics {
         if d.textures.len() >= 256 || data.len() > LIMIT {
             return Err(Fault::Budget);
         }
-        let image = crate::graphics::decode_image(data).ok_or(Fault::InvalidD3dmCall)?;
-        if d.textures.values().map(Texture::bytes).sum::<usize>() + image.as_raw().len() > LIMIT {
+        let image = if data.starts_with(b"DDS ") {
+            let (w, h, pixels) = pocket_d3dm::decode_dds(data).map_err(fault)?;
+            image::RgbaImage::from_raw(w, h, pixels)
+        } else {
+            crate::graphics::decode_image(data)
+        }
+        .ok_or(Fault::InvalidD3dmCall)?;
+        if d.textures.values().map(Texture::bytes).sum::<usize>()
+            + Texture::storage_bytes(image.width(), image.height()).map_err(fault)?
+            > LIMIT
+        {
             return Err(Fault::Budget);
         }
         d.textures.try_reserve(1).map_err(|_| Fault::Budget)?;
@@ -348,6 +386,17 @@ impl Graphics {
         Ok(())
     }
 
+    pub fn with_element(
+        &mut self,
+        machine: &mut Machine,
+        key: usize,
+        index: usize,
+        value: f32,
+    ) -> Result<Value, Fault> {
+        let mut m = *self.matrices.get(&key).ok_or(Fault::Reference)?;
+        *m.get_mut(index).ok_or(Fault::InvalidD3dmCall)? = value;
+        self.matrix(machine, m)
+    }
     fn matrix(&mut self, machine: &mut Machine, m: math::Matrix) -> Result<Value, Fault> {
         if !m.iter().all(|v| v.is_finite()) {
             return Err(Fault::InvalidD3dmCall);
@@ -533,6 +582,18 @@ impl Graphics {
                     },
                 );
             }
+            (Member::Disposed, [Ref(id)]) if self.buffers.contains_key(id) => {
+                return Ok(Some(Int(0)))
+            }
+            (Member::VertexData, [Ref(id), array, Int(0), Int(0)]) => {
+                let buffer = self
+                    .buffers
+                    .get_mut(id)
+                    .filter(|b| b.locked.is_none())
+                    .ok_or(invalid)?;
+                machine.charge(buffer.count)?;
+                buffer.upload(machine.array(*array).ok_or(Fault::InvalidD3dmCall)?)?;
+            }
             (Member::CreatedHandler, [Ref(id), handler @ Delegate { .. }]) => subscribe(
                 &mut self.buffers.get_mut(id).ok_or(invalid)?.created,
                 *handler,
@@ -658,7 +719,66 @@ impl Graphics {
                     .ok_or(invalid)?;
                 return Ok(Some(Ref(d.stage)));
             }
-            // Stage zero implements MODULATE(texture, diffuse), alpha disabled on RGB565.
+            (Member::ComparisonCaps, [addr])
+                if machine.read_address(*addr) == Some(Value::DeviceCaps) =>
+            {
+                return Ok(Some(Value::ComparisonCaps))
+            }
+            (Member::SupportsGreaterEqual, [addr])
+                if machine.read_address(*addr) == Some(Value::ComparisonCaps) =>
+            {
+                return Ok(Some(Int(1)))
+            }
+            (Member::DepthWrite, [Ref(id), Int(v)]) => {
+                self.render_state(*id)?.set_depth_write(*v != 0)
+            }
+            (
+                Member::BlendEnable
+                | Member::SourceBlend
+                | Member::DestinationBlend
+                | Member::AlphaTest
+                | Member::ReferenceAlpha
+                | Member::AlphaFunction,
+                [Ref(id), Int(v)],
+            ) => {
+                let d = self
+                    .display
+                    .as_mut()
+                    .filter(|d| d.state == *id)
+                    .ok_or(invalid)?;
+                d.alpha.set(&mut d.device, member, *v)?;
+            }
+            (
+                Member::MinFilter
+                | Member::MagFilter
+                | Member::MipFilter
+                | Member::AddressU
+                | Member::AddressV
+                | Member::AlphaOperation,
+                [Ref(id), Int(v)],
+            ) => {
+                let d = self
+                    .display
+                    .as_mut()
+                    .filter(|d| d.stage == *id)
+                    .ok_or(invalid)?;
+                state::texture(&mut d.device, member, *v)?;
+            }
+            (Member::GetView, [Ref(id)]) => {
+                let m = self
+                    .display
+                    .as_ref()
+                    .filter(|d| d.transforms == *id)
+                    .ok_or(invalid)?
+                    .device
+                    .view;
+                return self.matrix(machine, m).map(Some);
+            }
+            (Member::Subtract, [Vector3(a), Vector3(b)]) => {
+                return Ok(Some(Vector3(std::array::from_fn(|i| {
+                    (f32::from_bits(a[i]) - f32::from_bits(b[i])).to_bits()
+                }))))
+            }
             (Member::ColorOperation, [Ref(id), Int(op @ (1 | 4))]) => {
                 let d = self
                     .display
@@ -670,7 +790,7 @@ impl Graphics {
             }
             (Member::ColorArgument1, [Ref(id), Int(2)])
             | (Member::ColorArgument2, [Ref(id), Int(0)])
-            | (Member::AlphaOperation, [Ref(id), Int(1)]) => {
+            | (Member::AlphaArgument1, [Ref(id), Int(2)]) => {
                 if self.display.as_ref().is_none_or(|d| d.stage != *id) {
                     return Err(invalid);
                 }

@@ -92,7 +92,27 @@ pub(crate) enum Member {
     ColorArgument1,
     ColorArgument2,
     AlphaOperation,
+    AlphaArgument1,
+    MinFilter,
+    MagFilter,
+    MipFilter,
+    AddressU,
+    AddressV,
+    BlendEnable,
+    SourceBlend,
+    DestinationBlend,
+    AlphaTest,
+    ReferenceAlpha,
+    AlphaFunction,
+    DepthWrite,
+    ComparisonCaps,
+    SupportsGreaterEqual,
+    Subtract,
+    GetView,
+    MatrixElement(usize),
     RotationAxis,
+    VertexData,
+    Disposed,
     Buffer,
     CreatedHandler,
     RenderState,
@@ -133,6 +153,8 @@ pub(crate) enum MeshMember {
     VertexArray,
     IndexArray,
     New,
+    VertexCount,
+    VertexFormat,
     VertexBuffer,
     IndexBuffer,
     LockVertices,
@@ -147,6 +169,8 @@ pub(crate) enum MeshMember {
 
 fn vertex_layout(name: &str) -> Option<Layout> {
     match name {
+        "CustomVertex.PositionTextured" => Some(Layout::PositionTextured),
+        "CustomVertex.PositionColoredTextured" => Some(Layout::PositionColoredTextured),
         "CustomVertex.PositionColored" => Some(Layout::PositionColored),
         "CustomVertex.PositionNormalColored" => Some(Layout::PositionNormalColored),
         "CustomVertex.PositionNormal" => Some(Layout::PositionNormal),
@@ -161,6 +185,11 @@ impl<'a> Assembly<'a> {
             return None;
         }
         match self.external((token & 0xffffff) as usize)? {
+            (DX, "Vector3") => Some(Value::Vector3([0; 3])),
+            (D3D, name) if vertex_layout(name).is_some() => {
+                Some(Value::Vertex(vertex_layout(name)?, [0; 8]))
+            }
+            (D3D, "VertexFormats") => Some(Value::Int(0)),
             (D3D, "Material") => Some(Value::Material(None)),
             (D3D, "AttributeRange") => Some(Value::AttributeRange([0; 5])),
             (D3D, "ColorValue") => Some(Value::ColorValue([0; 4])),
@@ -386,12 +415,31 @@ impl<'a> Assembly<'a> {
                 MaterialField(MaterialProperty::Sharpness)
             }
 
+            (D3D, "CustomVertex.PositionColoredTextured", "Color", FIELD, Int, []) => {
+                Color(Layout::PositionColoredTextured, 3)
+            }
             (D3D, owner, "Format", FIELD, Value(D3D, "VertexFormats"), []) => {
                 Format(vertex_layout(owner)?)
             }
             (D3D, owner, field, FIELD, Float, []) => {
                 let layout = vertex_layout(owner)?;
                 let components = match layout {
+                    Layout::PositionTextured | Layout::PositionColoredTextured => {
+                        let uv = if layout == Layout::PositionTextured {
+                            3
+                        } else {
+                            4
+                        };
+                        let i = match field {
+                            "X" => 0,
+                            "Y" => 1,
+                            "Z" => 2,
+                            "Tu" => uv,
+                            "Tv" => uv + 1,
+                            _ => return None,
+                        };
+                        return Some(VertexFloat(layout, i));
+                    }
                     Layout::PositionColored => 3,
                     Layout::PositionNormal | Layout::PositionNormalColored => 6,
                     Layout::PositionNormalTextured => 8,
@@ -513,6 +561,99 @@ impl<'a> Assembly<'a> {
                 Class(D3D, "Texture"),
                 [Class(D3D, "Device"), Class("System.IO", "Stream")],
             ) => FromStream,
+            (D3D, "Transforms", "get_View", INSTANCE, MATRIX, []) => GetView,
+            (DX, "Vector3", "Subtract", STATIC, VECTOR, [VECTOR, VECTOR]) => Subtract,
+            (DX, "Matrix", field, FIELD, Float, []) => {
+                MatrixElement(12 + ["M41", "M42", "M43"].iter().position(|&n| n == field)?)
+            }
+            (D3D, "Caps", "get_AlphaCompareCaps", INSTANCE, Value(D3D, "ComparisonCaps"), []) => {
+                ComparisonCaps
+            }
+            (D3D, "ComparisonCaps", "get_SupportsGreaterEqual", INSTANCE, Bool, []) => {
+                SupportsGreaterEqual
+            }
+            (D3D, "RenderStateManager", "set_ZBufferWriteEnable", INSTANCE, Void, [Bool]) => {
+                DepthWrite
+            }
+            (D3D, "RenderStateManager", "set_AlphaBlendEnable", INSTANCE, Void, [Bool]) => {
+                BlendEnable
+            }
+            (D3D, "RenderStateManager", "set_AlphaTestEnable", INSTANCE, Void, [Bool]) => AlphaTest,
+            (
+                D3D,
+                "RenderStateManager",
+                "set_AlphaFunction",
+                INSTANCE,
+                Void,
+                [Value(D3D, "Compare")],
+            ) => AlphaFunction,
+            (D3D, "RenderStateManager", "set_ReferenceAlpha", INSTANCE, Void, [Int]) => {
+                ReferenceAlpha
+            }
+            (
+                D3D,
+                "RenderStateManager",
+                "set_SourceBlend",
+                INSTANCE,
+                Void,
+                [Value(D3D, "Blend")],
+            ) => SourceBlend,
+            (
+                D3D,
+                "RenderStateManager",
+                "set_DestinationBlend",
+                INSTANCE,
+                Void,
+                [Value(D3D, "Blend")],
+            ) => DestinationBlend,
+            (
+                D3D,
+                "TextureStateManager",
+                "set_AlphaArgument1",
+                INSTANCE,
+                Void,
+                [Value(D3D, "TextureArgument")],
+            ) => AlphaArgument1,
+            (
+                D3D,
+                "TextureStateManager",
+                "set_MinFilter",
+                INSTANCE,
+                Void,
+                [Value(D3D, "TextureFilter")],
+            ) => MinFilter,
+            (
+                D3D,
+                "TextureStateManager",
+                "set_MagFilter",
+                INSTANCE,
+                Void,
+                [Value(D3D, "TextureFilter")],
+            ) => MagFilter,
+            (
+                D3D,
+                "TextureStateManager",
+                "set_MipFilter",
+                INSTANCE,
+                Void,
+                [Value(D3D, "TextureFilter")],
+            ) => MipFilter,
+            (
+                D3D,
+                "TextureStateManager",
+                "set_AddressU",
+                INSTANCE,
+                Void,
+                [Value(D3D, "TextureAddress")],
+            ) => AddressU,
+            (
+                D3D,
+                "TextureStateManager",
+                "set_AddressV",
+                INSTANCE,
+                Void,
+                [Value(D3D, "TextureAddress")],
+            ) => AddressV,
             (D3D, "Device", "SetTexture", INSTANCE, Void, [Int, Class(D3D, "BaseTexture")]) => {
                 SetTexture
             }
@@ -579,6 +720,14 @@ impl<'a> Assembly<'a> {
                 Void,
                 [Class("System", "Type"), Int, Class(D3D, "Device"), Value(D3D, "Usage"), Value(D3D, "VertexFormats"), Value(D3D, "Pool")],
             ) => Buffer,
+            (D3D, "VertexBuffer", "SetData", INSTANCE, Void, [Type::Object, Int, LOCK]) => {
+                VertexData
+            }
+            (D3D, "VertexBuffer", "get_Disposed", INSTANCE, Bool, []) => Disposed,
+            (D3D, "BaseMesh", "get_NumberVertices", INSTANCE, Int, []) => Mesh(M::VertexCount),
+            (D3D, "BaseMesh", "get_VertexFormat", INSTANCE, Value(D3D, "VertexFormats"), []) => {
+                Mesh(M::VertexFormat)
+            }
             (D3D, "VertexBuffer", "add_Created", INSTANCE, Void, [EVENT]) => CreatedHandler,
             (D3D, "Device", "get_RenderState", INSTANCE, Class(D3D, "RenderStateManager"), []) => {
                 RenderState

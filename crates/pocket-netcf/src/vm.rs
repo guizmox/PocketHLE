@@ -68,6 +68,10 @@ pub enum Value {
     #[serde(skip)]
     VectorPair([u32; 2], [[u32; 3]; 2]),
     #[serde(skip)]
+    StaticAddress(u32),
+    #[serde(skip)]
+    ComparisonCaps,
+    #[serde(skip)]
     VertexProcessingCaps,
     #[serde(skip)]
     DeviceCaps,
@@ -164,8 +168,14 @@ pub trait Environment<'image> {
     fn value_field(&self, _token: u32, _value: Value) -> Option<Value> {
         None
     }
-    fn store_value_field(&self, _token: u32, _object: Value, _value: Value) -> Option<Value> {
-        None
+    fn store_value_field(
+        &mut self,
+        _machine: &mut Machine,
+        _token: u32,
+        _object: Value,
+        _value: Value,
+    ) -> Result<Value, Fault> {
+        Err(Fault::Reference)
     }
     fn is_instance(&self, _machine: &Machine, _ty: u32, _value: Value) -> Option<bool> {
         None
@@ -181,6 +191,9 @@ pub trait Environment<'image> {
     }
     fn field_default(&self, _token: u32) -> Value {
         Value::Null
+    }
+    fn local_default(&self, _method: u32, _slot: u8) -> Option<Value> {
+        None
     }
     fn initial_value(&self, _token: u32) -> Option<Value> {
         None
@@ -439,6 +452,7 @@ impl Machine {
 
     pub fn read_address(&mut self, address: Value) -> Option<Value> {
         match address {
+            Value::StaticAddress(field) => self.statics.get(&field).copied(),
             Value::ArgumentAddress(frame, index) => {
                 self.arguments.get(frame)?.get(usize::from(index)).copied()
             }
@@ -459,6 +473,9 @@ impl Machine {
 
     pub fn write_address(&mut self, address: Value, value: Value) -> Result<(), Fault> {
         match address {
+            Value::StaticAddress(field) => {
+                self.statics.insert(field, value);
+            }
             Value::ArgumentAddress(frame, index) => {
                 *self
                     .arguments
@@ -1128,7 +1145,7 @@ impl Machine {
                     };
                     stack.push(value);
                 }
-                Instruction::LoadStaticField(field) => {
+                Instruction::StaticAddress(field) | Instruction::LoadStaticField(field) => {
                     let field = environment.resolve_field(field);
                     if !self.statics.contains_key(&field) {
                         if let Some(initializer) = environment.static_initializer(field) {
@@ -1142,7 +1159,15 @@ impl Machine {
                         None if field >> 24 == 4 => environment.field_default(field),
                         None => environment.static_field(field)?,
                     };
-                    stack.push(value);
+                    if matches!(instruction, Instruction::StaticAddress(_)) {
+                        if field >> 24 != 4 {
+                            return Err(Fault::Reference);
+                        }
+                        self.statics.entry(field).or_insert(value);
+                        stack.push(Value::StaticAddress(field));
+                    } else {
+                        stack.push(value);
+                    }
                 }
                 Instruction::StoreStaticField(field) => {
                     let field = environment.resolve_field(field);
@@ -1156,10 +1181,15 @@ impl Machine {
                     if field >> 24 == 4 && matches!(object, Value::Reference(_)) {
                         self.fields(object)?.insert(field, value);
                     } else {
-                        let current = self.read_address(object).ok_or(Fault::Reference)?;
-                        let updated = environment
-                            .store_value_field(field, current, value)
-                            .ok_or(Fault::Reference)?;
+                        let mut current = self.read_address(object).ok_or(Fault::Reference)?;
+                        if let (Value::Null, Value::LocalAddress(owner, slot)) = (current, object) {
+                            if owner == frame {
+                                current = environment
+                                    .local_default(token, slot)
+                                    .ok_or(Fault::Reference)?;
+                            }
+                        }
+                        let updated = environment.store_value_field(self, field, current, value)?;
                         self.write_address(object, updated)?;
                     }
                 }
@@ -1408,7 +1438,9 @@ pub(crate) trait ObjectGraph {
                 matches!(self.objects().get(list), Some(Some(Object::List { items,revision:current })) if revision!=*current || position<=items.len()+1)
             }
             Value::DateTimeTicks(ticks) => (0..=crate::clock::MAX_TICKS).contains(&ticks),
-            Value::LocalAddress(..) | Value::ArgumentAddress(..) => false,
+            Value::StaticAddress(..) | Value::LocalAddress(..) | Value::ArgumentAddress(..) => {
+                false
+            }
             _ => true,
         }
     }

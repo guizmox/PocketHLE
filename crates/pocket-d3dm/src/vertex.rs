@@ -11,6 +11,8 @@ pub const MAX_VERTICES: usize = 65536;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
     PositionColored,
+    PositionTextured,
+    PositionColoredTextured,
     PositionNormal,
     PositionNormalColored,
     PositionNormalTextured,
@@ -38,6 +40,8 @@ fn xyz_stride(flags: u32) -> u32 {
 impl Layout {
     pub fn flags(self) -> u32 {
         match self {
+            Self::PositionTextured => TEX1,
+            Self::PositionColoredTextured => DIFFUSE | TEX1,
             Self::PositionColored => DIFFUSE,
             Self::PositionNormalColored => NORMAL | DIFFUSE,
             Self::PositionNormal => NORMAL,
@@ -51,6 +55,15 @@ impl Layout {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Vertex {
+    PositionUv {
+        position: [f32; 3],
+        uv: [f32; 2],
+    },
+    ColoredUv {
+        position: [f32; 3],
+        argb: u32,
+        uv: [f32; 2],
+    },
     Colored {
         position: [f32; 3],
         argb: u32,
@@ -75,6 +88,16 @@ pub struct VertexBuffer {
     layout: Layout,
     bytes: Vec<u8>,
 }
+fn floats(out: &mut Vec<u8>, values: &[f32]) -> Result<(), Error> {
+    for x in values {
+        if !x.is_finite() {
+            return Err(Error::InvalidCall);
+        }
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    Ok(())
+}
+
 impl VertexBuffer {
     pub fn upload(
         layout: Layout,
@@ -94,19 +117,20 @@ impl VertexBuffer {
             if out.len() >= bytes {
                 return Err(Error::InvalidCall);
             }
-            let mut floats = |values: &[f32]| -> Result<(), Error> {
-                for x in values {
-                    if !x.is_finite() {
-                        return Err(Error::InvalidCall);
-                    }
-                    out.extend_from_slice(&x.to_le_bytes());
-                }
-                Ok(())
-            };
             match (layout, v?) {
+                (Layout::PositionTextured, Vertex::PositionUv { position, uv }) => {
+                    floats(&mut out, &position)?;
+                    floats(&mut out, &uv)?;
+                }
+                (Layout::PositionColoredTextured, Vertex::ColoredUv { position, argb, uv }) => {
+                    floats(&mut out, &position)?;
+                    let [a, r, g, b] = argb.to_be_bytes();
+                    out.extend_from_slice(&[r, g, b, a]);
+                    floats(&mut out, &uv)?;
+                }
                 (Layout::PositionNormal, Vertex::Normal { position, normal }) => {
-                    floats(&position)?;
-                    floats(&normal)?;
+                    floats(&mut out, &position)?;
+                    floats(&mut out, &normal)?;
                 }
                 (
                     Layout::PositionNormalColored,
@@ -116,13 +140,13 @@ impl VertexBuffer {
                         argb,
                     },
                 ) => {
-                    floats(&position)?;
-                    floats(&normal)?;
+                    floats(&mut out, &position)?;
+                    floats(&mut out, &normal)?;
                     let [a, r, g, b] = argb.to_be_bytes();
                     out.extend_from_slice(&[r, g, b, a]);
                 }
                 (Layout::PositionColored, Vertex::Colored { position, argb }) => {
-                    floats(&position)?;
+                    floats(&mut out, &position)?;
                     let [a, r, g, b] = argb.to_be_bytes();
                     out.extend_from_slice(&[r, g, b, a]);
                 }
@@ -134,9 +158,9 @@ impl VertexBuffer {
                         uv,
                     },
                 ) => {
-                    floats(&position)?;
-                    floats(&normal)?;
-                    floats(&uv)?;
+                    floats(&mut out, &position)?;
+                    floats(&mut out, &normal)?;
+                    floats(&mut out, &uv)?;
                 }
                 _ => return Err(Error::InvalidCall),
             }
@@ -151,6 +175,15 @@ impl VertexBuffer {
             let component = |i: usize| f32::from_le_bytes(v[i * 4..i * 4 + 4].try_into().unwrap());
             let position = std::array::from_fn(component);
             match self.layout {
+                Layout::PositionTextured => Vertex::PositionUv {
+                    position,
+                    uv: [component(3), component(4)],
+                },
+                Layout::PositionColoredTextured => Vertex::ColoredUv {
+                    position,
+                    argb: u32::from_be_bytes([v[15], v[12], v[13], v[14]]),
+                    uv: [component(4), component(5)],
+                },
                 Layout::PositionNormalColored => Vertex::NormalColored {
                     position,
                     normal: std::array::from_fn(|i| component(i + 3)),

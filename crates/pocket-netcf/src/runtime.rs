@@ -210,32 +210,21 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn store_value_field(
-        &self,
+        &mut self,
+        machine: &mut vm::Machine,
         token: u32,
         object: vm::Value,
         value: vm::Value,
-    ) -> Option<vm::Value> {
-        if let (vm::Value::VectorPair(keys, mut vectors), vm::Value::Vector3(v)) = (object, value) {
-            vectors[keys.iter().position(|&k| k == token)?] = v;
-            return Some(vm::Value::VectorPair(keys, vectors));
-        }
-        if let vm::Value::Vertex(layout, mut fields) = object {
-            match (self.assembly.d3dm_member(token)?, value) {
-                (Member::VertexFloat(expected, i), vm::Value::Float(v)) if layout == expected => {
-                    *fields.get_mut(i)? = v
-                }
-                (Member::Color(expected, i), vm::Value::Int(v)) if layout == expected => {
-                    fields[i] = v as u32
-                }
-                _ => return None,
+    ) -> Result<vm::Value, vm::Fault> {
+        if let (vm::Value::Reference(key), vm::Value::Float(bits)) = (object, value) {
+            if let Some(Member::MatrixElement(i)) = self.assembly.d3dm_member(token) {
+                return self
+                    .d3dm
+                    .with_element(machine, key, i, f32::from_bits(bits));
             }
-            return Some(vm::Value::Vertex(layout, fields));
         }
-        let (vm::Value::Vector3(mut values), vm::Value::Float(value)) = (object, value) else {
-            return None;
-        };
-        values[self.assembly.vector_axis(token)?] = value;
-        Some(vm::Value::Vector3(values))
+        self.updated_value(token, object, value)
+            .ok_or(vm::Fault::Reference)
     }
 
     fn is_instance(&self, machine: &vm::Machine, ty: u32, value: vm::Value) -> Option<bool> {
@@ -297,6 +286,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         self.assembly.field_default(token)
     }
 
+    fn local_default(&self, method: u32, slot: u8) -> Option<vm::Value> {
+        self.initial_value(self.assembly.local_value_type(method, slot)?)
+    }
     fn initial_value(&self, token: u32) -> Option<vm::Value> {
         self.assembly
             .d3dm_default(token)
@@ -397,6 +389,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         if let [address @ (vm::Value::LocalAddress(..)
         | vm::Value::FieldAddress(..)
         | vm::Value::ArgumentAddress(..)
+        | vm::Value::StaticAddress(..)
         | vm::Value::ArrayAddress(..)), values @ ..] = args
         {
             if let Some(value) = self.construct_value(token, values) {
@@ -459,6 +452,17 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             Some(("System.Collections", "ArrayList" | "IEnumerator"))
         ) {
             match self.assembly.collection_member(token) {
+                Some(("ArrayList", "Sort")) => {
+                    let [vm::Value::Reference(list), comparer] = args else {
+                        return Err(vm::Fault::InvalidSignature);
+                    };
+                    let method = machine
+                        .constructor(*comparer)
+                        .and_then(|owner| self.assembly.comparer_method(owner))
+                        .ok_or(vm::Fault::InvalidSignature)?;
+                    machine.sort_list(self, depth, *list, *comparer, method)?;
+                    return Ok(None);
+                }
                 Some(("ArrayList", name)) => return machine.array_list(name, args),
                 Some(("IEnumerator", name)) => {
                     if let Some(result) = machine.list_enumerator(name, args) {
@@ -565,6 +569,11 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 self.graphics.display_size(),
                 self.graphics.render_policy(),
             );
+        }
+        if let (Some(("System.Drawing", "Color")), Some("get_A"), [addr]) = (kind, member, args) {
+            if let Some(vm::Value::Int(argb)) = machine.read_address(*addr) {
+                return Ok(Some(vm::Value::Int((argb as u32 >> 24) as i32)));
+            }
         }
         if let (Some(("System.Drawing", "Color")), Some("ToArgb"), [addr]) = (kind, member, args) {
             if let Some(color @ vm::Value::Int(_)) = machine.read_address(*addr) {
@@ -1240,6 +1249,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 {
                     Some(f64::from_bits(*x).powf(f64::from_bits(*y)))
                 }
+                (Some("Atan"), [v]) => float(*v).map(f64::atan),
                 (Some("Atan2"), [y, x]) => float(*y).zip(float(*x)).map(|(y, x)| y.atan2(x)),
                 (Some("Abs"), [value]) => float(*value).map(f64::abs),
                 (Some("Sin"), [value]) => float(*value).map(f64::sin),
@@ -1923,6 +1933,30 @@ impl<'a> Startup<'a> {
         let bytes = self.streams.get(slot)?.as_ref()?.get(start..)?;
         Some((slot, start, bytes))
     }
+    fn updated_value(&self, token: u32, object: vm::Value, value: vm::Value) -> Option<vm::Value> {
+        if let (vm::Value::VectorPair(keys, mut vectors), vm::Value::Vector3(v)) = (object, value) {
+            vectors[keys.iter().position(|&k| k == token)?] = v;
+            return Some(vm::Value::VectorPair(keys, vectors));
+        }
+        if let vm::Value::Vertex(layout, mut fields) = object {
+            match (self.assembly.d3dm_member(token)?, value) {
+                (Member::VertexFloat(expected, i), vm::Value::Float(v)) if layout == expected => {
+                    *fields.get_mut(i)? = v
+                }
+                (Member::Color(expected, i), vm::Value::Int(v)) if layout == expected => {
+                    fields[i] = v as u32
+                }
+                _ => return None,
+            }
+            return Some(vm::Value::Vertex(layout, fields));
+        }
+        let (vm::Value::Vector3(mut values), vm::Value::Float(value)) = (object, value) else {
+            return None;
+        };
+        values[self.assembly.vector_axis(token)?] = value;
+        Some(vm::Value::Vector3(values))
+    }
+
     fn resolve_string(&self, value: vm::Value) -> Option<String> {
         match value {
             vm::Value::StringToken(token) => self.assembly.user_string(token),
@@ -2514,5 +2548,84 @@ mod terrain_tests {
         session.close(500_000).unwrap();
         session.collect_objects();
         assert!(!session.startup.d3dm.active());
+    }
+}
+
+#[cfg(test)]
+mod billboard_tests {
+    #[test]
+    #[ignore = "requires POCKETHLE_BILLBOARD_EXE"]
+    fn sorted_billboards_animate_and_release_their_resources() {
+        let bytes = std::fs::read(std::env::var_os("POCKETHLE_BILLBOARD_EXE").unwrap()).unwrap();
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        let mut s = super::Session::start_in(
+            &bytes,
+            (240, 320),
+            crate::host::GEOMETRY_BUDGET,
+            None,
+            None,
+            (gpu, 1),
+            None,
+        )
+        .unwrap();
+        assert_eq!(s.startup.d3dm.gpu_active(), gpu);
+        use super::vm::Value::*;
+        let form = s.startup.forms.main_form().unwrap();
+        // Keep the sample's animation time independent of renderer startup.
+        s.machine
+            .write_address(FieldAddress(form, 0x04000011), Int(1))
+            .unwrap();
+        let trees = s
+            .machine
+            .field(Reference(form), 0x0400000d)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            s.machine.array_list("get_Count", &[trees]).unwrap(),
+            Some(Int(75))
+        );
+        let mut previous = Vec::new();
+        let mut live = None;
+        for ms in [250, 2000, 5300, 15000] {
+            s.startup.started =
+                std::time::Instant::now() - std::time::Duration::from_millis(ms + 1);
+            s.tick(ms, 500_000).unwrap();
+            // The trees are random. Verify the guest comparator's projected
+            // distances against the current camera instead of a fixed image.
+            let Some(Vector3(view)) = s.machine.read_address(StaticAddress(0x04000006)) else {
+                panic!("missing view direction")
+            };
+            let [vx, _, vz] = view.map(f32::from_bits);
+            let mut last = f32::INFINITY;
+            let mut seen = std::collections::HashSet::new();
+            for index in 0..75 {
+                let tree = s
+                    .machine
+                    .array_list("get_Item", &[trees, Int(index)])
+                    .unwrap()
+                    .unwrap();
+                let Reference(id) = tree else {
+                    panic!("missing tree")
+                };
+                assert!(seen.insert(id));
+                let Some(Vector3(position)) = s.machine.field(tree, 0x04000002).unwrap() else {
+                    panic!("missing tree position")
+                };
+                let [x, _, z] = position.map(f32::from_bits);
+                let distance = x * vx + z * vz;
+                assert!(distance <= last);
+                last = distance;
+            }
+            let (_, _, pixels) = s.frame().unwrap();
+            assert!(pixels.chunks_exact(2).filter(|p| *p != [0, 0]).count() > 64000);
+            assert!(previous != pixels);
+            previous = pixels.to_vec();
+            s.collect_objects();
+            let count = s.machine.object_count();
+            assert_eq!(count, *live.get_or_insert(count));
+        }
+        s.close(500_000).unwrap();
+        s.collect_objects();
+        assert!(!s.startup.d3dm.active());
     }
 }

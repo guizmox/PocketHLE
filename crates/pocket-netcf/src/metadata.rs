@@ -385,6 +385,14 @@ impl<'a> Assembly<'a> {
         instance: bool,
         parameters: usize,
     ) -> Option<u32> {
+        self.find_method(index, name, |token| {
+            self.signature(token).is_some_and(|sig| {
+                sig.instance == instance && sig.parameters == parameters && !sig.returns_value
+            })
+        })
+    }
+
+    fn find_method(&self, index: usize, name: &str, accept: impl Fn(u32) -> bool) -> Option<u32> {
         let start = self.type_method_list(index)?;
         let end = self
             .type_method_list(index + 1)?
@@ -394,11 +402,7 @@ impl<'a> Assembly<'a> {
             let Some(candidate) = self.method(token) else {
                 continue;
             };
-            if candidate.method_name == name
-                && self.signature(token).is_some_and(|sig| {
-                    sig.instance == instance && sig.parameters == parameters && !sig.returns_value
-                })
-            {
+            if candidate.method_name == name && accept(token) {
                 return Some(token);
             }
         }
@@ -406,6 +410,10 @@ impl<'a> Assembly<'a> {
     }
 
     pub(crate) fn override_method(&self, owner: u32, name: &str, parameters: usize) -> Option<u32> {
+        self.type_method(self.declaring_type(owner)?, name, true, parameters)
+    }
+
+    fn declaring_type(&self, owner: u32) -> Option<usize> {
         if owner >> 24 != 6 {
             return None;
         }
@@ -413,7 +421,7 @@ impl<'a> Assembly<'a> {
         for index in 0..self.rows[2] {
             if (self.type_method_list(index)?..self.type_method_list(index + 1)?).contains(&method)
             {
-                return self.type_method(index, name, true, parameters);
+                return Some(index);
             }
         }
         None
@@ -514,7 +522,8 @@ impl<'a> Assembly<'a> {
                     if ty & 3 != 1 || !tail.is_empty() {
                         return None;
                     }
-                    self.time_default(0x01000000 | u32::try_from(ty >> 2).ok()?)?
+                    let ty = 0x01000000 | u32::try_from(ty >> 2).ok()?;
+                    self.d3dm_default(ty).or_else(|| self.time_default(ty))?
                 }
                 _ => Value::Null,
             })
@@ -816,6 +825,10 @@ impl<'a> Assembly<'a> {
                 && self.assembly_name(self.scope(parent)?)? == DX
             {
                 return match name {
+                    "PositionTextured" => Some((D3D, "CustomVertex.PositionTextured")),
+                    "PositionColoredTextured" => {
+                        Some((D3D, "CustomVertex.PositionColoredTextured"))
+                    }
                     "PositionColored" => Some((D3D, "CustomVertex.PositionColored")),
                     "PositionNormalColored" => Some((D3D, "CustomVertex.PositionNormalColored")),
                     "PositionNormal" => Some((D3D, "CustomVertex.PositionNormal")),
@@ -955,6 +968,40 @@ impl<'a> Assembly<'a> {
             }
             _ => None,
         }
+    }
+
+    // Resolve a local's declared value type on its first field write.
+    pub(crate) fn local_value_type(&self, method: u32, slot: u8) -> Option<u32> {
+        let sig = self.method(method)?.local_signature;
+        let row = (sig & 0xffffff) as usize;
+        if sig >> 24 != 17 || !(1..=self.rows[17]).contains(&row) {
+            return None;
+        }
+        let at = self
+            .table_after_members(17)?
+            .checked_add((row - 1) * self.blob_size)?;
+        let blob = read_index(self.tables, at, self.blob_size)?;
+        let (len, data) = compressed(self.blobs.get(blob..)?)?;
+        let (count, mut params) = compressed(data.get(..len)?.strip_prefix(&[7])?)?;
+        if usize::from(slot) >= count {
+            return None;
+        }
+        for i in 0..=slot {
+            let (&kind, rest) = params.split_first()?;
+            params = rest;
+            match kind {
+                2..=14 | 24 | 25 | 28 => {}
+                17 | 18 => {
+                    let (ty, tail) = compressed(params)?;
+                    if i == slot && kind == 17 && ty & 3 == 1 {
+                        return Some(0x01000000 | (ty >> 2) as u32);
+                    }
+                    params = tail;
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     fn type_specification(&self, index: usize) -> Option<&[u8]> {
