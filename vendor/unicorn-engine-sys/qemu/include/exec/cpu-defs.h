@@ -196,6 +196,9 @@ typedef struct CPUTLBCommon {
      * Protected by tlb_c.lock.
      */
     uint16_t dirty;
+    /* Aligned host pages whose writable aliases have all been re-armed.
+     * Zero is empty. A collision only forces another full scan. */
+    uintptr_t protected_host_pages[128];
     /*
      * Statistics.  These are not lock protected, but are read and
      * written atomically.  This allows the monitor to print a snapshot

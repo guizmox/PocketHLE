@@ -72,6 +72,28 @@ int main(void) {
         ok(uc_mem_write(uc, 0x1000, arm, sizeof(arm)));
         ok(uc_mem_write(uc, 0x2000, thumb, sizeof(thumb)));
         reg(uc, UC_ARM_REG_C1_C0_2, 0xf00000);
+        /* VFP forwarding must retain the original value even when its
+         * source GPR is overwritten. Exercise both halves of every D pair. */
+        reg(uc, UC_ARM_REG_CPSR, 0x13);
+        reg(uc, UC_ARM_REG_FPEXC, 0x40000000);
+        for (uint32_t slot = 0; slot < 32; ++slot) {
+            uint32_t bits = ((slot >> 1) << 16) | ((slot & 1) << 7);
+            uint32_t pc = 0x1100 + 16 * slot;
+            uint32_t value = 0x3f800000 + slot;
+            const uint32_t moves[] = {
+                0xee000a10 | bits, /* vmov sN,r0 */
+                0xe3a00000,        /* mov r0,#0 */
+                0xee101a10 | bits, /* vmov r1,sN */
+                0xe12fff1e,        /* bx lr */
+            };
+            ok(uc_mem_write(uc, pc, moves, sizeof(moves)));
+            reg(uc, UC_ARM_REG_LR, 0x1800);
+            reg(uc, UC_ARM_REG_R0, value);
+            ok(uc_emu_start(uc, pc, 0x1800, 0, 0));
+            assert(read_reg(uc, UC_ARM_REG_R0) == 0);
+            assert(read_reg(uc, UC_ARM_REG_R1) == value);
+            assert(read_reg(uc, UC_ARM_REG_S0 + slot) == value);
+        }
         for (unsigned repeat = 0; repeat < 3; ++repeat) {
             for (unsigned enabled = 0; enabled < 2; ++enabled) {
                 /* Nonzero legacy strides are reserved on Cortex-A15. */

@@ -256,6 +256,8 @@ void tlb_init(CPUState *cpu)
     int64_t now = get_clock_realtime();
     int i;
 
+    memset(env_tlb(env)->c.protected_host_pages, 0,
+           sizeof(env_tlb(env)->c.protected_host_pages));
     /* All tlbs are initialized flushed. */
     env_tlb(env)->c.dirty = 0;
 
@@ -697,11 +699,34 @@ static inline void copy_tlb_helper_locked(CPUTLBEntry *d, const CPUTLBEntry *s)
  * We must take tlb_c.lock to avoid racing with another vCPU update. The only
  * thing actually updated is the target TLB entry ->addr_write flags.
  */
+/* This is a cache of completed scans, not a cache of guest code.
+ * Each direct write grant must evict the corresponding host page, even
+ * when another virtual address or MMU bank performed the write. */
+static inline uintptr_t *protected_host_slot(CPUArchState *env, uintptr_t host)
+{
+#ifdef TARGET_ARM
+    struct uc_struct *uc = env->uc;
+#endif
+    size_t slots = ARRAY_SIZE(env_tlb(env)->c.protected_host_pages);
+    return &env_tlb(env)->c.protected_host_pages[(host >> TARGET_PAGE_BITS) % slots];
+}
+
 void tlb_reset_dirty(CPUState *cpu, ram_addr_t start1, ram_addr_t length)
 {
     struct uc_struct *uc = cpu->uc;
     CPUArchState *env = cpu->env_ptr;
     uint16_t work = env_tlb(env)->c.dirty;
+
+    /* Unaligned external buffers and partial ranges always use the full
+     * scan. For an aligned page, every entry matched by the range below
+     * hashes to the same slot, including unaligned aliases. */
+    if (start1 && length == TARGET_PAGE_SIZE && !(start1 & (TARGET_PAGE_SIZE - 1))) {
+        uintptr_t *slot = protected_host_slot(env, start1);
+        if (*slot == start1) {
+            return;
+        }
+        *slot = start1;
+    }
 
     /* A bank never filled since its last full flush contains no cached
      * writes. Keep checking both tables in every populated bank for aliases. */
@@ -746,10 +771,11 @@ void tlb_reset_dirty_by_vaddr(CPUState *cpu, target_ulong start1, target_ulong l
 }
 
 /* Called with tlb_c.lock held */
-static inline void tlb_set_dirty1_locked(CPUTLBEntry *tlb_entry,
+static inline void tlb_set_dirty1_locked(CPUArchState *env, CPUTLBEntry *tlb_entry,
                                          target_ulong vaddr)
 {
     if (tlb_entry->addr_write == (vaddr | TLB_NOTDIRTY)) {
+        *protected_host_slot(env, vaddr + tlb_entry->addend) = 0;
         tlb_entry->addr_write = vaddr;
     }
 }
@@ -768,13 +794,13 @@ void tlb_set_dirty(CPUState *cpu, target_ulong vaddr)
 
     vaddr &= TARGET_PAGE_MASK;
     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
-        tlb_set_dirty1_locked(tlb_entry(env, mmu_idx, vaddr), vaddr);
+        tlb_set_dirty1_locked(env, tlb_entry(env, mmu_idx, vaddr), vaddr);
     }
 
     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
         int k;
         for (k = 0; k < CPU_VTLB_SIZE; k++) {
-            tlb_set_dirty1_locked(&env_tlb(env)->d[mmu_idx].vtable[k], vaddr);
+            tlb_set_dirty1_locked(env, &env_tlb(env)->d[mmu_idx].vtable[k], vaddr);
         }
     }
 }
@@ -968,6 +994,10 @@ void tlb_set_page_with_attrs(CPUState *cpu, target_ulong vaddr,
         }
     }
 
+    if (!(tn.addr_write & (TLB_INVALID_MASK | TLB_MMIO |
+                           TLB_DISCARD_WRITE | TLB_NOTDIRTY))) {
+        *protected_host_slot(env, vaddr_page + tn.addend) = 0;
+    }
     copy_tlb_helper_locked(te, &tn);
     tlb_n_used_entries_inc(env, mmu_idx);
 }
@@ -1232,7 +1262,7 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
             !uc_mem_hook_installed(cpu->uc, tlbe->paddr | (mem_vaddr & ~TARGET_PAGE_MASK))) {
         /* Other MMU modes may map this VA to different physical code.
          * Clear only the entry whose physical page was checked above. */
-        tlb_set_dirty1_locked(tlbe, mem_vaddr & TARGET_PAGE_MASK);
+        tlb_set_dirty1_locked(cpu->env_ptr, tlbe, mem_vaddr & TARGET_PAGE_MASK);
     }
 }
 

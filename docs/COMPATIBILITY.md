@@ -1,6 +1,6 @@
 # Compatibility
 
-**191 entries** · 128 PocketPC / Windows Mobile · 63 Gizmondo
+**192 entries** · 129 PocketPC / Windows Mobile · 63 Gizmondo
 
 The lists include games, demos, benchmarks, utilities and GTShell versions.
 For detailed Gizmondo results and known issues, see the
@@ -109,7 +109,8 @@ same game may need different settings.
 | Pvr Racer | Portrait | Auto | 90° CW | Default | Intel 2700G |
 | !PyroManiA! v1.01 Trial (WildGames) | Portrait | Auto | 0° | Default | — |
 | Q3ce Reborn | Landscape | 640×480 | 0° | Default | NVIDIA GoForce 5500 |
-| QEMU (QEMU Project) [★](#notes-on-specific-builds) | Portrait | 320×480 | 0° | Default | — |
+| QEMU Linux (QEMU Project) [★](#notes-on-specific-builds) | Portrait | 320×480 | 0° | Default | — |
+| QEMU Windows 95 (QEMU Project) [★](#notes-on-specific-builds) | Landscape | 640×480 | 0° | Default | — |
 | Quake 3 (id Software/Christien Rioux) | Landscape | 640×480 | 0° | Default | Generic ES 1.1 |
 | Quake 3 v1.1b (id Software/Christien Rioux) | Landscape | 640×480 | 0° | Default | Generic ES 1.1 |
 | Racing Days (Kitt Peak) | Portrait | Auto | 90° CW | Default | — |
@@ -175,7 +176,8 @@ Use the package name when two editions share an executable. The import tool may 
 - **Big Range Hunting 3D** (`Hunting3D.exe`) — Enable **Game Options → Controls → Smartphone keypad mapping**. Select **Landscape, 320×240** despite the portrait warning. Keep **0°** rotation and **Linear scanlines**, then restart the game. Try **10 FPS** if movement feels too fast. In the first tutorial, **15 FPS** and **30 FPS** gave nearly the same movement speed. The original device speed is unverified.
 - **Brothers in Arms 3D** — Enable **Game Options → Controls → Smartphone keypad mapping**, then restart the game.
 - **Cubis v1.11 (ARM)** — Select **Device Identity → Windows CE version → 4.2** and leave **Platform type** at `PocketPC`. Start a new session. The version check rejects the default 5.2 and exits before the menu. The 4.2 setting passes that check. Full gameplay remains unverified.
-- **QEMU** (`qemu.rar`) — In **Game Options → Graphics**, select **Portrait** and set **Resolution** to **320×480**, then restart. Of the 11 resolutions available in the GUI, only **320×480** reached the Linux shell with this archive. **Auto (240×320)** crashes during startup. Long lines are clipped on the right.
+- **QEMU Linux** (`qemu.rar`) — In **Game Options → Graphics**, select **Portrait** and set **Resolution** to **320×480**, then restart. Of the 11 resolutions available in the GUI, only **320×480** reached the Linux shell with this archive. **Auto (240×320)** crashes during startup. Long lines are clipped on the right.
+- **QEMU Windows 95** (`ppc_qemu_win95`) — In **QEMU Launcher**, set **TB** to **32 MB** for faster startup. This controls QEMU’s translation cache. Leave the guest RAM unchanged.
 - **Retroficial** (ARM) — The launcher is in portrait. Select **Run demo** with either **PocketHAL** or **GAPI**. For the landscape animation, rotate the display **90° CW** while keeping the guest resolution on **Auto**.
 - **Siege [pack by iChanz]** uses the **RGBA8888** EGL surface format.
 - **Spider-Man - Toxic City** displays at 800×480 after rotation.

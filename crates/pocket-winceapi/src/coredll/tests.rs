@@ -6697,6 +6697,64 @@ fn zero_sized_dib_sections_fail_instead_of_inventing_a_display_bitmap() {
 }
 
 #[test]
+fn dib_rectangles_preserve_stride_orientation_and_untouched_pixels() {
+    use crate::bluetooth::tests::{call, setup};
+    // Even-width top-down RGB565 is packed. Odd widths have row padding.
+    for (width, height) in [(4u32, -2i32), (3, -2), (4, 2)] {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        let dc = kernel.gdi.create_memory_dc();
+        let bitmap = kernel.gdi.create_compatible_bitmap(4, 3);
+        kernel.gdi.select_into(dc, bitmap);
+        let mut info = [0u8; 52];
+        for (off, value) in [
+            (0, 40u32),
+            (4, width),
+            (8, height as u32),
+            (12, 0x00100001),
+            (16, 3),
+            (40, 0xf800),
+            (44, 0x07e0),
+            (48, 0x001f),
+        ] {
+            info[off..off + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        cpu.write_mem(0x1000, &info).unwrap();
+        let rows = [[0u16, 0xf800, 0x07e0, 0xdead], [0, 0x001f, 0xffff, 0xbeef]];
+        let mut bits = Vec::new();
+        for row in if height < 0 { rows } else { [rows[1], rows[0]] } {
+            for color in row {
+                bits.extend_from_slice(&color.to_le_bytes());
+            }
+        }
+        cpu.write_mem(0x2000, &bits).unwrap();
+        for (dx, expected) in [
+            (1u32, [0, 0xf800, 0x07e0, 0, 0, 0x001f, 0xffff, 0]),
+            (u32::MAX, [0x07e0, 0, 0, 0, 0xffff, 0, 0, 0]),
+        ] {
+            kernel.gdi.bitmap_mut(bitmap).unwrap().pixels.fill(0);
+            let result = call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "StretchDIBits",
+                &[dc, dx, 1, 2, 2, 1, 0, 2, 2, 0x2000, 0x1000, 0, 0x00cc0020],
+            );
+            assert_eq!(result, DispatchOutcome::ReturnedR0(2));
+            let bm = kernel.gdi.bitmap(bitmap).unwrap();
+            let pixels: Vec<_> = bm
+                .pixels
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            assert_eq!(&pixels[..4], &[0; 4]);
+            assert_eq!(&pixels[4..], &expected);
+            assert!(bm.host_dirty);
+        }
+    }
+}
+
+#[test]
 fn blits_preserve_direct_guest_dib_pixels_outside_the_destination() {
     for stretch in [false, true] {
         let mut cpu = StubCpu::new();

@@ -89,3 +89,26 @@ mutation, deletion/reuse, Thumb IT, nested callbacks and cross-architecture
 regressions. It also prints a checked repeated-hook microbenchmark; those numbers
 must not be presented as whole-game speedups. No game identifiers or runtime
 optimization switches are used.
+
+## Translation and write tracking
+
+Each CPU remembers up to 128 aligned host pages for which the main and
+victim TLB tables have already been scanned to re-arm writes. This costs
+1 KiB on 64-bit hosts. A direct write grant evicts the corresponding slot
+regardless of the virtual address or MMU bank. Keep that eviction in every
+path that enables direct stores. Collisions, partial ranges and unaligned
+buffers fall back to a scan. Guest instruction-cache flushes still invalidate
+translated blocks.
+
+The AArch32 translator skips register forwarding analysis when a block has
+no potential 32-bit store to the VFP register file. A possible store keeps
+the full analysis, including temporary lifetimes and helper boundaries.
+
+On Windows, lazy commits of the native code buffer stop at the end of its
+reservation, including when a fault occurs inside the last 4 MiB.
+
+Run `python3 tools/hardware-diag/build.py` followed by
+`python3 tools/tests/run-unicorn.py` on Linux. The native tests cover repeated
+guest code rewrites, shared mappings, cache recycling and VFP transfers.
+Windows allocation boundaries are checked portably. Exercising the Windows
+exception handler itself requires a Windows build.

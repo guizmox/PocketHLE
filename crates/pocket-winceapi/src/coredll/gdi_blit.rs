@@ -1726,20 +1726,52 @@ fn blit_dib(
         Some(t) => t,
         None => return Ok(()),
     };
-    let (src_pix, sw, _sh) = pixels;
+    let (src_pix, sw, sh) = pixels;
     if let Some(mut dst) = surface_for_dc(ctx.kernel, hdc) {
-        for row in 0..lines {
-            let sy = (y_src + row as i32).max(0) as u32;
-            for col in 0..w {
-                let sx = (x_src + col as i32).max(0) as u32;
-                let off = (sy * sw + sx) as usize * 2;
-                if off + 1 < src_pix.len() {
-                    let px = u16::from_le_bytes([src_pix[off], src_pix[off + 1]]);
-                    dst.put_pixel(x_dst + col as i32, y_dst + row as i32, px);
+        // An in-bounds SRCCOPY can publish coverage once for the whole
+        // rectangle. Keep legacy source clamping for partial DIBs.
+        let (dw, dh) = dst.dimensions();
+        if w > 0
+            && lines > 0
+            && x_src >= 0
+            && y_src >= 0
+            && x_dst >= 0
+            && y_dst >= 0
+            && w <= sw
+                .saturating_sub(x_src as u32)
+                .min(dw.saturating_sub(x_dst as u32))
+            && lines
+                <= sh
+                    .saturating_sub(y_src as u32)
+                    .min(dh.saturating_sub(y_dst as u32))
+            && dw <= i32::MAX as u32
+            && dh <= i32::MAX as u32
+        {
+            dst.blit_from_bytes(
+                x_dst,
+                y_dst,
+                x_src,
+                y_src,
+                w as i32,
+                lines as i32,
+                &src_pix,
+                sw,
+                sh,
+            );
+        } else {
+            for row in 0..lines {
+                let sy = (y_src + row as i32).max(0) as u32;
+                for col in 0..w {
+                    let sx = (x_src + col as i32).max(0) as u32;
+                    let off = (sy * sw + sx) as usize * 2;
+                    if off + 1 < src_pix.len() {
+                        let px = u16::from_le_bytes([src_pix[off], src_pix[off + 1]]);
+                        dst.put_pixel(x_dst + col as i32, y_dst + row as i32, px);
+                    }
                 }
             }
+            dst.mark_dirty();
         }
-        dst.mark_dirty();
     }
     present_window_blit(ctx, hdc);
     Ok(())
@@ -1829,6 +1861,9 @@ fn decode_dib(
         }
     }
     let raw = ctx.cpu.read_mem(p_bits, row_stride * height)?;
+    if bi_bpp == 16 && !rgb555 && row_stride == row_bytes && !bottom_up {
+        return Ok(Some((raw, width, height)));
+    }
     let mut out = vec![0u8; (width * height * 2) as usize];
     for src_y in 0..height {
         let dst_y = if bottom_up { height - 1 - src_y } else { src_y };

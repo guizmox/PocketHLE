@@ -52,6 +52,27 @@ int main(void) {
         ok(uc_emu_start(uc, 0x1000, 0x1008, 0, 0));
         reg(uc, UC_ARM_REG_LR, 0x4008);
         ok(uc_emu_start(uc, 0x4000, 0x4008, 0, 0)); assert(r0(uc) == 2);
+        /* Alternate code and data on one page. After the last TB is
+         * removed, the next store may become direct. Translating again
+         * must re-arm that write even if the host page was seen before. */
+        const uint32_t rewrite[] = {
+            0xe2855001, /* add r5,r5,#1  (change the MOV immediate) */
+            0xe5845000, /* str r5,[r4] */
+            0xe12fff34, /* blx r4 */
+            0xe0877000, /* add r7,r7,r0 */
+            0xe2566001, /* subs r6,r6,#1 */
+            0x1afffff9, /* bne loop */
+        };
+        ok(uc_mem_write(uc, 0x1100, rewrite, sizeof(rewrite)));
+        reg(uc, UC_ARM_REG_R4, 0x4000);
+        reg(uc, UC_ARM_REG_R5, 0xe3a00000);
+        reg(uc, UC_ARM_REG_R6, 128);
+        reg(uc, UC_ARM_REG_R7, 0);
+        ok(uc_emu_start(uc, 0x1100, 0x1100 + sizeof(rewrite), 0, 0));
+        uint32_t sum;
+        ok(uc_reg_read(uc, UC_ARM_REG_R7, &sum));
+        assert(sum == 128 * 129 / 2);
+        reg(uc, UC_ARM_REG_LR, 0x4008);
         /* Unmapping/remapping must discard cached destinations and translations. */
         ok(uc_mem_unmap(uc, 0x4000, 0x1000));
         ok(uc_mem_map(uc, 0x4000, 0x1000, UC_PROT_ALL));

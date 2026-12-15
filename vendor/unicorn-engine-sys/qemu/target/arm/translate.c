@@ -11825,6 +11825,24 @@ static TCGArg pocket_vfp_copy_source(TCGContext *ctx, TCGArg src,
     return src;
 }
 
+/* Forwarding can only change a load after a 32-bit VFP store. Most
+ * integer blocks have neither. Avoid initializing and tracking aliases
+ * for them, but keep the full pass for any possible register store. */
+static bool pocket_may_store_vfp32(TCGContext *ctx)
+{
+    TCGOp *op;
+    TCGArg env = tcgv_ptr_arg(ctx, ctx->cpu_env);
+
+    QTAILQ_FOREACH(op, &ctx->ops, link) {
+        if (op->opc == INDEX_op_st_i32 && op->args[1] == env &&
+            op->args[2] - offsetof(CPUARMState, vfp.zregs) <
+                sizeof(((CPUARMState *)0)->vfp.zregs)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void pocket_forward_vfp32(TCGContext *ctx)
 {
     bool valid[32] = { false };
@@ -11926,7 +11944,7 @@ void gen_intermediate_code(CPUState *cpu, TranslationBlock *tb, int max_insns)
 #endif
 
     translator_loop(ops, &dc.base, cpu, tb, max_insns);
-    if (!dc.aarch64) {
+    if (!dc.aarch64 && pocket_may_store_vfp32(cpu->uc->tcg_ctx)) {
         pocket_forward_vfp32(cpu->uc->tcg_ctx);
     }
 }
