@@ -120,6 +120,26 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn catches(&self, exception: u32, fault: &vm::Fault) -> bool {
+        if let vm::Fault::Thrown {
+            constructor, base, ..
+        } = fault
+        {
+            return self.assembly.catches_thrown(exception, *constructor, *base);
+        }
+        if exception >> 24 == 1 && matches!(fault, vm::Fault::StreamIo | vm::Fault::InvalidRange) {
+            let kind = self.assembly.type_ref((exception & 0xffffff) as usize);
+            return matches!(
+                kind,
+                Some(("System", "Object" | "Exception" | "SystemException"))
+            ) || matches!(
+                (fault, kind),
+                (vm::Fault::StreamIo, Some(("System.IO", "IOException")))
+                    | (
+                        vm::Fault::InvalidRange,
+                        Some(("System", "ArgumentException"))
+                    )
+            );
+        }
         if *fault == vm::Fault::InvalidD3dmCall && exception >> 24 == 1 {
             return matches!(
                 self.assembly.type_ref((exception & 0xffffff) as usize),
@@ -233,12 +253,15 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn initial_value(&self, token: u32) -> Option<vm::Value> {
-        self.assembly
-            .is_material(token)
-            .then(|| vm::Value::Material(Default::default()))
+        self.assembly.d3dm_default(token)
+    }
+    fn byte_element(&self, token: u32) -> bool {
+        self.assembly.byte_element(token)
     }
     fn array_element_default(&self, token: u32) -> vm::Value {
-        self.assembly.array_element_default(token)
+        self.assembly
+            .d3dm_default(token)
+            .unwrap_or_else(|| self.assembly.array_element_default(token))
     }
 
     fn static_initializer(&self, token: u32) -> Option<u32> {
@@ -267,6 +290,11 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         use vm::Value::{Delegate, Float, Function, Int, Null, Point, Reference, Size, SizeF};
         if self.assembly.member_name(token)? != ".ctor" {
             return None;
+        }
+        if let [Float(r), Float(g), Float(b), Float(a)] = args {
+            if self.assembly.d3dm_member(token) == Some(Member::ColorValue) {
+                return Some(vm::Value::ColorValue([*r, *g, *b, *a]));
+            }
         }
         if let [Float(x), Float(y), Float(z)] = args {
             if self.assembly.d3dm_member(token) == Some(Member::Vector) {
@@ -335,19 +363,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                         "FSOUND_Sample_Load",
                         [Int(-1), Reference(array), Int(64), Int(0), Int(0)],
                     ) => {
-                        let path = machine
-                            .array(Reference(*array))
-                            .and_then(|values| {
-                                values
-                                    .iter()
-                                    .take_while(|value| **value != Int(0))
-                                    .map(|value| match value {
-                                        Int(byte) => u8::try_from(*byte).ok(),
-                                        _ => None,
-                                    })
-                                    .collect::<Option<Vec<_>>>()
-                            })
-                            .and_then(|bytes| String::from_utf8(bytes).ok());
+                        let path = crate::binary::nul_terminated_utf8(machine, Reference(*array));
                         let sample = path
                             .as_deref()
                             .filter(|path| path.to_ascii_lowercase().ends_with(".wav"))
@@ -376,6 +392,28 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         }
         let member = self.assembly.member_name(token);
         let kind = self.assembly.member_type(token);
+        if matches!(
+            kind,
+            Some(
+                ("System.IO", "Stream") | ("System", "BitConverter") | ("System.Text", "Encoding")
+            )
+        ) {
+            if let Some(binding) = self.assembly.binary_member(token) {
+                if binding == crate::metadata::binary::Member::GetString {
+                    let [vm::Value::UnicodeEncoding, array, vm::Value::Int(offset), vm::Value::Int(count)] =
+                        args
+                    else {
+                        return Err(vm::Fault::InvalidSignature);
+                    };
+                    return self
+                        .intern(crate::binary::decode_unicode(
+                            machine, *array, *offset, *count,
+                        )?)
+                        .map(Some);
+                }
+                return crate::binary::call(machine, &self.streams, binding, args).map(Some);
+            }
+        }
         if let Some(binding) = kind
             .filter(|(ns, _)| crate::metadata::d3dm::is_namespace(ns))
             .and_then(|_| self.assembly.d3dm_member(token))
@@ -402,14 +440,11 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 return self.intern(name.to_owned()).map(Some);
             }
             if binding == Member::FromStream {
-                let [vm::Value::Reference(device), vm::Value::ResourceStream(stream)] = args else {
+                let [vm::Value::Reference(device), stream] = args else {
                     return Err(vm::Fault::InvalidD3dmCall);
                 };
-                let data = self
-                    .streams
-                    .get(*stream)
-                    .copied()
-                    .flatten()
+                let (_, _, data) = self
+                    .resource_tail(machine, *stream)
                     .ok_or(vm::Fault::InvalidD3dmCall)?;
                 return self.d3dm.load_texture(machine, *device, data).map(Some);
             }
@@ -486,6 +521,17 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             _ => None,
         };
         let text = match (kind, member, args) {
+            (Some(("System", _)), Some(".ctor"), [object, message])
+                if self.assembly.exception_constructor(token) =>
+            {
+                machine.initialize_exception(*object, token, *message)?;
+                return Ok(None);
+            }
+            (Some(("System", "Exception")), Some("get_Message"), [object])
+                if self.assembly.exception_message(token) =>
+            {
+                return machine.exception_message(*object).map(Some);
+            }
             (Some(("System.Windows.Forms", "MessageBox")), Some("Show"), [value])
                 if self.assembly.message_box_show(token).is_some() =>
             {
@@ -961,19 +1007,17 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             (
                 Some(("System.IO", "StreamReader")),
                 Some(".ctor"),
-                [Value::Reference(id), Value::ResourceStream(stream)],
-            ) => {
-                let bytes = self
-                    .streams
-                    .get(*stream)
-                    .and_then(|stream| *stream)
+                [Value::Reference(id), handle],
+            ) if machine.stream(*handle).is_some() => {
+                let (stream, position, bytes) = self
+                    .resource_tail(machine, *handle)
                     .ok_or(vm::Fault::Reference)?;
                 let start = if bytes.starts_with(b"\xef\xbb\xbf") {
                     3
                 } else {
                     0
                 };
-                machine.open_resource_reader(*id, *stream, start)?;
+                machine.open_resource_reader(*id, stream, position + start)?;
                 return Ok(None);
             }
             (
@@ -1138,33 +1182,29 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             (
                 Some(("System.Reflection", "Assembly")),
                 Some("GetManifestResourceStream"),
-                [vm::Value::Assembly, vm::Value::StringToken(name)],
+                [vm::Value::Assembly, name],
             ) => {
-                if let Some(data) = self
-                    .assembly
-                    .user_string(*name)
-                    .and_then(|name| self.assembly.resource(&name))
-                {
+                if let Some(data) = string(*name).and_then(|name| self.assembly.resource(&name)) {
                     let id = if let Some(id) = self.streams.iter().position(Option::is_none) {
                         self.streams[id] = Some(data);
                         id
                     } else {
+                        self.streams.try_reserve(1).map_err(|_| vm::Fault::Budget)?;
                         self.streams.push(Some(data));
                         self.streams.len() - 1
                     };
-                    return Ok(Some(vm::Value::ResourceStream(id)));
+                    return machine.open_stream(id).map(Some);
                 }
                 return Ok(Some(vm::Value::Null));
             }
             (
                 Some(("OpenGLES", "Texture")),
                 Some("LoadStream"),
-                [vm::Value::ResourceStream(id), vm::Value::Int(filter)],
+                [handle, vm::Value::Int(filter)],
             ) => {
                 if let Some(texture) = self
-                    .streams
-                    .get(*id)
-                    .and_then(|data| self.graphics.texture((*data)?, *filter != 0))
+                    .resource_tail(machine, *handle)
+                    .and_then(|(_, _, data)| self.graphics.texture(data, *filter != 0))
                 {
                     return Ok(Some(vm::Value::Int(texture as i32)));
                 }
@@ -1229,6 +1269,14 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             && member == Some("InitializeArray")
         {
             if let [array, vm::Value::MetadataToken(field)] = args {
+                if let Some(bytes) = machine.bytes_mut(*array) {
+                    let data = self
+                        .assembly
+                        .field_data(*field, bytes.len())
+                        .ok_or(vm::Fault::Reference)?;
+                    bytes.copy_from_slice(data);
+                    return Ok(None);
+                }
                 if let Some(elements) = machine.array_mut(*array) {
                     let length = elements.len().checked_mul(4).ok_or(vm::Fault::Budget)?;
                     if let Some(data) = self.assembly.field_data(*field, length) {
@@ -1729,6 +1777,16 @@ impl<'a> Session<'a> {
 }
 
 impl<'a> Startup<'a> {
+    fn resource_tail(
+        &self,
+        machine: &vm::Machine,
+        handle: vm::Value,
+    ) -> Option<(usize, usize, &'a [u8])> {
+        let (slot, position) = machine.stream(handle)?;
+        let start = usize::try_from(position).ok()?;
+        let bytes = self.streams.get(slot)?.as_ref()?.get(start..)?;
+        Some((slot, start, bytes))
+    }
     fn intern(&mut self, text: String) -> Result<vm::Value, vm::Fault> {
         if let Some(&index) = self.string_ids.get(text.as_str()) {
             return Ok(vm::Value::HostString(index));
@@ -2026,5 +2084,59 @@ mod managed_d3dm_tests {
         assert!(!session.running());
         session.collect_objects();
         assert!(!session.startup.d3dm.active());
+    }
+}
+
+#[cfg(test)]
+mod mesh_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires POCKETHLE_MESHES_EXE"]
+    fn embedded_mesh_loader_reads_materials_and_geometry() {
+        let bytes = std::fs::read(std::env::var_os("POCKETHLE_MESHES_EXE").unwrap()).unwrap();
+        let mut session =
+            Session::prepare(&bytes, (240, 320), 500_000, None, None, (false, 1), None).unwrap();
+        let result = session.initialize(500_000);
+        use vm::{Object, ObjectGraph, Value};
+        let resource = session
+            .startup
+            .assembly
+            .resource("Meshes.Content.tiger.md3dm")
+            .unwrap();
+        let mut buffers = Vec::new();
+        let mut ranges = Vec::new();
+        let mut materials = Vec::new();
+        for object in session.machine.objects().iter().flatten() {
+            match object {
+                Object::Bytes(bytes) => buffers.push(bytes.as_slice()),
+                Object::Array(values) => {
+                    for value in values {
+                        if let Value::Material(key) = value {
+                            materials.push(session.startup.d3dm.material(*key).unwrap());
+                        }
+                        if let Value::AttributeRange(range) = value {
+                            ranges.push(*range)
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Independently measured section boundaries in the supplied sample.
+        assert!(
+            buffers.contains(&&resource[52..6112]),
+            "vertex bytes: {result:?}"
+        );
+        assert!(
+            buffers.contains(&&resource[6112..9724]),
+            "index bytes: {result:?}"
+        );
+        assert_eq!(ranges, [[0, 0, 602, 0, 303]]);
+        assert_eq!(materials.len(), 1);
+        assert_eq!(materials[0].diffuse[0].to_bits(), 0x3f31b1b8);
+        assert_eq!(materials[0].sharpness, 50.);
+
+        assert!(session.startup.strings.iter().any(|s| &**s == "tiger.bmp"));
     }
 }

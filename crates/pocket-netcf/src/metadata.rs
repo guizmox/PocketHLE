@@ -1,5 +1,7 @@
 //! PE32 and CLR metadata reader.
+pub(crate) mod binary;
 pub(crate) mod d3dm;
+mod signature;
 
 use crate::vm;
 use std::str;
@@ -533,6 +535,9 @@ impl<'a> Assembly<'a> {
         base & 3 == 1 && self.type_ref(base >> 2) == Some(("System", "Enum"))
     }
 
+    pub(crate) fn byte_element(&self, token: u32) -> bool {
+        token >> 24 == 1 && self.external((token & 0xffffff) as usize) == Some(("System", "Byte"))
+    }
     pub(crate) fn array_element_default(&self, token: u32) -> vm::Value {
         use vm::Value;
         let row = (token & 0x00ff_ffff) as usize;
@@ -542,6 +547,7 @@ impl<'a> Assembly<'a> {
         if token >> 24 == 1 {
             match self.type_ref(row) {
                 Some(("System", "Single")) => return Value::Float(0),
+                Some(("System", "Int64" | "UInt64")) => return Value::Long(0),
                 Some(("System", "Double")) => return Value::Double(0),
                 Some((
                     "System",
@@ -812,7 +818,7 @@ impl<'a> Assembly<'a> {
         }
         let expected = match ns {
             DX | D3D => DX,
-            "System" | "System.IO" => "mscorlib",
+            "System" | "System.IO" | "System.Text" => "mscorlib",
             "System.Windows.Forms" | "System.Drawing" => ns,
             _ => return None,
         };
@@ -825,6 +831,37 @@ impl<'a> Assembly<'a> {
             return None;
         }
         self.external(parent >> 3)
+    }
+
+    pub(crate) fn exception_constructor(&self, token: u32) -> bool {
+        matches!(
+            self.owner(token),
+            Some((
+                "System",
+                "Exception" | "ApplicationException" | "ArgumentException"
+            ))
+        ) && self.member_name(token) == Some(".ctor")
+            && self.method_signature_blob(token) == Some(&[signature::INSTANCE, 1, 1, 14])
+    }
+
+    pub(crate) fn exception_message(&self, token: u32) -> bool {
+        self.owner(token) == Some(("System", "Exception"))
+            && self.member_name(token) == Some("get_Message")
+            && self.method_signature_blob(token) == Some(&[signature::INSTANCE, 0, 14])
+    }
+
+    pub(crate) fn catches_thrown(&self, ty: u32, constructor: u32, base: u32) -> bool {
+        if ty >> 24 == 2 {
+            return self.type_owns_method(ty, constructor);
+        }
+        if ty >> 24 != 1 {
+            return false;
+        }
+        let kind = self.type_ref((ty & 0xffffff) as usize);
+        matches!(kind, Some(("System", "Object" | "Exception")))
+            || kind.is_some() && kind == self.owner(base)
+            || kind == Some(("System", "SystemException"))
+                && self.owner(base) == Some(("System", "ArgumentException"))
     }
     pub(crate) fn primitive_to_string(&self, token: u32) -> bool {
         matches!(self.owner(token), Some(("System", "Boolean" | "Int32")))

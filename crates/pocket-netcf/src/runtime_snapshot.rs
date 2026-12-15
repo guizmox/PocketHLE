@@ -101,6 +101,8 @@ impl ManagedSnapshot {
             | vm::Value::DeviceCaps
             | vm::Value::SurfaceCaps
             | vm::Value::Material(_)
+            | vm::Value::AttributeRange(_)
+            | vm::Value::ColorValue(_)
             | vm::Value::AdapterList
             | vm::Value::Adapter
             | vm::Value::AdapterDetails
@@ -108,7 +110,7 @@ impl ManagedSnapshot {
             | vm::Value::Guid(_) => false,
             vm::Value::Image(id) => self.forms.valid_image(id),
             vm::Value::HostString(id) => id < self.strings.len(),
-            vm::Value::ResourceStream(id) => id < self.streams.len(),
+            vm::Value::ResourceStream(id) => self.streams.get(id).is_some_and(Option::is_some),
             vm::Value::DataSlot(id) => id < self.data_slots.len(),
             _ => self.machine.validate_value(value),
         };
@@ -305,13 +307,17 @@ mod tests {
         let size = (16, 12);
         let mut forms = forms::Forms::default();
         forms.set_display_size(size);
+        let mut machine = vm::Machine::new(100);
+        let stream = machine.open_stream(0).unwrap();
+        machine.set_position(stream, 2).unwrap();
+        let bytes = machine.byte_array(&[8, 9, 10]).unwrap();
         let saved = ManagedSnapshot {
             version: 1,
             executable: identity(b"synthetic managed assembly"),
             environment: BTreeMap::from([("Device".into(), "Pocket PC".into())]),
             program_path: "\\Program Files\\Fixture.exe".into(),
             elapsed_ms: 257,
-            machine: vm::Machine::new(100).checkpoint().unwrap(),
+            machine: machine.checkpoint().unwrap(),
             forms,
             graphics: graphics::Graphics::new(size, (false, 1))
                 .checkpoint()
@@ -319,7 +325,7 @@ mod tests {
             system: Default::default(),
             sensors: Default::default(),
             strings: vec!["État".into()],
-            streams: vec![None],
+            streams: vec![Some((0, 3)), None],
             storage: storage::Storage::default().checkpoint().unwrap(),
             tables: BTreeMap::new(),
             resource_types: BTreeMap::new(),
@@ -329,7 +335,12 @@ mod tests {
             audio: pocket_kernel::audio::AudioEngine::new()
                 .capture_snapshot()
                 .unwrap(),
-            data_slots: vec![("score".into(), vm::Value::Int(-7))],
+            data_slots: vec![
+                ("score".into(), vm::Value::Int(-7)),
+                ("stream".into(), stream),
+                ("bytes".into(), bytes),
+                ("elapsed".into(), vm::Value::Long(i64::MAX)),
+            ],
             forms_frame: None,
             forms_canvas: None,
             next_collection: 3,
@@ -340,6 +351,12 @@ mod tests {
         assert_eq!(&archive[..8], MAGIC);
         let reopened = ManagedSnapshot::read(archive.as_slice()).unwrap();
         assert_eq!(encoded_value(&saved), encoded_value(&reopened));
+        let restored = reopened.machine.restore().unwrap();
+        assert_eq!(restored.stream(stream), Some((0, 2)));
+        assert_eq!(restored.bytes(bytes), Some(&[8, 9, 10][..]));
+        let mut missing = saved;
+        missing.streams[0] = None;
+        assert!(missing.validate().is_err());
         assert!(ManagedSnapshot::read(&archive[..archive.len() - 3]).is_err());
     }
 

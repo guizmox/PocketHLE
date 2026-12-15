@@ -1,6 +1,9 @@
 //! Stack execution for the subset of IL used during managed startup.
 
+mod arrays;
+mod exceptions;
 use crate::il::{self, Instruction};
+use exceptions::Exception;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -51,6 +54,9 @@ pub enum Value {
     },
     SensorVector([u64; 3]),
     KeyChar(u16),
+    // Append serialized variants so earlier checkpoint discriminants remain stable.
+    Long(i64),
+    UnicodeEncoding,
     #[serde(skip)]
     Vertex(pocket_d3dm::Layout, [u32; 8]),
     #[serde(skip)]
@@ -60,7 +66,11 @@ pub enum Value {
     #[serde(skip)]
     SurfaceCaps,
     #[serde(skip)]
-    Material(pocket_d3dm::Material),
+    Material(Option<usize>),
+    #[serde(skip)]
+    AttributeRange([i32; 5]),
+    #[serde(skip)]
+    ColorValue([u32; 4]),
     #[serde(skip)]
     AdapterList,
     #[serde(skip)]
@@ -71,6 +81,19 @@ pub enum Value {
     HardwareCaps,
     #[serde(skip)]
     Guid([u8; 16]),
+}
+
+impl Value {
+    fn is_reference(self) -> bool {
+        matches!(
+            self,
+            Self::Reference(_)
+                | Self::Null
+                | Self::HostString(_)
+                | Self::StringToken(_)
+                | Self::ResourceStream(_)
+        )
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -88,6 +111,13 @@ pub enum Fault {
     InvalidSignature,
     InvalidBranch,
     ManagedException,
+    Thrown {
+        id: usize,
+        constructor: u32,
+        base: u32,
+    },
+    StreamIo,
+    InvalidRange,
     MissingFile,
     InvalidD3dmCall,
     UnsupportedD3dmState,
@@ -141,6 +171,9 @@ pub trait Environment<'image> {
     fn initial_value(&self, _token: u32) -> Option<Value> {
         None
     }
+    fn byte_element(&self, _token: u32) -> bool {
+        false
+    }
     fn array_element_default(&self, _token: u32) -> Value {
         Value::Null
     }
@@ -178,6 +211,12 @@ pub(crate) enum Object {
         stream: usize,
         offset: usize,
     },
+    ResourceStream {
+        stream: usize,
+        position: i64,
+    },
+    Bytes(Vec<u8>),
+    Exception(Box<Exception>),
 }
 
 pub struct Machine {
@@ -266,6 +305,7 @@ impl Machine {
         };
         match self.objects.get(id)?.as_ref()? {
             Object::Instance { constructor, .. } => Some(*constructor),
+            Object::Exception(e) => Some(e.constructor),
             _ => None,
         }
     }
@@ -299,47 +339,6 @@ impl Machine {
         })? {
             Value::Reference(id) => Ok(id),
             _ => Err(Fault::Reference),
-        }
-    }
-
-    pub(crate) fn service_array(&mut self, count: usize, initial: Value) -> Result<Value, Fault> {
-        self.remaining = self.remaining.checked_sub(count).ok_or(Fault::Budget)?;
-        let mut values = Vec::new();
-        values.try_reserve_exact(count).map_err(|_| Fault::Budget)?;
-        values.resize(count, initial);
-        self.allocate(Object::Array(values))
-    }
-
-    pub fn byte_array(&mut self, bytes: &[u8]) -> Result<Value, Fault> {
-        self.remaining = self
-            .remaining
-            .checked_sub(bytes.len())
-            .ok_or(Fault::Budget)?;
-        self.allocate(Object::Array(
-            bytes
-                .iter()
-                .map(|&byte| Value::Int(i32::from(byte)))
-                .collect(),
-        ))
-    }
-
-    pub fn array(&self, reference: Value) -> Option<&[Value]> {
-        let Value::Reference(index) = reference else {
-            return None;
-        };
-        match self.objects.get(index)?.as_ref()? {
-            Object::Array(elements) => Some(elements),
-            _ => None,
-        }
-    }
-
-    pub fn array_mut(&mut self, reference: Value) -> Option<&mut [Value]> {
-        let Value::Reference(index) = reference else {
-            return None;
-        };
-        match self.objects.get_mut(index)?.as_mut()? {
-            Object::Array(elements) => Some(elements),
-            _ => None,
         }
     }
 
@@ -440,6 +439,36 @@ impl Machine {
         }
     }
 
+    pub(crate) fn open_stream(&mut self, stream: usize) -> Result<Value, Fault> {
+        self.allocate(Object::ResourceStream {
+            stream,
+            position: 0,
+        })
+    }
+    pub(crate) fn stream(&self, value: Value) -> Option<(usize, i64)> {
+        match value {
+            // Legacy checkpoints only stored a resource slot, before seeking was supported.
+            Value::ResourceStream(slot) => Some((slot, 0)),
+            Value::Reference(id) => match self.objects.get(id)?.as_ref()? {
+                Object::ResourceStream { stream, position } => Some((*stream, *position)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    pub(crate) fn set_position(&mut self, value: Value, offset: i64) -> Result<(), Fault> {
+        let Value::Reference(id) = value else {
+            return Err(Fault::Reference);
+        };
+        let Some(Some(Object::ResourceStream { position, .. })) = self.objects.get_mut(id) else {
+            return Err(Fault::Reference);
+        };
+        if offset < 0 {
+            return Err(Fault::StreamIo);
+        }
+        *position = offset;
+        Ok(())
+    }
     pub fn open_resource_reader(
         &mut self,
         id: usize,
@@ -486,9 +515,7 @@ impl Machine {
                     .copied()
                     .unwrap_or(Value::Null),
             ),
-            Value::ArrayAddress(array, index) => {
-                self.array(Value::Reference(array))?.get(index).copied()
-            }
+            Value::ArrayAddress(array, index) => self.element(Value::Reference(array), index),
             _ => None,
         }
     }
@@ -509,10 +536,7 @@ impl Machine {
                 self.fields(Value::Reference(object))?.insert(field, value);
             }
             Value::ArrayAddress(array, index) => {
-                *self
-                    .array_mut(Value::Reference(array))
-                    .and_then(|items| items.get_mut(index))
-                    .ok_or(Fault::Reference)? = value;
+                self.store_element(Value::Reference(array), index, value)?;
             }
             _ => return Err(Fault::Reference),
         }
@@ -552,6 +576,7 @@ impl Machine {
         while let Some(value) = pending.pop() {
             let id = match value {
                 Value::Reference(id)
+                | Value::Material(Some(id))
                 | Value::DrawingSurface(id)
                 | Value::FieldAddress(id, _)
                 | Value::ArrayAddress(id, _)
@@ -574,14 +599,18 @@ impl Machine {
             }
             trace(Value::Reference(id), &mut pending);
             match self.objects[id].as_ref() {
+                Some(Object::Exception(e)) => {
+                    pending.push(e.message);
+                    pending.extend(e.fields.values().copied());
+                }
                 Some(Object::Instance { fields, .. }) => pending.extend(fields.values().copied()),
                 Some(Object::Array(values) | Object::List { items: values, .. }) => {
                     pending.extend(values.iter().copied());
                 }
-                Some(Object::ResourceReader { stream, .. }) => {
-                    pending.push(Value::ResourceStream(*stream))
-                }
-                None => {}
+                Some(
+                    Object::ResourceReader { stream, .. } | Object::ResourceStream { stream, .. },
+                ) => pending.push(Value::ResourceStream(*stream)),
+                None | Some(Object::Bytes(_)) => {}
             }
         }
         for (id, (object, &live)) in self.objects.iter_mut().zip(&live).enumerate() {
@@ -609,6 +638,7 @@ impl Machine {
         };
         match self.objects.get_mut(index).and_then(Option::as_mut) {
             Some(Object::Instance { fields, .. }) => Ok(fields),
+            Some(Object::Exception(e)) => Ok(&mut e.fields),
             _ => Err(Fault::Reference),
         }
     }
@@ -740,6 +770,7 @@ impl Machine {
                     let value = stack.pop().ok_or(Fault::Stack)?;
                     let truth = match value {
                         Value::Int(value) => value != 0,
+                        Value::Long(value) => value != 0,
                         Value::Null => false,
                         Value::Reference(_)
                         | Value::ArrayAddress(..)
@@ -763,6 +794,13 @@ impl Machine {
                         _ => None,
                     };
                     let result = match (left, right) {
+                        (Value::Long(a), Value::Long(b)) => match op {
+                            1 => a == b,
+                            2 => a > b,
+                            3 => (a as u64) > (b as u64),
+                            4 => a < b,
+                            _ => (a as u64) < (b as u64),
+                        },
                         (Value::Int(a), Value::Int(b)) => match op {
                             1 => a == b,
                             2 => a > b,
@@ -835,7 +873,7 @@ impl Machine {
                 }
                 Instruction::ArrayLength => {
                     let array = stack.pop().ok_or(Fault::Stack)?;
-                    let length = self.array(array).ok_or(Fault::Reference)?.len();
+                    let length = self.array_len(array).ok_or(Fault::Reference)?;
                     stack.push(Value::Int(
                         i32::try_from(length).map_err(|_| Fault::ArrayLength)?,
                     ));
@@ -845,12 +883,10 @@ impl Machine {
                         return Err(Fault::Stack);
                     };
                     let array = stack.pop().ok_or(Fault::Stack)?;
-                    let value = self
-                        .array(array)
-                        .ok_or(Fault::Reference)?
-                        .get(index as usize)
-                        .ok_or(Fault::ArrayLength)?;
-                    stack.push(*value);
+                    stack.push(
+                        self.element(array, index as usize)
+                            .ok_or(Fault::ArrayLength)?,
+                    );
                 }
                 Instruction::LoadElementAddress => {
                     let Some(Value::Int(index)) = stack.pop() else {
@@ -859,26 +895,35 @@ impl Machine {
                     let Some(Value::Reference(array)) = stack.pop() else {
                         return Err(Fault::Reference);
                     };
-                    self.array(Value::Reference(array))
-                        .and_then(|items| items.get(index as usize))
+                    self.element(Value::Reference(array), index as usize)
                         .ok_or(Fault::ArrayLength)?;
                     stack.push(Value::ArrayAddress(array, index as usize));
                 }
-                Instruction::LoadObject => {
-                    let value = match stack.pop().ok_or(Fault::Stack)? {
-                        Value::LocalAddress(frame, index) => self
-                            .locals
-                            .get(frame)
-                            .and_then(|locals| locals.get(usize::from(index))),
-                        Value::ArrayAddress(array, index) => self
-                            .array(Value::Reference(array))
-                            .and_then(|items| items.get(index)),
-                        _ => None,
+                Instruction::LoadIndirectRef => {
+                    let address = stack.pop().ok_or(Fault::Stack)?;
+                    let value = self.read_address(address).ok_or(Fault::Reference)?;
+                    if !value.is_reference() {
+                        return Err(Fault::Stack);
                     }
-                    .ok_or(Fault::Reference)?;
-                    stack.push(*value);
+                    stack.push(value);
                 }
-                Instruction::Throw => return Err(Fault::ManagedException),
+                Instruction::StoreIndirectRef => {
+                    let value = stack.pop().ok_or(Fault::Stack)?;
+                    if !value.is_reference() {
+                        return Err(Fault::Stack);
+                    }
+                    let address = stack.pop().ok_or(Fault::Stack)?;
+                    self.write_address(address, value)?;
+                }
+                Instruction::LoadObject => {
+                    let addr = stack.pop().ok_or(Fault::Stack)?;
+                    stack.push(self.read_address(addr).ok_or(Fault::Reference)?);
+                }
+                Instruction::Throw => {
+                    let fault = self.thrown(stack.pop().ok_or(Fault::Stack)?);
+                    offset =
+                        self.catch(environment, &clauses, instruction_offset, fault, &mut stack)?;
+                }
                 Instruction::FieldAddress(field) => {
                     let field = environment.resolve_field(field);
                     let Some(Value::Reference(object)) = stack.pop() else {
@@ -936,7 +981,16 @@ impl Machine {
                     let right = stack.pop().ok_or(Fault::Stack)?;
                     let left = stack.pop().ok_or(Fault::Stack)?;
                     let result = match (left, right) {
+                        (Value::Long(l), Value::Long(r)) => Value::Long(match operation {
+                            0x58 => l.wrapping_add(r),
+                            0x59 => l.wrapping_sub(r),
+                            0x5a => l.wrapping_mul(r),
+                            _ => return Err(Fault::Stack),
+                        }),
                         (Value::Int(l), Value::Int(r)) => Value::Int(match operation {
+                            0x62 => l.wrapping_shl(r as u32),
+                            0x63 => l.wrapping_shr(r as u32),
+                            0x64 => (l as u32).wrapping_shr(r as u32) as i32,
                             0x58 => l.wrapping_add(r),
                             0x59 => l.wrapping_sub(r),
                             0x5a => l.wrapping_mul(r),
@@ -990,9 +1044,20 @@ impl Machine {
                     };
                     stack.push(result);
                 }
+                Instruction::ConvertLong => {
+                    let n = match stack.pop().ok_or(Fault::Stack)? {
+                        Value::Int(x) => i64::from(x),
+                        Value::Long(x) => x,
+                        Value::Float(x) => f32::from_bits(x) as i64,
+                        Value::Double(x) => f64::from_bits(x) as i64,
+                        _ => return Err(Fault::Stack),
+                    };
+                    stack.push(Value::Long(n))
+                }
                 Instruction::ConvertInt => {
                     let value = match stack.pop().ok_or(Fault::Stack)? {
                         Value::Int(value) => value,
+                        Value::Long(value) => value as i32,
                         Value::ArrayAddress(array, index) => {
                             stack.push(Value::ArrayAddress(array, index));
                             continue;
@@ -1129,26 +1194,20 @@ impl Machine {
                     let Some(Value::Reference(array)) = stack.pop() else {
                         return Err(Fault::Reference);
                     };
-                    let Some(Object::Array(elements)) =
-                        self.objects.get_mut(array).and_then(Option::as_mut)
-                    else {
-                        return Err(Fault::Reference);
-                    };
-                    *elements.get_mut(index as usize).ok_or(Fault::ArrayLength)? = value;
+                    self.store_element(Value::Reference(array), index as usize, value)?;
                 }
                 Instruction::NewArray(element_type) => {
                     let Some(Value::Int(length)) = stack.pop() else {
                         return Err(Fault::Stack);
                     };
                     let length = usize::try_from(length).map_err(|_| Fault::ArrayLength)?;
-                    self.remaining = self.remaining.checked_sub(length).ok_or(Fault::Budget)?;
-                    let mut elements = Vec::new();
-                    elements
-                        .try_reserve_exact(length)
-                        .map_err(|_| Fault::Budget)?;
-                    let element_type = environment.resolve_type(token, element_type);
-                    elements.resize(length, environment.array_element_default(element_type));
-                    stack.push(self.allocate(Object::Array(elements))?);
+                    let ty = environment.resolve_type(token, element_type);
+                    let array = if environment.byte_element(ty) {
+                        self.new_bytes(length)?
+                    } else {
+                        self.service_array(length, environment.array_element_default(ty))?
+                    };
+                    stack.push(array);
                 }
                 Instruction::Call(target)
                 | Instruction::CallVirtual(target)
@@ -1208,24 +1267,13 @@ impl Machine {
                             }
                         }
                         Err(error) => {
-                            let handler = clauses
-                                .iter()
-                                .filter(|clause| {
-                                    clause.flags == 0
-                                        && (clause.try_start..clause.try_end)
-                                            .contains(&instruction_offset)
-                                        && environment.catches(clause.exception, &error)
-                                })
-                                .min_by_key(|clause| clause.try_end - clause.try_start);
-                            let Some(handler) = handler else {
-                                return Err(error);
-                            };
-                            stack.clear();
-                            stack.push(self.allocate(Object::Instance {
-                                constructor: 0,
-                                fields: BTreeMap::new(),
-                            })?);
-                            offset = handler.handler_start;
+                            offset = self.catch(
+                                environment,
+                                &clauses,
+                                instruction_offset,
+                                error,
+                                &mut stack,
+                            )?;
                         }
                     }
                 }
@@ -1355,7 +1403,11 @@ pub(crate) trait ObjectGraph {
                 target: Some(id), ..
             } => self.live_object(id),
             Value::ArrayAddress(id, index) => {
-                matches!(self.objects().get(id),Some(Some(Object::Array(a))) if index<=a.len())
+                match self.objects().get(id).and_then(Option::as_ref) {
+                    Some(Object::Array(a)) => index <= a.len(),
+                    Some(Object::Bytes(b)) => index <= b.len(),
+                    _ => false,
+                }
             }
             Value::ListEnumerator { list, .. } => {
                 matches!(self.objects().get(list), Some(Some(Object::List { .. })))
@@ -1370,9 +1422,18 @@ pub(crate) trait ObjectGraph {
         }
         for object in self.objects().iter().flatten() {
             let valid = match object {
+                Object::Bytes(_) => true,
+                Object::Exception(e) => {
+                    matches!(e.message, Value::HostString(_) | Value::StringToken(_))
+                        && test(e.message)
+                        && e.fields.values().copied().all(&mut test)
+                }
                 Object::Instance { fields, .. } => fields.values().copied().all(&mut test),
                 Object::Array(a) | Object::List { items: a, .. } => {
                     a.iter().copied().all(&mut test)
+                }
+                Object::ResourceStream { stream, position } => {
+                    *position >= 0 && test(Value::ResourceStream(*stream))
                 }
                 Object::ResourceReader { stream, .. } => test(Value::ResourceStream(*stream)),
             };

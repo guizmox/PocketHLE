@@ -4,10 +4,12 @@ use pocket_gles::matrix::transform;
 
 pub const MAX_LIGHTS: usize = 8;
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
 pub struct Material {
-    pub ambient: u32,
-    pub diffuse: u32,
+    pub ambient: [f32; 4],
+    pub diffuse: [f32; 4],
+    pub specular: [f32; 4],
+    pub sharpness: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -32,7 +34,7 @@ impl DirectionalLight {
     }
 }
 
-fn rgba(argb: u32) -> [f32; 4] {
+pub fn rgba(argb: u32) -> [f32; 4] {
     let [a, r, g, b] = argb.to_be_bytes();
     [r, g, b, a].map(|v| f32::from(v) / 255.)
 }
@@ -45,8 +47,8 @@ impl Device {
             return;
         }
         state.model_ambient = rgba(self.ambient);
-        state.ambient = rgba(self.material.ambient);
-        state.diffuse = rgba(self.material.diffuse);
+        state.ambient = self.material.ambient;
+        state.diffuse = self.material.diffuse;
         for (light, target) in self.lights.iter().zip(&mut state.lights) {
             target.enabled = light.enabled;
             if light.enabled {
@@ -68,8 +70,9 @@ mod tests {
         let mut d = Device::new((16, 16), false, 1).unwrap();
         d.cull = Cull::None;
         d.material = Material {
-            ambient: 0xffffffff,
-            diffuse: 0xffff0000,
+            ambient: rgba(0xffffffff),
+            diffuse: rgba(0xffff0000),
+            ..Material::default()
         };
         d.ambient = 0xff0000ff;
         d.lights[0].enabled = true;

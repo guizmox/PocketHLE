@@ -1,6 +1,6 @@
 //! Fixed-function Direct3D Mobile. No guest handles or managed objects cross this boundary.
 mod lighting;
-pub use lighting::{DirectionalLight, Material, MAX_LIGHTS};
+pub use lighting::{rgba, DirectionalLight, Material, MAX_LIGHTS};
 pub mod math;
 mod texture;
 mod vertex;
@@ -9,7 +9,7 @@ use pocket_gles::{
     context::Context, GL_COLOR_BUFFER_BIT, GL_MODELVIEW, GL_PROJECTION, GL_TRIANGLES, IDENTITY,
 };
 pub use texture::Texture;
-pub use vertex::{Layout, Vertex, VertexBuffer, MAX_VERTICES};
+pub use vertex::{format_size, Layout, Vertex, VertexBuffer, MAX_VERTICES};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {

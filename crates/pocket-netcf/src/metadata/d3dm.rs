@@ -1,5 +1,8 @@
 //! Resolve external D3DM members by assembly, declaring type and complete CLI signature.
-use super::{compressed, Assembly};
+use super::{
+    signature::{Type, FIELD, INSTANCE, STATIC},
+    Assembly,
+};
 use pocket_d3dm::Layout;
 pub(super) const DX: &str = "Microsoft.WindowsMobile.DirectX";
 pub(super) const D3D: &str = "Microsoft.WindowsMobile.DirectX.Direct3D";
@@ -8,6 +11,15 @@ pub(crate) fn is_namespace(ns: &str) -> bool {
     matches!(ns, DX | D3D)
 }
 
+#[derive(PartialEq, Debug, Clone, Copy)]
+pub(crate) enum MaterialProperty {
+    DiffuseColor,
+    AmbientColor,
+    SpecularColor,
+    Sharpness,
+    Diffuse,
+    Ambient,
+}
 #[derive(PartialEq, Debug, Clone, Copy)]
 pub(crate) enum Member {
     Parameters,
@@ -32,8 +44,10 @@ pub(crate) enum Member {
     HardwareCaps,
     HardwareRasterization,
     HardwareLighting,
-    MaterialDiffuse,
-    MaterialAmbient,
+    FormatSize,
+    RangeField(usize),
+    ColorValue,
+    MaterialField(MaterialProperty),
     SetMaterial,
     Lights,
     LightItem,
@@ -80,17 +94,6 @@ pub(crate) enum Member {
     Projection,
 }
 
-#[derive(PartialEq, Debug, Clone, Copy)]
-enum Type<'a> {
-    Void,
-    Bool,
-    Int,
-    Float,
-    Text,
-    Class(&'a str, &'a str),
-    Value(&'a str, &'a str),
-}
-
 fn vertex_layout(name: &str) -> Option<Layout> {
     match name {
         "CustomVertex.PositionColored" => Some(Layout::PositionColored),
@@ -100,8 +103,17 @@ fn vertex_layout(name: &str) -> Option<Layout> {
     }
 }
 impl<'a> Assembly<'a> {
-    pub(crate) fn is_material(&self, token: u32) -> bool {
-        token >> 24 == 1 && self.external((token & 0xffffff) as usize) == Some((D3D, "Material"))
+    pub(crate) fn d3dm_default(&self, token: u32) -> Option<crate::vm::Value> {
+        use crate::vm::Value;
+        if token >> 24 != 1 {
+            return None;
+        }
+        match self.external((token & 0xffffff) as usize)? {
+            (D3D, "Material") => Some(Value::Material(None)),
+            (D3D, "AttributeRange") => Some(Value::AttributeRange([0; 5])),
+            (D3D, "ColorValue") => Some(Value::ColorValue([0; 4])),
+            _ => None,
+        }
     }
     pub(crate) fn vertex_layout(&self, token: u32) -> Option<Layout> {
         if token >> 24 != 1 {
@@ -117,31 +129,6 @@ impl<'a> Assembly<'a> {
         matches!(self.member_type(token), Some((D3D, _)))
             && matches!(self.owner(token), Some((D3D, _)))
     }
-    fn component(&self, bytes: &mut &'a [u8]) -> Option<Type<'a>> {
-        let (&tag, rest) = bytes.split_first()?;
-        *bytes = rest;
-        Some(match tag {
-            1 => Type::Void,
-            2 => Type::Bool,
-            8 => Type::Int,
-            12 => Type::Float,
-            14 => Type::Text,
-            17 | 18 => {
-                let (coded, tail) = compressed(rest)?;
-                if coded & 3 != 1 {
-                    return None;
-                }
-                *bytes = tail;
-                let (ns, name) = self.external(coded >> 2)?;
-                if tag == 17 {
-                    Type::Value(ns, name)
-                } else {
-                    Type::Class(ns, name)
-                }
-            }
-            _ => return None,
-        })
-    }
     pub(crate) fn d3dm_member(&self, token: u32) -> Option<Member> {
         use Member::*;
         use Type::{Bool, Class, Float, Int, Value, Void};
@@ -150,31 +137,49 @@ impl<'a> Assembly<'a> {
             return None;
         }
         let name = self.member_name(token)?;
-        let (&flags, mut bytes) = self.method_signature_blob(token)?.split_first()?;
-        const FIELD: u8 = 0x06;
-        const INSTANCE: u8 = 0x20;
-        const STATIC: u8 = 0;
-        let count = if flags == FIELD {
-            0
-        } else {
-            let (n, tail) = compressed(bytes)?;
-            bytes = tail;
-            n
-        };
-        let ret = self.component(&mut bytes)?;
-        let mut params = [Void; 6];
-        let args = params.get_mut(..count)?;
-        for arg in args.iter_mut() {
-            *arg = self.component(&mut bytes)?;
-        }
-        if !bytes.is_empty() {
-            return None;
-        }
+        let signature = self.external_signature(token)?;
+        let (flags, ret, args) = (signature.flags, signature.ret, signature.args());
         const EVENT: Type = Class("System", "EventHandler");
         const MATRIX: Type = Value(DX, "Matrix");
         const VECTOR: Type = Value(DX, "Vector3");
         const COLOR: Type = Value("System.Drawing", "Color");
-        Some(match (ns, owner, name, flags, ret, &*args) {
+        const RGBA: Type = Value(D3D, "ColorValue");
+        Some(match (ns, owner, name, flags, ret, args) {
+            (
+                D3D,
+                "VertexInformation",
+                "GetFormatSize",
+                STATIC,
+                Int,
+                [Value(D3D, "VertexFormats")],
+            ) => FormatSize,
+            (D3D, "AttributeRange", name, INSTANCE, Void, [Int]) => RangeField(
+                [
+                    "set_AttributeId",
+                    "set_FaceStart",
+                    "set_FaceCount",
+                    "set_VertexStart",
+                    "set_VertexCount",
+                ]
+                .iter()
+                .position(|&n| n == name)?,
+            ),
+            (D3D, "ColorValue", ".ctor", INSTANCE, Void, [Float, Float, Float, Float]) => {
+                ColorValue
+            }
+            (D3D, "Material", "set_DiffuseColor", INSTANCE, Void, [RGBA]) => {
+                MaterialField(MaterialProperty::DiffuseColor)
+            }
+            (D3D, "Material", "set_AmbientColor", INSTANCE, Void, [RGBA]) => {
+                MaterialField(MaterialProperty::AmbientColor)
+            }
+            (D3D, "Material", "set_SpecularColor", INSTANCE, Void, [RGBA]) => {
+                MaterialField(MaterialProperty::SpecularColor)
+            }
+            (D3D, "Material", "set_SpecularSharpness", INSTANCE, Void, [Float]) => {
+                MaterialField(MaterialProperty::Sharpness)
+            }
+
             (D3D, owner, "Format", FIELD, Value(D3D, "VertexFormats"), []) => {
                 Format(vertex_layout(owner)?)
             }
@@ -229,8 +234,12 @@ impl<'a> Assembly<'a> {
             (D3D, "DeviceCaps", "get_SupportsHardwareTransformAndLight", INSTANCE, Bool, []) => {
                 HardwareLighting
             }
-            (D3D, "Material", "set_Diffuse", INSTANCE, Void, [COLOR]) => MaterialDiffuse,
-            (D3D, "Material", "set_Ambient", INSTANCE, Void, [COLOR]) => MaterialAmbient,
+            (D3D, "Material", "set_Diffuse", INSTANCE, Void, [COLOR]) => {
+                MaterialField(MaterialProperty::Diffuse)
+            }
+            (D3D, "Material", "set_Ambient", INSTANCE, Void, [COLOR]) => {
+                MaterialField(MaterialProperty::Ambient)
+            }
             (D3D, "Device", "set_Material", INSTANCE, Void, [Value(D3D, "Material")]) => {
                 SetMaterial
             }

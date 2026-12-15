@@ -14,13 +14,36 @@ pub enum Layout {
     PositionNormal,
     PositionNormalTextured,
 }
+// The untransformed position is implicit. Each standard UV set is two floats.
+const NORMAL: u32 = 0x08;
+const DIFFUSE: u32 = 0x40;
+const SPECULAR: u32 = 0x80;
+const TEXTURE_COUNT: u32 = 0x700;
+const TEX1: u32 = 1 << 8;
+
+pub fn format_size(flags: u32) -> Result<u32, Error> {
+    let sets = (flags & TEXTURE_COUNT) >> 8;
+    if flags & !(NORMAL | DIFFUSE | SPECULAR | TEXTURE_COUNT) != 0 || sets > 4 {
+        return Err(Error::Unsupported);
+    }
+    Ok(xyz_stride(flags))
+}
+fn xyz_stride(flags: u32) -> u32 {
+    let sets = (flags & TEXTURE_COUNT) >> 8;
+    let colors = (flags & (DIFFUSE | SPECULAR)).count_ones();
+    let normal = if flags & NORMAL != 0 { 12 } else { 0 };
+    12 + normal + 4 * colors + 8 * sets
+}
 impl Layout {
-    fn stride(self) -> usize {
+    pub fn flags(self) -> u32 {
         match self {
-            Self::PositionColored => 16,
-            Self::PositionNormal => 24,
-            Self::PositionNormalTextured => 32,
+            Self::PositionColored => DIFFUSE,
+            Self::PositionNormal => NORMAL,
+            Self::PositionNormalTextured => NORMAL | TEX1,
         }
+    }
+    fn stride(self) -> usize {
+        xyz_stride(self.flags()) as usize
     }
 }
 
@@ -172,5 +195,19 @@ impl GuestMemory for Reader<'_> {
         }
         out.extend_from_slice(bytes);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn format_size_counts_xyz_colors_normals_and_uv_sets() {
+        for (flags, size) in [(0, 12), (0x100, 20), (0x108, 32), (0x40, 16), (0x4c8, 64)] {
+            assert_eq!(format_size(flags), Ok(size));
+        }
+        for flags in [0x500, 0x800, u32::MAX] {
+            assert_eq!(format_size(flags), Err(Error::Unsupported));
+        }
     }
 }

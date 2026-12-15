@@ -63,10 +63,15 @@ modulation with the vertex lighting result or unlit white. Only this stage confi
 is supported. A device retains its bound texture across collections. Each
 device permits up to 256 textures and 64 MiB of decoded RGBA data.
 
+Managed code can read embedded mesh data through seekable resource streams,
+decode little-endian values and UTF-16LE names, and populate attribute ranges
+and materials. Specular color and sharpness are retained but do not contribute
+to lighting yet. Mesh construction and indexed subset drawing are unsupported.
+
 Native COM entry points, point and spot lights, device reset and
 context recovery remain unsupported. The managed adapter retains event handlers
 for collection but has no reset path yet. Active D3DM sessions reject checkpoint
-capture before serialization. Existing checkpoint layouts are unchanged.
+capture before serialization.
 
 Run `cargo test --locked -p pocket-d3dm` for synthetic rendering checks.
 For the optional animation tests, set `POCKETHLE_MATRICES_EXE`,
@@ -74,6 +79,11 @@ For the optional animation tests, set `POCKETHLE_MATRICES_EXE`,
 managed samples and run
 `cargo test --locked -p pocket-netcf managed_d3dm -- --ignored --test-threads=1`.
 Set `POCKETHLE_NETCF_TEST_GPU=1` to require the native graphics backend.
+
+To check the guest loader separately, set `POCKETHLE_MESHES_EXE` to the original
+sample and run `cargo test --locked -p pocket-netcf embedded_mesh_loader -- --ignored`.
+This compares the vertex and index buffers with the embedded resource and checks
+the material, texture name and attribute range. It does not test rendering.
 
 ## Renderer identity
 

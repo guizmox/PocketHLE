@@ -93,6 +93,11 @@ preflight is not a guarantee that every external resource will remain available.
 
 ## Managed interpreter state
 
+The managed v1 reader retains the original value and object tags. New tags
+cover 64-bit integers, Unicode encoding, byte arrays, seekable assembly streams
+and managed exceptions with messages. Older builds cannot read checkpoints
+using those tags. Active Direct3D Mobile sessions reject capture.
+
 CF capture runs between completed IL callbacks. It retains object IDs and aliases,
 free slots, statics and initialized types; forms/controls, images/bitmaps, fonts and
 event handlers; timers and collection deadlines; string interning and assembly

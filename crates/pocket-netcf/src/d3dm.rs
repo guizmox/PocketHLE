@@ -1,4 +1,5 @@
 //! Compact Framework bindings. Device state and geometry live in pocket-d3dm.
+mod material;
 use crate::metadata::{d3dm::Member, Assembly};
 use crate::vm::{Fault, Machine, Value};
 use pocket_d3dm::{
@@ -142,6 +143,7 @@ pub(crate) struct Graphics {
     display: Option<Box<Display>>,
     buffers: BTreeMap<usize, Buffer>,
     // Immutable value copies use VM identities so the IL stack stays compact.
+    materials: BTreeMap<usize, pocket_d3dm::Material>,
     matrices: BTreeMap<usize, math::Matrix>,
 }
 
@@ -172,7 +174,10 @@ impl Graphics {
         self.display.is_some()
     }
     pub fn active(&self) -> bool {
-        self.display.is_some() || !self.parameters.is_empty() || !self.matrices.is_empty()
+        self.display.is_some()
+            || !self.parameters.is_empty()
+            || !self.matrices.is_empty()
+            || !self.materials.is_empty()
     }
     pub fn frame(&self) -> Option<(u64, (u32, u32), &[u8])> {
         self.display.as_ref()?.device.frame()
@@ -219,6 +224,7 @@ impl Graphics {
     pub fn sweep(&mut self, live: &[bool]) {
         self.parameters.retain(|&id, _| live[id]);
         self.buffers.retain(|&id, _| live[id]);
+        self.materials.retain(|&id, _| live[id]);
         self.matrices.retain(|&id, _| live[id]);
         if self.display.as_ref().is_some_and(|d| !live[d.id]) {
             self.display = None;
@@ -451,19 +457,29 @@ impl Graphics {
                     _ => return Err(invalid),
                 }
             }
-            (Member::MaterialAmbient | Member::MaterialDiffuse, [address, Int(color)]) => {
-                let Some(Value::Material(mut material)) = machine.read_address(*address) else {
+            (Member::FormatSize, [value]) => {
+                let flags = match value {
+                    Int(n) => *n as u32,
+                    Value::VertexFormat(layout) => layout.flags(),
+                    _ => return Err(invalid),
+                };
+                return Ok(Some(Int(
+                    pocket_d3dm::format_size(flags).map_err(fault)? as i32
+                )));
+            }
+            (Member::RangeField(index), [addr, Int(v)]) => {
+                let Some(Value::AttributeRange(mut fields)) = machine.read_address(*addr) else {
                     return Err(invalid);
                 };
-                if member == Member::MaterialAmbient {
-                    material.ambient = *color as u32;
-                } else {
-                    material.diffuse = *color as u32;
-                }
-                machine.write_address(*address, Value::Material(material))?;
+                *fields.get_mut(index).ok_or(invalid)? = *v;
+                machine.write_address(*addr, Value::AttributeRange(fields))?;
             }
-            (Member::SetMaterial, [Ref(id), Value::Material(material)]) => {
-                self.display(*id)?.device.material = *material
+            (Member::MaterialField(field), [address, value]) => {
+                self.set_material_field(machine, *address, field, *value)?
+            }
+            (Member::SetMaterial, [Ref(id), Value::Material(key)]) => {
+                let material = self.material(*key)?;
+                self.display(*id)?.device.material = material;
             }
             (Member::Lights, [Ref(id)]) => {
                 return Ok(Some(Ref(self.display(*id)?.light_collection)))

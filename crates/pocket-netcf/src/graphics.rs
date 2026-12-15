@@ -337,6 +337,21 @@ impl GuestMemory for ArrayMemory<'_> {
         let Some(&(array, offset)) = self.bindings.get(&base) else {
             return false;
         };
+        if let Some(bytes) = self.machine.bytes(Value::Reference(array)) {
+            let Some(src) = offset
+                .checked_add((addr - base) as usize)
+                .and_then(|start| bytes.get(start..))
+                .and_then(|b| b.get(..len))
+            else {
+                return false;
+            };
+            out.clear();
+            if out.try_reserve(len).is_err() {
+                return false;
+            }
+            out.extend_from_slice(src);
+            return true;
+        }
         let Some(elements) = self.machine.array(Value::Reference(array)) else {
             return false;
         };
@@ -460,8 +475,33 @@ impl Graphics {
 }
 
 #[cfg(test)]
-mod checkpoint_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn client_array_offsets_count_elements_before_applying_byte_addresses() {
+        let mut machine = Machine::new(100);
+        let Value::Reference(bytes) = machine.byte_array(&[0, 1, 2, 3]).unwrap() else {
+            panic!()
+        };
+        let Value::Reference(words) = machine.service_array(2, Value::Int(0x03020100)).unwrap()
+        else {
+            panic!()
+        };
+        let bindings = BTreeMap::from([(0x1000_0000, (bytes, 1)), (0x2000_0000, (words, 1))]);
+        let mut memory = ArrayMemory {
+            machine: &machine,
+            bindings: &bindings,
+        };
+        let mut out = Vec::new();
+        assert!(memory.read(0x1000_0001, 2, &mut out));
+        assert_eq!(out, [2, 3]);
+        assert!(!memory.read(0x1000_0001, 3, &mut out));
+        assert!(memory.read(0x2000_0001, 3, &mut out));
+        assert_eq!(out, [1, 2, 3]);
+        assert!(!memory.read(0x2000_0001, usize::MAX, &mut out));
+    }
+
     #[test]
     fn a_real_software_fallback_does_not_claim_or_require_a_native_renderer() {
         let mut graphics = Graphics::new((16, 16), (true, 1));
