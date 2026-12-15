@@ -10327,6 +10327,61 @@ fn main_thread_exit_keeps_workers_alive_and_signals_its_handle() {
 }
 
 #[test]
+fn suspended_arm_context_returns_only_requested_groups_and_preserves_flags() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    let thunk = dummy_thunk();
+    let mut worker = GuestThread::new(0x10300, 0, 0x9000, 0x1000, 0x10600, 0, 0xdead7c00, [0; 17]);
+    worker.worker_saved = true;
+    worker.suspend_count = 1;
+    worker.worker_regs = std::array::from_fn(|i| 0x1200 + i as u32);
+    kernel.threads.push(worker);
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    ctx.cpu.write_reg(ArmReg::R0, 0xdead7c00).unwrap();
+    ctx.cpu.write_reg(ArmReg::R1, 0x1200).unwrap();
+    for flags in [0x41u32, 0x42, 0x43] {
+        ctx.cpu.write_mem(0x1200, &[0xaa; 76]).unwrap();
+        ctx.cpu.write_mem(0x1200, &flags.to_le_bytes()).unwrap();
+        assert_eq!(
+            get_thread_context(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_eq!(ctx.cpu.read_u32_le(0x1200).unwrap(), flags);
+        for i in 0..17 {
+            let group = if i < 13 { 2 } else { 1 };
+            let expected = if flags & group != 0 {
+                0x1200 + i
+            } else {
+                0xaaaaaaaa
+            };
+            assert_eq!(ctx.cpu.read_u32_le(0x1204 + i * 4).unwrap(), expected);
+        }
+        assert_eq!(ctx.cpu.read_u32_le(0x1248).unwrap(), 0xaaaaaaaa);
+        assert_eq!(ctx.kernel.threads[0].suspend_count, 1);
+    }
+    for (handle, out, flags) in [
+        (0xdead7c00, 0x4fc0, 0x43u32),
+        (0xdead7c00, 0x1200, 0x47),
+        (0xdead7c00, 0x1200, 0),
+        (0x1234, 0x1200, 0x43),
+    ] {
+        ctx.cpu.write_reg(ArmReg::R0, handle).unwrap();
+        ctx.cpu.write_reg(ArmReg::R1, out).unwrap();
+        ctx.cpu.write_mem(out, &flags.to_le_bytes()).unwrap();
+        let before = ctx.cpu.read_mem(out, 64).unwrap();
+        assert_eq!(
+            get_thread_context(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(ctx.cpu.read_mem(out, 64).unwrap(), before);
+    }
+}
+
+#[test]
 fn main_thread_suspend_resumes_the_exact_continuation() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
@@ -10359,16 +10414,26 @@ fn main_thread_suspend_resumes_the_exact_continuation() {
         schedule_idle(&mut ctx).unwrap(),
         DispatchOutcome::JumpTo(0x10300)
     );
-    ctx.cpu.write_reg(ArmReg::R0, 0xd2000000).unwrap();
+    let tid = ctx.kernel.object_handles.thread_id(0).unwrap();
+    ctx.cpu.write_reg(ArmReg::R0, tid).unwrap();
     assert_eq!(
         suspend_thread(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(1)
     );
+    ctx.cpu.write_reg(ArmReg::R1, 0x1200).unwrap();
+    ctx.cpu.write_mem(0x1200, &0x41u32.to_le_bytes()).unwrap();
+    assert_eq!(
+        get_thread_context(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(1)
+    );
+    assert_eq!(ctx.cpu.read_u32_le(0x1240).unwrap(), 0x10500);
+    assert_eq!(ctx.kernel.main_thread.suspend_count, 2);
     assert_eq!(
         resume_thread(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(2)
     );
     assert_eq!(ctx.kernel.main_thread.suspend_count, 1);
+    ctx.cpu.write_reg(ArmReg::R0, 0xd2000000).unwrap();
     assert_eq!(
         resume_thread(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(1)
@@ -16854,4 +16919,73 @@ fn convert_default_locale_resolves_ce_defaults_and_preserves_explicit_ids() {
             DispatchOutcome::ReturnedR0(expected)
         );
     }
+}
+
+#[test]
+fn native_top_level_resize_reports_committed_windowpos_before_size() {
+    use crate::guest_callbacks::{resume_wince, WINCE};
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    cpu.map_region(0x50000000, 0x10000, Prot::READ | Prot::WRITE)
+        .unwrap();
+    let hwnd = FAKE_HWND;
+    kernel.window_rects.insert(hwnd, (0, 26, 320, 214));
+    kernel.window_procs.insert(hwnd, 0x2200);
+    kernel.window_styles.insert(hwnd, (0x10000000, 0));
+    kernel
+        .dynamic_exports
+        .entry(pocket_kernel::PROCESS_INSTANCE_HANDLE)
+        .or_default()
+        .insert(WINCE.continue_name.into(), 0x70000020);
+    let thunk = dummy_thunk();
+    let continuation = thunk_at(0x70000020);
+    let free = kernel.heap.free_bytes();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
+        .into_iter()
+        .zip([hwnd, 0, 0, 320])
+    {
+        ctx.cpu.write_reg(reg, value).unwrap();
+    }
+    ctx.cpu.write_mem(0x9000, &240u32.to_le_bytes()).unwrap();
+    ctx.cpu.write_mem(0x9004, &1u32.to_le_bytes()).unwrap();
+    assert_eq!(
+        move_window(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(0x2200)
+    );
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), 0x47);
+    assert_eq!(ctx.kernel.window_client_size(hwnd), Some((320, 240)));
+    let ptr = ctx.cpu.read_reg(ArmReg::R3).unwrap();
+    assert_eq!(
+        ctx.cpu.read_mem(ptr, 28).unwrap(),
+        [hwnd, 0, 0, 0, 320, 240, 0x14]
+            .map(u32::to_le_bytes)
+            .concat()
+    );
+    ctx.thunk = &continuation;
+    assert_eq!(
+        resume_wince(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(thunk.thunk_va)
+    );
+    ctx.thunk = &thunk;
+    assert_eq!(
+        move_window(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(0x2200)
+    );
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), WM_SIZE);
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R3).unwrap(), 320 | (240 << 16));
+    assert_eq!(
+        move_window(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(1)
+    );
+    assert_eq!(ctx.kernel.heap.free_bytes(), free);
+    assert!(ctx.kernel.notify_message_frames.is_empty());
+    assert_eq!(
+        move_window(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(1)
+    );
 }

@@ -18,6 +18,7 @@ pub fn register(d: &mut WinCeDispatcher) {
         ("SetExceptionHandler", set_handler),
         ("SetUnhandledExceptionFilter", set_filter),
         ("UnhandledExceptionFilter", unhandled_filter),
+        ("_XcptFilter", xcpt_filter),
         (FAULT_RETURN, resume_fault),
         ("__C_specific_handler", walk::c_specific),
         ("__CxxFrameHandler", cpp::handler),
@@ -380,12 +381,23 @@ fn raise_exception(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
     }
 }
 
+// The legacy CRT calls _XcptFilter(code, EXCEPTION_POINTERS*). With no
+// CRT signal actions registered, the default path delegates to the process
+// filter. The guest record already contains the exception code.
+fn xcpt_filter(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    process_filter(ctx, 1)
+}
+
 fn unhandled_filter(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    process_filter(ctx, 0)
+}
+
+fn process_filter(ctx: &mut CallCtx<'_>, pointer_arg: u8) -> Result<DispatchOutcome, KernelError> {
     if let Some(frame) = pending_frame(ctx)? {
         let result = ctx.cpu.read_reg(ArmReg::R0)?;
         return frame.finish(ctx, result);
     }
-    let pointer = ctx.arg_u32(0)?;
+    let pointer = ctx.arg_u32(pointer_arg)?;
     let Some(target) = filter_target(ctx)? else {
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
@@ -472,6 +484,27 @@ fn throw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 mod tests {
     use super::*;
     use crate::bluetooth::tests::{call, setup};
+    #[test]
+    fn crt_default_continues_search_without_a_filter_or_readable_pointers() {
+        let (mut cpu, mut kernel, mut dispatcher) = setup();
+        cpu.map_region(0x6000, 0x1000, Prot::ALL).unwrap();
+        for (target, pointers) in [(0, 0x6100), (0x6004, 0), (0x6004, 0x6ffc)] {
+            kernel.ce_runtime.exception_filter = target;
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "COREDLL.dll",
+                    "_XcptFilter",
+                    &[AV, pointers]
+                ),
+                DispatchOutcome::ReturnedR0(0)
+            );
+            assert_eq!(kernel.process_exit_code, None);
+        }
+    }
+
     #[test]
     fn handler_registration_checks_code_and_supports_replacement_and_removal() {
         let (mut cpu, mut kernel, mut dispatcher) = setup();

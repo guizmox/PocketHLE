@@ -156,8 +156,18 @@ pub(super) fn thread_object_index(kernel: &KernelState, handle: u32) -> Option<u
     }
 }
 
-fn worker_handle_index(ctx: &CallCtx<'_>, handle: u32) -> Option<usize> {
-    thread_object_index(ctx.kernel, handle)?.checked_sub(1)
+// CE programs also pass the thread ID read from KData to the sampling
+// APIs. Resolve only live local IDs, giving explicit handles precedence.
+fn thread_control_index(kernel: &KernelState, handle: u32) -> Option<usize> {
+    match handle_object(kernel, handle) {
+        Some(HandleObject::Thread(index)) => Some(index),
+        None if handle == 0 => None,
+        Some(_) => None,
+        None => {
+            let (pid, index) = kernel.object_handles.thread_by_id(handle)?;
+            (pid == kernel.object_handles.process_id()).then_some(index)
+        }
+    }
 }
 
 pub(super) fn close_owned_handle(kernel: &mut KernelState, handle: u32) -> bool {
@@ -600,13 +610,76 @@ fn remote_suspend_result(
     }
 }
 
+/// Read a parked local ARM thread without changing its suspend count.
+/// In the CE ARM CONTEXT, R0..R12 precede SP, LR, PC and PSR. Floating
+/// point state is not part of the scheduler's register snapshot.
+pub(super) fn get_thread_context(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    const ARM: u32 = 0x40;
+    const CONTROL: u32 = 1;
+    const INTEGER: u32 = 2;
+    let handle = ctx.arg_u32(0)?;
+    let out = ctx.arg_u32(1)?;
+    let fail = |ctx: &mut CallCtx<'_>, error| {
+        set_thread_error(ctx, error);
+        Ok(DispatchOutcome::ReturnedR0(0))
+    };
+    if ctx.cpu.arch() != pocket_cpu::Arch::Arm || remote_thread_target(ctx.kernel, handle).is_some()
+    {
+        return fail(ctx, ERROR_NOT_SUPPORTED);
+    }
+    let Some(index) = thread_control_index(ctx.kernel, handle) else {
+        return fail(ctx, ERROR_INVALID_HANDLE);
+    };
+    let saved = if index == 0 {
+        let main = &ctx.kernel.main_thread;
+        if main.exit_code.is_some() {
+            return fail(ctx, ERROR_INVALID_HANDLE);
+        }
+        main.saved_regs.filter(|_| main.suspend_count != 0)
+    } else {
+        let Some(worker) = ctx.kernel.threads.get(index - 1).filter(|t| !t.finished) else {
+            return fail(ctx, ERROR_INVALID_HANDLE);
+        };
+        (worker.worker_saved && worker.suspend_count != 0).then_some(worker.worker_regs)
+    };
+    let Some(regs) = saved else {
+        return fail(ctx, ERROR_INVALID_PARAMETER);
+    };
+    if !crate::guest_memory::access(ctx, out, 4, Prot::READ)? {
+        return fail(ctx, ERROR_INVALID_PARAMETER);
+    }
+    let flags = ctx.cpu.read_u32_le(out)?;
+    if flags & ARM == 0 || flags & (CONTROL | INTEGER) == 0 {
+        return fail(ctx, ERROR_INVALID_PARAMETER);
+    }
+    if flags & !(ARM | CONTROL | INTEGER) != 0 {
+        return fail(ctx, ERROR_NOT_SUPPORTED);
+    }
+    let first = if flags & INTEGER != 0 { 0 } else { 13 };
+    let end = if flags & CONTROL != 0 { 17 } else { 13 };
+    let Some(dest) = out.checked_add(4 + first * 4) else {
+        return fail(ctx, ERROR_INVALID_PARAMETER);
+    };
+    if !crate::guest_memory::access(ctx, dest, (end - first) * 4, Prot::WRITE)? {
+        return fail(ctx, ERROR_INVALID_PARAMETER);
+    }
+    let mut bytes = [0; 17 * 4];
+    let words = &regs[first as usize..end as usize];
+    for (dst, reg) in bytes.chunks_exact_mut(4).zip(words) {
+        dst.copy_from_slice(&reg.to_le_bytes());
+    }
+    ctx.cpu.write_mem(dest, &bytes[..words.len() * 4])?;
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
+
 /// Suspension is counted; only suspending the current thread parks the caller.
 pub(super) fn suspend_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
     if let Some((pid, index)) = remote_thread_target(ctx.kernel, handle) {
         return Ok(remote_suspend_result(ctx, pid, index, true));
     }
-    if thread_object_index(ctx.kernel, handle) == Some(0) {
+    let target = thread_control_index(ctx.kernel, handle);
+    if target == Some(0) {
         let previous = ctx.kernel.main_thread.suspend_count;
         if ctx.kernel.main_thread.exit_code.is_some() || previous == MAXIMUM_SUSPEND_COUNT {
             set_thread_error(
@@ -642,7 +715,7 @@ pub(super) fn suspend_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         }
         return Ok(DispatchOutcome::ReturnedR0(previous));
     }
-    let Some(index) = worker_handle_index(ctx, handle) else {
+    let Some(index) = target.and_then(|i| i.checked_sub(1)) else {
         set_thread_error(ctx, ERROR_INVALID_HANDLE);
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
     };
@@ -674,7 +747,8 @@ pub(super) fn resume_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
     if let Some((pid, index)) = remote_thread_target(ctx.kernel, handle) {
         return Ok(remote_suspend_result(ctx, pid, index, false));
     }
-    if thread_object_index(ctx.kernel, handle) == Some(0) {
+    let target = thread_control_index(ctx.kernel, handle);
+    if target == Some(0) {
         if ctx.kernel.main_thread.exit_code.is_some() {
             set_thread_error(ctx, ERROR_INVALID_HANDLE);
             return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
@@ -686,7 +760,7 @@ pub(super) fn resume_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
             .set_thread_count(0, ctx.kernel.main_thread.suspend_count);
         return Ok(DispatchOutcome::ReturnedR0(previous));
     }
-    let Some(index) = worker_handle_index(ctx, handle) else {
+    let Some(index) = target.and_then(|i| i.checked_sub(1)) else {
         set_thread_error(ctx, ERROR_INVALID_HANDLE);
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
     };

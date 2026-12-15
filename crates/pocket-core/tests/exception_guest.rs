@@ -416,6 +416,40 @@ mod legacy {
     }
 
     #[test]
+    fn crt_filter_forwards_exception_pointers_by_ordinal_and_preserves_unwind() {
+        let mut guest = image(false, true, true, 4);
+        guest.imports.push(ImportSymbol {
+            dll: "COREDLL.dll".into(),
+            binding: ImportBinding::Ordinal(1645),
+            iat_va: IAT + 8,
+        });
+        let mut code = Code(std::mem::take(&mut guest.sections[0].data));
+        // Wrap the existing filter in a CRT call. The process callback
+        // checks the actual access violation record before accepting it.
+        code.word(SCOPE_OUTER + 12, &[CATCH]);
+        code.word(
+            CATCH,
+            &[
+                0xe1a01000, // mov r1, r0 (EXCEPTION_POINTERS)
+                0xe5910000, // ldr r0, [r1]
+                0xe5900000, // ldr r0, [r0] (ExceptionCode)
+                0xe59fc000, // ldr ip, =IAT slot
+                0xe59cf000, // ldr pc, [ip]
+                IAT + 8,
+            ],
+        );
+        guest.sections[0].data = code.0;
+        let mut cpu = UnicornCpu::new().unwrap();
+        let mut dispatcher = WinCeDispatcher::new();
+        let mut process =
+            Process::map_into(guest, &mut cpu, &resolve_ordinal, &dispatcher).unwrap();
+        process.state.ce_runtime.exception_filter = FILTER;
+        run_main_loop(&mut cpu, &mut process, &mut dispatcher, 1000, 128).unwrap();
+        assert_eq!(process.state.process_exit_code, Some(1));
+        assert_eq!(cpu.read_u32_le(MARKER).unwrap(), 1);
+    }
+
+    #[test]
     fn seh_runs_finally_when_unwinding_a_thumb_frame_to_an_arm_except() {
         for hardware in [false, true] {
             run(false, true, hardware, 4, 1);

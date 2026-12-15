@@ -1040,6 +1040,84 @@ pub(super) fn call_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
     Ok(DispatchOutcome::JumpTo(proc))
 }
 
+// A native top-level WndProc can rebuild its backing DIB in response to
+// WM_WINDOWPOSCHANGED. Deliver the committed outer geometry synchronously,
+// then retain the usual WM_SIZE path. Keep WINDOWPOS in a guest callback
+// frame so the pointer stays valid across nested calls and checkpoints.
+const WM_WINDOWPOSCHANGED: u32 = 0x0047;
+
+fn finish_position_change(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
+    use crate::guest_callbacks::{self, Frame, WINCE};
+    if !Frame::pending(ctx, WINCE)? {
+        return crate::ce_notify::finish_window_call(ctx);
+    }
+    let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
+    let frame = Frame::enter(ctx, WINCE, owner)?;
+    let hwnd = frame.arg(ctx, 0)?;
+    let old = (frame.get(ctx, 0)? as i32, frame.get(ctx, 1)? as i32);
+    frame.finish(ctx, hwnd)?;
+    ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
+    notify_window_resize(ctx, hwnd, Some(old)).map(Some)
+}
+
+fn notify_position_change(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    old_rect: Option<(i32, i32, i32, i32)>,
+    old_client: Option<(i32, i32)>,
+    after: u32,
+    flags: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    use crate::guest_callbacks::{self, Frame, WINCE};
+    let rect = ctx.kernel.window_rects.get(&hwnd).copied();
+    let proc = native_resize_proc(ctx.kernel, hwnd);
+    if let (Some((x, y, w, h)), Some((cw, ch))) = (rect, old_client) {
+        if old_rect != rect
+            && proc != 0
+            && window_thread(ctx.kernel, hwnd) == ctx.kernel.current_thread
+            && ctx.kernel.controls.panel(hwnd).is_none()
+            && ctx.kernel.controls.get(hwnd).is_none()
+            && ctx
+                .kernel
+                .window_styles
+                .get(&hwnd)
+                .is_some_and(|s| s.0 & 0x40000000 == 0)
+        {
+            let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
+            let frame = Frame::enter(ctx, WINCE, owner)?;
+            let result = (|| {
+                frame.set(ctx, 0, cw as u32)?;
+                frame.set(ctx, 1, ch as u32)?;
+                let pointer = frame.address + 56;
+                let pos = [hwnd, after, x as u32, y as u32, w as u32, h as u32, flags];
+                ctx.cpu
+                    .write_mem(pointer, &pos.map(u32::to_le_bytes).concat())?;
+                frame.call(
+                    ctx,
+                    WM_WINDOWPOSCHANGED,
+                    proc,
+                    [hwnd, WM_WINDOWPOSCHANGED, 0, pointer],
+                )
+            })();
+            if result.is_err() {
+                frame.finish(ctx, 0)?;
+            }
+            return result;
+        }
+    }
+    notify_window_resize(ctx, hwnd, old_client)
+}
+
+fn native_resize_proc(kernel: &KernelState, hwnd: u32) -> u32 {
+    kernel.window_procs.get(&hwnd).copied().unwrap_or_else(|| {
+        if hwnd == FAKE_HWND {
+            kernel.wnd_proc
+        } else {
+            0
+        }
+    })
+}
+
 /// `BOOL MoveWindow(HWND hWnd, int X, int Y, int nWidth, int nHeight, BOOL bRepaint)`.
 ///
 /// Controls are routinely created `0x0` and positioned from the parent's
@@ -1047,11 +1125,12 @@ pub(super) fn call_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
 /// without this the buttons and the edit field would never acquire a
 /// rectangle and nothing would be drawn or hit-tested.
 pub(super) fn move_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if let Some(outcome) = crate::ce_notify::finish_window_call(ctx)? {
+    if let Some(outcome) = finish_position_change(ctx)? {
         return Ok(outcome);
     }
 
     let hwnd = ctx.arg_u32(0)?;
+    let old_rect = ctx.kernel.window_rects.get(&hwnd).copied();
     let old_client = window_client_size(ctx.kernel, hwnd);
     let x = ctx.arg_u32(1)? as i32;
     let y = ctx.arg_u32(2)? as i32;
@@ -1084,10 +1163,13 @@ pub(super) fn move_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         repaint_controls(ctx);
     }
     resize_window_dc(ctx.kernel, hwnd);
-    if ctx.arg_u32(5)? != 0 {
+    let repaint = ctx.arg_u32(5)? != 0;
+    if repaint {
         queue_visible_window_paints(ctx.kernel, hwnd);
     }
-    notify_window_resize(ctx, hwnd, old_client)
+    // MoveWindow preserves z-order and activation.
+    let flags = 0x04 | 0x10 | if repaint { 0 } else { 0x08 };
+    notify_position_change(ctx, hwnd, old_rect, old_client, 0, flags)
 }
 
 /// `SetWindowPos(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags)`
@@ -1096,7 +1178,7 @@ pub(super) fn move_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
 /// route: the caller may ask for the move only, the resize only, or
 /// neither, via `SWP_NOMOVE` / `SWP_NOSIZE`.
 pub(super) fn set_window_pos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if let Some(outcome) = crate::ce_notify::finish_window_call(ctx)? {
+    if let Some(outcome) = finish_position_change(ctx)? {
         return Ok(outcome);
     }
 
@@ -1109,8 +1191,9 @@ pub(super) fn set_window_pos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         ctx.arg_u32(5)?,
         ctx.arg_u32(6).unwrap_or(0),
     ];
+    let old_rect = ctx.kernel.window_rects.get(&values[0]).copied();
     let old_client = apply_window_pos_values(ctx, values);
-    notify_window_resize(ctx, values[0], old_client)
+    notify_position_change(ctx, values[0], old_rect, old_client, values[1], values[6])
 }
 
 /// The ordinary and deferred APIs share geometry, invalidation and DC lifetime.
@@ -1264,18 +1347,7 @@ pub(super) fn notify_window_resize(
     let Some((w, h)) = new_client else {
         return Ok(DispatchOutcome::ReturnedR0(1));
     };
-    let proc = ctx
-        .kernel
-        .window_procs
-        .get(&hwnd)
-        .copied()
-        .unwrap_or_else(|| {
-            if hwnd == FAKE_HWND {
-                ctx.kernel.wnd_proc
-            } else {
-                0
-            }
-        });
+    let proc = native_resize_proc(ctx.kernel, hwnd);
     let owner = ctx.kernel.window_threads.get(&hwnd).copied().unwrap_or(0);
     if proc != 0 && owner == ctx.kernel.current_thread {
         ctx.kernel

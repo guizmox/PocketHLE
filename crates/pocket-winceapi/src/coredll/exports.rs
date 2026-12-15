@@ -28,6 +28,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_constant(dll, "GetIdleTime", u32::MAX, time_api::get_idle_time);
     d.register_handler(dll, "Sleep", sleep);
     d.register_handler(dll, "DuplicateHandle", duplicate_handle);
+    d.register_handler(dll, "GetThreadContext", get_thread_context);
     d.register_handler(dll, "SuspendThread", suspend_thread);
     d.register_handler(dll, "ResumeThread", resume_thread);
     d.register_handler(dll, "ExitProcess", exit_process);
