@@ -378,7 +378,9 @@ pub(crate) fn start_with_presentation(
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("unknown game id {game_id}"))?;
 
-    if entry.settings.effective_direct_keyboard(entry.is_windows_ce())
+    if entry
+        .settings
+        .effective_direct_keyboard(entry.is_windows_ce())
         && !is_gizmondo_game(&entry, &library_root)
     {
         entry.settings.apply_direct_keyboard_controls();
