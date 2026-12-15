@@ -1,4 +1,4 @@
-//! Exact mscorlib overloads for managed time and non-generic collections.
+//! Exact mscorlib overloads for managed time, collections and object services.
 use super::{
     signature::{Type, INSTANCE, STATIC},
     Assembly,
@@ -138,5 +138,63 @@ impl Assembly<'_> {
         self.owner(token) == Some(("System", "Math"))
             && self.member_name(token) == Some("Max")
             && self.method_signature_blob(token) == Some(&[STATIC, 2, 12, 12, 12])
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ObjectMember {
+    GetType,
+    Properties,
+    Name,
+    Read,
+    EndsWith,
+    Format,
+    Concat,
+    ToString,
+}
+
+impl Assembly<'_> {
+    pub(crate) fn object_member(&self, token: u32) -> Option<ObjectMember> {
+        use ObjectMember::*;
+        use Type::{Bool, Class, ClassArray, Object, ObjectArray, Text};
+        let sig = self.external_signature(token)?;
+        const REFLECTION: &str = "System.Reflection";
+        Some(
+            match (
+                self.owner(token)?,
+                self.member_name(token)?,
+                sig.flags,
+                sig.ret,
+                sig.args(),
+            ) {
+                (("System", "Object"), "GetType", INSTANCE, Class("System", "Type"), []) => GetType,
+                (("System", "Object"), "ToString", INSTANCE, Text, []) => ToString,
+                (
+                    ("System", "Type"),
+                    "GetProperties",
+                    INSTANCE,
+                    ClassArray(REFLECTION, "PropertyInfo"),
+                    [],
+                ) => Properties,
+                ((REFLECTION, "MemberInfo"), "get_Name", INSTANCE, Text, []) => Name,
+                (
+                    (REFLECTION, "PropertyInfo"),
+                    "GetValue",
+                    INSTANCE,
+                    Object,
+                    [Object, ObjectArray],
+                ) => Read,
+                (("System", "String"), "EndsWith", INSTANCE, Bool, [Text]) => EndsWith,
+                (("System", "String"), "Format", STATIC, Text, [Text, ObjectArray]) => Format,
+                (
+                    ("System", "String"),
+                    "Concat",
+                    STATIC,
+                    Text,
+                    [Object, Object] | [Object, Object, Object],
+                ) => Concat,
+                _ => return None,
+            },
+        )
     }
 }

@@ -1,11 +1,17 @@
 //! Guest Forms objects. These records do not create host windows.
 
+mod dock;
+mod tree;
 use crate::vm::ObjectGraph;
 use crate::vm::{Machine, Value};
 use std::collections::BTreeMap;
 
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Forms {
+    #[serde(skip)]
+    trees: tree::Trees,
+    #[serde(skip)]
+    splitter: Option<(usize, i32, i32)>,
     #[serde(with = "crate::snapshot::frames")]
     bitmaps: BTreeMap<usize, pocket_kernel::Framebuffer>,
     #[serde(with = "crate::snapshot::images")]
@@ -61,6 +67,7 @@ impl Forms {
     }
 
     pub fn trace_control(&self, id: usize, roots: &mut Vec<Value>) {
+        self.trees.trace(id, roots);
         if let Some(control) = self.controls.get(&id) {
             roots.extend(control.children.iter().copied().map(Value::Reference));
             roots.extend(control.image);
@@ -71,6 +78,7 @@ impl Forms {
     }
 
     pub fn sweep(&mut self, live: &[bool], images: &std::collections::BTreeSet<usize>) {
+        self.trees.sweep(live);
         self.controls.retain(|&id, _| live[id]);
         self.next_tick.retain(|&id, _| live[id]);
         self.fonts.retain(|&id, _| live[id]);
@@ -181,11 +189,16 @@ impl Forms {
         Some((hit, position))
     }
 
-    pub fn pointer_down_events(&self, x: u16, y: u16) -> Vec<(usize, Value, Value)> {
+    pub fn pointer_down_events(&mut self, x: u16, y: u16) -> Vec<(usize, Value, Value)> {
         let (x, y) = (i32::from(x), i32::from(y));
         let Some((hit, (left, top))) = self.hit_test(x, y) else {
             return Vec::new();
         };
+        self.splitter = self
+            .controls
+            .get(&hit)
+            .filter(|c| c.kind.as_str() == "Splitter")
+            .map(|_| (hit, x, y));
         let args = Value::MouseEvent(x.saturating_sub(left), y.saturating_sub(top));
         self.controls
             .get(&hit)
@@ -205,6 +218,19 @@ impl Forms {
         let Some(control) = self.controls.get_mut(&hit) else {
             return Vec::new();
         };
+        if control.kind.as_str() == "TreeView" {
+            self.invalidated = true;
+            let Some(node) = self.trees.click(hit, control.size, mouse) else {
+                return Vec::new();
+            };
+            return control
+                .handlers
+                .get("AfterSelect")
+                .into_iter()
+                .flatten()
+                .map(|&handler| (hit, handler, Value::TreeSelection(node)))
+                .collect();
+        }
         let changed = match control.kind.as_str() {
             "CheckBox" => {
                 let checked = control
@@ -284,6 +310,42 @@ impl Forms {
             let right = x.saturating_add(w).clamp(0, screen_w);
             let bottom = y.saturating_add(h).clamp(0, screen_h);
             if left < right && top < bottom {
+                match control.kind.as_str() {
+                    "TreeView" => self
+                        .trees
+                        .paint(id, framebuffer, [left, top, right, bottom]),
+                    "Splitter" => framebuffer.fill_rect(
+                        left,
+                        top,
+                        right - left,
+                        bottom - top,
+                        pack_rgb565(126, 149, 173),
+                    ),
+                    "MenuItem" => {
+                        framebuffer.fill_rect(
+                            left,
+                            top,
+                            right - left,
+                            bottom - top,
+                            pack_rgb565(19, 81, 148),
+                        );
+                        if let Some(text) = control.text.and_then(&mut string) {
+                            let layout = pocket_kernel::text::layout(
+                                Some(&pocket_kernel::gdi::Font::new(14)),
+                                &text.encode_utf16().collect::<Vec<_>>(),
+                            );
+                            layout.draw(
+                                &mut pocket_kernel::gdi::Surface::Screen(framebuffer),
+                                left + (right - left - layout.width) / 2,
+                                top + 4,
+                                0xffff,
+                                [left, top, right, bottom],
+                            );
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
                 match control.image {
                     Some(Value::Reference(id)) => {
                         if let Some(bitmap) = self.bitmaps.get(&id) {
@@ -426,19 +488,15 @@ impl Forms {
     }
 
     pub fn initial_events(&self) -> Vec<(usize, Value)> {
-        self.main_form
-            .and_then(|id| {
-                self.controls
-                    .get(&id)?
-                    .handlers
-                    .get("Load")
-                    .map(|handlers| (id, handlers))
-            })
-            .map_or_else(Vec::new, |(id, handlers)| {
-                handlers.iter().map(|handler| (id, *handler)).collect()
-            })
+        let Some(id) = self.main_form else {
+            return Vec::new();
+        };
+        ["Resize", "Load"]
+            .into_iter()
+            .flat_map(|event| self.event_handlers(id, event).unwrap_or_default())
+            .map(|handler| (id, handler))
+            .collect()
     }
-
     pub fn timer_events(&mut self, now: u64) -> Vec<(usize, Value)> {
         let mut events = Vec::new();
         for (&id, control) in &self.controls {
@@ -505,6 +563,14 @@ impl Forms {
             (".ctor", [Value::Reference(id)]) => {
                 let is_form = kind == "Form";
                 let kind = match kind {
+                    "TreeView" => {
+                        self.trees.view(*id)?;
+                        "TreeView"
+                    }
+                    "Splitter" => "Splitter",
+                    "MenuItem" => "MenuItem",
+                    "MainMenu" => "MainMenu",
+                    "ContextMenu" => "ContextMenu",
                     "CheckBox" => "CheckBox",
                     "ComboBox" => "ComboBox",
                     "Button" => "Button",
@@ -619,6 +685,55 @@ impl Forms {
                 self.controls.get(id)?;
                 Some(Some(Value::Int(i32::try_from(id.checked_add(1)?).ok()?)))
             }
+            ("set_Menu", [Value::Reference(form), Value::Reference(menu)]) => {
+                self.controls
+                    .get(menu)
+                    .filter(|c| c.kind.as_str() == "MainMenu")?;
+                let parent = self.controls.get_mut(form).filter(|c| c.is_form)?;
+                if !parent.children.contains(menu) {
+                    parent.children.push(*menu);
+                }
+                Some(None)
+            }
+            ("set_ContextMenu", [Value::Reference(id), Value::Reference(menu)]) => {
+                self.controls
+                    .get(menu)
+                    .filter(|c| c.kind.as_str() == "ContextMenu")?;
+                self.controls.get_mut(id)?.items = vec![Value::Reference(*menu)];
+                Some(None)
+            }
+            ("get_MenuItems", [Value::Reference(menu)]) => {
+                self.controls
+                    .get(menu)
+                    .filter(|c| c.kind.as_str() == "MainMenu")?;
+                Some(Some(Value::ControlCollection(*menu)))
+            }
+            ("Add", [Value::ControlCollection(parent), Value::Reference(child)])
+                if kind == "MenuItemCollection" =>
+            {
+                self.controls
+                    .get(child)
+                    .filter(|c| c.kind.as_str() == "MenuItem")?;
+                let menu = self
+                    .controls
+                    .get_mut(parent)
+                    .filter(|c| c.kind.as_str() == "MainMenu")?;
+                let index = i32::try_from(menu.children.len()).ok()?;
+                if menu.children.contains(child) {
+                    return None;
+                }
+                menu.children.push(*child);
+                Some(Some(Value::Int(index)))
+            }
+            ("set_Width" | "set_Height", [Value::Reference(id), Value::Int(value)]) => {
+                let size = &mut self.controls.get_mut(id)?.size;
+                if method == "set_Width" {
+                    size.0 = *value
+                } else {
+                    size.1 = *value
+                }
+                Some(None)
+            }
             ("get_Controls", [Value::Reference(id)]) => {
                 self.controls.get(id)?;
                 Some(Some(Value::ControlCollection(*id)))
@@ -678,6 +793,8 @@ impl Forms {
                     "Tick" => "Tick",
                     "CheckedChanged" => "CheckedChanged",
                     "SelectedIndexChanged" => "SelectedIndexChanged",
+                    "Resize" => "Resize",
+                    "AfterSelect" => "AfterSelect",
                     "Load" => "Load",
                     "Deactivate" => "Deactivate",
                     "Closing" => "Closing",
@@ -734,6 +851,7 @@ impl Forms {
             }
             (method, [Value::Reference(id), Value::Int(value)]) => {
                 let property = match method {
+                    "set_Dock" if matches!(value, 0 | 1 | 3 | 5) => "Dock",
                     "set_AutoScroll" => "AutoScroll",
                     "set_TabIndex" => "TabIndex",
                     "set_SelectedIndex" => "SelectedIndex",
@@ -787,7 +905,8 @@ impl Forms {
             return Err("Invalid managed form service".into());
         }
         for (&id, c) in &self.controls {
-            if !machine.live_object(id)
+            if c.kind.as_str() == "TreeView"
+                || !machine.live_object(id)
                 || c.children.iter().any(|id| !self.controls.contains_key(id))
                 || c.font.is_some_and(|id| !self.fonts.contains_key(&id))
                 || c.handlers.values().flatten().any(|v| !valid(*v))

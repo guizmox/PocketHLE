@@ -132,6 +132,21 @@ device, a zero-filled byte array costs one unit per four bytes, rounded up.
 Other arrays retain the per-element charge. Mesh stream uploads charge one
 instruction per four bytes. Resource reads still charge per byte.
 
+Managed applications can enumerate the virtual adapter and query its caps
+without creating a device. The adapter reports the guest display size, one
+RGB565 mode, a refresh rate of zero (unspecified), and the package version
+as the virtual driver version. It has no PCI identity. Direct calls and
+property reflection share the same capability table. Reflection covers the
+adapter ordinal, device, vertex processing, surface and alpha comparison
+groups and their implemented flags. Missing properties are omitted.
+This describes the emulated device, independent of host GL acceleration.
+
+In a managed tree view, tap a row to select it or its expander to show
+children. The bottom arrows scroll long labels and lists. Drag the divider
+and release to resize adjacent docked panes. Only top, left and fill docking
+and a single level of menu commands are supported. A session can hold up
+to 4,096 tree entries including view roots, with 1,024 UTF-8 bytes per label.
+
 Managed HTC sensor wrappers linked into the guest can read the existing
 accelerometer and subscribe to navigation ring rotation. The adapter checks
 the wrapper types, method signatures and SDK imports. It handles the managed
@@ -182,6 +197,12 @@ For the sensor-driven model, set `POCKETHLE_VIEWER_EXE` and run
 The test varies gravity, restores the initial pose, zooms in and out at
 constant tilt, and closes with Escape. The same GPU switch applies.
 The default upright sensor position gives a close overhead view.
+
+For adapter diagnostics, set `POCKETHLE_DOCTOR_EXE` to the managed utility and
+run `cargo test --locked -p pocket-netcf adapter_diagnostics -- --ignored`.
+The test selects the adapter, expands the mode and capability groups, scrolls,
+repeats detection, moves the splitter and closes in both orientations.
+This path uses Forms without creating a graphics device.
 A flat device with positive Z acceleration gives a frontal view.
 
 To check the guest loader separately, set `POCKETHLE_MESHES_EXE` to the original

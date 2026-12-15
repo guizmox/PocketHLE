@@ -1,5 +1,6 @@
 //! Managed startup and service dispatch.
 
+mod objects;
 use crate::metadata::d3dm::Member;
 use crate::metadata::{aligned, dword, word, Assembly};
 use crate::{forms, graphics, sensors, storage, system, vm};
@@ -35,12 +36,16 @@ struct Startup<'a> {
 }
 
 impl<'image> vm::Environment<'image> for Startup<'image> {
-    fn constrained_type(&self, token: u32) -> bool {
+    fn constrained_type(&self, token: u32, target: u32, value: vm::Value) -> bool {
+        if self.assembly.framework_type(token) == Some(("System", "Guid")) {
+            return matches!(value, vm::Value::Guid(_))
+                && self.assembly.object_member(target)
+                    == Some(crate::metadata::framework::ObjectMember::ToString);
+        }
         self.assembly
             .external_generic_type(token)
             .is_some_and(|(_, name)| name == "Enumerator")
     }
-
     fn signature(&self, token: u32) -> Option<vm::Signature> {
         self.assembly.signature(token)
     }
@@ -233,6 +238,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     fn is_instance(&self, machine: &vm::Machine, ty: u32, value: vm::Value) -> Option<bool> {
         match self.assembly.framework_type(ty)? {
             ("System", "Object") => Some(true),
+            (crate::metadata::d3dm::D3D, "AdapterInformation") => Some(value == vm::Value::Adapter),
             ("System", "IDisposable") if machine.array_list_cursor(value).is_some() => Some(false),
             ("System.Collections", "IEnumerator") if machine.array_list_cursor(value).is_some() => {
                 Some(true)
@@ -253,6 +259,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             }
             1 => match self.assembly.type_ref((ty & 0xffffff) as usize) {
                 Some(("System", "Object")) => true,
+                Some((crate::metadata::d3dm::D3D, "DisplayMode")) => {
+                    self.assembly.framework_type(ty).is_some() && value == Value::DisplayMode
+                }
                 Some(("System", "TimeSpan")) => {
                     self.assembly.framework_type(ty).is_some()
                         && matches!(value, Value::TimeSpan(_))
@@ -374,7 +383,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             (
                 ("System", "EventHandler")
                 | ("System.ComponentModel", "CancelEventHandler")
-                | ("System.Windows.Forms", "MouseEventHandler"),
+                | ("System.Windows.Forms", "MouseEventHandler" | "TreeViewEventHandler"),
                 [target, Function(method)],
             ) => {
                 let target = match target {
@@ -731,6 +740,27 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 }
             }
         }
+        if matches!(
+            kind,
+            Some(("System", "Type" | "Object" | "String") | ("System.Reflection", _))
+        ) {
+            if let Some(binding) = self.assembly.object_member(token) {
+                return self.object_call(machine, binding, args).map(Some);
+            }
+        }
+        if let (
+            Some((
+                "System.Windows.Forms",
+                class @ ("TreeNode" | "TreeNodeCollection" | "TreeViewEventArgs" | "TreeView"),
+            )),
+            Some(name),
+        ) = (kind, member)
+        {
+            if class != "TreeView" || name == "get_Nodes" {
+                let text = args.last().and_then(|v| self.resolve_string(*v));
+                return self.forms.tree_call(machine, class, name, args, text);
+            }
+        }
         let string = |value| self.resolve_string(value);
         let text = match (kind, member, args) {
             (Some(("System", _)), Some(".ctor"), [object, message])
@@ -772,33 +802,8 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 if self.assembly.object_concat(token) =>
             {
                 let items = machine.array(*array).ok_or(vm::Fault::Reference)?;
-                let mut out = String::new();
-                for &value in items {
-                    let text = match value {
-                        Value::Null => continue,
-                        Value::Int(n) => n.to_string(),
-                        Value::Guid(bytes) => {
-                            let hex = format!("{:032x}", u128::from_be_bytes(bytes));
-                            format!(
-                                "{}-{}-{}-{}-{}",
-                                &hex[..8],
-                                &hex[8..12],
-                                &hex[12..16],
-                                &hex[16..20],
-                                &hex[20..]
-                            )
-                        }
-                        _ => string(value).ok_or(vm::Fault::InvalidSignature)?,
-                    };
-                    if text.len() > 16 * 1024 * 1024 - out.len() {
-                        return Err(vm::Fault::Budget);
-                    }
-                    out.try_reserve(text.len()).map_err(|_| vm::Fault::Budget)?;
-                    out.push_str(&text);
-                }
-                Some(out)
+                Some(self.concat_objects(items)?)
             }
-
             (Some(("System.Text", "Encoding")), Some("get_Default"), []) => {
                 return Ok(Some(Value::DefaultEncoding))
             }
@@ -1521,8 +1526,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             Some((
                 "System.Windows.Forms",
                 class @ ("Form" | "ScrollableControl" | "Panel" | "Label" | "Button" | "CheckBox"
-                | "ComboBox" | "Timer" | "MenuItem" | "MainMenu" | "Control"
-                | "ContainerControl" | "ListControl" | "PictureBox"),
+                | "ComboBox" | "Timer" | "MenuItem" | "MainMenu" | "Control" | "Menu"
+                | "TreeView" | "Splitter" | "ContextMenu" | "ContainerControl"
+                | "ListControl" | "PictureBox"),
             )),
             Some(name),
         ) = (kind, member)
@@ -1531,8 +1537,10 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 return Ok(result);
             }
         }
-        if let (Some(("", class @ ("ControlCollection" | "ObjectCollection"))), Some(name)) =
-            (kind, member)
+        if let (
+            Some(("", class @ ("ControlCollection" | "ObjectCollection" | "MenuItemCollection"))),
+            Some(name),
+        ) = (kind, member)
         {
             if let Some(result) = self.forms.call(machine, class, name, args) {
                 return Ok(result);
@@ -1825,6 +1833,10 @@ impl<'a> Session<'a> {
         let (x, y) = self.form_coordinates(x, y);
         self.startup.forms.set_pointer(x, y);
         let (x, y) = (i32::from(x), i32::from(y));
+        if self.startup.forms.release_splitter(x, y) {
+            self.refresh_forms_frame();
+            return self.finish_close(budget);
+        }
         let Some((target, (left, top))) = self.startup.forms.hit_test(x, y) else {
             return self.finish_close(budget);
         };
@@ -1937,6 +1949,7 @@ impl<'a> Session<'a> {
         if self.rendered_frame().is_some() || !self.startup.forms.running() {
             return;
         }
+        self.startup.forms.dock_controls();
         let (width, height) = self.startup.forms.display_size();
         let (generation, framebuffer) = self
             .forms_frame
@@ -2821,6 +2834,89 @@ mod text3d_tests {
 #[cfg(test)]
 mod viewer_tests {
     use super::*;
+    #[test]
+    #[ignore = "requires POCKETHLE_DOCTOR_EXE"]
+    fn adapter_diagnostics() {
+        let bytes = std::fs::read(std::env::var_os("POCKETHLE_DOCTOR_EXE").unwrap()).unwrap();
+        const BUDGET: usize = 500_000;
+        for (w, h) in [(240, 320), (320, 240)] {
+            let mut s = Session::start(&bytes, (w, h), BUDGET).unwrap();
+            let portrait = w < h;
+            let (cx, cy) = if portrait { (0, 110) } else { (164, 0) };
+            let menu = (40, h as u16 - 10);
+            assert!(!s.startup.d3dm.active());
+            assert!(s.checkpoint(0, Default::default()).is_err());
+            for _ in 0..3 {
+                s.click(menu.0, menu.1, BUDGET).unwrap();
+                s.collect_objects();
+                assert_eq!(
+                    s.startup.forms.tree_labels(5, 5),
+                    ["PocketHLE Direct3D Mobile"]
+                );
+                assert!(s.startup.forms.tree_labels(cx + 5, cy + 5).is_empty());
+                for (x, y) in [(55, 9), (9, 9)] {
+                    s.click(x, y, BUDGET).unwrap();
+                }
+                s.collect_objects();
+                let info = s.startup.forms.tree_labels(5, 5);
+                assert_eq!(info.len(), 9);
+                assert_eq!(info[1], "DriverName: pocket-d3dm");
+                assert_eq!(
+                    info[2],
+                    format!("DriverVersion: {}", env!("CARGO_PKG_VERSION"))
+                );
+                assert_eq!(
+                    info[4],
+                    "DeviceIdentifier: 9edf17c6-1913-4c65-b1b0-249b7998d822"
+                );
+                assert_eq!(
+                    info[7],
+                    format!("current DisplayMode: {w}x{h}xR5G6B5 @ 0 Hz")
+                );
+                for row in (1..=4).rev() {
+                    s.click((cx + 9) as u16, (cy + row * 18 + 9) as u16, BUDGET)
+                        .unwrap();
+                }
+                s.collect_objects();
+                let caps = s.startup.forms.tree_labels(cx + 5, cy + 5);
+                assert_eq!(caps.len(), 11);
+                assert_eq!(caps[0], "AdapterOrdinal: 0");
+                assert_eq!(caps[2], "SupportsHardwareTransformAndLight: False");
+                assert_eq!(caps[10], "SupportsGreaterEqual: True");
+                let before = s.frame().unwrap().2.to_vec();
+                let (tw, th) = if portrait { (240, 106) } else { (160, 216) };
+                s.click(tw * 3 / 8, th - 8, BUDGET).unwrap();
+                assert_ne!(before, s.frame().unwrap().2);
+                s.click(8, th - 8, BUDGET).unwrap();
+                assert_eq!(before, s.frame().unwrap().2);
+                if portrait {
+                    for _ in 0..5 {
+                        s.click(tw - 8, th - 8, BUDGET).unwrap();
+                    }
+                    s.click(27, 63, BUDGET).unwrap();
+                    for _ in 0..5 {
+                        s.click(tw * 5 / 8, th - 8, BUDGET).unwrap();
+                    }
+                } else {
+                    s.click(27, 153, BUDGET).unwrap();
+                }
+                assert_eq!(
+                    s.startup.forms.tree_labels(5, 5)[9],
+                    format!("{w}x{h}xR5G6B5 @ 0 Hz")
+                );
+                s.click(55, 27, BUDGET).unwrap();
+                assert!(s.startup.forms.tree_labels(cx + 5, cy + 5).is_empty());
+            }
+            let (x, y) = if portrait { (20, 108) } else { (162, 20) };
+            let before = s.startup.forms.hit_test(x, y).unwrap().0;
+            s.pointer_down(x as u16, y as u16, BUDGET).unwrap();
+            s.click(x as u16 + 20, y as u16 + 20, BUDGET).unwrap();
+            assert_ne!(s.startup.forms.hit_test(x, y).unwrap().0, before);
+            s.close(BUDGET).unwrap();
+            s.collect_objects();
+            assert!(!s.startup.forms.has_trees());
+        }
+    }
     #[test]
     #[ignore = "requires POCKETHLE_VIEWER_EXE"]
     fn sensor_viewer_moves_and_closes() {

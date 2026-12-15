@@ -95,6 +95,24 @@ pub enum Value {
     HardwareCaps,
     #[serde(skip)]
     Guid([u8; 16]),
+    #[serde(skip)]
+    TreeNodes(usize),
+    #[serde(skip)]
+    TreeSelection(usize),
+    #[serde(skip)]
+    DisplayModes,
+    #[serde(skip)]
+    DisplayMode,
+    #[serde(skip)]
+    DisplayFormat,
+    #[serde(skip)]
+    DriverVersion,
+    #[serde(skip)]
+    CapsType(crate::d3dm::caps::Group),
+    #[serde(skip)]
+    CapsProperty(usize),
+    #[serde(skip)]
+    Boolean(bool),
 }
 
 impl Value {
@@ -216,7 +234,7 @@ pub trait Environment<'image> {
     fn construct_value(&self, _token: u32, _args: &[Value]) -> Option<Value> {
         None
     }
-    fn constrained_type(&self, _token: u32) -> bool {
+    fn constrained_type(&self, _token: u32, _target: u32, _value: Value) -> bool {
         false
     }
     fn call(
@@ -586,6 +604,8 @@ impl Machine {
                 | Value::DrawingSurface(id)
                 | Value::FieldAddress(id, _)
                 | Value::ArrayAddress(id, _)
+                | Value::TreeNodes(id)
+                | Value::TreeSelection(id)
                 | Value::ControlCollection(id)
                 | Value::ItemCollection(id)
                 | Value::ListEnumerator { list: id, .. }
@@ -764,7 +784,9 @@ impl Machine {
                         *value = Value::Null;
                     }
                 }
-                Instruction::CastClass(_) => match stack.last() {
+                Instruction::CastClass(ty) => match stack.last() {
+                    Some(value @ Value::Adapter)
+                        if environment.is_instance(self, ty, *value) == Some(true) => {}
                     Some(Value::Reference(_) | Value::Image(_) | Value::Null) => {}
                     _ => return Err(Fault::ManagedException),
                 },
@@ -1284,11 +1306,12 @@ impl Machine {
                     let mut operands = stack.split_off(start);
                     if let Instruction::ConstrainedCall(ty, _) = instruction {
                         if !method.instance
-                            || !environment.constrained_type(ty)
-                            || operands
+                            || !operands
                                 .first()
-                                .and_then(|value| self.read_address(*value))
-                                .is_none()
+                                .and_then(|v| self.read_address(*v))
+                                .is_some_and(|value| {
+                                    environment.constrained_type(ty, target, value)
+                                })
                         {
                             return Err(Fault::UnsupportedCall(target));
                         }

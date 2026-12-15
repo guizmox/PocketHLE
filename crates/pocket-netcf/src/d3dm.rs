@@ -1,4 +1,5 @@
 //! Compact Framework bindings. Device state and geometry live in pocket-d3dm.
+pub(crate) mod caps;
 mod index;
 mod light;
 mod material;
@@ -494,10 +495,37 @@ impl Graphics {
                 subscribe(&mut self.display(*id)?.reset, *handler)?
             }
             (Member::Adapters, []) => return Ok(Some(Value::AdapterList)),
-            (Member::AdapterOrdinal, [address])
-                if machine.read_address(*address) == Some(Value::DeviceCaps) =>
+            (Member::QueryCaps, [Int(0), Int(0)]) => return Ok(Some(Value::DeviceCaps)),
+            (Member::AdapterEnumerator, [Value::AdapterList])
+            | (Member::ModeEnumerator, [Value::DisplayModes]) => {
+                let item = if member == Member::AdapterEnumerator {
+                    Value::Adapter
+                } else {
+                    Value::DisplayMode
+                };
+                let list = Ref(machine.service_identity()?);
+                machine.array_list(".ctor", &[list])?;
+                machine.array_list("Add", &[list, item])?;
+                return machine.array_list("GetEnumerator", &[list]);
+            }
+            (Member::CurrentMode, [Value::Adapter]) => return Ok(Some(Value::DisplayMode)),
+            (Member::SupportedModes, [Value::Adapter]) => return Ok(Some(Value::DisplayModes)),
+            (Member::DriverVersion, [address])
+                if machine.read_address(*address) == Some(Value::AdapterDetails) =>
             {
-                return Ok(Some(Int(0)))
+                return Ok(Some(Value::DriverVersion))
+            }
+            (
+                Member::ModeWidth | Member::ModeHeight | Member::ModeRefresh | Member::ModeFormat,
+                [address],
+            ) if machine.read_address(*address) == Some(Value::DisplayMode) => {
+                return Ok(Some(match member {
+                    Member::ModeWidth => Int(size.0 as i32),
+                    Member::ModeHeight => Int(size.1 as i32),
+                    // The virtual display has no fixed host refresh rate.
+                    Member::ModeRefresh => Int(0),
+                    _ => Value::DisplayFormat,
+                }));
             }
             (Member::AdapterItem, [Value::AdapterList, Int(index)]) => {
                 if *index != 0 {
@@ -509,9 +537,10 @@ impl Graphics {
                 return Ok(Some(Value::AdapterDetails))
             }
             // The virtual adapter has a stable identity and no PCI vendor or device.
-            (Member::DeviceId | Member::VendorId, [address])
-                if machine.read_address(*address) == Some(Value::AdapterDetails) =>
-            {
+            (
+                Member::DeviceId | Member::VendorId | Member::Revision | Member::SubSystemId,
+                [address],
+            ) if machine.read_address(*address) == Some(Value::AdapterDetails) => {
                 return Ok(Some(Int(0)))
             }
             (Member::Identifier, [address])
@@ -520,17 +549,6 @@ impl Graphics {
                 return Ok(Some(Value::Guid(
                     0x9edf17c6_1913_4c65_b1b0_249b7998d822u128.to_be_bytes(),
                 )))
-            }
-            (Member::HardwareCaps, [address])
-                if machine.read_address(*address) == Some(Value::DeviceCaps) =>
-            {
-                return Ok(Some(Value::HardwareCaps))
-            }
-            // A host GL context does not guarantee hardware acceleration.
-            (Member::HardwareLighting | Member::HardwareRasterization, [address])
-                if machine.read_address(*address) == Some(Value::HardwareCaps) =>
-            {
-                return Ok(Some(Int(0)))
             }
             (Member::Caps, [Ref(id)]) => {
                 self.display(*id)?;
@@ -547,27 +565,6 @@ impl Graphics {
                 } else {
                     size.1
                 } as i32)))
-            }
-            (Member::VertexCaps, [addr])
-                if machine.read_address(*addr) == Some(Value::DeviceCaps) =>
-            {
-                return Ok(Some(Value::VertexProcessingCaps))
-            }
-            (Member::PositionalLights, [addr])
-                if machine.read_address(*addr) == Some(Value::VertexProcessingCaps) =>
-            {
-                return Ok(Some(Int(0)))
-            }
-            (Member::SurfaceCaps, [addr])
-                if machine.read_address(*addr) == Some(Value::DeviceCaps) =>
-            {
-                return Ok(Some(Value::SurfaceCaps))
-            }
-            // This implementation always backs managed vertex and index buffers with system memory.
-            (Member::VideoBuffer, [addr])
-                if machine.read_address(*addr) == Some(Value::SurfaceCaps) =>
-            {
-                return Ok(Some(Int(0)))
             }
             (
                 Member::Buffer,
@@ -734,16 +731,6 @@ impl Graphics {
                     .filter(|d| d.texture_state == *id)
                     .ok_or(invalid)?;
                 return Ok(Some(Ref(d.stage)));
-            }
-            (Member::ComparisonCaps, [addr])
-                if machine.read_address(*addr) == Some(Value::DeviceCaps) =>
-            {
-                return Ok(Some(Value::ComparisonCaps))
-            }
-            (Member::SupportsGreaterEqual, [addr])
-                if machine.read_address(*addr) == Some(Value::ComparisonCaps) =>
-            {
-                return Ok(Some(Int(1)))
             }
             (Member::DepthWrite, [Ref(id), Int(v)]) => {
                 self.render_state(*id)?.set_depth_write(*v != 0)
@@ -967,6 +954,14 @@ impl Graphics {
                     Member::View => device.view = m,
                     _ => device.projection = m,
                 }
+            }
+            (getter, [addr]) => {
+                let property = caps::property(getter).ok_or(Fault::UnsupportedD3dmState)?;
+                let value = property.read(machine.read_address(*addr).ok_or(invalid)?)?;
+                return Ok(Some(match value {
+                    Value::Boolean(flag) => Int(i32::from(flag)),
+                    other => other,
+                }));
             }
             _ => return Err(Fault::UnsupportedD3dmState),
         }

@@ -11,6 +11,8 @@ pub(super) enum Type<'a> {
     Long,
     Bytes,
     IntArray,
+    ObjectArray,
+    ClassArray(&'a str, &'a str),
     ValueArray(&'a str, &'a str),
     Float,
     Double,
@@ -47,6 +49,16 @@ impl<'a> Assembly<'a> {
             29 if rest.first() == Some(&8) => {
                 *bytes = &rest[1..];
                 Type::IntArray
+            }
+            29 if rest.first() == Some(&28) => {
+                *bytes = &rest[1..];
+                Type::ObjectArray
+            }
+            29 if rest.first() == Some(&18) => {
+                let Type::Class(ns, name) = self.component(bytes)? else {
+                    return None;
+                };
+                Type::ClassArray(ns, name)
             }
             29 if rest.first() == Some(&17) => {
                 let Type::Value(ns, name) = self.component(bytes)? else {

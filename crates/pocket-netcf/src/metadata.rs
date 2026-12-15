@@ -847,9 +847,8 @@ impl<'a> Assembly<'a> {
         }
         let expected = match ns {
             DX | D3D => DX,
-            "System" | "System.Threading" | "System.IO" | "System.Text" | "System.Collections" => {
-                "mscorlib"
-            }
+            "System" | "System.Threading" | "System.IO" | "System.Text" | "System.Reflection"
+            | "System.Collections" => "mscorlib",
             "System.Windows.Forms" | "System.Drawing" => ns,
             _ => return None,
         };

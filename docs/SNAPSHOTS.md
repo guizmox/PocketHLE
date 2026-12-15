@@ -98,8 +98,10 @@ cover 64-bit integers, Unicode encoding, byte arrays, seekable assembly streams,
 managed exceptions with messages, tick-based dates, time spans and shared
 `ArrayList` enumerators. Dates stored as Unix seconds in older checkpoints still
 use their original epoch. Older builds cannot read checkpoints
-using those tags. Active Direct3D Mobile sessions, live managed HTC sensor objects and heaps containing
-rectangular Double arrays reject capture before serialization.
+using those tags. Active Direct3D Mobile sessions, live managed HTC sensors,
+tree views or detached tree nodes, and heaps containing rectangular Double
+arrays reject capture before serialization. Tree selection, scrolling and
+node identities are transient even when no 3D device has been created.
 
 CF capture runs between completed IL callbacks. It retains object IDs and aliases,
 free slots, statics and initialized types; forms/controls, images/bitmaps, fonts and

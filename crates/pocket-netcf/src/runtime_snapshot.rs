@@ -111,6 +111,15 @@ impl ManagedSnapshot {
             | vm::Value::Adapter
             | vm::Value::AdapterDetails
             | vm::Value::HardwareCaps
+            | vm::Value::TreeNodes(_)
+            | vm::Value::TreeSelection(_)
+            | vm::Value::DisplayModes
+            | vm::Value::DisplayMode
+            | vm::Value::DisplayFormat
+            | vm::Value::DriverVersion
+            | vm::Value::CapsType(_)
+            | vm::Value::CapsProperty(_)
+            | vm::Value::Boolean(_)
             | vm::Value::Guid(_) => false,
             vm::Value::Image(id) => self.forms.valid_image(id),
             vm::Value::HostString(id) => id < self.strings.len(),
@@ -241,6 +250,9 @@ impl Session<'_> {
         let startup = &self.startup;
         if startup.d3dm.active() {
             return Err("Managed Direct3D Mobile checkpoints are not supported".into());
+        }
+        if startup.forms.has_trees() {
+            return Err("TreeView checkpoints are not supported".into());
         }
         if startup.htc.active() {
             return Err("Active HTC sensor checkpoints are not supported".into());

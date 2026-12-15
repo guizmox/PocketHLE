@@ -5,7 +5,7 @@ use super::{
 };
 use pocket_d3dm::Layout;
 pub(super) const DX: &str = "Microsoft.WindowsMobile.DirectX";
-pub(super) const D3D: &str = "Microsoft.WindowsMobile.DirectX.Direct3D";
+pub(crate) const D3D: &str = "Microsoft.WindowsMobile.DirectX.Direct3D";
 
 pub(crate) fn is_namespace(ns: &str) -> bool {
     matches!(ns, DX | D3D)
@@ -67,10 +67,23 @@ pub(crate) enum Member {
     ResetHandler,
     Caps,
     SurfaceCaps,
-    VideoBuffer,
+    VideoVertexBuffer,
+    VideoIndexBuffer,
     Format(Layout),
     VertexFloat(Layout, usize),
     Adapters,
+    AdapterEnumerator,
+    ModeEnumerator,
+    CurrentMode,
+    SupportedModes,
+    ModeWidth,
+    ModeHeight,
+    ModeFormat,
+    ModeRefresh,
+    DriverVersion,
+    Revision,
+    SubSystemId,
+    QueryCaps,
     AdapterOrdinal,
     AdapterItem,
     AdapterInformation,
@@ -492,6 +505,60 @@ impl<'a> Assembly<'a> {
                     .position(|&n| n == field)?;
                 VertexFloat(layout, index)
             }
+            (
+                D3D,
+                "Manager",
+                "GetDeviceCaps",
+                STATIC,
+                Value(D3D, "Caps"),
+                [Int, Value(D3D, "DeviceType")],
+            ) => QueryCaps,
+            (
+                D3D,
+                "AdapterListCollection",
+                "GetEnumerator",
+                INSTANCE,
+                Class("System.Collections", "IEnumerator"),
+                [],
+            ) => AdapterEnumerator,
+            (
+                D3D,
+                "DisplayModeCollection",
+                "GetEnumerator",
+                INSTANCE,
+                Class("System.Collections", "IEnumerator"),
+                [],
+            ) => ModeEnumerator,
+            (
+                D3D,
+                "AdapterInformation",
+                "get_CurrentDisplayMode",
+                INSTANCE,
+                Value(D3D, "DisplayMode"),
+                [],
+            ) => CurrentMode,
+            (
+                D3D,
+                "AdapterInformation",
+                "get_SupportedDisplayModes",
+                INSTANCE,
+                Class(D3D, "DisplayModeCollection"),
+                [],
+            ) => SupportedModes,
+            (
+                D3D,
+                "AdapterDetails",
+                "get_DriverVersion",
+                INSTANCE,
+                Class("System", "Version"),
+                [],
+            ) => DriverVersion,
+            (D3D, "AdapterDetails", "get_Revision", INSTANCE, Int, []) => Revision,
+            (D3D, "AdapterDetails", "get_SubSystemId", INSTANCE, Int, []) => SubSystemId,
+            (D3D, "DisplayMode", "get_Width", INSTANCE, Int, []) => ModeWidth,
+            (D3D, "DisplayMode", "get_Height", INSTANCE, Int, []) => ModeHeight,
+            (D3D, "DisplayMode", "get_RefreshRate", INSTANCE, Int, []) => ModeRefresh,
+            (D3D, "DisplayMode", "get_Format", INSTANCE, Value(D3D, "Format"), []) => ModeFormat,
             (D3D, "Manager", "get_Adapters", STATIC, Class(D3D, "AdapterListCollection"), []) => {
                 Adapters
             }
@@ -573,14 +640,12 @@ impl<'a> Assembly<'a> {
             (D3D, "Caps", "get_SurfaceCaps", INSTANCE, Value(D3D, "SurfaceCaps"), []) => {
                 SurfaceCaps
             }
-            (
-                D3D,
-                "SurfaceCaps",
-                "get_SupportsVidVertexBuffer" | "get_SupportsVidIndexBuffer",
-                INSTANCE,
-                Bool,
-                [],
-            ) => VideoBuffer,
+            (D3D, "SurfaceCaps", "get_SupportsVidVertexBuffer", INSTANCE, Bool, []) => {
+                VideoVertexBuffer
+            }
+            (D3D, "SurfaceCaps", "get_SupportsVidIndexBuffer", INSTANCE, Bool, []) => {
+                VideoIndexBuffer
+            }
             (D3D, "PresentParameters", "set_EnableAutoDepthStencil", INSTANCE, Void, [Bool]) => {
                 AutoDepth
             }
