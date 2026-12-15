@@ -21,7 +21,24 @@ pub(crate) enum MaterialProperty {
     Ambient,
 }
 #[derive(PartialEq, Debug, Clone, Copy)]
+pub(crate) enum FontProperty {
+    FaceName,
+    Height,
+    Width,
+    Weight,
+    CharSet,
+    OutputPrecision,
+    PitchAndFamily,
+    Quality,
+}
+#[derive(PartialEq, Debug, Clone, Copy)]
 pub(crate) enum Member {
+    FontProperty(FontProperty),
+    FontReset,
+    Sprite,
+    SpriteReset,
+    SpriteBegin,
+    SpriteEnd,
     Font,
     VectorAxis(usize),
     GetParameters,
@@ -189,6 +206,7 @@ impl<'a> Assembly<'a> {
             (D3D, name) if vertex_layout(name).is_some() => {
                 Some(Value::Vertex(vertex_layout(name)?, [0; 8]))
             }
+            (D3D, "FontDescription") => Some(Value::FontDescription(Default::default())),
             (D3D, "VertexFormats") => Some(Value::Int(0)),
             (D3D, "Material") => Some(Value::Material(None)),
             (D3D, "AttributeRange") => Some(Value::AttributeRange([0; 5])),
@@ -211,6 +229,7 @@ impl<'a> Assembly<'a> {
             && matches!(self.owner(token), Some((D3D, _)))
     }
     pub(crate) fn d3dm_member(&self, token: u32) -> Option<Member> {
+        use self::FontProperty as F;
         use Member::*;
         use Type::{Bool, Class, Float, Int, Value, Void};
         let (ns, owner) = self.owner(token)?;
@@ -261,6 +280,24 @@ impl<'a> Assembly<'a> {
                 Void,
                 [Value(D3D, "FillMode")],
             ) => FillMode,
+            (D3D, "FontDescription", name, INSTANCE, Void, [ty]) => {
+                FontProperty(match (name, ty) {
+                    ("set_FaceName", Type::Text) => F::FaceName,
+                    ("set_Height", Int) => F::Height,
+                    ("set_Width", Int) => F::Width,
+                    ("set_Weight", Value(D3D, "FontWeight")) => F::Weight,
+                    ("set_CharSet", Value(D3D, "CharacterSet")) => F::CharSet,
+                    ("set_OutputPrecision", Value(D3D, "Precision")) => F::OutputPrecision,
+                    ("set_PitchAndFamily", Value(D3D, "PitchAndFamily")) => F::PitchAndFamily,
+                    ("set_Quality", Value(D3D, "FontQuality")) => F::Quality,
+                    _ => return None,
+                })
+            }
+            (D3D, "Font", "OnResetDevice", INSTANCE, Void, []) => FontReset,
+            (D3D, "Sprite", ".ctor", INSTANCE, Void, [DEVICE]) => Sprite,
+            (D3D, "Sprite", "OnResetDevice", INSTANCE, Void, []) => SpriteReset,
+            (D3D, "Sprite", "Begin", INSTANCE, Void, [Value(D3D, "SpriteFlags")]) => SpriteBegin,
+            (D3D, "Sprite", "End", INSTANCE, Void, []) => SpriteEnd,
             (
                 D3D,
                 "Font",
@@ -268,11 +305,17 @@ impl<'a> Assembly<'a> {
                 INSTANCE,
                 Int,
                 [Class(D3D, "Sprite"), Type::Text, Value("System.Drawing", "Point"), COLOR]
-                | [Class(D3D, "Sprite"), Type::Text, Int, Int, COLOR],
+                | [Class(D3D, "Sprite"), Type::Text, Int, Int, COLOR]
+                | [Class(D3D, "Sprite"), Type::Text, Value("System.Drawing", "Rectangle"), Value(D3D, "DrawTextFormat"), COLOR],
             ) => DrawText,
-            (D3D, "Font", ".ctor", INSTANCE, Void, [DEVICE, Class("System.Drawing", "Font")]) => {
-                Font
-            }
+            (
+                D3D,
+                "Font",
+                ".ctor",
+                INSTANCE,
+                Void,
+                [DEVICE, Class("System.Drawing", "Font")] | [DEVICE, Value(D3D, "FontDescription")],
+            ) => Font,
             (DX, "Vector3", name, FIELD, Float, []) => {
                 VectorAxis(["X", "Y", "Z"].iter().position(|&n| n == name)?)
             }

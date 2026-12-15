@@ -105,10 +105,20 @@ Standalone index buffers accept full Int16 uploads in system memory.
 It checks the index slice and the declared vertex range before drawing.
 Each device allows 256 standalone index buffers and 1,048,576 indices in total.
 
-`Font.DrawText` accepts opaque text without a sprite, using either a point
-or two integer coordinates. The first call resolves the scene to a private
-RGB565 buffer. Additional lines use the kernel text renderer on that buffer.
-`Present` publishes the result. Clears and geometry after text are unsupported.
+`Font` accepts a drawing font or a copy of a managed `FontDescription`.
+The kernel font resolver selects glyphs and substitutes unavailable faces.
+`Font.DrawText` draws opaque text at a point, at integer coordinates or
+inside a rectangle. Rectangle formatting supports clipping, `NoClip`,
+space-delimited word wrapping and eight-column tab expansion. Complex
+script shaping and bidirectional layout remain unsupported.
+
+The first text call resolves the scene to a private RGB565 buffer.
+Subsequent calls draw there until `Present`. A single active `Sprite`
+can group text calls between `Begin` and `End`. The text pass accepts
+`AlphaBlend` and `SortTexture` flags and preserves order on the shared
+overlay. It does not implement image sprites. Font and sprite reset
+notifications validate live resources outside a scene. Neither resource
+owns volatile GPU data. Clears and geometry after text are unsupported.
 
 For managed D3DM applications, the host allows up to four million instructions
 for startup and pointer release to accommodate procedural geometry. Frame and
@@ -142,6 +152,13 @@ For the forest scene, set `POCKETHLE_BILLBOARD_EXE` and run
 `cargo test --locked -p pocket-netcf sorted_billboards -- --ignored`.
 The test checks the order of all 75 trees against the camera direction,
 frame changes, live object counts and shutdown. The same GPU switch applies.
+
+For formatted text, set `POCKETHLE_TEXT3D_EXE` and run
+`cargo test --locked -p pocket-netcf formatted_text -- --ignored`.
+The test checks repeated presentation of a static image, paragraph wrapping,
+six sprite lines and resource release in portrait and landscape. The same
+GPU switch applies. At 320 × 240 the sample positions the red line and the
+first white line at the same height. Use 240 × 320 to see them separately.
 
 To check the guest loader separately, set `POCKETHLE_MESHES_EXE` to the original
 sample and run `cargo test --locked -p pocket-netcf embedded_mesh_loader -- --ignored`.

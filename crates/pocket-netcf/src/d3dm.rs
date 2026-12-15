@@ -14,6 +14,7 @@ use pocket_d3dm::{
     math, Cull, Device, Error, Layout, Primitive, Texture, Vertex, VertexBuffer, MAX_VERTICES,
 };
 use std::collections::{BTreeMap, HashMap};
+pub(crate) use text::FontDescription;
 
 #[derive(Default)]
 struct Parameters {
@@ -144,6 +145,7 @@ struct Display {
     light_collection: usize,
     presentation: usize,
     overlay: Option<pocket_kernel::gdi::Bitmap>,
+    sprites: text::Sprites,
     fonts: BTreeMap<usize, pocket_kernel::gdi::Font>,
     alpha: state::Alpha,
     texture_enabled: bool,
@@ -171,6 +173,7 @@ impl Display {
             light_collection: machine.service_identity()?,
             presentation: machine.service_identity()?,
             overlay: None,
+            sprites: Default::default(),
             fonts: BTreeMap::new(),
             alpha: Default::default(),
             texture_enabled: true,
@@ -277,6 +280,7 @@ impl Graphics {
             );
             roots.extend(d.lights.iter().flatten().map(|l| Value::Reference(l.id)));
             roots.extend(d.bound.map(Value::Reference));
+            roots.extend(d.sprites.active.map(Value::Reference));
             roots.extend(d.indices.map(Value::Reference));
             roots.extend(d.stream.map(Value::Reference));
             roots.extend(d.reset.iter().copied());
@@ -290,6 +294,7 @@ impl Graphics {
         ]
         .contains(&id)
             || d.lights.iter().flatten().any(|l| l.id == id)
+            || d.sprites.ids.contains(&id)
             || d.fonts.contains_key(&id)
             || d.textures.contains_key(&id)
         {
@@ -316,6 +321,7 @@ impl Graphics {
         } else if let Some(d) = self.display.as_mut() {
             d.meshes.sweep(live);
             d.index_buffers.retain(|&id, _| live[id]);
+            d.sprites.ids.retain(|&id| live[id]);
             d.fonts.retain(|&id, _| live[id]);
             for (_, texture) in d.textures.extract_if(|&id, _| !live[id]) {
                 d.device.release_texture(texture);
@@ -849,7 +855,25 @@ impl Graphics {
                     .draw(primitive, b, *first as u32, *count as u32)
                     .map_err(fault)?;
             }
-            (Member::End, [Ref(id)]) => self.display(*id)?.device.end_scene().map_err(fault)?,
+            (Member::Sprite, [Ref(id), Ref(device)]) => {
+                self.display(*device)?.sprites.create(*id)?
+            }
+            (
+                Member::SpriteReset | Member::SpriteBegin | Member::SpriteEnd | Member::FontReset,
+                _,
+            ) => {
+                self.display
+                    .as_mut()
+                    .ok_or(invalid)?
+                    .text_event(member, args)?;
+            }
+            (Member::End, [Ref(id)]) => {
+                let d = self.display(*id)?;
+                if d.sprites.active.is_some() {
+                    return Err(invalid);
+                }
+                d.device.end_scene().map_err(fault)?;
+            }
             (Member::Present, [Ref(id)]) => self.display(*id)?.present()?,
             (Member::TransformSlot, [Ref(id), Int(slot), Ref(key)]) => {
                 let m = *self.matrices.get(key).ok_or(Fault::Reference)?;

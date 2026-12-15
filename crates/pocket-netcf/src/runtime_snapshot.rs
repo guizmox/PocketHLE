@@ -98,6 +98,7 @@ impl ManagedSnapshot {
         let valid_value = |value| match value {
             vm::Value::Vertex(..)
             | vm::Value::VectorPair(..)
+            | vm::Value::FontDescription(_)
             | vm::Value::ComparisonCaps
             | vm::Value::VertexProcessingCaps
             | vm::Value::VertexFormat(_)

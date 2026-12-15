@@ -70,6 +70,8 @@ pub enum Value {
     #[serde(skip)]
     StaticAddress(u32),
     #[serde(skip)]
+    FontDescription(crate::d3dm::FontDescription),
+    #[serde(skip)]
     ComparisonCaps,
     #[serde(skip)]
     VertexProcessingCaps,

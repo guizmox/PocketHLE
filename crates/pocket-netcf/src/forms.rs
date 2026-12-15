@@ -517,6 +517,7 @@ impl Forms {
                     Control {
                         kind: kind.into(),
                         is_form,
+                        size: if is_form { self.display_size } else { (0, 0) },
                         ..Control::default()
                     },
                 );
@@ -823,5 +824,32 @@ impl Forms {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+    #[test]
+    fn only_forms_default_to_the_display_and_explicit_sizes_win() {
+        use Value::{Reference, Size};
+        let mut forms = Forms::default();
+        forms.set_display_size((240, 320));
+        let machine = Machine::new(100);
+        for (id, kind, expected) in [(0, "Form", Size(240, 320)), (1, "Button", Size(0, 0))] {
+            let target = Reference(id);
+            forms.call(&machine, kind, ".ctor", &[target]).unwrap();
+            assert_eq!(
+                forms.call(&machine, kind, "get_ClientSize", &[target]),
+                Some(Some(expected))
+            );
+            forms
+                .call(&machine, kind, "set_ClientSize", &[target, Size(80, 40)])
+                .unwrap();
+            assert_eq!(
+                forms.call(&machine, kind, "get_ClientSize", &[target]),
+                Some(Some(Size(80, 40)))
+            );
+        }
     }
 }

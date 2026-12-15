@@ -372,6 +372,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             {
                 Some(Int(0))
             }
+            (("System.Drawing", "Rectangle"), [Int(x), Int(y), Int(w), Int(h)]) => {
+                Some(vm::Value::Rectangle(*x, *y, *w, *h))
+            }
             (("System.Drawing", "Point"), [Int(x), Int(y)]) => Some(Point(*x, *y)),
             (("System.Drawing", "SizeF"), [Float(w), Float(h)]) => Some(SizeF(*w, *h)),
             (("System.Drawing", "Size"), [Int(w), Int(h)]) => Some(Size(*w, *h)),
@@ -529,6 +532,32 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 };
                 return self.intern(name.to_owned()).map(Some);
             }
+            if let Member::FontProperty(property) = binding {
+                use crate::metadata::d3dm::FontProperty;
+                use vm::Value::{FontDescription, HostString};
+                let [address, value] = args else {
+                    return Err(vm::Fault::InvalidD3dmCall);
+                };
+                let Some(FontDescription(mut description)) = machine.read_address(*address) else {
+                    return Err(vm::Fault::InvalidD3dmCall);
+                };
+                if property == FontProperty::FaceName {
+                    let name = self
+                        .resolve_string(*value)
+                        .ok_or(vm::Fault::InvalidD3dmCall)?;
+                    if name.encode_utf16().count() >= 32 || name.contains('\0') {
+                        return Err(vm::Fault::InvalidD3dmCall);
+                    }
+                    let HostString(index) = self.intern(name)? else {
+                        return Err(vm::Fault::InvalidD3dmCall);
+                    };
+                    description.face = Some(index);
+                } else {
+                    description.set(property, *value)?;
+                }
+                machine.write_address(*address, FontDescription(description))?;
+                return Ok(None);
+            }
             if binding == Member::DrawText {
                 let [_, _, text, ..] = args else {
                     return Err(vm::Fault::InvalidD3dmCall);
@@ -540,15 +569,27 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 return self.d3dm.draw_text(args, &string).map(Some);
             }
             if binding == Member::Font {
-                let [vm::Value::Reference(id), vm::Value::Reference(device), vm::Value::Reference(font)] =
-                    args
-                else {
+                let [vm::Value::Reference(id), vm::Value::Reference(device), font] = args else {
                     return Err(vm::Fault::InvalidD3dmCall);
                 };
-                let source = self
-                    .forms
-                    .render_font(*font)
-                    .ok_or(vm::Fault::InvalidD3dmCall)?;
+                let source = match font {
+                    vm::Value::Reference(id) => self
+                        .forms
+                        .render_font(*id)
+                        .ok_or(vm::Fault::InvalidD3dmCall)?,
+                    vm::Value::FontDescription(desc) => {
+                        let face = match desc.face {
+                            Some(i) => self
+                                .strings
+                                .get(i)
+                                .ok_or(vm::Fault::InvalidD3dmCall)?
+                                .as_ref(),
+                            None => "",
+                        };
+                        desc.font(face)
+                    }
+                    _ => return Err(vm::Fault::InvalidD3dmCall),
+                };
                 self.d3dm.create_font(*id, *device, source)?;
                 return Ok(None);
             }
@@ -1514,6 +1555,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 Some("get_Blue") => Some(0xff0000ffu32),
                 Some("get_DarkGoldenrod") => Some(0xffb8860bu32),
                 Some("get_MediumOrchid") => Some(0xffba55d3u32),
+                Some("get_CornflowerBlue") => Some(0xff6495edu32),
                 Some("get_Cornsilk") => Some(0xfffff8dcu32),
                 Some("get_Gold") => Some(0xffff_d700u32),
                 Some("get_White") => Some(0xffff_ffffu32),
@@ -2627,5 +2669,65 @@ mod billboard_tests {
         s.close(500_000).unwrap();
         s.collect_objects();
         assert!(!s.startup.d3dm.active());
+    }
+}
+
+#[cfg(test)]
+mod text3d_tests {
+    #[test]
+    #[ignore = "requires POCKETHLE_TEXT3D_EXE"]
+    fn formatted_text_reflows_and_releases_resources() {
+        let bytes = std::fs::read(std::env::var_os("POCKETHLE_TEXT3D_EXE").unwrap()).unwrap();
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        let mut paragraph_bottoms = Vec::new();
+        for size in [(240, 320), (320, 240)] {
+            let mut session =
+                super::Session::start_in(&bytes, size, 500_000, None, None, (gpu, 1), None)
+                    .unwrap();
+            assert_eq!(session.startup.d3dm.gpu_active(), gpu);
+            let mut last = None;
+            let mut live = None;
+            for ms in [250, 1250, 2500] {
+                session.startup.started =
+                    std::time::Instant::now() - std::time::Duration::from_millis(ms);
+                session.tick(ms, 500_000).unwrap();
+                let (serial, dimensions, pixels) = session.frame().unwrap();
+                assert_eq!(dimensions, size);
+                // The sample invalidates continuously but leaves its FPS counter off.
+                if let Some((previous, image)) = &last {
+                    assert!(serial > *previous);
+                    assert!(pixels == image);
+                }
+                last = Some((serial, pixels.to_vec()));
+                session.collect_objects();
+                let count = session.machine.object_count();
+                assert_eq!(count, *live.get_or_insert(count));
+            }
+            let (_, pixels) = last.unwrap();
+            let (w, h) = (size.0 as usize, size.1 as usize);
+            let rows = |start: usize, end: usize, color: u16| {
+                pixels
+                    .chunks_exact(2 * w)
+                    .enumerate()
+                    .take(end)
+                    .skip(start)
+                    .filter_map(|(y, row)| {
+                        row.chunks_exact(2)
+                            .any(|p| p == color.to_le_bytes())
+                            .then_some(y)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let blue = pocket_kernel::framebuffer::pack_rgb565(100, 149, 237);
+            paragraph_bottoms.push(*rows(35, 150, blue).last().unwrap());
+            assert!(!rows(150, 165, 0xf800).is_empty());
+            for y in (h - 90..h).step_by(15) {
+                assert!(!rows(y, y + 15, 0xffff).is_empty());
+            }
+            session.close(500_000).unwrap();
+            session.collect_objects();
+            assert!(!session.startup.d3dm.active());
+        }
+        assert!(paragraph_bottoms[0] > paragraph_bottoms[1]);
     }
 }

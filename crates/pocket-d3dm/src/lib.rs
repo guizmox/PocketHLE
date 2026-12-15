@@ -197,6 +197,9 @@ impl Device {
             Ok(())
         }
     }
+    pub fn in_scene(&self) -> bool {
+        self.in_scene
+    }
     pub fn begin_scene(&mut self) -> Result<(), Error> {
         if self.in_scene || self.overlay {
             return Err(Error::InvalidCall);
