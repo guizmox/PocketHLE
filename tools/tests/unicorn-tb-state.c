@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <unicorn/unicorn.h>
 #include <unicorn/arm.h>
+#include "../../vendor/unicorn-engine-sys/qemu/accel/tcg/win32-code-cache.h"
 
 static void ok(uc_err error) { assert(error == UC_ERR_OK); }
 static void reg(uc_engine *uc, int id, uint32_t value) {
@@ -16,7 +17,50 @@ static uint32_t read_reg(uc_engine *uc, int id) {
     return value;
 }
 
+/* Exercise Windows reservation boundaries on every CI host. */
+static void check_code_cache_commit(void) {
+    const uintptr_t start = 0x10000000;
+    const size_t chunk = 4u * 1024u * 1024u;
+    const size_t capacity = 2 * chunk;
+    const uintptr_t end = start + capacity;
+    assert(win32_code_cache_commit_size(0, capacity, 1) == 0);
+    assert(win32_code_cache_commit_size(start, 0, start) == 0);
+    assert(win32_code_cache_commit_size(start, capacity, start - 1) == 0);
+    assert(win32_code_cache_commit_size(start, capacity, end) == 0);
+    assert(win32_code_cache_commit_size(start, capacity, start) == chunk);
+    assert(win32_code_cache_commit_size(start, capacity, end - chunk) == chunk);
+    assert(win32_code_cache_commit_size(start, capacity, end - chunk + 1) == chunk - 1);
+    assert(win32_code_cache_commit_size(start, capacity, end - 1) == 1);
+    assert(win32_code_cache_commit_size(start, chunk / 4, start) == chunk / 4);
+}
+
+/* A small buffer exercises the final partial commit on Windows. Rewriting
+ * one instruction also forces repeated translation and cache recycling. */
+static void check_small_code_cache(void) {
+    uc_engine *uc;
+    uint32_t size = 0;
+    const uint32_t code[] = {0xe3a00000, 0xe12fff1e}; /* mov r0,#0; bx lr */
+    ok(uc_open(UC_ARCH_ARM, UC_MODE_ARM, &uc));
+    ok(uc_ctl_set_tcg_buffer_size(uc, (uint32_t)(1u << 20)));
+    ok(uc_ctl_get_tcg_buffer_size(uc, &size));
+    assert(size == (1u << 20));
+    ok(uc_mem_map(uc, 0x1000, 0x1000, UC_PROT_ALL));
+    ok(uc_mem_write(uc, 0x1000, code, sizeof(code)));
+    reg(uc, UC_ARM_REG_LR, 0x1800);
+    for (uint32_t i = 0; i < 16384; ++i) {
+        uint32_t value = i & 0xff;
+        uint32_t instruction = code[0] | value;
+        ok(uc_mem_write(uc, 0x1000, &instruction, sizeof(instruction)));
+        ok(uc_ctl_remove_cache(uc, (uint64_t)0x1000, (uint64_t)0x1004));
+        ok(uc_emu_start(uc, 0x1000, 0x1800, 0, 0));
+        assert(read_reg(uc, UC_ARM_REG_R0) == value);
+    }
+    ok(uc_close(uc));
+}
+
 int main(void) {
+    check_code_cache_commit();
+    check_small_code_cache();
     const int models[] = {UC_CPU_ARM_1176, UC_CPU_ARM_CORTEX_A15};
     for (unsigned model = 0; model < 2; ++model) {
         uc_engine *uc;

@@ -863,7 +863,7 @@ static inline void *alloc_code_gen_buffer(struct uc_struct *uc)
     return buf;
 }
 #elif defined(_WIN32)
-#define COMMIT_COUNT (1024) // Commit 4MB per exception
+#include "win32-code-cache.h"
 #define CLOSURE_SIZE (4096)
 
 #ifdef _WIN64
@@ -879,22 +879,13 @@ static LONG __fastcall code_gen_buffer_handler(PEXCEPTION_POINTERS ptr, struct u
 {
     PEXCEPTION_RECORD record = ptr->ExceptionRecord;
     if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
-        uint8_t* base = (uint8_t*)(record->ExceptionInformation[1]);
-        uint8_t* left = uc->tcg_ctx->initial_buffer;
-        uint8_t* right = left + uc->tcg_ctx->initial_buffer_size;
-        if (left && base >= left && base < right) {
-            // It's our region
-            uint8_t* base_end = base + COMMIT_COUNT * 4096;
-            uint32_t size = COMMIT_COUNT * 4096;
-            if (base_end >= right) {
-                size = base_end - base;
-                // whoops, we are almost run out of memory! Commit all instead
-            }
-            if (VirtualAlloc(base, size, MEM_COMMIT, PAGE_EXECUTE_READWRITE)) {
-                return EXCEPTION_CONTINUE_EXECUTION;
-            } else {
-                return EXCEPTION_CONTINUE_SEARCH;
-            }
+        uintptr_t fault = record->ExceptionInformation[1];
+        size_t size = win32_code_cache_commit_size(
+            (uintptr_t)uc->tcg_ctx->initial_buffer,
+            uc->tcg_ctx->initial_buffer_size, fault);
+        if (size && VirtualAlloc((void *)fault, size, MEM_COMMIT,
+                                 PAGE_EXECUTE_READWRITE)) {
+            return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
     return EXCEPTION_CONTINUE_SEARCH;
