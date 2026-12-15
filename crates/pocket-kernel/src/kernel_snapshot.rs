@@ -78,6 +78,7 @@ pub struct KernelSnapshot {
     0x0206, 1 => temporary_files: vfs::TemporaryFiles = vfs::TemporaryFiles::default();
     0x0207, 1 => file_metadata: vfs::MetadataSnapshot = vfs::MetadataSnapshot::default();
     0x0208, 1 => console_devices: vfs::ConsoleSnapshot = vfs::ConsoleSnapshot::default();
+    0x0209, 1 => view_protections: std::collections::BTreeMap<u32,u32> = std::collections::BTreeMap::new();
     // Process services.
     0x0301, 1 => registry: registry::RegistryProcessSnapshot;
     0x0302, 1 => crypto: crypto::CryptoState;
@@ -454,6 +455,7 @@ impl KernelState {
             taskbar_notifications: self.shell_registration.taskbar_notifications.clone(),
             control_panel: self.control_panel.clone(),
             device_settings: self.device_settings.clone(),
+            view_protections: self.mapped_views.protections.clone(),
             mappings,
             handles,
             registry: self.registry.capture_process_snapshot()?,
@@ -1553,7 +1555,14 @@ impl KernelSnapshot {
         state.window_menus = self.window_menus;
         state.next_menu_handle = self.next_menu_handle;
         state.sub_menus = self.sub_menus;
-        Ok(self.mappings)
+        let mut mappings = self.mappings;
+        if !self.view_protections.is_empty() {
+            mappings
+                .as_mut()
+                .ok_or("missing views for page protections")?
+                .protections = self.view_protections;
+        }
+        Ok(mappings)
     }
 }
 

@@ -16589,3 +16589,79 @@ fn window_proc_resolves_only_unmapped_local_arm_code_aliases() {
     ctx.cpu.map_region(0x02011000, 0x1000, Prot::READ).unwrap();
     assert_eq!(local_callback_address(&ctx, 0x02011000), 0x02011000);
 }
+
+#[test]
+fn virtual_protect_mapped_pages_respects_view_bounds_aliases_and_unmap() {
+    use crate::bluetooth::tests::{call, setup};
+    use pocket_kernel::file_mapping::FileMapping;
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    macro_rules! api {
+        ($name:literal,$args:expr) => {
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                $name,
+                $args,
+            )
+        };
+    }
+    let object = FileMapping::anonymous(42, 12288, None).unwrap();
+    // SAFETY: this test is the sole user of the CPU and both views.
+    let (base, alias) = unsafe {
+        (
+            kernel
+                .mapped_views
+                .map(&mut cpu, object.clone(), 2, 0, 0)
+                .unwrap(),
+            kernel
+                .mapped_views
+                .map(&mut cpu, object.clone(), 4, 0, 0)
+                .unwrap(),
+        )
+    };
+    let out = 0x1100;
+    let mid = base + 4096;
+    assert_eq!(
+        api!("VirtualProtect", &[mid + 2, 4, 0x40, out]),
+        DispatchOutcome::ReturnedR0(1)
+    );
+    assert_eq!(cpu.read_u32_le(out).unwrap(), 4);
+    assert!(cpu.check_guest_access(mid, 4096, Prot::EXEC).is_ok());
+    for page in [base, mid + 4096, alias + 4096] {
+        assert!(cpu.check_guest_access(page, 1, Prot::EXEC).is_err());
+    }
+    for (page, flags) in [(base, 4), (mid, 0x40), (mid + 4096, 4)] {
+        assert_eq!(
+            api!("VirtualQuery", &[page, out, 28]),
+            DispatchOutcome::ReturnedR0(28)
+        );
+        assert_eq!(cpu.read_u32_le(out + 12).unwrap(), 4096);
+        assert_eq!(cpu.read_u32_le(out + 20).unwrap(), flags);
+    }
+    for args in [
+        [alias, 1, 4, out],
+        [alias, 1, 0x40, out],
+        [mid, 8193, 2, out],
+        [mid, 1, 2, 0],
+        [mid, 1, 0x80, out],
+    ] {
+        assert_eq!(
+            api!("VirtualProtect", &args),
+            DispatchOutcome::ReturnedR0(0)
+        );
+    }
+    assert!(cpu.check_guest_access(mid, 4096, Prot::EXEC).is_ok());
+    assert_eq!(
+        api!("VirtualProtect", &[mid + 4095, 2, 2, out]),
+        DispatchOutcome::ReturnedR0(1)
+    );
+    assert_eq!(cpu.read_u32_le(out).unwrap(), 0x40);
+    assert_eq!(kernel.mapped_views.protection_run(mid), Some((2, 8192)));
+    kernel.mapped_views.unmap(&mut cpu, base).unwrap();
+    // SAFETY: both aliases are still confined to this test.
+    let reused = unsafe { kernel.mapped_views.map(&mut cpu, object, 2, 0, 0) }.unwrap();
+    assert_eq!(reused, base);
+    assert_eq!(kernel.mapped_views.protection_run(base), Some((4, 12288)));
+}

@@ -77,12 +77,88 @@ pub struct View {
 #[derive(Default)]
 pub struct MappedViews {
     views: BTreeMap<u32, View>,
+    legacy_arm_ce: bool,
+    // Sparse, per-view overrides. Aliases share bytes, never access rights.
+    pub(crate) protections: BTreeMap<u32, u32>,
 }
 // Reserve a non-overlapping arena: below it are thread stacks/private heaps;
 // above it begin API thunks at 0x70000000. Runtime DLLs stop at 0x50000000.
+const FILE_MAP_ALL_ACCESS: u32 = 0x000f_001f;
 pub const VIEW_BASE: u32 = 0x60000000;
 pub const VIEW_END: u32 = 0x70000000;
+pub fn virtual_page_permissions(protect: u32) -> Option<Prot> {
+    Some(match protect {
+        1 => Prot::NONE,
+        2 => Prot::READ,
+        4 => Prot::READ | Prot::WRITE,
+        0x10 => Prot::EXEC,
+        0x20 => Prot::EXEC | Prot::READ,
+        0x40 => Prot::EXEC | Prot::READ | Prot::WRITE,
+        _ => return None,
+    })
+}
+
+impl View {
+    fn initial_protection(&self) -> u32 {
+        if self.prot == Prot::ALL {
+            0x40
+        } else if self.prot.contains(Prot::WRITE) {
+            4
+        } else {
+            2
+        }
+    }
+    /// An explicit protection change applies to the requested pages only.
+    /// Never upgrade a read-only alias, even if its backing is writable.
+    pub fn permits(&self, protection: u32) -> bool {
+        virtual_page_permissions(protection)
+            .is_some_and(|p| self.prot.contains(Prot::WRITE) || Prot::READ.contains(p))
+    }
+}
 impl MappedViews {
+    // Derive the target from the loaded image, never from snapshot metadata.
+    pub(crate) fn for_image(machine: u16, subsystem: u16) -> Self {
+        Self {
+            legacy_arm_ce: crate::image_memory::legacy_arm_ce(machine, subsystem),
+            ..Self::default()
+        }
+    }
+
+    /// Return the effective CE flags and contiguous bytes from this page.
+    pub fn protection_run(&self, address: u32) -> Option<(u32, u32)> {
+        let (base, view) = self.containing(address)?;
+        let page = address & !4095;
+        let initial = view.initial_protection();
+        let flags = self.protections.get(&page).copied().unwrap_or(initial);
+        let limit = base + view.mapped_len;
+        let mut end = page + 4096;
+        if flags == initial {
+            end = self
+                .protections
+                .range(end..limit)
+                .next()
+                .map_or(limit, |(&p, _)| p);
+        } else {
+            while end < limit && self.protections.get(&end) == Some(&flags) {
+                end += 4096;
+            }
+        }
+        Some((flags, end - page))
+    }
+    /// Publish metadata only after the backend and old-protection output succeed.
+    pub fn record_protection(&mut self, start: u32, end: u32, flags: u32) {
+        let (base, view) = self.containing(start).expect("validated mapped range");
+        debug_assert!(view.permits(flags) && end <= base + view.mapped_len);
+        let initial = view.initial_protection();
+        for page in (start..end).step_by(4096) {
+            if flags == initial {
+                self.protections.remove(&page);
+            } else {
+                self.protections.insert(page, flags);
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.views.is_empty()
     }
@@ -102,7 +178,7 @@ impl MappedViews {
         len: u32,
     ) -> Result<u32, u32> {
         let write = match access {
-            2 | 6 | 0x000f001f => true,
+            2 | 6 | FILE_MAP_ALL_ACCESS => true,
             4 => false,
             _ => return Err(87),
         };
@@ -130,7 +206,12 @@ impl MappedViews {
         {
             return Err(8);
         }
-        let prot = if write {
+        // Legacy ARM CE has no XN bit (see image_memory). As for the process
+        // heap, allow generated guest code in full-access mappings only.
+        // Narrower aliases and explicit VirtualProtect calls keep exact rights.
+        let prot = if self.legacy_arm_ce && access == FILE_MAP_ALL_ACCESS {
+            Prot::ALL
+        } else if write {
             Prot::READ | Prot::WRITE
         } else {
             Prot::READ
@@ -157,6 +238,9 @@ impl MappedViews {
     pub fn unmap(&mut self, cpu: &mut dyn Cpu, base: u32) -> Result<(), u32> {
         let view = self.views.get(&base).ok_or(87u32)?;
         cpu.unmap_region(base, view.mapped_len).map_err(|_| 87u32)?;
+        let end = base + view.mapped_len;
+        self.protections
+            .retain(|&page, _| page < base || page >= end);
         self.views.remove(&base);
         Ok(())
     }
@@ -185,6 +269,45 @@ mod tests {
         vfs::{SeekKind, Vfs},
     };
     use pocket_cpu::stub::StubCpu;
+
+    #[test]
+    fn legacy_ce_full_access_does_not_upgrade_narrower_aliases_or_other_targets() {
+        use pocket_pe::{machine, subsystem::WINDOWS_CE_GUI};
+        for (machine, subsystem, legacy) in [
+            (machine::ARM, WINDOWS_CE_GUI, true),
+            (machine::THUMB, WINDOWS_CE_GUI, true),
+            (machine::ARMNT, WINDOWS_CE_GUI, false),
+            (machine::MIPS_R4000, WINDOWS_CE_GUI, false),
+            (machine::ARM, 2, false),
+        ] {
+            let mut views = MappedViews::for_image(machine, subsystem);
+            let mut cpu = StubCpu::new();
+            let object = FileMapping::anonymous(1, 8192, None).unwrap();
+            for access in [FILE_MAP_ALL_ACCESS, 2, 4, 6] {
+                // SAFETY: this test serializes all access to the shared bytes.
+                let base = unsafe { views.map(&mut cpu, object.clone(), access, 0, 0) }.unwrap();
+                let exec = legacy && access == FILE_MAP_ALL_ACCESS;
+                assert_eq!(cpu.check_guest_access(base, 8192, Prot::EXEC).is_ok(), exec);
+                assert_eq!(
+                    cpu.check_guest_access(base, 8192, Prot::WRITE).is_ok(),
+                    access != 4
+                );
+                assert_eq!(
+                    views.protection_run(base),
+                    Some((
+                        if exec {
+                            0x40
+                        } else if access == 4 {
+                            2
+                        } else {
+                            4
+                        },
+                        8192
+                    ))
+                );
+            }
+        }
+    }
 
     #[test]
     fn section_aliases_share_bytes_across_processes_and_outlive_every_handle() {

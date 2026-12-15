@@ -868,6 +868,14 @@ mod tests {
                 .map(source.cpu.as_mut(), mapping, 4, 4096, 0)
         }
         .unwrap();
+        // A protection split must not turn a shared page into private RAM.
+        source
+            .cpu
+            .protect_region(first + 4096, 4096, Prot::READ | Prot::WRITE | Prot::EXEC)
+            .unwrap();
+        state
+            .mapped_views
+            .record_protection(first + 4096, first + 8192, 0x40);
         source.cpu.write_mem(first + 4096, b"checkpoint").unwrap();
         let point = ResumePoint {
             main_entry: 0x11000,
@@ -917,6 +925,16 @@ mod tests {
         destination
             .restore_snapshot(SessionSnapshot::read(encoded.as_slice()).unwrap())
             .unwrap();
+        assert!(destination
+            .cpu
+            .check_guest_access(first + 4096, 4096, Prot::EXEC)
+            .is_ok());
+        for page in [first, second] {
+            assert!(destination
+                .cpu
+                .check_guest_access(page, 1, Prot::EXEC)
+                .is_err());
+        }
         assert_eq!(destination.cpu.read_mem(second, 10).unwrap(), b"checkpoint");
         assert!(destination
             .cpu

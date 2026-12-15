@@ -8,6 +8,9 @@ use std::sync::Mutex;
 
 #[derive(Serialize, Deserialize)]
 pub struct MappingSnapshot {
+    // Encoded separately in optional kernel record 0x0209, preserving 0x0202.
+    #[serde(skip)]
+    pub(crate) protections: BTreeMap<u32, u32>,
     sections: Vec<SavedSection>,
     views: Vec<SavedView>,
     handles: Vec<(u32, u32)>,
@@ -122,6 +125,7 @@ impl MappedViews {
             });
         }
         Ok(Some(MappingSnapshot {
+            protections: self.protections.clone(),
             sections,
             views: self
                 .views
@@ -262,7 +266,10 @@ impl MappingSnapshot {
                 .ok_or("missing saved mapped view backing")?;
             let mapped_len = rounded_len(view.len).ok_or("invalid saved mapped view length")?;
             let prot = Prot::from_bits(view.prot).ok_or("invalid saved mapped view protection")?;
-            if !matches!(prot, Prot::READ) && prot != (Prot::READ | Prot::WRITE)
+            let valid_access = prot == Prot::READ
+                || prot == (Prot::READ | Prot::WRITE)
+                || (state.mapped_views.legacy_arm_ce && prot == Prot::ALL);
+            if !valid_access
                 || prot.contains(Prot::WRITE) && !object.writable
                 || view.base < VIEW_BASE
                 || view.base % 65536 != 0
@@ -293,6 +300,20 @@ impl MappingSnapshot {
                 },
             );
         }
+        for (&page, &flags) in &self.protections {
+            let (_, view) = state
+                .mapped_views
+                .containing(page)
+                .ok_or("missing protected view")?;
+            if page % 4096 != 0 || !view.permits(flags) || flags == view.initial_protection() {
+                return Err("invalid saved view page protection".into());
+            }
+        }
+        for (&page, &flags) in &self.protections {
+            cpu.protect_region(page, 4096, virtual_page_permissions(flags).unwrap())
+                .map_err(|e| e.to_string())?;
+        }
+        state.mapped_views.protections = self.protections;
         if self.section_files.iter().any(|(&section, &file)| {
             !self.handles.iter().any(|&(handle, _)| handle == section)
                 || !state.vfs.is_for_mapping(file)

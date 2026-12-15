@@ -79,15 +79,22 @@ impl UnicornCpu {
         let mut mapped = Vec::new();
         let mut regions = self.uc.mem_regions().map_err(memory_snapshot_error)?;
         regions.sort_unstable_by_key(|region| region.begin);
+        // Unicorn splits a shared mapping at each protection boundary.
+        // Check complete coverage, and never serialize an alias as private RAM.
+        let mut shared_bytes = 0u64;
         for region in regions {
             let base = u32::try_from(region.begin).map_err(memory_snapshot_error)?;
             let size =
                 usize::try_from(region.end - region.begin + 1).map_err(memory_snapshot_error)?;
-            if self.shared_regions.contains_key(&base) {
-                if self.shared_regions[&base].0 as usize != size {
-                    return Err(memory_snapshot_error("inconsistent shared region"));
+            if let Some((&start, (len, _))) = self.shared_regions.range(..=base).next_back() {
+                let limit = u64::from(start) + u64::from(*len);
+                if region.begin < limit {
+                    if region.end >= limit {
+                        return Err(memory_snapshot_error("inconsistent shared region"));
+                    }
+                    shared_bytes += region.end - region.begin + 1;
+                    continue;
                 }
-                continue;
             }
             let mut bytes = Vec::new();
             bytes
@@ -102,6 +109,9 @@ impl UnicornCpu {
                 permissions: region.perms as u32,
                 bytes,
             });
+        }
+        if shared_bytes != mappings.iter().map(|&(_, len)| u64::from(len)).sum::<u64>() {
+            return Err(memory_snapshot_error("incomplete shared region"));
         }
         let images = self
             .images

@@ -5734,6 +5734,7 @@ impl Process {
         // 4. Map the ordinary process heap. Legacy ARM CE software can
         // load code into malloc storage. Virtual allocations retain the
         // protections requested by the guest.
+        let mapped_views = file_mapping::MappedViews::for_image(image.machine, image.subsystem);
         let mut heap_prot = Prot::READ | Prot::WRITE;
         if image_memory::legacy_arm_ce(image.machine, image.subsystem) {
             heap_prot |= Prot::EXEC;
@@ -5912,7 +5913,7 @@ impl Process {
                 object_handles: handles::HandleTable::default(),
                 crypto: Default::default(),
                 cedb: Default::default(),
-                mapped_views: Default::default(),
+                mapped_views,
                 msxml: Default::default(),
                 random_seed: 0x1234_abcd,
                 framebuffer: framebuffer::deferred::DeferredFramebuffer::default(),

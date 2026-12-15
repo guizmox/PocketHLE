@@ -287,17 +287,7 @@ fn memory_division_virtual_commit_ranges() {
     );
 }
 
-fn virtual_page_permissions(protect: u32) -> Option<Prot> {
-    Some(match protect {
-        1 => Prot::NONE,
-        2 => Prot::READ,
-        4 => Prot::READ | Prot::WRITE,
-        0x10 => Prot::EXEC,
-        0x20 => Prot::EXEC | Prot::READ,
-        0x40 => Prot::EXEC | Prot::READ | Prot::WRITE,
-        _ => return None,
-    })
-}
+use pocket_kernel::file_mapping::virtual_page_permissions;
 
 pub(super) fn virtual_alloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     // VirtualAlloc(LPVOID addr, SIZE_T size, DWORD type, DWORD protect)
@@ -518,23 +508,47 @@ pub(super) fn virtual_protect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
     // Check the full range before changing any page. The heap tracks
     // commitment separately from CPU mappings, which include reserved pages.
     let mut old_ranges = Vec::new();
-    let mut allocation = None;
-    let mut page = start;
-    while page < end {
-        let Some([_, base, _, bytes, 0x1000, old, _]) = ctx.kernel.heap.query_virtual(page) else {
-            set_thread_error(ctx, ERROR_INVALID_ADDRESS);
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        };
-        if allocation.is_some_and(|previous| previous != base) {
+    let mapped = ctx.kernel.mapped_views.containing(start);
+    if let Some((base, view)) = mapped {
+        if end > base + view.mapped_len {
             set_thread_error(ctx, ERROR_INVALID_ADDRESS);
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
-        allocation = Some(base);
-        let len = bytes.min(end - page);
-        old_ranges.push((page, len, old));
-        page += len;
+        if !view.permits(protect) {
+            set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        let mut page = start;
+        while page < end {
+            let (old, bytes) = ctx
+                .kernel
+                .mapped_views
+                .protection_run(page)
+                .expect("validated view");
+            let len = bytes.min(end - page);
+            old_ranges.push((page, len, old));
+            page += len;
+        }
+    } else {
+        let mut allocation = None;
+        let mut page = start;
+        while page < end {
+            let Some([_, base, _, bytes, 0x1000, old, _]) = ctx.kernel.heap.query_virtual(page)
+            else {
+                set_thread_error(ctx, ERROR_INVALID_ADDRESS);
+                return Ok(DispatchOutcome::ReturnedR0(0));
+            };
+            if allocation.is_some_and(|previous| previous != base) {
+                set_thread_error(ctx, ERROR_INVALID_ADDRESS);
+                return Ok(DispatchOutcome::ReturnedR0(0));
+            }
+            allocation = Some(base);
+            let len = bytes.min(end - page);
+            old_ranges.push((page, len, old));
+            page += len;
+        }
     }
-
+    let is_view = mapped.is_some();
     if ctx.cpu.protect_region(start, end - start, prot).is_err() {
         set_thread_error(ctx, ERROR_NOT_SUPPORTED);
         return Ok(DispatchOutcome::ReturnedR0(0));
@@ -552,9 +566,15 @@ pub(super) fn virtual_protect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
         }
         return Err(error.into());
     }
-    ctx.kernel
-        .heap
-        .set_virtual_page_protect(start, end - start, protect);
+    if is_view {
+        ctx.kernel
+            .mapped_views
+            .record_protection(start, end, protect);
+    } else {
+        ctx.kernel
+            .heap
+            .set_virtual_page_protect(start, end - start, protect);
+    }
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -771,17 +791,17 @@ pub(super) fn virtual_query(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
         let page = address & !4095;
-        let protect: u32 = if view.prot.contains(Prot::WRITE) {
-            4
-        } else {
-            2
-        };
+        let (protect, run) = ctx
+            .kernel
+            .mapped_views
+            .protection_run(page)
+            .expect("mapped page");
         let allocation_protect: u32 = if view.object.writable { 4 } else { 2 };
         let words = [
             page,
             base,
             allocation_protect,
-            base + view.mapped_len - page,
+            run,
             0x1000,
             protect,
             0x40000,
