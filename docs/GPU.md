@@ -43,12 +43,17 @@ not silently hidden by continuing with stale software depth or color state.
 ## Managed Direct3D Mobile
 
 `pocket-netcf` resolves external signatures and owns managed lifetimes.
-`pocket-d3dm` implements a single windowed device, triangle lists and
+`pocket-d3dm` implements a single device, triangle lists and
 strips, left-handed transforms and optional depth testing. Depth format 24
 selects the renderer's depth buffer. Precision depends on the backend. The device
 uses an independent `pocket-gles` context. It remaps clip depth before drawing.
 `Present` publishes an RGB565 frame through the managed host path. GPU rendering
 therefore includes a readback. A session cannot mix EGL and D3DM contexts.
+Device creation accepts a live managed control or its handle. Fullscreen
+presentation requires an explicit RGB565 back buffer up to 2048 × 2048.
+The managed host scales a differently sized buffer to the guest screen
+with nearest-neighbor sampling before composing controls. The device
+accepts one back buffer, default interval, no multisampling and no flags.
 Windowed presentation accepts discard and full-frame copy with vertical
 synchronization. For the latter, the host approximates retrace by limiting
 publication to 60 Hz or the lower configured frame rate. There is no physical
@@ -104,6 +109,14 @@ optimization for a single subset. The optimizer visits neighboring faces
 together and remaps vertices in order of first use. Adjacency generation
 stops after eight million candidate comparisons.
 
+Standalone vertex streams accept float XYZ or signed 16.16 XYZ with one
+float UV pair (FVF 0x101). Texture streams accept a single RGB565 level
+with two bytes per pixel and no row padding. Both use full, write-only
+locks. A complete upload is required before unlock. The device limits
+these resources to 256 identities and 16 MiB of packed data in total.
+Vertex conversion and texture upload finish before replacing the
+previous data. Drawing from a locked buffer is unsupported.
+
 Standalone index buffers accept full Int16 uploads in system memory.
 `DrawIndexedPrimitives` supports solid triangle lists with a zero base vertex.
 It checks the index slice and the declared vertex range before drawing.
@@ -111,6 +124,8 @@ Each device allows 256 standalone index buffers and 1,048,576 indices in total.
 
 `Font` accepts a drawing font or a copy of a managed `FontDescription`.
 The kernel font resolver selects glyphs and substitutes unavailable faces.
+`Font.MeasureString` supports an initially empty rectangle with default
+formatting and updates the caller's rectangle using the same font metrics.
 `Font.DrawText` draws opaque text at a point, at integer coordinates or
 inside a rectangle. Rectangle formatting supports clipping, `NoClip`,
 space-delimited word wrapping and eight-column tab expansion. Complex
@@ -197,6 +212,14 @@ For the sensor-driven model, set `POCKETHLE_VIEWER_EXE` and run
 The test varies gravity, restores the initial pose, zooms in and out at
 constant tilt, and closes with Escape. The same GPU switch applies.
 The default upright sensor position gives a close overhead view.
+
+For standalone streams and a guest-driven render loop, set
+`POCKETHLE_DRIVING_EXE` to the original executable with its adjacent
+`data` directory and run
+`cargo test --locked -p pocket-netcf driving_session -- --ignored`.
+The test checks the 480 × 640 back buffer, scaled score display,
+steering in both directions, object collection and shutdown.
+The same GPU switch applies.
 
 For adapter diagnostics, set `POCKETHLE_DOCTOR_EXE` to the managed utility and
 run `cargo test --locked -p pocket-netcf adapter_diagnostics -- --ignored`.

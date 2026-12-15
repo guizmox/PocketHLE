@@ -81,7 +81,7 @@ impl Graphics {
                 Member::DrawIndexed,
                 [Ref(id), Int(4), Int(0), Int(min), Int(count), Int(start), Int(faces)],
             ) if *id == d.id => {
-                let vertices = d.vertex_data(&self.buffers)?;
+                let vertices = super::Display::vertex_data(d.stream, &d.uploads, &self.buffers)?;
                 let buffer = d
                     .indices
                     .and_then(|key| d.index_buffers.get(&key))

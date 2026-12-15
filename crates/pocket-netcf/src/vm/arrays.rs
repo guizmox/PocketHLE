@@ -172,6 +172,42 @@ impl Machine {
     }
 }
 
+impl Machine {
+    pub(crate) fn copy_bytes(
+        &mut self,
+        src: Value,
+        from: usize,
+        dst: Value,
+        to: usize,
+        count: usize,
+    ) -> Result<(), Fault> {
+        let (Value::Reference(a), Value::Reference(b)) = (src, dst) else {
+            return Err(Fault::Reference);
+        };
+        let end = from.checked_add(count).ok_or(Fault::InvalidRange)?;
+        let limit = to.checked_add(count).ok_or(Fault::InvalidRange)?;
+        if a == b {
+            let data = self.bytes_mut(src).ok_or(Fault::Reference)?;
+            if end > data.len() || limit > data.len() {
+                return Err(Fault::InvalidRange);
+            }
+            data.copy_within(from..end, to);
+        } else {
+            let [Some(Object::Bytes(source)), Some(Object::Bytes(dest))] = self
+                .objects
+                .get_disjoint_mut([a, b])
+                .map_err(|_| Fault::Reference)?
+            else {
+                return Err(Fault::Reference);
+            };
+            dest.get_mut(to..limit)
+                .ok_or(Fault::InvalidRange)?
+                .copy_from_slice(source.get(from..end).ok_or(Fault::InvalidRange)?);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -67,6 +67,9 @@ impl Forms {
     }
 
     pub fn trace_control(&self, id: usize, roots: &mut Vec<Value>) {
+        if let Some(font) = self.fonts.get(&id) {
+            roots.push(font.family)
+        }
         self.trees.trace(id, roots);
         if let Some(control) = self.controls.get(&id) {
             roots.extend(control.children.iter().copied().map(Value::Reference));
@@ -437,7 +440,12 @@ impl Forms {
         if !std::mem::take(&mut self.close_requested) {
             return None;
         }
-        self.main_form.take()
+        let id = self.main_form.take()?;
+        self.controls
+            .get_mut(&id)?
+            .integer_properties
+            .insert("IsDisposed".into(), 1);
+        Some(id)
     }
 
     pub fn event_handlers(&self, id: usize, event: &str) -> Option<Vec<Value>> {
@@ -681,6 +689,14 @@ impl Forms {
                 let (w, h) = self.controls.get(id)?.size;
                 Some(Some(Value::Int(if method == "get_Width" { w } else { h })))
             }
+            ("get_IsDisposed", [Value::Reference(id)]) => Some(Some(Value::Int(
+                self.controls
+                    .get(id)?
+                    .integer_properties
+                    .get("IsDisposed")
+                    .copied()
+                    .unwrap_or(0),
+            ))),
             ("get_Handle", [Value::Reference(id)]) => {
                 self.controls.get(id)?;
                 Some(Some(Value::Int(i32::try_from(id.checked_add(1)?).ok()?)))
@@ -793,6 +809,8 @@ impl Forms {
                     "Tick" => "Tick",
                     "CheckedChanged" => "CheckedChanged",
                     "SelectedIndexChanged" => "SelectedIndexChanged",
+                    "KeyDown" => "KeyDown",
+                    "KeyUp" => "KeyUp",
                     "Resize" => "Resize",
                     "AfterSelect" => "AfterSelect",
                     "Load" => "Load",
@@ -852,6 +870,7 @@ impl Forms {
             (method, [Value::Reference(id), Value::Int(value)]) => {
                 let property = match method {
                     "set_Dock" if matches!(value, 0 | 1 | 3 | 5) => "Dock",
+                    "set_KeyPreview" => "KeyPreview",
                     "set_AutoScroll" => "AutoScroll",
                     "set_TabIndex" => "TabIndex",
                     "set_SelectedIndex" => "SelectedIndex",

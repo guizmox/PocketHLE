@@ -9,6 +9,9 @@ pub(super) enum Type<'a> {
     Bool,
     Int,
     Long,
+    NativeInt,
+    RefInt,
+    RefValue(&'a str, &'a str),
     Bytes,
     IntArray,
     ObjectArray,
@@ -25,7 +28,7 @@ pub(super) enum Type<'a> {
 pub(super) struct Signature<'a> {
     pub flags: u8,
     pub ret: Type<'a>,
-    params: [Type<'a>; 6],
+    params: [Type<'a>; 7],
     count: usize,
 }
 impl<'a> Signature<'a> {
@@ -68,6 +71,17 @@ impl<'a> Assembly<'a> {
             }
             12 => Type::Float,
             13 => Type::Double,
+            24 => Type::NativeInt,
+            16 if rest.first() == Some(&8) => {
+                *bytes = &rest[1..];
+                Type::RefInt
+            }
+            16 if rest.first() == Some(&17) => {
+                let Type::Value(ns, name) = self.component(bytes)? else {
+                    return None;
+                };
+                Type::RefValue(ns, name)
+            }
             28 => Type::Object,
             14 => Type::Text,
             17 | 18 => {
@@ -97,7 +111,7 @@ impl<'a> Assembly<'a> {
             n
         };
         let ret = self.component(&mut bytes)?;
-        let mut params = [Type::Void; 6];
+        let mut params = [Type::Void; 7];
         let args = params.get_mut(..count)?;
         for arg in args.iter_mut() {
             *arg = self.component(&mut bytes)?;

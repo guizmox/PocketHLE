@@ -221,7 +221,10 @@ pub fn read_bounded(vfs: &mut Vfs, path: &str, limit: u64) -> Option<Vec<u8>> {
         if size > limit {
             return None;
         }
-        let mut bytes = vec![0; usize::try_from(size).ok()?];
+        let size = usize::try_from(size).ok()?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).ok()?;
+        bytes.resize(size, 0);
         let mut offset = 0;
         while offset < bytes.len() {
             let n = vfs.read(handle, &mut bytes[offset..])?;

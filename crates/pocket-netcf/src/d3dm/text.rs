@@ -275,6 +275,36 @@ fn draw_lines(bitmap: &mut Bitmap, font: &Font, string: &str, bounds: TextBox, c
     }
     top - y
 }
+impl Graphics {
+    pub(crate) fn measure(
+        &self,
+        machine: &mut super::Machine,
+        args: &[Value],
+        string: &str,
+    ) -> Result<Value, Fault> {
+        use Value::{Int, Rectangle, Reference};
+        let [Reference(font), sprite, _, address, Int(0)] = args else {
+            return Err(Fault::UnsupportedD3dmState);
+        };
+        let d = self.display.as_ref().ok_or(Fault::InvalidD3dmCall)?;
+        if string.len() > 4096
+            || !(matches!(sprite, Value::Null)
+                || matches!(sprite,Reference(id) if d.sprites.ids.contains(id)))
+        {
+            return Err(Fault::InvalidD3dmCall);
+        }
+        let font = d.fonts.get(font).ok_or(Fault::InvalidD3dmCall)?;
+        let Some(Rectangle(x, y, 0, 0)) = machine.read_address(*address) else {
+            return Err(Fault::UnsupportedD3dmState);
+        };
+        let layout =
+            pocket_kernel::text::layout(Some(font), &string.encode_utf16().collect::<Vec<_>>());
+        let bounds = Rectangle(x, y, layout.width, layout.height);
+        machine.write_address(*address, bounds)?;
+        Ok(bounds)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

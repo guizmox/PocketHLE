@@ -25,6 +25,9 @@ const TEXTURE_COUNT: u32 = 0x700;
 pub(super) const TEX1: u32 = 1 << 8;
 
 pub fn format_size(flags: u32) -> Result<u32, Error> {
+    if flags == 0x101 {
+        return Ok(20);
+    }
     let sets = (flags & TEXTURE_COUNT) >> 8;
     if flags & !(NORMAL | DIFFUSE | SPECULAR | TEXTURE_COUNT) != 0 || sets > 4 {
         return Err(Error::Unsupported);
@@ -99,6 +102,42 @@ fn floats(out: &mut Vec<u8>, values: &[f32]) -> Result<(), Error> {
 }
 
 impl VertexBuffer {
+    /// Untransformed XYZ with either float positions or signed 16.16 positions and float UVs.
+    pub fn from_packed(flags: u32, bytes: &[u8]) -> Result<Self, Error> {
+        let stride = match flags {
+            0 => 12,
+            0x101 => 20,
+            _ => return Err(Error::Unsupported),
+        };
+        if !bytes.len().is_multiple_of(stride) {
+            return Err(Error::InvalidCall);
+        }
+        let layout = if flags == 0 {
+            Layout::PositionColored
+        } else {
+            Layout::PositionTextured
+        };
+        Self::upload(
+            layout,
+            bytes.chunks_exact(stride).map(|row| {
+                let word =
+                    |i: usize| u32::from_le_bytes([row[i], row[i + 1], row[i + 2], row[i + 3]]);
+                let xyz = [word(0), word(4), word(8)];
+                Ok(if flags == 0 {
+                    Vertex::Colored {
+                        position: xyz.map(f32::from_bits),
+                        argb: u32::MAX,
+                    }
+                } else {
+                    Vertex::PositionUv {
+                        position: xyz.map(|v| v as i32 as f32 / 65536.),
+                        uv: [word(12), word(16)].map(f32::from_bits),
+                    }
+                })
+            }),
+        )
+    }
+
     pub fn upload(
         layout: Layout,
         vertices: impl ExactSizeIterator<Item = Result<Vertex, Error>>,
@@ -282,6 +321,28 @@ impl GuestMemory for Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fixed_xyz_and_float_uv_are_decoded_independently() {
+        let words = [
+            (-98304i32) as u32,
+            0,
+            65536,
+            0.5f32.to_bits(),
+            1f32.to_bits(),
+        ];
+        let mut bytes = words.map(u32::to_le_bytes).concat();
+        let buffer = VertexBuffer::from_packed(0x101, &bytes).unwrap();
+        assert_eq!(
+            buffer.vertices().next(),
+            Some(Vertex::PositionUv {
+                position: [-1.5, 0., 1.],
+                uv: [0.5, 1.]
+            })
+        );
+        assert!(VertexBuffer::from_packed(0x101, &bytes[..19]).is_err());
+        bytes[12..16].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(VertexBuffer::from_packed(0x101, &bytes).is_err());
+    }
     #[test]
     fn format_size_counts_xyz_colors_normals_and_uv_sets() {
         for (flags, size) in [(0, 12), (0x100, 20), (0x108, 32), (0x40, 16), (0x4c8, 64)] {

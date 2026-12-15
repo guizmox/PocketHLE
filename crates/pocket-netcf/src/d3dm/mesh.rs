@@ -47,7 +47,14 @@ impl Graphics {
         offset: i32,
         count: i32,
     ) -> Result<(), Fault> {
-        let meshes = &mut self.display.as_mut().ok_or(Fault::StreamIo)?.meshes;
+        let display = self.display.as_mut().ok_or(Fault::StreamIo)?;
+        if display
+            .uploads
+            .write(machine, stream, array, offset, count)?
+        {
+            return Ok(());
+        }
+        let meshes = &mut display.meshes;
         let entry = meshes.child(stream).map_err(|_| Fault::StreamIo)?;
         let Some(Lock::Stream(lock)) = &mut entry.lock else {
             return Err(Fault::StreamIo);

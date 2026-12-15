@@ -4,6 +4,8 @@ mod arrays;
 pub(crate) use arrays::ArrayOperation;
 mod collections;
 mod exceptions;
+mod pump;
+mod records;
 use crate::il::{self, Instruction};
 use exceptions::Exception;
 use std::collections::{BTreeMap, BTreeSet};
@@ -113,6 +115,12 @@ pub enum Value {
     CapsProperty(usize),
     #[serde(skip)]
     Boolean(bool),
+    #[serde(skip)]
+    KeyCode(i32),
+    #[serde(skip)]
+    Record(Option<usize>),
+    #[serde(skip)]
+    NestedField(records::Owner, u32),
 }
 
 impl Value {
@@ -131,6 +139,8 @@ impl Value {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fault {
     HostStopped,
+    Yield,
+    UnsupportedSuspension,
     UnsupportedValueType(u32),
     Decode(il::DecodeError),
     Stack,
@@ -177,6 +187,9 @@ pub struct Signature {
 
 /// Services outside the interpreter, including method resolution and the CF API.
 pub trait Environment<'image> {
+    fn takes_arguments(&self) -> bool {
+        false
+    }
     fn signature(&self, token: u32) -> Option<Signature>;
     fn body(&self, token: u32) -> Option<&'image [u8]>;
     fn exception_clauses(&self, _token: u32) -> Vec<ExceptionClause> {
@@ -196,6 +209,12 @@ pub trait Environment<'image> {
         _value: Value,
     ) -> Result<Value, Fault> {
         Err(Fault::Reference)
+    }
+    fn record_constructor(&self, _target: u32) -> bool {
+        false
+    }
+    fn virtual_target(&self, _ctor: u32, target: u32) -> u32 {
+        target
     }
     fn is_instance(&self, _machine: &Machine, _ty: u32, _value: Value) -> Option<bool> {
         None
@@ -281,6 +300,7 @@ pub(crate) enum Object {
 }
 
 pub struct Machine {
+    pump: pump::Pump,
     objects: Vec<Option<Object>>,
     free_objects: Vec<usize>,
     remaining: usize,
@@ -313,6 +333,7 @@ impl Machine {
         Self {
             objects: Vec::new(),
             free_objects: Vec::new(),
+            pump: Default::default(),
             remaining: instruction_budget,
             sleep_ms: Self::SLEEP_BUDGET_MS,
             array_budget: Self::ARRAY_BUDGET,
@@ -330,7 +351,17 @@ impl Machine {
         environment: &mut impl Environment<'image>,
         entry: u32,
     ) -> Result<Option<Value>, Fault> {
-        self.invoke(environment, entry, &[], 0)
+        if self.suspended() {
+            return Err(Fault::InvalidOperation);
+        }
+        let args = if environment.takes_arguments() {
+            Some(self.service_array(0, Value::Null)?)
+        } else {
+            None
+        };
+        self.pump.running = true;
+        let result = self.invoke(environment, entry, args.as_slice(), 0);
+        self.park(result)
     }
 
     const SLEEP_BUDGET_MS: u32 = 100;
@@ -529,6 +560,10 @@ impl Machine {
             Value::LocalAddress(frame, index) => {
                 self.locals.get(frame)?.get(usize::from(index)).copied()
             }
+            Value::NestedField(owner, field) => {
+                let record = self.read_address(owner.address())?;
+                self.record_field(record, field)
+            }
             Value::FieldAddress(object, field) => Some(
                 self.fields(Value::Reference(object))
                     .ok()?
@@ -555,6 +590,12 @@ impl Machine {
             }
             Value::LocalAddress(frame, index) => {
                 self.locals.get_mut(frame).ok_or(Fault::Reference)?[usize::from(index)] = value;
+            }
+            Value::NestedField(owner, field) => {
+                let address = owner.address();
+                let record = self.read_address(address).ok_or(Fault::Reference)?;
+                let updated = self.with_field(record, field, value)?;
+                self.write_address(address, updated)?;
             }
             Value::FieldAddress(object, field) => {
                 self.fields(Value::Reference(object))?.insert(field, value);
@@ -596,6 +637,7 @@ impl Machine {
             .into_iter()
             .chain(self.statics.values().copied())
             .collect();
+        self.pump.roots(&mut pending);
         let mut live = vec![false; self.objects.len()];
         while let Some(value) = pending.pop() {
             let id = match value {
@@ -604,6 +646,11 @@ impl Machine {
                 | Value::DrawingSurface(id)
                 | Value::FieldAddress(id, _)
                 | Value::ArrayAddress(id, _)
+                | Value::Record(Some(id))
+                | Value::NestedField(
+                    records::Owner::Field(id, _) | records::Owner::Array(id, _),
+                    _,
+                )
                 | Value::TreeNodes(id)
                 | Value::TreeSelection(id)
                 | Value::ControlCollection(id)
@@ -705,28 +752,36 @@ impl Machine {
         self.arguments.push(args.to_vec());
         let result = self.execute(
             environment,
-            token,
             body,
             depth,
             signature.returns_value,
-            frame,
+            pump::Frame {
+                token,
+                stack: Vec::new(),
+                offset: 0,
+            },
         );
-        self.locals.pop();
-        self.arguments.pop();
+        if result != Err(Fault::Yield) {
+            // An unsupported suspension can unwind several saved callees.
+            self.locals.truncate(frame);
+            self.arguments.truncate(frame);
+        }
         result
     }
-
     fn execute<'image>(
         &mut self,
         environment: &mut impl Environment<'image>,
-        token: u32,
         body: &[u8],
         depth: usize,
         returns_value: bool,
-        frame: usize,
+        state: pump::Frame,
     ) -> Result<Option<Value>, Fault> {
-        let mut stack = Vec::new();
-        let mut offset = 0;
+        let pump::Frame {
+            token,
+            mut stack,
+            mut offset,
+        } = state;
+        let frame = self.locals.len() - 1;
         let clauses = environment.exception_clauses(token);
         let mut finally_resume: Option<usize> = None;
         loop {
@@ -958,11 +1013,29 @@ impl Machine {
                 }
                 Instruction::FieldAddress(field) => {
                     let field = environment.resolve_field(field);
-                    let Some(Value::Reference(object)) = stack.pop() else {
-                        return Err(Fault::Reference);
+                    let address = match stack.pop() {
+                        Some(Value::Reference(id)) => {
+                            self.fields(Value::Reference(id))?
+                                .entry(field)
+                                .or_insert_with(|| environment.field_default(field));
+                            Value::FieldAddress(id, field)
+                        }
+                        Some(parent) => {
+                            let owner = records::Owner::from_address(parent)?;
+                            let record = self.read_address(parent).ok_or(Fault::Reference)?;
+                            if self.record_field(record, field).is_none() {
+                                let updated = self.with_field(
+                                    record,
+                                    field,
+                                    environment.field_default(field),
+                                )?;
+                                self.write_address(parent, updated)?;
+                            }
+                            Value::NestedField(owner, field)
+                        }
+                        _ => return Err(Fault::Reference),
                     };
-                    self.fields(Value::Reference(object))?;
-                    stack.push(Value::FieldAddress(object, field));
+                    stack.push(address);
                 }
                 Instruction::InitObject(ty) => {
                     let address = stack.pop().ok_or(Fault::Stack)?;
@@ -1171,6 +1244,7 @@ impl Machine {
                 }
                 Instruction::ConvertChecked(op) => {
                     let value = match stack.pop().ok_or(Fault::Stack)? {
+                        Value::Long(value) if op == 0xd4 => value as f64,
                         Value::Int(value) if op == 0x86 => f64::from(value as u32),
                         Value::Int(value) => f64::from(value),
                         Value::Float(bits) => f64::from(f32::from_bits(bits)).trunc(),
@@ -1180,7 +1254,7 @@ impl Machine {
                     let (min, max) = match op {
                         0x86 | 0xb4 => (0.0, f64::from(u8::MAX)),
                         0xb5 => (f64::from(i16::MIN), f64::from(i16::MAX)),
-                        0xb7 => (f64::from(i32::MIN), f64::from(i32::MAX)),
+                        0xb7 | 0xd4 => (f64::from(i32::MIN), f64::from(i32::MAX)),
                         _ => return Err(Fault::Stack),
                     };
                     if !(min..=max).contains(&value) {
@@ -1198,7 +1272,10 @@ impl Machine {
                     let field = environment.resolve_field(field);
                     let object = stack.pop().ok_or(Fault::Stack)?;
                     let object = self.read_address(object).unwrap_or(object);
-                    let value = if field >> 24 == 4 && matches!(object, Value::Reference(_)) {
+                    let value = if field >> 24 == 4 && matches!(object, Value::Record(_)) {
+                        self.record_field(object, field)
+                            .unwrap_or_else(|| environment.field_default(field))
+                    } else if field >> 24 == 4 && matches!(object, Value::Reference(_)) {
                         self.fields(object)?
                             .get(&field)
                             .copied()
@@ -1215,7 +1292,12 @@ impl Machine {
                     if !self.statics.contains_key(&field) {
                         if let Some(initializer) = environment.static_initializer(field) {
                             if self.initialized.insert(initializer) {
-                                self.invoke(environment, initializer, &[], depth + 1)?;
+                                match self.invoke(environment, initializer, &[], depth + 1) {
+                                    Err(Fault::Yield) => return Err(Fault::UnsupportedSuspension),
+                                    result => {
+                                        result?;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1254,7 +1336,11 @@ impl Machine {
                                     .ok_or(Fault::Reference)?;
                             }
                         }
-                        let updated = environment.store_value_field(self, field, current, value)?;
+                        let updated = if field >> 24 == 4 && matches!(current, Value::Record(_)) {
+                            self.with_field(current, field, value)?
+                        } else {
+                            environment.store_value_field(self, field, current, value)?
+                        };
                         self.write_address(object, updated)?;
                     }
                 }
@@ -1339,7 +1425,43 @@ impl Machine {
                     {
                         return Err(Fault::Reference);
                     }
+                    let target = if matches!(instruction, Instruction::CallVirtual(_))
+                        && target >> 24 == 6
+                    {
+                        operands
+                            .first()
+                            .and_then(|v| self.constructor(*v))
+                            .map_or(target, |ctor| environment.virtual_target(ctor, target))
+                    } else {
+                        target
+                    };
+                    let object = match object {
+                        Some(Value::Reference(id))
+                            if target >> 24 == 6 && environment.record_constructor(target) =>
+                        {
+                            Some(Value::Record(Some(id)))
+                        }
+                        other => other,
+                    };
                     match self.invoke(environment, target, &operands, depth + 1) {
+                        Err(Fault::Yield) => {
+                            if !self.pump.running
+                                || returns_value
+                                || method.returns_value
+                                || constructor
+                                || finally_resume.is_some()
+                                || !clauses.is_empty()
+                                || depth != frame
+                            {
+                                return Err(Fault::UnsupportedSuspension);
+                            }
+                            self.pump.frames.push(pump::Frame {
+                                token,
+                                offset,
+                                stack,
+                            });
+                            return Err(Fault::Yield);
+                        }
                         Ok(result) => {
                             if let Some(value) = result.or(object) {
                                 stack.push(value);
@@ -1454,7 +1576,7 @@ pub(crate) struct MachineSnapshot {
 }
 impl Machine {
     pub(crate) fn checkpoint(&self) -> Result<MachineSnapshot, String> {
-        if !self.locals.is_empty() || !self.arguments.is_empty() {
+        if self.suspended() || !self.locals.is_empty() || !self.arguments.is_empty() {
             return Err("Managed checkpoint requires an event boundary".into());
         }
         if self

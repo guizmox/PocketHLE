@@ -96,7 +96,10 @@ impl ManagedSnapshot {
             return Err("Invalid managed string table".into());
         }
         let valid_value = |value| match value {
-            vm::Value::Vertex(..)
+            vm::Value::KeyCode(_)
+            | vm::Value::Record(_)
+            | vm::Value::NestedField(..)
+            | vm::Value::Vertex(..)
             | vm::Value::VectorPair(..)
             | vm::Value::FontDescription(_)
             | vm::Value::ComparisonCaps
@@ -231,6 +234,7 @@ impl ManagedSnapshot {
                 drawing_colors: self.drawing_colors,
                 audio: self.audio.restore()?,
                 fmod: self.fmod,
+                files: Default::default(),
                 assets,
                 data_slots: self.data_slots,
             },
@@ -248,6 +252,12 @@ impl Session<'_> {
         environment: BTreeMap<String, String>,
     ) -> Result<ManagedSnapshot, String> {
         let startup = &self.startup;
+        if self.machine.suspended() {
+            return Err("Suspended managed event loop checkpoints are not supported".into());
+        }
+        if startup.files.active() {
+            return Err("Managed file stream checkpoints are not supported".into());
+        }
         if startup.d3dm.active() {
             return Err("Managed Direct3D Mobile checkpoints are not supported".into());
         }

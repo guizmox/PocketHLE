@@ -65,6 +65,11 @@ pub(crate) fn call(
     use Value::{Long, TimeSpan};
     match (member, args) {
         (Now, []) => date_at(SystemTime::now()),
+        (Minute | Second, [address]) => {
+            let seconds = ticks(machine.read_address(*address).ok_or(Fault::Reference)?)? / SECOND;
+            let unit = if member == Minute { 60 } else { 1 };
+            Ok(Value::Int((seconds / unit % 60) as i32))
+        }
         (Ticks | Date, [address]) => {
             let n = ticks(machine.read_address(*address).ok_or(Fault::Reference)?)?;
             Ok(if member == Ticks {

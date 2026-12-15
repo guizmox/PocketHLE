@@ -204,7 +204,7 @@ pub fn decode(code: &[u8], offset: usize) -> Result<(Instruction, usize), Decode
         0x7e => (LoadStaticField(token()?), 5),
         0x80 => (StoreStaticField(token()?), 5),
         0x7d => (StoreField(token()?), 5),
-        0x86 | 0xb4 | 0xb5 | 0xb7 => (ConvertChecked(opcode), 1),
+        0xd4 | 0x86 | 0xb4 | 0xb5 | 0xb7 => (ConvertChecked(opcode), 1),
         0xa5 => (UnboxAny(token()?), 5),
         0x8c => (BoxValue, {
             token()?;

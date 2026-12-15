@@ -61,6 +61,23 @@ pub(crate) enum Member {
     GetDirection,
     LightUpdate,
     Parameters,
+    DeviceHandle,
+    SetWidth,
+    SetHeight,
+    BackCount,
+    BackFormat,
+    Interval,
+    MultiSample,
+    PresentFlag,
+    RawBuffer,
+    RawSize,
+    VertexStreamLock,
+    RawTexture,
+    TextureLock,
+    TextureUnlock,
+    NegateVector,
+    TranslateVector,
+    Measure,
     Windowed,
     SwapEffect,
     Device,
@@ -413,9 +430,7 @@ impl<'a> Assembly<'a> {
             (D3D, "BaseMesh", "get_IndexBuffer", INSTANCE, Class(D3D, "IndexBuffer"), []) => {
                 Mesh(M::IndexBuffer)
             }
-            (D3D, "VertexBuffer", "Lock", INSTANCE, STREAM, [Int, Int, LOCK]) => {
-                Mesh(M::LockVertices)
-            }
+            (D3D, "VertexBuffer", "Lock", INSTANCE, STREAM, [Int, Int, LOCK]) => VertexStreamLock,
             (D3D, "IndexBuffer", "Lock", INSTANCE, STREAM, [Int, Int, LOCK]) => {
                 Mesh(M::LockIndices)
             }
@@ -617,6 +632,95 @@ impl<'a> Assembly<'a> {
             (D3D, "Light", "set_Enabled", INSTANCE, Void, [Bool]) => LightEnabled,
             (D3D, "RenderStateManager", "set_Ambient", INSTANCE, Void, [COLOR]) => Ambient,
 
+            (
+                D3D,
+                "Device",
+                ".ctor",
+                INSTANCE,
+                Void,
+                [Int, Value(D3D, "DeviceType"), Type::NativeInt, Value(D3D, "CreateFlags"), Class(D3D, "PresentParameters")],
+            ) => DeviceHandle,
+            (D3D, "PresentParameters", "set_BackBufferWidth", INSTANCE, Void, [Int]) => SetWidth,
+            (D3D, "PresentParameters", "set_BackBufferHeight", INSTANCE, Void, [Int]) => SetHeight,
+            (D3D, "PresentParameters", "set_BackBufferCount", INSTANCE, Void, [Int]) => BackCount,
+            (
+                D3D,
+                "PresentParameters",
+                "set_BackBufferFormat",
+                INSTANCE,
+                Void,
+                [Value(D3D, "Format")],
+            ) => BackFormat,
+            (
+                D3D,
+                "PresentParameters",
+                "set_FullScreenPresentationInterval",
+                INSTANCE,
+                Void,
+                [Value(D3D, "PresentInterval")],
+            ) => Interval,
+            (
+                D3D,
+                "PresentParameters",
+                "set_MultiSample",
+                INSTANCE,
+                Void,
+                [Value(D3D, "MultiSampleType")],
+            ) => MultiSample,
+            (
+                D3D,
+                "PresentParameters",
+                "set_PresentFlag",
+                INSTANCE,
+                Void,
+                [Value(D3D, "PresentFlag")],
+            ) => PresentFlag,
+            (
+                D3D,
+                "VertexBuffer",
+                ".ctor",
+                INSTANCE,
+                Void,
+                [DEVICE, Int, Value(D3D, "Usage"), Value(D3D, "VertexFormats"), Value(D3D, "Pool")],
+            ) => RawBuffer,
+            (D3D, "VertexBuffer", "get_SizeInBytes", INSTANCE, Int, []) => RawSize,
+            (
+                D3D,
+                "Texture",
+                ".ctor",
+                INSTANCE,
+                Void,
+                [DEVICE, Int, Int, Int, Value(D3D, "Usage"), Value(D3D, "Format"), Value(D3D, "Pool")],
+            ) => RawTexture,
+            (
+                D3D,
+                "Texture",
+                "LockRectangle",
+                INSTANCE,
+                STREAM,
+                [Int, Value(D3D, "LockFlags"), Type::RefInt],
+            ) => TextureLock,
+            (D3D, "Texture", "UnlockRectangle", INSTANCE, Void, [Int]) => TextureUnlock,
+
+            (
+                DX,
+                "Vector3",
+                "op_UnaryNegation",
+                STATIC,
+                Value(DX, "Vector3"),
+                [Value(DX, "Vector3")],
+            ) => NegateVector,
+            (DX, "Matrix", "Translation", STATIC, MATRIX, [Value(DX, "Vector3")]) => {
+                TranslateVector
+            }
+            (
+                D3D,
+                "Font",
+                "MeasureString",
+                INSTANCE,
+                Value("System.Drawing", "Rectangle"),
+                [Class(D3D, "Sprite"), Type::Text, Type::RefValue("System.Drawing", "Rectangle"), Value(D3D, "DrawTextFormat")],
+            ) => Measure,
             (D3D, "PresentParameters", ".ctor", INSTANCE, Void, []) => Parameters,
             (D3D, "PresentParameters", "set_Windowed", INSTANCE, Void, [Bool]) => Windowed,
             (

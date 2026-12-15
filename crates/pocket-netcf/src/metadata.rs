@@ -1,6 +1,7 @@
 //! PE32 and CLR metadata reader.
 pub(crate) mod binary;
 pub(crate) mod d3dm;
+mod dispatch;
 pub(crate) mod framework;
 pub(crate) mod htc;
 mod signature;
@@ -246,6 +247,12 @@ impl<'a> Assembly<'a> {
         })
     }
 
+    pub(crate) fn takes_arguments(&self) -> bool {
+        matches!(
+            self.method_signature_blob(self.entry),
+            Some([0, 1, 1 | 8 | 9, 29, 14])
+        )
+    }
     pub(crate) fn entry_point(&self) -> Option<EntryPoint<'a>> {
         self.method(self.entry)
     }
@@ -526,6 +533,12 @@ impl<'a> Assembly<'a> {
                 0x11 if self.local_enum(signature.get(2..)?) => Value::Int(0),
                 0x11 => {
                     let (ty, tail) = compressed(signature.get(2..)?)?;
+                    if ty & 3 == 0
+                        && tail.is_empty()
+                        && self.record_type(0x02000000 | (ty >> 2) as u32)
+                    {
+                        return Some(Value::Record(None));
+                    }
                     if ty & 3 != 1 || !tail.is_empty() {
                         return None;
                     }
@@ -849,6 +862,7 @@ impl<'a> Assembly<'a> {
             DX | D3D => DX,
             "System" | "System.Threading" | "System.IO" | "System.Text" | "System.Reflection"
             | "System.Collections" => "mscorlib",
+            "System.Diagnostics" if name == "Debug" => "System",
             "System.Windows.Forms" | "System.Drawing" => ns,
             _ => return None,
         };

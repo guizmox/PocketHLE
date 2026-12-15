@@ -112,6 +112,19 @@ impl Machine {
                     *revision = revision.wrapping_add(1);
                     Ok(array_list.then_some(Value::Int(items.len() as i32 - 1)))
                 }
+                ("Clear", []) => {
+                    items.clear();
+                    *revision = revision.wrapping_add(1);
+                    Ok(None)
+                }
+                ("Remove", [value]) if !array_list => {
+                    let index = items.iter().position(|v| v == value);
+                    if let Some(i) = index {
+                        items.remove(i);
+                        *revision = revision.wrapping_add(1);
+                    }
+                    Ok(Some(Value::Int(index.is_some() as i32)))
+                }
                 ("RemoveAt", [Value::Int(i)]) if array_list => {
                     let index = *i as usize;
                     if index >= items.len() {

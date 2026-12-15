@@ -6,6 +6,7 @@ mod material;
 mod mesh;
 mod state;
 mod text;
+mod upload;
 use crate::metadata::{
     d3dm::{Member, MeshMember},
     Assembly,
@@ -19,6 +20,9 @@ pub(crate) use text::FontDescription;
 
 #[derive(Default)]
 struct Parameters {
+    width: u32,
+    height: u32,
+    format: i32,
     windowed: bool,
     swap: i32,
     auto_depth: bool,
@@ -139,6 +143,7 @@ impl Buffer {
 
 // All references owned by the display share its lifetime.
 struct Display {
+    uploads: upload::Uploads,
     id: usize,
     control: usize,
     state: usize,
@@ -183,6 +188,7 @@ impl Display {
             lights: [None; pocket_d3dm::MAX_LIGHTS],
             texture_state: machine.service_identity()?,
             stage: machine.service_identity()?,
+            uploads: Default::default(),
             meshes: Default::default(),
             textures: HashMap::new(),
             bound: None,
@@ -198,17 +204,25 @@ impl Display {
         })
     }
     fn vertex_data<'a>(
-        &self,
+        stream: Option<usize>,
+        uploads: &'a upload::Uploads,
         buffers: &'a BTreeMap<usize, Buffer>,
     ) -> Result<&'a VertexBuffer, Fault> {
-        self.stream
-            .and_then(|key| buffers.get(&key))
+        let key = stream.ok_or(Fault::InvalidD3dmCall)?;
+        if let Some(data) = uploads.vertex(key) {
+            return Ok(data);
+        }
+        buffers
+            .get(&key)
             .filter(|b| b.locked.is_none())
             .and_then(|b| b.data.as_ref())
             .ok_or(Fault::InvalidD3dmCall)
     }
 
     fn set_texture(&mut self, bound: Option<usize>) -> Result<(), Fault> {
+        if bound.is_some_and(|id| self.uploads.locked(id)) {
+            return Err(Fault::InvalidD3dmCall);
+        }
         let texture = bound
             .map(|key| self.textures.get(&key).ok_or(Fault::InvalidD3dmCall))
             .transpose()?;
@@ -270,6 +284,7 @@ impl Graphics {
     }
     pub fn trace(&self, id: usize, roots: &mut Vec<Value>) {
         let Some(d) = &self.display else { return };
+        d.uploads.trace(id, d.id, roots);
         d.meshes.trace(id, d.id, roots);
         if id == d.id {
             roots.extend(
@@ -325,6 +340,7 @@ impl Graphics {
         if self.display.as_ref().is_some_and(|d| !live[d.id]) {
             self.display = None;
         } else if let Some(d) = self.display.as_mut() {
+            d.uploads.sweep(live);
             d.meshes.sweep(live);
             d.index_buffers.retain(|&id, _| live[id]);
             d.sprites.ids.retain(|&id| live[id]);
@@ -440,6 +456,15 @@ impl Graphics {
                     .lock_array(machine, assembly, method, args)
                     .map(Some);
             }
+            (Member::VertexStreamLock, [Ref(id), ..]) => {
+                let d = self.display.as_mut().ok_or(invalid)?;
+                if d.uploads.contains(*id) {
+                    return d.upload_call(machine, member, args);
+                }
+                return d
+                    .meshes
+                    .call(machine, d.id, &mut d.device, MeshMember::LockVertices, args);
+            }
             (Member::Mesh(method), _) => {
                 let d = self.display.as_mut().ok_or(invalid)?;
                 return d.meshes.call(machine, d.id, &mut d.device, method, args);
@@ -460,6 +485,29 @@ impl Graphics {
                 }
                 self.parameters.insert(*id, Parameters::default());
             }
+            (Member::SetWidth | Member::SetHeight, [Ref(id), Int(n)]) if (0..=2048).contains(n) => {
+                let p = self.parameters.get_mut(id).ok_or(invalid)?;
+                if member == Member::SetWidth {
+                    p.width = *n as u32
+                } else {
+                    p.height = *n as u32
+                }
+            }
+            (Member::BackCount, [Ref(id), Int(0 | 1)])
+            | (Member::Interval | Member::MultiSample | Member::PresentFlag, [Ref(id), Int(0)]) => {
+                self.parameters.get(id).ok_or(invalid)?;
+            }
+            (Member::BackFormat, [Ref(id), Int(format @ (0 | 4))]) => {
+                self.parameters.get_mut(id).ok_or(invalid)?.format = *format
+            }
+            (Member::Width | Member::Height, [Ref(id)]) if self.parameters.contains_key(id) => {
+                let p = &self.parameters[id];
+                return Ok(Some(Int(if member == Member::Width {
+                    p.width
+                } else {
+                    p.height
+                } as i32)));
+            }
             (Member::Windowed, [Ref(id), Int(v)]) => {
                 self.parameters.get_mut(id).ok_or(invalid)?.windowed = *v != 0
             }
@@ -476,13 +524,19 @@ impl Graphics {
                 let p = self.parameters.get(p).ok_or(invalid)?;
                 const DISCARD: i32 = 1;
                 const COPY_VSYNC: i32 = 4;
-                if self.display.is_some() || !p.windowed || !matches!(p.swap, DISCARD | COPY_VSYNC)
+                if self.display.is_some()
+                    || (!p.windowed && (p.width == 0 || p.height == 0 || p.format != 4))
+                    || !matches!(p.swap, DISCARD | COPY_VSYNC)
                 {
                     return Err(Fault::UnsupportedD3dmState);
                 }
                 if p.auto_depth && p.depth_format != 24 {
                     return Err(Fault::UnsupportedD3dmState);
                 }
+                let size = (
+                    if p.width == 0 { size.0 } else { p.width },
+                    if p.height == 0 { size.1 } else { p.height },
+                );
                 let mut device = Device::new(size, gpu.0, gpu.1).map_err(fault)?;
                 if p.auto_depth {
                     device.enable_depth_surface();
@@ -560,11 +614,12 @@ impl Graphics {
             (Member::Width | Member::Height, [Ref(id)])
                 if self.display.as_ref().is_some_and(|d| d.presentation == *id) =>
             {
+                let size = self.display.as_ref().ok_or(invalid)?.device.size();
                 return Ok(Some(Int(if member == Member::Width {
                     size.0
                 } else {
                     size.1
-                } as i32)))
+                } as i32)));
             }
             (
                 Member::Buffer,
@@ -619,15 +674,29 @@ impl Graphics {
                     .lock(machine)
                     .map(Some)
             }
+            (
+                Member::RawSize
+                | Member::RawBuffer
+                | Member::RawTexture
+                | Member::TextureLock
+                | Member::TextureUnlock,
+                _,
+            ) => {
+                return self
+                    .display
+                    .as_mut()
+                    .ok_or(invalid)?
+                    .upload_call(machine, member, args)
+            }
             (Member::Unlock, [Ref(id)]) => {
                 if let Some(buffer) = self.buffers.get_mut(id) {
                     buffer.unlock(machine)?;
                 } else {
-                    self.display
-                        .as_mut()
-                        .ok_or(invalid)?
-                        .meshes
-                        .unlock_vertices(machine, *id)?;
+                    let d = self.display.as_mut().ok_or(invalid)?;
+                    if d.uploads.contains(*id) {
+                        return d.upload_call(machine, member, args);
+                    }
+                    d.meshes.unlock_vertices(machine, *id)?;
                 }
             }
             (Member::RenderState | Member::Transform, [Ref(id)]) => {
@@ -818,7 +887,9 @@ impl Graphics {
             }
             (Member::Begin, [Ref(id)]) => self.display(*id)?.device.begin_scene().map_err(fault)?,
             (Member::Stream, [Ref(id), Int(0), Ref(buffer), Int(0)]) => {
-                if !self.buffers.contains_key(buffer) {
+                if !self.buffers.contains_key(buffer)
+                    && self.display(*id)?.uploads.vertex(*buffer).is_none()
+                {
                     return Err(invalid);
                 }
                 self.display(*id)?.stream = Some(*buffer);
@@ -847,7 +918,7 @@ impl Graphics {
                     .as_mut()
                     .filter(|d| d.id == *id)
                     .ok_or(Fault::InvalidD3dmCall)?;
-                let b = d.vertex_data(&self.buffers)?;
+                let b = Display::vertex_data(d.stream, &d.uploads, &self.buffers)?;
                 d.device
                     .draw(primitive, b, *first as u32, *count as u32)
                     .map_err(fault)?;
@@ -881,6 +952,14 @@ impl Graphics {
                     2 => device.projection = m,
                     _ => return Err(invalid),
                 }
+            }
+            (Member::NegateVector, [Vector3(v)]) => {
+                return Ok(Some(Vector3(v.map(|n| n ^ 0x80000000))))
+            }
+            (Member::TranslateVector, [Vector3(v)]) => {
+                return self
+                    .matrix(machine, math::translation(v.map(f32::from_bits)))
+                    .map(Some)
             }
             (Member::Translation, [Float(x), Float(y), Float(z)]) => {
                 return self

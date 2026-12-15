@@ -45,6 +45,16 @@ fn positional(
 impl Startup<'_> {
     fn object_text(&self, value: Value) -> Result<String, Fault> {
         Ok(match value {
+            value @ (Value::DateTimeTicks(_) | Value::DateTime(_)) => {
+                let seconds = crate::clock::unix_seconds(value).ok_or(Fault::TimeOverflow)?;
+                format!(
+                    "{} {:02}:{:02}:{:02}",
+                    crate::system::date_text(seconds),
+                    seconds / 3600 % 24,
+                    seconds / 60 % 60,
+                    seconds % 60
+                )
+            }
             Value::Null => String::new(),
             Value::Int(n) => n.to_string(),
             Value::Boolean(flag) => if flag { "True" } else { "False" }.into(),
@@ -100,6 +110,11 @@ impl Startup<'_> {
                         .ends_with(&suffix) as i32,
                 ));
             }
+            (FormatPair, [pattern, values @ ..]) => positional(
+                &self.resolve_string(*pattern).ok_or(invalid)?,
+                values,
+                |v| self.object_text(v),
+            )?,
             (Format, [pattern, array]) => positional(
                 &self.resolve_string(*pattern).ok_or(invalid)?,
                 machine.array(*array).ok_or(Fault::Reference)?,

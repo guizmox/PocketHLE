@@ -8,6 +8,8 @@ use crate::vm::Value;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClockMember {
     Now,
+    Minute,
+    Second,
     Ticks,
     Date,
     Subtract,
@@ -51,6 +53,8 @@ impl Assembly<'_> {
                 sig.ret,
                 sig.args(),
             ) {
+                ("DateTime", "get_Minute", INSTANCE, Int, []) => Minute,
+                ("DateTime", "get_Second", INSTANCE, Int, []) => Second,
                 ("DateTime", "get_Now", STATIC, DATE, []) => Now,
                 ("DateTime", "get_Date", INSTANCE, DATE, []) => Date,
                 ("DateTime", "get_Ticks", INSTANCE, Long, []) => Ticks,
@@ -149,6 +153,7 @@ pub(crate) enum ObjectMember {
     Read,
     EndsWith,
     Format,
+    FormatPair,
     Concat,
     ToString,
 }
@@ -185,6 +190,9 @@ impl Assembly<'_> {
                     [Object, ObjectArray],
                 ) => Read,
                 (("System", "String"), "EndsWith", INSTANCE, Bool, [Text]) => EndsWith,
+                (("System", "String"), "Format", STATIC, Text, [Text, Object, Object]) => {
+                    FormatPair
+                }
                 (("System", "String"), "Format", STATIC, Text, [Text, ObjectArray]) => Format,
                 (
                     ("System", "String"),
@@ -196,5 +204,22 @@ impl Assembly<'_> {
                 _ => return None,
             },
         )
+    }
+}
+
+impl Assembly<'_> {
+    pub(crate) fn debug_write_line(&self, token: u32) -> bool {
+        self.owner(token) == Some(("System.Diagnostics", "Debug"))
+            && self.member_name(token) == Some("WriteLine")
+            && self.external_signature(token).is_some_and(|s| {
+                s.flags == STATIC && s.ret == Type::Void && s.args() == [Type::Text]
+            })
+    }
+    pub(crate) fn is_event_pump(&self, token: u32) -> bool {
+        self.owner(token) == Some(("System.Windows.Forms", "Application"))
+            && self.member_name(token) == Some("DoEvents")
+            && self
+                .external_signature(token)
+                .is_some_and(|s| s.flags == STATIC && s.ret == Type::Void && s.args().is_empty())
     }
 }

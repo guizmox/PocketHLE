@@ -1,5 +1,6 @@
 //! Managed startup and service dispatch.
 
+mod files;
 mod objects;
 use crate::metadata::d3dm::Member;
 use crate::metadata::{aligned, dword, word, Assembly};
@@ -7,7 +8,28 @@ use crate::{forms, graphics, sensors, storage, system, vm};
 #[path = "runtime_snapshot.rs"]
 pub(crate) mod snapshot;
 
+// Both source and destination dimensions are validated at creation (1..=2048).
+pub(crate) fn copy_frame(
+    target: &mut pocket_kernel::Framebuffer,
+    (w, h): (u32, u32),
+    pixels: &[u8],
+) {
+    let (width, height) = (target.width, target.height);
+    if (w, h) == (width, height) {
+        target.pixels.copy_from_slice(pixels);
+        return;
+    }
+    for y in 0..height {
+        let row = (y * h / height) * w;
+        for x in 0..width {
+            let src = (row + x * w / width) as usize * 2;
+            let dst = (y * width + x) as usize * 2;
+            target.pixels[dst..dst + 2].copy_from_slice(&pixels[src..src + 2]);
+        }
+    }
+}
 struct Startup<'a> {
+    files: files::Files,
     dialog: Option<&'a dyn Fn(&str) -> bool>,
     assembly: Assembly<'a>,
     unresolved: Option<&'a str>,
@@ -36,6 +58,9 @@ struct Startup<'a> {
 }
 
 impl<'image> vm::Environment<'image> for Startup<'image> {
+    fn takes_arguments(&self) -> bool {
+        self.assembly.takes_arguments()
+    }
     fn constrained_type(&self, token: u32, target: u32, value: vm::Value) -> bool {
         if self.assembly.framework_type(token) == Some(("System", "Guid")) {
             return matches!(value, vm::Value::Guid(_))
@@ -235,7 +260,16 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             .ok_or(vm::Fault::Reference)
     }
 
+    fn virtual_target(&self, ctor: u32, target: u32) -> u32 {
+        self.assembly.virtual_target(ctor, target).unwrap_or(target)
+    }
+    fn record_constructor(&self, target: u32) -> bool {
+        self.assembly.record_constructor(target)
+    }
     fn is_instance(&self, machine: &vm::Machine, ty: u32, value: vm::Value) -> Option<bool> {
+        if ty >> 24 == 2 {
+            return self.assembly.instance_of(machine.constructor(value)?, ty);
+        }
         match self.assembly.framework_type(ty)? {
             ("System", "Object") => Some(true),
             (crate::metadata::d3dm::D3D, "AdapterInformation") => Some(value == vm::Value::Adapter),
@@ -302,6 +336,12 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         self.initial_value(self.assembly.local_value_type(method, slot)?)
     }
     fn initial_value(&self, token: u32) -> Option<vm::Value> {
+        if self.assembly.record_type(token) {
+            return Some(vm::Value::Record(None));
+        }
+        if self.assembly.framework_type(token) == Some(("System.Drawing", "Rectangle")) {
+            return Some(vm::Value::Rectangle(0, 0, 0, 0));
+        }
         self.assembly
             .d3dm_default(token)
             .or_else(|| self.assembly.time_default(token))
@@ -383,7 +423,10 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             (
                 ("System", "EventHandler")
                 | ("System.ComponentModel", "CancelEventHandler")
-                | ("System.Windows.Forms", "MouseEventHandler" | "TreeViewEventHandler"),
+                | (
+                    "System.Windows.Forms",
+                    "MouseEventHandler" | "TreeViewEventHandler" | "KeyEventHandler",
+                ),
                 [target, Function(method)],
             ) => {
                 let target = match target {
@@ -544,7 +587,11 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         if matches!(
             kind,
             Some(
-                ("System.IO", "Stream") | ("System", "BitConverter") | ("System.Text", "Encoding")
+                (
+                    "System.IO",
+                    "Stream" | "BinaryReader" | "MemoryStream" | "File"
+                ) | ("System", "BitConverter")
+                    | ("System.Text", "Encoding")
             )
         ) {
             if let Some(binding) = self.assembly.binary_member(token) {
@@ -570,13 +617,35 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                         )?)
                         .map(Some);
                 }
-                return crate::binary::call(machine, &self.streams, binding, args).map(Some);
+                return self.file_call(machine, binding, args);
             }
         }
         if let Some(binding) = kind
             .filter(|(ns, _)| crate::metadata::d3dm::is_namespace(ns))
             .and_then(|_| self.assembly.d3dm_member(token))
         {
+            let normalized;
+            let (binding, args) = if let (
+                Member::DeviceHandle,
+                [id, adapter, ty, vm::Value::Int(handle), flags, params],
+            ) = (binding, args)
+            {
+                let index = usize::try_from(*handle)
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .ok_or(vm::Fault::InvalidD3dmCall)?;
+                normalized = [
+                    *id,
+                    *adapter,
+                    *ty,
+                    vm::Value::Reference(index),
+                    *flags,
+                    *params,
+                ];
+                (Member::Device, normalized.as_slice())
+            } else {
+                (binding, args)
+            };
             if let (Member::Device, [_, _, _, vm::Value::Reference(control), _, _]) =
                 (binding, args)
             {
@@ -624,7 +693,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 machine.write_address(*address, FontDescription(description))?;
                 return Ok(None);
             }
-            if binding == Member::DrawText {
+            if matches!(binding, Member::DrawText | Member::Measure) {
                 let [_, _, text, ..] = args else {
                     return Err(vm::Fault::InvalidD3dmCall);
                 };
@@ -632,6 +701,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                     .resolve_string(*text)
                     .ok_or(vm::Fault::InvalidD3dmCall)?;
                 machine.charge(string.len())?;
+                if binding == Member::Measure {
+                    return self.d3dm.measure(machine, args, &string).map(Some);
+                }
                 return self.d3dm.draw_text(args, &string).map(Some);
             }
             if binding == Member::Font {
@@ -686,6 +758,21 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             if let Some(color @ vm::Value::Int(_)) = machine.read_address(*addr) {
                 return Ok(Some(color));
             }
+        }
+        if let (Some(("System.Windows.Forms", "Application")), Some("DoEvents"), []) =
+            (kind, member, args)
+        {
+            if self.forms.running() && self.assembly.is_event_pump(token) {
+                return Err(vm::Fault::Yield);
+            }
+        }
+        if let (
+            Some(("System.Windows.Forms", "KeyEventArgs")),
+            Some("get_KeyCode"),
+            [vm::Value::KeyCode(key)],
+        ) = (kind, member, args)
+        {
+            return Ok(Some(vm::Value::Int(*key)));
         }
         if let (
             Some(("System.Windows.Forms", "KeyPressEventArgs")),
@@ -1332,7 +1419,21 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         if let Some(text) = text {
             return self.intern(text).map(Some);
         }
-        if let (Some(("System.Windows.Forms", "Application")), Some("Run"), [form]) =
+        if let (Some(("System.Diagnostics", "Debug")), Some("WriteLine"), [value]) =
+            (kind, member, args)
+        {
+            if self.assembly.debug_write_line(token) {
+                let message = self
+                    .resolve_string(*value)
+                    .ok_or(vm::Fault::InvalidSignature)?;
+                if std::env::var_os("POCKETHLE_NETCF_TRACE").is_some() {
+                    eprintln!("Guest debug {message:?}");
+                }
+                return Ok(None);
+            }
+        }
+        if let (Some(("System.Windows.Forms", "Application")), Some("Run"), [form])
+        | (Some(("System.Windows.Forms", "Control")), Some("Show"), [form]) =
             (kind, member, args)
         {
             let owner = machine.constructor(*form).ok_or(vm::Fault::Reference)?;
@@ -1435,6 +1536,11 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             _ => {}
         }
         if kind == Some(("System", "IDisposable")) && member == Some("Dispose") {
+            if let [vm::Value::Reference(id)] = args {
+                if self.files.close(*id) {
+                    return Ok(None);
+                }
+            }
             if let Some(value) = self.sensors.call("IDisposable", "Dispose", args) {
                 return Ok(value);
             }
@@ -1504,8 +1610,12 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                     let length = elements.len().checked_mul(4).ok_or(vm::Fault::Budget)?;
                     if let Some(data) = self.assembly.field_data(*field, length) {
                         for (element, bytes) in elements.iter_mut().zip(data.chunks_exact(4)) {
-                            *element =
-                                vm::Value::Int(i32::from_le_bytes(bytes.try_into().unwrap()));
+                            let word = u32::from_le_bytes(bytes.try_into().unwrap());
+                            *element = if matches!(element, Value::Float(_)) {
+                                Value::Float(word)
+                            } else {
+                                Value::Int(word as i32)
+                            };
                         }
                         return Ok(None);
                     }
@@ -1615,6 +1725,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 Some("get_Green") => Some(0xff008000u32),
                 Some("get_MediumBlue") => Some(0xff0000cdu32),
                 Some("get_Purple") => Some(0xff800080u32),
+                Some("get_SkyBlue") => Some(0xff87ceebu32),
                 Some("get_Red") => Some(0xffff0000u32),
                 Some("get_Gray") => Some(0xff808080u32),
                 Some("get_Blue") => Some(0xff0000ffu32),
@@ -1723,6 +1834,7 @@ impl<'a> Session<'a> {
             htc: crate::htc::Services::new(&assembly),
             assembly,
             unresolved: None,
+            files: Default::default(),
             streams: Vec::new(),
             unresolved_type: None,
             system: system::Services::default(),
@@ -1884,6 +1996,33 @@ impl<'a> Session<'a> {
         self.finish_close(budget)
     }
 
+    pub(crate) fn key_event(
+        &mut self,
+        key: i32,
+        down: bool,
+        budget: usize,
+    ) -> Result<(), StartupError<'a>> {
+        let Some(form) = self.startup.forms.main_form() else {
+            return Ok(());
+        };
+        let event = if down { "KeyDown" } else { "KeyUp" };
+        let handlers = self
+            .startup
+            .forms
+            .event_handlers(form, event)
+            .unwrap_or_default();
+        if !handlers.is_empty() {
+            self.machine
+                .dispatch_pair(
+                    &mut self.startup,
+                    &handlers,
+                    [vm::Value::Reference(form), vm::Value::KeyCode(key)],
+                    budget,
+                )
+                .map_err(|fault| self.startup.error(fault))?;
+        }
+        self.finish_close(budget)
+    }
     pub fn key_press(&mut self, ch: u16, budget: usize) -> Result<(), StartupError<'a>> {
         let Some(form) = self.startup.forms.main_form() else {
             return Ok(());
@@ -1919,6 +2058,7 @@ impl<'a> Session<'a> {
         let Some(form) = self.startup.forms.take_closed_form() else {
             return Ok(());
         };
+        self.machine.stop_pump();
         if let Some(closing) = self
             .machine
             .constructor(vm::Value::Reference(form))
@@ -1973,13 +2113,7 @@ impl<'a> Session<'a> {
             }
             let canvas = self.forms_canvas.as_mut().unwrap();
             draw(canvas);
-            for y in 0..height {
-                for x in 0..width {
-                    let src = ((y * h / height) * w + x * w / width) as usize * 2;
-                    let dst = (y * width + x) as usize * 2;
-                    framebuffer.pixels[dst..dst + 2].copy_from_slice(&canvas.pixels[src..src + 2]);
-                }
-            }
+            copy_frame(framebuffer, (w, h), &canvas.pixels);
         }
         *generation = generation.wrapping_add(1);
     }
@@ -2006,11 +2140,19 @@ impl<'a> Session<'a> {
         roots.extend(self.startup.data_slots.iter().map(|(_, value)| *value));
         let mut images = std::collections::BTreeSet::new();
         let mut streams = std::collections::BTreeSet::new();
+        let mut keep_strings = 0;
         let live = self.machine.collect(roots, |value, pending| match value {
             vm::Value::Reference(id) => {
+                self.startup.files.trace(id, pending);
                 self.startup.htc.trace(id, pending);
                 self.startup.forms.trace_control(id, pending);
                 self.startup.d3dm.trace(id, pending);
+            }
+            vm::Value::HostString(id) => keep_strings = keep_strings.max(id + 1),
+            vm::Value::FontDescription(desc) => {
+                if let Some(id) = desc.face {
+                    keep_strings = keep_strings.max(id + 1)
+                }
             }
             vm::Value::Image(id) => {
                 images.insert(id);
@@ -2020,7 +2162,15 @@ impl<'a> Session<'a> {
             }
             _ => {}
         });
+        // Reclaim transient frame text without renumbering any live string IDs.
+        if self.machine.suspended() {
+            for text in self.startup.strings.drain(keep_strings..) {
+                self.startup.string_bytes -= text.len();
+                self.startup.string_ids.remove(&text);
+            }
+        }
         self.startup.forms.sweep(&live, &images);
+        self.startup.files.sweep(&live);
         self.startup.htc.sweep(&live);
         self.startup.d3dm.sweep(&live);
         for (id, stream) in self.startup.streams.iter_mut().enumerate() {
@@ -2037,6 +2187,12 @@ impl<'a> Session<'a> {
     }
 
     pub fn tick(&mut self, now_ms: u64, budget: usize) -> Result<(), StartupError<'a>> {
+        if self.machine.suspended() {
+            self.machine
+                .resume(&mut self.startup, budget)
+                .map_err(|fault| self.startup.error(fault))?;
+            self.finish_close(budget)?;
+        }
         let events = self.startup.forms.timer_events(now_ms);
         let changed = !events.is_empty();
         for (sender, handler) in events {
@@ -2975,5 +3131,83 @@ mod viewer_tests {
         session.collect_objects();
         assert!(!session.startup.d3dm.active());
         assert!(!session.startup.htc.active());
+    }
+}
+
+#[cfg(test)]
+mod driving_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires POCKETHLE_DRIVING_EXE and its adjacent data directory"]
+    fn driving_session() {
+        let path = std::path::PathBuf::from(std::env::var_os("POCKETHLE_DRIVING_EXE").unwrap());
+        let bytes = std::fs::read(&path).unwrap();
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        let mut session = Session::start_in(
+            &bytes,
+            (240, 320),
+            crate::host::GEOMETRY_BUDGET,
+            None,
+            None,
+            (gpu, 1),
+            Some(path.parent().unwrap().into()),
+        )
+        .unwrap();
+        assert_eq!(session.startup.d3dm.gpu_active(), gpu);
+        assert!(session.machine.suspended());
+        assert!(session.checkpoint(0, Default::default()).is_err());
+        for frame in 1..=16 {
+            match frame {
+                2 => session.key_event(37, true, 500_000).unwrap(),
+                5 => {
+                    session.key_event(37, false, 500_000).unwrap();
+                    session.key_event(39, true, 500_000).unwrap();
+                }
+                11 => session.key_event(39, false, 500_000).unwrap(),
+                _ => (),
+            }
+            session.tick(frame * 20, 500_000).unwrap();
+            let (generation, size, pixels) = session.frame().unwrap();
+            assert_eq!(size, (480, 640));
+            assert_eq!(generation, frame);
+            // Isolate the light roof from road markings and the randomized traffic.
+            if matches!(frame, 1 | 4 | 10 | 16) {
+                let mut sum = 0;
+                let mut count = 0;
+                for y in 292..355 {
+                    for x in 170..310 {
+                        let i = (y * 480 + x) * 2;
+                        let p = u16::from_le_bytes([pixels[i], pixels[i + 1]]);
+                        if p >> 11 >= 24 && (p >> 5) & 63 >= 48 && p & 31 >= 24 {
+                            count += 1;
+                            sum += x;
+                        }
+                    }
+                }
+                assert!(count > 200);
+                let center = sum / count;
+                assert!(match frame {
+                    1 => (230..250).contains(&center),
+                    4 => center < 220,
+                    _ => center > 260,
+                });
+                let mut screen = pocket_kernel::Framebuffer::new(240, 320);
+                copy_frame(&mut screen, size, pixels);
+                assert!(
+                    screen
+                        .pixels
+                        .chunks_exact(2)
+                        .take(240 * 24)
+                        .filter(|p| **p == 0xf800u16.to_le_bytes())
+                        .count()
+                        > 20
+                );
+            }
+            session.collect_objects();
+            assert!(session.machine.object_count() < 150);
+        }
+        session.close(500_000).unwrap();
+        assert!(!session.machine.suspended());
+        assert!(!session.running());
     }
 }

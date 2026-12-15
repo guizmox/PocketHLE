@@ -596,6 +596,20 @@ and waits for a tap on the button, Enter, Space or Escape. Long messages span
 pages. The maximum message size is 4096 UTF-8 bytes. Checkpoints are unavailable
 during a modal call.
 
+A managed entry point taking a string array receives an empty array.
+A form shown by `Control.Show` can run a guest loop with
+`Application.DoEvents`. The interpreter suspends at the call and resumes
+on the next host tick, with a fresh callback budget. Suspended callers
+must be ordinary void calls without exception regions. Nested event pumps
+inside callbacks are unsupported. The main form receives virtual key
+presses and releases through `KeyDown` and `KeyUp`.
+
+Managed binary readers can share a cursor with a read-only asset stream
+or a byte-array memory stream. Relative and root-relative asset names
+resolve inside the executable's read-only mount. Parent traversal and
+drive prefixes are rejected. File data is limited to 8 MiB per file and
+32 MiB across open streams, subject to the instruction budget.
+
 The managed wall clock uses UTC. `DateTime.Now` and `TimeSpan` use 100 ns
 ticks. Actual clock resolution depends on the host. `Environment.TickCount`
 uses elapsed session time.

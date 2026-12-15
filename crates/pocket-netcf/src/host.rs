@@ -196,6 +196,18 @@ pub fn run(
                 );
             }
             for event in events.drain(..) {
+                if let InputEvent::KeyDown { vk } | InputEvent::KeyUp { vk } = event {
+                    session
+                        .key_event(
+                            i32::from(vk),
+                            matches!(event, InputEvent::KeyDown { .. }),
+                            INSTRUCTIONS_PER_CALLBACK,
+                        )
+                        .map_err(|e| format!("Managed key event: {e:?}"))?;
+                    if !session.running() {
+                        return Ok(());
+                    }
+                }
                 match event {
                     InputEvent::KeyDown { vk: 0x1b } => {
                         session.key_press(27, INSTRUCTIONS_PER_CALLBACK)
@@ -258,8 +270,8 @@ pub fn run(
                 .is_none_or(|(last, interval)| now.duration_since(last) >= interval)
             {
                 if let Some((next, size, pixels)) = session.frame() {
-                    if (redraw.replace(false) || next != generation) && size == options.size {
-                        framebuffer.pixels.copy_from_slice(pixels);
+                    if redraw.replace(false) || next != generation {
+                        crate::runtime::copy_frame(&mut framebuffer, size, pixels);
                         session.paint_controls(&mut framebuffer);
                         framebuffer.mark_dirty();
                         framebuffer.presentation_stats.record_present();
