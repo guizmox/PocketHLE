@@ -801,6 +801,14 @@ impl Runner {
                 );
                 emu.set_module_path(&paths.module_path);
                 emu.set_default_dir(&paths.working_dir);
+                if startup.is_none() {
+                    if let Some(args) = game.portable_arguments(library_root) {
+                        if let Err(error) = emu.set_startup_command_line(&args) {
+                            summary_lines
+                                .push(format!("Portable arguments unavailable: {error:#}"));
+                        }
+                    }
+                }
                 summary_lines.push(format!("Module path: {}", paths.module_path));
                 let save_dir = game.save_dir(library_root);
                 emu.mount_save_dir(&paths.save_prefix, &save_dir);

@@ -4466,3 +4466,30 @@ fn immediate_gdi_writes_are_visible_before_and_after_flush() {
         DispatchOutcome::ReturnedR0(0)
     );
 }
+
+#[test]
+fn true_colour_dib_accepts_fixed_palette_storage_only_for_rgb() {
+    let mut cpu = scanf_cpu();
+    cpu.map_region(0x5000_0000, 0x30000, Prot::READ | Prot::WRITE)
+        .unwrap();
+    let mut kernel = fresh_kernel();
+    kernel.heap = Heap::new(0x5000_0000, 0x30000);
+    let mut header = [0u8; 40];
+    header[0..4].copy_from_slice(&1064u32.to_le_bytes());
+    header[4..8].copy_from_slice(&512i32.to_le_bytes());
+    header[8..12].copy_from_slice(&60i32.to_le_bytes());
+    header[12..14].copy_from_slice(&1u16.to_le_bytes());
+    header[14..16].copy_from_slice(&24u16.to_le_bytes());
+    cpu.write_mem(0x2000, &header).unwrap();
+    let thunk = thunk_at(0x70000100);
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    let args = &[0, 0x2000, 0, 0x2100, 0, 0];
+    assert_ne!(call(&mut ctx, create_dib_section, args), 0);
+    ctx.cpu.write_mem(0x2010, &3u32.to_le_bytes()).unwrap();
+    assert_eq!(call(&mut ctx, create_dib_section, args), 0);
+    assert_eq!(ctx.cpu.read_u32_le(0x2100).unwrap(), 0);
+}

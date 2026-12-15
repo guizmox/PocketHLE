@@ -240,8 +240,8 @@ struct CeOptions {
     /// Explicit device ABI/version: 2.11, 3, 4, 5 or 6.
     #[arg(long, requires = "ce_root")]
     ce_version: Option<pocket_library::windows_ce::Profile>,
-    /// Command line passed to the CE application.
-    #[arg(long, requires = "ce_root")]
+    /// Arguments passed to the guest application (without the executable name).
+    #[arg(long, allow_hyphen_values = true)]
     app_args: Option<String>,
 }
 
@@ -817,6 +817,9 @@ fn cmd_run(
                 emu.set_default_dir(dir);
                 println!("Relative guest paths resolve against {dir:?}");
             }
+        }
+        if let Some(args) = ce.app_args.as_deref() {
+            emu.set_startup_command_line(args)?;
         }
         // Replay the installer without overwriting an existing save location.
         for entry in &_launcher.registry {

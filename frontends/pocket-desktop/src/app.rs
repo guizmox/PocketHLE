@@ -9,6 +9,8 @@ mod import_setup_ui;
 #[path = "stylus_controls_ui.rs"]
 mod stylus_controls_ui;
 use add_data_prompt::{DataPrompt, FolderRequest};
+#[path = "library_search.rs"]
+mod library_search;
 #[path = "title_scroll.rs"]
 mod title_scroll;
 use pocket_library::gpu_profile::DisplayChoices;
@@ -304,6 +306,7 @@ pub struct PocketLauncher {
     screenshot: crate::screenshot::SharedScreenshot,
     recording: crate::recording::SharedRecording,
     library: Library,
+    library_query: String,
     selected_game: Option<String>,
     deck_library_actions: Vec<String>,
     deck_scroll_selection: bool,
@@ -1088,6 +1091,7 @@ impl PocketLauncher {
             }),
             screenshot: Default::default(),
             recording: Default::default(),
+            library_query: String::new(),
             selected_game: None,
             deck_library_actions: Vec::new(),
             deck_scroll_selection: false,
@@ -1422,6 +1426,7 @@ impl PocketLauncher {
                     self.game_card_metadata.clear();
                     if let Some(game) = entries.first() {
                         let (id, name) = (game.id.clone(), game.display_name.clone());
+                        self.library_query.clear();
                         self.library_tab = if game.is_windows_ce() {
                             crate::deck_navigation::LibraryTab::WindowsCe
                         } else if is_gizmondo_game(game, self.library.root()) {
@@ -2316,13 +2321,27 @@ impl PocketLauncher {
                 .show(ui, self.library.root(), actions);
             return;
         }
-        let games = if self.library_tab == crate::deck_navigation::LibraryTab::Gizmondo {
+        let mut games = if self.library_tab == crate::deck_navigation::LibraryTab::Gizmondo {
             gizmondo
         } else if self.library_tab == crate::deck_navigation::LibraryTab::WindowsCe {
             wince
         } else {
             pocketpc
         };
+        let total = games.len();
+        ui.horizontal(|ui| {
+            ui.heading("Library");
+            if library_search::field(ui, &mut self.library_query) {
+                self.selected_game = None;
+                self.deck_scroll_selection = true;
+            }
+            library_search::filter(&mut games, &self.library_query, |i| {
+                &self.library.games()[i].display_name
+            });
+            if !self.library_query.trim().is_empty() {
+                ui.label(format!("{} / {total}", games.len()));
+            }
+        });
         if self
             .game_menu
             .as_ref()
@@ -2341,6 +2360,11 @@ impl PocketLauncher {
             self.selected_game = None;
             ui.add_space(80.0);
             ui.vertical_centered(|ui| {
+                if total != 0 {
+                    ui.heading("No matching games");
+                    ui.label("Try another title or press Esc to clear the filter.");
+                    return;
+                }
                 ui.label(
                     RichText::new("No games yet")
                         .heading()
@@ -2426,7 +2450,6 @@ impl PocketLauncher {
         }
         let selected = self.selected_game.clone();
 
-        ui.heading("Library");
         ui.add_space(8.0);
         ScrollArea::vertical().show(ui, |ui| {
             let gap = 12.0;

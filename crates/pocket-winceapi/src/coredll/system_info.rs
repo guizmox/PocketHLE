@@ -588,3 +588,17 @@ pub(super) fn get_keyboard_layout_list(
     }
     Ok(DispatchOutcome::ReturnedR0(1))
 }
+
+/// WinCE CacheRangeFlush operates on the current process. The emulator's
+/// data accesses are coherent, but dynamically written code needs a TB flush.
+pub(super) fn cache_range_flush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    const CACHE_SYNC_INSTRUCTIONS: u32 = 2;
+    let base = ctx.arg_u32(0)?;
+    let size = ctx.arg_u32(1)?;
+    if ctx.arg_u32(2)? & CACHE_SYNC_INSTRUCTIONS != 0 {
+        let range =
+            (base != 0 && size != 0 && base.checked_add(size).is_some()).then_some((base, size));
+        ctx.cpu.flush_instruction_cache(range)?;
+    }
+    Ok(DispatchOutcome::ReturnedR0(0))
+}

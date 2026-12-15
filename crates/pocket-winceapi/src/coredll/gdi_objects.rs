@@ -454,10 +454,20 @@ pub(super) fn create_dib_section(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
     let bi_bpp = u16::from_le_bytes([hdr[14], hdr[15]]);
     let bi_compression = u32::from_le_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]);
     let bi_colors_used = u32::from_le_bytes([hdr[32], hdr[33], hdr[34], hdr[35]]);
+    // Some CE callers report sizeof(header + fixed RGBQUAD[256]) even
+    // for true-colour BI_RGB. Only accept that layout for one plane and
+    // no colour table. Keep unknown header sizes and formats invalid.
+    let packed_rgb = bi_size == 40 + 256 * 4
+        && hdr[12..14] == 1u16.to_le_bytes()
+        && matches!(bi_bpp, 16 | 24 | 32)
+        && bi_compression == 0
+        && bi_colors_used == 0;
     // V2/V3 and V4/V5 retain the first 40 bytes and embed their colour
     // masks at offset 40. Treating these headers as malformed silently
     // replaced small sprites and decoded images with screen-sized buffers.
-    let malformed = !matches!(bi_size, 40 | 52 | 56 | 108 | 124) || bi_width <= 0 || bi_height == 0;
+    let malformed = !(packed_rgb || matches!(bi_size, 40 | 52 | 56 | 108 | 124))
+        || bi_width <= 0
+        || bi_height == 0;
     if malformed {
         log::debug!("CreateDIBSection rejects invalid header at 0x{pbmi:08x}: size={bi_size} width={bi_width} height={bi_height}");
         if pp_bits != 0 {

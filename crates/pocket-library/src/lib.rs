@@ -40,6 +40,7 @@ pub mod frame_rate;
 pub mod gpu_profile;
 pub mod import_setup;
 pub mod input_gestures;
+mod portable_launch;
 mod transaction;
 pub use frame_rate::FrameRateLimit;
 
@@ -602,6 +603,17 @@ impl GameEntry {
         } else {
             library_root.join("flash")
         }
+    }
+
+    /// Only portable archives may supply a single literal invocation next
+    /// to the selected application. Never invoke a shell or read save data.
+    pub fn portable_arguments(&self, root: &Path) -> Option<String> {
+        let ext = Path::new(&self.source_cab).extension()?.to_str()?;
+        if self.install_dir.is_some() || !["rar", "zip"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+        {
+            return None;
+        }
+        portable_launch::arguments(&self.executable_path(root))
     }
 
     /// Absolute path to the main executable.
@@ -1302,16 +1314,19 @@ pub enum ScreenPref {
     /// clipped, so they need their own entry rather than being
     /// squeezed into `Landscape`.
     Hpc,
+    /// 320x480 portrait HVGA.
+    Hvga,
 }
 
 impl ScreenPref {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Portrait,
         Self::Qvga,
         Self::Landscape,
         Self::SmallPortrait,
         Self::Wqvga,
         Self::WqvgaLandscape,
+        Self::Hvga,
         Self::Vga,
         Self::VgaLandscape,
         Self::Wvga,
@@ -1373,6 +1388,7 @@ impl ScreenPref {
             ScreenPref::Qvga => "240x320 (QVGA portrait)",
             ScreenPref::Landscape => "320x240 (landscape)",
             ScreenPref::SmallPortrait => "176x220 (small)",
+            ScreenPref::Hvga => "320x480 (HVGA portrait)",
             ScreenPref::Wqvga => "240x400 (WQVGA portrait)",
             ScreenPref::WqvgaLandscape => "400x240 (WQVGA landscape)",
             ScreenPref::Vga => "480x640 (VGA portrait)",
@@ -1389,6 +1405,7 @@ impl ScreenPref {
             ScreenPref::Portrait | ScreenPref::Qvga => (240, 320),
             ScreenPref::Landscape => (320, 240),
             ScreenPref::SmallPortrait => (176, 220),
+            ScreenPref::Hvga => (320, 480),
             ScreenPref::Wqvga => (240, 400),
             ScreenPref::WqvgaLandscape => (400, 240),
             ScreenPref::Vga => (480, 640),
@@ -8181,6 +8198,7 @@ mod tests {
     #[test]
     fn wqvga_screen_preferences_round_trip_with_native_dimensions() {
         for (pref, name, size) in [
+            (ScreenPref::Hvga, "hvga", (320, 480)),
             (ScreenPref::Wqvga, "wqvga", (240, 400)),
             (ScreenPref::WqvgaLandscape, "wqvga_landscape", (400, 240)),
         ] {

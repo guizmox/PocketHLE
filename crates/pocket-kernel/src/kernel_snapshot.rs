@@ -128,6 +128,7 @@ pub struct KernelSnapshot {
     0x0514, 1 => gx_suspended: bool = false;
     0x0515, 1 => gx_input_open: bool = false;
     0x0516, 1 => all_keys: bool = false;
+    0x0517, 1 => hardware_keyboard_disabled: bool = false;
     0x0508, 1 => gx_draw_active: bool;
     0x0509, 1 => gx_draw_thread: usize;
     0x050a, 1 => gx_explicit_present: bool;
@@ -523,6 +524,7 @@ impl KernelState {
             gx_suspended: self.gx_suspended,
             gx_input_open: self.gx_input_open,
             all_keys: self.all_keys,
+            hardware_keyboard_disabled: self.hardware_keyboard_disabled,
             gx_draw_active: self.gx_draw_active,
             gx_draw_thread: self.gx_draw_thread,
             gx_explicit_present: self.gx_explicit_present,
@@ -1408,6 +1410,7 @@ impl KernelSnapshot {
         state.gx_suspended = self.gx_suspended;
         state.gx_input_open = self.gx_input_open;
         state.all_keys = self.all_keys;
+        state.hardware_keyboard_disabled = self.hardware_keyboard_disabled;
         state.gx_draw_active = self.gx_draw_active;
         state.gx_draw_thread = self.gx_draw_thread;
         state.gx_explicit_present = self.gx_explicit_present;

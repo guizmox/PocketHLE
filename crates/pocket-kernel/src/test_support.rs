@@ -81,6 +81,7 @@ pub fn fresh_kernel() -> KernelState {
         gx_suspended: false,
         gx_input_open: false,
         all_keys: false,
+        hardware_keyboard_disabled: false,
         gx_draw_active: false,
         gx_draw_thread: 0,
         gx_explicit_present: false,

@@ -521,6 +521,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "SetActiveWindow", set_active_window);
     d.register_handler(dll, "GetKeyState", get_key_state);
     d.register_handler(dll, "GetAsyncKeyState", get_async_key_state);
+    d.register_handler(dll, "EnableHardwareKeyboard", enable_hardware_keyboard);
     d.register_handler(dll, "keybd_event", keybd_event);
     d.register_handler(dll, "GetFocus", get_focus);
     d.register_handler(dll, "GetCapture", get_capture);
@@ -934,6 +935,7 @@ pub fn register(d: &mut WinCeDispatcher) {
         "IsProcessorFeaturePresent",
         is_processor_feature_present,
     );
+    d.register_handler(dll, "CacheRangeFlush", system_info::cache_range_flush);
     d.register_handler(dll, "FlushInstructionCache", flush_instruction_cache);
     d.register_handler(dll, "SetKMode", set_kmode);
     d.register_handler(dll, "GetCurrentPermissions", get_current_permissions);

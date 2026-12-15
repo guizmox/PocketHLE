@@ -6,12 +6,14 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.text.method.LinkMovementMethod
 import android.text.util.Linkify
+import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.widget.SearchView
 import androidx.appcompat.widget.Toolbar
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
@@ -155,6 +157,8 @@ class MainActivity : HostKeyActivity() {
     private lateinit var adapter: GameAdapter
     private var ceTab = false
     private var gizmondoTab = true
+    private var libraryQuery = ""
+    private var searchItem: MenuItem? = null
     private var libraryGames: List<GameEntry> = emptyList()
     private var libraryLoad: Job? = null
     private var refreshPending = false
@@ -252,6 +256,7 @@ class MainActivity : HostKeyActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        libraryQuery = savedInstanceState?.getString("library_query").orEmpty()
         setSupportActionBar(findViewById<Toolbar>(R.id.toolbar))
 
         rootDir = LibraryPaths.root(this)
@@ -382,7 +387,53 @@ class MainActivity : HostKeyActivity() {
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.main_menu, menu)
+        val item = menu.findItem(R.id.action_search)
+        searchItem = item
+        val search = item.actionView as SearchView
+        search.queryHint = getString(R.string.search_games)
+        val restored = libraryQuery
+        if (restored.isNotEmpty()) {
+            item.expandActionView()
+            search.setQuery(restored, false)
+            search.clearFocus()
+        }
+        search.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
+            override fun onQueryTextSubmit(query: String): Boolean {
+                search.clearFocus()
+                return true
+            }
+
+            override fun onQueryTextChange(text: String): Boolean {
+                if (text != libraryQuery) {
+                    libraryQuery = text
+                    showLibraryTab()
+                    recycler.scrollToPosition(0)
+                }
+                return true
+            }
+        })
         return true
+    }
+
+    // A hardware keyboard can start a search without tapping the toolbar.
+    // Once focused, SearchView handles editing and the IME itself.
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val item = searchItem
+        val search = item?.actionView as? SearchView
+        if (item != null && search != null && !libraryBusy && !firstImportActive) {
+            if (keyCode == KeyEvent.KEYCODE_ESCAPE && item.isActionViewExpanded) {
+                return item.collapseActionView()
+            }
+            if (!search.hasFocus() && event.isPrintingKey && !event.isCtrlPressed &&
+                !event.isAltPressed && !event.isMetaPressed && event.unicodeChar > 0) {
+                if (item.isActionViewExpanded || item.expandActionView()) {
+                    search.requestFocus()
+                    search.setQuery(libraryQuery + String(Character.toChars(event.unicodeChar)), false)
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -423,6 +474,7 @@ class MainActivity : HostKeyActivity() {
         out.putString("import_options_queue", JSONArray(importOptionsQueue.toList()).toString())
         out.putBoolean("waiting_import_settings", waitingForImportSettings)
         out.putString("add_data_game_id", pendingDataGameId)
+        out.putString("library_query", libraryQuery)
         out.putBoolean("ce_tab", ceTab)
         out.putBoolean("gizmondo_tab", gizmondoTab); super.onSaveInstanceState(out)
     }
@@ -503,7 +555,8 @@ class MainActivity : HostKeyActivity() {
     }
 
     private fun showLibraryTab() {
-        val visible = libraryGames.filter { if (ceTab) it.isWindowsCe else !it.isWindowsCe && it.isGizmondo == gizmondoTab }
+        val visible = libraryGames.libraryResults(ceTab, gizmondoTab, libraryQuery)
+        emptyState.setText(if (libraryQuery.isBlank()) R.string.empty_library else R.string.no_matching_games)
         adapter.submit(visible)
         recycler.visibility = if (visible.isEmpty()) View.GONE else View.VISIBLE
         emptyState.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
@@ -1035,6 +1088,7 @@ class MainActivity : HostKeyActivity() {
                 val imported = JSONArray(raw)
                 val names = (0 until imported.length()).map { imported.getJSONObject(it) }
                 confirmImportedNames(names) { enqueueImportOptions(names) }
+                searchItem?.collapseActionView()
                 ceTab = entries.firstOrNull()?.isWindowsCe ?: false
                 gizmondoTab = entries.firstOrNull()?.isGizmondo ?: true
                 findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs).getTabAt(if (ceTab) 2 else if (gizmondoTab) 0 else 1)?.select()

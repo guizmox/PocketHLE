@@ -405,3 +405,12 @@ data class LauncherConfig(
         )
     }
 }
+
+/** Keep the original entries and catalogue order for launch and per-game actions. */
+internal fun List<GameEntry>.libraryResults(ce: Boolean, gizmondo: Boolean, query: String): List<GameEntry> {
+    val needle = query.trim()
+    return filter {
+        val inTab = if (ce) it.isWindowsCe else !it.isWindowsCe && it.isGizmondo == gizmondo
+        inTab && it.displayName.contains(needle, ignoreCase = true)
+    }
+}

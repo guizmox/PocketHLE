@@ -5,6 +5,8 @@
     <string name="settings_title">Settings</string>
     <string name="game_settings_title">Application settings</string>
     <string name="about_title">About</string>
+    <string name="search_games">Filter games by title</string>
+    <string name="no_matching_games">No matching games. Try another title or clear the search.</string>
     <string name="empty_library">No applications yet.\nTap “+” to import an application or installer.</string>
     <string name="import_cab">Import application or installer</string>
     <string name="import_in_progress">Importing…</string>
@@ -37,6 +39,7 @@
         <item>176x220 (small)</item>
         <item>240x400 (WQVGA portrait)</item>
         <item>400x240 (WQVGA landscape)</item>
+        <item>320x480 (HVGA portrait)</item>
         <item>480x640 (VGA portrait)</item>
         <item>640x480 (VGA landscape)</item>
         <item>480x800 (WVGA portrait)</item>
@@ -49,6 +52,7 @@
         <item>small_portrait</item>
         <item>wqvga</item>
         <item>wqvga_landscape</item>
+        <item>hvga</item>
         <item>vga</item>
         <item>vga_landscape</item>
         <item>wvga</item>

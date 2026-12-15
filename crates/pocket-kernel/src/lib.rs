@@ -1512,6 +1512,7 @@ pub struct KernelState {
     pub gx_input_open: bool,
     /// Explicit AllKeys request, independent of GAPI input ownership.
     pub all_keys: bool,
+    pub hardware_keyboard_disabled: bool,
     /// Thread that acquired the active GAPI display pointer. Another thread
     /// yielding cannot declare its unfinished draw complete.
     pub gx_draw_thread: usize,
@@ -1925,6 +1926,27 @@ pub struct MainThreadState {
 }
 
 impl KernelState {
+    // Only filter events appended by the frontend. Guest keybd_event and
+    // SIP input already queued by WinCE must survive hardware disablement.
+    fn poll_host_input(&mut self, hook: &mut dyn FrameHook) -> FrameAction {
+        if !self.hardware_keyboard_disabled {
+            return hook.on_frame(self);
+        }
+        let queued = self.pending_input.len();
+        let action = hook.on_frame(self);
+        let mut i = 0;
+        self.pending_input.retain(|event| {
+            i += 1;
+            // Deliver releases so a key pressed before disable cannot stick.
+            i <= queued
+                || !matches!(
+                    event,
+                    InputEvent::KeyDown { .. } | InputEvent::HotKey { down: true, .. }
+                )
+        });
+        action
+    }
+
     pub fn captures_all_keys(&self) -> bool {
         self.all_keys || (self.gx_input_open && !self.gx_suspended)
     }
@@ -5937,6 +5959,7 @@ impl Process {
                 gx_suspended: false,
                 gx_input_open: false,
                 all_keys: false,
+                hardware_keyboard_disabled: false,
                 gx_draw_active: false,
                 gx_draw_thread: 0,
                 gx_explicit_present: false,
@@ -6464,7 +6487,7 @@ pub fn resume_main_loop(
                 last_frontend_poll = Some(now);
                 if let Some(hook) = frame_hook.as_deref_mut() {
                     let frontend_started = Instant::now();
-                    if hook.on_frame(&mut process.state) == FrameAction::Stop {
+                    if process.state.poll_host_input(hook) == FrameAction::Stop {
                         return Ok(());
                     }
                     if !process.state.should_stop && hook.checkpoint_requested() {
@@ -7099,7 +7122,7 @@ pub fn resume_main_loop(
                 process.state.sync_backlight();
                 process.state.sync_power_notifications();
                 dispatcher.finish_presentation(cpu, &mut process.state)?;
-                let action = hook.on_frame(&mut process.state);
+                let action = process.state.poll_host_input(hook);
                 if !process.state.should_stop && hook.checkpoint_requested() {
                     let _guard = hook
                         .checkpoint_requires_execution_gate()
@@ -8921,6 +8944,90 @@ mod tests {
         }
         let stub = return_stub_bytes(Arch::Arm);
         assert_eq!(cpu.read_mem(exports["#2027"], 8).unwrap(), stub);
+    }
+
+    #[test]
+    fn disabled_keyboard_preserves_queued_input_and_stylus() {
+        let mut state = crate::test_support::fresh_kernel();
+        let press = InputEvent::KeyDown { vk: 65 };
+        state.pending_input.push_back(press);
+        state.hardware_keyboard_disabled = true;
+        let mut hook = |s: &mut KernelState| {
+            s.pending_input.push_back(press);
+            s.pending_input
+                .push_back(InputEvent::PointerDown { x: 1, y: 2 });
+            FrameAction::Continue
+        };
+        state.poll_host_input(&mut hook);
+        assert!(matches!(
+            state.pop_pending_input(),
+            Some(InputEvent::KeyDown { vk: 65 })
+        ));
+        assert!(matches!(
+            state.pop_pending_input(),
+            Some(InputEvent::PointerDown { .. })
+        ));
+        assert!(state.pending_input.is_empty());
+        state.hardware_keyboard_disabled = false;
+        state.poll_host_input(&mut hook);
+        assert!(matches!(
+            state.pop_pending_input(),
+            Some(InputEvent::KeyDown { .. })
+        ));
+    }
+
+    #[test]
+    fn arm_window_adapter_via_ip_checks_full_record_before_changing_registers() {
+        use native_thunks::window_callback;
+        let mut cpu = StubCpu::new();
+        let mut process = Process::map_into(
+            image_based_at(0x10000, 0x1000),
+            &mut cpu,
+            &|_, _| None,
+            &NullDispatcher,
+        )
+        .unwrap();
+        let pc = process.stack_top - 32;
+        cpu.write_reg(ArmReg::Pc, pc).unwrap();
+        cpu.write_reg(ArmReg::Sp, pc - 64).unwrap();
+        cpu.write_reg(ArmReg::R0, 123).unwrap();
+        cpu.write_reg(ArmReg::Lr, 0x11100).unwrap();
+        cpu.write_reg(ArmReg::R12, 42).unwrap();
+        let adapter: Vec<_> = [0xe59f0004u32, 0xe59fc004, 0xe1a0f00c, 456, 0x11000]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        cpu.write_mem(pc, &adapter).unwrap();
+        assert_eq!(window_callback(&process, &mut cpu, pc).unwrap(), None);
+        process.state.window_procs.insert(123, pc);
+        cpu.write_mem(pc + 8, &[0]).unwrap();
+        assert_eq!(window_callback(&process, &mut cpu, pc).unwrap(), None);
+        cpu.write_mem(pc, &adapter).unwrap();
+        cpu.write_mem(pc + 16, &pc.to_le_bytes()).unwrap();
+        assert_eq!(window_callback(&process, &mut cpu, pc).unwrap(), None);
+        let short = process.stack_top - 16;
+        cpu.write_mem(short, &adapter[..16]).unwrap();
+        cpu.write_reg(ArmReg::Pc, short).unwrap();
+        process.state.window_procs.insert(123, short);
+        assert_eq!(window_callback(&process, &mut cpu, short).unwrap(), None);
+        assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 123);
+        assert_eq!(cpu.read_reg(ArmReg::R12).unwrap(), 42);
+        cpu.write_reg(ArmReg::Pc, pc).unwrap();
+        process.state.window_procs.insert(123, 0x11000);
+        cpu.write_mem(pc, &adapter).unwrap();
+        assert_eq!(window_callback(&process, &mut cpu, pc).unwrap(), None);
+        process
+            .state
+            .window_extra
+            .insert((123, native_thunks::PREVIOUS_WINDOW_PROC), pc);
+        assert_eq!(
+            window_callback(&process, &mut cpu, pc).unwrap(),
+            Some(0x11000)
+        );
+        assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 456);
+        assert_eq!(cpu.read_reg(ArmReg::R12).unwrap(), 0x11000);
+        assert_eq!(cpu.read_reg(ArmReg::Lr).unwrap(), 0x11100);
+        assert!(cpu.check_guest_access(pc, 4, Prot::EXEC).is_err());
     }
 
     #[test]

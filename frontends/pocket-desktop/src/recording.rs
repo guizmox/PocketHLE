@@ -563,8 +563,14 @@ fn draw_overlay(im: &mut image::RgbaImage, o: &Overlay) {
     }
 }
 
+// A process and its children may each own a host stream. Their callbacks
+// overlap in time, so concatenating them inserts silence and stretches audio.
 struct AudioTimeline {
     audio_per_frame: usize,
+    tracks: std::collections::BTreeMap<usize, AudioTrack>,
+}
+#[derive(Default)]
+struct AudioTrack {
     chunks: VecDeque<(u64, Vec<[i16; 2]>)>,
     next: Option<u64>,
     rate: u32,
@@ -575,11 +581,7 @@ impl AudioTimeline {
     fn new(fps: u32) -> Self {
         Self {
             audio_per_frame: (RATE / u64::from(fps)) as usize,
-            chunks: VecDeque::new(),
-            next: None,
-            rate: 0,
-            remainder: 0,
-            last: None,
+            tracks: Default::default(),
         }
     }
     fn collect(&mut self, audio: &OutputRecording, epoch: Instant) -> io::Result<()> {
@@ -589,48 +591,53 @@ impl AudioTimeline {
             ));
         }
         for chunk in audio.drain() {
-            let channels = chunk.channels.max(1) as usize;
-            let frames = chunk.samples.len() / channels;
-            if frames == 0 || chunk.rate == 0 {
-                continue;
-            }
-            if self.rate != chunk.rate
-                || self.last.is_some_and(|last| {
-                    chunk.at.saturating_duration_since(last) > Duration::from_millis(250)
-                })
-            {
-                self.next = None;
-                self.remainder = 0;
-            }
-            self.rate = chunk.rate;
-            self.last = Some(chunk.at);
-            let start = self.next.unwrap_or_else(|| {
-                (chunk.at.saturating_duration_since(epoch).as_secs_f64() * RATE as f64) as u64
-            });
-            let count = (frames as u64 * RATE + self.remainder) / chunk.rate as u64;
-            self.remainder = (frames as u64 * RATE + self.remainder) % chunk.rate as u64;
-            let mut samples = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                let p = (i as f64 * frames as f64 / count.max(1) as f64).min((frames - 1) as f64);
-                let j = p as usize;
-                let k = (j + 1).min(frames - 1);
-                let t = (p - j as f64) as f32;
-                let mut pair = [0; 2];
-                for c in 0..2 {
-                    let c = c.min(channels - 1);
-                    let v = chunk.samples[j * channels + c] * (1.0 - t)
-                        + chunk.samples[k * channels + c] * t;
-                    pair[c.min(1)] = (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-                }
-                if channels == 1 {
-                    pair[1] = pair[0];
-                }
-                samples.push(pair);
-            }
-            self.next = Some(start + count);
-            self.chunks.push_back((start, samples));
+            self.append(chunk, epoch);
         }
         Ok(())
+    }
+
+    fn append(&mut self, chunk: pocket_core::kernel::audio::MixedAudio, epoch: Instant) {
+        let track = self.tracks.entry(chunk.source).or_default();
+        let channels = chunk.channels.max(1) as usize;
+        let frames = chunk.samples.len() / channels;
+        if frames == 0 || chunk.rate == 0 {
+            return;
+        }
+        if track.rate != chunk.rate
+            || track.last.is_some_and(|last| {
+                chunk.at.saturating_duration_since(last) > Duration::from_millis(250)
+            })
+        {
+            track.next = None;
+            track.remainder = 0;
+        }
+        track.rate = chunk.rate;
+        track.last = Some(chunk.at);
+        let start = track.next.unwrap_or_else(|| {
+            (chunk.at.saturating_duration_since(epoch).as_secs_f64() * RATE as f64) as u64
+        });
+        let count = (frames as u64 * RATE + track.remainder) / chunk.rate as u64;
+        track.remainder = (frames as u64 * RATE + track.remainder) % chunk.rate as u64;
+        let mut samples = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let p = (i as f64 * frames as f64 / count.max(1) as f64).min((frames - 1) as f64);
+            let j = p as usize;
+            let k = (j + 1).min(frames - 1);
+            let t = (p - j as f64) as f32;
+            let mut pair = [0; 2];
+            for c in 0..2 {
+                let c = c.min(channels - 1);
+                let v = chunk.samples[j * channels + c] * (1.0 - t)
+                    + chunk.samples[k * channels + c] * t;
+                pair[c.min(1)] = (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            }
+            if channels == 1 {
+                pair[1] = pair[0];
+            }
+            samples.push(pair);
+        }
+        track.next = Some(start + count);
+        track.chunks.push_back((start, samples));
     }
     fn ready_frame(
         &mut self,
@@ -643,7 +650,12 @@ impl AudioTimeline {
             epoch + Duration::from_secs_f64(end as f64 / RATE as f64) + Duration::from_millis(100);
         loop {
             self.collect(audio, epoch)?;
-            if self.next.is_some_and(|next| next >= end)
+            let ready = !self.tracks.is_empty()
+                && self
+                    .tracks
+                    .values()
+                    .all(|track| track.next.is_some_and(|next| next >= end));
+            if ready
                 || audio.stopped.load(std::sync::atomic::Ordering::Relaxed)
                 || Instant::now() >= deadline
             {
@@ -653,24 +665,33 @@ impl AudioTimeline {
         }
     }
     fn frame(&mut self, start: u64) -> Vec<u8> {
-        let mut out = vec![0; self.audio_per_frame * 4];
-        for i in 0..self.audio_per_frame {
-            let at = start + i as u64;
-            while self
-                .chunks
-                .front()
-                .is_some_and(|(s, v)| s + v.len() as u64 <= at)
-            {
-                self.chunks.pop_front();
-            }
-            if let Some((s, v)) = self.chunks.front() {
-                if at >= *s {
-                    if let Some(pair) = v.get((at - *s) as usize) {
-                        out[i * 4..i * 4 + 2].copy_from_slice(&pair[0].to_le_bytes());
-                        out[i * 4 + 2..i * 4 + 4].copy_from_slice(&pair[1].to_le_bytes());
-                    }
+        let end = start + self.audio_per_frame as u64;
+        let mut mix = vec![[0i64; 2]; self.audio_per_frame];
+        self.tracks.retain(|_, track| {
+            while let Some((at, samples)) = track.chunks.front() {
+                if *at >= end {
+                    break;
                 }
+                let stop = *at + samples.len() as u64;
+                for pos in start.max(*at)..end.min(stop) {
+                    let dst = &mut mix[(pos - start) as usize];
+                    let pair = samples[(pos - *at) as usize];
+                    dst[0] += i64::from(pair[0]);
+                    dst[1] += i64::from(pair[1]);
+                }
+                if stop > end {
+                    break;
+                }
+                track.chunks.pop_front();
             }
+            // Drop retired streams without losing the resampling phase of a
+            // live stream when a video boundary coincides with a callback.
+            !track.chunks.is_empty() || track.next.is_some_and(|n| n + RATE / 4 >= end)
+        });
+        let mut out = Vec::with_capacity(self.audio_per_frame * 4);
+        for sample in mix.into_iter().flatten() {
+            let pcm = sample.clamp(i16::MIN as i64, i16::MAX as i64) as i16;
+            out.extend_from_slice(&pcm.to_le_bytes());
         }
         out
     }
@@ -1068,10 +1089,50 @@ mod tests {
         assert_eq!(preset("invalid"), (75, 30));
     }
     #[test]
+    fn concurrent_output_streams_mix_without_inserting_silent_blocks() {
+        let epoch = Instant::now();
+        for fps in [30, 60] {
+            let mut t = AudioTimeline::new(fps);
+            for tick in 0..100 {
+                for source in [1, 2] {
+                    let rate = if source == 1 { 44100 } else { 48000 };
+                    let level = if source == 1 {
+                        0.5
+                    } else if tick < 50 {
+                        0.0
+                    } else {
+                        0.75
+                    };
+                    t.append(
+                        pocket_core::kernel::audio::MixedAudio {
+                            source,
+                            rate,
+                            channels: 1,
+                            at: epoch + Duration::from_millis(tick * 10),
+                            samples: vec![level; rate as usize / 100],
+                        },
+                        epoch,
+                    );
+                }
+            }
+            for frame in 0..fps {
+                let pcm = t.frame(u64::from(frame) * RATE / u64::from(fps));
+                let expected = if frame < fps / 2 { 16384i16 } else { i16::MAX };
+                assert!(pcm.chunks_exact(2).all(|p| p == expected.to_le_bytes()));
+            }
+            assert!(t.tracks.values().all(|track| track.chunks.is_empty()));
+        }
+    }
+
+    #[test]
     fn audio_frames_cover_exactly_one_second_at_both_rates() {
         for fps in [30, 60] {
             let mut t = AudioTimeline::new(fps);
-            t.chunks.push_back((0, vec![[1234, -1234]; RATE as usize]));
+            t.tracks
+                .entry(0)
+                .or_default()
+                .chunks
+                .push_back((0, vec![[1234, -1234]; RATE as usize]));
             let samples = RATE / u64::from(fps);
             let mut total = 0;
             for i in 0..u64::from(fps) {

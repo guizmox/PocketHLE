@@ -2270,6 +2270,20 @@ pub(super) fn set_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
             ctx.kernel.wnd_proc = new_long;
         }
         ctx.kernel.window_procs.insert(hwnd, new_long);
+        if previous != new_long {
+            let slot = (hwnd, pocket_kernel::native_thunks::PREVIOUS_WINDOW_PROC);
+            ctx.kernel.window_extra.remove(&slot);
+            // Preserve a non-executable adapter for forwarding. Ordinary
+            // executable window procedures need no special handling.
+            if previous != 0
+                && ctx
+                    .cpu
+                    .check_guest_access(previous, 1, pocket_cpu::Prot::EXEC)
+                    .is_err()
+            {
+                ctx.kernel.window_extra.insert(slot, previous);
+            }
+        }
         previous
     } else if n_index == -21 {
         let previous =

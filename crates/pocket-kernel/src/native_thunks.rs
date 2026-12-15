@@ -142,7 +142,11 @@ const CHAR_NEXT_W: [u32; 8] = [
 const CHAR_NEXT_W_LOAD_OFFSET: u32 = 12;
 const HYBRID_FALLBACK_OFFSET: u32 = 28;
 
-/// ARM window libraries can install a two-load adapter in a live stack
+/// Private window metadata for the previous procedure returned by subclassing.
+/// The normal window_extra cleanup and checkpoint paths own its lifetime.
+pub const PREVIOUS_WINDOW_PROC: i32 = i32::MIN;
+
+/// ARM window libraries can install a callback adapter in a live stack
 /// frame. Interpret just that registered adapter, without granting EXEC to
 /// the stack or caching literals that the guest can subsequently change.
 pub(crate) fn window_callback(
@@ -160,9 +164,10 @@ pub(crate) fn window_callback(
     }
     let state = &process.state;
     let hwnd = cpu.read_reg(ArmReg::R0)?;
-    // DWL_DLGPROC and GWL_WNDPROC, respectively.
+    // A subclass can forward to the procedure it replaced via CallWindowProcW.
     if state.window_extra.get(&(hwnd, 4)) != Some(&address)
         && state.window_procs.get(&hwnd) != Some(&address)
+        && state.window_extra.get(&(hwnd, PREVIOUS_WINDOW_PROC)) != Some(&address)
     {
         return Ok(None);
     }
@@ -186,11 +191,18 @@ pub(crate) fn window_callback(
     let mut bytes = [0u8; 16];
     cpu.read_mem_into(address, &mut bytes)?;
     let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
-    // LDR r0, [pc, #0] ; LDR pc, [pc, #0] ; context ; procedure
-    if word(0) != 0xe59f0000 || word(4) != 0xe59ff000 {
-        return Ok(None);
-    }
-    let target = word(12);
+    let (context, target, via_ip) = match (word(0), word(4)) {
+        // LDR r0, [pc] ; LDR pc, [pc] ; context ; procedure
+        (0xe59f0000, 0xe59ff000) => (word(8), word(12), false),
+        // LDR r0, [pc, #4] ; LDR ip, [pc, #4] ; MOV pc, ip ; context ; procedure
+        (0xe59f0004, 0xe59fc004) if word(8) == 0xe1a0f00c => {
+            if top - address < 20 || cpu.check_guest_access(address + 16, 4, Prot::READ).is_err() {
+                return Ok(None);
+            }
+            (word(12), cpu.read_u32_le(address + 16)?, true)
+        }
+        _ => return Ok(None),
+    };
     if target == 0
         || target & 3 == 2
         || cpu
@@ -199,7 +211,10 @@ pub(crate) fn window_callback(
     {
         return Ok(None);
     }
-    cpu.write_reg(ArmReg::R0, word(8))?;
+    if via_ip {
+        cpu.write_reg(ArmReg::R12, target)?;
+    }
+    cpu.write_reg(ArmReg::R0, context)?;
     Ok(Some(target))
 }
 

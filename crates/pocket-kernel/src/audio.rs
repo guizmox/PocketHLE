@@ -32,6 +32,8 @@ use std::time::Instant;
 /// Non-consuming copy of the mixed device output, for host video recording.
 #[derive(Debug)]
 pub struct MixedAudio {
+    /// Distinct host mixers may feed the same recording concurrently.
+    pub source: usize,
     pub at: Instant,
     pub rate: u32,
     pub channels: u16,
@@ -51,13 +53,14 @@ impl OutputRecording {
             .drain(..)
             .collect()
     }
-    fn push(&self, output: &[f32], rate: u32, channels: u16) {
+    fn push(&self, source: usize, output: &[f32], rate: u32, channels: u16) {
         if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         if let Ok(mut queue) = self.queue.lock() {
             if queue.len() < 128 {
                 queue.push_back(MixedAudio {
+                    source,
                     at: Instant::now(),
                     rate,
                     channels,
@@ -352,6 +355,7 @@ impl MasPlayback {
 /// Inner state shared between the emulator thread (which calls
 /// [`AudioEngine::push_samples`]) and the cpal output callback.
 struct Shared {
+    recording_source: usize,
     device_volume: u32,
     wave_streams: std::collections::BTreeMap<u32, WaveStream>,
     // MAS1 transport is independent: waveOutReset/Close cannot purge music.
@@ -406,7 +410,9 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
+        static NEXT_SOURCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
         Self {
+            recording_source: NEXT_SOURCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             device_volume: u32::MAX,
             wave_streams: Default::default(),
             mas_streams: Default::default(),
@@ -610,7 +616,7 @@ impl Shared {
             *sample = 0.0;
         }
         if let Some(recording) = &self.output_recording {
-            recording.push(output, output_rate, output_channels);
+            recording.push(self.recording_source, output, output_rate, output_channels);
         }
     }
 }

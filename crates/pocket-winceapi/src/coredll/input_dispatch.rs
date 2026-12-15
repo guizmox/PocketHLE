@@ -618,6 +618,13 @@ pub(super) fn get_async_key_state(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
     ))
 }
 
+pub(super) fn enable_hardware_keyboard(
+    ctx: &mut CallCtx<'_>,
+) -> Result<DispatchOutcome, KernelError> {
+    ctx.kernel.hardware_keyboard_disabled = ctx.arg_u32(0)? == 0;
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
+
 pub(super) fn keybd_event(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     const KEYEVENTF_KEYUP: u32 = 0x0002;
     let vk = ctx.arg_u32(0)? as u16;
