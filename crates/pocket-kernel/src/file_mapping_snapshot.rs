@@ -75,6 +75,85 @@ impl MappingContents {
 }
 
 impl MappedViews {
+    fn validated_snapshot(
+        mut saved: Vec<SavedView>,
+        protections: BTreeMap<u32, u32>,
+        objects: &HashMap<u32, Arc<FileMapping>>,
+        legacy_arm_ce: bool,
+    ) -> Result<Self, String> {
+        let mut result = Self {
+            legacy_arm_ce,
+            protections,
+            ..Self::default()
+        };
+        let mut next_base = VIEW_BASE;
+        saved.sort_unstable_by_key(|view| view.base);
+        for view in saved {
+            let object = objects
+                .get(&view.key)
+                .ok_or("missing saved mapped view backing")?;
+            let mapped_len = rounded_len(view.len).ok_or("invalid saved mapped view length")?;
+            let prot = Prot::from_bits(view.prot).ok_or("invalid saved mapped view protection")?;
+            let valid_access = prot == Prot::READ
+                || prot == (Prot::READ | Prot::WRITE)
+                || (legacy_arm_ce && prot == Prot::ALL);
+            if !valid_access
+                || prot.contains(Prot::WRITE) && !object.writable
+                || view.base < next_base
+                || view.base % 65536 != 0
+                || view
+                    .base
+                    .checked_add(mapped_len)
+                    .is_none_or(|end| end > VIEW_END)
+                || view.offset % 4096 != 0
+                || view
+                    .offset
+                    .checked_add(view.len)
+                    .is_none_or(|end| end > object.size)
+            {
+                return Err("invalid saved mapped view".into());
+            }
+            next_base = view.base + mapped_len;
+            result.views.insert(
+                view.base,
+                View {
+                    object: object.clone(),
+                    offset: view.offset,
+                    len: view.len,
+                    mapped_len,
+                    prot,
+                },
+            );
+        }
+        for (&page, &flags) in &result.protections {
+            let (_, view) = result.containing(page).ok_or("missing protected view")?;
+            if page % 4096 != 0 || !view.permits(flags) || flags == view.initial_protection() {
+                return Err("invalid saved view page protection".into());
+            }
+        }
+        Ok(result)
+    }
+
+    // Coalesce adjacent pages only within the same validated mapping.
+    fn protection_ranges(&self) -> impl Iterator<Item = (u32, u32, Prot)> + '_ {
+        let mut pages = self.protections.iter().peekable();
+        std::iter::from_fn(move || {
+            let (&start, &flags) = pages.next()?;
+            let (base, view) = self.containing(start).expect("validated saved view");
+            let mut end = start + 4096;
+            while end < base + view.mapped_len
+                && pages.next_if(|&(&p, &f)| p == end && f == flags).is_some()
+            {
+                end += 4096;
+            }
+            Some((
+                start,
+                end - start,
+                virtual_page_permissions(flags).expect("validated saved flags"),
+            ))
+        })
+    }
+
     pub fn snapshot_ranges(&self) -> Vec<(u32, u32)> {
         self.views
             .iter()
@@ -260,60 +339,27 @@ impl MappingSnapshot {
             objects.insert(section.key, object);
         }
         drop(shared);
-        for view in self.views {
-            let object = objects
-                .get(&view.key)
-                .ok_or("missing saved mapped view backing")?;
-            let mapped_len = rounded_len(view.len).ok_or("invalid saved mapped view length")?;
-            let prot = Prot::from_bits(view.prot).ok_or("invalid saved mapped view protection")?;
-            let valid_access = prot == Prot::READ
-                || prot == (Prot::READ | Prot::WRITE)
-                || (state.mapped_views.legacy_arm_ce && prot == Prot::ALL);
-            if !valid_access
-                || prot.contains(Prot::WRITE) && !object.writable
-                || view.base < VIEW_BASE
-                || view.base % 65536 != 0
-                || view
-                    .base
-                    .checked_add(mapped_len)
-                    .is_none_or(|end| end > VIEW_END)
-                || view.offset % 4096 != 0
-                || view
-                    .offset
-                    .checked_add(view.len)
-                    .is_none_or(|end| end > object.size)
-            {
-                return Err("invalid saved mapped view".into());
-            }
-            let region = SharedRegion::new(object.memory.clone(), object.clone());
-            // The CPU is stopped and retains the same section as the view.
-            unsafe { cpu.map_shared_region(view.base, mapped_len, prot, region, view.offset) }
+        let views = MappedViews::validated_snapshot(
+            self.views,
+            self.protections,
+            &objects,
+            state.mapped_views.legacy_arm_ce,
+        )?;
+        if !state.mapped_views.is_empty() {
+            return Err("cannot restore over live mapped views".into());
+        }
+        // All view ranges and overrides must be valid before mapping any bytes.
+        for (&base, view) in &views.views {
+            let region = SharedRegion::new(view.object.memory.clone(), view.object.clone());
+            // SAFETY: the CPU is stopped and the region retains the backing.
+            unsafe { cpu.map_shared_region(base, view.mapped_len, view.prot, region, view.offset) }
                 .map_err(|error| error.to_string())?;
-            state.mapped_views.views.insert(
-                view.base,
-                View {
-                    object: object.clone(),
-                    offset: view.offset,
-                    len: view.len,
-                    mapped_len,
-                    prot,
-                },
-            );
         }
-        for (&page, &flags) in &self.protections {
-            let (_, view) = state
-                .mapped_views
-                .containing(page)
-                .ok_or("missing protected view")?;
-            if page % 4096 != 0 || !view.permits(flags) || flags == view.initial_protection() {
-                return Err("invalid saved view page protection".into());
-            }
+        for (page, len, prot) in views.protection_ranges() {
+            cpu.protect_region(page, len, prot)
+                .map_err(|error| error.to_string())?;
         }
-        for (&page, &flags) in &self.protections {
-            cpu.protect_region(page, 4096, virtual_page_permissions(flags).unwrap())
-                .map_err(|e| e.to_string())?;
-        }
-        state.mapped_views.protections = self.protections;
+        state.mapped_views = views;
         if self.section_files.iter().any(|(&section, &file)| {
             !self.handles.iter().any(|&(handle, _)| handle == section)
                 || !state.vfs.is_for_mapping(file)
@@ -335,5 +381,69 @@ impl MappingSnapshot {
         }
         state.vfs.restore_section_files(self.section_files);
         Ok(contents)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn saved(base: u32, prot: Prot) -> SavedView {
+        SavedView {
+            base,
+            key: 1,
+            offset: 0,
+            len: 65536,
+            prot: prot.bits(),
+        }
+    }
+
+    #[test]
+    fn preflight_rejects_bad_views_and_protection_upgrades() {
+        let objects = HashMap::from([(1, FileMapping::anonymous(1, 65536, None).unwrap())]);
+        let base = VIEW_BASE;
+        let rw = Prot::READ | Prot::WRITE;
+        let validate = |v, p| MappedViews::validated_snapshot(v, p, &objects, false);
+        assert!(validate(vec![saved(base, rw), saved(base, rw)], BTreeMap::new()).is_err());
+        assert!(validate(vec![saved(base, Prot::ALL)], BTreeMap::new()).is_err());
+        for (page, flags) in [
+            (base + 1, 1),
+            (base + 65536, 1),
+            (base, 2),
+            (base, 4),
+            (base, 0x40),
+            (base, 0xff),
+        ] {
+            assert!(validate(
+                vec![saved(base, Prot::READ)],
+                BTreeMap::from([(page, flags)])
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn restore_coalesces_pages_without_crossing_view_boundaries() {
+        let objects = HashMap::from([(1, FileMapping::anonymous(1, 65536, None).unwrap())]);
+        let next = VIEW_BASE + 65536;
+        let views = MappedViews::validated_snapshot(
+            vec![saved(next, Prot::ALL), saved(VIEW_BASE, Prot::ALL)],
+            BTreeMap::from([
+                (next - 8192, 2),
+                (next - 4096, 2),
+                (next, 2),
+                (next + 4096, 4),
+            ]),
+            &objects,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            views.protection_ranges().collect::<Vec<_>>(),
+            vec![
+                (next - 8192, 8192, Prot::READ),
+                (next, 4096, Prot::READ),
+                (next + 4096, 4096, Prot::READ | Prot::WRITE)
+            ]
+        );
     }
 }

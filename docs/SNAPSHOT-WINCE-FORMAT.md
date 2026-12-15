@@ -529,10 +529,20 @@ historical vector with one dimension. A missing record defaults to an empty
 array map. Restore validates each array's backing allocation and rejects
 conflicting ownership with Automation metadata and other COM allocations.
 
+Record `0x0209` stores per-page overrides for mapped views. Missing records
+leave each view at its original protection. Restore checks all ranges,
+backing rights and overrides before mapping any view. Adjacent pages with
+the same override can be restored together within one view. Only legacy
+ARM/Thumb CE images can restore a full-access view with implicit execute
+permission. A read-only alias never inherits another view's write access.
+
 Record `0x0324` stores the ARM/Thumb routine registered by
 `SetExceptionHandler` for this guest process. It defaults to zero on older
 snapshots. The WinCE callback frame holds the pending disposition and
 guest exception data. The target is checked again before each call.
+An active handler retains its original target across re-registration. A
+nested fault can reach a distinct filter on the same thread. Older frames
+without a saved target skip this fallback while the handler is active.
 
 Record `0x0319` stores the registered process exception-filter address,
 including the ARM/Thumb state bit. Older snapshots default to no registered

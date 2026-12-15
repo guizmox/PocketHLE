@@ -50,7 +50,37 @@ fn arm_ce_handler_can_edit_context_and_continue_after_a_real_fault() {
     run_guest_fault(ImportBinding::Ordinal(583), &routine);
 }
 
+#[test]
+fn arm_nested_fault_uses_a_distinct_filter_and_restores_both_contexts() {
+    let code = [
+        0xe3a01008, // mov r1, #8
+        0xe5910000, // ldr r0, [r1] (nested fault)
+        0xe5921040, // ldr r1, [r2, #64] (outer PC)
+        0xe2811004, // add r1, r1, #4
+        0xe5821040, // str r1, [r2, #64]
+        0xe3a00000, // mov r0, #0 (continue outer execution)
+        0xe12fff1e, // bx lr
+        // Process filter at 0x1111c accepts only the nested fault.
+        0xe5902000, // ldr r2, [r0]
+        0xe5923018, // ldr r3, [r2, #24]
+        0xe3530008, // cmp r3, #8
+        0x13a00000, // movne r0, #0
+        0x112fff1e, // bxne lr
+        0xe5900004, // ldr r0, [r0, #4]
+        0xe5901040, // ldr r1, [r0, #64]
+        0xe2811004, // add r1, r1, #4
+        0xe5801040, // str r1, [r0, #64]
+        0xe3e00000, // mvn r0, #0 (continue nested execution)
+        0xe12fff1e, // bx lr
+    ];
+    run_guest_fault_with_filter(ImportBinding::Ordinal(583), &code, 0x1111c);
+}
+
 fn run_guest_fault(binding: ImportBinding, filter: &[u32]) {
+    run_guest_fault_with_filter(binding, filter, 0);
+}
+
+fn run_guest_fault_with_filter(binding: ImportBinding, filter: &[u32], process_filter: u32) {
     let entry = [
         0xe1a0400e, // mov r4, lr
         0xe59f0018, // ldr r0, =filter
@@ -100,6 +130,7 @@ fn run_guest_fault(binding: ImportBinding, filter: &[u32]) {
     let mut cpu = UnicornCpu::new().unwrap();
     let mut dispatcher = WinCeDispatcher::new();
     let mut process = Process::map_into(image, &mut cpu, &resolve_ordinal, &dispatcher).unwrap();
+    process.state.ce_runtime.exception_filter = process_filter;
     run_main_loop(&mut cpu, &mut process, &mut dispatcher, 1000, 32).unwrap();
     assert_eq!(process.state.process_exit_code, Some(42));
     assert!(process.state.dynamic_exports.values().all(|exports| exports

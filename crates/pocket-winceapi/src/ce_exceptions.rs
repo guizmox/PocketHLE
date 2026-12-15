@@ -76,6 +76,9 @@ fn exception_type(cpu: &mut dyn Cpu, p: u32) -> Result<Option<String>, KernelErr
     Ok(None)
 }
 const FAULT_RETURN: &str = "__PocketHLEExceptionFilterReturn";
+// Guest-owned slot after walk::TARGET_PC. Preserve the actual callee even
+// if it changes its own registration while handling an exception.
+const HANDLER_TARGET: u32 = 10;
 const HANDLER_PHASE: u32 = 0x45584844;
 const FILTER_PHASE: u32 = 0x45584350;
 const AV: u32 = 0xc0000005;
@@ -115,7 +118,7 @@ fn stop(ctx: &mut CallCtx<'_>, code: u32) -> DispatchOutcome {
 
 fn set_filter(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let target = ctx.arg_u32(0)?;
-    if target != 0 && !crate::guest_memory::access(ctx, target & !1, 2, Prot::EXEC)? {
+    if target != 0 && !valid_handler(ctx, target)? {
         crate::coredll::set_thread_error(ctx, 87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -136,7 +139,10 @@ fn set_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 
 fn valid_handler(ctx: &mut CallCtx<'_>, target: u32) -> Result<bool, KernelError> {
-    if ctx.cpu.arch() != pocket_cpu::Arch::Arm || target < 0x1000 || target & 3 == 2 {
+    if ctx.cpu.arch() != pocket_cpu::Arch::Arm
+        || target < 0x1000
+        || (target & 1 == 0 && !target.is_multiple_of(4))
+    {
         return Ok(false);
     }
     let size = if target & 1 == 0 { 4 } else { 2 };
@@ -145,16 +151,15 @@ fn valid_handler(ctx: &mut CallCtx<'_>, target: u32) -> Result<bool, KernelError
 
 fn handler_target(ctx: &mut CallCtx<'_>) -> Result<Option<u32>, KernelError> {
     let target = ctx.kernel.ce_runtime.exception_handler;
-    if !valid_handler(ctx, target)?
-        || active_phase(ctx, HANDLER_PHASE)?
-        || active_phase(ctx, FILTER_PHASE)?
-    {
+    if !valid_handler(ctx, target)? || fallback_active(ctx, None)? {
         return Ok(None);
     }
     Ok(Some(target))
 }
 
-fn active_phase(ctx: &mut CallCtx<'_>, phase: u32) -> Result<bool, KernelError> {
+// A nested fault can reach a distinct process filter, but cannot call
+// the same routine again using the incompatible filter ABI.
+fn fallback_active(ctx: &mut CallCtx<'_>, filter: Option<u32>) -> Result<bool, KernelError> {
     let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
     let prefix = format!("{}{}:", WINCE.root, ctx.kernel.current_thread);
     let locations = ctx.kernel.dynamic_exports[&owner]
@@ -162,8 +167,19 @@ fn active_phase(ctx: &mut CallCtx<'_>, phase: u32) -> Result<bool, KernelError> 
         .filter_map(|(name, &address)| name.starts_with(&prefix).then_some(address))
         .collect::<Vec<_>>();
     for address in locations {
-        if ctx.cpu.read_u32_le(address + 28)? == phase {
-            return Ok(true);
+        match ctx.cpu.read_u32_le(address + 28)? {
+            FILTER_PHASE => return Ok(true),
+            HANDLER_PHASE => {
+                let Some(filter) = filter else {
+                    return Ok(true);
+                };
+                let called = ctx.cpu.read_u32_le(address + 48 + HANDLER_TARGET * 4)?;
+                // Checkpoints created before the target slot was used contain zero.
+                if called == 0 || (called & !1) == (filter & !1) {
+                    return Ok(true);
+                }
+            }
+            _ => {}
         }
     }
     Ok(false)
@@ -171,11 +187,7 @@ fn active_phase(ctx: &mut CallCtx<'_>, phase: u32) -> Result<bool, KernelError> 
 
 fn filter_target(ctx: &mut CallCtx<'_>) -> Result<Option<u32>, KernelError> {
     let target = ctx.kernel.ce_runtime.exception_filter;
-    if ctx.cpu.arch() != pocket_cpu::Arch::Arm
-        || target == 0
-        || !crate::guest_memory::access(ctx, target & !1, 2, Prot::EXEC)?
-        || active_phase(ctx, FILTER_PHASE)?
-    {
+    if !valid_handler(ctx, target)? || fallback_active(ctx, Some(target))? {
         return Ok(None);
     }
     Ok(Some(target))
@@ -543,6 +555,16 @@ mod tests {
                 thunk: &raise,
             };
             assert_eq!(handler_target(&mut ctx).unwrap(), None);
+            // Re-registering the handler does not make the active address
+            // safe for a second invocation through the filter ABI.
+            ctx.kernel.ce_runtime.exception_handler = 0x6010;
+            ctx.kernel.ce_runtime.exception_filter = 0x6004;
+            assert_eq!(filter_target(&mut ctx).unwrap(), None);
+            assert!(dispatch_exception(&mut ctx, AV, 0, 0x6004, &[0, 8], true)
+                .unwrap()
+                .is_none());
+            ctx.kernel.ce_runtime.exception_filter = 0x6008;
+            assert_eq!(filter_target(&mut ctx).unwrap(), Some(0x6008));
             cpu.write_reg(ArmReg::R0, result).unwrap();
             assert_eq!(
                 dispatcher.dispatch(&mut cpu, &cont, &mut kernel).unwrap(),

@@ -77,6 +77,7 @@ fn fallback(
         let context = buffer + CONTEXT_OFFSET;
         let sp = get(ctx, context + 56)?;
         let pc = get(ctx, context + 64)?;
+        frame.set(ctx, super::HANDLER_TARGET, target)?;
         // There is no RUNTIME_FUNCTION for a process-level fallback.
         put(ctx, buffer + DISPATCHER, &[pc, 0, sp, context])?;
         return frame
