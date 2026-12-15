@@ -1107,7 +1107,12 @@ fn ddraw_get_available_vid_mem(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     let window = ctx.arg_u32(1)?;
     // Slot 20 in the retained IDirectDraw header is SetCooperativeLevel.
     // Its HWND and flags are not output pointers for GetAvailableVidMem.
-    if total != 0 && total & !0x1ff == 0 && ctx.kernel.window_procs.contains_key(&window) {
+    // DDSCL_NORMAL also permits a null HWND. In this two-argument call
+    // the fourth register is unrelated to the method, not a free-byte output.
+    const DDSCL_NORMAL: u32 = 0x8;
+    if (window == 0 && total == DDSCL_NORMAL)
+        || (total != 0 && total & !0x1ff == 0 && ctx.kernel.window_procs.contains_key(&window))
+    {
         return ddraw_set_cooperative_level(ctx);
     }
     let bytes = ctx.kernel.framebuffer.byte_size().saturating_mul(4);
@@ -3050,6 +3055,24 @@ mod tests {
             ddraw_get_available_vid_mem,
             [ce, 0xdead0001, 8, 0x70001000],
         );
+        kernel.framebuffer.directdraw.fullscreen_owner = Some((ce, 0xdead0001));
+        cpu.write_mem(0x1404, &0xabcdef01u32.to_le_bytes()).unwrap();
+        call(
+            &mut cpu,
+            &mut kernel,
+            ddraw_get_available_vid_mem,
+            [ce, 0, 8, 0x1404],
+        );
+        assert_eq!(kernel.framebuffer.directdraw.fullscreen_owner, None);
+        assert_eq!(cpu.read_u32_le(0x1404).unwrap(), 0xabcdef01);
+        // A genuine memory query may likewise have a null caps pointer.
+        call(
+            &mut cpu,
+            &mut kernel,
+            ddraw_get_available_vid_mem,
+            [ce, 0, 0, 0x1404],
+        );
+        assert_eq!(cpu.read_u32_le(0x1404).unwrap(), 320 * 240 * 2 * 4);
         call(
             &mut cpu,
             &mut kernel,
