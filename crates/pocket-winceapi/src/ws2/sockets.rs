@@ -20,6 +20,7 @@ pub(super) fn register(d: &mut WinCeDispatcher) {
         ("closesocket", close),
         ("shutdown", shutdown),
         ("select", select),
+        ("__WSAFDIsSet", fd_is_set),
         ("setsockopt", set_option),
         ("getsockopt", get_option),
         ("ioctlsocket", ioctl),
@@ -626,6 +627,26 @@ fn address(ctx: &mut CallCtx<'_>, peer: bool) -> Outcome {
         Err(e) => error(ctx, e),
     }
 }
+const FD_SETSIZE: u32 = 64;
+
+// The FD_ISSET helper only tests membership in the guest fd_set. It neither
+// polls the host nor consumes a pending select or changes WSAGetLastError.
+fn fd_is_set(ctx: &mut CallCtx<'_>) -> Outcome {
+    let socket = ctx.arg_u32(0)?;
+    let ptr = ctx.arg_u32(1)?;
+    if access(ctx, ptr, 4, Prot::READ) {
+        let count = ctx.cpu.read_u32_le(ptr)?;
+        if count <= FD_SETSIZE && access(ctx, ptr, 4 + count * 4, Prot::READ) {
+            for i in 0..count {
+                if ctx.cpu.read_u32_le(ptr + 4 + i * 4)? == socket {
+                    return Ok(DispatchOutcome::ReturnedR0(1));
+                }
+            }
+        }
+    }
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
+
 fn select(ctx: &mut CallCtx<'_>) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
@@ -641,7 +662,7 @@ fn select(ctx: &mut CallCtx<'_>) -> Outcome {
             return error(ctx, 10014);
         }
         let count = ctx.cpu.read_u32_le(*ptr)?;
-        if count > 64 {
+        if count > FD_SETSIZE {
             return error(ctx, 10022);
         }
         if !access(ctx, *ptr, 4 + count * 4, Prot::READ | Prot::WRITE) {
@@ -649,7 +670,7 @@ fn select(ctx: &mut CallCtx<'_>) -> Outcome {
         }
         for j in 0..count {
             let h = ctx.cpu.read_u32_le(*ptr + 4 + j * 4)?;
-            if !valid(ctx, h) {
+            if !valid(ctx, h) && !ctx.kernel.ipv4.sockets.contains_key(&h) {
                 return error(ctx, 10038);
             }
             if !sets[i].contains(&h) {
@@ -680,16 +701,14 @@ fn select(ctx: &mut CallCtx<'_>) -> Outcome {
             let result = match results.get(&h) {
                 Some(r) => *r,
                 None => {
-                    let r = match ctx
-                        .kernel
-                        .vfs
-                        .bluetooth
-                        .sockets
-                        .get_mut(&h)
-                        .unwrap()
-                        .native
-                        .readiness()
-                    {
+                    let probe = if let Some(socket) = ctx.kernel.ipv4.sockets.get_mut(&h) {
+                        socket.readiness().map_err(|e| datagrams::io_error(&e))
+                    } else if let Some(socket) = ctx.kernel.vfs.bluetooth.sockets.get_mut(&h) {
+                        socket.native.readiness()
+                    } else {
+                        return error(ctx, 10038);
+                    };
+                    let r = match probe {
                         Ok(r) => r,
                         Err(e) => return error(ctx, e),
                     };
@@ -745,6 +764,33 @@ mod tests {
     };
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
+    #[test]
+    fn fd_is_set_reads_only_counted_guest_handles_for_both_libraries() {
+        let (mut cpu, mut k, mut d) = setup();
+        let socket = 0xb740_0001u32;
+        cpu.write_mem(0x1104, &42u32.to_le_bytes()).unwrap();
+        cpu.write_mem(0x1108, &socket.to_le_bytes()).unwrap();
+        for (dll, name) in [
+            ("winsock.dll", "__WSAFDIsSet"),
+            ("winsock.dll", "#6"),
+            ("ws2.dll", "ord:43"),
+        ] {
+            for (count, ptr, expected) in [
+                (2u32, 0x1100, 1),
+                (1, 0x1100, 0),
+                (0, 0x1100, 0),
+                (65, 0x1100, 0),
+                (2, 0, 0),
+                (2, 0xffff_fffe, 0),
+            ] {
+                cpu.write_mem(0x1100, &count.to_le_bytes()).unwrap();
+                assert_eq!(
+                    call(&mut cpu, &mut k, &mut d, dll, name, &[socket, ptr]),
+                    DispatchOutcome::ReturnedR0(expected)
+                );
+            }
+        }
+    }
     struct Shared {
         rx: VecDeque<u8>,
         accepts: u32,
