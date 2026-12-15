@@ -1110,6 +1110,9 @@ impl<'a> Assembly<'a> {
     }
 
     pub(crate) fn vector_axis(&self, token: u32) -> Option<usize> {
+        if let Some(d3dm::Member::VectorAxis(i)) = self.d3dm_member(token) {
+            return Some(i);
+        }
         if self.member_type(token)? != ("OpenGLES", "Vector3f") {
             return None;
         }

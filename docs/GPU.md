@@ -55,12 +55,15 @@ therefore includes a readback. A session cannot mix EGL and D3DM contexts.
 Up to eight directional lights use the renderer's per-vertex lighting path
 with ambient and diffuse material colors. D3DM light directions describe
 rays in world space. The device reverses them and applies the view transform
-at draw time. The virtual adapter reports no guaranteed hardware acceleration.
+at draw time. The virtual adapter reports no guaranteed hardware acceleration
+and no positional lights. Managed light properties are staged until update or
+enable. This allows an application to select a directional light after checking
+device capabilities. Committing a point or spot light fails.
 
 `TextureLoader.FromStream` reads embedded images through the bounded managed
 image decoder. Stage zero uses perspective-correct UVs, point sampling and
-modulation with the vertex lighting result or unlit white. Only this stage configuration
-is supported. A device retains its bound texture across collections. Each
+modulation with the vertex lighting result or unlit white. The stage can also
+be disabled. A device retains its bound texture across collections. Each
 device permits up to 256 textures and 64 MiB of decoded RGBA data.
 
 Managed code can read embedded mesh data through seekable resource streams,
@@ -68,17 +71,26 @@ decode little-endian values and UTF-16LE names, and populate attribute ranges
 and materials. Specular color and sharpness are retained but do not contribute
 to lighting yet.
 
-Meshes support XYZ and one UV pair, with optional normals. Lighting without
+Meshes support XYZ with normals, one UV pair or both. Lighting without
 normals is limited to ambient light. The managed adapter accepts full sequential
 vertex and 16-bit index uploads, one lock per mesh, and a face ID array on
-attribute unlock. It does not support partial updates or reading locked buffers.
+attribute unlock. Typed locks expose the full position/normal or UInt16 index
+array. The vertex type must contain two sequential Vector3 fields. Stream
+locks are write-only. Partial updates are unsupported.
 A complete upload replaces the previous data only after validation. The attribute
 table must cover every face in order, agree with face IDs and contain every
 referenced vertex within its declared range. `DrawSubset` reuses the converted
 indices. Each device allows up to 256 meshes within a separate 64 MiB budget
 that includes space for uploads and replacement tables.
 
-Native COM entry points, point and spot lights, device reset and
+Mesh operations include sphere and cylinder construction, adjacency by
+position within a tolerance and combined compaction and vertex cache
+optimization for a single subset. The optimizer visits neighboring faces
+together and remaps vertices in order of first use. Adjacency generation
+stops after eight million candidate comparisons.
+
+Managed fonts retain the source font for the lifetime of the resource.
+Text drawing, native COM entry points, point and spot lights, device reset and
 context recovery remain unsupported. The managed adapter retains event handlers
 for collection but has no reset path yet. Active D3DM sessions reject checkpoint
 capture before serialization.
@@ -89,6 +101,11 @@ For the optional animation tests, set `POCKETHLE_MATRICES_EXE`,
 managed samples and run
 `cargo test --locked -p pocket-netcf managed_d3dm -- --ignored --test-threads=1`.
 Set `POCKETHLE_NETCF_TEST_GPU=1` to require the native graphics backend.
+
+For the animated room, set `POCKETHLE_LIGHTING_EXE` and run
+`cargo test --locked -p pocket-netcf animated_lighting_uses -- --ignored`.
+The test checks wall and floor colors across two light selection cycles,
+live object counts and device release. The same GPU switch applies.
 
 To check the guest loader separately, set `POCKETHLE_MESHES_EXE` to the original
 sample and run `cargo test --locked -p pocket-netcf embedded_mesh_loader -- --ignored`.

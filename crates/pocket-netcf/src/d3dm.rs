@@ -1,7 +1,11 @@
 //! Compact Framework bindings. Device state and geometry live in pocket-d3dm.
+mod light;
 mod material;
 mod mesh;
-use crate::metadata::{d3dm::Member, Assembly};
+use crate::metadata::{
+    d3dm::{Member, MeshMember},
+    Assembly,
+};
 use crate::vm::{Fault, Machine, Value};
 use pocket_d3dm::{
     math, Cull, Device, Error, Layout, Primitive, Texture, Vertex, VertexBuffer, MAX_VERTICES,
@@ -95,7 +99,10 @@ struct Display {
     state: usize,
     transforms: usize,
     light_collection: usize,
-    lights: [Option<usize>; pocket_d3dm::MAX_LIGHTS],
+    presentation: usize,
+    fonts: BTreeMap<usize, pocket_kernel::gdi::Font>,
+    texture_enabled: bool,
+    lights: [Option<light::Light>; pocket_d3dm::MAX_LIGHTS],
     texture_state: usize,
     stage: usize,
     meshes: mesh::Meshes,
@@ -115,6 +122,9 @@ impl Display {
     ) -> Result<Self, Fault> {
         Ok(Self {
             light_collection: machine.service_identity()?,
+            presentation: machine.service_identity()?,
+            fonts: BTreeMap::new(),
+            texture_enabled: true,
             lights: [None; pocket_d3dm::MAX_LIGHTS],
             texture_state: machine.service_identity()?,
             stage: machine.service_identity()?,
@@ -134,7 +144,9 @@ impl Display {
         let texture = bound
             .map(|key| self.textures.get(&key).ok_or(Fault::InvalidD3dmCall))
             .transpose()?;
-        self.device.bind_texture(texture).map_err(fault)?;
+        self.device
+            .bind_texture(if self.texture_enabled { texture } else { None })
+            .map_err(fault)?;
         self.bound = bound;
         Ok(())
     }
@@ -152,7 +164,7 @@ pub(crate) struct Graphics {
 
 fn fault(error: Error) -> Fault {
     match error {
-        Error::OutOfMemory => Fault::Budget,
+        Error::OutOfMemory | Error::WorkLimit => Fault::Budget,
         Error::InvalidCall => Fault::InvalidD3dmCall,
         Error::Unsupported => Fault::UnsupportedD3dmState,
         Error::Renderer => Fault::D3dmRenderer,
@@ -192,6 +204,7 @@ impl Graphics {
             roots.extend(
                 [
                     d.control,
+                    d.presentation,
                     d.state,
                     d.transforms,
                     d.light_collection,
@@ -200,7 +213,7 @@ impl Graphics {
                 ]
                 .map(Value::Reference),
             );
-            roots.extend(d.lights.iter().flatten().copied().map(Value::Reference));
+            roots.extend(d.lights.iter().flatten().map(|l| Value::Reference(l.id)));
             roots.extend(d.bound.map(Value::Reference));
             roots.extend(d.stream.map(Value::Reference));
             roots.extend(d.reset.iter().copied());
@@ -213,7 +226,8 @@ impl Graphics {
             d.stage,
         ]
         .contains(&id)
-            || d.lights.contains(&Some(id))
+            || d.lights.iter().flatten().any(|l| l.id == id)
+            || d.fonts.contains_key(&id)
             || d.textures.contains_key(&id)
         {
             roots.push(Value::Reference(d.id));
@@ -234,6 +248,7 @@ impl Graphics {
             self.display = None;
         } else if let Some(d) = self.display.as_mut() {
             d.meshes.sweep(live);
+            d.fonts.retain(|&id, _| live[id]);
             for (_, texture) in d.textures.extract_if(|&id, _| !live[id]) {
                 d.device.release_texture(texture);
             }
@@ -280,15 +295,20 @@ impl Graphics {
             .ok_or(Fault::InvalidD3dmCall)
     }
 
-    fn light(&mut self, id: usize) -> Result<&mut pocket_d3dm::DirectionalLight, Fault> {
-        let d = self.display.as_mut().ok_or(Fault::InvalidD3dmCall)?;
-        let index = d
-            .lights
-            .iter()
-            .position(|&slot| slot == Some(id))
-            .ok_or(Fault::InvalidD3dmCall)?;
-        Ok(&mut d.device.lights[index])
+    pub fn create_font(
+        &mut self,
+        id: usize,
+        device: usize,
+        font: pocket_kernel::gdi::Font,
+    ) -> Result<(), Fault> {
+        let d = self.display(device)?;
+        if d.fonts.len() >= 256 {
+            return Err(Fault::Budget);
+        }
+        d.fonts.insert(id, font);
+        Ok(())
     }
+
     fn matrix(&mut self, machine: &mut Machine, m: math::Matrix) -> Result<Value, Fault> {
         if !m.iter().all(|v| v.is_finite()) {
             return Err(Fault::InvalidD3dmCall);
@@ -313,6 +333,13 @@ impl Graphics {
         use Value::{Delegate, Float, Int, Reference as Ref, Vector3};
         let invalid = Fault::InvalidD3dmCall;
         match (member, args) {
+            (Member::Mesh(method @ (MeshMember::VertexArray | MeshMember::IndexArray)), _) => {
+                let d = self.display.as_mut().ok_or(invalid)?;
+                return d
+                    .meshes
+                    .lock_array(machine, assembly, method, args)
+                    .map(Some);
+            }
             (Member::Mesh(method), _) => {
                 let d = self.display.as_mut().ok_or(invalid)?;
                 return d.meshes.call(machine, d.id, &mut d.device, method, args);
@@ -405,6 +432,28 @@ impl Graphics {
                 self.display(*id)?;
                 return Ok(Some(Value::DeviceCaps));
             }
+            (Member::GetParameters, [Ref(id)]) => {
+                return Ok(Some(Ref(self.display(*id)?.presentation)))
+            }
+            (Member::Width | Member::Height, [Ref(id)])
+                if self.display.as_ref().is_some_and(|d| d.presentation == *id) =>
+            {
+                return Ok(Some(Int(if member == Member::Width {
+                    size.0
+                } else {
+                    size.1
+                } as i32)))
+            }
+            (Member::VertexCaps, [addr])
+                if machine.read_address(*addr) == Some(Value::DeviceCaps) =>
+            {
+                return Ok(Some(Value::VertexProcessingCaps))
+            }
+            (Member::PositionalLights, [addr])
+                if machine.read_address(*addr) == Some(Value::VertexProcessingCaps) =>
+            {
+                return Ok(Some(Int(0)))
+            }
             (Member::SurfaceCaps, [addr])
                 if machine.read_address(*addr) == Some(Value::DeviceCaps) =>
             {
@@ -465,7 +514,7 @@ impl Graphics {
                         .as_mut()
                         .ok_or(invalid)?
                         .meshes
-                        .unlock_vertices(*id)?;
+                        .unlock_vertices(machine, *id)?;
                 }
             }
             (Member::RenderState | Member::Transform, [Ref(id)]) => {
@@ -521,26 +570,31 @@ impl Graphics {
                     .lights
                     .get_mut(*index as usize)
                     .ok_or(Fault::InvalidD3dmCall)?;
-                if let Some(key) = *slot {
-                    return Ok(Some(Ref(key)));
+                if let Some(light) = slot {
+                    return Ok(Some(Ref(light.id)));
                 }
                 let key = machine.service_identity()?;
-                *slot = Some(key);
+                *slot = Some(light::Light::new(key));
                 return Ok(Some(Ref(key)));
             }
-            // Directional is the only supported source type.
-            (Member::LightType, [Ref(id), Int(3)]) => {
-                self.light(*id)?;
-            }
-            (Member::LightDiffuse, [Ref(id), Int(color)]) => {
-                self.light(*id)?.diffuse = *color as u32
-            }
-            (Member::LightDirection, [Ref(id), Vector3(direction)]) => self
-                .light(*id)?
-                .set_direction(direction.map(f32::from_bits))
+            (
+                Member::LightType
+                | Member::GetLightType
+                | Member::LightDiffuse
+                | Member::LightDirection
+                | Member::LightPosition
+                | Member::GetDirection
+                | Member::LightRange
+                | Member::LightUpdate
+                | Member::LightEnabled,
+                _,
+            ) => return self.light_call(member, args),
+            (Member::Dither, [Ref(id), Int(value)]) => self
+                .render_state(*id)?
+                .set_dither(*value != 0)
                 .map_err(fault)?,
-            (Member::LightEnabled, [Ref(id), Int(enabled)]) => {
-                self.light(*id)?.enabled = *enabled != 0
+            (Member::Specular, [Ref(id), Int(0)]) => {
+                self.render_state(*id)?;
             }
             (Member::Ambient, [Ref(id), Int(color)]) => {
                 self.render_state(*id)?.ambient = *color as u32
@@ -566,8 +620,16 @@ impl Graphics {
                 return Ok(Some(Ref(d.stage)));
             }
             // Stage zero implements MODULATE(texture, diffuse), alpha disabled on RGB565.
-            (Member::ColorOperation, [Ref(id), Int(4)])
-            | (Member::ColorArgument1, [Ref(id), Int(2)])
+            (Member::ColorOperation, [Ref(id), Int(op @ (1 | 4))]) => {
+                let d = self
+                    .display
+                    .as_mut()
+                    .filter(|d| d.stage == *id)
+                    .ok_or(invalid)?;
+                d.texture_enabled = *op == 4;
+                d.set_texture(d.bound)?;
+            }
+            (Member::ColorArgument1, [Ref(id), Int(2)])
             | (Member::ColorArgument2, [Ref(id), Int(0)])
             | (Member::AlphaOperation, [Ref(id), Int(1)]) => {
                 if self.display.as_ref().is_none_or(|d| d.stage != *id) {
@@ -622,6 +684,47 @@ impl Graphics {
             }
             (Member::End, [Ref(id)]) => self.display(*id)?.device.end_scene().map_err(fault)?,
             (Member::Present, [Ref(id)]) => self.display(*id)?.device.present().map_err(fault)?,
+            (Member::TransformSlot, [Ref(id), Int(slot), Ref(key)]) => {
+                let m = *self.matrices.get(key).ok_or(Fault::Reference)?;
+                let device = &mut self.display(*id)?.device;
+                match slot {
+                    0 => device.world = m,
+                    1 => device.view = m,
+                    2 => device.projection = m,
+                    _ => return Err(invalid),
+                }
+            }
+            (Member::Translation, [Float(x), Float(y), Float(z)]) => {
+                return self
+                    .matrix(machine, math::translation([*x, *y, *z].map(f32::from_bits)))
+                    .map(Some)
+            }
+            (Member::Identity, []) => return self.matrix(machine, math::IDENTITY).map(Some),
+            (Member::Multiply, [Ref(a), Ref(b)]) => {
+                let left = self.matrices.get(a).ok_or(Fault::Reference)?;
+                let right = self.matrices.get(b).ok_or(Fault::Reference)?;
+                let m = math::multiply(left, right);
+                return self.matrix(machine, m).map(Some);
+            }
+            (Member::Invert, [Ref(key)]) => {
+                let source = *self.matrices.get(key).ok_or(Fault::Reference)?;
+                return self
+                    .matrix(machine, math::inverse(source).map_err(fault)?)
+                    .map(Some);
+            }
+            (Member::RotationX | Member::RotationZ, [Float(a)]) => {
+                let axis = if member == Member::RotationX {
+                    [1., 0., 0.]
+                } else {
+                    [0., 0., 1.]
+                };
+                return self
+                    .matrix(
+                        machine,
+                        math::rotation_axis(axis, f32::from_bits(*a)).map_err(fault)?,
+                    )
+                    .map(Some);
+            }
             (Member::RotationAxis, [Vector3(axis), Float(a)]) => {
                 let m = math::rotation_axis(axis.map(f32::from_bits), f32::from_bits(*a))
                     .map_err(fault)?;

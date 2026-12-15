@@ -1,4 +1,5 @@
 //! Managed mesh identities. A lock exposes a bounded stream until its matching unlock.
+mod arrays;
 use super::{fault, Device, Error, Fault, Graphics, Machine, Value};
 use crate::metadata::d3dm::MeshMember;
 use pocket_d3dm::{AttributeRange, Mesh};
@@ -18,7 +19,12 @@ struct Entry {
     lock: Option<Lock>,
 }
 
-struct Lock {
+enum Lock {
+    Stream(Stream),
+    Array { array: Value, target: Target },
+}
+
+struct Stream {
     stream: usize,
     target: Target,
     bytes: Vec<u8>,
@@ -43,11 +49,12 @@ impl Graphics {
     ) -> Result<(), Fault> {
         let meshes = &mut self.display.as_mut().ok_or(Fault::StreamIo)?.meshes;
         let entry = meshes.child(stream).map_err(|_| Fault::StreamIo)?;
-        let lock = entry
-            .lock
-            .as_mut()
-            .filter(|l| l.stream == stream)
-            .ok_or(Fault::StreamIo)?;
+        let Some(Lock::Stream(lock)) = &mut entry.lock else {
+            return Err(Fault::StreamIo);
+        };
+        if lock.stream != stream {
+            return Err(Fault::StreamIo);
+        }
         if lock.target == Target::Attributes {
             return Err(Fault::UnsupportedD3dmState);
         }
@@ -71,7 +78,10 @@ impl Meshes {
         if let Some(entry) = self.entries.get(&id) {
             roots.extend([device, entry.vertex, entry.index].map(Value::Reference));
             if let Some(lock) = &entry.lock {
-                roots.push(Value::Reference(lock.stream));
+                roots.push(match lock {
+                    Lock::Stream(s) => Value::Reference(s.stream),
+                    Lock::Array { array, .. } => *array,
+                });
             }
         }
     }
@@ -118,22 +128,23 @@ impl Meshes {
             .try_reserve_exact(capacity)
             .map_err(|_| Fault::Budget)?;
         let stream = machine.service_identity()?;
-        entry.lock = Some(Lock {
+        entry.lock = Some(Lock::Stream(Stream {
             stream,
             target,
             bytes,
             capacity,
-        });
+        }));
         self.owners.insert(stream, owner);
         Ok(Value::Reference(stream))
     }
 
-    pub(super) fn unlock_vertices(&mut self, id: usize) -> Result<(), Fault> {
-        self.unlock(id, Target::Vertices, None)
+    pub(super) fn unlock_vertices(&mut self, machine: &Machine, id: usize) -> Result<(), Fault> {
+        self.unlock(machine, id, Target::Vertices, None)
     }
 
     fn unlock(
         &mut self,
+        machine: &Machine,
         id: usize,
         target: Target,
         attributes: Option<&[Value]>,
@@ -144,17 +155,25 @@ impl Meshes {
         };
         // A short write can still be completed. A full stream has no space for
         // corrections, so retire it even when the replacement data is invalid.
+        let expected = match target {
+            Target::Vertices => entry.vertex,
+            Target::Indices => entry.index,
+            Target::Attributes => id,
+        };
+        if expected != id {
+            return Err(Fault::InvalidD3dmCall);
+        }
         let lock = entry
             .lock
-            .take_if(|l| {
-                let expected = match target {
-                    Target::Vertices => entry.vertex,
-                    Target::Indices => entry.index,
-                    Target::Attributes => id,
-                };
-                id == expected && l.target == target && l.bytes.len() == l.capacity
+            .take_if(|l| match l {
+                Lock::Stream(s) => s.target == target && s.bytes.len() == s.capacity,
+                Lock::Array { target: t, .. } => *t == target,
             })
             .ok_or(Fault::InvalidD3dmCall)?;
+        let lock = match lock {
+            Lock::Array { array, target } => return entry.commit_array(machine, array, target),
+            Lock::Stream(s) => s,
+        };
         let result = match target {
             Target::Vertices => entry.mesh.set_vertices(lock.bytes),
             Target::Indices => entry.mesh.set_indices(&lock.bytes),
@@ -195,6 +214,20 @@ impl Meshes {
         Ok(())
     }
 
+    fn publish(&mut self, machine: &mut Machine, mesh: Mesh) -> Result<Option<Value>, Fault> {
+        let id = machine.service_identity()?;
+        self.insert(machine, id, mesh)?;
+        Ok(Some(Value::Reference(id)))
+    }
+
+    fn unlocked(&self, id: usize) -> Result<&Mesh, Fault> {
+        self.entries
+            .get(&id)
+            .filter(|e| e.lock.is_none())
+            .map(|e| &e.mesh)
+            .ok_or(Fault::InvalidD3dmCall)
+    }
+
     pub(super) fn call(
         &mut self,
         machine: &mut Machine,
@@ -209,6 +242,59 @@ impl Meshes {
             return Err(Fault::InvalidD3dmCall);
         };
         match (method, args) {
+            (Sphere, [Value::Float(r), Int(slices), Int(stacks)]) if *id == device_id => {
+                return self.publish(
+                    machine,
+                    Mesh::sphere(f32::from_bits(*r), *slices as usize, *stacks as usize)
+                        .map_err(fault)?,
+                );
+            }
+            (
+                Cylinder,
+                [Value::Float(a), Value::Float(b), Value::Float(length), Int(slices), Int(stacks)],
+            ) if *id == device_id => {
+                return self.publish(
+                    machine,
+                    Mesh::cylinder(
+                        f32::from_bits(*a),
+                        f32::from_bits(*b),
+                        f32::from_bits(*length),
+                        *slices as usize,
+                        *stacks as usize,
+                    )
+                    .map_err(fault)?,
+                );
+            }
+            (Adjacency, [Value::Float(epsilon), dst]) => {
+                let mesh = self.unlocked(*id)?;
+                let out = machine
+                    .array_mut(*dst)
+                    .filter(|a| a.len() == mesh.face_count() * 3)
+                    .ok_or(Fault::InvalidD3dmCall)?;
+                let neighbors = mesh.adjacency(f32::from_bits(*epsilon)).map_err(fault)?;
+                for (item, neighbor) in out.iter_mut().zip(neighbors) {
+                    *item = Int(neighbor as i32);
+                }
+            }
+            (Optimize, [Int(flags), src]) => {
+                let mesh = self.unlocked(*id)?;
+                let values = machine
+                    .array(*src)
+                    .filter(|a| a.len() == mesh.face_count() * 3)
+                    .ok_or(Fault::InvalidD3dmCall)?;
+                let mut adjacent = Vec::new();
+                adjacent
+                    .try_reserve_exact(values.len())
+                    .map_err(|_| Fault::Budget)?;
+                for v in values {
+                    let Int(index) = v else {
+                        return Err(Fault::InvalidD3dmCall);
+                    };
+                    adjacent.push(*index as u32);
+                }
+                let optimized = mesh.optimized(*flags as u32, &adjacent).map_err(fault)?;
+                return self.publish(machine, optimized);
+            }
             (New, [Int(faces), Int(vertices), Int(flags), Int(format), Ref(d)])
                 if *d == device_id =>
             {
@@ -225,7 +311,7 @@ impl Meshes {
                 if let Some(entry) = self.entries.remove(id) {
                     self.owners.remove(&entry.vertex);
                     self.owners.remove(&entry.index);
-                    if let Some(lock) = entry.lock {
+                    if let Some(Lock::Stream(lock)) = entry.lock {
                         self.owners.remove(&lock.stream);
                     }
                 }
@@ -246,12 +332,12 @@ impl Meshes {
                 };
                 return self.lock(machine, *id, target, *size as usize).map(Some);
             }
-            (UnlockIndices, []) => self.unlock(*id, Target::Indices, None)?,
+            (UnlockIndices, []) => self.unlock(machine, *id, Target::Indices, None)?,
             (LockAttributes, [Int(0)]) => {
                 return self.lock(machine, *id, Target::Attributes, 0).map(Some)
             }
             (UnlockAttributes, [array]) => {
-                self.unlock(*id, Target::Attributes, machine.array(*array))?
+                self.unlock(machine, *id, Target::Attributes, machine.array(*array))?
             }
             (SetTable, [table]) => {
                 let entry = self
@@ -357,7 +443,11 @@ mod tests {
             .write_stream(&mut machine, stream, data, 1, 30)
             .unwrap();
         assert_eq!(
-            graphics.display(id).unwrap().meshes.unlock_vertices(vertex),
+            graphics
+                .display(id)
+                .unwrap()
+                .meshes
+                .unlock_vertices(&machine, vertex),
             Err(Fault::InvalidD3dmCall)
         );
         graphics
@@ -367,7 +457,7 @@ mod tests {
             .display(id)
             .unwrap()
             .meshes
-            .unlock_vertices(vertex)
+            .unlock_vertices(&machine, vertex)
             .unwrap();
         assert_eq!(
             graphics.write_stream(&mut machine, stream, data, 0, 1),
@@ -386,7 +476,11 @@ mod tests {
             .write_stream(&mut machine, bad, invalid, 0, 60)
             .unwrap();
         assert_eq!(
-            graphics.display(id).unwrap().meshes.unlock_vertices(vertex),
+            graphics
+                .display(id)
+                .unwrap()
+                .meshes
+                .unlock_vertices(&machine, vertex),
             Err(Fault::InvalidD3dmCall)
         );
         let d = graphics.display(id).unwrap();

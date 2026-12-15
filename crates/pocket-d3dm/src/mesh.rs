@@ -1,4 +1,6 @@
 //! Indexed triangle lists. Decode indices once and validate subsets before drawing.
+mod primitives;
+mod topology;
 use crate::{
     vertex::{VertexView, NORMAL, TEX1},
     Device, Error, MAX_VERTICES,
@@ -43,7 +45,7 @@ impl Mesh {
             return Err(Error::InvalidCall);
         }
         // Only 16-bit indices and standard float XYZ/UV layouts are supported.
-        if options & !SUPPORTED_OPTIONS != 0 || !matches!(format, TEX1 | XYZ_NORMAL_UV) {
+        if options & !SUPPORTED_OPTIONS != 0 || !matches!(format, NORMAL | TEX1 | XYZ_NORMAL_UV) {
             return Err(Error::Unsupported);
         }
         Ok(Self {

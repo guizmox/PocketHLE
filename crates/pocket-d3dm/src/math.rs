@@ -3,6 +3,59 @@ use crate::Error;
 pub type Matrix = [f32; 16];
 pub type Vector = [f32; 3];
 
+pub const IDENTITY: Matrix = pocket_gles::IDENTITY;
+pub fn translation(offset: Vector) -> Matrix {
+    let mut m = IDENTITY;
+    m[12..15].copy_from_slice(&offset);
+    m
+}
+pub fn multiply(left: &Matrix, right: &Matrix) -> Matrix {
+    // The column-major renderer reads the same bytes as transposed matrices.
+    pocket_gles::matrix::multiply(right, left)
+}
+
+pub fn inverse(m: Matrix) -> Result<Matrix, Error> {
+    // Gauss-Jordan elimination with partial pivoting.
+    let mut rows = [[0f64; 8]; 4];
+    for (i, row) in rows.iter_mut().enumerate() {
+        for j in 0..4 {
+            row[j] = f64::from(m[i * 4 + j]);
+        }
+        row[i + 4] = 1.;
+    }
+    for i in 0..4 {
+        let mut pivot = i;
+        for j in i + 1..4 {
+            if rows[j][i].abs() > rows[pivot][i].abs() {
+                pivot = j;
+            }
+        }
+        rows.swap(i, pivot);
+        let divisor = rows[i][i];
+        if divisor == 0. || !divisor.is_finite() {
+            return Err(Error::InvalidCall);
+        }
+        for x in &mut rows[i] {
+            *x /= divisor;
+        }
+        let normalized = rows[i];
+        for (j, row) in rows.iter_mut().enumerate() {
+            if j == i {
+                continue;
+            }
+            let factor = row[i];
+            for (x, y) in row.iter_mut().zip(normalized) {
+                *x -= factor * y;
+            }
+        }
+    }
+    let result: Matrix = std::array::from_fn(|i| rows[i / 4][4 + i % 4] as f32);
+    if !result.iter().all(|n| n.is_finite()) {
+        return Err(Error::InvalidCall);
+    }
+    Ok(result)
+}
+
 pub fn rotation_y(angle: f32) -> Matrix {
     let (s, c) = angle.sin_cos();
     [c, 0., -s, 0., 0., 1., 0., 0., s, 0., c, 0., 0., 0., 0., 1.]
@@ -118,6 +171,17 @@ pub(crate) fn gl_projection(mut p: Matrix) -> Matrix {
 mod tests {
     use super::*;
     use pocket_gles::matrix::transform;
+    #[test]
+    fn composition_uses_row_vectors_and_inverse_restores_identity() {
+        let t = translation([1., 2., 3.]);
+        let m = multiply(&rotation_y(std::f32::consts::FRAC_PI_2), &t);
+        assert_eq!(&m[12..15], &[1., 2., 3.]);
+        let product = multiply(&m, &inverse(m).unwrap());
+        for (a, b) in product.iter().zip(IDENTITY) {
+            assert!((a - b).abs() < 1e-5);
+        }
+        assert!(inverse([0.; 16]).is_err());
+    }
     #[test]
     fn near_and_far_map_to_opposite_clip_planes() {
         let p = gl_projection(perspective_fov_lh(1., 1., 1., 10.).unwrap());

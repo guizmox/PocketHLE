@@ -17,6 +17,7 @@ pub use vertex::{format_size, Layout, Vertex, VertexBuffer, MAX_VERTICES};
 pub enum Error {
     InvalidCall,
     OutOfMemory,
+    WorkLimit,
     Unsupported,
     Renderer,
 }
@@ -102,6 +103,10 @@ impl Device {
         self.context.set_depth_func(pocket_gles::GL_LEQUAL);
         self.context
             .set_capability(pocket_gles::GL_DEPTH_TEST, true);
+    }
+    pub fn set_dither(&mut self, enabled: bool) -> Result<(), Error> {
+        self.context.set_capability(pocket_gles::GL_DITHER, enabled);
+        self.check()
     }
     pub fn set_depth_test(&mut self, enabled: bool) -> Result<(), Error> {
         if enabled && !self.depth_surface {

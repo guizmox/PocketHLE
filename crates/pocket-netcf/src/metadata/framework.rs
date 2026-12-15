@@ -89,3 +89,14 @@ impl Assembly<'_> {
         }
     }
 }
+
+impl Assembly<'_> {
+    pub(crate) fn empty_event_args(&self, token: u32) -> bool {
+        self.owner(token) == Some(("System", "EventArgs"))
+            && self.member_name(token) == Some("Empty")
+            && self.external_signature(token).is_some_and(|sig| {
+                sig.flags == super::signature::FIELD
+                    && sig.ret == Type::Class("System", "EventArgs")
+            })
+    }
+}

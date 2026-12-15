@@ -4,6 +4,8 @@
 pub enum Instruction {
     Nop,
     ConvertByte,
+    ConvertUInt16,
+    ConvertUnsignedFloat,
     LoadArgument(u8),
     StoreArgument(u8),
     ArgumentAddress(u8),
@@ -131,6 +133,8 @@ pub fn decode(code: &[u8], offset: usize) -> Result<(Instruction, usize), Decode
         0xfe if matches!(operand.first(), Some(1..=5)) => (Compare(operand[0]), 2),
         0x50 => (LoadIndirectRef, 1),
         0x51 => (StoreIndirectRef, 1),
+        0xd1 => (ConvertUInt16, 1),
+        0x76 => (ConvertUnsignedFloat, 1),
         0x6a => (ConvertLong, 1),
         0x58..=0x64 => (Arithmetic(opcode), 1),
         0xd6 | 0xd8 | 0xda => (Arithmetic(opcode), 1),

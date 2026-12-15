@@ -65,6 +65,10 @@ pub enum Value {
     #[serde(skip)]
     VertexFormat(pocket_d3dm::Layout),
     #[serde(skip)]
+    VectorPair([u32; 2], [[u32; 3]; 2]),
+    #[serde(skip)]
+    VertexProcessingCaps,
+    #[serde(skip)]
     DeviceCaps,
     #[serde(skip)]
     SurfaceCaps,
@@ -889,6 +893,24 @@ impl Machine {
                     };
                     stack.push(value);
                 }
+                Instruction::ConvertUInt16 => {
+                    let n = match stack.pop().ok_or(Fault::Stack)? {
+                        Value::Int(v) => v as u16,
+                        Value::Long(v) => v as u16,
+                        Value::Float(v) => f32::from_bits(v) as u16,
+                        Value::Double(v) => f64::from_bits(v) as u16,
+                        _ => return Err(Fault::Stack),
+                    };
+                    stack.push(Value::Int(i32::from(n)));
+                }
+                Instruction::ConvertUnsignedFloat => {
+                    let n = match stack.pop().ok_or(Fault::Stack)? {
+                        Value::Int(v) => f64::from(v as u32),
+                        Value::Long(v) => v as u64 as f64,
+                        _ => return Err(Fault::Stack),
+                    };
+                    stack.push(Value::Double(n.to_bits()));
+                }
                 Instruction::ConvertDouble => {
                     let value = match stack.pop().ok_or(Fault::Stack)? {
                         Value::Int(value) => f64::from(value).to_bits(),
@@ -1063,7 +1085,7 @@ impl Machine {
                     let field = environment.resolve_field(field);
                     let object = stack.pop().ok_or(Fault::Stack)?;
                     let object = self.read_address(object).unwrap_or(object);
-                    let value = if field >> 24 == 4 {
+                    let value = if field >> 24 == 4 && matches!(object, Value::Reference(_)) {
                         self.fields(object)?
                             .get(&field)
                             .copied()
@@ -1100,7 +1122,7 @@ impl Machine {
                     let field = environment.resolve_field(field);
                     let value = stack.pop().ok_or(Fault::Stack)?;
                     let object = stack.pop().ok_or(Fault::Stack)?;
-                    if field >> 24 == 4 {
+                    if field >> 24 == 4 && matches!(object, Value::Reference(_)) {
                         self.fields(object)?.insert(field, value);
                     } else {
                         let current = self.read_address(object).ok_or(Fault::Reference)?;

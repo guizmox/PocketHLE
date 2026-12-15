@@ -22,6 +22,27 @@ pub(crate) enum MaterialProperty {
 }
 #[derive(PartialEq, Debug, Clone, Copy)]
 pub(crate) enum Member {
+    Font,
+    VectorAxis(usize),
+    GetParameters,
+    Width,
+    Height,
+    TransformSlot,
+    Identity,
+    Multiply,
+    Invert,
+    Translation,
+    RotationX,
+    RotationZ,
+    Dither,
+    Specular,
+    VertexCaps,
+    PositionalLights,
+    GetLightType,
+    LightRange,
+    LightPosition,
+    GetDirection,
+    LightUpdate,
     Parameters,
     Windowed,
     SwapEffect,
@@ -98,6 +119,12 @@ pub(crate) enum Member {
 
 #[derive(PartialEq, Debug, Clone, Copy)]
 pub(crate) enum MeshMember {
+    Sphere,
+    Cylinder,
+    Optimize,
+    Adjacency,
+    VertexArray,
+    IndexArray,
     New,
     VertexBuffer,
     IndexBuffer,
@@ -164,7 +191,82 @@ impl<'a> Assembly<'a> {
         use MeshMember as M;
         const STREAM: Type = Class(DX, "GraphicsStream");
         const LOCK: Type = Value(D3D, "LockFlags");
+        const DEVICE: Type = Class(D3D, "Device");
+        const MESH: Type = Class(D3D, "Mesh");
+        const FLAGS: Type = Value(D3D, "MeshFlags");
+        const ARRAY: Type = Class("System", "Array");
+        const TYPE: Type = Class("System", "Type");
         Some(match (ns, owner, name, flags, ret, args) {
+            (D3D, "Font", ".ctor", INSTANCE, Void, [DEVICE, Class("System.Drawing", "Font")]) => {
+                Font
+            }
+            (DX, "Vector3", name, FIELD, Float, []) => {
+                VectorAxis(["X", "Y", "Z"].iter().position(|&n| n == name)?)
+            }
+            (D3D, "VertexBuffer", "Lock", INSTANCE, ARRAY, [Int, TYPE, LOCK, Int]) => {
+                Mesh(M::VertexArray)
+            }
+            (D3D, "IndexBuffer", "Lock", INSTANCE, ARRAY, [Int, TYPE, LOCK, Int]) => {
+                Mesh(M::IndexArray)
+            }
+            (D3D, "BaseMesh", "GenerateAdjacency", INSTANCE, Void, [Float, Type::IntArray]) => {
+                Mesh(M::Adjacency)
+            }
+            (D3D, "Mesh", "Optimize", INSTANCE, MESH, [FLAGS, Type::IntArray]) => Mesh(M::Optimize),
+            (D3D, "Mesh", "Sphere", STATIC, MESH, [DEVICE, Float, Int, Int]) => Mesh(M::Sphere),
+            (D3D, "Mesh", "Cylinder", STATIC, MESH, [DEVICE, Float, Float, Float, Int, Int]) => {
+                Mesh(M::Cylinder)
+            }
+            (
+                D3D,
+                "Device",
+                "Clear",
+                INSTANCE,
+                Void,
+                [Value(D3D, "ClearFlags"), Int, Float, Int],
+            ) => Clear,
+            (
+                D3D,
+                "Device",
+                "SetTransform",
+                INSTANCE,
+                Void,
+                [Value(D3D, "TransformType"), MATRIX],
+            ) => TransformSlot,
+            (
+                D3D,
+                "Device",
+                "get_PresentationParameters",
+                INSTANCE,
+                Class(D3D, "PresentParameters"),
+                [],
+            ) => GetParameters,
+            (D3D, "PresentParameters", "get_BackBufferWidth", INSTANCE, Int, []) => Width,
+            (D3D, "PresentParameters", "get_BackBufferHeight", INSTANCE, Int, []) => Height,
+            (D3D, "RenderStateManager", "set_DitherEnable", INSTANCE, Void, [Bool]) => Dither,
+            (D3D, "RenderStateManager", "set_SpecularEnable", INSTANCE, Void, [Bool]) => Specular,
+            (
+                D3D,
+                "Caps",
+                "get_VertexProcessingCaps",
+                INSTANCE,
+                Value(D3D, "VertexProcessingCaps"),
+                [],
+            ) => VertexCaps,
+            (D3D, "VertexProcessingCaps", "get_SupportsPositionalLights", INSTANCE, Bool, []) => {
+                PositionalLights
+            }
+            (D3D, "Light", "get_Type", INSTANCE, Value(D3D, "LightType"), []) => GetLightType,
+            (D3D, "Light", "set_Range", INSTANCE, Void, [Float]) => LightRange,
+            (D3D, "Light", "get_Position", INSTANCE, VECTOR, []) => LightPosition,
+            (D3D, "Light", "get_Direction", INSTANCE, VECTOR, []) => GetDirection,
+            (D3D, "Light", "Update", INSTANCE, Void, []) => LightUpdate,
+            (DX, "Matrix", "get_Identity", STATIC, MATRIX, []) => Identity,
+            (DX, "Matrix", "op_Multiply", STATIC, MATRIX, [MATRIX, MATRIX]) => Multiply,
+            (DX, "Matrix", "Invert", STATIC, MATRIX, [MATRIX]) => Invert,
+            (DX, "Matrix", "Translation", STATIC, MATRIX, [Float, Float, Float]) => Translation,
+            (DX, "Matrix", "RotationX", STATIC, MATRIX, [Float]) => RotationX,
+            (DX, "Matrix", "RotationZ", STATIC, MATRIX, [Float]) => RotationZ,
             (D3D, "Material", "get_Diffuse", INSTANCE, COLOR, []) => Diffuse,
             (
                 D3D,
@@ -475,6 +577,52 @@ impl<'a> Assembly<'a> {
             (D3D, "Transforms", "set_Projection", INSTANCE, Void, [MATRIX]) => Projection,
             _ => return None,
         })
+    }
+}
+
+impl Assembly<'_> {
+    // Sequential local structs with exactly two Vector3 fields have the XYZ/NORMAL ABI.
+    pub(crate) fn vector_pair(&self, ty: u32) -> Option<[u32; 2]> {
+        use super::{coded_width, compressed, dword, range, read_index, word};
+        if ty >> 24 != 2 {
+            return None;
+        }
+        let index = ((ty & 0xffffff) as usize).checked_sub(1)?;
+        let row = self.type_row(index)?;
+        let base = read_index(
+            row,
+            4 + 2 * self.string_size,
+            coded_width(&self.rows, 2, &[2, 1, 27]),
+        )?;
+        if dword(row, 0)? & 0x18 != 8
+            || base & 3 != 1
+            || self.external(base >> 2)? != ("System", "ValueType")
+        {
+            return None;
+        }
+        let mut keys = [0; 2];
+        let mut count = 0;
+        let size = 2 + self.string_size + self.blob_size;
+        for i in self.type_field_list(index)?..self.type_field_list(index + 1)? {
+            let field = range(
+                self.tables,
+                self.fields
+                    .checked_add(i.checked_sub(1)?.checked_mul(size)?)?,
+                size,
+            )?;
+            if word(field, 0)? & 0x10 != 0 {
+                continue;
+            }
+            let start = read_index(field, 2 + self.string_size, self.blob_size)?;
+            let (len, data) = compressed(self.blobs.get(start..)?)?;
+            let (coded, tail) = compressed(data.get(..len)?.strip_prefix(&[FIELD, 17])?)?;
+            if !tail.is_empty() || coded & 3 != 1 || self.external(coded >> 2)? != (DX, "Vector3") {
+                return None;
+            }
+            *keys.get_mut(count)? = 0x04000000 | i as u32;
+            count += 1;
+        }
+        (count == 2).then_some(keys)
     }
 }
 

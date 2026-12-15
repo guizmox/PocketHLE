@@ -187,6 +187,11 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn value_field(&self, token: u32, value: vm::Value) -> Option<vm::Value> {
+        if let vm::Value::VectorPair(keys, vectors) = value {
+            return Some(vm::Value::Vector3(
+                vectors[keys.iter().position(|&k| k == token)?],
+            ));
+        }
         if let vm::Value::Vertex(layout, fields) = value {
             return match self.assembly.d3dm_member(token)? {
                 Member::VertexFloat(expected, i) if layout == expected => {
@@ -210,6 +215,10 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         object: vm::Value,
         value: vm::Value,
     ) -> Option<vm::Value> {
+        if let (vm::Value::VectorPair(keys, mut vectors), vm::Value::Vector3(v)) = (object, value) {
+            vectors[keys.iter().position(|&k| k == token)?] = v;
+            return Some(vm::Value::VectorPair(keys, vectors));
+        }
         if let vm::Value::Vertex(layout, mut fields) = object {
             match (self.assembly.d3dm_member(token)?, value) {
                 (Member::VertexFloat(expected, i), vm::Value::Float(v)) if layout == expected => {
@@ -308,6 +317,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
     }
 
     fn static_field(&mut self, token: u32) -> Result<vm::Value, vm::Fault> {
+        if self.assembly.empty_event_args(token) {
+            return Ok(vm::Value::EventArgs);
+        }
         if let Some(Member::Format(layout)) = self.assembly.d3dm_member(token) {
             return Ok(vm::Value::VertexFormat(layout));
         }
@@ -509,6 +521,19 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                     "pocket-d3dm"
                 };
                 return self.intern(name.to_owned()).map(Some);
+            }
+            if binding == Member::Font {
+                let [vm::Value::Reference(id), vm::Value::Reference(device), vm::Value::Reference(font)] =
+                    args
+                else {
+                    return Err(vm::Fault::InvalidD3dmCall);
+                };
+                let source = self
+                    .forms
+                    .render_font(*font)
+                    .ok_or(vm::Fault::InvalidD3dmCall)?;
+                self.d3dm.create_font(*id, *device, source)?;
+                return Ok(None);
             }
             if binding == Member::FromStream {
                 let [vm::Value::Reference(device), stream] = args else {
@@ -1455,6 +1480,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         if kind == Some(("System.Drawing", "Color")) && args.is_empty() {
             if let Some(color) = match member {
                 Some("get_DarkTurquoise") => Some(0xff00ced1u32),
+                Some("get_Gray") => Some(0xff808080u32),
                 Some("get_Blue") => Some(0xff0000ffu32),
                 Some("get_DarkGoldenrod") => Some(0xffb8860bu32),
                 Some("get_MediumOrchid") => Some(0xffba55d3u32),
@@ -2052,7 +2078,7 @@ mod managed_d3dm_tests {
             let count = session.machine.object_count();
             assert_eq!(*live.get_or_insert(count), count);
             session.startup.started =
-                std::time::Instant::now() - std::time::Duration::from_millis(ms);
+                std::time::Instant::now() - std::time::Duration::from_millis(ms + 1);
             session.tick(ms, 500_000).unwrap();
             let (next, _, pixels) = session.frame().unwrap();
             assert!(next > generation);
@@ -2177,7 +2203,7 @@ mod managed_d3dm_tests {
             let count = session.machine.object_count();
             assert_eq!(*live.get_or_insert(count), count);
             session.startup.started =
-                std::time::Instant::now() - std::time::Duration::from_millis(ms);
+                std::time::Instant::now() - std::time::Duration::from_millis(ms + 1);
             session.tick(ms, 500_000).unwrap();
             let (_, _, pixels) = session.frame().unwrap();
             assert_eq!(pixels[..2], 31u16.to_le_bytes());
@@ -2323,5 +2349,73 @@ mod timer_tests {
                 Ok(Some(vm::Value::TimeSpan(300_000)))
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod lighting_tests {
+    use super::vm::Value::{FieldAddress, Float, Int, Reference};
+
+    // Evaluate the sample's two diffuse terms at interior pixels away from the marker.
+    fn check_room(pixels: &[u8], time: f32) {
+        let moving = [2., 2.246, 2.64].map(|rate| (time * rate).sin());
+        let length = moving.iter().map(|x| x * x).sum::<f32>().sqrt();
+        // Left wall (-Z), right wall (-X), floor (+Y).
+        for (x, y, fixed, dynamic) in [
+            (60, 90, 0.2, moving[2]),
+            (180, 90, 0.3, moving[0]),
+            (120, 240, 0.5, -moving[1]),
+        ] {
+            let base = 128. + 64. * fixed / 0.38_f32.sqrt();
+            let expected = moving.map(|c| {
+                (base + ((1. + c) * 127.5).trunc() * dynamic.max(0.) / length).min(255.) as i32
+            });
+            let offset = 2 * (y * 240 + x);
+            let pixel = u16::from_le_bytes([pixels[offset], pixels[offset + 1]]);
+            let actual = [pixel >> 11, (pixel >> 5) & 63, pixel & 31];
+            for ((value, max), want) in actual.into_iter().zip([31, 63, 31]).zip(expected) {
+                let got = i32::from(value) * 255 / max;
+                assert!(
+                    (got - want).abs() <= 1 + 255 / max,
+                    "at {time}s ({x},{y}) got {got}, expected {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires POCKETHLE_LIGHTING_EXE"]
+    fn animated_lighting_uses_the_device_capabilities() {
+        let bytes = std::fs::read(std::env::var_os("POCKETHLE_LIGHTING_EXE").unwrap()).unwrap();
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        let mut session =
+            super::Session::start_in(&bytes, (240, 320), 500_000, None, None, (gpu, 1), None)
+                .unwrap();
+        assert_eq!(session.startup.d3dm.gpu_active(), gpu);
+        // Fix the sample's TickCount origin after renderer initialization.
+        let form = session.startup.forms.main_form().unwrap();
+        session
+            .machine
+            .write_address(FieldAddress(form, 0x0400000c), Int(1))
+            .unwrap();
+        let mut live = None;
+        for ms in [250, 1500, 6500, 10500, 21000] {
+            session.collect_objects();
+            session.startup.started =
+                std::time::Instant::now() - std::time::Duration::from_millis(ms + 1);
+            session.tick(ms, 500_000).unwrap();
+            let Some(Float(time)) = session.machine.field(Reference(form), 0x0400000d).unwrap()
+            else {
+                panic!("missing animation time");
+            };
+            let (_, _, pixels) = session.frame().unwrap();
+            check_room(pixels, f32::from_bits(time));
+            session.collect_objects();
+            let count = session.machine.object_count();
+            assert_eq!(count, *live.get_or_insert(count));
+        }
+        session.close(500_000).unwrap();
+        session.collect_objects();
+        assert!(!session.startup.d3dm.active());
     }
 }
