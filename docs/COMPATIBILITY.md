@@ -116,7 +116,7 @@ same game may need different settings.
 | Radium (Karma Studios) | Portrait | Auto | 90° CW | Default | — |
 | Rayman Ultimate (Gameloft) | Portrait | Auto | 90° CW | Default | — |
 | RedSector 2112 (4Pockets) | Portrait | Auto | 0° | Default | — |
-| Retroficial (Titan) | Portrait | Auto | 0° | Default | — |
+| Retroficial (Titan) [★](#notes-on-specific-builds) | Portrait | Auto | 0° | Default | — |
 | SC15 Demos | TBD | TBD | TBD | TBD | NVIDIA GoForce 5500 |
 | Sce X51v Patch | Portrait | Auto | 0° | Default | Intel 2700G |
 | ScummVM 0.7.x (Pocket PC 2003) (ScummVM Team) | Portrait | Auto | 90° CW | Default | — |
@@ -125,7 +125,7 @@ same game may need different settings.
 | SimCity 2000 (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | Snails (PDAmill) | Portrait | Auto | 90° CW | Default | — |
 | Snow Rally City Stage v1.1 Demo (OmniGSoft) | Portrait | Auto | 0° | Default | — |
-| SPACRally3D Beta (Pierre-Alain Savy) | Portrait | Auto | 0° | Default | — |
+| SPACRally3D Beta (Pierre-Alain Savy) | Portrait | Auto | 0° | 20 | — |
 | Spawn (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | Sphere mobile (Nikita) | Portrait | Auto | 0° | Default | — |
 | Spider-Man - Toxic City (Gameloft) [★](#notes-on-specific-builds) | Portrait | 480×800 | 90° CCW | 15 | — |
@@ -175,7 +175,8 @@ Use the package name when two editions share an executable. The import tool may 
 - **Big Range Hunting 3D** (`Hunting3D.exe`) — Enable **Game Options → Controls → Smartphone keypad mapping**. Select **Landscape, 320×240** despite the portrait warning. Keep **0°** rotation and **Linear scanlines**, then restart the game. Try **10 FPS** if movement feels too fast. In the first tutorial, **15 FPS** and **30 FPS** gave nearly the same movement speed. The original device speed is unverified.
 - **Brothers in Arms 3D** — Enable **Game Options → Controls → Smartphone keypad mapping**, then restart the game.
 - **Cubis v1.11 (ARM)** — Select **Device Identity → Windows CE version → 4.2** and leave **Platform type** at `PocketPC`. Start a new session. The version check rejects the default 5.2 and exits before the menu. The 4.2 setting passes that check. Full gameplay remains unverified.
-- **QEMU** (`qemu.rar`) — Select **320×480 (HVGA portrait)** and restart. The bundled Linux image reaches the shell at this resolution. Long lines are clipped on the right.
+- **QEMU** (`qemu.rar`) — In **Game Options → Graphics**, select **Portrait** and set **Resolution** to **320×480**, then restart. Of the 11 resolutions available in the GUI, only **320×480** reached the Linux shell with this archive. **Auto (240×320)** crashes during startup. Long lines are clipped on the right.
+- **Retroficial** (ARM) — The launcher is in portrait. Select **Run demo** with either **PocketHAL** or **GAPI**. For the landscape animation, rotate the display **90° CW** while keeping the guest resolution on **Auto**.
 - **Siege [pack by iChanz]** uses the **RGBA8888** EGL surface format.
 - **Spider-Man - Toxic City** displays at 800×480 after rotation.
 

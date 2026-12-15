@@ -2049,6 +2049,18 @@ pub(super) fn destroy_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
     for hwnd in &pending.windows {
         discard_window_metadata(ctx, hwnd)?;
     }
+    // A modal procedure can destroy its HWND instead of calling EndDialog.
+    // Wait for WM_NCDESTROY and metadata retirement before marking the pump
+    // complete. The pump restores the guest frame when the procedure returns.
+    // Do not assume the last clicked button was accepted or replace an
+    // explicit result set by a callback during teardown.
+    let mut modal = ctx.kernel.modal_dialog.as_mut();
+    while let Some(dialog) = modal {
+        if pending.windows.contains(&dialog.hwnd) {
+            dialog.result.get_or_insert(0);
+        }
+        modal = dialog.parent.as_deref_mut();
+    }
     for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
         .into_iter()
         .zip(pending.frame.args)

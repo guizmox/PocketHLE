@@ -1837,6 +1837,68 @@ fn mixer_cleanup_rejects_null_and_foreign_handles_without_changing_last_error() 
 }
 
 #[test]
+fn modal_pump_unwinds_after_destroy_window_without_overriding_end_dialog() {
+    for answer in [None, Some(73)] {
+        let mut cpu = scanf_cpu();
+        let mut kernel = fresh_kernel();
+        kernel.active_window = FAKE_HWND;
+        let dialog = thunk_at(0x70000100);
+        let destroy = thunk_at(0x70000200);
+        let mut template = [0u8; 64];
+        template[..4].copy_from_slice(&0x10000000u32.to_le_bytes());
+        template[14..16].copy_from_slice(&100i16.to_le_bytes());
+        template[16..18].copy_from_slice(&80i16.to_le_bytes());
+        cpu.write_mem(0x2000, &template).unwrap();
+        cpu.write_reg(ArmReg::R1, 0x2000).unwrap();
+        cpu.write_reg(ArmReg::R2, FAKE_HWND).unwrap();
+        cpu.write_reg(ArmReg::R3, 0x10200).unwrap();
+        cpu.write_reg(ArmReg::Lr, 0x10400).unwrap();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &dialog,
+        };
+        assert_eq!(
+            dialog_box_indirect_param_w(&mut ctx).unwrap(),
+            DispatchOutcome::JumpTo(0x10200)
+        );
+        let hwnd = ctx.kernel.modal_dialog.as_ref().unwrap().hwnd;
+        if let Some(value) = answer {
+            ctx.cpu.write_reg(ArmReg::R0, hwnd).unwrap();
+            ctx.cpu.write_reg(ArmReg::R1, value).unwrap();
+            assert_eq!(
+                end_dialog(&mut ctx).unwrap(),
+                DispatchOutcome::ReturnedR0(1)
+            );
+        }
+        ctx.thunk = &destroy;
+        ctx.cpu.write_reg(ArmReg::R0, hwnd).unwrap();
+        for msg in [WM_DESTROY, 0x82] {
+            assert_eq!(
+                destroy_window(&mut ctx).unwrap(),
+                DispatchOutcome::JumpTo(0x10200)
+            );
+            assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), msg);
+            assert!(ctx.kernel.modal_dialog.is_some());
+        }
+        assert_eq!(
+            destroy_window(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert!(!ctx.kernel.window_classes.contains_key(&hwnd));
+        ctx.thunk = &dialog;
+        assert_eq!(
+            dialog_box_indirect_param_w(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(answer.unwrap_or(0))
+        );
+        assert!(ctx.kernel.modal_dialog.is_none());
+        assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x10400);
+        assert_eq!(ctx.kernel.active_window, FAKE_HWND);
+        assert!(ctx.kernel.controls.panel(hwnd).is_none());
+    }
+}
+
+#[test]
 fn modal_dialog_waits_past_legacy_limit_and_restores_original_call_after_answer() {
     for answer in [Some(7), None] {
         let mut cpu = scanf_cpu();

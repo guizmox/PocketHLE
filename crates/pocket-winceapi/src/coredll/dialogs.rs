@@ -146,7 +146,7 @@ pub(super) fn dialog_box_indirect_param_w(
         return Ok(DispatchOutcome::JumpTo(proc));
     }
 
-    // `EndDialog` was called: tear the dialog down and return its result.
+    // EndDialog supplied a result or DestroyWindow retired the modal HWND.
     if let Some(result) = ctx.kernel.modal_dialog.as_ref().and_then(|d| d.result) {
         log::debug!("DialogBoxIndirectParamW answered with {result}");
         return finish_modal_dialog(ctx, result);
@@ -449,7 +449,10 @@ fn close_modal_dialog(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {
     );
     windows.sort_unstable();
     windows.dedup();
-    windows.push(dialog.hwnd);
+    // DestroyWindow may already have retired the entire tree.
+    if ctx.kernel.window_classes.contains_key(&dialog.hwnd) {
+        windows.push(dialog.hwnd);
+    }
     for hwnd in windows {
         discard_window_metadata(ctx, &hwnd)?;
     }
