@@ -268,6 +268,7 @@ impl KernelState {
         self.window_parents.remove(hwnd);
         self.window_visibility.remove(hwnd);
         self.window_procs.remove(hwnd);
+        self.previous_window_adapters.remove(hwnd);
         for pointer in self.object_handles.remove_cedb_window(*hwnd) {
             self.heap.free(pointer);
         }

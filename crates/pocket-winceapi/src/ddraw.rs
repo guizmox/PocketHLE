@@ -1268,16 +1268,7 @@ fn release_flip_surface(ctx: &mut CallCtx<'_>, object: u32) -> Result<u32, Kerne
     let table = ctx.cpu.read_u32_le(object)?;
     if let Some(record) = surface_record(ctx, object) {
         if record.primary {
-            ctx.kernel
-                .framebuffer
-                .directdraw
-                .primary_locks
-                .remove(&record.pixels);
-            ctx.kernel
-                .framebuffer
-                .directdraw
-                .paced_primary_locks
-                .remove(&record.pixels);
+            forget_primary_lock(ctx, record.pixels);
             if let Some(back) = flip_backbuffer(ctx, object) {
                 release_flip_surface(ctx, back)?;
             }
@@ -1708,9 +1699,11 @@ fn surface_lock(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         }
     }
     if record.primary {
+        let full_writer = ctx.arg_u32(1)? == 0 && ctx.arg_u32(3)? & 0x10 == 0;
         if record.pixels == SYNTHETIC_FRAMEBUFFER_BASE {
-            ctx.kernel.framebuffer.directdraw.primary_writer =
-                Some((ctx.kernel.current_thread, std::time::Instant::now()));
+            let clock = &mut ctx.kernel.framebuffer.directdraw;
+            clock.main_panel_lock = full_writer && ctx.kernel.current_thread == 0;
+            clock.panel_boundary_seen = false;
         }
         ctx.kernel
             .framebuffer
@@ -1719,7 +1712,7 @@ fn surface_lock(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             .insert(record.pixels);
         // Full-frame writers use Unlock as their presentation boundary.
         // Readback and partial locks must not throttle every read or sprite.
-        if ctx.arg_u32(1)? == 0 && ctx.arg_u32(3)? & 0x10 == 0 {
+        if full_writer {
             ctx.kernel
                 .framebuffer
                 .directdraw
@@ -1806,6 +1799,16 @@ fn publish_surface(ctx: &mut CallCtx<'_>, record: SurfaceRecord) -> Result<(), K
     publish_framebuffer(ctx)
 }
 
+fn forget_primary_lock(ctx: &mut CallCtx<'_>, pixels: u32) {
+    let clock = &mut ctx.kernel.framebuffer.directdraw;
+    clock.primary_locks.remove(&pixels);
+    clock.paced_primary_locks.remove(&pixels);
+    if pixels == SYNTHETIC_FRAMEBUFFER_BASE {
+        clock.main_panel_lock = false;
+        clock.panel_boundary_seen = false;
+    }
+}
+
 fn surface_unlock(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let object = ctx.arg_u32(0)?;
     if ctx
@@ -1834,9 +1837,8 @@ fn surface_unlock(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         }
         publish_surface(ctx, record)?;
         ctx.kernel.framebuffer.presentation_stats.record_present();
+        forget_primary_lock(ctx, record.pixels);
         let clock = &mut ctx.kernel.framebuffer.directdraw;
-        clock.primary_locks.remove(&record.pixels);
-        clock.paced_primary_locks.remove(&record.pixels);
         if paced {
             clock.last_present = Some(std::time::Instant::now());
         }
@@ -2454,6 +2456,8 @@ mod tests {
         use pocket_pe::ImportBinding;
         let mut cpu = StubCpu::new();
         let mut kernel = crate::gx::tests::fresh_kernel();
+        // Exercise lock ownership independently of host time and worker scheduling.
+        kernel.framebuffer.directdraw.frame_rate_limit = Some(0);
         let thunk = Thunk {
             thunk_va: 0x70002000,
             iat_va: 0,
@@ -2478,10 +2482,6 @@ mod tests {
             assert_eq!(ctx.kernel.framebuffer.frame_counter, expected);
         };
         check(&mut ctx, before);
-        ctx.kernel.framebuffer.directdraw.primary_writer = Some((
-            0,
-            std::time::Instant::now() - std::time::Duration::from_secs(1),
-        ));
         ctx.kernel.current_thread = 1;
         check(&mut ctx, before);
         ctx.kernel.current_thread = 0;
@@ -2495,10 +2495,24 @@ mod tests {
             .contains(&SYNTHETIC_FRAMEBUFFER_BASE));
         surface_unlock(&mut ctx).unwrap();
         assert!(ctx.kernel.framebuffer.directdraw.primary_locks.is_empty());
+        assert!(!ctx.kernel.framebuffer.directdraw.main_panel_lock);
+        assert!(!ctx.kernel.framebuffer.directdraw.panel_boundary_seen);
+        ctx.kernel.current_thread = 1;
+        surface_lock(&mut ctx).unwrap();
+        ctx.kernel.current_thread = 0;
+        for _ in 0..3 {
+            check(&mut ctx, before + 1);
+            assert!(!ctx.kernel.framebuffer.directdraw.panel_boundary_seen);
+        }
+        ctx.kernel.current_thread = 1;
+        surface_unlock(&mut ctx).unwrap();
+        ctx.kernel.current_thread = 0;
+        let before = ctx.kernel.framebuffer.frame_counter;
         surface_lock(&mut ctx).unwrap();
         ctx.cpu
             .write_mem(SYNTHETIC_FRAMEBUFFER_BASE, &[0, 0])
             .unwrap();
+        check(&mut ctx, before);
         check(&mut ctx, before + 1);
     }
 

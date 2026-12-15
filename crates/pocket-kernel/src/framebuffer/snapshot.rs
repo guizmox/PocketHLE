@@ -105,7 +105,8 @@ impl DisplayTimingSnapshot {
                 .map(|(key, time)| Ok((key, time.restore(now)?)))
                 .collect::<Result<_, String>>()?,
             paced_primary_locks: self.paced_primary_locks,
-            primary_writer: None,
+            main_panel_lock: false,
+            panel_boundary_seen: false,
             primary_locks: self.primary_locks,
             overlay: self.overlay,
             surface_dcs: self.surface_dcs,

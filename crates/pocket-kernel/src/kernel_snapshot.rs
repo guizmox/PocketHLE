@@ -129,6 +129,7 @@ pub struct KernelSnapshot {
     0x0515, 1 => gx_input_open: bool = false;
     0x0516, 1 => all_keys: bool = false;
     0x0517, 1 => hardware_keyboard_disabled: bool = false;
+    0x0518, 1 => main_panel_lock: bool = false;
     0x0508, 1 => gx_draw_active: bool;
     0x0509, 1 => gx_draw_thread: usize;
     0x050a, 1 => gx_explicit_present: bool;
@@ -219,6 +220,7 @@ pub struct KernelSnapshot {
     0x082b, 1 => controls: controls::Controls;
     0x082c, 1 => modal: Option<msgbox::MessageBox>;
     0x0853, 1 => local_document: Option<local_document::Navigation> = None;
+    0x0854, 1 => previous_window_adapters: HashMap<u32, u32> = Default::default();
     0x082d, 1 => shell_keyboard: shell_keyboard::ShellKeyboard;
     0x0845, 1 => sip_default_rect: Option<[i32;4]> = None;
     0x082e, 1 => message_box_spins: u32;
@@ -538,6 +540,8 @@ impl KernelState {
             pending_startup: self.pending_startup.clone(),
             find_handles: self.find_handles.clone(),
             next_find_handle: self.next_find_handle,
+            main_panel_lock: self.framebuffer.directdraw.main_panel_lock,
+            previous_window_adapters: self.previous_window_adapters.clone(),
             window_procs: self.window_procs.clone(),
             window_userdata: self.window_userdata.clone(),
             window_classes: self.window_classes.clone(),
@@ -1353,6 +1357,7 @@ impl KernelSnapshot {
         }
         state.gdi.shell_toolbars = self.shell_toolbars;
         state.framebuffer = self.display.restore()?;
+        state.framebuffer.directdraw.main_panel_lock = self.main_panel_lock;
         self.schedule
             .restore(state)
             .map_err(|error| error.to_string())?;
@@ -1452,6 +1457,18 @@ impl KernelSnapshot {
         state.active_window = self.active_window;
         state.window_ids = self.window_ids;
         state.scroll_info = self.scroll_info;
+        // Early checkpoints stored the previous callback in a private extra slot.
+        // Consume it once. Guest window data is never used for this at runtime.
+        self.window_extra.retain(|&(hwnd, index), value| {
+            if index != i32::MIN {
+                return true;
+            }
+            if state.window_procs.contains_key(&hwnd) {
+                self.previous_window_adapters.entry(hwnd).or_insert(*value);
+            }
+            false
+        });
+        state.previous_window_adapters = self.previous_window_adapters;
         state.window_extra = self.window_extra;
         state.dialog_default_frames = self.dialog_default_frames;
         state.dialog_frame_stack = self.dialog_frame_stack;

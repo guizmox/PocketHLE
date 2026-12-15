@@ -953,18 +953,22 @@ fn run_process_inner(
         for (prefix, directory) in entry.install_mounts(library_root) {
             emu.mount_read_only_dir(&prefix, directory);
         }
-        if let Some(paths) = entry.guest_launch_paths(library_root) {
+        let origin = if startup.is_some() {
+            pocket_library::LaunchOrigin::Child
+        } else {
+            pocket_library::LaunchOrigin::Library
+        };
+        if let Some(defaults) = entry.launch_defaults(library_root, origin) {
+            let paths = defaults.paths;
             emu.mount_read_only_dir(
                 &paths.install_prefix,
                 entry.install_mount_dir(library_root, &paths.install_prefix),
             );
             emu.set_module_path(&paths.module_path);
             emu.set_default_dir(&paths.working_dir);
-            if startup.is_none() {
-                if let Some(args) = entry.portable_arguments(library_root) {
-                    if let Err(error) = emu.set_startup_command_line(&args) {
-                        summary_lines.push(format!("Portable arguments unavailable: {error:#}"));
-                    }
+            if let Some(args) = defaults.arguments {
+                if let Err(error) = emu.set_startup_command_line(&args) {
+                    summary_lines.push(format!("Portable arguments unavailable: {error:#}"));
                 }
             }
             let save_dir = entry.save_dir(library_root);

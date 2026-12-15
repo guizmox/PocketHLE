@@ -2,8 +2,13 @@
 //! or external process is involved.
 use std::{fs, io::Read, path::Path};
 
-pub(super) fn arguments(exe: &Path) -> Option<String> {
-    let path = exe.parent()?.join("run.bat");
+pub(super) fn arguments(extracted: &Path, exe: &Path) -> Option<String> {
+    // Never read defaults from a linked directory outside the extraction.
+    let parent = exe.parent()?.canonicalize().ok()?;
+    if !parent.starts_with(extracted.canonicalize().ok()?) {
+        return None;
+    }
+    let path = parent.join("run.bat");
     let info = fs::symlink_metadata(&path).ok()?;
     if !info.is_file() || info.len() > 4096 {
         return None;

@@ -602,3 +602,36 @@ pub(super) fn cache_range_flush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     }
     Ok(DispatchOutcome::ReturnedR0(0))
 }
+
+#[cfg(all(test, feature = "unicorn-tests"))]
+#[test]
+fn cache_range_flush_refreshes_translated_arm_code() {
+    use pocket_cpu::{unicorn::UnicornCpu, Cpu, Prot, StopReason};
+    let mut cpu = UnicornCpu::new().unwrap();
+    cpu.map_region(0x1000, 0x1000, Prot::ALL).unwrap();
+    cpu.add_code_hook(0x1004).unwrap();
+    let mut kernel = super::tests::fresh_kernel();
+    let thunk = super::tests::thunk_at(0x70001000);
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    for (value, base, size, flags) in [(1u32, 0, 0, 0), (2, 0x1000, 4, 2), (3, 0, 0, 30)] {
+        ctx.cpu
+            .write_mem(0x1000, &(0xe3a00000 | value).to_le_bytes())
+            .unwrap();
+        ctx.cpu.write_reg(ArmReg::R0, base).unwrap();
+        ctx.cpu.write_reg(ArmReg::R1, size).unwrap();
+        ctx.cpu.write_reg(ArmReg::R2, flags).unwrap();
+        assert_eq!(
+            cache_range_flush(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(
+            ctx.cpu.run_until_hook(0x1000, 32).unwrap(),
+            StopReason::Hook(0x1004)
+        );
+        assert_eq!(ctx.cpu.read_reg(ArmReg::R0).unwrap(), value);
+    }
+}

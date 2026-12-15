@@ -794,19 +794,22 @@ impl Runner {
             for (prefix, directory) in game.install_mounts(library_root) {
                 emu.mount_read_only_dir(&prefix, directory);
             }
-            if let Some(paths) = game.guest_launch_paths(library_root) {
+            let origin = if startup.is_some() {
+                pocket_library::LaunchOrigin::Child
+            } else {
+                pocket_library::LaunchOrigin::Library
+            };
+            if let Some(defaults) = game.launch_defaults(library_root, origin) {
+                let paths = defaults.paths;
                 emu.mount_read_only_dir(
                     &paths.install_prefix,
                     game.install_mount_dir(library_root, &paths.install_prefix),
                 );
                 emu.set_module_path(&paths.module_path);
                 emu.set_default_dir(&paths.working_dir);
-                if startup.is_none() {
-                    if let Some(args) = game.portable_arguments(library_root) {
-                        if let Err(error) = emu.set_startup_command_line(&args) {
-                            summary_lines
-                                .push(format!("Portable arguments unavailable: {error:#}"));
-                        }
+                if let Some(args) = defaults.arguments {
+                    if let Err(error) = emu.set_startup_command_line(&args) {
+                        summary_lines.push(format!("Portable arguments unavailable: {error:#}"));
                     }
                 }
                 summary_lines.push(format!("Module path: {}", paths.module_path));

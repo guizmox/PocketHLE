@@ -1580,6 +1580,8 @@ pub struct KernelState {
     pub registry: crate::registry::Registry,
     /// Window handles and their class procedures.
     pub window_procs: HashMap<u32, u32>,
+    /// Non-executable callback replaced by the most recent subclass operation.
+    pub previous_window_adapters: HashMap<u32, u32>,
     /// Window handles and their user data pointers.
     pub window_userdata: HashMap<u32, u32>,
     /// Window handles and their class names.
@@ -5979,6 +5981,7 @@ impl Process {
                 pending_startup: std::collections::VecDeque::new(),
                 registry: crate::registry::Registry::with_device_defaults(),
                 window_procs: HashMap::new(),
+                previous_window_adapters: Default::default(),
                 window_userdata: HashMap::new(),
                 window_classes: HashMap::new(),
                 window_titles: HashMap::new(),
@@ -8947,6 +8950,28 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_restores_panel_ownership_and_migrates_old_callback_slots() {
+        let mut state = crate::test_support::fresh_kernel();
+        state.framebuffer.directdraw.main_panel_lock = true;
+        state.framebuffer.directdraw.panel_boundary_seen = true;
+        state.window_procs.insert(123, 0x11000);
+        state.window_extra.insert((123, i32::MIN), 0x23000);
+        state.window_extra.insert((123, 4), 77);
+        state.hardware_keyboard_disabled = true;
+        for _ in 0..2 {
+            let saved = state.capture_snapshot().unwrap();
+            state = crate::test_support::fresh_kernel();
+            saved.restore(&mut state).unwrap();
+            assert!(state.framebuffer.directdraw.main_panel_lock);
+            assert!(!state.framebuffer.directdraw.panel_boundary_seen);
+            assert!(state.hardware_keyboard_disabled);
+            assert_eq!(state.previous_window_adapters.get(&123), Some(&0x23000));
+            assert!(!state.window_extra.contains_key(&(123, i32::MIN)));
+            assert_eq!(state.window_extra[&(123, 4)], 77);
+        }
+    }
+
+    #[test]
     fn disabled_keyboard_preserves_queued_input_and_stylus() {
         let mut state = crate::test_support::fresh_kernel();
         let press = InputEvent::KeyDown { vk: 65 };
@@ -9016,10 +9041,7 @@ mod tests {
         process.state.window_procs.insert(123, 0x11000);
         cpu.write_mem(pc, &adapter).unwrap();
         assert_eq!(window_callback(&process, &mut cpu, pc).unwrap(), None);
-        process
-            .state
-            .window_extra
-            .insert((123, native_thunks::PREVIOUS_WINDOW_PROC), pc);
+        process.state.previous_window_adapters.insert(123, pc);
         assert_eq!(
             window_callback(&process, &mut cpu, pc).unwrap(),
             Some(0x11000)

@@ -174,6 +174,19 @@ impl GamePlatform {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchOrigin {
+    Library,
+    Child,
+}
+
+/// Derived at launch, never persisted in the catalogue or a save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchDefaults {
+    pub paths: GuestLaunchPaths,
+    pub arguments: Option<String>,
+}
+
 /// Guest filesystem layout used by GUI launchers, including portable archives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestLaunchPaths {
@@ -605,15 +618,27 @@ impl GameEntry {
         }
     }
 
-    /// Only portable archives may supply a single literal invocation next
-    /// to the selected application. Never invoke a shell or read save data.
-    pub fn portable_arguments(&self, root: &Path) -> Option<String> {
-        let ext = Path::new(&self.source_cab).extension()?.to_str()?;
-        if self.install_dir.is_some() || !["rar", "zip"].iter().any(|e| ext.eq_ignore_ascii_case(e))
-        {
-            return None;
-        }
-        portable_launch::arguments(&self.executable_path(root))
+    /// Compute transient library defaults. Child processes receive their
+    /// command line from CreateProcess, even when it is explicitly empty.
+    pub fn launch_defaults(&self, root: &Path, origin: LaunchOrigin) -> Option<LaunchDefaults> {
+        let paths = self.guest_launch_paths(root)?;
+        let arguments = match origin {
+            LaunchOrigin::Library
+                if self.install_dir.is_none()
+                    && !self.is_windows_ce()
+                    && !is_gizmondo_game(self, root)
+                    && Path::new(&self.source_cab)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|ext| {
+                            ["zip", "rar"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+                        }) =>
+            {
+                portable_launch::arguments(&self.extracted_dir(root), &self.executable_path(root))
+            }
+            _ => None,
+        };
+        Some(LaunchDefaults { paths, arguments })
     }
 
     /// Absolute path to the main executable.
@@ -5944,6 +5969,40 @@ mod tests {
             entry.guest_exe_path().as_deref(),
             Some("\\Program Files\\Asphalt 2 3D\\spore.exe")
         );
+    }
+
+    #[test]
+    fn portable_launch_defaults_respect_origin_and_installation() {
+        let root = tmpdir("portable-defaults");
+        let mut entry = entry_with_install_dir(None);
+        entry.id = "portable".into();
+        entry.executable = "extracted/bin/engine.exe".into();
+        let dir = entry.extracted_dir(&root).join("bin");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("engine.exe"), []).unwrap();
+        let script = dir.join("run.bat");
+        fs::write(&script, "Engine.exe -L . -hda disk.img\r\n").unwrap();
+        let args =
+            |game: &GameEntry, origin| game.launch_defaults(&root, origin).unwrap().arguments;
+        for archive in ["test.ZIP", "test.rar"] {
+            entry.source_cab = archive.into();
+            assert_eq!(
+                args(&entry, LaunchOrigin::Library).as_deref(),
+                Some("-L . -hda disk.img")
+            );
+            assert_eq!(args(&entry, LaunchOrigin::Child), None);
+        }
+        entry.source_cab = "test.cab".into();
+        assert_eq!(args(&entry, LaunchOrigin::Library), None);
+        entry.source_cab = "test.zip".into();
+        entry.install_dir = Some(r"\Program Files\Example".into());
+        assert_eq!(args(&entry, LaunchOrigin::Library), None);
+        entry.install_dir = None;
+        fs::write(&script, "Engine.exe -x\nother.exe").unwrap();
+        assert_eq!(args(&entry, LaunchOrigin::Library), None);
+        fs::write(&script, format!("Engine.exe {}", "x".repeat(4096))).unwrap();
+        assert_eq!(args(&entry, LaunchOrigin::Library), None);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

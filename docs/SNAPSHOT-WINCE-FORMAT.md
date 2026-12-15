@@ -159,6 +159,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0515` | 1 | Optional | Graphics | `gx_input_open` |
 | `0x0516` | 1 | Optional | Graphics | `all_keys` |
 | `0x0517` | 1 | Optional | Graphics | `hardware_keyboard_disabled` |
+| `0x0518` | 1 | Optional | Graphics | `main_panel_lock` |
 | `0x0601` | 1 | Required | Scheduler and continuations | `schedule` |
 | `0x0602` | 1 | Optional | Scheduler and continuations | `timed_send` |
 | `0x0603` | 1 | Optional | Scheduler and continuations | `fibers` |
@@ -270,6 +271,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0851` | 1 | Optional | Windows and shell | `hotkeys` |
 | `0x0852` | 1 | Optional | Windows and shell | `keyboard_hook` |
 | `0x0853` | 1 | Optional | Windows and shell | `local_document` |
+| `0x0854` | 1 | Optional | Windows and shell | `previous_window_adapters` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
 | `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |

@@ -142,10 +142,6 @@ const CHAR_NEXT_W: [u32; 8] = [
 const CHAR_NEXT_W_LOAD_OFFSET: u32 = 12;
 const HYBRID_FALLBACK_OFFSET: u32 = 28;
 
-/// Private window metadata for the previous procedure returned by subclassing.
-/// The normal window_extra cleanup and checkpoint paths own its lifetime.
-pub const PREVIOUS_WINDOW_PROC: i32 = i32::MIN;
-
 /// ARM window libraries can install a callback adapter in a live stack
 /// frame. Interpret just that registered adapter, without granting EXEC to
 /// the stack or caching literals that the guest can subsequently change.
@@ -167,7 +163,7 @@ pub(crate) fn window_callback(
     // A subclass can forward to the procedure it replaced via CallWindowProcW.
     if state.window_extra.get(&(hwnd, 4)) != Some(&address)
         && state.window_procs.get(&hwnd) != Some(&address)
-        && state.window_extra.get(&(hwnd, PREVIOUS_WINDOW_PROC)) != Some(&address)
+        && state.previous_window_adapters.get(&hwnd) != Some(&address)
     {
         return Ok(None);
     }

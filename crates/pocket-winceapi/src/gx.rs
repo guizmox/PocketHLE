@@ -390,11 +390,9 @@ fn retained_primary(ctx: &mut CallCtx<'_>) -> bool {
     {
         return false;
     }
-    // Restored locks have no host timestamp. Restart the grace period.
-    let (writer, since) = *clock
-        .primary_writer
-        .get_or_insert_with(|| (0, std::time::Instant::now()));
-    writer == ctx.kernel.current_thread && since.elapsed() >= std::time::Duration::from_millis(250)
+    // A single yield can occur in an ordinary Lock/Unlock pair. Require
+    // the same main-thread lock to survive a second eligible boundary.
+    clock.main_panel_lock && std::mem::replace(&mut clock.panel_boundary_seen, true)
 }
 
 /// GAPI exposes display memory, which remains visible while held. A voluntary

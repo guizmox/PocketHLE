@@ -1,6 +1,6 @@
 # Compatibility
 
-**180 entries** · 117 PocketPC / Windows Mobile · 63 Gizmondo
+**191 entries** · 128 PocketPC / Windows Mobile · 63 Gizmondo
 
 The lists include games, demos, benchmarks, utilities and GTShell versions.
 For detailed Gizmondo results and known issues, see the
@@ -59,6 +59,7 @@ same game may need different settings.
 | Enigmo Demo (Aspyr/Pangea Software) | Portrait | Auto | 0° | Default | Intel 2700G |
 | Eternal Throne 1.1 (OmniGSoft) | Portrait | Auto | 0° | Default | — |
 | EverQuest® for the Pocket PC (Sony Online Entertainment/Emodiv) | Portrait | Auto | 0° | Default | — |
+| Exit Nights Demo (MIPS) (iambic) | Portrait | Auto | 0° | Default | — |
 | Fade (The Fade Team) | Portrait | Auto | 0° | Default | — |
 | Ferrari GT Evolution Demo (Gameloft) | Portrait | 480×800 | 90° CCW | Default | Generic ES 2.0 |
 | Flight (Smart Mobile Games) | Portrait | Auto | 90° CW | Default | — |
@@ -73,7 +74,7 @@ same game may need different settings.
 | GLBenchmark 2.0.3 (Kishonti Informatics) | Portrait | Auto | 0° | Default | Generic ES 2.0 |
 | GoForce 5500 Demos | Portrait | Auto | 0° | Default | NVIDIA GoForce 5500 |
 | GXmark (int13) | Portrait | Auto | 0° | Default | — |
-| Harry Putter’s Crazy Golf v1.0 (4Pockets) | Portrait | Auto | 0° | Default | — |
+| Harry Putter’s Crazy Golf v1.0 (4Pockets) | Portrait | Auto | 0° | 20 | — |
 | Infectious Ground (LudiGames) | Portrait | Auto | 0° | Default | — |
 | Interstellar Flames (Xen Games) | Portrait | Auto | 0° | Default | — |
 | Into Outland (IonFx) | Portrait | 480×640 | 90° CCW | Default | — |
@@ -83,9 +84,11 @@ same game may need different settings.
 | Leo's Flight Simulator (Leo's Software) | Portrait | Auto | 0° | Default | — |
 | Metalion (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | MetalStrike (Greatelsoft) | Portrait | Auto | 0° | Default | — |
+| Meteor Demo (Mobile Stream) | Portrait | Auto | 90° CW | Default | — |
 | Midtown Madness 3 Mobile (3D) (Cybiko Wireless/In-Fusio) | Portrait | Auto | 0° | Default | — |
 | Mini-Dogfight 1.2 (OmniGSoft) | Portrait | Auto | 0° | Default | — |
 | Mini-Kayak 1.1 (OmniGSoft) | Portrait | Auto | 90° CW | 15 | — |
+| Monkey Island (HandyMasters) | Portrait | Auto | 0° | Default | — |
 | Moongba Eng 2 4 0 | Portrait | 240×320 | 0° | Default | — |
 | Motocross Stunt Racer (Digital Concepts) | Portrait | Auto | 0° | Default | — |
 | MotoGear (Mobirate) | Portrait | Auto | 0° | Default | — |
@@ -102,20 +105,27 @@ same game may need different settings.
 | Prey 3D (MachineWorks Northwest) | Portrait | 240×320 | 0° | Default | — |
 | Prince of Persia HD (WVGA) (Gameloft) | Portrait | 480×800 | 90° CCW | 15 | — |
 | Prince of Persia HD v1.03 (Gameloft) | Portrait | Auto | 0° | 15 | — |
+| Project Gotham Racing Mobile (Glu Mobile) | Portrait | Auto | 0° | Default | — |
 | Pvr Racer | Portrait | Auto | 90° CW | Default | Intel 2700G |
+| !PyroManiA! v1.01 Trial (WildGames) | Portrait | Auto | 0° | Default | — |
 | Q3ce Reborn | Landscape | 640×480 | 0° | Default | NVIDIA GoForce 5500 |
+| QEMU (QEMU Project) [★](#notes-on-specific-builds) | Portrait | 320×480 | 0° | Default | — |
 | Quake 3 (id Software/Christien Rioux) | Landscape | 640×480 | 0° | Default | Generic ES 1.1 |
 | Quake 3 v1.1b (id Software/Christien Rioux) | Landscape | 640×480 | 0° | Default | Generic ES 1.1 |
 | Racing Days (Kitt Peak) | Portrait | Auto | 90° CW | Default | — |
 | Radium (Karma Studios) | Portrait | Auto | 90° CW | Default | — |
 | Rayman Ultimate (Gameloft) | Portrait | Auto | 90° CW | Default | — |
 | RedSector 2112 (4Pockets) | Portrait | Auto | 0° | Default | — |
+| Retroficial (Titan) | Portrait | Auto | 0° | Default | — |
 | SC15 Demos | TBD | TBD | TBD | TBD | NVIDIA GoForce 5500 |
 | Sce X51v Patch | Portrait | Auto | 0° | Default | Intel 2700G |
+| ScummVM 0.7.x (Pocket PC 2003) (ScummVM Team) | Portrait | Auto | 90° CW | Default | — |
 | Siberian Strike X (Gameloft) | Portrait | Auto | 0° | Default | — |
 | Siege [pack by iChanz] (Denied Reality) [★](#notes-on-specific-builds) | Portrait | 480×640 | 90° CCW | Default | NVIDIA GoForce 5500 |
 | SimCity 2000 (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | Snails (PDAmill) | Portrait | Auto | 90° CW | Default | — |
+| Snow Rally City Stage v1.1 Demo (OmniGSoft) | Portrait | Auto | 0° | Default | — |
+| SPACRally3D Beta (Pierre-Alain Savy) | Portrait | Auto | 0° | Default | — |
 | Spawn (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | Sphere mobile (Nikita) | Portrait | Auto | 0° | Default | — |
 | Spider-Man - Toxic City (Gameloft) [★](#notes-on-specific-builds) | Portrait | 480×800 | 90° CCW | 15 | — |
@@ -136,6 +146,7 @@ same game may need different settings.
 | TrailBlazer [pack by iChanz] (Denied Reality) | Portrait | 480×640 | 90° CCW | Default | NVIDIA GoForce 5500 |
 | Ultima Underworld (ZIO Interactive) | Portrait | Auto | 90° CW | Default | — |
 | V-Rally (Palmtop BV) | Portrait | Auto | 0° | 20 | — |
+| Virtual Pool Mobile (Celeris) | Portrait | Auto | 90° CW | Default | — |
 | Warcraft 2 | Landscape | 640×480 | 0° | Default | — |
 | Worms World Party (JAMDAT) | Landscape | 320×240 | 0° | Default | — |
 | Xtrakt (r6415) (Southend Interactive) | Portrait | 480×800 | 90° CCW | Default | Generic ES 1.1 |
@@ -164,6 +175,7 @@ Use the package name when two editions share an executable. The import tool may 
 - **Big Range Hunting 3D** (`Hunting3D.exe`) — Enable **Game Options → Controls → Smartphone keypad mapping**. Select **Landscape, 320×240** despite the portrait warning. Keep **0°** rotation and **Linear scanlines**, then restart the game. Try **10 FPS** if movement feels too fast. In the first tutorial, **15 FPS** and **30 FPS** gave nearly the same movement speed. The original device speed is unverified.
 - **Brothers in Arms 3D** — Enable **Game Options → Controls → Smartphone keypad mapping**, then restart the game.
 - **Cubis v1.11 (ARM)** — Select **Device Identity → Windows CE version → 4.2** and leave **Platform type** at `PocketPC`. Start a new session. The version check rejects the default 5.2 and exits before the menu. The 4.2 setting passes that check. Full gameplay remains unverified.
+- **QEMU** (`qemu.rar`) — Select **320×480 (HVGA portrait)** and restart. The bundled Linux image reaches the shell at this resolution. Long lines are clipped on the right.
 - **Siege [pack by iChanz]** uses the **RGBA8888** EGL surface format.
 - **Spider-Man - Toxic City** displays at 800×480 after rotation.
 

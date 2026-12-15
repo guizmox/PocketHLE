@@ -97,6 +97,7 @@ pub fn fresh_kernel() -> KernelState {
         window_background_erase_pending: false,
         pending_create: None,
         window_procs: std::collections::HashMap::new(),
+        previous_window_adapters: Default::default(),
         window_userdata: std::collections::HashMap::new(),
         window_classes: std::collections::HashMap::new(),
         window_titles: std::collections::HashMap::new(),

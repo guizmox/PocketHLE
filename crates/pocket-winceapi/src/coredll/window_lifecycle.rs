@@ -2271,8 +2271,7 @@ pub(super) fn set_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
         }
         ctx.kernel.window_procs.insert(hwnd, new_long);
         if previous != new_long {
-            let slot = (hwnd, pocket_kernel::native_thunks::PREVIOUS_WINDOW_PROC);
-            ctx.kernel.window_extra.remove(&slot);
+            ctx.kernel.previous_window_adapters.remove(&hwnd);
             // Preserve a non-executable adapter for forwarding. Ordinary
             // executable window procedures need no special handling.
             if previous != 0
@@ -2281,7 +2280,7 @@ pub(super) fn set_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
                     .check_guest_access(previous, 1, pocket_cpu::Prot::EXEC)
                     .is_err()
             {
-                ctx.kernel.window_extra.insert(slot, previous);
+                ctx.kernel.previous_window_adapters.insert(hwnd, previous);
             }
         }
         previous
