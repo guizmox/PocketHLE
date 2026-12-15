@@ -16648,37 +16648,123 @@ fn virtual_protect_mapped_pages_respects_view_bounds_aliases_and_unmap() {
     assert_eq!(kernel.mapped_views.protection_run(base), Some((4, 12288)));
 }
 
+// Start the guest clock past the nonzero Sleep deadline without waiting on the host.
+fn with_cpu_sleepers(count: u32, test: impl FnOnce(&mut StubCpu, &mut KernelState)) {
+    use pocket_kernel::guest_clock::GuestClockSnapshot;
+    use std::time::{Duration, Instant};
+    GuestClockSnapshot::capture().run_at(Instant::now() - Duration::from_millis(10), || {
+        let mut cpu = StubCpu::new();
+        let mut kernel = fresh_kernel();
+        for index in 0..count {
+            let pc = 0x10000 + index * 0x100;
+            let mut worker = GuestThread::new(
+                pc,
+                0,
+                0x20000 + index * 0x1000,
+                0x1000,
+                0x30000 + index * 0x1000,
+                0x40000 + index * 0x1000,
+                0xdead7c00 + index,
+                [0; 17],
+            );
+            worker.started = true;
+            worker.worker_saved = true;
+            worker.worker_regs[0] = index;
+            worker.worker_regs[15] = pc;
+            worker.worker_regs[16] = 0x10;
+            worker.sleep_until_ms = 1;
+            kernel.threads.push(worker);
+        }
+        cpu.write_reg(ArmReg::Pc, 0x5012).unwrap();
+        cpu.write_reg(ArmReg::Cpsr, 0x30).unwrap();
+        cpu.write_reg(ArmReg::R0, 77).unwrap();
+        test(&mut cpu, &mut kernel);
+    });
+}
+
 #[test]
 fn cpu_only_main_resumes_an_expired_sleeper_without_audio() {
-    let mut cpu = StubCpu::new();
-    let mut kernel = fresh_kernel();
-    let mut worker = GuestThread::new(
-        0x10000, 0, 0x20000, 0x1000, 0x30000, 0x40000, 0xdead7c00, [0; 17],
-    );
-    worker.started = true;
-    worker.worker_saved = true;
-    worker.worker_regs[15] = 0x10000;
-    worker.worker_regs[16] = 0x10;
-    kernel.threads.push(worker);
-    cpu.write_reg(ArmReg::Pc, 0x5012).unwrap();
-    cpu.write_reg(ArmReg::Cpsr, 0x30).unwrap();
-    cpu.write_reg(ArmReg::R0, 77).unwrap();
-    kernel.threads[0].sleep_until_ms = u64::MAX;
-    assert_eq!(schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(), None);
-    if monotonic_ms() == 0 {
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    kernel.threads[0].sleep_until_ms = 1;
-    kernel.threads[0].suspend_count = 1;
-    assert_eq!(schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(), None);
-    kernel.threads[0].suspend_count = 0;
-    assert_eq!(
-        schedule_cpu_quantum(&mut cpu, &mut kernel).unwrap(),
-        Some(0x10000)
-    );
-    assert_eq!(kernel.current_thread, 1);
-    let saved = &kernel.threads[0].saved_regs;
-    assert_eq!((saved[0], saved[15], saved[16]), (77, 0x5012, 0x30));
+    with_cpu_sleepers(1, |cpu, kernel| {
+        kernel.threads[0].sleep_until_ms = u64::MAX;
+        assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), None);
+        kernel.threads[0].sleep_until_ms = 1;
+        kernel.threads[0].suspend_count = 1;
+        assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), None);
+        kernel.threads[0].suspend_count = 0;
+        assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), Some(0x10000));
+        assert_eq!(kernel.current_thread, 1);
+        let saved = &kernel.threads[0].saved_regs;
+        assert_eq!((saved[0], saved[15], saved[16]), (77, 0x5012, 0x30));
+    });
+}
+
+#[test]
+fn cpu_only_simultaneous_sleepers_rotate_and_restore_main() {
+    with_cpu_sleepers(3, |cpu, kernel| {
+        let thunk = dummy_thunk();
+        // Make every worker eligible again immediately after it yields.
+        // A first-ready scan would keep selecting worker zero.
+        for index in [0usize, 1, 2, 0, 1, 2] {
+            kernel.worker_preempt_after_ms = 0;
+            let pc = 0x10000 + index as u32 * 0x100;
+            assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), Some(pc));
+            assert_eq!(kernel.current_thread, index + 1);
+            assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), index as u32);
+            assert_eq!(kernel.threads[index].sleep_until_ms, 0);
+            cpu.write_reg(ArmReg::Lr, pc).unwrap();
+            let outcome = thread_scheduler::park_worker_at(
+                &mut CallCtx {
+                    cpu,
+                    kernel,
+                    thunk: &thunk,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(matches!(outcome, Some(DispatchOutcome::JumpTo(_))));
+            assert_eq!(kernel.current_thread, 0);
+            assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 77);
+            assert_eq!(cpu.read_reg(ArmReg::Pc).unwrap(), 0x5012);
+            assert_eq!(cpu.read_reg(ArmReg::Cpsr).unwrap(), 0x30);
+            kernel.threads[index].sleep_until_ms = 1;
+        }
+    });
+}
+
+#[test]
+fn cpu_only_mixed_deadlines_skip_blocked_and_finished_workers() {
+    with_cpu_sleepers(5, |cpu, kernel| {
+        let future = monotonic_ms() + 60_000;
+        kernel.threads[0].sleep_until_ms = future;
+        kernel.threads[1].finished = true;
+        kernel.threads[2].parked_in_pump = true;
+        // SuspendThread clears started until the final ResumeThread.
+        kernel.threads[3].started = false;
+        kernel.threads[3].suspend_count = 2;
+        kernel.threads[4].sleep_until_ms = u64::MAX;
+        assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), None);
+        kernel.threads[4].sleep_until_ms = 1;
+        assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), Some(0x10400));
+        assert_eq!(kernel.current_thread, 5);
+        assert_eq!(kernel.threads[0].sleep_until_ms, future);
+        assert!(kernel.threads[..4].iter().all(|t| t.worker_saved));
+    });
+}
+
+#[test]
+fn cpu_only_expired_sleepers_respect_the_running_quantum() {
+    with_cpu_sleepers(2, |cpu, kernel| {
+        kernel.worker_preempt_after_ms = u64::MAX;
+        assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), None);
+        assert_eq!(kernel.current_thread, 0);
+        kernel.worker_preempt_after_ms = 0;
+        assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), Some(0x10000));
+        kernel.worker_preempt_after_ms = 0;
+        assert_eq!(schedule_cpu_quantum(cpu, kernel).unwrap(), None);
+        assert_eq!(kernel.current_thread, 1);
+        assert_eq!(kernel.threads[1].sleep_until_ms, 1);
+    });
 }
 
 #[test]
