@@ -332,6 +332,65 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the eight SJ managed samples in POCKETHLE_D3DM_SAMPLES"]
+    fn landscape_samples_relaunch_through_the_managed_host() {
+        let directory =
+            std::path::PathBuf::from(std::env::var_os("POCKETHLE_D3DM_SAMPLES").unwrap());
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        // Keep one host thread across sessions to exercise native context teardown.
+        for sample in [
+            "Matrices",
+            "Texture",
+            "Meshes",
+            "Lights",
+            "Lighting",
+            "Fractal",
+            "Billboard",
+            "Text3D",
+            "Matrices",
+        ] {
+            let path = directory.join(format!("{sample}.exe"));
+            let options = Options {
+                size: (320, 240),
+                restore: None,
+                save_root: None,
+                guest_path: None,
+                tilt: None,
+                accelerometer_to_arrows: false,
+                gpu_renderer: gpu,
+                gles_internal_resolution: 2,
+                frame_rate_limit: None,
+            };
+            let mut polls = 0;
+            let mut rendered = false;
+            run(
+                &path,
+                options,
+                |_, _| {
+                    polls += 1;
+                    if polls > 4 {
+                        Poll::Stop
+                    } else {
+                        Poll::Continue
+                    }
+                },
+                |frame| {
+                    assert_eq!((frame.width, frame.height), (320, 240));
+                    assert_eq!(frame.pixels.len(), 320 * 240 * 2);
+                    rendered |= frame
+                        .pixels
+                        .chunks_exact(2)
+                        .any(|p| p != &frame.pixels[..2]);
+                },
+                |_| {},
+            )
+            .unwrap_or_else(|error| panic!("{sample}: {error}"));
+            assert_eq!(polls, 5, "{sample} exited early");
+            assert!(rendered, "{sample} never presented geometry or text");
+        }
+    }
+
+    #[test]
     #[ignore = "requires POCKETHLE_LIGHTS_EXE"]
     fn managed_d3dm_modal_prompts_precede_animated_lighting() {
         let path = std::env::var_os("POCKETHLE_LIGHTS_EXE").unwrap();

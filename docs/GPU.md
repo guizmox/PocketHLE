@@ -39,7 +39,7 @@ uses a private `pocket-gles` context. Native `d3dm.dll` COM calls are unsupporte
 | Feature | Supported | Limits |
 | --- | --- | --- |
 | Display | Windowed or fullscreen, clear, scenes and present | One RGB565 back buffer up to 2048 × 2048, no multisampling |
-| Geometry | Triangle lists and strips, world/view/projection, culling | Indexed lists use 16-bit indices and base vertex zero |
+| Geometry | Points, lines, triangle lists, strips and fans, world/view/projection, culling | 16-bit indices with signed base vertex. Points are non-indexed |
 | Meshes | Subsets, materials, spheres, cylinders, adjacency | Full uploads only, one lock per mesh |
 | Textures | Embedded images, DXT3 DDS, RGB565 streams, filtering, wrap and clamp | Four stages, up to four UV sets on meshes and raw buffers |
 | Texture stages | Select, modulate, add, signed add and subtract for RGB and alpha | Shared textures require matching sampler settings |
@@ -428,6 +428,7 @@ cargo test --locked -p pocket-netcf adapter_diagnostics -- --ignored --test-thre
 | --- | --- |
 | `POCKETHLE_DOCTOR_EXE` | `adapter_diagnostics` |
 | `POCKETHLE_DRIVERS_EXE` | `driver_information_dialog` |
+| `POCKETHLE_D3DM_SAMPLES` | `landscape_samples_relaunch` (directory with all eight SJ samples, silent Lights) |
 | `POCKETHLE_MATRICES_EXE` | `animated_triangle` |
 | `POCKETHLE_TEXTURE_EXE` | `textured_strip` |
 | `POCKETHLE_LIGHTS_EXE` | `directional_lighting_survives` (four dialogs) |

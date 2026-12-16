@@ -3,17 +3,17 @@ mod fog;
 pub use fog::{Fog, FogMode};
 mod lighting;
 mod mesh;
+mod primitive;
 pub use lighting::{rgba, Light, Material, MAX_LIGHTS};
 pub use mesh::{AttributeRange, Mesh};
+pub use primitive::{IndexedDraw, Primitive};
 pub mod math;
 mod stage;
 pub use stage::{Argument, Channel, Operation, TextureStage, MAX_STAGES};
 mod texture;
 mod vertex;
 use math::Matrix;
-use pocket_gles::{
-    context::Context, GL_COLOR_BUFFER_BIT, GL_MODELVIEW, GL_PROJECTION, GL_TRIANGLES, IDENTITY,
-};
+use pocket_gles::{context::Context, GL_COLOR_BUFFER_BIT, GL_MODELVIEW, GL_PROJECTION, IDENTITY};
 pub use texture::{decode_dds, Sampler, Texture};
 pub use vertex::{format_size, Layout, Vertex, VertexBuffer, MAX_VERTICES};
 
@@ -24,12 +24,6 @@ pub enum Error {
     WorkLimit,
     Unsupported,
     Renderer,
-}
-
-#[derive(Clone, Copy)]
-pub enum Primitive {
-    TriangleList,
-    TriangleStrip,
 }
 
 pub struct Device {
@@ -255,55 +249,6 @@ impl Device {
         self.in_scene = false;
         Ok(())
     }
-    pub fn draw(
-        &mut self,
-        primitive: Primitive,
-        buffer: &VertexBuffer,
-        first: u32,
-        triangles: u32,
-    ) -> Result<(), Error> {
-        let (mode, count) = match primitive {
-            Primitive::TriangleList => (GL_TRIANGLES, triangles.checked_mul(3)),
-            Primitive::TriangleStrip => (pocket_gles::GL_TRIANGLE_STRIP, triangles.checked_add(2)),
-        };
-        let count = count.ok_or(Error::InvalidCall)?;
-        if !self.in_scene
-            || triangles == 0
-            || first
-                .checked_add(count)
-                .is_none_or(|end| end > buffer.count())
-        {
-            return Err(Error::InvalidCall);
-        }
-        let view = buffer.view();
-        self.prepare_draw(&view)?;
-        self.context
-            .draw_arrays(&mut view.reader(), mode, first, count);
-        self.check()
-    }
-
-    /// Triangle lists with zero base vertex. The declared range constrains every index.
-    pub fn draw_indexed(
-        &mut self,
-        buffer: &VertexBuffer,
-        indices: &[u32],
-        vertices: std::ops::Range<u32>,
-    ) -> Result<(), Error> {
-        if !self.in_scene
-            || indices.is_empty()
-            || !indices.len().is_multiple_of(3)
-            || vertices.end > buffer.count()
-            || indices.iter().any(|i| !vertices.contains(i))
-        {
-            return Err(Error::InvalidCall);
-        }
-        let view = buffer.view();
-        self.prepare_draw(&view)?;
-        self.context
-            .draw_elements(&mut view.reader(), GL_TRIANGLES, indices);
-        self.check()
-    }
-
     fn prepare_draw(&mut self, buffer: &vertex::VertexView<'_>) -> Result<(), Error> {
         if self.overlay {
             return Err(Error::Unsupported);
@@ -397,26 +342,33 @@ mod tests {
             .vertices(Layout::PositionNormalColored)
             .unwrap()
             .eq(vertices));
+        let draw = |vertices| IndexedDraw {
+            primitive: Primitive::TriangleList,
+            base_vertex: 0,
+            vertices,
+            start_index: 0,
+            primitive_count: 1,
+        };
         let mut image = vec![0; 16 * 16 * 2];
         assert!(d.begin_overlay(&mut image).is_err());
         d.clear_target(0xff000000).unwrap();
         d.begin_scene().unwrap();
         assert_eq!(
-            d.draw_indexed(&buffer, &[0, 1, 2], 1..3),
+            d.draw_indexed(&buffer, &[0, 1, 2], draw(1..3)),
             Err(Error::InvalidCall)
         );
         assert_eq!(
-            d.draw_indexed(&buffer, &[0, 1, 3], 0..3),
+            d.draw_indexed(&buffer, &[0, 1, 3], draw(0..3)),
             Err(Error::InvalidCall)
         );
-        d.draw_indexed(&buffer, &[0, 1, 2], 0..3).unwrap();
+        d.draw_indexed(&buffer, &[0, 1, 2], draw(0..3)).unwrap();
         d.begin_overlay(&mut image).unwrap();
         let center = (8 * 16 + 8) * 2;
         assert_eq!(image[center..center + 2], 0xf800u16.to_le_bytes());
         image[..2].copy_from_slice(&0xffffu16.to_le_bytes());
         d.begin_overlay(&mut image).unwrap();
         assert!(d.clear_target(0).is_err());
-        assert!(d.draw_indexed(&buffer, &[0, 1, 2], 0..3).is_err());
+        assert!(d.draw_indexed(&buffer, &[0, 1, 2], draw(0..3)).is_err());
         assert!(d.frame().is_none());
         d.end_scene().unwrap();
         assert!(d.present().is_err());

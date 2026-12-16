@@ -20,7 +20,7 @@ use pocket_d3dm::{
 use std::collections::{BTreeMap, HashMap};
 pub(crate) use text::FontDescription;
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Parameters {
     width: u32,
     height: u32,
@@ -417,6 +417,14 @@ impl Graphics {
         Ok(Value::Reference(id))
     }
 
+    fn store_parameters(&mut self, id: usize, parameters: Parameters) -> Result<(), Fault> {
+        if self.parameters.len() >= 1024 {
+            return Err(Fault::Budget);
+        }
+        self.parameters.insert(id, parameters);
+        Ok(())
+    }
+
     fn display(&mut self, id: usize) -> Result<&mut Display, Fault> {
         self.display
             .as_deref_mut()
@@ -518,10 +526,7 @@ impl Graphics {
                 return Ok(Some(material::to_argb(self.material(key)?.diffuse)));
             }
             (Member::Parameters, [Ref(id)]) => {
-                if self.parameters.len() >= 1024 {
-                    return Err(Fault::Budget);
-                }
-                self.parameters.insert(*id, Parameters::default());
+                self.store_parameters(*id, Parameters::default())?;
             }
             (Member::SetWidth | Member::SetHeight, [Ref(id), Int(n)]) if (0..=2048).contains(n) => {
                 let p = self.parameters.get_mut(id).ok_or(invalid)?;
@@ -538,8 +543,8 @@ impl Graphics {
             (Member::BackFormat, [Ref(id), Int(format @ (0 | 4))]) => {
                 self.parameters.get_mut(id).ok_or(invalid)?.format = *format
             }
-            (Member::Width | Member::Height, [Ref(id)]) if self.parameters.contains_key(id) => {
-                let p = &self.parameters[id];
+            (Member::Width | Member::Height, [Ref(id)]) => {
+                let p = self.parameters.get(id).ok_or(invalid)?;
                 return Ok(Some(Int(if member == Member::Width {
                     p.width
                 } else {
@@ -581,6 +586,17 @@ impl Graphics {
                 }
                 let mut display = Display::new(machine, *id, *control, device)?;
                 display.copy_vsync = p.swap == COPY_VSYNC;
+                // PresentationParameters is a managed object in its own right.
+                // Keep resolved dimensions readable even after device collection.
+                self.store_parameters(
+                    display.presentation,
+                    Parameters {
+                        width: size.0,
+                        height: size.1,
+                        format: 4,
+                        ..*p
+                    },
+                )?;
                 self.display = Some(Box::new(display));
             }
             (Member::ResetHandler, [Ref(id), handler @ Delegate { .. }]) => {
@@ -649,16 +665,6 @@ impl Graphics {
             }
             (Member::GetParameters, [Ref(id)]) => {
                 return Ok(Some(Ref(self.display(*id)?.presentation)))
-            }
-            (Member::Width | Member::Height, [Ref(id)])
-                if self.display.as_ref().is_some_and(|d| d.presentation == *id) =>
-            {
-                let size = self.display.as_ref().ok_or(invalid)?.device.size();
-                return Ok(Some(Int(if member == Member::Width {
-                    size.0
-                } else {
-                    size.1
-                } as i32)));
             }
             (
                 Member::Buffer,
@@ -936,11 +942,7 @@ impl Graphics {
                 self.index_call(machine, assembly, member, args)?;
             }
             (Member::Draw, [Ref(id), Int(kind), Int(first), Int(count)]) => {
-                let primitive = match kind {
-                    4 => Primitive::TriangleList,
-                    5 => Primitive::TriangleStrip,
-                    _ => return Err(Fault::UnsupportedD3dmState),
-                };
+                let primitive = Primitive::try_from(*kind).map_err(fault)?;
                 let d = self
                     .display
                     .as_mut()

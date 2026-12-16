@@ -2929,10 +2929,23 @@ impl Context {
     /// `glDrawElements`. `indices` has already been read out of guest
     /// memory and widened to `u32`.
     pub fn draw_elements(&mut self, mem: &mut dyn GuestMemory, mode: u32, indices: &[u32]) {
-        if !self.validate_draw(mode, indices.len() as u32) || !self.vertex_source_ready() {
+        self.draw_elements_iter(mem, mode, indices.iter().copied());
+    }
+
+    /// Accept already validated index transforms without a second index buffer.
+    pub fn draw_elements_iter(
+        &mut self,
+        mem: &mut dyn GuestMemory,
+        mode: u32,
+        indices: impl ExactSizeIterator<Item = u32> + Clone,
+    ) {
+        let count = indices.len();
+        if !self.validate_draw(mode, u32::try_from(count).unwrap_or(u32::MAX))
+            || !self.vertex_source_ready()
+        {
             return;
         }
-        self.draw_indexed(mem, mode, indices.iter().copied(), indices.len(), false);
+        self.draw_indexed(mem, mode, indices, count, false);
     }
 
     fn validate_draw(&mut self, mode: u32, count: u32) -> bool {

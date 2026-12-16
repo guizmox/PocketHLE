@@ -1260,6 +1260,60 @@ mod tests {
     }
 
     #[test]
+    fn presentation_parameters_outlive_the_device_without_retaining_it() {
+        use crate::{
+            d3dm::Graphics,
+            vm::{
+                Machine,
+                Value::{Int, Reference as Ref},
+            },
+        };
+        let a = fixture(&[], &[], &[]);
+        let mut machine = Machine::new(1024);
+        let mut graphics = Graphics::default();
+        let params = Ref(machine.service_identity().unwrap());
+        let device = Ref(machine.service_identity().unwrap());
+        let control = Ref(machine.service_identity().unwrap());
+        let invoke = |g: &mut Graphics, m: &mut Machine, member, args: &[_]| {
+            g.call(m, &a, member, args, (320, 240), (false, 1)).unwrap()
+        };
+        for (member, args) in [
+            (Member::Parameters, &[params][..]),
+            (Member::Windowed, &[params, Int(1)]),
+            (Member::SwapEffect, &[params, Int(1)]),
+            (
+                Member::Device,
+                &[device, Int(0), Int(0), control, Int(0), params],
+            ),
+        ] {
+            invoke(&mut graphics, &mut machine, member, args);
+        }
+        let copy = invoke(
+            &mut graphics,
+            &mut machine,
+            Member::GetParameters,
+            &[device],
+        )
+        .unwrap();
+        assert_ne!(params, copy);
+        let live = machine.collect([copy], |value, pending| {
+            if let Ref(id) = value {
+                graphics.trace(id, pending);
+            }
+        });
+        graphics.sweep(&live);
+        assert!(!graphics.has_device());
+        for (member, value) in [(Member::Width, 320), (Member::Height, 240)] {
+            assert_eq!(
+                invoke(&mut graphics, &mut machine, member, &[copy]),
+                Some(Int(value))
+            );
+        }
+        graphics.sweep(&machine.collect([], |_, _| {}));
+        assert!(!graphics.active());
+    }
+
+    #[test]
     fn comparison_getters_match_reflection_and_require_an_instance_boolean() {
         use crate::{
             d3dm::{caps, Graphics},

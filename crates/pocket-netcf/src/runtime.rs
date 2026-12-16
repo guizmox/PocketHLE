@@ -61,6 +61,7 @@ struct Startup<'a> {
     program_path: String,
     storage: storage::Storage,
     started: std::time::Instant,
+    clock: crate::clock::Clock,
     tables: std::collections::BTreeMap<usize, std::collections::BTreeSet<u32>>,
     resource_types: std::collections::BTreeMap<usize, u32>,
     pen_widths: std::collections::BTreeMap<usize, u32>,
@@ -570,7 +571,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         }
         if matches!(kind, Some(("System", "TimeSpan" | "DateTime"))) {
             if let Some(binding) = self.assembly.clock_member(token) {
-                return crate::clock::call(machine, binding, args).map(Some);
+                return self.clock.call(machine, binding, args).map(Some);
             }
         }
         if matches!(
@@ -801,9 +802,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
             && member == Some("get_TickCount")
             && args.is_empty()
         {
-            return Ok(Some(vm::Value::Int(
-                self.started.elapsed().as_millis() as i32
-            )));
+            return Ok(Some(vm::Value::Int(self.clock.tick_count(self.started))));
         }
         use vm::Value;
         if let (Some(("System.Collections.Generic", "List`1")), Some(name)) = (kind, member) {
@@ -972,7 +971,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                 _ => None,
             },
             (Some(("Microsoft.VisualBasic", "DateAndTime")), Some("get_Now"), []) => {
-                let seconds = std::time::SystemTime::now()
+                let seconds = self
+                    .clock
+                    .now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
                 return Ok(Some(Value::DateTime(seconds)));
@@ -1880,6 +1881,7 @@ impl<'a> Session<'a> {
             string_ids: Default::default(),
             string_bytes: 0,
             started: std::time::Instant::now(),
+            clock: Default::default(),
             audio: pocket_kernel::AudioEngine::new(),
             fmod: Default::default(),
             assets,
@@ -2873,7 +2875,10 @@ mod terrain_tests {
     fn indexed_terrain_responds_to_clicks() {
         let bytes = std::fs::read(std::env::var_os("POCKETHLE_FRACTAL_EXE").unwrap()).unwrap();
         let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
-        let mut session = super::Session::start_in(
+        use std::time::{Duration, UNIX_EPOCH};
+        // The guest seeds Random with DateTime.Now.Ticks and rotates the
+        // camera using TickCount. Change the terrain without moving the camera.
+        let mut session = super::Session::prepare(
             &bytes,
             (240, 320),
             crate::host::GEOMETRY_BUDGET,
@@ -2883,6 +2888,8 @@ mod terrain_tests {
             None,
         )
         .unwrap();
+        session.startup.clock.fixed = Some((UNIX_EPOCH, 1000));
+        session.initialize(500_000).unwrap();
         assert_eq!(session.startup.d3dm.gpu_active(), gpu);
         let form = session.startup.forms.main_form().unwrap();
         let grid = |s: &mut super::Session<'_>| {
@@ -2899,13 +2906,16 @@ mod terrain_tests {
         session.collect_objects();
         let before = session.machine.object_count();
         session.tick(100, 500_000).unwrap();
-        let initial = session.frame().unwrap().2.to_vec();
+        let (generation, _, pixels) = session.frame().unwrap();
+        let initial = pixels.to_vec();
+        session.startup.clock.fixed = Some((UNIX_EPOCH + Duration::from_secs(1), 1000));
         session
             .click(120, 160, crate::host::GEOMETRY_BUDGET)
             .unwrap();
         assert_ne!(grid(&mut session), first);
         session.tick(200, 500_000).unwrap();
-        let (_, _, pixels) = session.frame().unwrap();
+        let (next, _, pixels) = session.frame().unwrap();
+        assert!(next > generation);
         assert!(initial[80 * 240 * 2..] != pixels[80 * 240 * 2..]);
         assert!(pixels.chunks_exact(2).filter(|p| *p != [0, 0]).count() > 10000);
         session.collect_objects();

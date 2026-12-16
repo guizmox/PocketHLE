@@ -1,5 +1,6 @@
 //! Standalone managed index buffers. Mesh-owned buffers have their own lock protocol.
 use super::{fault, subscribe, Assembly, Fault, Graphics, Machine, Member, Value};
+use pocket_d3dm::IndexedDraw;
 
 pub(super) struct Buffer {
     count: usize,
@@ -79,24 +80,24 @@ impl Graphics {
             }
             (
                 Member::DrawIndexed,
-                [Ref(id), Int(4), Int(0), Int(min), Int(count), Int(start), Int(faces)],
+                [Ref(id), Int(kind), Int(base), Int(min), Int(count), Int(start), Int(primitives)],
             ) if *id == d.id => {
                 let vertices = super::Display::vertex_data(d.stream, &d.uploads, &self.buffers)?;
                 let buffer = d
                     .indices
                     .and_then(|key| d.index_buffers.get(&key))
                     .ok_or(InvalidD3dmCall)?;
-                let end = faces
-                    .checked_mul(3)
-                    .and_then(|n| start.checked_add(n))
-                    .ok_or(InvalidD3dmCall)?;
-                let indices = buffer
-                    .data
-                    .get(*start as usize..end as usize)
-                    .ok_or(InvalidD3dmCall)?;
-                let limit = min.checked_add(*count).ok_or(InvalidD3dmCall)?;
+                let first = u32::try_from(*min).map_err(|_| InvalidD3dmCall)?;
+                let count = u32::try_from(*count).map_err(|_| InvalidD3dmCall)?;
+                let draw = IndexedDraw {
+                    primitive: (*kind).try_into().map_err(fault)?,
+                    base_vertex: *base,
+                    vertices: first..first.checked_add(count).ok_or(InvalidD3dmCall)?,
+                    start_index: u32::try_from(*start).map_err(|_| InvalidD3dmCall)?,
+                    primitive_count: u32::try_from(*primitives).map_err(|_| InvalidD3dmCall)?,
+                };
                 d.device
-                    .draw_indexed(vertices, indices, *min as u32..limit as u32)
+                    .draw_indexed(vertices, &buffer.data, draw)
                     .map_err(fault)?;
             }
             _ => return Err(InvalidD3dmCall),

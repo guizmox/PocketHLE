@@ -228,6 +228,7 @@ impl ManagedSnapshot {
                 program_path: self.program_path,
                 storage: self.storage.restore(save_root)?,
                 started,
+                clock: Default::default(),
                 tables: self.tables,
                 resource_types: self.resource_types,
                 pen_widths: self.pen_widths,

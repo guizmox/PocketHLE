@@ -56,50 +56,77 @@ pub(crate) fn construct(member: ClockMember, args: &[Value]) -> Result<Value, Fa
     }
 }
 
-pub(crate) fn call(
-    machine: &mut Machine,
-    member: ClockMember,
-    args: &[Value],
-) -> Result<Value, Fault> {
-    use ClockMember::*;
-    use Value::{Long, TimeSpan};
-    match (member, args) {
-        (Now, []) => date_at(SystemTime::now()),
-        (Minute | Second, [address]) => {
-            let seconds = ticks(machine.read_address(*address).ok_or(Fault::Reference)?)? / SECOND;
-            let unit = if member == Minute { 60 } else { 1 };
-            Ok(Value::Int((seconds / unit % 60) as i32))
+/// A session's wall clock and uptime can be held independently in rendering tests.
+#[derive(Default)]
+pub(crate) struct Clock {
+    #[cfg(test)]
+    pub(crate) fixed: Option<(SystemTime, i32)>,
+}
+
+impl Clock {
+    pub(crate) fn now(&self) -> SystemTime {
+        #[cfg(test)]
+        if let Some((now, _)) = self.fixed {
+            return now;
         }
-        (Ticks | Date, [address]) => {
-            let n = ticks(machine.read_address(*address).ok_or(Fault::Reference)?)?;
-            Ok(if member == Ticks {
-                Long(n)
-            } else {
-                Value::DateTimeTicks(n / DAY * DAY)
-            })
+        SystemTime::now()
+    }
+
+    pub(crate) fn tick_count(&self, started: std::time::Instant) -> i32 {
+        #[cfg(test)]
+        if let Some((_, ticks)) = self.fixed {
+            return ticks;
         }
-        (Subtract, [a, b]) => Ok(TimeSpan(ticks(*a)? - ticks(*b)?)),
-        (Add, [TimeSpan(a), TimeSpan(b)]) => {
-            a.checked_add(*b).map(TimeSpan).ok_or(Fault::TimeOverflow)
+        started.elapsed().as_millis() as i32
+    }
+
+    pub(crate) fn call(
+        &self,
+        machine: &mut Machine,
+        member: ClockMember,
+        args: &[Value],
+    ) -> Result<Value, Fault> {
+        use ClockMember::*;
+        use Value::{Long, TimeSpan};
+        match (member, args) {
+            (Now, []) => date_at(self.now()),
+            (Minute | Second, [address]) => {
+                let seconds =
+                    ticks(machine.read_address(*address).ok_or(Fault::Reference)?)? / SECOND;
+                let unit = if member == Minute { 60 } else { 1 };
+                Ok(Value::Int((seconds / unit % 60) as i32))
+            }
+            (Ticks | Date, [address]) => {
+                let n = ticks(machine.read_address(*address).ok_or(Fault::Reference)?)?;
+                Ok(if member == Ticks {
+                    Long(n)
+                } else {
+                    Value::DateTimeTicks(n / DAY * DAY)
+                })
+            }
+            (Subtract, [a, b]) => Ok(TimeSpan(ticks(*a)? - ticks(*b)?)),
+            (Add, [TimeSpan(a), TimeSpan(b)]) => {
+                a.checked_add(*b).map(TimeSpan).ok_or(Fault::TimeOverflow)
+            }
+            (Greater, [TimeSpan(a), TimeSpan(b)]) => Ok(Value::Int(i32::from(a > b))),
+            (Milliseconds, [address]) => {
+                let Some(TimeSpan(n)) = machine.read_address(*address) else {
+                    return Err(Fault::Reference);
+                };
+                let limit = (i64::MAX / MILLISECOND) as f64;
+                Ok(Value::Double(
+                    (n as f64 / MILLISECOND as f64)
+                        .clamp(-limit, limit)
+                        .to_bits(),
+                ))
+            }
+            // Failed value construction falls back to the regular constructor call.
+            (FromComponents | FromTicks, [_, params @ ..]) => {
+                construct(member, params)?;
+                Err(Fault::InvalidSignature)
+            }
+            _ => Err(Fault::InvalidSignature),
         }
-        (Greater, [TimeSpan(a), TimeSpan(b)]) => Ok(Value::Int(i32::from(a > b))),
-        (Milliseconds, [address]) => {
-            let Some(TimeSpan(n)) = machine.read_address(*address) else {
-                return Err(Fault::Reference);
-            };
-            let limit = (i64::MAX / MILLISECOND) as f64;
-            Ok(Value::Double(
-                (n as f64 / MILLISECOND as f64)
-                    .clamp(-limit, limit)
-                    .to_bits(),
-            ))
-        }
-        // Failed value construction falls back to the regular constructor call.
-        (FromComponents | FromTicks, [_, params @ ..]) => {
-            construct(member, params)?;
-            Err(Fault::InvalidSignature)
-        }
-        _ => Err(Fault::InvalidSignature),
     }
 }
 
@@ -116,7 +143,7 @@ mod tests {
         let date = date_at(UNIX_EPOCH + Duration::from_nanos(1234567)).unwrap();
         assert_eq!(date, Value::DateTimeTicks(621355968000012345));
         assert_eq!(
-            call(&mut machine, Subtract, &[DateTime(0), date]),
+            Clock::default().call(&mut machine, Subtract, &[DateTime(0), date]),
             Ok(TimeSpan(-12345))
         );
         let array = machine.service_array(1, TimeSpan(-12345)).unwrap();
@@ -124,7 +151,7 @@ mod tests {
             panic!()
         };
         assert_eq!(
-            call(&mut machine, Milliseconds, &[Value::ArrayAddress(id, 0)]),
+            Clock::default().call(&mut machine, Milliseconds, &[Value::ArrayAddress(id, 0)]),
             Ok(Value::Double((-1.2345f64).to_bits()))
         );
     }
@@ -141,11 +168,11 @@ mod tests {
             Err(Fault::ArgumentOutOfRange)
         );
         assert_eq!(
-            call(&mut machine, Add, &[TimeSpan(i64::MAX), TimeSpan(1)]),
+            Clock::default().call(&mut machine, Add, &[TimeSpan(i64::MAX), TimeSpan(1)]),
             Err(Fault::TimeOverflow)
         );
         assert_eq!(
-            call(&mut machine, Greater, &[TimeSpan(-1), TimeSpan(0)]),
+            Clock::default().call(&mut machine, Greater, &[TimeSpan(-1), TimeSpan(0)]),
             Ok(Int(0))
         );
     }
