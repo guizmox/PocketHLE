@@ -19,15 +19,24 @@ impl Mesh {
     }
 
     pub fn single_subset(&mut self) -> Result<(), Error> {
-        let range = AttributeRange {
+        if self.indices.is_empty() {
+            return Err(Error::InvalidCall);
+        }
+        self.init_subset()
+    }
+
+    pub(super) fn init_subset(&mut self) -> Result<(), Error> {
+        let mut ranges = reserved(1)?;
+        ranges.push(AttributeRange {
             id: 0,
             first_face: 0,
             faces: self.face_count as u32,
             first_vertex: 0,
             vertices: self.vertex_count as u32,
-        };
+        });
         self.set_attributes((0..self.face_count).map(|_| Ok(0)))?;
-        self.set_ranges(std::iter::once(Ok(range)))
+        self.ranges = ranges;
+        Ok(())
     }
 
     fn representatives(&self, epsilon: f32) -> Result<Vec<usize>, Error> {
@@ -146,26 +155,27 @@ impl Mesh {
         }
         let mut remap = reserved(self.vertex_count)?;
         remap.resize(self.vertex_count, u32::MAX);
-        let mut vertices = reserved(self.vertex_bytes())?;
+        let mut used = 0;
         let mut indices = reserved(self.indices.len())?;
         for face in order {
             for &old in &self.indices[face * 3..face * 3 + 3] {
                 let i = old as usize;
                 if remap[i] == u32::MAX {
-                    remap[i] = (vertices.len() / self.stride) as u32;
-                    vertices
-                        .extend_from_slice(&self.vertices[i * self.stride..(i + 1) * self.stride]);
+                    remap[i] = used;
+                    used += 1;
                 }
                 indices.push(remap[i]);
             }
         }
-        let mut mesh = Self::new(
-            self.face_count,
-            vertices.len() / self.stride,
-            0,
-            self.format,
-        )?;
-        mesh.vertices = vertices;
+        let mut mesh = Self::new(self.face_count, used as usize, 0, self.format)?;
+        mesh.vertices = reserved(mesh.vertex_bytes())?;
+        mesh.vertices.resize(mesh.vertex_bytes(), 0);
+        for (src, dst) in self.vertices.chunks_exact(self.stride).zip(remap) {
+            if dst != u32::MAX {
+                let start = dst as usize * self.stride;
+                mesh.vertices[start..start + self.stride].copy_from_slice(src);
+            }
+        }
         mesh.indices = indices;
         mesh.single_subset()?;
         Ok(mesh)
@@ -202,6 +212,7 @@ mod tests {
         assert_eq!(adj, [none, 1, none, 0, none, none]);
         let result = m.optimized(0x05000000, &adj).unwrap();
         assert_eq!(result.vertex_count(), 6);
+        assert_eq!(result.vertices.capacity(), result.vertex_bytes());
         assert_eq!(result.vertices, m.vertices[..144]);
         assert!(m.optimized(0x05000000, &[10; 6]).is_err());
     }

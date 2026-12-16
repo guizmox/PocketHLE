@@ -1,7 +1,7 @@
 //! Convert a full typed lock once, at upload. Arrays remain ordinary managed values.
 use super::{fault, Entry, Fault, Lock, Machine, Meshes, Target, Value};
 use crate::metadata::{d3dm::MeshMember, Assembly};
-use pocket_d3dm::Layout;
+use pocket_d3dm::{Error, Layout};
 
 impl Meshes {
     pub(in crate::d3dm) fn lock_array(
@@ -92,9 +92,9 @@ impl Entry {
         target: Target,
     ) -> Result<(), Fault> {
         let items = machine.array(array).ok_or(Fault::Reference)?;
-        let mut bytes = Vec::new();
         match target {
             Target::Vertices => {
+                let mut bytes = Vec::new();
                 bytes
                     .try_reserve_exact(self.mesh.vertex_bytes())
                     .map_err(|_| Fault::Budget)?;
@@ -117,23 +117,13 @@ impl Entry {
                 }
                 self.mesh.set_vertices(bytes).map_err(fault)
             }
-            Target::Indices => {
-                bytes
-                    .try_reserve_exact(self.mesh.index_bytes())
-                    .map_err(|_| Fault::Budget)?;
-                for item in items {
-                    let Value::Int(index) = item else {
-                        return Err(Fault::InvalidD3dmCall);
-                    };
-                    bytes.extend(
-                        u16::try_from(*index)
-                            .map_err(|_| Fault::InvalidD3dmCall)?
-                            .to_le_bytes(),
-                    );
-                }
-                self.mesh.set_indices(&bytes).map_err(fault)?;
-                self.mesh.single_subset().map_err(fault)
-            }
+            Target::Indices => self
+                .mesh
+                .set_index_array(items.iter().map(|item| match item {
+                    Value::Int(index) => u16::try_from(*index).map_err(|_| Error::InvalidCall),
+                    _ => Err(Error::InvalidCall),
+                }))
+                .map_err(fault),
             Target::Attributes => Err(Fault::InvalidD3dmCall),
         }
     }

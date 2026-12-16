@@ -14,7 +14,7 @@ mod texture;
 mod vertex;
 use math::Matrix;
 use pocket_gles::{context::Context, GL_COLOR_BUFFER_BIT, GL_MODELVIEW, GL_PROJECTION, IDENTITY};
-pub use texture::{decode_dds, Sampler, Texture};
+pub use texture::{dds_dimensions, decode_dds, Sampler, Texture};
 pub use vertex::{format_size, Layout, Vertex, VertexBuffer, MAX_VERTICES};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -253,6 +253,7 @@ impl Device {
         if self.overlay {
             return Err(Error::Unsupported);
         }
+        let projection = math::gl_projection(self.projection)?;
         let count = self.active_stages()?;
         self.apply_lighting(count != 0)?;
         self.fog.apply(&mut self.context.state)?;
@@ -268,7 +269,7 @@ impl Device {
         ctx.load_matrix(self.view);
         ctx.mult_matrix(self.world);
         ctx.set_matrix_mode(GL_PROJECTION);
-        ctx.load_matrix(math::gl_projection(self.projection));
+        ctx.load_matrix(projection);
         Ok(())
     }
     pub fn size(&self) -> (u32, u32) {

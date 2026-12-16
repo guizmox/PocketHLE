@@ -66,12 +66,13 @@ are unsupported.
 | --- | --- | --- |
 | Decoded textures | 256 | 64 MiB including generated mips |
 | Meshes | 256 | Separate 64 MiB including uploads and replacement tables |
-| Standalone vertex and texture streams | 256 combined | 16 MiB combined, full write-only locks |
+| Typed vertex buffers | 256 | 65,536 vertices per buffer, 262,144 total |
+| Raw vertex and texture streams | 256 combined | 16 MiB of declared sizes, full write-only locks |
 | Standalone index buffers | 256 | 1,048,576 indices total |
 
-A short stream write leaves the lock open. Validate complete replacements
-before publishing. Mesh ranges must cover every face in order and contain
-all referenced vertices. Adjacency stops after eight million comparisons.
+A short stream write leaves the lock open. Index updates preserve mesh subsets
+and must stay within their vertex ranges. Adjacency stops after eight million
+comparisons.
 
 Startup and pointer release allow four million instructions. Frame and timer
 callbacks allow 500,000. Each callback has 500,000 allocation units.

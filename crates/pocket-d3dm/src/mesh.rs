@@ -19,6 +19,17 @@ pub struct AttributeRange {
     pub vertices: u32,
 }
 
+impl AttributeRange {
+    // Face and vertex bounds are checked before a range is installed.
+    fn contains_indices(&self, indices: &[u32]) -> bool {
+        let start = self.first_face as usize * 3;
+        let vertices = self.first_vertex..self.first_vertex + self.vertices;
+        indices[start..start + self.faces as usize * 3]
+            .iter()
+            .all(|i| vertices.contains(i))
+    }
+}
+
 pub struct Mesh {
     vertex_count: usize,
     face_count: usize,
@@ -82,24 +93,54 @@ impl Mesh {
         {
             return Err(Error::InvalidCall);
         }
-        self.vertices = data;
+        self.vertices = data.into_boxed_slice().into_vec();
         Ok(())
     }
     pub fn set_indices(&mut self, data: &[u8]) -> Result<(), Error> {
         if data.len() != self.index_bytes() {
             return Err(Error::InvalidCall);
         }
-        let mut indices = reserved(self.face_count * 3)?;
-        for pair in data.chunks_exact(2) {
-            let index = u16::from_le_bytes([pair[0], pair[1]]);
-            if usize::from(index) >= self.vertex_count {
+        let indices = self.decode_indices(
+            data.chunks_exact(2)
+                .map(|p| Ok(u16::from_le_bytes([p[0], p[1]]))),
+        )?;
+        self.indices = indices;
+        Ok(())
+    }
+
+    /// Typed buffers default to subset zero until the caller supplies attributes.
+    pub fn set_index_array(
+        &mut self,
+        values: impl ExactSizeIterator<Item = Result<u16, Error>>,
+    ) -> Result<(), Error> {
+        let indices = self.decode_indices(values)?;
+        if self.attributes.is_empty() {
+            self.init_subset()?;
+        }
+        self.indices = indices;
+        Ok(())
+    }
+
+    fn decode_indices(
+        &self,
+        values: impl ExactSizeIterator<Item = Result<u16, Error>>,
+    ) -> Result<Vec<u32>, Error> {
+        let count = self.face_count * 3;
+        if values.len() != count {
+            return Err(Error::InvalidCall);
+        }
+        let mut indices = reserved(count)?;
+        for value in values {
+            let index = value?;
+            if indices.len() == count || usize::from(index) >= self.vertex_count {
                 return Err(Error::InvalidCall);
             }
             indices.push(u32::from(index));
         }
-        self.indices = indices;
-        self.ranges.clear();
-        Ok(())
+        if indices.len() != count || self.ranges.iter().any(|r| !r.contains_indices(&indices)) {
+            return Err(Error::InvalidCall);
+        }
+        Ok(indices)
     }
 
     pub fn set_attributes(
@@ -156,10 +197,8 @@ impl Mesh {
                 return Err(Error::InvalidCall);
             }
             let faces = next as usize..end as usize;
-            if self.attributes[faces.clone()].iter().any(|&id| id != r.id)
-                || self.indices[faces.start * 3..faces.end * 3]
-                    .iter()
-                    .any(|i| !(r.first_vertex..limit).contains(i))
+            if self.attributes[faces].iter().any(|&id| id != r.id)
+                || !r.contains_indices(&self.indices)
             {
                 return Err(Error::InvalidCall);
             }
@@ -248,6 +287,15 @@ mod tests {
             ..a
         };
         mesh.set_ranges([Ok(a), Ok(b)].into_iter()).unwrap();
+        let replacement = [2, 0, 1, 1, 2, 3];
+        mesh.set_index_array(replacement.into_iter().map(Ok))
+            .unwrap();
+        assert_eq!(
+            mesh.set_index_array([3, 0, 1, 1, 2, 3].into_iter().map(Ok)),
+            Err(Error::InvalidCall)
+        );
+        assert_eq!(mesh.indices(), &[2, 0, 1, 1, 2, 3]);
+        assert_eq!(mesh.attributes, [7, 9]);
         for bad in [
             AttributeRange {
                 faces: u32::MAX,

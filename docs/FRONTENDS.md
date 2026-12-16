@@ -624,9 +624,9 @@ The managed wall clock uses UTC. `DateTime.Now` and `TimeSpan` use 100 ns
 ticks. Actual clock resolution depends on the host. `Environment.TickCount`
 uses elapsed session time.
 
-Managed Direct3D Mobile supports triangle lists and strips, indexed meshes,
-diffuse color, one texture stage and directional or point lights.
-[Rendering limits](GPU.md#managed-direct3d-mobile) include unavailable checkpoints.
+[Managed Direct3D Mobile](GPU.md#managed-direct3d-mobile) sessions cannot be checkpointed
+while a device is active.
+
 Detector Veles's emulated compass derives from tilt, not magnetic north.
 
 ## Desktop capture gallery

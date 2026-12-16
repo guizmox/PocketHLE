@@ -16,7 +16,7 @@ pub struct Sampler {
 
 /// Single-level 2D DDS with explicit four-bit alpha. Reject cube maps,
 /// volume textures and truncated blocks before allocating the output.
-pub fn decode_dds(data: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
+pub fn dds_dimensions(data: &[u8]) -> Result<(u32, u32), Error> {
     let header = data.get(..128).ok_or(Error::InvalidCall)?;
     let word = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
     if &header[..4] != b"DDS "
@@ -39,6 +39,20 @@ pub fn decode_dds(data: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
     if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
         return Err(Error::InvalidCall);
     }
+    let bytes = pocket_gles::texture::compressed_image_size(
+        pocket_gles::GL_COMPRESSED_RGBA_S3TC_DXT3_EXT,
+        w,
+        h,
+    )
+    .ok_or(Error::InvalidCall)?;
+    if data.len() - 128 < bytes {
+        return Err(Error::InvalidCall);
+    }
+    Ok((w, h))
+}
+
+pub fn decode_dds(data: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
+    let (w, h) = dds_dimensions(data)?;
     let rgba = pocket_gles::texture::decode_compressed_to_rgba(
         &data[128..],
         w,

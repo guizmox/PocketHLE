@@ -1,5 +1,6 @@
 //! Whole-resource stream locks. Publish only after a complete, validated upload.
-use super::{fault, Display, Fault, Machine, Member, Texture, Value, VertexBuffer};
+use super::{fault, Display, Fault, Machine, Member, Texture, Value};
+use pocket_d3dm::VertexBuffer;
 use pocket_kernel::framebuffer::rgb565_to_rgba8888;
 use std::collections::BTreeMap;
 

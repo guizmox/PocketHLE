@@ -8,15 +8,13 @@ mod mesh;
 mod state;
 mod text;
 mod upload;
+mod vertex;
 use crate::metadata::{
     d3dm::{Member, MeshMember},
     Assembly,
 };
 use crate::vm::{Fault, Machine, Value};
-use pocket_d3dm::{
-    math, Cull, Device, Error, Layout, Primitive, Texture, Vertex, VertexBuffer, MAX_STAGES,
-    MAX_VERTICES,
-};
+use pocket_d3dm::{math, Cull, Device, Error, Primitive, Texture, MAX_STAGES};
 use std::collections::{BTreeMap, HashMap};
 pub(crate) use text::FontDescription;
 
@@ -29,118 +27,6 @@ struct Parameters {
     swap: i32,
     auto_depth: bool,
     depth_format: i32,
-}
-
-struct Buffer {
-    layout: Layout,
-    count: usize,
-    data: Option<VertexBuffer>,
-    locked: Option<Value>,
-    created: Vec<Value>,
-}
-
-impl Buffer {
-    fn lock(&mut self, machine: &mut Machine) -> Result<Value, Fault> {
-        if self.locked.is_some() {
-            return Err(Fault::InvalidD3dmCall);
-        }
-        let values = machine.service_array(self.count, Value::Vertex(self.layout, [0; 8]))?;
-        if let Some(data) = &self.data {
-            for (dst, v) in machine
-                .array_mut(values)
-                .ok_or(Fault::Reference)?
-                .iter_mut()
-                .zip(data.vertices(self.layout).map_err(fault)?)
-            {
-                let fields = match v {
-                    Vertex::PositionUv {
-                        position: [x, y, z],
-                        uv: [u, v],
-                    } => [x, y, z, u, v, 0., 0., 0.].map(f32::to_bits),
-                    Vertex::ColoredUv { position, uv, argb } => {
-                        let [x, y, z] = position.map(f32::to_bits);
-                        [x, y, z, argb, uv[0].to_bits(), uv[1].to_bits(), 0, 0]
-                    }
-                    Vertex::Colored { position, argb } => {
-                        let [x, y, z] = position.map(f32::to_bits);
-                        [x, y, z, argb, 0, 0, 0, 0]
-                    }
-                    Vertex::NormalColored {
-                        position,
-                        normal,
-                        argb,
-                    } => {
-                        let [x, y, z] = position.map(f32::to_bits);
-                        let [nx, ny, nz] = normal.map(f32::to_bits);
-                        [x, y, z, nx, ny, nz, argb, 0]
-                    }
-                    Vertex::Normal {
-                        position: [x, y, z],
-                        normal: [nx, ny, nz],
-                    } => [x, y, z, nx, ny, nz, 0., 0.].map(f32::to_bits),
-                    Vertex::Textured {
-                        position: [x, y, z],
-                        normal: [nx, ny, nz],
-                        uv: [u, v],
-                    } => [x, y, z, nx, ny, nz, u, v].map(f32::to_bits),
-                };
-                *dst = Value::Vertex(self.layout, fields);
-            }
-        }
-        self.locked = Some(values);
-        Ok(values)
-    }
-
-    fn unlock(&mut self, machine: &Machine) -> Result<(), Fault> {
-        // Commit only a fully validated upload. Failed writes leave the lock intact.
-        let array = machine
-            .array(self.locked.ok_or(Fault::InvalidD3dmCall)?)
-            .ok_or(Fault::Reference)?;
-        self.upload(array)?;
-        self.locked = None;
-        Ok(())
-    }
-
-    fn upload(&mut self, array: &[Value]) -> Result<(), Fault> {
-        if array.len() != self.count {
-            return Err(Fault::InvalidD3dmCall);
-        }
-        let vertices = array.iter().map(|&value| {
-            let Value::Vertex(layout, [x, y, z, a, b, c, u, v]) = value else {
-                return Err(Error::InvalidCall);
-            };
-            let position = [x, y, z].map(f32::from_bits);
-            Ok(match layout {
-                Layout::PositionTextured => Vertex::PositionUv {
-                    position,
-                    uv: [a, b].map(f32::from_bits),
-                },
-                Layout::PositionColoredTextured => Vertex::ColoredUv {
-                    position,
-                    argb: a,
-                    uv: [b, c].map(f32::from_bits),
-                },
-                Layout::PositionColored => Vertex::Colored { position, argb: a },
-                Layout::PositionNormalColored => Vertex::NormalColored {
-                    position,
-                    normal: [a, b, c].map(f32::from_bits),
-                    argb: u,
-                },
-                Layout::PositionNormal => Vertex::Normal {
-                    position,
-                    normal: [a, b, c].map(f32::from_bits),
-                },
-                Layout::PositionNormalTextured => Vertex::Textured {
-                    position,
-                    normal: [a, b, c].map(f32::from_bits),
-                    uv: [u, v].map(f32::from_bits),
-                },
-            })
-        });
-        self.data = Some(VertexBuffer::upload(self.layout, vertices).map_err(fault)?);
-
-        Ok(())
-    }
 }
 
 // All references owned by the display share its lifetime.
@@ -236,22 +122,6 @@ impl Display {
             device,
         })
     }
-    fn vertex_data<'a>(
-        stream: Option<usize>,
-        uploads: &'a upload::Uploads,
-        buffers: &'a BTreeMap<usize, Buffer>,
-    ) -> Result<&'a VertexBuffer, Fault> {
-        let key = stream.ok_or(Fault::InvalidD3dmCall)?;
-        if let Some(data) = uploads.vertex(key) {
-            return Ok(data);
-        }
-        buffers
-            .get(&key)
-            .filter(|b| b.locked.is_none())
-            .and_then(|b| b.data.as_ref())
-            .ok_or(Fault::InvalidD3dmCall)
-    }
-
     fn set_texture(&mut self, index: usize, bound: Option<usize>) -> Result<(), Fault> {
         if bound.is_some_and(|id| self.uploads.locked(id)) {
             return Err(Fault::InvalidD3dmCall);
@@ -270,7 +140,7 @@ pub(crate) struct Graphics {
     parameters: BTreeMap<usize, Parameters>,
     display: Option<Box<Display>>,
     probed_renderer: Option<String>,
-    buffers: BTreeMap<usize, Buffer>,
+    buffers: BTreeMap<usize, vertex::Buffer>,
     // Immutable value copies use VM identities so the IL stack stays compact.
     materials: BTreeMap<usize, pocket_d3dm::Material>,
     matrices: BTreeMap<usize, math::Matrix>,
@@ -366,8 +236,7 @@ impl Graphics {
         }
         if let Some(b) = self.buffers.get(&id) {
             roots.push(Value::Reference(d.id));
-            roots.extend(b.locked);
-            roots.extend(b.created.iter().copied());
+            b.trace(roots);
         }
     }
 
@@ -400,14 +269,24 @@ impl Graphics {
         if d.textures.len() >= MAX_TEXTURES || data.len() > TEXTURE_BYTES {
             return Err(Fault::Budget);
         }
-        let image = if data.starts_with(b"DDS ") {
+        // Account for the entire mip chain before expanding compressed pixels.
+        let dds = data.starts_with(b"DDS ");
+        let (width, height) = if dds {
+            pocket_d3dm::dds_dimensions(data).map_err(fault)?
+        } else {
+            crate::graphics::image_dimensions(data).ok_or(Fault::InvalidD3dmCall)?
+        };
+        Display::reserve_texture(&mut d.textures, None, width, height)?;
+        let image = if dds {
             let (w, h, pixels) = pocket_d3dm::decode_dds(data).map_err(fault)?;
             image::RgbaImage::from_raw(w, h, pixels)
         } else {
             crate::graphics::decode_image(data)
         }
         .ok_or(Fault::InvalidD3dmCall)?;
-        Display::reserve_texture(&mut d.textures, None, image.width(), image.height())?;
+        if image.dimensions() != (width, height) {
+            return Err(Fault::InvalidD3dmCall);
+        }
         let id = machine.service_identity()?;
         let texture = d
             .device
@@ -667,58 +546,13 @@ impl Graphics {
                 return Ok(Some(Ref(self.display(*id)?.presentation)))
             }
             (
-                Member::Buffer,
-                [Ref(id), Value::ManagedType(ty), Int(count), Ref(device), Int(0 | 128), Value::VertexFormat(layout), Int(1)],
-            ) => {
-                self.display(*device)?;
-                if assembly.vertex_layout(*ty) != Some(*layout) {
-                    return Err(Fault::UnsupportedD3dmState);
-                }
-                let count = usize::try_from(*count).map_err(|_| Fault::InvalidD3dmCall)?;
-                if !(1..=MAX_VERTICES).contains(&count) {
-                    return Err(invalid);
-                }
-                if self.buffers.len() >= 256
-                    || self.buffers.values().map(|b| b.count).sum::<usize>() + count
-                        > 4 * MAX_VERTICES
-                {
-                    return Err(Fault::Budget);
-                }
-                self.buffers.insert(
-                    *id,
-                    Buffer {
-                        layout: *layout,
-                        count,
-                        data: None,
-                        locked: None,
-                        created: Vec::new(),
-                    },
-                );
-            }
-            (Member::Disposed, [Ref(id)]) if self.buffers.contains_key(id) => {
-                return Ok(Some(Int(0)))
-            }
-            (Member::VertexData, [Ref(id), array, Int(0), Int(0)]) => {
-                let buffer = self
-                    .buffers
-                    .get_mut(id)
-                    .filter(|b| b.locked.is_none())
-                    .ok_or(invalid)?;
-                machine.charge(buffer.count)?;
-                buffer.upload(machine.array(*array).ok_or(Fault::InvalidD3dmCall)?)?;
-            }
-            (Member::CreatedHandler, [Ref(id), handler @ Delegate { .. }]) => subscribe(
-                &mut self.buffers.get_mut(id).ok_or(invalid)?.created,
-                *handler,
-            )?,
-            (Member::Lock, [Ref(id), Int(0), Int(0)]) => {
-                return self
-                    .buffers
-                    .get_mut(id)
-                    .ok_or(invalid)?
-                    .lock(machine)
-                    .map(Some)
-            }
+                Member::Buffer
+                | Member::Disposed
+                | Member::VertexData
+                | Member::CreatedHandler
+                | Member::Lock,
+                _,
+            ) => return self.vertex_call(machine, assembly, member, args),
             (
                 Member::RawSize
                 | Member::RawBuffer
@@ -1082,45 +916,6 @@ impl Graphics {
 mod tests {
     use super::*;
     #[test]
-    fn lock_rejects_reentry_and_preserves_committed_data() {
-        let mut machine = Machine::new(32);
-        let mut buffer = Buffer {
-            layout: Layout::PositionColored,
-            count: 1,
-            data: None,
-            locked: None,
-            created: Vec::new(),
-        };
-        assert_eq!(buffer.unlock(&machine), Err(Fault::InvalidD3dmCall));
-        let array = buffer.lock(&mut machine).unwrap();
-        assert_eq!(buffer.lock(&mut machine), Err(Fault::InvalidD3dmCall));
-        let vertex = Value::Vertex(
-            Layout::PositionColored,
-            [1f32.to_bits(), 0, 0, 0x78123456, 0, 0, 0, 0],
-        );
-        machine.array_mut(array).unwrap()[0] = vertex;
-        buffer.unlock(&machine).unwrap();
-        machine.array_mut(array).unwrap()[0] = Value::Null;
-        let next = buffer.lock(&mut machine).unwrap();
-        assert_eq!(machine.array(next).unwrap(), &[vertex]);
-        machine.array_mut(next).unwrap()[0] = Value::Null;
-        assert_eq!(buffer.unlock(&machine), Err(Fault::InvalidD3dmCall));
-        assert_eq!(buffer.locked, Some(next));
-        assert!(matches!(
-            buffer
-                .data
-                .unwrap()
-                .vertices(Layout::PositionColored)
-                .unwrap()
-                .next(),
-            Some(Vertex::Colored {
-                argb: 0x78123456,
-                ..
-            })
-        ));
-    }
-
-    #[test]
     fn only_reachable_textures_survive_collection() {
         let mut machine = Machine::new(32);
         let id = machine.service_identity().unwrap();
@@ -1146,6 +941,15 @@ mod tests {
         image::RgbImage::new(2, 2)
             .write_to(&mut bmp, image::ImageOutputFormat::Bmp)
             .unwrap();
+        // The BMP header alone exceeds the mip budget, even without a payload.
+        let mut oversized = bmp.get_ref().clone();
+        oversized[18..22].copy_from_slice(&4096i32.to_le_bytes());
+        oversized[22..26].copy_from_slice(&4096i32.to_le_bytes());
+        assert_eq!(
+            graphics.load_texture(&mut machine, id, &oversized),
+            Err(Fault::Budget)
+        );
+        assert!(graphics.display(id).unwrap().textures.is_empty());
         let Value::Reference(key) = graphics
             .load_texture(&mut machine, id, bmp.get_ref())
             .unwrap()

@@ -4,7 +4,7 @@ use crate::vm::{Fault, Machine, Value};
 use pocket_gles::context::{Context, GuestMemory};
 use std::collections::BTreeMap;
 
-pub(crate) fn decode_image(data: &[u8]) -> Option<image::RgbaImage> {
+fn image_reader(data: &[u8]) -> Option<image::io::Reader<std::io::Cursor<&[u8]>>> {
     use std::io::Cursor;
     let mut reader = image::io::Reader::new(Cursor::new(data))
         .with_guessed_format()
@@ -14,7 +14,15 @@ pub(crate) fn decode_image(data: &[u8]) -> Option<image::RgbaImage> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    Some(reader.decode().ok()?.into_rgba8())
+    Some(reader)
+}
+
+pub(crate) fn image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    image_reader(data)?.into_dimensions().ok()
+}
+
+pub(crate) fn decode_image(data: &[u8]) -> Option<image::RgbaImage> {
+    Some(image_reader(data)?.decode().ok()?.into_rgba8())
 }
 
 pub struct Graphics {
