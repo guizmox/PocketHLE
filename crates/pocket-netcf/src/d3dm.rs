@@ -509,11 +509,7 @@ impl Graphics {
                 let Some(Value::Material(key)) = machine.read_address(*address) else {
                     return Err(invalid);
                 };
-                let [r, g, b, a] = self
-                    .material(key)?
-                    .diffuse
-                    .map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
-                return Ok(Some(Int(i32::from_be_bytes([a, r, g, b]))));
+                return Ok(Some(material::to_argb(self.material(key)?.diffuse)));
             }
             (Member::Parameters, [Ref(id)]) => {
                 if self.parameters.len() >= 1024 {
@@ -796,26 +792,22 @@ impl Graphics {
                 *slot = Some(light::Light::new(key));
                 return Ok(Some(Ref(key)));
             }
-            (
-                Member::LightType
-                | Member::GetLightType
-                | Member::LightDiffuse
-                | Member::LightDirection
-                | Member::LightPosition
-                | Member::GetPosition
-                | Member::LightAttenuation(_)
-                | Member::GetDirection
-                | Member::LightRange
-                | Member::LightUpdate
-                | Member::LightEnabled,
-                _,
-            ) => return self.light_call(member, args),
+            (Member::Light(method), _) => return self.light_call(method, args),
             (Member::Dither, [Ref(id), Int(value)]) => self
                 .render_state(*id)?
                 .set_dither(*value != 0)
                 .map_err(fault)?,
-            (Member::Specular, [Ref(id), Int(0)]) => {
-                self.render_state(*id)?;
+            (Member::Specular, [Ref(id), Int(v)]) => {
+                self.render_state(*id)?.specular_enabled = *v != 0
+            }
+            (Member::GetSpecular, [Ref(id)]) => {
+                return Ok(Some(Int(self.render_state(*id)?.specular_enabled as i32)))
+            }
+            (Member::LocalViewer, [Ref(id), Int(v)]) => {
+                self.render_state(*id)?.local_viewer = *v != 0
+            }
+            (Member::GetLocalViewer, [Ref(id)]) => {
+                return Ok(Some(Int(self.render_state(*id)?.local_viewer as i32)))
             }
             (Member::Ambient, [Ref(id), Int(color)]) => {
                 self.render_state(*id)?.ambient = *color as u32

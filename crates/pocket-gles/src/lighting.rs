@@ -65,6 +65,10 @@ pub struct LightingState {
     pub specular: [f32; 4],
     pub emission: [f32; 4],
     pub shininess: f32,
+    /// Optional eye-space direction toward the viewer for foreign fixed-function APIs.
+    /// GLES always uses +Z and its serialized state has no viewer field.
+    #[serde(skip)]
+    pub viewer: Option<[f32; 3]>,
     pub lights: [Light; 8],
 }
 impl Default for LightingState {
@@ -84,6 +88,7 @@ impl Default for LightingState {
             specular: [0., 0., 0., 1.],
             emission: [0., 0., 0., 1.],
             shininess: 0.,
+            viewer: None,
             lights,
         }
     }
@@ -154,6 +159,10 @@ pub fn normal_matrix(m: &Matrix4) -> Matrix4 {
 }
 
 impl LightingState {
+    pub(crate) fn viewer_direction(&self) -> [f32; 3] {
+        self.viewer.unwrap_or([0., 0., 1.])
+    }
+
     /// Evaluate the same per-vertex equation as the native lighting shader.
     pub fn shade(&self, n: [f32; 3], point: [f32; 3], color: [f32; 4]) -> [f32; 4] {
         let dot = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
@@ -206,7 +215,9 @@ impl LightingState {
             }
             let diffuse = dot(n, l).max(0.);
             let spec = if diffuse > 0. {
-                let nh = dot(n, unit([l[0], l[1], l[2] + 1.])).max(0.);
+                let eye = self.viewer_direction();
+                let half = unit(std::array::from_fn(|i| l[i] + eye[i]));
+                let nh = dot(n, half).max(0.);
                 if self.shininess == 0. {
                     1.
                 } else {

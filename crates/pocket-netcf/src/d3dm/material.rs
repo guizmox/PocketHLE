@@ -2,6 +2,25 @@
 use super::{Fault, Graphics, Machine, Value};
 use crate::metadata::d3dm::MaterialProperty;
 
+pub(super) fn to_argb(rgba: [f32; 4]) -> Value {
+    let [r, g, b, a] = rgba.map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
+    Value::Int(i32::from_be_bytes([a, r, g, b]))
+}
+
+pub(super) fn decode_color(value: Value) -> Result<[f32; 4], Fault> {
+    match value {
+        Value::Int(argb) => Ok(pocket_d3dm::rgba(argb as u32)),
+        Value::ColorValue(bits) => {
+            let rgba = bits.map(f32::from_bits);
+            if !rgba.iter().all(|v| v.is_finite()) {
+                return Err(Fault::InvalidD3dmCall);
+            }
+            Ok(rgba)
+        }
+        _ => Err(Fault::InvalidSignature),
+    }
+}
+
 impl Graphics {
     pub(crate) fn material(&self, key: Option<usize>) -> Result<pocket_d3dm::Material, Fault> {
         match key {
@@ -28,6 +47,9 @@ impl Graphics {
             (MaterialProperty::Diffuse, Value::Int(argb)) => {
                 material.diffuse = pocket_d3dm::rgba(argb as u32)
             }
+            (MaterialProperty::Specular, Value::Int(argb)) => {
+                material.specular = pocket_d3dm::rgba(argb as u32)
+            }
             (MaterialProperty::Sharpness, Value::Float(bits)) => {
                 let power = f32::from_bits(bits);
                 if !power.is_finite() || power < 0. {
@@ -39,12 +61,9 @@ impl Graphics {
                 MaterialProperty::DiffuseColor
                 | MaterialProperty::AmbientColor
                 | MaterialProperty::SpecularColor,
-                Value::ColorValue(bits),
+                Value::ColorValue(_),
             ) => {
-                let color = bits.map(f32::from_bits);
-                if !color.iter().all(|v| v.is_finite()) {
-                    return Err(Fault::InvalidD3dmCall);
-                }
+                let color = decode_color(value)?;
                 match member {
                     MaterialProperty::DiffuseColor => material.diffuse = color,
                     MaterialProperty::AmbientColor => material.ambient = color,

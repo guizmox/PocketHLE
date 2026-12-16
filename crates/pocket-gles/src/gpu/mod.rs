@@ -1738,7 +1738,7 @@ impl Renderer {
                 "materialDiffuse",
                 "materialSpecular",
                 "materialEmission",
-                "shininess",
+                "viewerAndShininess",
                 "lightAmbient[0]",
                 "lightDiffuse[0]",
                 "lightSpecular[0]",
@@ -3314,8 +3314,9 @@ impl Renderer {
                     if scale > 0. { 1. / scale } else { 1. },
                 );
                 self.uniform_1i(self.loc("colorMaterial"), l.color_material as i32);
-                self.uniform_1f(self.loc("shininess"), l.shininess);
+                let [x, y, z] = l.viewer_direction();
                 for (name, value) in [
+                    ("viewerAndShininess", [x, y, z, l.shininess]),
                     ("modelAmbient", l.model_ambient),
                     ("materialAmbient", l.ambient),
                     ("materialDiffuse", l.diffuse),
@@ -4241,7 +4242,8 @@ attribute vec4 tex4,tex5;uniform mat4 textureMatrix4,textureMatrix5;
 #endif
 uniform int objectSpace,lightingEnabled,normalMode,colorMaterial,twoSided;
 uniform mat4 normalMatrix;
-uniform float normalRescale,shininess,pointSize;uniform int pointArray;uniform vec4 pointArrayParams;
+uniform vec4 viewerAndShininess;
+uniform float normalRescale,pointSize;uniform int pointArray;uniform vec4 pointArrayParams;
 uniform vec4 modelAmbient,materialAmbient,materialDiffuse,materialSpecular,materialEmission;
 uniform vec4 lightAmbient[8],lightDiffuse[8],lightSpecular[8],lightPositions[8],lightSpot[8],lightAttenuation[8];
 vec3 unit(vec3 v){float l=length(v);return l>0.0?v/l:vec3(0.0);}
@@ -4259,7 +4261,11 @@ vec4 illuminate(vec3 n,vec3 point){
    float spot=dot(unit(lightSpot[i].xyz),-l);
    if(lightSpot[i].w>=0.0){if(spot<lightSpot[i].w){attenuation=0.0;}else if(lightAttenuation[i].w>0.0){attenuation*=pow(max(spot,0.0),lightAttenuation[i].w);}}
    float diffuse=max(dot(n,l),0.0);float spec=0.0;
-   if(diffuse>0.0){float nh=max(dot(n,unit(l+vec3(0.0,0.0,1.0))),0.0);spec=shininess==0.0?1.0:pow(nh,shininess);}
+   if(diffuse>0.0){
+    float nh=max(dot(n,unit(l+viewerAndShininess.xyz)),0.0);
+    float power=viewerAndShininess.w;
+    spec=power==0.0?1.0:pow(nh,power);
+   }
    result+=attenuation*(lightAmbient[i].rgb*ma.rgb+diffuse*lightDiffuse[i].rgb*md.rgb+spec*lightSpecular[i].rgb*materialSpecular.rgb);
   }
  }

@@ -43,6 +43,8 @@ pub struct Device {
     pub view: Matrix,
     pub projection: Matrix,
     pub lighting: bool,
+    pub specular_enabled: bool,
+    pub local_viewer: bool,
     pub ambient: u32,
     pub material: Material,
     pub lights: [Light; MAX_LIGHTS],
@@ -111,6 +113,8 @@ impl Device {
             view: IDENTITY,
             projection: IDENTITY,
             lighting: true,
+            specular_enabled: false,
+            local_viewer: true,
             ambient: 0,
             material: Material::default(),
             lights: [Light::default(); MAX_LIGHTS],
@@ -298,7 +302,7 @@ impl Device {
         if self.overlay {
             return Err(Error::Unsupported);
         }
-        self.apply_lighting();
+        self.apply_lighting()?;
         let ctx = &mut self.context;
         buffer.configure(ctx, self.bound_texture != 0)?;
         ctx.set_capability(pocket_gles::GL_CULL_FACE, !matches!(self.cull, Cull::None));

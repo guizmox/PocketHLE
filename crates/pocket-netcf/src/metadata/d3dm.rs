@@ -31,7 +31,35 @@ pub(crate) enum MaterialProperty {
     Sharpness,
     Diffuse,
     Ambient,
+    Specular,
 }
+#[derive(PartialEq, Debug, Clone, Copy)]
+pub(crate) enum LightColor {
+    Ambient,
+    Diffuse,
+    Specular,
+}
+
+#[derive(PartialEq, Debug, Clone, Copy)]
+pub(crate) enum LightMember {
+    GetType,
+    SetType,
+    GetEnabled,
+    SetEnabled,
+    GetRange,
+    SetRange,
+    GetPosition,
+    SetPosition,
+    GetDirection,
+    SetDirection,
+    GetAttenuation(usize),
+    SetAttenuation(usize),
+    GetColor(LightColor),
+    GetColorValue(LightColor),
+    SetColor(LightColor),
+    Update,
+}
+
 #[derive(PartialEq, Debug, Clone, Copy)]
 pub(crate) enum FontProperty {
     FaceName,
@@ -65,15 +93,12 @@ pub(crate) enum Member {
     RotationZ,
     Dither,
     Specular,
+    GetSpecular,
+    LocalViewer,
+    GetLocalViewer,
     VertexCaps,
     PositionalLights,
-    GetLightType,
-    LightRange,
-    LightPosition,
-    GetPosition,
-    LightAttenuation(usize),
-    GetDirection,
-    LightUpdate,
+    Light(LightMember),
     Parameters,
     DeviceHandle,
     SetWidth,
@@ -136,10 +161,6 @@ pub(crate) enum Member {
     Mesh(MeshMember),
     Lights,
     LightItem,
-    LightType,
-    LightDiffuse,
-    LightDirection,
-    LightEnabled,
     Ambient,
 
     AutoDepth,
@@ -289,6 +310,7 @@ impl<'a> Assembly<'a> {
         const VECTOR: Type = Value(DX, "Vector3");
         const COLOR: Type = Value("System.Drawing", "Color");
         const RGBA: Type = Value(D3D, "ColorValue");
+        use LightMember as L;
         use MeshMember as M;
         const STREAM: Type = Class(DX, "GraphicsStream");
         const LOCK: Type = Value(D3D, "LockFlags");
@@ -417,15 +439,6 @@ impl<'a> Assembly<'a> {
             (D3D, "VertexProcessingCaps", "get_SupportsPositionalLights", INSTANCE, Bool, []) => {
                 PositionalLights
             }
-            (D3D, "Light", "get_Type", INSTANCE, Value(D3D, "LightType"), []) => GetLightType,
-            (D3D, "Light", "set_Range", INSTANCE, Void, [Float]) => LightRange,
-            (D3D, "Light", "get_Position", INSTANCE, VECTOR, []) => GetPosition,
-            (D3D, "Light", "set_Position", INSTANCE, Void, [VECTOR]) => LightPosition,
-            (D3D, "Light", "set_Attenuation0", INSTANCE, Void, [Float]) => LightAttenuation(0),
-            (D3D, "Light", "set_Attenuation1", INSTANCE, Void, [Float]) => LightAttenuation(1),
-            (D3D, "Light", "set_Attenuation2", INSTANCE, Void, [Float]) => LightAttenuation(2),
-            (D3D, "Light", "get_Direction", INSTANCE, VECTOR, []) => GetDirection,
-            (D3D, "Light", "Update", INSTANCE, Void, []) => LightUpdate,
             (DX, "Matrix", "get_Identity", STATIC, MATRIX, []) => Identity,
             (DX, "Matrix", "op_Multiply" | "Multiply", STATIC, MATRIX, [MATRIX, MATRIX]) => {
                 Multiply
@@ -646,10 +659,73 @@ impl<'a> Assembly<'a> {
             (D3D, "LightsCollection", "get_Item", INSTANCE, Class(D3D, "Light"), [Int]) => {
                 LightItem
             }
-            (D3D, "Light", "set_Type", INSTANCE, Void, [Value(D3D, "LightType")]) => LightType,
-            (D3D, "Light", "set_Diffuse", INSTANCE, Void, [COLOR]) => LightDiffuse,
-            (D3D, "Light", "set_Direction", INSTANCE, Void, [VECTOR]) => LightDirection,
-            (D3D, "Light", "set_Enabled", INSTANCE, Void, [Bool]) => LightEnabled,
+            (D3D, "RenderStateManager", "get_SpecularEnable", INSTANCE, Bool, []) => GetSpecular,
+            (D3D, "RenderStateManager", "get_LocalViewer", INSTANCE, Bool, []) => GetLocalViewer,
+            (D3D, "RenderStateManager", "set_LocalViewer", INSTANCE, Void, [Bool]) => LocalViewer,
+            (D3D, "Material", "set_Specular", INSTANCE, Void, [COLOR]) => {
+                MaterialField(MaterialProperty::Specular)
+            }
+            (D3D, "Light", "get_Type", INSTANCE, Value(D3D, "LightType"), []) => Light(L::GetType),
+            (D3D, "Light", "set_Type", INSTANCE, Void, [Value(D3D, "LightType")]) => {
+                Light(L::SetType)
+            }
+            (D3D, "Light", "get_Enabled", INSTANCE, Bool, []) => Light(L::GetEnabled),
+            (D3D, "Light", "set_Enabled", INSTANCE, Void, [Bool]) => Light(L::SetEnabled),
+            (D3D, "Light", "get_Range", INSTANCE, Float, []) => Light(L::GetRange),
+            (D3D, "Light", "set_Range", INSTANCE, Void, [Float]) => Light(L::SetRange),
+            (D3D, "Light", "get_Position", INSTANCE, VECTOR, []) => Light(L::GetPosition),
+            (D3D, "Light", "set_Position", INSTANCE, Void, [VECTOR]) => Light(L::SetPosition),
+            (D3D, "Light", "get_Direction", INSTANCE, VECTOR, []) => Light(L::GetDirection),
+            (D3D, "Light", "set_Direction", INSTANCE, Void, [VECTOR]) => Light(L::SetDirection),
+            (D3D, "Light", "get_Attenuation0", INSTANCE, Float, []) => Light(L::GetAttenuation(0)),
+            (D3D, "Light", "set_Attenuation0", INSTANCE, Void, [Float]) => {
+                Light(L::SetAttenuation(0))
+            }
+            (D3D, "Light", "get_Attenuation1", INSTANCE, Float, []) => Light(L::GetAttenuation(1)),
+            (D3D, "Light", "set_Attenuation1", INSTANCE, Void, [Float]) => {
+                Light(L::SetAttenuation(1))
+            }
+            (D3D, "Light", "get_Attenuation2", INSTANCE, Float, []) => Light(L::GetAttenuation(2)),
+            (D3D, "Light", "set_Attenuation2", INSTANCE, Void, [Float]) => {
+                Light(L::SetAttenuation(2))
+            }
+            (D3D, "Light", "get_Ambient", INSTANCE, COLOR, []) => {
+                Light(L::GetColor(LightColor::Ambient))
+            }
+            (D3D, "Light", "set_Ambient", INSTANCE, Void, [COLOR]) => {
+                Light(L::SetColor(LightColor::Ambient))
+            }
+            (D3D, "Light", "get_AmbientColor", INSTANCE, RGBA, []) => {
+                Light(L::GetColorValue(LightColor::Ambient))
+            }
+            (D3D, "Light", "set_AmbientColor", INSTANCE, Void, [RGBA]) => {
+                Light(L::SetColor(LightColor::Ambient))
+            }
+            (D3D, "Light", "get_Diffuse", INSTANCE, COLOR, []) => {
+                Light(L::GetColor(LightColor::Diffuse))
+            }
+            (D3D, "Light", "set_Diffuse", INSTANCE, Void, [COLOR]) => {
+                Light(L::SetColor(LightColor::Diffuse))
+            }
+            (D3D, "Light", "get_DiffuseColor", INSTANCE, RGBA, []) => {
+                Light(L::GetColorValue(LightColor::Diffuse))
+            }
+            (D3D, "Light", "set_DiffuseColor", INSTANCE, Void, [RGBA]) => {
+                Light(L::SetColor(LightColor::Diffuse))
+            }
+            (D3D, "Light", "get_Specular", INSTANCE, COLOR, []) => {
+                Light(L::GetColor(LightColor::Specular))
+            }
+            (D3D, "Light", "set_Specular", INSTANCE, Void, [COLOR]) => {
+                Light(L::SetColor(LightColor::Specular))
+            }
+            (D3D, "Light", "get_SpecularColor", INSTANCE, RGBA, []) => {
+                Light(L::GetColorValue(LightColor::Specular))
+            }
+            (D3D, "Light", "set_SpecularColor", INSTANCE, Void, [RGBA]) => {
+                Light(L::SetColor(LightColor::Specular))
+            }
+            (D3D, "Light", "Update", INSTANCE, Void, []) => Light(L::Update),
             (D3D, "RenderStateManager", "set_Ambient", INSTANCE, Void, [COLOR]) => Ambient,
 
             (

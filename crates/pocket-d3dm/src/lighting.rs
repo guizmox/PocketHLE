@@ -25,14 +25,18 @@ enum Source {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Light {
     pub enabled: bool,
-    pub diffuse: u32,
+    pub ambient: [f32; 4],
+    pub diffuse: [f32; 4],
+    pub specular: [f32; 4],
     source: Source,
 }
 impl Default for Light {
     fn default() -> Self {
         Self {
             enabled: false,
-            diffuse: 0xffffffff,
+            ambient: [0.; 4],
+            diffuse: [1.; 4],
+            specular: [0.; 4],
             source: Source::Directional([0., 0., 1.]),
         }
     }
@@ -72,19 +76,50 @@ pub fn rgba(argb: u32) -> [f32; 4] {
 }
 
 impl Device {
-    pub(crate) fn apply_lighting(&mut self) {
-        let state = &mut self.context.lighting;
-        state.enabled = self.lighting;
-        if !self.lighting {
-            return;
+    fn viewer_direction(&self) -> [f32; 3] {
+        // D3DM uses the object origin for camera-relative highlights. The
+        // orthogonal viewer faces +Z, so the vector back to the eye is -Z.
+        let orthogonal = [0., 0., -1.];
+        if !self.local_viewer {
+            return orthogonal;
         }
+        let origin = transform(&self.world, [0., 0., 0., 1.]);
+        let [x, y, z, _] = transform(&self.view, origin);
+        math::unit([-x, -y, -z]).unwrap_or(orthogonal)
+    }
+
+    pub(crate) fn apply_lighting(&mut self) -> Result<(), Error> {
+        self.context.lighting.enabled = self.lighting;
+        if !self.lighting {
+            return Ok(());
+        }
+        let highlights = self.specular_enabled
+            && self.lights.iter().any(|light| {
+                light.enabled && (0..3).any(|i| light.specular[i] * self.material.specular[i] != 0.)
+            });
+        // D3DM adds specular after texturing. Modulating the highlight with
+        // the base texture would change its color.
+        if highlights && self.bound_texture != 0 {
+            return Err(Error::Unsupported);
+        }
+        let viewer = highlights.then(|| self.viewer_direction());
+        let state = &mut self.context.lighting;
+        state.viewer = viewer;
+        state.shininess = self.material.sharpness;
+        state.specular = if highlights {
+            self.material.specular
+        } else {
+            [0.; 4]
+        };
         state.model_ambient = rgba(self.ambient);
         state.ambient = self.material.ambient;
         state.diffuse = self.material.diffuse;
         for (light, target) in self.lights.iter().zip(&mut state.lights) {
             target.enabled = light.enabled;
             if light.enabled {
-                target.diffuse = rgba(light.diffuse);
+                target.ambient = light.ambient;
+                target.diffuse = light.diffuse;
+                target.specular = light.specular;
                 match light.source {
                     // D3D specifies rays. GLES expects the vector toward the source.
                     Source::Directional([x, y, z]) => {
@@ -104,6 +139,7 @@ impl Device {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -197,5 +233,54 @@ mod tests {
         }
         d.lights[0].set_direction([0., 0., 1.]).unwrap();
         assert_eq!(draw(&mut d), 0xf800);
+    }
+
+    #[test]
+    fn ambient_and_highlights_follow_the_viewer_and_enable_state() {
+        let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+        let mut d = Device::new((16, 16), gpu, 1).unwrap();
+        assert_eq!(d.gpu_active(), gpu);
+        assert!(!d.specular_enabled && d.local_viewer);
+        d.cull = Cull::None;
+        d.world = math::translation([0.5, 0., 0.375]);
+        d.material.ambient = [0., 0., 1., 1.];
+        d.material.specular = [1., 0., 0., 1.];
+        d.material.sharpness = 4.;
+        d.lights[0].enabled = true;
+        d.lights[0].ambient = [0., 0., 1., 1.];
+        d.lights[0].specular = [1.; 4];
+        let vertices = VertexBuffer::upload(
+            Layout::PositionNormal,
+            [[-0.5, -0.5, 0.], [0.5, -0.5, 0.], [0., 0.5, 0.]]
+                .into_iter()
+                .map(|position| {
+                    Ok(Vertex::Normal {
+                        position,
+                        normal: [0., 0., -1.],
+                    })
+                }),
+        )
+        .unwrap();
+        let draw = |d: &mut Device| {
+            d.clear_target(0).unwrap();
+            d.begin_scene().unwrap();
+            d.draw(Primitive::TriangleList, &vertices, 0, 1).unwrap();
+            d.end_scene().unwrap();
+            d.present().unwrap();
+            let pixels = d.frame().unwrap().2;
+            let offset = 2 * (16 * 8 + 12);
+            u16::from_le_bytes([pixels[offset], pixels[offset + 1]])
+        };
+        assert_eq!(draw(&mut d), 0x001f);
+        d.specular_enabled = true;
+        // The local view vector is (-0.8, 0, -0.6). The fourth power of
+        // the half-vector cosine is 0.64, or 20 in the five-bit red channel.
+        assert_eq!(draw(&mut d), (20 << 11) | 31);
+        d.local_viewer = false;
+        assert_eq!(draw(&mut d), 0xf81f);
+        d.specular_enabled = false;
+        assert_eq!(draw(&mut d), 0x001f);
+        d.lights[0].enabled = false;
+        assert_eq!(draw(&mut d), 0);
     }
 }
