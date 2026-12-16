@@ -39,8 +39,8 @@ pub struct Vertex {
     pub back_color: [f32; 4],
     /// Texture coordinates, one set per texture unit.
     pub texcoord: [[f32; 4]; MAX_TEXTURE_STAGES],
-    /// Eye-space Z used for fog. OpenGL defines fog distance from the
-    /// eye-space depth, not clip-space or NDC Z.
+    /// GLES eye depth or the precomputed D3DM vertex fog factor.
+    /// Window-depth fog uses the fragment's Z instead.
     pub fog_depth: f32,
 }
 
@@ -197,6 +197,17 @@ pub enum FogMode {
     Exp2,
 }
 
+/// GLES interpolates eye depth. D3DM can instead interpolate a fog
+/// factor computed at each vertex, or evaluate fog using window Z.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum FogSource {
+    #[default]
+    EyeDepth,
+    WindowDepth,
+    VertexDepth,
+    VertexRange,
+}
+
 /// Everything the per-fragment stage needs. Assembled by the state
 /// machine once per draw call rather than read through a lock per pixel.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -220,6 +231,9 @@ pub struct PipelineState {
     pub color_mask: [bool; 4],
     pub fog: bool,
     pub fog_mode: FogMode,
+    // GLES snapshots always use EyeDepth. D3DM devices are not serialized.
+    #[serde(skip)]
+    pub fog_source: FogSource,
     pub fog_color: [f32; 4],
     pub fog_start: f32,
     pub fog_end: f32,
@@ -263,6 +277,7 @@ impl Default for PipelineState {
             color_mask: [true; 4],
             fog: false,
             fog_mode: FogMode::Exp,
+            fog_source: FogSource::EyeDepth,
             fog_color: [0.0, 0.0, 0.0, 0.0],
             fog_start: 0.0,
             fog_end: 1.0,
@@ -285,6 +300,17 @@ impl Default for PipelineState {
 const INTEL2700G_DEPTH_TOLERANCE_UNITS: f32 = 16.;
 
 impl PipelineState {
+    pub(crate) fn vertex_fog(&self, eye: [f32; 4]) -> f32 {
+        match self.fog_source {
+            FogSource::VertexDepth => fog_factor(self, eye[2].abs()),
+            FogSource::VertexRange => {
+                let [x, y, z, _] = eye;
+                fog_factor(self, (x * x + y * y + z * z).sqrt())
+            }
+            _ => eye[2].abs(),
+        }
+    }
+
     /// Empirical 2700G tolerance for nearly coplanar opaque fragments, including
     /// reversed depth. THPS2 submits fixed-point projected decals whose depth
     /// crosses their backing surface as the camera moves. This is a profile
@@ -1133,7 +1159,11 @@ fn write_fragment(
     }
 
     if state.fog {
-        let f = fog_factor(state, depth);
+        let f = match state.fog_source {
+            FogSource::EyeDepth => fog_factor(state, depth),
+            FogSource::WindowDepth => fog_factor(state, z),
+            FogSource::VertexDepth | FogSource::VertexRange => depth.clamp(0., 1.),
+        };
         for (c, fc) in frag.iter_mut().zip(state.fog_color).take(3) {
             *c = f * *c + (1.0 - f) * fc;
         }

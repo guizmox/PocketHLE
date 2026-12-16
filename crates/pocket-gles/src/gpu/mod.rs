@@ -28,8 +28,8 @@ use crate::{
     consts::*,
     matrix::{Matrix4, IDENTITY},
     raster::{
-        BlendFactor, CompareFunc, CullMode, FogMode, FrontFace, PipelineState, RenderTarget,
-        TexEnvMode, TextureStage, Vertex,
+        BlendFactor, CompareFunc, CullMode, FogMode, FogSource, FrontFace, PipelineState,
+        RenderTarget, TexEnvMode, TextureStage, Vertex,
     },
     texture::{Filter, Texture, Wrap},
 };
@@ -1766,6 +1766,7 @@ impl Renderer {
                 "logicLevels",
                 "alphaMode",
                 "alphaRef",
+                "vertexFog",
                 "fogMode",
                 "fogColor",
                 "fogStart",
@@ -3405,18 +3406,32 @@ impl Renderer {
                 self.loc("alphaRef"),
                 (state.alpha_ref.clamp(0., 1.) * 255. + 0.5).floor(),
             );
-            self.uniform_1i(
-                self.loc("fogMode"),
-                if state.fog {
-                    match state.fog_mode {
-                        FogMode::Linear => 1,
-                        FogMode::Exp => 2,
-                        FogMode::Exp2 => 3,
-                    }
-                } else {
-                    0
-                },
-            );
+            let mode = if state.fog {
+                match state.fog_mode {
+                    FogMode::Linear => 1,
+                    FogMode::Exp => 2,
+                    FogMode::Exp2 => 3,
+                }
+            } else {
+                0
+            };
+            // Negative fragment modes select window Z. Vertex modes pass
+            // the computed factor through vFog (fragment mode 4).
+            let (vertex, fragment) = match state.fog_source {
+                _ if mode == 0 => (0, 0),
+                FogSource::EyeDepth => (0, mode),
+                FogSource::WindowDepth => (0, -mode),
+                FogSource::VertexDepth => (mode, 4),
+                FogSource::VertexRange => (-mode, 4),
+            };
+            let params = [
+                vertex as f32,
+                state.fog_start,
+                state.fog_end,
+                state.fog_density,
+            ];
+            self.uniform_4fv(self.loc("vertexFog"), 1, params.as_ptr());
+            self.uniform_1i(self.loc("fogMode"), fragment);
             self.uniform_4fv(self.loc("fogColor"), 1, state.fog_color.as_ptr());
             for (n, v) in [
                 ("fogStart", state.fog_start),
@@ -4221,7 +4236,27 @@ fn affine_shader_sources() -> (String, String) {
         format!("#define AFFINE_TEXTURES\n{FRAGMENT}"),
     )
 }
-const VERTEX: &str = r#"
+// Both shader stages use the same curves as raster::fog_factor.
+macro_rules! fog_function {
+    () => {
+        r#"
+float fogFactor(float mode,float depth,float start,float end,float density) {
+    if(mode==1.0) {
+        float span=end-start;
+        if(span!=0.0 && abs(span)>=0.000000001) return clamp((end-depth)/span,0.0,1.0);
+    }
+    float d=density*depth;
+    if(mode==2.0) return exp(-d);
+    if(mode==3.0) return exp(-d*d);
+    return 1.0;
+}
+"#
+    };
+}
+const VERTEX: &str = concat!(
+    fog_function!(),
+    r#"
+uniform vec4 vertexFog;
 attribute vec4 position,color;attribute vec4 tex0,tex1,tex2,tex3;attribute vec4 normalAndFog,lightPosition;
 VARYING vec4 vColor,vBackColor;
 #ifdef AFFINE_TEXTURES
@@ -4304,8 +4339,13 @@ void main(){
 #endif
 #endif
  vFog=objectSpace!=0?abs(eye.z):normalAndFog.w;
+ if(objectSpace!=0 && vertexFog.x!=0.0) {
+   float depth=vertexFog.x<0.0?length(eye.xyz):abs(eye.z);
+   vFog=fogFactor(abs(vertexFog.x),depth,vertexFog.y,vertexFog.z,vertexFog.w);
+ }
 }
-"#;
+"#
+);
 // Only selected under simple_eligible. All transforms, lighting and fixed
 // pipeline blending/depth/scissor stay on their original paths. The real
 // RGB565 attachment still quantizes every write, including blended writes.
@@ -4321,7 +4361,9 @@ const NV_CONSTANTS: [&str; 4] = [
     "nvConstants[3]",
 ];
 
-const FRAGMENT: &str = r#"
+const FRAGMENT: &str = concat!(
+    fog_function!(),
+    r#"
 VARYING vec4 vColor,vBackColor;
 #ifdef AFFINE_TEXTURES
 #define UV_TYPE vec2
@@ -4427,12 +4469,15 @@ float alpha=floor(clamp(c.a,0.0,1.0)*255.0+0.5);
 if(alphaMode==0||(alphaMode==1&&alpha>=alphaRef)||(alphaMode==2&&alpha!=alphaRef)||(alphaMode==3&&alpha>alphaRef)||(alphaMode==4&&alpha<=alphaRef)||(alphaMode==5&&alpha==alphaRef)||(alphaMode==6&&alpha<alphaRef))discard;
 // Carmageddon uses decreasing negative linear-fog endpoints. Preserve the
 // signed span, and match software's unfogged result for a degenerate range.
-float f=1.0;if(fogMode==1){float span=fogEnd-fogStart;if(span!=0.0 && abs(span)>=0.000000001)f=(fogEnd-vFog)/span;}if(fogMode==2)f=exp(-fogDensity*vFog);if(fogMode==3){float d=fogDensity*vFog;f=exp(-d*d);}c.rgb=mix(fogColor.rgb,c.rgb,clamp(f,0.0,1.0));
+float depth=fogMode<0?gl_FragCoord.z:vFog;
+float f=fogMode==4?vFog:fogFactor(abs(float(fogMode)),depth,fogStart,fogEnd,fogDensity);
+c.rgb=mix(fogColor.rgb,c.rgb,clamp(f,0.0,1.0));
 #ifndef AFFINE_TEXTURES
 if(logicMode>=0)c=logicalColor(c,texture2D(logicDestination,gl_FragCoord.xy/logicSize));
 #endif
 gl_FragColor=c;}
-"#;
+"#
+);
 
 #[cfg(test)]
 mod tests {

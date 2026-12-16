@@ -1,4 +1,6 @@
 //! Fixed-function Direct3D Mobile. No guest handles or managed objects cross this boundary.
+mod fog;
+pub use fog::{Fog, FogMode};
 mod lighting;
 mod mesh;
 pub use lighting::{rgba, Light, Material, MAX_LIGHTS};
@@ -43,6 +45,7 @@ pub struct Device {
     pub view: Matrix,
     pub projection: Matrix,
     pub lighting: bool,
+    pub fog: Fog,
     pub specular_enabled: bool,
     pub local_viewer: bool,
     pub ambient: u32,
@@ -113,6 +116,7 @@ impl Device {
             view: IDENTITY,
             projection: IDENTITY,
             lighting: true,
+            fog: Fog::default(),
             specular_enabled: false,
             local_viewer: true,
             ambient: 0,
@@ -303,6 +307,7 @@ impl Device {
             return Err(Error::Unsupported);
         }
         self.apply_lighting()?;
+        self.fog.apply(&mut self.context.state)?;
         let ctx = &mut self.context;
         buffer.configure(ctx, self.bound_texture != 0)?;
         ctx.set_capability(pocket_gles::GL_CULL_FACE, !matches!(self.cull, Cull::None));

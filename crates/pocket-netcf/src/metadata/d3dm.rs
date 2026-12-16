@@ -72,7 +72,21 @@ pub(crate) enum FontProperty {
     Quality,
 }
 #[derive(PartialEq, Debug, Clone, Copy)]
+pub(crate) enum FogProperty {
+    Enabled,
+    Range,
+    Color,
+    Vertex,
+    Table,
+    Start,
+    End,
+    Density,
+}
+
+#[derive(PartialEq, Debug, Clone, Copy)]
 pub(crate) enum Member {
+    GetFog(FogProperty),
+    SetFog(FogProperty),
     FontProperty(FontProperty),
     FontReset,
     Sprite,
@@ -309,6 +323,7 @@ impl<'a> Assembly<'a> {
         const MATRIX: Type = Value(DX, "Matrix");
         const VECTOR: Type = Value(DX, "Vector3");
         const COLOR: Type = Value("System.Drawing", "Color");
+        const FOG_MODE: Type = Value(D3D, "FogMode");
         const RGBA: Type = Value(D3D, "ColorValue");
         use LightMember as L;
         use MeshMember as M;
@@ -658,6 +673,54 @@ impl<'a> Assembly<'a> {
             (D3D, "Device", "get_Lights", INSTANCE, Class(D3D, "LightsCollection"), []) => Lights,
             (D3D, "LightsCollection", "get_Item", INSTANCE, Class(D3D, "Light"), [Int]) => {
                 LightItem
+            }
+            (D3D, "RenderStateManager", "get_FogEnable", INSTANCE, Bool, []) => {
+                GetFog(FogProperty::Enabled)
+            }
+            (D3D, "RenderStateManager", "set_FogEnable", INSTANCE, Void, [Bool]) => {
+                SetFog(FogProperty::Enabled)
+            }
+            (D3D, "RenderStateManager", "get_RangeFogEnable", INSTANCE, Bool, []) => {
+                GetFog(FogProperty::Range)
+            }
+            (D3D, "RenderStateManager", "set_RangeFogEnable", INSTANCE, Void, [Bool]) => {
+                SetFog(FogProperty::Range)
+            }
+            (D3D, "RenderStateManager", "get_FogColor", INSTANCE, COLOR, []) => {
+                GetFog(FogProperty::Color)
+            }
+            (D3D, "RenderStateManager", "set_FogColor", INSTANCE, Void, [COLOR]) => {
+                SetFog(FogProperty::Color)
+            }
+            (D3D, "RenderStateManager", "get_FogVertexMode", INSTANCE, FOG_MODE, []) => {
+                GetFog(FogProperty::Vertex)
+            }
+            (D3D, "RenderStateManager", "set_FogVertexMode", INSTANCE, Void, [FOG_MODE]) => {
+                SetFog(FogProperty::Vertex)
+            }
+            (D3D, "RenderStateManager", "get_FogTableMode", INSTANCE, FOG_MODE, []) => {
+                GetFog(FogProperty::Table)
+            }
+            (D3D, "RenderStateManager", "set_FogTableMode", INSTANCE, Void, [FOG_MODE]) => {
+                SetFog(FogProperty::Table)
+            }
+            (D3D, "RenderStateManager", "get_FogStart", INSTANCE, Float, []) => {
+                GetFog(FogProperty::Start)
+            }
+            (D3D, "RenderStateManager", "set_FogStart", INSTANCE, Void, [Float]) => {
+                SetFog(FogProperty::Start)
+            }
+            (D3D, "RenderStateManager", "get_FogEnd", INSTANCE, Float, []) => {
+                GetFog(FogProperty::End)
+            }
+            (D3D, "RenderStateManager", "set_FogEnd", INSTANCE, Void, [Float]) => {
+                SetFog(FogProperty::End)
+            }
+            (D3D, "RenderStateManager", "get_FogDensity", INSTANCE, Float, []) => {
+                GetFog(FogProperty::Density)
+            }
+            (D3D, "RenderStateManager", "set_FogDensity", INSTANCE, Void, [Float]) => {
+                SetFog(FogProperty::Density)
             }
             (D3D, "RenderStateManager", "get_SpecularEnable", INSTANCE, Bool, []) => GetSpecular,
             (D3D, "RenderStateManager", "get_LocalViewer", INSTANCE, Bool, []) => GetLocalViewer,

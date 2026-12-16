@@ -1,5 +1,6 @@
 //! Compact Framework bindings. Device state and geometry live in pocket-d3dm.
 pub(crate) mod caps;
+mod fog;
 mod index;
 mod light;
 mod material;
@@ -797,6 +798,12 @@ impl Graphics {
                 .render_state(*id)?
                 .set_dither(*value != 0)
                 .map_err(fault)?,
+            (Member::GetFog(property), [Ref(id)]) => {
+                return Ok(Some(fog::get(&self.render_state(*id)?.fog, property)))
+            }
+            (Member::SetFog(property), [Ref(id), value]) => {
+                fog::set(&mut self.render_state(*id)?.fog, property, *value)?
+            }
             (Member::Specular, [Ref(id), Int(v)]) => {
                 self.render_state(*id)?.specular_enabled = *v != 0
             }

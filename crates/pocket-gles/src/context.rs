@@ -2844,8 +2844,8 @@ impl Context {
             };
         }
 
-        // Eye-space Z drives fog. The modelview alone takes us to eye
-        // space; GL fogs on |z_eye|.
+        // The native vertex shader computes eye coordinates itself
+        // unless vertices have already been transformed on the CPU.
         let eye = if self.gpu.is_some() && !self.es11.pretransform {
             [0.0; 4]
         } else {
@@ -2898,7 +2898,7 @@ impl Context {
             pos: clip,
             color,
             texcoord,
-            fog_depth: eye[2].abs(),
+            fog_depth: self.state.vertex_fog(eye),
         })
     }
 

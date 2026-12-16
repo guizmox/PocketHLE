@@ -42,7 +42,8 @@ uses a private `pocket-gles` context. Native `d3dm.dll` COM calls are unsupporte
 | Geometry | Triangle lists and strips, world/view/projection, culling | Indexed lists use 16-bit indices and base vertex zero |
 | Meshes | Subsets, materials, spheres, cylinders, adjacency | Full uploads only, one lock per mesh |
 | Textures | Embedded images, DXT3 DDS, RGB565 streams, filtering, wrap and clamp | One stage and one UV pair |
-| Lighting | Up to eight [directional or point lights](https://learn.microsoft.com/en-us/previous-versions/dotnet/netframework-2.0/ms129952%28v%3Dvs.80%29), ambient and diffuse colors | No fog |
+| Lighting | [Directional or point lights](https://learn.microsoft.com/en-us/previous-versions/dotnet/netframework-2.0/ms129952%28v%3Dvs.80%29), ambient and diffuse colors | Eight lights |
+| Fog | Linear, exponential and squared exponential | Vertex depth or range, pixel Z only |
 | Specular highlights | Camera-relative or orthogonal, disabled by default | Untextured geometry only |
 | Pixel tests | Depth test and writes, alpha test and blending | No stencil or custom render targets |
 | Text | Measurement, clipping, wrapping and grouped text draws | Draw text last. Image sprites are unsupported. |
