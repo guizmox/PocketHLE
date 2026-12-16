@@ -2793,16 +2793,29 @@ mod lighting_tests {
     fn check_room(pixels: &[u8], time: f32) {
         let moving = [2., 2.246, 2.64].map(|rate| (time * rate).sin());
         let length = moving.iter().map(|x| x * x).sum::<f32>().sqrt();
-        // Left wall (-Z), right wall (-X), floor (+Y).
-        for (x, y, fixed, dynamic) in [
-            (60, 90, 0.2, moving[2]),
-            (180, 90, 0.3, moving[0]),
-            (120, 240, 0.5, -moving[1]),
+        // World positions where the sample's camera rays hit the room planes.
+        // Eye (-10,10,-10), target origin, 45 degree vertical field of view.
+        for (x, y, fixed, axis, point) in [
+            (60, 90, 0.2, 2, [0.699, 1.501, 5.]),
+            (180, 90, 0.3, 0, [5., 1.522, 0.637]),
+            (120, 240, 0.5, 1, [-0.103, -5., -0.140]),
         ] {
             let base = 128. + 64. * fixed / 0.38_f32.sqrt();
-            let expected = moving.map(|c| {
-                (base + ((1. + c) * 127.5).trunc() * dynamic.max(0.) / length).min(255.) as i32
-            });
+            let intensity = if time % 20. < 10. {
+                // Lambert cosine times linear attenuation 1 / (0.4 * distance).
+                let delta = std::array::from_fn::<_, 3, _>(|i| 4.5 * moving[i] - point[i]);
+                let squared = delta.iter().map(|d| d * d).sum::<f32>();
+                delta[axis].abs() / (0.4 * squared)
+            } else {
+                let dynamic = if axis == 1 {
+                    -moving[axis]
+                } else {
+                    moving[axis]
+                };
+                dynamic.max(0.) / length
+            };
+            let expected =
+                moving.map(|c| (base + ((1. + c) * 127.5).trunc() * intensity).min(255.) as i32);
             let offset = 2 * (y * 240 + x);
             let pixel = u16::from_le_bytes([pixels[offset], pixels[offset + 1]]);
             let actual = [pixel >> 11, (pixel >> 5) & 63, pixel & 31];
@@ -2832,7 +2845,7 @@ mod lighting_tests {
             .write_address(FieldAddress(form, 0x0400000c), Int(1))
             .unwrap();
         let mut live = None;
-        for ms in [250, 1500, 6500, 10500, 21000] {
+        for ms in [250, 1500, 6500, 10500, 15000, 19500, 21000] {
             session.collect_objects();
             session.startup.started =
                 std::time::Instant::now() - std::time::Duration::from_millis(ms + 1);
@@ -3106,6 +3119,7 @@ mod viewer_tests {
                 assert_eq!(caps.len(), 18);
                 assert_eq!(caps[0], "AdapterOrdinal: 0");
                 assert_eq!(caps[2], "SupportsHardwareTransformAndLight: False");
+                assert_eq!(caps[5], "SupportsPositionalLights: True");
                 assert_eq!(
                     &caps[10..],
                     [

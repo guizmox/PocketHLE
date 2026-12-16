@@ -119,7 +119,7 @@ pub const PROPERTIES: &[Property] = &[
         Vertex,
         "SupportsPositionalLights",
         Member::PositionalLights,
-        Boolean(false),
+        Boolean(true),
     ),
     // Managed buffers reside in system memory.
     field(

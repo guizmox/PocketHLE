@@ -802,6 +802,8 @@ impl Graphics {
                 | Member::LightDiffuse
                 | Member::LightDirection
                 | Member::LightPosition
+                | Member::GetPosition
+                | Member::LightAttenuation(_)
                 | Member::GetDirection
                 | Member::LightRange
                 | Member::LightUpdate

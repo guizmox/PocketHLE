@@ -3329,7 +3329,12 @@ impl Renderer {
                     c[3] = l.lights[i].enabled as u8 as f32;
                     c
                 });
-                let diffuse: [[f32; 4]; 8] = std::array::from_fn(|i| l.lights[i].diffuse);
+                // Light alpha is unused (material alpha drives the output).
+                // Pack the optional distance limit here to keep the ES uniform budget.
+                let diffuse: [[f32; 4]; 8] = l.lights.map(|light| {
+                    let [r, g, b, _] = light.diffuse;
+                    [r, g, b, light.range.unwrap_or(-1.)]
+                });
                 let specular: [[f32; 4]; 8] = std::array::from_fn(|i| l.lights[i].specular);
                 let positions: [[f32; 4]; 8] = std::array::from_fn(|i| l.lights[i].position);
                 let spot: [[f32; 4]; 8] = std::array::from_fn(|i| {
@@ -4247,7 +4252,9 @@ vec4 illuminate(vec3 n,vec3 point){
  for(int i=0;i<8;i++){
   if(lightAmbient[i].a>0.5){
    vec3 delta=lightPositions[i].w==0.0?lightPositions[i].xyz:lightPositions[i].xyz/lightPositions[i].w-point;
-   float distance=length(delta);vec3 l=unit(delta);float attenuation=1.0;
+   float distance=length(delta);
+   if(lightDiffuse[i].a>=0.0 && distance>lightDiffuse[i].a) continue;
+   vec3 l=unit(delta);float attenuation=1.0;
    if(lightPositions[i].w!=0.0){vec3 k=lightAttenuation[i].xyz;attenuation=1.0/max(k.x+k.y*distance+k.z*distance*distance,0.000001);}
    float spot=dot(unit(lightSpot[i].xyz),-l);
    if(lightSpot[i].w>=0.0){if(spot<lightSpot[i].w){attenuation=0.0;}else if(lightAttenuation[i].w>0.0){attenuation*=pow(max(spot,0.0),lightAttenuation[i].w);}}

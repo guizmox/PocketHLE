@@ -42,13 +42,15 @@ uses a private `pocket-gles` context. Native `d3dm.dll` COM calls are unsupporte
 | Geometry | Triangle lists and strips, world/view/projection, culling | Indexed lists use 16-bit indices and base vertex zero |
 | Meshes | Subsets, materials, spheres, cylinders, adjacency | Full uploads only, one lock per mesh |
 | Textures | Embedded images, DXT3 DDS, RGB565 streams, filtering, wrap and clamp | One stage and one UV pair |
-| Lighting | Ambient and diffuse, up to eight directional lights | No point lights, spotlights, specular highlights or fog |
+| Lighting | Ambient and diffuse, up to eight directional or point lights | No spotlights, specular highlights or fog |
 | Pixel tests | Depth test and writes, alpha test and blending | No stencil or custom render targets |
 | Text | Measurement, clipping, wrapping and grouped text draws | Draw text last. Image sprites are unsupported. |
 
 **D3DMobile Doctor** shows the [renderer](#renderer-identity) as the adapter
 description. Driver `pocket-d3dm` uses the package version. Hardware acceleration
 and video memory flags stay false because the device guarantees neither.
+`SupportsPositionalLights` covers point lights with a range and constant,
+linear or quadratic attenuation.
 
 **Recovery.** After a renderer failure, a full color clear including any depth
 buffer can resume rendering in software. Partial clears cannot recover a frame.

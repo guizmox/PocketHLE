@@ -1,7 +1,7 @@
 //! Fixed-function Direct3D Mobile. No guest handles or managed objects cross this boundary.
 mod lighting;
 mod mesh;
-pub use lighting::{rgba, DirectionalLight, Material, MAX_LIGHTS};
+pub use lighting::{rgba, Light, Material, MAX_LIGHTS};
 pub use mesh::{AttributeRange, Mesh};
 pub mod math;
 mod texture;
@@ -45,7 +45,7 @@ pub struct Device {
     pub lighting: bool,
     pub ambient: u32,
     pub material: Material,
-    pub lights: [DirectionalLight; MAX_LIGHTS],
+    pub lights: [Light; MAX_LIGHTS],
     pub cull: Cull,
 }
 
@@ -113,7 +113,7 @@ impl Device {
             lighting: true,
             ambient: 0,
             material: Material::default(),
-            lights: [DirectionalLight::default(); MAX_LIGHTS],
+            lights: [Light::default(); MAX_LIGHTS],
             cull: Cull::CounterClockwise,
         })
     }

@@ -32,6 +32,9 @@ pub struct Light {
     pub spot_exponent: f32,
     pub spot_cutoff: f32,
     pub attenuation: [f32; 3],
+    /// D3DM only. Guest GLES lights have unlimited reach and keep their snapshot layout.
+    #[serde(skip)]
+    pub range: Option<f32>,
 }
 impl Default for Light {
     fn default() -> Self {
@@ -45,6 +48,7 @@ impl Default for Light {
             spot_exponent: 0.,
             spot_cutoff: 180.,
             attenuation: [1., 0., 0.],
+            range: None,
         }
     }
 }
@@ -182,6 +186,9 @@ impl LightingState {
                 }
             });
             let distance = dot(delta, delta).sqrt();
+            if light.range.is_some_and(|range| distance > range) {
+                continue;
+            }
             let l = unit(delta);
             let mut attenuation = if light.position[3] == 0. {
                 1.
