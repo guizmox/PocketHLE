@@ -21,7 +21,7 @@ pub enum Layout {
 pub(super) const NORMAL: u32 = 0x08;
 const DIFFUSE: u32 = 0x40;
 const SPECULAR: u32 = 0x80;
-const TEXTURE_COUNT: u32 = 0x700;
+pub(super) const TEXTURE_COUNT: u32 = 0x700;
 pub(super) const TEX1: u32 = 1 << 8;
 
 pub fn format_size(flags: u32) -> Result<u32, Error> {
@@ -29,7 +29,9 @@ pub fn format_size(flags: u32) -> Result<u32, Error> {
         return Ok(20);
     }
     let sets = (flags & TEXTURE_COUNT) >> 8;
-    if flags & !(NORMAL | DIFFUSE | SPECULAR | TEXTURE_COUNT) != 0 || sets > 4 {
+    if flags & !(NORMAL | DIFFUSE | SPECULAR | TEXTURE_COUNT) != 0
+        || sets as usize > crate::MAX_STAGES
+    {
         return Err(Error::Unsupported);
     }
     Ok(xyz_stride(flags))
@@ -88,7 +90,7 @@ pub enum Vertex {
 }
 
 pub struct VertexBuffer {
-    layout: Layout,
+    flags: u32,
     bytes: Vec<u8>,
 }
 fn floats(out: &mut Vec<u8>, values: &[f32]) -> Result<(), Error> {
@@ -102,40 +104,40 @@ fn floats(out: &mut Vec<u8>, values: &[f32]) -> Result<(), Error> {
 }
 
 impl VertexBuffer {
-    /// Untransformed XYZ with either float positions or signed 16.16 positions and float UVs.
-    pub fn from_packed(flags: u32, bytes: &[u8]) -> Result<Self, Error> {
-        let stride = match flags {
-            0 => 12,
-            0x101 => 20,
-            _ => return Err(Error::Unsupported),
-        };
-        if !bytes.len().is_multiple_of(stride) {
+    pub fn packed_stride(flags: u32) -> Result<u32, Error> {
+        if flags & SPECULAR != 0 {
+            return Err(Error::Unsupported);
+        }
+        format_size(flags)
+    }
+
+    /// Convert a complete raw upload in place. Only 0x101 uses 16.16 XYZ;
+    /// its texture coordinates, like those of float layouts, are floats.
+    pub fn from_packed(flags: u32, mut bytes: Vec<u8>) -> Result<Self, Error> {
+        let stride = Self::packed_stride(flags)? as usize;
+        if !bytes.len().is_multiple_of(stride)
+            || !(1..=MAX_VERTICES).contains(&(bytes.len() / stride))
+        {
             return Err(Error::InvalidCall);
         }
-        let layout = if flags == 0 {
-            Layout::PositionColored
-        } else {
-            Layout::PositionTextured
-        };
-        Self::upload(
-            layout,
-            bytes.chunks_exact(stride).map(|row| {
-                let word =
-                    |i: usize| u32::from_le_bytes([row[i], row[i + 1], row[i + 2], row[i + 3]]);
-                let xyz = [word(0), word(4), word(8)];
-                Ok(if flags == 0 {
-                    Vertex::Colored {
-                        position: xyz.map(f32::from_bits),
-                        argb: u32::MAX,
-                    }
-                } else {
-                    Vertex::PositionUv {
-                        position: xyz.map(|v| v as i32 as f32 / 65536.),
-                        uv: [word(12), word(16)].map(f32::from_bits),
-                    }
-                })
-            }),
-        )
+        let color = (flags & DIFFUSE != 0).then_some(if flags & NORMAL != 0 { 6 } else { 3 });
+        for row in bytes.chunks_exact_mut(stride) {
+            for (i, component) in row.chunks_exact_mut(4).enumerate() {
+                if Some(i) == color {
+                    // Little-endian ARGB to the renderer's RGBA byte order.
+                    component.swap(0, 2);
+                } else if flags == 0x101 && i < 3 {
+                    let fixed = i32::from_le_bytes(component.try_into().unwrap());
+                    component.copy_from_slice(&(fixed as f32 / 65536.).to_le_bytes());
+                } else if !f32::from_le_bytes(component.try_into().unwrap()).is_finite() {
+                    return Err(Error::InvalidCall);
+                }
+            }
+        }
+        Ok(Self {
+            flags: if flags == 0x101 { TEX1 } else { flags },
+            bytes,
+        })
     }
 
     pub fn upload(
@@ -207,13 +209,20 @@ impl VertexBuffer {
         if out.len() != bytes {
             return Err(Error::InvalidCall);
         }
-        Ok(Self { layout, bytes: out })
+        Ok(Self {
+            flags: layout.flags(),
+            bytes: out,
+        })
     }
-    pub fn vertices(&self) -> impl Iterator<Item = Vertex> + '_ {
-        self.bytes.chunks_exact(self.layout.stride()).map(|v| {
+    /// Only typed managed buffers can be read back as CustomVertex arrays.
+    pub fn vertices(&self, layout: Layout) -> Result<impl Iterator<Item = Vertex> + '_, Error> {
+        if layout.flags() != self.flags {
+            return Err(Error::InvalidCall);
+        }
+        Ok(self.bytes.chunks_exact(layout.stride()).map(move |v| {
             let component = |i: usize| f32::from_le_bytes(v[i * 4..i * 4 + 4].try_into().unwrap());
             let position = std::array::from_fn(component);
-            match self.layout {
+            match layout {
                 Layout::PositionTextured => Vertex::PositionUv {
                     position,
                     uv: [component(3), component(4)],
@@ -242,14 +251,14 @@ impl VertexBuffer {
                     uv: [component(6), component(7)],
                 },
             }
-        })
+        }))
     }
     pub(crate) fn count(&self) -> u32 {
-        (self.bytes.len() / self.layout.stride()) as u32
+        (self.bytes.len() / xyz_stride(self.flags) as usize) as u32
     }
     pub(crate) fn view(&self) -> VertexView<'_> {
         VertexView {
-            flags: self.layout.flags(),
+            flags: self.flags,
             bytes: &self.bytes,
         }
     }
@@ -264,11 +273,16 @@ impl VertexView<'_> {
     pub(crate) fn reader(&self) -> impl GuestMemory + '_ {
         Reader(self.bytes)
     }
-    pub(crate) fn configure(&self, ctx: &mut Context, texture: bool) -> Result<(), Error> {
-        let textured = self.flags & TEX1 != 0;
+    pub(crate) fn configure(
+        &self,
+        ctx: &mut Context,
+        stages: &[crate::TextureStage],
+    ) -> Result<(), Error> {
+        let sets = (self.flags & TEXTURE_COUNT) >> 8;
         let colored = self.flags & DIFFUSE != 0;
         let normals = self.flags & NORMAL != 0;
-        if (texture && !textured) || (ctx.lighting.enabled && colored) {
+        if stages.iter().any(|s| s.coordinate >= sets as usize) || (ctx.lighting.enabled && colored)
+        {
             return Err(Error::Unsupported);
         }
         let stride = xyz_stride(self.flags);
@@ -282,10 +296,20 @@ impl VertexView<'_> {
         if ctx.lighting.enabled && normals {
             ctx.set_normal_pointer(GL_FLOAT, stride, BASE + 12);
         }
-        ctx.set_client_state(GL_TEXTURE_COORD_ARRAY, texture);
-        if texture {
-            ctx.set_texcoord_pointer(2, GL_FLOAT, stride, BASE + stride - 8);
+        let uv_base = BASE + stride - 8 * sets;
+        for index in 0..crate::MAX_STAGES {
+            ctx.set_client_active_texture(index as u32);
+            ctx.set_client_state(GL_TEXTURE_COORD_ARRAY, index < stages.len());
+            if let Some(stage) = stages.get(index) {
+                ctx.set_texcoord_pointer(
+                    2,
+                    GL_FLOAT,
+                    stride,
+                    uv_base + 8 * stage.coordinate as u32,
+                );
+            }
         }
+        ctx.set_client_active_texture(0);
         if !colored {
             ctx.current_color = [1.; 4];
         } else {
@@ -331,17 +355,17 @@ mod tests {
             1f32.to_bits(),
         ];
         let mut bytes = words.map(u32::to_le_bytes).concat();
-        let buffer = VertexBuffer::from_packed(0x101, &bytes).unwrap();
+        let buffer = VertexBuffer::from_packed(0x101, bytes.clone()).unwrap();
         assert_eq!(
-            buffer.vertices().next(),
+            buffer.vertices(Layout::PositionTextured).unwrap().next(),
             Some(Vertex::PositionUv {
                 position: [-1.5, 0., 1.],
                 uv: [0.5, 1.]
             })
         );
-        assert!(VertexBuffer::from_packed(0x101, &bytes[..19]).is_err());
+        assert!(VertexBuffer::from_packed(0x101, bytes[..19].to_vec()).is_err());
         bytes[12..16].copy_from_slice(&f32::NAN.to_le_bytes());
-        assert!(VertexBuffer::from_packed(0x101, &bytes).is_err());
+        assert!(VertexBuffer::from_packed(0x101, bytes).is_err());
     }
     #[test]
     fn format_size_counts_xyz_colors_normals_and_uv_sets() {

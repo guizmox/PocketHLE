@@ -3116,7 +3116,7 @@ mod viewer_tests {
                 }
                 s.collect_objects();
                 let caps = s.startup.forms.tree_labels(cx + 5, cy + 5);
-                assert_eq!(caps.len(), 18);
+                assert_eq!(caps.len(), 20);
                 assert_eq!(caps[0], "AdapterOrdinal: 0");
                 assert_eq!(caps[2], "SupportsHardwareTransformAndLight: False");
                 assert_eq!(caps[5], "SupportsPositionalLights: True");
@@ -3131,6 +3131,8 @@ mod viewer_tests {
                         "SupportsNotEqual: True",
                         "SupportsGreaterEqual: True",
                         "SupportsAlways: True",
+                        "MaxTextureBlendStages: 4",
+                        "MaxSimultaneousTextures: 4",
                     ]
                 );
                 let before = s.frame().unwrap().2.to_vec();

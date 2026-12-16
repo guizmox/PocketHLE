@@ -88,7 +88,7 @@ impl Device {
         math::unit([-x, -y, -z]).unwrap_or(orthogonal)
     }
 
-    pub(crate) fn apply_lighting(&mut self) -> Result<(), Error> {
+    pub(crate) fn apply_lighting(&mut self, textured: bool) -> Result<(), Error> {
         self.context.lighting.enabled = self.lighting;
         if !self.lighting {
             return Ok(());
@@ -99,7 +99,7 @@ impl Device {
             });
         // D3DM adds specular after texturing. Modulating the highlight with
         // the base texture would change its color.
-        if highlights && self.bound_texture != 0 {
+        if highlights && textured {
             return Err(Error::Unsupported);
         }
         let viewer = highlights.then(|| self.viewer_direction());

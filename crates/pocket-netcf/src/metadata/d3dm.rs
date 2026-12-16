@@ -84,6 +84,47 @@ pub(crate) enum FogProperty {
 }
 
 #[derive(PartialEq, Debug, Clone, Copy)]
+pub(crate) enum StageProperty {
+    ColorOperation,
+    AlphaOperation,
+    ColorArgument1,
+    ColorArgument2,
+    AlphaArgument1,
+    AlphaArgument2,
+    MinFilter,
+    MagFilter,
+    MipFilter,
+    AddressU,
+    AddressV,
+    TextureCoordinateIndex,
+}
+
+fn stage_member(name: &str, ret: Type, args: &[Type]) -> Option<Member> {
+    use StageProperty::*;
+    let (access, name) = name.split_once('_')?;
+    let (property, ty) = match name {
+        "ColorOperation" => (ColorOperation, Type::Value(D3D, "TextureOperation")),
+        "AlphaOperation" => (AlphaOperation, Type::Value(D3D, "TextureOperation")),
+        "ColorArgument1" => (ColorArgument1, Type::Value(D3D, "TextureArgument")),
+        "ColorArgument2" => (ColorArgument2, Type::Value(D3D, "TextureArgument")),
+        "AlphaArgument1" => (AlphaArgument1, Type::Value(D3D, "TextureArgument")),
+        "AlphaArgument2" => (AlphaArgument2, Type::Value(D3D, "TextureArgument")),
+        "MinFilter" => (MinFilter, Type::Value(D3D, "TextureFilter")),
+        "MagFilter" => (MagFilter, Type::Value(D3D, "TextureFilter")),
+        "MipFilter" => (MipFilter, Type::Value(D3D, "TextureFilter")),
+        "AddressU" => (AddressU, Type::Value(D3D, "TextureAddress")),
+        "AddressV" => (AddressV, Type::Value(D3D, "TextureAddress")),
+        "TextureCoordinateIndex" => (TextureCoordinateIndex, Type::Int),
+        _ => return None,
+    };
+    match (access, ret, args) {
+        ("get", result, []) if result == ty => Some(Member::GetStage(property)),
+        ("set", Type::Void, [value]) if *value == ty => Some(Member::SetStage(property)),
+        _ => None,
+    }
+}
+
+#[derive(PartialEq, Debug, Clone, Copy)]
 pub(crate) enum Member {
     GetFog(FogProperty),
     SetFog(FogProperty),
@@ -155,6 +196,8 @@ pub(crate) enum Member {
     SubSystemId,
     QueryCaps,
     AdapterOrdinal,
+    MaxTextureBlendStages,
+    MaxSimultaneousTextures,
     AdapterItem,
     AdapterIndex,
     AdapterInformation,
@@ -185,16 +228,9 @@ pub(crate) enum Member {
     SetTexture,
     TextureState,
     TextureStage,
-    ColorOperation,
-    ColorArgument1,
-    ColorArgument2,
-    AlphaOperation,
-    AlphaArgument1,
-    MinFilter,
-    MagFilter,
-    MipFilter,
-    AddressU,
-    AddressV,
+    GetStage(StageProperty),
+    SetStage(StageProperty),
+    GetTexture,
     BlendEnable,
     SourceBlend,
     DestinationBlend,
@@ -624,6 +660,10 @@ impl<'a> Assembly<'a> {
             (D3D, "Manager", "get_Adapters", STATIC, Class(D3D, "AdapterListCollection"), []) => {
                 Adapters
             }
+            (D3D, "Caps", "get_MaxTextureBlendStages", INSTANCE, Int, []) => MaxTextureBlendStages,
+            (D3D, "Caps", "get_MaxSimultaneousTextures", INSTANCE, Int, []) => {
+                MaxSimultaneousTextures
+            }
             (D3D, "Caps", "get_AdapterOrdinal", INSTANCE, Int, []) => AdapterOrdinal,
             (
                 D3D,
@@ -978,54 +1018,10 @@ impl<'a> Assembly<'a> {
                 Void,
                 [Value(D3D, "Blend")],
             ) => DestinationBlend,
-            (
-                D3D,
-                "TextureStateManager",
-                "set_AlphaArgument1",
-                INSTANCE,
-                Void,
-                [Value(D3D, "TextureArgument")],
-            ) => AlphaArgument1,
-            (
-                D3D,
-                "TextureStateManager",
-                "set_MinFilter",
-                INSTANCE,
-                Void,
-                [Value(D3D, "TextureFilter")],
-            ) => MinFilter,
-            (
-                D3D,
-                "TextureStateManager",
-                "set_MagFilter",
-                INSTANCE,
-                Void,
-                [Value(D3D, "TextureFilter")],
-            ) => MagFilter,
-            (
-                D3D,
-                "TextureStateManager",
-                "set_MipFilter",
-                INSTANCE,
-                Void,
-                [Value(D3D, "TextureFilter")],
-            ) => MipFilter,
-            (
-                D3D,
-                "TextureStateManager",
-                "set_AddressU",
-                INSTANCE,
-                Void,
-                [Value(D3D, "TextureAddress")],
-            ) => AddressU,
-            (
-                D3D,
-                "TextureStateManager",
-                "set_AddressV",
-                INSTANCE,
-                Void,
-                [Value(D3D, "TextureAddress")],
-            ) => AddressV,
+            (D3D, "TextureStateManager", name, INSTANCE, ret, args) => {
+                return stage_member(name, ret, args)
+            }
+            (D3D, "Device", "GetTexture", INSTANCE, Class(D3D, "BaseTexture"), [Int]) => GetTexture,
             (D3D, "Device", "SetTexture", INSTANCE, Void, [Int, Class(D3D, "BaseTexture")]) => {
                 SetTexture
             }
@@ -1045,38 +1041,6 @@ impl<'a> Assembly<'a> {
                 Class(D3D, "TextureStateManager"),
                 [Int],
             ) => TextureStage,
-            (
-                D3D,
-                "TextureStateManager",
-                "set_ColorOperation",
-                INSTANCE,
-                Void,
-                [Value(D3D, "TextureOperation")],
-            ) => ColorOperation,
-            (
-                D3D,
-                "TextureStateManager",
-                "set_AlphaOperation",
-                INSTANCE,
-                Void,
-                [Value(D3D, "TextureOperation")],
-            ) => AlphaOperation,
-            (
-                D3D,
-                "TextureStateManager",
-                "set_ColorArgument1",
-                INSTANCE,
-                Void,
-                [Value(D3D, "TextureArgument")],
-            ) => ColorArgument1,
-            (
-                D3D,
-                "TextureStateManager",
-                "set_ColorArgument2",
-                INSTANCE,
-                Void,
-                [Value(D3D, "TextureArgument")],
-            ) => ColorArgument2,
             (DX, "Matrix", "RotationAxis", STATIC, MATRIX, [VECTOR, Float]) => RotationAxis,
             (D3D, "CustomVertex.PositionColored", "Color", FIELD, Int, []) => {
                 Color(Layout::PositionColored, 3)
@@ -1266,6 +1230,33 @@ mod tests {
         let other = fixture(&tables, &strings, valid);
         assert!(!other.d3dm_reference(TOKEN));
         assert_eq!(other.d3dm_member(TOKEN), None);
+    }
+
+    #[test]
+    fn texture_properties_require_exact_types() {
+        let op = Type::Value(D3D, "TextureOperation");
+        assert_eq!(
+            stage_member("get_ColorOperation", op, &[]),
+            Some(Member::GetStage(StageProperty::ColorOperation))
+        );
+        assert_eq!(
+            stage_member(
+                "set_AlphaArgument2",
+                Type::Void,
+                &[Type::Value(D3D, "TextureArgument")]
+            ),
+            Some(Member::SetStage(StageProperty::AlphaArgument2))
+        );
+        assert_eq!(stage_member("set_AlphaArgument2", Type::Void, &[op]), None);
+        assert_eq!(stage_member("get_ColorOperation", Type::Int, &[]), None);
+        assert_eq!(
+            stage_member(
+                "set_TextureCoordinateIndex",
+                Type::Void,
+                &[Type::Int, Type::Int]
+            ),
+            None
+        );
     }
 
     #[test]

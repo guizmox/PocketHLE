@@ -6,6 +6,8 @@ mod mesh;
 pub use lighting::{rgba, Light, Material, MAX_LIGHTS};
 pub use mesh::{AttributeRange, Mesh};
 pub mod math;
+mod stage;
+pub use stage::{Argument, Channel, Operation, TextureStage, MAX_STAGES};
 mod texture;
 mod vertex;
 use math::Matrix;
@@ -33,8 +35,8 @@ pub enum Primitive {
 pub struct Device {
     depth_surface: bool,
     texture_owner: std::sync::Arc<()>,
-    bound_texture: u32,
-    sampler: Sampler,
+    bound: [u32; MAX_STAGES],
+    pub stages: [TextureStage; MAX_STAGES],
     context: Context,
     size: (u32, u32),
     frame: Vec<u8>,
@@ -104,8 +106,8 @@ impl Device {
         Ok(Self {
             depth_surface: false,
             texture_owner: Default::default(),
-            bound_texture: 0,
-            sampler: Sampler::default(),
+            bound: [0; MAX_STAGES],
+            stages: std::array::from_fn(TextureStage::new),
             context,
             size,
             frame,
@@ -306,10 +308,12 @@ impl Device {
         if self.overlay {
             return Err(Error::Unsupported);
         }
-        self.apply_lighting()?;
+        let count = self.active_stages()?;
+        self.apply_lighting(count != 0)?;
         self.fog.apply(&mut self.context.state)?;
+        buffer.configure(&mut self.context, &self.stages[..count])?;
+        self.apply_stages(count);
         let ctx = &mut self.context;
-        buffer.configure(ctx, self.bound_texture != 0)?;
         ctx.set_capability(pocket_gles::GL_CULL_FACE, !matches!(self.cull, Cull::None));
         ctx.set_cull_face(match self.cull {
             Cull::CounterClockwise => pocket_gles::GL_FRONT,
@@ -389,7 +393,10 @@ mod tests {
         let buffer =
             VertexBuffer::upload(Layout::PositionNormalColored, vertices.into_iter().map(Ok))
                 .unwrap();
-        assert!(buffer.vertices().eq(vertices));
+        assert!(buffer
+            .vertices(Layout::PositionNormalColored)
+            .unwrap()
+            .eq(vertices));
         let mut image = vec![0; 16 * 16 * 2];
         assert!(d.begin_overlay(&mut image).is_err());
         d.clear_target(0xff000000).unwrap();

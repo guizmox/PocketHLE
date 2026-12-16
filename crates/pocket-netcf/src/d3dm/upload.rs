@@ -130,11 +130,10 @@ impl Display {
         const INVALID: Fault = Fault::InvalidD3dmCall;
         let uploads = &mut self.uploads;
         match (member, args) {
-            (
-                Member::RawBuffer,
-                [Ref(id), Ref(device), Int(n), Int(0), Int(format @ (0 | 257)), Int(1)],
-            ) if *device == self.id => {
-                let stride = pocket_d3dm::format_size(*format as u32).map_err(fault)? as i32;
+            (Member::RawBuffer, [Ref(id), Ref(device), Int(n), Int(0), Int(format), Int(1)])
+                if *device == self.id =>
+            {
+                let stride = VertexBuffer::packed_stride(*format as u32).map_err(fault)? as i32;
                 if *n <= 0 || n % stride != 0 || (*n / stride) as usize > pocket_d3dm::MAX_VERTICES
                 {
                     return Err(INVALID);
@@ -185,7 +184,7 @@ impl Display {
                 else {
                     return Err(INVALID);
                 };
-                if self.bound == Some(*id) {
+                if self.bound.contains(&Some(*id)) {
                     return Err(INVALID);
                 }
                 machine.write_address(*pitch, Int((*width * 2) as i32))?;
@@ -208,7 +207,7 @@ impl Display {
                 match &mut r.target {
                     Target::Vertex { format, data } => {
                         *data =
-                            Some(VertexBuffer::from_packed(*format, &lock.bytes).map_err(fault)?);
+                            Some(VertexBuffer::from_packed(*format, lock.bytes).map_err(fault)?);
                     }
                     Target::Texture { width, height } => {
                         Self::reserve_texture(&mut self.textures, Some(*id), *width, *height)?;
@@ -282,6 +281,14 @@ mod tests {
         d.upload_call(&mut m, Member::TextureUnlock, &unlock)
             .unwrap();
         assert!(d.textures.contains_key(&id));
+        d.set_texture(0, Some(id)).unwrap();
+        d.set_texture(3, Some(id)).unwrap();
+        d.set_texture(0, None).unwrap();
+        assert_eq!(
+            d.upload_call(&mut m, Member::TextureLock, &lock),
+            Err(Fault::InvalidD3dmCall)
+        );
+        d.set_texture(3, None).unwrap();
         assert!(!d.uploads.write(&mut m, stream, bytes, 0, 1).unwrap());
         assert!(d
             .upload_call(&mut m, Member::TextureUnlock, &unlock)

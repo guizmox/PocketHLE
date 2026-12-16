@@ -2,14 +2,13 @@
 mod primitives;
 mod topology;
 use crate::{
-    vertex::{VertexView, NORMAL, TEX1},
+    vertex::{VertexView, NORMAL, TEXTURE_COUNT},
     Device, Error, MAX_VERTICES,
 };
 use pocket_gles::GL_TRIANGLES;
 
 const SUPPORTED_OPTIONS: u32 = 0x110;
 const MAX_FACES: usize = 262_144;
-const XYZ_NORMAL_UV: u32 = NORMAL | TEX1;
 
 #[derive(Clone, Copy, Debug)]
 pub struct AttributeRange {
@@ -45,7 +44,10 @@ impl Mesh {
             return Err(Error::InvalidCall);
         }
         // Only 16-bit indices and standard float XYZ/UV layouts are supported.
-        if options & !SUPPORTED_OPTIONS != 0 || !matches!(format, NORMAL | TEX1 | XYZ_NORMAL_UV) {
+        if options & !SUPPORTED_OPTIONS != 0
+            || format == 0
+            || format & !(NORMAL | TEXTURE_COUNT) != 0
+        {
             return Err(Error::Unsupported);
         }
         Ok(Self {
@@ -178,7 +180,7 @@ impl Device {
             return Err(Error::InvalidCall);
         }
         // Without normals only ambient material lighting is defined here.
-        if mesh.format == TEX1 && self.lighting && self.lights.iter().any(|l| l.enabled) {
+        if mesh.format & NORMAL == 0 && self.lighting && self.lights.iter().any(|l| l.enabled) {
             return Err(Error::Unsupported);
         }
         let view = VertexView {
@@ -200,6 +202,7 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vertex::TEX1;
     #[test]
     fn reject_unsupported_formats_and_incomplete_uploads() {
         assert!(matches!(Mesh::new(1, 3, 1, TEX1), Err(Error::Unsupported)));
@@ -208,7 +211,7 @@ mod tests {
             Mesh::new(usize::MAX, 3, 0, TEX1),
             Err(Error::InvalidCall)
         ));
-        let mut mesh = Mesh::new(1, 3, 0, XYZ_NORMAL_UV).unwrap();
+        let mut mesh = Mesh::new(1, 3, 0, NORMAL | TEX1).unwrap();
         assert_eq!(mesh.vertex_bytes(), 96);
         assert_eq!(mesh.set_vertices(vec![0; 95]), Err(Error::InvalidCall));
         assert_eq!(mesh.set_indices(&[0; 5]), Err(Error::InvalidCall));

@@ -102,6 +102,18 @@ pub const PROPERTIES: &[Property] = &[
         Member::ComparisonCaps,
         Value::ComparisonCaps,
     ),
+    field(
+        Root,
+        "MaxTextureBlendStages",
+        Member::MaxTextureBlendStages,
+        Value::Int(pocket_d3dm::MAX_STAGES as i32),
+    ),
+    field(
+        Root,
+        "MaxSimultaneousTextures",
+        Member::MaxSimultaneousTextures,
+        Value::Int(pocket_d3dm::MAX_STAGES as i32),
+    ),
     // A host GL context does not guarantee hardware acceleration.
     field(
         Hardware,

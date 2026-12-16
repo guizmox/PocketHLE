@@ -41,7 +41,8 @@ uses a private `pocket-gles` context. Native `d3dm.dll` COM calls are unsupporte
 | Display | Windowed or fullscreen, clear, scenes and present | One RGB565 back buffer up to 2048 × 2048, no multisampling |
 | Geometry | Triangle lists and strips, world/view/projection, culling | Indexed lists use 16-bit indices and base vertex zero |
 | Meshes | Subsets, materials, spheres, cylinders, adjacency | Full uploads only, one lock per mesh |
-| Textures | Embedded images, DXT3 DDS, RGB565 streams, filtering, wrap and clamp | One stage and one UV pair |
+| Textures | Embedded images, DXT3 DDS, RGB565 streams, filtering, wrap and clamp | Four stages, up to four UV sets on meshes and raw buffers |
+| Texture stages | Select, modulate, add, signed add and subtract for RGB and alpha | Shared textures require matching sampler settings |
 | Lighting | [Directional or point lights](https://learn.microsoft.com/en-us/previous-versions/dotnet/netframework-2.0/ms129952%28v%3Dvs.80%29), ambient and diffuse colors | Eight lights |
 | Fog | Linear, exponential and squared exponential | Vertex depth or range, pixel Z only |
 | Specular highlights | Camera-relative or orthogonal, disabled by default | Untextured geometry only |

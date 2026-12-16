@@ -14,7 +14,8 @@ use crate::metadata::{
 };
 use crate::vm::{Fault, Machine, Value};
 use pocket_d3dm::{
-    math, Cull, Device, Error, Layout, Primitive, Texture, Vertex, VertexBuffer, MAX_VERTICES,
+    math, Cull, Device, Error, Layout, Primitive, Texture, Vertex, VertexBuffer, MAX_STAGES,
+    MAX_VERTICES,
 };
 use std::collections::{BTreeMap, HashMap};
 pub(crate) use text::FontDescription;
@@ -49,7 +50,7 @@ impl Buffer {
                 .array_mut(values)
                 .ok_or(Fault::Reference)?
                 .iter_mut()
-                .zip(data.vertices())
+                .zip(data.vertices(self.layout).map_err(fault)?)
             {
                 let fields = match v {
                     Vertex::PositionUv {
@@ -156,13 +157,12 @@ struct Display {
     sprites: text::Sprites,
     fonts: BTreeMap<usize, pocket_kernel::gdi::Font>,
     alpha: state::Alpha,
-    texture_enabled: bool,
     lights: [Option<light::Light>; pocket_d3dm::MAX_LIGHTS],
     texture_state: usize,
-    stage: usize,
+    stages: [usize; MAX_STAGES],
     meshes: mesh::Meshes,
     textures: HashMap<usize, Texture>,
-    bound: Option<usize>,
+    bound: [Option<usize>; MAX_STAGES],
     stream: Option<usize>,
     indices: Option<usize>,
     index_buffers: BTreeMap<usize, index::Buffer>,
@@ -206,6 +206,10 @@ impl Display {
         control: usize,
         device: Device,
     ) -> Result<Self, Fault> {
+        let mut stages = [0; MAX_STAGES];
+        for id in &mut stages {
+            *id = machine.service_identity()?;
+        }
         Ok(Self {
             light_collection: machine.service_identity()?,
             presentation: machine.service_identity()?,
@@ -214,14 +218,13 @@ impl Display {
             sprites: Default::default(),
             fonts: BTreeMap::new(),
             alpha: Default::default(),
-            texture_enabled: true,
             lights: [None; pocket_d3dm::MAX_LIGHTS],
             texture_state: machine.service_identity()?,
-            stage: machine.service_identity()?,
+            stages,
             uploads: Default::default(),
             meshes: Default::default(),
             textures: HashMap::new(),
-            bound: None,
+            bound: [None; MAX_STAGES],
             id,
             control,
             state: machine.service_identity()?,
@@ -249,17 +252,15 @@ impl Display {
             .ok_or(Fault::InvalidD3dmCall)
     }
 
-    fn set_texture(&mut self, bound: Option<usize>) -> Result<(), Fault> {
+    fn set_texture(&mut self, index: usize, bound: Option<usize>) -> Result<(), Fault> {
         if bound.is_some_and(|id| self.uploads.locked(id)) {
             return Err(Fault::InvalidD3dmCall);
         }
         let texture = bound
             .map(|key| self.textures.get(&key).ok_or(Fault::InvalidD3dmCall))
             .transpose()?;
-        self.device
-            .bind_texture(if self.texture_enabled { texture } else { None })
-            .map_err(fault)?;
-        self.bound = bound;
+        self.device.bind_texture(index, texture).map_err(fault)?;
+        self.bound[index] = bound;
         Ok(())
     }
 }
@@ -339,25 +340,19 @@ impl Graphics {
                     d.transforms,
                     d.light_collection,
                     d.texture_state,
-                    d.stage,
                 ]
                 .map(Value::Reference),
             );
             roots.extend(d.lights.iter().flatten().map(|l| Value::Reference(l.id)));
-            roots.extend(d.bound.map(Value::Reference));
+            roots.extend(d.stages.map(Value::Reference));
+            roots.extend(d.bound.iter().flatten().copied().map(Value::Reference));
             roots.extend(d.sprites.active.map(Value::Reference));
             roots.extend(d.indices.map(Value::Reference));
             roots.extend(d.stream.map(Value::Reference));
             roots.extend(d.reset.iter().copied());
         }
-        if [
-            d.state,
-            d.transforms,
-            d.light_collection,
-            d.texture_state,
-            d.stage,
-        ]
-        .contains(&id)
+        if [d.state, d.transforms, d.light_collection, d.texture_state].contains(&id)
+            || d.stages.contains(&id)
             || d.lights.iter().flatten().any(|l| l.id == id)
             || d.sprites.ids.contains(&id)
             || d.fonts.contains_key(&id)
@@ -427,6 +422,16 @@ impl Graphics {
             .as_deref_mut()
             .filter(|d| d.id == id)
             .ok_or(Fault::InvalidD3dmCall)
+    }
+
+    fn stage(&mut self, id: usize) -> Result<&mut pocket_d3dm::TextureStage, Fault> {
+        let d = self.display.as_mut().ok_or(Fault::InvalidD3dmCall)?;
+        let index = d
+            .stages
+            .iter()
+            .position(|&stage| stage == id)
+            .ok_or(Fault::InvalidD3dmCall)?;
+        Ok(&mut d.device.stages[index])
     }
 
     fn render_state(&mut self, id: usize) -> Result<&mut Device, Fault> {
@@ -831,13 +836,16 @@ impl Graphics {
             (Member::TextureState, [Ref(id)]) => {
                 return Ok(Some(Ref(self.display(*id)?.texture_state)))
             }
-            (Member::TextureStage, [Ref(id), Int(0)]) => {
+            (Member::TextureStage, [Ref(id), Int(index)]) => {
                 let d = self
                     .display
                     .as_ref()
                     .filter(|d| d.texture_state == *id)
                     .ok_or(invalid)?;
-                return Ok(Some(Ref(d.stage)));
+                return Ok(Some(Ref(*d
+                    .stages
+                    .get(*index as usize)
+                    .ok_or(Fault::InvalidD3dmCall)?)));
             }
             (Member::DepthWrite, [Ref(id), Int(v)]) => {
                 self.render_state(*id)?.set_depth_write(*v != 0)
@@ -858,21 +866,11 @@ impl Graphics {
                     .ok_or(invalid)?;
                 d.alpha.set(&mut d.device, member, *v)?;
             }
-            (
-                Member::MinFilter
-                | Member::MagFilter
-                | Member::MipFilter
-                | Member::AddressU
-                | Member::AddressV
-                | Member::AlphaOperation,
-                [Ref(id), Int(v)],
-            ) => {
-                let d = self
-                    .display
-                    .as_mut()
-                    .filter(|d| d.stage == *id)
-                    .ok_or(invalid)?;
-                state::texture(&mut d.device, member, *v)?;
+            (Member::GetStage(property), [Ref(id)]) => {
+                return Ok(Some(Int(state::get(self.stage(*id)?, property))))
+            }
+            (Member::SetStage(property), [Ref(id), Int(v)]) => {
+                state::set(self.stage(*id)?, property, *v)?;
             }
             (Member::GetView, [Ref(id)]) => {
                 let m = self
@@ -889,30 +887,22 @@ impl Graphics {
                     (f32::from_bits(a[i]) - f32::from_bits(b[i])).to_bits()
                 }))))
             }
-            (Member::ColorOperation, [Ref(id), Int(op @ (1 | 4))]) => {
-                let d = self
-                    .display
-                    .as_mut()
-                    .filter(|d| d.stage == *id)
+            (Member::GetTexture, [Ref(id), Int(index)]) => {
+                let key = self
+                    .display(*id)?
+                    .bound
+                    .get(*index as usize)
                     .ok_or(invalid)?;
-                d.texture_enabled = *op == 4;
-                d.set_texture(d.bound)?;
+                return Ok(Some(key.map_or(Value::Null, Ref)));
             }
-            (Member::ColorArgument1, [Ref(id), Int(2)])
-            | (Member::ColorArgument2, [Ref(id), Int(0)])
-            | (Member::AlphaArgument1, [Ref(id), Int(2)]) => {
-                if self.display.as_ref().is_none_or(|d| d.stage != *id) {
-                    return Err(invalid);
-                }
-            }
-            (Member::SetTexture, [Ref(id), Int(0), value]) => {
+            (Member::SetTexture, [Ref(id), Int(index), value]) => {
                 let d = self.display(*id)?;
                 let bound = match value {
                     Ref(key) => Some(*key),
                     Value::Null => None,
                     _ => return Err(invalid),
                 };
-                d.set_texture(bound)?;
+                d.set_texture(*index as usize, bound)?;
             }
             (Member::Clear, [Ref(id), Int(flags @ 1..=3), Int(argb), Float(z), Int(_)]) => {
                 self.display(*id)?
@@ -1115,7 +1105,12 @@ mod tests {
         assert_eq!(buffer.unlock(&machine), Err(Fault::InvalidD3dmCall));
         assert_eq!(buffer.locked, Some(next));
         assert!(matches!(
-            buffer.data.unwrap().vertices().next(),
+            buffer
+                .data
+                .unwrap()
+                .vertices(Layout::PositionColored)
+                .unwrap()
+                .next(),
             Some(Vertex::Colored {
                 argb: 0x78123456,
                 ..
@@ -1158,13 +1153,13 @@ mod tests {
         graphics
             .display(id)
             .unwrap()
-            .set_texture(Some(key))
+            .set_texture(3, Some(key))
             .unwrap();
         let mut roots = Vec::new();
         graphics.trace(id, &mut roots);
         assert!(roots.contains(&Value::Reference(key)));
         let mut live = vec![true; key + 1];
-        graphics.display(id).unwrap().set_texture(None).unwrap();
+        graphics.display(id).unwrap().set_texture(3, None).unwrap();
         roots.clear();
         graphics.trace(id, &mut roots);
         assert!(!roots.contains(&Value::Reference(key)));
@@ -1173,6 +1168,6 @@ mod tests {
         graphics.sweep(&live);
         let d = graphics.display(id).unwrap();
         assert!(d.textures.is_empty());
-        assert_eq!(d.set_texture(Some(key)), Err(Fault::InvalidD3dmCall));
+        assert_eq!(d.set_texture(3, Some(key)), Err(Fault::InvalidD3dmCall));
     }
 }

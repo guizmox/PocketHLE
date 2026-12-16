@@ -1,8 +1,8 @@
-//! Single-stage unlit texturing. Keep the guest binding stable across uploads.
+//! Texture resources and sampling. Keep the guest binding stable across uploads.
 use super::{Device, Error};
 use pocket_gles::{
-    GL_CLAMP_TO_EDGE, GL_LINEAR, GL_NEAREST, GL_REPEAT, GL_TEXTURE_2D, GL_TEXTURE_ENV_MODE,
-    GL_TEXTURE_MAG_FILTER, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T,
+    GL_CLAMP_TO_EDGE, GL_LINEAR, GL_NEAREST, GL_REPEAT, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+    GL_TEXTURE_MIN_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T,
 };
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -104,34 +104,16 @@ impl Device {
             bytes,
         })
     }
-    pub fn bind_texture(&mut self, texture: Option<&Texture>) -> Result<(), Error> {
+    pub fn bind_texture(&mut self, index: usize, texture: Option<&Texture>) -> Result<(), Error> {
         if texture.is_some_and(|t| !std::sync::Arc::ptr_eq(&t.owner, &self.texture_owner)) {
             return Err(Error::InvalidCall);
         }
-        let name = texture.map_or(0, |t| t.name);
-        if name == self.bound_texture {
-            return Ok(());
-        }
-        self.context.bind_texture(GL_TEXTURE_2D, name);
-        self.context.set_capability(GL_TEXTURE_2D, name != 0);
-        self.apply_sampler(name);
-        self.check()?;
-        self.bound_texture = name;
+        let name = self.bound.get_mut(index).ok_or(Error::InvalidCall)?;
+        *name = texture.map_or(0, |t| t.name);
         Ok(())
     }
-    pub fn sampler(&self) -> Sampler {
-        self.sampler
-    }
-    pub fn set_sampler(&mut self, sampler: Sampler) -> Result<(), Error> {
-        self.sampler = sampler;
-        self.apply_sampler(self.bound_texture);
-        self.check()
-    }
-    fn apply_sampler(&mut self, name: u32) {
-        if name == 0 {
-            return;
-        }
-        let s = self.sampler;
+
+    pub(crate) fn apply_sampler(&mut self, name: u32, s: Sampler) {
         let ctx = &mut self.context;
         let min = match (s.linear_min, s.linear_mip) {
             (false, false) => GL_NEAREST,
@@ -172,25 +154,15 @@ impl Device {
         }
     }
 
-    pub fn select_texture_alpha(&mut self, texture: bool) -> Result<(), Error> {
-        const COMBINE_ALPHA: u32 = 0x8572;
-        const SOURCE0_ALPHA: u32 = 0x8588;
-        const PREVIOUS: u32 = 0x8578;
-        let ctx = &mut self.context;
-        ctx.tex_env(COMBINE_ALPHA, pocket_gles::GL_REPLACE);
-        ctx.tex_env(SOURCE0_ALPHA, if texture { 0x1702 } else { PREVIOUS });
-        ctx.tex_env(GL_TEXTURE_ENV_MODE, pocket_gles::GL_COMBINE);
-        self.check()
-    }
-
     /// Return a foreign texture intact so its owner can still release it.
     pub fn release_texture(&mut self, texture: Texture) -> Result<(), Texture> {
         if !std::sync::Arc::ptr_eq(&texture.owner, &self.texture_owner) {
             return Err(texture);
         }
-        if self.bound_texture == texture.name {
-            self.bound_texture = 0;
-            self.context.set_capability(GL_TEXTURE_2D, false);
+        for name in &mut self.bound {
+            if *name == texture.name {
+                *name = 0;
+            }
         }
         self.context.delete_textures(&[texture.name]);
         Ok(())
@@ -239,7 +211,6 @@ mod tests {
         d.cull = Cull::None;
         d.lighting = false;
         d.enable_depth_surface();
-        d.select_texture_alpha(true).unwrap();
         d.set_alpha_test(true, 8, 7).unwrap();
         d.set_blend(true, 5, 6).unwrap();
         let rejected = d.upload_rgba(3, 2, [255, 0, 0, 7].repeat(6)).unwrap();
@@ -249,14 +220,14 @@ mod tests {
         for write in [true, false] {
             d.clear(Some(0xff0000ff), Some(1.)).unwrap();
             d.begin_scene().unwrap();
-            d.bind_texture(Some(&rejected)).unwrap();
+            d.bind_texture(0, Some(&rejected)).unwrap();
             d.draw(Primitive::TriangleStrip, &strip(0.25), 0, 2)
                 .unwrap();
             d.set_depth_write(write);
-            d.bind_texture(Some(&translucent)).unwrap();
+            d.bind_texture(0, Some(&translucent)).unwrap();
             d.draw(Primitive::TriangleStrip, &strip(0.5), 0, 2).unwrap();
             d.set_depth_write(true);
-            d.bind_texture(Some(&opaque)).unwrap();
+            d.bind_texture(0, Some(&opaque)).unwrap();
             d.draw(Primitive::TriangleStrip, &strip(0.75), 0, 2)
                 .unwrap();
             for pixel in corners(&mut d) {
@@ -306,7 +277,7 @@ mod tests {
         d.lighting = false;
         d.enable_depth_surface();
         let red = d.upload_rgba(1, 1, vec![255, 0, 0, 255]).unwrap();
-        d.bind_texture(Some(&red)).unwrap();
+        d.bind_texture(0, Some(&red)).unwrap();
         d.clear(Some(0xff00ff00), Some(1.)).unwrap();
         d.present().unwrap();
         let previous = d.frame().unwrap().2.to_vec();
@@ -340,11 +311,11 @@ mod tests {
                 ],
             )
             .unwrap();
-        d.bind_texture(Some(&tex)).unwrap();
+        d.bind_texture(0, Some(&tex)).unwrap();
         let white = d.upload_rgba(1, 1, vec![255; 4]).unwrap();
         d.begin_scene().unwrap();
         d.draw(Primitive::TriangleStrip, &strip(0.3), 0, 2).unwrap();
-        d.bind_texture(Some(&white)).unwrap();
+        d.bind_texture(0, Some(&white)).unwrap();
         d.draw(Primitive::TriangleStrip, &strip(0.7), 0, 2).unwrap();
         assert_eq!(corners(&mut d), [0xf800, 0x07e0, 0x001f, 0xffe0]);
         d.clear(None, Some(1.)).unwrap();
@@ -379,15 +350,15 @@ mod tests {
         let x = a.upload_rgba(1, 1, vec![255, 0, 0, 255]).unwrap();
         let y = b.upload_rgba(1, 1, vec![0, 255, 0, 255]).unwrap();
         assert_eq!(x.name, y.name);
-        b.bind_texture(Some(&y)).unwrap();
-        assert_eq!(b.bind_texture(Some(&x)), Err(Error::InvalidCall));
+        b.bind_texture(0, Some(&y)).unwrap();
+        assert_eq!(b.bind_texture(0, Some(&x)), Err(Error::InvalidCall));
         let x = b.release_texture(x).unwrap_err();
         assert!(b.context.textures.contains_key(&y.name));
-        assert_eq!(b.bound_texture, y.name);
+        assert_eq!(b.bound[0], y.name);
         a.release_texture(x).unwrap();
         drop(b);
         let mut c = Device::new((8, 8), false, 1).unwrap();
-        assert_eq!(c.bind_texture(Some(&y)), Err(Error::InvalidCall));
+        assert_eq!(c.bind_texture(0, Some(&y)), Err(Error::InvalidCall));
     }
 
     #[test]
@@ -397,7 +368,6 @@ mod tests {
         assert_eq!(d.gpu_active(), gpu);
         d.cull = Cull::None;
         d.lighting = false;
-        d.select_texture_alpha(true).unwrap();
         let vertices = strip(0.5);
         // Alpha below, equal to and above the reference.
         for (alpha, reference, passes) in [
@@ -414,7 +384,7 @@ mod tests {
             ),
         ] {
             let tex = d.upload_rgba(1, 1, vec![255, 0, 0, alpha]).unwrap();
-            d.bind_texture(Some(&tex)).unwrap();
+            d.bind_texture(0, Some(&tex)).unwrap();
             for (index, pass) in passes.into_iter().enumerate() {
                 d.set_alpha_test(true, reference, index as u32 + 1).unwrap();
                 d.clear(Some(0xff0000ff), None).unwrap();
