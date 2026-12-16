@@ -596,6 +596,10 @@ and waits for a tap on the button, Enter, Space or Escape. Long messages span
 pages. The maximum message size is 4096 UTF-8 bytes. Checkpoints are unavailable
 during a modal call.
 
+Managed code can construct an empty `System.Text.StringBuilder`, append a
+string or a supported object and obtain an independent string with `ToString`.
+Live builders share a limit of 16 MiB of UTF-8 content per interpreter.
+
 A managed entry point taking a string array receives an empty array.
 A form shown by `Control.Show` can run a guest loop with
 `Application.DoEvents`. The interpreter suspends at the call and resumes

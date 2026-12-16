@@ -147,6 +147,9 @@ impl Assembly<'_> {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum ObjectMember {
+    AppendText,
+    AppendObject,
+    BuilderText,
     GetType,
     Properties,
     Name,
@@ -159,10 +162,16 @@ pub(crate) enum ObjectMember {
 }
 
 impl Assembly<'_> {
+    pub(crate) fn string_builder_constructor(&self, token: u32) -> bool {
+        self.owner(token) == Some(("System.Text", "StringBuilder"))
+            && self.member_name(token) == Some(".ctor")
+            && self.method_signature_blob(token) == Some(&[INSTANCE, 0, 1])
+    }
     pub(crate) fn object_member(&self, token: u32) -> Option<ObjectMember> {
         use ObjectMember::*;
         use Type::{Bool, Class, ClassArray, Object, ObjectArray, Text};
         let sig = self.external_signature(token)?;
+        const BUILDER: Type = Class("System.Text", "StringBuilder");
         const REFLECTION: &str = "System.Reflection";
         Some(
             match (
@@ -172,6 +181,13 @@ impl Assembly<'_> {
                 sig.ret,
                 sig.args(),
             ) {
+                (("System.Text", "StringBuilder"), "Append", INSTANCE, BUILDER, [Text]) => {
+                    AppendText
+                }
+                (("System.Text", "StringBuilder"), "Append", INSTANCE, BUILDER, [Object]) => {
+                    AppendObject
+                }
+                (("System.Text", "StringBuilder"), "ToString", INSTANCE, Text, []) => BuilderText,
                 (("System", "Object"), "GetType", INSTANCE, Class("System", "Type"), []) => GetType,
                 (("System", "Object"), "ToString", INSTANCE, Text, []) => ToString,
                 (

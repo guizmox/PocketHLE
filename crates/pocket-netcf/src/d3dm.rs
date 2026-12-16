@@ -267,6 +267,7 @@ impl Display {
 pub(crate) struct Graphics {
     parameters: BTreeMap<usize, Parameters>,
     display: Option<Box<Display>>,
+    probed_renderer: Option<String>,
     buffers: BTreeMap<usize, Buffer>,
     // Immutable value copies use VM identities so the IL stack stays compact.
     materials: BTreeMap<usize, pocket_d3dm::Material>,
@@ -292,6 +293,19 @@ fn subscribe(list: &mut Vec<Value>, handler: Value) -> Result<(), Fault> {
 }
 
 impl Graphics {
+    pub fn adapter_description(&mut self, graphics: &crate::graphics::Graphics) -> &str {
+        if let Some(display) = &self.display {
+            return display.device.renderer_name();
+        }
+        self.probed_renderer.get_or_insert_with(|| {
+            if let Some(name) = graphics.renderer_name() {
+                return name.to_owned();
+            }
+            let (gpu, scale) = graphics.render_policy();
+            pocket_d3dm::probe_renderer_name(gpu, scale)
+        })
+    }
+
     #[cfg(test)]
     pub fn gpu_active(&self) -> bool {
         self.display.as_ref().is_some_and(|d| d.device.gpu_active())
@@ -609,6 +623,7 @@ impl Graphics {
                 }
                 return Ok(Some(Value::Adapter));
             }
+            (Member::AdapterIndex, [Value::Adapter]) => return Ok(Some(Int(0))),
             (Member::AdapterInformation, [Value::Adapter]) => {
                 return Ok(Some(Value::AdapterDetails))
             }

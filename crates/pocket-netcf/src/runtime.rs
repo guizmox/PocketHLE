@@ -19,6 +19,20 @@ pub(crate) fn copy_frame(
         target.pixels.copy_from_slice(pixels);
         return;
     }
+    // Integer downscales can sample packed pixels without per-pixel division.
+    if w.is_multiple_of(width) && h.is_multiple_of(height) {
+        let step = (w / width) as usize * 2;
+        let stride = w as usize * 2 * (h / height) as usize;
+        for (src, dst) in pixels
+            .chunks_exact(stride)
+            .zip(target.pixels.chunks_exact_mut(width as usize * 2))
+        {
+            for (pixel, out) in src.chunks_exact(step).zip(dst.chunks_exact_mut(2)) {
+                out.copy_from_slice(&pixel[..2]);
+            }
+        }
+        return;
+    }
     for y in 0..height {
         let row = (y * h / height) * w;
         for x in 0..width {
@@ -661,11 +675,12 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                     return Err(vm::Fault::InvalidD3dmCall);
                 }
                 let name = if binding == Member::Description {
-                    "PocketHLE Direct3D Mobile"
+                    self.d3dm.adapter_description(&self.graphics)
                 } else {
                     "pocket-d3dm"
                 };
-                return self.intern(name.to_owned()).map(Some);
+                let name = name.to_owned();
+                return self.intern(name).map(Some);
             }
             if let Member::FontProperty(property) = binding {
                 use crate::metadata::d3dm::FontProperty;
@@ -838,8 +853,18 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         }
         if matches!(
             kind,
-            Some(("System", "Type" | "Object" | "String") | ("System.Reflection", _))
+            Some(
+                ("System", "Type" | "Object" | "String")
+                    | ("System.Reflection", _)
+                    | ("System.Text", "StringBuilder")
+            )
         ) {
+            if let (Some(".ctor"), [owner]) = (member, args) {
+                if self.assembly.string_builder_constructor(token) {
+                    machine.new_builder(*owner)?;
+                    return Ok(None);
+                }
+            }
             if let Some(binding) = self.assembly.object_member(token) {
                 return self.object_call(machine, binding, args).map(Some);
             }
@@ -2547,7 +2572,17 @@ mod managed_d3dm_tests {
     #[test]
     #[ignore = "requires POCKETHLE_LIGHTS_EXE"]
     fn directional_lighting_survives_collection_and_shutdown() {
-        let bytes = std::fs::read(std::env::var_os("POCKETHLE_LIGHTS_EXE").unwrap()).unwrap();
+        check_directional_lighting("POCKETHLE_LIGHTS_EXE", 4);
+    }
+
+    #[test]
+    #[ignore = "requires POCKETHLE_LIGHTS_SILENT_EXE"]
+    fn directional_lighting_without_startup_dialogs() {
+        check_directional_lighting("POCKETHLE_LIGHTS_SILENT_EXE", 0);
+    }
+
+    fn check_directional_lighting(variable: &str, expected_prompts: usize) {
+        let bytes = std::fs::read(std::env::var_os(variable).unwrap()).unwrap();
         let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
         let prompts = std::cell::RefCell::new(Vec::new());
         let accept = |text: &str| {
@@ -2560,15 +2595,26 @@ mod managed_d3dm_tests {
         session.set_dialog(&accept);
         session.initialize(500_000).unwrap();
         assert_eq!(session.startup.d3dm.gpu_active(), gpu);
-        assert_eq!(prompts.borrow().len(), 4);
-        assert!(prompts.borrow()[0].contains("pocket-d3dm"));
+        assert_eq!(prompts.borrow().len(), expected_prompts);
+        if expected_prompts != 0 {
+            assert!(prompts.borrow()[0].contains("pocket-d3dm"));
+        }
         let mut count = None;
+        let mut previous = None;
+        let mut changed = false;
         for ms in [0, 500, 1300, 2600] {
             session.collect_objects();
             let live = session.machine.object_count();
             assert_eq!(*count.get_or_insert(live), live);
             session.tick(ms, 500_000).unwrap();
+            let (_, _, pixels) = session.frame().unwrap();
+            if let Some(first) = &previous {
+                changed |= first != pixels;
+            } else {
+                previous = Some(pixels.to_vec());
+            }
         }
+        assert!(changed);
         session.close(500_000).unwrap();
         session.collect_objects();
         assert!(!session.startup.d3dm.active());
@@ -2997,6 +3043,20 @@ mod text3d_tests {
 }
 
 #[cfg(test)]
+fn diagnostic_renderer() -> (bool, String) {
+    let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
+    let mut context = pocket_gles::context::Context::new_rgb565(16, 16);
+    if gpu {
+        context.enable_gpu().unwrap();
+        assert!(context.gpu_active());
+    }
+    let name = context.renderer_name();
+    assert!(!name.is_empty());
+    eprintln!("Expected adapter description: {name}");
+    (gpu, name.to_owned())
+}
+
+#[cfg(test)]
 mod viewer_tests {
     use super::*;
     #[test]
@@ -3004,8 +3064,10 @@ mod viewer_tests {
     fn adapter_diagnostics() {
         let bytes = std::fs::read(std::env::var_os("POCKETHLE_DOCTOR_EXE").unwrap()).unwrap();
         const BUDGET: usize = 500_000;
+        let (gpu, renderer) = diagnostic_renderer();
         for (w, h) in [(240, 320), (320, 240)] {
-            let mut s = Session::start(&bytes, (w, h), BUDGET).unwrap();
+            let mut s =
+                Session::start_in(&bytes, (w, h), BUDGET, None, None, (gpu, 1), None).unwrap();
             let portrait = w < h;
             let (cx, cy) = if portrait { (0, 110) } else { (164, 0) };
             let menu = (40, h as u16 - 10);
@@ -3014,10 +3076,7 @@ mod viewer_tests {
             for _ in 0..3 {
                 s.click(menu.0, menu.1, BUDGET).unwrap();
                 s.collect_objects();
-                assert_eq!(
-                    s.startup.forms.tree_labels(5, 5),
-                    ["PocketHLE Direct3D Mobile"]
-                );
+                assert_eq!(s.startup.forms.tree_labels(5, 5), [renderer.as_str()]);
                 assert!(s.startup.forms.tree_labels(cx + 5, cy + 5).is_empty());
                 for (x, y) in [(55, 9), (9, 9)] {
                     s.click(x, y, BUDGET).unwrap();
@@ -3230,5 +3289,62 @@ mod driving_tests {
         session.close(500_000).unwrap();
         assert!(!session.machine.suspended());
         assert!(!session.running());
+    }
+}
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires POCKETHLE_DRIVERS_EXE"]
+    fn driver_information_dialog_uses_the_virtual_adapter() {
+        let bytes = std::fs::read(std::env::var_os("POCKETHLE_DRIVERS_EXE").unwrap()).unwrap();
+        assert_eq!(crate::graphics_api(&bytes), Some("Direct3D Mobile"));
+        let (gpu, renderer) = diagnostic_renderer();
+        for size in [(240, 320), (320, 240)] {
+            let messages = std::cell::RefCell::new(Vec::new());
+            let dialog = |message: &str| {
+                messages.borrow_mut().push(message.to_owned());
+                true
+            };
+            let mut session =
+                Session::prepare(&bytes, size, 500_000, None, None, (gpu, 1), None).unwrap();
+            session.set_dialog(&dialog);
+            session.initialize(500_000).unwrap();
+            let version = env!("CARGO_PKG_VERSION");
+            let expected = format!(
+                "Driver info\n Ordinal: 0\n Name: pocket-d3dm\n Description: {renderer}\n Version: {version}"
+            );
+            assert_eq!(messages.borrow().as_slice(), [expected]);
+            assert!(!session.running());
+            assert!(!session.startup.d3dm.active());
+            session.collect_objects();
+            assert_eq!(session.machine.object_count(), 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+    #[test]
+    fn scaling_samples_the_same_source_pixel_at_all_ratios() {
+        for (w, h) in [(12, 8), (13, 9), (1, 1)] {
+            let pixels = (0..w * h)
+                .flat_map(|i| (i as u16).to_le_bytes())
+                .collect::<Vec<_>>();
+            for (width, height) in [(6, 4), (12, 4), (4, 8), (12, 8), (7, 5), (21, 15), (1, 1)] {
+                let mut frame = pocket_kernel::Framebuffer::new(width, height);
+                copy_frame(&mut frame, (w, h), &pixels);
+                for (i, pixel) in frame.pixels.chunks_exact(2).enumerate() {
+                    let x = i as u32 % width;
+                    let y = i as u32 / width;
+                    assert_eq!(
+                        pixel,
+                        ((y * h / height * w + x * w / width) as u16).to_le_bytes()
+                    );
+                }
+            }
+        }
     }
 }

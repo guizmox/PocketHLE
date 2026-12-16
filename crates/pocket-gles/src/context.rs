@@ -754,15 +754,31 @@ impl Context {
     /// Preserve the RGBA readback cache and create the display framebuffer
     /// in the same native-readback traversal. Software uses the existing converter.
     pub fn present_rgb565(&mut self, out: &mut [u8]) {
-        if !self.gpu_failed {
-            if let Some(gpu) = self.gpu.as_mut() {
-                match gpu.read_present(&mut self.target, out) {
-                    Ok(()) => return,
-                    Err(e) => self.gpu_failure("readback", e),
-                }
-            }
+        if !self.try_present_rgb565(out) {
+            self.target.to_rgb565(out);
         }
-        self.target.to_rgb565(out);
+    }
+
+    /// The software attachments can be stale until the owner resets them.
+    pub fn gpu_unavailable(&self) -> bool {
+        self.gpu_failed || (self.gpu_requested && self.gpu.is_none())
+    }
+
+    /// Preserve the caller's last published image on failed native readback.
+    #[must_use]
+    pub fn try_present_rgb565(&mut self, out: &mut [u8]) -> bool {
+        if self.gpu_unavailable() {
+            return false;
+        }
+        if let Some(gpu) = self.gpu.as_mut() {
+            if let Err(e) = gpu.read_present(&mut self.target, out) {
+                self.gpu_failure("readback", e);
+                return false;
+            }
+        } else {
+            self.target.to_rgb565(out);
+        }
+        true
     }
 
     pub fn snapshot_shared_frame(&mut self) -> Option<crate::gpu::SharedFrame> {

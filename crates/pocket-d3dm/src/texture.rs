@@ -298,6 +298,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a working EGL context"]
+    fn lost_gpu_requires_full_clear_and_preserves_bound_texture() {
+        let mut d = Device::new((16, 16), true, 1).unwrap();
+        assert!(d.gpu_active());
+        d.cull = Cull::None;
+        d.lighting = false;
+        d.enable_depth_surface();
+        let red = d.upload_rgba(1, 1, vec![255, 0, 0, 255]).unwrap();
+        d.bind_texture(Some(&red)).unwrap();
+        d.clear(Some(0xff00ff00), Some(1.)).unwrap();
+        d.present().unwrap();
+        let previous = d.frame().unwrap().2.to_vec();
+
+        d.context.release_gpu();
+        assert_eq!(d.clear_target(0), Err(Error::Renderer));
+        assert_eq!(d.clear(None, Some(1.)), Err(Error::Renderer));
+        assert_eq!(d.present(), Err(Error::Renderer));
+        assert_eq!(d.frame().unwrap(), (1, (16, 16), previous.as_slice()));
+
+        d.clear(Some(0), Some(1.)).unwrap();
+        assert!(!d.context.gpu_requested());
+        d.begin_scene().unwrap();
+        d.draw(Primitive::TriangleStrip, &strip(0.5), 0, 2).unwrap();
+        assert_eq!(corners(&mut d), [0xf800; 4]);
+    }
+
+    #[test]
     fn strip_preserves_uv_orientation_and_depth_across_texture_changes() {
         let mut d = Device::new((16, 16), false, 1).unwrap();
         d.cull = Cull::None;

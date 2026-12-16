@@ -462,6 +462,10 @@ impl GraphicsSnapshot {
     }
 }
 impl Graphics {
+    pub(crate) fn renderer_name(&self) -> Option<&str> {
+        self.context.as_ref().map(Context::renderer_name)
+    }
+
     pub(crate) fn has_context(&self) -> bool {
         self.context.is_some()
     }

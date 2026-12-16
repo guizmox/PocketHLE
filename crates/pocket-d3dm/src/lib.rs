@@ -56,7 +56,30 @@ pub enum Cull {
     CounterClockwise,
 }
 
+fn render_context(w: u32, h: u32, gpu: bool, scale: u8) -> Context {
+    let mut context = Context::new_rgb565(w, h);
+    if gpu {
+        context.set_internal_resolution(scale);
+        if let Err(e) = context.enable_gpu() {
+            context.disable_gpu();
+            log::warn!("D3DM software fallback: {e}");
+        }
+    }
+
+    context
+}
+
+/// Enumerate an adapter before a guest device exists. The caller caches
+/// only the name, so enumeration never retains a native context.
+pub fn probe_renderer_name(gpu: bool, scale: u8) -> String {
+    render_context(1, 1, gpu, scale).renderer_name().to_owned()
+}
+
 impl Device {
+    pub fn renderer_name(&self) -> &str {
+        self.context.renderer_name()
+    }
+
     pub fn new(size: (u32, u32), gpu: bool, scale: u8) -> Result<Self, Error> {
         let (w, h) = size;
         if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) {
@@ -71,14 +94,7 @@ impl Device {
             .try_reserve_exact(bytes)
             .map_err(|_| Error::OutOfMemory)?;
         frame.resize(bytes, 0);
-        let mut context = Context::new_rgb565(w, h);
-        if gpu {
-            context.set_internal_resolution(scale);
-            if let Err(e) = context.enable_gpu() {
-                context.disable_gpu();
-                log::warn!("D3DM software fallback: {e}");
-            }
-        }
+        let context = render_context(w, h, gpu, scale);
 
         Ok(Self {
             depth_surface: false,
@@ -188,12 +204,25 @@ impl Device {
         // The D3DM clear operation is independent of the draw write mask.
         let depth_write = self.context.state.depth_write;
         self.context.state.depth_write = true;
-        self.context.clear(mask);
+        if !self.context.gpu_unavailable() {
+            self.context.clear(mask);
+        }
+        // Only a complete clear can replace all lost attachments. D3DM
+        // textures retain their host data and survive the switch to software.
+        if self.context.gpu_unavailable()
+            && color.is_some()
+            && (!self.depth_surface || depth.is_some())
+        {
+            self.context.take_error();
+            self.context.disable_gpu();
+            self.context.clear(mask);
+            log::warn!("D3DM switched to software on full clear after GPU failure");
+        }
         self.context.state.depth_write = depth_write;
         self.check()
     }
     fn check(&mut self) -> Result<(), Error> {
-        if self.context.take_error() != 0 {
+        if self.context.take_error() != 0 || self.context.gpu_unavailable() {
             Err(Error::Renderer)
         } else {
             Ok(())
@@ -298,7 +327,9 @@ impl Device {
             return Err(Error::InvalidCall);
         }
         if !self.overlay {
-            self.context.present_rgb565(pixels);
+            if !self.context.try_present_rgb565(pixels) {
+                return Err(Error::Renderer);
+            }
             self.check()?;
             self.overlay = true;
         }
@@ -319,7 +350,9 @@ impl Device {
         if self.in_scene || self.overlay {
             return Err(Error::InvalidCall);
         }
-        self.context.present_rgb565(&mut self.frame);
+        if !self.context.try_present_rgb565(&mut self.frame) {
+            return Err(Error::Renderer);
+        }
         self.check()?;
         self.generation = self.generation.wrapping_add(1);
         Ok(())

@@ -121,6 +121,18 @@ impl Startup<'_> {
                 |v| self.object_text(v),
             )?,
             (Concat, items) => self.concat_objects(items)?,
+            (AppendText | AppendObject, [builder, value]) => {
+                let text = match value {
+                    Value::Null => String::new(),
+                    _ if member == AppendText => self.resolve_string(*value).ok_or(invalid)?,
+                    _ => self.object_text(*value)?,
+                };
+                machine.append_builder(*builder, &text)?;
+                return Ok(*builder);
+            }
+            (BuilderText | ToString, [owner @ Value::Reference(_)]) => {
+                machine.builder_text(*owner)?
+            }
             (ToString, [address]) => {
                 self.object_text(machine.read_address(*address).ok_or(invalid)?)?
             }

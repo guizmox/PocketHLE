@@ -95,8 +95,10 @@ preflight is not a guarantee that every external resource will remain available.
 
 The managed v1 reader retains the original value and object tags. New tags
 cover 64-bit integers, Unicode encoding, byte arrays, seekable assembly streams,
-managed exceptions with messages, tick-based dates, time spans and shared
-`ArrayList` enumerators. Dates stored as Unix seconds in older checkpoints still
+managed exceptions with messages, tick-based dates, time spans, shared
+`ArrayList` enumerators and mutable `StringBuilder` objects. Restore checks
+the aggregate builder size and rebuilds the byte count from live objects.
+Dates stored as Unix seconds in older checkpoints still
 use their original epoch. Older builds cannot read checkpoints
 using those tags. Active Direct3D Mobile sessions, live managed HTC sensors,
 tree views or detached tree nodes, and heaps containing rectangular Double

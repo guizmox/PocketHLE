@@ -1,6 +1,7 @@
 //! Stack execution for the subset of IL used during managed startup.
 
 mod arrays;
+mod builder;
 pub(crate) use arrays::ArrayOperation;
 mod collections;
 mod exceptions;
@@ -291,6 +292,8 @@ pub(crate) enum Object {
         revision: u32,
         position: usize,
     },
+    // Append serialized variants so earlier object tags remain stable.
+    StringBuilder(String),
     #[serde(skip)]
     DoubleArray {
         rows: usize,
@@ -306,6 +309,7 @@ pub struct Machine {
     remaining: usize,
     sleep_ms: u32,
     array_budget: usize,
+    builder_bytes: usize,
     bulk_setup: bool,
     statics: BTreeMap<u32, Value>,
     initialized: BTreeSet<u32>,
@@ -337,6 +341,7 @@ impl Machine {
             remaining: instruction_budget,
             sleep_ms: Self::SLEEP_BUDGET_MS,
             array_budget: Self::ARRAY_BUDGET,
+            builder_bytes: 0,
             bulk_setup: instruction_budget > Self::ARRAY_BUDGET,
             statics: BTreeMap::new(),
             initialized: BTreeSet::new(),
@@ -686,11 +691,16 @@ impl Machine {
                 Some(
                     Object::ResourceReader { stream, .. } | Object::ResourceStream { stream, .. },
                 ) => pending.push(Value::ResourceStream(*stream)),
-                None | Some(Object::Bytes(_) | Object::DoubleArray { .. }) => {}
+                None
+                | Some(Object::StringBuilder(_) | Object::Bytes(_) | Object::DoubleArray { .. }) => {
+                }
             }
         }
         for (id, (object, &live)) in self.objects.iter_mut().zip(&live).enumerate() {
-            if !live && object.take().is_some() {
+            if !live && object.is_some() {
+                if let Some(Object::StringBuilder(text)) = object.take() {
+                    self.builder_bytes -= text.len();
+                }
                 self.free_objects.push(id);
             }
         }
@@ -1638,7 +1648,7 @@ pub(crate) trait ObjectGraph {
         }
         for object in self.objects().iter().flatten() {
             let valid = match object {
-                Object::Bytes(_) => true,
+                Object::Bytes(_) | Object::StringBuilder(_) => true,
                 Object::DoubleArray { .. } => false,
                 Object::ArrayListEnumerator {
                     list,
@@ -1698,6 +1708,7 @@ impl MachineSnapshot {
         if free.len() != self.free_objects.len() || free != expected {
             return Err("Invalid managed free-object table".into());
         }
+        builder::total_bytes(&self.objects)?;
         if !self.all_values(|v| self.validate_value(v)) {
             return Err("Invalid managed object reference".into());
         }
@@ -1706,6 +1717,7 @@ impl MachineSnapshot {
     pub(crate) fn restore(self) -> Result<Machine, String> {
         self.validate()?;
         let mut machine = Machine::new(0);
+        machine.builder_bytes = builder::total_bytes(&self.objects)?;
         machine.objects = self.objects;
         machine.free_objects = self.free_objects;
         machine.statics = self.statics;

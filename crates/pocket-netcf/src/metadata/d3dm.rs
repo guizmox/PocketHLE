@@ -115,6 +115,7 @@ pub(crate) enum Member {
     QueryCaps,
     AdapterOrdinal,
     AdapterItem,
+    AdapterIndex,
     AdapterInformation,
     Description,
     DeviceId,
@@ -606,6 +607,7 @@ impl<'a> Assembly<'a> {
                 Value(D3D, "AdapterDetails"),
                 [],
             ) => AdapterInformation,
+            (D3D, "AdapterInformation", "get_Adapter", INSTANCE, Int, []) => AdapterIndex,
             (D3D, "AdapterDetails", "get_Description", INSTANCE, Type::Text, []) => Description,
             (D3D, "AdapterDetails", "get_DeviceId", INSTANCE, Int, []) => DeviceId,
             (
