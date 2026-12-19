@@ -1102,6 +1102,9 @@ fn scan_stream(ctx: &mut CallCtx<'_>, wide: bool) -> Result<DispatchOutcome, Ker
         }
     }
     let (assigned, _) = result?;
+    if assigned < 0 {
+        ctx.kernel.crt_stream_eof.insert(handle);
+    }
     Ok(DispatchOutcome::ReturnedR0(assigned as u32))
 }
 

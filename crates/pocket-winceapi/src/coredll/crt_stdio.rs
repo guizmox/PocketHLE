@@ -326,6 +326,16 @@ pub(super) fn crt_fflush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     }))
 }
 
+// A scanner may read ahead and seek back. Only bytes requested by the
+// guest can set its EOF indicator, never speculative lookahead.
+fn read_stream(ctx: &mut CallCtx<'_>, h: u32, bytes: &mut [u8]) -> Option<usize> {
+    let n = read_stdio_raw(ctx, h, bytes)?;
+    if n < bytes.len() && ctx.kernel.vfs.console_open(h).is_none() {
+        ctx.kernel.crt_stream_eof.insert(h);
+    }
+    Some(n)
+}
+
 /// Sticky FILE error state is independent of EOF and Win32 LastError.
 pub(super) fn read_stdio_raw(
     ctx: &mut CallCtx<'_>,
@@ -392,12 +402,12 @@ pub(super) fn read_stdio_bytes(ctx: &mut CallCtx<'_>, h: u32, output: &mut [u8])
         0
     };
     if !ctx.kernel.vfs.is_text_mode(h) {
-        return written + read_stdio_raw(ctx, h, &mut output[written..]).unwrap_or(0);
+        return written + read_stream(ctx, h, &mut output[written..]).unwrap_or(0);
     }
     let mut raw = [0u8; 4096];
     while written < output.len() {
         let capacity = raw.len().min(output.len() - written);
-        let count = read_stdio_raw(ctx, h, &mut raw[..capacity]).unwrap_or(0);
+        let count = read_stream(ctx, h, &mut raw[..capacity]).unwrap_or(0);
         if count == 0 {
             break;
         }
@@ -413,7 +423,7 @@ pub(super) fn read_stdio_bytes(ctx: &mut CallCtx<'_>, h: u32, output: &mut [u8])
                     }
                 } else {
                     let mut next = [0u8; 1];
-                    if read_stdio_raw(ctx, h, &mut next).unwrap_or(0) != 0 {
+                    if read_stream(ctx, h, &mut next).unwrap_or(0) != 0 {
                         if next[0] == b'\n' {
                             byte = b'\n';
                         } else {
@@ -435,10 +445,11 @@ pub(super) fn crt_fread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
     let count = ctx.arg_u32(2)?;
     let stream = ctx.arg_u32(3)?;
     let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
-    let Some(mut total) = size.checked_mul(count) else {
+    let Some(requested) = size.checked_mul(count) else {
         ctx.kernel.crt_stream_errors.insert(stream);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
+    let mut total = requested;
     if !console::stream_is_open(ctx.kernel, h) || total == 0 {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -457,6 +468,7 @@ pub(super) fn crt_fread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
             .saturating_add(pushback)
             .min(u64::from(total)) as u32;
         if total == 0 {
+            ctx.kernel.crt_stream_eof.insert(h);
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
         if !vfs_probe_output(ctx, buf, total) {
@@ -469,6 +481,9 @@ pub(super) fn crt_fread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
     }
     let mut tmp = vec![0u8; total as usize];
     let n = read_stdio_bytes(ctx, h, &mut tmp);
+    if total < requested && n == total as usize {
+        ctx.kernel.crt_stream_eof.insert(h);
+    }
     if buf != 0 && n > 0 {
         ctx.cpu.write_mem(buf, &tmp[..n])?;
     }
@@ -528,6 +543,7 @@ pub(super) fn crt_fseek(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
     let r = ctx.kernel.vfs.seek(h, off - adjustment, kind);
     if r.is_some() {
         ctx.kernel.crt_pushback.remove(&h);
+        ctx.kernel.crt_stream_eof.remove(&h);
     }
     log::trace!("fseek(0x{h:08x}, {off}, {whence}) -> {r:?}");
     Ok(DispatchOutcome::ReturnedR0(if r.is_some() {
@@ -586,6 +602,7 @@ pub(super) fn crt_fsetpos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     match ctx.kernel.vfs.seek(h, pos as i64, SeekKind::Begin) {
         Some(_) => {
             ctx.kernel.crt_pushback.remove(&h);
+            ctx.kernel.crt_stream_eof.remove(&h);
             Ok(DispatchOutcome::ReturnedR0(0))
         }
         None => Ok(DispatchOutcome::ReturnedR0(u32::MAX)),
@@ -605,18 +622,19 @@ pub(super) fn crt_feof(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
                 && !ctx.kernel.crt_pushback.contains_key(&h),
         )));
     }
-    if ctx.kernel.vfs.has_stdio_read_ahead(h) || ctx.kernel.crt_pushback.contains_key(&h) {
-        return Ok(DispatchOutcome::ReturnedR0(0));
+    Ok(DispatchOutcome::ReturnedR0(u32::from(
+        ctx.kernel.crt_stream_eof.contains(&h),
+    )))
+}
+
+pub(super) fn crt_clearerr(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let stream = ctx.arg_u32(0)?;
+    ctx.kernel.crt_stream_errors.remove(&stream);
+    if let Some(h) = console::stream_handle(ctx, stream) {
+        ctx.kernel.crt_stream_errors.remove(&h);
+        ctx.kernel.crt_stream_eof.remove(&h);
     }
-    let size = ctx.kernel.vfs.size(h).unwrap_or(0);
-    let pos = ctx.kernel.vfs.position(h).unwrap_or(0);
-    Ok(DispatchOutcome::ReturnedR0(
-        if pos >= size && !ctx.kernel.crt_pushback.contains_key(&h) {
-            1
-        } else {
-            0
-        },
-    ))
+    Ok(DispatchOutcome::ReturnedR0(0))
 }
 
 pub(super) fn crt_rewind(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -625,6 +643,7 @@ pub(super) fn crt_rewind(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     ctx.kernel.crt_stream_errors.remove(&h);
     if ctx.kernel.vfs.seek(h, 0, SeekKind::Begin).is_some() {
         ctx.kernel.crt_pushback.remove(&h);
+        ctx.kernel.crt_stream_eof.remove(&h);
     }
     Ok(DispatchOutcome::ReturnedR0(0))
 }
@@ -640,6 +659,7 @@ pub(super) fn crt_ungetc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     {
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
     }
+    ctx.kernel.crt_stream_eof.remove(&handle);
     ctx.kernel.crt_pushback.insert(handle, character as u8);
     Ok(DispatchOutcome::ReturnedR0(character & 0xff))
 }
@@ -689,13 +709,13 @@ fn read_stdio_line(ctx: &mut CallCtx<'_>, h: u32, max: usize, text_mode: bool) -
     }
     let mut byte = [0u8; 1];
     while out.len() + 1 < max {
-        let read = read_stdio_raw(ctx, h, &mut byte).unwrap_or(0);
+        let read = read_stream(ctx, h, &mut byte).unwrap_or(0);
         if read == 0 {
             break;
         }
         if text_mode && byte[0] == b'\r' {
             let mut next = [0u8; 1];
-            let peeked = read_stdio_raw(ctx, h, &mut next).unwrap_or(0);
+            let peeked = read_stream(ctx, h, &mut next).unwrap_or(0);
             if peeked == 0 {
                 out.push(b'\r');
                 break;

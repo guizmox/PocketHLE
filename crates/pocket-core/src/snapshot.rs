@@ -2713,6 +2713,7 @@ mod tests {
             .open_file(r"\Data\pending.bin", 3, 3, 3, false, 0)
             .unwrap()
             .handle;
+        state.crt_stream_eof.insert(handle);
         state.publish_handles();
         state.sync_transferred_handles();
         let pid = state.object_handles.process_id();
@@ -2743,9 +2744,11 @@ mod tests {
             .restore_snapshot(SessionSnapshot::read(encoded.as_slice()).unwrap())
             .unwrap();
         let state = &mut destination.process.as_mut().unwrap().state;
+        assert!(state.crt_stream_eof.contains(&handle));
         assert!(state.object_handles.is_closed(handle));
         state.sync_transferred_handles();
         assert!(!state.vfs.is_open(handle));
+        assert!(!state.crt_stream_eof.contains(&handle));
         assert_eq!(
             std::fs::read(directory.path().join("pending.bin")).unwrap(),
             b"content"

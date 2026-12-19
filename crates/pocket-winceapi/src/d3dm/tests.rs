@@ -98,6 +98,13 @@ fn com_identity_caps_and_session_isolation() {
         assert_eq!(call(c, d, "QueryInterface", &[0x1200, 0x1100]), Ok(0));
         assert_eq!(read::<1>(c, 0x1100), Ok([d]));
         assert_eq!(call(c, d, "Release", &[]), Ok(1));
+        call(c, f, "GetAdapterIdentifier", &[0, 0, 0x1200]).unwrap();
+        let [lo, hi] = read(c, 0x1200 + 2048).unwrap();
+        assert_eq!(lo & 0xffff, 0);
+        assert_eq!(
+            format!("{}.{}.{}", hi >> 16, hi & 0xffff, lo >> 16),
+            env!("CARGO_PKG_VERSION")
+        );
         write(c, 0x1200 + 156, &[42]).unwrap();
         assert_eq!(call(c, f, "GetDeviceCaps", &[0, 0, 0x1200]), Ok(0));
         assert_eq!(read::<1>(c, 0x1200 + 156), Ok([42]));

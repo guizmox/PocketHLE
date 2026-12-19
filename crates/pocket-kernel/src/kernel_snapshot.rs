@@ -79,6 +79,7 @@ pub struct KernelSnapshot {
     0x0207, 1 => file_metadata: vfs::MetadataSnapshot = vfs::MetadataSnapshot::default();
     0x0208, 1 => console_devices: vfs::ConsoleSnapshot = vfs::ConsoleSnapshot::default();
     0x0209, 1 => view_protections: std::collections::BTreeMap<u32,u32> = std::collections::BTreeMap::new();
+    0x020a, 1 => crt_stream_eof: std::collections::HashSet<u32> = std::collections::HashSet::new();
     // Process services.
     0x0301, 1 => registry: registry::RegistryProcessSnapshot;
     0x0302, 1 => crypto: crypto::CryptoState;
@@ -458,6 +459,7 @@ impl KernelState {
             control_panel: self.control_panel.clone(),
             device_settings: self.device_settings.clone(),
             view_protections: self.mapped_views.protections.clone(),
+            crt_stream_eof: self.crt_stream_eof.clone(),
             mappings,
             handles,
             registry: self.registry.capture_process_snapshot()?,
@@ -1258,6 +1260,10 @@ impl KernelSnapshot {
         state
             .vfs
             .restore_file_snapshot_with_mappings(self.vfs, &mapping_files)?;
+        if self.crt_stream_eof.iter().any(|&h| !state.vfs.is_open(h)) {
+            return Err("invalid saved CRT EOF stream".into());
+        }
+        state.crt_stream_eof = self.crt_stream_eof;
         self.cedb.restore(&mut state.cedb, &mut state.vfs)?;
         self.typed_cedb
             .restore(&mut state.cedb.generic, &mut state.vfs)?;

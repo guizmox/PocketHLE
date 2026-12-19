@@ -177,6 +177,18 @@ fn identifier(c: &mut CallCtx, p: u32, description: &str) -> Result<()> {
             dst.copy_from_slice(&ch.to_le_bytes());
         }
     }
+    // DriverVersion is a little-endian LARGE_INTEGER with four version words
+    // (major, minor, patch, revision from most to least significant).
+    let version = [
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH"),
+        "0",
+    ];
+    for (dst, part) in info[2048..2056].rchunks_exact_mut(2).zip(version) {
+        let word = part.parse::<u16>().map_err(|_| INVALID)?;
+        dst.copy_from_slice(&word.to_le_bytes());
+    }
     c.cpu
         .check_guest_access(p, info.len() as u32, pocket_cpu::Prot::WRITE)
         .map_err(|_| INVALID)?;

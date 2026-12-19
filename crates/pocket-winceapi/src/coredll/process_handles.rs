@@ -184,8 +184,7 @@ pub(super) fn close_owned_handle(kernel: &mut KernelState, handle: u32) -> bool 
     let Some((_, last)) = kernel.object_handles.close(handle) else {
         return false;
     };
-    kernel.crt_pushback.remove(&handle);
-    kernel.crt_stream_errors.remove(&handle);
+    kernel.forget_crt_stream(handle);
     match object {
         HandleObject::Thread(index) => {
             if let Some(thread) = index.checked_sub(1).and_then(|i| kernel.threads.get_mut(i)) {
@@ -1224,8 +1223,7 @@ pub(crate) fn close_handle(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
     let result = if provider {
         match ctx.kernel.object_handles.close_checked(handle) {
             Ok(Some(_)) => {
-                ctx.kernel.crt_pushback.remove(&handle);
-                ctx.kernel.crt_stream_errors.remove(&handle);
+                ctx.kernel.forget_crt_stream(handle);
                 1
             }
             Ok(None) => {

@@ -202,6 +202,7 @@ pub fn fresh_kernel() -> KernelState {
         zlib_streams: Default::default(),
         crt_pushback: Default::default(),
         crt_stream_errors: Default::default(),
+        crt_stream_eof: Default::default(),
         sdl: Default::default(),
         posted_messages: Default::default(),
         msg_queues: std::collections::HashMap::new(),

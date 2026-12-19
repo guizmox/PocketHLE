@@ -1882,6 +1882,8 @@ pub struct KernelState {
     pub crt_pushback: HashMap<u32, u8>,
     /// Sticky CRT FILE error indicators; EOF is not an I/O error.
     pub crt_stream_errors: std::collections::HashSet<u32>,
+    /// FILE streams that attempted to read beyond the last byte.
+    pub crt_stream_eof: std::collections::HashSet<u32>,
     pub sdl: crate::sdl::SdlState,
     /// Messages posted with `PostMessageW` (and the `MM_WOM_DONE`
     /// notifications we synthesise for `waveOut`), waiting to be
@@ -2545,6 +2547,14 @@ impl KernelState {
             }
         }
     }
+
+    /// Drop per-stream state on both local and cross-process handle closure.
+    pub fn forget_crt_stream(&mut self, handle: u32) {
+        self.crt_pushback.remove(&handle);
+        self.crt_stream_errors.remove(&handle);
+        self.crt_stream_eof.remove(&handle);
+    }
+
     pub fn sync_transferred_handles(&mut self) {
         for (&handle, child) in &mut self.child_processes {
             if let Some(pid) = self.object_handles.child_id(handle) {
@@ -2563,6 +2573,7 @@ impl KernelState {
             }
             for handle in self.vfs.open_handles() {
                 if self.object_handles.is_closed(handle) {
+                    self.forget_crt_stream(handle);
                     if self.vfs.is_mp3_decoder(handle) {
                         let key = self.vfs.mp3_stream_key(handle);
                         self.vfs.close(handle);
@@ -6089,6 +6100,7 @@ impl Process {
                 zlib_streams: Default::default(),
                 crt_pushback: HashMap::new(),
                 crt_stream_errors: Default::default(),
+                crt_stream_eof: Default::default(),
                 sdl: Default::default(),
                 posted_messages: Default::default(),
                 msg_queues: HashMap::new(),

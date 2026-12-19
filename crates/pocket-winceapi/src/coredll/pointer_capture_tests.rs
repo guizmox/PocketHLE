@@ -152,6 +152,37 @@ fn wtol_reads_windows_ce_hex_dwords_and_decimal_prefixes() {
 }
 
 #[test]
+fn narrow_long_stops_at_separators_and_keeps_byte_offsets() {
+    use crate::bluetooth::tests::{call, setup};
+    use pocket_cpu::Cpu;
+    let (mut cpu, mut k, mut d) = setup();
+    cpu.write_mem(0x1000, b"0,104,255\x80\0").unwrap();
+    cpu.write_mem(0x1100, b"  +x\0").unwrap();
+    cpu.write_mem(0x1200, b"4294967296!\0").unwrap();
+    for (name, ptr, value, end) in [
+        ("strtol", 0x1000, 0, 0x1001),
+        ("strtol", 0x1002, 104, 0x1005),
+        ("strtol", 0x1006, 255, 0x1009),
+        ("strtol", 0x1100, 0, 0x1100),
+        ("strtol", 0x1200, i32::MAX as u32, 0x120a),
+        ("strtoul", 0x1200, u32::MAX, 0x120a),
+    ] {
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                name,
+                &[ptr, 0x1800, 10]
+            ),
+            DispatchOutcome::ReturnedR0(value)
+        );
+        assert_eq!(cpu.read_u32_le(0x1800).unwrap(), end);
+    }
+}
+
+#[test]
 fn wide_long_obeys_bases_limits_and_exact_end_pointer() {
     for (text, base, value, end) in [
         ("  -75%", 10, -75, 5),
@@ -166,7 +197,7 @@ fn wide_long_obeys_bases_limits_and_exact_end_pointer() {
         ("z!", 36, 35, 1),
     ] {
         assert_eq!(
-            parse_wide_long(&text.encode_utf16().collect::<Vec<_>>(), base, false),
+            parse_long(&text.encode_utf16().collect::<Vec<_>>(), base, false),
             (value as u32, end),
             "{text}"
         );

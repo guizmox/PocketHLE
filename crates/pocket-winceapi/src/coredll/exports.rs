@@ -362,6 +362,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "ftell", crt_stdio::crt_ftell);
     d.register_handler(dll, "fgetpos", crt_stdio::crt_fgetpos);
     d.register_handler(dll, "fsetpos", crt_stdio::crt_fsetpos);
+    d.register_handler(dll, "clearerr", crt_stdio::crt_clearerr);
     d.register_handler(dll, "feof", crt_stdio::crt_feof);
     d.register_handler(dll, "ferror", crt_stdio::crt_ferror);
     d.register_handler(dll, "fflush", crt_stdio::crt_fflush);
@@ -414,11 +415,11 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "__rt_srem", rt_srem);
 
     // ---- ANSI CRT helpers used by SDL-based ports ----
-    d.register_handler(dll, "wcstol", wide_long_handler::<false>);
-    d.register_handler(dll, "wcstoul", wide_long_handler::<true>);
+    d.register_handler(dll, "wcstol", long_handler::<true, false>);
+    d.register_handler(dll, "wcstoul", long_handler::<true, true>);
     d.register_handler(dll, "_strrev", strrev_handler);
-    d.register_handler(dll, "strtol", strtol_handler);
-    d.register_handler(dll, "strtoul", strtol_handler);
+    d.register_handler(dll, "strtol", long_handler::<false, false>);
+    d.register_handler(dll, "strtoul", long_handler::<false, true>);
     d.register_handler(dll, "isctype", isctype);
     d.register_handler(dll, "iswctype", iswctype);
 

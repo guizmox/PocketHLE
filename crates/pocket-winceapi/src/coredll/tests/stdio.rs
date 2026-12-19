@@ -26,6 +26,8 @@ fn stdio_byte_reads_and_eof_queries_keep_read_ahead_and_logical_position() {
     }
     assert_eq!(api!("ftell", &[h]), DispatchOutcome::ReturnedR0(1));
     assert_eq!(api!("fseek", &[h, 0, 2]), DispatchOutcome::ReturnedR0(0));
+    assert_eq!(api!("feof", &[h]), DispatchOutcome::ReturnedR0(0));
+    assert_eq!(api!("fgetc", &[h]), DispatchOutcome::ReturnedR0(u32::MAX));
     assert_eq!(api!("feof", &[h]), DispatchOutcome::ReturnedR0(1));
     assert_eq!(
         api!("ungetc", &[b'Z' as u32, h]),
@@ -36,6 +38,15 @@ fn stdio_byte_reads_and_eof_queries_keep_read_ahead_and_logical_position() {
         api!("fgetc", &[h]),
         DispatchOutcome::ReturnedR0(b'Z' as u32)
     );
+    assert_eq!(api!("feof", &[h]), DispatchOutcome::ReturnedR0(0));
+    assert_eq!(api!("fgetc", &[h]), DispatchOutcome::ReturnedR0(u32::MAX));
+    assert_eq!(api!("feof", &[h]), DispatchOutcome::ReturnedR0(1));
+    api!("clearerr", &[h]);
+    assert_eq!(api!("feof", &[h]), DispatchOutcome::ReturnedR0(0));
+    api!("rewind", &[h]);
+    assert_eq!(api!("fread", &[0x1800, 2, 3, h]), DispatchOutcome::ReturnedR0(3));
+    assert_eq!(api!("feof", &[h]), DispatchOutcome::ReturnedR0(0));
+    assert_eq!(api!("fread", &[0x1800, 1, 1, h]), DispatchOutcome::ReturnedR0(0));
     assert_eq!(api!("feof", &[h]), DispatchOutcome::ReturnedR0(1));
     api!("rewind", &[h]);
     assert_eq!(

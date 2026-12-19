@@ -1097,51 +1097,6 @@ pub(super) fn char_lower_a(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
     Ok(DispatchOutcome::ReturnedR0(p))
 }
 
-/// Parse the leading integer of an ASCII string, C `atoi` semantics
-/// (skip whitespace, optional sign, stop at the first non-digit).
-fn parse_leading_i64(text: &str, radix: u32) -> i64 {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && (bytes[i] as char).is_ascii_whitespace() {
-        i += 1;
-    }
-    let mut negative = false;
-    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
-        negative = bytes[i] == b'-';
-        i += 1;
-    }
-    let mut radix = radix;
-    if (radix == 0 || radix == 16)
-        && bytes.len() > i + 1
-        && bytes[i] == b'0'
-        && (bytes[i + 1] | 0x20) == b'x'
-    {
-        radix = 16;
-        i += 2;
-    } else if radix == 0 {
-        radix = if bytes.len() > i && bytes[i] == b'0' {
-            8
-        } else {
-            10
-        };
-    }
-    let mut value: i64 = 0;
-    while i < bytes.len() {
-        let Some(digit) = (bytes[i] as char).to_digit(radix) else {
-            break;
-        };
-        value = value
-            .saturating_mul(radix as i64)
-            .saturating_add(digit as i64);
-        i += 1;
-    }
-    if negative {
-        -value
-    } else {
-        value
-    }
-}
-
 /// Reverse bytes in place, leaving the NUL and the caller's pointer unchanged.
 pub(super) fn strrev_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let ptr = ctx.arg_u32(0)?;
@@ -1162,30 +1117,40 @@ pub(super) fn strrev_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
     Ok(DispatchOutcome::ReturnedR0(ptr))
 }
 
-/// CE wcstol and wcstoul both return 32-bit values on every host.
-pub(super) fn wide_long_handler<const UNSIGNED: bool>(
+/// CE longs are 32-bit. Keep endptr in guest code units, even for non-UTF-8 input.
+pub(super) fn long_handler<const WIDE: bool, const UNSIGNED: bool>(
     ctx: &mut CallCtx<'_>,
 ) -> Result<DispatchOutcome, KernelError> {
     let ptr = ctx.arg_u32(0)?;
     let end = ctx.arg_u32(1)?;
     let base = ctx.arg_u32(2)?;
-    let text = read_wstr(ctx, ptr, 0x100000)?;
-    let (value, consumed) = parse_wide_long(&text, base, UNSIGNED);
+    let (value, consumed) = if WIDE {
+        parse_long(&read_wstr(ctx, ptr, 0x100000)?, base, UNSIGNED)
+    } else {
+        parse_long(&read_crt_cstr(ctx, ptr)?, base, UNSIGNED)
+    };
     if end != 0 {
         if !crate::guest_memory::access(ctx, end, 4, Prot::WRITE)? {
             return Err(pocket_cpu::CpuError::BadMemory { va: end, size: 4 }.into());
         }
-        ctx.cpu
-            .write_mem(end, &ptr.wrapping_add(consumed as u32 * 2).to_le_bytes())?;
+        ctx.cpu.write_mem(
+            end,
+            &ptr.wrapping_add(consumed as u32 * if WIDE { 2 } else { 1 })
+                .to_le_bytes(),
+        )?;
     }
     Ok(DispatchOutcome::ReturnedR0(value))
 }
 
-pub(super) fn parse_wide_long(text: &[u16], mut base: u32, unsigned: bool) -> (u32, usize) {
+pub(super) fn parse_long<T: Copy + Into<u16>>(
+    text: &[T],
+    mut base: u32,
+    unsigned: bool,
+) -> (u32, usize) {
     if base != 0 && !(2..=36).contains(&base) {
         return (0, 0);
     }
-    let at = |i: usize| text.get(i).copied().unwrap_or(0);
+    let at = |i: usize| text.get(i).copied().map(Into::into).unwrap_or(0);
     let digit = |c: u16| match c {
         48..=57 => Some(u32::from(c - 48)),
         65..=90 => Some(u32::from(c - 65 + 10)),
@@ -1239,26 +1204,6 @@ pub(super) fn parse_wide_long(text: &[u16], mut base: u32, unsigned: bool) -> (u
         },
         i,
     )
-}
-
-/// `long strtol(const char *s, char **end, int base)`.
-pub(super) fn strtol_handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let ptr = ctx.arg_u32(0)?;
-    let end_out = ctx.arg_u32(1)?;
-    let base = ctx.arg_u32(2)?;
-    let text = read_cstr_string(ctx, ptr, 0x1000)?;
-    let value = parse_leading_i64(&text, base);
-    if end_out != 0 {
-        // We don't track how many characters were consumed precisely;
-        // point past the whole token, which is what callers use to
-        // detect "nothing parsed" vs "parsed something".
-        let consumed = text.trim_start().len() as u32;
-        ctx.cpu.write_mem(
-            end_out,
-            &(ptr + (text.len() as u32 - consumed) + consumed).to_le_bytes(),
-        )?;
-    }
-    Ok(DispatchOutcome::ReturnedR0(value as i32 as u32))
 }
 
 // ---------- lstr* (16-bit Unicode and ANSI) ----------
