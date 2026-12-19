@@ -104,6 +104,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0207` | 1 | Optional | Files and handles | `file_metadata` |
 | `0x0208` | 1 | Optional | Files and handles | `console_devices` |
 | `0x0209` | 1 | Optional | Files and handles | `view_protections` |
+| `0x020a` | 1 | Optional | Files and handles | `crt_stream_eof` |
 | `0x0301` | 1 | Required | Process services | `registry` |
 | `0x0302` | 1 | Required | Process services | `crypto` |
 | `0x0303` | 1 | Required | Process services | `msxml` |

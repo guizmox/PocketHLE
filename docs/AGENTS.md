@@ -143,7 +143,7 @@ omits build, test and third-party dependencies. Update it with
 | `pocket-pe` | None |
 | `pocket-session` | `pocket-core`, `pocket-library`, `pocket-netcf` |
 | `pocket-snapshot` | None |
-| `pocket-winceapi` | `pocket-cpu`, `pocket-gles`, `pocket-kernel`, `pocket-pe` |
+| `pocket-winceapi` | `pocket-cpu`, `pocket-d3dm`, `pocket-gles`, `pocket-kernel`, `pocket-pe`, `pocket-snapshot` |
 <!-- workspace-dependencies:end -->
 
 | Crate | Responsibility |
