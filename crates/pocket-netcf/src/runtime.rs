@@ -3082,13 +3082,9 @@ mod viewer_tests {
     fn adapter_diagnostics() {
         let bytes = std::fs::read(std::env::var_os("POCKETHLE_DOCTOR_EXE").unwrap()).unwrap();
         const BUDGET: usize = 500_000;
-        let (gpu, info) = diagnostic_renderer();
-        let renderer = info.name;
-        let accelerated = if info.hardware_accelerated {
-            "True"
-        } else {
-            "False"
-        };
+        let (gpu, expected) = diagnostic_renderer();
+        let renderer = expected.name;
+        let flag = |enabled| if enabled { "True" } else { "False" };
         for (w, h) in [(240, 320), (320, 240)] {
             let mut s =
                 Session::start_in(&bytes, (w, h), BUDGET, None, None, (gpu, 1), None).unwrap();
@@ -3131,11 +3127,17 @@ mod viewer_tests {
                 assert_eq!(caps[0], "AdapterOrdinal: 0");
                 assert_eq!(
                     caps[2],
-                    format!("SupportsHardwareTransformAndLight: {accelerated}")
+                    format!(
+                        "SupportsHardwareTransformAndLight: {}",
+                        flag(expected.acceleration.transform_and_light)
+                    )
                 );
                 assert_eq!(
                     caps[3],
-                    format!("SupportsHardwareRasterization: {accelerated}")
+                    format!(
+                        "SupportsHardwareRasterization: {}",
+                        flag(expected.acceleration.rasterization)
+                    )
                 );
                 assert_eq!(caps[7], "SupportsVidVertexBuffer: False");
                 assert_eq!(caps[8], "SupportsVidIndexBuffer: False");

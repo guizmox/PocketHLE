@@ -3,22 +3,43 @@
 #[derive(Clone, Debug)]
 pub struct RendererInfo {
     pub name: String,
-    pub hardware_accelerated: bool,
+    pub acceleration: Acceleration,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Acceleration {
+    pub rasterization: bool,
+    pub transform_and_light: bool,
+}
+
+impl Acceleration {
+    /// Inspect the linked general-purpose shader, not a draw-specific variant.
+    pub(crate) fn detect(vendor: &str, name: &str, has_uniform: impl Fn(&str) -> bool) -> Self {
+        let rasterization = known_gpu(vendor, name);
+        let transform_and_light = rasterization
+            && [
+                "modelviewMatrix",
+                "projectionMatrix",
+                "normalMatrix",
+                "lightingEnabled",
+                "lightPositions[0]",
+                "lightDiffuse[0]",
+            ]
+            .into_iter()
+            .all(has_uniform);
+        Self {
+            rasterization,
+            transform_and_light,
+        }
+    }
 }
 
 impl RendererInfo {
-    pub(crate) fn host(name: String) -> Self {
-        Self {
-            hardware_accelerated: known_gpu(&name),
-            name,
-        }
-    }
-
     pub(crate) fn software() -> &'static Self {
         static SOFTWARE: std::sync::LazyLock<RendererInfo> =
             std::sync::LazyLock::new(|| RendererInfo {
                 name: "PocketHLE Software Rasterizer".into(),
-                hardware_accelerated: false,
+                acceleration: Acceleration::default(),
             });
         &SOFTWARE
     }
@@ -26,44 +47,57 @@ impl RendererInfo {
 
 // GL_RENDERER has no portable acceleration bit. Prefer false negatives to
 // advertising hardware on an unidentified driver or a software translation layer.
-fn known_gpu(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    if [
-        "llvmpipe",
-        "softpipe",
-        "swrast",
-        "swiftshader",
-        "software",
-        "basic render",
-        "warp",
-        "lavapipe",
-        "virtualbox",
-        "virgl",
-        "svga3d",
-    ]
-    .iter()
-    .any(|marker| name.contains(marker))
+fn known_gpu(vendor: &str, name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    let vendor = vendor.trim().to_ascii_lowercase();
+    if matches!(name.as_str(), "" | "unknown" | "gdi generic")
+        || [
+            "llvmpipe",
+            "softpipe",
+            "swrast",
+            "swiftshader",
+            "software",
+            "basic render",
+            "warp",
+            "lavapipe",
+            "virtualbox",
+            "virgl",
+            "svga3d",
+        ]
+        .iter()
+        .any(|marker| name.contains(marker) || vendor.contains(marker))
     {
         return false;
     }
-    name.split(|c: char| !c.is_ascii_alphanumeric())
+    // Native driver vendors cover new models without a per-device list.
+    // Mesa and ANGLE can expose a generic vendor, so also check the device.
+    matches!(
+        vendor.as_str(),
+        "nvidia corporation"
+            | "ati technologies inc."
+            | "advanced micro devices, inc."
+            | "intel"
+            | "intel inc."
+            | "qualcomm"
+            | "arm"
+            | "imagination technologies"
+            | "apple"
+    ) || name
+        .split(|c: char| !c.is_ascii_alphanumeric())
         .any(|word| {
             matches!(
                 word,
-                "geforce" | "quadro" | "radeon" | "adreno" | "mali" | "powervr" | "immortalis"
+                "nvidia"
+                    | "geforce"
+                    | "quadro"
+                    | "radeon"
+                    | "intel"
+                    | "adreno"
+                    | "mali"
+                    | "powervr"
+                    | "immortalis"
             )
         })
-        || name.starts_with("apple m") && name.as_bytes().get(7).is_some_and(u8::is_ascii_digit)
-        || (name.contains("intel")
-            && [
-                "hd graphics",
-                "iris",
-                "arc(tm)",
-                "arc graphics",
-                "intel(r) graphics",
-            ]
-            .iter()
-            .any(|family| name.contains(family)))
 }
 
 #[cfg(test)]
@@ -75,7 +109,6 @@ mod tests {
         for name in [
             "",
             "unknown",
-            "Unidentified GL",
             "Mesa llvmpipe (LLVM 19.1.7, 256 bits)",
             "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))",
             "ANGLE (Intel, Intel(R) UHD Graphics, Microsoft Basic Render Driver)",
@@ -84,9 +117,35 @@ mod tests {
             "GDI Generic",
             "Apple Metal Software Renderer",
         ] {
-            assert!(!known_gpu(name), "{name}");
+            assert!(!known_gpu("NVIDIA Corporation", name), "{name}");
         }
-        assert!(!RendererInfo::software().hardware_accelerated);
+        assert!(!known_gpu("Unidentified", "Unidentified GL"));
+        assert!(!known_gpu("SwiftShader", "Adreno 650"));
+        assert_eq!(
+            RendererInfo::software().acceleration,
+            Acceleration::default()
+        );
+    }
+
+    #[test]
+    fn rasterization_does_not_require_vertex_lighting() {
+        let detect = |missing: &str| {
+            Acceleration::detect("NVIDIA Corporation", "RTX A2000", |key| key != missing)
+        };
+        assert!(detect("").transform_and_light);
+        for key in ["lightingEnabled", "modelviewMatrix", "lightPositions[0]"] {
+            assert_eq!(
+                detect(key),
+                Acceleration {
+                    rasterization: true,
+                    transform_and_light: false
+                }
+            );
+        }
+        assert_eq!(
+            Acceleration::detect("Mesa", "llvmpipe", |_| true),
+            Acceleration::default()
+        );
     }
 
     #[test]
@@ -100,9 +159,9 @@ mod tests {
             "Mali-G78",
             "Immortalis-G715",
             "PowerVR Rogue GE8320",
-            "Apple M2",
+            "NVIDIA RTX A2000/PCIe/SSE2",
         ] {
-            assert!(known_gpu(name), "{name}");
+            assert!(known_gpu("Mesa", name), "{name}");
         }
     }
 }

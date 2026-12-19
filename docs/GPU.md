@@ -53,11 +53,13 @@ uses a private `pocket-gles` context. Native `d3dm.dll` COM calls are unsupporte
 description. Driver `pocket-d3dm` uses the package version.
 
 - [Hardware capabilities](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms907700%28v%3Dmsdn.10%29)
-  `SupportsHardwareTransformAndLight` and `SupportsHardwareRasterization` are
-  true when PocketHLE recognizes a hardware GPU from the host GL renderer name.
-  This is a conservative estimate. Unknown drivers, software renderers such as
-  llvmpipe and SwiftShader, and lost contexts report false. Once a device exists,
-  its current renderer takes precedence over the initial adapter probe.
+  use the active device when available and a temporary probe before creation.
+  PocketHLE estimates `SupportsHardwareRasterization` from the host GL vendor
+  and renderer strings. `SupportsHardwareTransformAndLight` additionally
+  requires active matrix and lighting uniforms in the linked vertex shader.
+  These checks cannot guarantee hardware execution for every draw.
+  Unrecognized drivers, software renderers such as llvmpipe and SwiftShader,
+  and lost contexts report false for both flags.
 - [Video memory capabilities](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms907744%28v%3Dmsdn.10%29)
   `SupportsVidVertexBuffer` and `SupportsVidIndexBuffer` stay false. Managed
   vertex and index buffers use system memory even with GPU rendering.

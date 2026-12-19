@@ -1625,14 +1625,21 @@ impl Renderer {
                 (gl.GetIntegerv)(GL_COMPRESSED_TEXTURE_FORMATS, formats.as_mut_ptr());
             }
             let compressed_formats = formats.into_iter().map(|n| n as u32).collect();
-            let p = (gl.GetString)(0x1f01);
-            let label = if p.is_null() {
-                "unknown".into()
-            } else {
-                CStr::from_ptr(p.cast()).to_string_lossy().into_owned()
+            let driver_string = |key| {
+                let ptr = (gl.GetString)(key);
+                if ptr.is_null() {
+                    "unknown".to_owned()
+                } else {
+                    CStr::from_ptr(ptr.cast()).to_string_lossy().into_owned()
+                }
             };
+            let vendor = driver_string(crate::GL_VENDOR);
+            let name = driver_string(crate::GL_RENDERER);
             let mut r = Self {
-                info: crate::RendererInfo::host(label),
+                info: crate::RendererInfo {
+                    name,
+                    acceleration: crate::Acceleration::default(),
+                },
                 host,
                 gl,
                 program: 0,
@@ -1781,6 +1788,9 @@ impl Renderer {
             ] {
                 r.cache_uniform(name);
             }
+            r.info.acceleration = crate::Acceleration::detect(&vendor, &r.info.name, |key| {
+                r.uniforms.get(key).is_some_and(|location| *location >= 0)
+            });
             for i in 0..6 {
                 for name in [
                     "sampler",

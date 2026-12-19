@@ -702,10 +702,7 @@ impl Context {
 
     /// Querying identity must not create, bind or synchronize a host context.
     pub fn renderer_name(&self) -> &str {
-        self.gpu.as_ref().map_or_else(
-            || crate::RendererInfo::software().name.as_str(),
-            |gpu| gpu.renderer_name(),
-        )
+        &self.renderer_info().name
     }
 
     /// Only a usable renderer can provide accelerated device capabilities.
@@ -3745,6 +3742,20 @@ impl Context {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires a working EGL context"]
+    fn failed_context_stops_reporting_the_host_renderer() {
+        let mut ctx = Context::new_rgb565(16, 16);
+        ctx.enable_gpu().unwrap();
+        assert_ne!(ctx.renderer_name(), crate::RendererInfo::software().name);
+        ctx.gpu_failure("test", "simulated loss".into());
+        assert_eq!(ctx.renderer_name(), crate::RendererInfo::software().name);
+        assert_eq!(
+            ctx.renderer_info().acceleration,
+            crate::Acceleration::default()
+        );
+    }
+
     #[test]
     #[ignore = "requires host OpenGL; context configuration and full resolution presentation"]
     fn internal_resolution_context_exports_sharp_host_image_and_native_guest_image() {

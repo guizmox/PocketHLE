@@ -99,7 +99,7 @@ impl Startup<'_> {
             }
             (Read, [Value::CapsProperty(id), owner, Value::Null]) => {
                 return caps::PROPERTIES.get(*id).ok_or(invalid)?.read(*owner, || {
-                    self.d3dm.renderer_info(&self.graphics).hardware_accelerated
+                    self.d3dm.renderer_info(&self.graphics).acceleration
                 })
             }
             (EndsWith, [value, suffix]) => {

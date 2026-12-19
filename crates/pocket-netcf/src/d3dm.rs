@@ -907,7 +907,7 @@ impl Graphics {
             (getter, [addr]) => {
                 let property = caps::property(getter).ok_or(Fault::UnsupportedD3dmState)?;
                 let value = property.read(machine.read_address(*addr).ok_or(invalid)?, || {
-                    self.renderer_info(graphics).hardware_accelerated
+                    self.renderer_info(graphics).acceleration
                 })?;
                 return Ok(Some(match value {
                     Value::Boolean(flag) => Int(i32::from(flag)),
@@ -929,11 +929,14 @@ mod tests {
         let mut graphics = Graphics {
             probed_renderer: Some(pocket_gles::RendererInfo {
                 name: "Test GPU".into(),
-                hardware_accelerated: true,
+                acceleration: pocket_gles::Acceleration {
+                    rasterization: true,
+                    transform_and_light: true,
+                },
             }),
             ..Graphics::default()
         };
-        assert!(graphics.renderer_info(&host).hardware_accelerated);
+        assert!(graphics.renderer_info(&host).acceleration.rasterization);
         let mut machine = Machine::new(32);
         let id = machine.service_identity().unwrap();
         let control = machine.service_identity().unwrap();
@@ -941,7 +944,10 @@ mod tests {
         graphics.display = Some(Box::new(
             Display::new(&mut machine, id, control, device).unwrap(),
         ));
-        assert!(!graphics.renderer_info(&host).hardware_accelerated);
+        assert_eq!(
+            graphics.renderer_info(&host).acceleration,
+            pocket_gles::Acceleration::default()
+        );
     }
 
     #[test]

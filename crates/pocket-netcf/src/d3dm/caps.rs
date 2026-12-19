@@ -1,5 +1,6 @@
 //! Only advertise properties with a managed getter backed by the virtual device.
 use super::{Fault, Machine, Member, Value};
+use pocket_gles::Acceleration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
@@ -49,16 +50,20 @@ pub struct Property {
 
 enum Source {
     Fixed(Value),
-    Hardware,
+    Hardware(fn(Acceleration) -> bool),
 }
 impl Property {
-    pub fn read(&self, owner: Value, hardware: impl FnOnce() -> bool) -> Result<Value, Fault> {
+    pub fn read(
+        &self,
+        owner: Value,
+        hardware: impl FnOnce() -> Acceleration,
+    ) -> Result<Value, Fault> {
         if Group::of(owner) != Some(self.owner) {
             return Err(Fault::InvalidD3dmCall);
         }
         Ok(match self.value {
             Source::Fixed(value) => value,
-            Source::Hardware => Value::Boolean(hardware()),
+            Source::Hardware(select) => Value::Boolean(select(hardware())),
         })
     }
 }
@@ -74,12 +79,16 @@ const fn field(owner: Group, name: &'static str, getter: Member, value: Value) -
         value: Source::Fixed(value),
     }
 }
-const fn hardware(name: &'static str, getter: Member) -> Property {
+const fn hardware(
+    name: &'static str,
+    getter: Member,
+    select: fn(Acceleration) -> bool,
+) -> Property {
     Property {
         owner: Group::Hardware,
         name,
         getter,
-        value: Source::Hardware,
+        value: Source::Hardware(select),
     }
 }
 const fn comparison(index: usize) -> Property {
@@ -133,10 +142,12 @@ pub const PROPERTIES: &[Property] = &[
     hardware(
         "SupportsHardwareTransformAndLight",
         Member::HardwareLighting,
+        |caps| caps.transform_and_light,
     ),
     hardware(
         "SupportsHardwareRasterization",
         Member::HardwareRasterization,
+        |caps| caps.rasterization,
     ),
     field(
         Vertex,
@@ -173,12 +184,18 @@ mod tests {
 
     #[test]
     fn only_hardware_properties_consult_the_renderer() {
-        for accelerated in [false, true] {
-            for getter in [Member::HardwareLighting, Member::HardwareRasterization] {
-                let p = property(getter).unwrap();
+        for (rasterization, transform_and_light) in [(false, false), (true, false), (true, true)] {
+            let caps = Acceleration {
+                rasterization,
+                transform_and_light,
+            };
+            for (getter, expected) in [
+                (Member::HardwareLighting, transform_and_light),
+                (Member::HardwareRasterization, rasterization),
+            ] {
                 assert_eq!(
-                    p.read(Value::HardwareCaps, || accelerated),
-                    Ok(Boolean(accelerated))
+                    property(getter).unwrap().read(Value::HardwareCaps, || caps),
+                    Ok(Boolean(expected))
                 );
             }
         }

@@ -76,7 +76,15 @@ pub fn probe_renderer(gpu: bool, scale: u8) -> pocket_gles::RendererInfo {
     render_context(1, 1, gpu, scale).renderer_info().clone()
 }
 
+pub fn probe_renderer_name(gpu: bool, scale: u8) -> String {
+    probe_renderer(gpu, scale).name
+}
+
 impl Device {
+    pub fn renderer_name(&self) -> &str {
+        &self.renderer_info().name
+    }
+
     pub fn renderer_info(&self) -> &pocket_gles::RendererInfo {
         self.context.renderer_info()
     }

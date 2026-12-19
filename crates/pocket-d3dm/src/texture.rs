@@ -285,8 +285,11 @@ mod tests {
     #[test]
     #[ignore = "requires a working EGL context"]
     fn lost_gpu_requires_full_clear_and_preserves_bound_texture() {
+        let probe = crate::probe_renderer(true, 1);
         let mut d = Device::new((16, 16), true, 1).unwrap();
         assert!(d.gpu_active());
+        assert_eq!(d.renderer_name(), probe.name);
+        assert_eq!(d.renderer_info().acceleration, probe.acceleration);
         d.cull = Cull::None;
         d.lighting = false;
         d.enable_depth_surface();
@@ -297,7 +300,10 @@ mod tests {
         let previous = d.frame().unwrap().2.to_vec();
 
         d.context.release_gpu();
-        assert!(!d.renderer_info().hardware_accelerated);
+        assert_eq!(
+            d.renderer_info().acceleration,
+            pocket_gles::Acceleration::default()
+        );
         assert_eq!(d.clear_target(0), Err(Error::Renderer));
         assert_eq!(d.clear(None, Some(1.)), Err(Error::Renderer));
         assert_eq!(d.present(), Err(Error::Renderer));
@@ -305,7 +311,11 @@ mod tests {
 
         d.clear(Some(0), Some(1.)).unwrap();
         assert!(!d.context.gpu_requested());
-        assert!(!d.renderer_info().hardware_accelerated);
+        assert_eq!(d.renderer_name(), crate::probe_renderer_name(false, 1));
+        assert_eq!(
+            d.renderer_info().acceleration,
+            pocket_gles::Acceleration::default()
+        );
         d.begin_scene().unwrap();
         d.draw(Primitive::TriangleStrip, &strip(0.5), 0, 2).unwrap();
         assert_eq!(corners(&mut d), [0xf800; 4]);
