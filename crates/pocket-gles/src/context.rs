@@ -702,9 +702,18 @@ impl Context {
 
     /// Querying identity must not create, bind or synchronize a host context.
     pub fn renderer_name(&self) -> &str {
-        self.gpu
-            .as_ref()
-            .map_or("PocketHLE Software Rasterizer", |gpu| gpu.renderer_name())
+        self.gpu.as_ref().map_or_else(
+            || crate::RendererInfo::software().name.as_str(),
+            |gpu| gpu.renderer_name(),
+        )
+    }
+
+    /// Only a usable renderer can provide accelerated device capabilities.
+    pub fn renderer_info(&self) -> &crate::RendererInfo {
+        match &self.gpu {
+            Some(gpu) if !self.gpu_failed => &gpu.info,
+            _ => crate::RendererInfo::software(),
+        }
     }
 
     pub fn gpu_active(&self) -> bool {

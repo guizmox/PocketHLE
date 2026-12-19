@@ -71,14 +71,14 @@ fn render_context(w: u32, h: u32, gpu: bool, scale: u8) -> Context {
 }
 
 /// Enumerate an adapter before a guest device exists. The caller caches
-/// only the name, so enumeration never retains a native context.
-pub fn probe_renderer_name(gpu: bool, scale: u8) -> String {
-    render_context(1, 1, gpu, scale).renderer_name().to_owned()
+/// the renderer identity, so enumeration never retains a native context.
+pub fn probe_renderer(gpu: bool, scale: u8) -> pocket_gles::RendererInfo {
+    render_context(1, 1, gpu, scale).renderer_info().clone()
 }
 
 impl Device {
-    pub fn renderer_name(&self) -> &str {
-        self.context.renderer_name()
+    pub fn renderer_info(&self) -> &pocket_gles::RendererInfo {
+        self.context.renderer_info()
     }
 
     pub fn new(size: (u32, u32), gpu: bool, scale: u8) -> Result<Self, Error> {

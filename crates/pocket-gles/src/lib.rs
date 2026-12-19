@@ -22,6 +22,8 @@ pub mod lighting;
 pub mod matrix;
 pub mod ordinals;
 pub mod raster;
+mod renderer_info;
+pub use renderer_info::RendererInfo;
 pub mod texture;
 
 pub use consts::*;

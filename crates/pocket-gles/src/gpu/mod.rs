@@ -1394,7 +1394,7 @@ enum SpecializedShader {
 type ProgramState = (u32, HashMap<String, i32>, HashMap<i32, Vec<u32>>);
 
 pub struct Renderer {
-    renderer_name: String,
+    pub(crate) info: crate::RendererInfo,
     host: Host,
     gl: Gl,
     program: u32,
@@ -1625,8 +1625,14 @@ impl Renderer {
                 (gl.GetIntegerv)(GL_COMPRESSED_TEXTURE_FORMATS, formats.as_mut_ptr());
             }
             let compressed_formats = formats.into_iter().map(|n| n as u32).collect();
+            let p = (gl.GetString)(0x1f01);
+            let label = if p.is_null() {
+                "unknown".into()
+            } else {
+                CStr::from_ptr(p.cast()).to_string_lossy().into_owned()
+            };
             let mut r = Self {
-                renderer_name: String::new(),
+                info: crate::RendererInfo::host(label),
                 host,
                 gl,
                 program: 0,
@@ -1822,14 +1828,7 @@ impl Renderer {
             r.select_untextured_program(false)?;
             r.select_affine_program(false);
             r.point_drawing = false;
-            let p = (r.gl.GetString)(0x1f01);
-            let label = if p.is_null() {
-                "unknown".into()
-            } else {
-                CStr::from_ptr(p.cast()).to_string_lossy().into_owned()
-            };
-            log::info!("GLES host OpenGL renderer: {label}");
-            r.renderer_name = label;
+            log::info!("GLES host OpenGL renderer: {}", r.info.name);
             r.check()?;
             if r.native_fixed {
                 // An advertised format is insufficient: some hosts move exact
@@ -1856,7 +1855,7 @@ impl Renderer {
     }
     /// Driver identity captured while this renderer's host context was current.
     pub fn renderer_name(&self) -> &str {
-        &self.renderer_name
+        &self.info.name
     }
 
     unsafe fn compile_program(&mut self, vertex: &str, fragment: &str) -> Result<u32, String> {

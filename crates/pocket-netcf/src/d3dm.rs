@@ -139,7 +139,7 @@ impl Display {
 pub(crate) struct Graphics {
     parameters: BTreeMap<usize, Parameters>,
     display: Option<Box<Display>>,
-    probed_renderer: Option<String>,
+    probed_renderer: Option<pocket_gles::RendererInfo>,
     buffers: BTreeMap<usize, vertex::Buffer>,
     // Immutable value copies use VM identities so the IL stack stays compact.
     materials: BTreeMap<usize, pocket_d3dm::Material>,
@@ -165,16 +165,20 @@ fn subscribe(list: &mut Vec<Value>, handler: Value) -> Result<(), Fault> {
 }
 
 impl Graphics {
-    pub fn adapter_description(&mut self, graphics: &crate::graphics::Graphics) -> &str {
+    pub fn renderer_info<'a>(
+        &'a mut self,
+        graphics: &'a crate::graphics::Graphics,
+    ) -> &'a pocket_gles::RendererInfo {
         if let Some(display) = &self.display {
-            return display.device.renderer_name();
+            return display.device.renderer_info();
+        }
+        // Never create a probe context over an existing managed EGL context.
+        if let Some(info) = graphics.renderer_info() {
+            return info;
         }
         self.probed_renderer.get_or_insert_with(|| {
-            if let Some(name) = graphics.renderer_name() {
-                return name.to_owned();
-            }
             let (gpu, scale) = graphics.render_policy();
-            pocket_d3dm::probe_renderer_name(gpu, scale)
+            pocket_d3dm::probe_renderer(gpu, scale)
         })
     }
 
@@ -372,9 +376,9 @@ impl Graphics {
         assembly: &Assembly<'_>,
         member: Member,
         args: &[Value],
-        size: (u32, u32),
-        gpu: (bool, u8),
+        graphics: &crate::graphics::Graphics,
     ) -> Result<Option<Value>, Fault> {
+        let size = graphics.display_size();
         use Value::{Delegate, Float, Int, Reference as Ref, Vector3};
         let invalid = Fault::InvalidD3dmCall;
         match (member, args) {
@@ -459,6 +463,7 @@ impl Graphics {
                     if p.width == 0 { size.0 } else { p.width },
                     if p.height == 0 { size.1 } else { p.height },
                 );
+                let gpu = graphics.render_policy();
                 let mut device = Device::new(size, gpu.0, gpu.1).map_err(fault)?;
                 if p.auto_depth {
                     device.enable_depth_surface();
@@ -476,6 +481,7 @@ impl Graphics {
                         ..*p
                     },
                 )?;
+                self.probed_renderer = None;
                 self.display = Some(Box::new(display));
             }
             (Member::ResetHandler, [Ref(id), handler @ Delegate { .. }]) => {
@@ -900,7 +906,9 @@ impl Graphics {
             }
             (getter, [addr]) => {
                 let property = caps::property(getter).ok_or(Fault::UnsupportedD3dmState)?;
-                let value = property.read(machine.read_address(*addr).ok_or(invalid)?)?;
+                let value = property.read(machine.read_address(*addr).ok_or(invalid)?, || {
+                    self.renderer_info(graphics).hardware_accelerated
+                })?;
                 return Ok(Some(match value {
                     Value::Boolean(flag) => Int(i32::from(flag)),
                     other => other,
@@ -915,6 +923,27 @@ impl Graphics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn active_software_device_overrides_an_accelerated_probe() {
+        let host = crate::graphics::Graphics::new((16, 16), (false, 1));
+        let mut graphics = Graphics {
+            probed_renderer: Some(pocket_gles::RendererInfo {
+                name: "Test GPU".into(),
+                hardware_accelerated: true,
+            }),
+            ..Graphics::default()
+        };
+        assert!(graphics.renderer_info(&host).hardware_accelerated);
+        let mut machine = Machine::new(32);
+        let id = machine.service_identity().unwrap();
+        let control = machine.service_identity().unwrap();
+        let device = Device::new((16, 16), false, 1).unwrap();
+        graphics.display = Some(Box::new(
+            Display::new(&mut machine, id, control, device).unwrap(),
+        ));
+        assert!(!graphics.renderer_info(&host).hardware_accelerated);
+    }
+
     #[test]
     fn only_reachable_textures_survive_collection() {
         let mut machine = Machine::new(32);

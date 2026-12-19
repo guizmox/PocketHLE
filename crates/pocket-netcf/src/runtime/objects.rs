@@ -98,7 +98,9 @@ impl Startup<'_> {
                 caps::PROPERTIES.get(*id).ok_or(invalid)?.name.to_owned()
             }
             (Read, [Value::CapsProperty(id), owner, Value::Null]) => {
-                return caps::PROPERTIES.get(*id).ok_or(invalid)?.read(*owner)
+                return caps::PROPERTIES.get(*id).ok_or(invalid)?.read(*owner, || {
+                    self.d3dm.renderer_info(&self.graphics).hardware_accelerated
+                })
             }
             (EndsWith, [value, suffix]) => {
                 let suffix = self

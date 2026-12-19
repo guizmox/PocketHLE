@@ -50,8 +50,18 @@ uses a private `pocket-gles` context. Native `d3dm.dll` COM calls are unsupporte
 | Text | Measurement, clipping, wrapping and grouped text draws | Draw text last. Image sprites are unsupported. |
 
 **D3DMobile Doctor** shows the [renderer](#renderer-identity) as the adapter
-description. Driver `pocket-d3dm` uses the package version. Hardware acceleration
-and video memory flags stay false because the device guarantees neither.
+description. Driver `pocket-d3dm` uses the package version.
+
+- [Hardware capabilities](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms907700%28v%3Dmsdn.10%29)
+  `SupportsHardwareTransformAndLight` and `SupportsHardwareRasterization` are
+  true when PocketHLE recognizes a hardware GPU from the host GL renderer name.
+  This is a conservative estimate. Unknown drivers, software renderers such as
+  llvmpipe and SwiftShader, and lost contexts report false. Once a device exists,
+  its current renderer takes precedence over the initial adapter probe.
+- [Video memory capabilities](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms907744%28v%3Dmsdn.10%29)
+  `SupportsVidVertexBuffer` and `SupportsVidIndexBuffer` stay false. Managed
+  vertex and index buffers use system memory even with GPU rendering.
+
 `SupportsPositionalLights` covers point lights with a range and constant,
 linear or quadratic attenuation.
 

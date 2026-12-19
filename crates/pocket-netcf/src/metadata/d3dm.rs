@@ -1275,7 +1275,14 @@ mod tests {
         let device = Ref(machine.service_identity().unwrap());
         let control = Ref(machine.service_identity().unwrap());
         let invoke = |g: &mut Graphics, m: &mut Machine, member, args: &[_]| {
-            g.call(m, &a, member, args, (320, 240), (false, 1)).unwrap()
+            g.call(
+                m,
+                &a,
+                member,
+                args,
+                &crate::graphics::Graphics::new((320, 240), (false, 1)),
+            )
+            .unwrap()
         };
         for (member, args) in [
             (Member::Parameters, &[params][..]),
@@ -1347,11 +1354,17 @@ mod tests {
             let member = a.d3dm_member(TOKEN).unwrap();
             assert_eq!(caps::property(member).unwrap().name, property.name);
             let direct = Graphics::default()
-                .call(&mut m, &a, member, &[addr], (240, 320), (false, 1))
+                .call(
+                    &mut m,
+                    &a,
+                    member,
+                    &[addr],
+                    &crate::graphics::Graphics::new((240, 320), (false, 1)),
+                )
                 .unwrap();
             assert_eq!(direct, Some(Value::Int(1)));
             assert_eq!(
-                property.read(Value::ComparisonCaps),
+                property.read(Value::ComparisonCaps, || unreachable!()),
                 Ok(Value::Boolean(true))
             );
             for blob in [[0, 3, STATIC, 0, 2], [0, 3, INSTANCE, 0, 8]] {

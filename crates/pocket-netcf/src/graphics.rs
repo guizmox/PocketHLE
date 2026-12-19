@@ -470,8 +470,8 @@ impl GraphicsSnapshot {
     }
 }
 impl Graphics {
-    pub(crate) fn renderer_name(&self) -> Option<&str> {
-        self.context.as_ref().map(Context::renderer_name)
+    pub(crate) fn renderer_info(&self) -> Option<&pocket_gles::RendererInfo> {
+        self.context.as_ref().map(Context::renderer_info)
     }
 
     pub(crate) fn has_context(&self) -> bool {

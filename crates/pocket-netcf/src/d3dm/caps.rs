@@ -44,14 +44,22 @@ pub struct Property {
     owner: Group,
     pub name: &'static str,
     getter: Member,
-    value: Value,
+    value: Source,
+}
+
+enum Source {
+    Fixed(Value),
+    Hardware,
 }
 impl Property {
-    pub fn read(&self, owner: Value) -> Result<Value, Fault> {
+    pub fn read(&self, owner: Value, hardware: impl FnOnce() -> bool) -> Result<Value, Fault> {
         if Group::of(owner) != Some(self.owner) {
             return Err(Fault::InvalidD3dmCall);
         }
-        Ok(self.value)
+        Ok(match self.value {
+            Source::Fixed(value) => value,
+            Source::Hardware => Value::Boolean(hardware()),
+        })
     }
 }
 pub fn property(getter: Member) -> Option<&'static Property> {
@@ -63,7 +71,15 @@ const fn field(owner: Group, name: &'static str, getter: Member, value: Value) -
         owner,
         name,
         getter,
-        value,
+        value: Source::Fixed(value),
+    }
+}
+const fn hardware(name: &'static str, getter: Member) -> Property {
+    Property {
+        owner: Group::Hardware,
+        name,
+        getter,
+        value: Source::Hardware,
     }
 }
 const fn comparison(index: usize) -> Property {
@@ -114,18 +130,13 @@ pub const PROPERTIES: &[Property] = &[
         Member::MaxSimultaneousTextures,
         Value::Int(pocket_d3dm::MAX_STAGES as i32),
     ),
-    // A host GL context does not guarantee hardware acceleration.
-    field(
-        Hardware,
+    hardware(
         "SupportsHardwareTransformAndLight",
         Member::HardwareLighting,
-        Boolean(false),
     ),
-    field(
-        Hardware,
+    hardware(
         "SupportsHardwareRasterization",
         Member::HardwareRasterization,
-        Boolean(false),
     ),
     field(
         Vertex,
@@ -161,13 +172,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_hardware_properties_consult_the_renderer() {
+        for accelerated in [false, true] {
+            for getter in [Member::HardwareLighting, Member::HardwareRasterization] {
+                let p = property(getter).unwrap();
+                assert_eq!(
+                    p.read(Value::HardwareCaps, || accelerated),
+                    Ok(Boolean(accelerated))
+                );
+            }
+        }
+        for getter in [Member::VideoVertexBuffer, Member::VideoIndexBuffer] {
+            assert_eq!(
+                property(getter)
+                    .unwrap()
+                    .read(Value::SurfaceCaps, || unreachable!()),
+                Ok(Boolean(false))
+            );
+        }
+    }
+
+    #[test]
     fn properties_have_distinct_getters_and_validate_the_receiver() {
         for p in PROPERTIES {
             let direct = property(p.getter).unwrap();
             assert_eq!(direct.name, p.name);
             assert_eq!(direct.owner, p.owner);
-            assert_eq!(p.read(Value::AdapterDetails), Err(Fault::InvalidD3dmCall));
-            assert_eq!(p.read(Value::DeviceCaps).is_ok(), p.owner == Root);
+            assert_eq!(
+                p.read(Value::AdapterDetails, || unreachable!()),
+                Err(Fault::InvalidD3dmCall)
+            );
+            assert_eq!(
+                p.read(Value::DeviceCaps, || unreachable!()).is_ok(),
+                p.owner == Root
+            );
         }
     }
 }

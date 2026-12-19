@@ -676,7 +676,7 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                     return Err(vm::Fault::InvalidD3dmCall);
                 }
                 let name = if binding == Member::Description {
-                    self.d3dm.adapter_description(&self.graphics)
+                    self.d3dm.renderer_info(&self.graphics).name.as_str()
                 } else {
                     "pocket-d3dm"
                 };
@@ -756,14 +756,9 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                     .ok_or(vm::Fault::InvalidD3dmCall)?;
                 return self.d3dm.load_texture(machine, *device, data).map(Some);
             }
-            return self.d3dm.call(
-                machine,
-                &self.assembly,
-                binding,
-                args,
-                self.graphics.display_size(),
-                self.graphics.render_policy(),
-            );
+            return self
+                .d3dm
+                .call(machine, &self.assembly, binding, args, &self.graphics);
         }
         if let (Some(("System.Drawing", "Color")), Some("get_A"), [addr]) = (kind, member, args) {
             if let Some(vm::Value::Int(argb)) = machine.read_address(*addr) {
@@ -3066,7 +3061,7 @@ mod text3d_tests {
 }
 
 #[cfg(test)]
-fn diagnostic_renderer() -> (bool, String) {
+fn diagnostic_renderer() -> (bool, pocket_gles::RendererInfo) {
     let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
     let mut context = pocket_gles::context::Context::new_rgb565(16, 16);
     if gpu {
@@ -3076,7 +3071,7 @@ fn diagnostic_renderer() -> (bool, String) {
     let name = context.renderer_name();
     assert!(!name.is_empty());
     eprintln!("Expected adapter description: {name}");
-    (gpu, name.to_owned())
+    (gpu, context.renderer_info().clone())
 }
 
 #[cfg(test)]
@@ -3087,7 +3082,13 @@ mod viewer_tests {
     fn adapter_diagnostics() {
         let bytes = std::fs::read(std::env::var_os("POCKETHLE_DOCTOR_EXE").unwrap()).unwrap();
         const BUDGET: usize = 500_000;
-        let (gpu, renderer) = diagnostic_renderer();
+        let (gpu, info) = diagnostic_renderer();
+        let renderer = info.name;
+        let accelerated = if info.hardware_accelerated {
+            "True"
+        } else {
+            "False"
+        };
         for (w, h) in [(240, 320), (320, 240)] {
             let mut s =
                 Session::start_in(&bytes, (w, h), BUDGET, None, None, (gpu, 1), None).unwrap();
@@ -3128,7 +3129,16 @@ mod viewer_tests {
                 let caps = s.startup.forms.tree_labels(cx + 5, cy + 5);
                 assert_eq!(caps.len(), 20);
                 assert_eq!(caps[0], "AdapterOrdinal: 0");
-                assert_eq!(caps[2], "SupportsHardwareTransformAndLight: False");
+                assert_eq!(
+                    caps[2],
+                    format!("SupportsHardwareTransformAndLight: {accelerated}")
+                );
+                assert_eq!(
+                    caps[3],
+                    format!("SupportsHardwareRasterization: {accelerated}")
+                );
+                assert_eq!(caps[7], "SupportsVidVertexBuffer: False");
+                assert_eq!(caps[8], "SupportsVidIndexBuffer: False");
                 assert_eq!(caps[5], "SupportsPositionalLights: True");
                 assert_eq!(
                     &caps[10..],
@@ -3326,7 +3336,8 @@ mod adapter_tests {
     fn driver_information_dialog_uses_the_virtual_adapter() {
         let bytes = std::fs::read(std::env::var_os("POCKETHLE_DRIVERS_EXE").unwrap()).unwrap();
         assert_eq!(crate::graphics_api(&bytes), Some("Direct3D Mobile"));
-        let (gpu, renderer) = diagnostic_renderer();
+        let (gpu, info) = diagnostic_renderer();
+        let renderer = info.name;
         for size in [(240, 320), (320, 240)] {
             let messages = std::cell::RefCell::new(Vec::new());
             let dialog = |message: &str| {

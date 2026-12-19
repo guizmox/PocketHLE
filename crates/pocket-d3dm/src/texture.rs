@@ -297,6 +297,7 @@ mod tests {
         let previous = d.frame().unwrap().2.to_vec();
 
         d.context.release_gpu();
+        assert!(!d.renderer_info().hardware_accelerated);
         assert_eq!(d.clear_target(0), Err(Error::Renderer));
         assert_eq!(d.clear(None, Some(1.)), Err(Error::Renderer));
         assert_eq!(d.present(), Err(Error::Renderer));
@@ -304,6 +305,7 @@ mod tests {
 
         d.clear(Some(0), Some(1.)).unwrap();
         assert!(!d.context.gpu_requested());
+        assert!(!d.renderer_info().hardware_accelerated);
         d.begin_scene().unwrap();
         d.draw(Primitive::TriangleStrip, &strip(0.5), 0, 2).unwrap();
         assert_eq!(corners(&mut d), [0xf800; 4]);
