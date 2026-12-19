@@ -4,12 +4,12 @@ use pocket_d3dm::IndexedDraw;
 
 pub(super) struct Buffer {
     count: usize,
-    data: Vec<u32>,
+    data: pocket_gles::context::IndexBuffer,
     pub created: Vec<Value>,
 }
 
 impl Buffer {
-    fn upload(&mut self, items: &[Value]) -> Result<(), Fault> {
+    fn upload(&mut self, device: &mut pocket_d3dm::Device, items: &[Value]) -> Result<(), Fault> {
         if items.len() != self.count {
             return Err(Fault::InvalidD3dmCall);
         }
@@ -21,9 +21,9 @@ impl Buffer {
                 return Err(Fault::InvalidD3dmCall);
             };
             let short = i16::try_from(index).map_err(|_| Fault::InvalidD3dmCall)?;
-            data.push(u32::from(short as u16));
+            data.push(short as u16);
         }
-        self.data = data;
+        device.commit_indices(&mut self.data, data).map_err(fault)?;
         Ok(())
     }
 }
@@ -42,7 +42,7 @@ impl Graphics {
         match (member, args) {
             (
                 Member::IndexBuffer,
-                [Ref(id), ManagedType(ty), Int(n), Ref(device), Int(0 | 128), Int(1)],
+                [Ref(id), ManagedType(ty), Int(n), Ref(device), Int(0 | 128), Int(pool @ (0 | 1))],
             ) if *device == d.id && *n > 0 => {
                 if assembly.framework_type(*ty) != Some(("System", "Int16")) {
                     return Err(Fault::UnsupportedD3dmState);
@@ -57,7 +57,11 @@ impl Graphics {
                     *id,
                     Buffer {
                         count,
-                        data: Vec::new(),
+                        data: if *pool == 0 {
+                            d.device.reserve_indices(count).map_err(fault)?
+                        } else {
+                            Default::default()
+                        },
                         created: Vec::new(),
                     },
                 );
@@ -69,7 +73,7 @@ impl Graphics {
             (Member::IndexData, [Ref(id), array, Int(0), Int(0)]) => {
                 let buffer = d.index_buffers.get_mut(id).ok_or(InvalidD3dmCall)?;
                 machine.charge(buffer.count)?;
-                buffer.upload(machine.array(*array).ok_or(InvalidD3dmCall)?)?;
+                buffer.upload(&mut d.device, machine.array(*array).ok_or(InvalidD3dmCall)?)?;
             }
             (Member::Indices, [Ref(id), value]) if *id == d.id => {
                 d.indices = match value {
@@ -97,7 +101,7 @@ impl Graphics {
                     primitive_count: u32::try_from(*primitives).map_err(|_| InvalidD3dmCall)?,
                 };
                 d.device
-                    .draw_indexed(vertices, &buffer.data, draw)
+                    .draw_index_buffer(vertices, &buffer.data, draw)
                     .map_err(fault)?;
             }
             _ => return Err(InvalidD3dmCall),
@@ -112,17 +116,21 @@ mod tests {
     #[test]
     fn upload_preserves_index_bits_and_rejects_partial_replacement() {
         use Value::Int;
+        let mut device = pocket_d3dm::Device::new((1, 1), false, 1).unwrap();
         let mut b = Buffer {
             count: 3,
-            data: Vec::new(),
+            data: Default::default(),
             created: Vec::new(),
         };
-        b.upload(&[Int(0), Int(-1), Int(7)]).unwrap();
-        assert_eq!(b.upload(&[Int(1)]), Err(Fault::InvalidD3dmCall));
+        b.upload(&mut device, &[Int(0), Int(-1), Int(7)]).unwrap();
         assert_eq!(
-            b.upload(&[Int(1), Int(2), Value::Null]),
+            b.upload(&mut device, &[Int(1)]),
             Err(Fault::InvalidD3dmCall)
         );
-        assert_eq!(b.data, [0, 65535, 7]);
+        assert_eq!(
+            b.upload(&mut device, &[Int(1), Int(2), Value::Null]),
+            Err(Fault::InvalidD3dmCall)
+        );
+        assert_eq!(b.data.indices(), [0, 65535, 7]);
     }
 }

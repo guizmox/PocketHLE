@@ -68,17 +68,21 @@ impl Buffer {
         Ok(values)
     }
 
-    pub(super) fn unlock(&mut self, machine: &Machine) -> Result<(), Fault> {
+    pub(super) fn unlock(
+        &mut self,
+        machine: &Machine,
+        device: &mut pocket_d3dm::Device,
+    ) -> Result<(), Fault> {
         // Commit only a fully validated upload. Failed writes leave the lock intact.
         let array = machine
             .array(self.locked.ok_or(Fault::InvalidD3dmCall)?)
             .ok_or(Fault::Reference)?;
-        self.upload(array)?;
+        self.upload(array, device)?;
         self.locked = None;
         Ok(())
     }
 
-    fn upload(&mut self, array: &[Value]) -> Result<(), Fault> {
+    fn upload(&mut self, array: &[Value], device: &mut pocket_d3dm::Device) -> Result<(), Fault> {
         if array.len() != self.count {
             return Err(Fault::InvalidD3dmCall);
         }
@@ -114,7 +118,12 @@ impl Buffer {
                 },
             })
         });
-        self.data = Some(VertexBuffer::upload(self.layout, vertices).map_err(fault)?);
+        device
+            .commit_vertices(
+                &mut self.data,
+                VertexBuffer::upload(self.layout, vertices).map_err(fault)?,
+            )
+            .map_err(fault)?;
 
         Ok(())
     }
@@ -151,7 +160,7 @@ impl Graphics {
         match (member, args) {
             (
                 Member::Buffer,
-                [Ref(id), Value::ManagedType(ty), Int(count), Ref(device), Int(0 | 128), Value::VertexFormat(layout), Int(1)],
+                [Ref(id), Value::ManagedType(ty), Int(count), Ref(device), Int(0 | 128), Value::VertexFormat(layout), Int(pool @ (0 | 1))],
             ) => {
                 self.display(*device)?;
                 if assembly.vertex_layout(*ty) != Some(*layout) {
@@ -167,12 +176,22 @@ impl Graphics {
                 {
                     return Err(Fault::Budget);
                 }
+                let data = if *pool == 0 {
+                    Some(
+                        self.display(*device)?
+                            .device
+                            .reserve_vertices(layout.flags(), count)
+                            .map_err(fault)?,
+                    )
+                } else {
+                    None
+                };
                 self.buffers.insert(
                     *id,
                     Buffer {
                         layout: *layout,
                         count,
-                        data: None,
+                        data,
                         locked: None,
                         created: Vec::new(),
                     },
@@ -188,7 +207,10 @@ impl Graphics {
                     .filter(|b| b.locked.is_none())
                     .ok_or(invalid)?;
                 machine.charge(buffer.count)?;
-                buffer.upload(machine.array(*array).ok_or(Fault::InvalidD3dmCall)?)?;
+                buffer.upload(
+                    machine.array(*array).ok_or(Fault::InvalidD3dmCall)?,
+                    &mut self.display.as_mut().ok_or(Fault::InvalidD3dmCall)?.device,
+                )?;
             }
             (Member::CreatedHandler, [Ref(id), handler @ Delegate { .. }]) => subscribe(
                 &mut self.buffers.get_mut(id).ok_or(invalid)?.created,
@@ -213,6 +235,7 @@ mod tests {
     use super::*;
     #[test]
     fn lock_rejects_reentry_and_preserves_committed_data() {
+        let mut device = pocket_d3dm::Device::new((1, 1), false, 1).unwrap();
         let mut machine = Machine::new(32);
         let mut buffer = Buffer {
             layout: Layout::PositionColored,
@@ -221,7 +244,10 @@ mod tests {
             locked: None,
             created: Vec::new(),
         };
-        assert_eq!(buffer.unlock(&machine), Err(Fault::InvalidD3dmCall));
+        assert_eq!(
+            buffer.unlock(&machine, &mut device),
+            Err(Fault::InvalidD3dmCall)
+        );
         let array = buffer.lock(&mut machine).unwrap();
         assert_eq!(buffer.lock(&mut machine), Err(Fault::InvalidD3dmCall));
         let vertex = Value::Vertex(
@@ -229,12 +255,15 @@ mod tests {
             [1f32.to_bits(), 0, 0, 0x78123456, 0, 0, 0, 0],
         );
         machine.array_mut(array).unwrap()[0] = vertex;
-        buffer.unlock(&machine).unwrap();
+        buffer.unlock(&machine, &mut device).unwrap();
         machine.array_mut(array).unwrap()[0] = Value::Null;
         let next = buffer.lock(&mut machine).unwrap();
         assert_eq!(machine.array(next).unwrap(), &[vertex]);
         machine.array_mut(next).unwrap()[0] = Value::Null;
-        assert_eq!(buffer.unlock(&machine), Err(Fault::InvalidD3dmCall));
+        assert_eq!(
+            buffer.unlock(&machine, &mut device),
+            Err(Fault::InvalidD3dmCall)
+        );
         assert_eq!(buffer.locked, Some(next));
         assert!(matches!(
             buffer
@@ -252,6 +281,7 @@ mod tests {
 
     #[test]
     fn typed_locks_round_trip_all_layouts() {
+        let mut device = pocket_d3dm::Device::new((1, 1), false, 1).unwrap();
         let mut machine = Machine::new(64);
         for (layout, words, color) in [
             (Layout::PositionTextured, 5, None),
@@ -276,10 +306,10 @@ mod tests {
                 locked: None,
                 created: Vec::new(),
             };
-            buffer.upload(&[vertex]).unwrap();
+            buffer.upload(&[vertex], &mut device).unwrap();
             let array = buffer.lock(&mut machine).unwrap();
             assert_eq!(machine.array(array).unwrap(), &[vertex]);
-            buffer.unlock(&machine).unwrap();
+            buffer.unlock(&machine, &mut device).unwrap();
         }
     }
 }

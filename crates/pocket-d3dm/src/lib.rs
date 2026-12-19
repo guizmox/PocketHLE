@@ -333,6 +333,68 @@ impl Device {
 mod tests {
     use super::*;
     #[test]
+    fn software_device_rejects_video_reservations() {
+        let mut d = Device::new((8, 8), false, 1).unwrap();
+        assert!(d.reserve_indices(3).is_err());
+        assert!(d
+            .reserve_vertices(Layout::PositionColored.flags(), 3)
+            .is_err());
+    }
+
+    #[test]
+    #[ignore = "requires host GL"]
+    fn native_buffers_match_system_and_preserve_failed_replacements() {
+        let mut d = Device::new((16, 16), true, 1).unwrap();
+        d.lighting = false;
+        d.cull = Cull::None;
+        let vertices = |argb| {
+            VertexBuffer::upload(
+                Layout::PositionColored,
+                [[-1., -1., 0.5], [1., -1., 0.5], [0., 1., 0.5]]
+                    .into_iter()
+                    .map(|position| Ok(Vertex::Colored { position, argb })),
+            )
+            .unwrap()
+        };
+        let mut vb = Some(
+            d.reserve_vertices(Layout::PositionColored.flags(), 3)
+                .unwrap(),
+        );
+        let mut ib = d.reserve_indices(4).unwrap();
+        d.commit_indices(&mut ib, vec![99, 0, 1, 2]).unwrap();
+        assert!(d.commit_indices(&mut ib, vec![0, 0]).is_err());
+        assert_eq!(ib.indices(), [99, 0, 1, 2]);
+        let render = |d: &mut Device, v: &VertexBuffer, video: bool| {
+            d.clear_target(0xff000000).unwrap();
+            d.begin_scene().unwrap();
+            let draw = IndexedDraw {
+                primitive: Primitive::TriangleList,
+                vertices: 0..3,
+                base_vertex: 0,
+                start_index: 1,
+                primitive_count: 1,
+            };
+            if video {
+                d.draw_index_buffer(v, &ib, draw).unwrap()
+            } else {
+                d.draw_indexed(v, &[99, 0, 1, 2], draw).unwrap()
+            }
+            d.end_scene().unwrap();
+            d.present().unwrap();
+            d.frame().unwrap().2.to_vec()
+        };
+        let mut previous = Vec::new();
+        for argb in [0xffff0000, 0xff00ff00] {
+            let expected = render(&mut d, &vertices(argb), false);
+            assert_ne!(expected, previous);
+            d.commit_vertices(&mut vb, vertices(argb)).unwrap();
+            let actual = render(&mut d, vb.as_ref().unwrap(), true);
+            assert_eq!(actual, expected);
+            previous = expected;
+        }
+    }
+
+    #[test]
     fn indexed_colors_and_text_publish_together() {
         let mut d = Device::new((16, 16), false, 1).unwrap();
         d.lighting = false;

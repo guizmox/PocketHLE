@@ -575,7 +575,7 @@ impl Graphics {
             }
             (Member::Unlock, [Ref(id)]) => {
                 if let Some(buffer) = self.buffers.get_mut(id) {
-                    buffer.unlock(machine)?;
+                    buffer.unlock(machine, &mut self.display.as_mut().ok_or(invalid)?.device)?;
                 } else {
                     let d = self.display.as_mut().ok_or(invalid)?;
                     if d.uploads.contains(*id) {

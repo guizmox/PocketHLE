@@ -87,6 +87,56 @@ impl Device {
         indices: &[u32],
         draw: IndexedDraw,
     ) -> Result<(), Error> {
+        let (mode, range) = self.validate_indices(buffer, indices, &draw)?;
+        let adjusted = indices[range]
+            .iter()
+            .map(|i| i.wrapping_add_signed(draw.base_vertex));
+        let view = buffer.view();
+        self.prepare_draw(&view)?;
+        self.context
+            .draw_elements_iter(&mut view.reader(), mode, adjusted);
+        self.check()
+    }
+
+    pub fn draw_index_buffer(
+        &mut self,
+        buffer: &VertexBuffer,
+        indices: &pocket_gles::context::IndexBuffer,
+        draw: IndexedDraw,
+    ) -> Result<(), Error> {
+        let (mode, range) = self.validate_indices(buffer, indices.indices(), &draw)?;
+        let view = buffer.view();
+        self.prepare_draw(&view)?;
+        self.context
+            .draw_index_buffer(&mut view.reader(), mode, indices, range, draw.base_vertex);
+        self.check()
+    }
+
+    pub fn reserve_indices(
+        &mut self,
+        count: usize,
+    ) -> Result<pocket_gles::context::IndexBuffer, Error> {
+        self.context
+            .reserve_indices(count)
+            .map_err(|_| Error::Renderer)
+    }
+
+    pub fn commit_indices(
+        &mut self,
+        buffer: &mut pocket_gles::context::IndexBuffer,
+        indices: Vec<u16>,
+    ) -> Result<(), Error> {
+        self.context
+            .upload_indices(buffer, indices)
+            .map_err(|_| Error::Renderer)
+    }
+
+    fn validate_indices<T: Copy + Into<u32>>(
+        &self,
+        buffer: &VertexBuffer,
+        indices: &[T],
+        draw: &IndexedDraw,
+    ) -> Result<(u32, Range<usize>), Error> {
         let (mode, count) = draw.primitive.submission(draw.primitive_count)?;
         let end = draw
             .start_index
@@ -104,17 +154,13 @@ impl Device {
                 .end
                 .checked_add_signed(base)
                 .is_none_or(|end| end > buffer.count())
-            || indices.iter().any(|i| !draw.vertices.contains(i))
+            || indices
+                .iter()
+                .any(|i| !draw.vertices.contains(&(*i).into()))
         {
             return Err(Error::InvalidCall);
         }
-        // Both translated endpoints fit, so every selected index fits too.
-        let adjusted = indices.iter().map(|i| i.wrapping_add_signed(base));
-        let view = buffer.view();
-        self.prepare_draw(&view)?;
-        self.context
-            .draw_elements_iter(&mut view.reader(), mode, adjusted);
-        self.check()
+        Ok((mode, draw.start_index as usize..end as usize))
     }
 }
 

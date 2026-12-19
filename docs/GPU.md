@@ -61,8 +61,23 @@ description. Driver `pocket-d3dm` uses the package version.
   Unrecognized drivers, software renderers such as llvmpipe and SwiftShader,
   and lost contexts report false for both flags.
 - [Video memory capabilities](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms907744%28v%3Dmsdn.10%29)
-  `SupportsVidVertexBuffer` and `SupportsVidIndexBuffer` stay false. Managed
-  vertex and index buffers use system memory even with GPU rendering.
+  `SupportsVidVertexBuffer` and `SupportsVidIndexBuffer` follow hardware
+  rasterization. Both accelerated backends support native array and element
+  buffers. These flags describe allocation support. The host driver controls
+  physical placement, including shared memory on mobile GPUs.
+
+Managed applications can request video memory (pool 0) for typed or raw
+vertex buffers and standalone 16-bit index buffers. Creation reserves the
+native store. A complete validated upload updates it and keeps a CPU copy
+for locks, range checks and software rendering. Pool 1 keeps the original
+system-memory path. Mesh buffers and textures have separate rules.
+
+GLES 1.x also reuses static buffer objects until a successful write. Direct
+vertex draws require compatible attribute formats in a single buffer.
+Direct index draws require aligned 16-bit indices with matching vertex
+rebasing. Other draws use the existing conversion or streaming paths.
+Guest pointers are never submitted to GL. Snapshots omit native handles.
+GLES 2.0 manages its own buffers.
 
 `SupportsPositionalLights` covers point lights with a range and constant,
 linear or quadratic attenuation.
@@ -81,6 +96,7 @@ are unsupported.
 | Typed vertex buffers | 256 | 65,536 vertices per buffer, 262,144 total |
 | Raw vertex and texture streams | 256 combined | 16 MiB of declared sizes, full write-only locks |
 | Standalone index buffers | 256 | 1,048,576 indices total |
+| Native geometry per renderer | 1,024 | 64 MiB total, in addition to the CPU copies |
 
 A short stream write leaves the lock open. Index updates preserve mesh subsets
 and must stay within their vertex ranges. Adjacency stops after eight million

@@ -223,6 +223,7 @@ impl Device {
             return Err(Error::Unsupported);
         }
         let view = VertexView {
+            video: None,
             flags: mesh.format,
             bytes: &mesh.vertices,
         };

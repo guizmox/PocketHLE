@@ -74,8 +74,16 @@ impl raster::TextureSampler for SoftwareSampler<'_> {
     }
 }
 
+mod geometry;
+pub use geometry::IndexBuffer;
+
 /// Read access to the guest's address space.
 pub trait GuestMemory {
+    /// Optional native mirror and the address represented by its first byte.
+    fn vertex_store(&self) -> Option<(u32, &crate::gpu::VideoBuffer)> {
+        None
+    }
+
     /// Copy `len` bytes starting at `addr` into `out`. Returns `false`
     /// if any part of the range is unmapped, in which case the caller
     /// skips the draw rather than rendering garbage.
@@ -205,12 +213,25 @@ const MAX_TEXTURE_UNITS: usize = raster::MAX_TEXTURE_STAGES;
 /// or indices (`GL_ELEMENT_ARRAY_BUFFER`). The guest uploads once and
 /// then draws from the buffer many times, so keeping the bytes on the
 /// host side means a draw does not re-read guest memory at all.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Buffer {
-    pub data: Vec<u8>,
-    /// The `GL_STATIC_DRAW` / `GL_DYNAMIC_DRAW` hint. Recorded for
-    /// debugging; a software rasterizer has no use for it.
+    #[serde(skip)]
+    video: Option<crate::gpu::VideoBuffer>,
+    pub(crate) data: Vec<u8>,
+    /// Only static stores are eligible for native promotion.
     pub usage: u32,
+}
+
+// A checkpoint owns only CPU data. It cannot extend the lifetime of a GL
+// object or restore a name into a different context.
+impl Clone for Buffer {
+    fn clone(&self) -> Self {
+        Self {
+            data: self.data.clone(),
+            usage: self.usage,
+            video: None,
+        }
+    }
 }
 
 impl Default for Buffer {
@@ -218,6 +239,7 @@ impl Default for Buffer {
         Self {
             data: Vec::new(),
             usage: GL_STATIC_DRAW,
+            video: None,
         }
     }
 }
@@ -1184,6 +1206,7 @@ impl Context {
         if let Some(src) = data {
             buf.data.copy_from_slice(&src[..size]);
         }
+        buf.video = None;
         buf.usage = usage;
         log::debug!(
             "GLES buffer data target=0x{target:04x} name={name} size={size} usage=0x{usage:04x} initialised={}",
@@ -1200,6 +1223,7 @@ impl Context {
         let name = self.bound_buffer_name(target).unwrap();
         let buf = self.buffers.get_mut(&name).unwrap();
         let start = offset as usize;
+        buf.video = None;
         buf.data[start..start + data.len()].copy_from_slice(data);
     }
 
@@ -2929,7 +2953,7 @@ impl Context {
             return;
         }
         let end = first + count;
-        self.draw_indexed(mem, mode, first..end, (end - first) as usize, true);
+        self.draw_indexed(mem, mode, first..end, (end - first) as usize, true, None);
     }
 
     /// `glDrawElements`. `indices` has already been read out of guest
@@ -2951,7 +2975,7 @@ impl Context {
         {
             return;
         }
-        self.draw_indexed(mem, mode, indices, count, false);
+        self.draw_indexed(mem, mode, indices, count, false, None);
     }
 
     fn validate_draw(&mut self, mode: u32, count: u32) -> bool {
@@ -3030,7 +3054,27 @@ impl Context {
             self.index_scratch = bytes;
         }
         if !indices.is_empty() {
-            self.draw_elements(mem, mode, &indices);
+            let store = if width == 2
+                && pointer.is_multiple_of(2)
+                && self.element_array_buffer != 0
+                && cfg!(target_endian = "little")
+            {
+                self.static_store(self.element_array_buffer, GL_ELEMENT_ARRAY_BUFFER)
+                    .map(|mut binding| {
+                        binding.offset = pointer as usize;
+                        (binding, 0)
+                    })
+            } else {
+                None
+            };
+            self.draw_indexed(
+                mem,
+                mode,
+                indices.iter().copied(),
+                indices.len(),
+                false,
+                store,
+            );
         }
         self.decoded_indices = indices;
     }
@@ -3062,6 +3106,26 @@ impl Context {
         start.checked_add(len as u32)?;
         if len > 1024 * 1024 {
             return None;
+        }
+        if let Some(binding) = stream.vertex_store {
+            let offset = (start as usize).checked_sub(binding.offset)?;
+            let size = array.size.min(components);
+            if offset.checked_add(len)? > binding.size
+                || !offset.is_multiple_of(comp as usize)
+                || !stride.is_multiple_of(comp)
+                || (array.ty == GL_FIXED && !native_fixed)
+                || !(1..=4).contains(&size)
+            {
+                return None;
+            }
+            stream.attributes[slot] = Some(crate::gpu::StreamAttribute {
+                size: size as i32,
+                ty: array.ty,
+                normalized: (normalize && !matches!(array.ty, GL_FLOAT | GL_FIXED)) as u8,
+                stride: i32::try_from(stride).ok()?,
+                offset,
+            });
+            return Some(());
         }
         let source = if array.buffer != 0 {
             self.buffers.get(&array.buffer)?.slice(start, len)?
@@ -3149,11 +3213,15 @@ impl Context {
             return false;
         };
         let span = hi - lo;
-        if span >= 65536 || span > (count as u32).saturating_mul(4) {
+        if span >= 65536
+            || (stream.vertex_store.is_none() && span > (count as u32).saturating_mul(4))
+        {
             return false;
         }
         stream.count = span as usize + 1;
-        if !sequential {
+        if !sequential && stream.vertex_store.is_some() {
+            stream.indices.extend(indices.map(|i| (i - lo) as u16));
+        } else if !sequential {
             stream.coverage.resize(stream.count, 0);
             stream.coverage.fill(0);
             for i in indices {
@@ -3257,6 +3325,7 @@ impl Context {
         indices: impl Iterator<Item = u32> + Clone,
         count: usize,
         sequential: bool,
+        element_store: Option<(crate::gpu::geometry::Binding, u32)>,
     ) {
         if self.gpu_failed {
             return;
@@ -3304,7 +3373,26 @@ impl Context {
         let stages = &stage_storage[..stage_count];
         let coordinate_units = self.texture_coordinate_units(stages);
         self.recycle_prepared_arrays();
+        let can_stream = self.gpu.is_some()
+            && !framebuffer_fetch
+            && !self.state.logic_op
+            && !self.es11.pretransform
+            && ((self.state.smooth_shading
+                && matches!(
+                    mode,
+                    GL_TRIANGLES | GL_TRIANGLE_STRIP | GL_TRIANGLE_FAN | GL_POINTS | GL_LINES
+                ))
+                || (!self.state.smooth_shading && mode == GL_TRIANGLES));
+        let mut vertex_store = None;
+        let mut index_store = None;
         if let (Some(lo), Some(hi)) = (indices.clone().min(), indices.clone().max()) {
+            if self.state.smooth_shading {
+                // The stream rebases at its minimum. Native indices are usable
+                // only when the original index zero maps to that same vertex.
+                index_store = element_store
+                    .filter(|(_, base)| *base == lo)
+                    .map(|(binding, _)| binding);
+            }
             let mut arrays = [ArrayPointer::default(); MAX_TEXTURE_UNITS + 4];
             arrays[0] = self.vertex_array;
             let mut array_count = 1;
@@ -3329,8 +3417,26 @@ impl Context {
             }
             let mut spans = [(0u32, 0u32); MAX_TEXTURE_UNITS + 4];
             let mut span_count = 0;
+            let name = self.vertex_array.buffer;
+            if can_stream
+                && self.state.smooth_shading
+                && arrays[..array_count].iter().all(|a| a.buffer == name)
+            {
+                vertex_store = if name != 0 {
+                    self.static_store(name, GL_ARRAY_BUFFER)
+                } else {
+                    mem.vertex_store().and_then(|(base, video)| {
+                        let mut binding = self
+                            .gpu
+                            .as_ref()?
+                            .geometry_binding(video, GL_ARRAY_BUFFER)?;
+                        binding.offset = base as usize;
+                        Some(binding)
+                    })
+                };
+            }
             for &array in &arrays[..array_count] {
-                if array.buffer != 0 {
+                if array.buffer != 0 || vertex_store.is_some() {
                     continue;
                 }
                 let span = (|| {
@@ -3387,19 +3493,11 @@ impl Context {
             modelview: *self.modelview.current(),
             textures: std::array::from_fn(|i| *self.texture_matrix[i].current()),
         };
-        if self.gpu.is_some()
-            && !framebuffer_fetch
-            && !self.state.logic_op
-            && !self.es11.pretransform
-            && ((self.state.smooth_shading
-                && matches!(
-                    mode,
-                    GL_TRIANGLES | GL_TRIANGLE_STRIP | GL_TRIANGLE_FAN | GL_POINTS | GL_LINES
-                ))
-                || (!self.state.smooth_shading && mode == GL_TRIANGLES))
-        {
+        if can_stream {
             let mut stream = std::mem::take(&mut self.vertex_stream);
             let mut flat = std::mem::take(&mut self.flat_vertex_stream);
+            stream.vertex_store = vertex_store;
+            stream.index_store = index_store;
             let mut ready = self.prepare_vertex_stream(
                 &mut stream,
                 indices.clone(),
@@ -4174,6 +4272,62 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    #[ignore = "requires desktop GL and GLES2"]
+    fn static_geometry_reuses_and_invalidates_native_stores() {
+        for es in [false, true] {
+            let mut c = native_ctx(es);
+            let names = c.gen_buffers(2);
+            let positions = [-1i16, -1, 0, 1, -1, 0, 0, 1, 0]
+                .into_iter()
+                .flat_map(i16::to_le_bytes)
+                .collect::<Vec<_>>();
+            c.bind_buffer(GL_ARRAY_BUFFER, names[0]);
+            c.buffer_data(
+                GL_ARRAY_BUFFER,
+                positions.len(),
+                Some(&positions),
+                GL_STATIC_DRAW,
+            );
+            c.set_vertex_pointer(3, GL_SHORT, 6, 0);
+            c.set_client_state(GL_VERTEX_ARRAY, true);
+            c.bind_buffer(GL_ELEMENT_ARRAY_BUFFER, names[1]);
+            c.buffer_data(
+                GL_ELEMENT_ARRAY_BUFFER,
+                8,
+                Some(&[99, 0, 0, 0, 1, 0, 2, 0]),
+                GL_STATIC_DRAW,
+            );
+            let draw = |c: &mut Context| {
+                c.draw_elements_from_guest(&mut NoMem, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 2);
+                c.sync_gpu();
+            };
+            draw(&mut c);
+            assert!(c.vertex_stream.bytes.is_empty());
+            let name = c.vertex_stream.vertex_store.unwrap().name;
+            assert!(c.buffers[&names[0]].clone().video.is_none());
+            assert_eq!(c.vertex_stream.index_store.unwrap().offset, 2);
+            assert_eq!(pixel(&c, 32, 32), [255; 4]);
+            draw(&mut c);
+            assert_eq!(c.vertex_stream.vertex_store.unwrap().name, name);
+            c.buffer_sub_data(GL_ARRAY_BUFFER, 0, &[0; 18]);
+            assert!(c.buffers[&names[0]].video.is_none());
+            c.buffer_sub_data(GL_ELEMENT_ARRAY_BUFFER, 2, &[2, 0, 1, 0, 0, 0]);
+            assert!(c.buffers[&names[1]].video.is_none());
+            c.current_color = [1., 0., 0., 1.];
+            draw(&mut c);
+            assert_eq!(pixel(&c, 32, 32), [255; 4]);
+            c.buffer_data(
+                GL_ARRAY_BUFFER,
+                positions.len(),
+                Some(&positions),
+                GL_STATIC_DRAW,
+            );
+            draw(&mut c);
+            assert_eq!(pixel(&c, 32, 32), [255, 0, 0, 255]);
+        }
+    }
+
     #[test]
     #[ignore = "requires native GL/GLES2; captured VBOs, strides, indices and update semantics"]
     fn gpu_stream_preserves_vbo_capture_and_first_with_normalized_colours() {

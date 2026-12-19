@@ -90,6 +90,7 @@ pub enum Vertex {
 }
 
 pub struct VertexBuffer {
+    video: Option<pocket_gles::gpu::VideoBuffer>,
     flags: u32,
     bytes: Vec<u8>,
 }
@@ -101,6 +102,50 @@ fn floats(out: &mut Vec<u8>, values: &[f32]) -> Result<(), Error> {
         out.extend_from_slice(&x.to_le_bytes());
     }
     Ok(())
+}
+
+impl crate::Device {
+    /// Reserve native storage now, but expose no drawable vertices until upload.
+    pub fn reserve_vertices(&mut self, flags: u32, count: usize) -> Result<VertexBuffer, Error> {
+        if !(1..=MAX_VERTICES).contains(&count) {
+            return Err(Error::InvalidCall);
+        }
+        let size = count
+            .checked_mul(VertexBuffer::packed_stride(flags)? as usize)
+            .ok_or(Error::InvalidCall)?;
+        let video = self
+            .context
+            .reserve_vertices(size)
+            .map_err(|_| Error::Renderer)?;
+        Ok(VertexBuffer {
+            flags: if flags == 0x101 { TEX1 } else { flags },
+            bytes: Vec::new(),
+            video: Some(video),
+        })
+    }
+
+    pub fn commit_vertices(
+        &mut self,
+        slot: &mut Option<VertexBuffer>,
+        mut data: VertexBuffer,
+    ) -> Result<(), Error> {
+        if data.video.is_some() {
+            return Err(Error::InvalidCall);
+        }
+        if let Some(old) = slot.as_mut() {
+            if let Some(video) = &old.video {
+                if old.flags != data.flags {
+                    return Err(Error::InvalidCall);
+                }
+                self.context
+                    .upload_vertices(video, &data.bytes)
+                    .map_err(|_| Error::Renderer)?;
+                data.video = old.video.take();
+            }
+        }
+        *slot = Some(data);
+        Ok(())
+    }
 }
 
 impl VertexBuffer {
@@ -135,6 +180,7 @@ impl VertexBuffer {
             }
         }
         Ok(Self {
+            video: None,
             flags: if flags == 0x101 { TEX1 } else { flags },
             bytes,
         })
@@ -210,6 +256,7 @@ impl VertexBuffer {
             return Err(Error::InvalidCall);
         }
         Ok(Self {
+            video: None,
             flags: layout.flags(),
             bytes: out,
         })
@@ -258,6 +305,7 @@ impl VertexBuffer {
     }
     pub(crate) fn view(&self) -> VertexView<'_> {
         VertexView {
+            video: self.video.as_ref(),
             flags: self.flags,
             bytes: &self.bytes,
         }
@@ -265,13 +313,14 @@ impl VertexBuffer {
 }
 
 pub(crate) struct VertexView<'a> {
+    pub video: Option<&'a pocket_gles::gpu::VideoBuffer>,
     pub flags: u32,
     pub bytes: &'a [u8],
 }
 
 impl VertexView<'_> {
     pub(crate) fn reader(&self) -> impl GuestMemory + '_ {
-        Reader(self.bytes)
+        Reader(self.bytes, self.video)
     }
     pub(crate) fn configure(
         &self,
@@ -323,8 +372,11 @@ impl VertexView<'_> {
         Ok(())
     }
 }
-struct Reader<'a>(&'a [u8]);
+struct Reader<'a>(&'a [u8], Option<&'a pocket_gles::gpu::VideoBuffer>);
 impl GuestMemory for Reader<'_> {
+    fn vertex_store(&self) -> Option<(u32, &pocket_gles::gpu::VideoBuffer)> {
+        self.1.map(|video| (BASE, video))
+    }
     fn read(&mut self, addr: u32, len: usize, out: &mut Vec<u8>) -> bool {
         let Some(bytes) = addr
             .checked_sub(BASE)

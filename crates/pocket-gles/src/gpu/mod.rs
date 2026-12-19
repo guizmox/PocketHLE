@@ -2,6 +2,8 @@
 pub mod checkpoint_transfer;
 mod depth_bias;
 mod fixed_vertices;
+pub(crate) mod geometry;
+pub use geometry::VideoBuffer;
 mod platform;
 mod surface_snapshot;
 pub use surface_snapshot::NativeSurfaceSnapshot;
@@ -87,6 +89,8 @@ pub(crate) struct StreamAttribute {
 }
 #[derive(Default)]
 pub(crate) struct VertexStream {
+    pub vertex_store: Option<geometry::Binding>,
+    pub index_store: Option<geometry::Binding>,
     pub bytes: Vec<u8>,
     pub attributes: [Option<StreamAttribute>; 10],
     pub constants: [[f32; 4]; 10],
@@ -102,6 +106,8 @@ impl VertexStream {
     /// Geometry/UVs use each corner; colour and lighting data use corner 3.
     /// No guest addresses or live guest buffers reach the driver.
     pub(crate) fn expand_flat_triangles(&self, out: &mut Self) -> bool {
+        out.vertex_store = None;
+        out.index_store = None;
         out.bytes.clear();
         out.indices.clear();
         out.attributes.fill(None);
@@ -1461,6 +1467,8 @@ pub struct Renderer {
     lod_derivatives: bool,
     compressed_formats: HashSet<u32>,
     attribute_layout: Option<VertexLayout>,
+    geometry: geometry::Geometry,
+    stream_buffer: u32,
     stream_layout: Option<[Option<StreamAttribute>; 10]>,
     native_fixed: bool,
     combiner_available: bool,
@@ -1702,6 +1710,8 @@ impl Renderer {
                 lod_derivatives,
                 compressed_formats,
                 attribute_layout: None,
+                geometry: geometry::Geometry::default(),
+                stream_buffer: 0,
                 stream_layout: None,
                 native_fixed,
                 combiner_available: units >= 5,
@@ -2492,6 +2502,7 @@ impl Renderer {
     ) -> Result<(), String> {
         self.resize(w, h)?;
         self.host.make_current()?;
+        self.retire_geometry(false);
         self.pipeline = None;
         unsafe {
             (self.gl.BindFramebuffer)(0x8d40, self.fbo);
@@ -2723,6 +2734,14 @@ impl Renderer {
         {
             return Err("invalid vertex stream".into());
         }
+        if let Some(binding) = stream.index_store {
+            if binding.offset % 2 != 0
+                || binding.offset > binding.size
+                || stream.indices.len() > (binding.size - binding.offset) / 2
+            {
+                return Err("index stream outside native buffer".into());
+            }
+        }
         for attr in stream.attributes.iter().flatten() {
             let width = match attr.ty {
                 GL_BYTE | GL_UNSIGNED_BYTE => 1,
@@ -2743,7 +2762,7 @@ impl Renderer {
                 .checked_mul(attr.stride as usize)
                 .and_then(|n| n.checked_add(attr.offset))
                 .and_then(|n| n.checked_add(attr.size as usize * width));
-            if end.is_none_or(|n| n > stream.bytes.len()) {
+            if end.is_none_or(|n| n > stream.vertex_store.map_or(stream.bytes.len(), |b| b.size)) {
                 return Err("stream attribute outside host snapshot".into());
             }
         }
@@ -3657,13 +3676,18 @@ impl Renderer {
                     }
                 }
             }
-            (self.gl.BindBuffer)(GL_ARRAY_BUFFER, self.buffer);
-            let (data, length) = stream
-                .map(|s| (s.bytes.as_ptr().cast::<c_void>(), s.bytes.len()))
-                .unwrap_or((self.scratch.as_ptr().cast(), self.scratch.len() * 4));
-            (self.gl.BufferData)(GL_ARRAY_BUFFER, length as isize, data, 0x88e0);
+            let resident = stream.and_then(|s| s.vertex_store);
+            let buffer = resident.map_or(self.buffer, |b| b.name);
+            (self.gl.BindBuffer)(GL_ARRAY_BUFFER, buffer);
+            if resident.is_none() {
+                let (data, length) = stream
+                    .map(|s| (s.bytes.as_ptr().cast::<c_void>(), s.bytes.len()))
+                    .unwrap_or((self.scratch.as_ptr().cast(), self.scratch.len() * 4));
+                (self.gl.BufferData)(GL_ARRAY_BUFFER, length as isize, data, 0x88e0);
+            }
             if let Some(stream) = stream {
-                if self.stream_layout != Some(stream.attributes) {
+                if self.stream_buffer != buffer || self.stream_layout != Some(stream.attributes) {
+                    self.stream_buffer = buffer;
                     for (i, attr) in stream.attributes.iter().take(attribute_limit).enumerate() {
                         if let Some(attr) = attr {
                             (self.gl.EnableVertexAttribArray)(i as u32);
@@ -3759,17 +3783,24 @@ impl Renderer {
                     self.copy_destination(true);
                 }
             }
+            let elements = stream.and_then(|s| s.index_store);
+            let offset = elements.map_or(0, |b| b.offset);
             if indexed {
                 let indices = stream
                     .map(|s| s.indices.as_slice())
                     .unwrap_or(&self.indices);
-                (self.gl.BindBuffer)(GL_ELEMENT_ARRAY_BUFFER, self.index_buffer);
-                (self.gl.BufferData)(
+                (self.gl.BindBuffer)(
                     GL_ELEMENT_ARRAY_BUFFER,
-                    (indices.len() * 2) as isize,
-                    indices.as_ptr().cast(),
-                    0x88e0,
+                    elements.map_or(self.index_buffer, |b| b.name),
                 );
+                if elements.is_none() {
+                    (self.gl.BufferData)(
+                        GL_ELEMENT_ARRAY_BUFFER,
+                        (indices.len() * 2) as isize,
+                        indices.as_ptr().cast(),
+                        0x88e0,
+                    );
+                }
                 if ordered {
                     let step = match draw_mode {
                         GL_POINTS => 1,
@@ -3782,7 +3813,7 @@ impl Renderer {
                             draw_mode,
                             step as i32,
                             GL_UNSIGNED_SHORT,
-                            (first * 2) as *const c_void,
+                            (offset + first * 2) as *const c_void,
                         );
                     }
                 } else {
@@ -3790,7 +3821,7 @@ impl Renderer {
                         draw_mode,
                         indices.len() as i32,
                         GL_UNSIGNED_SHORT,
-                        std::ptr::null(),
+                        offset as *const c_void,
                     );
                 }
             } else {
@@ -3825,7 +3856,7 @@ impl Renderer {
                         draw_mode,
                         count as i32,
                         GL_UNSIGNED_SHORT,
-                        std::ptr::null(),
+                        offset as *const c_void,
                     );
                 } else {
                     let count = stream.map_or(self.scratch.len() / layout.floats, |s| s.count);
@@ -4150,6 +4181,7 @@ impl Drop for Renderer {
             }
             (self.gl.DeleteRenderbuffers)(1, &self.depth);
             (self.gl.DeleteFramebuffers)(1, &self.fbo);
+            self.retire_geometry(true);
             (self.gl.DeleteBuffers)(1, &self.buffer);
             (self.gl.DeleteBuffers)(1, &self.index_buffer);
             if let Some((program, _, _)) = &self.simple_program {

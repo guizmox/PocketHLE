@@ -131,9 +131,10 @@ impl Display {
         const INVALID: Fault = Fault::InvalidD3dmCall;
         let uploads = &mut self.uploads;
         match (member, args) {
-            (Member::RawBuffer, [Ref(id), Ref(device), Int(n), Int(0), Int(format), Int(1)])
-                if *device == self.id =>
-            {
+            (
+                Member::RawBuffer,
+                [Ref(id), Ref(device), Int(n), Int(0), Int(format), Int(pool @ (0 | 1))],
+            ) if *device == self.id => {
                 let stride = VertexBuffer::packed_stride(*format as u32).map_err(fault)? as i32;
                 if *n <= 0 || n % stride != 0 || (*n / stride) as usize > pocket_d3dm::MAX_VERTICES
                 {
@@ -144,7 +145,15 @@ impl Display {
                     *n as usize,
                     Target::Vertex {
                         format: *format as u32,
-                        data: None,
+                        data: if *pool == 0 {
+                            Some(
+                                self.device
+                                    .reserve_vertices(*format as u32, (*n / stride) as usize)
+                                    .map_err(fault)?,
+                            )
+                        } else {
+                            None
+                        },
                     },
                 )?;
             }
@@ -207,8 +216,12 @@ impl Display {
                 machine.charge(r.size / 2)?;
                 match &mut r.target {
                     Target::Vertex { format, data } => {
-                        *data =
-                            Some(VertexBuffer::from_packed(*format, lock.bytes).map_err(fault)?);
+                        self.device
+                            .commit_vertices(
+                                data,
+                                VertexBuffer::from_packed(*format, lock.bytes).map_err(fault)?,
+                            )
+                            .map_err(fault)?;
                     }
                     Target::Texture { width, height } => {
                         Self::reserve_texture(&mut self.textures, Some(*id), *width, *height)?;

@@ -3139,8 +3139,20 @@ mod viewer_tests {
                         flag(expected.acceleration.rasterization)
                     )
                 );
-                assert_eq!(caps[7], "SupportsVidVertexBuffer: False");
-                assert_eq!(caps[8], "SupportsVidIndexBuffer: False");
+                assert_eq!(
+                    caps[7],
+                    format!(
+                        "SupportsVidVertexBuffer: {}",
+                        flag(expected.acceleration.rasterization)
+                    )
+                );
+                assert_eq!(
+                    caps[8],
+                    format!(
+                        "SupportsVidIndexBuffer: {}",
+                        flag(expected.acceleration.rasterization)
+                    )
+                );
                 assert_eq!(caps[5], "SupportsPositionalLights: True");
                 assert_eq!(
                     &caps[10..],

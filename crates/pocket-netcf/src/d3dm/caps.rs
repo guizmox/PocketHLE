@@ -80,12 +80,13 @@ const fn field(owner: Group, name: &'static str, getter: Member, value: Value) -
     }
 }
 const fn hardware(
+    owner: Group,
     name: &'static str,
     getter: Member,
     select: fn(Acceleration) -> bool,
 ) -> Property {
     Property {
-        owner: Group::Hardware,
+        owner,
         name,
         getter,
         value: Source::Hardware(select),
@@ -140,11 +141,13 @@ pub const PROPERTIES: &[Property] = &[
         Value::Int(pocket_d3dm::MAX_STAGES as i32),
     ),
     hardware(
+        Group::Hardware,
         "SupportsHardwareTransformAndLight",
         Member::HardwareLighting,
         |caps| caps.transform_and_light,
     ),
     hardware(
+        Group::Hardware,
         "SupportsHardwareRasterization",
         Member::HardwareRasterization,
         |caps| caps.rasterization,
@@ -155,18 +158,19 @@ pub const PROPERTIES: &[Property] = &[
         Member::PositionalLights,
         Boolean(true),
     ),
-    // Managed buffers reside in system memory.
-    field(
+    // Every accelerated backend requires native array and element stores.
+    // Software GL may accept both targets, but provides no video memory.
+    hardware(
         Surface,
         "SupportsVidVertexBuffer",
         Member::VideoVertexBuffer,
-        Boolean(false),
+        |caps| caps.rasterization,
     ),
-    field(
+    hardware(
         Surface,
         "SupportsVidIndexBuffer",
         Member::VideoIndexBuffer,
-        Boolean(false),
+        |caps| caps.rasterization,
     ),
     comparison(0),
     comparison(1),
@@ -198,17 +202,14 @@ mod tests {
                     Ok(Boolean(expected))
                 );
             }
-        }
-        for getter in [Member::VideoVertexBuffer, Member::VideoIndexBuffer] {
-            assert_eq!(
-                property(getter)
-                    .unwrap()
-                    .read(Value::SurfaceCaps, || unreachable!()),
-                Ok(Boolean(false))
-            );
+            for getter in [Member::VideoVertexBuffer, Member::VideoIndexBuffer] {
+                assert_eq!(
+                    property(getter).unwrap().read(Value::SurfaceCaps, || caps),
+                    Ok(Boolean(rasterization))
+                );
+            }
         }
     }
-
     #[test]
     fn properties_have_distinct_getters_and_validate_the_receiver() {
         for p in PROPERTIES {
