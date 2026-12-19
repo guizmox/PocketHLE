@@ -95,6 +95,10 @@ impl Texture {
 }
 
 impl Device {
+    pub(super) fn owns_texture(&self, texture: &Texture) -> bool {
+        std::sync::Arc::ptr_eq(&texture.owner, &self.texture_owner)
+    }
+
     /// Transfer decoded pixels without retaining another copy during replacement.
     pub fn upload_rgba(
         &mut self,
@@ -121,7 +125,7 @@ impl Device {
         })
     }
     pub fn bind_texture(&mut self, index: usize, texture: Option<&Texture>) -> Result<(), Error> {
-        if texture.is_some_and(|t| !std::sync::Arc::ptr_eq(&t.owner, &self.texture_owner)) {
+        if texture.is_some_and(|t| !self.owns_texture(t)) {
             return Err(Error::InvalidCall);
         }
         let name = self.bound.get_mut(index).ok_or(Error::InvalidCall)?;
@@ -184,7 +188,7 @@ impl Device {
 
     /// Return a foreign texture intact so its owner can still release it.
     pub fn release_texture(&mut self, texture: Texture) -> Result<(), Texture> {
-        if !std::sync::Arc::ptr_eq(&texture.owner, &self.texture_owner) {
+        if !self.owns_texture(&texture) {
             return Err(texture);
         }
         for name in &mut self.bound {

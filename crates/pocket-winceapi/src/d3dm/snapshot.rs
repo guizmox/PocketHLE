@@ -82,6 +82,7 @@ pub fn restore_snapshot(
 impl Session {
     fn validate(&mut self, k: &KernelState) -> Result<()> {
         let mut total = 0u64;
+        let mut names = std::collections::HashSet::new();
         let kind = |id: u32| self.objects.get(&id).map(|o| o.kind);
         for (&id, o) in &self.objects {
             let head = (o.kind.methods().len() as u32 + 1) * 4;
@@ -105,7 +106,10 @@ impl Session {
                     o.kind,
                 )?,
             };
-            require(id != 0 && k.heap.msize(id) == Some(head + len))?;
+            require(id != 0 && id.is_multiple_of(4) && k.heap.msize(id) == Some(head + len))?;
+            if let Some(texture) = self.resources.get(&id).and_then(|r| r.texture.as_ref()) {
+                require(names.insert(texture.context_name()))?;
+            }
             total += u64::from(len);
         }
         require(
@@ -114,11 +118,17 @@ impl Session {
                     matches!(kind(*id), Some(Kind::Texture | Kind::Vertex | Kind::Index))
                 }),
         )?;
+        let mut levels = std::collections::HashSet::new();
         for (&id, &(owner, level)) in &self.surfaces {
+            require(levels.insert((owner, level)) && self.targets.samples.count(id) == 0)?;
             if let Some(color) = self.targets.colors.get_mut(&id) {
                 let r = self.resources.get(&owner).ok_or(INVALID)?;
                 let (w, h, _, _) = r.level(level)?;
-                require(r.usage & 1 != 0 && (w, h) == (color.target.width, color.target.height))?;
+                require(
+                    r.usage & 1 != 0
+                        && r.format == color.format
+                        && (w, h) == (color.target.width, color.target.height),
+                )?;
                 color.texture = Some((r.texture.as_ref().ok_or(INVALID)?.context_name(), level));
             }
             require(
@@ -128,6 +138,17 @@ impl Session {
             )?;
         }
         let t = &self.targets;
+        require(
+            (t.back == 0 || t.back != t.auto)
+                && [t.auto, t.back].iter().all(|id| {
+                    !self.surfaces.contains_key(id)
+                        && !t.colors.contains_key(id)
+                        && !t.depths.contains_key(id)
+                })
+                && t.depths
+                    .keys()
+                    .all(|id| !self.surfaces.contains_key(id) && !t.colors.contains_key(id)),
+        )?;
         for id in t
             .colors
             .keys()
@@ -178,6 +199,29 @@ fn legacy_native_archive_has_no_extension() {
         call(c, d, "GetCurrentTexturePalette", &[0x1100]).unwrap();
         assert_eq!(read(c, 0x1100), Ok([0]));
         for id in [d, f] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+    })
+}
+
+#[test]
+fn rejected_surface_alias_preserves_the_live_session() {
+    use super::tests::{call, fixture};
+    fixture(false, |c, f, d| {
+        call(c, d, "GetBackBuffer", &[0, 0, 0x1100]).unwrap();
+        let [back] = read(c, 0x1100).unwrap();
+        let mut saved = capture().unwrap().unwrap();
+        // A single COM address cannot own both implicit attachments.
+        SESSION.with_borrow_mut(|s| {
+            s.targets.auto = back;
+            saved.objects.clear();
+            pocket_snapshot::write_value(&mut saved.objects, s).unwrap();
+            s.targets.auto = 0;
+        });
+        assert!(restore_snapshot(Some(saved), c.kernel).is_err());
+        call(c, d, "GetRenderTarget", &[0x1100]).unwrap();
+        assert_eq!(read(c, 0x1100), Ok([back]));
+        for id in [back, back, d, f] {
             call(c, id, "Release", &[]).unwrap();
         }
     })

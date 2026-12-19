@@ -98,13 +98,7 @@ fn vertices(fvf: u32, mut bytes: Vec<u8>, (w, h): (u32, u32)) -> Result<VertexBu
 }
 pub(super) fn rgba(format: u32, mut bytes: Vec<u8>) -> Result<Vec<u8>> {
     if format == 4 {
-        let mut out = Vec::new();
-        out.try_reserve_exact(bytes.len() * 2).map_err(|_| OOM)?;
-        for pixel in bytes.chunks_exact(2) {
-            let v = u16::from_le_bytes([pixel[0], pixel[1]]);
-            out.extend_from_slice(&pocket_kernel::framebuffer::rgb565_to_rgba8888(v).to_le_bytes());
-        }
-        return Ok(out);
+        return pocket_kernel::framebuffer::expand_rgb565(bytes).ok_or(OOM);
     }
     for pixel in bytes.chunks_exact_mut(4) {
         pixel.swap(0, 2);

@@ -1,7 +1,7 @@
 //! Whole-resource stream locks. Publish only after a complete, validated upload.
 use super::{fault, Display, Fault, Machine, Member, Texture, Value};
 use pocket_d3dm::VertexBuffer;
-use pocket_kernel::framebuffer::rgb565_to_rgba8888;
+use pocket_kernel::framebuffer::expand_rgb565;
 use std::collections::BTreeMap;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -233,14 +233,7 @@ impl Display {
                     }
                     Target::Texture { width, height } => {
                         Self::reserve_texture(&mut self.textures, Some(*id), *width, *height)?;
-                        let mut rgba = Vec::new();
-                        rgba.try_reserve_exact(r.size * 2)
-                            .map_err(|_| Fault::Budget)?;
-                        for p in lock.bytes.chunks_exact(2) {
-                            rgba.extend_from_slice(
-                                &rgb565_to_rgba8888(u16::from_le_bytes([p[0], p[1]])).to_le_bytes(),
-                            );
-                        }
+                        let rgba = expand_rgb565(lock.bytes).ok_or(Fault::Budget)?;
                         let texture = self
                             .device
                             .upload_rgba(*width, *height, rgba)
@@ -290,12 +283,7 @@ impl Uploads {
                     {
                         return Err(Error::InvalidCall);
                     }
-                    dev.restore_vertices(
-                        data,
-                        if *format == 0x101 { 0x100 } else { *format },
-                        r.size / stride,
-                        *video,
-                    )?;
+                    dev.restore_vertices(data, *format, r.size / stride, *video)?;
                 }
                 Target::Texture { width, height } => {
                     Texture::storage_bytes(*width, *height)?;

@@ -38,6 +38,14 @@ pub fn format_size(flags: u32) -> Result<u32, Error> {
     }
     Ok(xyz_stride(flags))
 }
+// Packed 16.16 XYZ is converted once, before CPU or video storage.
+fn stored_flags(flags: u32) -> u32 {
+    if flags == 0x101 {
+        TEX1
+    } else {
+        flags
+    }
+}
 fn xyz_stride(flags: u32) -> u32 {
     let sets = (flags & TEXTURE_COUNT) >> 8;
     let colors = (flags & (DIFFUSE | SPECULAR)).count_ones();
@@ -122,7 +130,7 @@ impl crate::Device {
             .reserve_vertices(size)
             .map_err(|_| Error::Renderer)?;
         Ok(VertexBuffer {
-            flags: if flags == 0x101 { TEX1 } else { flags },
+            flags: stored_flags(flags),
             bytes: Vec::new(),
             video: Some(video),
         })
@@ -197,7 +205,7 @@ impl VertexBuffer {
         }
         Ok(Self {
             video: None,
-            flags: if flags == 0x101 { TEX1 } else { flags },
+            flags: stored_flags(flags),
             bytes,
         })
     }
@@ -430,6 +438,7 @@ impl crate::Device {
             return Err(Error::InvalidCall);
         }
         let expected = VertexBuffer::packed_stride(flags)? as usize * count;
+        let flags = stored_flags(flags);
         // Older checkpoints omitted W for pre-transformed vertices (always 1).
         if flags & HOMOGENEOUS != 0 && buffer.flags == flags & !HOMOGENEOUS {
             if !buffer.bytes.is_empty() {
@@ -486,6 +495,11 @@ mod tests {
                 uv: [0.5, 1.]
             })
         );
+        let mut dev = crate::Device::new((8, 8), false, 1).unwrap();
+        let mut restored = Some(buffer);
+        dev.restore_vertices(&mut restored, 0x101, 1, false)
+            .unwrap();
+        assert_eq!(restored.unwrap().flags, TEX1);
         assert!(VertexBuffer::from_packed(0x101, bytes[..19].to_vec()).is_err());
         bytes[12..16].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(VertexBuffer::from_packed(0x101, bytes).is_err());

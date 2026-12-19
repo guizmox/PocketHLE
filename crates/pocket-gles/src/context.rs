@@ -596,6 +596,12 @@ impl Context {
             .ok_or("no GPU")?
             .begin_pass(keys, target, texture)
     }
+    pub fn capture_render_texture(&mut self, name: u32) -> Result<(), String> {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.capture_texture(name, &mut self.textures)?;
+        }
+        Ok(())
+    }
     pub fn capture_render_textures(&mut self) -> Result<(), String> {
         if let Some(gpu) = &mut self.gpu {
             gpu.capture_textures(&mut self.textures)?;

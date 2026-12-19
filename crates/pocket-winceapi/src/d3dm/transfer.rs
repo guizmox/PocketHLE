@@ -14,26 +14,27 @@ pub(super) fn present_rgba(
     pixels: &[u8],
     region: Option<device::Region>,
 ) -> Result<()> {
-    let mut packed = Vec::new();
-    packed
-        .try_reserve_exact(pixels.len() / 2)
-        .map_err(|_| OOM)?;
-    for pixel in pixels.chunks_exact(4) {
-        packed.extend_from_slice(&pack_rgb565(pixel[0], pixel[1], pixel[2]).to_le_bytes());
-    }
-    device::present_pixels(c, &packed, region)
+    device::present_pixels(c, &pack(pixels, 4)?, region)
 }
-fn pack(img: &RgbaImage, fmt: u32) -> Result<Vec<u8>> {
+fn pack(pixels: &[u8], fmt: u32) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     bytes
-        .try_reserve_exact(if fmt == 4 { img.len() / 2 } else { img.len() })
-        .map_err(|_| OOM)?;
-    for pixel in img.pixels() {
-        let [r, g, b, a] = pixel.0;
-        if fmt == 4 {
-            bytes.extend_from_slice(&pack_rgb565(r, g, b).to_le_bytes())
+        .try_reserve_exact(if fmt == 4 {
+            pixels.len() / 2
         } else {
-            bytes.extend_from_slice(&[b, g, r, if fmt == 3 { 255 } else { a }])
+            pixels.len()
+        })
+        .map_err(|_| OOM)?;
+    for pixel in pixels.chunks_exact(4) {
+        if fmt == 4 {
+            bytes.extend_from_slice(&pack_rgb565(pixel[0], pixel[1], pixel[2]).to_le_bytes())
+        } else {
+            bytes.extend_from_slice(&[
+                pixel[2],
+                pixel[1],
+                pixel[0],
+                if fmt == 3 { 255 } else { pixel[3] },
+            ])
         }
     }
     Ok(bytes)
@@ -52,7 +53,10 @@ fn copy_rects(c: &mut CallCtx, a: [u32; 8], src: &RgbaImage, dst: &mut RgbaImage
         } else {
             read(c, a[4].checked_add(i * 8).ok_or(INVALID)?)?
         };
-        require(dx <= dst.width().saturating_sub(w) && dy <= dst.height().saturating_sub(h))?;
+        require(
+            dx.checked_add(w).is_some_and(|x| x <= dst.width())
+                && dy.checked_add(h).is_some_and(|y| y <= dst.height()),
+        )?;
         budget = budget.checked_sub(w * h).ok_or(OOM)?;
         dst.copy_from(&*src.view(x, y, w, h), dx, dy)
             .map_err(|_| INVALID)?;
@@ -83,14 +87,27 @@ impl Session {
             let (w, h, _, _) = r.level(level)?;
             let bytes = if let Some(t) = &r.texture {
                 let mut bytes = vec![0; (w * h * 4) as usize];
-                dev.read_level(t, level, &mut bytes).map_err(status)?;
+                // Software keeps the active surface authoritative until unbind.
+                // On GL, synchronize its texture before a possible cache eviction.
+                let accelerated = r.usage & 1 != 0 && dev.accelerated_targets();
+                if id == self.targets.color && !accelerated {
+                    let target = &self.targets.colors.get(&id).ok_or(INVALID)?.target;
+                    bytes.copy_from_slice(&target.color);
+                } else {
+                    if accelerated {
+                        dev.capture_texture(t).map_err(status)?;
+                    }
+                    dev.read_level(t, level, &mut bytes).map_err(status)?;
+                }
                 bytes
             } else {
                 r.decode_level(c, level, None)?
             };
             (w, h, r.format, bytes)
         } else {
-            let color = self.targets.colors.get(&id).ok_or(INVALID)?;
+            let color = self.targets.colors.get_mut(&id).ok_or(INVALID)?;
+            dev.capture_color(id, &mut color.target)
+                .map_err(|_| INVALID)?;
             (
                 color.target.width,
                 color.target.height,
@@ -215,14 +232,6 @@ impl Session {
                 return Ok(0);
             }
         }
-        if [a[0], id].into_iter().any(|key| {
-            self.targets.colors.contains_key(&key)
-                || self.surfaces.get(&key).is_some_and(|(owner, _)| {
-                    self.resources.get(owner).is_some_and(|r| r.usage & 1 != 0)
-                })
-        }) {
-            self.capture_targets().map_err(|_| INVALID)?;
-        }
         let (fmt, mut dst) = self.image(c, id)?;
         match name {
             "ColorFill" => {
@@ -283,26 +292,11 @@ impl Session {
     }
     pub(super) fn create_chain(&mut self, c: &mut CallCtx, a: [u32; 8]) -> Result<u32> {
         write(c, a[1], &[0])?;
-        let mut pp = read::<11>(c, a[0])?;
         let (w, h) = self.display.as_ref().ok_or(INVALID)?.device.size();
-        if pp[6] == 0
-            || pp[7] != 0
-            || pp[3] > 1
-            || !targets::samples::supported(pp[4])
-            || pp[4] != 0 && pp[5] != 1
-            || !(1..=4).contains(&pp[5])
-            || pp[9] != 0
-            || pp[10] > 1
-        {
+        let pp = device::presentation_params(c, a[0], (w, h))?;
+        if pp[6] == 0 || pp[7] != 0 {
             return Err(UNAVAILABLE);
         }
-        for (v, default) in pp[..3].iter_mut().zip([w, h, 4]) {
-            if *v != 0 && *v != default {
-                return Err(UNAVAILABLE);
-            }
-            *v = default
-        }
-        pp[3] = 1;
         write(c, a[0], &pp)?;
         let chain = self.allocate(c, Kind::SwapChain, 0)?;
         let result = self.create_color(c, w, h, 4);

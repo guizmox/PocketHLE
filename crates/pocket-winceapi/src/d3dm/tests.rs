@@ -239,6 +239,11 @@ fn triangle(pool: u32, samples: u32) {
         // The narrow end of the triangle is at the top in guest coordinates.
         assert_eq!(sample(20, 10), [0, 0, 255, 255]);
         assert_eq!(sample(20, 38), [255, 0, 0, 255]);
+        // Clearing only color preserves depth. Equal fragments must pass
+        // the default LEQUAL comparison even without automatic display depth.
+        call(c, d, "Clear", &[0, 0, 1, 0xff0000ff]).unwrap();
+        call(c, d, "DrawIndexedPrimitive", &[4, 0, 0, 3, 0, 1]).unwrap();
+        assert_eq!(sample(32, 32), [255, 0, 0, 255]);
         call(c, d, "SetRenderState", &[22, 0]).unwrap();
         call(c, d, "SetRenderTarget", &[back, 0]).unwrap();
         for id in [back, color, depth] {
@@ -430,6 +435,16 @@ fn texture_switch(gpu: bool) {
         });
         call(c, d, "SetRenderTarget", &[level, z]).unwrap();
         call(c, d, "Clear", &[0, 0, 1, 0xff00ff00, 0, 0]).unwrap();
+        // A transfer can read a live target before a snapshot or unbind.
+        let copy = created(c, d, "CreateImageSurface", &[16, 8, 4]);
+        for (src, expected) in [(level, 0x07e007e0), (rt, 0x07e0f800)] {
+            call(c, d, "CopyRects", &[src, 0, 0, copy, 0]).unwrap();
+            call(c, copy, "LockRect", &[0x1200, 0, 1]).unwrap();
+            let [_, ptr] = read(c, 0x1200).unwrap();
+            assert_eq!(read(c, ptr), Ok([expected]));
+            call(c, copy, "UnlockRect", &[]).unwrap();
+        }
+        call(c, copy, "Release", &[]).unwrap();
         roundtrip(c);
         call(c, d, "SetRenderTarget", &[back, 0]).unwrap();
         SESSION.with_borrow_mut(|s| {

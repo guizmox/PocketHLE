@@ -177,6 +177,14 @@ impl Device {
             g.release_attachment(key)
         }
     }
+    pub fn capture_texture(&mut self, texture: &Texture) -> Result<(), Error> {
+        if !self.owns_texture(texture) {
+            return Err(Error::InvalidCall);
+        }
+        self.context
+            .capture_render_texture(texture.name)
+            .map_err(|_| Error::Renderer)
+    }
     pub fn capture_attachments(&mut self) -> Result<(), String> {
         self.context.capture_render_textures()
     }
@@ -289,7 +297,7 @@ impl Device {
         level: u32,
         pixels: &[u8],
     ) -> Result<(), Error> {
-        if !std::sync::Arc::ptr_eq(&texture.owner, &self.texture_owner) {
+        if !self.owns_texture(texture) {
             return Err(Error::InvalidCall);
         }
         let image = self
@@ -311,7 +319,7 @@ impl Device {
     }
 
     pub fn read_level(&self, t: &Texture, level: u32, dst: &mut [u8]) -> Result<(), Error> {
-        if !std::sync::Arc::ptr_eq(&t.owner, &self.texture_owner) {
+        if !self.owns_texture(t) {
             return Err(Error::InvalidCall);
         }
         let image = self
@@ -328,7 +336,7 @@ impl Device {
     }
 
     pub fn copy_texture(&self, t: &Texture, dst: &mut Device) -> Result<Texture, Error> {
-        if !std::sync::Arc::ptr_eq(&t.owner, &self.texture_owner) {
+        if !self.owns_texture(t) {
             return Err(Error::InvalidCall);
         }
         let image = self

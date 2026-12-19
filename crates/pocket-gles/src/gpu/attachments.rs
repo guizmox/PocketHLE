@@ -498,6 +498,17 @@ impl Renderer {
             .copied()
             .collect::<Vec<_>>()
         {
+            self.capture_texture(name, textures)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn capture_texture(
+        &mut self,
+        name: u32,
+        textures: &mut HashMap<u32, Texture>,
+    ) -> Result<(), String> {
+        // A CPU write invalidates the entire GL texture, including its other levels.
+        if self.attachments.resident.contains(&name) {
             let id = self.textures.get(&name).ok_or("lost GPU texture")?.0;
             let t = textures.get_mut(&name).ok_or("lost guest texture")?;
             self.read_color(id, 0, t.width, t.height, &mut t.rgba)?;

@@ -14,35 +14,41 @@ pub(super) struct Display {
     pub states: Vec<u32>,
     creation: [u32; 4],
 }
-impl Display {
-    fn prepare(c: &mut CallCtx, params: u32, creation: [u32; 4]) -> Result<(Self, [u32; 11])> {
-        let mut pp = read::<11>(c, params)?;
-        let size = (c.kernel.framebuffer.width, c.kernel.framebuffer.height);
-        if pp[6] != 0 {
-            if pp[0] == 0 {
-                pp[0] = size.0
-            }
-            if pp[1] == 0 {
-                pp[1] = size.1
-            }
-            if pp[2] == 0 {
-                pp[2] = 4
-            }
+// The primary display and additional swap chains use the same presentation ABI.
+pub(super) fn presentation_params(
+    c: &mut CallCtx,
+    params: u32,
+    (w, h): (u32, u32),
+) -> Result<[u32; 11]> {
+    let mut pp = read::<11>(c, params)?;
+    for (value, expected) in [(0, w), (1, h), (2, 4)] {
+        if pp[value] == 0 && pp[6] != 0 {
+            pp[value] = expected;
         }
-        if (pp[0], pp[1]) != size
-            || pp[2] != 4
-            || pp[3] > 1
-            || !targets::samples::supported(pp[4])
-            || pp[4] != 0 && pp[5] != 1
-            || !(1..=4).contains(&pp[5])
-            || pp[7] != 0 && !matches!(pp[8], 23 | 24)
-            || pp[9] != 0
-            || pp[10] > 1
-            || creation[3] != 0
-        {
+        if pp[value] != expected {
             return Err(UNAVAILABLE);
         }
-        pp[3] = 1;
+    }
+    if pp[3] > 1
+        || !targets::samples::supported(pp[4])
+        || pp[4] != 0 && pp[5] != 1
+        || !(1..=4).contains(&pp[5])
+        || pp[7] != 0 && !matches!(pp[8], 23 | 24)
+        || pp[9] != 0
+        || pp[10] > 1
+    {
+        return Err(UNAVAILABLE);
+    }
+    pp[3] = 1;
+    Ok(pp)
+}
+impl Display {
+    fn prepare(c: &mut CallCtx, params: u32, creation: [u32; 4]) -> Result<(Self, [u32; 11])> {
+        let size = (c.kernel.framebuffer.width, c.kernel.framebuffer.height);
+        let pp = presentation_params(c, params, size)?;
+        if creation[3] != 0 {
+            return Err(UNAVAILABLE);
+        }
         let (gpu, scale) = crate::gles::renderer_policy();
         let mut device = Device::new(size, gpu, scale).map_err(status)?;
         if pp[7] != 0 {
@@ -72,6 +78,8 @@ impl Display {
         ] {
             states[k] = v;
         }
+        // Offscreen depth buffers can be bound even without automatic depth.
+        device.set_depth_comparison(states[8]).map_err(status)?;
         Ok((
             Display {
                 auto_format: if pp[7] != 0 { pp[8] } else { 0 },

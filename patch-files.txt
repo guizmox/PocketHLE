@@ -25,6 +25,7 @@ crates/pocket-gles/src/gpu/surface_snapshot.rs
 crates/pocket-gles/src/lib.rs
 crates/pocket-gles/src/raster.rs
 crates/pocket-gles/src/renderer_info.rs
+crates/pocket-kernel/src/framebuffer.rs
 crates/pocket-kernel/src/lib.rs
 crates/pocket-netcf/src/d3dm.rs
 crates/pocket-netcf/src/d3dm/caps.rs
