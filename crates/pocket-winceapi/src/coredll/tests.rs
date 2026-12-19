@@ -17058,3 +17058,73 @@ fn native_top_level_resize_reports_committed_windowpos_before_size() {
         DispatchOutcome::ReturnedR0(1)
     );
 }
+
+#[test]
+fn activating_position_change_completes_only_pending_pocket_pc_focus() {
+    use crate::guest_callbacks::{resume_wince, WINCE};
+    use pocket_kernel::gapi::{VK_A, VK_RETURN};
+    for (action, flags, ex_style, expected) in [
+        (VK_RETURN, 4u32, 0, true),
+        (VK_RETURN, 0x14, 0, false),
+        (VK_RETURN, 4, 0x0800_0000, false),
+        (VK_A, 4, 0, false),
+    ] {
+        let mut cpu = scanf_cpu();
+        let mut kernel = fresh_kernel();
+        cpu.map_region(0x50000000, 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        let hwnd = FAKE_HWND;
+        kernel.gapi_action_key = action;
+        kernel.active_window = hwnd;
+        kernel.window_classes.insert(hwnd, "Main".into());
+        kernel.window_rects.insert(hwnd, (0, 0, 120, 160));
+        kernel.window_visibility.insert(hwnd, true);
+        kernel.window_procs.insert(hwnd, 0x2200);
+        kernel.window_styles.insert(hwnd, (0x10000000, ex_style));
+        let pair = [(WM_ACTIVATE, 1, 0), (WM_SETFOCUS, 0, 0)];
+        kernel.pending_startup.extend(pair);
+        kernel
+            .dynamic_exports
+            .entry(pocket_kernel::PROCESS_INSTANCE_HANDLE)
+            .or_default()
+            .insert(WINCE.continue_name.into(), 0x70000020);
+        let thunk = dummy_thunk();
+        let continuation = thunk_at(0x70000020);
+        let free = kernel.heap.free_bytes();
+        cpu.write_reg(ArmReg::R0, hwnd).unwrap();
+        cpu.write_mem(0x9000, &[240, 320, flags].map(u32::to_le_bytes).concat())
+            .unwrap();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        for message in std::iter::once(0x47).chain(pair.iter().filter(|_| expected).map(|p| p.0)) {
+            assert_eq!(
+                set_window_pos(&mut ctx).unwrap(),
+                DispatchOutcome::JumpTo(0x2200)
+            );
+            assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), message);
+            ctx.thunk = &continuation;
+            assert_eq!(
+                resume_wince(&mut ctx).unwrap(),
+                DispatchOutcome::JumpTo(thunk.thunk_va)
+            );
+            ctx.thunk = &thunk;
+        }
+        assert_eq!(
+            set_window_pos(&mut ctx).unwrap(),
+            DispatchOutcome::JumpTo(0x2200)
+        );
+        assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), WM_SIZE);
+        assert_eq!(
+            set_window_pos(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_eq!(ctx.kernel.heap.free_bytes(), free);
+        assert_eq!(
+            ctx.kernel.pending_startup,
+            if expected { vec![] } else { pair.to_vec() }
+        );
+    }
+}

@@ -765,7 +765,6 @@ fn activate_visible_created_window(kernel: &mut KernelState, hwnd: u32) {
 
     const WS_CHILD: u32 = 0x4000_0000;
     const WS_VISIBLE: u32 = 0x1000_0000;
-    const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
     if kernel
         .window_styles
         .get(&hwnd)
@@ -1045,6 +1044,8 @@ pub(super) fn call_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
 // then retain the usual WM_SIZE path. Keep WINDOWPOS in a guest callback
 // frame so the pointer stays valid across nested calls and checkpoints.
 const WM_WINDOWPOSCHANGED: u32 = 0x0047;
+const SWP_NOACTIVATE: u32 = 0x10;
+const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 
 fn finish_position_change(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
     use crate::guest_callbacks::{self, Frame, WINCE};
@@ -1054,6 +1055,32 @@ fn finish_position_change(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcom
     let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
     let frame = Frame::enter(ctx, WINCE, owner)?;
     let hwnd = frame.arg(ctx, 0)?;
+    // A visible overlapped window can still have its initial activation
+    // pending. An activating SetWindowPos completes it synchronously. A
+    // later message pump must not mistake the initial focus for a resume.
+    // Recheck after each callback in case the window was hidden or replaced.
+    if let Some(&(msg, wp, lp)) = ctx.kernel.pending_startup.front() {
+        let next = match (frame.phase(ctx)?, msg) {
+            (WM_WINDOWPOSCHANGED, WM_ACTIVATE) => {
+                let pending = ctx.kernel.pending_startup.get(1);
+                pending.is_some_and(|m| m.0 == WM_SETFOCUS) && defer_initial_focus(ctx.kernel, hwnd)
+            }
+            (WM_ACTIVATE, WM_SETFOCUS) => true,
+            _ => false,
+        };
+        if next
+            && ctx.kernel.active_window == hwnd
+            && ctx.kernel.pocket_pc_main_window(hwnd)
+            && ctx.kernel.window_styles.get(&hwnd).is_some_and(|s| s.1 & WS_EX_NOACTIVATE == 0)
+            // WINDOWPOS starts at frame word 2. Its seventh word is flags.
+            && frame.get(ctx, 8)? & SWP_NOACTIVATE == 0
+        {
+            let proc = native_resize_proc(ctx.kernel, hwnd);
+            let result = frame.call(ctx, msg, proc, [hwnd, msg, wp, lp])?;
+            ctx.kernel.pending_startup.pop_front();
+            return Ok(Some(result));
+        }
+    }
     let old = (frame.get(ctx, 0)? as i32, frame.get(ctx, 1)? as i32);
     frame.finish(ctx, hwnd)?;
     ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
@@ -1204,7 +1231,6 @@ pub(super) fn apply_window_pos_values(
     const SWP_NOSIZE: u32 = 1;
     const SWP_NOMOVE: u32 = 2;
     const SWP_NOZORDER: u32 = 4;
-    const SWP_NOACTIVATE: u32 = 0x10;
     const SWP_SHOWWINDOW: u32 = 0x40;
     const HWND_TOPMOST: u32 = u32::MAX;
     const HWND_NOTOPMOST: u32 = u32::MAX - 1;
