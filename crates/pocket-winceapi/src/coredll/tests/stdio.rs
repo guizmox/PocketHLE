@@ -553,3 +553,32 @@ fn crt_relative_writes_do_not_retry_another_save_location() {
         }
     }
 }
+
+#[test]
+fn fscanf_distinguishes_eof_lookahead_from_exact_width_and_mismatch() {
+    use crate::bluetooth::tests::{call, setup};
+    use pocket_cpu::Cpu;
+    use pocket_kernel::vfs::Access;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut cpu, mut k, mut d) = setup();
+    k.vfs.mount(r"\Data\", dir.path());
+    for (index, (input, format, fields, eof)) in [
+        ("key value\n", "%s %[^\n]\n", 2, 1),
+        ("key value\nnext", "%s %[^\n]\n", 2, 0),
+        ("42", "%d", 1, 1),
+        ("42", "%2d", 1, 0),
+        ("42", "%2c", 1, 0),
+        ("42", "%2s", 1, 0),
+        ("42", "%s", 1, 1),
+        ("42", "%d%d", 1, 1),
+        ("x", "z", 0, 0),
+        ("", "%s", u32::MAX, 1),
+    ].into_iter().enumerate() {
+        let file = format!("case{index}.txt");
+        std::fs::write(dir.path().join(&file), input).unwrap();
+        let h = k.vfs.open(&format!(r"\Data\{file}"), Access::Read, false).unwrap();
+        cpu.write_mem(0x1800, format!("{format}\0").as_bytes()).unwrap();
+        assert_eq!(call(&mut cpu,&mut k,&mut d,"coredll.dll","fscanf",&[h,0x1800,0x2000,0x2100]),DispatchOutcome::ReturnedR0(fields),"{format:?}");
+        assert_eq!(call(&mut cpu,&mut k,&mut d,"coredll.dll","feof",&[h]),DispatchOutcome::ReturnedR0(eof),"{format:?}");
+    }
+}

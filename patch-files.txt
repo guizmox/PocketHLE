@@ -1,16 +1,2 @@
-Cargo.lock
-Cargo.toml
-crates/pocket-core/src/snapshot.rs
-crates/pocket-kernel/src/kernel_snapshot.rs
-crates/pocket-kernel/src/lib.rs
-crates/pocket-kernel/src/test_support.rs
 crates/pocket-winceapi/src/coredll/crt_format.rs
-crates/pocket-winceapi/src/coredll/crt_stdio.rs
-crates/pocket-winceapi/src/coredll/crt_strings.rs
-crates/pocket-winceapi/src/coredll/exports.rs
-crates/pocket-winceapi/src/coredll/pointer_capture_tests.rs
-crates/pocket-winceapi/src/coredll/process_handles.rs
 crates/pocket-winceapi/src/coredll/tests/stdio.rs
-crates/pocket-winceapi/src/d3dm/device.rs
-crates/pocket-winceapi/src/d3dm/tests.rs
-frontends/pocket-android/app/build.gradle.kts

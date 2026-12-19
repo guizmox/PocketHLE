@@ -688,15 +688,24 @@ pub(super) fn scanf_text_output(
     bytes
 }
 
+struct ScanResult {
+    assigned: i32,
+    consumed: usize,
+    // A successful conversion can still probe past the end of the stream.
+    // Reaching a field width, unlike searching for a delimiter, needs no probe.
+    eof: bool,
+}
+
 fn run_scan_bytes(
     ctx: &mut CallCtx<'_>,
     src: &[u8],
     fmt: &str,
     wide_input: bool,
     mut next_arg: impl FnMut(&mut CallCtx<'_>) -> Result<u32, KernelError>,
-) -> Result<(i32, usize), KernelError> {
+) -> Result<ScanResult, KernelError> {
     let f = fmt.as_bytes();
     let mut si = 0usize;
+    let mut eof = false;
     let result = (|| -> Result<i32, KernelError> {
         let mut fi = 0usize;
         let mut assigned = 0i32;
@@ -711,12 +720,14 @@ fn run_scan_bytes(
                 while si < src.len() && src[si].is_ascii_whitespace() {
                     si += 1;
                 }
+                eof |= si == src.len();
                 continue;
             }
 
             if fc != b'%' {
                 // Literal: must match exactly.
                 if si >= src.len() {
+                    eof = true;
                     return Ok(if assigned == 0 { -1 } else { assigned });
                 }
                 if src[si] != fc {
@@ -735,6 +746,7 @@ fn run_scan_bytes(
                 while si < src.len() && src[si].is_ascii_whitespace() {
                     si += 1;
                 }
+                eof |= si == src.len();
                 if si >= src.len() || src[si] != b'%' {
                     return Ok(if assigned == 0 && si >= src.len() {
                         -1
@@ -808,6 +820,7 @@ fn run_scan_bytes(
                 while si < src.len() && src[si].is_ascii_whitespace() {
                     si += 1;
                 }
+                eof |= si == src.len();
             }
 
             match conv {
@@ -861,6 +874,7 @@ fn run_scan_bytes(
                         any = true;
                         si += 1;
                     }
+                    eof |= si == src.len() && si < limit;
                     if !any {
                         // A lone `0x` with no hex digits still yields the 0.
                         if radix == 16 && digits_from > start && digits_from - start >= 2 {
@@ -910,6 +924,7 @@ fn run_scan_bytes(
                             end = probe;
                         }
                     }
+                    eof |= end == src.len() && end < limit;
                     let text = std::str::from_utf8(&src[start..end]).unwrap_or("");
                     let Ok(value) = text.parse::<f64>() else {
                         return Ok(if assigned == 0 { -1 } else { assigned });
@@ -942,6 +957,7 @@ fn run_scan_bytes(
                         end - si
                     };
                     if count < n {
+                        eof |= end == src.len();
                         return Ok(if assigned == 0 { -1 } else { assigned });
                     }
                     let bytes = scanf_text_output(&src[si..end], wide_dest, false, wide_input);
@@ -960,6 +976,16 @@ fn run_scan_bytes(
                     let limit = scanf_text_limit(src, start, width, wide_input);
                     while si < src.len() && si < limit && !src[si].is_ascii_whitespace() {
                         si += 1;
+                    }
+                    if si == src.len() {
+                        let units = if wide_input && width != usize::MAX {
+                            String::from_utf8_lossy(&src[start..si])
+                                .encode_utf16()
+                                .count()
+                        } else {
+                            si - start
+                        };
+                        eof |= units < width;
                     }
                     if si == start {
                         return Ok(if assigned == 0 { -1 } else { assigned });
@@ -985,6 +1011,7 @@ fn run_scan_bytes(
                         }
                         si += 1;
                     }
+                    eof |= si == src.len() && si < limit;
                     if si == start {
                         return Ok(if assigned == 0 { -1 } else { assigned });
                     }
@@ -1006,7 +1033,11 @@ fn run_scan_bytes(
 
         Ok(assigned)
     })();
-    result.map(|assigned| (assigned, si))
+    result.map(|assigned| ScanResult {
+        assigned,
+        consumed: si,
+        eof,
+    })
 }
 
 fn run_sscanf(
@@ -1015,7 +1046,7 @@ fn run_sscanf(
     fmt: &str,
     next_arg: impl FnMut(&mut CallCtx<'_>) -> Result<u32, KernelError>,
 ) -> Result<i32, KernelError> {
-    run_scan_bytes(ctx, input.as_bytes(), fmt, false, next_arg).map(|(assigned, _)| assigned)
+    run_scan_bytes(ctx, input.as_bytes(), fmt, false, next_arg).map(|scan| scan.assigned)
 }
 
 /// Share scanf conversions with sscanf, but retain the exact consumed stream
@@ -1090,22 +1121,25 @@ fn scan_stream(ctx: &mut CallCtx<'_>, wide: bool) -> Result<DispatchOutcome, Ker
         arg = arg.saturating_add(1);
         Ok(pointer)
     });
-    let used = result.as_ref().map(|(_, used)| offsets[*used]).unwrap_or(0);
+    let used = result
+        .as_ref()
+        .map(|scan| offsets[scan.consumed])
+        .unwrap_or(0);
     ctx.kernel.vfs.seek(
         handle,
         start.saturating_add(used as u64) as i64,
         SeekKind::Begin,
     );
-    if result.as_ref().map_or(true, |(_, consumed)| *consumed == 0) {
+    if result.as_ref().map_or(true, |scan| scan.consumed == 0) {
         if let Some(byte) = pushed {
             ctx.kernel.crt_pushback.insert(handle, byte);
         }
     }
-    let (assigned, _) = result?;
-    if assigned < 0 {
+    let scan = result?;
+    if scan.eof {
         ctx.kernel.crt_stream_eof.insert(handle);
     }
-    Ok(DispatchOutcome::ReturnedR0(assigned as u32))
+    Ok(DispatchOutcome::ReturnedR0(scan.assigned as u32))
 }
 
 /// `int sscanf(const char *src, const char *fmt, ...)`.
@@ -1149,7 +1183,7 @@ pub(super) fn swscanf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         idx += 1;
         Ok(a)
     })?
-    .0;
+    .assigned;
     Ok(DispatchOutcome::ReturnedR0(n as u32))
 }
 
