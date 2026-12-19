@@ -440,37 +440,42 @@ pub struct RenderTarget {
 
 impl RenderTarget {
     pub fn new(width: u32, height: u32) -> Self {
-        let px = (width as usize) * (height as usize);
+        Self::with_format(width, height, false)
+    }
+
+    pub fn with_format(width: u32, height: u32, rgb565: bool) -> Self {
+        let mut target = Self::color_only(width, height, rgb565);
+        target.depth = vec![1.; target.color.len() / 4];
+        target
+    }
+
+    /// For surfaces that borrow a separate depth attachment.
+    pub fn color_only(width: u32, height: u32, rgb565: bool) -> Self {
+        let mut color = vec![0u8; width as usize * height as usize * 4];
+        if rgb565 {
+            for p in color.chunks_exact_mut(4) {
+                p[3] = 255;
+            }
+        }
         Self {
             width,
             height,
-            rgb565: false,
-            color: vec![0u8; px * 4],
-            depth: vec![1.0f32; px],
+            rgb565,
+            color,
+            depth: Vec::new(),
             stencil: None,
         }
     }
 
-    pub fn with_format(width: u32, height: u32, rgb565: bool) -> Self {
-        let mut target = Self::new(width, height);
-        target.rgb565 = rgb565;
-        if rgb565 {
-            for p in target.color.chunks_exact_mut(4) {
-                p[3] = 255;
-            }
-        }
-        target
-    }
-
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width == self.width && height == self.height {
+        if self.width == width && self.height == height {
             return;
         }
-        let has_depth = !self.depth.is_empty();
-        *self = Self::with_format(width, height, self.rgb565);
-        if !has_depth {
-            self.depth.clear();
-        }
+        *self = if self.depth.is_empty() {
+            Self::color_only(width, height, self.rgb565)
+        } else {
+            Self::with_format(width, height, self.rgb565)
+        };
     }
 
     /// `glClear(GL_COLOR_BUFFER_BIT)` honouring the scissor box.

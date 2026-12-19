@@ -11,7 +11,8 @@ pub struct Snapshot {
     graphics: Option<pocket_d3dm::GraphicsSnapshot>,
 }
 pub fn capture() -> std::result::Result<Option<Snapshot>, String> {
-    SESSION.with_borrow(|s| {
+    SESSION.with_borrow_mut(|s| {
+        s.capture_targets()?;
         if s.objects.is_empty() {
             return Ok(None);
         }
@@ -86,6 +87,12 @@ impl Session {
                 }),
         )?;
         for (&id, &(owner, level)) in &self.surfaces {
+            if let Some(color) = self.targets.colors.get_mut(&id) {
+                let r = self.resources.get(&owner).ok_or(INVALID)?;
+                let (w, h, _, _) = r.level(level)?;
+                require(r.usage & 1 != 0 && (w, h) == (color.target.width, color.target.height))?;
+                color.texture = Some((r.texture.as_ref().ok_or(INVALID)?.context_name(), level));
+            }
             require(
                 kind(id) == Some(Kind::Surface)
                     && kind(owner) == Some(Kind::Texture)

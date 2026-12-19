@@ -223,6 +223,11 @@ impl Session {
         Ok(ptr)
     }
     fn remove(&mut self, c: &mut CallCtx, id: u32) {
+        if self.targets.contains(id) {
+            if let Some(d) = self.display.as_mut() {
+                d.device.release_attachment(id);
+            }
+        }
         self.targets.remove(id);
         if let Some(r) = self.resources.remove(&id) {
             if let (Some(t), Some(d)) = (r.texture, self.display.as_mut()) {
@@ -303,7 +308,13 @@ impl Session {
         obj.refs = obj.refs.saturating_sub(1);
         let n = obj.refs;
         if n == 0 {
-            self.collect(c, id)
+            self.collect(c, id);
+        } else if obj.kind == Kind::Texture {
+            // The bound surface may now hold the last reference to the
+            // texture. Recheck the device even if the texture count is nonzero.
+            if let Some(dev) = self.display.as_ref().map(|d| d.id) {
+                self.collect(c, dev);
+            }
         }
         n
     }

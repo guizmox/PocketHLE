@@ -188,17 +188,25 @@ fn indexed_triangle(pool: u32) {
             call(c, d, "SetRenderState", &[i, v]).unwrap();
         }
         roundtrip(c);
-        let sample = || {
-            SESSION.with_borrow(|s| {
-                let offset = (32 * 48 + 32) * 4;
+        let sample = |x: usize, y: usize| {
+            SESSION.with_borrow_mut(|s| {
+                assert_eq!(
+                    s.display.as_mut().unwrap().device.accelerated_targets(),
+                    pool == 0
+                );
+                s.capture_targets().unwrap();
+                let offset = (y * 48 + x) * 4;
                 s.targets.colors[&color].target.color[offset..offset + 4].to_vec()
             })
         };
         call(c, d, "DrawIndexedPrimitive", &[4, 0, 0, 3, 0, 1]).unwrap();
-        assert_eq!(sample(), [0, 0, 255, 255]);
+        assert_eq!(sample(32, 32), [0, 0, 255, 255]);
         call(c, d, "SetRenderState", &[27, 42]).unwrap();
         call(c, d, "DrawIndexedPrimitive", &[4, 0, 0, 3, 0, 1]).unwrap();
-        assert_eq!(sample(), [255, 0, 0, 255]);
+        assert_eq!(sample(32, 32), [255, 0, 0, 255]);
+        // The narrow end of the triangle is at the top in guest coordinates.
+        assert_eq!(sample(20, 10), [0, 0, 255, 255]);
+        assert_eq!(sample(20, 38), [255, 0, 0, 255]);
         call(c, d, "SetRenderState", &[22, 0]).unwrap();
         call(c, d, "SetRenderTarget", &[back, 0]).unwrap();
         for id in [back, color, depth] {
@@ -323,7 +331,25 @@ fn mip_lock_survives_snapshot_and_system_texture_survives_reset() {
 
 #[test]
 fn offscreen_color_depth_and_texture_switch_across_snapshot() {
-    fixture(false, |c, f, d| {
+    texture_switch(false);
+}
+#[cfg(unix)]
+#[test]
+#[ignore = "requires OpenGL ES 3"]
+fn es3_offscreen_stencil_and_texture() {
+    let host = pocket_gles::gpu::ProgrammableHost::new_programmable().unwrap();
+    pocket_gles::gpu::with_shared_context_source(Some(host.shared_source()), || {
+        indexed_triangle(0);
+        texture_switch(true);
+    });
+}
+#[test]
+#[ignore = "requires host OpenGL"]
+fn gpu_texture_switch() {
+    texture_switch(true)
+}
+fn texture_switch(gpu: bool) {
+    fixture(gpu, |c, f, d| {
         call(c, d, "GetBackBuffer", &[0, 0, 0x1100]).unwrap();
         let [back] = read(c, 0x1100).unwrap();
         call(c, d, "CreateRenderTarget", &[16, 8, 4, 0, 0, 0x1100]).unwrap();
@@ -342,10 +368,21 @@ fn offscreen_color_depth_and_texture_switch_across_snapshot() {
         let [tex] = read(c, 0x1100).unwrap();
         call(c, tex, "GetSurfaceLevel", &[0, 0x1100]).unwrap();
         let [level] = read(c, 0x1100).unwrap();
+        assert_eq!(call(c, d, "SetRenderTarget", &[level, back]), Err(INVALID));
+        SESSION.with_borrow(|s| {
+            assert_eq!(s.targets.color, rt);
+            assert!(!s.targets.colors.contains_key(&level));
+        });
         call(c, d, "SetRenderTarget", &[level, z]).unwrap();
         call(c, d, "Clear", &[0, 0, 1, 0xff00ff00, 0, 0]).unwrap();
+        roundtrip(c);
         call(c, d, "SetRenderTarget", &[back, 0]).unwrap();
-        SESSION.with_borrow(|s| {
+        SESSION.with_borrow_mut(|s| {
+            assert_eq!(
+                s.display.as_mut().unwrap().device.accelerated_targets(),
+                gpu
+            );
+            s.capture_targets().unwrap();
             let mut pixels = [0; 512];
             s.display
                 .as_ref()
@@ -357,6 +394,23 @@ fn offscreen_color_depth_and_texture_switch_across_snapshot() {
         });
         for id in [level, tex, rt, z, back, d, f] {
             call(c, id, "Release", &[]).unwrap();
+        }
+    });
+}
+
+#[test]
+fn releasing_texture_last_breaks_active_target_cycle() {
+    fixture(false, |c, factory, device| {
+        call(c, device, "CreateTexture", &[8, 8, 1, 1, 4, 0, 0x1100]).unwrap();
+        let [texture] = read(c, 0x1100).unwrap();
+        call(c, texture, "GetSurfaceLevel", &[0, 0x1100]).unwrap();
+        let [surface] = read(c, 0x1100).unwrap();
+        call(c, device, "SetRenderTarget", &[surface, 0]).unwrap();
+        for id in [surface, device, factory, texture] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+        for id in [texture, surface, device, factory] {
+            assert_eq!(c.kernel.heap.msize(id), None, "leaked object {id:#x}");
         }
     });
 }

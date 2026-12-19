@@ -1,5 +1,4 @@
-//! D3DM attachments. Offscreen passes use the software rasterizer and
-//! retain the primary renderer's context, buffers and depth attachment.
+//! Offscreen passes borrow the display renderer and preserve device state.
 use super::*;
 use pocket_gles::{
     context::SurfaceBuffers,
@@ -8,8 +7,15 @@ use pocket_gles::{
 
 impl Device {
     pub fn enable_stencil(&mut self) -> Result<(), Error> {
-        if self.gpu_active() || !self.depth_surface {
+        if !self.depth_surface {
             return Err(Error::Unsupported);
+        }
+        if let Some(gpu) = self.context.attachment_renderer() {
+            if let Err(e) = gpu.enable_packed_depth() {
+                log::warn!("D3DM packed depth unavailable, using software: {e}");
+                self.context.release_gpu();
+                self.context.disable_gpu();
+            }
         }
         self.context.target.stencil = Some(Stencil {
             pixels: vec![0; self.context.target.depth.len()],
@@ -27,6 +33,12 @@ impl Device {
         } else if test.is_some() {
             return Err(Error::InvalidCall);
         }
+        if let Some(gpu) = self.context.attachment_renderer() {
+            if test.is_some() && !gpu.supports_attachments() {
+                return Err(Error::Unsupported);
+            }
+            gpu.set_stencil_test(test).map_err(|_| Error::Renderer)?;
+        }
         self.set_depth_test(depth && self.depth_surface)
     }
     pub fn clear_attachments(
@@ -41,8 +53,21 @@ impl Device {
         if color.is_some() || depth.is_some() {
             self.clear(color, depth)?;
         }
-        if let (Some(s), Some(v)) = (&mut self.context.target.stencil, stencil) {
-            s.pixels.fill(v);
+        if let Some(v) = stencil {
+            if let Some(gpu) = self.context.attachment_renderer() {
+                if !gpu.supports_attachments() {
+                    return Err(Error::Unsupported);
+                }
+                gpu.clear_stencil(v).map_err(|_| Error::Renderer)?;
+            } else {
+                self.context
+                    .target
+                    .stencil
+                    .as_mut()
+                    .ok_or(Error::InvalidCall)?
+                    .pixels
+                    .fill(v);
+            }
         }
         Ok(())
     }
@@ -53,15 +78,78 @@ impl Device {
         self.context.set_depth_func(pocket_gles::GL_NEVER + cmp - 1);
         self.check()
     }
+    pub fn use_software_targets(&mut self) -> Result<(), Error> {
+        if let Some(gpu) = self.context.attachment_renderer() {
+            gpu.discard_offscreen_cache().map_err(|_| Error::Renderer)?;
+        }
+        self.software_targets = true;
+        Ok(())
+    }
+    pub fn accelerated_targets(&mut self) -> bool {
+        !self.software_targets
+            && self
+                .context
+                .attachment_renderer()
+                .is_some_and(|g| g.supports_attachments())
+    }
+    pub fn release_attachment(&mut self, key: u32) {
+        if let Some(g) = self.context.attachment_renderer() {
+            g.release_attachment(key)
+        }
+    }
+    pub fn capture_attachments(&mut self) -> Result<(), String> {
+        self.context.capture_render_textures()
+    }
+    pub fn capture_color(&mut self, key: u32, target: &mut RenderTarget) -> Result<(), String> {
+        if let Some(g) = self.context.attachment_renderer() {
+            g.capture_color(key, target)?
+        }
+        Ok(())
+    }
+    pub fn capture_depth(
+        &mut self,
+        key: u32,
+        size: (u32, u32),
+        pixels: &mut [f32],
+        stencil: Option<&mut Stencil>,
+    ) -> Result<(), String> {
+        if let Some(g) = self.context.attachment_renderer() {
+            g.capture_depth(key, size, pixels, stencil)?
+        }
+        Ok(())
+    }
     pub fn with_target<T>(
         &mut self,
+        keys: pocket_gles::gpu::AttachmentKeys,
         target: &mut RenderTarget,
         draw: impl FnOnce(&mut Device) -> T,
-    ) -> T {
+    ) -> Result<T, Error> {
         let mut parked = SurfaceBuffers::new(0, 0);
-        std::mem::swap(&mut parked.target, target);
+        let accelerated = self.accelerated_targets();
         let mut policy = false;
-        self.context.swap_software_surface(&mut parked, &mut policy);
+        let saved = (self.projection, self.cull);
+        if accelerated {
+            self.context
+                .begin_attachment_pass(keys, target)
+                .map_err(|e| {
+                    log::warn!("D3DM target unavailable: {e}");
+                    Error::Renderer
+                })?;
+            std::mem::swap(&mut self.context.target, target);
+            // Texture row zero is the D3DM top row. Reflect clip-space Y
+            // once during rendering, keeping winding and sampling consistent.
+            for i in [1, 5, 9, 13] {
+                self.projection[i] = -self.projection[i];
+            }
+            self.cull = match self.cull {
+                Cull::None => Cull::None,
+                Cull::Clockwise => Cull::CounterClockwise,
+                Cull::CounterClockwise => Cull::Clockwise,
+            };
+        } else {
+            std::mem::swap(&mut parked.target, target);
+            self.context.swap_software_surface(&mut parked, &mut policy);
+        }
         let old = self.context.state.viewport;
         let old_depth = self.depth_surface;
         self.depth_surface = !self.context.target.depth.is_empty();
@@ -74,9 +162,18 @@ impl Device {
         let result = draw(self);
         self.context.state.viewport = old;
         self.depth_surface = old_depth;
-        self.context.swap_software_surface(&mut parked, &mut policy);
-        std::mem::swap(&mut parked.target, target);
-        result
+        if accelerated {
+            (self.projection, self.cull) = saved;
+            std::mem::swap(&mut self.context.target, target);
+            self.context
+                .attachment_renderer()
+                .ok_or(Error::Renderer)?
+                .end_pass();
+        } else {
+            self.context.swap_software_surface(&mut parked, &mut policy);
+            std::mem::swap(&mut parked.target, target);
+        }
+        Ok(result)
     }
     /// Explicit guest mip chains must never be regenerated by a sampler.
     pub fn upload_levels(
@@ -162,5 +259,11 @@ impl Device {
         let mut levels = vec![image.rgba.clone()];
         levels.extend(image.mipmaps.values().map(|(_, _, pixels)| pixels.clone()));
         dst.upload_levels(image.width, image.height, levels)
+    }
+}
+
+impl Texture {
+    pub fn context_name(&self) -> u32 {
+        self.name
     }
 }

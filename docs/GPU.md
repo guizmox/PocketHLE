@@ -155,10 +155,12 @@ vertex buffers, 16-bit indices, transforms, lighting and RGB565 or 32-bit
 RGB/ARGB textures with explicit mip levels. Lockable RGB565 texture surfaces
 also accept GDI drawing.
 
-- **Targets** — Offscreen surfaces and texture levels use software rendering.
-  Switch away from a texture target before sampling it. Depth surfaces must
-  match the target size. D16 supports depth only. D24S8 adds stencil testing
-  and selects software rendering when used for the display.
+- **Targets** — Desktop GL and OpenGL ES 3 can render into offscreen surfaces
+  and texture levels. Switch away from a texture before sampling it. The two
+  passes share the GPU image without a CPU copy.
+- **Depth and stencil** — Use a matching size for color and depth. D16 stores
+  depth only. D24S8 adds an 8-bit stencil. Unsupported combinations fall back
+  to software for the offscreen targets or, for display D24S8, the device.
 - **Reset** — End the scene, unlock resources and release surface and video
   memory references first. System-memory resources survive a successful reset.
 - **Snapshots** — [Native sessions](SNAPSHOTS.md#native-direct3d-mobile)
@@ -503,7 +505,8 @@ frame. See [HARDWARE DIAG](../tools/hardware-diag/README.md) and
 
 Run `cargo test --locked -p pocket-winceapi --lib d3dm::tests` for COM lifetime,
 texture surfaces, transforms and indexed drawing. Append
-`-- --include-ignored --test-threads=1` to exercise host GL video buffers.
+`-- --include-ignored --test-threads=1` to exercise video buffers, offscreen
+stencil tests and mid-scene restore on desktop GL and, on Unix, OpenGL ES 3.
 
 ### Managed rendering tests
 

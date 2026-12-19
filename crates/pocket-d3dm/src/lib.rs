@@ -31,6 +31,8 @@ pub enum Error {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Device {
+    #[serde(skip)]
+    software_targets: bool,
     depth_surface: bool,
     #[serde(skip)]
     texture_owner: std::sync::Arc<()>,
@@ -102,6 +104,7 @@ impl Device {
         let context = Context::new_rgb565_with_policy(w, h, gpu, scale);
 
         Ok(Self {
+            software_targets: false,
             depth_surface: false,
             texture_owner: Default::default(),
             bound: [0; MAX_STAGES],
@@ -215,11 +218,16 @@ impl Device {
         if !self.context.gpu_unavailable() {
             self.context.clear(mask);
         }
-        // Only a complete clear can replace all lost attachments. D3DM
-        // textures retain their host data and survive the switch to software.
+        // System-memory textures survive software recovery. A display clear
+        // cannot reconstruct GPU-only render textures or stencil contents.
         if self.context.gpu_unavailable()
             && color.is_some()
             && (!self.depth_surface || depth.is_some())
+            && self.context.target.stencil.is_none()
+            && !self
+                .context
+                .attachment_renderer()
+                .is_some_and(|gpu| gpu.has_offscreen_data())
         {
             self.context.take_error();
             self.context.disable_gpu();

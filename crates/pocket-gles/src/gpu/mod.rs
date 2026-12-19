@@ -4,8 +4,10 @@ mod depth_bias;
 mod fixed_vertices;
 pub(crate) mod geometry;
 pub use geometry::VideoBuffer;
+mod attachments;
 mod platform;
 mod surface_snapshot;
+pub use attachments::AttachmentKeys;
 pub use surface_snapshot::NativeSurfaceSnapshot;
 mod readback;
 mod resolve;
@@ -1430,6 +1432,7 @@ pub struct Renderer {
     point_sprite_mode: bool,
     point_drawing: bool,
     texture_params: HashMap<u32, (Filter, Filter, Wrap, Wrap)>,
+    attachments: attachments::Attachments,
     fbo: u32,
     upload_source: u32,
     upload_transfer_failed: bool,
@@ -1674,6 +1677,7 @@ impl Renderer {
                 point_sprite_mode: false,
                 point_drawing: false,
                 texture_params: HashMap::new(),
+                attachments: Default::default(),
                 fbo: 0,
                 upload_source: 0,
                 upload_transfer_failed: false,
@@ -2376,6 +2380,9 @@ impl Renderer {
             (self.gl.BindFramebuffer)(0x8d40, self.fbo);
             (self.gl.FramebufferTexture2D)(0x8d40, 0x8ce0, GL_TEXTURE_2D, self.color, 0);
             (self.gl.FramebufferRenderbuffer)(0x8d40, 0x8d00, 0x8d41, self.depth);
+            if self.depth_format == attachments::PACKED {
+                (self.gl.FramebufferRenderbuffer)(0x8d40, 0x8d20, 0x8d41, self.depth);
+            }
             loop {
                 (self.gl.RenderbufferStorage)(0x8d41, self.depth_format, w as i32, h as i32);
                 let error = upload_error(&self.gl)?;
@@ -2582,29 +2589,32 @@ impl Renderer {
         if names.is_empty() || self.host.make_current().is_err() {
             return;
         }
-        for name in names {
-            if let Some((id, _)) = self.textures.remove(name) {
-                self.texture_params.remove(&id);
-                unsafe {
-                    (self.gl.DeleteTextures)(1, &id);
-                }
+        for &name in names {
+            self.evict_texture(name);
+        }
+    }
+
+    /// Requires the owning context. Cache invalidation includes the local
+    /// default texture, whereas a guest deletion must leave it intact.
+    fn evict_texture(&mut self, name: u32) {
+        if self.attachments.resident.remove(&name) {
+            self.retire_scratch();
+        }
+        if let Some((id, _)) = self.textures.remove(&name) {
+            self.texture_params.remove(&id);
+            unsafe {
+                (self.gl.DeleteTextures)(1, &id);
             }
         }
     }
+
     pub fn delete_textures(&mut self, names: &[u32]) {
-        if self.host.make_current().is_err() {
+        if names.is_empty() || self.host.make_current().is_err() {
             return;
         }
-        for n in names {
-            // Guest name zero is the persistent default texture, not native GL zero.
-            if *n == 0 {
-                continue;
-            }
-            if let Some((id, _)) = self.textures.remove(n) {
-                self.texture_params.remove(&id);
-                unsafe {
-                    (self.gl.DeleteTextures)(1, &id);
-                }
+        for &name in names {
+            if name != 0 {
+                self.evict_texture(name);
             }
         }
     }
@@ -3520,7 +3530,9 @@ impl Renderer {
                                 .texture_params
                                 .get(&id)
                                 .is_none_or(|p| !p.0.uses_mipmaps());
-                        if item.1 != tex.revision || newly_mipped {
+                        if item.1 != tex.revision
+                            || (newly_mipped && !self.attachments.resident.contains(&name))
+                        {
                             if self.native_max_level {
                                 (self.gl.TexParameteri)(
                                     GL_TEXTURE_2D,
@@ -4162,6 +4174,7 @@ impl Drop for Renderer {
         if self.host.make_current().is_err() {
             return;
         }
+        self.release_attachments();
         self.retire_shared_frames();
         unsafe {
             self.delete_transfers();
@@ -7036,6 +7049,9 @@ mod tests {
                 )
                 .unwrap();
             }
+            let default = gpu.textures[&0];
+            gpu.delete_textures(&[0]);
+            assert_eq!(gpu.textures[&0], default);
             let original = gpu.textures[&7];
             gpu.retain_shared_texture_cache(&std::collections::HashSet::from([7]));
             assert!(!gpu.textures.contains_key(&0));

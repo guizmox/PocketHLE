@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub(super) struct Color {
     pub target: RenderTarget,
     pub format: u32,
+    #[serde(skip)]
+    pub texture: Option<(u32, u32)>,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Depth {
@@ -28,9 +30,12 @@ fn supported_size(w: u32, h: u32) -> bool {
     (1..=2048).contains(&w) && (1..=2048).contains(&h)
 }
 fn color(w: u32, h: u32, format: u32) -> Color {
-    let mut target = RenderTarget::with_format(w, h, format == 4);
-    target.depth = Vec::new();
-    Color { target, format }
+    let target = RenderTarget::color_only(w, h, format == 4);
+    Color {
+        target,
+        format,
+        texture: None,
+    }
 }
 impl Targets {
     pub fn contains(&self, id: u32) -> bool {
@@ -53,21 +58,27 @@ impl Targets {
             self.auto = 0
         }
     }
-    fn budget(&self, w: u32, h: u32) -> Result<()> {
-        let used = self
+    fn budget(&self, additional: usize) -> Result<()> {
+        let color_bytes = self
             .colors
             .values()
-            .map(|x| x.target.color.len())
-            .sum::<usize>()
-            + self
-                .depths
-                .values()
-                .map(|x| x.pixels.len() * 5)
-                .sum::<usize>();
-        if used + (w * h * 5) as usize > 64 << 20 {
+            .map(|c| c.target.color.len())
+            .sum::<usize>();
+        let depth_bytes = self
+            .depths
+            .values()
+            .map(|d| {
+                std::mem::size_of_val(d.pixels.as_slice())
+                    + d.stencil.as_ref().map_or(0, |s| s.pixels.len())
+            })
+            .sum::<usize>();
+        if color_bytes + depth_bytes + additional > 64 << 20 {
             return Err(OOM);
         }
         Ok(())
+    }
+    fn matches_depth(&self, id: u32, size: (u32, u32)) -> bool {
+        id == 0 || self.depths.get(&id).is_some_and(|d| d.size == size)
     }
     pub fn render(
         &mut self,
@@ -104,19 +115,25 @@ impl Targets {
         if self.color == 0 {
             return run(dev);
         }
-        let target = &mut self.colors.get_mut(&self.color).ok_or(INVALID)?.target;
+        let color = self.colors.get_mut(&self.color).ok_or(INVALID)?;
+        let keys = pocket_gles::gpu::AttachmentKeys {
+            color: self.color,
+            depth: self.depth,
+            texture: color.texture,
+        };
+        let target = &mut color.target;
         let Some(depth) = self.depths.get_mut(&self.depth) else {
-            return dev.with_target(target, run);
+            return dev.with_target(keys, target, run).map_err(status)?;
         };
         std::mem::swap(&mut target.depth, &mut depth.pixels);
         std::mem::swap(&mut target.stencil, &mut depth.stencil);
-        let result = dev.with_target(target, run);
+        let result = dev.with_target(keys, target, run);
         std::mem::swap(&mut target.depth, &mut depth.pixels);
         std::mem::swap(&mut target.stencil, &mut depth.stencil);
-        result
+        result.map_err(status)?
     }
     pub fn valid(&self) -> bool {
-        if self.color != 0 && !self.colors.contains_key(&self.color) {
+        if self.budget(0).is_err() || (self.color != 0 && !self.colors.contains_key(&self.color)) {
             return false;
         }
         if self.depth != 0
@@ -130,7 +147,9 @@ impl Targets {
         }
         self.colors.values().all(|c| {
             let t = &c.target;
-            supported_size(t.width, t.height)
+            matches!(c.format, 2..=4)
+                && t.rgb565 == (c.format == 4)
+                && supported_size(t.width, t.height)
                 && t.color.len() == (t.width * t.height * 4) as usize
                 && t.depth.is_empty()
                 && t.stencil.is_none()
@@ -144,6 +163,36 @@ impl Targets {
     }
 }
 impl Session {
+    pub(super) fn capture_targets(&mut self) -> std::result::Result<(), String> {
+        let Some(d) = self.display.as_mut() else {
+            return Ok(());
+        };
+        let dev = &mut d.device;
+        dev.capture_attachments()?;
+        for (&key, color) in &mut self.targets.colors {
+            if let Some(&(parent, level)) = self.surfaces.get(&key) {
+                let t = self
+                    .resources
+                    .get(&parent)
+                    .and_then(|r| r.texture.as_ref())
+                    .ok_or("missing target texture")?;
+                if dev.accelerated_targets() {
+                    dev.read_level(t, level, &mut color.target.color)
+                        .map_err(|_| "invalid render texture")?;
+                } else if key == self.targets.color {
+                    // A checkpoint can occur before the usual unbind flush.
+                    dev.update_level(t, level, &color.target.color)
+                        .map_err(|_| "invalid target level")?;
+                }
+            } else {
+                dev.capture_color(key, &mut color.target)?
+            }
+        }
+        for (&key, z) in &mut self.targets.depths {
+            dev.capture_depth(key, z.size, &mut z.pixels, z.stencil.as_mut())?;
+        }
+        Ok(())
+    }
     pub(super) fn target_call(&mut self, c: &mut CallCtx, name: &str, a: [u32; 8]) -> Result<u32> {
         let d = self.display.as_ref().ok_or(INVALID)?;
         match name {
@@ -162,7 +211,8 @@ impl Session {
                 {
                     return Err(UNAVAILABLE);
                 }
-                self.targets.budget(w, h)?;
+                self.targets
+                    .budget((w * h) as usize * if fmt == 23 { 5 } else { 4 })?;
                 let id = self.publish(c, Kind::Surface, 0, out)?;
                 if depth {
                     let n = (w * h) as usize;
@@ -221,42 +271,54 @@ impl Session {
                 let primary = rt == self.targets.back;
                 if primary {
                     require(z == self.targets.auto || z == 0)?;
-                } else {
-                    if let Some(&(parent, level)) = self.surfaces.get(&rt) {
-                        let r = self.resources.get(&parent).ok_or(INVALID)?;
-                        require(r.usage & 1 != 0 && !r.locked && !d.textures.contains(&parent))?;
-                        if !self.targets.colors.contains_key(&rt) {
-                            let (w, h, _, _) = r.level(level)?;
-                            self.targets.budget(w, h)?;
-                            let mut image = color(w, h, r.format);
-                            d.device
-                                .read_level(
-                                    r.texture.as_ref().ok_or(INVALID)?,
-                                    level,
-                                    &mut image.target.color,
-                                )
-                                .map_err(status)?;
-                            self.targets.colors.insert(rt, image);
-                        }
+                } else if let Some(&(parent, level)) = self.surfaces.get(&rt) {
+                    let r = self.resources.get(&parent).ok_or(INVALID)?;
+                    require(r.usage & 1 != 0 && !r.locked && !d.textures.contains(&parent))?;
+                    let (w, h, _, _) = r.level(level)?;
+                    // Validate before allocating or caching a view of the texture.
+                    require(self.targets.matches_depth(z, (w, h)))?;
+                    if !self.targets.colors.contains_key(&rt) {
+                        self.targets.budget((w * h * 4) as usize)?;
+                        let texture = r.texture.as_ref().ok_or(INVALID)?;
+                        let mut image = color(w, h, r.format);
+                        d.device
+                            .read_level(texture, level, &mut image.target.color)
+                            .map_err(status)?;
+                        image.texture = Some((texture.context_name(), level));
+                        self.targets.colors.insert(rt, image);
                     }
-                    let target = &self.targets.colors.get(&rt).ok_or(INVALID)?.target;
-                    require(
-                        z == 0
-                            || self
-                                .targets
-                                .depths
-                                .get(&z)
-                                .is_some_and(|depth| depth.size == (target.width, target.height)),
-                    )?;
+                } else {
+                    let t = &self.targets.colors.get(&rt).ok_or(INVALID)?.target;
+                    require(self.targets.matches_depth(z, (t.width, t.height)))?;
                 }
                 let old = (self.targets.color, self.targets.depth);
-                if let Some(&(parent, level)) = self.surfaces.get(&old.0) {
+                let dev = &mut self.display.as_mut().ok_or(INVALID)?.device;
+                if !primary && dev.accelerated_targets() {
+                    // Validate the actual attachment combination before changing the binding.
+                    // If the driver rejects it, migrate the whole offscreen set together.
+                    self.targets.color = rt;
+                    self.targets.depth = z;
+                    let ready = self.targets.with_attachments(dev, |_| Ok(()));
+                    (self.targets.color, self.targets.depth) = old;
+                    if ready.is_err() {
+                        self.capture_targets().map_err(|_| INVALID)?;
+                        self.display
+                            .as_mut()
+                            .ok_or(INVALID)?
+                            .device
+                            .use_software_targets()
+                            .map_err(status)?;
+                    }
+                }
+                let device = &mut self.display.as_mut().ok_or(INVALID)?.device;
+                if let Some(&(parent, level)) = self
+                    .surfaces
+                    .get(&old.0)
+                    .filter(|_| !device.accelerated_targets())
+                {
                     let r = self.resources.get(&parent).ok_or(INVALID)?;
                     let pixels = &self.targets.colors.get(&old.0).ok_or(INVALID)?.target.color;
-                    self.display
-                        .as_mut()
-                        .ok_or(INVALID)?
-                        .device
+                    device
                         .update_level(r.texture.as_ref().ok_or(INVALID)?, level, pixels)
                         .map_err(status)?;
                 }

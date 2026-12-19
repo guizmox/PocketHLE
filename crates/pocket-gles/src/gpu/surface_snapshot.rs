@@ -1,5 +1,6 @@
 //! Capture native attachments only when a checkpoint is requested.
 
+use super::attachments::PACKED;
 use super::*;
 
 const FRAMEBUFFER: u32 = 0x8d40;
@@ -60,8 +61,16 @@ impl Renderer {
                         0,
                         self.width as i32,
                         self.height as i32,
-                        DEPTH_COMPONENT,
-                        GL_UNSIGNED_INT,
+                        if frame.depth_format == PACKED {
+                            0x84f9
+                        } else {
+                            DEPTH_COMPONENT
+                        },
+                        if frame.depth_format == PACKED {
+                            0x84fa
+                        } else {
+                            GL_UNSIGNED_INT
+                        },
                         frame.depth.as_mut_ptr().cast(),
                     );
                 }
@@ -170,8 +179,16 @@ impl Renderer {
                         width,
                         height,
                         0,
-                        DEPTH_COMPONENT,
-                        GL_UNSIGNED_INT,
+                        if frame.depth_format == PACKED {
+                            0x84f9
+                        } else {
+                            DEPTH_COMPONENT
+                        },
+                        if frame.depth_format == PACKED {
+                            0x84fa
+                        } else {
+                            GL_UNSIGNED_INT
+                        },
                         frame.depth.as_ptr().cast(),
                     );
                     self.params(
@@ -191,7 +208,11 @@ impl Renderer {
                     );
                     (self.gl.FramebufferTexture2D)(
                         FRAMEBUFFER,
-                        DEPTH_ATTACHMENT,
+                        if frame.depth_format == PACKED {
+                            0x821a
+                        } else {
+                            DEPTH_ATTACHMENT
+                        },
                         GL_TEXTURE_2D,
                         depth_texture,
                         0,
@@ -210,7 +231,11 @@ impl Renderer {
                             0,
                             width,
                             height,
-                            GL_DEPTH_BUFFER_BIT,
+                            if frame.depth_format == PACKED {
+                                GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT
+                            } else {
+                                GL_DEPTH_BUFFER_BIT
+                            },
                             GL_NEAREST,
                         );
                         self.check()
@@ -280,7 +305,7 @@ impl NativeSurfaceSnapshot {
             || self.height == 0
             || self.depth.len() != pixels
             || pixels.checked_mul(4) != Some(self.color.len())
-            || !matches!(self.depth_format, DEPTH16 | DEPTH24)
+            || !matches!(self.depth_format, DEPTH16 | DEPTH24 | PACKED)
             || (!self.es_depth.is_empty() && self.es_depth.len() != pixels * 4)
             || self.es_depth.chunks_exact(4).any(|p| {
                 let value = f32::from_le_bytes(p.try_into().unwrap());
@@ -352,5 +377,12 @@ mod es_tests {
             Some(host.shared_source()),
             super::tests::native_surface_snapshot_preserves_rgb565_and_depth,
         );
+    }
+}
+
+#[cfg(test)]
+impl NativeSurfaceSnapshot {
+    pub(super) fn stencil_matches(&self, value: u8) -> bool {
+        self.depth_format == PACKED && self.depth.iter().all(|&p| p as u8 == value)
     }
 }

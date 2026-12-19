@@ -737,6 +737,26 @@ mod native {
         #[test]
         #[ignore = "requires native EGL desktop GL and GLES"]
         fn external_ui_display_is_borrowed_and_never_terminated() {
+            // This test temporarily removes the process-wide EGL display lease.
+            // Other tests may own live contexts on the same display.
+            const ISOLATED: &str = "POCKET_GLES_TEST_ISOLATED_DISPLAY";
+            if std::env::var_os(ISOLATED).is_none() {
+                let module = module_path!().split_once("::").unwrap().1;
+                let name =
+                    format!("{module}::external_ui_display_is_borrowed_and_never_terminated");
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--ignored", "--exact", &name])
+                    .env(ISOLATED, "1")
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed"),
+                    "{stdout}\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                return;
+            }
             for es in [false, true] {
                 let ui = if es {
                     Host::es_for_test().unwrap()

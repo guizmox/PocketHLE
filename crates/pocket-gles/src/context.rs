@@ -582,6 +582,26 @@ impl Context {
         }
     }
 
+    pub fn attachment_renderer(&mut self) -> Option<&mut crate::gpu::Renderer> {
+        self.gpu.as_mut()
+    }
+    pub fn begin_attachment_pass(
+        &mut self,
+        keys: crate::gpu::AttachmentKeys,
+        target: &RenderTarget,
+    ) -> Result<(), String> {
+        let texture = keys.texture.and_then(|(name, _)| self.textures.get(&name));
+        self.gpu
+            .as_mut()
+            .ok_or("no GPU")?
+            .begin_pass(keys, target, texture)
+    }
+    pub fn capture_render_textures(&mut self) -> Result<(), String> {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.capture_textures(&mut self.textures)?;
+        }
+        Ok(())
+    }
     /// Temporarily use CPU attachments without destroying the main renderer
     /// or its geometry reservations. The same operation restores both.
     pub fn swap_software_surface(&mut self, surface: &mut SurfaceBuffers, requested: &mut bool) {

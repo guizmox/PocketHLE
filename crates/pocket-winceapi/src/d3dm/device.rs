@@ -43,8 +43,7 @@ impl Display {
         }
         pp[3] = 1;
         let (gpu, scale) = crate::gles::renderer_policy();
-        let mut device =
-            Device::new(size, gpu && !(pp[7] != 0 && pp[8] == 23), scale).map_err(status)?;
+        let mut device = Device::new(size, gpu, scale).map_err(status)?;
         if pp[7] != 0 {
             device.enable_depth_surface();
             if pp[8] == 23 {
@@ -367,6 +366,8 @@ impl Session {
                     .all(|(id, r)| !r.locked && (r.pool != 0 || self.objects[id].refs == 0)),
         )?;
         let (mut next, pp) = Display::prepare(c, params, old.creation)?;
+        self.capture_targets().map_err(|_| INVALID)?;
+        let old = self.display.as_ref().ok_or(INVALID)?;
         next.id = old.id;
         next.factory = old.factory;
         let mut replacements = Vec::new();

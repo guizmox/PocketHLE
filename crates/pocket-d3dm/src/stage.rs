@@ -228,6 +228,57 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires desktop GL"]
+    fn sample_resident_target() {
+        resident_target()
+    }
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires ES 3"]
+    fn sample_resident_target_es() {
+        let host = pocket_gles::gpu::ProgrammableHost::new_programmable().unwrap();
+        pocket_gles::gpu::with_shared_context_source(Some(host.shared_source()), resident_target);
+    }
+    fn resident_target() {
+        let mut d = Device::new((16, 16), true, 1).unwrap();
+        assert!(d.accelerated_targets());
+        d.cull = Cull::None;
+        d.lighting = false;
+        let mut t = pocket_gles::raster::RenderTarget::new(8, 8);
+        t.depth.clear();
+        let texture = d.upload_levels(8, 8, vec![vec![0; 256]]).unwrap();
+        let keys = pocket_gles::gpu::AttachmentKeys {
+            color: 1,
+            depth: 0,
+            texture: Some((texture.context_name(), 0)),
+        };
+        let mesh = quad();
+        for (color, expected) in [(0xffff0000, 0xf800), (0xff00ff00, 0x07e0)] {
+            d.bind_texture(0, None).unwrap();
+            d.with_target(keys, &mut t, |d| d.clear_target(color))
+                .unwrap()
+                .unwrap();
+            let mut mirror = [0; 256];
+            d.read_level(&texture, 0, &mut mirror).unwrap();
+            assert_eq!(mirror, [0; 256]);
+            d.bind_texture(0, Some(&texture)).unwrap();
+            d.clear_target(0).unwrap();
+            d.begin_scene().unwrap();
+            d.draw_subset(&mesh, 0).unwrap();
+            d.end_scene().unwrap();
+            d.present().unwrap();
+            let pixels = d.frame().unwrap().2;
+            assert_eq!(u16::from_le_bytes([pixels[272], pixels[273]]), expected);
+        }
+        d.capture_attachments().unwrap();
+        d.use_software_targets().unwrap();
+        assert!(!d.accelerated_targets());
+        let mut mirror = [0; 256];
+        d.read_level(&texture, 0, &mut mirror).unwrap();
+        assert_eq!(&mirror[..4], &[0, 255, 0, 255]);
+    }
+
     fn quad() -> Mesh {
         let mut mesh = Mesh::new(2, 4, 0, 0x400).unwrap();
         let mut data = Vec::new();

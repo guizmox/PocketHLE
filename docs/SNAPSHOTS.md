@@ -95,8 +95,9 @@ preflight is not a guarantee that every external resource will remain available.
 
 A snapshot with live native `d3dm.dll` objects stores bindings, locks, geometry,
 texture levels and render targets, including depth and stencil contents.
-Restore rebuilds host graphics resources. Video-memory buffers require a
-compatible renderer. Older builds cannot load this extra section.
+Capture reads back GPU targets once. Restore rebuilds host graphics resources
+from the saved pixels. Native display attachments and video-memory buffers
+require a compatible renderer. Older builds cannot load this extra section.
 Sessions without native D3DM objects keep the previous format.
 
 ## Managed interpreter state
