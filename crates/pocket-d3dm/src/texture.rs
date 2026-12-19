@@ -15,7 +15,7 @@ pub struct Sampler {
     pub clamp_v: bool,
 }
 
-/// Single-level 2D DDS with explicit four-bit alpha. Reject cube maps,
+/// 2D DDS with a DXT1–5 mip chain. Reject cube maps,
 /// volume textures and truncated blocks before allocating the output.
 pub fn dds_dimensions(data: &[u8]) -> Result<(u32, u32), Error> {
     let header = data.get(..128).ok_or(Error::InvalidCall)?;
@@ -29,10 +29,10 @@ pub fn dds_dimensions(data: &[u8]) -> Result<(u32, u32), Error> {
         return Err(Error::InvalidCall);
     }
     if word(80) & 4 == 0
-        || &header[84..88] != b"DXT3"
+        || &header[84..87] != b"DXT"
+        || !(b'1'..=b'5').contains(&header[87])
         || word(112) != 0
         || word(24) > 1
-        || word(28) > 1
     {
         return Err(Error::Unsupported);
     }
@@ -40,28 +40,43 @@ pub fn dds_dimensions(data: &[u8]) -> Result<(u32, u32), Error> {
     if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) {
         return Err(Error::InvalidCall);
     }
-    let bytes = pocket_gles::texture::compressed_image_size(
-        pocket_gles::GL_COMPRESSED_RGBA_S3TC_DXT3_EXT,
-        w,
-        h,
-    )
-    .ok_or(Error::InvalidCall)?;
-    if data.len() - 128 < bytes {
+    let count = word(28).max(1);
+    let bytes = crate::format::bytes(u32::from(header[87] - b'1') + 16, (w, h), count)?;
+    if data.len() - 128 < bytes as usize {
         return Err(Error::InvalidCall);
     }
     Ok((w, h))
 }
 
-pub fn decode_dds(data: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
-    let (w, h) = dds_dimensions(data)?;
-    let rgba = pocket_gles::texture::decode_compressed_to_rgba(
-        &data[128..],
-        w,
-        h,
-        pocket_gles::GL_COMPRESSED_RGBA_S3TC_DXT3_EXT,
+fn dds_level(data: &[u8], size: (u32, u32), n: u32) -> Result<Vec<u8>, Error> {
+    let fmt = u32::from(data[87] - b'1') + 16;
+    let l = crate::format::level(fmt, size, n)?;
+    let start = 128 + l.offset as usize;
+    crate::format::decode(
+        fmt,
+        (l.width, l.height),
+        data[start..start + l.len as usize].to_vec(),
+        None,
     )
-    .ok_or(Error::InvalidCall)?;
-    Ok((w, h, rgba))
+}
+pub fn decode_dds(data: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
+    let size = dds_dimensions(data)?;
+    Ok((size.0, size.1, dds_level(data, size, 0)?))
+}
+
+impl Device {
+    pub fn upload_dds(&mut self, data: &[u8]) -> Result<Texture, Error> {
+        let size = dds_dimensions(data)?;
+        let count = u32::from_le_bytes(data[28..32].try_into().unwrap()).max(1);
+        let levels = (0..count)
+            .map(|i| dds_level(data, size, i))
+            .collect::<Result<_, _>>()?;
+        self.upload_levels(size.0, size.1, levels)
+    }
+    pub fn texture_levels(&self, t: &Texture) -> Result<u32, Error> {
+        self.texture_lod(t)?;
+        Ok(self.context.textures[&t.name].mipmaps.len() as u32 + 1)
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
@@ -75,19 +90,8 @@ pub struct Texture {
 
 impl Texture {
     /// Reserve the full mip chain even if filtering is enabled after upload.
-    pub fn storage_bytes(mut width: u32, mut height: u32) -> Result<usize, Error> {
-        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
-            return Err(Error::InvalidCall);
-        }
-        let mut bytes = 0;
-        loop {
-            bytes += (width * height * 4) as usize;
-            if width == 1 && height == 1 {
-                return Ok(bytes);
-            }
-            width = (width / 2).max(1);
-            height = (height / 2).max(1);
-        }
+    pub fn storage_bytes(width: u32, height: u32) -> Result<usize, Error> {
+        Ok(crate::format::bytes(2, (width, height), 0)? as usize)
     }
     pub fn bytes(&self) -> usize {
         self.bytes
@@ -95,6 +99,38 @@ impl Texture {
 }
 
 impl Device {
+    pub fn preload_texture(&mut self, t: &Texture) -> Result<(), Error> {
+        if !self.owns_texture(t) {
+            return Err(Error::InvalidCall);
+        }
+        self.context
+            .preload_texture(t.name)
+            .map_err(|_| Error::Renderer)
+    }
+    pub fn texture_lod(&self, t: &Texture) -> Result<u32, Error> {
+        if !self.owns_texture(t) {
+            return Err(Error::InvalidCall);
+        }
+        self.context
+            .textures
+            .get(&t.name)
+            .map(|i| i.base_level)
+            .ok_or(Error::InvalidCall)
+    }
+    pub fn set_texture_lod(&mut self, t: &Texture, lod: u32) -> Result<u32, Error> {
+        let old = self.texture_lod(t)?;
+        let image = self
+            .context
+            .textures
+            .get_mut(&t.name)
+            .ok_or(Error::InvalidCall)?;
+        let new = lod.min(image.max_level).min(image.mipmaps.len() as u32);
+        if new != old {
+            image.base_level = new;
+            image.revision = image.revision.wrapping_add(1);
+        }
+        Ok(old)
+    }
     pub(super) fn owns_texture(&self, texture: &Texture) -> bool {
         std::sync::Arc::ptr_eq(&texture.owner, &self.texture_owner)
     }
@@ -228,7 +264,7 @@ mod tests {
         assert_eq!((w, h), (4, 4));
         assert_eq!(&rgba[..8], &[255, 0, 0, 0, 255, 0, 0, 255]);
         assert!(decode_dds(&data[..143]).is_err());
-        for (offset, value) in [(17, 17), (28, 2), (87, b'1'), (113, 2), (109, 0)] {
+        for (offset, value) in [(17, 17), (28, 2), (87, b'6'), (113, 2), (109, 0)] {
             let mut invalid = data;
             invalid[offset] = value;
             assert!(decode_dds(&invalid).is_err());

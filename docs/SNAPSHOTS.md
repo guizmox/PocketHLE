@@ -94,7 +94,7 @@ preflight is not a guarantee that every external resource will remain available.
 ## Native Direct3D Mobile
 
 A snapshot with live native `d3dm.dll` objects stores bindings, locks, geometry,
-texture levels and render targets, including depth and stencil contents.
+texture levels, LOD settings and render targets, including depth and stencil contents.
 Snapshots preserve the active viewport and each sample of multisampled targets.
 Capture reads back GPU targets once. Restore rebuilds host graphics resources
 from the saved pixels. Native display attachments and video-memory buffers
@@ -104,8 +104,9 @@ Sessions without native D3DM objects keep the previous format.
 ## Managed interpreter state
 
 An active Direct3D Mobile device can be saved between callbacks. Finish
-buffer or mesh locks, sprite batches and text presentation first. Restore
-rebuilds textures, meshes and buffer bindings. Video buffers need a compatible
+locks and sprite batches, end offscreen passes and present pending text or
+multisampled frames first. Restore rebuilds texture levels, palette data,
+LOD settings, surfaces, meshes and buffer bindings. Video buffers need a compatible
 host renderer. Older builds cannot read the extended managed archive.
 
 The managed v1 reader retains the original value and object tags. New tags

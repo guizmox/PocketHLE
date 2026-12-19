@@ -4,7 +4,7 @@ use pocket_d3dm::IndexedDraw;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Buffer {
-    video: bool,
+    pub(super) video: bool,
     count: usize,
     data: pocket_gles::context::IndexBuffer,
     pub created: Vec<Value>,
@@ -46,8 +46,13 @@ impl Graphics {
                 Member::IndexBuffer,
                 [Ref(id), ManagedType(ty), Int(n), Ref(device), Int(0 | 128), Int(pool @ (0 | 1))],
             ) if *device == d.id && *n > 0 => {
-                if assembly.framework_type(*ty) != Some(("System", "Int16")) {
-                    return Err(Fault::UnsupportedD3dmState);
+                let wide = match assembly.framework_type(*ty) {
+                    Some(("System", "Int16")) => false,
+                    Some(("System", "Int32")) => true,
+                    _ => return Err(Fault::UnsupportedD3dmState),
+                };
+                if d.index_buffers.contains_key(id) {
+                    return Err(InvalidD3dmCall);
                 }
                 let count = *n as usize;
                 if d.index_buffers.len() >= 256
@@ -58,9 +63,9 @@ impl Graphics {
                 d.index_buffers.insert(
                     *id,
                     Buffer {
-                        video: *pool == 0,
+                        video: *pool == 0 && !wide,
                         count,
-                        data: if *pool == 0 {
+                        data: if *pool == 0 && !wide {
                             d.device.reserve_indices(count).map_err(fault)?
                         } else {
                             Default::default()
@@ -68,6 +73,9 @@ impl Graphics {
                         created: Vec::new(),
                     },
                 );
+                if wide {
+                    d.wide.insert(*id, Vec::new());
+                }
             }
             (Member::IndexCreated, [Ref(id), handler @ Delegate { .. }]) => subscribe(
                 &mut d.index_buffers.get_mut(id).ok_or(InvalidD3dmCall)?.created,
@@ -76,7 +84,24 @@ impl Graphics {
             (Member::IndexData, [Ref(id), array, Int(0), Int(0)]) => {
                 let buffer = d.index_buffers.get_mut(id).ok_or(InvalidD3dmCall)?;
                 machine.charge(buffer.count)?;
-                buffer.upload(&mut d.device, machine.array(*array).ok_or(InvalidD3dmCall)?)?;
+                let items = machine.array(*array).ok_or(InvalidD3dmCall)?;
+                if let Some(data) = d.wide.get_mut(id) {
+                    if items.len() != buffer.count {
+                        return Err(InvalidD3dmCall);
+                    }
+                    *data = items
+                        .iter()
+                        .map(|item| {
+                            if let Value::Int(v) = item {
+                                Ok(*v as u32)
+                            } else {
+                                Err(InvalidD3dmCall)
+                            }
+                        })
+                        .collect::<Result<_, _>>()?;
+                } else {
+                    buffer.upload(&mut d.device, items)?;
+                }
             }
             (Member::Indices, [Ref(id), value]) if *id == d.id => {
                 d.indices = match value {
@@ -103,8 +128,15 @@ impl Graphics {
                     start_index: u32::try_from(*start).map_err(|_| InvalidD3dmCall)?,
                     primitive_count: u32::try_from(*primitives).map_err(|_| InvalidD3dmCall)?,
                 };
-                d.device
-                    .draw_index_buffer(vertices, &buffer.data, draw)
+                let wide = d.indices.and_then(|id| d.wide.get(&id));
+                d.passes
+                    .run(&mut d.device, |dev| {
+                        if let Some(data) = wide {
+                            dev.draw_indexed(vertices, data, draw.clone())
+                        } else {
+                            dev.draw_index_buffer(vertices, &buffer.data, draw.clone())
+                        }
+                    })
                     .map_err(fault)?;
             }
             _ => return Err(InvalidD3dmCall),
@@ -114,6 +146,9 @@ impl Graphics {
 }
 
 impl Buffer {
+    pub(super) fn valid_wide(&self, n: usize) -> bool {
+        !self.video && self.data.indices().is_empty() && (n == 0 || self.count == n)
+    }
     pub(super) fn restore(
         &mut self,
         dev: &mut pocket_d3dm::Device,

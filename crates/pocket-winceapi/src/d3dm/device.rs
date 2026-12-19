@@ -33,7 +33,7 @@ pub(super) fn presentation_params(
         || !targets::samples::supported(pp[4])
         || pp[4] != 0 && pp[5] != 1
         || !(1..=4).contains(&pp[5])
-        || pp[7] != 0 && !matches!(pp[8], 23 | 24)
+        || pp[7] != 0 && !matches!(pp[8], 21..=26)
         || pp[9] != 0
         || pp[10] > 1
     {
@@ -53,7 +53,7 @@ impl Display {
         let mut device = Device::new(size, gpu, scale).map_err(status)?;
         if pp[7] != 0 {
             device.enable_depth_surface();
-            if pp[8] == 23 {
+            if pocket_d3dm::format::stencil_mask(pp[8]) != 0 {
                 device.enable_stencil().map_err(status)?;
             }
         }
@@ -188,7 +188,7 @@ fn caps(c: &mut CallCtx, p: u32, hw: pocket_gles::Acceleration) -> Result<()> {
     let mut words = [0; 39];
     words[2] = 1;
     words[3] = 0x1000_0004; // native float and texture
-    words[4] = 0x0004_1555;
+    words[4] = 0x0004_5555; // includes D3DMSURFCAPS_MANAGEDPOOL
     if hw.rasterization {
         words[3] |= 0x80000;
         words[4] |= 0x280;
@@ -196,7 +196,8 @@ fn caps(c: &mut CallCtx, p: u32, hw: pocket_gles::Acceleration) -> Result<()> {
     if hw.transform_and_light {
         words[3] |= 0x10000;
     }
-    words[14] = 0x03030300; // point and linear min/mag
+    words[6] = 0x2000; // D3DMPRASTERCAPS_MIPMAPLODBIAS
+    words[14] = 0x03030300; // point and linear min/mag/mip
     words[16] = 0x15; // independent wrap/clamp
     words[5] = 0x67; // culling, alpha blend and alpha comparison
     words[7] = 0xff;
@@ -257,21 +258,28 @@ impl Session {
             }
             "CheckProfile" if a[1..3] == [0, 0] => {}
             "CheckDeviceFormatConversion"
-                if a[1] == 0 && matches!(a[2], 2..=4) && matches!(a[3], 2..=4) => {}
+                if a[1] == 0
+                    && pocket_d3dm::format::packed(a[2])
+                    && pocket_d3dm::format::packed(a[3]) => {}
             "CheckDeviceType"
                 if a[1] == 0 && a[2] == 4 && (a[3] == 4 || a[3] == 0 && a[4] != 0) => {}
             "CheckDeviceMultiSampleType"
                 if a[1] == 0
-                    && matches!(a[2], 2..=4 | 23 | 24)
+                    && matches!(a[2], 2..=4 | 21..=26)
                     && targets::samples::supported(a[4]) => {}
             "CheckDepthStencilMatch"
-                if a[1..3] == [0, 4] && matches!(a[3], 2..=4) && matches!(a[4], 23 | 24) => {}
+                if a[1..3] == [0, 4] && matches!(a[3], 2..=4) && matches!(a[4], 21..=26) => {}
             "CheckDeviceFormat"
                 if a[1..3] == [0, 4]
-                    && matches!((a[3], a[4], a[5]), (1, 1 | 3, 2..=4) | (0, 2, 23 | 24)) => {}
+                    && matches!((a[3], a[4], a[5]), (1, 1, 2..=4) | (0, 2, 21..=26)) => {}
             "CheckDeviceFormat"
-                if a[1..4] == [0, 4, 0]
-                    && matches!((a[4], a[5]), (3, 2..=4 | 12) | (6, 29) | (7, 27)) => {}
+                if a[1..3] == [0, 4]
+                    && a[4] == 3
+                    && pocket_d3dm::format::texture_usage(a[5], a[3], 0) => {}
+            "CheckDeviceFormat"
+                if a[1..4] == [0, 4, 0] && a[4] == 1 && pocket_d3dm::format::packed(a[5]) => {}
+            "CheckDeviceFormat"
+                if a[1..4] == [0, 4, 0] && matches!((a[4], a[5]), (6, 29) | (7, 27 | 28)) => {}
             "CreateDevice" => {
                 write(c, a[5], &[0])?;
                 require(a[1] == 0 && self.display.is_none())?;
@@ -356,7 +364,7 @@ impl Session {
             | "SetRenderTarget" => return self.target_call(c, name, a),
             "TestCooperativeLevel" => {}
             "GetAvailablePoolMem" => {
-                return Ok(if a[0] <= 1 {
+                return Ok(if a[0] <= 2 {
                     self.available_resource_bytes()
                 } else {
                     0
@@ -397,7 +405,7 @@ impl Session {
                 }
                 let color = (a[2] & 1 != 0).then_some(a[3]);
                 let depth = (a[2] & 2 != 0).then(|| f32::from_bits(a[4]));
-                let stencil = (a[2] & 4 != 0).then_some(a[5] as u8);
+                let stencil = (a[2] & 4 != 0).then_some(a[5] as u8 & self.targets.stencil_mask());
                 self.targets.with_attachments(dev, |dev| {
                     if areas.is_empty() {
                         return dev.clear_attachments(color, depth, stencil).map_err(status);
@@ -440,23 +448,36 @@ impl Session {
                             .all(|id| self.resources.get(id).is_some_and(|r| !r.locked)),
                 )?;
                 let buffer = vb.vertices.as_ref().ok_or(INVALID)?;
+                let wide = if name == "DrawIndexedPrimitive" {
+                    self.resources
+                        .get(&d.indices)
+                        .filter(|ib| ib.format == 28)
+                        .map(|ib| {
+                            ib.wide_indices(c, a[4], prim.element_count(a[5]).map_err(status)?)
+                        })
+                        .transpose()?
+                } else {
+                    None
+                };
                 let draw = |dev: &mut Device| -> Result<()> {
                     if name == "DrawPrimitive" {
                         dev.draw(prim, buffer, a[1], a[2]).map_err(status)?
                     } else {
                         let ib = self.resources.get(&d.indices).ok_or(INVALID)?;
                         require(!ib.locked)?;
-                        dev.draw_index_buffer(
-                            buffer,
-                            &ib.indices,
-                            IndexedDraw {
-                                primitive: prim,
-                                base_vertex: a[1] as i32,
-                                vertices: a[2]..a[2].checked_add(a[3]).ok_or(INVALID)?,
-                                start_index: a[4],
-                                primitive_count: a[5],
-                            },
-                        )
+                        let mut range = IndexedDraw {
+                            primitive: prim,
+                            base_vertex: a[1] as i32,
+                            vertices: a[2]..a[2].checked_add(a[3]).ok_or(INVALID)?,
+                            start_index: a[4],
+                            primitive_count: a[5],
+                        };
+                        if let Some(data) = &wide {
+                            range.start_index = 0;
+                            dev.draw_indexed(buffer, data, range)
+                        } else {
+                            dev.draw_index_buffer(buffer, &ib.indices, range)
+                        }
                         .map_err(status)?;
                     }
                     Ok(())

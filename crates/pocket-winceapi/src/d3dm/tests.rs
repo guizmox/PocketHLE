@@ -680,3 +680,43 @@ fn sample_budget_and_release_are_transactional() {
         }
     })
 }
+
+#[test]
+fn managed_pool_mips_survive_reset_and_snapshot() {
+    lod_chain(false);
+}
+#[test]
+#[ignore = "host GL"]
+fn managed_pool_preload_on_gpu() {
+    lod_chain(true)
+}
+fn lod_chain(gpu: bool) {
+    fixture(gpu, |c, f, d| {
+        let t = created(c, d, "CreateTexture", &[8, 4, 0, 16, 16, 2]);
+        assert_eq!(call(c, t, "SetLOD", &[99]), Ok(0));
+        assert_eq!(call(c, t, "GetLOD", &[]), Ok(3));
+        assert_eq!(call(c, t, "SetLOD", &[1]), Ok(3));
+        write(c, 0x1200, &[2, 0, 8, 4]).unwrap();
+        assert_eq!(
+            call(c, t, "LockRect", &[0, 0x1100, 0x1200, 0]),
+            Err(INVALID)
+        );
+        call(c, t, "LockRect", &[1, 0x1100, 0, 0]).unwrap();
+        assert_eq!(read::<1>(c, 0x1100), Ok([8]));
+        call(c, t, "UnlockRect", &[1]).unwrap();
+        call(c, t, "PreLoad", &[]).unwrap();
+        call(c, d, "SetTextureStageState", &[0, 14, 1.5f32.to_bits()]).unwrap();
+        call(c, d, "SetTextureStageState", &[0, 15, 2]).unwrap();
+        roundtrip(c);
+        for (key, value) in [(14, 1.5f32.to_bits()), (15, 2)] {
+            call(c, d, "GetTextureStageState", &[0, key, 0x1100]).unwrap();
+            assert_eq!(read::<1>(c, 0x1100), Ok([value]));
+        }
+        assert_eq!(call(c, t, "GetLOD", &[]), Ok(1));
+        call(c, d, "Reset", &[0x1000]).unwrap();
+        assert_eq!(call(c, t, "GetLOD", &[]), Ok(1));
+        for id in [t, d, f] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+    })
+}

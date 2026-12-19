@@ -424,6 +424,13 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
         if self.assembly.member_type(token) == Some(("System", "TimeSpan")) {
             return crate::clock::construct(self.assembly.clock_member(token)?, args).ok();
         }
+        if let [Int(r), Int(g), Int(b), Int(a)] = args {
+            if self.assembly.d3dm_member(token) == Some(Member::PaletteEntry) {
+                return Some(Int(i32::from_le_bytes([
+                    *r as u8, *g as u8, *b as u8, *a as u8,
+                ])));
+            }
+        }
         if let [Float(r), Float(g), Float(b), Float(a)] = args {
             if self.assembly.d3dm_member(token) == Some(Member::ColorValue) {
                 return Some(vm::Value::ColorValue([*r, *g, *b, *a]));
@@ -756,9 +763,18 @@ impl<'image> vm::Environment<'image> for Startup<'image> {
                     .ok_or(vm::Fault::InvalidD3dmCall)?;
                 return self.d3dm.load_texture(machine, *device, data).map(Some);
             }
-            return self
+            let result = self
                 .d3dm
-                .call(machine, &self.assembly, binding, args, &self.graphics);
+                .call(machine, &self.assembly, binding, args, &self.graphics)?;
+            if binding == Member::Reset {
+                let [Value::Reference(id), _] = args else {
+                    return Err(vm::Fault::InvalidD3dmCall);
+                };
+                for handler in self.d3dm.reset_handlers() {
+                    machine.invoke_event(self, *id, handler, Value::Null, depth + 1)?;
+                }
+            }
+            return Ok(result);
         }
         if let (Some(("System.Drawing", "Color")), Some("get_A"), [addr]) = (kind, member, args) {
             if let Some(vm::Value::Int(argb)) = machine.read_address(*addr) {

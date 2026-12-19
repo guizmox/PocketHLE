@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Buffer {
-    video: bool,
+    pub(super) video: bool,
     layout: Layout,
     count: usize,
     data: Option<VertexBuffer>,

@@ -20,18 +20,7 @@ fn key(id: u32, i: usize, base: u32) -> u32 {
         id + i as u32
     }
 }
-fn positions(n: usize) -> Result<&'static [[f32; 2]]> {
-    match n {
-        2 => Ok(&[[-0.25, -0.25], [0.25, 0.25]]),
-        4 => Ok(&[
-            [-0.125, -0.375],
-            [0.375, -0.125],
-            [-0.375, 0.125],
-            [0.125, 0.375],
-        ]),
-        _ => Err(INVALID),
-    }
-}
+use pocket_d3dm::sample_offsets;
 impl Samples {
     pub fn count(&self, id: u32) -> u32 {
         self.colors.get(&id).map_or_else(
@@ -90,7 +79,7 @@ impl Samples {
                 return false;
             };
             valid_id(id)
-                && positions(planes.len()).is_ok()
+                && sample_offsets(planes.len()).is_ok()
                 && planes.iter().all(|p| {
                     (p.width, p.height) == size
                         && supported_size(p.width, p.height)
@@ -101,14 +90,17 @@ impl Samples {
                 })
         }) && self.depths.iter().all(|(&id, planes)| {
             let (size, stencil) = if id == 0 {
-                (d.device.size(), d.auto_format == 23)
+                (
+                    d.device.size(),
+                    pocket_d3dm::format::stencil_mask(d.auto_format) != 0,
+                )
             } else if let Some(z) = t.depths.get(&id) {
                 (z.size, z.stencil.is_some())
             } else {
                 return false;
             };
             valid_id(id)
-                && positions(planes.len()).is_ok()
+                && sample_offsets(planes.len()).is_ok()
                 && planes.iter().all(|z| {
                     z.size == size
                         && supported_size(size.0, size.1)
@@ -129,7 +121,7 @@ impl Samples {
         run: impl Fn(&mut Device) -> Result<()>,
     ) -> Result<()> {
         let colors = self.colors.get_mut(&id).ok_or(INVALID)?;
-        let offsets = positions(colors.len())?;
+        let offsets = sample_offsets(colors.len()).map_err(status)?;
         let mut depths = if z != 0 || id == 0 {
             self.depths.get_mut(&z)
         } else {
@@ -143,14 +135,9 @@ impl Samples {
                 texture: None,
             };
             let (width, height) = viewport.unwrap_or((plane.width, plane.height));
-            let saved = dev.projection;
-            for column in dev.projection.chunks_exact_mut(4) {
-                column[0] -= 2. * dx * column[3] / width as f32;
-                column[1] += 2. * dy * column[3] / height as f32;
-            }
-            let result = pass(dev, keys, plane, depth, &run);
-            dev.projection = saved;
-            result?;
+            dev.sample_pass((width, height), [dx, dy], |dev| {
+                pass(dev, keys, plane, depth, &run)
+            })?;
         }
         Ok(())
     }
@@ -178,15 +165,7 @@ impl Samples {
     pub fn resolve(&mut self, dev: &mut Device, id: u32) -> Result<Vec<u8>> {
         let planes = self.colors.get_mut(&id).ok_or(INVALID)?;
         Self::capture_color(dev, id, planes).map_err(|_| INVALID)?;
-        let n = planes.len() as u16;
-        let mut out = Vec::new();
-        out.try_reserve_exact(planes[0].color.len())
-            .map_err(|_| OOM)?;
-        for i in 0..planes[0].color.len() {
-            let sum = planes.iter().map(|p| u16::from(p.color[i])).sum::<u16>();
-            out.push(((sum + n / 2) / n) as u8);
-        }
-        Ok(out)
+        pocket_d3dm::resolve_samples(planes).map_err(status)
     }
 }
 impl Targets {
@@ -195,6 +174,7 @@ impl Targets {
         let size = d.device.size();
         targets.add_samples(0, size, 4, n)?;
         if d.auto_format != 0 {
+            targets.formats.insert(0, d.auto_format);
             targets.add_samples(0, size, d.auto_format, n)?;
         }
         Ok(targets)
@@ -206,8 +186,16 @@ impl Targets {
         require(
             supported(n) && supported_size(w, h) && (id == 0 || id >= 16 && id.is_multiple_of(4)),
         )?;
-        self.budget((w * h * n * if fmt == 23 { 5 } else { 4 }) as usize)?;
-        if matches!(fmt, 23 | 24) {
+        self.budget(
+            (w * h
+                * n
+                * if pocket_d3dm::format::stencil_mask(fmt) != 0 {
+                    5
+                } else {
+                    4
+                }) as usize,
+        )?;
+        if matches!(fmt, 21..=26) {
             self.samples
                 .depths
                 .insert(id, (0..n).map(|_| Depth::new(w, h, fmt)).collect());

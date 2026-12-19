@@ -58,6 +58,7 @@ impl Device {
         if t.bytes() != Texture::storage_bytes(image.width, image.height)?
             || layout.is_some_and(|(size, levels)| {
                 (image.width, image.height) != size
+                    || image.base_level >= levels
                     || image.max_level.checked_add(1) != Some(levels)
             })
         {

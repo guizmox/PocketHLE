@@ -146,6 +146,21 @@ impl TextureStage {
 }
 
 impl Device {
+    pub fn stage_bias(&mut self, index: usize, value: Option<f32>) -> Result<f32, Error> {
+        let unit = self
+            .context
+            .texture_units
+            .get_mut(index)
+            .filter(|_| index < MAX_STAGES)
+            .ok_or(Error::InvalidCall)?;
+        if let Some(bias) = value {
+            if !bias.is_finite() {
+                return Err(Error::InvalidCall);
+            }
+            unit.lod_bias = bias.clamp(-4., 4.);
+        }
+        Ok(unit.lod_bias)
+    }
     pub fn active_stages(&self) -> Result<usize, Error> {
         let count = self
             .stages
@@ -157,7 +172,9 @@ impl Device {
         // Never let one stage silently change another stage's sampler.
         for (index, stage) in self.stages[..count].iter().enumerate() {
             if self.bound[..index].iter().enumerate().any(|(i, name)| {
-                *name == self.bound[index] && self.stages[i].sampler != stage.sampler
+                *name == self.bound[index]
+                    && (self.stages[i].sampler != stage.sampler
+                        || self.max_mip[i] != self.max_mip[index])
             }) {
                 return Err(Error::Unsupported);
             }
@@ -173,6 +190,11 @@ impl Device {
             if index < count {
                 self.context.bind_texture(GL_TEXTURE_2D, self.bound[index]);
                 self.apply_sampler(self.bound[index], stage.sampler);
+                if let Some(t) = self.context.textures.get_mut(&self.bound[index]) {
+                    t.min_lod = self.max_mip[index]
+                        .saturating_sub(t.base_level)
+                        .min(t.mipmaps.len() as u32) as f32;
+                }
                 self.context.texture_units[index].tex_env = stage.environment();
             }
         }

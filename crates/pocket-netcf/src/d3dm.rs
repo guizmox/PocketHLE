@@ -5,8 +5,10 @@ mod index;
 mod light;
 mod material;
 mod mesh;
+mod passes;
 mod snapshot;
 mod state;
+mod surfaces;
 mod text;
 mod upload;
 mod vertex;
@@ -33,6 +35,16 @@ struct Parameters {
 // All references owned by the display share its lifetime.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Display {
+    #[serde(skip)]
+    stencil: [u32; 8],
+    #[serde(skip)]
+    stencil_mask: u8,
+    #[serde(skip)]
+    wide: BTreeMap<usize, Vec<u32>>,
+    #[serde(skip)]
+    passes: passes::Passes,
+    #[serde(skip)]
+    palette: upload::Palette,
     uploads: upload::Uploads,
     id: usize,
     control: usize,
@@ -59,6 +71,7 @@ struct Display {
     device: Device,
 }
 
+const DEFAULT_STENCIL: [u32; 8] = [0, 1, 1, 1, 8, 0, u32::MAX, u32::MAX];
 const TEXTURE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TEXTURES: usize = 256;
 
@@ -110,6 +123,11 @@ impl Display {
             lights: [None; pocket_d3dm::MAX_LIGHTS],
             texture_state: machine.service_identity()?,
             stages,
+            stencil: DEFAULT_STENCIL,
+            stencil_mask: 0,
+            wide: Default::default(),
+            passes: Default::default(),
+            palette: Default::default(),
             uploads: Default::default(),
             meshes: Default::default(),
             textures: HashMap::new(),
@@ -126,7 +144,9 @@ impl Display {
         })
     }
     fn set_texture(&mut self, index: usize, bound: Option<usize>) -> Result<(), Fault> {
-        if bound.is_some_and(|id| self.uploads.locked(id)) {
+        if bound
+            .is_some_and(|id| self.uploads.locked(id) || self.passes.surfaces.owner() == Some(id))
+        {
             return Err(Fault::InvalidD3dmCall);
         }
         let texture = bound
@@ -140,6 +160,8 @@ impl Display {
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Graphics {
+    #[serde(skip)]
+    samples: BTreeMap<usize, u32>,
     parameters: BTreeMap<usize, Parameters>,
     display: Option<Box<Display>>,
     #[serde(skip)]
@@ -193,6 +215,12 @@ impl Graphics {
     pub fn copy_vsync(&self) -> bool {
         self.display.as_ref().is_some_and(|d| d.copy_vsync)
     }
+    pub fn reset_handlers(&self) -> Vec<Value> {
+        self.display
+            .as_ref()
+            .map(|d| d.reset.clone())
+            .unwrap_or_default()
+    }
     pub fn has_device(&self) -> bool {
         self.display.is_some()
     }
@@ -207,6 +235,7 @@ impl Graphics {
     }
     pub fn trace(&self, id: usize, roots: &mut Vec<Value>) {
         let Some(d) = &self.display else { return };
+        d.passes.surfaces.trace(id, d.id, roots);
         d.uploads.trace(id, d.id, roots);
         d.meshes.trace(id, d.id, roots);
         if id == d.id {
@@ -249,6 +278,7 @@ impl Graphics {
     }
 
     pub fn sweep(&mut self, live: &[bool]) {
+        self.samples.retain(|&id, _| live[id]);
         self.parameters.retain(|&id, _| live[id]);
         self.buffers.retain(|&id, _| live[id]);
         self.materials.retain(|&id, _| live[id]);
@@ -256,8 +286,11 @@ impl Graphics {
         if self.display.as_ref().is_some_and(|d| !live[d.id]) {
             self.display = None;
         } else if let Some(d) = self.display.as_mut() {
+            d.passes.surfaces.sweep(&mut d.device, live);
+            d.palette.sweep(live);
             d.uploads.sweep(live);
             d.meshes.sweep(live);
+            d.wide.retain(|&id, _| live[id]);
             d.index_buffers.retain(|&id, _| live[id]);
             d.sprites.ids.retain(|&id| live[id]);
             d.fonts.retain(|&id, _| live[id]);
@@ -285,21 +318,16 @@ impl Graphics {
             crate::graphics::image_dimensions(data).ok_or(Fault::InvalidD3dmCall)?
         };
         Display::reserve_texture(&mut d.textures, None, width, height)?;
-        let image = if dds {
-            let (w, h, pixels) = pocket_d3dm::decode_dds(data).map_err(fault)?;
-            image::RgbaImage::from_raw(w, h, pixels)
-        } else {
-            crate::graphics::decode_image(data)
-        }
-        .ok_or(Fault::InvalidD3dmCall)?;
-        if image.dimensions() != (width, height) {
-            return Err(Fault::InvalidD3dmCall);
-        }
         let id = machine.service_identity()?;
-        let texture = d
-            .device
-            .upload_rgba(image.width(), image.height(), image.into_raw())
-            .map_err(fault)?;
+        let texture = if dds {
+            d.device.upload_dds(data)
+        } else {
+            let image = crate::graphics::decode_image(data)
+                .filter(|i| i.dimensions() == (width, height))
+                .ok_or(Fault::InvalidD3dmCall)?;
+            d.device.upload_rgba(width, height, image.into_raw())
+        }
+        .map_err(fault)?;
         d.textures.insert(id, texture);
         Ok(Value::Reference(id))
     }
@@ -319,14 +347,18 @@ impl Graphics {
             .ok_or(Fault::InvalidD3dmCall)
     }
 
-    fn stage(&mut self, id: usize) -> Result<&mut pocket_d3dm::TextureStage, Fault> {
+    fn stage_index(&mut self, id: usize) -> Result<(&mut Device, usize), Fault> {
         let d = self.display.as_mut().ok_or(Fault::InvalidD3dmCall)?;
         let index = d
             .stages
             .iter()
             .position(|&stage| stage == id)
             .ok_or(Fault::InvalidD3dmCall)?;
-        Ok(&mut d.device.stages[index])
+        Ok((&mut d.device, index))
+    }
+    fn stage(&mut self, id: usize) -> Result<&mut pocket_d3dm::TextureStage, Fault> {
+        let (device, index) = self.stage_index(id)?;
+        Ok(&mut device.stages[index])
     }
 
     fn render_state(&mut self, id: usize) -> Result<&mut Device, Fault> {
@@ -386,6 +418,22 @@ impl Graphics {
         use Value::{Delegate, Float, Int, Reference as Ref, Vector3};
         let invalid = Fault::InvalidD3dmCall;
         match (member, args) {
+            (
+                Member::GetBackBuffer
+                | Member::CreateColor
+                | Member::CreateDepth
+                | Member::SetTarget
+                | Member::GetTarget
+                | Member::GetDepth
+                | Member::GetSurfaceLevel,
+                _,
+            ) => {
+                return self
+                    .display
+                    .as_mut()
+                    .ok_or(invalid)?
+                    .surface_call(machine, member, args);
+            }
             (Member::Mesh(method @ (MeshMember::VertexArray | MeshMember::IndexArray)), _) => {
                 let d = self.display.as_mut().ok_or(invalid)?;
                 return d
@@ -398,13 +446,20 @@ impl Graphics {
                 if d.uploads.contains(*id) {
                     return d.upload_call(machine, member, args);
                 }
-                return d
-                    .meshes
-                    .call(machine, d.id, &mut d.device, MeshMember::LockVertices, args);
+                return d.meshes.call(
+                    machine,
+                    d.id,
+                    &mut d.device,
+                    &mut d.passes,
+                    MeshMember::LockVertices,
+                    args,
+                );
             }
             (Member::Mesh(method), _) => {
                 let d = self.display.as_mut().ok_or(invalid)?;
-                return d.meshes.call(machine, d.id, &mut d.device, method, args);
+                return d
+                    .meshes
+                    .call(machine, d.id, &mut d.device, &mut d.passes, method, args);
             }
             (Member::Diffuse, [address]) => {
                 let Some(Value::Material(key)) = machine.read_address(*address) else {
@@ -423,8 +478,12 @@ impl Graphics {
                     p.height = *n as u32
                 }
             }
+            (Member::MultiSample, [Ref(id), Int(n @ (0 | 2 | 4))]) => {
+                self.parameters.get(id).ok_or(invalid)?;
+                self.samples.insert(*id, *n as u32);
+            }
             (Member::BackCount, [Ref(id), Int(0 | 1)])
-            | (Member::Interval | Member::MultiSample | Member::PresentFlag, [Ref(id), Int(0)]) => {
+            | (Member::Interval | Member::PresentFlag, [Ref(id), Int(0)]) => {
                 self.parameters.get(id).ok_or(invalid)?;
             }
             (Member::BackFormat, [Ref(id), Int(format @ (0 | 4))]) => {
@@ -450,17 +509,24 @@ impl Graphics {
             (Member::DepthFormat, [Ref(id), Int(v)]) => {
                 self.parameters.get_mut(id).ok_or(invalid)?.depth_format = *v
             }
-            (Member::Device, [Ref(id), Int(0), Int(0), Ref(control), Int(0), Ref(p)]) => {
-                let p = self.parameters.get(p).ok_or(invalid)?;
+            (Member::Device, [Ref(id), Int(0), Int(0), Ref(_), Int(0), Ref(p)])
+            | (Member::Reset, [Ref(id), Ref(p)]) => {
+                let reset = member == Member::Reset;
+                if reset != self.display.is_some() {
+                    return Err(invalid);
+                }
+                let samples = self.samples.get(p).copied().unwrap_or(0);
+                let p = *self.parameters.get(p).ok_or(Fault::InvalidD3dmCall)?;
                 const DISCARD: i32 = 1;
                 const COPY_VSYNC: i32 = 4;
-                if self.display.is_some()
-                    || (!p.windowed && (p.width == 0 || p.height == 0 || p.format != 4))
+                if (!p.windowed && (p.width == 0 || p.height == 0 || p.format != 4))
+                    || samples != 0 && p.swap != DISCARD
                     || !matches!(p.swap, DISCARD | COPY_VSYNC)
                 {
                     return Err(Fault::UnsupportedD3dmState);
                 }
-                if p.auto_depth && p.depth_format != 24 {
+                if p.auto_depth && pocket_d3dm::format::depth_bytes(p.depth_format as u32).is_none()
+                {
                     return Err(Fault::UnsupportedD3dmState);
                 }
                 let size = (
@@ -472,21 +538,76 @@ impl Graphics {
                 if p.auto_depth {
                     device.enable_depth_surface();
                 }
-                let mut display = Display::new(machine, *id, *control, device)?;
+                let mask = if p.auto_depth {
+                    pocket_d3dm::format::stencil_mask(p.depth_format as u32)
+                } else {
+                    0
+                };
+                if mask != 0 {
+                    device.enable_stencil().map_err(fault)?
+                }
+                let passes =
+                    passes::Passes::new(size, samples, p.auto_depth, mask).map_err(fault)?;
+                let resolved = Parameters {
+                    width: size.0,
+                    height: size.1,
+                    format: 4,
+                    ..p
+                };
+                if reset {
+                    let d = self
+                        .display
+                        .as_mut()
+                        .filter(|d| d.id == *id)
+                        .ok_or(Fault::InvalidD3dmCall)?;
+                    if d.device.in_scene()
+                        || d.device.overlay_active()
+                        || d.sprites.active.is_some()
+                        || d.passes.busy()
+                        || d.passes.surfaces.allocated()
+                        || d.uploads.busy()
+                        || d.uploads.has_video()
+                        || d.meshes.busy()
+                        || d.index_buffers.values().any(|b| b.video)
+                        || self.buffers.values().any(|b| b.video || b.busy())
+                    {
+                        return Err(Fault::InvalidD3dmCall);
+                    }
+                    // Commit only after every survivor has a replacement in the new context.
+                    let mut textures = HashMap::new();
+                    textures
+                        .try_reserve(d.textures.len())
+                        .map_err(|_| Fault::Budget)?;
+                    for (&key, t) in &d.textures {
+                        textures.insert(key, d.device.copy_texture(t, &mut device).map_err(fault)?);
+                    }
+                    *self
+                        .parameters
+                        .get_mut(&d.presentation)
+                        .ok_or(Fault::InvalidD3dmCall)? = resolved;
+                    d.textures = textures;
+                    d.device = device;
+                    d.overlay = None;
+                    d.bound = [None; MAX_STAGES];
+                    d.stream = None;
+                    d.indices = None;
+                    d.alpha = Default::default();
+                    d.lights = [None; pocket_d3dm::MAX_LIGHTS];
+                    d.stencil = DEFAULT_STENCIL;
+                } else {
+                    let Ref(control) = args[3] else {
+                        return Err(Fault::InvalidD3dmCall);
+                    };
+                    let display = Display::new(machine, *id, control, device)?;
+                    self.store_parameters(display.presentation, resolved)?;
+                    self.display = Some(Box::new(display));
+                }
+                let display = self.display.as_mut().ok_or(Fault::InvalidD3dmCall)?;
+                display.stencil_mask = mask;
+                display.passes = passes;
                 display.copy_vsync = p.swap == COPY_VSYNC;
-                // PresentationParameters is a managed object in its own right.
-                // Keep resolved dimensions readable even after device collection.
-                self.store_parameters(
-                    display.presentation,
-                    Parameters {
-                        width: size.0,
-                        height: size.1,
-                        format: 4,
-                        ..*p
-                    },
-                )?;
+                self.samples.insert(display.presentation, samples);
                 self.probed_renderer = None;
-                self.display = Some(Box::new(display));
             }
             (Member::ResetHandler, [Ref(id), handler @ Delegate { .. }]) => {
                 subscribe(&mut self.display(*id)?.reset, *handler)?
@@ -566,6 +687,14 @@ impl Graphics {
             (
                 Member::RawSize
                 | Member::RawBuffer
+                | Member::TextureLOD
+                | Member::SetTextureLOD
+                | Member::LevelCount
+                | Member::PreLoad
+                | Member::SetPalette
+                | Member::GetPalette
+                | Member::SetCurrentPalette
+                | Member::GetCurrentPalette
                 | Member::RawTexture
                 | Member::TextureLock
                 | Member::TextureUnlock,
@@ -716,6 +845,49 @@ impl Graphics {
                     .ok_or(invalid)?;
                 d.alpha.set(&mut d.device, member, *v)?;
             }
+            (Member::GetBias, [Ref(id)]) => {
+                let (d, i) = self.stage_index(*id)?;
+                return Ok(Some(Float(d.stage_bias(i, None).map_err(fault)?.to_bits())));
+            }
+            (Member::SetBias, [Ref(id), Float(bits)]) => {
+                let (d, i) = self.stage_index(*id)?;
+                d.stage_bias(i, Some(f32::from_bits(*bits)))
+                    .map_err(fault)?;
+            }
+            (Member::GetMaxMip, [Ref(id)]) => {
+                let (d, i) = self.stage_index(*id)?;
+                return Ok(Some(Int(d.max_mip[i] as i32)));
+            }
+            (Member::SetMaxMip, [Ref(id), Int(n)]) if *n >= 0 => {
+                let (d, i) = self.stage_index(*id)?;
+                d.max_mip[i] = *n as u32;
+            }
+            (Member::GetStencil(key), [Ref(id)]) => {
+                let d = self
+                    .display
+                    .as_ref()
+                    .filter(|d| d.state == *id)
+                    .ok_or(invalid)?;
+                return Ok(Some(Int(
+                    *d.stencil.get(key).ok_or(Fault::InvalidD3dmCall)? as i32,
+                )));
+            }
+            (Member::SetStencil(key), [Ref(id), Int(v)]) => {
+                let d = self
+                    .display
+                    .as_mut()
+                    .filter(|d| d.state == *id)
+                    .ok_or(invalid)?;
+                let mut state = d.stencil;
+                *state.get_mut(key).ok_or(Fault::InvalidD3dmCall)? = *v as u32;
+                if d.passes.surfaces.active() {
+                    d.passes.surfaces.set_test(state)
+                } else {
+                    d.device.apply_stencil(state, d.stencil_mask)
+                }
+                .map_err(fault)?;
+                d.stencil = state;
+            }
             (Member::GetStage(property), [Ref(id)]) => {
                 return Ok(Some(Int(state::get(self.stage(*id)?, property))))
             }
@@ -754,13 +926,17 @@ impl Graphics {
                 };
                 d.set_texture(*index as usize, bound)?;
             }
-            (Member::Clear, [Ref(id), Int(flags @ 1..=3), Int(argb), Float(z), Int(_)]) => {
-                self.display(*id)?
-                    .device
-                    .clear(
-                        (flags & 1 != 0).then_some(*argb as u32),
-                        (flags & 2 != 0).then_some(f32::from_bits(*z)),
-                    )
+            (Member::Clear, [Ref(id), Int(flags @ 1..=7), Int(argb), Float(z), Int(s)]) => {
+                let d = self.display(*id)?;
+                let mask = d.passes.surfaces.mask(d.stencil_mask);
+                d.passes
+                    .run(&mut d.device, |dev| {
+                        dev.clear_attachments(
+                            (flags & 1 != 0).then_some(*argb as u32),
+                            (flags & 2 != 0).then_some(f32::from_bits(*z)),
+                            (flags & 4 != 0).then_some(*s as u8 & mask),
+                        )
+                    })
                     .map_err(fault)?;
             }
             (Member::Begin, [Ref(id)]) => self.display(*id)?.device.begin_scene().map_err(fault)?,
@@ -793,8 +969,10 @@ impl Graphics {
                     .filter(|d| d.id == *id)
                     .ok_or(Fault::InvalidD3dmCall)?;
                 let b = Display::vertex_data(d.stream, &d.uploads, &self.buffers)?;
-                d.device
-                    .draw(primitive, b, *first as u32, *count as u32)
+                d.passes
+                    .run(&mut d.device, |dev| {
+                        dev.draw(primitive, b, *first as u32, *count as u32)
+                    })
                     .map_err(fault)?;
             }
             (Member::Sprite, [Ref(id), Ref(device)]) => {
@@ -815,6 +993,10 @@ impl Graphics {
                     return Err(invalid);
                 }
                 d.device.end_scene().map_err(fault)?;
+                d.passes
+                    .surfaces
+                    .flush(&mut d.device, &d.textures)
+                    .map_err(fault)?;
             }
             (Member::Present, [Ref(id)]) => self.display(*id)?.present()?,
             (Member::TransformSlot, [Ref(id), Int(slot), Ref(key)]) => {

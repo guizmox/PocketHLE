@@ -244,6 +244,7 @@ impl Meshes {
         machine: &mut Machine,
         device_id: usize,
         device: &mut Device,
+        passes: &mut super::passes::Passes,
         method: MeshMember,
         args: &[Value],
     ) -> Result<Option<Value>, Fault> {
@@ -370,8 +371,8 @@ impl Meshes {
                     .get(id)
                     .filter(|e| e.lock.is_none())
                     .ok_or(Fault::InvalidD3dmCall)?;
-                device
-                    .draw_subset(&entry.mesh, *subset as u32)
+                passes
+                    .run(device, |dev| dev.draw_subset(&entry.mesh, *subset as u32))
                     .map_err(fault)?;
             }
             _ => return Err(Fault::InvalidD3dmCall),
@@ -533,6 +534,7 @@ mod tests {
                     &mut machine,
                     id,
                     &mut d.device,
+                    &mut d.passes,
                     MeshMember::Dispose,
                     &[Reference(mesh)],
                 )

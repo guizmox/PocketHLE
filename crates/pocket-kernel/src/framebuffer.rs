@@ -686,22 +686,6 @@ pub fn rgb565_to_rgba8888(p: u16) -> u32 {
     r | (g << 8) | (b << 16) | 0xff00_0000
 }
 
-/// Expand a complete little-endian RGB565 upload in its own allocation.
-/// Work backwards so unread pixels cannot be overwritten.
-pub fn expand_rgb565(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
-    let len = bytes.len();
-    if !len.is_multiple_of(2) {
-        return None;
-    }
-    bytes.try_reserve_exact(len).ok()?;
-    bytes.resize(2 * len, 0);
-    for i in (0..len / 2).rev() {
-        let pixel = u16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]);
-        bytes[4 * i..4 * i + 4].copy_from_slice(&rgb565_to_rgba8888(pixel).to_le_bytes());
-    }
-    Some(bytes)
-}
-
 /// Pack an `(R, G, B)` triple into RGB565.
 pub fn pack_rgb565(r: u8, g: u8, b: u8) -> u16 {
     let r5 = (r as u16 >> 3) & 0x1f;
@@ -1096,14 +1080,3 @@ pub mod deferred;
 mod snapshot;
 pub use snapshot::{DisplaySnapshot, SavedImage as PixelSnapshot};
 pub mod gapi_memory;
-
-#[test]
-fn expand_rgb565_preserves_every_source_pixel() {
-    let bytes = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
-    let rgba = expand_rgb565(bytes).unwrap();
-    assert_eq!(rgba.len(), 65536 * 4);
-    for (p, out) in (0..=u16::MAX).zip(rgba.chunks_exact(4)) {
-        assert_eq!(out, rgb565_to_rgba8888(p).to_le_bytes());
-    }
-    assert!(expand_rgb565(vec![1]).is_none());
-}

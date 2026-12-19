@@ -2,7 +2,7 @@
 //! surfaces own their pixels and can share compatible depth attachments.
 use super::*;
 pub(super) mod samples;
-use pocket_gles::raster::{CompareFunc, RenderTarget, Stencil, StencilTest};
+use pocket_gles::raster::RenderTarget;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -12,12 +12,7 @@ pub(super) struct Color {
     #[serde(skip)]
     pub texture: Option<(u32, u32)>,
 }
-#[derive(Serialize, Deserialize)]
-pub(super) struct Depth {
-    size: (u32, u32),
-    pixels: Vec<f32>,
-    stencil: Option<Stencil>,
-}
+use pocket_d3dm::Depth;
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Targets {
     #[serde(skip)]
@@ -26,23 +21,12 @@ pub(super) struct Targets {
     pub viewport: Option<[u32; 6]>,
     pub colors: HashMap<u32, Color>,
     pub depths: HashMap<u32, Depth>,
+    #[serde(skip)]
+    pub formats: HashMap<u32, u32>,
     pub color: u32,
     pub depth: u32,
     pub back: u32,
     pub auto: u32,
-}
-impl Depth {
-    fn new(w: u32, h: u32, fmt: u32) -> Self {
-        let n = (w * h) as usize;
-        Self {
-            size: (w, h),
-            pixels: vec![1.; n],
-            stencil: (fmt == 23).then(|| Stencil {
-                pixels: vec![0; n],
-                test: None,
-            }),
-        }
-    }
 }
 fn pass(
     dev: &mut Device,
@@ -51,15 +35,8 @@ fn pass(
     depth: Option<&mut Depth>,
     run: impl FnOnce(&mut Device) -> Result<()>,
 ) -> Result<()> {
-    let Some(depth) = depth else {
-        return dev.with_target(keys, target, run).map_err(status)?;
-    };
-    std::mem::swap(&mut target.depth, &mut depth.pixels);
-    std::mem::swap(&mut target.stencil, &mut depth.stencil);
-    let result = dev.with_target(keys, target, run);
-    std::mem::swap(&mut target.depth, &mut depth.pixels);
-    std::mem::swap(&mut target.stencil, &mut depth.stencil);
-    result.map_err(status)?
+    dev.with_depth_target(keys, target, depth, run)
+        .map_err(status)?
 }
 fn supported_size(w: u32, h: u32) -> bool {
     (1..=2048).contains(&w) && (1..=2048).contains(&h)
@@ -86,6 +63,7 @@ impl Targets {
     pub fn remove(&mut self, id: u32) {
         self.colors.remove(&id);
         self.depths.remove(&id);
+        self.formats.remove(&id);
         if self.back == id {
             self.back = 0
         }
@@ -138,6 +116,20 @@ impl Targets {
             && near <= far
             && far <= 1.
     }
+    fn depth_format(&self, id: u32, z: &Depth) -> u32 {
+        self.formats
+            .get(&id)
+            .copied()
+            .unwrap_or(if z.stencil.is_some() { 23 } else { 24 })
+    }
+    pub fn stencil_mask(&self) -> u8 {
+        let fmt = self
+            .depths
+            .get(&self.depth)
+            .map(|z| self.depth_format(self.depth, z))
+            .unwrap_or_else(|| self.formats.get(&0).copied().unwrap_or(23));
+        pocket_d3dm::format::stencil_mask(fmt)
+    }
     pub fn render(
         &mut self,
         dev: &mut Device,
@@ -145,20 +137,11 @@ impl Targets {
         transformed: bool,
         draw: impl Fn(&mut Device) -> Result<()>,
     ) -> Result<()> {
-        let test = if states[22] != 0 {
-            Some(StencilTest {
-                comparison: CompareFunc::from_enum(pocket_gles::GL_NEVER + states[26] - 1)
-                    .ok_or(INVALID)?,
-                reference: states[27] as u8,
-                read_mask: states[28] as u8,
-                write_mask: states[29] as u8,
-                fail: states[23],
-                depth_fail: states[24],
-                pass: states[25],
-            })
-        } else {
-            None
-        };
+        let test = pocket_d3dm::stencil_test(
+            states[22..30].try_into().map_err(|_| INVALID)?,
+            self.stencil_mask(),
+        )
+        .map_err(status)?;
         let viewport = self.viewport;
         let run = |dev: &mut Device| {
             dev.set_attachment_tests(states[48] != 0, test)
@@ -209,6 +192,15 @@ impl Targets {
         )
     }
     pub fn valid(&self) -> bool {
+        if self.formats.iter().any(|(&id, &fmt)| {
+            pocket_d3dm::format::depth_bytes(fmt).is_none()
+                || id != 0
+                    && self.depths.get(&id).is_none_or(|z| {
+                        z.stencil.is_some() != (pocket_d3dm::format::stencil_mask(fmt) != 0)
+                    })
+        }) {
+            return false;
+        }
         if self.budget(0).is_err() || (self.color != 0 && !self.colors.contains_key(&self.color)) {
             return false;
         }
@@ -300,7 +292,7 @@ impl Session {
                 require(supported_size(w, h))?;
                 if !samples::supported(a[3])
                     || (if depth {
-                        !matches!(fmt, 23 | 24)
+                        !matches!(fmt, 21..=26)
                     } else {
                         a[4] != 0 || !matches!(fmt, 2..=4)
                     })
@@ -308,10 +300,17 @@ impl Session {
                     return Err(UNAVAILABLE);
                 }
                 let id = if depth {
-                    self.targets
-                        .budget((w * h) as usize * if fmt == 23 { 5 } else { 4 })?;
+                    self.targets.budget(
+                        (w * h) as usize
+                            * if pocket_d3dm::format::stencil_mask(fmt) != 0 {
+                                5
+                            } else {
+                                4
+                            },
+                    )?;
                     let id = self.allocate(c, Kind::Surface, 0)?;
                     self.targets.depths.insert(id, Depth::new(w, h, fmt));
+                    self.targets.formats.insert(id, fmt);
                     id
                 } else {
                     self.create_color(c, w, h, fmt)?
@@ -453,12 +452,7 @@ impl Session {
         } else if id == self.targets.auto {
             (d.auto_format, 2, w, h)
         } else if let Some(z) = self.targets.depths.get(&id) {
-            (
-                if z.stencil.is_some() { 23 } else { 24 },
-                2,
-                z.size.0,
-                z.size.1,
-            )
+            (self.targets.depth_format(id, z), 2, z.size.0, z.size.1)
         } else {
             let rt = self.targets.colors.get(&id).ok_or(INVALID)?;
             (rt.format, 1, rt.target.width, rt.target.height)
@@ -471,7 +465,11 @@ impl Session {
                 } else {
                     id
                 });
-        let bpp = if matches!(fmt, 4 | 24) { 2 } else { 4 };
+        let bpp = if let Some(n) = pocket_d3dm::format::depth_bytes(fmt) {
+            n
+        } else {
+            pocket_d3dm::format::unit(fmt).map_err(status)?
+        };
         write(
             c,
             a[0],

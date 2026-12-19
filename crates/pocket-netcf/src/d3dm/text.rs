@@ -112,6 +112,10 @@ impl Display {
         }
     }
     pub(super) fn present(&mut self) -> Result<(), Fault> {
+        if self.device.in_scene() {
+            return Err(Fault::InvalidD3dmCall);
+        }
+        self.passes.resolve(&mut self.device).map_err(fault)?;
         if self.device.overlay_active() {
             let bitmap = self.overlay.as_mut().ok_or(Fault::InvalidD3dmCall)?;
             self.device
@@ -190,6 +194,7 @@ impl Graphics {
             return Err(Fault::UnsupportedD3dmState);
         }
         let (w, h) = d.device.size();
+        d.passes.resolve(&mut d.device).map_err(fault)?;
         let bitmap = d.overlay.get_or_insert_with(|| Bitmap::new(w, h));
         d.device.begin_overlay(&mut bitmap.pixels).map_err(fault)?;
         Ok(Int(draw_lines(

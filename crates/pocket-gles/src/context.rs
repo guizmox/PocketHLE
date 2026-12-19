@@ -582,6 +582,17 @@ impl Context {
         }
     }
 
+    pub fn preload_texture(&mut self, name: u32) -> Result<(), String> {
+        let texture = self
+            .textures
+            .get(&name)
+            .filter(|t| t.is_complete())
+            .ok_or("incomplete texture")?;
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.preload_texture(name, texture)?
+        }
+        Ok(())
+    }
     pub fn attachment_renderer(&mut self) -> Option<&mut crate::gpu::Renderer> {
         self.gpu.as_mut()
     }

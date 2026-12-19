@@ -166,6 +166,28 @@ pub(crate) enum Member {
     RawBuffer,
     RawSize,
     VertexStreamLock,
+    PaletteEntry,
+    SetPalette,
+    GetPalette,
+    SetCurrentPalette,
+    GetCurrentPalette,
+    GetBackBuffer,
+    CreateColor,
+    CreateDepth,
+    SetTarget,
+    GetTarget,
+    GetDepth,
+    GetSurfaceLevel,
+    GetBias,
+    SetBias,
+    GetMaxMip,
+    SetMaxMip,
+    SetStencil(usize),
+    GetStencil(usize),
+    TextureLOD,
+    SetTextureLOD,
+    LevelCount,
+    PreLoad,
     RawTexture,
     TextureLock,
     TextureUnlock,
@@ -175,6 +197,7 @@ pub(crate) enum Member {
     Windowed,
     SwapEffect,
     Device,
+    Reset,
     ResetHandler,
     Caps,
     SurfaceCaps,
@@ -325,6 +348,7 @@ impl<'a> Assembly<'a> {
             (D3D, "FontDescription") => Some(Value::FontDescription(Default::default())),
             (D3D, "VertexFormats") => Some(Value::Int(0)),
             (D3D, "Material") => Some(Value::Material(None)),
+            (D3D, "PaletteEntry") => Some(Value::Int(0)),
             (D3D, "AttributeRange") => Some(Value::AttributeRange([0; 5])),
             (D3D, "ColorValue") => Some(Value::ColorValue([0; 4])),
             _ => None,
@@ -899,6 +923,12 @@ impl<'a> Assembly<'a> {
                 STREAM,
                 [Int, Value(D3D, "LockFlags"), Type::RefInt],
             ) => TextureLock,
+            (D3D, "Texture" | "BaseTexture", "get_LevelOfDetail", INSTANCE, Int, []) => TextureLOD,
+            (D3D, "Texture" | "BaseTexture", "set_LevelOfDetail", INSTANCE, Void, [Int]) => {
+                SetTextureLOD
+            }
+            (D3D, "Texture" | "BaseTexture", "get_LevelCount", INSTANCE, Int, []) => LevelCount,
+            (D3D, "Texture" | "BaseTexture" | "Resource", "PreLoad", INSTANCE, Void, []) => PreLoad,
             (D3D, "Texture", "UnlockRectangle", INSTANCE, Void, [Int]) => TextureUnlock,
 
             (
@@ -938,6 +968,43 @@ impl<'a> Assembly<'a> {
                 Void,
                 [Int, Value(D3D, "DeviceType"), Class("System.Windows.Forms", "Control"), Value(D3D, "CreateFlags"), Class(D3D, "PresentParameters")],
             ) => Device,
+            (D3D, "Device", "Reset", INSTANCE, Void, [Class(D3D, "PresentParameters")]) => Reset,
+            (
+                D3D,
+                "PaletteEntry",
+                ".ctor",
+                INSTANCE,
+                Void,
+                [Type::Byte, Type::Byte, Type::Byte, Type::Byte],
+            ) => PaletteEntry,
+            (
+                D3D,
+                "Device",
+                "GetBackBuffer",
+                INSTANCE,
+                Class(D3D, "Surface"),
+                [Int, Value(D3D, "BackBufferType")],
+            ) => GetBackBuffer,
+            (
+                D3D,
+                "Device",
+                "SetPaletteEntries",
+                INSTANCE,
+                Void,
+                [Int, Type::ValueArray(D3D, "PaletteEntry")],
+            ) => SetPalette,
+            (
+                D3D,
+                "Device",
+                "GetPaletteEntries",
+                INSTANCE,
+                Type::ValueArray(D3D, "PaletteEntry"),
+                [Int],
+            ) => GetPalette,
+            (D3D, "Device", "set_CurrentTexturePalette", INSTANCE, Void, [Int]) => {
+                SetCurrentPalette
+            }
+            (D3D, "Device", "get_CurrentTexturePalette", INSTANCE, Int, []) => GetCurrentPalette,
             (D3D, "Device", "add_DeviceReset", INSTANCE, Void, [EVENT]) => ResetHandler,
             (D3D, "Device", "get_DeviceCaps", INSTANCE, Value(D3D, "Caps"), []) => Caps,
             (D3D, "Caps", "get_SurfaceCaps", INSTANCE, Value(D3D, "SurfaceCaps"), []) => {
@@ -1018,8 +1085,83 @@ impl<'a> Assembly<'a> {
                 Void,
                 [Value(D3D, "Blend")],
             ) => DestinationBlend,
+            (
+                D3D,
+                "TextureStateManager",
+                "get_MipMapLevelOfDetailBias" | "get_MipMapLodBias",
+                INSTANCE,
+                Float,
+                [],
+            ) => GetBias,
+            (
+                D3D,
+                "TextureStateManager",
+                "set_MipMapLevelOfDetailBias" | "set_MipMapLodBias",
+                INSTANCE,
+                Void,
+                [Float],
+            ) => SetBias,
+            (D3D, "TextureStateManager", "get_MaxMipLevel", INSTANCE, Int, []) => GetMaxMip,
+            (D3D, "TextureStateManager", "set_MaxMipLevel", INSTANCE, Void, [Int]) => SetMaxMip,
+            (D3D, "RenderStateManager", name, INSTANCE, ret, args) if name.contains("Stencil") => {
+                let (method, prop) = name.split_once('_')?;
+                let (key, ty) = match prop {
+                    "StencilEnable" => (0, Bool),
+                    "StencilFail" => (1, Value(D3D, "Stencil")),
+                    "StencilZBufferFail" => (2, Value(D3D, "Stencil")),
+                    "StencilPass" => (3, Value(D3D, "Stencil")),
+                    "StencilFunction" => (4, Value(D3D, "Compare")),
+                    "ReferenceStencil" => (5, Int),
+                    "StencilMask" => (6, Int),
+                    "StencilWriteMask" => (7, Int),
+                    _ => return None,
+                };
+                match (method, ret, args) {
+                    ("set", Void, [arg]) if *arg == ty => SetStencil(key),
+                    ("get", ty2, []) if ty2 == ty => GetStencil(key),
+                    _ => return None,
+                }
+            }
             (D3D, "TextureStateManager", name, INSTANCE, ret, args) => {
                 return stage_member(name, ret, args)
+            }
+            (
+                D3D,
+                "Device",
+                "CreateRenderTarget",
+                INSTANCE,
+                Class(D3D, "Surface"),
+                [Int, Int, Value(D3D, "Format"), Value(D3D, "MultiSampleType"), Bool],
+            ) => CreateColor,
+            (
+                D3D,
+                "Device",
+                "CreateDepthStencilSurface",
+                INSTANCE,
+                Class(D3D, "Surface"),
+                [Int, Int, Value(D3D, "DepthFormat" | "Format"), Value(D3D, "MultiSampleType")],
+            ) => CreateDepth,
+            (
+                D3D,
+                "Device",
+                "SetRenderTarget",
+                INSTANCE,
+                Void,
+                [Class(D3D, "Surface"), Class(D3D, "Surface")],
+            ) => SetTarget,
+            (
+                D3D,
+                "Device",
+                "get_RenderTarget" | "GetRenderTarget",
+                INSTANCE,
+                Class(D3D, "Surface"),
+                [],
+            ) => GetTarget,
+            (D3D, "Device", "get_DepthStencilSurface", INSTANCE, Class(D3D, "Surface"), []) => {
+                GetDepth
+            }
+            (D3D, "Texture", "GetSurfaceLevel", INSTANCE, Class(D3D, "Surface"), [Int]) => {
+                GetSurfaceLevel
             }
             (D3D, "Device", "GetTexture", INSTANCE, Class(D3D, "BaseTexture"), [Int]) => GetTexture,
             (D3D, "Device", "SetTexture", INSTANCE, Void, [Int, Class(D3D, "BaseTexture")]) => {
@@ -1259,6 +1401,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn reset_keeps_managed_levels_and_rejects_an_open_scene() {
+        use crate::{
+            d3dm::Graphics,
+            vm::{
+                Machine,
+                Value::{Int, Reference as Ref},
+            },
+        };
+        let a = fixture(&[], &[], &[]);
+        let mut m = Machine::new(100000);
+        let mut g = Graphics::default();
+        let host = crate::graphics::Graphics::new((8, 8), (false, 1));
+        let p = Ref(m.service_identity().unwrap());
+        let d = Ref(m.service_identity().unwrap());
+        let c = Ref(m.service_identity().unwrap());
+        let t = Ref(m.service_identity().unwrap());
+        let mut call = |member, args: &[_]| g.call(&mut m, &a, member, args, &host);
+        call(Member::Parameters, &[p]).unwrap();
+        call(Member::Windowed, &[p, Int(1)]).unwrap();
+        call(Member::SwapEffect, &[p, Int(1)]).unwrap();
+        call(Member::Device, &[d, Int(0), Int(0), c, Int(0), p]).unwrap();
+        call(
+            Member::RawTexture,
+            &[t, d, Int(4), Int(4), Int(0), Int(16), Int(7), Int(2)],
+        )
+        .unwrap();
+        call(Member::SetTextureLOD, &[t, Int(1)]).unwrap();
+        call(Member::Begin, &[d]).unwrap();
+        assert!(call(Member::Reset, &[d, p]).is_err());
+        call(Member::End, &[d]).unwrap();
+        call(Member::MultiSample, &[p, Int(2)]).unwrap();
+        call(Member::Reset, &[d, p]).unwrap();
+        assert_eq!(call(Member::TextureLOD, &[t]).unwrap(), Some(Int(1)));
+        assert_eq!(call(Member::LevelCount, &[t]).unwrap(), Some(Int(3)));
+    }
     #[test]
     fn presentation_parameters_outlive_the_device_without_retaining_it() {
         use crate::{

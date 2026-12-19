@@ -26,6 +26,12 @@ pub fn capture() -> std::result::Result<Option<Snapshot>, String> {
         pocket_snapshot::write_value(&mut objects, &s.extra).map_err(|e| e.to_string())?;
         pocket_snapshot::write_value(&mut objects, &(&s.targets.samples, s.targets.viewport))
             .map_err(|e| e.to_string())?;
+        pocket_snapshot::write_value(&mut objects, &s.targets.formats)
+            .map_err(|e| e.to_string())?;
+        if let Some(d) = &s.display {
+            pocket_snapshot::write_value(&mut objects, &d.device.max_mip)
+                .map_err(|e| e.to_string())?;
+        }
         Ok(Some(Snapshot { objects, graphics }))
     })
 }
@@ -48,6 +54,29 @@ pub fn restore_snapshot(
     if !input.is_empty() {
         let len = input.len();
         (session.targets.samples, session.targets.viewport) =
+            pocket_snapshot::read_value(&mut input, len as u64).map_err(|e| e.to_string())?;
+    }
+    if !input.is_empty() {
+        let len = input.len();
+        session.targets.formats =
+            pocket_snapshot::read_value(&mut input, len as u64).map_err(|e| e.to_string())?;
+        if session.targets.formats.get(&0).is_some_and(|&fmt| {
+            session
+                .display
+                .as_ref()
+                .is_none_or(|d| d.auto_format != fmt)
+        }) {
+            return Err("invalid automatic depth format".into());
+        }
+    }
+    if !input.is_empty() {
+        let len = input.len();
+        session
+            .display
+            .as_mut()
+            .ok_or("missing device")?
+            .device
+            .max_mip =
             pocket_snapshot::read_value(&mut input, len as u64).map_err(|e| e.to_string())?;
     }
     if !input.is_empty()
@@ -118,6 +147,7 @@ impl Session {
                     matches!(kind(*id), Some(Kind::Texture | Kind::Vertex | Kind::Index))
                 }),
         )?;
+        self.texture_budget()?;
         let mut levels = std::collections::HashSet::new();
         for (&id, &(owner, level)) in &self.surfaces {
             require(levels.insert((owner, level)) && self.targets.samples.count(id) == 0)?;

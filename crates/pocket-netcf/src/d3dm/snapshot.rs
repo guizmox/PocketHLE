@@ -8,7 +8,8 @@ impl Graphics {
     fn busy(&self) -> bool {
         self.buffers.values().any(vertex::Buffer::busy)
             || self.display.as_ref().is_some_and(|d| {
-                d.device.overlay_active()
+                d.passes.busy()
+                    || d.device.overlay_active()
                     || d.sprites.active.is_some()
                     || d.uploads.busy()
                     || d.meshes.busy()
@@ -19,7 +20,7 @@ impl Graphics {
             return Ok(None);
         }
         if self.busy() {
-            return Err("Finish managed D3DM locks and text passes before saving".into());
+            return Err("Finish managed D3DM locks and present pending multisample or text passes before saving".into());
         }
         let gpu = self
             .display
@@ -28,6 +29,24 @@ impl Graphics {
             .transpose()?;
         let mut bytes = Vec::new();
         pocket_snapshot::write_value(&mut bytes, &(self, gpu)).map_err(|e| e.to_string())?;
+        if let Some(d) = &self.display {
+            pocket_snapshot::write_value(
+                &mut bytes,
+                &(
+                    d.device.max_mip,
+                    d.stencil,
+                    d.stencil_mask,
+                    &d.wide,
+                    d.passes.count(),
+                    &d.passes.surfaces,
+                    &d.palette,
+                ),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if !self.samples.is_empty() {
+            pocket_snapshot::write_value(&mut bytes, &self.samples).map_err(|e| e.to_string())?;
+        }
         Ok(Some(bytes))
     }
     pub(crate) fn restore_checkpoint(
@@ -41,6 +60,46 @@ impl Graphics {
         let (mut state, gpu): (Self, Option<pocket_d3dm::GraphicsSnapshot>) =
             pocket_snapshot::read_value(&mut input, bytes.len() as u64)
                 .map_err(|e| e.to_string())?;
+        let mut count = 0u32;
+        let mut surfaces = surfaces::Surfaces::default();
+        if let Some(d) = state.display.as_mut() {
+            if input.is_empty() {
+                d.stencil = DEFAULT_STENCIL;
+            } else {
+                let len = input.len();
+                (
+                    d.device.max_mip,
+                    d.stencil,
+                    d.stencil_mask,
+                    d.wide,
+                    count,
+                    surfaces,
+                    d.palette,
+                ) = pocket_snapshot::read_value(&mut input, len as u64)
+                    .map_err(|e| e.to_string())?;
+                if !matches!(d.stencil_mask, 0 | 1 | 15 | 255)
+                    || d.wide.iter().any(|(id, v)| {
+                        d.index_buffers
+                            .get(id)
+                            .is_none_or(|b| !b.valid_wide(v.len()))
+                    })
+                {
+                    return Err("Invalid managed D3DM extension".into());
+                }
+            }
+        }
+        if !input.is_empty() {
+            let len = input.len();
+            state.samples =
+                pocket_snapshot::read_value(&mut input, len as u64).map_err(|e| e.to_string())?;
+            if state
+                .samples
+                .iter()
+                .any(|(id, n)| !state.parameters.contains_key(id) || !matches!(n, 0 | 2 | 4))
+            {
+                return Err("Invalid sample configuration".into());
+            }
+        }
         let live = |id| machine.live_object(id);
         if !input.is_empty()
             || state.busy()
@@ -58,6 +117,20 @@ impl Graphics {
             (None, None) if state.buffers.is_empty() => {}
             (Some(d), Some(saved)) => {
                 d.device.restore_graphics(saved)?;
+                d.passes = passes::Passes::new(
+                    d.device.size(),
+                    count,
+                    d.device.has_depth_surface(),
+                    d.stencil_mask,
+                )
+                .map_err(|_| "Invalid sample planes")?;
+                if surfaces.active() {
+                    surfaces.set_test(d.stencil)
+                } else {
+                    d.device.apply_stencil(d.stencil, d.stencil_mask)
+                }
+                .map_err(|_| "Invalid stencil state")?;
+                d.passes.surfaces = surfaces;
                 d.restore_resources(&mut state.buffers, live).map_err(|e| {
                     format!("Invalid managed D3DM resources or unavailable renderer ({e:?})")
                 })?;
@@ -107,15 +180,19 @@ impl Display {
         self.overlay = None;
         let mut names = BTreeSet::new();
         let mut remaining = TEXTURE_BYTES;
-        for t in self.textures.values_mut() {
-            self.device.restore_texture(t, None)?;
+        for (&id, t) in &mut self.textures {
+            self.device.restore_texture(t, self.uploads.layout(id))?;
             if !names.insert(t.context_name()) {
                 return Err(Error::InvalidCall);
             }
             remaining = remaining.checked_sub(t.bytes()).ok_or(Error::WorkLimit)?;
         }
+        self.passes
+            .surfaces
+            .validate(&self.textures, &self.bound, &self.uploads, live)?;
         self.meshes.restore(live)?;
         self.uploads.restore(&mut self.device, live)?;
+        self.palette.validate(&self.uploads, &self.textures)?;
         let mut vertices = 4 * pocket_d3dm::MAX_VERTICES;
         for b in buffers.values_mut() {
             b.restore(&mut self.device, &mut vertices)?;

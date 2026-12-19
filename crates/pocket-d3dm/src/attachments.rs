@@ -23,6 +23,18 @@ impl Device {
         });
         Ok(())
     }
+    pub fn attachment_tests(&self) -> (bool, Option<StencilTest>) {
+        (
+            self.context.state.depth_test,
+            self.context.target.stencil.as_ref().and_then(|s| s.test),
+        )
+    }
+    pub fn has_depth_surface(&self) -> bool {
+        self.depth_surface
+    }
+    pub fn apply_stencil(&mut self, state: [u32; 8], mask: u8) -> Result<(), Error> {
+        self.set_attachment_tests(self.context.state.depth_test, stencil_test(state, mask)?)
+    }
     pub fn set_attachment_tests(
         &mut self,
         depth: bool,
@@ -346,7 +358,9 @@ impl Device {
             .ok_or(Error::InvalidCall)?;
         let mut levels = vec![image.rgba.clone()];
         levels.extend(image.mipmaps.values().map(|(_, _, pixels)| pixels.clone()));
-        dst.upload_levels(image.width, image.height, levels)
+        let copy = dst.upload_levels(image.width, image.height, levels)?;
+        dst.set_texture_lod(&copy, image.base_level)?;
+        Ok(copy)
     }
 }
 
@@ -374,5 +388,124 @@ impl Device {
         if let Some(renderer) = self.context.attachment_renderer() {
             renderer.delete_textures(names);
         }
+    }
+}
+
+pub fn stencil_test(
+    [enable, fail, depth_fail, pass, cmp, reference, read, write]: [u32; 8],
+    mask: u8,
+) -> Result<Option<StencilTest>, Error> {
+    if enable > 1
+        || ![fail, depth_fail, pass, cmp]
+            .iter()
+            .all(|n| (1..=8).contains(n))
+    {
+        return Err(Error::InvalidCall);
+    }
+    if enable == 0 {
+        return Ok(None);
+    }
+    if mask == 0 {
+        return Err(Error::InvalidCall);
+    }
+    Ok(Some(StencilTest {
+        comparison: pocket_gles::raster::CompareFunc::from_enum(pocket_gles::GL_NEVER + cmp - 1)
+            .ok_or(Error::InvalidCall)?,
+        reference: reference as u8 & mask,
+        read_mask: read as u8 & mask,
+        write_mask: write as u8 & mask,
+        fail,
+        depth_fail,
+        pass,
+    }))
+}
+
+pub fn sample_offsets(n: usize) -> Result<&'static [[f32; 2]], Error> {
+    match n {
+        2 => Ok(&[[-0.25, -0.25], [0.25, 0.25]]),
+        4 => Ok(&[
+            [-0.125, -0.375],
+            [0.375, -0.125],
+            [-0.375, 0.125],
+            [0.125, 0.375],
+        ]),
+        _ => Err(Error::InvalidCall),
+    }
+}
+
+pub fn resolve_samples(planes: &[RenderTarget]) -> Result<Vec<u8>, Error> {
+    sample_offsets(planes.len())?;
+    let len = planes[0].color.len();
+    if planes.iter().any(|p| p.color.len() != len) {
+        return Err(Error::InvalidCall);
+    }
+    let n = planes.len() as u16;
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| Error::OutOfMemory)?;
+    for i in 0..len {
+        let sum = planes.iter().map(|p| u16::from(p.color[i])).sum::<u16>();
+        out.push(((sum + n / 2) / n) as u8);
+    }
+    Ok(out)
+}
+
+impl Device {
+    pub fn sample_pass<T>(
+        &mut self,
+        (w, h): (u32, u32),
+        [dx, dy]: [f32; 2],
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved = self.projection;
+        for column in self.projection.chunks_exact_mut(4) {
+            column[0] -= 2. * dx * column[3] / w as f32;
+            column[1] += 2. * dy * column[3] / h as f32;
+        }
+        let result = run(self);
+        self.projection = saved;
+        result
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Depth {
+    pub size: (u32, u32),
+    pub pixels: Vec<f32>,
+    pub stencil: Option<Stencil>,
+}
+impl Depth {
+    pub fn new(w: u32, h: u32, fmt: u32) -> Self {
+        let n = (w * h) as usize;
+        Self {
+            size: (w, h),
+            pixels: vec![1.; n],
+            stencil: (crate::format::stencil_mask(fmt) != 0).then(|| Stencil {
+                pixels: vec![0; n],
+                test: None,
+            }),
+        }
+    }
+}
+
+impl Device {
+    pub fn with_depth_target<T>(
+        &mut self,
+        keys: pocket_gles::gpu::AttachmentKeys,
+        target: &mut RenderTarget,
+        depth: Option<&mut Depth>,
+        run: impl FnOnce(&mut Device) -> T,
+    ) -> Result<T, Error> {
+        let Some(depth) = depth else {
+            return self.with_target(keys, target, run);
+        };
+        if (target.width, target.height) != depth.size {
+            return Err(Error::InvalidCall);
+        }
+        std::mem::swap(&mut target.depth, &mut depth.pixels);
+        std::mem::swap(&mut target.stencil, &mut depth.stencil);
+        let result = self.with_target(keys, target, run);
+        std::mem::swap(&mut target.depth, &mut depth.pixels);
+        std::mem::swap(&mut target.stencil, &mut depth.stencil);
+        result
     }
 }

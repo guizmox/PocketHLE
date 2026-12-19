@@ -98,7 +98,7 @@ impl Session {
                     for r in self
                         .resources
                         .values_mut()
-                        .filter(|r| r.format == 12 && r.texture.is_some())
+                        .filter(|r| pocket_d3dm::format::indexed(r.format) && r.texture.is_some())
                     {
                         r.refresh(c, d, palette)?;
                     }

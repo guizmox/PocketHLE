@@ -7,6 +7,7 @@ pub(super) const STATIC: u8 = 0;
 pub(super) enum Type<'a> {
     Void,
     Bool,
+    Byte,
     Int,
     Long,
     NativeInt,
@@ -43,6 +44,7 @@ impl<'a> Assembly<'a> {
         Some(match tag {
             1 => Type::Void,
             2 => Type::Bool,
+            5 => Type::Byte,
             8 => Type::Int,
             10 => Type::Long,
             29 if rest.first() == Some(&5) => {

@@ -33,6 +33,9 @@ impl TryFrom<i32> for Primitive {
 }
 
 impl Primitive {
+    pub fn element_count(self, primitives: u32) -> Result<u32, Error> {
+        self.submission(primitives).map(|(_, n)| n)
+    }
     fn submission(self, primitives: u32) -> Result<(u32, u32), Error> {
         if primitives == 0 {
             return Err(Error::InvalidCall);
@@ -49,6 +52,7 @@ impl Primitive {
     }
 }
 
+#[derive(Clone)]
 pub struct IndexedDraw {
     pub primitive: Primitive,
     pub base_vertex: i32,

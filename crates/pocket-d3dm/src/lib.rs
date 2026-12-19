@@ -1,5 +1,8 @@
 //! Fixed-function Direct3D Mobile. No guest handles or managed objects cross this boundary.
 mod attachments;
+pub use attachments::Depth;
+pub use attachments::{resolve_samples, sample_offsets, stencil_test};
+pub mod format;
 mod snapshot;
 pub use snapshot::GraphicsSnapshot;
 mod fog;
@@ -36,6 +39,8 @@ pub struct Device {
     depth_surface: bool,
     #[serde(skip)]
     texture_owner: std::sync::Arc<()>,
+    #[serde(skip)]
+    pub max_mip: [u32; MAX_STAGES],
     bound: [u32; MAX_STAGES],
     pub stages: [TextureStage; MAX_STAGES],
     #[serde(skip, default = "snapshot::empty")]
@@ -107,6 +112,7 @@ impl Device {
             software_targets: false,
             depth_surface: false,
             texture_owner: Default::default(),
+            max_mip: [0; MAX_STAGES],
             bound: [0; MAX_STAGES],
             stages: std::array::from_fn(TextureStage::new),
             context,

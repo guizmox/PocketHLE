@@ -105,6 +105,25 @@ impl Display {
             }
             "SetRenderState" | "GetRenderState" => self.render(c, name, i, a[1])?,
             "SetTextureStageState" | "GetTextureStageState" => {
+                if matches!(a[1], 14 | 15) {
+                    let set = name == "SetTextureStageState";
+                    let value = if a[1] == 14 {
+                        dev.stage_bias(i, set.then(|| f32::from_bits(a[2])))
+                            .map_err(status)?
+                            .to_bits()
+                    } else {
+                        let max = dev.max_mip.get_mut(i).ok_or(INVALID)?;
+                        if set {
+                            *max = a[2]
+                        }
+                        *max
+                    };
+                    return if set {
+                        Ok(())
+                    } else {
+                        write(c, a[2], &[value])
+                    };
+                }
                 let s = dev.stages.get_mut(i).ok_or(INVALID)?;
                 let set = name == "SetTextureStageState";
                 let v = a[2];

@@ -2608,6 +2608,123 @@ impl Renderer {
         }
     }
 
+    pub(crate) fn preload_texture(&mut self, name: u32, tex: &Texture) -> Result<(), String> {
+        self.host.make_current()?;
+        // Draws explicitly rebind each sampled unit. No guest binding changes here.
+        unsafe {
+            self.bind_sampled_texture(name, tex)?;
+            check_native_error(&self.gl)
+        }
+    }
+
+    unsafe fn bind_sampled_texture(
+        &mut self,
+        name: u32,
+        tex: &Texture,
+    ) -> Result<(u32, [f32; 4]), String> {
+        unsafe {
+            let item = self.textures.entry(name).or_insert_with(|| {
+                let mut id = 0;
+                (self.gl.GenTextures)(1, &mut id);
+                (id, u64::MAX)
+            });
+            let id = item.0;
+            (self.gl.BindTexture)(GL_TEXTURE_2D, id);
+            let (sample_w, sample_h) = tex.sampling_size();
+            let relative_max = tex.max_level.saturating_sub(tex.base_level);
+            let (min_lod, max_lod) = tex.lod_bounds();
+            let last_level = sample_w.max(sample_h).ilog2();
+            let restricted =
+                relative_max < last_level || min_lod > 0. || max_lod < last_level as f32;
+            let base_only = relative_max == 0
+                || (restricted && !self.native_max_level && !self.lod_derivatives);
+            let lod_limit = [
+                sample_w as f32,
+                sample_h as f32,
+                relative_max.min(last_level) as f32,
+                ((restricted && !self.native_max_level && !base_only)
+                    || min_lod > 0.
+                    || max_lod < last_level as f32) as u8 as f32,
+            ];
+            let needs_mips = !base_only
+                && tex.min_filter.uses_mipmaps()
+                && (self.full_npot || (sample_w.is_power_of_two() && sample_h.is_power_of_two()));
+            let newly_mipped = needs_mips
+                && self
+                    .texture_params
+                    .get(&id)
+                    .is_none_or(|p| !p.0.uses_mipmaps());
+            if item.1 != tex.revision
+                || (newly_mipped && !self.attachments.resident.contains(&name))
+            {
+                if self.native_max_level {
+                    (self.gl.TexParameteri)(
+                        GL_TEXTURE_2D,
+                        GL_TEXTURE_MAX_LEVEL_SGIS,
+                        relative_max.min(last_level) as i32,
+                    );
+                }
+                // Do not let upload fallback consume a deferred draw
+                // error and misclassify it as a texture-format failure.
+                check_native_error(&self.gl)?;
+                let native_copy = if tex.base_level == 0 && !needs_mips {
+                    if let Some(frame) = &tex.gpu_copy {
+                        self.import_guest_rgb_texture(frame)?
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !native_copy {
+                    upload_texture(
+                        &self.gl,
+                        &self.compressed_formats,
+                        tex,
+                        needs_mips,
+                        self.native_max_level,
+                    )?;
+                }
+                self.textures.get_mut(&name).unwrap().1 = tex.revision;
+            }
+            let params = if base_only {
+                (
+                    match tex.min_filter {
+                        Filter::Nearest
+                        | Filter::NearestMipmapNearest
+                        | Filter::NearestMipmapLinear => Filter::Nearest,
+                        _ => Filter::Linear,
+                    },
+                    tex.mag_filter,
+                    tex.wrap_s,
+                    tex.wrap_t,
+                )
+            } else if !self.full_npot
+                && (!sample_w.is_power_of_two() || !sample_h.is_power_of_two())
+            {
+                (
+                    match tex.min_filter {
+                        Filter::Nearest
+                        | Filter::NearestMipmapNearest
+                        | Filter::NearestMipmapLinear => Filter::Nearest,
+                        _ => Filter::Linear,
+                    },
+                    tex.mag_filter,
+                    Wrap::ClampToEdge,
+                    Wrap::ClampToEdge,
+                )
+            } else {
+                (tex.min_filter, tex.mag_filter, tex.wrap_s, tex.wrap_t)
+            };
+            if self.texture_params.get(&id) != Some(&params) {
+                self.params(params.0, params.1, params.2, params.3);
+                self.texture_params.insert(id, params);
+            }
+
+            Ok((id, lod_limit))
+        }
+    }
+
     pub fn delete_textures(&mut self, names: &[u32]) {
         if names.is_empty() || self.host.make_current().is_err() {
             return;
@@ -3496,106 +3613,7 @@ impl Renderer {
                 let mut lod_limit = [1., 1., 0., 0.];
                 if stage.is_some() {
                     if let Some(tex) = textures.get(&name).filter(|t| t.is_complete()) {
-                        let item = self.textures.entry(name).or_insert_with(|| {
-                            let mut id = 0;
-                            (self.gl.GenTextures)(1, &mut id);
-                            (id, u64::MAX)
-                        });
-                        id = item.0;
-                        (self.gl.BindTexture)(GL_TEXTURE_2D, id);
-                        let (sample_w, sample_h) = tex.sampling_size();
-                        let relative_max = tex.max_level.saturating_sub(tex.base_level);
-                        let (min_lod, max_lod) = tex.lod_bounds();
-                        let last_level = sample_w.max(sample_h).ilog2();
-                        let restricted = relative_max < last_level
-                            || min_lod > 0.
-                            || max_lod < last_level as f32;
-                        let base_only = relative_max == 0
-                            || (restricted && !self.native_max_level && !self.lod_derivatives);
-                        lod_limit = [
-                            sample_w as f32,
-                            sample_h as f32,
-                            relative_max.min(last_level) as f32,
-                            ((restricted && !self.native_max_level && !base_only)
-                                || min_lod > 0.
-                                || max_lod < last_level as f32) as u8
-                                as f32,
-                        ];
-                        let needs_mips = !base_only
-                            && tex.min_filter.uses_mipmaps()
-                            && (self.full_npot
-                                || (sample_w.is_power_of_two() && sample_h.is_power_of_two()));
-                        let newly_mipped = needs_mips
-                            && self
-                                .texture_params
-                                .get(&id)
-                                .is_none_or(|p| !p.0.uses_mipmaps());
-                        if item.1 != tex.revision
-                            || (newly_mipped && !self.attachments.resident.contains(&name))
-                        {
-                            if self.native_max_level {
-                                (self.gl.TexParameteri)(
-                                    GL_TEXTURE_2D,
-                                    GL_TEXTURE_MAX_LEVEL_SGIS,
-                                    relative_max.min(last_level) as i32,
-                                );
-                            }
-                            // Do not let upload fallback consume a deferred draw
-                            // error and misclassify it as a texture-format failure.
-                            check_native_error(&self.gl)?;
-                            let native_copy = if tex.base_level == 0 && !needs_mips {
-                                if let Some(frame) = &tex.gpu_copy {
-                                    self.import_guest_rgb_texture(frame)?
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            };
-                            if !native_copy {
-                                upload_texture(
-                                    &self.gl,
-                                    &self.compressed_formats,
-                                    tex,
-                                    needs_mips,
-                                    self.native_max_level,
-                                )?;
-                            }
-                            self.textures.get_mut(&name).unwrap().1 = tex.revision;
-                        }
-                        let params = if base_only {
-                            (
-                                match tex.min_filter {
-                                    Filter::Nearest
-                                    | Filter::NearestMipmapNearest
-                                    | Filter::NearestMipmapLinear => Filter::Nearest,
-                                    _ => Filter::Linear,
-                                },
-                                tex.mag_filter,
-                                tex.wrap_s,
-                                tex.wrap_t,
-                            )
-                        } else if !self.full_npot
-                            && (!sample_w.is_power_of_two() || !sample_h.is_power_of_two())
-                        {
-                            (
-                                match tex.min_filter {
-                                    Filter::Nearest
-                                    | Filter::NearestMipmapNearest
-                                    | Filter::NearestMipmapLinear => Filter::Nearest,
-                                    _ => Filter::Linear,
-                                },
-                                tex.mag_filter,
-                                Wrap::ClampToEdge,
-                                Wrap::ClampToEdge,
-                            )
-                        } else {
-                            (tex.min_filter, tex.mag_filter, tex.wrap_s, tex.wrap_t)
-                        };
-                        if self.texture_params.get(&id) != Some(&params) {
-                            self.params(params.0, params.1, params.2, params.3);
-                            self.texture_params.insert(id, params);
-                        }
+                        (id, lod_limit) = self.bind_sampled_texture(name, tex)?;
                     }
                 }
                 (self.gl.BindTexture)(GL_TEXTURE_2D, id);

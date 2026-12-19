@@ -148,12 +148,17 @@ allocation failure. Explicit D3DM reservations can fail. Snapshots omit GL handl
 Import a native game normally. PocketHLE provides `d3dm.dll` internally.
 Native and [managed games](#managed-direct3d-mobile) share the rendering engine.
 
+| Shared feature | Supported formats and behavior |
+| --- | --- |
+| Textures | Packed RGB and ARGB, A8, P8, A8P8, UYVY, YUY2 and DXT1–5. Subrectangles must respect block boundaries. |
+| Mipmaps | Point or linear filtering, per-stage LOD bias and maximum detail. Managed-pool textures support preload and a persistent base level. |
+| Depth and stencil | D16, D24X8, D32, D15S1, D24X4S4 and D24S8. Depth precision depends on the renderer. |
+| Indices | 16 and 32 bits. Wide indices use the CPU staging path. |
+| Presentation | RGB565, optional 2× or 4× antialiasing with discard presentation. |
+
 ### Native Windows Mobile 5
 
-The native interface accepts SDK version 120. It supports one RGB565 display,
-vertex buffers, 16-bit indices, transforms, lighting and RGB565 or 32-bit
-RGB/ARGB textures with explicit mip levels. P8 textures use a 256-entry
-palette. Lockable RGB565 surfaces accept GDI drawing.
+The native interface accepts SDK version 120. Lockable RGB565 surfaces accept GDI drawing.
 
 - **Surfaces** — Games can copy, scale, fill or read back images. Texture
   updates transfer the dirty chain, including matching smaller mip levels.
@@ -163,17 +168,15 @@ palette. Lockable RGB565 surfaces accept GDI drawing.
 - **Targets** — Desktop GL and OpenGL ES 3 can render into offscreen surfaces
   and texture levels. Switch away from a texture before sampling it. The two
   passes share the GPU image without a CPU copy.
-- **Depth and stencil** — Use a matching size for color and depth. D16 stores
-  depth only. D24S8 adds an 8-bit stencil. Unsupported combinations fall back
-  to software for the offscreen targets or, for display D24S8, the device.
+- **Depth and stencil** — Match color and depth dimensions and sample counts.
+  Unsupported GPU attachment combinations use software rendering.
 - **Reset** — End the scene, unlock resources and release surface and video
-  memory references first. System-memory resources survive a successful reset.
+  memory references first. System and managed textures survive a successful reset.
 - **Snapshots** — [Native sessions](SNAPSHOTS.md#native-direct3d-mobile)
   can resume mid-scene.
 - **Vertices** — `ProcessVertices` applies transforms, lighting and the viewport.
   Pre-transformed vertices retain reciprocal W for perspective-correct interpolation.
-- **Antialiasing** — Native games can request 2× or 4× with discard presentation.
-  Each sample uses a separate GLES pass with its own depth and stencil.
+- **Antialiasing** — Each sample uses a separate GLES pass with its own depth and stencil.
   Reads and presentation combine the samples into a single image.
 
 Guest lock storage and render attachments have separate budgets of 32 MiB
@@ -191,16 +194,18 @@ see the feature list below.
 
 | Feature | Supported | Limits |
 | --- | --- | --- |
-| Display | Windowed or fullscreen, clear, scenes and present | One RGB565 back buffer up to 2048 × 2048, no multisampling |
-| Geometry | Points, lines, triangle lists, strips and fans, world/view/projection, culling | 16-bit indices with signed base vertex. Points are non-indexed |
+| Display | Windowed or fullscreen, clear, scenes and present | One RGB565 back buffer up to 2048 × 2048 |
+| Geometry | Points, lines, triangle lists, strips and fans, world/view/projection, culling | Signed base vertex. Points are non-indexed |
 | Meshes | Subsets, materials, spheres, cylinders, adjacency | Full uploads only, one lock per mesh |
-| Textures | Embedded images, DXT3 DDS, RGB565 streams, filtering, wrap and clamp | Four stages, up to four UV sets on meshes and raw buffers |
+| Textures | Embedded images, DXT1–5 DDS mip chains, per-level streams, wrap and clamp | Four stages, up to four UV sets on meshes and raw buffers |
 | Texture stages | Select, modulate, add, signed add and subtract for RGB and alpha | Shared textures require matching sampler settings |
 | Lighting | [Directional or point lights](https://learn.microsoft.com/en-us/previous-versions/dotnet/netframework-2.0/ms129952%28v%3Dvs.80%29), ambient and diffuse colors | Eight lights |
 | Fog | Linear, exponential and squared exponential | Vertex depth or range, pixel Z only |
 | Specular highlights | Camera-relative or orthogonal, disabled by default | Untextured geometry only |
-| Pixel tests | Depth test and writes, alpha test and blending | No stencil or custom render targets |
+| Pixel tests | Depth, stencil, alpha test and blending | Custom targets use non-lockable, single-sample RGB565 or 32-bit color |
 | Text | Measurement, clipping, wrapping and grouped text draws | Draw text last. Image sprites are unsupported. |
+
+Before managed `Reset`, end the scene and release video buffers and custom surfaces.
 
 ### D3DMobile Doctor
 
@@ -225,7 +230,7 @@ their CPU copies. New video-memory allocations require host GL.
 | Decoded textures | 256 | 64 MiB including generated mips |
 | Meshes | 256 | Separate 64 MiB including uploads and replacement tables |
 | Typed vertex buffers | 256 | 65,536 vertices per buffer, 262,144 total |
-| Raw vertex and texture streams | 256 combined | 16 MiB of declared sizes, full write-only locks |
+| Raw vertex and texture streams | 256 combined | 16 MiB of declared sizes, whole-buffer or whole-level write locks |
 | Standalone index buffers | 256 | 1,048,576 indices total |
 
 A short stream write leaves the lock open. Index updates preserve mesh subsets

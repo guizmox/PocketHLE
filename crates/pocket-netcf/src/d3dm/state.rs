@@ -62,7 +62,7 @@ pub(super) fn get(stage: &TextureStage, property: StageProperty) -> i32 {
         TextureCoordinateIndex => stage.coordinate as i32,
         MinFilter => 1 + i32::from(stage.sampler.linear_min),
         MagFilter => 1 + i32::from(stage.sampler.linear_mag),
-        MipFilter => 2 * i32::from(stage.sampler.linear_mip),
+        MipFilter => 2 * i32::from(stage.sampler.linear_mip) + i32::from(stage.sampler.point_mip),
         AddressU => 1 + 2 * i32::from(stage.sampler.clamp_u),
         AddressV => 1 + 2 * i32::from(stage.sampler.clamp_v),
     }
@@ -84,7 +84,10 @@ pub(super) fn set(
         (TextureCoordinateIndex, v) if (v as usize) < MAX_STAGES => stage.coordinate = v as usize,
         (MinFilter, 1 | 2) => stage.sampler.linear_min = value == 2,
         (MagFilter, 1 | 2) => stage.sampler.linear_mag = value == 2,
-        (MipFilter, 0 | 2) => stage.sampler.linear_mip = value == 2,
+        (MipFilter, 0..=2) => {
+            stage.sampler.linear_mip = value == 2;
+            stage.sampler.point_mip = value == 1
+        }
         (AddressU, 1 | 3) => stage.sampler.clamp_u = value == 3,
         (AddressV, 1 | 3) => stage.sampler.clamp_v = value == 3,
         _ => return Err(Fault::UnsupportedD3dmState),
@@ -115,7 +118,7 @@ mod tests {
             (AddressV, 3, 0),
             (MinFilter, 2, 3),
             (MagFilter, 2, 0),
-            (MipFilter, 2, 1),
+            (MipFilter, 2, 3),
         ] {
             let previous = get(&d.stages[0], property);
             set(&mut d.stages[1], property, value).unwrap();

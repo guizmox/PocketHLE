@@ -2,7 +2,7 @@
 //! Stage the complete destination so a bad trailing RECT cannot partially commit.
 use super::*;
 use image::{imageops, GenericImage, GenericImageView, RgbaImage};
-use pocket_kernel::framebuffer::pack_rgb565;
+use pocket_d3dm::format;
 
 pub(super) fn rect(c: &mut CallCtx, p: u32, (w, h): (u32, u32)) -> Result<[u32; 4]> {
     let [x, y, r, b] = if p == 0 { [0, 0, w, h] } else { read(c, p)? };
@@ -17,27 +17,7 @@ pub(super) fn present_rgba(
     device::present_pixels(c, &pack(pixels, 4)?, region)
 }
 fn pack(pixels: &[u8], fmt: u32) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(if fmt == 4 {
-            pixels.len() / 2
-        } else {
-            pixels.len()
-        })
-        .map_err(|_| OOM)?;
-    for pixel in pixels.chunks_exact(4) {
-        if fmt == 4 {
-            bytes.extend_from_slice(&pack_rgb565(pixel[0], pixel[1], pixel[2]).to_le_bytes())
-        } else {
-            bytes.extend_from_slice(&[
-                pixel[2],
-                pixel[1],
-                pixel[0],
-                if fmt == 3 { 255 } else { pixel[3] },
-            ])
-        }
-    }
-    Ok(bytes)
+    format::encode(fmt, pixels).map_err(status)
 }
 fn copy_rects(c: &mut CallCtx, a: [u32; 8], src: &RgbaImage, dst: &mut RgbaImage) -> Result<()> {
     require(a[2] <= 4096 && (a[2] == 0) == (a[1] == 0))?;
@@ -80,10 +60,15 @@ impl Session {
             let (w, h) = dev.size();
             let mut bytes = vec![0; (w * h * 2) as usize];
             dev.read_back_buffer(&mut bytes).map_err(status)?;
-            (w, h, 4, resource::rgba(4, bytes)?)
+            (
+                w,
+                h,
+                4,
+                format::decode(4, (w, h), bytes, None).map_err(status)?,
+            )
         } else if let Some(&(parent, level)) = self.surfaces.get(&id) {
             let r = self.resources.get(&parent).ok_or(INVALID)?;
-            require(!r.locked && matches!(r.format, 2..=4))?;
+            require(!r.locked && format::packed(r.format))?;
             let (w, h, _, _) = r.level(level)?;
             let bytes = if let Some(t) = &r.texture {
                 let mut bytes = vec![0; (w * h * 4) as usize];
@@ -137,7 +122,8 @@ impl Session {
         }
         if let Some(color) = self.targets.colors.get_mut(&id) {
             d.device.release_attachment(id);
-            color.target.color = resource::rgba(fmt, bytes)?;
+            color.target.color =
+                format::decode(fmt, img.dimensions(), bytes, None).map_err(status)?;
         }
         Ok(())
     }
@@ -169,7 +155,7 @@ impl Session {
     }
     pub(super) fn transfer(&mut self, c: &mut CallCtx, name: &str, a: [u32; 8]) -> Result<u32> {
         if name == "CreateImageSurface" {
-            require(matches!(a[2], 2..=4))?;
+            require(format::packed(a[2]))?;
             let id =
                 self.create_resource(c, "CreateTexture", [a[0], a[1], 1, 16, a[2], 1, a[3], 0])?;
             self.extra.images.insert(id);
@@ -255,10 +241,13 @@ impl Session {
                 dst = RgbaImage::from_raw(
                     fb.width,
                     fb.height,
-                    resource::rgba(
+                    format::decode(
                         4,
+                        (fb.width, fb.height),
                         fb.presentation_rgb565_unadjusted().ok_or(INVALID)?.to_vec(),
-                    )?,
+                        None,
+                    )
+                    .map_err(status)?,
                 )
                 .ok_or(INVALID)?;
             }

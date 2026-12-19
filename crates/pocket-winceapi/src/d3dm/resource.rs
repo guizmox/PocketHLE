@@ -96,32 +96,31 @@ fn vertices(fvf: u32, mut bytes: Vec<u8>, (w, h): (u32, u32)) -> Result<VertexBu
     }
     VertexBuffer::from_packed(flags, bytes).map_err(status)
 }
-pub(super) fn rgba(format: u32, mut bytes: Vec<u8>) -> Result<Vec<u8>> {
-    if format == 4 {
-        return pocket_kernel::framebuffer::expand_rgb565(bytes).ok_or(OOM);
-    }
-    for pixel in bytes.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-        if format == 3 {
-            pixel[3] = 255;
-        }
-    }
-    Ok(bytes)
-}
-fn mip(size: (u32, u32), stride: u32, level: u32) -> (u32, u32, u32, u32) {
-    let (mut w, mut h) = size;
-    let mut offset = 0;
-    for _ in 0..level {
-        offset += w * h * stride;
-        w = (w / 2).max(1);
-        h = (h / 2).max(1);
-    }
-    (w, h, offset, w * h * stride)
-}
+use pocket_d3dm::format;
 impl Resource {
     pub fn level(&self, n: u32) -> Result<(u32, u32, u32, u32)> {
         require(n < self.levels)?;
-        Ok(mip(self.size, self.stride, n))
+        let l = format::level(self.format, self.size, n).map_err(status)?;
+        Ok((l.width, l.height, l.offset, l.len))
+    }
+    pub(super) fn wide_indices(&self, c: &mut CallCtx, start: u32, count: u32) -> Result<Vec<u32>> {
+        require(
+            !self.locked
+                && self.ty == 7
+                && self.format == 28
+                && start
+                    .checked_add(count)
+                    .is_some_and(|end| end <= self.len / 4),
+        )?;
+        let bytes = self.read_bytes(c, start * 4, count * 4)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(count as usize).map_err(|_| OOM)?;
+        out.extend(
+            bytes
+                .chunks_exact(4)
+                .map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]])),
+        );
+        Ok(out)
     }
     fn read_bytes(&self, c: &mut CallCtx, offset: u32, len: u32) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
@@ -138,20 +137,15 @@ impl Resource {
         level: u32,
         palette: Option<&[u32]>,
     ) -> Result<Vec<u8>> {
-        let (_, _, offset, len) = self.level(level)?;
-        let bytes = self.read_bytes(c, offset, len)?;
-        if self.format != 12 {
-            return rgba(self.format, bytes);
-        }
-        let mut pixels = Vec::new();
-        pixels.try_reserve_exact(bytes.len() * 4).map_err(|_| OOM)?;
-        for index in bytes {
-            let rgb = palette.map_or(0, |p| p[index as usize]);
-            pixels.extend_from_slice(&(rgb | 0xff000000).to_le_bytes());
-        }
-        Ok(pixels)
+        let (w, h, offset, len) = self.level(level)?;
+        format::decode(
+            self.format,
+            (w, h),
+            self.read_bytes(c, offset, len)?,
+            palette,
+        )
+        .map_err(status)
     }
-
     pub fn transformed(&self) -> bool {
         self.format & 7 >= 2
     }
@@ -163,7 +157,16 @@ impl Resource {
         )?;
         let address = self.data.checked_add(off).ok_or(INVALID)?;
         if self.ty == 3 {
-            write(c, p, &[self.level(level)?.0 * self.stride, address])?
+            write(
+                c,
+                p,
+                &[
+                    format::level(self.format, self.size, level)
+                        .map_err(status)?
+                        .pitch,
+                    address,
+                ],
+            )?
         } else {
             write(c, p, &[address])?
         }
@@ -190,6 +193,10 @@ impl Resource {
                     .upload_levels(self.size.0, self.size.1, chain)
                     .map_err(status)?,
             );
+            return Ok(());
+        }
+        // INDEX32 lives in guest memory. Stage just the submitted range once per draw.
+        if self.ty == 7 && self.format == 28 {
             return Ok(());
         }
         let bytes = self.read_bytes(c, 0, self.len)?;
@@ -220,7 +227,17 @@ impl Resource {
     }
 }
 impl Session {
-    // Both pools require guest-visible lock storage.
+    // Packed lock storage and decoded GLES textures have independent limits.
+    pub(super) fn texture_budget(&self) -> Result<usize> {
+        self.resources
+            .values()
+            .filter(|r| r.ty == 3)
+            .try_fold(64usize << 20, |remaining, r| {
+                remaining
+                    .checked_sub(Texture::storage_bytes(r.size.0, r.size.1).map_err(status)?)
+                    .ok_or(OOM)
+            })
+    }
     pub(super) fn available_resource_bytes(&self) -> u32 {
         self.resources
             .values()
@@ -237,14 +254,16 @@ impl Session {
         write(c, out, &[0])?;
         let mut levels = 1;
         let (kind, ty, format, usage, pool, stride, len, size) = if tex {
-            if !matches!(a[4], 2..=4 | 12) || a[4] == 12 && a[3] & 1 != 0 {
+            if !format::texture_usage(a[4], a[3], a[5]) {
                 return Err(UNAVAILABLE);
             }
             require((1..=2048).contains(&a[0]) && (1..=2048).contains(&a[1]))?;
-            let max = a[0].max(a[1]).ilog2() + 1;
-            levels = if a[2] == 0 { max } else { a[2] };
-            require(levels <= max)?;
-            let bpp = pixel_size(a[4]);
+            let size = (a[0], a[1]);
+            levels = format::levels(size, a[2]).map_err(status)?;
+            let bpp = format::unit(a[4]).map_err(status)?;
+            if Texture::storage_bytes(size.0, size.1).map_err(status)? > self.texture_budget()? {
+                return Err(OOM);
+            }
             (
                 Kind::Texture,
                 3,
@@ -252,7 +271,7 @@ impl Session {
                 a[3],
                 a[5],
                 bpp,
-                mip((a[0], a[1]), bpp, levels).2,
+                format::bytes(a[4], size, levels).map_err(status)?,
                 (a[0], a[1]),
             )
         } else {
@@ -261,18 +280,15 @@ impl Session {
                 require(a[0] / stride <= MAX_VERTICES as u32)?;
                 (Kind::Vertex, 6, stride)
             } else {
-                if a[2] != 27 {
+                if !matches!(a[2], 27 | 28) {
                     return Err(UNAVAILABLE);
                 }
-                (Kind::Index, 7, 2)
+                (Kind::Index, 7, if a[2] == 28 { 4 } else { 2 })
             };
             require(a[0] != 0 && a[0].is_multiple_of(stride))?;
             (kind, ty, a[2], a[1], a[3], stride, a[0], (0, 0))
         };
-        if pool > 1
-            || (tex && usage & 1 != 0 && usage & 0x10 != 0)
-            || usage & !(if tex { 0x39 } else { 0xb0 }) != 0
-        {
+        if !tex && (pool > 1 || usage & !0xb0 != 0) {
             return Err(UNAVAILABLE);
         }
         if len > self.available_resource_bytes() {
@@ -291,7 +307,7 @@ impl Session {
                     dev.reserve_vertices(vertex_layout(format)?.0, count)
                         .map_err(status)?,
                 );
-            } else {
+            } else if format == 27 {
                 indices = dev.reserve_indices(count).map_err(status)?;
             }
         }
@@ -319,7 +335,7 @@ impl Session {
                 texture: None,
             },
         );
-        if tex && usage & 1 != 0 {
+        if tex && (usage & 1 != 0 || pool == 2) {
             let result = self.resources.get_mut(&id).ok_or(INVALID)?.upload(
                 c,
                 self.display.as_mut().ok_or(INVALID)?,
@@ -383,7 +399,24 @@ impl Session {
             "SetPriority" => return Ok(std::mem::replace(&mut r.priority, a[0])),
             "GetPriority" => return Ok(r.priority),
             "GetLevelCount" => return Ok(r.levels),
-            "GetLOD" | "SetLOD" | "PreLoad" => {}
+            "GetLOD" | "SetLOD" if r.pool == 2 => {
+                let t = r.texture.as_ref().ok_or(INVALID)?;
+                return if name == "GetLOD" {
+                    d.device.texture_lod(t)
+                } else {
+                    d.device.set_texture_lod(t, a[0])
+                }
+                .map_err(status);
+            }
+            "GetLOD" | "SetLOD" => return Ok(0),
+            "PreLoad" => {
+                require(!r.locked)?;
+                if r.pool == 2 {
+                    d.device
+                        .preload_texture(r.texture.as_ref().ok_or(INVALID)?)
+                        .map_err(status)?
+                }
+            }
             "GetDesc" if r.ty == 6 => write(c, a[0], &[29, 6, r.usage, r.pool, r.len, r.format])?,
             "GetDesc" => write(c, a[0], &[r.format, 7, r.usage, r.pool, r.len])?,
             "GetLevelDesc" => {
@@ -401,9 +434,12 @@ impl Session {
             }
             "LockRect" => {
                 require(r.usage & 1 == 0)?;
-                let (w, h, offset, _) = r.level(a[0])?;
-                let [x, y, _, _] = transfer::rect(c, a[2], (w, h))?;
-                r.lock(c, a[1], offset + (y * w + x) * r.stride, a[3], a[0])?;
+                let (w, h, _, _) = r.level(a[0])?;
+                let l = format::level(r.format, r.size, a[0]).map_err(status)?;
+                let off = l
+                    .address(transfer::rect(c, a[2], (w, h))?)
+                    .map_err(status)?;
+                r.lock(c, a[1], off, a[3], a[0])?;
                 if a[3] & 3 == 0 {
                     self.extra.clean.remove(&id);
                 }
@@ -428,7 +464,11 @@ impl Resource {
             id.checked_add(head) == Some(self.data)
                 && self.len > 0
                 && self.len <= 32 << 20
-                && self.pool <= 1
+                && (self.pool <= 1
+                    || self.pool == 2
+                        && self.ty == 3
+                        && self.usage & 33 == 0
+                        && self.texture.is_some())
                 && self.levels > 0
                 && self.locked_level < self.levels,
         )?;
@@ -441,11 +481,12 @@ impl Resource {
                     (1..=2048).contains(&w)
                         && (1..=2048).contains(&h)
                         && self.levels <= w.max(h).ilog2() + 1
-                        && matches!(self.format, 2..=4 | 12)
-                        && (self.format != 12 || self.usage & 1 == 0)
-                        && self.stride == pixel_size(self.format),
+                        && format::texture_usage(self.format, self.usage, self.pool)
+                        && self.stride == format::unit(self.format).map_err(status)?,
                 )?;
-                require(mip(self.size, self.stride, self.levels).2 == self.len)?;
+                require(
+                    format::bytes(self.format, self.size, self.levels).map_err(status)? == self.len,
+                )?;
                 if let Some(t) = self.texture.as_mut() {
                     dev.restore_texture(t, Some((self.size, self.levels)))
                         .map_err(status)?
@@ -466,6 +507,9 @@ impl Resource {
                 )
                 .map_err(status)?;
             }
+            (Kind::Index, 7) if self.format == 28 => require(
+                self.stride == 4 && self.len.is_multiple_of(4) && self.indices.indices().is_empty(),
+            )?,
             (Kind::Index, 7) => {
                 let count = self.len as usize / 2;
                 require(
@@ -490,13 +534,6 @@ impl Resource {
     }
 }
 
-fn pixel_size(fmt: u32) -> u32 {
-    match fmt {
-        4 => 2,
-        12 => 1,
-        _ => 4,
-    }
-}
 impl Resource {
     pub(super) fn write_level(
         &mut self,
