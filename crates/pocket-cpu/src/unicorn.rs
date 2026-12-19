@@ -682,6 +682,9 @@ impl UnicornCpu {
                     Ok(StopReason::InstructionLimit)
                 }
             }
+            Err(::unicorn_engine::unicorn_const::uc_error::INSN_INVALID) => {
+                Err(CpuError::InvalidInstruction(self.read_reg(ArmReg::Pc)?))
+            }
             Err(e) => {
                 let fault = self.last_fault.borrow().clone();
                 if let Some((kind, fallback_addr, guest)) = fault {

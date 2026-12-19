@@ -131,6 +131,8 @@ pub enum CpuError {
     ImageOutOfMemory { va: u32 },
     #[error("execution stopped at va=0x{0:08x}")]
     Stopped(u32),
+    #[error("invalid instruction at va=0x{0:08x}")]
+    InvalidInstruction(u32),
     #[error("backend error: {0}")]
     Backend(String),
     #[error("backend error: {details}")]

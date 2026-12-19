@@ -5424,21 +5424,6 @@ impl Process {
             start < slot_alias_end && start.saturating_add(size) > SLOT_ALIAS_BASE
         });
         let slot_alias_mapped = !image_overlaps_slot;
-        if cpu.arch() == Arch::Arm {
-            for section in &image.sections {
-                if !section.is_executable() {
-                    continue;
-                }
-                let section_start = image.image_base + section.virtual_address;
-                for (offset, word) in section.data.windows(4).enumerate() {
-                    if u32::from_le_bytes(word.try_into().expect("4-byte window"))
-                        == WINCE_BREAKPOINT
-                    {
-                        cpu.add_instruction_hook(section_start + offset as u32)?;
-                    }
-                }
-            }
-        }
         if slot_alias_mapped {
             cpu.map_region(
                 SLOT_ALIAS_BASE,
@@ -6591,6 +6576,20 @@ pub fn resume_main_loop(
             cpu.run_until_hook(pc, instruction_budget_per_slice)
         };
         let stop = match stop {
+            // CE's ARM debugger trap is undefined to Unicorn. Decode it at
+            // the fault so code written after image mapping works too.
+            // Older snapshots can still carry an explicit hook at this PC.
+            Err(CpuError::InvalidInstruction(addr)) | Ok(StopReason::Hook(addr))
+                if cpu.arch() == Arch::Arm
+                    && addr.is_multiple_of(4)
+                    && cpu.read_u32_le(addr).ok() == Some(WINCE_BREAKPOINT)
+                    && cpu.read_reg(ArmReg::Cpsr)? & (1 << 5) == 0 =>
+            {
+                pc = addr.wrapping_add(4);
+                cpu.write_reg(ArmReg::Pc, pc)?;
+                log::debug!("WinCE debugger breakpoint treated as a no-op at 0x{addr:08x}");
+                continue;
+            }
             Ok(s) => s,
             Err(e) => {
                 if let Some(fallback) = native_thunks::char_next_read_fallback(process, cpu, &e) {
@@ -6954,14 +6953,6 @@ pub fn resume_main_loop(
                             thread_index,
                             pc
                         );
-                        continue;
-                    }
-
-                    let is_wince_breakpoint = cpu.read_u32_le(addr).ok() == Some(WINCE_BREAKPOINT);
-                    if is_wince_breakpoint {
-                        cpu.write_reg(ArmReg::Pc, addr + 4)?;
-                        pc = addr + 4;
-                        log::debug!("WinCE debugger breakpoint treated as a no-op at 0x{addr:08x}");
                         continue;
                     }
 
@@ -8653,6 +8644,56 @@ mod tests {
             StopReason::Hook(fallback)
         );
         assert_eq!(cpu.read_u32_le(entry).unwrap(), 0xe3520001);
+    }
+
+    #[cfg(feature = "unicorn-tests")]
+    #[test]
+    fn arm_breakpoint_is_decoded_from_live_code() {
+        for (opcode, late, saved_hook) in [
+            (WINCE_BREAKPOINT, false, false),
+            (WINCE_BREAKPOINT, false, true),
+            (WINCE_BREAKPOINT, true, false),
+            (0xe7f0_00f0, true, false), // ARM UDF, not a CE breakpoint
+        ] {
+            let mut cpu = pocket_cpu::unicorn::UnicornCpu::new().unwrap();
+            let mut image = image_based_at(0x10000, 0x1000);
+            let entry = 0x11000;
+            let code = &mut image.sections[0].data;
+            if !late {
+                code[..4].copy_from_slice(&opcode.to_le_bytes());
+            }
+            code[4..8].copy_from_slice(&0xe280_0001u32.to_le_bytes()); // add r0, r0, #1
+            code[8..12].copy_from_slice(&ARM_BX_LR);
+            let mut process =
+                Process::map_into(image, &mut cpu, &|_, _| None, &NullDispatcher).unwrap();
+            if saved_hook {
+                cpu.add_instruction_hook(entry).unwrap();
+            }
+            if late {
+                cpu.write_mem(entry, &opcode.to_le_bytes()).unwrap();
+            }
+            cpu.write_reg(ArmReg::R0, 41).unwrap();
+            let result = resume_main_loop(
+                &mut cpu,
+                &mut process,
+                &mut NullDispatcher,
+                100,
+                5,
+                None,
+                ResumePoint {
+                    main_entry: entry,
+                    pc: entry,
+                },
+            );
+            if opcode == WINCE_BREAKPOINT {
+                result.unwrap();
+                assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 42);
+            } else {
+                assert!(
+                    matches!(result, Err(KernelError::Cpu(CpuError::InvalidInstruction(pc))) if pc == entry)
+                );
+            }
+        }
     }
 
     #[cfg(feature = "unicorn-tests")]
