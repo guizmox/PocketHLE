@@ -1,0 +1,257 @@
+use super::*;
+use pocket_cpu::{regs::ArmReg, stub::StubCpu, Cpu, Prot};
+use pocket_kernel::{test_support::fresh_kernel, Thunk};
+use pocket_pe::ImportBinding;
+
+fn thunk(name: &str) -> Thunk {
+    Thunk {
+        thunk_va: 0,
+        iat_va: 0,
+        dll: "d3dm.com".into(),
+        binding: ImportBinding::Name(name.into()),
+        friendly_name: None,
+    }
+}
+fn fixture(gpu: bool, f: impl FnOnce(&mut CallCtx, u32, u32)) {
+    let _dispatcher = WinCeDispatcher::new();
+    crate::gles::configure_gpu_renderer(gpu);
+    let mut kernel = fresh_kernel();
+    kernel.framebuffer.resize(64, 64);
+    let mut cpu = StubCpu::new();
+    for (p, len) in [(0x1000, 0x2000), (0x5000_0000, 0x10000)] {
+        cpu.map_region(p, len, Prot::READ | Prot::WRITE).unwrap();
+    }
+    let exports = kernel.dynamic_exports.entry(D3DM_COM_HANDLE).or_default();
+    for k in [
+        Kind::Factory,
+        Kind::Device,
+        Kind::Vertex,
+        Kind::Index,
+        Kind::Texture,
+        Kind::Surface,
+    ] {
+        for &(n, _) in k.methods() {
+            let addr = 0x10000 + 4 * exports.len() as u32;
+            exports.entry(n.into()).or_insert(addr);
+        }
+    }
+    let mut c = CallCtx {
+        kernel: &mut kernel,
+        cpu: &mut cpu,
+        thunk: &thunk("CreateDevice"),
+    };
+    for sdk in [119, 120] {
+        c.cpu.write_reg(ArmReg::R0, sdk).unwrap();
+        let DispatchOutcome::ReturnedR0(factory) = create(&mut c).unwrap() else {
+            panic!()
+        };
+        if sdk != 120 {
+            assert_eq!(factory, 0);
+            continue;
+        }
+        assert_ne!(factory, 0);
+        let [table] = read(&mut c, factory).unwrap();
+        assert_eq!(
+            read::<1>(&mut c, table + 16 * 4).unwrap()[0],
+            c.kernel.dynamic_exports[&D3DM_COM_HANDLE]["CreateDevice"]
+        );
+        write(&mut c, 0x1000, &[0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0]).unwrap();
+        c.cpu.write_reg(ArmReg::R0, factory).unwrap();
+        c.cpu.write_reg(ArmReg::Sp, 0x1800).unwrap();
+        write(&mut c, 0x1800, &[0, 0x1000, 0x1100]).unwrap();
+        assert!(matches!(
+            invoke(&mut c).unwrap(),
+            DispatchOutcome::ReturnedR0(0)
+        ));
+        let [dev] = read(&mut c, 0x1100).unwrap();
+        assert_ne!(dev, 0);
+        f(&mut c, factory, dev);
+        assert!(check_snapshot().is_ok());
+        return;
+    }
+    panic!()
+}
+fn call(c: &mut CallCtx, id: u32, name: &str, args: &[u32]) -> Result<u32> {
+    let mut a = [0; 8];
+    a[..args.len()].copy_from_slice(args);
+    SESSION.with_borrow_mut(|s| s.call(c, id, name, a))
+}
+#[test]
+fn com_identity_caps_and_session_isolation() {
+    assert_eq!(
+        crate::resolve_ordinal("D3DM.dll", 1).as_deref(),
+        Some("Direct3DMobileCreate")
+    );
+    assert_eq!(abi::DEVICE[12], ("Present", 4));
+    assert_eq!(abi::DEVICE[54], ("DrawIndexedPrimitive", 6));
+    fixture(false, |c, f, d| {
+        assert!(crate::gles::capture_egl_session().is_err());
+        let saved = crate::gles::suspend();
+        assert!(check_snapshot().is_ok());
+        crate::gles::resume(saved);
+        assert_eq!(
+            call(c, d, "QueryInterface", &[0x1200, 0x1100]),
+            Err(0x8000_4002)
+        );
+        assert_eq!(read::<1>(c, 0x1100), Ok([0]));
+        c.cpu.write_mem(0x1200, &abi::DEVICE_IID).unwrap();
+        assert_eq!(call(c, d, "QueryInterface", &[0x1200, 0x1100]), Ok(0));
+        assert_eq!(read::<1>(c, 0x1100), Ok([d]));
+        assert_eq!(call(c, d, "Release", &[]), Ok(1));
+        write(c, 0x1200 + 156, &[42]).unwrap();
+        assert_eq!(call(c, f, "GetDeviceCaps", &[0, 0, 0x1200]), Ok(0));
+        assert_eq!(read::<1>(c, 0x1200 + 156), Ok([42]));
+        assert_eq!(call(c, d, "Reset", &[0]), Err(UNAVAILABLE));
+        assert_eq!(call(c, f, "Release", &[]), Ok(1));
+        assert_eq!(call(c, d, "Release", &[]), Ok(0));
+    });
+}
+#[test]
+fn indexed_triangle_survives_release_and_failed_lock() {
+    indexed_triangle(1);
+}
+
+#[test]
+#[ignore = "requires host OpenGL"]
+fn indexed_triangle_with_native_video_buffers() {
+    indexed_triangle(0);
+}
+
+fn indexed_triangle(pool: u32) {
+    fixture(pool == 0, |c, f, d| {
+        if pool == 1 {
+            assert_eq!(
+                call(c, d, "CreateVertexBuffer", &[60, 0, 0x43, 0, 0x1100]),
+                Err(UNAVAILABLE)
+            );
+            assert_eq!(read::<1>(c, 0x1100), Ok([0]));
+        }
+        assert_eq!(
+            call(c, d, "CreateVertexBuffer", &[60, 0, 0x43, 1, 0]),
+            Err(INVALID)
+        );
+        assert_eq!(
+            call(c, d, "CreateVertexBuffer", &[60, 0, 0x43, pool, 0x1100]),
+            Ok(0)
+        );
+        let [v] = read(c, 0x1100).unwrap();
+        assert_eq!(call(c, v, "Lock", &[59, 2, 0x1100, 0]), Err(INVALID));
+        assert_eq!(call(c, v, "Lock", &[0, 0, 0x1100, 0]), Ok(0));
+        assert_eq!(call(c, v, "Lock", &[0, 0, 0x1100, 0]), Err(INVALID));
+        let [data] = read(c, 0x1100).unwrap();
+        for (n, (x, y)) in [(32f32, 4f32), (60., 60.), (4., 60.)]
+            .into_iter()
+            .enumerate()
+        {
+            write(
+                c,
+                data + n as u32 * 20,
+                &[
+                    x.to_bits(),
+                    y.to_bits(),
+                    0.5f32.to_bits(),
+                    1f32.to_bits(),
+                    0xffff0000,
+                ],
+            )
+            .unwrap();
+        }
+        assert_eq!(call(c, v, "Unlock", &[]), Ok(0));
+        assert_eq!(call(c, v, "Unlock", &[]), Err(INVALID));
+        assert_eq!(call(c, d, "SetStreamSource", &[0, v, 20]), Ok(0));
+        assert_eq!(
+            call(c, d, "CreateIndexBuffer", &[6, 0, 27, pool, 0x1100]),
+            Ok(0)
+        );
+        let [i] = read(c, 0x1100).unwrap();
+        call(c, i, "Lock", &[0, 6, 0x1100, 0]).unwrap();
+        let [ptr] = read(c, 0x1100).unwrap();
+        c.cpu.write_mem(ptr, &[0, 0, 1, 0, 2, 0]).unwrap();
+        call(c, i, "Unlock", &[]).unwrap();
+        call(c, d, "SetIndices", &[i]).unwrap();
+        for id in [v, i] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+        call(c, d, "Clear", &[0, 0, 1, 0xff0000ff]).unwrap();
+        call(c, d, "BeginScene", &[]).unwrap();
+        call(c, d, "SetRenderState", &[7, 1]).unwrap();
+        assert_eq!(
+            call(c, d, "DrawIndexedPrimitive", &[4, 0, 0, 2, 0, 1]),
+            Err(INVALID)
+        );
+        call(c, d, "DrawIndexedPrimitive", &[4, 0, 0, 3, 0, 1]).unwrap();
+        call(c, d, "EndScene", &[]).unwrap();
+        call(c, d, "Present", &[]).unwrap();
+        let pixels = &c.kernel.framebuffer.cpu().unwrap().pixels;
+        assert_eq!(&pixels[..2], &31u16.to_le_bytes());
+        let mid = (32 * 64 + 32) * 2;
+        assert_eq!(&pixels[mid..mid + 2], &0xf800u16.to_le_bytes());
+        call(c, d, "Release", &[]).unwrap();
+        call(c, f, "Release", &[]).unwrap();
+    });
+}
+#[test]
+fn texture_pitch_partial_updates_and_device_lifetime() {
+    fixture(false, |c, f, d| {
+        assert_eq!(
+            call(c, d, "CreateTexture", &[u32::MAX, 1, 1, 0, 4, 1, 0x1100]),
+            Err(INVALID)
+        );
+        call(c, d, "CreateTexture", &[4, 2, 1, 0, 4, 1, 0x1100]).unwrap();
+        let [t] = read(c, 0x1100).unwrap();
+        call(c, t, "LockRect", &[0, 0x1100, 0, 0]).unwrap();
+        let [pitch, p] = read(c, 0x1100).unwrap();
+        assert_eq!(pitch, 8);
+        call(c, t, "UnlockRect", &[]).unwrap();
+        call(c, d, "SetTexture", &[0, t]).unwrap();
+        write(c, 0x1200, &[1, 1, 3, 2]).unwrap();
+        call(c, t, "LockRect", &[0, 0x1100, 0x1200, 0]).unwrap();
+        assert_eq!(read(c, 0x1100), Ok([8, p + 10]));
+        call(c, t, "UnlockRect", &[]).unwrap();
+        for id in [f, d, t] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+    });
+}
+
+#[test]
+fn texture_surface_retains_container_and_excludes_locks_while_drawing() {
+    fixture(false, |c, f, d| {
+        call(c, d, "CreateTexture", &[4, 4, 1, 16, 4, 1, 0x1100]).unwrap();
+        let [t] = read(c, 0x1100).unwrap();
+        call(c, t, "GetSurfaceLevel", &[0, 0x1100]).unwrap();
+        let [surface] = read(c, 0x1100).unwrap();
+        call(c, surface, "GetDC", &[0x1100]).unwrap();
+        let [dc] = read(c, 0x1100).unwrap();
+        assert_ne!(dc, 0);
+        assert_eq!(call(c, t, "LockRect", &[0, 0x1100, 0, 0]), Err(INVALID));
+        assert_eq!(call(c, surface, "ReleaseDC", &[0]), Err(INVALID));
+        call(c, surface, "ReleaseDC", &[dc]).unwrap();
+        assert_eq!(call(c, t, "Release", &[]), Ok(1));
+        call(c, surface, "LockRect", &[0x1100, 0, 1]).unwrap();
+        call(c, surface, "UnlockRect", &[]).unwrap();
+        for id in [d, f, surface] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+    });
+}
+
+#[test]
+fn fixed_transforms_round_trip_and_reject_nonfinite_updates() {
+    fixture(false, |c, f, d| {
+        let mut matrix = [0; 16];
+        for i in [0, 5, 10, 15] {
+            matrix[i] = 1 << 16;
+        }
+        matrix[12] = (-32768i32) as u32;
+        write(c, 0x1200, &matrix).unwrap();
+        call(c, d, "SetTransform", &[0, 0x1200, 31]).unwrap();
+        write(c, 0x1200, &[f32::NAN.to_bits()]).unwrap();
+        assert_eq!(call(c, d, "SetTransform", &[0, 0x1200, 30]), Err(INVALID));
+        call(c, d, "GetTransform", &[0, 0x1300, 0x1400]).unwrap();
+        assert_eq!(read::<1>(c, 0x1400), Ok([30]));
+        assert_eq!(read::<16>(c, 0x1300).unwrap().map(f32::from_bits)[12], -0.5);
+        call(c, d, "Release", &[]).unwrap();
+        call(c, f, "Release", &[]).unwrap();
+    });
+}

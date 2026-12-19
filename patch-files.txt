@@ -1,3 +1,7 @@
+Cargo.lock
+README.md
+crates/pocket-cpu/src/lib.rs
+crates/pocket-cpu/src/unicorn.rs
 crates/pocket-d3dm/src/lib.rs
 crates/pocket-d3dm/src/mesh.rs
 crates/pocket-d3dm/src/primitive.rs
@@ -9,6 +13,7 @@ crates/pocket-gles/src/gpu/geometry.rs
 crates/pocket-gles/src/gpu/mod.rs
 crates/pocket-gles/src/lib.rs
 crates/pocket-gles/src/renderer_info.rs
+crates/pocket-kernel/src/lib.rs
 crates/pocket-netcf/src/d3dm.rs
 crates/pocket-netcf/src/d3dm/caps.rs
 crates/pocket-netcf/src/d3dm/index.rs
@@ -18,8 +23,20 @@ crates/pocket-netcf/src/graphics.rs
 crates/pocket-netcf/src/metadata/d3dm.rs
 crates/pocket-netcf/src/runtime.rs
 crates/pocket-netcf/src/runtime/objects.rs
+crates/pocket-winceapi/Cargo.toml
+crates/pocket-winceapi/src/coredll/module_loader.rs
+crates/pocket-winceapi/src/d3dm.rs
+crates/pocket-winceapi/src/d3dm/abi.rs
+crates/pocket-winceapi/src/d3dm/device.rs
+crates/pocket-winceapi/src/d3dm/resource.rs
+crates/pocket-winceapi/src/d3dm/resource/surface.rs
+crates/pocket-winceapi/src/d3dm/state.rs
+crates/pocket-winceapi/src/d3dm/tests.rs
 crates/pocket-winceapi/src/gles.rs
 crates/pocket-winceapi/src/gles/lifecycle_tests.rs
+crates/pocket-winceapi/src/gles/snapshot.rs
+crates/pocket-winceapi/src/lib.rs
+crates/pocket-winceapi/src/ordinals.rs
 docs/FRONTENDS.md
 docs/GPU.md
 docs/OPTIONS.md

@@ -63,6 +63,7 @@ struct SavedContext {
 /// Run between guest calls on the execution thread. Never switch the guest
 /// binding during capture, including when an offscreen context is parked.
 pub fn capture_egl_session() -> Result<EglSessionSnapshot, String> {
+    crate::d3dm::check_snapshot()?;
     let mut reader = None;
     SURFACES.with(|surfaces| {
         let surfaces = surfaces.borrow();

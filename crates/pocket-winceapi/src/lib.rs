@@ -51,6 +51,7 @@ mod copilot;
 pub mod coredll;
 mod crt_ansi;
 mod crt_integer;
+mod d3dm;
 mod datetime;
 mod dc_state;
 pub mod ddraw;
@@ -364,6 +365,7 @@ impl WinCeDispatcher {
         ce_sip::register(&mut d);
         ws2::register(&mut d);
         legacy_services::register(&mut d);
+        d3dm::register(&mut d);
         ddraw::register(&mut d);
         aygshell::register(&mut d);
         toolhelp::register(&mut d);
@@ -377,7 +379,13 @@ impl WinCeDispatcher {
         htcsensor::register(&mut d);
         ole32::register(&mut d);
         msxml::register(&mut d);
-        for dll in ["coredll.dll", "ws2.dll", "winsock.dll", "aygshell.dll"] {
+        for dll in [
+            "coredll.dll",
+            "ws2.dll",
+            "winsock.dll",
+            "aygshell.dll",
+            "d3dm.dll",
+        ] {
             for ordinal in 0..=4095u16 {
                 if let Some(name) = ordinals::lookup(dll, ordinal) {
                     let source = (dll.to_string(), name);

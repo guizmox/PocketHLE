@@ -9,6 +9,7 @@ On Desktop and Android, open **Emulator Options → Graphics**.
 | Game API | GPU rendering switch | [Internal resolution](#internal-resolution) | Presentation |
 | --- | --- | --- | --- |
 | Native GLES 1.x | On for host GL, off for software | With host GL | Shared texture or CPU upload |
+| [Native Direct3D Mobile](#direct3d-mobile) | Same as GLES 1.x | With host GL | RGB565 at guest resolution |
 | .NET CF GLES 1.x and [Direct3D Mobile](#managed-direct3d-mobile) | Same as GLES 1.x | With host GL | RGB565 for Windows Forms |
 | [GLES 2.0](#generic-opengl-es-20-programmable-rendering) | Always uses host GL | Window only, if supported | Shared texture or CPU upload |
 | [GDI, GAPI and DirectDraw](#native-window-repaint-and-gapi-presentation) | No effect on game drawing | No extra detail | CPU upload |
@@ -62,7 +63,7 @@ Explicit EGL, GX and DirectDraw presentations follow the selected limit.
 Unlimited still groups intermediate GDI updates at 60 Hz.
 
 The .NET CF host limits the frames it publishes while guest timers keep
-running. D3DM `CopyVSync` caps publication at 60 Hz or the lower user limit.
+running. Managed D3DM `CopyVSync` caps publication at 60 Hz or the lower user limit.
 
 <details>
 <summary>Frame timing for GDI, DirectDraw and Desktop input</summary>
@@ -142,11 +143,27 @@ allocation failure. Explicit D3DM reservations can fail. Snapshots omit GL handl
 
 </details>
 
+## Direct3D Mobile
+
+Import a native game normally. PocketHLE provides `d3dm.dll` internally.
+Native and [managed games](#managed-direct3d-mobile) share the rendering engine.
+Device reset and [snapshots with live D3DM objects](SNAPSHOTS.md#managed-interpreter-state) are unsupported.
+
+### Native Windows Mobile 5
+
+The native interface accepts SDK version 120. It supports one full-screen RGB565
+target at the guest resolution, optional D16 depth, vertex buffers, 16-bit
+indices, transforms, lighting and single-level RGB565 or 32-bit RGB/ARGB textures.
+Lockable RGB565 texture surfaces also accept GDI drawing.
+
+The guest can use up to 32 MiB of lock storage. Pre-transformed vertices require
+RHW = 1. Additional swap chains, custom render targets, stencil, mip chains and
+partial presentation are unsupported. Unsupported calls can prevent a game from starting.
+
 ## Managed Direct3D Mobile
 
-Supported for [.NET Compact Framework](FRONTENDS.md#net-compact-framework-games).
-Native `d3dm.dll` COM calls, device reset and [active D3DM snapshots](SNAPSHOTS.md#managed-interpreter-state)
-are unsupported.
+For [.NET Compact Framework games](FRONTENDS.md#net-compact-framework-games),
+see the feature list below.
 
 <details>
 <summary>Supported features, D3DMobile Doctor and resource limits</summary>
@@ -473,6 +490,12 @@ Compare the same binary, scene, resolution, settings and driver. Measure
 submission, rendering and displayed images separately. Capture can stall a
 frame. See [HARDWARE DIAG](../tools/hardware-diag/README.md) and
 [implementation history](history/IMPLEMENTATION-NOTES.md#history-gpu).
+
+### Native Direct3D Mobile tests
+
+Run `cargo test --locked -p pocket-winceapi --lib d3dm::tests` for COM lifetime,
+texture surfaces, transforms and indexed drawing. Append
+`-- --include-ignored --test-threads=1` to exercise host GL video buffers.
 
 ### Managed rendering tests
 

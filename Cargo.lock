@@ -3287,6 +3287,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "pocket-cpu",
+ "pocket-d3dm",
  "pocket-gles",
  "pocket-kernel",
  "pocket-pe",

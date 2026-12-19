@@ -1,0 +1,192 @@
+//! D3DM uses the same matrix order as the shared renderer. The format
+//! parameter selects IEEE float (30) or signed 16.16 (31).
+use super::*;
+use pocket_d3dm::{Argument, Cull, Material, Operation};
+pub(super) fn fixed(word: u32) -> f32 {
+    word as i32 as f32 / 65536.
+}
+fn values<const N: usize>(words: [u32; N], format: u32) -> Result<[f32; N]> {
+    let v = match format {
+        30 => words.map(f32::from_bits),
+        31 => words.map(fixed),
+        _ => return Err(INVALID),
+    };
+    require(v.iter().all(|n| n.is_finite()))?;
+    Ok(v)
+}
+fn slice<const N: usize>(v: &[f32], start: usize) -> [f32; N] {
+    std::array::from_fn(|i| v[start + i])
+}
+impl Display {
+    pub(super) fn state(&mut self, c: &mut CallCtx, name: &str, a: [u32; 8]) -> Result<()> {
+        let i = a[0] as usize;
+        let dev = &mut self.device;
+        match name {
+            "SetTransform" | "GetTransform" => {
+                let matrix = match i {
+                    0 => &mut dev.world,
+                    1 => &mut dev.view,
+                    2 => &mut dev.projection,
+                    _ => return Err(UNAVAILABLE),
+                };
+                if name == "SetTransform" {
+                    *matrix = values(read(c, a[1])?, a[2])?
+                } else {
+                    write(c, a[1], &matrix.map(f32::to_bits))?;
+                    write(c, a[2], &[30])?
+                }
+            }
+            "SetMaterial" => {
+                let v = values(read::<13>(c, a[0])?, a[1])?;
+                dev.material = Material {
+                    diffuse: slice(&v, 0),
+                    ambient: slice(&v, 4),
+                    specular: slice(&v, 8),
+                    sharpness: v[12],
+                };
+            }
+            "SetLight" => {
+                let slot = dev.lights.get_mut(i).ok_or(INVALID)?;
+                let [ty] = read(c, a[1])?;
+                let v = values(read::<22>(c, a[1].checked_add(4).ok_or(INVALID)?)?, a[2])?;
+                let mut l = *slot;
+                l.diffuse = slice(&v, 0);
+                l.specular = slice(&v, 4);
+                l.ambient = slice(&v, 8);
+                match ty {
+                    1 => l.set_point(slice(&v, 12), v[18], slice(&v, 19)),
+                    3 => l.set_direction(slice(&v, 15)),
+                    _ => return Err(INVALID),
+                }
+                .map_err(status)?;
+                *slot = l;
+            }
+            "LightEnable" => dev.lights.get_mut(i).ok_or(INVALID)?.enabled = a[1] != 0,
+            "GetLightEnable" => {
+                write(c, a[1], &[dev.lights.get(i).ok_or(INVALID)?.enabled as u32])?
+            }
+            "GetViewport" | "SetViewport" => {
+                let (w, h) = dev.size();
+                let v = [0, 0, w, h, 0, 1f32.to_bits()];
+                if name == "GetViewport" {
+                    write(c, a[0], &v)?
+                } else if read(c, a[0])? != v {
+                    return Err(UNAVAILABLE);
+                }
+            }
+            "SetRenderState" | "GetRenderState" => self.render(c, name, i, a[1])?,
+            "SetTextureStageState" | "GetTextureStageState" => {
+                let s = dev.stages.get_mut(i).ok_or(INVALID)?;
+                let set = name == "SetTextureStageState";
+                let v = a[2];
+                let channel = if a[1] <= 3 {
+                    &mut s.color
+                } else {
+                    &mut s.alpha
+                };
+                let current = match a[1] {
+                    1 | 4 => {
+                        if set {
+                            channel.operation = Operation::try_from(v as i32).map_err(status)?
+                        }
+                        channel.operation as u32
+                    }
+                    2 | 5 | 3 | 6 => {
+                        let arg = if matches!(a[1], 2 | 5) {
+                            &mut channel.first
+                        } else {
+                            &mut channel.second
+                        };
+                        if set {
+                            *arg = Argument::try_from(v as i32).map_err(status)?
+                        }
+                        *arg as u32
+                    }
+                    7 => {
+                        if set {
+                            require((v as usize) < MAX_STAGES)?;
+                            s.coordinate = v as usize
+                        }
+                        s.coordinate as u32
+                    }
+                    8 | 9 => {
+                        let clamp = if a[1] == 8 {
+                            &mut s.sampler.clamp_u
+                        } else {
+                            &mut s.sampler.clamp_v
+                        };
+                        if set {
+                            require(matches!(v, 1 | 3))?;
+                            *clamp = v == 3
+                        }
+                        if *clamp {
+                            3
+                        } else {
+                            1
+                        }
+                    }
+                    11 | 12 => {
+                        let linear = if a[1] == 11 {
+                            &mut s.sampler.linear_mag
+                        } else {
+                            &mut s.sampler.linear_min
+                        };
+                        if set {
+                            require(matches!(v, 1 | 2))?;
+                            *linear = v == 2
+                        }
+                        1 + u32::from(*linear)
+                    }
+                    13 if !set || v == 0 => 0,
+                    _ => return Err(UNAVAILABLE),
+                };
+                if !set {
+                    write(c, v, &[current])?
+                }
+            }
+            _ => return Err(UNAVAILABLE),
+        }
+        Ok(())
+    }
+    fn render(&mut self, c: &mut CallCtx, name: &str, i: usize, v: u32) -> Result<()> {
+        if !matches!(i, 2 | 3 | 5..=15 | 21 | 37 | 38 | 41 | 48) {
+            return Err(UNAVAILABLE);
+        }
+        if name == "GetRenderState" {
+            return write(c, v, &[self.states[i]]);
+        }
+        let mut next = self.states;
+        next[i] = v;
+        let d = &mut self.device;
+        match i {
+            2 => d.set_depth_write(v != 0),
+            3 | 9 | 10 => d
+                .set_alpha_test(next[3] != 0, next[9] as u8, next[10])
+                .map_err(status)?,
+            5 | 6 | 12 => d
+                .set_blend(next[12] != 0, next[5], next[6])
+                .map_err(status)?,
+            7 => {
+                d.cull = match v {
+                    1 => Cull::None,
+                    2 => Cull::Clockwise,
+                    3 => Cull::CounterClockwise,
+                    _ => return Err(INVALID),
+                }
+            }
+            8 if v == 4 => {}
+            11 => d.set_dither(v != 0).map_err(status)?,
+            13 => d.fog.enabled = v != 0,
+            14 => d.specular_enabled = v != 0,
+            15 => d.fog.color = v,
+            21 => d.fog.range = v != 0,
+            37 => d.lighting = v != 0,
+            38 => d.ambient = v,
+            41 => d.local_viewer = v != 0,
+            48 if v <= 1 => d.set_depth_test(v != 0).map_err(status)?,
+            _ => return Err(UNAVAILABLE),
+        }
+        self.states = next;
+        Ok(())
+    }
+}

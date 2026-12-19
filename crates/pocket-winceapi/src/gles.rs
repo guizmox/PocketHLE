@@ -456,6 +456,7 @@ pub fn set_gpu_renderer(enabled: bool) {
 }
 
 pub(crate) fn release_gpu() {
+    crate::d3dm::take();
     crate::gles2::set_enabled(false);
     with_ctx(|c| c.release_gpu());
     SURFACES.with(|s| {
@@ -471,6 +472,7 @@ pub(crate) fn release_gpu() {
 /// runs reusing the same host thread. Dropping the old Context frees all
 /// host-side GL resources; guest memory belongs to the new kernel/CPU.
 pub(crate) fn reset_for_session() {
+    crate::d3dm::take();
     crate::gles2::set_enabled(false);
     color_capture::reset();
     egl_context::set_thread(0);
@@ -485,6 +487,7 @@ pub(crate) fn reset_for_session() {
 }
 
 pub(crate) struct SuspendedGles {
+    d3dm: crate::d3dm::Session,
     context: Context,
     error: u32,
     pack: usize,
@@ -508,10 +511,12 @@ pub(crate) fn suspend() -> SuspendedGles {
         unpack,
         surfaces,
         programmable: crate::gles2::take_session(),
+        d3dm: crate::d3dm::take(),
     }
 }
 
 pub(crate) fn resume(saved: SuspendedGles) {
+    crate::d3dm::restore(saved.d3dm);
     crate::gles2::restore_session(saved.programmable);
     egl_context::set_thread(saved.surfaces.thread);
     CTX.with(|slot| *slot.borrow_mut() = saved.context);
@@ -3027,6 +3032,27 @@ pub(crate) fn egl_swap_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         });
         ctx.kernel.framebuffer.observe_ips();
     }
+    finish_window_present(ctx)?;
+    if let Some(capture) = color_capture {
+        color_capture::finish(capture, ctx.kernel);
+    }
+    // Ancillary buffers are not preserved by a window swap. In particular a
+    // HUD may leave DepthMask(FALSE); that must not preserve previous-frame Z.
+    // Do this only after the actual presentation, never on cooperative retry
+    // or the pbuffer/pixmap synchronization path above.
+    with_ctx(|c| c.discard_window_depth());
+    log::trace!(
+        "eglSwapBuffers() -> frame {}",
+        ctx.kernel.framebuffer.frame_counter
+    );
+    SURFACES.with(|s| with_ctx(|c| s.borrow_mut().select(c, active)));
+    Ok(DispatchOutcome::ReturnedR0(EGL_TRUE))
+}
+
+pub(crate) fn renderer_policy() -> (bool, u8) {
+    with_ctx(|c| (c.gpu_requested(), c.render_resolution_policy()))
+}
+pub(crate) fn finish_window_present(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {
     // The conversion above replaces the framebuffer, including any video
     // composed by the message pump. Invalidate that presentation before
     // DirectShow checks its cached frame, even if no new video frame is due.
@@ -3056,22 +3082,8 @@ pub(crate) fn egl_swap_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     ctx.kernel.gx_last_pushed_counter = ctx.kernel.framebuffer.frame_counter;
     ctx.kernel.framebuffer.directdraw.last_present = Some(std::time::Instant::now());
     ctx.kernel.framebuffer.presentation_stats.record_present();
-    if let Some(capture) = color_capture {
-        color_capture::finish(capture, ctx.kernel);
-    }
-    // Ancillary buffers are not preserved by a window swap. In particular a
-    // HUD may leave DepthMask(FALSE); that must not preserve previous-frame Z.
-    // Do this only after the actual presentation, never on cooperative retry
-    // or the pbuffer/pixmap synchronization path above.
-    with_ctx(|c| c.discard_window_depth());
-    log::trace!(
-        "eglSwapBuffers() -> frame {}",
-        ctx.kernel.framebuffer.frame_counter
-    );
-    SURFACES.with(|s| with_ctx(|c| s.borrow_mut().select(c, active)));
-    Ok(DispatchOutcome::ReturnedR0(EGL_TRUE))
+    Ok(())
 }
-
 /// Synchronize rendering without presenting or advancing the display clock.
 fn egl_wait(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if !SURFACES.with(|s| s.borrow().bound) {

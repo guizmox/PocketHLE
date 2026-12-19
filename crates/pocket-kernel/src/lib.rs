@@ -5163,7 +5163,10 @@ pub const GLES_CL_MODULE_HANDLE: u32 = 0x1000_0005;
 /// Standalone EGL library; shares the client libraries' EGL implementation.
 pub const EGL_MODULE_HANDLE: u32 = 0x1000_000d;
 pub const HTCSENSOR_MODULE_HANDLE: u32 = 0x1000_000e;
-/// Fake HMODULE for the resident DirectDraw compatibility module.
+/// Direct3D Mobile factory module.
+pub const D3DM_MODULE_HANDLE: u32 = 0x1000_0012;
+/// Internal COM thunks are not DLL exports.
+pub const D3DM_COM_HANDLE: u32 = 0x1000_0013;
 pub const DDRAW_MODULE_HANDLE: u32 = 0x1000_0003;
 /// Fake `HMODULE` for the Hekkus Sound System compatibility layer.
 pub const HSS_MODULE_HANDLE: u32 = 0x1000_0006;
@@ -5206,6 +5209,15 @@ fn build_dynamic_exports(thunks: &[Thunk]) -> HashMap<u32, HashMap<String, u32>>
             if let ImportBinding::Ordinal(ord) = &thunk.binding {
                 coredll.insert(format!("#{}", ord), thunk.thunk_va);
             }
+        } else if thunk.dll.eq_ignore_ascii_case("d3dm.dll") {
+            let table = exports.entry(D3DM_MODULE_HANDLE).or_default();
+            table.insert(name, thunk.thunk_va);
+            table.insert("#1".into(), thunk.thunk_va);
+        } else if thunk.dll == "d3dm.com" {
+            exports
+                .entry(D3DM_COM_HANDLE)
+                .or_default()
+                .insert(name, thunk.thunk_va);
         } else if thunk.dll.eq_ignore_ascii_case("ddraw.dll") {
             ddraw.insert(name.clone(), thunk.thunk_va);
         } else if thunk.dll.eq_ignore_ascii_case("gx.dll") {
@@ -5577,7 +5589,7 @@ impl Process {
         ]
         .into_iter()
         .chain(device_settings::CPL_MODULES.iter().map(|&(dll, _)| dll))
-        .chain(["winsock.dll"])
+        .chain(["winsock.dll", "d3dm.dll", "d3dm.com"])
         {
             dynamic_exports_to_add.extend(
                 dispatcher

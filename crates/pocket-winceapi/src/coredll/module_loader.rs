@@ -23,6 +23,8 @@ pub(super) fn get_module_handle_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
         0x1000_0001
     } else if name == "commctrl.dll" || name == "commctrl" {
         0x1000_0002
+    } else if name == "d3dm.dll" || name == "d3dm" {
+        pocket_kernel::D3DM_MODULE_HANDLE
     } else if name == "ddraw.dll" || name == "ddraw" {
         pocket_kernel::DDRAW_MODULE_HANDLE
     } else if name == "toolhelp.dll" || name == "toolhelp" {
@@ -234,8 +236,12 @@ fn load_library(
         }
         return Ok(DispatchOutcome::ReturnedR0(handle));
     }
-    if basename == "ddraw.dll" {
-        let handle = pocket_kernel::DDRAW_MODULE_HANDLE;
+    if basename == "ddraw.dll" || basename == "d3dm.dll" {
+        let handle = if basename == "d3dm.dll" {
+            pocket_kernel::D3DM_MODULE_HANDLE
+        } else {
+            pocket_kernel::DDRAW_MODULE_HANDLE
+        };
         if ctx.kernel.dynamic_exports.contains_key(&handle) {
             return Ok(DispatchOutcome::ReturnedR0(handle));
         }
@@ -519,6 +525,7 @@ pub(crate) fn runtime_hle_dll(dll: &str) -> bool {
             | "imgdecmp.dll"
             | "gx.dll"
             | "ddraw.dll"
+            | "d3dm.dll"
             | "ole32.dll"
             | "sdlaunch.dll"
             | "hss.dll"

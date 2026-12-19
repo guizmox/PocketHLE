@@ -65,6 +65,9 @@ static ORDINAL_TABLES: Lazy<HashMap<String, HashMap<u16, String>>> = Lazy::new(|
 /// if the DLL or ordinal is unknown.
 pub fn lookup(dll: &str, ordinal: u16) -> Option<String> {
     let key = dll.to_ascii_lowercase();
+    if key == "d3dm.dll" && ordinal == 1 {
+        return Some("Direct3DMobileCreate".into());
+    }
     if key == "mfcce300.dll" {
         return crate::mfc::ordinal_name(ordinal).map(str::to_owned);
     }
