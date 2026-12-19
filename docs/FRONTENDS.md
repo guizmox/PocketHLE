@@ -589,8 +589,9 @@ select the game's `.exe`. PocketHLE automatically uses its built-in interpreter
 for supported .NET Compact Framework games.
 Static metadata can identify System.Drawing, OpenGL ES, Direct3D Mobile and supported sensor use
 in **Information**. This indicates interface use, not host hardware availability.
-Managed GLES uses the selected GPU/internal-resolution settings, with software
-fallback if GPU initialization fails; forms composition can still use CPU presentation.
+Managed GLES and Direct3D Mobile use the same [graphics settings](OPTIONS.md#graphics--desktop-and-android).
+Both can start in software if GPU initialization fails. Windows Forms receives
+a logical RGB565 image even when the GPU renders the scene.
 The shared managed host displays single-button `MessageBox.Show(string)` dialogs
 and waits for a tap on the button, Enter, Space or Escape. Long messages span
 pages. The maximum message size is 4096 UTF-8 bytes. Checkpoints are unavailable

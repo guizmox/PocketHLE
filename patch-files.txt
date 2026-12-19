@@ -18,4 +18,8 @@ crates/pocket-netcf/src/graphics.rs
 crates/pocket-netcf/src/metadata/d3dm.rs
 crates/pocket-netcf/src/runtime.rs
 crates/pocket-netcf/src/runtime/objects.rs
+crates/pocket-winceapi/src/gles.rs
+crates/pocket-winceapi/src/gles/lifecycle_tests.rs
+docs/FRONTENDS.md
 docs/GPU.md
+docs/OPTIONS.md

@@ -93,7 +93,7 @@ fn independent_contexts_preserve_matrices_arrays_errors_alignment_and_objects() 
         assert_eq!(c.vertex_array.pointer, 0x1234);
         assert_eq!(c.take_error(), GL_INVALID_ENUM);
         assert_eq!(c.textures[&17].rgba, [255, 0, 0, 255]);
-        assert_eq!(c.buffers[&23].data, [1, 2, 3, 4]);
+        assert_eq!(c.buffers[&23].as_bytes(), [1, 2, 3, 4]);
     });
     assert_eq!(PACK_ALIGNMENT.with(Cell::get), 1);
     assert_eq!(UNPACK_ALIGNMENT.with(Cell::get), 8);
@@ -167,7 +167,7 @@ fn shared_roundtrip(gpu: bool) {
     with_ctx(|c| {
         assert_eq!(c.texture_units[0].bound_texture, 17);
         assert_eq!(c.textures[&17].rgba, [255, 0, 0, 255]);
-        assert_eq!(c.buffers[&c.vertex_array.buffer].data, [1, 2, 3, 4]);
+        assert_eq!(c.buffers[&c.vertex_array.buffer].as_bytes(), [1, 2, 3, 4]);
         assert_eq!(c.buffer_object_name(c.vertex_array.buffer), 23);
         assert_eq!(c.query_state(0x8069).unwrap().numbers(), vec![17.]);
         c.bind_buffer(GL_ARRAY_BUFFER, 0);

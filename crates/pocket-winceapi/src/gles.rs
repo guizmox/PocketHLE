@@ -4453,7 +4453,7 @@ mod tests {
         ] {
             call(&mut cpu, &mut kernel, handler, &args);
             assert_eq!(call(&mut cpu, &mut kernel, gl_get_error, &[]), error);
-            assert_eq!(with_ctx(|c| c.buffers[&7].data.len()), 8);
+            assert_eq!(with_ctx(|c| c.buffers[&7].as_bytes().len()), 8);
         }
         for handler in [gl_gen_buffers as crate::Handler, gl_delete_buffers] {
             call(&mut cpu, &mut kernel, handler, &[u32::MAX, 0xdeadbeef]);

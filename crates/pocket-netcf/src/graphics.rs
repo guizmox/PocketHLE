@@ -111,20 +111,12 @@ impl Graphics {
                 1
             }
             ("CreateContext", [Int(1), Int(1), Int(0), Null]) if self.initialized => {
-                let mut context = Context::new_rgb565(self.size.0, self.size.1);
-                if self.gpu.0 {
-                    context.set_internal_resolution(self.gpu.1);
-                    match context.enable_gpu() {
-                        Ok(()) => log::info!("Compact Framework GLES renderer: GPU"),
-                        Err(error) => {
-                            context.disable_gpu();
-                            log::warn!(
-                                "Compact Framework GLES renderer: software fallback ({error})"
-                            );
-                        }
-                    }
-                }
-                self.context = Some(context);
+                self.context = Some(Context::new_rgb565_with_policy(
+                    self.size.0,
+                    self.size.1,
+                    self.gpu.0,
+                    self.gpu.1,
+                ));
                 1
             }
             ("MakeCurrent", [Int(1), Int(1), Int(1), Int(1)])
@@ -157,8 +149,21 @@ impl Graphics {
                 let length = (self.size.0 as usize)
                     .checked_mul(self.size.1 as usize)?
                     .checked_mul(2)?;
+                let previous_len = self.frame.len();
+                if self
+                    .frame
+                    .try_reserve_exact(length.saturating_sub(previous_len))
+                    .is_err()
+                {
+                    return Some(Err(Fault::Budget));
+                }
                 self.frame.resize(length, 0);
-                context.present_rgb565(&mut self.frame);
+                // Failed readback must neither publish a stale CPU attachment
+                // nor turn a failed first swap into a blank frame.
+                if !context.try_present_rgb565(&mut self.frame) {
+                    self.frame.truncate(previous_len);
+                    return Some(Ok(Some(Int(0))));
+                }
                 self.generation = self.generation.wrapping_add(1);
                 1
             }
@@ -512,6 +517,39 @@ mod tests {
         assert!(memory.read(0x2000_0001, 3, &mut out));
         assert_eq!(out, [1, 2, 3]);
         assert!(!memory.read(0x2000_0001, usize::MAX, &mut out));
+    }
+
+    #[test]
+    fn failed_swap_preserves_the_last_complete_managed_frame() {
+        use Value::Int;
+        let mut machine = Machine::new(100);
+        let mut graphics = Graphics::new((8, 8), (false, 1));
+        graphics.initialized = true;
+        graphics.window = true;
+        graphics.current = true;
+        let mut context = Context::new_rgb565(8, 8);
+        context.set_egl_gpu_policy(true);
+        graphics.context = Some(context);
+        let mut swap = |graphics: &mut Graphics| {
+            graphics
+                .egl(&mut machine, "SwapBuffers", &[Int(1), Int(1)])
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(swap(&mut graphics), Some(Int(0)));
+        assert!(graphics.frame().is_none());
+        let context = graphics.context.as_mut().unwrap();
+        context.disable_gpu();
+        context.clear_color = [1., 0., 0., 1.];
+        context.clear(pocket_gles::GL_COLOR_BUFFER_BIT);
+        assert_eq!(swap(&mut graphics), Some(Int(1)));
+        let pixels = graphics.frame().unwrap().2.to_vec();
+        let context = graphics.context.as_mut().unwrap();
+        context.clear_color = [0., 1., 0., 1.];
+        context.clear(pocket_gles::GL_COLOR_BUFFER_BIT);
+        context.set_egl_gpu_policy(true);
+        assert_eq!(swap(&mut graphics), Some(Int(0)));
+        assert_eq!(graphics.frame(), Some((1, (8, 8), pixels.as_slice())));
     }
 
     #[test]

@@ -57,23 +57,12 @@ pub enum Cull {
     CounterClockwise,
 }
 
-fn render_context(w: u32, h: u32, gpu: bool, scale: u8) -> Context {
-    let mut context = Context::new_rgb565(w, h);
-    if gpu {
-        context.set_internal_resolution(scale);
-        if let Err(e) = context.enable_gpu() {
-            context.disable_gpu();
-            log::warn!("D3DM software fallback: {e}");
-        }
-    }
-
-    context
-}
-
 /// Enumerate an adapter before a guest device exists. The caller caches
 /// the renderer identity, so enumeration never retains a native context.
 pub fn probe_renderer(gpu: bool, scale: u8) -> pocket_gles::RendererInfo {
-    render_context(1, 1, gpu, scale).renderer_info().clone()
+    Context::new_rgb565_with_policy(1, 1, gpu, scale)
+        .renderer_info()
+        .clone()
 }
 
 pub fn probe_renderer_name(gpu: bool, scale: u8) -> String {
@@ -103,7 +92,7 @@ impl Device {
             .try_reserve_exact(bytes)
             .map_err(|_| Error::OutOfMemory)?;
         frame.resize(bytes, 0);
-        let context = render_context(w, h, gpu, scale);
+        let context = Context::new_rgb565_with_policy(w, h, gpu, scale);
 
         Ok(Self {
             depth_surface: false,
@@ -364,18 +353,21 @@ mod tests {
         d.commit_indices(&mut ib, vec![99, 0, 1, 2]).unwrap();
         assert!(d.commit_indices(&mut ib, vec![0, 0]).is_err());
         assert_eq!(ib.indices(), [99, 0, 1, 2]);
-        let render = |d: &mut Device, v: &VertexBuffer, video: bool| {
+        let render = |d: &mut Device,
+                      v: &VertexBuffer,
+                      indices: Option<&pocket_gles::context::IndexBuffer>,
+                      base: i32| {
             d.clear_target(0xff000000).unwrap();
             d.begin_scene().unwrap();
             let draw = IndexedDraw {
                 primitive: Primitive::TriangleList,
-                vertices: 0..3,
-                base_vertex: 0,
+                vertices: if base == 0 { 0..3 } else { 1..4 },
+                base_vertex: base,
                 start_index: 1,
                 primitive_count: 1,
             };
-            if video {
-                d.draw_index_buffer(v, &ib, draw).unwrap()
+            if let Some(indices) = indices {
+                d.draw_index_buffer(v, indices, draw).unwrap()
             } else {
                 d.draw_indexed(v, &[99, 0, 1, 2], draw).unwrap()
             }
@@ -385,11 +377,18 @@ mod tests {
         };
         let mut previous = Vec::new();
         for argb in [0xffff0000, 0xff00ff00] {
-            let expected = render(&mut d, &vertices(argb), false);
+            let system = vertices(argb);
+            let expected = render(&mut d, &system, None, 0);
             assert_ne!(expected, previous);
             d.commit_vertices(&mut vb, vertices(argb)).unwrap();
-            let actual = render(&mut d, vb.as_ref().unwrap(), true);
-            assert_eq!(actual, expected);
+            let native = vb.as_ref().unwrap();
+            assert_eq!(render(&mut d, native, None, 0), expected);
+            for v in [&system, native] {
+                assert_eq!(render(&mut d, v, Some(&ib), 0), expected);
+                d.commit_indices(&mut ib, vec![99, 1, 2, 3]).unwrap();
+                assert_eq!(render(&mut d, v, Some(&ib), -1), expected);
+                d.commit_indices(&mut ib, vec![99, 0, 1, 2]).unwrap();
+            }
             previous = expected;
         }
     }

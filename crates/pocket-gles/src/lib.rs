@@ -5,11 +5,10 @@
 //! by ordinal only, so the ordinal tables in `data/` are the ABI
 //! contract — the names exist for human debugging, not for the guest.
 //!
-//! Software rasterization is the default. The experimental host OpenGL
-//! backend keeps guest state and vertex decoding here, then runs texture,
-//! fragment, depth and blending operations in an offscreen native context.
-//! Desktop uses WGL/OpenGL; Android uses EGL/OpenGL ES 2 shaders. Readback
-//! preserves the existing framebuffer presentation and capture contracts.
+//! A new context starts in software. Frontends normally enable host GL for
+//! GLES 1.x and managed Direct3D Mobile. They share vertex processing,
+//! lighting, texture stages and rasterization. Native EGL can publish shared
+//! textures. Managed clients resolve to RGB565 for Windows Forms.
 
 #![allow(clippy::chunks_exact_to_as_chunks)]
 

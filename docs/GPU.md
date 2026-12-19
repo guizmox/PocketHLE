@@ -1,118 +1,24 @@
 # Graphics, presentation and performance
 
-For settings, see [Emulator options](OPTIONS.md#emulator-options). For window size,
-rotation and input, see [Image geometry](FRONTENDS.md#image-geometry-and-input).
-See [Compatibility](COMPATIBILITY.md) for individual games.
+[Graphics settings](OPTIONS.md#graphics--desktop-and-android) · [Game compatibility](COMPATIBILITY.md) · [Rotation and input](FRONTENDS.md#image-geometry-and-input)
 
 ## Rendering and presentation
 
-| Guest API | Rendering | How the frontend receives the image |
-| --- | --- | --- |
-| [OpenGL ES 1.x](#pocketpc-graphics-compatibility-options) | Host OpenGL or software | Shared texture when available, otherwise CPU upload |
-| [OpenGL ES 2.0](#generic-opengl-es-20-programmable-rendering) | Host shaders | Shared texture or CPU upload |
-| [Direct3D Mobile](#managed-direct3d-mobile) | Managed calls use the GLES 1.x renderer | RGB565 readback for Forms |
-| [GDI, GAPI and DirectDraw](#native-window-repaint-and-gapi-presentation) | Guest or emulated CPU drawing | CPU upload, optionally converted on the GPU |
+On Desktop and Android, open **Emulator Options → Graphics**.
 
-**GPU rendering** moves supported transforms, lighting, texture sampling and
-rasterization to the host driver. The CPU still runs the game, validates memory
-and prepares unsupported formats. A `CPU_UPLOAD` log describes presentation.
-It can appear even when the GPU rendered the scene.
+| Game API | GPU rendering switch | [Internal resolution](#internal-resolution) | Presentation |
+| --- | --- | --- | --- |
+| Native GLES 1.x | On for host GL, off for software | With host GL | Shared texture or CPU upload |
+| .NET CF GLES 1.x and [Direct3D Mobile](#managed-direct3d-mobile) | Same as GLES 1.x | With host GL | RGB565 for Windows Forms |
+| [GLES 2.0](#generic-opengl-es-20-programmable-rendering) | Always uses host GL | Window only, if supported | Shared texture or CPU upload |
+| [GDI, GAPI and DirectDraw](#native-window-repaint-and-gapi-presentation) | No effect on game drawing | No extra detail | CPU upload |
 
-### Renderer identity
-
-| Query | Reported value |
-| --- | --- |
-| GLES 1.x `GL_RENDERER` | Host renderer for the current EGL surface |
-| D3DM `AdapterDetails.Description` | Active renderer, or the renderer selected by a temporary probe before device creation |
-| GLES 2.0 `GL_RENDERER` | `Adreno 200 (PocketHLE)` compatibility profile |
-
-PocketHLE software rendering reports `PocketHLE Software Rasterizer`.
-A host driver can also run on the CPU, as Mesa llvmpipe does. The name
-identifies the implementation. Guest capabilities describe the emulated API.
-
-## Managed Direct3D Mobile
-
-[Compact Framework](FRONTENDS.md#net-compact-framework-games) applications use
-`pocket-netcf` for managed calls and `pocket-d3dm` for device state. The device
-uses a private `pocket-gles` context. Native `d3dm.dll` COM calls are unsupported.
-
-| Feature | Supported | Limits |
-| --- | --- | --- |
-| Display | Windowed or fullscreen, clear, scenes and present | One RGB565 back buffer up to 2048 × 2048, no multisampling |
-| Geometry | Points, lines, triangle lists, strips and fans, world/view/projection, culling | 16-bit indices with signed base vertex. Points are non-indexed |
-| Meshes | Subsets, materials, spheres, cylinders, adjacency | Full uploads only, one lock per mesh |
-| Textures | Embedded images, DXT3 DDS, RGB565 streams, filtering, wrap and clamp | Four stages, up to four UV sets on meshes and raw buffers |
-| Texture stages | Select, modulate, add, signed add and subtract for RGB and alpha | Shared textures require matching sampler settings |
-| Lighting | [Directional or point lights](https://learn.microsoft.com/en-us/previous-versions/dotnet/netframework-2.0/ms129952%28v%3Dvs.80%29), ambient and diffuse colors | Eight lights |
-| Fog | Linear, exponential and squared exponential | Vertex depth or range, pixel Z only |
-| Specular highlights | Camera-relative or orthogonal, disabled by default | Untextured geometry only |
-| Pixel tests | Depth test and writes, alpha test and blending | No stencil or custom render targets |
-| Text | Measurement, clipping, wrapping and grouped text draws | Draw text last. Image sprites are unsupported. |
-
-**D3DMobile Doctor** shows the [renderer](#renderer-identity) as the adapter
-description. Driver `pocket-d3dm` uses the package version.
-
-- [Hardware capabilities](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms907700%28v%3Dmsdn.10%29)
-  use the active device when available and a temporary probe before creation.
-  PocketHLE estimates `SupportsHardwareRasterization` from the host GL vendor
-  and renderer strings. `SupportsHardwareTransformAndLight` additionally
-  requires active matrix and lighting uniforms in the linked vertex shader.
-  These checks cannot guarantee hardware execution for every draw.
-  Unrecognized drivers, software renderers such as llvmpipe and SwiftShader,
-  and lost contexts report false for both flags.
-- [Video memory capabilities](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms907744%28v%3Dmsdn.10%29)
-  `SupportsVidVertexBuffer` and `SupportsVidIndexBuffer` follow hardware
-  rasterization. Both accelerated backends support native array and element
-  buffers. These flags describe allocation support. The host driver controls
-  physical placement, including shared memory on mobile GPUs.
-
-Managed applications can request video memory (pool 0) for typed or raw
-vertex buffers and standalone 16-bit index buffers. Creation reserves the
-native store. A complete validated upload updates it and keeps a CPU copy
-for locks, range checks and software rendering. Pool 1 keeps the original
-system-memory path. Mesh buffers and textures have separate rules.
-
-GLES 1.x also reuses static buffer objects until a successful write. Direct
-vertex draws require compatible attribute formats in a single buffer.
-Direct index draws require aligned 16-bit indices with matching vertex
-rebasing. Other draws use the existing conversion or streaming paths.
-Guest pointers are never submitted to GL. Snapshots omit native handles.
-GLES 2.0 manages its own buffers.
-
-`SupportsPositionalLights` covers point lights with a range and constant,
-linear or quadratic attenuation.
-
-**Recovery.** After a renderer failure, a full color clear including any depth
-buffer can resume rendering in software. Partial clears cannot recover a frame.
-After recovery, existing geometry buffers accept full updates to their CPU
-copies. New video-memory reservations require a working GL renderer.
-Device reset and [active D3DM checkpoints](SNAPSHOTS.md#managed-interpreter-state)
-are unsupported.
-
-### Managed resource limits
-
-| Resource per device | Count | Storage or format |
-| --- | --- | --- |
-| Decoded textures | 256 | 64 MiB including generated mips |
-| Meshes | 256 | Separate 64 MiB including uploads and replacement tables |
-| Typed vertex buffers | 256 | 65,536 vertices per buffer, 262,144 total |
-| Raw vertex and texture streams | 256 combined | 16 MiB of declared sizes, full write-only locks |
-| Standalone index buffers | 256 | 1,048,576 indices total |
-| Native geometry per renderer | 1,024 | 64 MiB total, in addition to the CPU copies |
-
-A short stream write leaves the lock open. Index updates preserve mesh subsets
-and must stay within their vertex ranges. Adjacency stops after eight million
-comparisons.
-
-Startup and pointer release allow four million instructions. Frame and timer
-callbacks allow 500,000. Each callback has 500,000 allocation units.
-See [sample tests](#managed-rendering-tests).
+`CPU_UPLOAD` describes how the image reaches the screen. The GPU may still have rendered it.
 
 ## PocketPC graphics compatibility options
 
 Choose **Graphics → GPU compatibility profile** and relaunch the game.
-The profile controls guest behavior on Desktop and Android. Gizmondo uses
-its own driver. The global GPU setting controls the GLES 1.x backend.
+This setting selects the guest GLES driver. D3DM and Gizmondo use their own settings.
 
 | Profile | Selection on import | Behavior |
 | --- | --- | --- |
@@ -131,12 +37,8 @@ scaling applies to 320×240 and 240×320. Enable **Apply to all resolutions**
 for other sizes. Relaunch to apply changes. A 2× multiplier draws four times
 as many pixels. Oversized surfaces stay native.
 
-Stored values 1–7 select native, 2× all, 2× QVGA, 3× QVGA, 4× QVGA, 3× all
-and 4× all respectively. Reevaluate on surface creation, resize and restore.
-
-Guest coordinates, readbacks and input stay at logical resolution. GLES 2.0
-scales only the window framebuffer and requires scaled blits. Software GLES,
-GDI, GAPI and DirectDraw retain their original detail.
+Scaling keeps game controls and touch coordinates unchanged. If performance
+drops, lower the multiplier or switch back to **Native**.
 
 ## Display size and filters
 
@@ -158,6 +60,12 @@ xBRZ processes pixels on the CPU. SMAA uses the active GL context.
 The [frame limit and VSync](OPTIONS.md#emulator-options) use different clocks.
 Explicit EGL, GX and DirectDraw presentations follow the selected limit.
 Unlimited still groups intermediate GDI updates at 60 Hz.
+
+The .NET CF host limits the frames it publishes while guest timers keep
+running. D3DM `CopyVSync` caps publication at 60 Hz or the lower user limit.
+
+<details>
+<summary>Frame timing for GDI, DirectDraw and Desktop input</summary>
 
 ### GDI frame pacing
 
@@ -191,7 +99,111 @@ Touch start, end and cancel wake immediately. Wheel and move redraws can wait
 for the next image. Preserve analog values and button transitions.
 See [input timing](history/GRAPHICS-EVIDENCE.md#desktop-input-stutter).
 
+</details>
+
+## Renderer implementation
+
+<details>
+<summary>Renderer selection, shared geometry and scaling</summary>
+
+Scaling preserves logical readbacks. GLES 2.0 requires scaled blits to scale
+the window framebuffer. PocketHLE reapplies scaling on creation, resize and
+restore. Stored values 1–7 select native, 2× all, 2× QVGA, 3× QVGA, 4× QVGA,
+3× all and 4× all respectively.
+
+A failed managed GLES swap returns false and keeps the last published image.
+
+### Renderer identity
+
+| Query | Reported value |
+| --- | --- |
+| GLES 1.x `GL_RENDERER` | Host renderer for the current EGL surface |
+| D3DM `AdapterDetails.Description` | Active D3DM device, otherwise the managed GLES context or a temporary probe |
+| GLES 2.0 `GL_RENDERER` | `Adreno 200 (PocketHLE)` compatibility profile |
+
+PocketHLE reports `PocketHLE Software Rasterizer` for its CPU backend.
+Host GL can also run on the CPU, for example through llvmpipe.
+
+### Shared GLES 1.x and D3DM rendering
+
+Each context has separate state. Both APIs share vertex conversion, lighting,
+texture stages and rasterization. GLES 2.0 manages its own shaders and buffers.
+
+| Geometry | Native storage |
+| --- | --- |
+| GLES 1.x static | Cached on a compatible draw until modified or the renderer is destroyed |
+| D3DM video memory (pool 0) | Reserved at creation, populated on full upload |
+| Client arrays, dynamic GLES, D3DM system memory (pool 1) | Streamed per draw |
+
+Direct vertex access requires one compatible buffer. Indices can be reused
+independently when aligned, 16-bit and correctly based. Each renderer allows
+1,024 native buffers totaling 64 MiB plus CPU copies. GLES can stream on
+allocation failure. Explicit D3DM reservations can fail. Snapshots omit GL handles.
+
+</details>
+
+## Managed Direct3D Mobile
+
+Supported for [.NET Compact Framework](FRONTENDS.md#net-compact-framework-games).
+Native `d3dm.dll` COM calls, device reset and [active D3DM snapshots](SNAPSHOTS.md#managed-interpreter-state)
+are unsupported.
+
+<details>
+<summary>Supported features, D3DMobile Doctor and resource limits</summary>
+
+| Feature | Supported | Limits |
+| --- | --- | --- |
+| Display | Windowed or fullscreen, clear, scenes and present | One RGB565 back buffer up to 2048 × 2048, no multisampling |
+| Geometry | Points, lines, triangle lists, strips and fans, world/view/projection, culling | 16-bit indices with signed base vertex. Points are non-indexed |
+| Meshes | Subsets, materials, spheres, cylinders, adjacency | Full uploads only, one lock per mesh |
+| Textures | Embedded images, DXT3 DDS, RGB565 streams, filtering, wrap and clamp | Four stages, up to four UV sets on meshes and raw buffers |
+| Texture stages | Select, modulate, add, signed add and subtract for RGB and alpha | Shared textures require matching sampler settings |
+| Lighting | [Directional or point lights](https://learn.microsoft.com/en-us/previous-versions/dotnet/netframework-2.0/ms129952%28v%3Dvs.80%29), ambient and diffuse colors | Eight lights |
+| Fog | Linear, exponential and squared exponential | Vertex depth or range, pixel Z only |
+| Specular highlights | Camera-relative or orthogonal, disabled by default | Untextured geometry only |
+| Pixel tests | Depth test and writes, alpha test and blending | No stencil or custom render targets |
+| Text | Measurement, clipping, wrapping and grouped text draws | Draw text last. Image sprites are unsupported. |
+
+### D3DMobile Doctor
+
+| Capability | When PocketHLE reports true |
+| --- | --- |
+| [`SupportsHardwareRasterization`](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms907700%28v%3Dmsdn.10%29) | The active driver is recognized as hardware accelerated |
+| `SupportsHardwareTransformAndLight` | Same check, plus active transform and lighting uniforms |
+| [`SupportsVidVertexBuffer` and `SupportsVidIndexBuffer`](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms907744%28v%3Dmsdn.10%29) | Hardware rasterization with native buffer support |
+| `SupportsPositionalLights` | Always, including software point lights |
+
+Hardware detection uses driver strings. The driver decides physical memory
+placement. See [buffer reuse](#shared-gles-1x-and-d3dm-rendering).
+
+**Recovery.** A full color and depth clear (color only without depth) allows
+software rendering after GPU loss. Existing buffers remain writable through
+their CPU copies. New video-memory allocations require host GL.
+
+### Managed resource limits
+
+| Resource per device | Count | Storage or format |
+| --- | --- | --- |
+| Decoded textures | 256 | 64 MiB including generated mips |
+| Meshes | 256 | Separate 64 MiB including uploads and replacement tables |
+| Typed vertex buffers | 256 | 65,536 vertices per buffer, 262,144 total |
+| Raw vertex and texture streams | 256 combined | 16 MiB of declared sizes, full write-only locks |
+| Standalone index buffers | 256 | 1,048,576 indices total |
+
+A short stream write leaves the lock open. Index updates preserve mesh subsets
+and must stay within their vertex ranges. Adjacency stops after eight million
+comparisons.
+
+Startup and pointer release allow four million instructions. Frame and timer
+callbacks allow 500,000. Each callback has 500,000 allocation units.
+See [sample tests](#managed-rendering-tests).
+
+</details>
+
 ## Authority and lifetimes
+
+<details>
+<summary>Frame ownership, overlays and Android presentation</summary>
 
 - Preserve CPU/GPU authority epochs, immutable snapshots, leases and ready/done
   fences. Never overwrite a leased texture or display a stale image after a
@@ -250,7 +262,12 @@ two little-endian bytes per pixel, top row first. ES3 converts R16UI to RGBA8
 with exact RGB565 expansion and brightness before filtering. xBRZ and failed
 integer conversion use CPU expansion. Higher-density images retain RGBA.
 
+</details>
+
 ## EGL surfaces and shared objects
+
+<details>
+<summary>Surface formats, GLES 2.0, textures and driver-specific behavior</summary>
 
 | GLES 1.x catalog | Available formats |
 | --- | --- |
@@ -376,7 +393,12 @@ RGB565 has no writable alpha channel. True read/write hazards and logic
 operations still capture the destination per primitive, preserving depth,
 blending and color masks.
 
+</details>
+
 ## DirectDraw surface interfaces
+
+<details>
+<summary>Surface layouts and dispatch rules</summary>
 
 The CE Surface5 IID covers two layouts. A query from retained Surface4 starts
 with compact slots. Both views share pixels and use separate vtables.
@@ -393,7 +415,12 @@ Validate the BltFast source in r3, coordinates and flags before copying.
 A window handle and cooperative flags identify legacy SetCooperativeLevel
 at DirectDraw slot 20. See [dispatch evidence](history/VALIDATION.md#directdraw-startup-and-compact-versus-retained-dispatch).
 
+</details>
+
 ## Native window repaint and GAPI presentation
+
+<details>
+<summary>Repaint rules, drawing threads, GDI and image decoding</summary>
 
 Respect USER window order and the topmost group. Keep covered regions
 pending until exposed. Invalidate newly shown windows once.
@@ -435,7 +462,12 @@ Keep the same zlib provider throughout a stream. HLE supports `crc32` and
 each output boundary. General flate2 consumers use zlib-rs.
 See [decompressor checkpoints](SNAPSHOTS.md#live-decompressor-checkpoints).
 
+</details>
+
 ## Validation and compatibility boundaries
+
+<details>
+<summary>Test commands, managed samples and desktop color capture</summary>
 
 Compare the same binary, scene, resolution, settings and driver. Measure
 submission, rendering and displayed images separately. Capture can stall a
@@ -444,8 +476,15 @@ frame. See [HARDWARE DIAG](../tools/hardware-diag/README.md) and
 
 ### Managed rendering tests
 
-Run `cargo test --locked -p pocket-d3dm`. With EGL available, add
-`lost_gpu -- --ignored` to simulate renderer loss.
+Run the default suites first. On a host with desktop GL and GLES available,
+the second command also tests native buffers, renderer loss and recovery,
+and the shared fixed-function renderer. Set `POCKETHLE_NETCF_TEST_GPU=1`
+to run the dual-backend D3DM tests on host GL as well.
+
+```sh
+cargo test --locked -p pocket-gles -p pocket-d3dm -p pocket-netcf
+cargo test --locked -p pocket-gles -p pocket-d3dm --lib -- --include-ignored --test-threads=1
+```
 
 For each managed test set the indicated variable to the executable path.
 Use `POCKETHLE_NETCF_TEST_GPU=1` to require host rendering in graphics tests.
@@ -486,3 +525,5 @@ the request at most once per second.
 
 Compare at 1× with neutral brightness and no filter.
 See [paired capture results](history/GRAPHICS-EVIDENCE.md#paired-color-capture-and-rgba-precision).
+
+</details>

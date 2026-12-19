@@ -2,6 +2,28 @@
 use super::*;
 use crate::gpu::{geometry::Binding, VideoBuffer};
 
+// A guest element buffer is promoted only after the vertex stream succeeds.
+// Rebased streams cannot use the original bytes unless index zero maps to lo.
+pub(super) enum Elements {
+    Guest(usize),
+    Native(Binding, u32),
+}
+
+impl Elements {
+    pub(super) fn resolve(self, ctx: &mut Context, lo: u32) -> Option<Binding> {
+        match self {
+            Self::Guest(offset) if lo == 0 => {
+                let mut binding =
+                    ctx.static_store(ctx.element_array_buffer, GL_ELEMENT_ARRAY_BUFFER)?;
+                binding.offset = offset;
+                Some(binding)
+            }
+            Self::Native(binding, base) if base == lo => Some(binding),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct IndexBuffer {
     indices: Vec<u16>,
@@ -103,7 +125,7 @@ impl Context {
                 .as_ref()?
                 .geometry_binding(v, GL_ELEMENT_ARRAY_BUFFER)?;
             binding.offset = range.start.checked_mul(2)?;
-            Some((binding, u32::try_from(base).ok()?))
+            Some(Elements::Native(binding, u32::try_from(base).ok()?))
         });
         self.draw_indexed(
             mem,
@@ -111,10 +133,35 @@ impl Context {
             slice
                 .iter()
                 .map(|&i| u32::from(i).wrapping_add_signed(base)),
-            slice.len(),
             false,
             store,
         );
+    }
+
+    // Promote only if every attribute can reference this store directly.
+    // Otherwise the ordinary stream repacks or converts the selected vertices.
+    pub(super) fn static_vertices(
+        &mut self,
+        name: u32,
+        arrays: &[ArrayPointer],
+        lo: u32,
+        hi: u32,
+    ) -> Option<Binding> {
+        let buffer = self.buffers.get(&name)?;
+        if buffer.usage != GL_STATIC_DRAW || hi - lo >= 65536 {
+            return None;
+        }
+        let fixed = self.gpu.as_ref()?.supports_fixed_vertices();
+        for array in arrays {
+            let width = array.component_bytes()?;
+            if !array.pointer.is_multiple_of(width)
+                || array.needs_conversion(width, fixed)
+                || array.byte_span(lo, hi)?.end as usize > buffer.data.len()
+            {
+                return None;
+            }
+        }
+        self.static_store(name, GL_ARRAY_BUFFER)
     }
 
     // Only immutable-between-writes static stores benefit. A failed promotion

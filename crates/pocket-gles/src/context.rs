@@ -1,14 +1,11 @@
 //! The OpenGL ES 1.1 context: state machine, vertex assembly, drawing.
 //!
-//! This is the layer the DLL entry points call into. It owns every piece
-//! of GL state (matrix stacks, enables, texture objects, array
-//! pointers), assembles primitives, and hands triangles to
-//! [`crate::raster`].
+//! Native GLES, managed GLES and managed Direct3D Mobile share the fixed-function
+//! pipeline. Each context owns its state. Rendering uses the software rasterizer
+//! or a native GL renderer associated with the current surface.
 //!
-//! Vertex and texture data live in *guest* memory, which this crate has
-//! no way to read directly. Callers therefore supply a [`GuestMemory`]
-//! implementation; the emulator backs it with the CPU's address space
-//! and the tests back it with a plain byte vector.
+//! Callers implement [`GuestMemory`] for client arrays. Buffer objects retain
+//! CPU bytes for validation and can reuse native geometry on compatible draws.
 
 mod es11;
 mod sharing;
@@ -135,6 +132,19 @@ impl ArrayPointer {
         })
     }
 
+    /// Checked half-open byte span of an inclusive vertex range.
+    fn byte_span(&self, lo: u32, hi: u32) -> Option<std::ops::Range<u32>> {
+        let stride = self.element_stride()?;
+        let start = self.pointer.checked_add(lo.checked_mul(stride)?)?;
+        let last = self.pointer.checked_add(hi.checked_mul(stride)?)?;
+        let end = last.checked_add(self.component_bytes()?.checked_mul(self.size)?)?;
+        (start <= end).then_some(start..end)
+    }
+
+    fn needs_conversion(&self, width: u32, native_fixed: bool) -> bool {
+        !self.stride.is_multiple_of(width) || (self.ty == GL_FIXED && !native_fixed)
+    }
+
     /// Distance in bytes between consecutive elements.
     fn element_stride(&self) -> Option<u32> {
         let packed = self.component_bytes()?.checked_mul(self.size)?;
@@ -245,6 +255,11 @@ impl Default for Buffer {
 }
 
 impl Buffer {
+    /// Read the CPU mirror without bypassing native-store invalidation on writes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.data
+    }
+
     /// Borrow `len` bytes at `offset`, or `None` if that range runs off
     /// the end. A short read must not be padded with zeroes — that
     /// silently renders degenerate geometry instead of surfacing the
@@ -288,7 +303,6 @@ impl Default for TextureUnitState {
     }
 }
 
-/// The full GL ES 1.1 context.
 /// Colour/depth and native renderer ownership for an EGL surface. GL state
 /// and guest texture objects remain in Context when switching surfaces.
 pub struct SurfaceBuffers {
@@ -298,13 +312,16 @@ pub struct SurfaceBuffers {
 }
 impl SurfaceBuffers {
     pub fn new_rgb565(width: u32, height: u32) -> Self {
-        let mut surface = Self::new(width, height);
-        surface.target = RenderTarget::with_format(width, height, true);
-        surface
+        Self::with_format(width, height, true)
     }
+
     pub fn new(width: u32, height: u32) -> Self {
+        Self::with_format(width, height, false)
+    }
+
+    fn with_format(width: u32, height: u32, rgb565: bool) -> Self {
         Self {
-            target: RenderTarget::new(width, height),
+            target: RenderTarget::with_format(width, height, rgb565),
             gpu: None,
             failed: false,
         }
@@ -470,13 +487,31 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn new_rgb565(width: u32, height: u32) -> Self {
-        let mut context = Self::new(width, height);
-        context.target = RenderTarget::with_format(width, height, true);
+    /// Private RGB565 back buffer for clients that can start in software if
+    /// native initialization fails. EGL surface restoration has stricter rules.
+    pub fn new_rgb565_with_policy(width: u32, height: u32, gpu: bool, scale: u8) -> Self {
+        let mut context = Self::new_rgb565(width, height);
+        if gpu {
+            context.set_internal_resolution(scale);
+            if let Err(error) = context.enable_gpu() {
+                context.disable_gpu();
+                log::warn!(
+                    "RGB565 renderer using software after GL initialization failed: {error}"
+                );
+            }
+        }
         context
     }
 
+    pub fn new_rgb565(width: u32, height: u32) -> Self {
+        Self::with_format(width, height, true)
+    }
+
     pub fn new(width: u32, height: u32) -> Self {
+        Self::with_format(width, height, false)
+    }
+
+    fn with_format(width: u32, height: u32, rgb565: bool) -> Self {
         let mut state = PipelineState {
             viewport: (0, 0, width as i32, height as i32),
             ..Default::default()
@@ -531,7 +566,7 @@ impl Context {
             scissor_enabled: false,
             scissor_box: None,
             cull_mode: CullMode::Back,
-            target: RenderTarget::new(width, height),
+            target: RenderTarget::with_format(width, height, rgb565),
             error: GL_NO_ERROR,
             prepared_arrays: Vec::new(),
             array_read_pool: Vec::new(),
@@ -2953,7 +2988,7 @@ impl Context {
             return;
         }
         let end = first + count;
-        self.draw_indexed(mem, mode, first..end, (end - first) as usize, true, None);
+        self.draw_indexed(mem, mode, first..end, true, None);
     }
 
     /// `glDrawElements`. `indices` has already been read out of guest
@@ -2975,7 +3010,7 @@ impl Context {
         {
             return;
         }
-        self.draw_indexed(mem, mode, indices, count, false, None);
+        self.draw_indexed(mem, mode, indices, false, None);
     }
 
     fn validate_draw(&mut self, mode: u32, count: u32) -> bool {
@@ -3054,27 +3089,12 @@ impl Context {
             self.index_scratch = bytes;
         }
         if !indices.is_empty() {
-            let store = if width == 2
+            let store = (width == 2
                 && pointer.is_multiple_of(2)
                 && self.element_array_buffer != 0
-                && cfg!(target_endian = "little")
-            {
-                self.static_store(self.element_array_buffer, GL_ELEMENT_ARRAY_BUFFER)
-                    .map(|mut binding| {
-                        binding.offset = pointer as usize;
-                        (binding, 0)
-                    })
-            } else {
-                None
-            };
-            self.draw_indexed(
-                mem,
-                mode,
-                indices.iter().copied(),
-                indices.len(),
-                false,
-                store,
-            );
+                && cfg!(target_endian = "little"))
+            .then_some(geometry::Elements::Guest(pointer as usize));
+            self.draw_indexed(mem, mode, indices.iter().copied(), false, store);
         }
         self.decoded_indices = indices;
     }
@@ -3099,21 +3119,17 @@ impl Context {
     ) -> Option<()> {
         let comp = array.component_bytes()?;
         let stride = array.element_stride()?;
-        let start = array.pointer.checked_add(lo.checked_mul(stride)?)?;
-        let len = (count.checked_sub(1)? as u32)
-            .checked_mul(stride)?
-            .checked_add(array.size.checked_mul(comp)?)? as usize;
-        start.checked_add(len as u32)?;
-        if len > 1024 * 1024 {
-            return None;
-        }
+        let hi = lo.checked_add(u32::try_from(count.checked_sub(1)?).ok()?)?;
+        let span = array.byte_span(lo, hi)?;
+        let start = span.start;
+        let len = span.len();
+        let convert = array.needs_conversion(comp, native_fixed);
         if let Some(binding) = stream.vertex_store {
             let offset = (start as usize).checked_sub(binding.offset)?;
             let size = array.size.min(components);
             if offset.checked_add(len)? > binding.size
                 || !offset.is_multiple_of(comp as usize)
-                || !stride.is_multiple_of(comp)
-                || (array.ty == GL_FIXED && !native_fixed)
+                || convert
                 || !(1..=4).contains(&size)
             {
                 return None;
@@ -3126,6 +3142,10 @@ impl Context {
                 offset,
             });
             return Some(());
+        }
+        // The staging limit bounds copies, not verified reads of native stores.
+        if len > 1024 * 1024 {
+            return None;
         }
         let source = if array.buffer != 0 {
             self.buffers.get(&array.buffer)?.slice(start, len)?
@@ -3145,7 +3165,6 @@ impl Context {
         }
         let offset = (stream.bytes.len() + 3) & !3;
         stream.bytes.resize(offset, 0);
-        let convert = (array.ty == GL_FIXED && !native_fixed) || stride % comp != 0;
         let (ty, output_stride, normalized) = if convert {
             for i in 0..count {
                 for c in 0..size as usize {
@@ -3188,8 +3207,8 @@ impl Context {
     fn prepare_vertex_stream(
         &self,
         stream: &mut crate::gpu::VertexStream,
-        indices: impl Iterator<Item = u32> + Clone,
-        count: usize,
+        indices: impl ExactSizeIterator<Item = u32>,
+        bounds: std::ops::RangeInclusive<u32>,
         sequential: bool,
         stages: &[raster::TextureStage],
         point_sizes: bool,
@@ -3206,12 +3225,8 @@ impl Context {
             self.current_normal[2],
             0.,
         ];
-        let Some(lo) = indices.clone().min() else {
-            return false;
-        };
-        let Some(hi) = indices.clone().max() else {
-            return false;
-        };
+        let count = indices.len();
+        let (lo, hi) = bounds.into_inner();
         let span = hi - lo;
         if span >= 65536
             || (stream.vertex_store.is_none() && span > (count as u32).saturating_mul(4))
@@ -3322,10 +3337,9 @@ impl Context {
         &mut self,
         mem: &mut dyn GuestMemory,
         mut mode: u32,
-        indices: impl Iterator<Item = u32> + Clone,
-        count: usize,
+        indices: impl ExactSizeIterator<Item = u32> + Clone,
         sequential: bool,
-        element_store: Option<(crate::gpu::geometry::Binding, u32)>,
+        element_store: Option<geometry::Elements>,
     ) {
         if self.gpu_failed {
             return;
@@ -3383,16 +3397,17 @@ impl Context {
                     GL_TRIANGLES | GL_TRIANGLE_STRIP | GL_TRIANGLE_FAN | GL_POINTS | GL_LINES
                 ))
                 || (!self.state.smooth_shading && mode == GL_TRIANGLES));
+        let count = indices.len();
+        let mut scan = indices.clone();
+        let Some(first) = scan.next() else { return };
+        let (lo, hi) = if sequential {
+            // DrawArrays supplies a Range with constant-time endpoints.
+            (first, scan.last().unwrap_or(first))
+        } else {
+            scan.fold((first, first), |(lo, hi), i| (lo.min(i), hi.max(i)))
+        };
         let mut vertex_store = None;
-        let mut index_store = None;
-        if let (Some(lo), Some(hi)) = (indices.clone().min(), indices.clone().max()) {
-            if self.state.smooth_shading {
-                // The stream rebases at its minimum. Native indices are usable
-                // only when the original index zero maps to that same vertex.
-                index_store = element_store
-                    .filter(|(_, base)| *base == lo)
-                    .map(|(binding, _)| binding);
-            }
+        {
             let mut arrays = [ArrayPointer::default(); MAX_TEXTURE_UNITS + 4];
             arrays[0] = self.vertex_array;
             let mut array_count = 1;
@@ -3423,7 +3438,7 @@ impl Context {
                 && arrays[..array_count].iter().all(|a| a.buffer == name)
             {
                 vertex_store = if name != 0 {
-                    self.static_store(name, GL_ARRAY_BUFFER)
+                    self.static_vertices(name, &arrays[..array_count], lo, hi)
                 } else {
                     mem.vertex_store().and_then(|(base, video)| {
                         let mut binding = self
@@ -3439,22 +3454,15 @@ impl Context {
                 if array.buffer != 0 || vertex_store.is_some() {
                     continue;
                 }
-                let span = (|| {
-                    let stride = array.element_stride()?;
-                    let start = array.pointer.checked_add(lo.checked_mul(stride)?)?;
-                    let len = hi
-                        .checked_sub(lo)?
-                        .checked_mul(stride)?
-                        .checked_add(array.component_bytes()?.checked_mul(array.size)?)?;
-                    start.checked_add(len)?;
-                    // Sparse indices and enormous strides keep the element-by-element path.
-                    if len > 1024 * 1024 || hi - lo > (count as u32).saturating_mul(4) {
-                        return None;
-                    }
-                    Some((start, len as usize))
-                })();
-                if let Some((start, len)) = span {
-                    spans[span_count] = (start, start + len as u32);
+                // Sparse draws and large gaps keep the element-by-element path.
+                if hi - lo > (count as u32).saturating_mul(4) {
+                    continue;
+                }
+                if let Some(span) = array
+                    .byte_span(lo, hi)
+                    .filter(|span| span.len() <= 1024 * 1024)
+                {
+                    spans[span_count] = (span.start, span.end);
                     span_count += 1;
                 }
             }
@@ -3497,17 +3505,21 @@ impl Context {
             let mut stream = std::mem::take(&mut self.vertex_stream);
             let mut flat = std::mem::take(&mut self.flat_vertex_stream);
             stream.vertex_store = vertex_store;
-            stream.index_store = index_store;
+            stream.index_store = None;
             let mut ready = self.prepare_vertex_stream(
                 &mut stream,
                 indices.clone(),
-                count,
+                lo..=hi,
                 sequential,
                 stages,
                 mode == GL_POINTS && self.point_size_array.enabled,
             );
-            if ready && !self.state.smooth_shading {
-                ready = stream.expand_flat_triangles(&mut flat);
+            if ready {
+                if self.state.smooth_shading {
+                    stream.index_store = element_store.and_then(|source| source.resolve(self, lo));
+                } else {
+                    ready = stream.expand_flat_triangles(&mut flat);
+                }
             }
             if ready {
                 let prepared = if self.state.smooth_shading {
@@ -3539,16 +3551,7 @@ impl Context {
         }
         // Native smooth draws retain the topology and prepare each unique
         // guest vertex directly, instead of expanding then hashing float records.
-        let native_indices = !framebuffer_fetch
-            && !self.state.logic_op
-            && !sequential
-            && self.gpu.is_some()
-            && !self.es11.pretransform
-            && self.state.smooth_shading
-            && matches!(
-                mode,
-                GL_TRIANGLES | GL_TRIANGLE_STRIP | GL_TRIANGLE_FAN | GL_POINTS | GL_LINES
-            );
+        let native_indices = can_stream && !sequential && self.state.smooth_shading;
         let mut remap = std::mem::take(&mut self.vertex_remap);
         let mut verts = std::mem::take(&mut self.assembled_vertices);
         let mut dense = std::mem::take(&mut self.dense_indices);
@@ -4274,6 +4277,43 @@ mod tests {
     #[cfg(unix)]
     #[test]
     #[ignore = "requires host GL"]
+    fn static_geometry_converts_unaligned_vertices_and_rebases_indices_before_upload() {
+        for es in [false, true] {
+            let mut c = native_ctx(es);
+            let names = c.gen_buffers(2);
+            let positions = [[0i16, 0], [-1, -1], [1, -1], [0, 1]]
+                .into_iter()
+                .flat_map(|p| p.into_iter().flat_map(i16::to_le_bytes).chain([0]))
+                .collect::<Vec<_>>();
+            c.bind_buffer(GL_ARRAY_BUFFER, names[0]);
+            c.buffer_data(
+                GL_ARRAY_BUFFER,
+                positions.len(),
+                Some(&positions),
+                GL_STATIC_DRAW,
+            );
+            c.set_vertex_pointer(2, GL_SHORT, 5, 0);
+            c.set_client_state(GL_VERTEX_ARRAY, true);
+            c.bind_buffer(GL_ELEMENT_ARRAY_BUFFER, names[1]);
+            c.buffer_data(
+                GL_ELEMENT_ARRAY_BUFFER,
+                6,
+                Some(&[1, 0, 2, 0, 3, 0]),
+                GL_STATIC_DRAW,
+            );
+            c.draw_elements_from_guest(&mut NoMem, GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+            c.sync_gpu();
+            assert_eq!(pixel(&c, 32, 32), [255; 4]);
+            assert_eq!(c.take_error(), GL_NO_ERROR);
+            assert!(c.buffers[&names[0]].video.is_none());
+            assert!(c.buffers[&names[1]].video.is_none());
+            assert_eq!(c.vertex_stream.indices, [0, 1, 2]);
+            assert_eq!(c.vertex_stream.attributes[0].unwrap().ty, GL_FLOAT);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires host GL"]
     fn static_geometry_can_be_promoted_again_after_renderer_recreation() {
         let mut c = native_ctx(false);
         let id = c.gen_buffers(1)[0];
@@ -4956,15 +4996,36 @@ mod tests {
         let indices = [2, 0, 3, 3, 0, 1];
         let mut source = crate::gpu::VertexStream::default();
         let mut out = crate::gpu::VertexStream::default();
-        assert!(c.prepare_vertex_stream(&mut source, indices.into_iter(), 6, false, &[], false));
+        assert!(c.prepare_vertex_stream(
+            &mut source,
+            indices.into_iter(),
+            0..=3,
+            false,
+            &[],
+            false
+        ));
         assert!(source.expand_flat_triangles(&mut out));
         let offset = out.attributes[1].unwrap().offset;
         assert_eq!(out.bytes[offset], 3);
         c.prepared_arrays[0].1[colors + 3 * 4] = 42;
-        assert!(c.prepare_vertex_stream(&mut source, indices.into_iter(), 6, false, &[], false));
+        assert!(c.prepare_vertex_stream(
+            &mut source,
+            indices.into_iter(),
+            0..=3,
+            false,
+            &[],
+            false
+        ));
         assert!(source.expand_flat_triangles(&mut out));
         assert_eq!(out.bytes[offset], 42);
-        assert!(!c.prepare_vertex_stream(&mut source, [0, 0, 3].into_iter(), 3, false, &[], false));
+        assert!(!c.prepare_vertex_stream(
+            &mut source,
+            [0, 0, 3].into_iter(),
+            0..=3,
+            false,
+            &[],
+            false
+        ));
         assert!(!source.flat_triangles);
     }
 
