@@ -395,6 +395,40 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires host GL"]
+    fn lost_gpu_allows_geometry_updates_only_after_full_recovery() {
+        let mut d = Device::new((16, 16), true, 1).unwrap();
+        let layout = Layout::PositionColored;
+        let vertices = |count| {
+            VertexBuffer::upload(
+                layout,
+                (0..count).map(|_| {
+                    Ok(Vertex::Colored {
+                        position: [0.; 3],
+                        argb: 0xffffffff,
+                    })
+                }),
+            )
+            .unwrap()
+        };
+        let mut vb = Some(d.reserve_vertices(layout.flags(), 3).unwrap());
+        let mut ib = d.reserve_indices(3).unwrap();
+        d.commit_indices(&mut ib, vec![0, 1, 2]).unwrap();
+        d.commit_vertices(&mut vb, vertices(3)).unwrap();
+        d.context.release_gpu();
+        assert!(d.commit_indices(&mut ib, vec![2, 1, 0]).is_err());
+        assert!(d.commit_vertices(&mut vb, vertices(3)).is_err());
+        d.clear_target(0xff000000).unwrap();
+        assert!(!d.gpu_active());
+        d.commit_indices(&mut ib, vec![2, 1, 0]).unwrap();
+        d.commit_vertices(&mut vb, vertices(3)).unwrap();
+        assert!(d.commit_indices(&mut ib, vec![0, 1]).is_err());
+        assert!(d.commit_vertices(&mut vb, vertices(2)).is_err());
+        assert_eq!(ib.indices(), [2, 1, 0]);
+        assert_eq!(vb.unwrap().count(), 3);
+    }
+
+    #[test]
     fn indexed_colors_and_text_publish_together() {
         let mut d = Device::new((16, 16), false, 1).unwrap();
         d.lighting = false;

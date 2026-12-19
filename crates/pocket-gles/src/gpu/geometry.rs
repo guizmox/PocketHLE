@@ -11,7 +11,7 @@ const MAX_OBJECTS: usize = 1024;
 
 #[derive(Debug)]
 struct Lease {
-    owner: Arc<AtomicBool>,
+    owner: Weak<AtomicBool>,
     name: u32,
     size: usize,
     target: u32,
@@ -19,12 +19,24 @@ struct Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.owner.store(true, Ordering::Release);
+        if let Some(owner) = self.owner.upgrade() {
+            owner.store(true, Ordering::Release);
+        }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct VideoBuffer(Arc<Lease>);
+
+impl VideoBuffer {
+    pub(crate) fn orphaned(&self) -> bool {
+        self.0.owner.strong_count() == 0
+    }
+
+    pub(crate) fn matches_store(&self, target: u32, size: usize) -> bool {
+        self.0.target == target && self.0.size == size
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Geometry {
@@ -64,13 +76,12 @@ impl Renderer {
 
     pub(crate) fn geometry_binding(&self, buffer: &VideoBuffer, target: u32) -> Option<Binding> {
         let lease = &buffer.0;
-        (lease.target == target && Arc::ptr_eq(&lease.owner, &self.geometry.retired)).then_some(
-            Binding {
+        (lease.target == target && lease.owner.as_ptr() == Arc::as_ptr(&self.geometry.retired))
+            .then_some(Binding {
                 name: lease.name,
                 size: lease.size,
                 offset: 0,
-            },
-        )
+            })
     }
 
     pub(crate) fn allocate_geometry(
@@ -109,7 +120,7 @@ impl Renderer {
             }
         }
         let lease = Arc::new(Lease {
-            owner: self.geometry.retired.clone(),
+            owner: Arc::downgrade(&self.geometry.retired),
             name,
             size,
             target,

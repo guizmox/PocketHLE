@@ -84,6 +84,8 @@ linear or quadratic attenuation.
 
 **Recovery.** After a renderer failure, a full color clear including any depth
 buffer can resume rendering in software. Partial clears cannot recover a frame.
+After recovery, existing geometry buffers accept full updates to their CPU
+copies. New video-memory reservations require a working GL renderer.
 Device reset and [active D3DM checkpoints](SNAPSHOTS.md#managed-interpreter-state)
 are unsupported.
 

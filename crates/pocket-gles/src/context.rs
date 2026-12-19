@@ -4273,6 +4273,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[ignore = "requires host GL"]
+    fn static_geometry_can_be_promoted_again_after_renderer_recreation() {
+        let mut c = native_ctx(false);
+        let id = c.gen_buffers(1)[0];
+        c.bind_buffer(GL_ARRAY_BUFFER, id);
+        c.buffer_data(GL_ARRAY_BUFFER, 8, Some(&[1; 8]), GL_STATIC_DRAW);
+        assert!(c.static_store(id, GL_ARRAY_BUFFER).is_some());
+        c.release_gpu();
+        c.enable_gpu().unwrap();
+        assert!(c.static_store(id, GL_ARRAY_BUFFER).is_some());
+    }
+
+    #[test]
     #[ignore = "requires desktop GL and GLES2"]
     fn static_geometry_reuses_and_invalidates_native_stores() {
         for es in [false, true] {

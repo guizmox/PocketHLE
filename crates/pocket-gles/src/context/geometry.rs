@@ -22,14 +22,32 @@ impl Context {
             .ok_or_else(|| "no active renderer".into())
     }
 
+    fn update_geometry(
+        &mut self,
+        buffer: &VideoBuffer,
+        target: u32,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        // Only a completed switch to software permits CPU-only commits.
+        // Keep the reservation metadata to enforce the original store size.
+        if self.gpu.is_none()
+            && !self.gpu_unavailable()
+            && buffer.orphaned()
+            && buffer.matches_store(target, bytes.len())
+        {
+            return Ok(());
+        }
+        self.geometry_renderer()?
+            .replace_geometry(buffer, target, bytes)
+    }
+
     pub fn reserve_vertices(&mut self, size: usize) -> Result<VideoBuffer, String> {
         self.geometry_renderer()?
             .allocate_geometry(GL_ARRAY_BUFFER, size, None)
     }
 
     pub fn upload_vertices(&mut self, buffer: &VideoBuffer, bytes: &[u8]) -> Result<(), String> {
-        self.geometry_renderer()?
-            .replace_geometry(buffer, GL_ARRAY_BUFFER, bytes)
+        self.update_geometry(buffer, GL_ARRAY_BUFFER, bytes)
     }
 
     pub fn reserve_indices(&mut self, count: usize) -> Result<IndexBuffer, String> {
@@ -56,8 +74,7 @@ impl Context {
                     std::mem::size_of_val(indices.as_slice()),
                 )
             };
-            self.geometry_renderer()?
-                .replace_geometry(video, GL_ELEMENT_ARRAY_BUFFER, bytes)?;
+            self.update_geometry(video, GL_ELEMENT_ARRAY_BUFFER, bytes)?;
         }
         buffer.indices = indices;
         Ok(())
@@ -109,7 +126,12 @@ impl Context {
         }
         let gpu = self.gpu.as_mut()?;
         if let Some(video) = &buffer.video {
-            return gpu.geometry_binding(video, target);
+            let binding = gpu.geometry_binding(video, target);
+            // Shared objects may still be resident on a different live surface.
+            if binding.is_some() || !video.orphaned() {
+                return binding;
+            }
+            buffer.video = None;
         }
         let video = gpu
             .allocate_geometry(target, buffer.data.len(), Some(&buffer.data))
