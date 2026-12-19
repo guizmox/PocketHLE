@@ -45,47 +45,55 @@ fn vertex_layout(fvf: u32) -> Result<(u32, u32)> {
         return Err(UNAVAILABLE);
     }
     let flags = (fvf & 0x740) | if normal != 0 { 8 } else { 0 };
-    let stride = VertexBuffer::packed_stride(flags).map_err(status)? + if pos >= 2 { 4 } else { 0 };
+    let flags = if pos >= 2 {
+        flags | pocket_d3dm::HOMOGENEOUS
+    } else {
+        flags
+    };
+    let stride = VertexBuffer::packed_stride(flags).map_err(status)?;
     Ok((flags, stride))
 }
 fn vertices(fvf: u32, mut bytes: Vec<u8>, (w, h): (u32, u32)) -> Result<VertexBuffer> {
     let (flags, stride) = vertex_layout(fvf)?;
     let rhw = fvf & 7 >= 2;
-    let mut dst = 0;
-    for row in (0..bytes.len()).step_by(stride as usize) {
-        let tex_start = stride as usize - ((flags >> 8) as usize) * 8;
-        for offset in (0..stride as usize).step_by(4) {
-            let from = row + offset;
-            let raw = u32::from_le_bytes(bytes[from..from + 4].try_into().unwrap());
-            let is_fixed = if offset < 12 || rhw && offset == 12 {
+    let tex_start = stride as usize - (((flags >> 8) & 7) as usize) * 8;
+    for row in bytes.chunks_exact_mut(stride as usize) {
+        for (i, word) in row.chunks_exact_mut(4).enumerate() {
+            let offset = i * 4;
+            let fixed = if offset < 12 || rhw && offset == 12 {
                 matches!(fvf & 7, 1 | 2)
             } else if offset >= tex_start {
                 fvf & (1 << (24 + ((offset - tex_start) / 8) * 2)) != 0
             } else {
                 fvf & 16 != 0 && offset < 24
             };
-            let value = if is_fixed {
-                state::fixed(raw)
-            } else {
-                f32::from_bits(raw)
-            };
-            let bits = match (rhw, offset) {
-                (true, 0) => (2. * value / w as f32 - 1.).to_bits(),
-                (true, 4) => (1. - 2. * value / h as f32).to_bits(),
-                (true, 12) => {
-                    if value != 1. {
-                        return Err(UNAVAILABLE);
-                    }
-                    continue;
-                }
-                _ if is_fixed => value.to_bits(),
-                _ => raw,
-            };
-            bytes[dst..dst + 4].copy_from_slice(&bits.to_le_bytes());
-            dst += 4;
+            if fixed {
+                let bits = u32::from_le_bytes((*word).try_into().map_err(|_| INVALID)?);
+                word.copy_from_slice(&state::fixed(bits).to_le_bytes());
+            }
+        }
+        if rhw {
+            let mut v = [0.; 4];
+            for (p, word) in v.iter_mut().zip(row.chunks_exact(4)) {
+                *p = f32::from_le_bytes(word.try_into().map_err(|_| INVALID)?);
+            }
+            let [x, y, z, inv] = v;
+            // A partial buffer upload may leave untouched slots zero-initialized.
+            if inv == 0. && row.iter().all(|b| *b == 0) {
+                continue;
+            }
+            require(inv != 0. && inv.is_finite())?;
+            let q = inv.recip();
+            for (word, p) in row.chunks_exact_mut(4).zip([
+                (2. * x / w as f32 - 1.) * q,
+                (1. - 2. * y / h as f32) * q,
+                z * q,
+                q,
+            ]) {
+                word.copy_from_slice(&p.to_le_bytes());
+            }
         }
     }
-    bytes.truncate(dst);
     VertexBuffer::from_packed(flags, bytes).map_err(status)
 }
 pub(super) fn rgba(format: u32, mut bytes: Vec<u8>) -> Result<Vec<u8>> {
@@ -218,6 +226,12 @@ impl Resource {
     }
 }
 impl Session {
+    // Both pools require guest-visible lock storage.
+    pub(super) fn available_resource_bytes(&self) -> u32 {
+        self.resources
+            .values()
+            .fold(32u32 << 20, |remaining, r| remaining.saturating_sub(r.len))
+    }
     pub(super) fn create_resource(
         &mut self,
         c: &mut CallCtx,
@@ -267,15 +281,7 @@ impl Session {
         {
             return Err(UNAVAILABLE);
         }
-        // Bound both guest shadow memory and derived renderer allocations.
-        if self
-            .resources
-            .values()
-            .map(|r| u64::from(r.len))
-            .sum::<u64>()
-            + u64::from(len)
-            > 32 << 20
-        {
+        if len > self.available_resource_bytes() {
             return Err(OOM);
         }
         let mut vertices = None;

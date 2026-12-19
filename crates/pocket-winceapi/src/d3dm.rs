@@ -233,7 +233,7 @@ impl Session {
     fn remove(&mut self, c: &mut CallCtx, id: u32) {
         if self.targets.contains(id) {
             if let Some(d) = self.display.as_mut() {
-                d.device.release_attachment(id);
+                self.targets.samples.remove(&mut d.device, id);
             }
         }
         self.targets.remove(id);

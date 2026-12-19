@@ -18,7 +18,7 @@ mod vertex;
 use math::Matrix;
 use pocket_gles::{context::Context, GL_COLOR_BUFFER_BIT, GL_MODELVIEW, GL_PROJECTION, IDENTITY};
 pub use texture::{dds_dimensions, decode_dds, Sampler, Texture};
-pub use vertex::{format_size, Layout, Vertex, VertexBuffer, MAX_VERTICES};
+pub use vertex::{format_size, Layout, Vertex, VertexBuffer, HOMOGENEOUS, MAX_VERTICES};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {

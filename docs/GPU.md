@@ -170,11 +170,16 @@ palette. Lockable RGB565 surfaces accept GDI drawing.
   memory references first. System-memory resources survive a successful reset.
 - **Snapshots** — [Native sessions](SNAPSHOTS.md#native-direct3d-mobile)
   can resume mid-scene.
+- **Vertices** — `ProcessVertices` applies transforms, lighting and the viewport.
+  Pre-transformed vertices retain reciprocal W for perspective-correct interpolation.
+- **Antialiasing** — Native games can request 2× or 4× with discard presentation.
+  Each sample uses a separate GLES pass with its own depth and stencil.
+  Reads and presentation combine the samples into a single image.
 
-Limits include 32 MiB of guest lock storage, 64 MiB for offscreen attachments
-and RHW = 1 for pre-transformed vertices. `ProcessVertices` handles unlit
-XYZ to XYZRHW with unit W. Multisampling, vendor-specific `GetInfo` blocks,
-window overrides and dirty-region presentation are unsupported.
+Guest lock storage and render attachments have separate budgets of 32 MiB
+and 64 MiB. [`GetInfo`](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms929104%28v%3Dmsdn.10%29)
+follows the CE release runtime and returns `S_FALSE` without writing output.
+Presentation uses the device window and does not accept dirty regions.
 
 ## Managed Direct3D Mobile
 
@@ -509,7 +514,7 @@ frame. See [HARDWARE DIAG](../tools/hardware-diag/README.md) and
 
 ### Native Direct3D Mobile tests
 
-Run `cargo test --locked -p pocket-winceapi --lib d3dm::tests` for COM lifetime,
+Run `cargo test --locked -p pocket-winceapi --lib d3dm::` for COM lifetime,
 surface transfers, palettes, transforms, swap chains and indexed drawing. Append
 `-- --include-ignored --test-threads=1` to exercise video buffers, offscreen
 stencil tests and mid-scene restore on desktop GL and, on Unix, OpenGL ES 3.

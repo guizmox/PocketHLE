@@ -5,6 +5,8 @@ use pocket_gles::{
     GL_COLOR_ARRAY, GL_FLOAT, GL_TEXTURE_COORD_ARRAY, GL_UNSIGNED_BYTE, GL_VERTEX_ARRAY,
 };
 
+/// Internal layout for the four clip-space components supplied by native D3DM.
+pub const HOMOGENEOUS: u32 = 1 << 31;
 const BASE: u32 = 16;
 pub const MAX_VERTICES: usize = 65536;
 
@@ -40,7 +42,7 @@ fn xyz_stride(flags: u32) -> u32 {
     let sets = (flags & TEXTURE_COUNT) >> 8;
     let colors = (flags & (DIFFUSE | SPECULAR)).count_ones();
     let normal = if flags & NORMAL != 0 { 12 } else { 0 };
-    12 + normal + 4 * colors + 8 * sets
+    12 + u32::from(flags & HOMOGENEOUS != 0) * 4 + normal + 4 * colors + 8 * sets
 }
 impl Layout {
     pub fn flags(self) -> u32 {
@@ -155,6 +157,12 @@ impl VertexBuffer {
         if flags & SPECULAR != 0 {
             return Err(Error::Unsupported);
         }
+        if flags & HOMOGENEOUS != 0 {
+            if flags & !(HOMOGENEOUS | DIFFUSE | TEXTURE_COUNT) != 0 {
+                return Err(Error::Unsupported);
+            }
+            return Ok(format_size(flags & !HOMOGENEOUS)? + 4);
+        }
         format_size(flags)
     }
 
@@ -167,7 +175,13 @@ impl VertexBuffer {
         {
             return Err(Error::InvalidCall);
         }
-        let color = (flags & DIFFUSE != 0).then_some(if flags & NORMAL != 0 { 6 } else { 3 });
+        let color = (flags & DIFFUSE != 0).then_some(if flags & NORMAL != 0 {
+            6
+        } else if flags & HOMOGENEOUS != 0 {
+            4
+        } else {
+            3
+        });
         for row in bytes.chunks_exact_mut(stride) {
             for (i, component) in row.chunks_exact_mut(4).enumerate() {
                 if Some(i) == color {
@@ -337,7 +351,8 @@ impl VertexView<'_> {
             return Err(Error::Unsupported);
         }
         let stride = xyz_stride(self.flags);
-        ctx.set_vertex_pointer(3, GL_FLOAT, stride, BASE);
+        let position = if self.flags & HOMOGENEOUS != 0 { 4 } else { 3 };
+        ctx.set_vertex_pointer(position, GL_FLOAT, stride, BASE);
         ctx.set_client_state(GL_VERTEX_ARRAY, true);
         ctx.set_client_state(GL_COLOR_ARRAY, colored);
         ctx.set_client_state(
@@ -368,7 +383,7 @@ impl VertexView<'_> {
                 4,
                 GL_UNSIGNED_BYTE,
                 stride,
-                BASE + if normals { 24 } else { 12 },
+                BASE + if normals { 24 } else { position * 4 },
             );
         }
         Ok(())
@@ -404,14 +419,37 @@ impl crate::Device {
         count: usize,
         video: bool,
     ) -> Result<(), Error> {
-        let Some(buffer) = slot.take() else {
+        let Some(mut buffer) = slot.take() else {
             return if video {
                 Err(Error::InvalidCall)
             } else {
                 Ok(())
             };
         };
+        if !(1..=MAX_VERTICES).contains(&count) {
+            return Err(Error::InvalidCall);
+        }
         let expected = VertexBuffer::packed_stride(flags)? as usize * count;
+        // Older checkpoints omitted W for pre-transformed vertices (always 1).
+        if flags & HOMOGENEOUS != 0 && buffer.flags == flags & !HOMOGENEOUS {
+            if !buffer.bytes.is_empty() {
+                let old_stride = xyz_stride(buffer.flags) as usize;
+                if buffer.bytes.len() != old_stride * count {
+                    return Err(Error::InvalidCall);
+                }
+                let mut expanded = Vec::new();
+                expanded
+                    .try_reserve_exact(expected)
+                    .map_err(|_| Error::OutOfMemory)?;
+                for row in buffer.bytes.chunks_exact(old_stride) {
+                    expanded.extend_from_slice(&row[..12]);
+                    expanded.extend_from_slice(&1f32.to_le_bytes());
+                    expanded.extend_from_slice(&row[12..]);
+                }
+                buffer.bytes = expanded;
+            }
+            buffer.flags = flags;
+        }
         if buffer.flags != flags
             || (buffer.bytes.len() != expected && !(video && buffer.bytes.is_empty()))
         {

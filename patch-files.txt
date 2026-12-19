@@ -55,6 +55,7 @@ crates/pocket-winceapi/src/d3dm/resource/surface.rs
 crates/pocket-winceapi/src/d3dm/snapshot.rs
 crates/pocket-winceapi/src/d3dm/state.rs
 crates/pocket-winceapi/src/d3dm/targets.rs
+crates/pocket-winceapi/src/d3dm/targets/samples.rs
 crates/pocket-winceapi/src/d3dm/tests.rs
 crates/pocket-winceapi/src/d3dm/transfer.rs
 crates/pocket-winceapi/src/gles.rs

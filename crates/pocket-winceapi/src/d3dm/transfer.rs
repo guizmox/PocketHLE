@@ -9,6 +9,20 @@ pub(super) fn rect(c: &mut CallCtx, p: u32, (w, h): (u32, u32)) -> Result<[u32; 
     require(x < r && r <= w && y < b && b <= h)?;
     Ok([x, y, r - x, b - y])
 }
+pub(super) fn present_rgba(
+    c: &mut CallCtx,
+    pixels: &[u8],
+    region: Option<device::Region>,
+) -> Result<()> {
+    let mut packed = Vec::new();
+    packed
+        .try_reserve_exact(pixels.len() / 2)
+        .map_err(|_| OOM)?;
+    for pixel in pixels.chunks_exact(4) {
+        packed.extend_from_slice(&pack_rgb565(pixel[0], pixel[1], pixel[2]).to_le_bytes());
+    }
+    device::present_pixels(c, &packed, region)
+}
 fn pack(img: &RgbaImage, fmt: u32) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     bytes
@@ -49,7 +63,16 @@ impl Session {
     fn image(&mut self, c: &mut CallCtx, id: u32) -> Result<(u32, RgbaImage)> {
         require(id != 0)?;
         let dev = &mut self.display.as_mut().ok_or(INVALID)?.device;
-        let (w, h, fmt, bytes) = if id == self.targets.back {
+        let key = if id == self.targets.back { 0 } else { id };
+        let (w, h, fmt, bytes) = if self.targets.samples.count(key) != 0 {
+            let ((w, h), fmt) = if key == 0 {
+                (dev.size(), 4)
+            } else {
+                let target = self.targets.colors.get(&key).ok_or(INVALID)?;
+                ((target.target.width, target.target.height), target.format)
+            };
+            (w, h, fmt, self.targets.samples.resolve(dev, key)?)
+        } else if id == self.targets.back {
             let (w, h) = dev.size();
             let mut bytes = vec![0; (w * h * 2) as usize];
             dev.read_back_buffer(&mut bytes).map_err(status)?;
@@ -147,6 +170,23 @@ impl Session {
             "StretchRect" => a[2],
             _ => a[0],
         };
+        let key = if id == self.targets.back { 0 } else { id };
+        if id != 0 && self.targets.samples.count(key) != 0 {
+            require(name == "ColorFill")?;
+            let dev = &mut self.display.as_mut().ok_or(INVALID)?.device;
+            let size = if key == 0 {
+                dev.size()
+            } else {
+                let t = &self.targets.colors.get(&key).ok_or(INVALID)?.target;
+                (t.width, t.height)
+            };
+            let area = rect(c, a[1], size)?;
+            self.targets.samples.run(dev, key, 0, None, |dev| {
+                dev.clear_region(Some(a[2]), None, None, Some(area))
+                    .map_err(status)
+            })?;
+            return Ok(0);
+        }
         if name == "ColorFill" && id != 0 {
             let dev = &mut self.display.as_mut().ok_or(INVALID)?.device;
             if id == self.targets.back {
@@ -248,7 +288,8 @@ impl Session {
         if pp[6] == 0
             || pp[7] != 0
             || pp[3] > 1
-            || pp[4] != 0
+            || !targets::samples::supported(pp[4])
+            || pp[4] != 0 && pp[5] != 1
             || !(1..=4).contains(&pp[5])
             || pp[9] != 0
             || pp[10] > 1
@@ -272,6 +313,11 @@ impl Session {
                 return Err(hr);
             }
         };
+        if let Err(hr) = self.targets.add_samples(back, (w, h), 4, pp[4]) {
+            self.remove(c, back);
+            self.remove(c, chain);
+            return Err(hr);
+        }
         self.extra.chains.insert(chain, back);
         self.extra.swap_effect(chain, pp[5]);
         if let Err(hr) = write(c, a[1], &[chain]) {
@@ -296,18 +342,16 @@ impl Session {
             "Present" => {
                 require(!self.display.as_ref().ok_or(INVALID)?.device.in_scene())?;
                 let region = device::Region::read(c, a, self.extra.copy_swap.contains(&id))?;
-                let color = self.targets.colors.get_mut(&back).ok_or(INVALID)?;
-                self.display
-                    .as_mut()
-                    .ok_or(INVALID)?
-                    .device
-                    .capture_color(back, &mut color.target)
-                    .map_err(|_| INVALID)?;
-                let (_, img) = self.image(c, back)?;
-                require(
-                    img.dimensions() == (c.kernel.framebuffer.width, c.kernel.framebuffer.height),
-                )?;
-                device::present_pixels(c, &pack(&img, 4)?, region)?;
+                let dev = &mut self.display.as_mut().ok_or(INVALID)?.device;
+                if self.targets.samples.count(back) != 0 {
+                    let bytes = self.targets.samples.resolve(dev, back)?;
+                    present_rgba(c, &bytes, region)?;
+                } else {
+                    let color = self.targets.colors.get_mut(&back).ok_or(INVALID)?;
+                    dev.capture_color(back, &mut color.target)
+                        .map_err(|_| INVALID)?;
+                    present_rgba(c, &color.target.color, region)?;
+                }
                 Ok(0)
             }
             _ => Err(UNAVAILABLE),

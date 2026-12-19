@@ -139,6 +139,9 @@ impl Display {
                 Member::RawBuffer,
                 [Ref(id), Ref(device), Int(n), Int(0), Int(format), Int(pool @ (0 | 1))],
             ) if *device == self.id => {
+                if *format < 0 {
+                    return Err(Fault::UnsupportedD3dmState);
+                }
                 let stride = VertexBuffer::packed_stride(*format as u32).map_err(fault)? as i32;
                 if *n <= 0 || n % stride != 0 || (*n / stride) as usize > pocket_d3dm::MAX_VERTICES
                 {
@@ -279,6 +282,9 @@ impl Uploads {
                     data,
                     video,
                 } => {
+                    if *format & pocket_d3dm::HOMOGENEOUS != 0 {
+                        return Err(Error::InvalidCall);
+                    }
                     let stride = VertexBuffer::packed_stride(*format)? as usize;
                     if !r.size.is_multiple_of(stride) || r.size / stride > pocket_d3dm::MAX_VERTICES
                     {

@@ -24,6 +24,8 @@ pub fn capture() -> std::result::Result<Option<Snapshot>, String> {
         let mut objects = Vec::new();
         pocket_snapshot::write_value(&mut objects, s).map_err(|e| e.to_string())?;
         pocket_snapshot::write_value(&mut objects, &s.extra).map_err(|e| e.to_string())?;
+        pocket_snapshot::write_value(&mut objects, &(&s.targets.samples, s.targets.viewport))
+            .map_err(|e| e.to_string())?;
         Ok(Some(Snapshot { objects, graphics }))
     })
 }
@@ -43,7 +45,22 @@ pub fn restore_snapshot(
         session.extra =
             pocket_snapshot::read_value(&mut input, len as u64).map_err(|e| e.to_string())?;
     }
+    if !input.is_empty() {
+        let len = input.len();
+        (session.targets.samples, session.targets.viewport) =
+            pocket_snapshot::read_value(&mut input, len as u64).map_err(|e| e.to_string())?;
+    }
     if !input.is_empty()
+        || !session
+            .targets
+            .samples
+            .valid(&session.targets, session.display.as_ref())
+        || session.targets.viewport.is_some_and(|v| {
+            session
+                .display
+                .as_ref()
+                .is_none_or(|d| !session.targets.valid_viewport(&d.device, v))
+        })
         || !session.extra.valid(&session)
         || session.objects.is_empty()
         || session.objects.len() > 1024

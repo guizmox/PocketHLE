@@ -107,6 +107,50 @@ impl Device {
         }
         Ok(())
     }
+    /// The fixed-function renderer uses bottom-left viewport coordinates.
+    /// Offscreen GL projection already compensates for the inverted Y axis.
+    pub fn with_viewport<T>(
+        &mut self,
+        rect: [u32; 4],
+        range: [f32; 2],
+        transformed: bool,
+        draw: impl FnOnce(&mut Device) -> T,
+    ) -> Result<T, Error> {
+        let [x, y, w, h] = rect;
+        let target = &self.context.target;
+        if w == 0
+            || h == 0
+            || x.checked_add(w).is_none_or(|r| r > target.width)
+            || y.checked_add(h).is_none_or(|b| b > target.height)
+            || !range.iter().all(|v| (0.0..=1.0).contains(v))
+            || range[0] > range[1]
+        {
+            return Err(Error::InvalidCall);
+        }
+        let bottom = target.height - y - h;
+        let y = if self
+            .context
+            .attachment_renderer()
+            .is_some_and(|gpu| gpu.in_attachment_pass())
+        {
+            y
+        } else {
+            bottom
+        };
+        let state = &mut self.context.state;
+        let saved = (state.viewport, state.depth_range, state.scissor);
+        let area = (x as i32, y as i32, w as i32, h as i32);
+        if transformed {
+            state.scissor = Some(area);
+        } else {
+            state.viewport = area;
+            state.depth_range = (range[0], range[1]);
+        }
+        let result = draw(self);
+        let state = &mut self.context.state;
+        (state.viewport, state.depth_range, state.scissor) = saved;
+        Ok(result)
+    }
     pub fn set_depth_comparison(&mut self, cmp: u32) -> Result<(), Error> {
         if !(1..=8).contains(&cmp) {
             return Err(Error::InvalidCall);

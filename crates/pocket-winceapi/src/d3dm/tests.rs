@@ -118,7 +118,25 @@ fn indexed_triangle_with_native_video_buffers() {
 }
 
 fn indexed_triangle(pool: u32) {
+    triangle(pool, 0)
+}
+#[test]
+fn multisampled_display_and_offscreen_depth() {
+    triangle(1, 2);
+    triangle(1, 4);
+}
+#[test]
+#[ignore = "requires host GL"]
+fn desktop_multisampling() {
+    triangle(0, 4);
+}
+fn triangle(pool: u32, samples: u32) {
     fixture(pool == 0, |c, f, d| {
+        if samples != 0 {
+            call(c, f, "CheckDeviceMultiSampleType", &[0, 0, 4, 1, samples]).unwrap();
+            write(c, 0x1010, &[samples]).unwrap();
+            call(c, d, "Reset", &[0x1000]).unwrap();
+        }
         if pool == 1 {
             assert_eq!(
                 call(c, d, "CreateVertexBuffer", &[60, 0, 0x43, 0, 0x1100]),
@@ -150,7 +168,7 @@ fn indexed_triangle(pool: u32) {
                     x.to_bits(),
                     y.to_bits(),
                     0.5f32.to_bits(),
-                    1f32.to_bits(),
+                    if samples == 0 { 1f32 } else { 0.5 + n as f32 }.to_bits(),
                     0xffff0000,
                 ],
             )
@@ -178,9 +196,15 @@ fn indexed_triangle(pool: u32) {
         assert_eq!(call(c, d, "Reset", &[0x1000]), Err(INVALID));
         call(c, d, "GetRenderTarget", &[0x1100]).unwrap();
         let [back] = read(c, 0x1100).unwrap();
-        call(c, d, "CreateRenderTarget", &[48, 48, 4, 0, 0, 0x1100]).unwrap();
+        call(c, d, "CreateRenderTarget", &[48, 48, 4, samples, 0, 0x1100]).unwrap();
         let [color] = read(c, 0x1100).unwrap();
-        call(c, d, "CreateDepthStencilSurface", &[48, 48, 23, 0, 0x1100]).unwrap();
+        call(
+            c,
+            d,
+            "CreateDepthStencilSurface",
+            &[48, 48, 23, samples, 0x1100],
+        )
+        .unwrap();
         let [depth] = read(c, 0x1100).unwrap();
         call(c, d, "SetRenderTarget", &[color, depth]).unwrap();
         call(c, d, "Clear", &[0, 0, 7, 0xff0000ff, 1f32.to_bits(), 42]).unwrap();
@@ -196,7 +220,15 @@ fn indexed_triangle(pool: u32) {
                 );
                 s.capture_targets().unwrap();
                 let offset = (y * 48 + x) * 4;
-                s.targets.colors[&color].target.color[offset..offset + 4].to_vec()
+                if samples != 0 {
+                    s.targets
+                        .samples
+                        .resolve(&mut s.display.as_mut().unwrap().device, color)
+                        .unwrap()[offset..offset + 4]
+                        .to_vec()
+                } else {
+                    s.targets.colors[&color].target.color[offset..offset + 4].to_vec()
+                }
             })
         };
         call(c, d, "DrawIndexedPrimitive", &[4, 0, 0, 3, 0, 1]).unwrap();
@@ -223,6 +255,15 @@ fn indexed_triangle(pool: u32) {
         assert_eq!(&pixels[..2], &31u16.to_le_bytes());
         let mid = (32 * 64 + 32) * 2;
         assert_eq!(&pixels[mid..mid + 2], &0xf800u16.to_le_bytes());
+        if samples != 0 {
+            assert!(pixels
+                .chunks_exact(2)
+                .any(|p| p[0] & 31 != 0 && p[1] & 248 != 0));
+            let before = pixels.clone();
+            roundtrip(c);
+            call(c, d, "Present", &[]).unwrap();
+            assert_eq!(before, c.kernel.framebuffer.cpu().unwrap().pixels);
+        }
         call(c, d, "Release", &[]).unwrap();
         call(c, f, "Release", &[]).unwrap();
     });
@@ -340,6 +381,7 @@ fn es3_offscreen_stencil_and_texture() {
     let host = pocket_gles::gpu::ProgrammableHost::new_programmable().unwrap();
     pocket_gles::gpu::with_shared_context_source(Some(host.shared_source()), || {
         indexed_triangle(0);
+        triangle(0, 2);
         texture_switch(true);
         surface_transfers(true);
     });
@@ -540,6 +582,85 @@ fn transform_vertices_and_state_queries() {
         call(c, d, "ValidateDevice", &[0x1800]).unwrap();
         assert_eq!(read(c, 0x1800), Ok([1]));
         for id in [src, dst, d, f] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+    })
+}
+#[test]
+fn driver_query_and_lit_perspective_output() {
+    fixture(false, |c, f, d| {
+        write(c, 0x1800, &[0x12345678]).unwrap();
+        assert_eq!(call(c, d, "GetInfo", &[42, 0x1800, 4]), Ok(1));
+        assert_eq!(read(c, 0x1800), Ok([0x12345678]));
+        assert_eq!(call(c, d, "GetInfo", &[42, 0, 4]), Err(INVALID));
+        let viewport = [4, 8, 32, 16, 0, 0.5f32.to_bits()];
+        write(c, 0x1a00, &viewport).unwrap();
+        call(c, d, "SetViewport", &[0x1a00]).unwrap();
+        write(c, 0x1a00, &[u32::MAX]).unwrap();
+        assert_eq!(call(c, d, "SetViewport", &[0x1a00]), Err(INVALID));
+        roundtrip(c);
+        call(c, d, "GetViewport", &[0x1a00]).unwrap();
+        assert_eq!(read(c, 0x1a00), Ok(viewport));
+        let src = created(c, d, "CreateVertexBuffer", &[24, 0, 8, 1]);
+        let dst = created(c, d, "CreateVertexBuffer", &[40, 0, 0x43, 1]);
+        call(c, src, "Lock", &[0, 0, 0x1200, 0]).unwrap();
+        let [p] = read(c, 0x1200).unwrap();
+        write(c, p, &[1., 0., 1., 0., 0., -1.].map(f32::to_bits)).unwrap();
+        call(c, src, "Unlock", &[]).unwrap();
+        call(c, d, "SetStreamSource", &[0, src, 24]).unwrap();
+        let mut projection = pocket_gles::IDENTITY;
+        projection[15] = 2.;
+        write(c, 0x1300, &projection.map(f32::to_bits)).unwrap();
+        call(c, d, "SetTransform", &[2, 0x1300, 30]).unwrap();
+        let mut material = [0f32; 13];
+        material[0] = 1.;
+        material[3] = 1.;
+        write(c, 0x1400, &material.map(f32::to_bits)).unwrap();
+        call(c, d, "SetMaterial", &[0x1400, 30]).unwrap();
+        call(c, d, "LightEnable", &[0, 1]).unwrap();
+        call(c, d, "ProcessVertices", &[0, 1, 1, dst, 0]).unwrap();
+        call(c, dst, "Lock", &[20, 20, 0x1200, 1]).unwrap();
+        let [p] = read(c, 0x1200).unwrap();
+        assert_eq!(
+            read(c, p),
+            Ok([
+                28f32.to_bits(),
+                16f32.to_bits(),
+                0.25f32.to_bits(),
+                0.5f32.to_bits(),
+                0xffff0000
+            ])
+        );
+        call(c, dst, "Unlock", &[]).unwrap();
+        for id in [src, dst, d, f] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+    })
+}
+
+#[test]
+fn sample_budget_and_release_are_transactional() {
+    fixture(false, |c, f, d| {
+        let before = call(c, d, "GetAvailablePoolMem", &[1]).unwrap();
+        let data = created(c, d, "CreateTexture", &[64, 64, 1, 0, 4, 1]);
+        assert_eq!(call(c, d, "GetAvailablePoolMem", &[1]), Ok(before - 8192));
+        call(c, data, "Release", &[]).unwrap();
+        assert_eq!(call(c, d, "GetAvailablePoolMem", &[1]), Ok(before));
+        assert_eq!(
+            call(c, d, "CreateRenderTarget", &[2048, 2048, 4, 4, 0, 0x1100]),
+            Err(OOM)
+        );
+        assert_eq!(read(c, 0x1100), Ok([0]));
+        let color = created(c, d, "CreateRenderTarget", &[32, 32, 4, 4, 0]);
+        let depth = created(c, d, "CreateDepthStencilSurface", &[32, 32, 23, 2]);
+        call(c, color, "GetDesc", &[0x1200]).unwrap();
+        assert_eq!(read(c, 0x1214), Ok([4]));
+        assert_eq!(call(c, d, "SetRenderTarget", &[color, depth]), Err(INVALID));
+        for id in [color, depth] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+        SESSION.with_borrow(|s| assert_eq!(s.targets.samples.bytes(), 0));
+        for id in [d, f] {
             call(c, id, "Release", &[]).unwrap();
         }
     })

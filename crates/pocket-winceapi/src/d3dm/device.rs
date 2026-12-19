@@ -32,7 +32,8 @@ impl Display {
         if (pp[0], pp[1]) != size
             || pp[2] != 4
             || pp[3] > 1
-            || pp[4] != 0
+            || !targets::samples::supported(pp[4])
+            || pp[4] != 0 && pp[5] != 1
             || !(1..=4).contains(&pp[5])
             || pp[7] != 0 && !matches!(pp[8], 23 | 24)
             || pp[9] != 0
@@ -251,7 +252,10 @@ impl Session {
                 if a[1] == 0 && matches!(a[2], 2..=4) && matches!(a[3], 2..=4) => {}
             "CheckDeviceType"
                 if a[1] == 0 && a[2] == 4 && (a[3] == 4 || a[3] == 0 && a[4] != 0) => {}
-            "CheckDeviceMultiSampleType" if a[1] == 0 && a[2] == 4 && a[4] == 0 => {}
+            "CheckDeviceMultiSampleType"
+                if a[1] == 0
+                    && matches!(a[2], 2..=4 | 23 | 24)
+                    && targets::samples::supported(a[4]) => {}
             "CheckDepthStencilMatch"
                 if a[1..3] == [0, 4] && matches!(a[3], 2..=4) && matches!(a[4], 23 | 24) => {}
             "CheckDeviceFormat"
@@ -264,6 +268,7 @@ impl Session {
                 write(c, a[5], &[0])?;
                 require(a[1] == 0 && self.display.is_none())?;
                 let (mut fresh, pp) = Display::prepare(c, a[4], [a[0], a[1], a[2], a[3]])?;
+                let targets = targets::Targets::for_display(&fresh, pp[4])?;
                 write(c, a[4], &pp)?;
                 self.add_ref(id)?;
                 let ptr = match self.publish(c, Kind::Device, 0, a[5]) {
@@ -276,6 +281,7 @@ impl Session {
                 fresh.factory = id;
                 fresh.id = ptr;
                 self.extra.swap_effect(ptr, pp[5]);
+                self.targets = targets;
                 self.display = Some(fresh);
             }
             _ => return Err(UNAVAILABLE),
@@ -295,7 +301,22 @@ impl Session {
                 dev.active_stages().map_err(status)?;
                 write(c, a[0], &[1])?;
             }
-            "GetInfo" => return Err(UNAVAILABLE), // No vendor-specific information blocks.
+            "GetViewport" => write(c, a[0], &self.targets.viewport(dev))?,
+            "SetViewport" => {
+                let v = read(c, a[0])?;
+                require(self.targets.valid_viewport(dev, v))?;
+                self.targets.viewport = Some(v);
+            }
+            "GetInfo" => {
+                // Windows CE release middleware has no debug driver blocks.
+                require(
+                    !dev.in_scene() && a[1] != 0 && a[2] != 0 && a[1].checked_add(a[2]).is_some(),
+                )?;
+                c.cpu
+                    .check_guest_access(a[1], a[2], pocket_cpu::Prot::WRITE)
+                    .map_err(|_| INVALID)?;
+                return Ok(1); // S_FALSE, output remains untouched.
+            }
             "ResourceManagerDiscardBytes" => {
                 let mut names = Vec::new();
                 let mut bytes = 0;
@@ -326,7 +347,13 @@ impl Session {
             | "GetDepthStencilSurface"
             | "SetRenderTarget" => return self.target_call(c, name, a),
             "TestCooperativeLevel" => {}
-            "GetAvailablePoolMem" => return Ok(0),
+            "GetAvailablePoolMem" => {
+                return Ok(if a[0] <= 1 {
+                    self.available_resource_bytes()
+                } else {
+                    0
+                })
+            }
             "GetDirect3D" => {
                 let id = d.factory;
                 return self.return_ref(c, a[0], id);
@@ -338,7 +365,13 @@ impl Session {
             "EndScene" => dev.end_scene().map_err(status)?,
             "Present" => {
                 let region = Region::read(c, a, self.extra.copy_swap.contains(&d.id))?;
-                d.present(c, region)?;
+                if self.targets.samples.count(0) != 0 {
+                    require(!dev.in_scene())?;
+                    let pixels = self.targets.samples.resolve(dev, 0)?;
+                    transfer::present_rgba(c, &pixels, region)?;
+                } else {
+                    d.present(c, region)?;
+                }
             }
             "Clear" => {
                 require((1..=7).contains(&a[2]) && a[0] <= 4096 && (a[0] == 0) == (a[1] == 0))?;
@@ -361,7 +394,7 @@ impl Session {
                     if areas.is_empty() {
                         return dev.clear_attachments(color, depth, stencil).map_err(status);
                     }
-                    for area in areas {
+                    for &area in &areas {
                         dev.clear_region(color, depth, stencil, Some(area))
                             .map_err(status)?
                     }
@@ -437,11 +470,12 @@ impl Session {
                         dev.projection[13] = 1. - y;
                     }
                     dev.lighting = false;
-                    let result = self.targets.render(dev, &d.states, draw);
+                    let result = self.targets.render(dev, &d.states, vb.transformed(), draw);
                     (dev.view, dev.world, dev.projection, dev.lighting) = saved;
                     result?;
                 } else {
-                    self.targets.render(dev, &d.states, draw)?
+                    self.targets
+                        .render(dev, &d.states, vb.transformed(), draw)?
                 }
             }
             _ => d.state(c, name, a)?,
@@ -464,6 +498,7 @@ impl Session {
                     .all(|(id, r)| !r.locked && (r.pool != 0 || self.objects[id].refs == 0)),
         )?;
         let (mut next, pp) = Display::prepare(c, params, old.creation)?;
+        let targets = targets::Targets::for_display(&next, pp[4])?;
         self.capture_targets().map_err(|_| INVALID)?;
         let old = self.display.as_ref().ok_or(INVALID)?;
         next.id = old.id;
@@ -484,7 +519,7 @@ impl Session {
         }
         self.extra.swap_effect(next.id, pp[5]);
         self.display = Some(next);
-        self.targets = Default::default();
+        self.targets = targets;
         self.extra.reset();
         let dead: Vec<_> = self
             .objects

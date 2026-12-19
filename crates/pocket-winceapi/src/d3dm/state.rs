@@ -103,15 +103,6 @@ impl Display {
             "GetLightEnable" => {
                 write(c, a[1], &[dev.lights.get(i).ok_or(INVALID)?.enabled as u32])?
             }
-            "GetViewport" | "SetViewport" => {
-                let (w, h) = dev.size();
-                let v = [0, 0, w, h, 0, 1f32.to_bits()];
-                if name == "GetViewport" {
-                    write(c, a[0], &v)?
-                } else if read(c, a[0])? != v {
-                    return Err(UNAVAILABLE);
-                }
-            }
             "SetRenderState" | "GetRenderState" => self.render(c, name, i, a[1])?,
             "SetTextureStageState" | "GetTextureStageState" => {
                 let s = dev.stages.get_mut(i).ok_or(INVALID)?;

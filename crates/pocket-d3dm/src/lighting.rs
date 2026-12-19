@@ -91,6 +91,12 @@ impl Device {
         math::unit([-x, -y, -z]).unwrap_or(orthogonal)
     }
 
+    /// ProcessVertices and immediate draws use the same material and lights.
+    pub fn vertex_lighting(&mut self) -> Result<&pocket_gles::lighting::LightingState, Error> {
+        self.apply_lighting(false)?;
+        Ok(&self.context.lighting)
+    }
+
     pub(crate) fn apply_lighting(&mut self, textured: bool) -> Result<(), Error> {
         self.context.lighting.enabled = self.lighting;
         if !self.lighting {

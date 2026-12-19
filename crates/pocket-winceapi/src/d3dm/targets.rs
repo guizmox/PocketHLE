@@ -1,6 +1,7 @@
 //! Only the presentation surface belongs to the window. Additional color
 //! surfaces own their pixels and can share compatible depth attachments.
 use super::*;
+pub(super) mod samples;
 use pocket_gles::raster::{CompareFunc, RenderTarget, Stencil, StencilTest};
 use serde::{Deserialize, Serialize};
 
@@ -19,12 +20,46 @@ pub(super) struct Depth {
 }
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Targets {
+    #[serde(skip)]
+    pub samples: samples::Samples,
+    #[serde(skip)]
+    pub viewport: Option<[u32; 6]>,
     pub colors: HashMap<u32, Color>,
     pub depths: HashMap<u32, Depth>,
     pub color: u32,
     pub depth: u32,
     pub back: u32,
     pub auto: u32,
+}
+impl Depth {
+    fn new(w: u32, h: u32, fmt: u32) -> Self {
+        let n = (w * h) as usize;
+        Self {
+            size: (w, h),
+            pixels: vec![1.; n],
+            stencil: (fmt == 23).then(|| Stencil {
+                pixels: vec![0; n],
+                test: None,
+            }),
+        }
+    }
+}
+fn pass(
+    dev: &mut Device,
+    keys: pocket_gles::gpu::AttachmentKeys,
+    target: &mut RenderTarget,
+    depth: Option<&mut Depth>,
+    run: impl FnOnce(&mut Device) -> Result<()>,
+) -> Result<()> {
+    let Some(depth) = depth else {
+        return dev.with_target(keys, target, run).map_err(status)?;
+    };
+    std::mem::swap(&mut target.depth, &mut depth.pixels);
+    std::mem::swap(&mut target.stencil, &mut depth.stencil);
+    let result = dev.with_target(keys, target, run);
+    std::mem::swap(&mut target.depth, &mut depth.pixels);
+    std::mem::swap(&mut target.stencil, &mut depth.stencil);
+    result.map_err(status)?
 }
 fn supported_size(w: u32, h: u32) -> bool {
     (1..=2048).contains(&w) && (1..=2048).contains(&h)
@@ -72,7 +107,7 @@ impl Targets {
                     + d.stencil.as_ref().map_or(0, |s| s.pixels.len())
             })
             .sum::<usize>();
-        if color_bytes + depth_bytes + additional > 64 << 20 {
+        if (color_bytes + depth_bytes + additional) as u64 + self.samples.bytes() > 64 << 20 {
             return Err(OOM);
         }
         Ok(())
@@ -80,11 +115,35 @@ impl Targets {
     fn matches_depth(&self, id: u32, size: (u32, u32)) -> bool {
         id == 0 || self.depths.get(&id).is_some_and(|d| d.size == size)
     }
+    pub fn viewport(&self, dev: &Device) -> [u32; 6] {
+        self.viewport.unwrap_or_else(|| {
+            let (w, h) = self
+                .colors
+                .get(&self.color)
+                .map_or(dev.size(), |c| (c.target.width, c.target.height));
+            [0, 0, w, h, 0, 1f32.to_bits()]
+        })
+    }
+    pub fn valid_viewport(&self, dev: &Device, [x, y, w, h, near, far]: [u32; 6]) -> bool {
+        let size = self
+            .colors
+            .get(&self.color)
+            .map_or(dev.size(), |c| (c.target.width, c.target.height));
+        let (near, far) = (f32::from_bits(near), f32::from_bits(far));
+        w != 0
+            && h != 0
+            && x.checked_add(w).is_some_and(|r| r <= size.0)
+            && y.checked_add(h).is_some_and(|b| b <= size.1)
+            && near >= 0.
+            && near <= far
+            && far <= 1.
+    }
     pub fn render(
         &mut self,
         dev: &mut Device,
         states: &[u32],
-        draw: impl FnOnce(&mut Device) -> Result<()>,
+        transformed: bool,
+        draw: impl Fn(&mut Device) -> Result<()>,
     ) -> Result<()> {
         let test = if states[22] != 0 {
             Some(StencilTest {
@@ -100,18 +159,38 @@ impl Targets {
         } else {
             None
         };
+        let viewport = self.viewport;
         let run = |dev: &mut Device| {
             dev.set_attachment_tests(states[48] != 0, test)
                 .map_err(status)?;
-            draw(dev)
+            if let Some([x, y, w, h, near, far]) = viewport {
+                dev.with_viewport(
+                    [x, y, w, h],
+                    [f32::from_bits(near), f32::from_bits(far)],
+                    transformed,
+                    &draw,
+                )
+                .map_err(status)?
+            } else {
+                draw(dev)
+            }
         };
+        if !transformed && self.samples.count(self.color) != 0 {
+            let [_, _, w, h, _, _] = self.viewport(dev);
+            return self
+                .samples
+                .run(dev, self.color, self.depth, Some((w, h)), run);
+        }
         self.with_attachments(dev, run)
     }
     pub fn with_attachments(
         &mut self,
         dev: &mut Device,
-        run: impl FnOnce(&mut Device) -> Result<()>,
+        run: impl Fn(&mut Device) -> Result<()>,
     ) -> Result<()> {
+        if self.samples.count(self.color) != 0 {
+            return self.samples.run(dev, self.color, self.depth, None, run);
+        }
         if self.color == 0 {
             return run(dev);
         }
@@ -121,16 +200,13 @@ impl Targets {
             depth: self.depth,
             texture: color.texture,
         };
-        let target = &mut color.target;
-        let Some(depth) = self.depths.get_mut(&self.depth) else {
-            return dev.with_target(keys, target, run).map_err(status)?;
-        };
-        std::mem::swap(&mut target.depth, &mut depth.pixels);
-        std::mem::swap(&mut target.stencil, &mut depth.stencil);
-        let result = dev.with_target(keys, target, run);
-        std::mem::swap(&mut target.depth, &mut depth.pixels);
-        std::mem::swap(&mut target.stencil, &mut depth.stencil);
-        result.map_err(status)?
+        pass(
+            dev,
+            keys,
+            &mut color.target,
+            self.depths.get_mut(&self.depth),
+            run,
+        )
     }
     pub fn valid(&self) -> bool {
         if self.budget(0).is_err() || (self.color != 0 && !self.colors.contains_key(&self.color)) {
@@ -169,7 +245,11 @@ impl Session {
         };
         let dev = &mut d.device;
         dev.capture_attachments()?;
+        self.targets.samples.capture(dev)?;
         for (&key, color) in &mut self.targets.colors {
+            if self.targets.samples.count(key) != 0 {
+                continue;
+            }
             if let Some(&(parent, level)) = self.surfaces.get(&key) {
                 let t = self
                     .resources
@@ -189,6 +269,9 @@ impl Session {
             }
         }
         for (&key, z) in &mut self.targets.depths {
+            if self.targets.samples.count(key) != 0 {
+                continue;
+            }
             dev.capture_depth(key, z.size, &mut z.pixels, z.stencil.as_mut())?;
         }
         Ok(())
@@ -215,7 +298,7 @@ impl Session {
                 write(c, out, &[0])?;
                 let (w, h, fmt) = (a[0], a[1], a[2]);
                 require(supported_size(w, h))?;
-                if a[3] != 0
+                if !samples::supported(a[3])
                     || (if depth {
                         !matches!(fmt, 23 | 24)
                     } else {
@@ -224,28 +307,22 @@ impl Session {
                 {
                     return Err(UNAVAILABLE);
                 }
-                if depth {
+                let id = if depth {
                     self.targets
                         .budget((w * h) as usize * if fmt == 23 { 5 } else { 4 })?;
-                    let id = self.publish(c, Kind::Surface, 0, out)?;
-                    let n = (w * h) as usize;
-                    self.targets.depths.insert(
-                        id,
-                        Depth {
-                            size: (w, h),
-                            pixels: vec![1.; n],
-                            stencil: (fmt == 23).then(|| Stencil {
-                                pixels: vec![0; n],
-                                test: None,
-                            }),
-                        },
-                    );
+                    let id = self.allocate(c, Kind::Surface, 0)?;
+                    self.targets.depths.insert(id, Depth::new(w, h, fmt));
+                    id
                 } else {
-                    let id = self.create_color(c, w, h, fmt)?;
-                    if let Err(hr) = write(c, out, &[id]) {
-                        self.remove(c, id);
-                        return Err(hr);
-                    }
+                    self.create_color(c, w, h, fmt)?
+                };
+                if let Err(hr) = self
+                    .targets
+                    .add_samples(id, (w, h), fmt, a[3])
+                    .and_then(|_| write(c, out, &[id]))
+                {
+                    self.remove(c, id);
+                    return Err(hr);
                 }
             }
             "GetRenderTarget" | "GetDepthStencilSurface" | "GetBackBuffer" => {
@@ -286,6 +363,9 @@ impl Session {
                 let (rt, z) = (a[0], a[1]);
                 require(rt != 0)?;
                 let primary = rt == self.targets.back;
+                if !primary && z != 0 {
+                    require(self.targets.samples.count(rt) == self.targets.samples.count(z))?;
+                }
                 if primary {
                     require(z == self.targets.auto || z == 0)?;
                 } else if let Some(&(parent, level)) = self.surfaces.get(&rt) {
@@ -339,6 +419,7 @@ impl Session {
                         .update_level(r.texture.as_ref().ok_or(INVALID)?, level, pixels)
                         .map_err(status)?;
                 }
+                self.targets.viewport = None;
                 self.targets.color = if primary { 0 } else { rt };
                 self.targets.depth = if primary { 0 } else { z };
                 for id in [old.0, old.1] {
@@ -382,11 +463,19 @@ impl Session {
             let rt = self.targets.colors.get(&id).ok_or(INVALID)?;
             (rt.format, 1, rt.target.width, rt.target.height)
         };
+        let samples =
+            self.targets
+                .samples
+                .count(if id == self.targets.back || id == self.targets.auto {
+                    0
+                } else {
+                    id
+                });
         let bpp = if matches!(fmt, 4 | 24) { 2 } else { 4 };
         write(
             c,
             a[0],
-            &[fmt, ty, u32::from(ty != 2), 1, w * h * bpp, 0, w, h],
+            &[fmt, ty, u32::from(ty != 2), 1, w * h * bpp, samples, w, h],
         )?;
         Ok(0)
     }
