@@ -582,6 +582,13 @@ impl Context {
         }
     }
 
+    /// Temporarily use CPU attachments without destroying the main renderer
+    /// or its geometry reservations. The same operation restores both.
+    pub fn swap_software_surface(&mut self, surface: &mut SurfaceBuffers, requested: &mut bool) {
+        self.park_surface(surface);
+        std::mem::swap(&mut self.gpu_requested, requested);
+    }
+
     pub fn park_surface(&mut self, surface: &mut SurfaceBuffers) {
         std::mem::swap(&mut self.target, &mut surface.target);
         std::mem::swap(&mut self.gpu, &mut surface.gpu);

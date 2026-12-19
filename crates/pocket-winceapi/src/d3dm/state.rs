@@ -137,7 +137,18 @@ impl Display {
                         }
                         1 + u32::from(*linear)
                     }
-                    13 if !set || v == 0 => 0,
+                    13 => {
+                        if set {
+                            require(v <= 2)?;
+                            s.sampler.linear_mip = v == 2;
+                            s.sampler.point_mip = v == 1;
+                        }
+                        if s.sampler.linear_mip {
+                            2
+                        } else {
+                            u32::from(s.sampler.point_mip)
+                        }
+                    }
                     _ => return Err(UNAVAILABLE),
                 };
                 if !set {
@@ -149,13 +160,13 @@ impl Display {
         Ok(())
     }
     fn render(&mut self, c: &mut CallCtx, name: &str, i: usize, v: u32) -> Result<()> {
-        if !matches!(i, 2 | 3 | 5..=15 | 21 | 37 | 38 | 41 | 48) {
+        if !matches!(i, 2 | 3 | 5..=15 | 21..=29 | 37 | 38 | 41 | 48) {
             return Err(UNAVAILABLE);
         }
         if name == "GetRenderState" {
             return write(c, v, &[self.states[i]]);
         }
-        let mut next = self.states;
+        let mut next: [u32; 50] = self.states.as_slice().try_into().map_err(|_| INVALID)?;
         next[i] = v;
         let d = &mut self.device;
         match i {
@@ -174,19 +185,22 @@ impl Display {
                     _ => return Err(INVALID),
                 }
             }
-            8 if v == 4 => {}
+            8 => d.set_depth_comparison(v).map_err(status)?,
             11 => d.set_dither(v != 0).map_err(status)?,
             13 => d.fog.enabled = v != 0,
             14 => d.specular_enabled = v != 0,
             15 => d.fog.color = v,
             21 => d.fog.range = v != 0,
+            22 => require(v <= 1)?,
+            23..=26 => require((1..=8).contains(&v))?,
+            27..=29 => {}
             37 => d.lighting = v != 0,
             38 => d.ambient = v,
             41 => d.local_viewer = v != 0,
-            48 if v <= 1 => d.set_depth_test(v != 0).map_err(status)?,
+            48 => require(v <= 1)?,
             _ => return Err(UNAVAILABLE),
         }
-        self.states = next;
+        self.states[i] = v;
         Ok(())
     }
 }

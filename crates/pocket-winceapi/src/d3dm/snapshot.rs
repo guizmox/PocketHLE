@@ -1,0 +1,132 @@
+//! The native section exists only for live COM objects. GPU handles are
+//! never persisted. Guest heap addresses remain owned by the kernel archive.
+use super::*;
+use pocket_kernel::KernelState;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+pub struct Snapshot {
+    #[serde(with = "serde_bytes")]
+    objects: Vec<u8>,
+    graphics: Option<pocket_d3dm::GraphicsSnapshot>,
+}
+pub fn capture() -> std::result::Result<Option<Snapshot>, String> {
+    SESSION.with_borrow(|s| {
+        if s.objects.is_empty() {
+            return Ok(None);
+        }
+        let graphics = s
+            .display
+            .as_ref()
+            .map(|d| d.device.capture_graphics())
+            .transpose()?;
+        let mut objects = Vec::new();
+        pocket_snapshot::write_value(&mut objects, s).map_err(|e| e.to_string())?;
+        Ok(Some(Snapshot { objects, graphics }))
+    })
+}
+pub fn restore_snapshot(
+    saved: Option<Snapshot>,
+    kernel: &KernelState,
+) -> std::result::Result<(), String> {
+    let Some(saved) = saved else {
+        take();
+        return Ok(());
+    };
+    let mut input = saved.objects.as_slice();
+    let mut session: Session = pocket_snapshot::read_value(&mut input, saved.objects.len() as u64)
+        .map_err(|e| e.to_string())?;
+    if !input.is_empty()
+        || session.objects.is_empty()
+        || session.objects.len() > 1024
+        || !session.targets.valid()
+    {
+        return Err("invalid native D3DM snapshot".into());
+    }
+    match (session.display.as_mut(), saved.graphics) {
+        (Some(d), Some(graphics)) => d.device.restore_graphics(graphics)?,
+        (None, None) if session.objects.values().all(|o| o.kind == Kind::Factory) => {}
+        _ => return Err("missing native D3DM device state".into()),
+    }
+    session
+        .validate(kernel)
+        .map_err(|hr| format!("invalid D3DM resources or unavailable renderer ({hr:#x})"))?;
+    restore(session);
+    Ok(())
+}
+impl Session {
+    fn validate(&mut self, k: &KernelState) -> Result<()> {
+        let mut total = 0u64;
+        let kind = |id: u32| self.objects.get(&id).map(|o| o.kind);
+        for (&id, o) in &self.objects {
+            let head = (o.kind.methods().len() as u32 + 1) * 4;
+            let len = match o.kind {
+                Kind::Device => {
+                    require(self.display.as_ref().is_some_and(|d| d.id == id))?;
+                    0
+                }
+                Kind::Factory => 0,
+                Kind::Surface => {
+                    require(self.surfaces.contains_key(&id) || self.targets.contains(id))?;
+                    0
+                }
+                _ => self.resources.get_mut(&id).ok_or(INVALID)?.restore(
+                    &mut self.display.as_mut().ok_or(INVALID)?.device,
+                    id,
+                    o.kind,
+                )?,
+            };
+            require(id != 0 && k.heap.msize(id) == Some(head + len))?;
+            total += u64::from(len);
+        }
+        require(
+            total <= 32 << 20
+                && self.resources.keys().all(|id| {
+                    matches!(kind(*id), Some(Kind::Texture | Kind::Vertex | Kind::Index))
+                }),
+        )?;
+        for (&id, &(owner, level)) in &self.surfaces {
+            require(
+                kind(id) == Some(Kind::Surface)
+                    && kind(owner) == Some(Kind::Texture)
+                    && self.resources.get(&owner).is_some_and(|r| level < r.levels),
+            )?;
+        }
+        let t = &self.targets;
+        for id in t
+            .colors
+            .keys()
+            .chain(t.depths.keys())
+            .copied()
+            .chain([t.auto, t.back].into_iter().filter(|x| *x != 0))
+        {
+            require(kind(id) == Some(Kind::Surface))?;
+        }
+        if let Some(d) = self.display.as_mut() {
+            require(
+                kind(d.id) == Some(Kind::Device)
+                    && kind(d.factory) == Some(Kind::Factory)
+                    && d.states.len() == 50
+                    && (1..=8).contains(&d.states[26])
+                    && d.device.size() == (k.framebuffer.width, k.framebuffer.height),
+            )?;
+            require(
+                (d.stream == 0 || kind(d.stream) == Some(Kind::Vertex))
+                    && (d.indices == 0 || kind(d.indices) == Some(Kind::Index)),
+            )?;
+            for (stage, &id) in d.textures.iter().enumerate() {
+                if id != 0 {
+                    let texture = self
+                        .resources
+                        .get(&id)
+                        .and_then(|r| r.texture.as_ref())
+                        .ok_or(INVALID)?;
+                    d.device
+                        .bind_texture(stage, Some(texture))
+                        .map_err(status)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}

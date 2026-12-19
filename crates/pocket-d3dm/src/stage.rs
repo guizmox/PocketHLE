@@ -7,7 +7,7 @@ use pocket_gles::{
 
 pub const MAX_STAGES: usize = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     Disable = 1,
     SelectArg1,
@@ -41,7 +41,7 @@ impl TryFrom<i32> for Operation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Argument {
     Diffuse = 0,
     Current = 1,
@@ -70,7 +70,7 @@ impl Argument {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
 pub struct Channel {
     pub operation: Operation,
     pub first: Argument,
@@ -116,7 +116,7 @@ impl Channel {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
 pub struct TextureStage {
     pub sampler: Sampler,
     pub coordinate: usize,

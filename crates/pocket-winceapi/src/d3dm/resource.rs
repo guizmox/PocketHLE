@@ -4,16 +4,19 @@ use super::*;
 mod surface;
 use pocket_d3dm::{Texture, VertexBuffer, MAX_VERTICES};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Resource {
+    pub levels: u32,
+    pub locked_level: u32,
     data: u32,
     len: u32,
-    usage: u32,
-    format: u32,
-    ty: u32,
-    pool: u32,
+    pub usage: u32,
+    pub format: u32,
+    pub ty: u32,
+    pub pool: u32,
     priority: u32,
     pub stride: u32,
-    size: (u32, u32),
+    pub size: (u32, u32),
     pub locked: bool,
     readonly: bool,
     dc: Option<(u32, u32)>,
@@ -103,11 +106,39 @@ fn rgba(format: u32, mut bytes: Vec<u8>) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+fn mip(size: (u32, u32), stride: u32, level: u32) -> (u32, u32, u32, u32) {
+    let (mut w, mut h) = size;
+    let mut offset = 0;
+    for _ in 0..level {
+        offset += w * h * stride;
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+    (w, h, offset, w * h * stride)
+}
 impl Resource {
+    pub fn level(&self, n: u32) -> Result<(u32, u32, u32, u32)> {
+        require(n < self.levels)?;
+        Ok(mip(self.size, self.stride, n))
+    }
+    fn read_bytes(&self, c: &mut CallCtx, offset: u32, len: u32) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len as usize).map_err(|_| OOM)?;
+        bytes.resize(len as usize, 0);
+        c.cpu
+            .read_mem_into(self.data.checked_add(offset).ok_or(INVALID)?, &mut bytes)
+            .map_err(|_| INVALID)?;
+        Ok(bytes)
+    }
+    fn decode_level(&self, c: &mut CallCtx, level: u32) -> Result<Vec<u8>> {
+        let (_, _, offset, len) = self.level(level)?;
+        rgba(self.format, self.read_bytes(c, offset, len)?)
+    }
+
     pub fn transformed(&self) -> bool {
         self.format & 7 >= 2
     }
-    fn lock(&mut self, c: &mut CallCtx, p: u32, off: u32, flags: u32) -> Result<()> {
+    fn lock(&mut self, c: &mut CallCtx, p: u32, off: u32, flags: u32, level: u32) -> Result<()> {
         require(
             !self.locked
                 && flags & !15 == 0
@@ -115,23 +146,36 @@ impl Resource {
         )?;
         let address = self.data.checked_add(off).ok_or(INVALID)?;
         if self.ty == 3 {
-            write(c, p, &[self.size.0 * self.stride, address])?
+            write(c, p, &[self.level(level)?.0 * self.stride, address])?
         } else {
             write(c, p, &[address])?
         }
+        self.locked_level = level;
         self.locked = true;
         self.readonly = flags & 1 != 0;
         Ok(())
     }
-    fn upload(&mut self, c: &mut CallCtx, d: &mut Display, id: u32) -> Result<()> {
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(self.len as usize)
-            .map_err(|_| OOM)?;
-        bytes.resize(self.len as usize, 0);
-        c.cpu
-            .read_mem_into(self.data, &mut bytes)
-            .map_err(|_| INVALID)?;
+    fn upload(&mut self, c: &mut CallCtx, d: &mut Display) -> Result<()> {
+        if self.ty == 3 {
+            if let Some(texture) = &self.texture {
+                // A lock covers exactly one level. Keep the existing binding and other levels.
+                let pixels = self.decode_level(c, self.locked_level)?;
+                return d
+                    .device
+                    .update_level(texture, self.locked_level, &pixels)
+                    .map_err(status);
+            }
+            let chain = (0..self.levels)
+                .map(|i| self.decode_level(c, i))
+                .collect::<Result<_>>()?;
+            self.texture = Some(
+                d.device
+                    .upload_levels(self.size.0, self.size.1, chain)
+                    .map_err(status)?,
+            );
+            return Ok(());
+        }
+        let bytes = self.read_bytes(c, 0, self.len)?;
         match self.ty {
             6 => {
                 let data = vertices(self.format, bytes, d.device.size())?;
@@ -153,22 +197,7 @@ impl Resource {
                     .commit_indices(&mut self.indices, indices)
                     .map_err(status)?;
             }
-            _ => {
-                let texture = d
-                    .device
-                    .upload_rgba(self.size.0, self.size.1, rgba(self.format, bytes)?)
-                    .map_err(status)?;
-                if let Some(old) = self.texture.replace(texture) {
-                    let _ = d.device.release_texture(old);
-                }
-                for (stage, &bound) in d.textures.iter().enumerate() {
-                    if bound == id {
-                        d.device
-                            .bind_texture(stage, self.texture.as_ref())
-                            .map_err(status)?;
-                    }
-                }
-            }
+            _ => return Err(INVALID),
         }
         Ok(())
     }
@@ -183,11 +212,15 @@ impl Session {
         let tex = name == "CreateTexture";
         let out = if tex { a[6] } else { a[4] };
         write(c, out, &[0])?;
+        let mut levels = 1;
         let (kind, ty, format, usage, pool, stride, len, size) = if tex {
-            if a[2] != 1 || !matches!(a[4], 2..=4) {
+            if !matches!(a[4], 2..=4) {
                 return Err(UNAVAILABLE);
             }
             require((1..=2048).contains(&a[0]) && (1..=2048).contains(&a[1]))?;
+            let max = a[0].max(a[1]).ilog2() + 1;
+            levels = if a[2] == 0 { max } else { a[2] };
+            require(levels <= max)?;
             let bpp = if a[4] == 4 { 2 } else { 4 };
             (
                 Kind::Texture,
@@ -196,7 +229,7 @@ impl Session {
                 a[3],
                 a[5],
                 bpp,
-                a[0] * a[1] * bpp,
+                mip((a[0], a[1]), bpp, levels).2,
                 (a[0], a[1]),
             )
         } else {
@@ -213,7 +246,11 @@ impl Session {
             require(a[0] != 0 && a[0].is_multiple_of(stride))?;
             (kind, ty, a[2], a[1], a[3], stride, a[0], (0, 0))
         };
-        if pool > 1 || (tex && pool == 0) || usage & !(if tex { 0x38 } else { 0xb0 }) != 0 {
+        if pool > 1
+            || (tex && pool == 0 && usage & 1 == 0)
+            || (tex && usage & 1 != 0 && usage & 0x10 != 0)
+            || usage & !(if tex { 0x39 } else { 0xb0 }) != 0
+        {
             return Err(UNAVAILABLE);
         }
         // Bound both guest shadow memory and derived renderer allocations.
@@ -229,7 +266,7 @@ impl Session {
         }
         let mut vertices = None;
         let mut indices = Default::default();
-        if pool == 0 {
+        if pool == 0 && !tex {
             let dev = &mut self.display.as_mut().ok_or(INVALID)?.device;
             if !dev.gpu_active() {
                 return Err(UNAVAILABLE);
@@ -249,6 +286,8 @@ impl Session {
         self.resources.insert(
             id,
             Resource {
+                levels,
+                locked_level: 0,
                 data,
                 len,
                 format,
@@ -266,6 +305,18 @@ impl Session {
                 texture: None,
             },
         );
+        if tex && usage & 1 != 0 {
+            let result = self
+                .resources
+                .get_mut(&id)
+                .ok_or(INVALID)?
+                .upload(c, self.display.as_mut().ok_or(INVALID)?);
+            if let Err(hr) = result {
+                self.remove(c, id);
+                write(c, out, &[0])?;
+                return Err(hr);
+            }
+        }
         Ok(())
     }
     pub(super) fn bind(&mut self, c: &mut CallCtx, name: &str, a: [u32; 8]) -> Result<()> {
@@ -284,6 +335,11 @@ impl Session {
             require(r.ty == ty && (ty != 6 || a[2] == r.stride))?;
         }
         if ty == 3 {
+            require(
+                self.surfaces
+                    .get(&self.targets.color)
+                    .is_none_or(|(owner, _)| *owner != id),
+            )?;
             let texture = r.map(|r| r.texture.as_ref().ok_or(INVALID)).transpose()?;
             d.device
                 .bind_texture(a[0] as usize, texture)
@@ -312,38 +368,106 @@ impl Session {
             "GetType" => return Ok(r.ty),
             "SetPriority" => return Ok(std::mem::replace(&mut r.priority, a[0])),
             "GetPriority" => return Ok(r.priority),
-            "GetLevelCount" => return Ok(1),
+            "GetLevelCount" => return Ok(r.levels),
             "GetLOD" | "SetLOD" | "PreLoad" => {}
             "GetDesc" if r.ty == 6 => write(c, a[0], &[29, 6, r.usage, r.pool, r.len, r.format])?,
             "GetDesc" => write(c, a[0], &[r.format, 7, r.usage, r.pool, r.len])?,
-            "GetLevelDesc" if a[0] == 0 => write(
-                c,
-                a[1],
-                &[r.format, 3, r.usage, r.pool, r.len, 0, r.size.0, r.size.1],
-            )?,
+            "GetLevelDesc" => {
+                let (w, h, _, len) = r.level(a[0])?;
+                write(c, a[1], &[r.format, 1, r.usage, r.pool, len, 0, w, h])?
+            }
             "Lock" => {
                 require(a[0] < r.len && a[1] <= r.len - a[0])?;
-                r.lock(c, a[2], a[0], a[3])?
+                r.lock(c, a[2], a[0], a[3], 0)?
             }
-            "LockRect" if a[0] == 0 => {
-                let (w, h) = r.size;
+            "LockRect" => {
+                require(r.usage & 1 == 0)?;
+                let (w, h, offset, _) = r.level(a[0])?;
                 let [x, y, right, bottom] = if a[2] == 0 {
                     [0, 0, w, h]
                 } else {
                     read(c, a[2])?
                 };
                 require(x < right && right <= w && y < bottom && bottom <= h)?;
-                r.lock(c, a[1], (y * w + x) * r.stride, a[3])?
+                r.lock(c, a[1], offset + (y * w + x) * r.stride, a[3], a[0])?
             }
             "Unlock" | "UnlockRect" => {
-                require(r.locked && r.dc.is_none() && a[0] == 0)?;
+                require(r.locked && r.dc.is_none() && a[0] == r.locked_level)?;
                 r.locked = false;
                 if !r.readonly {
-                    r.upload(c, d, id)?;
+                    r.upload(c, d)?;
                 }
             }
             _ => return Err(UNAVAILABLE),
         }
         Ok(0)
+    }
+}
+
+impl Resource {
+    pub(super) fn restore(&mut self, dev: &mut Device, id: u32, kind: Kind) -> Result<u32> {
+        let head = (kind.methods().len() as u32 + 1) * 4;
+        require(
+            id.checked_add(head) == Some(self.data)
+                && self.len > 0
+                && self.len <= 32 << 20
+                && self.pool <= 1
+                && self.levels > 0
+                && self.locked_level < self.levels,
+        )?;
+        require(self.dc.is_none() || self.locked && self.ty == 3)?;
+        let video = self.pool == 0;
+        match (kind, self.ty) {
+            (Kind::Texture, 3) => {
+                let (w, h) = self.size;
+                require(
+                    (1..=2048).contains(&w)
+                        && (1..=2048).contains(&h)
+                        && self.levels <= w.max(h).ilog2() + 1
+                        && matches!(self.format, 2..=4)
+                        && self.stride == if self.format == 4 { 2 } else { 4 },
+                )?;
+                require(mip(self.size, self.stride, self.levels).2 == self.len)?;
+                if let Some(t) = self.texture.as_mut() {
+                    dev.restore_texture(t, self.size, self.levels)
+                        .map_err(status)?
+                }
+            }
+            (Kind::Vertex, 6) => {
+                let (flags, stride) = vertex_layout(self.format)?;
+                require(
+                    self.stride == stride
+                        && self.len.is_multiple_of(stride)
+                        && self.len / stride <= MAX_VERTICES as u32,
+                )?;
+                dev.restore_vertices(
+                    &mut self.vertices,
+                    flags,
+                    (self.len / stride) as usize,
+                    video,
+                )
+                .map_err(status)?;
+            }
+            (Kind::Index, 7) => {
+                let count = self.len as usize / 2;
+                require(
+                    self.stride == 2
+                        && self.format == 27
+                        && self.len.is_multiple_of(2)
+                        && (self.indices.indices().is_empty()
+                            || self.indices.indices().len() == count),
+                )?;
+                if video {
+                    let mut replacement = dev.reserve_indices(count).map_err(status)?;
+                    if !self.indices.indices().is_empty() {
+                        dev.commit_indices(&mut replacement, self.indices.indices().to_vec())
+                            .map_err(status)?;
+                    }
+                    self.indices = replacement;
+                }
+            }
+            _ => return Err(INVALID),
+        }
+        Ok(self.len)
     }
 }

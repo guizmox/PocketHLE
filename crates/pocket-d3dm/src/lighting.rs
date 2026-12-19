@@ -4,7 +4,7 @@ use pocket_gles::matrix::transform;
 
 pub const MAX_LIGHTS: usize = 8;
 
-#[derive(Default, Debug, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Debug, Clone, Copy, PartialEq)]
 pub struct Material {
     pub ambient: [f32; 4],
     pub diffuse: [f32; 4],
@@ -12,7 +12,7 @@ pub struct Material {
     pub sharpness: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 enum Source {
     Directional([f32; 3]),
     Point {
@@ -22,7 +22,7 @@ enum Source {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Light {
     pub enabled: bool,
     pub ambient: [f32; 4],

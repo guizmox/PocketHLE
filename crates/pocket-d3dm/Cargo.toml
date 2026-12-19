@@ -9,5 +9,6 @@ authors.workspace = true
 description = "Direct3D Mobile device state and rendering for PocketHLE."
 
 [dependencies]
+serde.workspace = true
 pocket-gles = { path = "../pocket-gles" }
 log.workspace = true

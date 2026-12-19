@@ -113,6 +113,7 @@ impl SurfaceSnapshot {
                 rgb565: self.rgb565,
                 color: self.color,
                 depth: self.depth,
+                stencil: None,
             },
             gpu,
             failed: self.failed,

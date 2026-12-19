@@ -2,17 +2,92 @@
 use super::*;
 use pocket_d3dm::{IndexedDraw, Primitive, MAX_LIGHTS};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Display {
+    pub auto_format: u32,
     pub id: u32,
     pub factory: u32,
     pub device: Device,
     pub stream: u32,
     pub indices: u32,
     pub textures: [u32; MAX_STAGES],
-    pub states: [u32; 64],
+    pub states: Vec<u32>,
     creation: [u32; 4],
 }
 impl Display {
+    fn prepare(c: &mut CallCtx, params: u32, creation: [u32; 4]) -> Result<(Self, [u32; 11])> {
+        let mut pp = read::<11>(c, params)?;
+        let size = (c.kernel.framebuffer.width, c.kernel.framebuffer.height);
+        if pp[6] != 0 {
+            if pp[0] == 0 {
+                pp[0] = size.0
+            }
+            if pp[1] == 0 {
+                pp[1] = size.1
+            }
+            if pp[2] == 0 {
+                pp[2] = 4
+            }
+        }
+        if (pp[0], pp[1]) != size
+            || pp[2] != 4
+            || pp[3] > 1
+            || pp[4] != 0
+            || !(1..=4).contains(&pp[5])
+            || pp[7] != 0 && !matches!(pp[8], 23 | 24)
+            || pp[9] != 0
+            || pp[10] > 1
+            || creation[3] != 0
+        {
+            return Err(UNAVAILABLE);
+        }
+        pp[3] = 1;
+        let (gpu, scale) = crate::gles::renderer_policy();
+        let mut device =
+            Device::new(size, gpu && !(pp[7] != 0 && pp[8] == 23), scale).map_err(status)?;
+        if pp[7] != 0 {
+            device.enable_depth_surface();
+            if pp[8] == 23 {
+                device.enable_stencil().map_err(status)?;
+            }
+        }
+
+        let mut states = vec![0; 50];
+        for (k, v) in [
+            (48, u32::from(pp[7] != 0)),
+            (2, 1),
+            (5, 2),
+            (6, 1),
+            (7, 3),
+            (8, 4),
+            (10, 8),
+            (23, 1),
+            (24, 1),
+            (25, 1),
+            (26, 8),
+            (28, u32::MAX),
+            (29, u32::MAX),
+            (37, 1),
+            (41, 1),
+        ] {
+            states[k] = v;
+        }
+        Ok((
+            Display {
+                auto_format: if pp[7] != 0 { pp[8] } else { 0 },
+                id: 0,
+                factory: 0,
+                device,
+                stream: 0,
+                indices: 0,
+                textures: [0; MAX_STAGES],
+                states,
+                creation,
+            },
+            pp,
+        ))
+    }
+
     pub fn bound(&self, id: u32) -> bool {
         self.stream == id || self.indices == id || self.textures.contains(&id)
     }
@@ -56,7 +131,7 @@ fn identifier(c: &mut CallCtx, p: u32, description: &str) -> Result<()> {
 }
 fn caps(c: &mut CallCtx, p: u32, hw: pocket_gles::Acceleration) -> Result<()> {
     // D3DMCAPS is 39 DWORDs including DeviceType and AdapterOrdinal.
-    // System vertex/index buffers, single-level lockable system textures.
+    // System vertex/index buffers, lockable system textures.
     let mut words = [0; 39];
     words[2] = 1;
     words[3] = 0x1000_0004; // native float and texture
@@ -68,18 +143,20 @@ fn caps(c: &mut CallCtx, p: u32, hw: pocket_gles::Acceleration) -> Result<()> {
     if hw.transform_and_light {
         words[3] |= 0x10000;
     }
-    words[14] = 0x03000300; // point and linear min/mag
+    words[14] = 0x03030300; // point and linear min/mag
     words[16] = 0x15; // independent wrap/clamp
     words[5] = 0x67; // culling, alpha blend and alpha comparison
-    words[7] = 8; // less or equal
+    words[7] = 0xff;
     words[8] = 0x3ff;
     words[9] = 0x3ff;
     words[11] = 0xff;
     words[12] = 0x4008; // Gouraud color and alpha
-    words[13] = 4; // texture alpha
+    words[13] = 0x4004; // texture alpha
     words[18] = 2048;
     words[19] = 2048;
     words[22] = 1;
+    words[29] = 0xff;
+    words[30] = 0xff;
     words[31] = 0x3fe;
     words[32] = MAX_STAGES as u32;
     words[33] = MAX_STAGES as u32;
@@ -128,44 +205,18 @@ impl Session {
             "CheckDeviceType"
                 if a[1] == 0 && a[2] == 4 && (a[3] == 4 || a[3] == 0 && a[4] != 0) => {}
             "CheckDeviceMultiSampleType" if a[1] == 0 && a[2] == 4 && a[4] == 0 => {}
-            "CheckDepthStencilMatch" if a[1..5] == [0, 4, 4, 24] => {}
+            "CheckDepthStencilMatch"
+                if a[1..3] == [0, 4] && matches!(a[3], 2..=4) && matches!(a[4], 23 | 24) => {}
+            "CheckDeviceFormat"
+                if a[1..3] == [0, 4]
+                    && matches!((a[3], a[4], a[5]), (1, 1 | 3, 2..=4) | (0, 2, 23 | 24)) => {}
             "CheckDeviceFormat"
                 if a[1..4] == [0, 4, 0]
                     && matches!((a[4], a[5]), (3, 2..=4) | (6, 29) | (7, 27)) => {}
             "CreateDevice" => {
                 write(c, a[5], &[0])?;
                 require(a[1] == 0 && self.display.is_none())?;
-                let mut pp = read::<11>(c, a[4])?;
-                let size = (c.kernel.framebuffer.width, c.kernel.framebuffer.height);
-                if pp[6] != 0 {
-                    if pp[0] == 0 {
-                        pp[0] = size.0
-                    }
-                    if pp[1] == 0 {
-                        pp[1] = size.1
-                    }
-                    if pp[2] == 0 {
-                        pp[2] = 4
-                    }
-                }
-                if (pp[0], pp[1]) != size
-                    || pp[2] != 4
-                    || pp[3] > 1
-                    || pp[4] != 0
-                    || !(1..=4).contains(&pp[5])
-                    || pp[7] != 0 && pp[8] != 24
-                    || pp[9] != 0
-                    || pp[10] > 1
-                    || a[3] != 0
-                {
-                    return Err(UNAVAILABLE);
-                }
-                pp[3] = 1;
-                let (gpu, scale) = crate::gles::renderer_policy();
-                let mut device = Device::new(size, gpu, scale).map_err(status)?;
-                if pp[7] != 0 {
-                    device.enable_depth_surface();
-                }
+                let (mut fresh, pp) = Display::prepare(c, a[4], [a[0], a[1], a[2], a[3]])?;
                 write(c, a[4], &pp)?;
                 self.add_ref(id)?;
                 let ptr = match self.publish(c, Kind::Device, 0, a[5]) {
@@ -175,30 +226,9 @@ impl Session {
                         return Err(e);
                     }
                 };
-                let mut states = [0; 64];
-                for (k, v) in [
-                    (48, u32::from(pp[7] != 0)),
-                    (2, 1),
-                    (5, 2),
-                    (6, 1),
-                    (7, 3),
-                    (8, 4),
-                    (10, 8),
-                    (37, 1),
-                    (41, 1),
-                ] {
-                    states[k] = v;
-                }
-                self.display = Some(Display {
-                    id: ptr,
-                    factory: id,
-                    device,
-                    stream: 0,
-                    indices: 0,
-                    textures: [0; MAX_STAGES],
-                    states,
-                    creation: [a[0], a[1], a[2], a[3]],
-                });
+                fresh.factory = id;
+                fresh.id = ptr;
+                self.display = Some(fresh);
             }
             _ => return Err(UNAVAILABLE),
         }
@@ -209,6 +239,13 @@ impl Session {
         let d = self.display.as_mut().ok_or(INVALID)?;
         let dev = &mut d.device;
         match name {
+            "Reset" => return self.reset(c, a[0]),
+            "CreateRenderTarget"
+            | "CreateDepthStencilSurface"
+            | "GetRenderTarget"
+            | "GetBackBuffer"
+            | "GetDepthStencilSurface"
+            | "SetRenderTarget" => return self.target_call(c, name, a),
             "TestCooperativeLevel" => {}
             "GetAvailablePoolMem" => return Ok(0),
             "GetDirect3D" => {
@@ -222,14 +259,17 @@ impl Session {
             "EndScene" => dev.end_scene().map_err(status)?,
             "Present" => d.present(c)?,
             "Clear" => {
-                if a[0] != 0 || a[1] != 0 || !(1..=3).contains(&a[2]) {
+                if a[0] != 0 || a[1] != 0 || !(1..=7).contains(&a[2]) {
                     return Err(UNAVAILABLE);
                 }
-                dev.clear(
-                    (a[2] & 1 != 0).then_some(a[3]),
-                    (a[2] & 2 != 0).then(|| f32::from_bits(a[4])),
-                )
-                .map_err(status)?;
+                self.targets.with_attachments(dev, |dev| {
+                    dev.clear_attachments(
+                        (a[2] & 1 != 0).then_some(a[3]),
+                        (a[2] & 2 != 0).then(|| f32::from_bits(a[4])),
+                        (a[2] & 4 != 0).then_some(a[5] as u8),
+                    )
+                    .map_err(status)
+                })?;
             }
             "CreateVertexBuffer" | "CreateIndexBuffer" | "CreateTexture" => {
                 self.create_resource(c, name, a)?
@@ -288,15 +328,70 @@ impl Session {
                     dev.view = pocket_gles::IDENTITY;
                     dev.world = pocket_gles::IDENTITY;
                     dev.projection = pocket_gles::IDENTITY;
+                    // XYZRHW positions were normalized against the display at upload.
+                    // Preserve pixel coordinates on smaller or larger targets.
+                    if let Some(rt) = self.targets.colors.get(&self.targets.color) {
+                        let (w, h) = dev.size();
+                        let x = w as f32 / rt.target.width as f32;
+                        let y = h as f32 / rt.target.height as f32;
+                        dev.projection[0] = x;
+                        dev.projection[5] = y;
+                        dev.projection[12] = x - 1.;
+                        dev.projection[13] = 1. - y;
+                    }
                     dev.lighting = false;
-                    let result = draw(dev);
+                    let result = self.targets.render(dev, &d.states, draw);
                     (dev.view, dev.world, dev.projection, dev.lighting) = saved;
                     result?;
                 } else {
-                    draw(dev)?
+                    self.targets.render(dev, &d.states, draw)?
                 }
             }
             _ => d.state(c, name, a)?,
+        }
+        Ok(0)
+    }
+}
+impl Session {
+    fn reset(&mut self, c: &mut CallCtx, params: u32) -> Result<u32> {
+        let old = self.display.as_ref().ok_or(INVALID)?;
+        require(
+            !old.device.in_scene()
+                && !self
+                    .objects
+                    .values()
+                    .any(|o| o.kind == Kind::Surface && o.refs > 0)
+                && self
+                    .resources
+                    .iter()
+                    .all(|(id, r)| !r.locked && (r.pool != 0 || self.objects[id].refs == 0)),
+        )?;
+        let (mut next, pp) = Display::prepare(c, params, old.creation)?;
+        next.id = old.id;
+        next.factory = old.factory;
+        let mut replacements = Vec::new();
+        for (&id, r) in &self.resources {
+            if r.texture.is_some() && self.objects[&id].refs > 0 {
+                let texture = old
+                    .device
+                    .copy_texture(r.texture.as_ref().ok_or(INVALID)?, &mut next.device)
+                    .map_err(status)?;
+                replacements.push((id, texture));
+            }
+        }
+        write(c, params, &pp)?;
+        for (id, texture) in replacements {
+            self.resources.get_mut(&id).ok_or(INVALID)?.texture = Some(texture);
+        }
+        self.display = Some(next);
+        self.targets = Default::default();
+        let dead: Vec<_> = self
+            .objects
+            .iter()
+            .filter_map(|(&id, o)| (o.refs == 0 && o.kind != Kind::Device).then_some(id))
+            .collect();
+        for id in dead {
+            self.collect(c, id)
         }
         Ok(0)
     }

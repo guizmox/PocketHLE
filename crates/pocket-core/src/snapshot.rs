@@ -29,6 +29,7 @@ const DEVICE: u16 = SECTION_REQUIRED | 9;
 const DEVICE_VERSION: u16 = 2;
 const MEDIA_EVENTS: u16 = SECTION_REQUIRED | 10;
 const MEDIA_BALANCE: u16 = SECTION_REQUIRED | 11;
+const NATIVE_D3DM: u16 = SECTION_REQUIRED | 12;
 const SECTION_HEADER_SIZE: u64 = 12;
 
 pub struct SessionSnapshot {
@@ -38,6 +39,7 @@ pub struct SessionSnapshot {
     cpu: ArmExecutionSnapshot,
     kernel: KernelSnapshot,
     egl: EglSessionSnapshot,
+    native_d3dm: Option<pocket_winceapi::d3dm::Snapshot>,
     programmable: Option<pocket_winceapi::gles2::ProgrammableSnapshot>,
     media: pocket_winceapi::MediaSnapshot,
     media_events: pocket_winceapi::MediaEventSnapshot,
@@ -112,6 +114,7 @@ impl SessionSnapshot {
             cpu,
             kernel,
             egl,
+            native_d3dm: pocket_winceapi::d3dm::capture().map_err(anyhow::Error::msg)?,
             programmable,
             media,
             media_events: pocket_winceapi::capture_snapshot_media_events()
@@ -133,6 +136,7 @@ impl SessionSnapshot {
 
     fn write_sections(&self, mut buffered: &mut (impl Write + ?Sized)) -> std::io::Result<()> {
         let count = 5
+            + u16::from(self.native_d3dm.is_some())
             + u16::from(self.programmable.is_some())
             + u16::from(self.hss.is_some())
             + u16::from(!self.input_releases.is_empty())
@@ -162,6 +166,9 @@ impl SessionSnapshot {
         buffered.write_all(&kernel.encoded_len().to_le_bytes())?;
         kernel.write(&mut buffered)?;
         write_section(&mut buffered, &mut remaining, EGL_FIXED, &self.egl)?;
+        if let Some(d) = &self.native_d3dm {
+            write_section(&mut buffered, &mut remaining, NATIVE_D3DM, d)?;
+        }
         write_section(&mut buffered, &mut remaining, MEDIA, &self.media)?;
         if !self.media_events.is_empty() {
             write_section(
@@ -220,6 +227,7 @@ impl SessionSnapshot {
         input.read_exact(&mut count)?;
         let mut remaining = PAYLOAD_LIMIT;
         let (mut session, mut cpu, mut kernel, mut egl, mut media) = (None, None, None, None, None);
+        let mut native_d3dm = None;
         let mut programmable = None;
         let mut device = None;
         let mut hss = None;
@@ -250,6 +258,7 @@ impl SessionSnapshot {
                         "unsupported WinCE snapshot container {version}; create a new snapshot"
                     )))
                 }
+                (NATIVE_D3DM, 1) => native_d3dm = Some(read_section(&mut section)?),
                 (EGL_FIXED, EGL_FIXED_VERSION) => egl = Some(read_section(&mut section)?),
                 (MEDIA, 2) => media = Some(read_section(&mut section)?),
                 (MEDIA_EVENTS, 1) => media_events = read_section(&mut section)?,
@@ -288,6 +297,7 @@ impl SessionSnapshot {
             thunk_by_va,
             cpu: cpu.ok_or_else(|| invalid("missing ARM section"))?,
             kernel: kernel.ok_or_else(|| invalid("missing WinCE kernel section"))?,
+            native_d3dm,
             egl: egl.ok_or_else(|| invalid("missing fixed-function EGL section"))?,
             programmable,
             media: media.ok_or_else(|| invalid("missing media section"))?,
@@ -467,6 +477,8 @@ impl Emulator {
             .transpose()
             .map_err(anyhow::Error::msg)?;
         saved.egl.restore().map_err(anyhow::Error::msg)?;
+        pocket_winceapi::d3dm::restore_snapshot(saved.native_d3dm, &process.state)
+            .map_err(anyhow::Error::msg)?;
         pocket_winceapi::gles2::restore_snapshot(saved.programmable).map_err(anyhow::Error::msg)?;
         saved
             .media
@@ -1231,39 +1243,114 @@ mod tests {
         pocket_winceapi::gles2::set_enabled(false);
     }
 
+    fn invoke(e: &mut Emulator, dll: &str, name: &str, values: &[u32]) -> u32 {
+        use pocket_kernel::{DispatchOutcome, Dispatcher, Thunk};
+        let sp = e.cpu.read_reg(ArmReg::Sp).unwrap();
+        for (i, &v) in values.iter().enumerate() {
+            if i < 4 {
+                e.cpu.write_arg(i as u8, v).unwrap();
+            } else {
+                e.cpu
+                    .write_mem(sp + (i as u32 - 4) * 4, &v.to_le_bytes())
+                    .unwrap();
+            }
+        }
+        let thunk = Thunk {
+            thunk_va: 0x72000000,
+            iat_va: 0,
+            dll: dll.into(),
+            binding: pe::ImportBinding::Name(name.into()),
+            friendly_name: Some(name.into()),
+        };
+        let outcome = e
+            .dispatcher
+            .dispatch(
+                e.cpu.as_mut(),
+                &thunk,
+                &mut e.process.as_mut().unwrap().state,
+            )
+            .unwrap();
+        let DispatchOutcome::ReturnedR0(value) = outcome else {
+            panic!("unexpected callback")
+        };
+        value
+    }
+
+    #[test]
+    fn native_d3dm_restores_active_scene_and_color_buffer() {
+        fn call(e: &mut Emulator, name: &str, args: &[u32]) -> u32 {
+            invoke(
+                e,
+                if name == "Direct3DMobileCreate" {
+                    "d3dm.dll"
+                } else {
+                    "d3dm.com"
+                },
+                name,
+                args,
+            )
+        }
+        let mut source = fixture(3);
+        source
+            .cpu
+            .map_region(
+                0x60000000,
+                0x10000,
+                pocket_cpu::Prot::READ | pocket_cpu::Prot::WRITE,
+            )
+            .unwrap();
+        source.cpu.write_reg(ArmReg::Sp, 0x6000fff0).unwrap();
+
+        let factory = call(&mut source, "Direct3DMobileCreate", &[120]);
+        assert_ne!(factory, 0);
+        let pp = 0x60000000;
+        source
+            .cpu
+            .write_mem(pp + 20, &[1, 0, 0, 0, 1, 0, 0, 0])
+            .unwrap();
+        assert_eq!(
+            call(
+                &mut source,
+                "CreateDevice",
+                &[factory, 0, 0, 0, 0, pp, pp + 64]
+            ),
+            0
+        );
+        let dev = source.cpu.read_u32_le(pp + 64).unwrap();
+        assert_ne!(dev, 0);
+        assert_eq!(call(&mut source, "BeginScene", &[dev]), 0);
+        assert_eq!(
+            call(&mut source, "Clear", &[dev, 0, 0, 1, 0xff00ff00, 0, 0]),
+            0
+        );
+        let saved = SessionSnapshot::capture(
+            source.cpu.as_mut(),
+            source.process.as_mut().unwrap(),
+            ResumePoint {
+                main_entry: 0x11000,
+                pc: 0x11004,
+            },
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        saved.write(&mut bytes).unwrap();
+        let saved = SessionSnapshot::read(bytes.as_slice()).unwrap();
+
+        drop(source);
+        let mut dest = fixture(3);
+        dest.restore_snapshot(saved).unwrap();
+        assert_eq!(call(&mut dest, "EndScene", &[dev]), 0);
+        assert_eq!(call(&mut dest, "Present", &[dev, 0, 0, 0, 0]), 0);
+        let fb = &mut dest.process.as_mut().unwrap().state.framebuffer;
+        assert_eq!(&fb.cpu().unwrap().pixels[..2], &0x07e0u16.to_le_bytes());
+        for id in [dev, factory] {
+            assert_eq!(call(&mut dest, "Release", &[id]), 0);
+        }
+    }
     #[test]
     fn directshow_controls_cold_restore_through_the_session_archive_and_shared_mixer() {
-        use pocket_kernel::{DispatchOutcome, Dispatcher, Thunk};
-        fn invoke(e: &mut Emulator, name: &str, values: &[u32]) -> u32 {
-            let sp = e.cpu.read_reg(ArmReg::Sp).unwrap();
-            for (i, &v) in values.iter().enumerate() {
-                if i < 4 {
-                    e.cpu.write_arg(i as u8, v).unwrap();
-                } else {
-                    e.cpu
-                        .write_mem(sp + (i as u32 - 4) * 4, &v.to_le_bytes())
-                        .unwrap();
-                }
-            }
-            let thunk = Thunk {
-                thunk_va: 0x72000000,
-                iat_va: 0,
-                dll: "ole32.dll".into(),
-                binding: pe::ImportBinding::Name(name.into()),
-                friendly_name: Some(name.into()),
-            };
-            let outcome = e
-                .dispatcher
-                .dispatch(
-                    e.cpu.as_mut(),
-                    &thunk,
-                    &mut e.process.as_mut().unwrap().state,
-                )
-                .unwrap();
-            let DispatchOutcome::ReturnedR0(value) = outcome else {
-                panic!("unexpected callback")
-            };
-            value
+        fn invoke(e: &mut Emulator, name: &str, args: &[u32]) -> u32 {
+            self::invoke(e, "ole32.dll", name, args)
         }
         let mut source = fixture(3);
         source

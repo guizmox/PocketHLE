@@ -51,7 +51,7 @@ mod copilot;
 pub mod coredll;
 mod crt_ansi;
 mod crt_integer;
-mod d3dm;
+pub mod d3dm;
 mod datetime;
 mod dc_state;
 pub mod ddraw;

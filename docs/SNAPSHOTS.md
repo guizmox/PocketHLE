@@ -91,6 +91,14 @@ preflight is not a guarantee that every external resource will remain available.
 [Shared verified archive/slot coordinator](../crates/pocket-session/src/snapshot/archive.rs) ·
 [Requirement manifest](../crates/pocket-session/src/compatibility.rs)
 
+## Native Direct3D Mobile
+
+A snapshot with live native `d3dm.dll` objects stores bindings, locks, geometry,
+texture levels and render targets, including depth and stencil contents.
+Restore rebuilds host graphics resources. Video-memory buffers require a
+compatible renderer. Older builds cannot load this extra section.
+Sessions without native D3DM objects keep the previous format.
+
 ## Managed interpreter state
 
 The managed v1 reader retains the original value and object tags. New tags
@@ -100,7 +108,7 @@ managed exceptions with messages, tick-based dates, time spans, shared
 the aggregate builder size and rebuilds the byte count from live objects.
 Dates stored as Unix seconds in older checkpoints still
 use their original epoch. Older builds cannot read checkpoints
-using those tags. Active Direct3D Mobile sessions, live managed HTC sensors,
+using those tags. Active managed Direct3D Mobile sessions, live managed HTC sensors,
 tree views or detached tree nodes, and heaps containing rectangular Double
 arrays reject capture before serialization. Tree selection, scrolling and
 node identities are transient even when no 3D device has been created.

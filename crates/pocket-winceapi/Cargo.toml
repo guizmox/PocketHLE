@@ -39,13 +39,13 @@ image = { version = "0.24", default-features = false, features = ["bmp", "gif", 
 
 pocket-cpu = { path = "../pocket-cpu" }
 pocket-d3dm = { path = "../pocket-d3dm" }
+pocket-snapshot = { path = "../pocket-snapshot" }
 pocket-gles = { path = "../pocket-gles" }
 pocket-kernel = { path = "../pocket-kernel", default-features = false }
 pocket-pe = { path = "../pocket-pe" }
 
 [dev-dependencies]
 pocket-kernel = { path = "../pocket-kernel", default-features = false, features = ["test-support"] }
-pocket-snapshot = { path = "../pocket-snapshot" }
 tempfile = "3"
 
 [build-dependencies]

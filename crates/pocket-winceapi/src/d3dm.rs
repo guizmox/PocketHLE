@@ -3,12 +3,15 @@
 mod abi;
 mod device;
 mod resource;
+mod snapshot;
 mod state;
+mod targets;
 use crate::{CallCtx, WinCeDispatcher};
 use device::Display;
 use pocket_d3dm::{Device, Error, MAX_STAGES};
 use pocket_kernel::{DispatchOutcome, KernelError, D3DM_COM_HANDLE};
 use resource::Resource;
+pub use snapshot::{capture, restore_snapshot, Snapshot};
 use std::{cell::RefCell, collections::HashMap};
 
 const INVALID: u32 = 0x8d3d_086c;
@@ -55,7 +58,7 @@ fn read<const N: usize>(c: &mut CallCtx, p: u32) -> Result<[u32; N]> {
     Ok(out)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Kind {
     Factory,
     Device,
@@ -91,15 +94,17 @@ impl Kind {
                 && id == abi::RESOURCE_IID)
     }
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Object {
     kind: Kind,
     refs: u32,
 }
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Session {
+    targets: targets::Targets,
     objects: HashMap<u32, Object>,
     resources: HashMap<u32, Resource>,
-    surfaces: HashMap<u32, u32>,
+    surfaces: HashMap<u32, (u32, u32)>,
     display: Option<Display>,
 }
 thread_local! {static SESSION:RefCell<Session>=RefCell::default();}
@@ -109,14 +114,6 @@ pub(crate) fn take() -> Session {
 pub(crate) fn restore(saved: Session) {
     SESSION.set(saved);
 }
-pub(crate) fn check_snapshot() -> std::result::Result<(), String> {
-    if SESSION.with_borrow(|s| s.objects.is_empty()) {
-        Ok(())
-    } else {
-        Err("Snapshot unavailable while native Direct3D Mobile objects are live".into())
-    }
-}
-
 pub(super) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("d3dm.dll", "Direct3DMobileCreate", create);
     for kind in [
@@ -226,6 +223,7 @@ impl Session {
         Ok(ptr)
     }
     fn remove(&mut self, c: &mut CallCtx, id: u32) {
+        self.targets.remove(id);
         if let Some(r) = self.resources.remove(&id) {
             if let (Some(t), Some(d)) = (r.texture, self.display.as_mut()) {
                 let _ = d.device.release_texture(t);
@@ -240,33 +238,62 @@ impl Session {
         if id == 0 || self.objects.get(&id).is_none_or(|o| o.refs != 0) {
             return;
         }
-        if let Some(parent) = self.surfaces.remove(&id) {
-            self.remove(c, id);
-            if let Some(r) = self.resources.get_mut(&parent) {
-                r.close_dc(c);
-            }
-            self.release(c, parent);
-            return;
-        }
         if self.objects[&id].kind == Kind::Factory {
             self.remove(c, id);
             return;
         }
-        let Some(d) = &self.display else { return };
+        let Some(d) = self.display.as_ref() else {
+            return;
+        };
         let dev = d.id;
-        if id != dev && !d.bound(id) {
-            self.remove(c, id);
-        }
-        if self.objects[&dev].refs != 0 || self.resources.keys().any(|r| self.objects[r].refs != 0)
+        if self.objects[&dev].refs == 0
+            && self.objects.iter().all(|(&key, o)| {
+                if o.kind == Kind::Factory {
+                    return true;
+                }
+                let internal = if o.kind == Kind::Texture {
+                    self.surfaces
+                        .values()
+                        .filter(|(parent, _)| *parent == key)
+                        .count() as u32
+                } else {
+                    0
+                };
+                o.refs == internal
+            })
         {
+            while let Some(&key) = self.surfaces.keys().next() {
+                if let Some((parent, _)) = self.surfaces.remove(&key) {
+                    if let Some(r) = self.resources.get_mut(&parent) {
+                        r.close_dc(c);
+                    }
+                }
+                self.remove(c, key);
+            }
+            while let Some(&key) = self.resources.keys().next() {
+                self.remove(c, key);
+            }
+            while let Some((&key, _)) = self.objects.iter().find(|(_, o)| o.kind == Kind::Surface) {
+                self.remove(c, key);
+            }
+            self.targets = Default::default();
+            self.remove(c, dev);
+            if let Some(d) = self.display.take() {
+                self.release(c, d.factory);
+            }
             return;
         }
-        while let Some(&key) = self.resources.keys().next() {
-            self.remove(c, key);
+        if id == dev || d.bound(id) || self.targets.active(id) {
+            return;
         }
-        self.remove(c, dev);
-        if let Some(d) = self.display.take() {
-            self.release(c, d.factory);
+        self.remove(c, id);
+        if let Some((parent, level)) = self.surfaces.remove(&id) {
+            if let Some(r) = self.resources.get_mut(&parent) {
+                if r.locked_level == level {
+                    r.close_dc(c);
+                }
+            }
+            self.release(c, parent);
         }
     }
     fn release(&mut self, c: &mut CallCtx, id: u32) -> u32 {
@@ -310,6 +337,9 @@ impl Session {
             _ => match kind {
                 Kind::Factory => self.factory(c, id, name, a),
                 Kind::Device => self.device_call(c, name, a),
+                Kind::Surface if !self.surfaces.contains_key(&id) => {
+                    self.target_surface(c, id, name, a)
+                }
                 Kind::Surface => self.surface_call(c, id, name, a),
                 Kind::Texture if name == "GetSurfaceLevel" => self.surface(c, id, a[0], a[1]),
                 _ => self.resource_call(c, id, name, a),

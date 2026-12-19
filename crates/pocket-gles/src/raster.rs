@@ -379,7 +379,53 @@ impl PipelineState {
     }
 }
 
+/// Optional eight-bit attachment. Only surfaces explicitly created with
+/// stencil storage defer their depth decision until after alpha testing.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct Stencil {
+    pub pixels: Vec<u8>,
+    pub test: Option<StencilTest>,
+}
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct StencilTest {
+    pub comparison: CompareFunc,
+    pub reference: u8,
+    pub read_mask: u8,
+    pub write_mask: u8,
+    pub fail: u32,
+    pub depth_fail: u32,
+    pub pass: u32,
+}
+impl StencilTest {
+    fn apply(self, value: &mut u8, depth_pass: bool) -> bool {
+        let old = *value;
+        let pass = self.comparison.test(
+            (self.reference & self.read_mask) as f32,
+            (old & self.read_mask) as f32,
+        );
+        let op = if !pass {
+            self.fail
+        } else if !depth_pass {
+            self.depth_fail
+        } else {
+            self.pass
+        };
+        let next = match op {
+            2 => 0,
+            3 => self.reference,
+            4 => old.saturating_add(1),
+            5 => old.saturating_sub(1),
+            6 => !old,
+            7 => old.wrapping_add(1),
+            8 => old.wrapping_sub(1),
+            _ => old,
+        };
+        *value = (old & !self.write_mask) | (next & self.write_mask);
+        pass && depth_pass
+    }
+}
 /// Colour and depth attachments.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct RenderTarget {
     /// RGB565 virtual surface; RGBA bytes are only its expanded CPU cache.
     pub rgb565: bool,
@@ -389,6 +435,7 @@ pub struct RenderTarget {
     pub color: Vec<u8>,
     /// Window-space depth in `[0, 1]`, smaller is nearer.
     pub depth: Vec<f32>,
+    pub stencil: Option<Stencil>,
 }
 
 impl RenderTarget {
@@ -400,6 +447,7 @@ impl RenderTarget {
             rgb565: false,
             color: vec![0u8; px * 4],
             depth: vec![1.0f32; px],
+            stencil: None,
         }
     }
 
@@ -1022,7 +1070,8 @@ fn raster_clipped(
             // Coplanar UI layers otherwise fail LEQUAL at scattered pixels.
             let z = (sv[2].z + w0 * (sv[0].z - sv[2].z) + w1 * (sv[1].z - sv[2].z) + offset)
                 .clamp(0., 1.);
-            if !target.depth.is_empty()
+            if target.stencil.is_none()
+                && !target.depth.is_empty()
                 && state.depth_test
                 && !state.depth_func.test(z, target.depth[idx])
             {
@@ -1158,6 +1207,16 @@ fn write_fragment(
         return false;
     }
 
+    if let Some(stencil) = &mut target.stencil {
+        let depth_pass = !state.depth_test
+            || target.depth.is_empty()
+            || state.depth_func.test(z, target.depth[idx]);
+        if !stencil.test.map_or(depth_pass, |test| {
+            test.apply(&mut stencil.pixels[idx], depth_pass)
+        }) {
+            return false;
+        }
+    }
     if state.fog {
         let f = match state.fog_source {
             FogSource::EyeDepth => fog_factor(state, depth),
@@ -1258,7 +1317,10 @@ fn primitive_fragment(
     sprite: Option<([f32; 2], f32)>,
 ) -> bool {
     let idx = y as usize * target.width as usize + x as usize;
-    if !target.depth.is_empty() && state.depth_test && !state.depth_func.test(z, target.depth[idx])
+    if target.stencil.is_none()
+        && !target.depth.is_empty()
+        && state.depth_test
+        && !state.depth_func.test(z, target.depth[idx])
     {
         return false;
     }
@@ -1615,6 +1677,42 @@ fn fog_factor(state: &PipelineState, depth: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stencil_masks_follow_alpha_and_select_depth_fail_or_pass() {
+        let mut t = RenderTarget::new(1, 1);
+        t.depth[0] = 0.5;
+        let mut state = PipelineState {
+            depth_test: true,
+            depth_func: CompareFunc::Less,
+            alpha_test: true,
+            alpha_func: CompareFunc::Never,
+            ..Default::default()
+        };
+        t.stencil = Some(Stencil {
+            pixels: vec![0xa1],
+            test: Some(StencilTest {
+                comparison: CompareFunc::Equal,
+                reference: 0x02,
+                read_mask: 15,
+                write_mask: 15,
+                fail: 3,
+                depth_fail: 4,
+                pass: 6,
+            }),
+        });
+        let pixel = |t: &RenderTarget| t.stencil.as_ref().unwrap().pixels[0];
+        assert!(!write_fragment(&mut t, &state, 0, 0.2, [1.; 4], 0.));
+        assert_eq!(pixel(&t), 0xa1);
+        state.alpha_test = false;
+        assert!(!write_fragment(&mut t, &state, 0, 0.2, [1.; 4], 0.));
+        assert_eq!(pixel(&t), 0xa2);
+        assert!(!write_fragment(&mut t, &state, 0, 0.8, [1.; 4], 0.));
+        assert_eq!(pixel(&t), 0xa3);
+        t.stencil.as_mut().unwrap().pixels[0] = 0xa2;
+        assert!(write_fragment(&mut t, &state, 0, 0.2, [1.; 4], 0.));
+        assert_eq!(pixel(&t), 0xad);
+    }
 
     fn target_240x320() -> RenderTarget {
         RenderTarget::new(240, 320)

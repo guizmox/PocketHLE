@@ -66,7 +66,7 @@ fn fixture(gpu: bool, f: impl FnOnce(&mut CallCtx, u32, u32)) {
         let [dev] = read(&mut c, 0x1100).unwrap();
         assert_ne!(dev, 0);
         f(&mut c, factory, dev);
-        assert!(check_snapshot().is_ok());
+        assert!(capture().unwrap().is_none());
         return;
     }
     panic!()
@@ -85,9 +85,9 @@ fn com_identity_caps_and_session_isolation() {
     assert_eq!(abi::DEVICE[12], ("Present", 4));
     assert_eq!(abi::DEVICE[54], ("DrawIndexedPrimitive", 6));
     fixture(false, |c, f, d| {
-        assert!(crate::gles::capture_egl_session().is_err());
+        assert!(capture().unwrap().is_some());
         let saved = crate::gles::suspend();
-        assert!(check_snapshot().is_ok());
+        assert!(capture().unwrap().is_none());
         crate::gles::resume(saved);
         assert_eq!(
             call(c, d, "QueryInterface", &[0x1200, 0x1100]),
@@ -101,7 +101,7 @@ fn com_identity_caps_and_session_isolation() {
         write(c, 0x1200 + 156, &[42]).unwrap();
         assert_eq!(call(c, f, "GetDeviceCaps", &[0, 0, 0x1200]), Ok(0));
         assert_eq!(read::<1>(c, 0x1200 + 156), Ok([42]));
-        assert_eq!(call(c, d, "Reset", &[0]), Err(UNAVAILABLE));
+        assert_eq!(call(c, d, "Reset", &[0]), Err(INVALID));
         assert_eq!(call(c, f, "Release", &[]), Ok(1));
         assert_eq!(call(c, d, "Release", &[]), Ok(0));
     });
@@ -175,6 +175,35 @@ fn indexed_triangle(pool: u32) {
         call(c, d, "Clear", &[0, 0, 1, 0xff0000ff]).unwrap();
         call(c, d, "BeginScene", &[]).unwrap();
         call(c, d, "SetRenderState", &[7, 1]).unwrap();
+        assert_eq!(call(c, d, "Reset", &[0x1000]), Err(INVALID));
+        call(c, d, "GetRenderTarget", &[0x1100]).unwrap();
+        let [back] = read(c, 0x1100).unwrap();
+        call(c, d, "CreateRenderTarget", &[48, 48, 4, 0, 0, 0x1100]).unwrap();
+        let [color] = read(c, 0x1100).unwrap();
+        call(c, d, "CreateDepthStencilSurface", &[48, 48, 23, 0, 0x1100]).unwrap();
+        let [depth] = read(c, 0x1100).unwrap();
+        call(c, d, "SetRenderTarget", &[color, depth]).unwrap();
+        call(c, d, "Clear", &[0, 0, 7, 0xff0000ff, 1f32.to_bits(), 42]).unwrap();
+        for (i, v) in [(48, 1), (22, 1), (26, 3), (27, 43)] {
+            call(c, d, "SetRenderState", &[i, v]).unwrap();
+        }
+        roundtrip(c);
+        let sample = || {
+            SESSION.with_borrow(|s| {
+                let offset = (32 * 48 + 32) * 4;
+                s.targets.colors[&color].target.color[offset..offset + 4].to_vec()
+            })
+        };
+        call(c, d, "DrawIndexedPrimitive", &[4, 0, 0, 3, 0, 1]).unwrap();
+        assert_eq!(sample(), [0, 0, 255, 255]);
+        call(c, d, "SetRenderState", &[27, 42]).unwrap();
+        call(c, d, "DrawIndexedPrimitive", &[4, 0, 0, 3, 0, 1]).unwrap();
+        assert_eq!(sample(), [255, 0, 0, 255]);
+        call(c, d, "SetRenderState", &[22, 0]).unwrap();
+        call(c, d, "SetRenderTarget", &[back, 0]).unwrap();
+        for id in [back, color, depth] {
+            call(c, id, "Release", &[]).unwrap();
+        }
         assert_eq!(
             call(c, d, "DrawIndexedPrimitive", &[4, 0, 0, 2, 0, 1]),
             Err(INVALID)
@@ -253,5 +282,81 @@ fn fixed_transforms_round_trip_and_reject_nonfinite_updates() {
         assert_eq!(read::<16>(c, 0x1300).unwrap().map(f32::from_bits)[12], -0.5);
         call(c, d, "Release", &[]).unwrap();
         call(c, f, "Release", &[]).unwrap();
+    });
+}
+
+fn roundtrip(c: &CallCtx) {
+    let saved = capture().unwrap().unwrap();
+    let mut bytes = Vec::new();
+    pocket_snapshot::write_value(&mut bytes, &saved).unwrap();
+    take();
+    let saved = pocket_snapshot::read_value(&mut bytes.as_slice(), bytes.len() as u64).unwrap();
+    restore_snapshot(Some(saved), c.kernel).unwrap();
+}
+
+#[test]
+fn mip_lock_survives_snapshot_and_system_texture_survives_reset() {
+    fixture(false, |c, f, d| {
+        call(c, d, "CreateTexture", &[8, 4, 0, 0, 4, 1, 0x1100]).unwrap();
+        let [tex] = read(c, 0x1100).unwrap();
+        assert_eq!(call(c, tex, "GetLevelCount", &[]), Ok(4));
+        call(c, tex, "LockRect", &[2, 0x1100, 0, 0]).unwrap();
+        let [pitch, ptr] = read(c, 0x1100).unwrap();
+        assert_eq!(pitch, 4);
+        write(c, ptr, &[0xf800f800]).unwrap();
+        roundtrip(c);
+        assert_eq!(call(c, d, "Reset", &[0x1000]), Err(INVALID));
+        assert_eq!(call(c, tex, "UnlockRect", &[0]), Err(INVALID));
+        call(c, tex, "UnlockRect", &[2]).unwrap();
+        call(c, d, "SetTextureStageState", &[0, 13, 1]).unwrap();
+        call(c, d, "SetTexture", &[0, tex]).unwrap();
+        call(c, d, "Reset", &[0x1000]).unwrap();
+        call(c, d, "SetTexture", &[0, tex]).unwrap();
+        call(c, tex, "LockRect", &[2, 0x1100, 0, 1]).unwrap();
+        assert_eq!(read::<1>(c, ptr), Ok([0xf800f800]));
+        call(c, tex, "UnlockRect", &[2]).unwrap();
+        for id in [tex, d, f] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+    });
+}
+
+#[test]
+fn offscreen_color_depth_and_texture_switch_across_snapshot() {
+    fixture(false, |c, f, d| {
+        call(c, d, "GetBackBuffer", &[0, 0, 0x1100]).unwrap();
+        let [back] = read(c, 0x1100).unwrap();
+        call(c, d, "CreateRenderTarget", &[16, 8, 4, 0, 0, 0x1100]).unwrap();
+        let [rt] = read(c, 0x1100).unwrap();
+        call(c, d, "CreateDepthStencilSurface", &[16, 8, 23, 0, 0x1100]).unwrap();
+        let [z] = read(c, 0x1100).unwrap();
+        call(c, d, "SetRenderTarget", &[rt, z]).unwrap();
+        call(c, d, "Clear", &[0, 0, 7, 0xffff0000, 0.5f32.to_bits(), 45]).unwrap();
+        roundtrip(c);
+        assert_eq!(call(c, d, "SetRenderTarget", &[back, z]), Err(INVALID));
+        SESSION.with_borrow(|s| {
+            assert_eq!(s.targets.color, rt);
+            assert_eq!(&s.targets.colors[&rt].target.color[..4], &[255, 0, 0, 255]);
+        });
+        call(c, d, "CreateTexture", &[16, 8, 1, 1, 4, 0, 0x1100]).unwrap();
+        let [tex] = read(c, 0x1100).unwrap();
+        call(c, tex, "GetSurfaceLevel", &[0, 0x1100]).unwrap();
+        let [level] = read(c, 0x1100).unwrap();
+        call(c, d, "SetRenderTarget", &[level, z]).unwrap();
+        call(c, d, "Clear", &[0, 0, 1, 0xff00ff00, 0, 0]).unwrap();
+        call(c, d, "SetRenderTarget", &[back, 0]).unwrap();
+        SESSION.with_borrow(|s| {
+            let mut pixels = [0; 512];
+            s.display
+                .as_ref()
+                .unwrap()
+                .device
+                .read_level(s.resources[&tex].texture.as_ref().unwrap(), 0, &mut pixels)
+                .unwrap();
+            assert_eq!(&pixels[..4], &[0, 255, 0, 255]);
+        });
+        for id in [level, tex, rt, z, back, d, f] {
+            call(c, id, "Release", &[]).unwrap();
+        }
     });
 }

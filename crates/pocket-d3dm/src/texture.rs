@@ -5,11 +5,12 @@ use pocket_gles::{
     GL_TEXTURE_MIN_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T,
 };
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Sampler {
     pub linear_min: bool,
     pub linear_mag: bool,
     pub linear_mip: bool,
+    pub point_mip: bool,
     pub clamp_u: bool,
     pub clamp_v: bool,
 }
@@ -63,11 +64,12 @@ pub fn decode_dds(data: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
     Ok((w, h, rgba))
 }
 
-#[derive(Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
 pub struct Texture {
     // GLES names are local to the creating context and can be reused after teardown.
-    owner: std::sync::Arc<()>,
-    name: u32,
+    #[serde(skip)]
+    pub(super) owner: std::sync::Arc<()>,
+    pub(super) name: u32,
     bytes: usize,
 }
 
@@ -129,14 +131,26 @@ impl Device {
 
     pub(crate) fn apply_sampler(&mut self, name: u32, s: Sampler) {
         let ctx = &mut self.context;
-        let min = match (s.linear_min, s.linear_mip) {
-            (false, false) => GL_NEAREST,
-            (true, false) => GL_LINEAR,
-            (false, true) => pocket_gles::GL_NEAREST_MIPMAP_LINEAR,
-            (true, true) => pocket_gles::GL_LINEAR_MIPMAP_LINEAR,
+        let min = if s.point_mip {
+            if s.linear_min {
+                pocket_gles::GL_LINEAR_MIPMAP_NEAREST
+            } else {
+                pocket_gles::GL_NEAREST_MIPMAP_NEAREST
+            }
+        } else {
+            match (s.linear_min, s.linear_mip) {
+                (false, false) => GL_NEAREST,
+                (true, false) => GL_LINEAR,
+                (false, true) => pocket_gles::GL_NEAREST_MIPMAP_LINEAR,
+                (true, true) => pocket_gles::GL_LINEAR_MIPMAP_LINEAR,
+            }
         };
-        if s.linear_mip {
-            if let Some(texture) = ctx.textures.get_mut(&name).filter(|t| !t.generate_mipmap) {
+        if s.linear_mip || s.point_mip {
+            if let Some(texture) = ctx
+                .textures
+                .get_mut(&name)
+                .filter(|t| !t.generate_mipmap && t.mipmaps.is_empty() && t.max_level != 0)
+            {
                 texture.generate_mipmap = true;
                 texture.regenerate_mipmaps();
             }

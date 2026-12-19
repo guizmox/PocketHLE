@@ -2,7 +2,7 @@
 use super::{rgba, Error};
 use pocket_gles::raster::{FogMode as Curve, FogSource, PipelineState};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FogMode {
     #[default]
     None = 0,
@@ -24,7 +24,7 @@ impl TryFrom<i32> for FogMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Fog {
     pub enabled: bool,
     pub range: bool,

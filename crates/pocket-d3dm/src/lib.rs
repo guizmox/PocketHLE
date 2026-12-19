@@ -1,4 +1,7 @@
 //! Fixed-function Direct3D Mobile. No guest handles or managed objects cross this boundary.
+mod attachments;
+mod snapshot;
+pub use snapshot::GraphicsSnapshot;
 mod fog;
 pub use fog::{Fog, FogMode};
 mod lighting;
@@ -26,13 +29,17 @@ pub enum Error {
     Renderer,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Device {
     depth_surface: bool,
+    #[serde(skip)]
     texture_owner: std::sync::Arc<()>,
     bound: [u32; MAX_STAGES],
     pub stages: [TextureStage; MAX_STAGES],
+    #[serde(skip, default = "snapshot::empty")]
     context: Context,
     size: (u32, u32),
+    #[serde(skip)]
     frame: Vec<u8>,
     generation: u64,
     in_scene: bool,
@@ -50,7 +57,7 @@ pub struct Device {
     pub cull: Cull,
 }
 
-#[derive(Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
 pub enum Cull {
     None,
     Clockwise,

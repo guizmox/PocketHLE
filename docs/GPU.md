@@ -147,18 +147,26 @@ allocation failure. Explicit D3DM reservations can fail. Snapshots omit GL handl
 
 Import a native game normally. PocketHLE provides `d3dm.dll` internally.
 Native and [managed games](#managed-direct3d-mobile) share the rendering engine.
-Device reset and [snapshots with live D3DM objects](SNAPSHOTS.md#managed-interpreter-state) are unsupported.
 
 ### Native Windows Mobile 5
 
-The native interface accepts SDK version 120. It supports one full-screen RGB565
-target at the guest resolution, optional D16 depth, vertex buffers, 16-bit
-indices, transforms, lighting and single-level RGB565 or 32-bit RGB/ARGB textures.
-Lockable RGB565 texture surfaces also accept GDI drawing.
+The native interface accepts SDK version 120. It supports one RGB565 display,
+vertex buffers, 16-bit indices, transforms, lighting and RGB565 or 32-bit
+RGB/ARGB textures with explicit mip levels. Lockable RGB565 texture surfaces
+also accept GDI drawing.
 
-The guest can use up to 32 MiB of lock storage. Pre-transformed vertices require
-RHW = 1. Additional swap chains, custom render targets, stencil, mip chains and
-partial presentation are unsupported. Unsupported calls can prevent a game from starting.
+- **Targets** — Offscreen surfaces and texture levels use software rendering.
+  Switch away from a texture target before sampling it. Depth surfaces must
+  match the target size. D16 supports depth only. D24S8 adds stencil testing
+  and selects software rendering when used for the display.
+- **Reset** — End the scene, unlock resources and release surface and video
+  memory references first. System-memory resources survive a successful reset.
+- **Snapshots** — [Native sessions](SNAPSHOTS.md#native-direct3d-mobile)
+  can resume mid-scene.
+
+Limits include 32 MiB of guest lock storage, 64 MiB for offscreen attachments
+and RHW = 1 for pre-transformed vertices. Additional swap chains, multisampling,
+partial clears and partial presentation are unsupported.
 
 ## Managed Direct3D Mobile
 

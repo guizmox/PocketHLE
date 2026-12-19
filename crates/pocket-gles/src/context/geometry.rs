@@ -24,9 +24,10 @@ impl Elements {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct IndexBuffer {
     indices: Vec<u16>,
+    #[serde(skip)]
     video: Option<VideoBuffer>,
 }
 

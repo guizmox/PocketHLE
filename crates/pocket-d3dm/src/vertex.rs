@@ -89,7 +89,9 @@ pub enum Vertex {
     },
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct VertexBuffer {
+    #[serde(skip)]
     video: Option<pocket_gles::gpu::VideoBuffer>,
     flags: u32,
     bytes: Vec<u8>,
@@ -391,6 +393,37 @@ impl GuestMemory for Reader<'_> {
         }
         out.extend_from_slice(bytes);
         true
+    }
+}
+
+impl crate::Device {
+    pub fn restore_vertices(
+        &mut self,
+        slot: &mut Option<VertexBuffer>,
+        flags: u32,
+        count: usize,
+        video: bool,
+    ) -> Result<(), Error> {
+        let Some(buffer) = slot.take() else {
+            return if video {
+                Err(Error::InvalidCall)
+            } else {
+                Ok(())
+            };
+        };
+        let expected = VertexBuffer::packed_stride(flags)? as usize * count;
+        if buffer.flags != flags
+            || (buffer.bytes.len() != expected && !(video && buffer.bytes.is_empty()))
+        {
+            return Err(Error::InvalidCall);
+        }
+        if video {
+            *slot = Some(self.reserve_vertices(flags, count)?);
+        }
+        if !buffer.bytes.is_empty() {
+            self.commit_vertices(slot, buffer)?;
+        }
+        Ok(())
     }
 }
 
