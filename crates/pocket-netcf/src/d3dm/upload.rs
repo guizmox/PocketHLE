@@ -53,7 +53,7 @@ impl Target {
 }
 impl Description {
     fn bytes(self) -> Result<usize, pocket_d3dm::Error> {
-        if self.pool > 2 || self.levels == 0 {
+        if self.levels == 0 || !format::texture_usage(self.fmt, u32::from(self.target), self.pool) {
             return Err(pocket_d3dm::Error::InvalidCall);
         }
         Ok(format::bytes(self.fmt, self.size, self.levels)? as usize)
@@ -376,7 +376,7 @@ impl Display {
                     };
                     return Ok(Some(Int(n as i32)));
                 }
-                if member != Member::PreLoad && desc.is_some_and(|d| d.pool != 2) {
+                if desc.is_some_and(|d| d.pool != 2) {
                     return Ok((member == Member::TextureLOD).then_some(Int(0)));
                 }
                 if uploads.locked(*id) {
@@ -384,6 +384,11 @@ impl Display {
                 }
                 if !self.textures.contains_key(id) {
                     let d = desc.ok_or(INVALID)?;
+                    // Unmaterialized resources have the default LOD. A query must
+                    // not allocate a mip chain or consume the texture budget.
+                    if member == Member::TextureLOD {
+                        return Ok(Some(Int(0)));
+                    }
                     Self::reserve_texture(&mut self.textures, Some(*id), d.size.0, d.size.1)?;
                     self.textures.insert(*id, d.create(&mut self.device)?);
                 }
@@ -606,6 +611,8 @@ mod tests {
             ],
         )
         .unwrap();
+        d.upload_call(&mut m, Member::PreLoad, &[Ref(id)]).unwrap();
+        assert!(!d.textures.contains_key(&id));
         let pitch = Value::FieldAddress(control, 1);
         let lock = [Ref(id), Int(0), Int(0), pitch];
         let Some(Ref(stream)) = d.upload_call(&mut m, Member::TextureLock, &lock).unwrap() else {
@@ -660,6 +667,12 @@ mod tests {
             ],
         )
         .unwrap();
+        assert_eq!(
+            d.upload_call(&mut m, Member::TextureLOD, &[Ref(id)])
+                .unwrap(),
+            Some(Int(0))
+        );
+        assert!(!d.textures.contains_key(&id));
         assert_eq!(
             d.upload_call(&mut m, Member::LevelCount, &[Ref(id)])
                 .unwrap(),

@@ -192,8 +192,8 @@ impl Device {
                 self.apply_sampler(self.bound[index], stage.sampler);
                 if let Some(t) = self.context.textures.get_mut(&self.bound[index]) {
                     t.min_lod = self.max_mip[index]
-                        .saturating_sub(t.base_level)
-                        .min(t.mipmaps.len() as u32) as f32;
+                        .min(t.mipmaps.len() as u32)
+                        .saturating_sub(t.base_level) as f32;
                 }
                 self.context.texture_units[index].tex_env = stage.environment();
             }

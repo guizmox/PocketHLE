@@ -359,6 +359,15 @@ impl Device {
         let mut levels = vec![image.rgba.clone()];
         levels.extend(image.mipmaps.values().map(|(_, _, pixels)| pixels.clone()));
         let copy = dst.upload_levels(image.width, image.height, levels)?;
+        // Reset must distinguish a single explicit level from an image
+        // whose mipmaps will be generated on first use.
+        let restored = dst
+            .context
+            .textures
+            .get_mut(&copy.name)
+            .ok_or(Error::Renderer)?;
+        restored.max_level = image.max_level;
+        restored.generate_mipmap = image.generate_mipmap;
         dst.set_texture_lod(&copy, image.base_level)?;
         Ok(copy)
     }

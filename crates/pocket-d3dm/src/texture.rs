@@ -405,6 +405,28 @@ mod tests {
     }
 
     #[test]
+    fn reset_keeps_implicit_and_explicit_mip_chains_distinct() {
+        let mut src = Device::new((8, 8), false, 1).unwrap();
+        let mut dst = Device::new((8, 8), false, 1).unwrap();
+        let implicit = src.upload_rgba(4, 4, vec![255; 64]).unwrap();
+        let explicit = src.upload_levels(4, 4, vec![vec![255; 64]]).unwrap();
+        for (original, count) in [(&implicit, 3), (&explicit, 1)] {
+            let copy = src.copy_texture(original, &mut dst).unwrap();
+            dst.bind_texture(0, Some(&copy)).unwrap();
+            dst.stages[0].sampler.point_mip = true;
+            dst.max_mip[0] = 9;
+            dst.apply_stages(1);
+            assert_eq!(dst.texture_levels(&copy), Ok(count));
+            dst.set_texture_lod(&copy, 1).unwrap();
+            dst.apply_stages(1);
+            assert_eq!(
+                dst.context.textures[&copy.name].min_lod,
+                count.saturating_sub(2) as f32
+            );
+        }
+    }
+
+    #[test]
     fn invalid_texture_depth_and_strip_inputs_are_rejected() {
         let mut d = Device::new((16, 16), false, 1).unwrap();
         assert!(d.upload_rgba(2, 2, vec![0; 15]).is_err());
