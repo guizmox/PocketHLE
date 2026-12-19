@@ -30,7 +30,7 @@ the writer starts.
 | Layer | Contents |
 | --- | --- |
 | Slot header | Eight-byte magic `PHSNAP01` and a little-endian 64-bit UTC timestamp in Unix milliseconds. |
-| Backend header | `PHSECT01` for ARM sections or `PHCFSE01` for managed version 1; followed by one zlib stream. |
+| Backend header | `PHSECT01` for ARM sections, `PHCFSE01` for managed state or `PHCFSE02` with managed D3DM. Each uses one zlib stream. |
 | Native stream | Little-endian 16-bit section count, then each section's 16-bit tag, 16-bit version, 64-bit byte length and owner-defined payload. WinCE uses the record envelope below; typed record and other section payloads use fixed-integer bincode. |
 | Managed stream | Little-endian 64-bit payload length and a versioned fixed-integer bincode document, using the same bounded codec, zlib and buffered I/O implementation. |
 
@@ -102,6 +102,11 @@ Sessions without native D3DM objects keep the previous format.
 
 ## Managed interpreter state
 
+An active Direct3D Mobile device can be saved between callbacks. Finish
+buffer or mesh locks, sprite batches and text presentation first. Restore
+rebuilds textures, meshes and buffer bindings. Video buffers need a compatible
+host renderer. Older builds cannot read the extended managed archive.
+
 The managed v1 reader retains the original value and object tags. New tags
 cover 64-bit integers, Unicode encoding, byte arrays, seekable assembly streams,
 managed exceptions with messages, tick-based dates, time spans, shared
@@ -109,12 +114,12 @@ managed exceptions with messages, tick-based dates, time spans, shared
 the aggregate builder size and rebuilds the byte count from live objects.
 Dates stored as Unix seconds in older checkpoints still
 use their original epoch. Older builds cannot read checkpoints
-using those tags. Active managed Direct3D Mobile sessions, live managed HTC sensors,
+using those tags. Live managed HTC sensors,
 tree views or detached tree nodes, and heaps containing rectangular Double
 arrays reject capture before serialization. Tree selection, scrolling and
 node identities are transient even when no 3D device has been created.
-Suspended managed event loops, local structure values (including default
-values) and retained D3DM capability objects also prevent capture.
+Suspended managed event loops and local structure values (including
+default values) also prevent capture.
 Binary asset and memory streams block capture until collection removes
 their identities. Closing a stream releases its data, but a reader can
 still keep the closed identity alive. The serialized format has no

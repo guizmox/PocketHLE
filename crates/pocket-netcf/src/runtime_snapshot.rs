@@ -9,10 +9,13 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+const GRAPHICS_MAGIC: &[u8; 8] = b"PHCFSE02";
 const MAGIC: &[u8; 8] = b"PHCFSE01";
 #[derive(Serialize, Deserialize)]
 pub struct ManagedSnapshot {
     version: u16,
+    #[serde(skip)]
+    d3dm: Option<Vec<u8>>,
     executable: [u8; 32],
     environment: BTreeMap<String, String>,
     program_path: String,
@@ -43,10 +46,27 @@ fn identity(bytes: &[u8]) -> [u8; 32] {
 }
 impl ManagedSnapshot {
     pub fn write(&self, output: impl Write) -> std::io::Result<()> {
-        pocket_snapshot::write_document(output, MAGIC, self)
+        match &self.d3dm {
+            Some(bytes) => pocket_snapshot::write_document(
+                output,
+                GRAPHICS_MAGIC,
+                &(self, serde_bytes::Bytes::new(bytes)),
+            ),
+            None => pocket_snapshot::write_document(output, MAGIC, self),
+        }
     }
-    pub fn read(input: impl Read) -> std::io::Result<Self> {
-        let saved: Self = pocket_snapshot::read_document(input, MAGIC)?;
+    pub fn read(mut input: impl Read) -> std::io::Result<Self> {
+        let mut header = [0; 8];
+        input.read_exact(&mut header)?;
+        let stream = std::io::Cursor::new(header).chain(input);
+        let saved: Self = if &header == GRAPHICS_MAGIC {
+            let (mut saved, bytes): (Self, serde_bytes::ByteBuf) =
+                pocket_snapshot::read_document(stream, GRAPHICS_MAGIC)?;
+            saved.d3dm = Some(bytes.into_vec());
+            saved
+        } else {
+            pocket_snapshot::read_document(stream, MAGIC)?
+        };
         if saved.version != 1 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -99,31 +119,11 @@ impl ManagedSnapshot {
             vm::Value::KeyCode(_)
             | vm::Value::Record(_)
             | vm::Value::NestedField(..)
-            | vm::Value::Vertex(..)
-            | vm::Value::VectorPair(..)
-            | vm::Value::FontDescription(_)
-            | vm::Value::ComparisonCaps
-            | vm::Value::VertexProcessingCaps
-            | vm::Value::VertexFormat(_)
-            | vm::Value::DeviceCaps
-            | vm::Value::SurfaceCaps
-            | vm::Value::Material(_)
-            | vm::Value::AttributeRange(_)
-            | vm::Value::ColorValue(_)
-            | vm::Value::AdapterList
-            | vm::Value::Adapter
-            | vm::Value::AdapterDetails
-            | vm::Value::HardwareCaps
             | vm::Value::TreeNodes(_)
-            | vm::Value::TreeSelection(_)
-            | vm::Value::DisplayModes
-            | vm::Value::DisplayMode
-            | vm::Value::DisplayFormat
-            | vm::Value::DriverVersion
-            | vm::Value::CapsType(_)
-            | vm::Value::CapsProperty(_)
-            | vm::Value::Boolean(_)
-            | vm::Value::Guid(_) => false,
+            | vm::Value::TreeSelection(_) => false,
+            vm::Value::FontDescription(desc) => desc.face.is_none_or(|id| id < self.strings.len()),
+            vm::Value::Material(Some(id)) => self.machine.live_object(id),
+            vm::Value::CapsProperty(index) => index < crate::d3dm::caps::PROPERTIES.len(),
             vm::Value::Image(id) => self.forms.valid_image(id),
             vm::Value::HostString(id) => id < self.strings.len(),
             vm::Value::ResourceStream(id) => self.streams.get(id).is_some_and(Option::is_some),
@@ -158,6 +158,7 @@ impl ManagedSnapshot {
         }
         let assembly = Assembly::read(bytes).ok_or("Invalid managed assembly")?;
         self.validate()?;
+        let d3dm = crate::d3dm::Graphics::restore_checkpoint(self.d3dm, &self.machine)?;
         let machine = self.machine.restore()?;
         let mut strings = Vec::new();
         let mut string_ids = BTreeMap::new();
@@ -212,7 +213,7 @@ impl ManagedSnapshot {
         Ok(Session {
             startup: Startup {
                 dialog: None,
-                d3dm: Default::default(),
+                d3dm,
                 htc: crate::htc::Services::new(&assembly),
                 assembly,
                 unresolved: None,
@@ -259,9 +260,6 @@ impl Session<'_> {
         if startup.files.active() {
             return Err("Managed file stream checkpoints are not supported".into());
         }
-        if startup.d3dm.active() {
-            return Err("Managed Direct3D Mobile checkpoints are not supported".into());
-        }
         if startup.forms.has_trees() {
             return Err("TreeView checkpoints are not supported".into());
         }
@@ -292,6 +290,7 @@ impl Session<'_> {
             .collect::<Result<_, _>>()?;
         let saved = ManagedSnapshot {
             version: 1,
+            d3dm: startup.d3dm.checkpoint()?,
             executable: identity(bytes),
             environment,
             program_path: startup.program_path.clone(),
@@ -344,6 +343,7 @@ mod tests {
         let bytes = machine.byte_array(&[8, 9, 10]).unwrap();
         let saved = ManagedSnapshot {
             version: 1,
+            d3dm: None,
             executable: identity(b"synthetic managed assembly"),
             environment: BTreeMap::from([("Device".into(), "Pocket PC".into())]),
             program_path: "\\Program Files\\Fixture.exe".into(),
@@ -392,6 +392,14 @@ mod tests {
         assert_eq!(restored.stream(stream), Some((0, 2)));
         assert_eq!(restored.bytes(bytes), Some(&[8, 9, 10][..]));
         let mut missing = saved;
+        missing.d3dm = Some(vec![0, 1, 2, 3]);
+        let mut extended = Vec::new();
+        missing.write(&mut extended).unwrap();
+        assert_eq!(&extended[..8], GRAPHICS_MAGIC);
+        assert_eq!(
+            ManagedSnapshot::read(extended.as_slice()).unwrap().d3dm,
+            missing.d3dm
+        );
         missing.streams[0] = None;
         assert!(missing.validate().is_err());
         assert!(ManagedSnapshot::read(&archive[..archive.len() - 3]).is_err());

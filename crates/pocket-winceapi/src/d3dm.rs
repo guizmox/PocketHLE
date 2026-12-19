@@ -2,10 +2,12 @@
 //! suspended graphics session. Guest addresses never enter pocket-d3dm.
 mod abi;
 mod device;
+mod extra;
 mod resource;
 mod snapshot;
 mod state;
 mod targets;
+mod transfer;
 use crate::{CallCtx, WinCeDispatcher};
 use device::Display;
 use pocket_d3dm::{Device, Error, MAX_STAGES};
@@ -66,6 +68,7 @@ enum Kind {
     Index,
     Texture,
     Surface,
+    SwapChain,
 }
 impl Kind {
     fn methods(self) -> &'static [(&'static str, u8)] {
@@ -76,6 +79,7 @@ impl Kind {
             Self::Index => &abi::INDEXBUFFER,
             Self::Texture => &abi::TEXTURE,
             Self::Surface => &abi::SURFACE,
+            Self::SwapChain => &abi::SWAPCHAIN,
         }
     }
     fn accepts(self, id: [u8; 16]) -> bool {
@@ -86,6 +90,7 @@ impl Kind {
             Self::Index => abi::INDEXBUFFER_IID,
             Self::Texture => abi::TEXTURE_IID,
             Self::Surface => abi::SURFACE_IID,
+            Self::SwapChain => abi::SWAPCHAIN_IID,
         };
         id == own
             || id == [0, 0, 0, 0, 0, 0, 0, 0, 192, 0, 0, 0, 0, 0, 0, 70]
@@ -106,6 +111,8 @@ pub(crate) struct Session {
     resources: HashMap<u32, Resource>,
     surfaces: HashMap<u32, (u32, u32)>,
     display: Option<Display>,
+    #[serde(skip)]
+    extra: extra::Extra,
 }
 thread_local! {static SESSION:RefCell<Session>=RefCell::default();}
 pub(crate) fn take() -> Session {
@@ -123,6 +130,7 @@ pub(super) fn register(d: &mut WinCeDispatcher) {
         Kind::Index,
         Kind::Texture,
         Kind::Surface,
+        Kind::SwapChain,
     ] {
         for &(name, _) in kind.methods() {
             d.register_handler("d3dm.com", name, invoke);
@@ -160,7 +168,7 @@ fn invoke(c: &mut CallCtx) -> std::result::Result<DispatchOutcome, KernelError> 
         *x = v;
     }
     if name == "Present" {
-        if args != [0; 8] {
+        if args[2..4] != [0, 0] {
             return Ok(DispatchOutcome::ReturnedR0(UNAVAILABLE));
         }
         if let Some(wait) = crate::ddraw::wait_display(c, None)? {
@@ -229,6 +237,9 @@ impl Session {
             }
         }
         self.targets.remove(id);
+        self.extra.clean.remove(&id);
+        self.extra.images.remove(&id);
+        self.extra.copy_swap.remove(&id);
         if let Some(r) = self.resources.remove(&id) {
             if let (Some(t), Some(d)) = (r.texture, self.display.as_mut()) {
                 let _ = d.device.release_texture(t);
@@ -282,6 +293,7 @@ impl Session {
                 self.remove(c, key);
             }
             self.targets = Default::default();
+            self.extra = Default::default();
             self.remove(c, dev);
             if let Some(d) = self.display.take() {
                 self.release(c, d.factory);
@@ -292,6 +304,10 @@ impl Session {
             return;
         }
         self.remove(c, id);
+        if let Some(back) = self.extra.chains.remove(&id) {
+            self.release(c, back);
+            return;
+        }
         if let Some((parent, level)) = self.surfaces.remove(&id) {
             if let Some(r) = self.resources.get_mut(&parent) {
                 if r.locked_level == level {
@@ -346,6 +362,7 @@ impl Session {
             "Release" => Ok(self.release(c, id)),
             "AddRef" => self.add_ref(id),
             _ => match kind {
+                Kind::SwapChain => self.chain_call(c, id, name, a),
                 Kind::Factory => self.factory(c, id, name, a),
                 Kind::Device => self.device_call(c, name, a),
                 Kind::Surface if !self.surfaces.contains_key(&id) => {

@@ -64,57 +64,34 @@ pub enum Value {
     UnicodeEncoding,
     DateTimeTicks(i64),
     TimeSpan(i64),
-    #[serde(skip)]
     Vertex(pocket_d3dm::Layout, [u32; 8]),
-    #[serde(skip)]
     VertexFormat(pocket_d3dm::Layout),
-    #[serde(skip)]
     VectorPair([u32; 2], [[u32; 3]; 2]),
     #[serde(skip)]
     StaticAddress(u32),
-    #[serde(skip)]
     FontDescription(crate::d3dm::FontDescription),
-    #[serde(skip)]
     ComparisonCaps,
-    #[serde(skip)]
     VertexProcessingCaps,
-    #[serde(skip)]
     DeviceCaps,
-    #[serde(skip)]
     SurfaceCaps,
-    #[serde(skip)]
     Material(Option<usize>),
-    #[serde(skip)]
     AttributeRange([i32; 5]),
-    #[serde(skip)]
     ColorValue([u32; 4]),
-    #[serde(skip)]
     AdapterList,
-    #[serde(skip)]
     Adapter,
-    #[serde(skip)]
     AdapterDetails,
-    #[serde(skip)]
     HardwareCaps,
-    #[serde(skip)]
     Guid([u8; 16]),
     #[serde(skip)]
     TreeNodes(usize),
     #[serde(skip)]
     TreeSelection(usize),
-    #[serde(skip)]
     DisplayModes,
-    #[serde(skip)]
     DisplayMode,
-    #[serde(skip)]
     DisplayFormat,
-    #[serde(skip)]
     DriverVersion,
-    #[serde(skip)]
     CapsType(crate::d3dm::caps::Group),
-    #[serde(skip)]
     CapsProperty(usize),
-    #[serde(skip)]
     Boolean(bool),
     #[serde(skip)]
     KeyCode(i32),

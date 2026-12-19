@@ -152,9 +152,14 @@ Native and [managed games](#managed-direct3d-mobile) share the rendering engine.
 
 The native interface accepts SDK version 120. It supports one RGB565 display,
 vertex buffers, 16-bit indices, transforms, lighting and RGB565 or 32-bit
-RGB/ARGB textures with explicit mip levels. Lockable RGB565 texture surfaces
-also accept GDI drawing.
+RGB/ARGB textures with explicit mip levels. P8 textures use a 256-entry
+palette. Lockable RGB565 surfaces accept GDI drawing.
 
+- **Surfaces** — Games can copy, scale, fill or read back images. Texture
+  updates transfer the dirty chain, including matching smaller mip levels.
+  Copies and scaling use CPU pixels. Rectangular clears use GLES scissoring.
+- **Presentation** — Additional windowed swap chains use one display-sized
+  RGB565 back buffer each. Copy modes accept source and destination rectangles.
 - **Targets** — Desktop GL and OpenGL ES 3 can render into offscreen surfaces
   and texture levels. Switch away from a texture before sampling it. The two
   passes share the GPU image without a CPU copy.
@@ -167,8 +172,9 @@ also accept GDI drawing.
   can resume mid-scene.
 
 Limits include 32 MiB of guest lock storage, 64 MiB for offscreen attachments
-and RHW = 1 for pre-transformed vertices. Additional swap chains, multisampling,
-partial clears and partial presentation are unsupported.
+and RHW = 1 for pre-transformed vertices. `ProcessVertices` handles unlit
+XYZ to XYZRHW with unit W. Multisampling, vendor-specific `GetInfo` blocks,
+window overrides and dirty-region presentation are unsupported.
 
 ## Managed Direct3D Mobile
 
@@ -504,7 +510,7 @@ frame. See [HARDWARE DIAG](../tools/hardware-diag/README.md) and
 ### Native Direct3D Mobile tests
 
 Run `cargo test --locked -p pocket-winceapi --lib d3dm::tests` for COM lifetime,
-texture surfaces, transforms and indexed drawing. Append
+surface transfers, palettes, transforms, swap chains and indexed drawing. Append
 `-- --include-ignored --test-threads=1` to exercise video buffers, offscreen
 stencil tests and mid-scene restore on desktop GL and, on Unix, OpenGL ES 3.
 
@@ -513,7 +519,8 @@ stencil tests and mid-scene restore on desktop GL and, on Unix, OpenGL ES 3.
 Run the default suites first. On a host with desktop GL and GLES available,
 the second command also tests native buffers, renderer loss and recovery,
 and the shared fixed-function renderer. Set `POCKETHLE_NETCF_TEST_GPU=1`
-to run the dual-backend D3DM tests on host GL as well.
+to run the dual-backend D3DM tests on host GL as well. Test managed device
+restore with `cargo test -p pocket-netcf --lib d3dm::snapshot -- --include-ignored`.
 
 ```sh
 cargo test --locked -p pocket-gles -p pocket-d3dm -p pocket-netcf

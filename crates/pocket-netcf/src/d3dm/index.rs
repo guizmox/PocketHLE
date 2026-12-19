@@ -2,7 +2,9 @@
 use super::{fault, subscribe, Assembly, Fault, Graphics, Machine, Member, Value};
 use pocket_d3dm::IndexedDraw;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Buffer {
+    video: bool,
     count: usize,
     data: pocket_gles::context::IndexBuffer,
     pub created: Vec<Value>,
@@ -56,6 +58,7 @@ impl Graphics {
                 d.index_buffers.insert(
                     *id,
                     Buffer {
+                        video: *pool == 0,
                         count,
                         data: if *pool == 0 {
                             d.device.reserve_indices(count).map_err(fault)?
@@ -110,6 +113,29 @@ impl Graphics {
     }
 }
 
+impl Buffer {
+    pub(super) fn restore(
+        &mut self,
+        dev: &mut pocket_d3dm::Device,
+        remaining: &mut usize,
+    ) -> Result<(), pocket_d3dm::Error> {
+        use pocket_d3dm::Error;
+        *remaining = remaining.checked_sub(self.count).ok_or(Error::WorkLimit)?;
+        let indices = self.data.indices();
+        if self.count == 0 || (!indices.is_empty() && indices.len() != self.count) {
+            return Err(Error::InvalidCall);
+        }
+        if self.video {
+            let mut data = dev.reserve_indices(self.count)?;
+            if !indices.is_empty() {
+                dev.commit_indices(&mut data, indices.to_vec())?;
+            }
+            self.data = data;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +144,7 @@ mod tests {
         use Value::Int;
         let mut device = pocket_d3dm::Device::new((1, 1), false, 1).unwrap();
         let mut b = Buffer {
+            video: false,
             count: 3,
             data: Default::default(),
             created: Vec::new(),

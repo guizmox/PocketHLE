@@ -81,7 +81,7 @@ PocketHLE-Reborn runs native ARM and MIPS games.
 | OpenGL ES 1.0 and 1.1 | Common and Common-Lite profiles, with a software fallback |
 | OpenGL ES 2.0 | Programmable rendering on the host GPU |
 | EGL | Display, surface and context management for OpenGL ES |
-| [Direct3D Mobile](docs/GPU.md#direct3d-mobile) | Partial support for native Windows Mobile games and .NET Compact Framework games, including indexed geometry, textures and lighting. |
+| [Direct3D Mobile](docs/GPU.md#direct3d-mobile) | Native Windows Mobile and .NET Compact Framework games share a renderer for geometry, textures and lighting. Support is partial. |
 
 [GPU profiles](docs/GPU.md) cover generic OpenGL ES, NVIDIA GoForce 4500
 and 5500, and Intel 2700G.

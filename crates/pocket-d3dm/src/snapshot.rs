@@ -48,15 +48,19 @@ impl Device {
     pub fn restore_texture(
         &self,
         t: &mut Texture,
-        size: (u32, u32),
-        levels: u32,
+        layout: Option<((u32, u32), u32)>,
     ) -> Result<(), Error> {
         let image = self
             .context
             .textures
             .get(&t.name)
             .ok_or(Error::InvalidCall)?;
-        if (image.width, image.height) != size || image.max_level.checked_add(1) != Some(levels) {
+        if t.bytes() != Texture::storage_bytes(image.width, image.height)?
+            || layout.is_some_and(|(size, levels)| {
+                (image.width, image.height) != size
+                    || image.max_level.checked_add(1) != Some(levels)
+            })
+        {
             return Err(Error::InvalidCall);
         }
         t.owner = self.texture_owner.clone();

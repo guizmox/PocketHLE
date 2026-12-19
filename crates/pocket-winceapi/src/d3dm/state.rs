@@ -36,6 +36,44 @@ impl Display {
                     write(c, a[2], &[30])?
                 }
             }
+            "GetMaterial" => {
+                let m = &dev.material;
+                let mut v = [0.; 13];
+                v[..4].copy_from_slice(&m.diffuse);
+                v[4..8].copy_from_slice(&m.ambient);
+                v[8..12].copy_from_slice(&m.specular);
+                v[12] = m.sharpness;
+                write(c, a[0], &v.map(f32::to_bits))?;
+                write(c, a[1], &[30])?;
+            }
+            "GetLight" => {
+                use pocket_d3dm::LightSource;
+                let l = dev.lights.get(i).ok_or(INVALID)?;
+                let mut v = [0.; 23];
+                v[1..5].copy_from_slice(&l.diffuse);
+                v[5..9].copy_from_slice(&l.specular);
+                v[9..13].copy_from_slice(&l.ambient);
+                let ty = match l.source() {
+                    LightSource::Directional(dir) => {
+                        v[16..19].copy_from_slice(&dir);
+                        3
+                    }
+                    LightSource::Point {
+                        position,
+                        range,
+                        attenuation,
+                    } => {
+                        v[13..16].copy_from_slice(&position);
+                        v[19] = range;
+                        v[20..].copy_from_slice(&attenuation);
+                        1
+                    }
+                };
+                let mut words = v.map(f32::to_bits);
+                words[0] = ty;
+                write(c, a[1], &words)?;
+                write(c, a[2], &[30])?;
+            }
             "SetMaterial" => {
                 let v = values(read::<13>(c, a[0])?, a[1])?;
                 dev.material = Material {

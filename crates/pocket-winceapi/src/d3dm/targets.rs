@@ -193,6 +193,19 @@ impl Session {
         }
         Ok(())
     }
+    pub(super) fn create_color(
+        &mut self,
+        c: &mut CallCtx,
+        w: u32,
+        h: u32,
+        fmt: u32,
+    ) -> Result<u32> {
+        require(supported_size(w, h))?;
+        self.targets.budget((w * h * 4) as usize)?;
+        let id = self.allocate(c, Kind::Surface, 0)?;
+        self.targets.colors.insert(id, color(w, h, fmt));
+        Ok(id)
+    }
     pub(super) fn target_call(&mut self, c: &mut CallCtx, name: &str, a: [u32; 8]) -> Result<u32> {
         let d = self.display.as_ref().ok_or(INVALID)?;
         match name {
@@ -211,10 +224,10 @@ impl Session {
                 {
                     return Err(UNAVAILABLE);
                 }
-                self.targets
-                    .budget((w * h) as usize * if fmt == 23 { 5 } else { 4 })?;
-                let id = self.publish(c, Kind::Surface, 0, out)?;
                 if depth {
+                    self.targets
+                        .budget((w * h) as usize * if fmt == 23 { 5 } else { 4 })?;
+                    let id = self.publish(c, Kind::Surface, 0, out)?;
                     let n = (w * h) as usize;
                     self.targets.depths.insert(
                         id,
@@ -228,7 +241,11 @@ impl Session {
                         },
                     );
                 } else {
-                    self.targets.colors.insert(id, color(w, h, fmt));
+                    let id = self.create_color(c, w, h, fmt)?;
+                    if let Err(hr) = write(c, out, &[id]) {
+                        self.remove(c, id);
+                        return Err(hr);
+                    }
                 }
             }
             "GetRenderTarget" | "GetDepthStencilSurface" | "GetBackBuffer" => {

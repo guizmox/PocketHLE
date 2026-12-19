@@ -5,13 +5,14 @@ use crate::metadata::d3dm::MeshMember;
 use pocket_d3dm::{AttributeRange, Mesh};
 use std::collections::BTreeMap;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Meshes {
     entries: BTreeMap<usize, Entry>,
     // Child buffers and live streams keep their parent alive.
     owners: BTreeMap<usize, usize>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Entry {
     mesh: Mesh,
     vertex: usize,
@@ -19,11 +20,13 @@ struct Entry {
     lock: Option<Lock>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 enum Lock {
     Stream(Stream),
     Array { array: Value, target: Target },
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Stream {
     stream: usize,
     target: Target,
@@ -31,7 +34,7 @@ struct Stream {
     capacity: usize,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Target {
     Vertices,
     Indices,
@@ -389,6 +392,33 @@ fn attribute_range(value: &Value) -> Result<AttributeRange, Error> {
         first_vertex,
         vertices,
     })
+}
+
+impl Meshes {
+    pub(super) fn busy(&self) -> bool {
+        self.entries.values().any(|e| e.lock.is_some())
+    }
+    pub(super) fn restore(&mut self, live: impl Fn(usize) -> bool) -> Result<(), Error> {
+        if self.entries.len() > 256 || self.busy() || self.owners.len() != self.entries.len() * 2 {
+            return Err(Error::InvalidCall);
+        }
+        let mut budget = 64usize << 20;
+        for (&id, e) in &mut self.entries {
+            if !live(id)
+                || e.vertex == e.index
+                || [e.vertex, e.index]
+                    .iter()
+                    .any(|x| !live(*x) || self.owners.get(x) != Some(&id))
+            {
+                return Err(Error::InvalidCall);
+            }
+            e.mesh.validate_snapshot()?;
+            budget = budget
+                .checked_sub(e.mesh.storage_limit())
+                .ok_or(Error::WorkLimit)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -146,7 +146,7 @@ impl TextureStage {
 }
 
 impl Device {
-    pub(crate) fn active_stages(&self) -> Result<usize, Error> {
+    pub fn active_stages(&self) -> Result<usize, Error> {
         let count = self
             .stages
             .iter()

@@ -3,13 +3,13 @@ use super::{fault, material, Fault, Graphics, Value};
 use crate::metadata::d3dm::{LightColor, LightMember};
 use pocket_d3dm::Light as DeviceLight;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Kind {
     Point = 1,
     Directional = 3,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct Light {
     pub id: usize,
     kind: Kind,

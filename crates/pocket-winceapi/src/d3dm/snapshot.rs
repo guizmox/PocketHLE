@@ -23,6 +23,7 @@ pub fn capture() -> std::result::Result<Option<Snapshot>, String> {
             .transpose()?;
         let mut objects = Vec::new();
         pocket_snapshot::write_value(&mut objects, s).map_err(|e| e.to_string())?;
+        pocket_snapshot::write_value(&mut objects, &s.extra).map_err(|e| e.to_string())?;
         Ok(Some(Snapshot { objects, graphics }))
     })
 }
@@ -37,7 +38,13 @@ pub fn restore_snapshot(
     let mut input = saved.objects.as_slice();
     let mut session: Session = pocket_snapshot::read_value(&mut input, saved.objects.len() as u64)
         .map_err(|e| e.to_string())?;
+    if !input.is_empty() {
+        let len = input.len();
+        session.extra =
+            pocket_snapshot::read_value(&mut input, len as u64).map_err(|e| e.to_string())?;
+    }
     if !input.is_empty()
+        || !session.extra.valid(&session)
         || session.objects.is_empty()
         || session.objects.len() > 1024
         || !session.targets.valid()
@@ -67,6 +74,10 @@ impl Session {
                     0
                 }
                 Kind::Factory => 0,
+                Kind::SwapChain => {
+                    require(self.extra.chains.contains_key(&id))?;
+                    0
+                }
                 Kind::Surface => {
                     require(self.surfaces.contains_key(&id) || self.targets.contains(id))?;
                     0
@@ -136,4 +147,21 @@ impl Session {
         }
         Ok(())
     }
+}
+
+#[test]
+fn legacy_native_archive_has_no_extension() {
+    use super::tests::{call, fixture};
+    fixture(false, |c, f, d| {
+        let mut saved = capture().unwrap().unwrap();
+        saved.objects.clear();
+        SESSION.with_borrow(|s| pocket_snapshot::write_value(&mut saved.objects, s).unwrap());
+        take();
+        restore_snapshot(Some(saved), c.kernel).unwrap();
+        call(c, d, "GetCurrentTexturePalette", &[0x1100]).unwrap();
+        assert_eq!(read(c, 0x1100), Ok([0]));
+        for id in [d, f] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+    })
 }

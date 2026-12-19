@@ -90,19 +90,64 @@ impl Display {
     pub fn bound(&self, id: u32) -> bool {
         self.stream == id || self.indices == id || self.textures.contains(&id)
     }
-    fn present(&mut self, c: &mut CallCtx) -> Result<()> {
+    fn present(&mut self, c: &mut CallCtx, region: Option<Region>) -> Result<()> {
         let fb = &mut c.kernel.framebuffer;
         require(self.device.size() == (fb.width, fb.height))?;
         self.device.present().map_err(status)?;
         let (_, _, pixels) = self.device.frame().ok_or(INVALID)?;
-        pocket_kernel::framebuffer::gapi_memory::discard(c.cpu).map_err(|_| INVALID)?;
-        fb.overwrite_rgb565(|dst, _| {
-            dst.copy_from_slice(pixels);
-            None
-        });
-        fb.observe_ips();
-        Ok(())
+        present_pixels(c, pixels, region)
     }
+}
+pub(super) struct Region {
+    source: [u32; 4],
+    dest: [u32; 4],
+}
+impl Region {
+    pub fn read(c: &mut CallCtx, a: [u32; 8], copy: bool) -> Result<Option<Self>> {
+        if a[2] != 0 || a[3] != 0 {
+            return Err(UNAVAILABLE);
+        }
+        if a[0] == 0 && a[1] == 0 {
+            return Ok(None);
+        }
+        require(copy)?;
+        let size = (c.kernel.framebuffer.width, c.kernel.framebuffer.height);
+        Ok(Some(Self {
+            source: transfer::rect(c, a[0], size)?,
+            dest: transfer::rect(c, a[1], size)?,
+        }))
+    }
+}
+pub(super) fn present_pixels(c: &mut CallCtx, pixels: &[u8], region: Option<Region>) -> Result<()> {
+    let fb = &mut c.kernel.framebuffer;
+    let width = fb.width;
+    require(pixels.len() == (width * fb.height * 2) as usize)?;
+    if region.is_some() {
+        fb.cpu().map_err(|_| INVALID)?;
+    }
+    pocket_kernel::framebuffer::gapi_memory::discard(c.cpu).map_err(|_| INVALID)?;
+    fb.overwrite_rgb565(|dst, _| {
+        if let Some(Region {
+            source: [x, y, w, h],
+            dest: [dx, dy, dw, dh],
+        }) = region
+        {
+            for row in 0..dh {
+                let from = (y + row * h / dh) * width + x;
+                let to = (dy + row) * width + dx;
+                for col in 0..dw {
+                    let i = ((from + col * w / dw) * 2) as usize;
+                    let j = ((to + col) * 2) as usize;
+                    dst[j..j + 2].copy_from_slice(&pixels[i..i + 2]);
+                }
+            }
+        } else {
+            dst.copy_from_slice(pixels);
+        }
+        None
+    });
+    fb.observe_ips();
+    Ok(())
 }
 fn adapter(display: Option<&Display>) -> pocket_gles::RendererInfo {
     if let Some(d) = display {
@@ -134,7 +179,7 @@ fn caps(c: &mut CallCtx, p: u32, hw: pocket_gles::Acceleration) -> Result<()> {
     let mut words = [0; 39];
     words[2] = 1;
     words[3] = 0x1000_0004; // native float and texture
-    words[4] = 0x0004_0550;
+    words[4] = 0x0004_1555;
     if hw.rasterization {
         words[3] |= 0x80000;
         words[4] |= 0x280;
@@ -201,6 +246,9 @@ impl Session {
             "GetDeviceCaps" if a[1] == 0 => {
                 caps(c, a[2], adapter(self.display.as_ref()).acceleration)?
             }
+            "CheckProfile" if a[1..3] == [0, 0] => {}
+            "CheckDeviceFormatConversion"
+                if a[1] == 0 && matches!(a[2], 2..=4) && matches!(a[3], 2..=4) => {}
             "CheckDeviceType"
                 if a[1] == 0 && a[2] == 4 && (a[3] == 4 || a[3] == 0 && a[4] != 0) => {}
             "CheckDeviceMultiSampleType" if a[1] == 0 && a[2] == 4 && a[4] == 0 => {}
@@ -211,7 +259,7 @@ impl Session {
                     && matches!((a[3], a[4], a[5]), (1, 1 | 3, 2..=4) | (0, 2, 23 | 24)) => {}
             "CheckDeviceFormat"
                 if a[1..4] == [0, 4, 0]
-                    && matches!((a[4], a[5]), (3, 2..=4) | (6, 29) | (7, 27)) => {}
+                    && matches!((a[4], a[5]), (3, 2..=4 | 12) | (6, 29) | (7, 27)) => {}
             "CreateDevice" => {
                 write(c, a[5], &[0])?;
                 require(a[1] == 0 && self.display.is_none())?;
@@ -227,6 +275,7 @@ impl Session {
                 };
                 fresh.factory = id;
                 fresh.id = ptr;
+                self.extra.swap_effect(ptr, pp[5]);
                 self.display = Some(fresh);
             }
             _ => return Err(UNAVAILABLE),
@@ -238,6 +287,37 @@ impl Session {
         let d = self.display.as_mut().ok_or(INVALID)?;
         let dev = &mut d.device;
         match name {
+            "CreateImageSurface" | "CopyRects" | "StretchRect" | "GetFrontBuffer" | "ColorFill"
+            | "UpdateTexture" => return self.transfer(c, name, a),
+            "CreateAdditionalSwapChain" => return self.create_chain(c, a),
+            "ProcessVertices" => return self.process_vertices(c, a),
+            "ValidateDevice" => {
+                dev.active_stages().map_err(status)?;
+                write(c, a[0], &[1])?;
+            }
+            "GetInfo" => return Err(UNAVAILABLE), // No vendor-specific information blocks.
+            "ResourceManagerDiscardBytes" => {
+                let mut names = Vec::new();
+                let mut bytes = 0;
+                for (&id, r) in &self.resources {
+                    if r.usage & 1 == 0 && !d.bound(id) && !r.locked {
+                        if let Some(t) = &r.texture {
+                            names.push(t.context_name());
+                            bytes += t.bytes();
+                            if a[0] != 0 && bytes >= a[0] as usize {
+                                break;
+                            }
+                        }
+                    }
+                }
+                d.device.discard_cached_textures(&names);
+            }
+            "SetClipStatus"
+            | "GetClipStatus"
+            | "SetPaletteEntries"
+            | "GetPaletteEntries"
+            | "SetCurrentTexturePalette"
+            | "GetCurrentTexturePalette" => return self.extra_call(c, name, a),
             "Reset" => return self.reset(c, a[0]),
             "CreateRenderTarget"
             | "CreateDepthStencilSurface"
@@ -256,22 +336,40 @@ impl Session {
             "GetCreationParameters" => write(c, a[0], &d.creation)?,
             "BeginScene" => dev.begin_scene().map_err(status)?,
             "EndScene" => dev.end_scene().map_err(status)?,
-            "Present" => d.present(c)?,
+            "Present" => {
+                let region = Region::read(c, a, self.extra.copy_swap.contains(&d.id))?;
+                d.present(c, region)?;
+            }
             "Clear" => {
-                if a[0] != 0 || a[1] != 0 || !(1..=7).contains(&a[2]) {
-                    return Err(UNAVAILABLE);
+                require((1..=7).contains(&a[2]) && a[0] <= 4096 && (a[0] == 0) == (a[1] == 0))?;
+                let size = self
+                    .targets
+                    .colors
+                    .get(&self.targets.color)
+                    .map_or(dev.size(), |t| (t.target.width, t.target.height));
+                let mut areas = Vec::new();
+                let mut budget = 16_777_216u32;
+                for n in 0..a[0] {
+                    let rect = transfer::rect(c, a[1].checked_add(n * 16).ok_or(INVALID)?, size)?;
+                    budget = budget.checked_sub(rect[2] * rect[3]).ok_or(OOM)?;
+                    areas.push(rect);
                 }
+                let color = (a[2] & 1 != 0).then_some(a[3]);
+                let depth = (a[2] & 2 != 0).then(|| f32::from_bits(a[4]));
+                let stencil = (a[2] & 4 != 0).then_some(a[5] as u8);
                 self.targets.with_attachments(dev, |dev| {
-                    dev.clear_attachments(
-                        (a[2] & 1 != 0).then_some(a[3]),
-                        (a[2] & 2 != 0).then(|| f32::from_bits(a[4])),
-                        (a[2] & 4 != 0).then_some(a[5] as u8),
-                    )
-                    .map_err(status)
+                    if areas.is_empty() {
+                        return dev.clear_attachments(color, depth, stencil).map_err(status);
+                    }
+                    for area in areas {
+                        dev.clear_region(color, depth, stencil, Some(area))
+                            .map_err(status)?
+                    }
+                    Ok(())
                 })?;
             }
             "CreateVertexBuffer" | "CreateIndexBuffer" | "CreateTexture" => {
-                self.create_resource(c, name, a)?
+                self.create_resource(c, name, a)?;
             }
             "SetStreamSource" | "SetIndices" | "SetTexture" => self.bind(c, name, a)?,
             "GetStreamSource" | "GetIndices" | "GetTexture" => {
@@ -384,8 +482,10 @@ impl Session {
         for (id, texture) in replacements {
             self.resources.get_mut(&id).ok_or(INVALID)?.texture = Some(texture);
         }
+        self.extra.swap_effect(next.id, pp[5]);
         self.display = Some(next);
         self.targets = Default::default();
+        self.extra.reset();
         let dead: Vec<_> = self
             .objects
             .iter()

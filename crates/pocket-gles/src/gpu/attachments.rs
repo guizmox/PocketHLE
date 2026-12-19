@@ -147,6 +147,13 @@ impl Renderer {
         Ok(())
     }
     pub fn clear_stencil(&mut self, value: u8) -> Result<(), String> {
+        self.clear_stencil_region(value, None)
+    }
+    pub fn clear_stencil_region(
+        &mut self,
+        value: u8,
+        scissor: Option<(i32, i32, i32, i32)>,
+    ) -> Result<(), String> {
         self.host.make_current()?;
         let api = self
             .attachments
@@ -154,7 +161,7 @@ impl Renderer {
             .ok_or("stencil functions unavailable")?;
         unsafe {
             (self.gl.BindFramebuffer)(FBO, self.fbo);
-            self.scissor(None);
+            self.scissor(scissor);
             (api.mask)(255);
             (api.clear)(value.into());
             (self.gl.Clear)(GL_STENCIL_BUFFER_BIT);
@@ -430,6 +437,9 @@ impl Renderer {
         self.pipeline = None;
         self.destination_valid_channels = 0;
         Ok(())
+    }
+    pub fn in_attachment_pass(&self) -> bool {
+        self.attachments.primary.is_some()
     }
     pub fn end_pass(&mut self) {
         if let Some(p) = self.attachments.primary.take() {

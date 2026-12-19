@@ -7,7 +7,7 @@ pub use fog::{Fog, FogMode};
 mod lighting;
 mod mesh;
 mod primitive;
-pub use lighting::{rgba, Light, Material, MAX_LIGHTS};
+pub use lighting::{rgba, Light, Material, Source as LightSource, MAX_LIGHTS};
 pub use mesh::{AttributeRange, Mesh};
 pub use primitive::{IndexedDraw, Primitive};
 pub mod math;
@@ -221,6 +221,7 @@ impl Device {
         // System-memory textures survive software recovery. A display clear
         // cannot reconstruct GPU-only render textures or stencil contents.
         if self.context.gpu_unavailable()
+            && self.context.state.scissor.is_none()
             && color.is_some()
             && (!self.depth_surface || depth.is_some())
             && self.context.target.stencil.is_none()

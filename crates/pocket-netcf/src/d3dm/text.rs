@@ -9,7 +9,7 @@ use pocket_kernel::{
 use std::collections::HashSet;
 
 /// Keep value-type copies independent. Face names refer to the session string table.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FontDescription {
     pub(crate) face: Option<usize>,
     height: i32,
@@ -55,7 +55,7 @@ impl FontDescription {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Sprites {
     pub ids: HashSet<usize>,
     pub active: Option<usize>,

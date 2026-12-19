@@ -45,7 +45,9 @@ impl Archive {
         let stream = std::io::Cursor::new(magic).chain(input);
         match &magic {
             b"PHSECT01" => SessionSnapshot::read(stream).map(Self::Native),
-            b"PHCFSE01" => pocket_netcf::snapshot::ManagedSnapshot::read(stream).map(Self::Managed),
+            b"PHCFSE01" | b"PHCFSE02" => {
+                pocket_netcf::snapshot::ManagedSnapshot::read(stream).map(Self::Managed)
+            }
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "Unsupported snapshot execution engine",

@@ -43,6 +43,10 @@ impl Session {
         level_args[0] = level;
         level_args[1..4].copy_from_slice(&a[..3]);
         match name {
+            "GetContainer" if self.extra.images.contains(&owner) => {
+                write(c, a[1], &[0])?;
+                Err(0x80004002)
+            }
             "GetContainer" => self.call(c, owner, "QueryInterface", a),
             "GetDesc" => self.resource_call(c, owner, "GetLevelDesc", level_args),
             "LockRect" | "UnlockRect" => self.resource_call(c, owner, name, level_args),
@@ -60,7 +64,10 @@ impl Session {
                 let result = crate::coredll::sync_bitmap_to_guest(c, bitmap);
                 r.close_dc(c);
                 result.map_err(|_| INVALID)?;
-                r.upload(c, self.display.as_mut().ok_or(INVALID)?)?;
+                self.extra.clean.remove(&owner);
+                if !self.extra.images.contains(&owner) {
+                    r.upload(c, self.display.as_mut().ok_or(INVALID)?, None)?;
+                }
                 Ok(0)
             }
             _ => self.resource_call(c, owner, name, a),

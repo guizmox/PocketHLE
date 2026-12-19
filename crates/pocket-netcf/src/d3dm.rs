@@ -5,6 +5,7 @@ mod index;
 mod light;
 mod material;
 mod mesh;
+mod snapshot;
 mod state;
 mod text;
 mod upload;
@@ -18,7 +19,7 @@ use pocket_d3dm::{math, Cull, Device, Error, Primitive, Texture, MAX_STAGES};
 use std::collections::{BTreeMap, HashMap};
 pub(crate) use text::FontDescription;
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Parameters {
     width: u32,
     height: u32,
@@ -30,6 +31,7 @@ struct Parameters {
 }
 
 // All references owned by the display share its lifetime.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Display {
     uploads: upload::Uploads,
     id: usize,
@@ -39,6 +41,7 @@ struct Display {
     light_collection: usize,
     presentation: usize,
     copy_vsync: bool,
+    #[serde(skip)]
     overlay: Option<pocket_kernel::gdi::Bitmap>,
     sprites: text::Sprites,
     fonts: BTreeMap<usize, pocket_kernel::gdi::Font>,
@@ -135,10 +138,11 @@ impl Display {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Graphics {
     parameters: BTreeMap<usize, Parameters>,
     display: Option<Box<Display>>,
+    #[serde(skip)]
     probed_renderer: Option<pocket_gles::RendererInfo>,
     buffers: BTreeMap<usize, vertex::Buffer>,
     // Immutable value copies use VM identities so the IL stack stays compact.

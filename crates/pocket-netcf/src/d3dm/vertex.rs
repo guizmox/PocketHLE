@@ -3,7 +3,9 @@ use super::{fault, subscribe, upload, Assembly, Display, Fault, Graphics, Machin
 use pocket_d3dm::{Error, Layout, Vertex, VertexBuffer, MAX_VERTICES};
 use std::collections::BTreeMap;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Buffer {
+    video: bool,
     layout: Layout,
     count: usize,
     data: Option<VertexBuffer>,
@@ -189,6 +191,7 @@ impl Graphics {
                 self.buffers.insert(
                     *id,
                     Buffer {
+                        video: *pool == 0,
                         layout: *layout,
                         count,
                         data,
@@ -230,6 +233,23 @@ impl Graphics {
     }
 }
 
+impl Buffer {
+    pub(super) fn busy(&self) -> bool {
+        self.locked.is_some()
+    }
+    pub(super) fn restore(
+        &mut self,
+        dev: &mut pocket_d3dm::Device,
+        remaining: &mut usize,
+    ) -> Result<(), Error> {
+        if self.locked.is_some() || !(1..=MAX_VERTICES).contains(&self.count) {
+            return Err(Error::InvalidCall);
+        }
+        *remaining = remaining.checked_sub(self.count).ok_or(Error::WorkLimit)?;
+        dev.restore_vertices(&mut self.data, self.layout.flags(), self.count, self.video)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,6 +258,7 @@ mod tests {
         let mut device = pocket_d3dm::Device::new((1, 1), false, 1).unwrap();
         let mut machine = Machine::new(32);
         let mut buffer = Buffer {
+            video: false,
             layout: Layout::PositionColored,
             count: 1,
             data: None,
@@ -300,6 +321,7 @@ mod tests {
             }
             let vertex = Value::Vertex(layout, fields);
             let mut buffer = Buffer {
+                video: false,
                 layout,
                 count: 1,
                 data: None,

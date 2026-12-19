@@ -3,7 +3,7 @@ use super::{fault, Device, Fault, Member};
 use crate::metadata::d3dm::StageProperty;
 use pocket_d3dm::{TextureStage, MAX_STAGES};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct Alpha {
     blend: bool,
     src: u32,

@@ -8,7 +8,7 @@ use pocket_gles::{
 const BASE: u32 = 16;
 pub const MAX_VERTICES: usize = 65536;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Layout {
     PositionColored,
     PositionTextured,

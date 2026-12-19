@@ -162,3 +162,13 @@ pub(super) const SURFACE: [(&str, u8); 10] = [
     ("GetDC", 1),
     ("ReleaseDC", 1),
 ];
+pub(super) const SWAPCHAIN_IID: [u8; 16] = [
+    0x9c, 0xed, 0x93, 0xf5, 0x4a, 0x02, 0x0b, 0x40, 0x9d, 0x33, 0x8d, 0x19, 0xed, 0x40, 0x8d, 0xf7,
+];
+pub(super) const SWAPCHAIN: [(&str, u8); 5] = [
+    ("QueryInterface", 2),
+    ("AddRef", 0),
+    ("Release", 0),
+    ("Present", 4),
+    ("GetBackBuffer", 3),
+];

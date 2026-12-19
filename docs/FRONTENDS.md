@@ -625,8 +625,9 @@ The managed wall clock uses UTC. `DateTime.Now` and `TimeSpan` use 100 ns
 ticks. Actual clock resolution depends on the host. `Environment.TickCount`
 uses elapsed session time.
 
-[Managed Direct3D Mobile](GPU.md#managed-direct3d-mobile) sessions cannot be checkpointed
-while a device is active.
+[Managed Direct3D Mobile](GPU.md#managed-direct3d-mobile) games can save
+[snapshots](SNAPSHOTS.md#managed-interpreter-state) between callbacks.
+Finish pending resource locks and text or sprite draws first.
 
 Detector Veles's emulated compass derives from tilt, not magnetic north.
 

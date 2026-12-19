@@ -2,7 +2,7 @@
 use super::{Fault, Machine, Member, Value};
 use pocket_gles::Acceleration;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Group {
     Root,
     Hardware,

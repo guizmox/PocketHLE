@@ -47,26 +47,62 @@ impl Device {
         depth: Option<f32>,
         stencil: Option<u8>,
     ) -> Result<(), Error> {
+        self.clear_region(color, depth, stencil, None)
+    }
+    /// Input rectangles use top-left device coordinates. Offscreen GL passes
+    /// already reflect Y to make texture row zero the top row.
+    pub fn clear_region(
+        &mut self,
+        color: Option<u32>,
+        depth: Option<f32>,
+        stencil: Option<u8>,
+        area: Option<[u32; 4]>,
+    ) -> Result<(), Error> {
+        let target = &self.context.target;
+        let (width, height) = (target.width, target.height);
+        let [x, y, w, h] = area.unwrap_or([0, 0, width, height]);
+        if w == 0
+            || h == 0
+            || x.checked_add(w).is_none_or(|r| r > width)
+            || y.checked_add(h).is_none_or(|b| b > height)
+        {
+            return Err(Error::InvalidCall);
+        }
+        let flipped = area.is_some()
+            && self
+                .context
+                .attachment_renderer()
+                .is_some_and(|gpu| gpu.in_attachment_pass());
+        let gl_y = if flipped { y } else { height - y - h };
+        let scissor = area.map(|_| (x as i32, gl_y as i32, w as i32, h as i32));
         if stencil.is_some() && self.context.target.stencil.is_none() {
             return Err(Error::InvalidCall);
         }
         if color.is_some() || depth.is_some() {
-            self.clear(color, depth)?;
+            let saved = std::mem::replace(&mut self.context.state.scissor, scissor);
+            let result = self.clear(color, depth);
+            self.context.state.scissor = saved;
+            result?;
         }
         if let Some(v) = stencil {
             if let Some(gpu) = self.context.attachment_renderer() {
                 if !gpu.supports_attachments() {
                     return Err(Error::Unsupported);
                 }
-                gpu.clear_stencil(v).map_err(|_| Error::Renderer)?;
+                gpu.clear_stencil_region(v, scissor)
+                    .map_err(|_| Error::Renderer)?;
             } else {
-                self.context
+                let pixels = &mut self
+                    .context
                     .target
                     .stencil
                     .as_mut()
                     .ok_or(Error::InvalidCall)?
-                    .pixels
-                    .fill(v);
+                    .pixels;
+                for row in y..y + h {
+                    let start = (row * width + x) as usize;
+                    pixels[start..start + w as usize].fill(v);
+                }
             }
         }
         Ok(())
@@ -265,5 +301,26 @@ impl Device {
 impl Texture {
     pub fn context_name(&self) -> u32 {
         self.name
+    }
+}
+
+impl Device {
+    pub fn read_back_buffer(&mut self, pixels: &mut [u8]) -> Result<(), Error> {
+        if pixels.len() != self.frame.len() || !self.context.try_present_rgb565(pixels) {
+            return Err(Error::Renderer);
+        }
+        self.check()
+    }
+    pub fn write_back_buffer(&mut self, pixels: &[u8]) -> Result<(), Error> {
+        if !self.context.write_rgb565(pixels) {
+            return Err(Error::Renderer);
+        }
+        self.check()
+    }
+    /// Drop only GL copies whose CPU mirror is current. Names and bindings survive.
+    pub fn discard_cached_textures(&mut self, names: &[u32]) {
+        if let Some(renderer) = self.context.attachment_renderer() {
+            renderer.delete_textures(names);
+        }
     }
 }

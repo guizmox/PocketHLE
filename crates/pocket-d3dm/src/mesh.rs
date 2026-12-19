@@ -10,7 +10,7 @@ use pocket_gles::GL_TRIANGLES;
 const SUPPORTED_OPTIONS: u32 = 0x110;
 const MAX_FACES: usize = 262_144;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AttributeRange {
     pub id: u32,
     pub first_face: u32,
@@ -30,6 +30,7 @@ impl AttributeRange {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Mesh {
     vertex_count: usize,
     face_count: usize,
@@ -235,6 +236,37 @@ impl Device {
                 .draw_elements(&mut view.reader(), GL_TRIANGLES, &mesh.indices[start..end]);
             self.check()?;
         }
+        Ok(())
+    }
+}
+
+impl Mesh {
+    /// Reuse construction and upload checks before accepting archived mesh data.
+    pub fn validate_snapshot(&mut self) -> Result<(), Error> {
+        let mut checked = Self::new(self.face_count, self.vertex_count, 0, self.format)?;
+        if self.stride != checked.stride {
+            return Err(Error::InvalidCall);
+        }
+        if !self.vertices.is_empty() {
+            checked.set_vertices(std::mem::take(&mut self.vertices))?
+        }
+        if !self.indices.is_empty() {
+            checked.indices = checked.decode_indices(
+                self.indices
+                    .iter()
+                    .map(|&i| u16::try_from(i).map_err(|_| Error::InvalidCall)),
+            )?;
+        }
+        if !self.attributes.is_empty() {
+            checked.set_attributes(self.attributes.iter().copied().map(Ok))?;
+        }
+        if !self.ranges.is_empty() {
+            if checked.indices.is_empty() || checked.attributes.is_empty() {
+                return Err(Error::InvalidCall);
+            }
+            checked.set_ranges(self.ranges.iter().copied().map(Ok))?;
+        }
+        *self = checked;
         Ok(())
     }
 }

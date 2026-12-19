@@ -13,7 +13,7 @@ pub struct Material {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
-enum Source {
+pub enum Source {
     Directional([f32; 3]),
     Point {
         position: [f32; 3],
@@ -42,6 +42,9 @@ impl Default for Light {
     }
 }
 impl Light {
+    pub fn source(&self) -> Source {
+        self.source
+    }
     pub fn set_direction(&mut self, direction: [f32; 3]) -> Result<(), Error> {
         self.source = Source::Directional(math::unit(direction)?);
         Ok(())

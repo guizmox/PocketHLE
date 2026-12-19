@@ -12,7 +12,7 @@ fn thunk(name: &str) -> Thunk {
         friendly_name: None,
     }
 }
-fn fixture(gpu: bool, f: impl FnOnce(&mut CallCtx, u32, u32)) {
+pub(super) fn fixture(gpu: bool, f: impl FnOnce(&mut CallCtx, u32, u32)) {
     let _dispatcher = WinCeDispatcher::new();
     crate::gles::configure_gpu_renderer(gpu);
     let mut kernel = fresh_kernel();
@@ -71,7 +71,7 @@ fn fixture(gpu: bool, f: impl FnOnce(&mut CallCtx, u32, u32)) {
     }
     panic!()
 }
-fn call(c: &mut CallCtx, id: u32, name: &str, args: &[u32]) -> Result<u32> {
+pub(super) fn call(c: &mut CallCtx, id: u32, name: &str, args: &[u32]) -> Result<u32> {
     let mut a = [0; 8];
     a[..args.len()].copy_from_slice(args);
     SESSION.with_borrow_mut(|s| s.call(c, id, name, a))
@@ -341,12 +341,14 @@ fn es3_offscreen_stencil_and_texture() {
     pocket_gles::gpu::with_shared_context_source(Some(host.shared_source()), || {
         indexed_triangle(0);
         texture_switch(true);
+        surface_transfers(true);
     });
 }
 #[test]
 #[ignore = "requires host OpenGL"]
 fn gpu_texture_switch() {
-    texture_switch(true)
+    texture_switch(true);
+    surface_transfers(true)
 }
 fn texture_switch(gpu: bool) {
     fixture(gpu, |c, f, d| {
@@ -358,11 +360,22 @@ fn texture_switch(gpu: bool) {
         let [z] = read(c, 0x1100).unwrap();
         call(c, d, "SetRenderTarget", &[rt, z]).unwrap();
         call(c, d, "Clear", &[0, 0, 7, 0xffff0000, 0.5f32.to_bits(), 45]).unwrap();
+        write(c, 0x1280, &[1, 0, 4, 2]).unwrap();
+        call(
+            c,
+            d,
+            "Clear",
+            &[1, 0x1280, 7, 0xff00ff00, 0.25f32.to_bits(), 77],
+        )
+        .unwrap();
         roundtrip(c);
         assert_eq!(call(c, d, "SetRenderTarget", &[back, z]), Err(INVALID));
         SESSION.with_borrow(|s| {
             assert_eq!(s.targets.color, rt);
-            assert_eq!(&s.targets.colors[&rt].target.color[..4], &[255, 0, 0, 255]);
+            let pixels = &s.targets.colors[&rt].target.color;
+            assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
+            assert_eq!(&pixels[4..8], &[0, 255, 0, 255]);
+            assert_eq!(&pixels[452..456], &[255, 0, 0, 255]);
         });
         call(c, d, "CreateTexture", &[16, 8, 1, 1, 4, 0, 0x1100]).unwrap();
         let [tex] = read(c, 0x1100).unwrap();
@@ -413,4 +426,121 @@ fn releasing_texture_last_breaks_active_target_cycle() {
             assert_eq!(c.kernel.heap.msize(id), None, "leaked object {id:#x}");
         }
     });
+}
+
+fn created(c: &mut CallCtx, id: u32, name: &str, args: &[u32]) -> u32 {
+    let mut a = args.to_vec();
+    a.push(0x1100);
+    call(c, id, name, &a).unwrap();
+    read::<1>(c, 0x1100).unwrap()[0]
+}
+#[test]
+fn copies_are_atomic_and_swapchain_survives_checkpoint() {
+    surface_transfers(false)
+}
+fn surface_transfers(gpu: bool) {
+    fixture(gpu, |c, f, d| {
+        let src = created(c, d, "CreateImageSurface", &[4, 4, 4]);
+        let dst = created(c, d, "CreateImageSurface", &[4, 4, 4]);
+        call(c, d, "ColorFill", &[src, 0, 0xffff0000]).unwrap();
+        write(c, 0x1300, &[0, 0, 2, 2, 2, 2, 8, 8]).unwrap();
+        assert_eq!(
+            call(c, d, "CopyRects", &[src, 0x1300, 2, dst, 0]),
+            Err(INVALID)
+        );
+        call(c, dst, "LockRect", &[0x1200, 0, 1]).unwrap();
+        let [_, p] = read(c, 0x1200).unwrap();
+        assert_eq!(read(c, p), Ok([0]));
+        call(c, dst, "UnlockRect", &[]).unwrap();
+        call(c, d, "CopyRects", &[src, 0, 0, dst, 0]).unwrap();
+        assert_eq!(read(c, p), Ok([0xf800f800]));
+        write(c, 0x1014, &[3]).unwrap();
+        let chain = created(c, d, "CreateAdditionalSwapChain", &[0x1000]);
+        let back = created(c, chain, "GetBackBuffer", &[0, 0]);
+        call(c, d, "StretchRect", &[src, 0, back, 0, 1]).unwrap();
+        call(c, d, "ColorFill", &[back, 0x1300, 0xff00ff00]).unwrap();
+        roundtrip(c);
+        call(c, chain, "Present", &[]).unwrap();
+        let front = created(c, d, "CreateImageSurface", &[64, 64, 2]);
+        call(c, d, "GetFrontBuffer", &[front]).unwrap();
+        call(c, front, "LockRect", &[0x1200, 0, 1]).unwrap();
+        let [_, p] = read(c, 0x1200).unwrap();
+        assert_eq!(read(c, p), Ok([0xff00ff00]));
+        assert_eq!(read(c, p + 8), Ok([0xffff0000]));
+        call(c, front, "UnlockRect", &[]).unwrap();
+        write(c, 0x1400, &[2, 0, 4, 2]).unwrap();
+        call(c, chain, "Present", &[0x1300, 0x1400]).unwrap();
+        assert_eq!(
+            &c.kernel.framebuffer.cpu().unwrap().pixels[..10],
+            &[224, 7, 224, 7, 224, 7, 224, 7, 0, 248]
+        );
+        for id in [d, f, front, src, dst, chain, back] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+    })
+}
+#[test]
+fn palette_updates_and_dirty_mip_uploads() {
+    fixture(false, |c, f, d| {
+        call(c, f, "CheckProfile", &[0, 0, 0]).unwrap();
+        call(c, f, "CheckDeviceFormatConversion", &[0, 0, 4, 2]).unwrap();
+        write(c, 0x1900, &[0x123456]).unwrap();
+        call(c, d, "SetPaletteEntries", &[1, 0x1900]).unwrap();
+        let from = created(c, d, "CreateTexture", &[4, 4, 0, 0, 12, 1]);
+        let to = created(c, d, "CreateTexture", &[4, 4, 0, 0, 12, 0]);
+        call(c, d, "UpdateTexture", &[from, to]).unwrap();
+        call(c, d, "SetCurrentTexturePalette", &[1]).unwrap();
+        roundtrip(c);
+        call(c, d, "GetPaletteEntries", &[1, 0x2000]).unwrap();
+        assert_eq!(read(c, 0x2000), Ok([0x123456]));
+        SESSION.with_borrow(|s| {
+            let mut px = [0; 4];
+            s.display
+                .as_ref()
+                .unwrap()
+                .device
+                .read_level(s.resources[&to].texture.as_ref().unwrap(), 2, &mut px)
+                .unwrap();
+            assert_eq!(px, [0x56, 0x34, 0x12, 255]);
+            assert!(s.extra.clean.contains(&from));
+        });
+        call(c, from, "AddDirtyRect", &[0]).unwrap();
+        SESSION.with_borrow(|s| assert!(!s.extra.clean.contains(&from)));
+        for id in [d, f, from, to] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+    })
+}
+#[test]
+fn transform_vertices_and_state_queries() {
+    fixture(false, |c, f, d| {
+        let src = created(c, d, "CreateVertexBuffer", &[12, 0, 0, 1]);
+        let dst = created(c, d, "CreateVertexBuffer", &[16, 0, 3, 1]);
+        call(c, src, "Lock", &[0, 0, 0x1200, 0]).unwrap();
+        let [p] = read(c, 0x1200).unwrap();
+        write(c, p, &[2f32.to_bits(), 0, 0]).unwrap();
+        call(c, src, "Unlock", &[]).unwrap();
+        call(c, d, "SetStreamSource", &[0, src, 12]).unwrap();
+        call(c, d, "SetRenderState", &[37, 0]).unwrap();
+        write(c, 0x1280, &[0, 63]).unwrap();
+        call(c, d, "SetClipStatus", &[0x1280]).unwrap();
+        call(c, d, "ProcessVertices", &[0, 0, 1, dst, 0]).unwrap();
+        call(c, d, "GetClipStatus", &[0x1280]).unwrap();
+        assert_eq!(read(c, 0x1280), Ok([2, 2]));
+        call(c, dst, "Lock", &[0, 0, 0x1200, 1]).unwrap();
+        let [p] = read(c, 0x1200).unwrap();
+        assert_eq!(
+            read(c, p),
+            Ok([96f32.to_bits(), 32f32.to_bits(), 0, 1f32.to_bits()])
+        );
+        call(c, dst, "Unlock", &[]).unwrap();
+        call(c, d, "GetMaterial", &[0x1900, 0x1800]).unwrap();
+        call(c, d, "GetLight", &[0, 0x1900, 0x1800]).unwrap();
+        assert_eq!(read(c, 0x1900), Ok([3]));
+        call(c, d, "ValidateDevice", &[0x1800]).unwrap();
+        assert_eq!(read(c, 0x1800), Ok([1]));
+        for id in [src, dst, d, f] {
+            call(c, id, "Release", &[]).unwrap();
+        }
+    })
 }

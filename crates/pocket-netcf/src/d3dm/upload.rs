@@ -4,18 +4,21 @@ use pocket_d3dm::VertexBuffer;
 use pocket_kernel::framebuffer::rgb565_to_rgba8888;
 use std::collections::BTreeMap;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Uploads {
     resources: BTreeMap<usize, Resource>,
     owners: BTreeMap<usize, usize>,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Resource {
     size: usize,
     target: Target,
     lock: Option<Lock>,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 enum Target {
     Vertex {
+        video: bool,
         format: u32,
         data: Option<VertexBuffer>,
     },
@@ -24,6 +27,7 @@ enum Target {
         height: u32,
     },
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Lock {
     stream: usize,
     bytes: Vec<u8>,
@@ -144,6 +148,7 @@ impl Display {
                     *id,
                     *n as usize,
                     Target::Vertex {
+                        video: *pool == 0,
                         format: *format as u32,
                         data: if *pool == 0 {
                             Some(
@@ -215,7 +220,7 @@ impl Display {
                 uploads.owners.remove(&lock.stream);
                 machine.charge(r.size / 2)?;
                 match &mut r.target {
-                    Target::Vertex { format, data } => {
+                    Target::Vertex { format, data, .. } => {
                         self.device
                             .commit_vertices(
                                 data,
@@ -246,6 +251,55 @@ impl Display {
             _ => return Err(Fault::UnsupportedD3dmState),
         }
         Ok(None)
+    }
+}
+
+impl Uploads {
+    pub(super) fn busy(&self) -> bool {
+        self.resources.values().any(|r| r.lock.is_some())
+    }
+    pub(super) fn restore(
+        &mut self,
+        dev: &mut pocket_d3dm::Device,
+        live: impl Fn(usize) -> bool,
+    ) -> Result<(), pocket_d3dm::Error> {
+        use pocket_d3dm::Error;
+        if self.resources.len() > 256 || self.busy() || !self.owners.is_empty() {
+            return Err(Error::InvalidCall);
+        }
+        let mut budget = 16usize << 20;
+        for (&id, r) in &mut self.resources {
+            if !live(id) || r.size == 0 {
+                return Err(Error::InvalidCall);
+            }
+            budget = budget.checked_sub(r.size).ok_or(Error::WorkLimit)?;
+            match &mut r.target {
+                Target::Vertex {
+                    format,
+                    data,
+                    video,
+                } => {
+                    let stride = VertexBuffer::packed_stride(*format)? as usize;
+                    if !r.size.is_multiple_of(stride) || r.size / stride > pocket_d3dm::MAX_VERTICES
+                    {
+                        return Err(Error::InvalidCall);
+                    }
+                    dev.restore_vertices(
+                        data,
+                        if *format == 0x101 { 0x100 } else { *format },
+                        r.size / stride,
+                        *video,
+                    )?;
+                }
+                Target::Texture { width, height } => {
+                    Texture::storage_bytes(*width, *height)?;
+                    if r.size != (*width * *height * 2) as usize {
+                        return Err(Error::InvalidCall);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
