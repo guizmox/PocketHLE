@@ -325,9 +325,9 @@ fn write(ctx: &mut CallCtx<'_>) -> Outcome {
     }
     match ctx.kernel.cedb.update(|db| {
         let oid = if oid == 0 {
-            db.next_oid = db.next_oid.max(DATABASE_OID).checked_add(1)?;
-            db.records.insert(db.next_oid, Default::default());
-            db.next_oid
+            let id = db.alloc_oid()?;
+            db.records.insert(id, Default::default());
+            id
         } else {
             oid
         };
@@ -491,11 +491,15 @@ fn read_with_heap(ctx: &mut CallCtx<'_>, heap: u32) -> Outcome {
     {
         return fail(ctx, 87, 0);
     }
-    let count = word(&ctx.cpu.read_mem(count_ptr, 2)?, 0);
+    let count = if ids_ptr == 0 {
+        0
+    } else {
+        word(&ctx.cpu.read_mem(count_ptr, 2)?, 0)
+    };
     if count > 64 {
         return fail(ctx, 87, 0);
     }
-    let ids: Vec<_> = if count == 0 || ids_ptr == 0 {
+    let ids: Vec<_> = if count == 0 {
         record.keys().copied().collect()
     } else {
         let Ok(bytes) = ctx.cpu.read_mem(ids_ptr, u32::from(count) * 4) else {

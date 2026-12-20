@@ -124,12 +124,11 @@ fn import_contacts(saves: &Path, contacts: Vec<Contact>) -> Result<usize> {
                 .collect();
             for record in candidates {
                 if existing.insert((record[&SORT_NAME].clone(), record[&MOBILE_NUMBER].clone())) {
-                    let Some(next) = db.next_oid.max(1).checked_add(1) else {
+                    let Some(next) = db.alloc_oid() else {
                         exhausted = true;
                         return None;
                     };
-                    db.next_oid = next;
-                    db.records.insert(db.next_oid, record);
+                    db.records.insert(next, record);
                     count += 1;
                 }
             }

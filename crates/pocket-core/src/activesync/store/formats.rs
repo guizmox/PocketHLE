@@ -40,9 +40,21 @@ pub(super) fn key(data: &str) -> Result<String> {
             ),
         )
     };
+    // A card without a UID has a reproducible identity until its first edit.
+    // The guest-to-host update writes that identity into the exported card.
+    if kind == "contact" && uid.is_none_or(str::is_empty) {
+        return Ok(format!(
+            "contact-{}.vcf",
+            hex_digest(contact_uid(data).as_bytes())
+        ));
+    }
     let id = uid.filter(|v| !v.is_empty()).unwrap_or(data);
     Ok(format!("{kind}-{}.{ext}", hex_digest(id.as_bytes())))
 }
+pub(super) fn contact_uid(card: &str) -> String {
+    format!("pockethle-vcard-{}", hex_digest(card.as_bytes()))
+}
+
 pub(super) fn hex_digest(bytes: &[u8]) -> String {
     let mut hash = String::with_capacity(64);
     use std::fmt::Write;

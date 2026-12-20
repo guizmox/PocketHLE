@@ -7,13 +7,19 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::PathBuf,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
 };
 
 const MAX_STORE_BYTES: u64 = 4 * 1024 * 1024;
 static STORE_GATE: Mutex<()> = Mutex::new(());
+// Invalidation only. No path, record or count is shared between devices.
+static COMMITS: AtomicU64 = AtomicU64::new(0);
 
 // WinCE contact property IDs with the CEVT_LPWSTR type in the low word.
+const CONTACT_OID_LIMIT: u32 = 0x00ff_ffff;
 pub const GIVEN_NAME: u32 = 0x3a06_001f;
 pub const MOBILE_NUMBER: u32 = 0x3a1c_001f;
 pub const SORT_NAME: u32 = 0x4013_001f;
@@ -65,8 +71,15 @@ impl ContactStore {
         serde_json::from_slice(&data).map_err(io::Error::other)
     }
 
+    /// A change means callers must re-read their own store, even on coarse filesystems.
+    pub fn commit_generation() -> u64 {
+        COMMITS.load(Ordering::Acquire)
+    }
+
     pub fn snapshot(&self) -> io::Result<Contacts> {
-        let _guard = STORE_GATE.lock().unwrap();
+        let _guard = STORE_GATE
+            .lock()
+            .map_err(|_| io::Error::other("Contact store unavailable"))?;
         self.load()
     }
 
@@ -74,7 +87,9 @@ impl ContactStore {
         &mut self,
         change: impl FnOnce(&mut Contacts) -> Option<T>,
     ) -> io::Result<Option<T>> {
-        let _guard = STORE_GATE.lock().unwrap();
+        let _guard = STORE_GATE
+            .lock()
+            .map_err(|_| io::Error::other("Contact store unavailable"))?;
         let mut contacts = self.load()?;
         let Some(result) = change(&mut contacts) else {
             return Ok(None);
@@ -103,6 +118,7 @@ impl ContactStore {
                 let _ = fs::remove_file(temp);
             }
             write?;
+            COMMITS.fetch_add(1, Ordering::Release);
         } else {
             self.memory = contacts;
         }
@@ -111,6 +127,16 @@ impl ContactStore {
 }
 
 impl Contacts {
+    /// Contact records and typed databases share CE's system OID namespace.
+    pub fn alloc_oid(&mut self) -> Option<u32> {
+        let oid = self.next_oid.max(1).checked_add(1)?;
+        if oid > CONTACT_OID_LIMIT || self.records.contains_key(&oid) {
+            return None;
+        }
+        self.next_oid = oid;
+        Some(oid)
+    }
+
     pub fn ordered_oids(&self) -> Vec<u32> {
         let mut ids: Vec<_> = self.records.keys().copied().collect();
         if self.sort != 0 {

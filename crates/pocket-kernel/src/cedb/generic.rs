@@ -119,7 +119,12 @@ impl Volume {
         Self {
             magic: "PocketHLE CEDB 1".into(),
             guid,
-            next_oid: if guid == [0; 16] { 1 } else { 0 },
+            // The system volume shares its OID namespace with the contact store.
+            next_oid: if guid == [0; 16] {
+                super::CONTACT_OID_LIMIT
+            } else {
+                0
+            },
             databases: BTreeMap::new(),
         }
     }
@@ -146,6 +151,7 @@ pub struct Store {
     pub mounts: HashMap<Guid, Mount>,
     pub cursors: HashMap<u32, Cursor>,
     next_handle: u32,
+    searches: HashMap<u32, std::collections::VecDeque<(Guid, u32)>>,
 }
 
 fn read_file(vfs: &mut Vfs, path: &str) -> Result<Vec<u8>, u32> {
@@ -155,7 +161,13 @@ fn decode(data: &[u8], guid: Guid) -> Result<Volume, u32> {
     if data.len() > MAX_VOLUME_BYTES {
         return Err(13);
     }
-    let volume: Volume = serde_json::from_slice(data).map_err(|_| 13u32)?;
+    let mut volume: Volume = serde_json::from_slice(data).map_err(|_| 13u32)?;
+    // A copied or renamed file volume acquires the identity of its mount.
+    // The system store must never be treated as a portable volume.
+    if volume.guid == [255; 16] || (volume.guid == [0; 16]) != (guid == [0; 16]) {
+        return Err(13);
+    }
+    volume.guid = guid;
     volume.validate(guid)?;
     Ok(volume)
 }
@@ -293,12 +305,68 @@ impl Store {
         }
         Ok(result)
     }
-    pub fn open(&mut self, cursor: Cursor) -> Result<u32, u32> {
-        if self.cursors.len() >= 64 || self.next_handle >= 0x00ff_ffff {
+    fn allocate_handle(&mut self) -> Result<u32, u32> {
+        if self.cursors.len() + self.searches.len() >= 64 || self.next_handle >= 0x00ff_ffff {
             return Err(8);
         }
         self.next_handle += 1;
-        let handle = 0xe300_0000 + self.next_handle;
+        Ok(0xe300_0000 + self.next_handle)
+    }
+
+    /// Keep only identities, never a second copy of the database contents.
+    pub fn enumerate(
+        &mut self,
+        vfs: &mut Vfs,
+        volume: Option<Guid>,
+        kind: u32,
+    ) -> Result<u32, u32> {
+        let volumes = if let Some(guid) = volume {
+            vec![guid]
+        } else {
+            let mut ids = vec![[0; 16]];
+            ids.extend(self.mounts.keys().copied());
+            ids.sort_unstable();
+            ids
+        };
+        let mut rows = std::collections::VecDeque::new();
+        for guid in volumes {
+            if guid == [0; 16] && kind == 0 {
+                rows.push_back((guid, 1));
+            }
+            for (oid, db) in self.snapshot(vfs, guid)?.databases {
+                if kind == 0 || db.kind == kind {
+                    if rows.len() >= 4096 {
+                        return Err(8);
+                    }
+                    rows.push_back((guid, oid));
+                }
+            }
+        }
+        let handle = self.allocate_handle()?;
+        self.searches.insert(handle, rows);
+        Ok(handle)
+    }
+
+    pub fn next_database(&mut self, vfs: &mut Vfs, handle: u32) -> Result<(Guid, u32), u32> {
+        let (guid, oid) = self
+            .searches
+            .get_mut(&handle)
+            .ok_or(6u32)?
+            .pop_front()
+            .ok_or(259u32)?;
+        let contacts = guid == [0; 16] && oid == 1;
+        if !(contacts || self.snapshot(vfs, guid)?.databases.contains_key(&oid)) {
+            return Err(1018);
+        }
+        Ok((guid, oid))
+    }
+
+    pub fn close_search(&mut self, handle: u32) -> bool {
+        self.searches.remove(&handle).is_some()
+    }
+
+    pub fn open(&mut self, cursor: Cursor) -> Result<u32, u32> {
+        let handle = self.allocate_handle()?;
         self.cursors.insert(handle, cursor);
         Ok(handle)
     }
@@ -422,6 +490,7 @@ pub(crate) struct Snapshot {
     mounts: HashMap<Guid, Mount>,
     cursors: HashMap<u32, Cursor>,
     next_handle: u32,
+    searches: HashMap<u32, std::collections::VecDeque<(Guid, u32)>>,
     volumes: Vec<(String, Volume)>,
 }
 impl Store {
@@ -442,6 +511,7 @@ impl Store {
             mounts: self.mounts.clone(),
             cursors: self.cursors.clone(),
             next_handle: self.next_handle,
+            searches: self.searches.clone(),
             volumes,
         };
         saved.validate()?;
@@ -452,7 +522,7 @@ impl Snapshot {
     pub(crate) fn validate(&self) -> Result<(), String> {
         let bad = || "invalid typed CEDB snapshot".to_string();
         if self.mounts.len() > 16
-            || self.cursors.len() > 64
+            || self.cursors.len() + self.searches.len() > 64
             || self.volumes.len() > 17
             || self.next_handle > 0xffffff
         {
@@ -491,6 +561,18 @@ impl Snapshot {
         {
             return Err(bad());
         }
+        for (&h, rows) in &self.searches {
+            if h <= 0xe3000000
+                || h - 0xe3000000 > self.next_handle
+                || self.cursors.contains_key(&h)
+                || rows.len() > 4096
+                || rows
+                    .iter()
+                    .any(|(guid, oid)| *oid == 0 || *guid == [255; 16])
+            {
+                return Err(bad());
+            }
+        }
         for (&h, c) in &self.cursors {
             if h <= 0xe3000000 || h - 0xe3000000 > self.next_handle || !c.sort.valid() {
                 return Err(bad());
@@ -517,6 +599,7 @@ impl Snapshot {
         store.mounts = self.mounts;
         store.cursors = self.cursors;
         store.next_handle = self.next_handle;
+        store.searches = self.searches;
         Ok(())
     }
 }
@@ -629,6 +712,20 @@ mod tests {
         let mut restored = Store::default();
         saved.restore(&mut restored, &mut vfs).unwrap();
         assert_eq!(restored.cursors[&handle].sort, sort);
+    }
+
+    #[test]
+    fn copied_volumes_reopen_independently_and_cannot_replace_the_system_store() {
+        let mut vfs = Vfs::new();
+        vfs.attach_ram(Some(crate::memory_division::MemoryDivision::default()));
+        let mut store = Store::default();
+        let original = store.mount(&mut vfs, r"\a.vol", 1).unwrap();
+        let bytes = read_file(&mut vfs, r"\a.vol").unwrap();
+        vfs.write_file_atomic(r"\b.vol", &bytes, true).unwrap();
+        let copy = store.mount(&mut vfs, r"\b.vol", 3).unwrap();
+        assert_ne!(original, copy);
+        assert_eq!(store.snapshot(&mut vfs, copy).unwrap().guid, copy);
+        assert_eq!(decode(&bytes, [0; 16]).unwrap_err(), 13);
     }
 
     #[test]

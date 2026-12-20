@@ -2,7 +2,7 @@
 //! file directly or hold its lock across RAPI calls.
 use super::{
     formats::{field, key},
-    Candidates, Fingerprint, Pairing, Records,
+    Candidates, Fingerprint, Records,
 };
 use anyhow::{ensure, Context, Result};
 use pocket_kernel::{
@@ -153,25 +153,51 @@ fn device_counts(vol: &Volume) -> [usize; 3] {
     })
 }
 
-pub(super) fn sync(
+#[cfg(test)]
+fn sync(
     vfs: &mut Vfs,
     device: u32,
     history: &mut History,
     records: &mut Records,
     deletions: bool,
 ) -> Result<Report> {
+    let dir = tempfile::tempdir()?;
+    let mut db = super::Library {
+        native: std::mem::take(history),
+        records: std::mem::take(records),
+        ..Default::default()
+    };
+    db.machine.id = device;
+    let result = commit(vfs, &mut db, deletions, |db, _| {
+        super::stage(dir.path(), db)
+    });
+    *history = db.native;
+    *records = db.records;
+    result
+}
+
+pub(super) fn commit(
+    vfs: &mut Vfs,
+    library: &mut super::Library,
+    deletions: bool,
+    prepare: impl FnOnce(&mut super::Library, &Report) -> Result<super::Prepared>,
+) -> Result<Report> {
     let mut store = Store::default();
     let mut created = Vec::new();
     let result = store
         .edit(vfs, [0; 16], |vol, vfs| {
             let result = (|| {
+                let device = library.machine.id;
+                let history = &mut library.native;
+                let records = &mut library.records;
                 let deleted = deletions && reconcile(vol, device, history, records, vfs)?;
                 let mut r = merge_volume(vol, device, history, records, vfs, &mut created)?;
                 r.dirty |= deleted;
                 r.counts = device_counts(vol);
-                Ok(r)
+                let prepared = prepare(library, &r)?;
+                Ok((r, prepared))
             })();
-            let dirty = result.as_ref().is_ok_and(|r| r.dirty);
+            let dirty = result.as_ref().is_ok_and(|(r, _)| r.dirty);
             Ok((result, dirty))
         })
         .map_err(|code| anyhow::anyhow!("CE object store error {code}"))
@@ -181,7 +207,9 @@ pub(super) fn sync(
             vfs.delete_file(&file);
         }
     }
-    result
+    let (report, prepared) = result?;
+    prepared.publish()?;
+    Ok(report)
 }
 // Absence in the local library with a surviving link is a pending delete.
 // Never infer deletions from a missing database or an unpaired row.
@@ -337,7 +365,7 @@ fn merge_volume(
     }
 
     // Some applications strip UIDs. Match an unpaired row by its projection
-    // only when there is exactly one local candidate.
+    // only when both sides have a single candidate.
     let mut pending = Candidates::default();
     let mut blocked = BTreeSet::new();
     for (id, raw) in records.iter() {
@@ -367,14 +395,10 @@ fn merge_volume(
                 continue;
             };
             let revision = revision(&p)?;
-            let id = match pending.resolve(&revision, &mut blocked) {
-                Pairing::New => key(&raw)?,
-                Pairing::Unique(id) => id,
-                Pairing::Conflict => {
-                    report.conflicts += 1;
-                    continue;
-                }
-            };
+            if pending.observe(revision, (db, oid)) {
+                continue;
+            }
+            let id = key(&raw)?;
             if history.contains_key(&id) {
                 report.conflicts += 1;
                 continue;
@@ -394,6 +418,9 @@ fn merge_volume(
             history.insert(id, Link { oid, db, revision });
         }
     }
+    report.conflicts += pending.resolve(&mut blocked, |id, (db, oid), revision| {
+        history.insert(id, Link { db, oid, revision });
+    });
     for (id, raw) in records.iter() {
         let Some(kind) = kind_of(id) else { continue };
         if history.contains_key(id) || blocked.contains(id) {
@@ -445,6 +472,23 @@ mod tests {
         assert_eq!(report.conflicts, 1);
         assert!(!report.dirty && history.is_empty());
         assert_eq!(items.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_guest_appointments_do_not_claim_one_local_item() -> Result<()> {
+        let mut v = volume();
+        for _ in 0..2 {
+            calendar::insert(&mut v, Event, encode(Event, EVENT)?)?;
+        }
+        let mut items = Records::from([(key(EVENT)?, EVENT.into())]);
+        let mut history = History::new();
+        for _ in 0..2 {
+            let report = merge(&mut v, 3, &mut history, &mut items)?;
+            assert_eq!(report.conflicts, 2);
+            assert!(!report.dirty && history.is_empty());
+            assert_eq!(items.len(), 1);
+        }
         Ok(())
     }
 

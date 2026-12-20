@@ -225,6 +225,7 @@ fn recycle_database_preserves_typed_records_and_cursor_after_buffer_negotiation(
     assert!(required > 64);
     assert_eq!(cpu.read_u32_le(0x1904).unwrap(), 0);
     assert_eq!(kernel.cedb.generic.cursors[&handle].record, Some(ana));
+    cpu.write_mem(0x1900, &3u16.to_le_bytes()).unwrap();
     cpu.write_mem(0x1904, &BUFFER.to_le_bytes()).unwrap();
     assert_eq!(
         api!(
@@ -390,4 +391,34 @@ fn database_mount_respects_guest_outputs_readonly_image_and_reopen() {
     );
     // Keep the caller's stack intact after repeated six-argument API calls.
     assert_eq!(cpu.read_reg(ArmReg::Sp).unwrap(), 0x4000);
+}
+
+#[test]
+fn database_search_checks_outputs_filters_types_and_releases_handles() {
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    let _device = mount_device(&mut kernel);
+    macro_rules! api {
+        ($name:literal, $($value:expr),* $(,)?) => {
+            invoke(&mut cpu, &mut kernel, &mut dispatcher, $name, &[$($value),*])
+        };
+    }
+    database(&mut cpu, "Schedule", false);
+    let id = api!("CeCreateDatabaseEx2", GUID, INFO);
+    assert_ne!(id, 0);
+    let handle = api!("CeFindFirstDatabaseEx", GUID, 0x7462_6372);
+    assert_ne!(handle, INVALID_HANDLE);
+    assert_eq!(api!("CeFindNextDatabaseEx", handle, 0x6000), 0);
+    assert_eq!(api!("CeFindNextDatabaseEx", handle, GUID), id);
+    assert_eq!(api!("CeOidGetInfoEx2", GUID, id, BUFFER), 0);
+    cpu.write_mem(BUFFER, &1u16.to_le_bytes()).unwrap();
+    assert_eq!(api!("CeOidGetInfoEx2", GUID, id, BUFFER), 1);
+    assert_eq!(cpu.read_u32_le(BUFFER).unwrap(), 0x0003_0001);
+    assert_eq!(cpu.read_u32_le(BUFFER + 76).unwrap(), 0x7462_6372);
+    assert_eq!(api!("CeFindNextDatabaseEx", handle, GUID), 0);
+    assert_eq!(api!("CloseHandle", handle), 1);
+    assert_eq!(api!("CeFindNextDatabase", handle), 0);
+    let all = api!("CeFindFirstDatabase", 0);
+    assert_eq!(api!("CeFindNextDatabase", all), DATABASE_OID);
+    assert_eq!(api!("CeFindNextDatabase", all), id);
+    assert_eq!(api!("CloseHandle", all), 1);
 }

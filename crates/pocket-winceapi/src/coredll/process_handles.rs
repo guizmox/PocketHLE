@@ -1265,6 +1265,9 @@ pub(crate) fn close_handle_value(ctx: &mut CallCtx<'_>, handle: u32) -> Result<u
     if ctx.kernel.serial_ports.remove(&handle).is_some() {
         return Ok(1);
     }
+    if ctx.kernel.cedb.generic.close_search(handle) {
+        return Ok(1);
+    }
     if ctx.kernel.cedb.generic.cursors.remove(&handle).is_some() {
         ctx.kernel.object_handles.unsubscribe_cedb(handle);
         return Ok(1);

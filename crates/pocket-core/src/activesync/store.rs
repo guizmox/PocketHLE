@@ -35,6 +35,7 @@ struct Machine {
 }
 
 const DATABASE: &str = "library-v3.bin";
+const COMMITTED: &str = "library.committed";
 
 fn open_library(root: &Path, profile: &str) -> Result<(std::path::PathBuf, File, Library)> {
     fs::create_dir_all(root)?;
@@ -50,7 +51,7 @@ fn open_library(root: &Path, profile: &str) -> Result<(std::path::PathBuf, File,
         pocket_cab::plain_path_below(root, &dir, true),
         "Invalid ActSync directory"
     );
-    for name in ["sync.lock", DATABASE] {
+    for name in ["sync.lock", DATABASE, COMMITTED] {
         let path = dir.join(name);
         match path.symlink_metadata() {
             Ok(_) => ensure!(
@@ -67,19 +68,33 @@ fn open_library(root: &Path, profile: &str) -> Result<(std::path::PathBuf, File,
         .write(true)
         .open(dir.join("sync.lock"))?;
     lock.try_lock().context("ActSync library busy")?;
-    let db = match File::open(dir.join(DATABASE)) {
+    // Only completed guest writes can leave a committed revision. Validate
+    // it under the profile lock before replacing the previous database.
+    let pending = dir.join(COMMITTED);
+    let recover = pending.try_exists()?;
+    let db = match File::open(if recover {
+        pending.clone()
+    } else {
+        dir.join(DATABASE)
+    }) {
         Ok(f) => {
             let n = f.metadata()?.len();
             ensure!(n <= MAX, "Library too large");
             pocket_snapshot::read_value(f, n)?
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Library::default(),
+        Err(e) if !recover && e.kind() == std::io::ErrorKind::NotFound => Library::default(),
         Err(e) => return Err(e.into()),
     };
+    if recover {
+        fs::rename(pending, dir.join(DATABASE)).context("Recovering ActSync library")?;
+    }
     Ok((dir, lock, db))
 }
 
-fn persist(dir: &Path, db: &Library) -> Result<()> {
+// Prepare a complete host revision before the corresponding CEDB write.
+// Each guest store commits independently. Publish its links before touching
+// the next one so a failed collection can be retried without losing progress.
+fn stage(dir: &Path, db: &Library) -> Result<Prepared> {
     ensure!(
         db.records.len() <= MAX_RECORDS && pocket_snapshot::value_len(db)? <= MAX,
         "ActSync library full"
@@ -87,7 +102,29 @@ fn persist(dir: &Path, db: &Library) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     pocket_snapshot::write_value(&mut tmp, db)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(dir.join(DATABASE))?;
+    Ok(Prepared {
+        file: tmp,
+        destination: dir.join(DATABASE),
+    })
+}
+
+struct Prepared {
+    file: tempfile::NamedTempFile,
+    destination: std::path::PathBuf,
+}
+
+impl Prepared {
+    fn publish(self) -> Result<()> {
+        let committed = self.destination.with_file_name(COMMITTED);
+        drop(self.file.persist_noclobber(&committed)?);
+        fs::rename(committed, self.destination).context("Publishing ActSync library")?;
+        Ok(())
+    }
+}
+
+fn persist(dir: &Path, db: &Library) -> Result<()> {
+    // A standalone import has no device write to recover.
+    stage(dir, db)?.file.persist(dir.join(DATABASE))?;
     Ok(())
 }
 
@@ -183,11 +220,6 @@ impl Device {
         vfs
     }
 
-    pub(super) fn contact_revision(&self) -> Option<(std::time::SystemTime, u64)> {
-        let meta = self.contacts.as_ref()?.metadata().ok()?;
-        Some((meta.modified().ok()?, meta.len()))
-    }
-
     pub(super) fn contact_count(&self) -> Result<Option<usize>> {
         self.contacts.as_deref().map(contacts::count).transpose()
     }
@@ -208,9 +240,16 @@ impl Device {
         match action {
             Action::Inspect => {
                 counts.remote = [None; 4];
-                counts.remote[0] = self.contact_count()?;
-                let other = native::inspect(&mut self.sync_vfs())?;
-                counts.remote[1..].copy_from_slice(&other.map(Some));
+                let contacts = self.contact_count();
+                let other = native::inspect(&mut self.sync_vfs());
+                if let Ok(count) = &contacts {
+                    counts.remote[0] = *count;
+                }
+                if let Ok(counts_by_kind) = &other {
+                    counts.remote[1..].copy_from_slice(&counts_by_kind.map(Some));
+                }
+                contacts?;
+                other?;
                 return Ok(String::new());
             }
             Action::Export(path) if formats::extension(path) == "zip" => {
@@ -242,7 +281,7 @@ impl Device {
                     ));
                 }
                 prefix = format!("Imported {} locally. ", incoming.len());
-                db.records.extend(incoming);
+                import_records(&mut db.records, incoming)?;
                 persist(dir, &db)?;
                 counts.local = Some(native::counts(&db.records));
                 if client.is_none() || self.restored {
@@ -287,24 +326,20 @@ impl Device {
         counts.remote = [None; 4];
         let mut conflicts = 0;
         if let Some(path) = &self.contacts {
-            let (n, size) = contacts::sync(path, machine, &mut db.records, deletions)?;
+            let (n, size) = contacts::commit(path, &mut db, deletions, |db| stage(dir, db))?;
             conflicts += n;
             counts.remote[0] = Some(size);
+            counts.local = Some(native::counts(&db.records));
         }
-        let report = native::sync(
-            &mut vfs,
-            machine.id,
-            &mut db.native,
-            &mut db.records,
-            deletions,
-        )?;
+        let report = native::commit(&mut vfs, &mut db, deletions, |db, report| {
+            if conflicts == 0 && report.conflicts == 0 && report.skipped == 0 {
+                db.last_sync_ms = Some(std::time::UNIX_EPOCH.elapsed()?.as_millis() as u64);
+            }
+            stage(dir, db)
+        })?;
         counts.remote[1..].copy_from_slice(&report.counts.map(Some));
         conflicts += report.conflicts;
         let success = conflicts == 0 && report.skipped == 0;
-        if success {
-            db.last_sync_ms = Some(std::time::UNIX_EPOCH.elapsed()?.as_millis() as u64);
-        }
-        persist(dir, &db)?;
         counts.local = Some(native::counts(&db.records));
         counts.last_sync_ms = db.last_sync_ms;
         sync.complete(success);
@@ -329,32 +364,54 @@ enum Change {
 }
 type Fingerprint = [u8; 32];
 
-/// CE may discard UIDs. Never guess which of several identical projections
-/// to pair, or push the ambiguous candidates back as new device records.
-#[derive(Default)]
-struct Candidates(BTreeMap<Fingerprint, Vec<String>>);
-
-enum Pairing {
-    New,
-    Unique(String),
-    Conflict,
+fn import_records(records: &mut Records, incoming: Records) -> Result<()> {
+    for (id, raw) in &incoming {
+        if id.ends_with(".vcf") && formats::field(raw, "UID").is_none_or(str::is_empty) {
+            ensure!(
+                records.get(id).is_none_or(|current| current == raw),
+                "A contact without a UID has changed. Export the current contact before editing it"
+            );
+        }
+    }
+    records.extend(incoming);
+    Ok(())
 }
 
-impl Candidates {
+// Resolve only one-to-one projections. No row wins by enumeration order.
+#[derive(Default)]
+struct Candidates<T>(BTreeMap<Fingerprint, (Vec<String>, Vec<T>)>);
+
+impl<T> Candidates<T> {
     fn add(&mut self, revision: Fingerprint, id: &str) {
-        self.0.entry(revision).or_default().push(id.to_owned());
+        self.0.entry(revision).or_default().0.push(id.to_owned());
     }
 
-    fn resolve(&mut self, revision: &Fingerprint, blocked: &mut BTreeSet<String>) -> Pairing {
-        let Some(ids) = self.0.get_mut(revision) else {
-            return Pairing::New;
-        };
-        // An empty bucket has already been claimed by another guest row.
-        if ids.len() == 1 {
-            return Pairing::Unique(ids.remove(0));
+    fn observe(&mut self, revision: Fingerprint, row: T) -> bool {
+        if let Some((_, rows)) = self.0.get_mut(&revision) {
+            rows.push(row);
+            return true;
         }
-        blocked.extend(std::mem::take(ids));
-        Pairing::Conflict
+        false
+    }
+
+    fn resolve(
+        self,
+        blocked: &mut BTreeSet<String>,
+        mut pair: impl FnMut(String, T, Fingerprint),
+    ) -> usize {
+        let mut conflicts = 0;
+        for (revision, (mut ids, mut rows)) in self.0 {
+            if rows.is_empty() {
+                continue;
+            }
+            if ids.len() == 1 && rows.len() == 1 {
+                pair(ids.remove(0), rows.remove(0), revision);
+            } else {
+                blocked.extend(ids);
+                conflicts += rows.len();
+            }
+        }
+        conflicts
     }
 }
 
@@ -512,6 +569,104 @@ mod tests {
             assert!(machine.contacts.is_empty());
             assert_eq!(records.len(), 2);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn anonymous_edit_roundtrips_and_rejects_stale_input_atomically() -> Result<()> {
+        use pocket_kernel::cedb::{ContactStore, GIVEN_NAME};
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("contacts.json");
+        let file = tmp.path().join("export.vcf");
+        let original = "BEGIN:VCARD\nFN:Pat\nTEL:123\nEND:VCARD\n";
+        let mut records = parse(&file, original)?;
+        let mut machine = Machine::default();
+        contacts::sync(&path, &mut machine, &mut records, false)?;
+        let mut guest = ContactStore::default();
+        guest.path = Some(path.clone());
+        guest.update(|db| {
+            db.records
+                .values_mut()
+                .next()?
+                .insert(GIVEN_NAME, "Patti".encode_utf16().collect());
+            Some(())
+        })?;
+        contacts::sync(&path, &mut machine, &mut records, false)?;
+        formats::export(&file, &records)?;
+        let exported = parse(&file, &fs::read_to_string(&file)?)?;
+        assert_eq!(exported, records);
+        import_records(&mut records, exported)?;
+        let stale = format!("{original}BEGIN:VCARD\nFN:Other\nEND:VCARD\n");
+        assert!(import_records(&mut records, parse(&file, &stale)?).is_err());
+        assert_eq!(records.len(), 1);
+        assert!(records.values().next().unwrap().contains("FN:Patti"));
+        assert_eq!(
+            contacts::sync(&path, &mut machine, &mut records, false)?,
+            (0, 1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_guest_contacts_never_claim_a_single_host_card() -> Result<()> {
+        use pocket_kernel::cedb::{ContactStore, GIVEN_NAME};
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("contacts.json");
+        let mut guest = ContactStore::default();
+        guest.path = Some(path.clone());
+        guest.update(|db| {
+            for oid in [2, 3] {
+                db.records
+                    .insert(oid, [(GIVEN_NAME, "Pat".encode_utf16().collect())].into());
+            }
+            db.next_oid = 3;
+            Some(())
+        })?;
+        let mut records = parse(Path::new("one.vcf"), "BEGIN:VCARD\nFN:Pat\nEND:VCARD\n")?;
+        let mut machine = Machine::default();
+        for delete in [false, true] {
+            assert_eq!(
+                contacts::sync(&path, &mut machine, &mut records, delete)?,
+                (2, 2)
+            );
+            assert!(machine.contacts.is_empty() && machine.baseline.is_empty());
+            assert_eq!(records.len(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_publication_restores_only_verified_commits() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (dir, lock, mut db) = open_library(tmp.path(), "device")?;
+        persist(&dir, &db)?;
+        db.last_sync_ms = Some(42);
+        stage(&dir, &db)?.file.persist(dir.join(COMMITTED))?;
+        drop(lock);
+        let (_, lock, recovered) = open_library(tmp.path(), "device")?;
+        assert_eq!(recovered.last_sync_ms, Some(42));
+        assert!(!dir.join(COMMITTED).exists());
+        let saved = fs::read(dir.join(DATABASE))?;
+        fs::write(dir.join(COMMITTED), b"bad")?;
+        drop(lock);
+        assert!(open_library(tmp.path(), "device").is_err());
+        assert_eq!(fs::read(dir.join(DATABASE))?, saved);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_host_staging_cannot_publish_guest_contacts() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("contacts.json");
+        let mut db = Library {
+            records: parse(Path::new("one.vcf"), "BEGIN:VCARD\nFN:Pat\nEND:VCARD\n")?,
+            ..Default::default()
+        };
+        let result = contacts::commit(&path, &mut db, false, |db| {
+            stage(&tmp.path().join("missing"), db)
+        });
+        assert!(result.is_err());
+        assert!(!path.exists());
         Ok(())
     }
 

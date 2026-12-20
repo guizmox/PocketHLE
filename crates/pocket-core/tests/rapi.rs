@@ -442,3 +442,49 @@ fn contacts_survive_late_guest_changes_and_restart() -> anyhow::Result<()> {
     assert!(std::fs::read_to_string(out)?.contains("FN:Guest"));
     Ok(())
 }
+
+#[test]
+#[ignore = "Requires GTShell and Windows/rapisrv.exe under POCKETHLE_TEST_IMAGES/gtshell"]
+fn interrupted_exchange_keeps_committed_contacts_and_retries_failed_reads() -> anyhow::Result<()> {
+    use pocket_core::kernel::cedb::GIVEN_NAME;
+    let tmp = tempfile::tempdir()?;
+    let mut emu = load_shell(tmp.path())?;
+    let state = &mut emu.process_mut().unwrap().state;
+    let dock = Dock::default();
+    let _lease = dock.attach(Device::capture(state, None).with_library(tmp.path(), "device"))?;
+    let run = |cmd| run(&dock, cmd);
+    assert!(run(Command::Enable).starts_with("Connected"));
+    let last = dock.status().counts.last_sync_ms;
+    state.cedb.update(|db| {
+        db.next_oid = 2;
+        db.records
+            .insert(2, [(GIVEN_NAME, "Device".encode_utf16().collect())].into());
+        Some(())
+    })?;
+    let volume = tmp.path().join("Windows/PocketHLE-System.cedb.json");
+    std::fs::write(&volume, b"invalid")?;
+    let status = run(Command::Sync);
+    assert!(status.contains("CE object store error"), "{status}");
+    let counts = dock.status().counts;
+    assert_eq!(counts.last_sync_ms, last);
+    assert_eq!(counts.local, Some([1, 0, 0, 0]));
+    assert_eq!(counts.remote, [Some(1), None, None, None]);
+    std::fs::remove_file(volume)?;
+    let status = run(Command::Sync);
+    assert!(status.ends_with("1 records · 0 conflicts"), "{status}");
+    let path = tmp.path().join("contacts.json");
+    let bytes = std::fs::read(&path)?;
+    std::fs::write(&path, b"invalid")?;
+    assert!(run(Command::Sync).contains("error"));
+    assert_eq!(
+        dock.status().counts.remote,
+        [None, Some(0), Some(0), Some(0)]
+    );
+    std::fs::write(path, bytes)?;
+    let start = std::time::Instant::now();
+    while dock.status().counts.remote[0] != Some(1) {
+        assert!(start.elapsed().as_secs() < 5);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Ok(())
+}

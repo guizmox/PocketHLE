@@ -13,6 +13,11 @@ pub(super) fn register(d: &mut WinCeDispatcher) {
     for (name, handler) in [
         ("CeMountDBVol", mount as Handler),
         ("CeUnmountDBVol", unmount),
+        ("CeFindFirstDatabase", first::<false>),
+        ("CeFindFirstDatabaseEx", first::<true>),
+        ("CeFindNextDatabase", next::<false>),
+        ("CeFindNextDatabaseEx", next::<true>),
+        ("CeOidGetInfoEx2", super::oid::info_ex2),
         ("CeFlushDBVol", flush),
         ("CeCreateDatabase", create_legacy),
         ("CeCreateDatabaseEx", create_ex),
@@ -121,7 +126,7 @@ fn info(ctx: &mut CallCtx<'_>, ptr: u32) -> Result<Option<Database>, KernelError
         records: Default::default(),
     }))
 }
-fn encode_info(db: &Database) -> Vec<u8> {
+pub(super) fn encode_info(db: &Database) -> Vec<u8> {
     let mut bytes = vec![0; 220];
     bytes[..2].copy_from_slice(&1u16.to_le_bytes());
     bytes[2..4].copy_from_slice(&(db.sorts.len() as u16).to_le_bytes());
@@ -146,6 +151,50 @@ fn encode_info(db: &Database) -> Vec<u8> {
     }
     bytes
 }
+fn first<const EX: bool>(ctx: &mut CallCtx<'_>) -> Outcome {
+    let arg = ctx.arg_u32(0)?;
+    let (volume, kind) = if EX {
+        if arg != 0 && !access(ctx, arg, 16, Prot::READ)? {
+            return fail(ctx, 87, INVALID_HANDLE);
+        }
+        let volume = if arg == 0 { None } else { guid(ctx, arg)? };
+        (volume, ctx.arg_u32(1)?)
+    } else {
+        (Some([0; 16]), arg)
+    };
+    match ctx
+        .kernel
+        .cedb
+        .generic
+        .enumerate(&mut ctx.kernel.vfs, volume, kind)
+    {
+        Ok(handle) => ret(handle),
+        Err(error) => fail(ctx, error, INVALID_HANDLE),
+    }
+}
+
+fn next<const EX: bool>(ctx: &mut CallCtx<'_>) -> Outcome {
+    let handle = ctx.arg_u32(0)?;
+    let out = if EX { ctx.arg_u32(1)? } else { 0 };
+    if out != 0 && !access(ctx, out, 16, Prot::WRITE)? {
+        return fail(ctx, 87, 0);
+    }
+    match ctx
+        .kernel
+        .cedb
+        .generic
+        .next_database(&mut ctx.kernel.vfs, handle)
+    {
+        Ok((guid, oid)) => {
+            if out != 0 {
+                ctx.cpu.write_mem(out, &guid)?;
+            }
+            ret(oid)
+        }
+        Err(error) => fail(ctx, error, 0),
+    }
+}
+
 fn mount(ctx: &mut CallCtx<'_>) -> Outcome {
     let out = ctx.arg_u32(0)?;
     let name = ctx.arg_u32(1)?;
@@ -942,7 +991,13 @@ pub(super) fn read(ctx: &mut CallCtx<'_>, heap: u32) -> Outcome {
     {
         return fail(ctx, 87, 0);
     }
-    let count = word(&ctx.cpu.read_mem(count_ptr, 2)?, 0) as u32;
+    // With no property array the count is output-only, including on the
+    // next read when it still contains the previous record's count.
+    let count = if ids_ptr == 0 {
+        0
+    } else {
+        u32::from(word(&ctx.cpu.read_mem(count_ptr, 2)?, 0))
+    };
     if count > 1024 || count != 0 && !access(ctx, ids_ptr, count * 4, Prot::READ)? {
         return fail(ctx, 87, 0);
     }

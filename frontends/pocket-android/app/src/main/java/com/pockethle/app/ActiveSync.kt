@@ -14,9 +14,40 @@ import org.json.JSONObject
 
 private enum class PickerAction { SEND, RECEIVE, IMPORT, EXPORT, REMOVE }
 
+private enum class SessionAction(val label: String) {
+    SETTINGS("Settings"), ACT_SYNC("ActSync"), EXIT("Exit emulation")
+}
+
+internal fun showSessionMenu(
+    activity: Activity,
+    currentSession: () -> Long,
+    supportsActSync: Boolean,
+    settings: () -> Unit,
+    stop: () -> Unit
+) {
+    val session = currentSession()
+    val actions = SessionAction.entries.filter { supportsActSync || it != SessionAction.ACT_SYNC }
+    AlertDialog.Builder(activity)
+        .setTitle("PocketHLE")
+        .setItems(actions.map { it.label }.toTypedArray()) { _, index ->
+            if (currentSession() != session || activity.isFinishing || activity.isDestroyed) return@setItems
+            when (actions[index]) {
+                SessionAction.SETTINGS -> settings()
+                SessionAction.EXIT -> stop()
+                SessionAction.ACT_SYNC -> if (session != 0L) {
+                    showActiveSync(activity, currentSession)
+                } else {
+                    Toast.makeText(activity, "Session is starting", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        .setNegativeButton("Cancel", null)
+        .show()
+}
+
 /** Transfers use an app-private exchange directory, without broad storage permissions. */
 internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
-    val root = activity.getExternalFilesDir("sync") ?: return
+    val root = activity.getExternalFilesDir("sync")
     val panel = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         val pad = (16 * resources.displayMetrics.density).toInt()
@@ -84,7 +115,7 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
         val send = action == PickerAction.SEND
         val transfer = send || action == PickerAction.RECEIVE
         val guest = transfer && send == (source != null)
-        val base = if (guest) File("/") else root
+        val base = if (guest) File("/") else root ?: return
         val folder = File(base, path)
         val title = if (guest) "Device" else "Android"
         val prompt = when (action) {
@@ -180,7 +211,7 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
     }
     val send = button("Send Files") { browse(PickerAction.SEND) }
     val receive = button("Receive Files") { browse(PickerAction.RECEIVE) }
-    label("Android folder: ${root.absolutePath}")
+    label(root?.let { "Android folder: ${it.absolutePath}" } ?: "Exchange folder unavailable")
     label("Export .zip for the full library or .vcf, .ics, .eml or .mail for individual collections.")
     val importFile = button("Import to library") { browse(PickerAction.IMPORT) }
     val exportFile = button("Export library") { browse(PickerAction.EXPORT) }
@@ -208,10 +239,11 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
             val connected = state.optBoolean("connected")
             val busy = state.optBoolean("busy")
             listOf(importFile, exportFile, remove).forEach {
-                it.isEnabled = !busy && !state.isNull("profile")
+                it.isEnabled = root != null && !busy && !state.isNull("profile")
             }
             enable.isEnabled = !connected && !busy && !state.isNull("profile")
-            listOf(disconnect, send, receive, sync, deletions).forEach { it.isEnabled = connected && !busy }
+            listOf(disconnect, sync, deletions).forEach { it.isEnabled = connected && !busy }
+            listOf(send, receive).forEach { it.isEnabled = root != null && connected && !busy }
             identity.text = if (connected) {
                 val partner = if (state.isNull("partner")) "" else " · Partnership %08X".format(state.getLong("partner"))
                 "Connected · ${state.optString("profile")}$partner"

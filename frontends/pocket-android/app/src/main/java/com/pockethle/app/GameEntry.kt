@@ -25,6 +25,9 @@ data class GameEntry(
     val isWindowsCe: Boolean = false,
     val isGizmondoShell: Boolean = false,
 ) {
+    val supportsActSync: Boolean
+        get() = isWindowsCe || isGizmondoShell
+
     val storageCategory: String
         get() = when {
             isWindowsCe -> "winceos"

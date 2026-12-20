@@ -57,7 +57,7 @@ pub(crate) fn configure_rom_settings(state: &mut KernelState) -> Result<()> {
                 .resolve_mounted_file(&format!(r"\Windows\{file}"))
                 .is_some()
         });
-    // Apply the original shell folders and, when installed, browser settings.
+    // Project OEM application defaults, shell folders and installed browser settings.
     // Saved device settings take precedence over their firmware defaults.
     let hive_path = r"\Windows\default.hv";
     if state.vfs.resolve_mounted_file(hive_path).is_some() {
@@ -79,7 +79,10 @@ pub(crate) fn configure_rom_settings(state: &mut KernelState) -> Result<()> {
                     || key.starts_with(
                         r"hklm\software\microsoft\windows\currentversion\internet settings",
                     ));
-            if (shell || browser) && state.registry.value(&path, &name).is_none() {
+            let oem = key.strip_prefix(r"hklm\software\").is_some_and(|path| {
+                !matches!(path.split('\\').next(), Some("microsoft" | "classes" | ""))
+            });
+            if (oem || shell || browser) && state.registry.value(&path, &name).is_none() {
                 state.registry.set_volatile_value(&path, &name, value);
             }
         }
@@ -398,6 +401,15 @@ pub fn configure(
     let process = emu
         .process_mut()
         .context("Gizmondo process is not loaded")?;
+    // CE applications may use root-level temporary files. Keep the root
+    // separate from registry, contacts and the backing directories of mounts.
+    let root = saves.join("root");
+    std::fs::create_dir_all(&root)?;
+    ensure!(
+        pocket_core::cab::plain_path_below(&directory, &root, true),
+        "Invalid writable device root"
+    );
+    process.state.vfs.mount_filesystem("\\", root);
     for (guest, lower, upper) in mounts {
         let aliases: &[_] = if guest == gizmondo_profile::CARD.guest {
             &[guest, "\\Storage Card\\"]
@@ -432,5 +444,108 @@ pub fn configure(
         .context("Missing Gizmondo executable name")?;
     emu.set_module_path(module_path);
     emu.set_default_dir(gizmondo_profile::FLASH2.guest);
+    Ok(())
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[test]
+#[ignore = "Requires the original Windows/backup.exe and default.hv under POCKETHLE_TEST_IMAGES/gtshell"]
+fn rom_backup_preserves_contacts_and_typed_databases() -> Result<()> {
+    use pocket_core::kernel::{
+        cedb::{
+            generic::{Database, Value},
+            GIVEN_NAME, MOBILE_NUMBER,
+        },
+        FrameAction,
+    };
+    let rom = PathBuf::from(std::env::var("POCKETHLE_TEST_IMAGES")?).join("gtshell");
+    let tmp = std::env::temp_dir().join(format!("backup-test-{}", std::process::id()));
+    std::fs::create_dir(&tmp)?;
+    let mut emu = Emulator::with_unicorn_cpu()?;
+    emu.set_gizmondo_platform_identity();
+    emu.load_pe(rom.join("Windows/backup.exe"))?;
+    emu.set_module_path(r"\Windows\backup.exe");
+    emu.set_default_dir(r"\Flash Disk2\");
+    let state = &mut emu.process_mut().unwrap().state;
+    for (guest, folder) in [
+        ("\\", "root"),
+        (r"\Flash Disk2", "Flash Disk2"),
+        (r"\Windows", "Windows"),
+    ] {
+        let path = tmp.join(folder);
+        std::fs::create_dir(&path)?;
+        if rom.join(folder).is_dir() {
+            state
+                .vfs
+                .mount_read_only_filesystem(guest, rom.join(folder));
+        }
+        state.vfs.mount_filesystem(guest, path);
+    }
+    configure_rom_settings(state)?;
+    state.cedb.path = Some(tmp.join("contacts.json"));
+    state
+        .cedb
+        .update(|db| {
+            for i in 1..=19 {
+                let id = db.alloc_oid()?;
+                db.records.insert(
+                    id,
+                    [
+                        (GIVEN_NAME, format!("Test {i}").encode_utf16().collect()),
+                        (MOBILE_NUMBER, vec![49]),
+                    ]
+                    .into(),
+                );
+            }
+            Some(())
+        })?
+        .context("Contact allocation failed")?;
+    state
+        .cedb
+        .generic
+        .update(&mut state.vfs, [0; 16], |v| {
+            let id = v.alloc_oid().ok_or(8u32)?;
+            let mut db = Database {
+                name: "Schedule".into(),
+                kind: 23,
+                ..Default::default()
+            };
+            db.records.insert(
+                v.alloc_oid().ok_or(8u32)?,
+                [(0x1001001f, Value::Text(vec![66, 67]))].into(),
+            );
+            v.databases.insert(id, db);
+            Ok(())
+        })
+        .unwrap();
+    emu.max_slices = 0;
+    let start = std::time::Instant::now();
+    emu.run_with_hook(&mut |_: &mut KernelState| {
+        if start.elapsed().as_secs() > 10 {
+            FrameAction::Stop
+        } else {
+            FrameAction::Continue
+        }
+    })?;
+    let state = &mut emu.process_mut().unwrap().state;
+    let store = &mut state.cedb.generic;
+    let guid = store
+        .mount(&mut state.vfs, r"\Flash Disk2\Backup\Final\Database", 3)
+        .unwrap();
+    let saved = store.snapshot(&mut state.vfs, guid).unwrap();
+    store.unmount(guid).unwrap();
+    let by_name = |name: &str| saved.databases.values().find(|db| db.name == name).unwrap();
+    let contacts = by_name("Contacts Database");
+    assert_eq!(contacts.records.len(), 19);
+    assert!(contacts
+        .records
+        .values()
+        .any(|row| row.get(&GIVEN_NAME) == Some(&Value::Text("Test 19".encode_utf16().collect()))));
+    assert_eq!(
+        by_name("Schedule").records.values().next().unwrap()[&0x1001001f],
+        Value::Text(vec![66, 67])
+    );
+    drop(emu);
+    std::fs::remove_dir_all(tmp)?;
     Ok(())
 }

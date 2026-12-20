@@ -43,6 +43,18 @@ class WindowsCeSettingsTest {
     }
 
     @Test
+    fun actSyncRequiresAnImageEvenWithDeviceSettings() {
+        val source = JSONObject().put("id", "example").put("display_name", "Example")
+            .put("executable", "app.exe").put("source_cab", "example.zip")
+            .put("settings", JSONObject().put("windows_ce", "ce5"))
+        for (platform in listOf("windows_ce", "gizmondo_shell", "gizmondo", "pocket_pc", "unknown")) {
+            source.put("platform", platform).put("is_gizmondo", platform.startsWith("gizmondo"))
+            val entry = GameEntry.fromJson(source)
+            assertEquals(platform in setOf("windows_ce", "gizmondo_shell"), entry.supportsActSync)
+        }
+    }
+
+    @Test
     fun libraryCategoryComesFromTheRecordedPlatform() {
         val source = JSONObject().put("id", "ce-example").put("display_name", "Windows CE")
             .put("executable", "extracted/Windows/explorer.exe").put("source_cab", "image.zip")

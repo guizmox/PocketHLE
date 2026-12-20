@@ -151,7 +151,9 @@ class GameSettingsActivity : HostKeyActivity() {
                 }
                 fun updateEditor() {
                     viewGrid.isVisible = current.controlsMode() == "grid"
-                    editor.isVisible = current.controlsMode() in listOf("zones", "grid")
+                    // The grid editor launches a new emulator instance.
+                    editor.isVisible = current.controlsMode() == "zones" ||
+                        (viewGrid.isVisible && !requireActivity().intent.getBooleanExtra(EXTRA_IN_SESSION, false))
                     updateKeyboardOptions()
                     editor.title=if(current.controlsMode()=="zones") "Test controls…" else "Configure Grid"
                     editor.summary=if(current.controlsMode()=="zones") "Test arrows / D-pad and progressive left-stick movement without starting a game." else "Start the game and configure the touch grid over the live game screen."
@@ -457,6 +459,7 @@ class GameSettingsActivity : HostKeyActivity() {
     }
 
     companion object {
+        const val EXTRA_IN_SESSION = "com.pockethle.app.EXTRA_IN_SESSION"
         const val EXTRA_GAME_ID = "com.pockethle.app.EXTRA_GAME_ID_SETTINGS"
         const val EXTRA_GAME_NAME = "com.pockethle.app.EXTRA_GAME_NAME_SETTINGS"
     }

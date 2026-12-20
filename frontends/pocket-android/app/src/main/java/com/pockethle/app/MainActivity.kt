@@ -1508,7 +1508,8 @@ class MainActivity : HostKeyActivity() {
             Intent(this, GameActivity::class.java)
                 .putExtra(GameActivity.EXTRA_GAME_ID, entry.id)
                 .putExtra(GameActivity.EXTRA_GAME_NAME, entry.displayName)
-                .putExtra(GameActivity.EXTRA_WINDOWS_CE, entry.isWindowsCe),
+                .putExtra(GameActivity.EXTRA_WINDOWS_CE, entry.isWindowsCe)
+                .putExtra(GameActivity.EXTRA_SUPPORTS_ACT_SYNC, entry.supportsActSync),
         )
     }
 }

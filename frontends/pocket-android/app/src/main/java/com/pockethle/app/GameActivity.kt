@@ -83,6 +83,7 @@ class GameActivity : AppCompatActivity() {
     private var activityResumed = false
     private lateinit var gameControls: View
     private var windowsCeImage = false
+    private var supportsActSync = false
     private var directKeyboard = false
     private var secondaryPointer: Pair<Int, Int>? = null
     private lateinit var glRenderer: AndroidFrameRenderer
@@ -458,6 +459,7 @@ class GameActivity : AppCompatActivity() {
             rotationDegrees = settings.optInt("presentation_rotation_degrees", 0)
             GameSettings.fromJson(settings)
         }.getOrDefault(GameSettings.default())
+        supportsActSync = intent.getBooleanExtra(EXTRA_SUPPORTS_ACT_SYNC, false)
         windowsCeImage = intent.getBooleanExtra(EXTRA_WINDOWS_CE, false) || launchSettings.windowsCe != null
         directKeyboard = !gizmondoGame && launchSettings.directKeyboard(windowsCeImage)
         (gameControls as? PocketPcControls)?.apply {
@@ -508,11 +510,27 @@ class GameActivity : AppCompatActivity() {
         ipsOverlay = findViewById(R.id.ips_overlay)
         usageOverlay = findViewById(R.id.usage_overlay)
 
-        findViewById<View>(R.id.btn_stop_emulation).apply {
-            if (windowsCeImage || gizmondoGame) setOnLongClickListener {
-                val handle = session
-                if (handle == 0L) false else {
-                    showActiveSync(this@GameActivity) { session }
+        findViewById<TextView>(R.id.btn_stop_emulation).apply {
+            fun stop() {
+                isEnabled = false
+                finishSession()
+            }
+            fun settings() {
+                startActivity(
+                    android.content.Intent(this@GameActivity, GameSettingsActivity::class.java)
+                        .putExtra(GameSettingsActivity.EXTRA_GAME_ID, gameId)
+                        .putExtra(GameSettingsActivity.EXTRA_GAME_NAME, name)
+                        .putExtra(GameSettingsActivity.EXTRA_IN_SESSION, true)
+                )
+            }
+            text = "Menu"
+            contentDescription = "Session menu"
+            setOnClickListener {
+                showSessionMenu(this@GameActivity, { session }, supportsActSync, ::settings, ::stop)
+            }
+            if (supportsActSync) {
+                setOnLongClickListener {
+                    if (session != 0L) showActiveSync(this@GameActivity) { session }
                     true
                 }
             }
@@ -521,10 +539,6 @@ class GameActivity : AppCompatActivity() {
                     controlHaptic(view)
                 }
                 false // Preserve normal pressed-state, cancellation and click handling.
-            }
-            setOnClickListener {
-                it.isEnabled = false
-                finishSession()
             }
         }
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.game_root)) { view, insets ->
@@ -1224,7 +1238,7 @@ class GameActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_F4) {
+        if (supportsActSync && event.keyCode == KeyEvent.KEYCODE_F4) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && session != 0L) {
                 NativeBridge.nativeActiveSync(session, "enable", "", "")
             }
@@ -1989,6 +2003,7 @@ class GameActivity : AppCompatActivity() {
     )
 
     companion object {
+        const val EXTRA_SUPPORTS_ACT_SYNC = "com.pockethle.app.EXTRA_SUPPORTS_ACT_SYNC"
         const val EXTRA_WINDOWS_CE = "com.pockethle.app.EXTRA_WINDOWS_CE"
         const val EXTRA_CONFIGURE_GRID = "configure_grid"
         const val EXTRA_GAME_ID = "com.pockethle.app.EXTRA_GAME_ID"

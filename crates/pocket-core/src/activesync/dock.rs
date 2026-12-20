@@ -147,6 +147,41 @@ impl Drop for Attachment {
     }
 }
 
+#[derive(Default)]
+struct ContactWatch {
+    generation: u64,
+    checked: Option<std::time::Instant>,
+}
+
+impl ContactWatch {
+    fn refresh(&mut self, device: &Device, counts: &mut Counts) {
+        let generation = pocket_kernel::cedb::ContactStore::commit_generation();
+        // Also pick up edits made outside this process, without decoding an
+        // unchanged database on every poll. Failed reads retry on the next tick.
+        if self.generation == generation
+            && counts.remote[0].is_some()
+            && self
+                .checked
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(15))
+        {
+            return;
+        }
+        match device.contact_count() {
+            Ok(count) => {
+                self.generation = generation;
+                self.checked = Some(std::time::Instant::now());
+                counts.remote[0] = count;
+            }
+            Err(error) => {
+                if self.checked.take().is_some() {
+                    log::warn!("Cannot refresh device contacts: {error:#}");
+                }
+                counts.remote[0] = None;
+            }
+        }
+    }
+}
+
 impl Dock {
     pub fn attach(&self, device: Device) -> std::io::Result<Attachment> {
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -167,10 +202,7 @@ impl Dock {
                 let mut device = device;
                 let mut client: Option<Client> = None;
                 let mut counts = Counts::default();
-                // A guest may change contacts even before pairing. Sample metadata
-                // off the UI thread and only decode CEDB when the file changes.
-                let watch = device.library.is_some() && device.contacts.is_some();
-                let mut observed = device.contact_revision();
+                let mut watch = ContactWatch::default();
                 if device.library.is_some() {
                     let result = device.exchange(Action::Inspect, None, &mut counts);
                     let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -184,15 +216,8 @@ impl Dock {
                         Ok(command) => command,
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            if watch {
-                                let current = device.contact_revision();
-                                if current != observed {
-                                    counts.remote[0] = device.contact_count().unwrap_or_else(|e| {
-                                        log::warn!("Cannot refresh device contact count: {e:#}");
-                                        None
-                                    });
-                                    observed = current;
-                                }
+                            if device.library.is_some() && device.contacts.is_some() {
+                                watch.refresh(&device, &mut counts);
                             }
                             let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
                             state.counts = counts;
@@ -215,6 +240,13 @@ impl Dock {
                     };
                     let merge = matches!(command, Command::Sync | Command::SyncDeletions);
                     let result = command.run(&device, &mut client, &mut counts);
+                    if result.is_err() && device.library.is_some() {
+                        // A previous collection may already have committed.
+                        counts = Counts::default();
+                        if let Err(error) = device.exchange(Action::Inspect, None, &mut counts) {
+                            log::warn!("Cannot refresh ActSync counts: {error:#}");
+                        }
+                    }
                     if merge && result.is_ok() {
                         device.restored = false;
                     }

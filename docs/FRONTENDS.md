@@ -30,7 +30,13 @@ See [Steam Deck setup](STEAMDECK.md) for Proton and Steam shortcuts.
 
 Start a Windows CE image or GTShell with the [sync components from its ROM](GIZMONDO.md#make-your-own-zip-from-prepared-files).
 Press **F4** to connect and sync. To open the menu, click **ActSync (F4)**
-on Desktop or hold **Exit** on Android. **Enable ActSync** also connects.
+on Desktop. On Android tap **Menu → ActSync** or hold **Menu**.
+In controller fullscreen, press Back once to show the controls first.
+**Enable ActSync** connects and syncs. **Close** leaves the session running.
+On Android, only Windows CE images and GTShell offer ActSync. For any title,
+**Menu → Settings** opens its own settings. Return with Back. Launch options
+take effect on the next start. Start the grid editor from the library.
+Use **Menu → Exit emulation** to quit.
 
 Each installation has a private `sync/` directory outside the guest mounts.
 Updates preserve it, and uninstalling removes it. ActSync ignores the old
@@ -39,6 +45,8 @@ shared collection. Records already copied to the guest stay there.
 - **Import to library** opens the built-in browser for UTF-8 `.vcf`, `.ics`
   and `.eml` files up to 8 MiB. Android browses the app's exchange folder.
   Import syncs immediately when connected, except after a snapshot restore.
+  Contacts without a UID receive a stable UID on their first device edit.
+  Reimporting an older anonymous copy then fails to protect the edit.
 - **Export library** opens the browser to choose a folder and a new name.
   The default `library.zip` contains the current installation’s database
   (including partnership and sync history) and one file per item in Contacts,
@@ -58,8 +66,10 @@ when the image starts and at each sync. Contact counts also refresh after
 guest edits, even while disconnected. A dash means unread. Refreshing
 counts never merges records. **Sync now** reconciles changes in both
 directions and checks written contacts against the guest store.
-The last successful sync time survives a
-restart and advances only when no records conflict or are skipped. Desktop
+Contacts and the calendar/task/mail volume commit separately. If a later
+step fails, retry **Sync now** to finish the exchange. The last successful
+sync time survives a restart and advances only on a complete exchange
+without conflicts or skipped records. Desktop
 shows UTC and Android shows local time.
 
 After pairing, the ROM's **Connection Status** dialog can appear on the
