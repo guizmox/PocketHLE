@@ -11112,6 +11112,34 @@ fn multimedia_timer_synchronous_cancel_tracks_inflight_completion() {
 }
 
 #[test]
+fn crt_scans_stop_at_the_answer_before_an_unmapped_page() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    let thunk = dummy_thunk();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    ctx.cpu.write_mem(0x4ffe, b"az").unwrap();
+    ctx.cpu.write_mem(0x1fff, b"ay").unwrap();
+    ctx.cpu.write_reg(ArmReg::R0, 0x4ffe).unwrap();
+    ctx.cpu.write_reg(ArmReg::R1, b'z' as u32).unwrap();
+    ctx.cpu.write_reg(ArmReg::R2, 0x40000).unwrap();
+    assert_eq!(
+        memchr(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(0x4fff)
+    );
+    ctx.cpu.write_reg(ArmReg::R1, 0x1fff).unwrap();
+    assert_eq!(memcmp(&mut ctx).unwrap(), DispatchOutcome::ReturnedR0(1));
+    ctx.cpu.write_mem(0x1fff, b"AZ").unwrap();
+    assert!(memicmp(&mut ctx).is_err());
+    assert!(memcpy(&mut ctx).is_err());
+    assert!(ctx.kernel.mem_op_scratch.len() <= 4096);
+    assert!(ctx.kernel.mem_op_scratch_b.len() <= 4096);
+}
+
+#[test]
 fn nfs_startup_apis_follow_wince_contracts() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
@@ -12306,6 +12334,39 @@ fn strlwr_mutates_resource_name_returns_original_pointer_and_stops_at_nul() {
         strlwr(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(0x1fff)
     );
+}
+
+#[test]
+fn process_realloc_rolls_back_after_a_partial_copy() {
+    let mut cpu = StubCpu::new();
+    let mut kernel = fresh_kernel();
+    let thunk = dummy_thunk();
+    let base = kernel.heap.base();
+    cpu.map_region(base, 0x3000, Prot::ALL).unwrap();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    let p = ctx.kernel.heap.alloc(0x1800).unwrap();
+    let original = vec![0x5a; 0x1800];
+    ctx.cpu.write_mem(p, &original).unwrap();
+    let free = ctx.kernel.heap.free_bytes();
+    // The first 4 KiB copy fits, the second crosses the unmapped page.
+    assert!(do_realloc(&mut ctx, p, 0x2000).is_err());
+    assert_eq!(ctx.kernel.heap.free_bytes(), free);
+    assert_eq!(ctx.kernel.heap.msize(p), Some(0x1800));
+    assert_eq!(ctx.cpu.read_mem(p, 0x1800).unwrap(), original);
+    ctx.cpu
+        .map_region(base + 0x3000, 0x1000, Prot::ALL)
+        .unwrap();
+    ctx.cpu.write_mem(base + 0x3000, &[0xcc; 4096]).unwrap();
+    let DispatchOutcome::ReturnedR0(q) = do_realloc(&mut ctx, p, 0x2000).unwrap() else {
+        panic!("realloc");
+    };
+    assert_eq!(ctx.cpu.read_mem(q, 0x1800).unwrap(), original);
+    assert_eq!(ctx.cpu.read_mem(q + 0x1800, 0x800).unwrap(), [0; 0x800]);
+    assert_eq!(ctx.kernel.heap.msize(p), None);
 }
 
 #[test]

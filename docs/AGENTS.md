@@ -680,8 +680,8 @@ for their checkpoint ownership.
 LocalFree failure returns its input handle; HeapFree failure returns zero.
 Size queries and realloc failures must set the calling thread's error and
 preserve the original allocation. A failed realloc copy releases the new
-reservation before propagating a CPU error. Reallocated tails follow the
-existing zero-filled heap policy.
+reservation before propagating a CPU error. Process and private heaps copy
+moved blocks and zero new tails in chunks of at most 4 KiB.
 
 HeapCreate assigns a process-local handle. Private heaps share arena space
 and physical page accounting with the process allocator. Each private heap
@@ -1045,8 +1045,9 @@ These are architecture-guarded fast paths, not user switches:
 - For host-side CRT `memset`, Unicorn prepares the full destination and
   checks that it is mapped before splitting fills of 256 KiB or more into
   128 KiB writes. This keeps a single large fill from growing the reusable
-  scratch buffer to the size of the destination. Other memory operations
-  may still grow that buffer. Preserve host write semantics, including
+  scratch buffer to the size of the destination. CRT byte searches and
+  comparisons stop at the first result and read at most one page at a time.
+  Full copies can still grow the buffer. Preserve host write semantics, including
   deferred image and framebuffer handling, when changing this path.
 - On x86-64 hosts translating ARM32, emit the common stop check in translated
   code. Test both the CPU-local exit flag and Unicorn's persistent stop

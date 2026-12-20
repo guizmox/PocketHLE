@@ -145,6 +145,11 @@ The Pocket PC importer supports these installer and archive families:
 Support depends on the actual installer variant and its payload. Keep matching
 header and volume files together in the archive when the installer uses a set.
 
+For CAB setup DLLs that embed zlib and name compressed assets, PocketHLE
+streams supported `.cmp` resources to temporary files. It publishes only
+complete streams and keeps existing files. Limits are 128 MiB per resource
+and 256 MiB of decoded assets per import.
+
 The PocketSetup installer for **Siberian Strike X** includes both **STRONGARM**
 and **MIPS4000** CABs. Both have been verified through import.
 

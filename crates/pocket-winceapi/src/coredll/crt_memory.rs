@@ -47,6 +47,12 @@ pub(super) fn memcpy(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     let dst = ctx.arg_u32(0)?;
     let src = ctx.arg_u32(1)?;
     let len = ctx.arg_u32(2)? as usize;
+    // Check large ranges before growing the reusable transfer buffer.
+    // Host transfers may target read-only guest mappings.
+    if len >= 256 * 1024 {
+        ctx.cpu.check_guest_access(src, len as u32, Prot::empty())?;
+        ctx.cpu.check_guest_access(dst, len as u32, Prot::empty())?;
+    }
     // The dominant Derby case is a per-scanline 480-byte copy
     // (240 px × 2 B) called ~25k times per frame. Going through
     // `read_mem` allocated a fresh 480-byte `Vec` per call, which
@@ -74,24 +80,36 @@ pub(super) fn memcpy(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     Ok(DispatchOutcome::ReturnedR0(dst))
 }
 
+// A match or difference on this page must not fault in the next one.
+fn scan_chunk(base: u32, offset: u32, len: u32) -> Result<(u32, u32), KernelError> {
+    let ptr = base
+        .checked_add(offset)
+        .ok_or(pocket_cpu::CpuError::BadMemory {
+            va: base,
+            size: len,
+        })?;
+    Ok((ptr, (len - offset).min(4096 - ptr % 4096)))
+}
+
 pub(super) fn memchr(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let ptr = ctx.arg_u32(0)?;
     let value = ctx.arg_u32(1)? as u8;
-    let len = ctx.arg_u32(2)? as usize;
-    if len == 0 {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
+    let len = ctx.arg_u32(2)?;
     let scratch = &mut ctx.kernel.mem_op_scratch;
-    if scratch.len() < len {
-        scratch.resize(len, 0);
+    let mut offset = 0;
+    while offset < len {
+        let (address, count) = scan_chunk(ptr, offset, len)?;
+        if scratch.len() < count as usize {
+            scratch.resize(count as usize, 0);
+        }
+        let bytes = &mut scratch[..count as usize];
+        ctx.cpu.read_mem_into(address, bytes)?;
+        if let Some(index) = bytes.iter().position(|&b| b == value) {
+            return Ok(DispatchOutcome::ReturnedR0(address + index as u32));
+        }
+        offset += count;
     }
-    ctx.cpu.read_mem_into(ptr, &mut scratch[..len])?;
-    let result = scratch[..len]
-        .iter()
-        .position(|byte| *byte == value)
-        .map(|offset| ptr.wrapping_add(offset as u32))
-        .unwrap_or(0);
-    Ok(DispatchOutcome::ReturnedR0(result))
+    Ok(DispatchOutcome::ReturnedR0(0))
 }
 
 pub(super) fn memcmp(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -108,31 +126,36 @@ fn compare_memory(
 ) -> Result<DispatchOutcome, KernelError> {
     let a = ctx.arg_u32(0)?;
     let b = ctx.arg_u32(1)?;
-    let len = ctx.arg_u32(2)? as usize;
-    if len == 0 {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    // Pull both sides through the kernel scratch buffers so we
-    // skip the per-call `Vec` alloc on each side.
+    let len = ctx.arg_u32(2)?;
     let (lhs, rhs) = (
         &mut ctx.kernel.mem_op_scratch,
         &mut ctx.kernel.mem_op_scratch_b,
     );
-    if lhs.len() < len {
-        lhs.resize(len, 0);
+    let mut offset = 0;
+    while offset < len {
+        let (left, n) = scan_chunk(a, offset, len)?;
+        let (right, m) = scan_chunk(b, offset, len)?;
+        let count = n.min(m) as usize;
+        if lhs.len() < count {
+            lhs.resize(count, 0);
+        }
+        if rhs.len() < count {
+            rhs.resize(count, 0);
+        }
+        ctx.cpu.read_mem_into(left, &mut lhs[..count])?;
+        ctx.cpu.read_mem_into(right, &mut rhs[..count])?;
+        let order = if ignore_case {
+            lhs[..count]
+                .iter()
+                .map(u8::to_ascii_lowercase)
+                .cmp(rhs[..count].iter().map(u8::to_ascii_lowercase))
+        } else {
+            lhs[..count].cmp(&rhs[..count])
+        };
+        if !order.is_eq() {
+            return Ok(DispatchOutcome::ReturnedR0(cmp_to_int(order) as u32));
+        }
+        offset += count as u32;
     }
-    if rhs.len() < len {
-        rhs.resize(len, 0);
-    }
-    ctx.cpu.read_mem_into(a, &mut lhs[..len])?;
-    ctx.cpu.read_mem_into(b, &mut rhs[..len])?;
-    let order = if ignore_case {
-        lhs[..len]
-            .iter()
-            .map(u8::to_ascii_lowercase)
-            .cmp(rhs[..len].iter().map(u8::to_ascii_lowercase))
-    } else {
-        lhs[..len].cmp(&rhs[..len])
-    };
-    Ok(DispatchOutcome::ReturnedR0(cmp_to_int(order) as u32))
+    Ok(DispatchOutcome::ReturnedR0(0))
 }

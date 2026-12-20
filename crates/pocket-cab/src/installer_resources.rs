@@ -3,7 +3,7 @@
 use crate::CabFile;
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
 };
 
@@ -81,39 +81,39 @@ pub(super) fn materialise(files: &[CabFile], names: &[(PathBuf, PathBuf)]) {
 }
 
 fn decode_resource(source: &Path, destination: &Path, limit: u64) -> io::Result<u64> {
-    if fs::symlink_metadata(source)?.file_type().is_symlink() {
+    if !fs::symlink_metadata(source)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "resource is a symlink",
+            "expected a regular resource",
         ));
     }
-    if fs::metadata(source)?.len() > FILE_LIMIT {
+    let file = fs::File::open(source)?;
+    if file.metadata()?.len() > FILE_LIMIT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "compressed resource too large",
         ));
     }
-    let bytes = fs::read(source)?;
+    let mut input = BufReader::new(file);
     let mut decoder = flate2::Decompress::new(true);
-    let mut output = Vec::new();
-    let mut chunk = [0u8; 65536];
+    // Keep both buffers bounded. Only publish a complete, validated stream.
+    let mut output =
+        tempfile::NamedTempFile::new_in(destination.parent().unwrap_or(Path::new(".")))?;
+    let mut chunk = vec![0u8; 64 * 1024];
     loop {
         let before_in = decoder.total_in();
         let before_out = decoder.total_out();
         let status = decoder
-            .decompress(
-                &bytes[before_in as usize..],
-                &mut chunk,
-                flate2::FlushDecompress::None,
-            )
+            .decompress(input.fill_buf()?, &mut chunk, flate2::FlushDecompress::None)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let produced = (decoder.total_out() - before_out) as usize;
-        if decoder.total_out() > limit {
+        input.consume((decoder.total_in() - before_in) as usize);
+        if decoder.total_in() > FILE_LIMIT || decoder.total_out() > limit {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "resource limit"));
         }
-        output.extend_from_slice(&chunk[..produced]);
+        output.write_all(&chunk[..produced])?;
         if status == flate2::Status::StreamEnd {
-            if decoder.total_in() != bytes.len() as u64 {
+            if !input.fill_buf()?.is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "trailing resource data",
@@ -128,17 +128,9 @@ fn decode_resource(source: &Path, destination: &Path, limit: u64) -> io::Result<
             ));
         }
     }
-    // Never replace an installed resource, even if materialization runs twice.
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
-    if let Err(error) = file.write_all(&output).and_then(|_| file.flush()) {
-        drop(file);
-        let _ = fs::remove_file(destination);
-        return Err(error);
-    }
-    Ok(output.len() as u64)
+    output.flush()?;
+    output.persist_noclobber(destination).map_err(|e| e.error)?;
+    Ok(decoder.total_out())
 }
 
 #[cfg(test)]
@@ -204,6 +196,26 @@ mod tests {
         );
         assert!(f.0.join("world.pak.cmp").exists());
     }
+    #[test]
+    fn streaming_resource_checks_exact_budget_and_never_replaces_files() {
+        let f = Fixture::new();
+        let data: Vec<_> = (0..100_000u32).flat_map(u32::to_le_bytes).collect();
+        let src = f.file("big.pak.cmp", &compressed(&data)).extracted_path;
+        let dst = src.with_extension("");
+        let size = data.len() as u64;
+        assert!(decode_resource(&src, &dst, size - 1).is_err());
+        assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
+        assert_eq!(decode_resource(&src, &dst, size).unwrap(), size);
+        assert_eq!(fs::read(&dst).unwrap(), data);
+        fs::write(&dst, b"user data").unwrap();
+        assert_eq!(
+            decode_resource(&src, &dst, size).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&dst).unwrap(), b"user data");
+        assert_eq!(fs::read_dir(&f.0).unwrap().count(), 2);
+    }
+
     #[test]
     fn corrupt_truncated_oversized_and_trailing_streams_never_publish() {
         let f = Fixture::new();

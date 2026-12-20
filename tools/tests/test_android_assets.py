@@ -1,6 +1,9 @@
 """Offline regression checks for Android native inputs and packaged resources."""
 
+import os
+import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +15,31 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[2]
 APK = runpy.run_path(str(ROOT / "tools/check-android-apk.py"))
 fingerprint = runpy.run_path(str(ROOT / "tools/android-native-freshness.py"))["fingerprint"]
+
+
+class ToolchainTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("cmake"), "requires CMake")
+    def test_android_toolchains_match_min_sdk(self):
+        gradle = (ROOT / "frontends/pocket-android/app/build.gradle.kts").read_text()
+        sdk = re.search(r"minSdk\s*=\s*(\d+)", gradle).group(1)
+        with tempfile.TemporaryDirectory() as ndk:
+            probe = Path(ndk) / "build/cmake/android.toolchain.cmake"
+            probe.parent.mkdir(parents=True)
+            probe.write_text(
+                'message(STATUS "target=${ANDROID_ABI}/${ANDROID_PLATFORM}/${ANDROID_STL}")\n'
+            )
+            for name in ("android-arm64-v8a.toolchain.cmake", "aarch64-linux-android.cmake"):
+                for key in ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"):
+                    with self.subTest(toolchain=name, variable=key):
+                        env = os.environ.copy()
+                        env.pop("ANDROID_NDK_HOME", None)
+                        env.pop("ANDROID_NDK_ROOT", None)
+                        env[key] = ndk
+                        output = subprocess.check_output(
+                            ["cmake", "-P", ROOT / "build-support/cmake" / name],
+                            env=env, text=True,
+                        )
+                        self.assertIn(f"target=arm64-v8a/android-{sdk}/c++_static", output)
 
 
 class ManifestTests(unittest.TestCase):

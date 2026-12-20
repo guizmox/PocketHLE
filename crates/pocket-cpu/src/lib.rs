@@ -329,6 +329,7 @@ pub trait Cpu: std::any::Any {
         size: u32,
         scratch: &mut Vec<u8>,
     ) -> Result<(), CpuError> {
+        self.check_guest_access(va, size, Prot::empty())?;
         self.write_mem(va, fill_buffer(scratch, value, size as usize))
     }
     fn read_mem(&mut self, va: u32, len: u32) -> Result<Vec<u8>, CpuError>;

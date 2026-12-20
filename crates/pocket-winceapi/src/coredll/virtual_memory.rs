@@ -707,12 +707,9 @@ fn allocate_zeroed(
     // stale word becomes a wild-pointer free the instant a race starts
     // loading (READ_UNMAPPED at 0xffffffff). Zeroing here is cheaper and
     // more faithful than reproducing WinCE's heap reuse pattern.
-    if size > 0 {
-        let zeros = vec![0u8; size as usize];
-        if let Err(error) = ctx.cpu.write_mem(user_ptr, &zeros) {
-            ctx.kernel.heap.free(user_ptr);
-            return Err(error.into());
-        }
+    if let Err(error) = heaps::zero_tail(ctx.cpu, user_ptr, 0, size) {
+        ctx.kernel.heap.free(user_ptr);
+        return Err(error.into());
     }
     Ok(DispatchOutcome::ReturnedR0(user_ptr))
 }
@@ -751,17 +748,7 @@ pub(crate) fn do_realloc(
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
     };
-    let copy_result = (|| {
-        // Match the zero-filled allocation policy, including a reused tail.
-        ctx.cpu.write_mem(new_p, &vec![0; new_size as usize])?;
-        let to_copy = old_size.min(new_size);
-        if to_copy > 0 {
-            let bytes = ctx.cpu.read_mem(p, to_copy)?;
-            ctx.cpu.write_mem(new_p, &bytes)?;
-        }
-        Ok::<(), pocket_cpu::CpuError>(())
-    })();
-    if let Err(error) = copy_result {
+    if let Err(error) = heaps::initialize_block(ctx.cpu, new_p, Some(p), old_size, new_size) {
         do_free(ctx, new_p);
         return Err(error.into());
     }

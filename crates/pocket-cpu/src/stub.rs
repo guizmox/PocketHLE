@@ -229,7 +229,19 @@ impl Cpu for StubCpu {
         self.page_in(va, len)
     }
     fn write_mem(&mut self, va: u32, data: &[u8]) -> Result<(), CpuError> {
-        self.page_in(va, data.len() as u32)?;
+        let size =
+            u32::try_from(data.len()).map_err(|_| CpuError::BadMemory { va, size: u32::MAX })?;
+        // Host writes bypass guest permissions, but cannot cross a hole or
+        // write through a read-only host mapping, even after a valid prefix.
+        self.check_guest_access(va, size, Prot::empty())?;
+        for address in crate::image_pages::ImagePages::range(va, size)? {
+            if let Some((region, _)) = self.pages.get(&address).and_then(|p| p.shared.as_ref()) {
+                if !region.memory.writable() {
+                    return Err(CpuError::BadMemory { va, size });
+                }
+            }
+        }
+        self.page_in(va, size)?;
         let mut cur = va;
         for byte in data {
             let page_va = cur & !(PAGE_SIZE - 1);
@@ -251,6 +263,7 @@ impl Cpu for StubCpu {
     }
 
     fn read_mem(&mut self, va: u32, len: u32) -> Result<Vec<u8>, CpuError> {
+        self.check_guest_access(va, len, Prot::empty())?;
         self.page_in(va, len)?;
         let mut out = Vec::with_capacity(len as usize);
         for i in 0..len {
@@ -263,7 +276,7 @@ impl Cpu for StubCpu {
             if let Some((region, offset)) = &page.shared {
                 let mut byte = [0];
                 unsafe {
-                    region.memory.read(*offset + cur - page_va, &mut byte)?;
+                    region.memory.read(*offset + (cur - page_va), &mut byte)?;
                 }
                 out.push(byte[0]);
             } else {
@@ -363,6 +376,19 @@ mod tests {
             cpu.run_until_hook(0x1000, 1).unwrap(),
             StopReason::InstructionLimit
         );
+    }
+
+    #[test]
+    fn missing_page_does_not_change_the_mapped_prefix() {
+        let mut cpu = StubCpu::new();
+        cpu.map_region(0x1000, PAGE_SIZE, Prot::READ).unwrap();
+        cpu.write_mem(0x1fff, &[7]).unwrap();
+        assert!(cpu.write_mem(0x1fff, &[8, 9]).is_err());
+        assert_eq!(cpu.read_mem(0x1fff, 1).unwrap(), [7]);
+        let mut scratch = Vec::new();
+        assert!(cpu.fill_mem(0x1fff, 0, 0x40000, &mut scratch).is_err());
+        assert!(scratch.is_empty());
+        assert_eq!(cpu.read_mem(0x1fff, 1).unwrap(), [7]);
     }
 
     #[test]

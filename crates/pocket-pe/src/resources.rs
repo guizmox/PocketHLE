@@ -19,7 +19,7 @@ pub enum ResourceKey {
     Name(String),
 }
 
-/// One leaf node from the resource directory.
+/// One resource key, with the first valid language as its default.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ResourceEntry {
     pub ty: ResourceKey,
@@ -40,9 +40,9 @@ pub struct ResourceLeaf {
 }
 
 /// Walk the resource directory and return one [`ResourceEntry`] per
-/// leaf. Returns an empty vector if the image has no `.rsrc` section.
+/// type/name pair. Returns an empty vector if the image has no `.rsrc` section.
 pub fn collect_resources(bytes: &[u8], pe: &PE) -> Result<Vec<ResourceEntry>, LoadError> {
-    let mut out = Vec::new();
+    let out = Vec::new();
     let oh = match pe.header.optional_header {
         Some(h) => h,
         None => return Ok(out),
@@ -66,127 +66,66 @@ pub fn collect_resources(bytes: &[u8], pe: &PE) -> Result<Vec<ResourceEntry>, Lo
 
     // Resource-directory offsets are relative to the directory root.
     let root_offset = (dir.virtual_address - rsrc_section.virtual_address) as usize;
-    let section_off = rsrc_section.pointer_to_raw_data as usize + root_offset;
-    let section_size = (rsrc_section.size_of_raw_data as usize).saturating_sub(root_offset);
-
-    let read = |off: usize, n: usize| -> Option<&[u8]> {
-        let abs = section_off + off;
-        if abs + n > bytes.len() || off + n > section_size {
-            None
-        } else {
-            Some(&bytes[abs..abs + n])
-        }
+    // Keep offsets relative to a bounded slice, even on 32-bit hosts.
+    let Some(raw) = bytes.get(rsrc_section.pointer_to_raw_data as usize..) else {
+        return Ok(out);
     };
+    let section = &raw[..raw.len().min(rsrc_section.size_of_raw_data as usize)];
+    Ok(parse_resources(
+        section.get(root_offset..).unwrap_or_default(),
+        dir.virtual_address,
+    ))
+}
 
-    let read_string = |string_off: u32| -> Option<String> {
-        // IMAGE_RESOURCE_DIR_STRING_U: u16 length, then UTF-16LE chars.
-        let off = string_off as usize;
-        let lh = read(off, 2)?;
-        let len = LittleEndian::read_u16(lh) as usize;
-        let raw = read(off + 2, len * 2)?;
-        let mut us = Vec::with_capacity(len);
-        for c in raw.as_chunks::<2>().0 {
-            us.push(LittleEndian::read_u16(c));
-        }
-        Some(String::from_utf16_lossy(&us))
+fn entries(root: &[u8], offset: u32, directories: bool) -> impl Iterator<Item = (u32, u32)> + '_ {
+    let dir = root.get(offset as usize..).unwrap_or_default();
+    let (header, data) = dir.split_at_checked(16).unwrap_or_default();
+    let count = if header.is_empty() {
+        0
+    } else {
+        usize::from(LittleEndian::read_u16(&header[12..]))
+            + usize::from(LittleEndian::read_u16(&header[14..]))
     };
+    data.chunks_exact(8).take(count).filter_map(move |entry| {
+        let target = LittleEndian::read_u32(&entry[4..]);
+        ((target & 0x8000_0000 != 0) == directories)
+            .then(|| (LittleEndian::read_u32(entry), target & 0x7fff_ffff))
+    })
+}
 
-    fn parse_directory<F: FnMut(u32, bool, u32)>(
-        section_off: usize,
-        section_size: usize,
-        bytes: &[u8],
-        dir_off: u32,
-        cb: &mut F,
-    ) -> Option<()> {
-        let dir_abs = section_off + dir_off as usize;
-        if dir_abs + 16 > bytes.len() || dir_off as usize + 16 > section_size {
-            return None;
-        }
-        let header = &bytes[dir_abs..dir_abs + 16];
-        let named = LittleEndian::read_u16(&header[12..14]) as usize;
-        let id = LittleEndian::read_u16(&header[14..16]) as usize;
-        let total = named + id;
-        let entries_abs = dir_abs + 16;
-        for i in 0..total {
-            let entry_abs = entries_abs + i * 8;
-            if entry_abs + 8 > bytes.len() || entry_abs + 8 - section_off > section_size {
-                break;
-            }
-            let entry = &bytes[entry_abs..entry_abs + 8];
-            let name = LittleEndian::read_u32(&entry[0..4]);
-            let off = LittleEndian::read_u32(&entry[4..8]);
-            let is_dir = off & 0x8000_0000 != 0;
-            let off = off & 0x7fff_ffff;
-            cb(name, is_dir, off);
-        }
-        Some(())
+fn resource_key(root: &[u8], raw: u32) -> Option<ResourceKey> {
+    if raw & 0x8000_0000 == 0 {
+        return Some(ResourceKey::Id(raw));
     }
+    let (length, text) = root
+        .get((raw & 0x7fff_ffff) as usize..)?
+        .split_at_checked(2)?;
+    let len = usize::from(LittleEndian::read_u16(length));
+    let units: Vec<_> = text
+        .get(..len * 2)?
+        .chunks_exact(2)
+        .map(LittleEndian::read_u16)
+        .collect();
+    Some(ResourceKey::Name(String::from_utf16_lossy(&units)))
+}
 
-    let key_from = |raw: u32| -> Option<ResourceKey> {
-        if raw & 0x8000_0000 != 0 {
-            let off = raw & 0x7fff_ffff;
-            Some(ResourceKey::Name(read_string(off).unwrap_or_default()))
-        } else {
-            Some(ResourceKey::Id(raw))
-        }
-    };
-
-    // Three-level walk: type -> name -> language -> data.
-    let mut type_entries: Vec<(u32, u32)> = Vec::new();
-    parse_directory(
-        section_off,
-        section_size,
-        bytes,
-        0,
-        &mut |name, is_dir, off| {
-            if is_dir {
-                type_entries.push((name, off));
-            }
-        },
-    );
-    for (type_raw, type_dir_off) in type_entries {
-        let ty = match key_from(type_raw) {
-            Some(k) => k,
-            None => continue,
+fn parse_resources(root: &[u8], base: u32) -> Vec<ResourceEntry> {
+    let mut out = Vec::new();
+    for (type_raw, type_dir_off) in entries(root, 0, true) {
+        let Some(ty) = resource_key(root, type_raw) else {
+            continue;
         };
-        let mut name_entries: Vec<(u32, u32)> = Vec::new();
-        parse_directory(
-            section_off,
-            section_size,
-            bytes,
-            type_dir_off,
-            &mut |name, is_dir, off| {
-                if is_dir {
-                    name_entries.push((name, off));
-                }
-            },
-        );
-        for (name_raw, name_dir_off) in name_entries {
-            let name = match key_from(name_raw) {
-                Some(k) => k,
-                None => continue,
+        for (name_raw, name_dir_off) in entries(root, type_dir_off, true) {
+            let Some(name) = resource_key(root, name_raw) else {
+                continue;
             };
-            // Pick the first language in this name's directory — that
-            // is what `LoadResource` does when LANG_NEUTRAL is asked.
-            let mut lang_entries: Vec<u32> = Vec::new();
-            parse_directory(
-                section_off,
-                section_size,
-                bytes,
-                name_dir_off,
-                &mut |_name, is_dir, off| {
-                    if !is_dir {
-                        lang_entries.push(off);
-                    }
-                },
-            );
             let mut leaves = Vec::new();
             let mut codepage = 0;
-            for offset in lang_entries {
-                let Some(data) = read(offset as usize, 16) else {
+            for (_, offset) in entries(root, name_dir_off, false) {
+                let Some(data) = root.get(offset as usize..).and_then(|b| b.get(..16)) else {
                     continue;
                 };
-                let Some(directory_entry_rva) = dir.virtual_address.checked_add(offset) else {
+                let Some(directory_entry_rva) = base.checked_add(offset) else {
                     continue;
                 };
                 if leaves.is_empty() {
@@ -210,5 +149,42 @@ pub fn collect_resources(bytes: &[u8], pe: &PE) -> Result<Vec<ResourceEntry>, Lo
             }
         }
     }
-    Ok(out)
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_names_are_not_empty_keys_and_languages_share_one_entry() {
+        let mut root = [0; 116];
+        for (at, count) in [(0, 1), (24, 1), (48, 2)] {
+            root[at + 14] = count;
+        }
+        for (at, key, target) in [
+            (16, 10u32, 0x8000_0018u32),
+            (40, 0x8000_0070, 0x8000_0030),
+            (64, 1033, 80),
+            (72, 1036, 96),
+        ] {
+            root[at..at + 4].copy_from_slice(&key.to_le_bytes());
+            root[at + 4..at + 8].copy_from_slice(&target.to_le_bytes());
+        }
+        root[80] = 42;
+        root[96] = 43;
+        root[112] = 1;
+        root[114] = b'A';
+        for end in 0..root.len() {
+            assert!(parse_resources(&root[..end], 0x1000).is_empty());
+        }
+        let resources = parse_resources(&root, 0x1000);
+        assert_eq!(resources.len(), 1);
+        assert_eq!(resources[0].name, ResourceKey::Name("A".into()));
+        assert_eq!(resources[0].data_rva, 42);
+        assert_eq!(resources[0].native_leaves.len(), 2);
+        assert_eq!(resources[0].native_leaves[1].directory_entry_rva, 0x1060);
+        assert_eq!(resources[0].native_leaves[1].data_rva, 43);
+        assert!(parse_resources(&root, u32::MAX).is_empty());
+    }
 }

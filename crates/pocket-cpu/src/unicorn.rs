@@ -1210,6 +1210,10 @@ impl Cpu for UnicornCpu {
     }
 
     fn read_mem(&mut self, va: u32, len: u32) -> Result<Vec<u8>, CpuError> {
+        // Avoid allocating a guest-sized buffer for an unmapped bulk read.
+        if len >= 256 * 1024 {
+            self.check_guest_access(va, len, Prot::empty())?;
+        }
         materialize_images(&mut self.uc, &self.images, va, len)?;
         materialize_deferred(&mut self.uc, &self.deferred_memory, va, len)?;
         let mut out = vec![0u8; len as usize];
@@ -1456,6 +1460,19 @@ impl Cpu for UnicornCpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_read_rejects_unmapped_tail_before_allocating() {
+        let mut cpu = UnicornCpu::new().unwrap();
+        cpu.map_region(0x10000, 0x1000, Prot::READ).unwrap();
+        assert!(matches!(
+            cpu.read_mem(0x10000, 0x40000),
+            Err(CpuError::BadMemory {
+                va: 0x10000,
+                size: 0x40000
+            })
+        ));
+    }
 
     #[test]
     fn large_fill_preserves_neighbors_and_checks_the_entire_range() {

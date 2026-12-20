@@ -122,7 +122,7 @@ pub(super) fn heap_realloc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
 
 const CHUNK: u32 = 4096;
 
-fn zero_tail(
+pub(super) fn zero_tail(
     cpu: &mut dyn pocket_cpu::Cpu,
     p: u32,
     start: u32,
@@ -133,6 +133,26 @@ fn zero_tail(
         cpu.write_mem(p + at, &[0; CHUNK as usize][..count])?;
     }
     Ok(())
+}
+
+// The allocator keeps the old block live until all writes succeed.
+pub(super) fn initialize_block(
+    cpu: &mut dyn pocket_cpu::Cpu,
+    p: u32,
+    old: Option<u32>,
+    previous: u32,
+    size: u32,
+) -> Result<(), pocket_cpu::CpuError> {
+    let copied = previous.min(size);
+    if let Some(from) = old.filter(|&from| from != p) {
+        let mut buffer = [0; CHUNK as usize];
+        for at in (0..copied).step_by(CHUNK as usize) {
+            let bytes = &mut buffer[..(copied - at).min(CHUNK) as usize];
+            cpu.read_mem_into(from + at, bytes)?;
+            cpu.write_mem(p + at, bytes)?;
+        }
+    }
+    zero_tail(cpu, p, copied, size)
 }
 
 fn private_resize(
@@ -152,15 +172,7 @@ fn private_resize(
         .kernel
         .heap
         .resize_private(handle, old, size, in_place, |p, previous| {
-            // Keep host scratch bounded even for a large guest allocation.
-            let copied = previous.min(size);
-            if let Some(from) = old.filter(|&from| from != p) {
-                for at in (0..copied).step_by(CHUNK as usize) {
-                    let bytes = cpu.read_mem(from + at, (copied - at).min(CHUNK))?;
-                    cpu.write_mem(p + at, &bytes)?;
-                }
-            }
-            zero_tail(cpu, p, copied, size)
+            initialize_block(cpu, p, old, previous, size)
         })?;
     match result {
         Some(p) => Ok(DispatchOutcome::ReturnedR0(p)),
