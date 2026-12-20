@@ -162,16 +162,32 @@ impl Channel {
 
 fn packet(phase: Phase, current: &[u16]) -> Vec<u8> {
     // High word = command, low word = payload size in bytes.
-    let (kind, text) = match phase {
-        Phase::Idle => return Vec::new(),
-        Phase::Syncing => return words(&[90 << 16]),
-        Phase::Current => (1, current),
-        Phase::Failed => (10, &[][..]),
-    };
-    let mut data = words(&[(kind << 16) | ((text.len() + 1) * 2) as u32]);
-    data.extend(text.iter().copied().chain([0]).flat_map(u16::to_le_bytes));
-    data.extend_from_slice(&(91u32 << 16).to_le_bytes());
-    data
+    const END_SYNC: u32 = 91 << 16;
+    match phase {
+        Phase::Idle => Vec::new(),
+        Phase::Syncing => words(&[90 << 16]),
+        Phase::Current => {
+            // repllog chooses the label when it reads the status text.
+            // End the busy state first, otherwise it keeps "synchronizing".
+            let header = (1 << 16) | ((current.len() + 1) * 2) as u32;
+            let mut data = words(&[END_SYNC, header]);
+            data.extend(
+                current
+                    .iter()
+                    .copied()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes),
+            );
+            data
+        }
+        // Report the error before the optional disconnect on completion.
+        Phase::Failed => {
+            let mut data = words(&[(10 << 16) | 2]);
+            data.extend_from_slice(&0u16.to_le_bytes());
+            data.extend_from_slice(&END_SYNC.to_le_bytes());
+            data
+        }
+    }
 }
 
 #[cfg(test)]
@@ -192,14 +208,25 @@ mod tests {
                 *ui.phase.lock().unwrap(),
                 &"$UPTODATE$".encode_utf16().collect::<Vec<_>>(),
             );
-            let expected = if outcome == Some(true) {
-                [22, 0, 1, 0]
+            if outcome == Some(true) {
+                assert_eq!(&packet[..8], &[0, 0, 91, 0, 22, 0, 1, 0]);
+                assert_eq!(packet.len(), 30);
             } else {
-                [2, 0, 10, 0]
-            };
-            assert_eq!(packet[..4], expected);
-            assert_eq!(packet.len(), 8 + expected[0] as usize);
-            assert!(packet.ends_with(&[0, 0, 91, 0]));
+                assert_eq!(packet, [2, 0, 10, 0, 0, 0, 0, 0, 91, 0]);
+            }
         }
+    }
+
+    #[test]
+    fn sync_ends_before_publishing_localized_status() {
+        let current: Vec<_> = "À jour".encode_utf16().collect();
+        let mut data = packet(Phase::Syncing, &current);
+        data.extend(packet(Phase::Current, &current));
+        assert_eq!(&data[..12], &[0, 0, 90, 0, 0, 0, 91, 0, 14, 0, 1, 0]);
+        let text: Vec<_> = data[12..]
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        assert_eq!(String::from_utf16(&text).unwrap(), "À jour\0");
     }
 }
