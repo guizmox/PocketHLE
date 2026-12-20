@@ -681,16 +681,19 @@ pub(super) fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
             buf[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
         ctx.cpu.write_mem(create_struct, &buf)?;
-        let (screen_w, screen_h) = screen_dims(ctx);
-        let size_lparam = (screen_w & 0xFFFF) | ((screen_h & 0xFFFF) << 16);
         if hwnd == FAKE_HWND {
+            // Only WS_VISIBLE requests an implicit show. A hidden window
+            // can pump messages before its first explicit ShowWindow.
             ctx.kernel.pending_startup.clear();
-            ctx.kernel
-                .pending_startup
-                .push_back((WM_SIZE, 0, size_lparam));
-            ctx.kernel.pending_startup.push_back((WM_SHOWWINDOW, 1, 0));
-            ctx.kernel.pending_startup.push_back((WM_ACTIVATE, 1, 0));
-            ctx.kernel.pending_startup.push_back((WM_SETFOCUS, 0, 0));
+            if window_is_visible(ctx.kernel, hwnd) {
+                let (w, h) = screen_dims(ctx);
+                ctx.kernel.pending_startup.extend([
+                    (WM_SIZE, 0, (w & 0xffff) | ((h & 0xffff) << 16)),
+                    (WM_SHOWWINDOW, 1, 0),
+                    (WM_ACTIVATE, 1, 0),
+                    (WM_SETFOCUS, 0, 0),
+                ]);
+            }
         }
     }
     log::debug!(
@@ -945,6 +948,9 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         *visible = show;
     }
     if !show {
+        if hwnd == FAKE_HWND {
+            ctx.kernel.pending_startup.clear();
+        }
         cancel_hidden_generated_paints(ctx.kernel);
     }
     if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
@@ -983,11 +989,20 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     let wnd_proc = ctx.kernel.window_procs.get(&hwnd).copied().unwrap_or(0);
     // Only the first show of the main window needs the sizing pass, and
     // only once no other guest-callback detour is already in flight.
-    if wnd_proc != 0
+    if show
+        && wnd_proc != 0
         && hwnd == FAKE_HWND
         && !ctx.kernel.synthetic_size_sent
         && ctx.kernel.create_frame.is_none()
     {
+        if newly_shown && ctx.kernel.pending_startup.is_empty() {
+            // Explicit show has already selected the active window above.
+            // Do not replay the implicit activation from CreateWindowExW.
+            ctx.kernel.pending_startup.push_back((WM_SHOWWINDOW, 1, 0));
+            if ctx.kernel.active_window == hwnd && !matches!(cmd_show, 4 | 8) {
+                ctx.kernel.pending_startup.push_back((WM_SETFOCUS, 0, 0));
+            }
+        }
         let args = [
             ctx.cpu.read_reg(ArmReg::R0)?,
             ctx.cpu.read_reg(ArmReg::R1)?,

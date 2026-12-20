@@ -82,6 +82,9 @@ fn setup_call_allowed(
             | "CloseHandle"
             | "LocalAlloc"
             | "LocalFree"
+            | "__security_gen_cookie"
+            | "__security_gen_cookie2"
+            | "DisableThreadLibraryCalls"
             | "malloc"
             | "free"
             | "memcpy"
@@ -515,6 +518,35 @@ mod tests {
         );
         emu
     }
+    #[cfg(feature = "unicorn")]
+    #[test]
+    fn setup_allows_dll_startup_but_not_file_mutation() {
+        use pocket_kernel::{Dispatcher, KernelError, Thunk};
+
+        let mut emu = callback_fixture(0, 1);
+        emu.dispatcher.set_call_filter(setup_call_allowed);
+        let kernel = &mut emu.process.as_mut().unwrap().state;
+        let mut call = |name: &str| {
+            let thunk = Thunk {
+                thunk_va: 0x70000000,
+                iat_va: 0,
+                dll: "COREDLL.dll".into(),
+                binding: pocket_pe::ImportBinding::Name(name.into()),
+                friendly_name: None,
+            };
+            emu.dispatcher.dispatch(emu.cpu.as_mut(), &thunk, kernel)
+        };
+        for name in [
+            "__security_gen_cookie",
+            "__security_gen_cookie2",
+            "DisableThreadLibraryCalls",
+        ] {
+            call(name).unwrap();
+        }
+        assert!(matches!(call("DeleteFileW"), Err(KernelError::Dispatch(_))));
+        assert_ne!(kernel.security_cookie, 0);
+    }
+
     #[cfg(feature = "unicorn")]
     #[test]
     fn arm_callbacks_exit_stack_success_cancel_and_attach_failure() {

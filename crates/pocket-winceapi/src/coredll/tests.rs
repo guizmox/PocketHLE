@@ -5764,6 +5764,60 @@ fn send_message_to_desktop_does_not_enter_application_wndproc() {
 }
 
 #[test]
+fn hidden_main_window_waits_for_explicit_show_before_sizing_and_focus() {
+    let mut cpu = StubCpu::new();
+    let mut kernel = fresh_kernel();
+    cpu.map_region(0x10000, 0x10000, Prot::READ | Prot::WRITE)
+        .unwrap();
+    cpu.write_reg(ArmReg::Sp, 0x11000).unwrap();
+    kernel.heap = Heap::new(0x12000, 0x8000);
+    kernel.wnd_proc = 0x10000;
+    let thunk = dummy_thunk();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    assert_eq!(
+        create_window_ex_w(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(0x10000)
+    );
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), WM_CREATE);
+    ctx.cpu.write_reg(ArmReg::R0, 0).unwrap();
+    assert_eq!(
+        create_window_ex_w(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(FAKE_HWND)
+    );
+    assert!(ctx.kernel.pending_startup.is_empty());
+
+    ctx.kernel
+        .pending_startup
+        .extend([(WM_ACTIVATE, 1, 0), (WM_SETFOCUS, 0, 0)]);
+    ctx.cpu.write_reg(ArmReg::R0, FAKE_HWND).unwrap();
+    ctx.cpu.write_reg(ArmReg::R1, SW_HIDE).unwrap();
+    assert!(matches!(
+        show_window(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(_)
+    ));
+    assert!(ctx.kernel.pending_startup.is_empty());
+    assert!(!ctx.kernel.synthetic_size_sent);
+
+    ctx.cpu.write_reg(ArmReg::R1, 5).unwrap(); // SW_SHOW
+    assert_eq!(
+        show_window(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(0x10000)
+    );
+    assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), WM_SIZE);
+    assert_eq!(ctx.kernel.active_window, FAKE_HWND);
+    assert!(ctx
+        .kernel
+        .pending_startup
+        .iter()
+        .map(|m| m.0)
+        .eq([WM_SHOWWINDOW, WM_SETFOCUS]));
+}
+
+#[test]
 fn show_window_invalidates_a_newly_visible_window_once() {
     let mut cpu = StubCpu::new();
     let mut kernel = fresh_kernel();

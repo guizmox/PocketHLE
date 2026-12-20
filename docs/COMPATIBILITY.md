@@ -158,7 +158,7 @@ same game may need different settings.
 
 ### Identifying different builds
 
-Use the package name when two editions share an executable. The import tool may append `-cabinet-0` to a CAB name.
+Use the package name when two editions share an executable. For desktop installers, identify the application inside the CAB instead of using the installer filename.
 
 | Game | Package identifier | Settings to use |
 | --- | --- | --- |

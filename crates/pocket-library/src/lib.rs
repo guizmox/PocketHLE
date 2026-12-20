@@ -4647,6 +4647,26 @@ fn data_only_cab(header: &pocket_cab::WinCeInstallHeader, files: &[pocket_cab::C
         })
 }
 
+// Wrapper names and cabinet positions belong to the installer, not the app.
+// Keep a readable stem, but distinguish names that sanitize to the same path.
+fn cabinet_id(
+    name: Option<&str>,
+    provider: Option<&str>,
+    directory: Option<&str>,
+    payload: &[u8],
+) -> String {
+    let Some(name) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+        // With no declared application, only identical packages imply an update.
+        return format!("cab-{:x}", md5::compute(payload));
+    };
+    let provider = provider.unwrap_or_default().trim();
+    let directory = directory.unwrap_or_default().trim().trim_end_matches('\\');
+    let key = format!("{provider}\0{name}\0{directory}").to_lowercase();
+    let mut stem = sanitize_id(Some(name));
+    stem.truncate(48);
+    format!("{stem}-{:x}", md5::compute(key))
+}
+
 fn stage_installer_cabinets(
     source: &Path,
     staging: &Path,
@@ -4666,30 +4686,27 @@ fn stage_installer_cabinets(
     let Some(cabinets) = cabinets else {
         return Ok(None);
     };
-    let source_id = sanitize_id(source.file_stem().map(|s| s.to_string_lossy()).as_deref());
-    if source_id.is_empty() {
-        return Err(LibraryError::InvalidId(source.display().to_string()));
-    }
     let mut choices = Vec::new();
     let mut neutral_resources = Vec::new();
     let mut install_dirs = Vec::new();
     for (index, cabinet) in cabinets.iter().enumerate() {
-        let path = staging.join(format!("{source_id}-cabinet-{index}.cab"));
+        let folder = staging.join(format!("cabinet-{index}"));
+        fs::create_dir(&folder)?;
+        let path = folder.join("payload.cab");
         fs::write(&path, &cabinet.bytes)?;
         let probe = staging.join(format!("probe-{index}"));
         let (files, header) = pocket_cab::extract_for_install(&path, &probe)?;
-        let is_ce = header.as_ref().is_some_and(|h| h.structured)
-            || files
-                .iter()
-                .any(|f| f.short_name.eq_ignore_ascii_case("_setup.xml"));
-        if is_ce {
-            let arch = header.as_ref().and_then(|h| h.arch).or_else(|| {
-                let setup = files
-                    .iter()
-                    .find(|f| f.short_name.eq_ignore_ascii_case("_setup.xml"))?;
-                let bytes = fs::read(&setup.extracted_path).ok()?;
-                pocket_cab::WinCeSetupScript::parse_bytes(&bytes).processor_type
-            });
+        let setup = files
+            .iter()
+            .find(|f| f.short_name.eq_ignore_ascii_case("_setup.xml"))
+            .map(|f| fs::read(&f.extracted_path))
+            .transpose()?
+            .map(|bytes| pocket_cab::WinCeSetupScript::parse_bytes(&bytes));
+        let header = header.as_ref().filter(|h| h.structured);
+        if header.is_some() || setup.is_some() {
+            let arch = header
+                .and_then(|h| h.arch)
+                .or_else(|| setup.as_ref()?.processor_type);
             let architecture = match arch {
                 Some(2577 | 1824) => "ARM".into(),
                 Some(4000) => "MIPS".into(),
@@ -4697,17 +4714,30 @@ fn stage_installer_cabinets(
                 Some(0) | None => "Unspecified CPU".into(),
                 Some(value) => format!("CPU {value}"),
             };
-            let resource_header = header.as_ref().filter(|h| data_only_cab(h, &files));
-            let dir = header.as_ref().and_then(|h| h.install_dir.clone());
+            let resource_header = header.filter(|h| data_only_cab(h, &files));
+            let dir = header.and_then(|h| h.install_dir.clone());
             if resource_header.is_some() && dir.is_some() {
                 neutral_resources.push((path, dir.unwrap(), cabinet.name.clone()));
             } else {
+                let name = header
+                    .and_then(|h| h.app_name.as_deref())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| setup.as_ref()?.app_name.as_deref());
+                let root = setup.as_ref().and_then(|s| s.install_root());
+                let id = cabinet_id(
+                    name,
+                    header.and_then(|h| h.provider.as_deref()),
+                    root.as_deref().or(dir.as_deref()),
+                    &cabinet.bytes,
+                );
+                let named = folder.join(format!("{id}.cab"));
+                fs::rename(path, &named)?;
                 install_dirs.push(dir);
                 choices.push(InstallerCabinetChoice {
                     index,
                     name: cabinet.name.clone(),
                     architecture,
-                    path,
+                    path: named,
                     resources: Vec::new(),
                     addon_target: None,
                 });
@@ -6613,10 +6643,96 @@ mod tests {
         );
     }
 
+    fn write_test_cab(cabinet: &Path, members: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let mut builder = cab::CabinetBuilder::new();
+        let folder = builder.add_folder(cab::CompressionType::None);
+        for (name, _) in members {
+            folder.add_file(*name);
+        }
+        let mut writer = builder.build(fs::File::create(cabinet).unwrap()).unwrap();
+        for (_, bytes) in members {
+            writer
+                .next_file()
+                .unwrap()
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn installer_identity_follows_the_application_across_updates() {
+        let root = tempfile::tempdir().unwrap();
+        let mut library = Library::open(root.path()).unwrap();
+        let setup = root.path().join("Setup.exe");
+        let stub = root.path().join("game.exe");
+        write_stub_pe(&stub, pocket_pe::machine::ARM, 0x0102);
+        let exe = fs::read(stub).unwrap();
+        let package = |name: &str, data: &[u8]| {
+            let xml = format!(
+                r#"<wap-provisioningdoc>
+<parm name="AppName" value="{name}" />
+<parm name="InstallDir" value="%CE1%\Games" />
+</wap-provisioningdoc>"#
+            );
+            write_test_cab(
+                &setup,
+                &[
+                    ("_setup.xml", xml.as_bytes()),
+                    ("game.exe", &exe),
+                    ("data.bin", data),
+                ],
+            );
+        };
+        let mut ids = Vec::new();
+        for name in ["Race!", "Race?"] {
+            package(name, b"one");
+            let pending = library.prepare_import(&setup).unwrap();
+            assert!(pending.updates().is_empty());
+            let entry = library
+                .apply_prepared_import(pending, false)
+                .unwrap()
+                .remove(0);
+            let saves = entry.save_dir(root.path());
+            fs::create_dir_all(&saves).unwrap();
+            fs::write(saves.join("progress"), name).unwrap();
+            ids.push(entry.id);
+        }
+        assert_ne!(ids[0], ids[1]);
+        package("Race!", b"two");
+        let renamed = root.path().join("new.cab");
+        fs::rename(&setup, &renamed).unwrap();
+        let pending = library.prepare_import(renamed).unwrap();
+        assert_eq!(pending.updates().len(), 1);
+        assert_eq!(pending.updates()[0].id, ids[0]);
+        library.apply_prepared_import(pending, true).unwrap();
+        assert_eq!(library.games().len(), 2);
+        for entry in library.games() {
+            assert_eq!(
+                fs::read_to_string(entry.save_dir(root.path()).join("progress")).unwrap(),
+                entry.display_name
+            );
+        }
+    }
+
+    #[test]
+    fn cabinet_identity_separates_publishers_directories_and_anonymous_payloads() {
+        let id = |provider, dir, bytes: &[u8]| {
+            cabinet_id(Some("Tool"), Some(provider), Some(dir), bytes)
+        };
+        assert_eq!(id("A", "Dir", b"v1"), id("a", r"dir\", b"v2"));
+        assert_ne!(id("A", "Dir", b""), id("B", "Dir", b""));
+        assert_ne!(id("A", "One", b""), id("A", "Two", b""));
+        assert_ne!(
+            cabinet_id(None, None, None, b"a"),
+            cabinet_id(None, None, None, b"b")
+        );
+    }
+
     #[test]
     fn cab_collision_preserves_an_existing_installation() {
-        use std::io::Write;
-
         let root = tempfile::tempdir().unwrap();
         let library_root = root.path().join("library");
         let mut library = Library::open(&library_root).unwrap();
@@ -6624,25 +6740,8 @@ mod tests {
         let stub = root.path().join("stub.exe");
         write_stub_pe(&stub, pocket_pe::machine::ARM, 0x0102);
         let executable_bytes = fs::read(&stub).unwrap();
-        let write_cab = |members: &[(&str, &[u8])]| {
-            let mut builder = cab::CabinetBuilder::new();
-            let folder = builder.add_folder(cab::CompressionType::None);
-            for (name, _) in members {
-                folder.add_file(*name);
-            }
-            let mut writer = builder.build(fs::File::create(&cabinet).unwrap()).unwrap();
-            for (_, bytes) in members {
-                writer
-                    .next_file()
-                    .unwrap()
-                    .unwrap()
-                    .write_all(bytes)
-                    .unwrap();
-            }
-            writer.finish().unwrap();
-        };
 
-        write_cab(&[("game.exe", &executable_bytes)]);
+        write_test_cab(&cabinet, &[("game.exe", &executable_bytes)]);
         let installed = library.import_cab(&cabinet).unwrap().clone();
         let executable = installed.executable_path(&library_root);
         let saves = installed.save_dir(&library_root);
@@ -6651,7 +6750,10 @@ mod tests {
         let catalogue = library_root.join("library.json");
         let previous_catalogue = fs::read(&catalogue).unwrap();
 
-        write_cab(&[(r"tiles\day.bmp", b"first"), ("tiles_day.bmp", b"second")]);
+        write_test_cab(
+            &cabinet,
+            &[(r"tiles\day.bmp", b"first"), ("tiles_day.bmp", b"second")],
+        );
         let error = library.import_cab(&cabinet).unwrap_err().to_string();
         assert!(error.contains("collide at destination"), "{error}");
         assert_eq!(library.games().len(), 1);

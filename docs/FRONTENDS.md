@@ -189,6 +189,10 @@ flowchart TD
     N --> O
 ```
 
+For CAB imports, PocketHLE identifies the application by its declared name,
+publisher and installation directory. The installer filename can change.
+Without a declared name, only an identical CAB matches.
+
 Updates keep saves, settings and the previous name. Cancelling a rename keeps
 the suggested name and the installed entry. For a collection or split card,
 confirm each name in turn. Use **Rename** later to change it.
@@ -242,6 +246,11 @@ files remain available.
 | Windows CE image | Application folder, My Documents, device root |
 | Gizmondo game | Application folder, My Documents, SD Card |
 | GTShell | Flash Disk2, Flash Disk, Windows, SD Card |
+
+For Pocket PC games that require a folder at the device root, create it
+under `object-store-pocketpc` in the library. For example, `\Data\Levels`
+maps to `object-store-pocketpc/Data/Levels`. This storage is shared across
+Pocket PC games. The per-game `saves` folder overlays the application folder.
 
 To replace a whole GTShell card, use **Import SD card** in the shell launch
 options. Select a ZIP or VHD and confirm replacement if the card is nonempty.
