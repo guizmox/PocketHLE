@@ -12,7 +12,9 @@ import. Raw ROM files such as `.bin` and `.nb0` require extraction first.
 Keep the rest of the extracted filesystem together, including DLLs,
 resources, fonts and any supplied registry files (`boot.hv`, `default.hv`,
 `user.hv` or extracted `default.fdf`). A single enclosing folder is fine.
-If you want the desktop, check for `Windows/explorer.exe` too.
+For the desktop, include `Windows/explorer.exe`. For [local ActSync](FRONTENDS.md#local-actsync),
+keep `repllog.exe`, `rapisrv.exe`, `rnaapp.exe` and `uicom.dll` in `Windows/`.
+The native dialog also uses `commctrl.dll` and, on CE 6, `udp2tcp.exe`.
 
 1. Choose **Import** and select the ZIP. Import each image separately.
 2. Select the CE version of the original device. An app's minimum CE

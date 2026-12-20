@@ -344,6 +344,12 @@ plus `udp2tcp.exe` for CE 6. Run
 `cargo test --locked -p pocket-session --features snapshots --test service -- --ignored`.
 The tests click **Sync Now** and **Disconnect** on the English 640×480
 desktops and over GTShell at 320×240, then check that focus returns.
+Check the final dialog text manually before disconnecting. It should show
+the device is up to date after a successful sync.
+
+For the GTShell backup test, include `backup.exe` and `default.hv` in
+`gtshell/Windows/`. Run
+`cargo test --locked -p pocket-session --features snapshots --lib rom_backup_preserves_contacts -- --ignored`.
 [HARDWARE DIAG guide](../tools/hardware-diag/README.md) ·
 [Historical validation](history/VALIDATION.md)
 

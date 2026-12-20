@@ -28,60 +28,46 @@ See [Steam Deck setup](STEAMDECK.md) for Proton and Steam shortcuts.
 
 ## Local ActSync
 
-Start a Windows CE image or GTShell with the [sync components from its ROM](GIZMONDO.md#make-your-own-zip-from-prepared-files).
-Press **F4** to connect and sync. To open the menu, click **ActSync (F4)**
-on Desktop. On Android tap **Menu → ActSync** or hold **Menu**.
-In controller fullscreen, press Back once to show the controls first.
-**Enable ActSync** connects and syncs. **Close** leaves the session running.
-On Android, only Windows CE images and GTShell offer ActSync. For any title,
-**Menu → Settings** opens its own settings. Return with Back. Launch options
-take effect on the next start. Start the grid editor from the library.
-Use **Menu → Exit emulation** to quit.
+Each [Windows CE image](WINDOWS-CE.md#import-and-launch) or
+[GTShell installation](GIZMONDO.md#make-your-own-zip-from-prepared-files)
+has its own library, partnership and sync history. Updates preserve them.
+Uninstalling the image removes them.
 
-Each installation has a private `sync/` directory outside the guest mounts.
-Updates preserve it, and uninstalling removes it. ActSync ignores the old
-shared collection. Records already copied to the guest stay there.
+- **Desktop** — Open **ActSync (F4)** in the toolbar.
+- **Android** — Tap **Menu → ActSync** or hold **Menu**. In controller
+  fullscreen, press Back first. Other titles have no ActSync entry.
 
-- **Import to library** opens the built-in browser for UTF-8 `.vcf`, `.ics`
-  and `.eml` files up to 8 MiB. Android browses the app's exchange folder.
-  Import syncs immediately when connected, except after a snapshot restore.
-  Contacts without a UID receive a stable UID on their first device edit.
-  Reimporting an older anonymous copy then fails to protect the edit.
-- **Export library** opens the browser to choose a folder and a new name.
-  The default `library.zip` contains the current installation’s database
-  (including partnership and sync history) and one file per item in Contacts,
-  Calendar, Tasks or Inbox. Sync first to include pending guest changes.
-  The ZIP is unencrypted and cannot be imported directly. It excludes other
-  installations and unrelated files transferred to the device.
-  Use `.vcf` for contacts, `.ics` for events and tasks, `.eml` for one message
-  or `.mail` for a new folder of messages.
-- **Send Files** opens the host browser first. Select one file, open its
-  destination on the device and choose **Use current folder**. **Receive Files**
-  reverses these steps. Android uses the app's `sync/` folder. The filename
-  stays unchanged. Transfers create new files only, up to 16 MiB each.
-  With only `rapisrv.exe`, these transfers are the only device operations.
+**Enable ActSync** or **F4** connects and syncs. To sync changes in both directions,
+choose **Sync now** in PocketHLE or **Sync Now** in the ROM’s
+**Connection Status** dialog.
+A successful sync leaves the device connected and up to date unless
+**Disconnect when complete** is checked. If the ROM lacks dialog resources
+or CE 6 lacks `Windows/udp2tcp.exe`, use PocketHLE’s panel.
 
-**Library** counts saved local records. **Device** reads the guest stores
-when the image starts and at each sync. Contact counts also refresh after
-guest edits, even while disconnected. A dash means unread. Refreshing
-counts never merges records. **Sync now** reconciles changes in both
-directions and checks written contacts against the guest store.
-Contacts and the calendar/task/mail volume commit separately. If a later
-step fails, retry **Sync now** to finish the exchange. The last successful
-sync time survives a restart and advances only on a complete exchange
-without conflicts or skipped records. Desktop
-shows UTC and Android shows local time.
+**Library** counts local records. **Device** counts guest records at startup
+and on sync. Guest contact edits refresh the count even when disconnected,
+without copying data. A dash means unread. **Last successful sync** survives
+restarts and advances only when nothing was skipped or in conflict
+(UTC on Desktop, local time on Android).
 
-After pairing, the ROM's **Connection Status** dialog can appear on the
-Windows CE desktop or over GTShell. Click or tap **Sync Now** to merge
-again, or **Disconnect** to return to the underlying screen. The guest sees
-a local USB connection. No physical cable is needed. CE 6 also requires
-`Windows/udp2tcp.exe`. If the ROM lacks dialog resources, use the
-PocketHLE menu instead.
+Use the built-in browser for files. Android’s app-wide `sync/` exchange
+folder is separate from each image’s private library.
 
-**Sync now** merges records in both directions. If several local records
-match the same unpaired device entry, ActSync reports a conflict. Reopen
-the guest app if it caches its list.
+- **Import to library** accepts UTF-8 `.vcf`, `.ics` and `.eml` files up to
+  8 MiB. It syncs immediately when connected, except after a snapshot restore.
+- **Export library** defaults to `library.zip` with this image’s database and
+  one file per contact, event, task and message. Sync first to include guest
+  changes. The ZIP is unencrypted and cannot be imported directly.
+  For individual collections choose `.vcf`, `.ics`, `.eml` (one message)
+  or `.mail` (a new folder of messages).
+- **Send Files** and **Receive Files** copy a file to a destination folder
+  under its original name. Only new files up to 16 MiB are allowed.
+  With only `rapisrv.exe`, device access is limited to file transfers.
+
+Keep the same UID or Message-ID when editing. A contact without a UID gets
+one on its first device edit. Export the updated contact before editing it
+elsewhere. Ambiguous matches cause conflicts. Contacts commit separately
+from calendar, tasks and mail. Retry **Sync now** after a partial failure.
 
 | Import | Fields synchronized in both directions |
 | --- | --- |
@@ -114,8 +100,7 @@ other messages or snapshots may reference them.
 reconnects without merging. Check your data before choosing **Sync now**.
 The image’s local library and attachment files are not rolled back with the snapshot.
 
-Keep the same UID or Message-ID when editing. Unsupported items may stay
-local. The library is unencrypted.
+Unsupported items may stay local. The library is unencrypted.
 
 ## Desktop button toolbar
 
@@ -427,7 +412,7 @@ apply to both platforms:
 
 | Key | Action |
 | --- | --- |
-| F4 | Connect ActSync without opening the transfer menu |
+| F4 | Connect and sync a Windows CE image or GTShell without opening the panel |
 | F5 / F6 | Save / Restore Snapshot on Desktop |
 | F7 | Next rotation |
 | F8 | Return to library; unsaved drafts are discarded |
@@ -532,8 +517,7 @@ F1 and 1 on the left, 3 and F2 above the right diamond, and 5, 7, 9 and Enter
 at the top, left, right and bottom of that diamond. The guest toolbar keeps
 `*`, `0` and `#` in all three layouts.
 
-Host Exit, Full and Rotate controls retain their actions
-and positions, as do the game screen, D-pad and stylus stick. The desktop toolbar
+Phone mode keeps the host controls, game screen, D-pad and stylus stick in place. The desktop toolbar
 stays above the game; the Android portrait toolbar stays below the controls.
 
 **Swap action / P buttons** still applies before phone-key conversion, including
@@ -593,6 +577,10 @@ motion out of snapshots; stick output uses `StylusAim`.
 
 ## Android controls
 
+**Menu → Settings** opens the current title’s options. Press Back to resume.
+Launch options apply on the next start. Open the grid editor from the library.
+Use **Menu → Exit emulation** to quit.
+
 PocketPC offers **Classic** and **Controller** layouts, with separate **Normal / Big**
 control sizing. Both keep touch controls outside the game image. Portrait uses a
 compact bottom function bar; landscape leaves safety gaps below the physical
@@ -600,7 +588,7 @@ snapshot corners. The Controller layout places the stylus stick beneath the acti
 buttons in landscape and centres it at the bottom in portrait.
 
 Gizmondo has a D-pad, action buttons, L/R and five device-function buttons, plus
-host EXIT/FULL. Its optional control-overflow setting allows overlap with the game.
+host Menu and Full controls on Android. Its optional control-overflow setting allows overlap with the game.
 Bigger controls can reduce the fitted image size. Layout previews use the same
 controls and geometry as gameplay. FPS/IPS and CPU/GPU/RAM counters stay inside the game image. Snapshot
 S/L stay at the physical window corners.
@@ -611,7 +599,7 @@ physical keyboard, mouse, finger or stylus on the guest display. Finger and styl
 contact use the guest's primary pointer. An external mouse also sends hover and
 right-button events. Desktop keeps
 Exit and Rotate in the layout, with fullscreen and snapshots in the PocketHLE
-toolbar. Android keeps Exit, Full and Rotate in the layout and the snapshot
+toolbar. Android keeps Menu, Full and Rotate in the layout and the snapshot
 controls in the physical corners.
 
 ## Image geometry and input

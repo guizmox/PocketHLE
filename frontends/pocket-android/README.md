@@ -7,6 +7,7 @@ owner of settings or build policy.
 - [Build, WSL2, APK packaging and signing](../../docs/BUILD.md#android)
 - [All emulator and per-game options](../../docs/OPTIONS.md)
 - [Settings workflows, touch layouts and automatic display fitting](../../docs/FRONTENDS.md)
+- [Local ActSync for GTShell and Windows CE](../../docs/FRONTENDS.md#local-actsync)
 - [Rendering, filters and per-game GPU profiles](../../docs/GPU.md)
 - [Gizmondo services, shell profiles and Colors](../../docs/GIZMONDO.md)
 
@@ -26,7 +27,7 @@ replace physical GPS, camera, Bluetooth or gameplay validation.
 
 The upper-left **S** and upper-right **L** quarter-circle controls save/restore
 one slot per game. They belong to the physical app window, respect cutouts,
-and share EXIT/FULL's palette. FPS/IPS stay within the displayed guest image.
+and share the Menu and Full buttons’ palette. FPS/IPS stay within the displayed guest image.
 Success shows the slot timestamp. An empty restore slot does nothing. Failures
 use the existing diagnostic dialog. Both GUIs share the `pocket-session` capture,
 verified-restore and storage coordinator, plus the native/managed codecs and GPU

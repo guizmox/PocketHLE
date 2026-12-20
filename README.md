@@ -61,13 +61,12 @@ Choose **GTShell** for the Gizmondo menus or **Windows CE image** for a Windows 
 | Set up a Steam Deck | [Steam Deck guide](docs/STEAMDECK.md) |
 | Change emulator or device settings | [Settings reference](docs/OPTIONS.md) |
 | Configure controls | [Input profiles and bindings](docs/FRONTENDS.md#factory-input-profiles) |
-| Run a .NET game | [.NET Compact Framework guide](docs/FRONTENDS.md#net-compact-framework-games) |
 | Explore compatibility and project plans | [Detailed project guide](README-DETAILED.md) |
 | Find another guide | [Documentation index](docs/README.md) |
 
 ## Info
 
-PocketHLE-Reborn runs native ARM and MIPS games.
+PocketHLE-Reborn runs native ARM and MIPS games as well as .NET Compact Framework games.
 
 ### Graphics compatibility
 
@@ -81,7 +80,7 @@ PocketHLE-Reborn runs native ARM and MIPS games.
 | OpenGL ES 1.0 and 1.1 | Common and Common-Lite profiles, with a software fallback |
 | OpenGL ES 2.0 | Programmable rendering on the host GPU |
 | EGL | Display, surface and context management for OpenGL ES |
-| [Direct3D Mobile](docs/GPU.md#direct3d-mobile) | Native Windows Mobile and .NET Compact Framework games share the GLES renderer. Both support mipmaps, stencil tests, render targets and 2× or 4× display antialiasing. |
+| Direct3D Mobile | Mipmaps, stencil tests, render targets and 2× or 4× display antialiasing |
 
 [GPU profiles](docs/GPU.md) cover generic OpenGL ES, NVIDIA GoForce 4500
 and 5500, and Intel 2700G.
