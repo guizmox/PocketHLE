@@ -16,9 +16,9 @@ use std::{
 };
 
 #[test]
-#[ignore = "Requires CE4 and CE6 ROMs under POCKETHLE_TEST_IMAGES"]
+#[ignore = "Requires CE3, CE4 and CE6 ROMs under POCKETHLE_TEST_IMAGES"]
 fn native_sync_and_disconnect_from_explorer() -> anyhow::Result<()> {
-    for version in [4, 6] {
+    for version in [3, 4, 6] {
         let base = PathBuf::from(std::env::var("POCKETHLE_TEST_IMAGES")?);
         let root = base.join(format!("ce{version}")).canonicalize()?;
         let tmp = std::env::temp_dir().join(format!("sync-{}-{version}", std::process::id()));
@@ -83,7 +83,7 @@ fn native_sync_and_disconnect_from_explorer() -> anyhow::Result<()> {
                     dock.update(Some(Command::Send(upload.clone(), r"\sample.txt".into())));
                     sent = true;
                 }
-                // These two ROM fixtures use the same centered dialog in 640x480.
+                // These ROM fixtures use the same centered dialog in 640x480.
                 // A transfer changes the dock message, so a new merge is observable.
                 if sent && !requested && !status.busy && since.elapsed().as_secs() >= 6 {
                     assert_eq!(status.message, "Transferred 14 bytes");

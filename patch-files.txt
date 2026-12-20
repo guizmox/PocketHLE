@@ -28,8 +28,10 @@ crates/pocket-library/src/stylus_grid.rs
 crates/pocket-session/src/ce.rs
 crates/pocket-session/src/gizmondo_profile/user_data.rs
 crates/pocket-session/tests/service.rs
+crates/pocket-winceapi/src/coredll.rs
 crates/pocket-winceapi/src/coredll/dialogs.rs
 crates/pocket-winceapi/src/coredll/registry_api.rs
+crates/pocket-winceapi/src/coredll/resource_api.rs
 crates/pocket-winceapi/src/legacy_services.rs
 crates/pocket-winceapi/src/ws2.rs
 crates/pocket-winceapi/src/ws2/datagrams.rs

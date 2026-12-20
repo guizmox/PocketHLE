@@ -286,7 +286,7 @@ pub(crate) use process_handles::set_thread_error;
 use process_handles::*;
 
 mod resource_api;
-pub(crate) use resource_api::decode_resource_string;
+pub use resource_api::decode_resource_string;
 pub(crate) use resource_api::load_bitmap_w;
 pub(crate) use resource_api::lookup_resource;
 pub(crate) use resource_api::lookup_resource_in_module;

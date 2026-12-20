@@ -114,11 +114,11 @@ fn identity(info: &[u8]) -> Result<String> {
 }
 
 /// WM_NETCONNECT carries the link handle at 4 and the connectoid at 16.
-/// CE 2 verifies the legacy phonebook entry. Newer agents use the
+/// CE 2 and 3 verify the legacy phonebook entry. Newer agents use the
 /// unnamed point-to-point connection provided by the dock.
-fn ras_connection(state: &KernelState) -> Result<Vec<u8>> {
+fn ras_connection(state: &mut KernelState) -> Result<Vec<u8>> {
     let mut record = vec![0; 16];
-    if matches!(state.ce_version, Some((2, _, _))) {
+    if matches!(state.ce_version, Some((2 | 3, _, _))) {
         let name = match state.registry.value(r"HKCU\ControlPanel\Comm", "Cnct") {
             Some(pocket_kernel::registry::RegistryValue::Sz(name)) if !name.is_empty() => name,
             _ => "Direct".to_owned(),
@@ -127,6 +127,9 @@ fn ras_connection(state: &KernelState) -> Result<Vec<u8>> {
             name.encode_utf16().count() <= 128,
             "Connection name is too long"
         );
+        // These agents resolve the peer before initializing Winsock for the UI.
+        // Only the private replication process inherits the open transport.
+        state.vfs.bluetooth.startups = 1;
         record.extend(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
     }
     record.resize(record.len().max(60), 0);
@@ -193,7 +196,8 @@ impl Device {
         let mut agent = self.load(AGENT, link.clone())?;
         agent.set_startup_command_line("/auto")?;
         let state = &mut agent
-            .process_mut()
+            .process
+            .as_mut()
             .context("Missing replication agent")?
             .state;
         state.process_launch_enabled = true;
@@ -211,15 +215,10 @@ impl Device {
                     .resolve_mounted_file(r"\Windows\udp2tcp.exe")
                     .is_some());
         let mut status = if view.is_some() && can_display {
-            Some(status::Channel::new(&link, ui)?)
+            Some(status::Channel::new(&link, ui, state, agent.cpu.as_mut())?)
         } else {
             None
         };
-        // Legacy CE 2 replication uses the already-open transport before
-        // initializing Winsock for its UI. Scope this to the private agent.
-        if matches!(state.ce_version, Some((2, _, _))) {
-            state.vfs.bluetooth.startups = 1;
-        }
         // Only this isolated agent sees the dock's default policy. Preserve
         // an explicit ROM/device policy, including a disabled one.
         let path = r"HKLM\Software\Microsoft\Windows CE Services";

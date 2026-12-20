@@ -51,10 +51,37 @@ pub(super) struct Channel {
     peer: Option<Stream>,
     sent: Phase,
     ready: bool,
+    current: Vec<u16>,
 }
 
 impl Channel {
-    pub(super) fn new(link: &Link, ui: Arc<Ui>) -> Result<Self> {
+    pub(super) fn new(
+        link: &Link,
+        ui: Arc<Ui>,
+        state: &KernelState,
+        cpu: &mut dyn pocket_cpu::Cpu,
+    ) -> Result<Self> {
+        // Legacy repllog compares the status with its localized STRINGTABLE
+        // entry (64 WCHAR buffer). Later agents recognize a protocol token.
+        let current = if matches!(state.ce_version, Some((2 | 3, _, _))) {
+            use crate::pe::ResourceKey::Id;
+            const UP_TO_DATE: u32 = 2053;
+            let block = state
+                .resources
+                .iter()
+                .find(|e| e.ty == Id(6) && e.name == Id(UP_TO_DATE / 16 + 1));
+            block
+                .filter(|e| e.size <= 65536)
+                .and_then(|e| {
+                    let address = state.image_base.checked_add(e.data_rva)?;
+                    cpu.read_mem(address, e.size).ok()
+                })
+                .map(|bytes| pocket_winceapi::coredll::decode_resource_string(&bytes, UP_TO_DATE))
+                .filter(|text| !text.is_empty() && text.len() < 64)
+        } else {
+            None
+        }
+        .unwrap_or_else(|| "$UPTODATE$".encode_utf16().collect());
         let listener = link
             .listen(SocketAddrV4::new(HOST, 999), 1)
             .map_err(|e| anyhow::anyhow!("Status listener: {e}"))?;
@@ -65,6 +92,7 @@ impl Channel {
             peer: None,
             sent: Phase::Idle,
             ready: false,
+            current,
         })
     }
     pub(super) fn poll(&mut self, state: &mut KernelState) -> Result<bool> {
@@ -124,7 +152,7 @@ impl Channel {
             return Ok(false);
         }
         if phase != self.sent && !self.ui.requested.load(Ordering::Acquire) {
-            let data = packet(phase);
+            let data = packet(phase, &self.current);
             ensure!(peer.write(&data) == Ok(data.len()), "Status write failed");
             self.sent = phase;
         }
@@ -132,16 +160,16 @@ impl Channel {
     }
 }
 
-fn packet(phase: Phase) -> Vec<u8> {
+fn packet(phase: Phase, current: &[u16]) -> Vec<u8> {
     // High word = command, low word = payload size in bytes.
     let (kind, text) = match phase {
         Phase::Idle => return Vec::new(),
         Phase::Syncing => return words(&[90 << 16]),
-        Phase::Current => (1, "$UPTODATE$"),
-        Phase::Failed => (10, ""),
+        Phase::Current => (1, current),
+        Phase::Failed => (10, &[][..]),
     };
     let mut data = words(&[(kind << 16) | ((text.len() + 1) * 2) as u32]);
-    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    data.extend(text.iter().copied().chain([0]).flat_map(u16::to_le_bytes));
     data.extend_from_slice(&(91u32 << 16).to_le_bytes());
     data
 }
@@ -160,7 +188,10 @@ mod tests {
                     exchange.complete(clean);
                 }
             }
-            let packet = packet(*ui.phase.lock().unwrap());
+            let packet = packet(
+                *ui.phase.lock().unwrap(),
+                &"$UPTODATE$".encode_utf16().collect::<Vec<_>>(),
+            );
             let expected = if outcome == Some(true) {
                 [22, 0, 1, 0]
             } else {

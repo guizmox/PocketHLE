@@ -338,7 +338,8 @@ check exported contacts, events, tasks, mail, confirmed deletes and reconnection
 The core tests also restore a snapshot with open PIM cursors, a recurring
 appointment and a multipart message.
 
-To test the native status dialog on CE 4 and CE 6, include the original
+To test the native status dialog, add the CE 3 filesystem under `ce3/`.
+For CE 3, 4 and 6, include the original
 dialog resources and `commctrl.dll`, plus `udp2tcp.exe` for CE 6. Run
 `cargo test --locked -p pocket-session --features snapshots --test service -- --ignored`.
 The test uses the English 640×480 desktop fixtures and clicks **Sync Now**

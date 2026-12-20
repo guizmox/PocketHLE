@@ -545,7 +545,8 @@ pub(crate) fn resource_string_span(bytes: &[u8], id: u32) -> Option<std::ops::Ra
     None
 }
 
-pub(crate) fn decode_resource_string(bytes: &[u8], id: u32) -> Vec<u16> {
+/// Decode one UTF-16 string from its RT_STRING block, returning an empty vector for invalid data.
+pub fn decode_resource_string(bytes: &[u8], id: u32) -> Vec<u16> {
     resource_string_span(bytes, id)
         .map(|range| {
             bytes[range]
