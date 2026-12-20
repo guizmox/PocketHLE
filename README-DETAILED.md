@@ -215,31 +215,8 @@ compatibility and diagnostics to their current owners.
 
 ## Library
 
-Desktop and Android share the `pocket-library` model:
-
-```
-<library-root>/
-├── library.json
-├── config.json
-└── games/
-    └── <sanitized-id>/
-        ├── game.json
-        ├── source.cab
-        ├── extracted/
-        │   └── ... installed game files ...
-        ├── saves/
-        │   └── my-documents/
-        └── snapshots/
-            └── snapshot-01.bin
-```
-
-`source.cab` is present for retained CAB inputs; other import types need not
-produce it. Save directories and the snapshot slot are created when needed.
-Snapshot files are separate from the game's ordinary saves.
-Imported Windows CE devices use `winceos/<id>/` with a read-only `extracted/`
-filesystem, private `saves/fs/` and registry, and the same snapshot-slot layout.
-See [Windows CE images](docs/WINDOWS-CE.md). See
-[snapshot coverage and file rollback](docs/SNAPSHOTS.md).
+See [how PocketHLE stores data](docs/VFS.md) for the catalogue, settings,
+shared folders and files private to each game or device.
 
 On Linux and Windows, the default library uses `Documents/PocketHLE-Reborn`
 when available, or the platform data directory. On first use, PocketHLE-Reborn

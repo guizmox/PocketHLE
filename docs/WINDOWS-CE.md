@@ -36,13 +36,7 @@ available.
 
 ## Files and isolation
 
-| Location under `winceos/<id>/` | Purpose |
-| --- | --- |
-| `game.json` | Library entry and launch configuration |
-| `extracted/` | Original filesystem, mounted read-only |
-| `saves/fs/` | Private writable overlay |
-| `saves/registry.json` | Private device registry |
-| `snapshots/` | Snapshot slots |
+See [library storage](VFS.md) for the device files and writable overlay.
 
 Each import creates a separate device, even when it uses the same ZIP.
 Applications and their children share that device's overlay and registry.

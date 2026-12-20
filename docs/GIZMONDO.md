@@ -329,10 +329,8 @@ D-pad to select a character and **Play** to enter it.
 
 ### Storage and adding data
 
-Each profile has its own directory under `apps/<id>/`. The ZIP contents
-are the read-only base under `extracted/`. Changes to the emulated filesystem
-go into the profile's persistent `saves/` directory. Use **Add/Replace Data**
-and select a volume to copy files into the same writable area.
+Use **Add/Replace Data** to copy files to [the profile’s writable storage](VFS.md).
+The original files in `extracted/` remain read-only.
 
 When files conflict, **Merge** overwrites the listed conflicts and retains
 unrelated files. **Clear folder and import** first removes the contents of
@@ -376,9 +374,7 @@ companion files in `saves/cards/sd-card/`. Keep the expected filename
 WMV to internal storage, put it in `saves/flash/MyMovies/`. Saved SmartAdds
 belong to **Smart Adds** and use `saves/flash/mySmartAdds/`.
 
-The profile keeps the Windows CE registry in `saves/registry.json` and
-the emulated contacts database in `saves/cedb-contacts.json`. GTShell settings
-such as `user.opt` live in `saves/flash2/`. GTShell and games launched from
+GTShell settings such as `user.opt` live in `saves/flash2/`. GTShell and games launched from
 its SD card share the same internal storage. Files written to
 `\Flash Disk\MyGames` appear under `saves/flash/MyGames/`. They stay with the
 GTShell profile when you import a different card.

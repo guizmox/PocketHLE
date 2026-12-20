@@ -52,8 +52,8 @@ without copying data. A dash means unread. **Last successful sync** survives
 restarts and advances only when nothing was skipped or in conflict
 (UTC on Desktop, local time on Android).
 
-Use the built-in browser for files. Android’s app-wide `sync/` exchange
-folder is separate from each image’s private library.
+Use the built-in browser for files. See [storage locations](VFS.md) for
+the device library and Android exchange folder.
 
 - **Import to library** accepts UTF-8 `.vcf`, `.ics` and `.eml` files up to
   8 MiB and 5,000 items per file. It syncs immediately when connected, except after a snapshot restore.
@@ -248,11 +248,10 @@ or **Cancel**. To clear a folder, select a subfolder first.
 | Gizmondo game | Application folder, My Documents, SD Card |
 | GTShell | Flash Disk2, Flash Disk, Windows, SD Card |
 
-On Pocket PC, **Device Root (shared)** writes to `object-store-pocketpc`
-in the library. Browse to an existing folder or extract a ZIP at the root
-to create its folder tree. For example, `Data/Maps/level.dat` becomes
-`\Data\Maps\level.dat`. Use **My Documents** for private data. A game's
-own file takes priority over a shared file at the same guest path.
+On Pocket PC, use **My Documents** for private files or **Device Root (shared)**
+for files other games can use. Browse to an existing folder or extract a ZIP
+at the root to create its folder tree. See [library storage](VFS.md)
+for paths and file precedence.
 
 To replace a whole GTShell card, use **Import SD card** in the shell launch
 options. Select a ZIP or VHD and confirm replacement if the card is nonempty.
@@ -334,8 +333,7 @@ Desktop and Android share one snapshot slot per library entry.
 Save becomes available after the game produces a frame. Restore can use the
 running or selected game; an empty slot does nothing. Both commands can also be
 assigned to a controller. A successful save replaces `snapshots/snapshot-01.bin`
-under the library entry's directory. Windows CE entries use `winceos/<id>/`,
-while PocketPC and Gizmondo entries use `games/<id>/`.
+under the [library entry's directory](VFS.md#inside-each-entry).
 The saved timestamp appears in Desktop tooltips and Android success messages.
 Controls are disabled while an operation is pending.
 

@@ -15,6 +15,7 @@ retain their spelling.
 | Install on Steam Deck through Proton | [Steam Deck](STEAMDECK.md) |
 | Find every exposed emulator and per-game setting | [Settings reference](OPTIONS.md) |
 | Configure games, controls, touch layouts and the desktop toolbar | [Frontends](FRONTENDS.md) |
+| Locate the catalogue, settings, registries, saves and sync data | [VFS and library storage](VFS.md) |
 | Run supported managed Pocket PC games | [.NET Compact Framework](FRONTENDS.md#net-compact-framework-games) |
 | Find tested titles and reported compatibility | [Compatibility](COMPATIBILITY.md) |
 | Import Gizmondo cards/VHDs, use hardware, GTShell and Colors | [Gizmondo](GIZMONDO.md) |
