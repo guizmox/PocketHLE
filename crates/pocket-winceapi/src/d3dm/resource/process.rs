@@ -142,12 +142,11 @@ impl Session {
         let dst = self.resources.get_mut(&a[3]).ok_or(INVALID)?;
         let data = vertices(dst.format, output.clone(), d.device.size())?;
         c.cpu
-            .check_guest_access(dst.data, dst.len, pocket_cpu::Prot::WRITE)
-            .map_err(|_| INVALID)?;
+            .check_guest_access(dst.data, dst.len, pocket_cpu::Prot::WRITE)?;
         d.device
             .commit_vertices(&mut dst.vertices, data)
             .map_err(status)?;
-        c.cpu.write_mem(dst.data, &output).map_err(|_| INVALID)?;
+        c.cpu.write_mem(dst.data, &output)?;
         self.extra.clip = clip;
         Ok(0)
     }

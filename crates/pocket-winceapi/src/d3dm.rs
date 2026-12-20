@@ -16,16 +16,54 @@ use resource::Resource;
 pub use snapshot::{capture, restore_snapshot, Snapshot};
 use std::{cell::RefCell, collections::HashMap};
 
-const INVALID: u32 = 0x8d3d_086c;
-const UNAVAILABLE: u32 = 0x8d3d_086a;
-const OOM: u32 = 0x8007_000e;
-type Result<T> = std::result::Result<T, u32>;
-fn status(e: Error) -> u32 {
+// A page-in failure belongs to the session, not the COM caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failure {
+    Hresult(u32),
+    ImageOutOfMemory(u32),
+    SharedState(&'static str),
+}
+use Failure::Hresult;
+const INVALID: Failure = Hresult(0x8d3d_086c);
+const UNAVAILABLE: Failure = Hresult(0x8d3d_086a);
+const OOM: Failure = Hresult(0x8007_000e);
+type Result<T> = std::result::Result<T, Failure>;
+
+impl From<pocket_cpu::CpuError> for Failure {
+    fn from(error: pocket_cpu::CpuError) -> Self {
+        match error {
+            pocket_cpu::CpuError::ImageOutOfMemory { va } => Self::ImageOutOfMemory(va),
+            _ => INVALID,
+        }
+    }
+}
+
+impl From<KernelError> for Failure {
+    fn from(error: KernelError) -> Self {
+        match error {
+            KernelError::Cpu(error) => error.into(),
+            KernelError::SharedState(reason) => Self::SharedState(reason),
+            _ => INVALID,
+        }
+    }
+}
+
+impl Failure {
+    fn dispatch(self) -> std::result::Result<DispatchOutcome, KernelError> {
+        match self {
+            Hresult(hr) => Ok(DispatchOutcome::ReturnedR0(hr)),
+            Self::ImageOutOfMemory(va) => Err(pocket_cpu::CpuError::ImageOutOfMemory { va }.into()),
+            Self::SharedState(reason) => Err(KernelError::SharedState(reason)),
+        }
+    }
+}
+
+fn status(e: Error) -> Failure {
     match e {
         Error::InvalidCall => INVALID,
         Error::OutOfMemory | Error::WorkLimit => OOM,
         Error::Unsupported => UNAVAILABLE,
-        Error::Renderer => 0x8d3d_0827,
+        Error::Renderer => Hresult(0x8d3d_0827),
     }
 }
 fn require(ok: bool) -> Result<()> {
@@ -38,24 +76,22 @@ fn require(ok: bool) -> Result<()> {
 fn write(c: &mut CallCtx, p: u32, data: &[u32]) -> Result<()> {
     require(p != 0 && p.checked_add(data.len() as u32 * 4).is_some())?;
     c.cpu
-        .check_guest_access(p, data.len() as u32 * 4, pocket_cpu::Prot::WRITE)
-        .map_err(|_| INVALID)?;
+        .check_guest_access(p, data.len() as u32 * 4, pocket_cpu::Prot::WRITE)?;
     let mut bytes = [0; 256];
     for (dst, x) in bytes.chunks_exact_mut(4).zip(data) {
         dst.copy_from_slice(&x.to_le_bytes());
     }
     c.cpu
         .write_mem(p, bytes.get(..data.len() * 4).ok_or(INVALID)?)
-        .map_err(|_| INVALID)
+        .map_err(Into::into)
 }
 fn read<const N: usize>(c: &mut CallCtx, p: u32) -> Result<[u32; N]> {
     require(p != 0 && p.checked_add(N as u32 * 4).is_some())?;
     c.cpu
-        .check_guest_access(p, N as u32 * 4, pocket_cpu::Prot::READ)
-        .map_err(|_| INVALID)?;
+        .check_guest_access(p, N as u32 * 4, pocket_cpu::Prot::READ)?;
     let mut out = [0; N];
     for (i, v) in out.iter_mut().enumerate() {
-        *v = c.cpu.read_u32_le(p + i as u32 * 4).map_err(|_| INVALID)?;
+        *v = c.cpu.read_u32_le(p + i as u32 * 4)?;
     }
     Ok(out)
 }
@@ -139,7 +175,11 @@ pub(super) fn register(d: &mut WinCeDispatcher) {
 }
 fn create(c: &mut CallCtx) -> std::result::Result<DispatchOutcome, KernelError> {
     let ptr = if c.arg_u32(0)? == 120 {
-        SESSION.with_borrow_mut(|s| s.allocate(c, Kind::Factory, 0).unwrap_or_default())
+        match SESSION.with_borrow_mut(|s| s.allocate(c, Kind::Factory, 0)) {
+            Err(Hresult(_)) => 0,
+            Ok(ptr) => ptr,
+            Err(error) => return error.dispatch(),
+        }
     } else {
         0
     };
@@ -158,26 +198,27 @@ fn invoke(c: &mut CallCtx) -> std::result::Result<DispatchOutcome, KernelError> 
             .map(|p| p.1)
     });
     let Some(count) = arity else {
-        return Ok(DispatchOutcome::ReturnedR0(INVALID));
+        return INVALID.dispatch();
     };
     let mut args = [0; 8];
     for (i, x) in args.iter_mut().take(count as usize).enumerate() {
-        let Ok(v) = c.arg_u32(i as u8 + 1) else {
-            return Ok(DispatchOutcome::ReturnedR0(INVALID));
+        *x = match c.arg_u32(i as u8 + 1) {
+            Ok(value) => value,
+            Err(error) => return Failure::from(error).dispatch(),
         };
-        *x = v;
     }
     if name == "Present" {
         if args[2..4] != [0, 0] {
-            return Ok(DispatchOutcome::ReturnedR0(UNAVAILABLE));
+            return UNAVAILABLE.dispatch();
         }
         if let Some(wait) = crate::ddraw::wait_display(c, None)? {
             return Ok(wait);
         }
     }
-    let ret = SESSION
-        .with_borrow_mut(|s| s.call(c, this, &name, args))
-        .unwrap_or_else(|hr| hr);
+    let ret = match SESSION.with_borrow_mut(|s| s.call(c, this, &name, args)) {
+        Ok(value) => value,
+        Err(error) => return error.dispatch(),
+    };
     if name == "Present" && ret == 0 {
         crate::gles::finish_window_present(c)?;
     }
@@ -210,8 +251,7 @@ impl Session {
             let zeros = [0; 4096];
             for i in (0..len).step_by(4096) {
                 c.cpu
-                    .write_mem(p + head + i, &zeros[..(len - i).min(4096) as usize])
-                    .map_err(|_| INVALID)?;
+                    .write_mem(p + head + i, &zeros[..(len - i).min(4096) as usize])?;
             }
             Ok(())
         });
@@ -353,9 +393,9 @@ impl Session {
                 write(c, a[1], &[0])?;
                 let mut iid = [0; 16];
                 require(a[0] != 0)?;
-                c.cpu.read_mem_into(a[0], &mut iid).map_err(|_| INVALID)?;
+                c.cpu.read_mem_into(a[0], &mut iid)?;
                 if !kind.accepts(iid) {
-                    return Err(0x8000_4002);
+                    return Err(Hresult(0x8000_4002));
                 }
                 self.return_ref(c, a[1], id)
             }

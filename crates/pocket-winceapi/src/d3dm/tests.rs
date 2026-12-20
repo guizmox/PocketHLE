@@ -91,7 +91,7 @@ fn com_identity_caps_and_session_isolation() {
         crate::gles::resume(saved);
         assert_eq!(
             call(c, d, "QueryInterface", &[0x1200, 0x1100]),
-            Err(0x8000_4002)
+            Err(Hresult(0x8000_4002))
         );
         assert_eq!(read::<1>(c, 0x1100), Ok([0]));
         c.cpu.write_mem(0x1200, &abi::DEVICE_IID).unwrap();
@@ -726,4 +726,33 @@ fn lod_chain(gpu: bool) {
             call(c, id, "Release", &[]).unwrap();
         }
     })
+}
+
+#[test]
+fn image_budget_errors_escape_com_for_arguments_reads_and_writes() {
+    fixture(false, |c, factory, device| {
+        crate::guest_memory::map_unfunded_page(c.cpu, 0x6000);
+        c.cpu.write_reg(ArmReg::R0, device).unwrap();
+        c.cpu.write_reg(ArmReg::R1, 0x6000).unwrap();
+        c.cpu.write_reg(ArmReg::Sp, 0x6000).unwrap();
+        for method in ["SetViewport", "GetViewport", "DrawIndexedPrimitive"] {
+            let result = invoke(&mut CallCtx {
+                cpu: c.cpu,
+                kernel: c.kernel,
+                thunk: &thunk(method),
+            });
+            assert!(
+                matches!(
+                    result,
+                    Err(KernelError::Cpu(pocket_cpu::CpuError::ImageOutOfMemory {
+                        va: 0x6000
+                    }))
+                ),
+                "{method}"
+            );
+        }
+        assert_eq!(call(c, device, "SetViewport", &[0x8000]), Err(INVALID));
+        call(c, factory, "Release", &[]).unwrap();
+        call(c, device, "Release", &[]).unwrap();
+    });
 }

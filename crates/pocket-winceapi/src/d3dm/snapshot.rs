@@ -104,7 +104,7 @@ pub fn restore_snapshot(
     }
     session
         .validate(kernel)
-        .map_err(|hr| format!("invalid D3DM resources or unavailable renderer ({hr:#x})"))?;
+        .map_err(|hr| format!("invalid D3DM resources or unavailable renderer ({hr:#x?})"))?;
     restore(session);
     Ok(())
 }

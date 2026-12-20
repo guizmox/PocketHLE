@@ -194,6 +194,8 @@ pub const GL_CCW: u32 = 0x0901;
 
 // ---- shading model ------------------------------------------------------
 pub const GL_FLAT: u32 = 0x1D00;
+pub const GL_POINT_SMOOTH: u32 = 0x0b10;
+pub const GL_LINE_SMOOTH: u32 = 0x0b20;
 pub const GL_SMOOTH: u32 = 0x1D01;
 
 // ---- texture environment ------------------------------------------------

@@ -107,7 +107,7 @@ fn relocated_uniforms_survive_typed_updates_repeated_capture_and_program_lifecyc
         &mut original,
         &mut ctx,
         0x8b31,
-        "attribute vec2 p; void main(){gl_Position=vec4(p,0.,1.);}",
+        "#if !defined(GL_ES) || GL_ES != 1\n#error missing GL_ES\n#endif\nattribute vec2 p; void main(){gl_Position=vec4(p,0.,1.);}",
     )?;
     let fragment_source = "precision mediump float;
         uniform float f1; uniform vec2 f2; uniform vec3 f3; uniform vec4 f4;

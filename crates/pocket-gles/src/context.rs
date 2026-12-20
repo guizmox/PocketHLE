@@ -1076,7 +1076,13 @@ impl Context {
             GL_POLYGON_OFFSET_FILL => self.state.polygon_offset = on,
             // Palette array entry points are already accepted by the bridge.
             // Retain this enable so glGetError does not contaminate later calls.
-            0x0b10 | 0x0b20 | 0x809d | 0x809e | 0x809f | 0x80a0 | GL_MATRIX_PALETTE_OES => {
+            GL_POINT_SMOOTH
+            | GL_LINE_SMOOTH
+            | 0x809d
+            | 0x809e
+            | 0x809f
+            | 0x80a0
+            | GL_MATRIX_PALETTE_OES => {
                 if on {
                     self.es11.extra_enables.insert(cap);
                 } else {
@@ -3388,13 +3394,23 @@ impl Context {
         if self.gpu_failed {
             return;
         }
+        let smooth = match mode {
+            GL_POINTS => {
+                !self.state.point_sprite && self.es11.extra_enables.contains(&GL_POINT_SMOOTH)
+            }
+            GL_LINES | GL_LINE_STRIP | GL_LINE_LOOP => {
+                self.es11.extra_enables.contains(&GL_LINE_SMOOTH)
+            }
+            _ => false,
+        };
         self.es11.point_primitive = mode == GL_POINTS;
         self.es11.point_draw = mode == GL_POINTS
-            && ((self.point_size_array.enabled && self.gpu.is_none())
+            && ((self.point_size_array.enabled && (self.gpu.is_none() || smooth))
                 || self.es11.attenuation != [1., 0., 0.]
                 || self.es11.point_min != 0.
                 || self.es11.point_max != self.primitive_size_range(true)[1]);
-        self.es11.pretransform = self.es11.clip_enabled.iter().any(|v| *v) || self.es11.point_draw;
+        self.es11.pretransform =
+            smooth || self.es11.clip_enabled.iter().any(|v| *v) || self.es11.point_draw;
         if self.gpu.is_none() {
             for tex in self.textures.values_mut() {
                 tex.ensure_rgba();
@@ -3645,15 +3661,36 @@ impl Context {
                 }
             }
 
+            let smooth_range = smooth.then(|| self.primitive_size_range(mode == GL_POINTS));
             if self.es11.pretransform {
                 let planes = self.clip_draw_planes();
                 (mode, verts) =
                     raster::clip_user_primitives(mode, &verts, &planes, self.state.smooth_shading);
             }
+            let size = (self.target.width, self.target.height);
             if let Some(gpu) = self.gpu.as_mut() {
                 if self.es11.pretransform {
                     let names = std::array::from_fn(|i| self.texture_units[i].bound_texture);
-                    let result = if mode == GL_POINTS {
+                    let result = if let Some(range) = smooth_range {
+                        raster::smooth::draw(
+                            &self.state,
+                            size,
+                            mode == GL_POINTS,
+                            range,
+                            &verts,
+                            |pass, strip| {
+                                gpu.draw(
+                                    &self.target,
+                                    pass,
+                                    GL_TRIANGLE_STRIP,
+                                    strip,
+                                    stages,
+                                    &self.textures,
+                                    names,
+                                )
+                            },
+                        )
+                    } else if mode == GL_POINTS {
                         let mut result = Ok(());
                         for v in &verts {
                             let mut state = self.state.clone();
@@ -3786,6 +3823,28 @@ impl Context {
                 names: std::array::from_fn(|i| self.texture_units[i].bound_texture),
             };
 
+            if let Some(range) = smooth_range {
+                let Ok(()) = raster::smooth::draw(
+                    &self.state,
+                    size,
+                    mode == GL_POINTS,
+                    range,
+                    &verts,
+                    |pass, strip| {
+                        for tri in strip.windows(3) {
+                            raster::draw_triangle(
+                                &mut self.target,
+                                pass,
+                                &sample,
+                                stages,
+                                [tri[0], tri[1], tri[2]],
+                            );
+                        }
+                        Ok::<_, std::convert::Infallible>(())
+                    },
+                );
+                return;
+            }
             match mode {
                 GL_POINTS => {
                     for v in &verts {

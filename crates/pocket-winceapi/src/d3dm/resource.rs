@@ -127,8 +127,7 @@ impl Resource {
         bytes.try_reserve_exact(len as usize).map_err(|_| OOM)?;
         bytes.resize(len as usize, 0);
         c.cpu
-            .read_mem_into(self.data.checked_add(offset).ok_or(INVALID)?, &mut bytes)
-            .map_err(|_| INVALID)?;
+            .read_mem_into(self.data.checked_add(offset).ok_or(INVALID)?, &mut bytes)?;
         Ok(bytes)
     }
     pub(super) fn decode_level(
@@ -546,8 +545,7 @@ impl Resource {
         let (_, _, offset, len) = self.level(n)?;
         require(bytes.len() == len as usize && !self.locked)?;
         c.cpu
-            .write_mem(self.data.checked_add(offset).ok_or(INVALID)?, bytes)
-            .map_err(|_| INVALID)?;
+            .write_mem(self.data.checked_add(offset).ok_or(INVALID)?, bytes)?;
         if image {
             return Ok(());
         }
@@ -564,7 +562,7 @@ impl Resource {
     ) -> Result<()> {
         let offset = self.level(first)?.2;
         let bytes = self.read_bytes(c, offset, to.len)?;
-        c.cpu.write_mem(to.data, &bytes).map_err(|_| INVALID)?;
+        c.cpu.write_mem(to.data, &bytes)?;
         to.refresh(c, d, palette)
     }
     pub(super) fn refresh(

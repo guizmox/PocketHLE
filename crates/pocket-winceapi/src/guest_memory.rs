@@ -2,6 +2,17 @@
 use crate::CallCtx;
 use pocket_cpu::Prot;
 use pocket_kernel::KernelError;
+/// Keep the API's invalid-pointer fallback without hiding an exhausted image budget.
+pub(crate) fn optional<T>(
+    result: Result<T, pocket_cpu::CpuError>,
+) -> Result<Option<T>, KernelError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e @ pocket_cpu::CpuError::ImageOutOfMemory { .. }) => Err(e.into()),
+        Err(_) => Ok(None),
+    }
+}
+
 pub(crate) fn access(
     ctx: &mut CallCtx<'_>,
     p: u32,
@@ -11,11 +22,7 @@ pub(crate) fn access(
     if p == 0 || p.checked_add(n).is_none() {
         return Ok(false);
     }
-    match ctx.cpu.check_guest_access(p, n, prot) {
-        Ok(()) => Ok(true),
-        Err(e @ pocket_cpu::CpuError::ImageOutOfMemory { .. }) => Err(e.into()),
-        Err(_) => Ok(false),
-    }
+    Ok(optional(ctx.cpu.check_guest_access(p, n, prot))?.is_some())
 }
 
 /// Bounded UTF-16 scan. The second result says whether a NUL was read.
@@ -66,4 +73,25 @@ pub(crate) fn wide(
 }
 pub(crate) fn text(ctx: &mut CallCtx<'_>, p: u32, max: u32) -> Result<Option<String>, KernelError> {
     Ok(wide(ctx, p, max)?.and_then(|u| String::from_utf16(&u).ok()))
+}
+
+#[cfg(test)]
+pub(crate) fn map_unfunded_page(cpu: &mut dyn pocket_cpu::Cpu, address: u32) {
+    struct NoRam;
+    impl pocket_cpu::image_pages::ImagePageBudget for NoRam {
+        fn acquire(&self) -> bool {
+            false
+        }
+        fn release(&self) {
+            panic!("no page was acquired")
+        }
+    }
+    cpu.map_image_region(
+        address,
+        4096,
+        Prot::READ | Prot::WRITE,
+        &[0; 64],
+        std::sync::Arc::new(NoRam),
+    )
+    .unwrap();
 }

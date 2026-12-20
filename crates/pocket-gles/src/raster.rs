@@ -18,6 +18,7 @@
 //!   divide, the viewport transform, and near/far clipping.
 
 mod combine;
+pub(crate) mod smooth;
 pub use combine::Combine;
 
 /// How many texture stages a draw can cascade through.
@@ -247,6 +248,9 @@ pub struct PipelineState {
     pub point_sprite: bool,
     pub point_coord_replace: [bool; MAX_TEXTURE_STAGES],
     pub line_width: f32,
+    /// Transient state of an expanded line or point, never a guest binding.
+    #[serde(skip)]
+    pub coverage: Option<smooth::Coverage>,
     pub polygon_offset: bool,
     pub polygon_factor: f32,
     pub polygon_units: f32,
@@ -289,6 +293,7 @@ impl Default for PipelineState {
             point_sprite: false,
             point_coord_replace: [false; MAX_TEXTURE_STAGES],
             line_width: 1.0,
+            coverage: None,
             polygon_offset: false,
             polygon_factor: 0.,
             polygon_units: 0.,
@@ -1197,6 +1202,15 @@ fn write_fragment(
     mut frag: [f32; 4],
     depth: f32,
 ) -> bool {
+    if let Some(shape) = state.coverage {
+        let x = (idx % target.width as usize) as f32 + 0.5;
+        let y = target.height as f32 - (idx / target.width as usize) as f32 - 0.5;
+        let coverage = shape.fraction(x, y);
+        if coverage == 0. {
+            return false;
+        }
+        frag[3] *= coverage;
+    }
     // ES 1.1 requires rounding fragment alpha and converting the
     // reference to the same fixed-point precision before testing.
     // Comparing raw interpolated floats rejects opaque fragments at
@@ -1488,22 +1502,15 @@ fn diamond_exit(a: [f64; 2], b: [f64; 2], center: [f64; 2]) -> bool {
     enter < exit && exit < 1. && exit > 0.
 }
 
-pub fn draw_line(
-    target: &mut RenderTarget,
-    state: &PipelineState,
-    sample: SampleFn<'_>,
-    stages: &[TextureStage],
-    mut ends: [Vertex; 2],
-) -> usize {
-    let flat = ends[1].color;
+fn clip_line(mut ends: [Vertex; 2]) -> Option<[Vertex; 2]> {
     if ends.iter().any(|v| v.pos.iter().any(|x| !x.is_finite())) {
-        return 0;
+        return None;
     }
     for plane in 0..6 {
         let a = clip_distance(&ends[0], plane);
         let b = clip_distance(&ends[1], plane);
         if a < 0. && b < 0. {
-            return 0;
+            return None;
         }
         if (a < 0.) != (b < 0.) {
             let v = lerp_vertex(&ends[0], &ends[1], a / (a - b));
@@ -1514,6 +1521,20 @@ pub fn draw_line(
             }
         }
     }
+    Some(ends)
+}
+
+pub fn draw_line(
+    target: &mut RenderTarget,
+    state: &PipelineState,
+    sample: SampleFn<'_>,
+    stages: &[TextureStage],
+    ends: [Vertex; 2],
+) -> usize {
+    let flat = ends[1].color;
+    let Some(ends) = clip_line(ends) else {
+        return 0;
+    };
     let Some(a) = window_position(target, state, &ends[0]) else {
         return 0;
     };

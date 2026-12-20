@@ -48,7 +48,7 @@ fn render(cpu: &mut StubCpu) -> [u8; 4] {
         c.bind_buffer(GL_ARRAY_BUFFER, 0);
         c.set_vertex_pointer(3, GL_FLOAT, 0, SCRATCH);
         c.set_client_state(GL_VERTEX_ARRAY, true);
-        c.draw_arrays(&mut CpuMem(cpu), GL_TRIANGLE_FAN, 0, 4);
+        c.draw_arrays(&mut CpuMem::new(cpu), GL_TRIANGLE_FAN, 0, 4);
         c.sync_gpu();
         c.target.color[(4 * 8 + 4) * 4..(4 * 8 + 4) * 4 + 4]
             .try_into()
@@ -435,7 +435,7 @@ fn native_pixmap_roundtrip(gpu: bool) {
         c.current_color = [1., 0., 0., 1.];
         c.set_vertex_pointer(3, GL_FLOAT, 0, SCRATCH);
         c.set_client_state(GL_VERTEX_ARRAY, true);
-        c.draw_arrays(&mut CpuMem(&mut cpu), GL_TRIANGLE_FAN, 0, 4);
+        c.draw_arrays(&mut CpuMem::new(&mut cpu), GL_TRIANGLE_FAN, 0, 4);
     });
     with_ctx(|c| {
         c.sync_gpu();

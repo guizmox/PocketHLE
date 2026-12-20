@@ -1793,6 +1793,8 @@ impl Renderer {
                 "logicLevels",
                 "alphaMode",
                 "alphaRef",
+                "coverageShape",
+                "coverageAxis",
                 "vertexFog",
                 "fogMode",
                 "fogColor",
@@ -3151,7 +3153,8 @@ impl Renderer {
             || combiner.as_ref().is_some_and(|(program, _)| {
                 program.framebuffer_needs_primitive_order(feedback_writes)
             });
-        let affine = combiner.is_none()
+        let affine = state.coverage.is_none()
+            && combiner.is_none()
             && !range
             && mode != GL_POINTS
             && !state.logic_op
@@ -3187,7 +3190,8 @@ impl Renderer {
         if self.simple_active && !simple {
             self.select_simple_program(false)?;
         }
-        let untextured = combiner.is_none()
+        let untextured = state.coverage.is_none()
+            && combiner.is_none()
             && replay_offset_units == 0.
             && !simple
             && stages.is_empty()
@@ -3555,6 +3559,20 @@ impl Renderer {
                     7
                 },
             );
+            if !affine && !simple && !untextured {
+                let mut shape = [0.; 4];
+                if let Some(c) = state.coverage {
+                    let k = self.render_scale as f32;
+                    shape = [
+                        c.center[0] * k,
+                        c.center[1] * k,
+                        c.radius * k,
+                        c.half_length * k,
+                    ];
+                    self.uniform_2f(self.loc("coverageAxis"), c.axis[0], c.axis[1]);
+                }
+                self.uniform_4fv(self.loc("coverageShape"), 1, shape.as_ptr());
+            }
             // The software pipeline compares alpha/ref at 8-bit fixed precision.
             // Upload the rounded reference as an exactly representable integer.
             self.uniform_1f(
@@ -4525,6 +4543,27 @@ vec4 sampleRange(sampler2D tex,vec2 uv,float bias,vec4 limit,vec2 bounds){
 #else
 #define sampleRange(tex,uv,bias,lim,ran) texture2D(tex,uv,limitedBias(uv,bias,lim,ran))
 #endif
+#ifndef AFFINE_TEXTURES
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+uniform highp vec4 coverageShape;
+uniform highp vec2 coverageAxis;
+#else
+uniform vec4 coverageShape;
+uniform vec2 coverageAxis;
+#endif
+// Same 4x4 grid as raster::smooth::Coverage::fraction.
+float pixelCoverage(){
+ float hits=0.0;
+ for(int y=0;y<4;y++)for(int x=0;x<4;x++){
+  vec2 p=(gl_FragCoord.xy-coverageShape.xy)+(vec2(float(x),float(y))-1.5)*0.25;
+  if(coverageShape.w==0.0){
+   if(dot(p,p)<coverageShape.z*coverageShape.z)hits+=1.0;
+  }else if(abs(dot(p,coverageAxis))<coverageShape.w &&
+           abs(dot(p,vec2(-coverageAxis.y,coverageAxis.x)))<coverageShape.z)hits+=1.0;
+ }
+ return hits/16.0;
+}
+#endif
 /* NV_COMBINER_FUNCTION */
 void main(){vec4 c=twoSided!=0&&!gl_FrontFacing?vBackColor:vColor;vec4 primary=c;
 #ifdef NV_COMBINER
@@ -4536,6 +4575,13 @@ if(env4>=0){vec4 t=sampleRange(sampler4,pointCoordinate(uv4,pointReplaceHigh.x),
 if(env5>=0){vec4 t=sampleRange(sampler5,pointCoordinate(uv5,pointReplaceHigh.y),lodBias5,lodLimit5,lodRange5);if(env5==5)c=combineStage(c,t,envColor5,primary,combineOps5,combineRgbSource5,combineAlphaSource5,combineRgbOperand5,combineAlphaOperand5);else c=stage(c,t,env5,envColor5);}
 #endif
 
+#endif
+#ifndef AFFINE_TEXTURES
+if(coverageShape.z>0.0){
+ float coverage=pixelCoverage();
+ if(coverage==0.0)discard;
+ c.a*=coverage;
+}
 #endif
 float alpha=floor(clamp(c.a,0.0,1.0)*255.0+0.5);
 if(alphaMode==0||(alphaMode==1&&alpha>=alphaRef)||(alphaMode==2&&alpha!=alphaRef)||(alphaMode==3&&alpha>alphaRef)||(alphaMode==4&&alpha<=alphaRef)||(alphaMode==5&&alpha==alphaRef)||(alphaMode==6&&alpha<alphaRef))discard;

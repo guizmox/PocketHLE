@@ -229,26 +229,33 @@ impl Config {
     }
 }
 
-/// Bounded and checked guest attribute reads. No output/state is changed on error.
-pub(super) fn read_pairs(ctx: &mut CallCtx<'_>, mut ptr: u32) -> Result<Vec<(u32, i32)>, u32> {
+type Attributes = Vec<(u32, i32)>;
+/// None denotes EGL_BAD_ATTRIBUTE. Page-in failures leave through the dispatcher.
+pub(super) fn read_pairs(
+    ctx: &mut CallCtx<'_>,
+    mut ptr: u32,
+) -> Result<Option<Attributes>, KernelError> {
     let mut out = Vec::new();
     if ptr == 0 {
-        return Ok(out);
+        return Ok(Some(out));
     }
     for _ in 0..256 {
-        let key = ctx.cpu.read_u32_le(ptr).map_err(|_| EGL_BAD_ATTRIBUTE)?;
+        let Some(key) = optional(ctx.cpu.read_u32_le(ptr))? else {
+            return Ok(None);
+        };
         if key == EGL_NONE {
-            return Ok(out);
+            return Ok(Some(out));
         }
-        let value_ptr = ptr.checked_add(4).ok_or(EGL_BAD_ATTRIBUTE)?;
-        let value = ctx
-            .cpu
-            .read_u32_le(value_ptr)
-            .map_err(|_| EGL_BAD_ATTRIBUTE)? as i32;
-        out.push((key, value));
-        ptr = ptr.checked_add(8).ok_or(EGL_BAD_ATTRIBUTE)?;
+        let Some(next) = ptr.checked_add(8) else {
+            return Ok(None);
+        };
+        let Some(value) = optional(ctx.cpu.read_u32_le(ptr + 4))? else {
+            return Ok(None);
+        };
+        out.push((key, value as i32));
+        ptr = next;
     }
-    Err(EGL_BAD_ATTRIBUTE)
+    Ok(None)
 }
 
 #[cfg(test)]

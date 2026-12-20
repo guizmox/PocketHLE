@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 #[cfg(test)]
 use std::sync::Mutex;
 
+use crate::guest_memory::optional;
 use pocket_gles::context::{Context, GuestMemory};
 use pocket_gles::fixed::{word_to_f32, word_to_f32_bits};
 #[cfg(unix)]
@@ -553,20 +554,47 @@ const COMPRESSED_FORMATS: [u32; 21] = [
 ];
 
 /// Thin wrapper so `pocket_cpu::Cpu` satisfies `GuestMemory`.
-struct CpuMem<'a>(&'a mut dyn pocket_cpu::Cpu);
+struct CpuMem<'a> {
+    cpu: &'a mut dyn pocket_cpu::Cpu,
+    fault: Option<KernelError>,
+    allocation_failed: bool,
+}
+
+impl<'a> CpuMem<'a> {
+    fn new(cpu: &'a mut dyn pocket_cpu::Cpu) -> Self {
+        Self {
+            cpu,
+            fault: None,
+            allocation_failed: false,
+        }
+    }
+
+    fn finish(self) -> Result<DispatchOutcome, KernelError> {
+        if self.allocation_failed {
+            with_ctx(|c| c.set_error(pocket_gles::GL_OUT_OF_MEMORY));
+        }
+        self.fault.map_or(Ok(VOID), Err)
+    }
+}
 
 impl GuestMemory for CpuMem<'_> {
     fn read(&mut self, addr: u32, len: usize, out: &mut Vec<u8>) -> bool {
-        if u32::try_from(len).is_err() {
+        out.clear();
+        if self.fault.is_some() || self.allocation_failed || u32::try_from(len).is_err() {
+            return false;
+        }
+        if out.try_reserve(len).is_err() {
+            self.allocation_failed = true;
             return false;
         }
         out.resize(len, 0);
-        if self.0.read_mem_into(addr, out).is_ok() {
-            true
-        } else {
-            out.clear();
-            false
+        match optional(self.cpu.read_mem_into(addr, out)) {
+            Ok(Some(())) => return true,
+            Ok(None) => {}
+            Err(error) => self.fault = Some(error),
         }
+        out.clear();
+        false
     }
 }
 
@@ -574,13 +602,19 @@ impl GuestMemory for CpuMem<'_> {
 
 /// Read 16 consecutive words at `ptr` and decode each with `decode`.
 /// The layout is already OpenGL column-major, so no transpose.
-fn read_matrix(cpu: &mut dyn pocket_cpu::Cpu, ptr: u32, decode: fn(u32) -> f32) -> Option<Matrix4> {
-    let b = cpu.read_mem(ptr, 64).ok()?;
+fn read_matrix(
+    cpu: &mut dyn pocket_cpu::Cpu,
+    ptr: u32,
+    decode: fn(u32) -> f32,
+) -> Result<Option<Matrix4>, KernelError> {
+    let Some(b) = optional(cpu.read_mem(ptr, 64))? else {
+        return Ok(None);
+    };
     let mut m = [0f32; 16];
     for (i, c) in b.chunks_exact(4).enumerate() {
         m[i] = decode(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
     }
-    Some(m)
+    Ok(Some(m))
 }
 
 /// A GL float argument arrives in a core register as its raw IEEE-754
@@ -630,7 +664,7 @@ fn gl_pop_matrix(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
 
 fn gl_load_matrixf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let ptr = ctx.arg_u32(0)?;
-    if let Some(m) = read_matrix(ctx.cpu, ptr, f32::from_bits) {
+    if let Some(m) = read_matrix(ctx.cpu, ptr, f32::from_bits)? {
         with_ctx(|c| c.load_matrix(m));
     }
     Ok(VOID)
@@ -638,7 +672,7 @@ fn gl_load_matrixf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 
 fn gl_load_matrixx(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let ptr = ctx.arg_u32(0)?;
-    if let Some(m) = read_matrix(ctx.cpu, ptr, word_to_f32) {
+    if let Some(m) = read_matrix(ctx.cpu, ptr, word_to_f32)? {
         with_ctx(|c| c.load_matrix(m));
     }
     Ok(VOID)
@@ -646,7 +680,7 @@ fn gl_load_matrixx(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 
 fn gl_mult_matrixf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let ptr = ctx.arg_u32(0)?;
-    if let Some(m) = read_matrix(ctx.cpu, ptr, f32::from_bits) {
+    if let Some(m) = read_matrix(ctx.cpu, ptr, f32::from_bits)? {
         with_ctx(|c| c.mult_matrix(m));
     }
     Ok(VOID)
@@ -654,7 +688,7 @@ fn gl_mult_matrixf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 
 fn gl_mult_matrixx(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let ptr = ctx.arg_u32(0)?;
-    if let Some(m) = read_matrix(ctx.cpu, ptr, word_to_f32) {
+    if let Some(m) = read_matrix(ctx.cpu, ptr, word_to_f32)? {
         with_ctx(|c| c.mult_matrix(m));
     }
     Ok(VOID)
@@ -942,7 +976,7 @@ fn fog_vector(ctx: &mut CallCtx<'_>, fixed: bool) -> Result<DispatchOutcome, Ker
     } else {
         1
     };
-    let Ok(bytes) = ctx.cpu.read_mem(ptr, count * 4) else {
+    let Some(bytes) = optional(ctx.cpu.read_mem(ptr, count * 4))? else {
         return Ok(VOID);
     };
     let mut v = [0f32; 4];
@@ -1044,12 +1078,12 @@ fn set_lighting(
     };
     let words = if vector {
         let ptr = ctx.arg_u32(pindex + 1)?;
-        match ctx.cpu.read_mem(ptr, (count * 4) as u32) {
-            Ok(bytes) => bytes
+        match optional(ctx.cpu.read_mem(ptr, (count * 4) as u32))? {
+            Some(bytes) => bytes
                 .chunks_exact(4)
                 .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
                 .collect::<Vec<_>>(),
-            Err(_) => {
+            None => {
                 with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_OPERATION));
                 return Ok(VOID);
             }
@@ -1144,7 +1178,7 @@ fn get_lighting(
             }
         })
         .collect();
-    if ctx.cpu.write_mem(out, &bytes).is_err() {
+    if optional(ctx.cpu.write_mem(out, &bytes))?.is_none() {
         with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_OPERATION));
     }
     Ok(VOID)
@@ -1509,7 +1543,7 @@ fn load_texels(
     } else {
         stride * (height as usize - 1) + row
     };
-    let Ok(bytes) = ctx.cpu.read_mem(pixels, len as u32) else {
+    let Some(bytes) = optional(ctx.cpu.read_mem(pixels, len as u32))? else {
         with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_OPERATION));
         return Ok(None);
     };
@@ -1616,7 +1650,7 @@ fn tex_env_vector(
     }
     let ptr = ctx.arg_u32(2)?;
     if pname != pocket_gles::GL_TEXTURE_ENV_COLOR {
-        let Ok(word) = ctx.cpu.read_u32_le(ptr) else {
+        let Some(word) = optional(ctx.cpu.read_u32_le(ptr))? else {
             return Ok(VOID);
         };
         if pname == pocket_gles::GL_COORD_REPLACE_OES {
@@ -1657,7 +1691,7 @@ fn tex_env_vector(
         });
         return Ok(VOID);
     }
-    let Ok(bytes) = ctx.cpu.read_mem(ptr, 16) else {
+    let Some(bytes) = optional(ctx.cpu.read_mem(ptr, 16))? else {
         return Ok(VOID);
     };
     let mut v = [0f32; 4];
@@ -1680,9 +1714,9 @@ fn gl_tex_envxv(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 fn gl_draw_arrays(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let (mode, first, count) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?, ctx.arg_u32(2)?);
-    let mut mem = CpuMem(ctx.cpu);
+    let mut mem = CpuMem::new(ctx.cpu);
     with_ctx(|c| c.draw_arrays(&mut mem, mode, first, count));
-    Ok(VOID)
+    mem.finish()
 }
 
 fn gl_draw_elements(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -1696,9 +1730,9 @@ fn gl_draw_elements(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
         "GLES glDrawElements mode=0x{mode:04x} count={} type=0x{ty:04x} indices=0x{ptr:08x}",
         count,
     );
-    let mut mem = CpuMem(ctx.cpu);
+    let mut mem = CpuMem::new(ctx.cpu);
     with_ctx(|c| c.draw_elements_from_guest(&mut mem, mode, count, ty, ptr));
-    Ok(VOID)
+    mem.finish()
 }
 
 // ---- queries ---------------------------------------------------------------
@@ -1756,6 +1790,12 @@ fn gl_get_floatv(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     es11::query(ctx, es11::Output::Float)
 }
 
+fn common_lite(ctx: &CallCtx<'_>) -> bool {
+    gles_ord::CL_DLL_NAMES
+        .iter()
+        .any(|dll| ctx.thunk.dll.eq_ignore_ascii_case(dll))
+}
+
 /// `glGetString`. The guest keeps the returned pointer, so the strings
 /// live in a guest-side block allocated once and cached for the
 /// process's lifetime.
@@ -1767,7 +1807,8 @@ fn gl_get_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
             let renderer = with_ctx(|c| c.renderer_name().to_owned());
             return Ok(DispatchOutcome::ReturnedR0(intern_string(ctx, &renderer)?));
         }
-        pocket_gles::GL_VERSION => "OpenGL ES-CL 1.1",
+        pocket_gles::GL_VERSION if common_lite(ctx) => "OpenGL ES-CL 1.1",
+        pocket_gles::GL_VERSION => "OpenGL ES-CM 1.1",
         // The ARB combine tokens and operations are identical to GLES 1.1 core.
         // Older clients (including OGLESVirgin) still query the extension name.
         pocket_gles::GL_EXTENSIONS => {
@@ -1980,7 +2021,7 @@ fn gl_compressed_tex_image_2d(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
     let bytes = if data == 0 || size == 0 {
         Vec::new()
     } else {
-        let Ok(bytes) = ctx.cpu.read_mem(data, size) else {
+        let Some(bytes) = optional(ctx.cpu.read_mem(data, size))? else {
             with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_OPERATION));
             return Ok(VOID);
         };
@@ -2064,9 +2105,9 @@ fn gl_compressed_tex_sub_image_2d(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
     let bytes = if a[7] == 0 {
         Vec::new()
     } else {
-        match ctx.cpu.read_mem(a[8], a[7]) {
-            Ok(bytes) => bytes,
-            Err(_) => {
+        match optional(ctx.cpu.read_mem(a[8], a[7]))? {
+            Some(bytes) => bytes,
+            None => {
                 with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_VALUE));
                 return Ok(VOID);
             }
@@ -2244,24 +2285,26 @@ fn egl_choose_config(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         set_egl_error(pocket_gles::EGL_BAD_PARAMETER);
         return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
     }
-    let matched = egl_config::read_pairs(ctx, attribs).and_then(|pairs| {
-        let mut matched = Vec::new();
-        // Filter first, then apply EGL configuration ordering before truncation.
-        for &handle in egl_config::Config::handles() {
-            if egl_config::Config::from_handle(handle)
-                .unwrap()
-                .matches(&pairs)?
-            {
-                matched.push(handle);
+    let matched = egl_config::read_pairs(ctx, attribs)?
+        .ok_or(pocket_gles::EGL_BAD_ATTRIBUTE)
+        .and_then(|pairs| {
+            let mut matched = Vec::new();
+            // Filter first, then apply EGL configuration ordering before truncation.
+            for &handle in egl_config::Config::handles() {
+                if egl_config::Config::from_handle(handle)
+                    .unwrap()
+                    .matches(&pairs)?
+                {
+                    matched.push(handle);
+                }
             }
-        }
-        matched.sort_by_key(|&handle| {
-            egl_config::Config::from_handle(handle)
-                .unwrap()
-                .sort_key(&pairs)
+            matched.sort_by_key(|&handle| {
+                egl_config::Config::from_handle(handle)
+                    .unwrap()
+                    .sort_key(&pairs)
+            });
+            Ok(matched)
         });
-        Ok(matched)
-    });
     match matched {
         Ok(matched) => egl_config_output(ctx, configs, size, num, &matched),
         Err(error) => {
@@ -2307,8 +2350,8 @@ fn egl_create_window_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
     // eglChooseConfig list. Other profiles retain EGL attribute validation.
     if !with_ctx(|c| c.gizmondo_goforce_20051013) {
         let attribs = ctx.arg_u32(3)?;
-        match egl_config::read_pairs(ctx, attribs) {
-            Ok(pairs) if pairs.is_empty() => {}
+        match egl_config::read_pairs(ctx, attribs)? {
+            Some(pairs) if pairs.is_empty() => {}
             _ => {
                 set_egl_error(pocket_gles::EGL_BAD_ATTRIBUTE);
                 return Ok(DispatchOutcome::ReturnedR0(EGL_NO_SURFACE));
@@ -2426,7 +2469,7 @@ fn egl_create_context(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     // EGL 1.1 recognizes no context creation attributes. The dated GoForce
     // driver applies the same empty-list check before checking share_context.
     let attribs = ctx.arg_u32(3)?;
-    if !matches!(egl_config::read_pairs(ctx, attribs), Ok(pairs) if pairs.is_empty()) {
+    if !matches!(egl_config::read_pairs(ctx, attribs)?, Some(pairs) if pairs.is_empty()) {
         set_egl_error(pocket_gles::EGL_BAD_ATTRIBUTE);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -2525,7 +2568,7 @@ fn egl_create_pbuffer(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let address = ctx.arg_u32(2)?;
-    let Ok(pairs) = egl_config::read_pairs(ctx, address) else {
+    let Some(pairs) = egl_config::read_pairs(ctx, address)? else {
         set_egl_error(pocket_gles::EGL_BAD_ATTRIBUTE);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
@@ -2579,8 +2622,8 @@ fn egl_create_pixmap(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let attribs = ctx.arg_u32(3)?;
-    match egl_config::read_pairs(ctx, attribs) {
-        Ok(pairs) if pairs.is_empty() => {}
+    match egl_config::read_pairs(ctx, attribs)? {
+        Some(pairs) if pairs.is_empty() => {}
         _ => {
             set_egl_error(pocket_gles::EGL_BAD_ATTRIBUTE);
             return Ok(DispatchOutcome::ReturnedR0(EGL_NO_SURFACE));
@@ -3240,14 +3283,16 @@ fn goforce_5500_enabled() -> bool {
 
 /// Resolve only known callable GLES thunks, without modifying ordinal tables.
 fn egl_get_proc_address(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    egl_get_proc_address_for(
-        ctx,
-        &[
-            pocket_kernel::GLES_CM_MODULE_HANDLE,
-            pocket_kernel::GLES_CL_MODULE_HANDLE,
-            pocket_kernel::EGL_MODULE_HANDLE,
-        ],
-    )
+    use pocket_kernel::{EGL_MODULE_HANDLE, GLES_CL_MODULE_HANDLE, GLES_CM_MODULE_HANDLE};
+    let mut modules = [
+        GLES_CM_MODULE_HANDLE,
+        GLES_CL_MODULE_HANDLE,
+        EGL_MODULE_HANDLE,
+    ];
+    if common_lite(ctx) {
+        modules.swap(0, 1);
+    }
+    egl_get_proc_address_for(ctx, &modules)
 }
 
 pub(crate) fn egl_get_proc_address_for(
@@ -4034,7 +4079,7 @@ mod tests {
         cpu.write_mem(0x1000, &[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
         let mut bytes = Vec::with_capacity(64);
         let allocation = bytes.as_ptr();
-        let mut mem = CpuMem(&mut cpu);
+        let mut mem = CpuMem::new(&mut cpu);
         assert!(mem.read(0x1000, 8, &mut bytes));
         assert_eq!(bytes, [1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(mem.read(0x1004, 4, &mut bytes));
@@ -7882,6 +7927,85 @@ mod tests {
             call(&mut cpu, &mut kernel, gl_get_integerv, &[pname, SCRATCH]);
             assert_eq!(cpu.read_u32_le(SCRATCH).unwrap(), value);
         }
+    }
+
+    #[test]
+    fn profile_string_follows_the_calling_library() {
+        let _guard = guard();
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        cpu.map_region(0x5000_0000, 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        cpu.write_mem(SCRATCH, b"glGetString\0").unwrap();
+        for (module, address) in [
+            (pocket_kernel::GLES_CM_MODULE_HANDLE, 0x1234),
+            (pocket_kernel::GLES_CL_MODULE_HANDLE, 0x2345),
+        ] {
+            kernel
+                .dynamic_exports
+                .entry(module)
+                .or_default()
+                .insert("glGetString".into(), address);
+        }
+        for (dll, profile) in [
+            ("libGLES_CM.dll", "CM"),
+            ("libgles_cl", "CL"),
+            ("libgles_cm", "CM"),
+        ] {
+            let mut t = thunk();
+            t.dll = dll.into();
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &t,
+            };
+            ctx.cpu.write_reg(ArmReg::R0, SCRATCH).unwrap();
+            let expected = if profile == "CM" { 0x1234 } else { 0x2345 };
+            assert!(
+                matches!(egl_get_proc_address(&mut ctx).unwrap(),DispatchOutcome::ReturnedR0(ptr) if ptr==expected)
+            );
+            ctx.cpu
+                .write_reg(ArmReg::R0, pocket_gles::GL_VERSION)
+                .unwrap();
+            let DispatchOutcome::ReturnedR0(ptr) = gl_get_string(&mut ctx).unwrap() else {
+                panic!()
+            };
+            assert_eq!(
+                cpu.read_mem(ptr, 17).unwrap(),
+                format!("OpenGL ES-{profile} 1.1\0").as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn cold_image_faults_escape_draws_matrix_uploads_and_egl_lists() {
+        let _guard = guard();
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        let addr = 0x6000_0000;
+        crate::guest_memory::map_unfunded_page(&mut cpu, addr);
+        with_ctx(|c| {
+            c.set_vertex_pointer(3, pocket_gles::GL_FLOAT, 0, addr);
+            c.set_client_state(pocket_gles::GL_VERTEX_ARRAY, true);
+        });
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk(),
+        };
+        ctx.cpu
+            .write_reg(ArmReg::R0, pocket_gles::GL_TRIANGLES)
+            .unwrap();
+        ctx.cpu.write_reg(ArmReg::R1, 0).unwrap();
+        ctx.cpu.write_reg(ArmReg::R2, 3).unwrap();
+        let fault = |error| matches!(error, KernelError::Cpu(pocket_cpu::CpuError::ImageOutOfMemory { va }) if va == addr);
+        assert!(gl_draw_arrays(&mut ctx).is_err_and(fault));
+        ctx.cpu.write_reg(ArmReg::R1, 3).unwrap();
+        ctx.cpu.write_reg(ArmReg::R2, GL_UNSIGNED_BYTE).unwrap();
+        ctx.cpu.write_reg(ArmReg::R3, addr).unwrap();
+        assert!(gl_draw_elements(&mut ctx).is_err_and(fault));
+        assert!(read_matrix(ctx.cpu, addr, f32::from_bits).is_err_and(fault));
+        assert!(egl_config::read_pairs(&mut ctx, addr).is_err_and(fault));
     }
 
     #[test]

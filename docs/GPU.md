@@ -130,6 +130,10 @@ Host GL can also run on the CPU, for example through llvmpipe.
 Each context has separate state. Both APIs share vertex conversion, lighting,
 texture stages and rasterization. GLES 2.0 manages its own shaders and buffers.
 
+GLES 1.x reports Common or Common-Lite according to the calling library.
+With point or line smoothing enabled, both backends estimate pixel coverage
+on a 4×4 grid and scale alpha before the alpha test. Point sprites stay square.
+
 | Geometry | Native storage |
 | --- | --- |
 | GLES 1.x static | Cached on a compatible draw until modified or the renderer is destroyed |
@@ -361,8 +365,9 @@ Keep display alpha opaque. See the [RGB565 fixture](history/GRAPHICS-EVIDENCE.md
 ### Generic OpenGL ES 2.0 programmable rendering
 
 The profile dispatches 142 core entry points. Host GLES compiles GLSL ES.
-Desktop adapts supported sources to GLSL 1.20. No shader binary formats
-are advertised. EGL reports RGB565, 16 depth bits and 8 stencil bits.
+Desktop adapts supported sources to GLSL 1.20 and preserves `GL_ES` as 1.
+No shader binary formats are advertised. EGL reports RGB565, 16 depth bits
+and 8 stencil bits.
 The native window uses RGBA and DEPTH24_STENCIL8. GL queries the bound
 framebuffer, which can therefore report 24 depth bits.
 

@@ -45,7 +45,7 @@ impl Session {
         match name {
             "GetContainer" if self.extra.images.contains(&owner) => {
                 write(c, a[1], &[0])?;
-                Err(0x80004002)
+                Err(Hresult(0x80004002))
             }
             "GetContainer" => self.call(c, owner, "QueryInterface", a),
             "GetDesc" => self.resource_call(c, owner, "GetLevelDesc", level_args),
@@ -63,7 +63,7 @@ impl Session {
                 require(dc == a[0] && r.locked_level == level)?;
                 let result = crate::coredll::sync_bitmap_to_guest(c, bitmap);
                 r.close_dc(c);
-                result.map_err(|_| INVALID)?;
+                result?;
                 self.extra.clean.remove(&owner);
                 if !self.extra.images.contains(&owner) {
                     r.upload(c, self.display.as_mut().ok_or(INVALID)?, None)?;

@@ -345,7 +345,7 @@ impl Session {
                 }
                 if depth && (t.color != 0 || d.auto_format == 0) {
                     write(c, out, &[0])?;
-                    return Err(0x8d3d_0866);
+                    return Err(Hresult(0x8d3d_0866));
                 }
                 let cached = if depth { t.auto } else { t.back };
                 if cached != 0 {

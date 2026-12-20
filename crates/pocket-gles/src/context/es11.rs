@@ -211,8 +211,8 @@ impl Context {
             GL_STENCIL_TEST => self.es11.stencil,
             0x3000..=0x3005 => self.es11.clip_enabled[(cap - 0x3000) as usize],
             0x4000..=0x4007 => self.lighting.lights[(cap - 0x4000) as usize].enabled,
-            0x0b10
-            | 0x0b20
+            GL_POINT_SMOOTH
+            | GL_LINE_SMOOTH
             | 0x809d
             | 0x809e
             | 0x809f
@@ -718,6 +718,70 @@ mod tests {
         c.gpu = Some(crate::gpu::Renderer::es2_for_test(32, 32).unwrap());
         check_clipped_render(c);
     }
+    fn check_smoothing(mut c: Context) {
+        let line = [[-0.5, 0., 0.], [0.5, 0., 0.]];
+        c.current_color = [1., 0., 0., 1.];
+        c.set_capability(GL_BLEND, true);
+        c.set_blend_func(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        c.set_capability(GL_LINE_SMOOTH, true);
+        let red = |c: &Context, x: usize, y: usize| c.target.color[(y * 32 + x) * 4];
+        mesh(&mut c, &line, GL_LINES);
+        c.sync_gpu();
+        for y in [15, 16] {
+            assert!(
+                (126..=129).contains(&red(&c, 16, y)),
+                "line row {y}: {}",
+                red(&c, 16, y)
+            );
+            assert_eq!(red(&c, 7, y), 0);
+            assert_eq!(red(&c, 24, y), 0);
+        }
+        // Coverage precedes alpha testing. No depth or color is written on a failed test.
+        c.clear(GL_COLOR_BUFFER_BIT);
+        c.set_alpha_func(GL_GREATER, 0.75);
+        c.set_capability(GL_ALPHA_TEST, true);
+        mesh(&mut c, &line, GL_LINE_STRIP);
+        c.sync_gpu();
+        assert_eq!(red(&c, 16, 15), 0);
+        assert_eq!(red(&c, 16, 16), 0);
+        c.set_capability(GL_ALPHA_TEST, false);
+        c.set_capability(GL_POINT_SMOOTH, true);
+        mesh(&mut c, &[[0., 0., 0.]], GL_POINTS);
+        c.sync_gpu();
+        for y in [15, 16] {
+            for x in [15, 16] {
+                assert!(
+                    (45..=50).contains(&red(&c, x, y)),
+                    "point {x},{y}: {}",
+                    red(&c, x, y)
+                );
+            }
+        }
+        c.clear(GL_COLOR_BUFFER_BIT);
+        c.set_capability(GL_LINE_SMOOTH, false);
+        c.set_capability(GL_POINT_SMOOTH, false);
+        mesh(&mut c, &line, GL_LINES);
+        c.sync_gpu();
+        assert_eq!(u16::from(red(&c, 16, 15)) + u16::from(red(&c, 16, 16)), 255);
+        assert_eq!(c.take_error(), GL_NO_ERROR);
+    }
+
+    #[test]
+    fn smooth_points_and_lines_apply_coverage_before_alpha() {
+        check_smoothing(Context::new(32, 32));
+    }
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires native GL and GLES2"]
+    fn native_smooth_points_and_lines_match_software() {
+        let mut c = Context::new(32, 32);
+        c.enable_gpu().unwrap();
+        check_smoothing(c);
+        let mut c = Context::new(32, 32);
+        c.gpu = Some(crate::gpu::Renderer::es2_for_test(32, 32).unwrap());
+        check_smoothing(c);
+    }
+
     fn check_points(mut c: Context) {
         c.state.point_size = 8.;
         c.point_parameter(0x8129, &[0., 0., 1.]);

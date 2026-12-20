@@ -72,8 +72,7 @@ impl Session {
                 let entries = e.palettes.get(&a[0]).ok_or(INVALID)?;
                 require(a[1] != 0 && a[1].checked_add(1024).is_some())?;
                 c.cpu
-                    .check_guest_access(a[1], 1024, pocket_cpu::Prot::WRITE)
-                    .map_err(|_| INVALID)?;
+                    .check_guest_access(a[1], 1024, pocket_cpu::Prot::WRITE)?;
                 for (i, chunk) in entries.chunks(64).enumerate() {
                     write(c, a[1] + i as u32 * 256, chunk)?
                 }

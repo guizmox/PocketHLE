@@ -134,7 +134,7 @@ pub(super) fn present_pixels(c: &mut CallCtx, pixels: &[u8], region: Option<Regi
     if region.is_some() {
         fb.cpu().map_err(|_| INVALID)?;
     }
-    pocket_kernel::framebuffer::gapi_memory::discard(c.cpu).map_err(|_| INVALID)?;
+    pocket_kernel::framebuffer::gapi_memory::discard(c.cpu)?;
     fb.overwrite_rgb565(|dst, _| {
         if let Some(Region {
             source: [x, y, w, h],
@@ -190,9 +190,8 @@ fn identifier(c: &mut CallCtx, p: u32, description: &str) -> Result<()> {
         dst.copy_from_slice(&word.to_le_bytes());
     }
     c.cpu
-        .check_guest_access(p, info.len() as u32, pocket_cpu::Prot::WRITE)
-        .map_err(|_| INVALID)?;
-    c.cpu.write_mem(p, &info).map_err(|_| INVALID)
+        .check_guest_access(p, info.len() as u32, pocket_cpu::Prot::WRITE)?;
+    c.cpu.write_mem(p, &info).map_err(Into::into)
 }
 fn caps(c: &mut CallCtx, p: u32, hw: pocket_gles::Acceleration) -> Result<()> {
     // D3DMCAPS is 39 DWORDs including DeviceType and AdapterOrdinal.
@@ -341,8 +340,7 @@ impl Session {
                     !dev.in_scene() && a[1] != 0 && a[2] != 0 && a[1].checked_add(a[2]).is_some(),
                 )?;
                 c.cpu
-                    .check_guest_access(a[1], a[2], pocket_cpu::Prot::WRITE)
-                    .map_err(|_| INVALID)?;
+                    .check_guest_access(a[1], a[2], pocket_cpu::Prot::WRITE)?;
                 return Ok(1); // S_FALSE, output remains untouched.
             }
             "ResourceManagerDiscardBytes" => {

@@ -2163,8 +2163,21 @@ fn texture_size(width: i32, height: i32, format: u32, kind: u32, align: usize) -
         .filter(|&size| size <= MAX_TRANSFER)
 }
 
+// Desktop GLSL reserves GL_* macro names. Alias the complete ES token,
+// including uses in defined(), without changing identifiers such as GL_ES2.
+fn append_es_source(out: &mut Vec<u8>, source: &[u8]) {
+    let identifier = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    for token in source.chunk_by(|a, b| identifier(*a) == identifier(*b)) {
+        out.extend_from_slice(if token == b"GL_ES" {
+            b"POCKETHLE_ES_PROFILE"
+        } else {
+            token
+        });
+    }
+}
+
 fn desktop_shader(source: &[u8]) -> Vec<u8> {
-    let mut output = b"#version 120\n#define lowp\n#define mediump\n#define highp\n".to_vec();
+    let mut output = b"#version 120\n#define POCKETHLE_ES_PROFILE 1\n#define lowp\n#define mediump\n#define highp\n".to_vec();
     for line in source.split_inclusive(|&byte| byte == b'\n') {
         let trimmed = line.trim_ascii_start();
         if trimmed.starts_with(b"#version ") {
@@ -2174,12 +2187,12 @@ fn desktop_shader(source: &[u8]) -> Vec<u8> {
             .filter(|rest| rest.first().is_some_and(u8::is_ascii_whitespace))
         {
             if let Some(end) = declaration.iter().position(|&byte| byte == b';') {
-                output.extend_from_slice(&declaration[end + 1..]);
+                append_es_source(&mut output, &declaration[end + 1..]);
             } else {
-                output.extend_from_slice(line);
+                append_es_source(&mut output, line);
             }
         } else {
-            output.extend_from_slice(line);
+            append_es_source(&mut output, line);
         }
     }
     output
@@ -2210,12 +2223,25 @@ mod tests {
     use std::sync::{atomic::AtomicBool, Arc};
 
     #[test]
+    fn desktop_profile_macro_respects_token_boundaries() {
+        let mut out = Vec::new();
+        append_es_source(
+            &mut out,
+            b"#if defined(GL_ES) && GL_ES == 1\nGL_ES2 MY_GL_ES",
+        );
+        assert_eq!(
+            out,
+            b"#if defined(POCKETHLE_ES_PROFILE) && POCKETHLE_ES_PROFILE == 1\nGL_ES2 MY_GL_ES"
+        );
+    }
+
+    #[test]
     fn desktop_shader_preserves_code_after_a_precision_declaration() {
         let source =
             b"#version 100\nprecision mediump float;void main(){gl_FragColor = vec4(1.0);}\n";
         assert_eq!(
             desktop_shader(source),
-            b"#version 120\n#define lowp\n#define mediump\n#define highp\n\nvoid main(){gl_FragColor = vec4(1.0);}\n"
+            b"#version 120\n#define POCKETHLE_ES_PROFILE 1\n#define lowp\n#define mediump\n#define highp\n\nvoid main(){gl_FragColor = vec4(1.0);}\n"
         );
     }
 
