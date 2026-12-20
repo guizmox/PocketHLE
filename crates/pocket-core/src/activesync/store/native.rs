@@ -132,6 +132,27 @@ fn decode(
     }
 }
 
+pub(super) fn inspect(vfs: &mut Vfs) -> Result<[usize; 3]> {
+    let volume = Store::default()
+        .snapshot(vfs, [0; 16])
+        .map_err(|code| anyhow::anyhow!("CE object store error {code}"))?;
+    Ok(device_counts(&volume))
+}
+
+fn device_counts(vol: &Volume) -> [usize; 3] {
+    [Event, Task, Mail].map(|kind| {
+        let Some(id) = find(vol, name(kind)) else {
+            return 0;
+        };
+        let rows = &vol.databases[&id].records;
+        if kind == Mail {
+            rows.values().filter(|row| mail::inbox(row)).count()
+        } else {
+            rows.len()
+        }
+    })
+}
+
 pub(super) fn sync(
     vfs: &mut Vfs,
     device: u32,
@@ -147,17 +168,7 @@ pub(super) fn sync(
                 let deleted = deletions && reconcile(vol, device, history, records, vfs)?;
                 let mut r = merge_volume(vol, device, history, records, vfs, &mut created)?;
                 r.dirty |= deleted;
-                r.counts = [Event, Task, Mail].map(|kind| {
-                    let Some(id) = find(vol, name(kind)) else {
-                        return 0;
-                    };
-                    let rows = &vol.databases[&id].records;
-                    if kind == Mail {
-                        rows.values().filter(|row| mail::inbox(row)).count()
-                    } else {
-                        rows.len()
-                    }
-                });
+                r.counts = device_counts(vol);
                 Ok(r)
             })();
             let dirty = result.as_ref().is_ok_and(|r| r.dirty);

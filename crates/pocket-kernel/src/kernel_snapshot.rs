@@ -291,6 +291,13 @@ impl KernelState {
         coordinated: bool,
         at: Instant,
     ) -> Result<KernelSnapshot, String> {
+        // The schedule owns pending window messages in the archive.
+        if !self
+            .object_handles
+            .pump_broadcasts(&mut self.posted_messages)
+        {
+            return Err("Window message queue full during checkpoint".into());
+        }
         if self.local_streams.is_some() {
             return Err("Disconnect the internal device link before saving a snapshot.".into());
         }
@@ -1495,6 +1502,11 @@ impl KernelSnapshot {
         state.shell_status = self.shell_status;
         state.status_bar = self.status_bar;
         state.controls = self.controls;
+        for &hwnd in state.window_procs.keys() {
+            if state.is_broadcast_window(hwnd) {
+                notification_table.set_broadcast_window(hwnd, true);
+            }
+        }
         state.controls.ime_compositions = self.ime_compositions;
         state.refresh_double_click_time();
         state.controls.doc_lists = self.document_lists;

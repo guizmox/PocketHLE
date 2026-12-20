@@ -1150,6 +1150,22 @@ pub(super) fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     queue_child_launch(ctx, name, command_line, flags, key)
 }
 
+fn resolve_application(
+    vfs: &pocket_kernel::vfs::Vfs,
+    name: &str,
+) -> Option<(String, std::path::PathBuf)> {
+    if !name.is_empty() && !name.contains(['\\', '/', ':']) && !matches!(name, "." | "..") {
+        for guest in [format!(r"\Windows\{name}"), format!(r"\{name}")] {
+            if let Some(path) = vfs.resolve_mounted_file(&guest) {
+                return Some((guest, path));
+            }
+        }
+    }
+    vfs.resolve(name)
+        .filter(|p| p.is_file())
+        .map(|path| (name.to_owned(), path))
+}
+
 pub(super) fn queue_child_launch(
     ctx: &mut CallCtx<'_>,
     name: String,
@@ -1157,7 +1173,7 @@ pub(super) fn queue_child_launch(
     flags: u32,
     key: (usize, u32, u32),
 ) -> Result<DispatchOutcome, KernelError> {
-    let Some(path) = ctx.kernel.vfs.resolve(&name).filter(|p| p.is_file()) else {
+    let Some((name, path)) = resolve_application(&ctx.kernel.vfs, &name) else {
         log::debug!(
             "CreateProcess target {name:?} is absent from the guest filesystem (caller {:?})",
             ctx.kernel.module_path,
@@ -1698,4 +1714,25 @@ pub(super) fn open_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
     Ok(DispatchOutcome::ReturnedR0(handle))
+}
+
+#[test]
+fn bare_process_names_search_mounted_system_paths_only_as_whole_names() {
+    let root = tempfile::tempdir().unwrap();
+    let windows = root.path().join("Windows");
+    std::fs::create_dir(&windows).unwrap();
+    std::fs::write(windows.join("Tool.exe"), b"fixture").unwrap();
+    std::fs::write(root.path().join("Root.exe"), b"fixture").unwrap();
+    let mut vfs = pocket_kernel::vfs::Vfs::default();
+    vfs.mount_read_only_filesystem("\\", root.path());
+    vfs.set_default_dir(r"\Elsewhere");
+    assert_eq!(
+        resolve_application(&vfs, "tool.exe").unwrap().0,
+        r"\Windows\tool.exe"
+    );
+    assert_eq!(
+        resolve_application(&vfs, "Root.exe").unwrap().0,
+        r"\Root.exe"
+    );
+    assert!(resolve_application(&vfs, r"\Missing\Tool.exe").is_none());
 }

@@ -67,3 +67,53 @@ fn broadcast_never_dispatches_the_pseudo_handle_or_partially_fills_the_queue() {
     assert!(enqueue_window_message(&mut kernel, 0xffff, 0xc123, 7, 9));
     assert!(kernel.posted_messages.is_empty());
 }
+
+#[test]
+fn registered_broadcasts_cross_process_boundaries_within_one_device() {
+    let mut parent = fresh_kernel();
+    let mut child = fresh_kernel();
+    let mut other = fresh_kernel();
+    child.object_handles = parent.object_handles.new_child().unwrap().1;
+    for kernel in [&mut parent, &mut child, &mut other] {
+        for (window, style) in [(0x101, 0), (0x102, 0x4000_0000)] {
+            kernel.window_procs.insert(window, 0x2100);
+            kernel.window_styles.insert(window, (style, 0));
+            kernel.publish_broadcast_window(window);
+        }
+    }
+    let msg = registered_window_message_id("Test progress");
+    for value in [7, 42, u32::MAX] {
+        assert!(enqueue_window_message(&mut child, 0xffff, msg, 3, value));
+    }
+    assert!(queued_message_ready(&parent, 0, 8, 0));
+    assert!(!queued_message_ready(&other, 0, 8, 0));
+    child.object_handles.mark_inactive();
+    assert!(parent
+        .object_handles
+        .pump_broadcasts(&mut parent.posted_messages));
+    assert_eq!(parent.posted_messages, child.posted_messages);
+    assert_eq!(parent.posted_messages.len(), 3);
+    assert_eq!(
+        parent.posted_messages.back(),
+        Some(&(0x101, msg, 3, u32::MAX))
+    );
+}
+
+#[test]
+fn registered_broadcasts_respect_capacity_and_window_retirement() {
+    let mut receiver = fresh_kernel();
+    let mut sender = fresh_kernel();
+    sender.object_handles = receiver.object_handles.new_child().unwrap().1;
+    receiver.window_procs.insert(0x101, 0x2100);
+    receiver.publish_broadcast_window(0x101);
+    let msg = registered_window_message_id("Test broadcast");
+    for n in 0..256 {
+        assert!(enqueue_window_message(&mut sender, 0xffff, msg, n, 0));
+    }
+    assert!(!enqueue_window_message(&mut sender, 0xffff, msg, 256, 0));
+    receiver.discard_one_window_metadata(&0x101);
+    assert!(receiver
+        .object_handles
+        .pump_broadcasts(&mut receiver.posted_messages));
+    assert!(receiver.posted_messages.is_empty());
+}

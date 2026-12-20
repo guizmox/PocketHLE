@@ -20,7 +20,7 @@ fn encode(v: &str) -> String {
         .replace(';', "\\;")
         .replace(['\r', '\n'], " ")
 }
-fn decode(v: &str) -> Vec<u16> {
+fn decode(v: &str) -> String {
     let mut out = String::new();
     let mut chars = v.chars();
     while let Some(c) = chars.next() {
@@ -32,7 +32,7 @@ fn decode(v: &str) -> Vec<u16> {
             out.push(c);
         }
     }
-    out.encode_utf16().collect()
+    out
 }
 fn update(card: &str, name: &str, number: &str) -> String {
     let mut out = String::new();
@@ -65,9 +65,20 @@ fn read(props: &Properties, id: u32) -> String {
 }
 fn write(props: &mut Properties, card: &str) {
     let (name, number) = fields(card);
-    props.insert(GIVEN_NAME, decode(name));
-    props.insert(SORT_NAME, decode(name));
-    props.insert(MOBILE_NUMBER, decode(number));
+    let name: Vec<_> = decode(name).encode_utf16().collect();
+    props.insert(GIVEN_NAME, name.clone());
+    props.insert(SORT_NAME, name);
+    props.insert(MOBILE_NUMBER, decode(number).encode_utf16().collect());
+}
+
+fn open(path: &Path) -> ContactStore {
+    let mut store = ContactStore::default();
+    store.path = Some(path.into());
+    store
+}
+
+pub(super) fn count(path: &Path) -> Result<usize> {
+    Ok(open(path).snapshot()?.records.len())
 }
 
 pub(super) fn sync(
@@ -76,22 +87,48 @@ pub(super) fn sync(
     records: &mut Records,
     deletions: bool,
 ) -> Result<(usize, usize)> {
-    let mut store = ContactStore::default();
-    store.path = Some(path.into());
+    let mut store = open(path);
     let mut outcome = Ok((0, 0));
-    store.update(
-        |db| match merge(db, machine, records, deletions && path.is_file()) {
-            Ok((dirty, count)) => {
-                outcome = Ok((count, db.records.len()));
-                dirty.then_some(())
-            }
-            Err(err) => {
-                outcome = Err(err);
-                None
-            }
-        },
-    )?;
-    outcome
+    let written =
+        store.update(
+            |db| match merge(db, machine, records, deletions && path.is_file()) {
+                Ok((dirty, count)) => {
+                    outcome = Ok((count, db.records.len()));
+                    dirty.then_some(())
+                }
+                Err(err) => {
+                    outcome = Err(err);
+                    None
+                }
+            },
+        )?;
+    let (conflicts, expected) = outcome?;
+    if written.is_none() {
+        return Ok((conflicts, expected));
+    }
+    // Read back committed rows without replaying the merge or its deletions.
+    let saved = store.snapshot()?;
+    if conflicts == 0 {
+        ensure!(
+            saved.records.len() == expected
+                && saved.records.iter().all(|(oid, row)| {
+                    let Some(id) = machine.contacts.get(oid) else {
+                        return false;
+                    };
+                    let name = read(row, GIVEN_NAME);
+                    let number = read(row, MOBILE_NUMBER);
+                    machine.baseline.get(id) == Some(&digest((&name, &number)))
+                }),
+            "Device contacts changed during synchronization. Sync again"
+        );
+    }
+    Ok((conflicts, saved.records.len()))
+}
+
+// Compare the values CEDB can store, independent of vCard escaping.
+fn card_digest(card: &str) -> Fingerprint {
+    let (name, phone) = fields(card);
+    digest((&encode(decode(name).trim()), &encode(decode(phone).trim())))
 }
 
 fn digest((name, phone): (&str, &str)) -> Fingerprint {
@@ -112,7 +149,7 @@ fn merge(
             let base = machine.baseline.get(id);
             let resolved = match (db.records.get(oid), records.get(id)) {
                 (None, None) => true,
-                (None, Some(card)) if base == Some(&digest(fields(card))) => {
+                (None, Some(card)) if base == Some(&card_digest(card)) => {
                     records.remove(id);
                     true
                 }
@@ -135,7 +172,7 @@ fn merge(
     let mut index = Candidates::default();
     for (id, card) in records.iter() {
         if id.ends_with(".vcf") && !machine.baseline.contains_key(id) {
-            index.add(digest(fields(card)), id);
+            index.add(card_digest(card), id);
         }
     }
 
@@ -178,8 +215,7 @@ fn merge(
             conflicts += 1;
             continue;
         };
-        let local = fields(card);
-        match change(machine.baseline.get(&id), digest(local), digest(guest)) {
+        match change(machine.baseline.get(&id), card_digest(card), digest(guest)) {
             Change::Pull => *card = update(card, &name, &number),
             Change::Push => {
                 write(props, card);
@@ -192,7 +228,7 @@ fn merge(
             }
         }
         machine.contacts.insert(oid, id.clone());
-        machine.baseline.insert(id, digest(fields(card)));
+        machine.baseline.insert(id, card_digest(card));
     }
     for (id, card) in records.iter().filter(|(k, _)| k.ends_with(".vcf")) {
         if seen.contains(id) {
@@ -215,7 +251,7 @@ fn merge(
         }
         write(db.records.entry(oid).or_default(), card);
         machine.contacts.insert(oid, id.clone());
-        machine.baseline.insert(id.clone(), digest(fields(card)));
+        machine.baseline.insert(id.clone(), card_digest(card));
         dirty = true;
     }
     Ok((dirty, conflicts))

@@ -63,7 +63,14 @@ pub struct ToolhelpSnapshot {
 }
 
 #[derive(Default)]
+struct BroadcastInbox {
+    windows: std::collections::BTreeSet<u32>,
+    pending: std::collections::VecDeque<(u32, u32, u32, u32)>,
+}
+
+#[derive(Default)]
 struct Domain {
+    broadcasts: HashMap<u32, BroadcastInbox>,
     api_gate: Arc<Mutex<()>>,
     clipboard: crate::clipboard::SharedClipboard,
     cedb_notifications: HashMap<u32, crate::cedb::notifications::ProcessNotifications>,
@@ -186,6 +193,70 @@ impl HandleTable {
     }
     pub fn process_id(&self) -> u32 {
         self.pid
+    }
+
+    pub(crate) fn set_broadcast_window(&self, hwnd: u32, eligible: bool) {
+        let mut d = self.domain.lock().unwrap_or_else(|e| e.into_inner());
+        if eligible && d.active.contains(&self.pid) {
+            d.broadcasts
+                .entry(self.pid)
+                .or_default()
+                .windows
+                .insert(hwnd);
+        } else if let Some(inbox) = d.broadcasts.get_mut(&self.pid) {
+            inbox.windows.remove(&hwnd);
+            inbox.pending.retain(|m| m.0 != hwnd);
+        }
+    }
+
+    /// Snapshot recipients under the device lock. Only registered messages
+    /// cross processes here. Their two DWORDs are opaque to the kernel.
+    pub fn post_registered_broadcast(&self, msg: u32, wp: u32, lp: u32) -> bool {
+        if !(0xc000..=0xffff).contains(&msg) {
+            return false;
+        }
+        let Ok(mut d) = self.domain.lock() else {
+            return false;
+        };
+        if d.broadcasts.iter().any(|(&pid, inbox)| {
+            pid != self.pid && inbox.windows.len() > 256usize.saturating_sub(inbox.pending.len())
+        }) {
+            return false;
+        }
+        for (&pid, inbox) in &mut d.broadcasts {
+            if pid != self.pid {
+                inbox
+                    .pending
+                    .extend(inbox.windows.iter().map(|&hwnd| (hwnd, msg, wp, lp)));
+            }
+        }
+        true
+    }
+
+    pub fn pump_broadcasts(
+        &self,
+        queue: &mut std::collections::VecDeque<(u32, u32, u32, u32)>,
+    ) -> bool {
+        let mut d = self.domain.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(inbox) = d.broadcasts.get_mut(&self.pid) else {
+            return true;
+        };
+        let n = inbox
+            .pending
+            .len()
+            .min(256usize.saturating_sub(queue.len()));
+        queue.extend(inbox.pending.drain(..n));
+        inbox.pending.is_empty()
+    }
+
+    pub fn broadcast_ready(&self, threads: &HashMap<u32, usize>, owner: usize) -> bool {
+        let d = self.domain.lock().unwrap_or_else(|e| e.into_inner());
+        d.broadcasts.get(&self.pid).is_some_and(|inbox| {
+            inbox
+                .pending
+                .iter()
+                .any(|m| threads.get(&m.0).copied().unwrap_or(0) == owner)
+        })
     }
 
     pub fn subscribe_cedb(
@@ -820,6 +891,7 @@ impl HandleTable {
         let mut d = self.domain.lock().unwrap();
         self.retire_ce_services(&mut d);
         d.clipboard.release(self.pid, None);
+        d.broadcasts.remove(&self.pid);
         d.cedb_notifications.remove(&self.pid);
         d.active.remove(&self.pid);
         d.process_images.remove(&self.pid);

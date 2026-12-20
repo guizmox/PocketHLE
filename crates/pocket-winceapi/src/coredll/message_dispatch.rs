@@ -16,19 +16,9 @@ pub(crate) fn notification_recipients(kernel: &KernelState, hwnd: u32) -> Vec<u3
     let mut recipients = if hwnd == 0xffff {
         let mut windows: Vec<u32> = kernel
             .window_procs
-            .iter()
-            .filter(|(window, proc)| {
-                **proc != 0
-                    && kernel
-                        .window_styles
-                        .get(window)
-                        .is_none_or(|style| style.0 & 0x4000_0000 == 0)
-                    && !kernel
-                        .controls
-                        .get(**window)
-                        .is_some_and(|control| control.style & 0x4000_0000 != 0)
-            })
-            .map(|(&window, _)| window)
+            .keys()
+            .copied()
+            .filter(|&window| kernel.is_broadcast_window(window))
             .collect();
         // Preserve the legacy single-window representation until a real HWND
         // is registered; never fall back when explicit recipients exist.
@@ -69,6 +59,14 @@ pub(crate) fn enqueue_window_message(
         .len()
         .saturating_add(recipients.len())
         > 256
+    {
+        return false;
+    }
+    if hwnd == 0xffff
+        && (0xc000..=0xffff).contains(&message)
+        && !kernel
+            .object_handles
+            .post_registered_broadcast(message, wp, lp)
     {
         return false;
     }
@@ -1374,6 +1372,9 @@ pub(super) fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
         return Ok(out);
     }
     ctx.kernel.sync_power_notifications();
+    ctx.kernel
+        .object_handles
+        .pump_broadcasts(&mut ctx.kernel.posted_messages);
     crate::ce_database::pump_notifications(ctx.kernel, ctx.cpu)?;
     crate::shell::service(ctx);
     // A real driver retires wave buffers on its own thread; the
@@ -1560,6 +1561,9 @@ pub(super) fn peek_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         return Ok(out);
     }
     ctx.kernel.sync_power_notifications();
+    ctx.kernel
+        .object_handles
+        .pump_broadcasts(&mut ctx.kernel.posted_messages);
     crate::ce_database::pump_notifications(ctx.kernel, ctx.cpu)?;
     crate::shell::service(ctx);
     service_wave_out(ctx)?;
@@ -1792,6 +1796,10 @@ pub(super) fn queued_message_ready(
         .posted_messages
         .iter()
         .any(|m| posted_message_belongs_to(kernel, m, owner) && message_wake_class(m.1) & mask != 0)
+        || (mask & 8 != 0
+            && kernel
+                .object_handles
+                .broadcast_ready(&kernel.window_threads, owner))
         || if owner == 0 {
             kernel
                 .pending_message

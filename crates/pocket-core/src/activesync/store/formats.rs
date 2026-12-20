@@ -138,6 +138,34 @@ pub(super) fn parse(path: &Path, input: &str) -> Result<Records> {
     Ok(records)
 }
 
+/// Write the locked profile and portable copies from the same in-memory revision.
+/// Never use guest strings as paths or walk the host's exchange directory.
+pub(super) fn archive(path: &Path, db: &super::Library) -> Result<String> {
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().context("Select a local file")?)?;
+    let mut zip = ZipWriter::new(tmp.as_file_mut());
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file(super::DATABASE, options)?;
+    pocket_snapshot::write_value(&mut zip, db)?;
+    for (index, (id, item)) in db.records.iter().enumerate() {
+        let (folder, ext) = match id.split_once('-').map(|(kind, _)| kind) {
+            Some("contact") => ("Contacts", "vcf"),
+            Some("event") => ("Calendar", "ics"),
+            Some("task") => ("Tasks", "ics"),
+            Some("mail") => ("Inbox", "eml"),
+            _ => bail!("Unknown ActSync record type"),
+        };
+        zip.start_file(format!("{folder}/{index:05}.{ext}"), options)?;
+        zip.write_all(item.as_bytes())?;
+    }
+    zip.finish()?.sync_all()?;
+    tmp.persist_noclobber(path)?;
+    Ok(format!(
+        "Exported {} items and library database",
+        db.records.len()
+    ))
+}
+
 pub(super) fn export(path: &Path, records: &Records) -> Result<String> {
     let ext = extension(path);
     let dir = path.parent().context("Select a local file")?;

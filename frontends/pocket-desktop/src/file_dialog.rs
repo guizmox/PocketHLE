@@ -60,7 +60,7 @@ impl Purpose {
             #[cfg(feature = "unicorn")]
             Self::SyncRemove => "ActSync · Remove exact matches from this image’s library",
             #[cfg(feature = "unicorn")]
-            Self::SyncExport => "ActSync · Create a new .vcf, .ics, .eml or .mail",
+            Self::SyncExport => "ActSync · Create a new .zip, .vcf, .ics, .eml or .mail",
             #[cfg(feature = "unicorn")]
             Self::SendSource => "Send Files · Choose a file on this computer",
             #[cfg(feature = "unicorn")]
@@ -92,7 +92,7 @@ impl Purpose {
             #[cfg(feature = "unicorn")]
             Self::SyncImport | Self::SyncRemove => &["vcf", "ics", "eml"],
             #[cfg(feature = "unicorn")]
-            Self::SyncExport => &["vcf", "ics", "eml", "mail"],
+            Self::SyncExport => &["zip", "vcf", "ics", "eml", "mail"],
             Self::GtshellContacts => &["vcf", "vcard"],
             Self::GtshellSms => &["xml"],
             Self::GtshellCard => &["zip", "vhd"],
@@ -879,6 +879,7 @@ mod tests {
             assert!(!purpose.accepts(Path::new("x.zip")));
         }
         let dir = tempfile::tempdir().unwrap();
+        assert!(Purpose::SyncExport.accepts(Path::new("library.ZIP")));
         let mut dialog =
             FileDialog::new(Purpose::SyncExport, Some(dir.path().into()), "a.vcf".into());
         let file = dir.path().join("a.vcf");

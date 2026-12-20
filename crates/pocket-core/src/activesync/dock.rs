@@ -55,6 +55,7 @@ impl Command {
                     *client = Some(device.clone().connect()?);
                 }
                 if device.restored && device.library.is_some() {
+                    device.exchange(Action::Inspect, None, counts)?;
                     return Ok("Connected after restore. Sync now to merge saved device records with the current library.".into());
                 }
                 if device.library.is_some() {
@@ -166,45 +167,51 @@ impl Dock {
                 let mut device = device;
                 let mut client: Option<Client> = None;
                 let mut counts = Counts::default();
+                // A guest may change contacts even before pairing. Sample metadata
+                // off the UI thread and only decode CEDB when the file changes.
+                let watch = device.library.is_some() && device.contacts.is_some();
+                let mut observed = device.contact_revision();
                 if device.library.is_some() {
                     let result = device.exchange(Action::Inspect, None, &mut counts);
                     let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
                     state.counts = counts;
                     if let Err(e) = result {
-                        state.message = format!("Cannot read ActSync library: {e:#}");
+                        state.message = format!("Cannot read ActSync counts: {e:#}");
                     }
                 }
                 loop {
-                    // Sleep indefinitely while undocked. Notice an exited ARM server
-                    // even when the user has not made another transfer yet.
-                    let command = if let Some(link) = client.as_ref() {
-                        match rx.recv_timeout(std::time::Duration::from_secs(1)) {
-                            Ok(command) => command,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                            Err(mpsc::RecvTimeoutError::Timeout) => {
-                                if !link.connected() {
-                                    client = None;
-                                    counts.remote = [None; 4];
-                                    let mut state =
-                                        shared.lock().unwrap_or_else(|e| e.into_inner());
-                                    state.connected = false;
-                                    state.partner = None;
-                                    state.counts = counts;
-                                    state.message = "Device disconnected".into();
-                                    continue;
+                    let command = match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                        Ok(command) => command,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if watch {
+                                let current = device.contact_revision();
+                                if current != observed {
+                                    counts.remote[0] = device.contact_count().unwrap_or_else(|e| {
+                                        log::warn!("Cannot refresh device contact count: {e:#}");
+                                        None
+                                    });
+                                    observed = current;
                                 }
-                                let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
-                                if state.busy || !link.ui.take_request() {
-                                    continue;
-                                }
-                                state.busy = true;
-                                Command::Sync
                             }
+                            let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                            state.counts = counts;
+                            let Some(link) = client.as_ref() else {
+                                continue;
+                            };
+                            if !link.connected() {
+                                client = None;
+                                state.connected = false;
+                                state.partner = None;
+                                state.message = "Device disconnected".into();
+                                continue;
+                            }
+                            if state.busy || !link.ui.take_request() {
+                                continue;
+                            }
+                            state.busy = true;
+                            Command::Sync
                         }
-                    } else if let Ok(command) = rx.recv() {
-                        command
-                    } else {
-                        break;
                     };
                     let merge = matches!(command, Command::Sync | Command::SyncDeletions);
                     let result = command.run(&device, &mut client, &mut counts);
@@ -217,9 +224,6 @@ impl Dock {
                     let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
                     state.busy = false;
                     state.connected = client.is_some();
-                    if !state.connected {
-                        counts.remote = [None; 4];
-                    }
                     state.counts = counts;
                     state.partner = client.as_ref().and_then(|c| c.bound);
                     state.message = result.unwrap_or_else(|e| format!("Transfer error: {e:#}"));

@@ -148,6 +148,26 @@ fn exercise(version: Option<u32>) -> anyhow::Result<()> {
             if sent && !requested && !status.busy && since.elapsed().as_secs() >= 6 {
                 assert!(s.dock_link.get().unwrap().connected());
                 assert_eq!(status.message, "Transferred 14 bytes");
+                if direct {
+                    use pocket_core::kernel::cedb::{GIVEN_NAME, MOBILE_NUMBER, SORT_NAME};
+                    // Create a device-only contact after the initial exchange.
+                    s.cedb
+                        .update(|db| {
+                            db.next_oid = db.next_oid.max(1) + 1;
+                            let name: Vec<_> = "Guest contact".encode_utf16().collect();
+                            db.records.insert(
+                                db.next_oid,
+                                [
+                                    (GIVEN_NAME, name.clone()),
+                                    (SORT_NAME, name),
+                                    (MOBILE_NUMBER, "12345".encode_utf16().collect()),
+                                ]
+                                .into(),
+                            );
+                            Some(())
+                        })
+                        .unwrap();
+                }
                 requested = true;
                 click((size[0] / 2 - 56) as u16, (size[1] / 2 + 69) as u16);
             }
@@ -175,6 +195,18 @@ fn exercise(version: Option<u32>) -> anyhow::Result<()> {
         "{name} sync={synced}, {}",
         status.message
     );
+    if direct {
+        assert_eq!(status.counts.local, Some([1, 0, 0, 0]));
+        let output = tmp.join("contacts.vcf");
+        dock.update(Some(Command::Export(output.clone())));
+        let start = Instant::now();
+        while dock.status().busy {
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let card = std::fs::read_to_string(output)?;
+        assert!(card.contains("FN:Guest contact") && card.contains("TEL;TYPE=CELL:12345"));
+    }
     drop(lease);
     std::fs::remove_dir_all(tmp)?;
     Ok(())

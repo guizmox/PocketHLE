@@ -104,6 +104,7 @@ pub(super) fn dialog_box_indirect_param_w(
         // Route `SendMessageW` / `DispatchMessageW` for this handle at
         // the DialogProc rather than the frame window's WndProc.
         ctx.kernel.window_procs.insert(hwnd, dialog_proc);
+        ctx.kernel.publish_broadcast_window(hwnd);
         ctx.kernel.framebuffer.mark_dirty();
         log::debug!("DialogBoxIndirectParamW: modal dialog up, proc=0x{dialog_proc:08x}");
     }
@@ -1143,6 +1144,7 @@ pub(super) fn create_dialog_indirect_param_w(
         .window_threads
         .insert(hwnd, ctx.kernel.current_thread);
     ctx.kernel.window_procs.insert(hwnd, default_proc);
+    ctx.kernel.publish_broadcast_window(hwnd);
     ctx.kernel.window_extra.insert((hwnd, 4), dialog_proc);
     let args = [
         ctx.cpu.read_reg(ArmReg::R0)?,

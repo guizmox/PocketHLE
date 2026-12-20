@@ -2,6 +2,24 @@
 //! Guest destroy messages are dispatched by winceapi before this final release.
 use crate::{KernelError, KernelState};
 impl KernelState {
+    pub fn is_broadcast_window(&self, hwnd: u32) -> bool {
+        const WS_CHILD: u32 = 0x4000_0000;
+        self.window_procs.get(&hwnd).is_some_and(|&proc| proc != 0)
+            && self
+                .window_styles
+                .get(&hwnd)
+                .is_none_or(|style| style.0 & WS_CHILD == 0)
+            && self
+                .controls
+                .get(hwnd)
+                .is_none_or(|control| control.style & WS_CHILD == 0)
+    }
+
+    pub fn publish_broadcast_window(&self, hwnd: u32) {
+        self.object_handles
+            .set_broadcast_window(hwnd, self.is_broadcast_window(hwnd));
+    }
+
     /// Client and non-client backing DCs belong to USER, not to the application.
     pub fn owned_window_dcs(&self) -> impl Iterator<Item = u32> + '_ {
         self.window_dcs
@@ -267,6 +285,7 @@ impl KernelState {
         self.window_input_contexts.remove(hwnd);
         self.window_parents.remove(hwnd);
         self.window_visibility.remove(hwnd);
+        self.object_handles.set_broadcast_window(*hwnd, false);
         self.window_procs.remove(hwnd);
         self.previous_window_adapters.remove(hwnd);
         for pointer in self.object_handles.remove_cedb_window(*hwnd) {

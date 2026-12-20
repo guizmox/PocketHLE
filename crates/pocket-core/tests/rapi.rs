@@ -91,7 +91,7 @@ fn load_shell(overlay: &std::path::Path) -> anyhow::Result<Emulator> {
     let state = &mut emu.process_mut().unwrap().state;
     for folder in ["Windows", "Flash Disk", "Flash Disk2"] {
         let upper = overlay.join(folder);
-        std::fs::create_dir(&upper)?;
+        std::fs::create_dir_all(&upper)?;
         let guest = format!("\\{folder}");
         state
             .vfs
@@ -137,7 +137,7 @@ fn shell_file_channel() -> anyhow::Result<()> {
     assert_eq!(dock.status().counts.last_sync_ms, first_sync);
     assert!(!dock.active());
     assert!(dock.list("/").is_err());
-    assert_eq!(dock.status().counts.remote, [None; 4]);
+    assert_eq!(dock.status().counts.remote, [Some(0); 4]);
     let msg = run(Command::Enable);
     assert!(msg.starts_with("Connected"), "{msg}");
     assert_eq!(
@@ -219,6 +219,28 @@ fn shell_file_channel() -> anyhow::Result<()> {
     let out = tmp.path().join("out.eml");
     assert_eq!(run(Command::Export(out.clone())), "Exported 1 items");
     assert!(std::fs::read_to_string(out)?.contains("Client edit"));
+    let archive = tmp.path().join("library.zip");
+    assert_eq!(
+        run(Command::Export(archive.clone())),
+        "Exported 4 items and library database"
+    );
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)?;
+    assert_eq!(zip.len(), 5);
+    for (folder, expected) in [
+        ("Contacts/", "FN:Bob"),
+        ("Calendar/", "SUMMARY:Lunch"),
+        ("Tasks/", "STATUS:COMPLETED"),
+        ("Inbox/", "Client edit"),
+    ] {
+        let index = zip
+            .file_names()
+            .position(|name| name.is_ok_and(|s| s.starts_with(folder)))
+            .unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut zip.by_index(index)?, &mut text)?;
+        assert!(text.contains(expected));
+    }
+    drop(zip);
     state.cedb.update(|db| {
         db.records
             .values_mut()
@@ -346,5 +368,77 @@ fn legacy_rapi_roundtrip() -> anyhow::Result<()> {
     );
     assert_eq!(std::fs::read(to)?, bytes);
     assert_eq!(run(&dock, Command::Disable), "Disconnected");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires GTShell and Windows/rapisrv.exe under POCKETHLE_TEST_IMAGES/gtshell"]
+fn contacts_survive_late_guest_changes_and_restart() -> anyhow::Result<()> {
+    use pocket_core::kernel::cedb::{GIVEN_NAME, MOBILE_NUMBER, SORT_NAME};
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("batch.vcf");
+    let cards = (1..=3)
+        .map(|i| {
+            format!("BEGIN:VCARD\nVERSION:3.0\nFN:Local {i}\nTEL;TYPE=CELL:123{i}\nEND:VCARD\n")
+        })
+        .collect::<String>();
+    std::fs::write(&input, cards)?;
+    let dock = Dock::default();
+    let last_sync;
+    {
+        let mut emu = load_shell(tmp.path())?;
+        let state = &mut emu.process_mut().unwrap().state;
+        let _lease = dock.attach(Device::capture(state, None).with_library(tmp.path(), "shell"))?;
+        assert!(run(&dock, Command::Enable).starts_with("Connected"));
+        for _ in 0..2 {
+            let msg = run(&dock, Command::Import(input.clone()));
+            assert!(msg.ends_with("3 records · 0 conflicts"), "{msg}");
+            assert_eq!(state.cedb.snapshot()?.records.len(), 3);
+            assert_eq!(dock.status().counts.remote[0], Some(3));
+        }
+        last_sync = dock.status().counts.last_sync_ms;
+        state.cedb.update(|db| {
+            db.next_oid += 1;
+            let name: Vec<_> = "Guest".encode_utf16().collect();
+            db.records.insert(
+                db.next_oid,
+                [
+                    (GIVEN_NAME, name.clone()),
+                    (SORT_NAME, name),
+                    (MOBILE_NUMBER, "456".encode_utf16().collect()),
+                ]
+                .into(),
+            );
+            Some(())
+        })?;
+        let start = std::time::Instant::now();
+        while dock.status().counts.remote[0] != Some(4) {
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(dock.status().counts.local, Some([3, 0, 0, 0]));
+        assert_eq!(dock.status().counts.last_sync_ms, last_sync);
+    }
+    let mut emu = load_shell(tmp.path())?;
+    let state = &mut emu.process_mut().unwrap().state;
+    let _lease = dock.attach(
+        Device::capture(state, None)
+            .with_library(tmp.path(), "shell")
+            .after_restore(true),
+    )?;
+    assert!(run(&dock, Command::Enable).starts_with("Connected after restore"));
+    let counts = dock.status().counts;
+    assert_eq!(counts.local, Some([3, 0, 0, 0]));
+    assert_eq!(counts.remote[0], Some(4));
+    assert_eq!(counts.last_sync_ms, last_sync);
+    for _ in 0..2 {
+        let msg = run(&dock, Command::Sync);
+        assert!(msg.ends_with("4 records · 0 conflicts"), "{msg}");
+        assert_eq!(dock.status().counts.local, Some([4, 0, 0, 0]));
+        assert_eq!(dock.status().counts.remote[0], Some(4));
+    }
+    let out = tmp.path().join("all.vcf");
+    assert_eq!(run(&dock, Command::Export(out.clone())), "Exported 4 items");
+    assert!(std::fs::read_to_string(out)?.contains("FN:Guest"));
     Ok(())
 }

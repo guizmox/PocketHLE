@@ -56,11 +56,11 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
     fun exportTo(folder: File) {
         val name = EditText(activity).apply {
             setSingleLine()
-            setText("contacts.vcf")
+            setText("library.zip")
             selectAll()
         }
         val save = AlertDialog.Builder(activity)
-            .setTitle("Export · .vcf, .ics, .eml or .mail")
+            .setTitle("Export · .zip, .vcf, .ics, .eml or .mail")
             .setView(name)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Export", null)
@@ -69,8 +69,8 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
         save.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val leaf = name.text.toString()
             val file = File(folder, leaf)
-            if (leaf.any { it in "/\\:" } || file.extension.lowercase() !in formats + "mail") {
-                name.error = "Choose a .vcf, .ics, .eml or .mail name"
+            if (leaf.any { it in "/\\:" } || file.extension.lowercase() !in formats + setOf("zip", "mail")) {
+                name.error = "Choose a .zip, .vcf, .ics, .eml or .mail name"
             } else if (file.exists()) {
                 name.error = "Choose a new name"
             } else {
@@ -181,7 +181,7 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
     val send = button("Send Files") { browse(PickerAction.SEND) }
     val receive = button("Receive Files") { browse(PickerAction.RECEIVE) }
     label("Android folder: ${root.absolutePath}")
-    label("Image library · .vcf, .ics or .eml. Export multiple messages to a new .mail folder.")
+    label("Export .zip for the full library or .vcf, .ics, .eml or .mail for individual collections.")
     val importFile = button("Import to library") { browse(PickerAction.IMPORT) }
     val exportFile = button("Export library") { browse(PickerAction.EXPORT) }
     val sync = button("Sync now") { update("sync") }

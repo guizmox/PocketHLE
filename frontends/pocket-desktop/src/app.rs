@@ -3459,7 +3459,7 @@ impl PocketLauncher {
                     .into()
                 });
             ui.label(format!("Last successful sync: {last_sync}"));
-            ui.label("Image library · .vcf, .ics or .eml. Export multiple messages to a new .mail folder.");
+            ui.label("Export .zip for the full library or .vcf, .ics, .eml or .mail for individual collections.");
             let available = state.profile.is_some() && !state.busy;
             ui.horizontal_wrapped(|ui| {
                 if add_enabled(ui, available, egui::Button::new("Import to library")).clicked() {
@@ -3514,7 +3514,7 @@ impl PocketLauncher {
                     ));
                 } else {
                     let name = if purpose == Purpose::SyncExport {
-                        "contacts.vcf"
+                        "library.zip"
                     } else {
                         ""
                     };

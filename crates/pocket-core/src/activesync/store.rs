@@ -176,6 +176,22 @@ impl Device {
         Ok(())
     }
 
+    fn sync_vfs(&self) -> pocket_kernel::vfs::Vfs {
+        let mut vfs = pocket_kernel::vfs::Vfs::default();
+        vfs.inherit_namespace(&self.mounts);
+        vfs.attach_shared_context(self.shared.clone());
+        vfs
+    }
+
+    pub(super) fn contact_revision(&self) -> Option<(std::time::SystemTime, u64)> {
+        let meta = self.contacts.as_ref()?.metadata().ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    }
+
+    pub(super) fn contact_count(&self) -> Result<Option<usize>> {
+        self.contacts.as_deref().map(contacts::count).transpose()
+    }
+
     pub(super) fn exchange(
         &self,
         action: Action,
@@ -190,7 +206,16 @@ impl Device {
         let mut prefix = String::new();
         let deletions = matches!(action, Action::SyncDeletions);
         match action {
-            Action::Inspect => return Ok(String::new()),
+            Action::Inspect => {
+                counts.remote = [None; 4];
+                counts.remote[0] = self.contact_count()?;
+                let other = native::inspect(&mut self.sync_vfs())?;
+                counts.remote[1..].copy_from_slice(&other.map(Some));
+                return Ok(String::new());
+            }
+            Action::Export(path) if formats::extension(path) == "zip" => {
+                return formats::archive(path, &db);
+            }
             Action::Export(path) => return formats::export(path, &db.records),
             Action::Import(path) | Action::Remove(path) => {
                 let data = super::dock::read_local(path, LIMIT)?;
@@ -229,9 +254,7 @@ impl Device {
         let client = client
             .filter(|c| c.connected())
             .context("Enable ActSync first")?;
-        let mut vfs = pocket_kernel::vfs::Vfs::default();
-        vfs.inherit_namespace(&self.mounts);
-        vfs.attach_shared_context(self.shared.clone());
+        let mut vfs = self.sync_vfs();
         let slots = client
             .slots
             .context("File channel only. Install the ROM sync components for synchronization")?;
@@ -261,12 +284,12 @@ impl Device {
         }
 
         let sync = client.ui.begin();
-        let mut remote = [None; 4];
+        counts.remote = [None; 4];
         let mut conflicts = 0;
         if let Some(path) = &self.contacts {
             let (n, size) = contacts::sync(path, machine, &mut db.records, deletions)?;
             conflicts += n;
-            remote[0] = Some(size);
+            counts.remote[0] = Some(size);
         }
         let report = native::sync(
             &mut vfs,
@@ -275,7 +298,7 @@ impl Device {
             &mut db.records,
             deletions,
         )?;
-        remote[1..].copy_from_slice(&report.counts.map(Some));
+        counts.remote[1..].copy_from_slice(&report.counts.map(Some));
         conflicts += report.conflicts;
         let success = conflicts == 0 && report.skipped == 0;
         if success {
@@ -283,7 +306,6 @@ impl Device {
         }
         persist(dir, &db)?;
         counts.local = Some(native::counts(&db.records));
-        counts.remote = remote;
         counts.last_sync_ms = db.last_sync_ms;
         sync.complete(success);
         let skipped = if report.skipped == 0 {
@@ -380,6 +402,34 @@ mod tests {
     }
 
     #[test]
+    fn archive_contains_only_the_locked_library_and_never_replaces_files() -> Result<()> {
+        use std::io::Read;
+        let tmp = tempfile::tempdir()?;
+        let (dir, _lock, mut db) = open_library(tmp.path(), "a")?;
+        let (other, _other_lock, other_db) = open_library(tmp.path(), "b")?;
+        persist(&other, &other_db)?;
+        db.last_sync_ms = Some(42);
+        db.machine.id = 7;
+        let card = "BEGIN:VCARD\r\nUID:../outside\r\nFN:Pat\r\nEND:VCARD\r\n";
+        db.records.insert(key(card)?, card.into());
+        persist(&dir, &db)?;
+        let path = tmp.path().join("library.zip");
+        formats::archive(&path, &db)?;
+        db.records.clear();
+        assert!(formats::archive(&path, &db).is_err());
+        let mut zip = zip::ZipArchive::new(File::open(path)?)?;
+        assert_eq!(zip.len(), 2);
+        let mut bytes = Vec::new();
+        zip.by_name(DATABASE)?.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, fs::read(dir.join(DATABASE))?);
+        let mut text = String::new();
+        zip.by_name("Contacts/00000.vcf")?
+            .read_to_string(&mut text)?;
+        assert_eq!(text, card);
+        Ok(())
+    }
+
+    #[test]
     fn host_reads_reject_directories_and_oversized_inputs() -> Result<()> {
         use super::super::dock::read_local;
         let tmp = tempfile::tempdir()?;
@@ -461,6 +511,28 @@ mod tests {
             );
             assert!(machine.contacts.is_empty());
             assert_eq!(records.len(), 2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn contact_readback_compares_decoded_fields() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("contacts.json");
+        let mut machine = Machine::default();
+        for name in ["Doe, Jo", r"Doe\, Jo", r"Jo\nDoe", r"Jo\\Doe"] {
+            let card = format!("BEGIN:VCARD\nUID:1\nFN:{name}\nTEL:123\nEND:VCARD\n");
+            let mut records = parse(Path::new("x.vcf"), &card)?;
+            for _ in 0..2 {
+                assert_eq!(
+                    contacts::sync(&path, &mut machine, &mut records, false)?,
+                    (0, 1)
+                );
+                assert_eq!(
+                    formats::field(records.values().next().unwrap(), "FN"),
+                    Some(name)
+                );
+            }
         }
         Ok(())
     }

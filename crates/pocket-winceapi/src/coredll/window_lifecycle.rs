@@ -615,6 +615,7 @@ pub(super) fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
     }
     ctx.kernel.window_userdata.remove(&hwnd);
     ctx.kernel.window_procs.insert(hwnd, wnd_proc);
+    ctx.kernel.publish_broadcast_window(hwnd);
     ctx.kernel.window_classes.insert(hwnd, class_name.clone());
     let title_ptr = ctx.arg_u32(2)?;
     let title = if title_ptr == 0 {
@@ -2443,6 +2444,9 @@ pub(super) fn set_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     } else {
         0
     };
+    if matches!(n_index, -4 | -16) {
+        ctx.kernel.publish_broadcast_window(hwnd);
+    }
     Ok(DispatchOutcome::ReturnedR0(previous))
 }
 

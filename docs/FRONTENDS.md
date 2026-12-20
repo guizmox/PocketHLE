@@ -40,6 +40,11 @@ shared collection. Records already copied to the guest stay there.
   and `.eml` files up to 8 MiB. Android browses the app's exchange folder.
   Import syncs immediately when connected, except after a snapshot restore.
 - **Export library** opens the browser to choose a folder and a new name.
+  The default `library.zip` contains the current installation’s database
+  (including partnership and sync history) and one file per item in Contacts,
+  Calendar, Tasks or Inbox. Sync first to include pending guest changes.
+  The ZIP is unencrypted and cannot be imported directly. It excludes other
+  installations and unrelated files transferred to the device.
   Use `.vcf` for contacts, `.ics` for events and tasks, `.eml` for one message
   or `.mail` for a new folder of messages.
 - **Send Files** opens the host browser first. Select one file, open its
@@ -48,8 +53,12 @@ shared collection. Records already copied to the guest stay there.
   stays unchanged. Transfers create new files only, up to 16 MiB each.
   With only `rapisrv.exe`, these transfers are the only device operations.
 
-The menu shows the profile, partnership and device counts from the last
-exchange. A dash means unread. The last successful sync time survives a
+**Library** counts saved local records. **Device** reads the guest stores
+when the image starts and at each sync. Contact counts also refresh after
+guest edits, even while disconnected. A dash means unread. Refreshing
+counts never merges records. **Sync now** reconciles changes in both
+directions and checks written contacts against the guest store.
+The last successful sync time survives a
 restart and advances only when no records conflict or are skipped. Desktop
 shows UTC and Android shows local time.
 
