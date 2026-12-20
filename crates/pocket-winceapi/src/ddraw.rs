@@ -13,6 +13,10 @@ const DDERR_OUTOFMEMORY: u32 = 0x8007_000e;
 const DDERR_NOTFOUND: u32 = 0x8876_00ff;
 const E_NOINTERFACE: u32 = 0x8000_4002;
 const DDSD_BACKBUFFERCOUNT: u32 = 0x20;
+const CE_BACKBUFFER: u32 = 0x02;
+const CE_FLIP: u32 = 0x04;
+const CE_PRIMARY: u32 = 0x40;
+const CE_PRIMARY_FLIP: u32 = CE_PRIMARY | CE_FLIP;
 const DDSCAPS_BACKBUFFER: u32 = 0x4;
 const DDSCAPS_COMPLEX: u32 = 0x8;
 const DDSCAPS_FLIP: u32 = 0x10;
@@ -313,6 +317,7 @@ pub fn register(d: &mut WinCeDispatcher) {
             "clipper_get_clip_list" | "clipper_set_clip_list" => unsupported_ddraw,
             "surface_qi" => surface_qi,
             "surface_add_ref" => surface_add_ref,
+            "surface_enum_attached" => surface_enum_attached,
             "surface_get_attached" => surface_get_attached,
             "surface_release" => surface_release,
             "surface_update_overlay" => surface_update_overlay,
@@ -352,6 +357,20 @@ fn dynamic_address(ctx: &CallCtx<'_>, name: &str) -> u32 {
                 .and_then(|m| m.get(name).copied())
         })
         .unwrap_or(0)
+}
+
+// Distinguish the compact and retained COM layouts without adding
+// host-side object state or changing the snapshot representation.
+fn has_method(ctx: &mut CallCtx<'_>, object: u32, slot: u32, name: &str) -> bool {
+    let target = dynamic_address(ctx, name);
+    target != 0
+        && ctx
+            .cpu
+            .read_u32_le(object)
+            .ok()
+            .and_then(|table| table.checked_add(slot * 4))
+            .and_then(|entry| ctx.cpu.read_u32_le(entry).ok())
+            == Some(target)
 }
 
 fn write_vtable(ctx: &mut CallCtx<'_>, ptr: u32, names: &[&str]) -> Result<(), KernelError> {
@@ -416,7 +435,7 @@ fn alloc_object_with(
 /// from somewhere else falls back instead of reading garbage geometry.
 const SURFACE_MAGIC: u32 = 0x5048_5346;
 
-// A retained flip chain shares the Surface4/Surface5 prefix. Each member
+// Compact and retained flip chains share the same private state. Each member
 // is a real reference-counted surface. Guest-heap state is snapshotted
 // with its vtable and pixels, and the front holds one reference to the back.
 const FLIP_SURFACE_MAGIC: u32 = 0x5048_5343;
@@ -691,6 +710,15 @@ fn surface_from_desc(ctx: &mut CallCtx<'_>, desc: u32) -> Result<SurfaceRecord, 
 fn ddraw_create_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let desc = ctx.arg_u32(1)?;
     let out = ctx.arg_u32(2)?;
+    // Mobile DDSURFACEDESC has lXPitch before dwBackBufferCount.
+    if desc != 0
+        && ctx.cpu.read_u32_le(desc)? == DDSURFACEDESC_SIZE
+        && ctx.cpu.read_u32_le(desc + 4)? & (1 | DDSD_BACKBUFFERCOUNT) == (1 | DDSD_BACKBUFFERCOUNT)
+        && ctx.cpu.read_u32_le(desc + 100)? & CE_PRIMARY_FLIP == CE_PRIMARY_FLIP
+    {
+        let count = ctx.cpu.read_u32_le(desc + 24)?;
+        return create_flip_chain(ctx, out, count, &SURFACE_METHODS);
+    }
     let record = match surface_from_desc(ctx, desc) {
         Ok(record) => record,
         Err(error) => {
@@ -716,15 +744,15 @@ fn ddraw_create_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
 fn ddraw4_create_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let desc = ctx.arg_u32(1)?;
     let out = ctx.arg_u32(2)?;
-    ensure_framebuffer(ctx)?;
     if desc != 0
         && ctx.cpu.read_u32_le(desc).ok() == Some(124)
         && ctx.cpu.read_u32_le(desc + 4)? & (1 | DDSD_BACKBUFFERCOUNT) == (1 | DDSD_BACKBUFFERCOUNT)
         && ctx.cpu.read_u32_le(desc + 104)? & PRIMARY_FLIP_CAPS == PRIMARY_FLIP_CAPS
     {
         let count = ctx.cpu.read_u32_le(desc + 20)?;
-        return create_flip_chain(ctx, out, count);
+        return create_flip_chain(ctx, out, count, &SURFACE5_METHODS);
     }
+    ensure_framebuffer(ctx)?;
     let record = match surface_from_desc(ctx, desc) {
         Ok(record) => record,
         Err(error) => {
@@ -757,13 +785,14 @@ fn alloc_flip_surface(
     ctx: &mut CallCtx<'_>,
     record: SurfaceRecord,
     backbuffer: u32,
+    methods: &[&str],
 ) -> Result<u32, KernelError> {
     let mut private = [0; 8];
     private[..6].copy_from_slice(&record.private_words());
     private[0] = FLIP_SURFACE_MAGIC;
     private[6] = 1;
     private[7] = backbuffer;
-    alloc_object_with(ctx, &SURFACE5_METHODS, FAKE_SURFACE, &private)
+    alloc_object_with(ctx, methods, FAKE_SURFACE, &private)
 }
 
 fn alloc_flip_member(
@@ -772,6 +801,7 @@ fn alloc_flip_member(
     pitch: u32,
     primary: bool,
     backbuffer: u32,
+    methods: &[&str],
 ) -> Result<u32, KernelError> {
     let owned = !primary || pitch != panel.pitch;
     let mut record = SurfaceRecord {
@@ -793,7 +823,7 @@ fn alloc_flip_member(
             let area = (0, 0, panel.width, panel.height);
             copy_rect(ctx, panel, area, record, area)?;
         }
-        alloc_flip_surface(ctx, record, backbuffer)
+        alloc_flip_surface(ctx, record, backbuffer, methods)
     })();
     if owned && !matches!(object, Ok(pointer) if pointer != 0) {
         ctx.kernel.heap.free(record.pixels);
@@ -805,6 +835,7 @@ fn create_flip_chain(
     ctx: &mut CallCtx<'_>,
     out: u32,
     count: u32,
+    methods: &[&str],
 ) -> Result<DispatchOutcome, KernelError> {
     if out == 0 || ctx.cpu.check_guest_access(out, 4, Prot::WRITE).is_err() {
         return Ok(DispatchOutcome::ReturnedR0(DDERR_INVALIDPARAMS));
@@ -817,6 +848,7 @@ fn create_flip_chain(
             0x8000_4001 // E_NOTIMPL: only a single back buffer is supported.
         }));
     }
+    ensure_framebuffer(ctx)?;
     let panel = panel_record(ctx);
     // The native Gizmondo flip surfaces have one extra RGB565 word per row.
     // The visible display still has 320 columns and its own packed storage.
@@ -825,11 +857,11 @@ fn create_flip_chain(
     } else {
         panel.pitch
     };
-    let back = alloc_flip_member(ctx, panel, pitch, false, 0)?;
+    let back = alloc_flip_member(ctx, panel, pitch, false, 0, methods)?;
     if back == 0 {
         return Ok(DispatchOutcome::ReturnedR0(DDERR_OUTOFMEMORY));
     }
-    let front = match alloc_flip_member(ctx, panel, pitch, true, back) {
+    let front = match alloc_flip_member(ctx, panel, pitch, true, back, methods) {
         Ok(front) if front != 0 => front,
         other => {
             release_flip_surface(ctx, back)?;
@@ -1149,12 +1181,28 @@ fn ddraw_get_available_vid_mem(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
 /// The compact CE DDCAPS has independent surface, blit and overlay masks.
 fn ddraw_get_caps(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     const CE_CAPS_SIZE: u32 = 112;
+    let object = ctx.arg_u32(0)?;
     let driver = ctx.arg_u32(1)?;
     let emulation = ctx.arg_u32(2)?;
     let video_memory = ctx.kernel.framebuffer.byte_size().saturating_mul(4);
     for out in [driver, emulation] {
-        if out == 0 || ctx.cpu.read_u32_le(out).ok() != Some(CE_CAPS_SIZE) {
+        // Some CE clients pass zeroed output structures. Never assume a
+        // smaller explicit size can accommodate a complete DDCAPS.
+        if out == 0 {
             continue;
+        }
+        let declared = ctx.cpu.read_u32_le(out).ok();
+        if declared != Some(CE_CAPS_SIZE)
+            && !(declared == Some(0) && has_method(ctx, object, 9, "ddraw_get_caps"))
+        {
+            continue;
+        }
+        if ctx
+            .cpu
+            .check_guest_access(out, CE_CAPS_SIZE, Prot::WRITE)
+            .is_err()
+        {
+            return Ok(DispatchOutcome::ReturnedR0(DDERR_INVALIDPARAMS));
         }
         let mut caps = [0u32; (CE_CAPS_SIZE / 4) as usize];
         caps[0] = CE_CAPS_SIZE;
@@ -1307,6 +1355,58 @@ fn release_flip_surface(ctx: &mut CallCtx<'_>, object: u32) -> Result<u32, Kerne
     ctx.kernel.heap.free(table);
     ctx.kernel.heap.free(object);
     Ok(0)
+}
+
+/// A chain owns one attachment. Both CANCEL and CONTINUE therefore end
+/// enumeration after the first callback. The caller owns its returned reference.
+fn surface_enum_attached(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    use crate::guest_callbacks::{self, Frame, WINCE};
+
+    // The callback can release either surface. Resume without touching them.
+    if Frame::pending(ctx, WINCE)? {
+        let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
+        return Frame::enter(ctx, WINCE, owner)?.finish(ctx, 0);
+    }
+    let object = ctx.arg_u32(0)?;
+    let user = ctx.arg_u32(1)?;
+    let callback = ctx.arg_u32(2)?;
+    if callback == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(DDERR_INVALIDPARAMS));
+    }
+    let Some(back) = flip_backbuffer(ctx, object) else {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    };
+    let Some(record) = surface_record(ctx, back) else {
+        return Ok(DispatchOutcome::ReturnedR0(DDERR_NOTFOUND));
+    };
+    let compact = has_method(ctx, object, 5, "surface_enum_attached");
+    let size = if compact { DDSURFACEDESC_SIZE } else { 124 };
+    let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
+    let frame = Frame::enter(ctx, WINCE, owner)?;
+    let Some(desc) = ctx.kernel.heap.alloc(size) else {
+        return frame.finish(ctx, DDERR_OUTOFMEMORY);
+    };
+    if let Err(error) = frame.own(ctx, desc) {
+        ctx.kernel.heap.free(desc);
+        frame.finish(ctx, 0)?;
+        return Err(error);
+    }
+    let setup = (|| {
+        write_flip_desc(ctx, desc, record, compact)?;
+        retain_flip_surface(ctx, back)
+    })();
+    if let Err(error) = setup {
+        frame.finish(ctx, 0)?;
+        return Err(error);
+    }
+    match frame.call(ctx, 1, callback, [back, desc, user, 0]) {
+        Ok(outcome) => Ok(outcome),
+        Err(error) => {
+            release_flip_surface(ctx, back)?;
+            frame.finish(ctx, 0)?;
+            Err(error)
+        }
+    }
 }
 
 fn surface_get_attached(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -1516,6 +1616,42 @@ fn write_surface_desc(ctx: &mut CallCtx<'_>, desc: u32, surface: u32) -> Result<
     )
 }
 
+/// Lock, GetSurfaceDesc and enumeration must agree on the attachment role.
+fn write_flip_desc(
+    ctx: &mut CallCtx<'_>,
+    desc: u32,
+    record: SurfaceRecord,
+    compact: bool,
+) -> Result<(), KernelError> {
+    let SurfaceRecord {
+        width,
+        height,
+        pitch,
+        pixels,
+        primary,
+    } = record;
+    if compact {
+        let mut bytes = surface_desc_bytes(width, height, pitch, pixels);
+        let caps = if primary {
+            CE_PRIMARY_FLIP
+        } else {
+            CE_BACKBUFFER | CE_FLIP
+        };
+        bytes[100..104].copy_from_slice(&caps.to_le_bytes());
+        ctx.cpu.write_mem(desc, &bytes)?;
+    } else {
+        let mut bytes = surface_desc2_bytes(width, height, pitch, pixels, primary);
+        let caps = if primary {
+            PRIMARY_FLIP_CAPS
+        } else {
+            DDSCAPS_BACKBUFFER | DDSCAPS_FLIP
+        };
+        bytes[104..108].copy_from_slice(&caps.to_le_bytes());
+        ctx.cpu.write_mem(desc, &bytes)?;
+    }
+    Ok(())
+}
+
 fn write_record_desc(
     ctx: &mut CallCtx<'_>,
     desc: u32,
@@ -1564,7 +1700,13 @@ fn surface_desc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let desc = ctx.arg_u32(1)?;
     let record = this_surface(ctx)?.unwrap_or_else(|| panel_record(ctx));
     if desc != 0 {
-        write_record_desc(ctx, desc, record)?;
+        let object = ctx.arg_u32(0)?;
+        if flip_surface(ctx, object) {
+            let compact = has_method(ctx, object, 5, "surface_enum_attached");
+            write_flip_desc(ctx, desc, record, compact)?;
+        } else {
+            write_record_desc(ctx, desc, record)?;
+        }
     }
     Ok(DispatchOutcome::ReturnedR0(0))
 }
@@ -1708,7 +1850,9 @@ fn surface_lock(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let desc = ctx.arg_u32(2)?;
     let record = this_surface(ctx)?.unwrap_or_else(|| panel_record(ctx));
     if desc != 0 {
-        if retained {
+        if flip_surface(ctx, object) {
+            write_flip_desc(ctx, desc, record, !retained)?;
+        } else if retained {
             // The retained interface returns DDSURFACEDESC2. Some DXPAK
             // callers pass an uninitialized output structure; its contents
             // must not select the compact header's different field offsets.
@@ -2226,6 +2370,15 @@ mod tests {
 
         let (mut cpu, mut kernel, mut dispatcher) = setup();
         cpu.write_mem(0x1100, &112u32.to_le_bytes()).unwrap();
+        kernel
+            .dynamic_exports
+            .entry(FAKE_MODULE_HANDLE)
+            .or_default()
+            .insert("ddraw_get_caps".into(), 0x7000_1000);
+        cpu.write_mem(0x1800, &0x1900u32.to_le_bytes()).unwrap();
+        cpu.write_mem(0x1900 + 9 * 4, &0x7000_1000u32.to_le_bytes())
+            .unwrap();
+        cpu.write_mem(0x1200, &[0; 112]).unwrap();
         cpu.write_mem(0x1170, &[0x7f; 4]).unwrap();
         assert_eq!(
             call(
@@ -2234,9 +2387,14 @@ mod tests {
                 &mut dispatcher,
                 "coredll.dll",
                 "ddraw_get_caps",
-                &[0, 0x1100, 0]
+                &[0x1800, 0x1100, 0x1200]
             ),
             DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_u32_le(0x1200).unwrap(), 112);
+        assert_eq!(
+            cpu.read_u32_le(0x1210).unwrap() & (CE_BACKBUFFER | CE_FLIP),
+            CE_BACKBUFFER | CE_FLIP
         );
         assert_eq!(cpu.read_u32_le(0x1148).unwrap(), 0x8000_0001);
         assert_eq!(cpu.read_mem(0x1170, 4).unwrap(), [0x7f; 4]);
@@ -2673,6 +2831,101 @@ mod tests {
             .unwrap(),
             DispatchOutcome::ReturnedR0(0x8007_0057)
         );
+    }
+
+    #[test]
+    fn enum_attached_keeps_the_back_buffer_alive_across_the_guest_callback() {
+        use super::*;
+        use crate::bluetooth::tests::{call, setup};
+        use crate::guest_callbacks::WINCE;
+        use pocket_cpu::{regs::ArmReg, Cpu};
+        use DispatchOutcome::{JumpTo, ReturnedR0};
+
+        for compact in [true, false] {
+            let (mut cpu, mut kernel, mut dispatcher) = setup();
+            kernel.framebuffer.resize(240, 400);
+            cpu.map_region(0x5000_0000, 0x100000, Prot::READ | Prot::WRITE)
+                .unwrap();
+            kernel.heap = pocket_kernel::Heap::new(0x5000_0000, 0x100000);
+            let exports = kernel
+                .dynamic_exports
+                .entry(FAKE_MODULE_HANDLE)
+                .or_default();
+            exports.insert(WINCE.continue_name.into(), 0x7000_0000);
+            exports.insert("surface_enum_attached".into(), 0x7000_1000);
+            let free = kernel.heap.free_bytes();
+            macro_rules! invoke {
+                ($name:expr, $args:expr) => {
+                    call(
+                        &mut cpu,
+                        &mut kernel,
+                        &mut dispatcher,
+                        "coredll.dll",
+                        $name,
+                        &$args,
+                    )
+                };
+            }
+            let (create, size, count, caps, flags, back_flags) = if compact {
+                (
+                    "ddraw_create_surface",
+                    108u32,
+                    24,
+                    100,
+                    CE_PRIMARY_FLIP,
+                    CE_BACKBUFFER | CE_FLIP,
+                )
+            } else {
+                (
+                    "ddraw4_create_surface",
+                    124,
+                    20,
+                    104,
+                    PRIMARY_FLIP_CAPS,
+                    DDSCAPS_BACKBUFFER | DDSCAPS_FLIP,
+                )
+            };
+            for (offset, value) in [(0, size), (4, 1 | DDSD_BACKBUFFERCOUNT), (caps, flags)] {
+                cpu.write_mem(0x1100 + offset, &value.to_le_bytes())
+                    .unwrap();
+            }
+            assert_eq!(
+                invoke!(create, [0, 0x1100, 0x1000, 0]),
+                ReturnedR0(DDERR_INVALIDPARAMS)
+            );
+            assert_eq!(kernel.heap.free_bytes(), free);
+            cpu.write_mem(0x1100 + count, &1u32.to_le_bytes()).unwrap();
+            assert_eq!(invoke!(create, [0, 0x1100, 0x1000, 0]), ReturnedR0(0));
+            let front = cpu.read_u32_le(0x1000).unwrap();
+            assert_eq!(
+                invoke!("surface_enum_attached", [front, 0, 0]),
+                ReturnedR0(DDERR_INVALIDPARAMS)
+            );
+            assert_eq!(
+                invoke!("surface_enum_attached", [front, 123, 0x1234]),
+                JumpTo(0x1234)
+            );
+            let back = cpu.read_reg(ArmReg::R0).unwrap();
+            let desc = cpu.read_reg(ArmReg::R1).unwrap();
+            assert_eq!(cpu.read_reg(ArmReg::R2).unwrap(), 123);
+            assert_eq!(cpu.read_u32_le(desc).unwrap(), size);
+            assert_eq!(cpu.read_u32_le(desc + caps).unwrap(), back_flags);
+            assert_eq!(cpu.read_u32_le(desc + 16).unwrap(), 480);
+            assert_eq!(cpu.read_u32_le(desc + 8).unwrap(), 400);
+            assert_eq!(cpu.read_u32_le(desc + 12).unwrap(), 240);
+            assert_eq!(invoke!("surface_release", [front]), ReturnedR0(0));
+            assert_eq!(
+                invoke!(WINCE.continue_name, [u32::from(compact)]),
+                JumpTo(0x7000_0000)
+            );
+            assert_eq!(invoke!("surface_enum_attached", []), ReturnedR0(0));
+            assert_eq!(
+                invoke!("surface_enum_attached", [back, 0, 0x1234]),
+                ReturnedR0(0)
+            );
+            assert_eq!(invoke!("surface_release", [back]), ReturnedR0(0));
+            assert_eq!(kernel.heap.free_bytes(), free);
+        }
     }
 
     #[test]

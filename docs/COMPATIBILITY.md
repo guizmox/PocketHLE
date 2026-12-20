@@ -1,6 +1,6 @@
 # Compatibility
 
-**192 entries** · 129 PocketPC / Windows Mobile · 63 Gizmondo
+**193 entries** · 130 PocketPC / Windows Mobile · 63 Gizmondo
 
 The lists include games, demos, benchmarks, utilities and GTShell versions.
 For detailed Gizmondo results and known issues, see the
@@ -34,6 +34,7 @@ same game may need different settings.
 | Asphalt 4 HD (WVGA) (Gameloft) | Portrait | 480×800 | 90° CCW | Default | — |
 | Asphalt 4 v1.0.5 (VGA) (Gameloft) | Portrait | 480×640 | 0° | Default | — |
 | Assassin’s Creed (Gameloft) | Landscape | 800×480 | 0° | 15 | — |
+| Beertime X2 (Dekadence) | Portrait | 240×400 | 90° CCW | Default | — |
 | Bejeweled 2 (PopCap/Astraware) | Portrait | Auto | 0° | Default | — |
 | Big Range Hunting 3D (Gameloft) [★](#notes-on-specific-builds) | Landscape | 320×240 | 0° | 10 | — |
 | Brad Mitchum: Lost in Time (Astraware) | Portrait | Auto | 90° CW | Default | — |

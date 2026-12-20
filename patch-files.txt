@@ -1,2 +1,3 @@
-docs/AGENTS.md
-docs/SNAPSHOT-WINCE-FORMAT.md
+crates/pocket-winceapi/src/ddraw.rs
+docs/COMPATIBILITY.md
+docs/GPU.md

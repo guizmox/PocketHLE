@@ -451,6 +451,10 @@ with compact slots. Both views share pixels and use separate vtables.
 | Compact | 108 bytes | `0x40` | Flip | 19 |
 | Retained | 124 bytes | `0x200` | BltFast | 25 |
 
+Both layouts support one back buffer. `EnumAttachedSurfaces` passes the
+matching descriptor and a reference to the callback. The caller must release
+that reference. Drawing to the back buffer becomes visible on `Flip`.
+
 A writable 124-byte result with null RECT/event and WRITEONLY identifies
 retained Lock even with uninitialized `dwSize`. Write exactly DDSURFACEDESC2.
 Retained Unlock uses slot 32, AlphaBlt 45 and OFFSCREENPLAIN flag `0x40`.
