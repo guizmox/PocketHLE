@@ -6553,15 +6553,16 @@ fn get_message_sends_double_click_only_to_registered_classes() {
 
 #[test]
 fn pointer_messages_report_left_button_state_per_event() {
+    let k = fresh_kernel();
     let x = 17u16;
     let y = 31u16;
     let lparam = ((y as u32) << 16) | x as u32;
     assert_eq!(
-        input_to_message(InputEvent::PointerDown { x, y }),
+        input_to_message(&k, InputEvent::PointerDown { x, y }),
         Some((WM_LBUTTONDOWN, MK_LBUTTON, lparam))
     );
     assert_eq!(
-        input_to_message(InputEvent::PointerUp { x, y }),
+        input_to_message(&k, InputEvent::PointerUp { x, y }),
         Some((WM_LBUTTONUP, 0, lparam))
     );
 }

@@ -790,18 +790,6 @@ const SW_MINIMIZE: u32 = 6;
 const SW_RESTORE: u32 = 9;
 const WM_KILLFOCUS: u32 = 8;
 
-pub(crate) fn finish_gx_minimize(kernel: &mut KernelState) {
-    if std::mem::take(&mut kernel.gx_minimize_pending)
-        && kernel.owns_fullscreen_gx(FAKE_HWND)
-        && kernel.pocket_pc_main_window(FAKE_HWND)
-        && active_window(kernel) == FAKE_HWND
-        && window_is_visible(kernel, FAKE_HWND)
-        && kernel.posted_messages.len() <= 254
-    {
-        minimize_pocket_pc(kernel, FAKE_HWND);
-    }
-}
-
 fn minimize_pocket_pc(kernel: &mut KernelState, hwnd: u32) {
     kernel.reset_foreground_input();
     kernel.active_window = 0;
@@ -910,16 +898,10 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         if !visible || ctx.kernel.posted_messages.len() > 254 {
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
-        // The taskbar can take ownership only after the guest releases GX.
-        ctx.kernel.gx_minimize_pending =
-            ctx.kernel.owns_fullscreen_gx(hwnd) && !ctx.kernel.gx_suspended;
-        if !ctx.kernel.gx_minimize_pending {
-            minimize_pocket_pc(ctx.kernel, hwnd);
-        }
+        // A GX owner may call GXSuspend from WM_ACTIVATE itself.
+        // Deactivation must not wait for the display to be released.
+        minimize_pocket_pc(ctx.kernel, hwnd);
         return Ok(DispatchOutcome::ReturnedR0(1));
-    }
-    if hwnd == FAKE_HWND && cmd_show != SW_MINIMIZE {
-        ctx.kernel.gx_minimize_pending = false;
     }
     // SW_SHOW preserves the current size state. A nested request from
     // WM_KILLFOCUS must not reactivate the window and loop back into it.
@@ -3310,7 +3292,6 @@ fn activate_window(ctx: &mut CallCtx<'_>, hwnd: u32) -> u32 {
         return 0;
     }
     if hwnd == 0 || ctx.kernel.window_procs.contains_key(&hwnd) {
-        ctx.kernel.gx_minimize_pending = false;
         ctx.kernel.active_window = hwnd;
         if hwnd != 0 {
             raise_window_panels(ctx.kernel, hwnd);
@@ -3328,7 +3309,6 @@ pub fn activate_taskbar_window(kernel: &mut KernelState, hwnd: u32) -> bool {
     if kernel.window_styles[&hwnd].0 & 0x20000000 != 0 {
         classic_window::show_state(kernel, hwnd, 0xf120);
     }
-    kernel.gx_minimize_pending = false;
     kernel.active_window = hwnd;
     raise_window_panels(kernel, hwnd);
     kernel.composite_controls();

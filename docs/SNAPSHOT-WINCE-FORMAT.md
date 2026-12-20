@@ -163,7 +163,6 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0516` | 1 | Optional | Graphics | `all_keys` |
 | `0x0517` | 1 | Optional | Graphics | `hardware_keyboard_disabled` |
 | `0x0518` | 1 | Optional | Graphics | `main_panel_lock` |
-| `0x0519` | 1 | Optional | Graphics | `gx_minimize_pending` |
 | `0x0601` | 1 | Required | Scheduler and continuations | `schedule` |
 | `0x0602` | 1 | Optional | Scheduler and continuations | `timed_send` |
 | `0x0603` | 1 | Optional | Scheduler and continuations | `fibers` |

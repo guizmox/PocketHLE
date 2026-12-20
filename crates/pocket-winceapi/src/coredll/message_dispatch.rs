@@ -685,7 +685,10 @@ pub(super) const BN_CLICKED: u32 = 0;
 /// Convert a host-driven [`pocket_kernel::InputEvent`] into the
 /// `(msg, wParam, lParam)` triple a real Win32 window message
 /// would carry. Returns `None` for events we don't currently model.
-pub(super) fn input_to_message(ev: pocket_kernel::InputEvent) -> Option<(u32, u32, u32)> {
+pub(super) fn input_to_message(
+    kernel: &KernelState,
+    ev: pocket_kernel::InputEvent,
+) -> Option<(u32, u32, u32)> {
     match ev {
         InputEvent::Text { character } => Some((0x102, character as u32, 1)),
         InputEvent::MouseMessage {
@@ -716,12 +719,12 @@ pub(super) fn input_to_message(ev: pocket_kernel::InputEvent) -> Option<(u32, u3
             Some((WM_MOUSEMOVE, MK_LBUTTON, lparam))
         }
         pocket_kernel::InputEvent::KeyDown { vk } => {
-            Some((WM_KEYDOWN, vk as u32, virtual_key::key_lparam(vk)))
+            Some((WM_KEYDOWN, vk as u32, virtual_key::key_lparam(kernel, vk)))
         }
         pocket_kernel::InputEvent::KeyUp { vk } => Some((
             WM_KEYUP,
             vk as u32,
-            0xC000_0000 | virtual_key::key_lparam(vk),
+            0xC000_0000 | virtual_key::key_lparam(kernel, vk),
         )),
         InputEvent::HotKey {
             registration,
@@ -855,7 +858,7 @@ pub(super) fn key_repeat_if_due(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32)
     Some((
         WM_KEYDOWN,
         vk as u32,
-        0x4000_0000 | virtual_key::key_lparam(vk),
+        0x4000_0000 | virtual_key::key_lparam(ctx.kernel, vk),
     ))
 }
 
@@ -869,7 +872,7 @@ pub(super) fn repeat_message(kernel: &KernelState, vk: u16) -> Option<(u32, u32,
         input_window(kernel),
         WM_KEYDOWN,
         u32::from(vk),
-        0x4000_0000 | virtual_key::key_lparam(vk),
+        0x4000_0000 | virtual_key::key_lparam(kernel, vk),
     ))
 }
 

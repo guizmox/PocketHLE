@@ -1473,8 +1473,6 @@ pub struct KernelState {
     pub gx_layout_scratch: Vec<u8>,
     /// Physical GAPI panel layout; false preserves the linear display profile.
     pub gapi_column_major: bool,
-    /// A task switch requested while the main window still owns the live GX display.
-    pub gx_minimize_pending: bool,
     /// Reusable scratch buffer for guest-side bulk-memory ops
     /// (`memcpy`, `memmove`, `memcmp`, `memset`). Derby and similar
     /// games drive blits row-by-row through guest `memcpy`, hitting
@@ -2969,13 +2967,6 @@ impl KernelState {
             && self.ce_version.is_none()
             && !self.window_aux.classic.enabled
             && self.shell_registration.taskbar.is_none()
-    }
-
-    pub fn owns_fullscreen_gx(&self, hwnd: u32) -> bool {
-        hwnd != 0
-            && self.controls.direct_surface_hwnd == hwnd
-            && self.gdi.shell_menus.gx_fullscreen
-            && self.controls.panel(hwnd).is_none()
     }
 
     /// The standalone Pocket PC taskbar represents the main application.
@@ -6024,7 +6015,6 @@ impl Process {
                 gx_previous_readback: Vec::new(),
                 gx_layout_scratch: Vec::new(),
                 gapi_column_major: false,
-                gx_minimize_pending: false,
                 mem_op_scratch: Vec::new(),
                 mem_op_scratch_b: Vec::new(),
                 bit_blt_src_scratch: Vec::new(),

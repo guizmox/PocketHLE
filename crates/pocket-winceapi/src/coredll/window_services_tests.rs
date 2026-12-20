@@ -1810,92 +1810,176 @@ fn image_metadata_rejects_the_previous_layout_before_decoding() {
 }
 
 #[test]
-fn deferred_minimize_survives_restore_and_can_be_cancelled() {
+fn gx_owner_can_suspend_in_response_to_deactivation() {
     use pocket_kernel::Dispatcher;
-    for (cancel, api) in [
-        (false, "?GXSuspend@@YAHXZ"),
-        (false, "?GXCloseDisplay@@YAHXZ"),
-        (true, "?GXSuspend@@YAHXZ"),
-    ] {
-        let (mut cpu, mut k, mut d) = fixture();
-        fullscreen_gx(&mut k, 480, 800);
+    let (mut cpu, mut k, mut d) = fixture();
+    fullscreen_gx(&mut k, 480, 800);
+    for _ in 0..2 {
         value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
-        assert!(k.gx_minimize_pending);
-        let mut k = cold(&mut k);
-        assert_eq!(k.user_pixel_scale(), 2);
-        if cancel {
-            value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 9]);
-        }
+    }
+    assert!(k.pocket_pc_minimized());
+    assert!(!k.gx_suspended);
+    let mut k = cold(&mut k);
+    assert_eq!(
+        k.posted_messages.pop_front(),
+        Some((FAKE_HWND, WM_ACTIVATE, 0, 0))
+    );
+    for (api, suspended) in [("?GXSuspend@@YAHXZ", true), ("?GXResume@@YAHXZ", false)] {
         let thunk = pocket_kernel::Thunk {
             dll: "gx.dll".into(),
             binding: pocket_pe::ImportBinding::Name(api.into()),
             ..tests::dummy_thunk()
         };
-        for _ in 0..2 {
+        assert_eq!(
+            d.dispatch(&mut cpu, &thunk, &mut k).unwrap(),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        assert_eq!(k.gx_suspended, suspended);
+        if suspended {
+            assert_eq!(k.posted_messages.pop_front(), Some((FAKE_HWND, 8, 0, 0)));
+            assert!(k.posted_messages.is_empty());
+            value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 9]);
             assert_eq!(
-                d.dispatch(&mut cpu, &thunk, &mut k).unwrap(),
-                DispatchOutcome::ReturnedR0(1)
+                k.posted_messages.pop_front(),
+                Some((FAKE_HWND, WM_ACTIVATE, 1, 0))
             );
         }
-        assert!(!k.gx_minimize_pending);
-        assert_eq!(k.pocket_pc_minimized(), !cancel);
-        assert_eq!(k.posted_messages.len(), if cancel { 0 } else { 2 });
     }
+    assert_eq!(k.active_window, FAKE_HWND);
+    assert!(k.gdi.shell_menus.gx_fullscreen);
 }
 
 #[test]
-fn shell_minimize_respects_active_fullscreen_display_ownership() {
-    for (fullscreen, suspended, owner, minimized) in [
-        (true, false, FAKE_HWND, false),
-        (true, true, FAKE_HWND, true),
-        (false, false, FAKE_HWND, true),
-        (true, false, FAKE_HWND + 1, true),
+fn dynamic_gx_input_exports_are_distinct() {
+    let (mut cpu, mut k, mut d) = fixture();
+    for (api, addr) in [
+        ("?GXOpenInput@@YAHXZ", 0x1110),
+        ("?GXCloseInput@@YAHXZ", 0x2220),
     ] {
-        let (mut cpu, mut k, mut d) = fixture();
-        pocket_pc_application(&mut k);
-        k.gdi.shell_menus.gx_fullscreen = fullscreen;
-        k.controls.direct_surface_hwnd = owner;
-        k.gx_suspended = suspended;
-        value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
-        assert_eq!(k.pocket_pc_minimized(), minimized);
-        assert_eq!(k.posted_messages.is_empty(), !minimized);
-        if !minimized {
-            assert_eq!(k.active_window, FAKE_HWND);
-        }
+        k.dynamic_exports
+            .entry(0x10000001)
+            .or_default()
+            .insert(api.into(), addr);
+        wide(&mut cpu, 0x50000000, api);
+        assert_eq!(
+            value(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "GetProcAddressW",
+                &[0x10000001, 0x50000000]
+            ),
+            addr
+        );
     }
 }
 
 #[test]
-fn application_buttons_are_not_number_keys() {
+fn pda_buttons_use_distinct_extended_scans() {
     let (mut cpu, mut k, mut d) = fixture();
     pocket_pc_application(&mut k);
-    for vk in pocket_kernel::gapi::POCKET_PC_BUTTONS {
+    for (vk, code) in pocket_kernel::gapi::POCKET_PC_BUTTONS
+        .into_iter()
+        .zip([0xe06c, 0xe06d, 0xe021, 0xe032])
+        .chain([(0x72, 0xe012)])
+    {
         let key = u32::from(vk);
-        let scan = key - 0xc1 + 2;
-        let lp = 1;
-        for mode in [0, 4] {
+        let lp = 1 | (1 << 24) | ((code & 255) << 16);
+        for (input, mode, expected) in [
+            (key, 0, code & 255),
+            (key, 4, code),
+            (code, 1, key),
+            (code, 3, key),
+        ] {
             assert_eq!(
-                value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[key, mode]),
-                0
+                value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[input, mode]),
+                expected
             );
         }
-        assert_eq!(
-            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[scan, 1]),
-            u32::from(b'1') + key - 0xc1
+        assert_ne!(
+            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[code & 255, 1]),
+            key
         );
         assert_eq!(
             value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[key, 2]),
             0
         );
         assert_eq!(
-            input_to_message(InputEvent::KeyDown { vk }),
+            input_to_message(&k, InputEvent::KeyDown { vk }),
             Some((WM_KEYDOWN, key, lp))
         );
         assert_eq!(repeat_message(&k, vk).unwrap().3, lp | 0x4000_0000);
         assert_eq!(
-            input_to_message(InputEvent::KeyUp { vk }),
+            input_to_message(&k, InputEvent::KeyUp { vk }),
             Some((WM_KEYUP, key, lp | 0xc000_0000))
         );
+    }
+}
+
+#[test]
+fn handheld_action_and_keyboard_enter_both_translate_to_return() {
+    let (mut cpu, mut k, mut d) = fixture();
+    pocket_pc_application(&mut k);
+    for code in [0x1c, 0xf2] {
+        assert_eq!(
+            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[code, 1]),
+            13
+        );
+    }
+    assert_eq!(
+        value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[13, 0]),
+        0xf2
+    );
+    assert_eq!(
+        value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[13, 2]),
+        13
+    );
+    let press = InputEvent::KeyDown { vk: 13 };
+    assert_eq!(
+        input_to_message(&k, press),
+        Some((WM_KEYDOWN, 13, 0x00f20001))
+    );
+    assert_eq!(repeat_message(&k, 13).unwrap().3, 0x40f20001);
+    assert_eq!(
+        input_to_message(&k, InputEvent::KeyUp { vk: 13 }),
+        Some((WM_KEYUP, 13, 0xc0f20001))
+    );
+    k.ce_version = Some((5, 0, 0));
+    assert_eq!(
+        input_to_message(&k, press),
+        Some((WM_KEYDOWN, 13, 0x001c0001))
+    );
+}
+
+#[test]
+fn application_scans_are_local_to_the_standalone_pda() {
+    let (mut cpu, mut k, mut d) = fixture();
+    pocket_pc_application(&mut k);
+    for image in [true, false] {
+        k.ce_version = image.then_some((5, 0, 0));
+        if !image {
+            k.gapi_action_key = pocket_kernel::gapi::VK_A;
+        }
+        assert_eq!(
+            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[0x72, 4]),
+            0x3d
+        );
+        for vk in pocket_kernel::gapi::POCKET_PC_BUTTONS {
+            assert_eq!(
+                input_to_message(&k, InputEvent::KeyDown { vk }),
+                Some((WM_KEYDOWN, u32::from(vk), 1))
+            );
+            assert_eq!(
+                value(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "MapVirtualKeyW",
+                    &[u32::from(vk), 4]
+                ),
+                0
+            );
+        }
     }
 }
 
@@ -1912,7 +1996,7 @@ fn physical_digit_scans_round_trip_independently_of_the_application_keys() {
             vk
         );
         assert_eq!(
-            input_to_message(InputEvent::KeyDown { vk: digit.into() }),
+            input_to_message(&k, InputEvent::KeyDown { vk: digit.into() }),
             Some((WM_KEYDOWN, vk, 1 | (scan << 16)))
         );
     }
@@ -1926,7 +2010,8 @@ fn suspended_display_does_not_repeat_keys_across_task_switches() {
     k.controls.direct_surface_hwnd = FAKE_HWND;
     k.hold_key(0xc1, 0);
     value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
-    assert_eq!(k.held_keys(), &[0xc1]);
+    assert!(k.held_keys().is_empty());
+    assert!(k.pocket_pc_minimized());
     k.gx_suspended = true;
     value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
     assert!(k.pocket_pc_minimized());

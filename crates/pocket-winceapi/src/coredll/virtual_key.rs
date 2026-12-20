@@ -1,6 +1,7 @@
 //! US keyboard, set 1. The high byte holds the E0/E1 prefix for extended keys.
 //! Keep MapVirtualKeyW and the scan field in keyboard messages in sync.
 use super::*;
+use pocket_kernel::gapi::{POCKET_PC_BUTTONS, VK_RETURN};
 
 // Index is the unprefixed scan code. Zero means no mapping.
 const KEYS: &[u8] = &[
@@ -23,12 +24,33 @@ const EXTENDED: &[(u32, u32)] = &[
     (0xe11d, 0x13),
 ];
 
-// A virtual key without a keyboard-driver mapping has no scan code.
-// In particular, VK_APPn is independent of the number row.
-fn scan(vk: u32) -> u32 {
+// OEM layout for the standalone PDA. The centre switch is a handheld
+// Action key, separate from a typing keyboard's Enter (Set 1, 0x1c).
+// Extended launch and phone keys retain E0 to distinguish them from letters.
+const PDA_KEYS: &[(u32, u32)] = &[
+    (0xf2, VK_RETURN as u32),
+    (0xe06c, POCKET_PC_BUTTONS[0] as u32), // Mail
+    (0xe06d, POCKET_PC_BUTTONS[1] as u32), // Media
+    (0xe021, POCKET_PC_BUTTONS[2] as u32), // Calculator
+    (0xe032, POCKET_PC_BUTTONS[3] as u32), // Browser home
+    (0xe012, 0x72),                        // HPD phone key (VK_TTALK shares VK_F3)
+];
+
+fn device_keys(kernel: &KernelState) -> &'static [(u32, u32)] {
+    if kernel.standalone_pocket_pc() {
+        PDA_KEYS
+    } else {
+        &[]
+    }
+}
+
+fn scan(kernel: &KernelState, vk: u32) -> u32 {
+    if let Some(&(code, _)) = device_keys(kernel).iter().find(|&&(_, key)| key == vk) {
+        return code;
+    }
     match vk {
         0 => 0,
-        0x10..=0x12 => scan(0xa0 + (vk - 0x10) * 2),
+        0x10..=0x12 => scan(kernel, 0xa0 + (vk - 0x10) * 2),
         0x60..=0x69 => {
             [0x52, 0x4f, 0x50, 0x51, 0x4b, 0x4c, 0x4d, 0x47, 0x48, 0x49][(vk - 0x60) as usize]
         }
@@ -52,8 +74,12 @@ fn base_scan(vk: u32) -> u32 {
     KEYS.iter().position(|&k| u32::from(k) == vk).unwrap_or(0) as u32
 }
 
-fn from_scan(code: u32) -> u32 {
-    if let Some((_, key)) = EXTENDED.iter().find(|(s, _)| *s == code) {
+fn from_scan(kernel: &KernelState, code: u32) -> u32 {
+    if let Some((_, key)) = device_keys(kernel)
+        .iter()
+        .chain(EXTENDED)
+        .find(|(s, _)| *s == code)
+    {
         return *key;
     }
     let key = KEYS.get((code & 255) as usize).copied().unwrap_or(0);
@@ -78,21 +104,21 @@ fn character(vk: u32) -> u32 {
 pub(super) fn map_virtual_key(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let code = ctx.arg_u32(0)?;
     let result = match ctx.arg_u32(1)? {
-        0 => scan(code) & 255,
-        1 => match from_scan(code) {
+        0 => scan(ctx.kernel, code) & 255,
+        1 => match from_scan(ctx.kernel, code) {
             key @ 0xa0..=0xa5 => 0x10 + (key - 0xa0) / 2,
             key => key,
         },
         2 => character(code),
-        3 => from_scan(code),
-        4 => scan(code),
+        3 => from_scan(ctx.kernel, code),
+        4 => scan(ctx.kernel, code),
         _ => 0,
     };
     Ok(DispatchOutcome::ReturnedR0(result))
 }
 
-pub(super) fn key_lparam(vk: u16) -> u32 {
-    let code = scan(vk.into());
+pub(super) fn key_lparam(kernel: &KernelState, vk: u16) -> u32 {
+    let code = scan(kernel, vk.into());
     1 | ((code & 255) << 16) | (u32::from(code >> 8 == 0xe0) << 24)
 }
 

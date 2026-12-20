@@ -1765,14 +1765,6 @@ pub(super) fn resolve_dynamic_export(ctx: &CallCtx<'_>, module: u32, name: &str)
             .copied()
             .unwrap_or(0);
     }
-    if module == 0x1000_0001 && name.eq_ignore_ascii_case("?GXCloseInput@@YAHXZ") {
-        return ctx
-            .kernel
-            .dynamic_exports
-            .get(&module)
-            .and_then(|exports| exports.get("?GXOpenInput@@YAHXZ").copied())
-            .unwrap_or(0);
-    }
     ctx.kernel
         .dynamic_exports
         .get(&module)
