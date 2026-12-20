@@ -975,6 +975,7 @@ impl Runner {
                         &emu.process().unwrap().state,
                         ce_image.clone(),
                     )
+                    .after_restore(restored.is_some())
                     .with_library(library_root, &game.id),
                 )
                 .map_err(|e| log::warn!("ActiveSync unavailable: {e}"))

@@ -49,6 +49,8 @@ pub(super) enum Action<'a> {
     Import(&'a Path),
     Export(&'a Path),
     Sync,
+    SyncDeletions,
+    Remove(&'a Path),
 }
 
 impl Device {
@@ -79,6 +81,20 @@ impl Device {
                 ),
                 Some(Sz(existing)) if existing.eq_ignore_ascii_case(name) => {}
                 _ => anyhow::bail!("Nonstandard calendar mapping for {key}"),
+            }
+        }
+        let path = r"HKLM\PMail\Attachments";
+        if !base.contains_key(path) {
+            ensure!(staged.create_key(path), "Cannot configure PMail");
+            for (key, value) in [
+                ("TopDir", "Windows"),
+                ("MiddleDir", ""),
+                ("BottomDir", "Attachments"),
+            ] {
+                ensure!(
+                    staged.set_value(path, key, Sz(value.into())),
+                    "Cannot configure attachment path"
+                );
             }
         }
         let mut free = None;
@@ -155,22 +171,39 @@ impl Device {
             Err(e) => return Err(e.into()),
         };
         let mut prefix = String::new();
+        let deletions = matches!(action, Action::SyncDeletions);
         match action {
             Action::Export(path) => return formats::export(path, &db.records),
-            Action::Import(path) => {
+            Action::Import(path) | Action::Remove(path) => {
                 let mut data = String::new();
                 let file = File::open(path)?;
                 ensure!(file.metadata()?.is_file(), "Select a regular file");
                 file.take(LIMIT as u64 + 1).read_to_string(&mut data)?;
                 let incoming = parse(path, &data)?;
+                if matches!(action, Action::Remove(_)) {
+                    ensure!(
+                        incoming
+                            .iter()
+                            .all(|(id, raw)| db.records.get(id) == Some(raw)),
+                        "Delete cancelled. Export the current records first"
+                    );
+                    for id in incoming.keys() {
+                        db.records.remove(id);
+                    }
+                    persist(dir, &db)?;
+                    return Ok(format!(
+                        "Removed {} locally. Confirm Sync deletions on each device.",
+                        incoming.len()
+                    ));
+                }
                 prefix = format!("Imported {} locally. ", incoming.len());
                 db.records.extend(incoming);
                 persist(dir, &db)?;
-                if client.is_none() {
+                if client.is_none() || self.restored {
                     return Ok(prefix);
                 }
             }
-            Action::Sync => {}
+            Action::Sync | Action::SyncDeletions => {}
         }
         let client = client
             .filter(|c| c.connected())
@@ -212,13 +245,14 @@ impl Device {
 
         let mut conflicts = 0;
         if let Some(path) = &self.contacts {
-            conflicts += contacts::sync(path, machine, &mut db.records)?;
+            conflicts += contacts::sync(path, machine, &mut db.records, deletions)?;
         }
         let report = native::sync(
             &mut vfs,
             machine.id,
             db.native.entry(profile.clone()).or_default(),
             &mut db.records,
+            deletions,
         )?;
         conflicts += report.conflicts;
         persist(dir, &db)?;
@@ -298,7 +332,7 @@ mod tests {
         let mut store = ContactStore::default();
         store.path = Some(path.clone());
         for _ in 0..2 {
-            assert_eq!(contacts::sync(&path, &mut machine, &mut records)?, 0);
+            assert_eq!(contacts::sync(&path, &mut machine, &mut records, false)?, 0);
         }
         store.update(|db| {
             assert_eq!(db.records.len(), 1);
@@ -308,7 +342,7 @@ mod tests {
                 .insert(GIVEN_NAME, "Thomas".encode_utf16().collect());
             Some(())
         })?;
-        contacts::sync(&path, &mut machine, &mut records)?;
+        contacts::sync(&path, &mut machine, &mut records, false)?;
         let card = records.values().next().unwrap();
         assert_eq!(formats::field(card, "FN"), Some("Thomas"));
         assert_eq!(formats::field(card, "EMAIL"), Some("user@example.org"));

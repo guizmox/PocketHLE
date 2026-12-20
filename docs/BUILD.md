@@ -334,7 +334,9 @@ the shell needs `Flash Disk2/GTShell.exe`. Run
 `cargo test --locked -p pocket-core --features unicorn --test rapi -- --ignored`.
 The tests use temporary writable layers and a local in-memory transport.
 They verify pairing and file transfers, then edit guest database records and
-check the exported contacts, events, tasks and messages.
+check exported contacts, events, tasks, mail, confirmed deletes and reconnection.
+The core tests also restore a snapshot with open PIM cursors, a recurring
+appointment and a multipart message.
 [HARDWARE DIAG guide](../tools/hardware-diag/README.md) ·
 [Historical validation](history/VALIDATION.md)
 

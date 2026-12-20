@@ -335,6 +335,8 @@ pub struct PocketLauncher {
     restore_archive: Option<std::path::PathBuf>,
     #[cfg(feature = "unicorn")]
     sync_paths: [String; 2],
+    #[cfg(feature = "unicorn")]
+    sync_confirm: bool,
     file_dialog: Option<crate::file_dialog::FileDialog>,
     pending_run: Option<(GameEntry, bool)>,
     snapshot_result: Option<(String, Receiver<Result<u64, String>>)>,
@@ -1119,6 +1121,8 @@ impl PocketLauncher {
             restore_archive: None,
             #[cfg(feature = "unicorn")]
             sync_paths: Default::default(),
+            #[cfg(feature = "unicorn")]
+            sync_confirm: false,
             file_dialog: None,
             pending_run: None,
             snapshot_result: None,
@@ -3377,6 +3381,10 @@ impl PocketLauncher {
             ui.label(
                 "F4 connects and syncs. Raw file transfers create new files only (16 MiB max).",
             );
+            if !self.runner.dock.active() && self.snapshot_operation_busy() {
+                ui.label("Snapshot in progress");
+                return;
+            }
             let mut cmd = None;
             ui.horizontal(|ui| {
                 if button(ui, "Enable ActiveSync").clicked() && !self.snapshot_operation_busy() {
@@ -3412,6 +3420,25 @@ impl PocketLauncher {
                     cmd = Some(Command::Sync);
                 }
             });
+            crate::controller_ui::checkbox(
+                ui,
+                &mut self.sync_confirm,
+                "Allow one deletion operation",
+            );
+            if self.sync_confirm {
+                ui.label("Remove exact matches from the local library using the selected file, or apply pending deletions in both directions.");
+                ui.horizontal_wrapped(|ui| {
+                    if button(ui, "Remove exact file matches").clicked() {
+                        cmd = Some(Command::Remove(local.into()));
+                    }
+                    if button(ui, "Sync deletions").clicked() {
+                        cmd = Some(Command::SyncDeletions);
+                    }
+                });
+            }
+            if cmd.is_some() {
+                self.sync_confirm = false;
+            }
             ui.label(self.runner.dock.update(cmd));
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(200));

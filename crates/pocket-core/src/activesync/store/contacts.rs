@@ -67,20 +67,27 @@ fn write(props: &mut Properties, card: &str) {
     props.insert(MOBILE_NUMBER, decode(number));
 }
 
-pub(super) fn sync(path: &Path, machine: &mut Machine, records: &mut Records) -> Result<usize> {
+pub(super) fn sync(
+    path: &Path,
+    machine: &mut Machine,
+    records: &mut Records,
+    deletions: bool,
+) -> Result<usize> {
     let mut store = ContactStore::default();
     store.path = Some(path.into());
     let mut outcome = Ok(0);
-    store.update(|db| match merge(db, machine, records) {
-        Ok((dirty, count)) => {
-            outcome = Ok(count);
-            dirty.then_some(())
-        }
-        Err(err) => {
-            outcome = Err(err);
-            None
-        }
-    })?;
+    store.update(
+        |db| match merge(db, machine, records, deletions && path.is_file()) {
+            Ok((dirty, count)) => {
+                outcome = Ok(count);
+                dirty.then_some(())
+            }
+            Err(err) => {
+                outcome = Err(err);
+                None
+            }
+        },
+    )?;
     outcome
 }
 
@@ -92,14 +99,42 @@ fn merge(
     db: &mut pocket_kernel::cedb::Contacts,
     machine: &mut Machine,
     records: &mut Records,
+    deletions: bool,
 ) -> Result<(bool, usize)> {
     let mut conflicts = 0;
+    let mut dirty = false;
+    // A missing file is not proof of an intentional deletion.
+    if deletions {
+        machine.contacts.retain(|oid, id| {
+            let base = machine.baseline.get(id);
+            let resolved = match (db.records.get(oid), records.get(id)) {
+                (None, None) => true,
+                (None, Some(card)) if base == Some(&digest(fields(card))) => {
+                    records.remove(id);
+                    true
+                }
+                (Some(row), None)
+                    if base
+                        == Some(&digest((&read(row, GIVEN_NAME), &read(row, MOBILE_NUMBER)))) =>
+                {
+                    db.records.remove(oid);
+                    dirty = true;
+                    true
+                }
+                _ => false,
+            };
+            if resolved {
+                machine.baseline.remove(id);
+            }
+            !resolved
+        });
+    }
     let index: std::collections::BTreeMap<_, _> = records
         .iter()
         .filter(|(k, _)| k.ends_with(".vcf"))
         .map(|(k, v)| (digest(fields(v)), k.clone()))
         .collect();
-    let mut dirty = false;
+
     let mut seen = std::collections::BTreeSet::new();
     for (&oid, props) in &mut db.records {
         let name = read(props, GIVEN_NAME);
@@ -123,7 +158,10 @@ fn merge(
             conflicts += 1;
             continue;
         }
-        let card = records.get_mut(&id).context("Missing local contact")?;
+        let Some(card) = records.get_mut(&id) else {
+            conflicts += 1;
+            continue;
+        };
         let local = fields(card);
         match change(machine.baseline.get(&id), digest(local), digest(guest)) {
             Change::Pull => *card = update(card, &name, &number),

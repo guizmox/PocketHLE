@@ -28,6 +28,7 @@ pub struct Device {
     shared: pocket_kernel::vfs::VfsShared,
     registry: Arc<pocket_kernel::registry::Registry>,
     contacts: Option<std::path::PathBuf>,
+    restored: bool,
     library: Option<(std::path::PathBuf, String)>,
     ram: Option<pocket_kernel::memory_division::MemoryDivision>,
 }
@@ -40,9 +41,17 @@ impl Device {
             shared: state.vfs.shared_context(),
             registry: Arc::new(state.registry.process_view()),
             contacts: state.cedb.path.clone(),
+            restored: false,
             library: None,
             ram: state.memory_division.clone(),
         }
+    }
+
+    /// A restored database may be older than the local library. Reconnect
+    /// the transport, but leave the first merge to an explicit command.
+    pub fn after_restore(mut self, restored: bool) -> Self {
+        self.restored = restored;
+        self
     }
 
     pub fn with_library(mut self, root: &std::path::Path, id: &str) -> Self {

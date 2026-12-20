@@ -58,6 +58,22 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
     button("Import to library") { transfer("import") }
     button("Export library") { transfer("export") }
     button("Sync now") { update("sync") }
+    fun confirm(message: String, action: () -> Unit) {
+        AlertDialog.Builder(activity)
+            .setTitle("Confirm deletion")
+            .setMessage(message)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ -> action() }
+            .show()
+    }
+    button("Remove exact file matches") {
+        confirm("Remove all matching records in ${name.text} from the local library?") { transfer("remove") }
+    }
+    button("Sync deletions") {
+        confirm("Apply missing records in both directions? This can remove records from the library and this device.") {
+            update("deletions")
+        }
+    }
     val dialog = AlertDialog.Builder(activity)
         .setTitle("ActiveSync (F4)")
         .setView(ScrollView(activity).apply { addView(panel) })

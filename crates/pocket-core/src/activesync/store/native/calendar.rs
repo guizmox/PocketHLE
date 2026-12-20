@@ -3,6 +3,14 @@
 use super::*;
 use time::{Date, Month, OffsetDateTime};
 
+mod series;
+fn recurrence_keys(kind: Kind) -> (u32, u32) {
+    if kind == Task {
+        (0x41160041, 0x41260002)
+    } else {
+        (0x40150041, OCCURRENCE)
+    }
+}
 const START: u32 = 0x420d0040;
 const DURATION: u32 = 0x42130003;
 const STYLE: u32 = 0x42150003;
@@ -94,7 +102,7 @@ pub(super) fn encode(k: Kind, s: &str) -> Result<Properties> {
             tag.contains(";TZID=")
                 || matches!(
                     tag.split(';').next(),
-                    Some("RRULE" | "RDATE" | "EXDATE" | "RECURRENCE-ID" | "DURATION")
+                    Some("RDATE" | "RECURRENCE-ID" | "DURATION")
                 )
         }),
         "Unsupported calendar rule"
@@ -140,12 +148,29 @@ pub(super) fn encode(k: Kind, s: &str) -> Result<Properties> {
         let done = field(s, "STATUS") == Some("COMPLETED") || p.contains_key(&COMPLETED);
         p.insert(DONE, Value::I16(i16::from(done)));
     }
+    if let Some(rule) = field(s, "RRULE") {
+        ensure!(
+            s.lines().filter(|l| field(l, "RRULE").is_some()).count() == 1,
+            "Multiple RRULEs"
+        );
+        let (start, day) = start.context("A series needs DTSTART")?;
+        let span = match p.get(&DURATION) {
+            Some(Value::I32(n)) => u32::try_from(*n)? + if day { 1439 } else { 0 },
+            _ => 0,
+        };
+        let (pattern, flag) = recurrence_keys(k);
+        p.insert(pattern, series::encode(s, rule, start, span)?);
+        p.insert(flag, Value::I16(1));
+    } else {
+        ensure!(field(s, "EXDATE").is_none(), "Orphan exception");
+    }
     Ok(p)
 }
 
 pub(super) fn decode(k: Kind, p: &Properties, uid: &str, base: Option<&str>) -> Result<String> {
+    let (pattern, flag) = recurrence_keys(k);
     ensure!(
-        !p.contains_key(&0x40150041) && matches!(p.get(&OCCURRENCE), None | Some(Value::I16(0))),
+        p.contains_key(&pattern) || matches!(p.get(&flag), None | Some(Value::I16(0))),
         "Recurring item"
     );
     let component = if k == Event { "VEVENT" } else { "VTODO" };
@@ -163,7 +188,7 @@ pub(super) fn decode(k: Kind, p: &Properties, uid: &str, base: Option<&str>) -> 
                 .to_ascii_uppercase();
             if !matches!(
                 tag.as_str(),
-                "BEGIN" | "END" | "VERSION" | "SUMMARY" | "DTSTART"
+                "BEGIN" | "END" | "VERSION" | "RRULE" | "EXDATE" | "SUMMARY" | "DTSTART"
             ) && !(if k == Event {
                 matches!(tag.as_str(), "LOCATION" | "DTEND")
             } else {
@@ -208,6 +233,12 @@ pub(super) fn decode(k: Kind, p: &Properties, uid: &str, base: Option<&str>) -> 
         if p.get(&DONE) == Some(&Value::I16(1)) {
             lines.push("STATUS:COMPLETED".into());
         }
+    }
+    if let Some(Value::Blob(blob)) = p.get(&pattern) {
+        lines.extend(series::decode(
+            blob,
+            k == Task || p.get(&STYLE) == Some(&Value::I32(1)),
+        )?);
     }
     lines.push(format!("END:{component}"));
     lines.push("END:VCALENDAR\r\n".into());

@@ -130,6 +130,7 @@ pub(crate) struct SessionState {
     preparation: Mutex<Option<pocket_session::snapshot::Preparation>>,
     #[cfg(feature = "unicorn")]
     prepared_restore: Mutex<Option<pocket_session::snapshot::PreparedRestore>>,
+    sync_gate: Mutex<()>,
     snapshot_busy: AtomicBool,
     snapshot_replies: Mutex<Option<Receiver<Result<u64, String>>>>,
     snapshot_notices: Mutex<std::collections::VecDeque<String>>,
@@ -176,6 +177,7 @@ impl SessionState {
             preparation: Default::default(),
             #[cfg(feature = "unicorn")]
             prepared_restore: Default::default(),
+            sync_gate: Mutex::new(()),
             snapshot_busy: AtomicBool::new(false),
             snapshot_replies: Mutex::new(None),
             snapshot_notices: Mutex::new(Default::default()),
@@ -266,6 +268,11 @@ impl Session {
     #[cfg(feature = "unicorn")]
     pub fn active_sync(&self, action: &str, local: std::path::PathBuf, remote: String) -> String {
         use pocket_core::activesync::Command;
+        let _gate = self
+            .state
+            .sync_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if self.state.snapshot_busy.load(Ordering::Acquire) {
             return "Snapshot in progress".into();
         }
@@ -273,6 +280,8 @@ impl Session {
             "enable" => Some(Command::Enable),
             "disable" => Some(Command::Disable),
             "sync" => Some(Command::Sync),
+            "deletions" => Some(Command::SyncDeletions),
+            "remove" => Some(Command::Remove(local)),
             "import" => Some(Command::Import(local)),
             "export" => Some(Command::Export(local)),
             "send" => Some(Command::Send(local, remote)),
@@ -283,6 +292,11 @@ impl Session {
     }
 
     pub fn request_snapshot(&self, restore: bool) -> bool {
+        let _gate = self
+            .state
+            .sync_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         #[cfg(feature = "unicorn")]
         if self.state.dock.active() {
             return false;
@@ -1142,6 +1156,7 @@ fn run_process_inner(
                     &emu.process().unwrap().state,
                     ce_image.clone(),
                 )
+                .after_restore(restored.is_some())
                 .with_library(library_root, &entry.id),
             )
             .map_err(|e| log::warn!("ActiveSync unavailable: {e}"))

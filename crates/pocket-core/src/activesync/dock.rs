@@ -16,6 +16,8 @@ pub enum Command {
     Import(PathBuf),
     Export(PathBuf),
     Sync,
+    SyncDeletions,
+    Remove(PathBuf),
     Send(PathBuf, String),
     Receive(PathBuf, String),
 }
@@ -27,6 +29,9 @@ impl Command {
                 if !client.as_ref().is_some_and(Client::connected) {
                     *client = Some(device.clone().connect()?);
                 }
+                if device.restored && device.library.is_some() {
+                    return Ok("Connected after restore. Sync now to merge saved device records with the current library.".into());
+                }
                 if device.library.is_some() {
                     device.exchange(Action::Sync, client.as_mut())
                 } else {
@@ -35,6 +40,8 @@ impl Command {
             }
             Self::Import(path) => device.exchange(Action::Import(&path), client.as_mut()),
             Self::Export(path) => device.exchange(Action::Export(&path), None),
+            Self::SyncDeletions => device.exchange(Action::SyncDeletions, client.as_mut()),
+            Self::Remove(path) => device.exchange(Action::Remove(&path), None),
             Self::Sync => device.exchange(Action::Sync, client.as_mut()),
             Self::Disable => {
                 *client = None;
@@ -116,9 +123,14 @@ impl Dock {
         let worker = thread::Builder::new()
             .name("ActiveSync".into())
             .spawn(move || {
+                let mut device = device;
                 let mut client = None;
                 for command in rx {
+                    let merge = matches!(command, Command::Sync | Command::SyncDeletions);
                     let result = command.run(&device, &mut client);
+                    if merge && result.is_ok() {
+                        device.restored = false;
+                    }
                     if client.as_ref().is_some_and(|c| !c.connected()) {
                         client = None;
                     }

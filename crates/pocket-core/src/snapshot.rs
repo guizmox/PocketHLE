@@ -556,14 +556,14 @@ impl Emulator {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pocket_cpu::regs::ArmReg;
     use pocket_kernel::{FrameAction, KernelState};
     use pocket_pe::{LoadedImage, LoadedSection};
     use sha2::{Digest, Sha256};
 
-    fn fixture(initial_value: u32) -> Emulator {
+    pub(crate) fn fixture(initial_value: u32) -> Emulator {
         let mut emulator = Emulator::with_unicorn_cpu().unwrap();
         let mut code = [0xe3a00000u32 | initial_value, 0xe2800002, 0xe12fff1e]
             .into_iter()

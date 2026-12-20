@@ -44,7 +44,6 @@ these records with. No PC service, network connection or mail account is used.
 - **Send** and **Copy** transfer individual files up to 16 MiB. Enter both
   paths, including a new filename in an existing writable guest folder.
   With only `rapisrv.exe`, these transfers are the only device operations.
-- **Disconnect** before saving or restoring a snapshot.
 
 After pairing, **Sync now** merges the local collection with the device's
 native databases. Reopen the guest app if it caches its list. An image without
@@ -55,17 +54,35 @@ a Calendar, Tasks or Inbox app can store records but cannot display them.
 | vCard (.vcf) | Contact name and first phone number |
 | iCalendar (.ics) | Appointment title, start, end and location, including all-day events |
 | iCalendar (.ics) | Task title, start, due date and completion |
-| Email (.eml) | One plain-text message with headers and body in the ActiveSync Inbox |
+| Email (.eml) | ActiveSync Inbox, text or HTML preview and downloaded attachments |
 
-Use UTC times or dates. Recurrences, named time zones, attachments and encoded
-mail bodies are outside this sync format. Unsupported items may stay local.
-Sync does not send mail. Files left by older versions in the guest ActiveSync
-folder are untouched and no longer monitored.
+**Calendar.** Use dates or UTC timestamps. Daily, weekly, monthly and yearly
+series accept an interval, an end date or count, and excluded dates. Weekly
+series can specify weekdays. Use a fixed day of the month for monthly and
+yearly events. Named time zones, edited individual occurrences and advanced
+rules are unsupported.
 
-Keep the same UID or Message-ID when editing. Without one, changed content
-can create another item. Sync skips conflicting edits and missing records.
-It never propagates deletions. Export and compare both copies before resolving
-a conflict. Local data is stored unencrypted.
+**Mail.** Import one message per file. PocketHLE decodes multipart messages,
+Base64 and quoted-printable. The library keeps the original MIME message until
+a device edit. WinCE gets a text representation and up to 32 attachments in
+`\Windows\Attachments`. Device edits can produce a simpler text message with
+attachments. Keep bodies under 30,000 UTF-16 units. Sync never sends mail.
+
+**Deletions.** Normal sync skips missing or conflicting records. Export a backup
+first. To remove records locally, select a file containing the exact records
+and choose **Remove exact file matches**. Choose **Sync deletions** on each
+paired device to apply removals in both directions. Desktop requires
+**Allow one deletion operation** and Android asks for confirmation. A changed
+record is kept for comparison. Attachment files can remain on disk because
+other messages or snapshots may reference them.
+
+**Snapshots.** Disconnect before saving or restoring. After a restore, F4
+reconnects without merging. Check your data before choosing **Sync now**.
+The shared library and attachment files are not rolled back with the snapshot.
+
+Keep the same UID or Message-ID when editing to avoid duplicates. Unsupported
+items may stay local. The library is unencrypted. Old guest ActiveSync
+folders are untouched and no longer monitored.
 
 ## Desktop button toolbar
 

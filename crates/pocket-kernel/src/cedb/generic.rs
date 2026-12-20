@@ -272,7 +272,7 @@ impl Store {
         guid: Guid,
         change: impl FnOnce(&mut Volume) -> Result<T, u32>,
     ) -> Result<T, u32> {
-        self.edit(vfs, guid, |volume| {
+        self.edit(vfs, guid, |volume, _| {
             change(volume).map(|result| (result, true))
         })
     }
@@ -283,11 +283,11 @@ impl Store {
         &mut self,
         vfs: &mut Vfs,
         guid: Guid,
-        change: impl FnOnce(&mut Volume) -> Result<(T, bool), u32>,
+        change: impl FnOnce(&mut Volume, &mut Vfs) -> Result<(T, bool), u32>,
     ) -> Result<T, u32> {
         let _gate = STORE_GATE.lock().map_err(|_| 29u32)?;
         let mut volume = self.load(vfs, guid)?;
-        let (result, dirty) = change(&mut volume)?;
+        let (result, dirty) = change(&mut volume, vfs)?;
         if dirty {
             save_file(vfs, &self.path(guid)?, &volume, false)?;
         }

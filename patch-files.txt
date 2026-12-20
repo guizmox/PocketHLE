@@ -8,9 +8,12 @@ crates/pocket-core/src/activesync/store/contacts.rs
 crates/pocket-core/src/activesync/store/formats.rs
 crates/pocket-core/src/activesync/store/native.rs
 crates/pocket-core/src/activesync/store/native/calendar.rs
+crates/pocket-core/src/activesync/store/native/calendar/series.rs
 crates/pocket-core/src/activesync/store/native/mail.rs
+crates/pocket-core/src/activesync/store/native/mail/mime.rs
 crates/pocket-core/src/ce_image.rs
 crates/pocket-core/src/lib.rs
+crates/pocket-core/src/snapshot.rs
 crates/pocket-core/tests/rapi.rs
 crates/pocket-kernel/src/cedb.rs
 crates/pocket-kernel/src/cedb/generic.rs

@@ -1,5 +1,5 @@
 //! PMail stores message bodies separately from its folder and message index.
-//! Only inline plain text in the ActiveSync Inbox participates in sync.
+pub(super) mod mime;
 use super::*;
 
 pub(super) const MESSAGES: &str = r"\PMAILDB";
@@ -12,7 +12,7 @@ const BODY: u32 = 0x000a001f;
 const INBOX: u16 = 254;
 
 pub(super) fn inbox(row: &Properties) -> bool {
-    row.get(&FOLDER) == Some(&Value::U32(INBOX.into()))
+    matches!(row.get(&FOLDER),Some(Value::U32(f)) if f & 0xffff == u32::from(INBOX))
         && matches!(row.get(&ID),Some(Value::U32(n)) if *n!=0)
 }
 fn init(v: &mut Volume) -> Result<(u32, u32)> {
@@ -86,9 +86,14 @@ pub(super) fn insert(v: &mut Volume, mut row: Properties) -> Result<(u32, u32)> 
             .any(|r| r.get(&ID) == Some(&Value::U32(id))),
         "Duplicate PMail ID"
     );
+    let flag = if row.contains_key(&mime::PARTS) {
+        0x40000000
+    } else {
+        0
+    };
     row.extend([
         (ID, Value::U32(id)),
-        (FOLDER, Value::U32(INBOX.into())),
+        (FOLDER, Value::U32(flag | u32::from(INBOX))),
         (0x20013, Value::U32(0)),
         (0x40040, Value::FileTime(modified_now())),
         (0xd001f, text("")),
@@ -110,6 +115,7 @@ pub(super) fn insert(v: &mut Volume, mut row: Properties) -> Result<(u32, u32)> 
 }
 
 pub(super) fn encode(raw: &str) -> Result<Properties> {
+    let (raw, files) = mime::project(raw)?;
     let (head, body) = raw.split_once("\r\n\r\n").context("Missing mail headers")?;
     ensure!(
         !raw.contains('\0')
@@ -137,15 +143,24 @@ pub(super) fn encode(raw: &str) -> Result<Properties> {
         (BODY, text(body)),
         (0x30012, Value::U16(len as u16)),
         (0x90013, Value::U32(len as u32)),
-        (0x110013, Value::U32(len as u32)),
+        (
+            0x110013,
+            Value::U32((len + files.iter().map(|(_, data)| data.len()).sum::<usize>()).try_into()?),
+        ),
     ]);
     for (id, tag) in [(0x5001f, "From"), (0x6001f, "To"), (0x7001f, "Subject")] {
         p.insert(id, text(field(head, tag).unwrap_or_default()));
     }
+    mime::describe(&mut p, &files);
     Ok(p)
 }
 
-pub(super) fn decode(p: &Properties, uid: &str) -> Result<String> {
+pub(super) fn decode(
+    vfs: &mut Vfs,
+    p: &Properties,
+    uid: &str,
+    base: Option<&str>,
+) -> Result<String> {
     ensure!(
         inbox(p) && p.contains_key(&BODY),
         "Not an inline inbox message"
@@ -171,5 +186,16 @@ pub(super) fn decode(p: &Properties, uid: &str) -> Result<String> {
             ));
         }
     }
-    Ok(format!("{head}\r\n\r\n{}", string(p, BODY)?))
+    mime::restore(vfs, p, format!("{head}\r\n\r\n{}", string(p, BODY)?), base)
+}
+
+pub(super) fn remove_index(v: &mut Volume, oid: u32) -> Result<()> {
+    let i = find(v, INDEX).context("Missing mail index")?;
+    let db = v.databases.get_mut(&i).context("Missing PMail index")?;
+    let n = db.records.len();
+    db.records
+        .retain(|_, r| r.get(&0x50013) != Some(&Value::U32(oid)));
+    ensure!(db.records.len() + 1 == n, "Ambiguous mail index");
+    db.modified = modified_now();
+    Ok(())
 }

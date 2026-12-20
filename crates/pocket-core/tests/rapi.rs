@@ -204,8 +204,31 @@ fn shell_file_channel() -> anyhow::Result<()> {
         state.cedb.snapshot()?.records.values().next().unwrap()[&GIVEN_NAME],
         "Claire".encode_utf16().collect::<Vec<_>>()
     );
+    let file = tmp.path().join("out.ics");
+    assert!(run(Command::Remove(file.clone())).starts_with("Removed 2 locally"));
+    assert!(run(Command::Remove(file)).contains("cancelled"));
+    assert!(run(Command::SyncDeletions).ends_with("1 conflicts"));
+    let volume = state
+        .cedb
+        .generic
+        .snapshot(&mut state.vfs, [0; 16])
+        .unwrap();
+    for db in volume
+        .databases
+        .values()
+        .filter(|d| matches!(d.name.as_str(), "Appointments Database" | "Tasks Database"))
+    {
+        assert!(db.records.is_empty());
+    }
     drop(lease);
     assert!(!dock.active());
+    let _restored = dock.attach(
+        Device::capture(state, None)
+            .after_restore(true)
+            .with_library(tmp.path(), "shell"),
+    )?;
+    assert!(run(Command::Enable).starts_with("Connected after restore"));
+    assert_eq!(run(Command::Disable), "Disconnected");
     Ok(())
 }
 fn run(dock: &Dock, cmd: Command) -> String {

@@ -41,12 +41,15 @@ pub(super) fn key(data: &str) -> Result<String> {
         )
     };
     let id = uid.filter(|v| !v.is_empty()).unwrap_or(data);
-    let mut hash = String::new();
+    Ok(format!("{kind}-{}.{ext}", hex_digest(id.as_bytes())))
+}
+pub(super) fn hex_digest(bytes: &[u8]) -> String {
+    let mut hash = String::with_capacity(64);
     use std::fmt::Write;
-    for byte in Sha256::digest(id.as_bytes()) {
-        write!(hash, "{byte:02x}")?;
+    for byte in Sha256::digest(bytes) {
+        write!(hash, "{byte:02x}").expect("writing to a String");
     }
-    Ok(format!("{kind}-{hash}.{ext}"))
+    hash
 }
 
 pub(super) fn parse(path: &Path, input: &str) -> Result<Records> {
