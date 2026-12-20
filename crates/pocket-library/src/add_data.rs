@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::Library;
 
 mod folders;
-pub use folders::list_folders;
+pub use folders::{create_folder, list_folders};
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 pub(crate) const MAX_ENTRIES: usize = 1_000_000;
@@ -805,6 +805,46 @@ mod tests {
     }
 
     #[test]
+    fn new_folders_are_navigable_and_cannot_replace_files_or_escape() {
+        let (root, mut lib, _) = library();
+        let dest = Destination::DeviceRoot;
+        for name in [
+            "",
+            "..",
+            "a/b",
+            "a\\b",
+            "c:",
+            "aux",
+            "bad.",
+            "a*",
+            ".pockethle-whiteouts",
+        ] {
+            assert!(create_folder(&lib, "test", dest, "", name).is_err());
+        }
+        let parent = create_folder(&lib, "test", dest, "", "User Data").unwrap();
+        assert!(create_folder(&lib, "test", dest, "", "user data").is_err());
+        let leaf = create_folder(&lib, "test", dest, &parent, "Maps").unwrap();
+        assert_eq!(leaf, "User Data/Maps");
+        assert_eq!(
+            list_folders(&lib, "test", dest, "user data").unwrap(),
+            ["Maps"]
+        );
+        let source = root.path().join("level.dat");
+        fs::write(&source, b"level").unwrap();
+        prepare_in(&lib, "test", &source, "level.dat", false, dest, &leaf)
+            .unwrap()
+            .apply(&mut lib, false)
+            .unwrap();
+        assert!(create_folder(&lib, "test", dest, &leaf, "LEVEL.DAT").is_err());
+        let file = root
+            .path()
+            .join(pocket_kernel::vfs::POCKETPC_OBJECT_STORE)
+            .join(&leaf)
+            .join("level.dat");
+        assert_eq!(fs::read(file).unwrap(), b"level");
+    }
+
+    #[test]
     fn pocket_pc_device_root_browses_and_merges_without_replacing_the_root() {
         let (root, mut lib, extracted) = library();
         let store = root.path().join(pocket_kernel::vfs::POCKETPC_OBJECT_STORE);
@@ -924,6 +964,8 @@ mod tests {
         let pending = prepare_in(&lib, "test", &source, "new", false, dest, "Data").unwrap();
         fs::remove_dir(store.join("Data")).unwrap();
         symlink(&dir, store.join("Data")).unwrap();
+        assert!(create_folder(&lib, "test", dest, "Data", "new").is_err());
+        assert!(!dir.join("new").exists());
         assert!(pending.apply(&mut lib, false).is_err());
         assert!(!dir.join("new").exists());
     }
@@ -1172,6 +1214,10 @@ mod tests {
             list_folders(&lib, "test", dest, "").unwrap(),
             ["Original", "Private"]
         );
+        assert!(create_folder(&lib, "test", dest, "", "ORIGINAL").is_err());
+        create_folder(&lib, "test", dest, "Original", "Private").unwrap();
+        assert!(saves.join("My Documents/Original/Private").is_dir());
+        assert!(!image.join("My Documents/Original/Private").exists());
         let source = root.path().join("source");
         fs::write(&source, b"document").unwrap();
         prepare_in(&lib, "test", &source, "note.txt", false, dest, "Original")

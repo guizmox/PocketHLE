@@ -90,7 +90,7 @@ object NativeBridge {
 
     /** Returns `{"ok":true}` on success or `{"ok":false,"error":...}`. */
     /** Stage only; commit requires explicit overwrite consent if conflicts is nonempty. */
-    @JvmStatic external fun listGameDataFolders(libraryRoot: String, id: String, destination: Int, folder: String): String
+    @JvmStatic external fun browseGameDataFolders(libraryRoot: String, id: String, destination: Int, folder: String, create: String?): String
     @JvmStatic external fun prepareGameData(libraryRoot: String, id: String, source: String, name: String, extract: Boolean, destination: Int, folder: String): String
     @JvmStatic external fun commitGameData(libraryRoot: String, token: Long, mode: Int, executable: String): String
     @JvmStatic external fun importGtshellCard(libraryRoot: String, id: String, source: String, name: String): String

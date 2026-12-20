@@ -161,6 +161,7 @@ fn find(ctx: &mut CallCtx<'_>, window: u32, low: u32, high: u32, remove: bool) -
     let paint = (FAKE_HWND, WM_PAINT, 0, 0);
     if ctx.kernel.current_thread == 0
         && !ctx.kernel.window_aux.classic.enabled
+        && !active_draw_owns(ctx.kernel, paint.0)
         && now >= ctx.kernel.synthetic_paint_next_ms
         && accepts(ctx.kernel, paint)
     {

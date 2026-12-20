@@ -35,6 +35,53 @@ impl Location {
     }
 }
 
+/// Create one child in the writable layer and return its relative browser path.
+/// A folder created here survives cancellation of the subsequent file import.
+pub fn create_folder(
+    library: &Library,
+    id: &str,
+    destination: Destination,
+    folder: &str,
+    name: &str,
+) -> Result<String> {
+    ensure!(
+        !name.trim().is_empty()
+            && !name.contains(['/', '\\', '<', '>', '"', '|', '?', '*'])
+            && !name.chars().any(char::is_control)
+            && name.encode_utf16().count() <= 255,
+        "Invalid folder name"
+    );
+    crate::backup::safe_path(name).context("Invalid folder name")?;
+    let _lock = library.lock_current_catalogue()?;
+    let parent = resolve(library, id, destination, folder)?;
+    ensure!(
+        !parent
+            .mount_children
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(name)),
+        "Folder already exists"
+    );
+    for layer in &parent.visible {
+        ensure!(
+            !child(layer, name.as_ref())?.try_exists()?,
+            "File or folder already exists"
+        );
+    }
+    let path = child(&parent.target, name.as_ref())?;
+    let mut journal = Vec::new();
+    if let Err(error) = super::create_target(&parent.target, &mut journal)
+        .and_then(|()| fs::create_dir(path).context("Could not create folder"))
+    {
+        super::rollback(&mut journal).context("Could not roll back folder creation")?;
+        return Err(error);
+    }
+    Ok(if folder.is_empty() {
+        name.into()
+    } else {
+        format!("{}/{name}", folder.trim_end_matches('/'))
+    })
+}
+
 /// List existing subdirectories in the selected destination. A folder path
 /// uses forward slashes relative to the destination; the empty path is its root.
 pub fn list_folders(

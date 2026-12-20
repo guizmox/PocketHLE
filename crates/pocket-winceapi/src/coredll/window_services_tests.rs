@@ -1778,3 +1778,25 @@ fn pocket_pc_restore_keeps_fullscreen_preferences_and_excludes_other_shells() {
         assert_eq!(k.window_styles[&FAKE_HWND].0, 0x1000_0000);
     }
 }
+
+#[test]
+fn shell_minimize_respects_active_fullscreen_display_ownership() {
+    for (fullscreen, suspended, owner, minimized) in [
+        (true, false, FAKE_HWND, false),
+        (true, true, FAKE_HWND, true),
+        (false, false, FAKE_HWND, true),
+        (true, false, FAKE_HWND + 1, true),
+    ] {
+        let (mut cpu, mut k, mut d) = fixture();
+        pocket_pc_application(&mut k);
+        k.gdi.shell_menus.gx_fullscreen = fullscreen;
+        k.controls.direct_surface_hwnd = owner;
+        k.gx_suspended = suspended;
+        value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
+        assert_eq!(k.pocket_pc_minimized(), minimized);
+        assert_eq!(k.posted_messages.is_empty(), !minimized);
+        if !minimized {
+            assert_eq!(k.active_window, FAKE_HWND);
+        }
+    }
+}

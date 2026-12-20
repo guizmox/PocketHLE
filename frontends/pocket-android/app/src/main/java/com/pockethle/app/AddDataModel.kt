@@ -47,6 +47,7 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
             val path: String,
             val children: List<String>
         ) : Step()
+        data class NewFolder(val parent: Folder) : Step()
         data class Zip(val folder: Folder) : Step()
         data class Executable(val paths: List<String>) : Step()
         data class Overwrite(val folder: String, val paths: List<String>, val canReplaceFolder: Boolean) : Step()
@@ -91,20 +92,32 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
         browse(folder.source, folder.destination, path)
     }
 
-    private fun browse(source: Step.Destination, destination: Destination, path: String) {
+    fun newFolder() {
+        val folder = step.value as? Step.Folder ?: return
+        step.value = Step.NewFolder(folder)
+    }
+
+    fun finishFolder(name: String?) {
+        val parent = (step.value as? Step.NewFolder)?.parent ?: return
+        if (name.isNullOrBlank()) step.value = parent
+        else browse(parent.source, parent.destination, parent.path, name.trim())
+    }
+
+    private fun browse(source: Step.Destination, destination: Destination, path: String, create: String? = null) {
         step.value = Step.Busy
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val json = checked(NativeBridge.listGameDataFolders(
-                        root, source.gameId, destination.nativeId, path
+                    val json = checked(NativeBridge.browseGameDataFolders(
+                        root, source.gameId, destination.nativeId, path, create
                     ))
                     val folders = json.getJSONArray("folders")
-                    List(folders.length()) { folders.getString(it) }
+                    Step.Folder(source, destination, json.getString("path"),
+                        List(folders.length()) { folders.getString(it) })
                 }
             }
             result.fold(
-                onSuccess = { step.value = Step.Folder(source, destination, path, it) },
+                onSuccess = { step.value = it },
                 onFailure = { notice(it) }
             )
         }

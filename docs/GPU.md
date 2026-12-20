@@ -475,7 +475,9 @@ at DirectDraw slot 20. See [dispatch evidence](history/VALIDATION.md#directdraw-
 <summary>Repaint rules, drawing threads, GDI and image decoding</summary>
 
 Respect USER window order and the topmost group. Keep covered regions
-pending until exposed. Invalidate newly shown windows once.
+pending until exposed. Invalidate newly shown windows once. While a window
+holds a GAPI draw pointer, message polling must not generate idle paints
+for it. Explicit paint requests still apply.
 
 A `GXEndDraw` inside dispatched `WM_PAINT` publishes pixels without a second
 wait or frame count. Preserve the dispatched message ID across waits and

@@ -483,25 +483,29 @@ fn data_destination(value: jint) -> anyhow::Result<pocket_library::add_data::Des
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_pockethle_app_NativeBridge_listGameDataFolders<'local>(
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_browseGameDataFolders<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     library_root: JString<'local>,
     id: JString<'local>,
     destination: jint,
     folder: JString<'local>,
+    create: JString<'local>,
 ) -> jstring {
     let result = (|| -> anyhow::Result<String> {
         let root = jstring_to_path(&mut env, library_root).context("Missing library root")?;
         let id = jstring_to_string(&mut env, id).context("Missing game id")?;
         let folder = jstring_to_string(&mut env, folder).context("Missing destination folder")?;
-        let folders = pocket_library::add_data::list_folders(
-            &Library::open(&root)?,
-            &id,
-            data_destination(destination)?,
-            &folder,
-        )?;
-        Ok(serde_json::json!({"ok": true, "folders": folders}).to_string())
+        let library = Library::open(&root)?;
+        let destination = data_destination(destination)?;
+        let folder = if create.is_null() {
+            folder
+        } else {
+            let name = jstring_to_string(&mut env, create).context("Missing folder name")?;
+            pocket_library::add_data::create_folder(&library, &id, destination, &folder, &name)?
+        };
+        let folders = pocket_library::add_data::list_folders(&library, &id, destination, &folder)?;
+        Ok(serde_json::json!({"ok": true, "path": folder, "folders": folders}).to_string())
     })();
     new_jstring(
         &env,

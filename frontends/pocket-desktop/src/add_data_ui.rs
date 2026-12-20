@@ -4,7 +4,7 @@ use super::*;
 use pocket_library::add_data::{self, PreparedData, WriteMode};
 
 impl PocketLauncher {
-    fn browse_data_folders(&mut self, request: FolderRequest) {
+    fn browse_data_folders(&mut self, mut request: FolderRequest, create: Option<String>) {
         self.data_game = Some(request.id.clone());
         self.library_busy = true;
         self.status = "Reading destination folder…".into();
@@ -14,6 +14,15 @@ impl PocketLauncher {
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<Vec<String>> {
                 let library = Library::open_with_profile(root, profile)?;
+                if let Some(name) = create {
+                    request.folder = add_data::create_folder(
+                        &library,
+                        &request.id,
+                        request.destination,
+                        &request.folder,
+                        &name,
+                    )?;
+                }
                 add_data::list_folders(&library, &request.id, request.destination, &request.folder)
             })()
             .map_err(|error| format!("{error:#}"));
@@ -92,7 +101,7 @@ impl PocketLauncher {
     }
 
     pub(super) fn ui_add_data(&mut self, ctx: &egui::Context) {
-        let Some(prompt) = self.add_data.take() else {
+        let Some(mut prompt) = self.add_data.take() else {
             return;
         };
         let Some(choice) = prompt.show(ctx) else {
@@ -103,18 +112,30 @@ impl PocketLauncher {
         // it. Clearing every draw would discard queued controller presses.
         self.controller_ui.stop_repeat();
         match (prompt, choice) {
+            (DataPrompt::NewFolder(request, _), DataChoice::Cancel) => {
+                self.browse_data_folders(request, None)
+            }
             (_, DataChoice::Cancel) => self.status = "Add/Replace Data closed.".into(),
             (DataPrompt::Destination { id, path, .. }, DataChoice::Destination(destination)) => {
-                self.browse_data_folders(FolderRequest {
-                    id,
-                    path,
-                    destination,
-                    folder: String::new(),
-                });
+                self.browse_data_folders(
+                    FolderRequest {
+                        id,
+                        path,
+                        destination,
+                        folder: String::new(),
+                    },
+                    None,
+                );
             }
             (DataPrompt::Folder(mut request, _), DataChoice::Folder(folder)) => {
                 request.folder = folder;
-                self.browse_data_folders(request);
+                self.browse_data_folders(request, None);
+            }
+            (DataPrompt::Folder(request, _), DataChoice::NewFolder) => {
+                self.add_data = Some(DataPrompt::NewFolder(request, String::new()));
+            }
+            (DataPrompt::NewFolder(request, name), DataChoice::CreateFolder) => {
+                self.browse_data_folders(request, Some(name.trim().to_owned()));
             }
             (DataPrompt::Folder(request, _), DataChoice::UseFolder) => {
                 if add_data::is_zip(&request.path.to_string_lossy()) {

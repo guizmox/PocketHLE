@@ -249,9 +249,11 @@ or **Cancel**. To clear a folder, select a subfolder first.
 | GTShell | Flash Disk2, Flash Disk, Windows, SD Card |
 
 On Pocket PC, use **My Documents** for private files or **Device Root (shared)**
-for files other games can use. Browse to an existing folder or extract a ZIP
-at the root to create its folder tree. See [library storage](VFS.md)
-for paths and file precedence.
+for files other games can use. See [library storage](VFS.md) for path precedence.
+
+**New folder** creates and opens one folder at a time. Repeat for nested
+folders, then select **Use this folder**. Created folders remain if you cancel
+the import. Extracting a ZIP preserves its folder tree.
 
 To replace a whole GTShell card, use **Import SD card** in the shell launch
 options. Select a ZIP or VHD and confirm replacement if the card is nonempty.
@@ -372,8 +374,8 @@ Number-row keys work with AZERTY and QWERTY layouts.
 | Guide/Mode short press | Tab | Unassigned |
 | Extra/Misc1 short press | Rotation | Rotation |
 
-Some PocketPC games, including *Prince of Persia HD*, minimize when you
-release **Action**. To resume, tap or click the PocketPC title bar. With
+Some PocketPC games, including *Prince of Persia HD*, can minimize when you
+release **Action**. The launcher leaves an active fullscreen GAPI display in place. To resume, tap or click the PocketPC title bar. With
 90° counter-clockwise rotation, the bar runs along the left edge. The first
 tap restores the application. Use a separate tap to select an item in the game.
 

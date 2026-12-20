@@ -522,6 +522,7 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "BringWindowToTop", bring_window_to_top);
     d.register_handler(dll, "SetActiveWindow", set_active_window);
     d.register_handler(dll, "GetKeyState", get_key_state);
+    d.register_handler(dll, "MapVirtualKeyW", virtual_key::map_virtual_key);
     d.register_handler(dll, "GetAsyncKeyState", get_async_key_state);
     d.register_handler(dll, "EnableHardwareKeyboard", enable_hardware_keyboard);
     d.register_handler(dll, "keybd_event", keybd_event);

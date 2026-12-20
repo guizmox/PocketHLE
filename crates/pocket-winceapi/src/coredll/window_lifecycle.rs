@@ -895,6 +895,17 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         && active_window(ctx.kernel) == hwnd
         && ctx.kernel.pocket_pc_main_window(hwnd)
     {
+        // SW_MINIMIZE is a shell extension outside CE's ShowWindow contract.
+        // The synthetic taskbar cannot take over a live fullscreen GX display.
+        // Only a real activation change should notify its owner of focus loss.
+        if ctx.kernel.gdi.shell_menus.gx_fullscreen
+            && ctx.kernel.controls.direct_surface_hwnd == hwnd
+            && !ctx.kernel.gx_suspended
+        {
+            return Ok(DispatchOutcome::ReturnedR0(u32::from(window_is_visible(
+                ctx.kernel, hwnd,
+            ))));
+        }
         if ctx.kernel.posted_messages.len() > 254 {
             return Ok(DispatchOutcome::ReturnedR0(0));
         }

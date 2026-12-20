@@ -2915,7 +2915,7 @@ fn modal_native_children_receive_local_input_and_capture_without_owner_leakage()
     assert_eq!(modal_native_input(ctx.kernel, modal, movement), None);
     assert_eq!(
         modal_native_input(ctx.kernel, modal, InputEvent::KeyDown { vk: 0x27 }),
-        Some((native, WM_KEYDOWN, 0x27, 1))
+        Some((native, WM_KEYDOWN, 0x27, 0x014d_0001))
     );
     ctx.kernel.controls.focus = owner;
     assert_eq!(

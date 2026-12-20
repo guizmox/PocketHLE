@@ -1,6 +1,6 @@
 # Compatibility
 
-**193 entries** · 130 PocketPC / Windows Mobile · 63 Gizmondo
+**211 entries** · 144 PocketPC / Windows Mobile · 67 Gizmondo
 
 The lists include games, demos, benchmarks, utilities and GTShell versions.
 For detailed Gizmondo results and known issues, see the
@@ -13,8 +13,8 @@ the package supplier is known, the credit refers to that supplier.
 
 ## PocketPC / Windows Mobile
 
-These are reported settings for individual builds. Different versions of the
-same game may need different settings.
+These settings describe individual builds and do not guarantee playability.
+Other versions may need different settings.
 
 - **Orientation** is the guest layout before rotation. A portrait game can appear in landscape after rotation.
 - **Resolution** is the screen size the game sees before rotation. **Auto** lets PocketHLE choose it.
@@ -49,6 +49,10 @@ same game may need different settings.
 | CrazyKart (int13) | Portrait | Auto | 90° CW | Default | — |
 | Cube 2004 (Aardappel) | Portrait | Auto | 0° | Default | Intel 2700G |
 | Cubis v1.11 (ARM) (FreshGames/Astraware) [★](#notes-on-specific-builds) | Portrait | 480×640 | TBD | Default | — |
+| D3D Mobile Demos | Portrait | Auto | 0° | Default | — |
+| D3DM Drivers | Portrait | Auto | 0° | Default | — |
+| D3DMobile Doctor | Portrait | Auto | 0° | Default | — |
+| Darxide EMP (Frontier Developments/Inventivity) | Portrait | Auto | 90° CW | Default | — |
 | Detector Veles1 | Portrait | 480×800 | 0° | Default | NVIDIA GoForce 5500 |
 | Dgles Goforce Shw (Kokak) | Portrait | 480×640 | 90° CW | Default | NVIDIA GoForce 5500 |
 | DiamondBeerV2 (CG) | Portrait | Auto | 0° | Default | Generic ES 2.0 |
@@ -65,6 +69,7 @@ same game may need different settings.
 | Ferrari GT Evolution Demo (Gameloft) | Portrait | 480×800 | 90° CCW | Default | Generic ES 2.0 |
 | Flight (Smart Mobile Games) | Portrait | Auto | 90° CW | Default | — |
 | FPSE CE (schtruck/LDChen) | Portrait | Auto | 90° CW | Default | — |
+| Gangsta Race (Garga Games) | Portrait | Auto | 0° | Default | — |
 | Gapi Benchmark V2 0 Arm | Portrait | Auto | 0° | Default | — |
 | Geo Rally 2005 (IonFx) | Portrait | Auto | 0° | Default | — |
 | Geometry Dash X50v 1.0 | Portrait | Auto | 0° | Default | Intel 2700G |
@@ -79,17 +84,22 @@ same game may need different settings.
 | Infectious Ground (LudiGames) | Portrait | Auto | 0° | Default | — |
 | Interstellar Flames (Xen Games) | Portrait | Auto | 0° | Default | — |
 | Into Outland (IonFx) | Portrait | 480×640 | 90° CCW | Default | — |
+| JumpyBall (PocketNew) | Portrait | Auto | 0° | Default | — |
 | Kart 2002 | Portrait | Auto | 90° CW | Default | — |
 | Kevtris 2 (Caywen) | Portrait | Auto | 0° | Default | — |
 | Kursk (Game Energy) | Portrait | Auto | 0° | Default | — |
+| LADA Game D3DM | Portrait | Auto | 0° | 30 | — |
 | Leo's Flight Simulator (Leo's Software) | Portrait | Auto | 0° | Default | — |
+| Madden NFL 2006 (MDM) | Portrait | Auto | 0° | Default | — |
 | Metalion (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
+| Metalion 2 (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | MetalStrike (Greatelsoft) | Portrait | Auto | 0° | Default | — |
 | Meteor Demo (Mobile Stream) | Portrait | Auto | 90° CW | Default | — |
 | Midtown Madness 3 Mobile (3D) (Cybiko Wireless/In-Fusio) | Portrait | Auto | 0° | Default | — |
 | Mini-Dogfight 1.2 (OmniGSoft) | Portrait | Auto | 0° | Default | — |
 | Mini-Kayak 1.1 (OmniGSoft) | Portrait | Auto | 90° CW | 15 | — |
 | Monkey Island (HandyMasters) | Portrait | Auto | 0° | Default | — |
+| Monopoly (Handmark) | Portrait | Auto | 0° | Default | — |
 | Moongba Eng 2 4 0 | Portrait | 240×320 | 0° | Default | — |
 | Motocross Stunt Racer (Digital Concepts) | Portrait | Auto | 0° | Default | — |
 | MotoGear (Mobirate) | Portrait | Auto | 0° | Default | — |
@@ -101,6 +111,7 @@ same game may need different settings.
 | PhoenixStudio (Meloditronic) | Portrait | Auto | 0° | Default | — |
 | Pocket Athlete (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | Pocket Mixer (Golden Crater) | Portrait | Auto | 0° | Default | — |
+| Pocket Quake 0.062 ARM (Dan East/id Software) | Portrait | Auto | 0° | Default | — |
 | PocketGnuboy | Portrait | Auto | 0° | Default | — |
 | Pocketpc Mark V1 03 (Anton Tomov) | Portrait | Auto | 0° | Default | — |
 | Prey 3D (MachineWorks Northwest) | Portrait | 240×320 | 0° | Default | — |
@@ -122,11 +133,13 @@ same game may need different settings.
 | SC15 Demos | TBD | TBD | TBD | TBD | NVIDIA GoForce 5500 |
 | Sce X51v Patch | Portrait | Auto | 0° | Default | Intel 2700G |
 | ScummVM 0.7.x (Pocket PC 2003) (ScummVM Team) | Portrait | Auto | 90° CW | Default | — |
+| ScummVM 1.5.0 (WinCE) (ScummVM Team) | Landscape | 320×240 | 0° | Default | — |
 | Siberian Strike X (Gameloft) | Portrait | Auto | 0° | Default | — |
 | Siege [pack by iChanz] (Denied Reality) [★](#notes-on-specific-builds) | Portrait | 480×640 | 90° CCW | Default | NVIDIA GoForce 5500 |
 | SimCity 2000 (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | Snails (PDAmill) | Portrait | Auto | 90° CW | Default | — |
 | Snow Rally City Stage v1.1 Demo (OmniGSoft) | Portrait | Auto | 0° | Default | — |
+| Sonic (Gameloft) | Portrait | 480×800 | 0° | Default | — |
 | SPACRally3D Beta (Pierre-Alain Savy) | Portrait | Auto | 0° | 20 | — |
 | Spawn (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | Sphere mobile (Nikita) | Portrait | Auto | 0° | Default | — |
@@ -142,6 +155,7 @@ same game may need different settings.
 | TechPreview01 (Fathammer) | Portrait | Auto | 0° | Default | — |
 | Teeter (HTC) | Portrait | Auto | 0° | Default | — |
 | The Mark (Flux) | Portrait | Auto | 0° | 20 | — |
+| Tiger Woods PGA Tour (Ziosoft) | Portrait | Auto | 0° | Default | — |
 | Tomb Raider (Eidos/Ideaworks3D) | Portrait | Auto | 90° CW | Default | — |
 | Tony Hawk’s Pro Skater 2 (Aspyr) | Portrait | Auto | 0° | Default | Intel 2700G |
 | Tots'N'Togs (Handy Entertainment) | Portrait | Auto | 0° | Default | — |
@@ -205,6 +219,7 @@ Use the package name when two editions share an executable. For desktop installe
 * Chicane Shizmo (Gizmondo Studios Helsingborg)
 * Classic Compendium 1 (AI Factory)
 * Classic Compendium 2 (AI Factory)
+* ColdRelay (guizmox/Giz3D)
 * Colors (Indie Studios)
 * Colors (E3 demo) (Indie Studios)
 * Colors (early demo) (Indie Studios)
@@ -230,11 +245,13 @@ Use the package name when two editions share an executable. For desktop installe
 * Homebrew - PicoDrive Giz 151b (notaz)
 * Homebrew - Rayman Ultimate [★](#gizmondo-notes)
 * Interstellar Flames 2 (Xen Games)
+* IronOval (guizmox/Giz3D)
 * Johnny Whatever (Warthog Games)
 * Johnny Whatever (august 2005) (Warthog Games)
 * Jump (Gizmondo Studios)
 * Kiosk Demo Card - AX05037XP
 * London Store Demo Card
+* Momma Can I Mow The Lawn (Warthog/guizmox/Giz3D)
 * Motocross 2005 (Fathammer/Housemarque)
 * POD (Gizmondo Studios Manchester)
 * Richard Burns Rally (Gizmondo Studios Manchester)
@@ -242,6 +259,7 @@ Use the package name when two editions share an executable. For desktop installe
 * Sega Classics (Sega)
 * SkyStriker
 * SSX 3 (EA/Exient Entertainment)
+* Sticky Balls (Gizmondo Studios Manchester)
 * Supernaturals (Gizmondo Studios)
 * Toy Golf (Fathammer/Ninai Games)
 * Trailblazer (Gizmondo Studios Manchester)

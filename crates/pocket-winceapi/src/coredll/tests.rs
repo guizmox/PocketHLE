@@ -14563,6 +14563,52 @@ fn peek_legacy_paints_allow_idle_without_delaying_input_posts_or_real_timers() {
 }
 
 #[test]
+fn retained_gapi_draw_allows_only_requested_paints() {
+    use crate::bluetooth::tests::{call, setup};
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    kernel.pending_startup.clear();
+    kernel.pending_create = None;
+    kernel.window_procs.insert(FAKE_HWND, 0x2300);
+    kernel.window_visibility.insert(FAKE_HWND, true);
+    cpu.map_region(
+        SYNTHETIC_FRAMEBUFFER_BASE,
+        0x30000,
+        Prot::READ | Prot::WRITE,
+    )
+    .unwrap();
+    kernel.fb_mapped = true;
+    kernel.controls.direct_surface_hwnd = FAKE_HWND;
+    kernel.gx_draw_active = true;
+    for filter in [0, WM_PAINT] {
+        kernel.synthetic_paint_next_ms = 0;
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "PeekMessageW",
+                &[0x2000, 0, filter, filter, 0]
+            ),
+            DispatchOutcome::ReturnedR0(0)
+        );
+    }
+    queue_window_paint(&mut kernel, FAKE_HWND);
+    assert_eq!(
+        call(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "coredll.dll",
+            "PeekMessageW",
+            &[0x2000, 0, 0, 0, 1]
+        ),
+        DispatchOutcome::ReturnedR0(1)
+    );
+    assert_eq!(cpu.read_mem(0x2004, 4).unwrap(), WM_PAINT.to_le_bytes());
+}
+
+#[test]
 fn direct_display_paint_preview_can_be_consumed_by_get_message() {
     use crate::bluetooth::tests::{call, setup};
     let (mut cpu, mut kernel, mut dispatcher) = setup();
@@ -15981,7 +16027,7 @@ fn a_held_key_repeats_wm_keydown_until_it_is_released() {
         vk: VK_LEFT_CODE as u16,
     });
     let (_, msg, wp, lp) = next_message_if_due(&mut c).expect("the press itself");
-    assert_eq!((msg, wp, lp), (WM_KEYDOWN, VK_LEFT_CODE, 1));
+    assert_eq!((msg, wp, lp), (WM_KEYDOWN, VK_LEFT_CODE, 0x014b_0001));
     assert_eq!(c.kernel.held_keys(), &[VK_LEFT_CODE as u16]);
     // A tap that is released inside the initial delay must stay a
     // single `WM_KEYDOWN`, so nothing repeats yet.

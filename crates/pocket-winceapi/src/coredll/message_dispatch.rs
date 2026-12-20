@@ -705,8 +705,14 @@ pub(super) fn input_to_message(ev: pocket_kernel::InputEvent) -> Option<(u32, u3
             let lparam = ((y as u32) << 16) | (x as u32);
             Some((WM_MOUSEMOVE, MK_LBUTTON, lparam))
         }
-        pocket_kernel::InputEvent::KeyDown { vk } => Some((WM_KEYDOWN, vk as u32, 1)),
-        pocket_kernel::InputEvent::KeyUp { vk } => Some((WM_KEYUP, vk as u32, 0xC000_0001)),
+        pocket_kernel::InputEvent::KeyDown { vk } => {
+            Some((WM_KEYDOWN, vk as u32, virtual_key::key_lparam(vk)))
+        }
+        pocket_kernel::InputEvent::KeyUp { vk } => Some((
+            WM_KEYUP,
+            vk as u32,
+            0xC000_0000 | virtual_key::key_lparam(vk),
+        )),
         InputEvent::HotKey {
             registration,
             down,
@@ -768,6 +774,10 @@ pub(super) fn synthetic_paint_target(k: &KernelState) -> u32 {
     }
 }
 
+pub(super) fn active_draw_owns(k: &KernelState, hwnd: u32) -> bool {
+    k.gx_draw_active && k.controls.direct_surface_hwnd == hwnd
+}
+
 /// A direct display owner renders its own frames. Idle polling must not
 /// invent an invalidation that erases its independent animation. Explicit
 /// Invalidations/posted paints keep their queue path; UpdateWindow sends directly.
@@ -820,7 +830,7 @@ pub(super) fn synthetic_message_for(ctx: &mut CallCtx<'_>) -> (u32, u32, u32, u3
 /// long the user held the key. That is the difference between a usable
 /// menu and an unplayable game.
 ///
-/// The repeat carries `lParam` bit 30 set (`0x4000_0001`) — "the key
+/// The repeat carries `lParam` bit 30 set — "the key
 /// was already down" — exactly as Windows marks a repeat, so a game
 /// that filters repeats out on purpose still can.
 ///
@@ -832,7 +842,11 @@ pub(super) fn synthetic_message_for(ctx: &mut CallCtx<'_>) -> (u32, u32, u32, u3
 pub(super) fn key_repeat_if_due(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32)> {
     ctx.kernel.key_repeat_deadline()?;
     let vk = ctx.kernel.take_key_repeat(monotonic_ms())?;
-    Some((WM_KEYDOWN, vk as u32, 0x4000_0001))
+    Some((
+        WM_KEYDOWN,
+        vk as u32,
+        0x4000_0000 | virtual_key::key_lparam(vk),
+    ))
 }
 
 pub(super) fn repeat_message(kernel: &KernelState, vk: u16) -> Option<(u32, u32, u32, u32)> {
@@ -841,7 +855,12 @@ pub(super) fn repeat_message(kernel: &KernelState, vk: u16) -> Option<(u32, u32,
             && key.modifiers & pocket_kernel::window_aux::MOD_NOREPEAT == 0)
             .then(|| key.message(true));
     }
-    Some((input_window(kernel), WM_KEYDOWN, u32::from(vk), 0x4000_0001))
+    Some((
+        input_window(kernel),
+        WM_KEYDOWN,
+        u32::from(vk),
+        0x4000_0000 | virtual_key::key_lparam(vk),
+    ))
 }
 
 fn next_key_repeat_message(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32, u32)> {
@@ -927,6 +946,11 @@ pub(super) fn legacy_paint_if_due(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u3
 }
 
 fn due_paint_for_target(ctx: &mut CallCtx<'_>, target: u32) -> Option<(u32, u32, u32, u32)> {
+    // A guest may retain GXBeginDraw across its entire message pump. Even
+    // a PM_NOREMOVE preview would make GetMessage repaint over that buffer.
+    if active_draw_owns(ctx.kernel, target) {
+        return None;
+    }
     let now = monotonic_ms();
     if now >= ctx.kernel.synthetic_paint_next_ms {
         ctx.kernel.synthetic_paint_next_ms = advance_deadline(

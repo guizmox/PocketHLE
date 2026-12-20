@@ -12,6 +12,7 @@ pub(super) enum DataPrompt {
         path: PathBuf,
     },
     Folder(FolderRequest, Vec<String>),
+    NewFolder(FolderRequest, String),
     Zip(FolderRequest),
     Executable(PreparedData),
     Overwrite(PreparedData),
@@ -34,6 +35,8 @@ pub(super) enum DataChoice {
     Cancel,
     Destination(Destination),
     Folder(String),
+    NewFolder,
+    CreateFolder,
     UseFolder,
     Zip(bool),
     Executable(Option<String>),
@@ -42,14 +45,15 @@ pub(super) enum DataChoice {
 }
 
 impl DataPrompt {
-    pub(super) fn show(&self, ctx: &egui::Context) -> Option<DataChoice> {
+    pub(super) fn show(&mut self, ctx: &egui::Context) -> Option<DataChoice> {
         let mut choice = None;
         let mut destination = None;
         let mut folder_choice = None;
         let mut executable_choice: Option<Option<String>> = None;
         let mut replace_folder = false;
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let title = match self {
+        let title = match &*self {
+            DataPrompt::NewFolder(..) => "New folder",
             DataPrompt::Destination { .. } => "Choose data destination",
             DataPrompt::Folder(..) => "Choose destination folder",
             DataPrompt::Zip(..) => "Add/Replace Data — ZIP archive",
@@ -65,7 +69,15 @@ impl DataPrompt {
             .max_width((ctx.screen_rect().width() - 32.0).max(100.0))
             .show(ctx, |ui| {
                 let mut contents = |ui: &mut egui::Ui| {
-                    match self {
+                    match &mut *self {
+                        DataPrompt::NewFolder(_, name) => {
+                            let input = ui.text_edit_singleline(name);
+                            if name.is_empty() { input.request_focus(); }
+                            let create = crate::controller_ui::button(ui, "Create").clicked();
+                            if !name.trim().is_empty() && (create || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) {
+                                folder_choice = Some(DataChoice::CreateFolder);
+                            }
+                        }
                         DataPrompt::Destination { windows_ce, gizmondo, gizmondo_shell, .. } => {
                             let options = if *gizmondo_shell {
                                 vec![Destination::FlashDisk2, Destination::FlashDisk, Destination::Windows, Destination::SdCard]
@@ -102,7 +114,7 @@ impl DataPrompt {
                                 folder_choice = Some(DataChoice::Folder(parent.into()));
                             }
                             egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                                for name in folders {
+                                for name in folders.iter() {
                                     if crate::controller_ui::button(ui, name).clicked() {
                                         let path = if request.folder.is_empty() {
                                             name.clone()
@@ -113,6 +125,9 @@ impl DataPrompt {
                                     }
                                 }
                             });
+                            if crate::controller_ui::button(ui, "New folder").clicked() {
+                                folder_choice = Some(DataChoice::NewFolder);
+                            }
                         }
                         DataPrompt::Zip(..) => {
                             ui.label("Extract the ZIP contents into the selected folder, or copy the ZIP file unchanged?");
@@ -143,7 +158,7 @@ impl DataPrompt {
                             }
                         }
                         DataPrompt::Notice { message, .. } => {
-                            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| { ui.label(message); });
+                            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| { ui.label(message.as_str()); });
                         }
                     }
                     let label = if matches!(self, DataPrompt::Notice { .. }) { "Close" } else { "Cancel" };
@@ -184,7 +199,11 @@ mod tests {
     use super::*;
     use crate::controller_ui::{self, Navigation};
 
-    fn frame(ctx: &egui::Context, nav: &mut Navigation, prompt: &DataPrompt) -> Option<DataChoice> {
+    fn frame(
+        ctx: &egui::Context,
+        nav: &mut Navigation,
+        prompt: &mut DataPrompt,
+    ) -> Option<DataChoice> {
         let mut raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -211,32 +230,57 @@ mod tests {
         ] {
             let ctx = egui::Context::default();
             let mut nav = Navigation::default();
-            let prompt = DataPrompt::Destination {
+            let mut prompt = DataPrompt::Destination {
                 windows_ce: false,
                 gizmondo,
                 gizmondo_shell: false,
                 id: "game".into(),
                 path: "data.zip".into(),
             };
-            assert_eq!(frame(&ctx, &mut nav, &prompt), None);
-            assert_eq!(frame(&ctx, &mut nav, &prompt), None);
+            assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
+            assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
             for _ in 0..down {
                 nav.press("DPadDown");
-                assert_eq!(frame(&ctx, &mut nav, &prompt), None);
+                assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
             }
             nav.press("South");
             assert_eq!(
-                frame(&ctx, &mut nav, &prompt),
+                frame(&ctx, &mut nav, &mut prompt),
                 Some(DataChoice::Destination(expected))
             );
         }
     }
 
     #[test]
+    fn controller_can_create_a_folder_at_an_empty_device_root() {
+        let ctx = egui::Context::default();
+        let mut nav = Navigation::default();
+        let mut prompt = DataPrompt::Folder(
+            FolderRequest {
+                id: "game".into(),
+                path: "level.dat".into(),
+                destination: Destination::DeviceRoot,
+                folder: String::new(),
+            },
+            Vec::new(),
+        );
+        for _ in 0..2 {
+            assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
+        }
+        nav.press("DPadDown");
+        assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
+        nav.press("South");
+        assert_eq!(
+            frame(&ctx, &mut nav, &mut prompt),
+            Some(DataChoice::NewFolder)
+        );
+    }
+
+    #[test]
     fn controller_can_open_an_sd_card_subfolder() {
         let ctx = egui::Context::default();
         let mut nav = Navigation::default();
-        let prompt = DataPrompt::Folder(
+        let mut prompt = DataPrompt::Folder(
             FolderRequest {
                 id: "game".into(),
                 path: "data.zip".into(),
@@ -245,13 +289,13 @@ mod tests {
             },
             vec!["Games".into()],
         );
-        assert_eq!(frame(&ctx, &mut nav, &prompt), None);
-        assert_eq!(frame(&ctx, &mut nav, &prompt), None);
+        assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
+        assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
         nav.press("DPadDown");
-        assert_eq!(frame(&ctx, &mut nav, &prompt), None);
+        assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
         nav.press("South");
         assert_eq!(
-            frame(&ctx, &mut nav, &prompt),
+            frame(&ctx, &mut nav, &mut prompt),
             Some(DataChoice::Folder("Games".into()))
         );
     }
@@ -260,35 +304,38 @@ mod tests {
     fn controller_can_choose_copy_zip_and_cancel_without_touch_input() {
         let ctx = egui::Context::default();
         let mut nav = Navigation::default();
-        let prompt = DataPrompt::Zip(FolderRequest {
+        let mut prompt = DataPrompt::Zip(FolderRequest {
             id: "game".into(),
             path: "data.zip".into(),
             destination: Destination::ApplicationFolder,
             folder: String::new(),
         });
-        assert_eq!(frame(&ctx, &mut nav, &prompt), None);
+        assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
         // egui measures a new Window with disabled contents on its first pass.
-        assert_eq!(frame(&ctx, &mut nav, &prompt), None);
+        assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
         nav.press("DPadDown");
-        assert_eq!(frame(&ctx, &mut nav, &prompt), None);
+        assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
         nav.press("South");
-        assert_eq!(frame(&ctx, &mut nav, &prompt), Some(DataChoice::Zip(false)));
+        assert_eq!(
+            frame(&ctx, &mut nav, &mut prompt),
+            Some(DataChoice::Zip(false))
+        );
         nav.press("Escape"); // App maps the controller's back button to Escape.
-        assert_eq!(frame(&ctx, &mut nav, &prompt), Some(DataChoice::Cancel));
+        assert_eq!(frame(&ctx, &mut nav, &mut prompt), Some(DataChoice::Cancel));
     }
 
     #[test]
     fn controller_can_close_destination_notice() {
         let ctx = egui::Context::default();
         let mut nav = Navigation::default();
-        let prompt = DataPrompt::Notice {
+        let mut prompt = DataPrompt::Notice {
             title: "Add/Replace Data complete",
             message: "Files were placed in: /games/test/extracted".into(),
         };
-        assert_eq!(frame(&ctx, &mut nav, &prompt), None);
+        assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
         // egui measures a new Window with disabled contents on its first pass.
-        assert_eq!(frame(&ctx, &mut nav, &prompt), None);
+        assert_eq!(frame(&ctx, &mut nav, &mut prompt), None);
         nav.press("South");
-        assert_eq!(frame(&ctx, &mut nav, &prompt), Some(DataChoice::Cancel));
+        assert_eq!(frame(&ctx, &mut nav, &mut prompt), Some(DataChoice::Cancel));
     }
 }

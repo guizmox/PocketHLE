@@ -163,6 +163,7 @@ mod message_queue;
 mod paint_presentation;
 pub(crate) mod system_sound;
 mod text_draw;
+mod virtual_key;
 mod window_graphics;
 mod window_parent;
 use imm_contexts::*;

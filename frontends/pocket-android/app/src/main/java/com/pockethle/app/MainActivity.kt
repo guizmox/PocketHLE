@@ -96,18 +96,34 @@ class MainActivity : HostKeyActivity() {
                     else "${step.destination.label}/${step.path}"
                 dialog.setTitle(location)
                 val parent = if (step.path.isEmpty()) emptyList() else listOf("Up one folder")
-                dialog.setChoices(listOf("Use this folder") + parent + step.children) { index ->
+                dialog.setChoices(listOf("Use this folder", "New folder") + parent + step.children) { index ->
                     when {
                         index == 0 -> addDataModel.useFolder()
-                        index <= parent.size -> addDataModel.chooseFolder(step.path.substringBeforeLast('/', ""))
+                        index == 1 -> addDataModel.newFolder()
+                        index <= parent.size + 1 -> addDataModel.chooseFolder(step.path.substringBeforeLast('/', ""))
                         else -> {
-                            val name = step.children[index - parent.size - 1]
+                            val name = step.children[index - parent.size - 2]
                             val path = if (step.path.isEmpty()) name else "${step.path}/$name"
                             addDataModel.chooseFolder(path)
                         }
                     }
                 }
                 dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel") { _, _ -> addDataModel.cancel() }
+            }
+            is AddDataModel.Step.NewFolder -> {
+                val input = android.widget.EditText(this).apply {
+                    hint = "Folder name"
+                    isSingleLine = true
+                }
+                dialog.setTitle("New folder")
+                dialog.setView(input)
+                dialog.setButton(android.content.DialogInterface.BUTTON_POSITIVE, "Create") { _, _ ->
+                    addDataModel.finishFolder(input.text.toString())
+                }
+                dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel") { _, _ ->
+                    addDataModel.finishFolder(null)
+                }
+                dialog.setOnShowListener { input.requestFocus() }
             }
             is AddDataModel.Step.Zip -> {
                 dialog.setTitle("Add/Replace Data — ZIP archive")
@@ -144,9 +160,13 @@ class MainActivity : HostKeyActivity() {
             }
             AddDataModel.Step.Idle -> return
         }
-        dialog.setOnCancelListener { addDataModel.cancel() }
+        dialog.setOnCancelListener {
+            if (step is AddDataModel.Step.NewFolder) addDataModel.finishFolder(null)
+            else addDataModel.cancel()
+        }
         dialog.show()
         applyHostFullscreen(dialog.window!!)
+        if (step is AddDataModel.Step.NewFolder) return
         dialog.getButton(if (step is AddDataModel.Step.Overwrite) android.content.DialogInterface.BUTTON_NEGATIVE else android.content.DialogInterface.BUTTON_POSITIVE)?.requestFocus()
     }
 
