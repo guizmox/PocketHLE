@@ -224,7 +224,7 @@ impl GuestButton {
     }
 }
 
-/// Physical F5-F12 belong to the frontend, never to a guest binding.
+/// Physical F4-F12 belong to the frontend, never to a guest binding.
 /// This does not reserve guest VK_F11 (Gizmondo Power), which other host keys can send.
 pub const ROTATION_COMMAND: u16 = 0x1001;
 pub const SCREENSHOT_COMMAND: u16 = 0x1002;
@@ -236,7 +236,7 @@ pub const LOAD_SNAPSHOT_COMMAND: u16 = 0x1006;
 pub fn reserved_host_key(key: &str) -> bool {
     matches!(
         key.to_ascii_uppercase().as_str(),
-        "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11" | "F12"
+        "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11" | "F12"
     )
 }
 
@@ -395,7 +395,7 @@ mod tests {
     #[test]
     fn host_function_keys_are_never_guest_bindings_even_in_legacy_json() {
         let mut keys = super::KeyBindings::default();
-        for name in ["F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"] {
+        for name in ["F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"] {
             keys.bind(super::GuestButton::Action, name);
             assert_eq!(keys.vk_for_key(name), None);
             let raw = format!(r#"[{{"button":"action","keys":["{name}"]}}]"#);

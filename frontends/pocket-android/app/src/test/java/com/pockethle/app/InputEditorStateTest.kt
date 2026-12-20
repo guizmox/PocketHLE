@@ -48,7 +48,7 @@ class InputEditorStateTest {
             assertEquals("pocket_pc_app$i", state.assignment("$i", false, false))
             assertEquals(0xc0 + i, ppc.keyboardName("$i"))
         }
-        for (key in listOf("F1", "F2", "F3", "F4", "F5")) {
+        for (key in listOf("F1", "F2", "F3", "F5")) {
             assertNull(state.assignment(key, false, false))
             assertNull(ppc.keyboardName(key))
         }
@@ -161,7 +161,7 @@ class InputEditorStateTest {
 
     @Test
     fun functionKeysAreImmutableEvenWithLegacyGuestAndLongOverrides() {
-        for (name in listOf("F7", "F8", "F9", "F10", "F11", "F12")) {
+        for (name in listOf("F4", "F7", "F8", "F9", "F10", "F11", "F12")) {
             val key = InputGestures.bindingKey(false, false, name)
             val raw =
                 JSONObject()

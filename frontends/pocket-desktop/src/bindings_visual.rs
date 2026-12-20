@@ -352,6 +352,7 @@ fn keyboard_assignment(config: &LauncherConfig, key: &str, gizmondo: bool) -> As
 
 fn keyboard_shortcut(key: &str) -> Option<&'static str> {
     match key.to_ascii_uppercase().as_str() {
+        "F4" => Some("ActiveSync"),
         "F5" => Some("Save Snapshot"),
         "F6" => Some("Restore Snapshot"),
         "F7" => Some("Next rotation"),
@@ -1585,6 +1586,7 @@ impl Editor {
             "Fullscreen"
         } else if shortcut.is_some() {
             match name {
+                "F4" => "Sync",
                 "F5" => "Save",
                 "F6" => "Restore",
                 "F7" => "Rotate",
@@ -1749,7 +1751,7 @@ mod tests {
                 matches!(keyboard_assignment(&config,key,false),Assignment::Guest(b) if b==button)
             );
         }
-        for key in ["F1", "F2", "F3", "F4", "F5"] {
+        for key in ["F1", "F2", "F3", "F5"] {
             assert!(matches!(
                 keyboard_assignment(&config, key, false),
                 Assignment::Unbound
@@ -1998,7 +2000,7 @@ mod tests {
     fn reserved_function_keys_reject_all_assignments_and_ignore_stale_overrides() {
         let mut e = Editor::default();
         let mut c = LauncherConfig::default();
-        for key in ["F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"] {
+        for key in ["F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"] {
             let id = pocket_library::input_gestures::binding_key(false, false, key);
             c.short_press_bindings
                 .insert(id.clone(), Some(GuestButton::Action));

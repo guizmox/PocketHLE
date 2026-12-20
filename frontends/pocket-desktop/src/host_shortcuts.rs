@@ -122,6 +122,9 @@ mod tests {
         let _ = ctx.run(
             egui::RawInput {
                 events: vec![
+                    event(Key::F4, true, false),
+                    event(Key::F4, true, true),
+                    event(Key::F4, false, false),
                     event(Key::F5, true, false),
                     event(Key::F6, true, false),
                     event(Key::F7, true, false),
@@ -137,7 +140,15 @@ mod tests {
             |ctx| {
                 assert_eq!(
                     take(ctx),
-                    vec![Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::F12]
+                    vec![
+                        Key::F4,
+                        Key::F5,
+                        Key::F6,
+                        Key::F7,
+                        Key::F8,
+                        Key::F9,
+                        Key::F12
+                    ]
                 );
                 assert!(ctx.input(|i| i
                     .events

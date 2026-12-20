@@ -13,6 +13,11 @@ use std::{
 const MAX_STORE_BYTES: u64 = 4 * 1024 * 1024;
 static STORE_GATE: Mutex<()> = Mutex::new(());
 
+// WinCE contact property IDs with the CEVT_LPWSTR type in the low word.
+pub const GIVEN_NAME: u32 = 0x3a06_001f;
+pub const MOBILE_NUMBER: u32 = 0x3a1c_001f;
+pub const SORT_NAME: u32 = 0x4013_001f;
+
 pub type Properties = BTreeMap<u32, Vec<u16>>;
 
 #[derive(Clone, Default, Deserialize, Serialize)]

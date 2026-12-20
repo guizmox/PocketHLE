@@ -26,6 +26,9 @@ pub struct Device {
     image: Option<Arc<WindowsCeImage>>,
     mounts: pocket_kernel::vfs::VfsNamespace,
     shared: pocket_kernel::vfs::VfsShared,
+    registry: Arc<pocket_kernel::registry::Registry>,
+    contacts: Option<std::path::PathBuf>,
+    library: Option<(std::path::PathBuf, String)>,
     ram: Option<pocket_kernel::memory_division::MemoryDivision>,
 }
 
@@ -35,20 +38,23 @@ impl Device {
             image,
             mounts: state.vfs.namespace_snapshot(),
             shared: state.vfs.shared_context(),
+            registry: Arc::new(state.registry.process_view()),
+            contacts: state.cedb.path.clone(),
+            library: None,
             ram: state.memory_division.clone(),
         }
     }
 
-    fn serve(
-        self,
-        link: Link,
-        stop: Arc<AtomicBool>,
-        ready: std::sync::mpsc::Sender<()>,
-    ) -> Result<()> {
+    pub fn with_library(mut self, root: &std::path::Path, id: &str) -> Self {
+        self.library = Some((root.join("ActiveSync"), id.into()));
+        self
+    }
+
+    fn load(&self, exe: &str, link: Link) -> Result<Emulator> {
         let mut emu = Emulator::with_unicorn_cpu()?;
         emu.dispatcher.register_local_resolver();
-        let ce6 = self.image.as_ref().is_some_and(|i| i.version.0 >= 6);
-        if let Some(image) = self.image {
+
+        if let Some(image) = self.image.clone() {
             emu.set_windows_ce_image(image)?;
         } else {
             emu.set_gizmondo_platform_identity();
@@ -56,18 +62,42 @@ impl Device {
         let mut vfs = pocket_kernel::vfs::Vfs::default();
         vfs.inherit_namespace(&self.mounts);
         let path = vfs
-            .resolve_mounted_file(SERVER)
-            .context("Missing \\Windows\\rapisrv.exe")?;
+            .resolve_mounted_file(exe)
+            .with_context(|| format!("Missing {exe}"))?;
         emu.load_pe(path)?;
-        emu.set_module_path(SERVER);
+        emu.set_module_path(exe);
         emu.set_default_dir("\\Windows\\");
         emu.max_slices = 0;
         emu.set_synthetic_message_budget(0);
-        ensure!(emu.set_memory_division(self.ram), "Insufficient CE memory");
+        ensure!(
+            emu.set_memory_division(self.ram.clone()),
+            "Insufficient CE memory"
+        );
         let state = &mut emu.process_mut().context("Missing service process")?.state;
+        state.registry = self.registry.process_view();
+        state.cedb.path = self.contacts.clone();
         state.vfs.inherit_namespace(&self.mounts);
-        state.vfs.attach_shared_context(self.shared);
+        state.vfs.attach_shared_context(self.shared.clone());
         state.local_streams = Some(Network::new(link, DEVICE, HOST));
+        Ok(emu)
+    }
+    fn serve(
+        self,
+        link: Link,
+        stop: Arc<AtomicBool>,
+        ready: std::sync::mpsc::Sender<Option<[u32; 2]>>,
+        child: Option<(pocket_kernel::ProcessHandleContext, String)>,
+    ) -> Result<()> {
+        let ce6 = self.image.as_ref().is_some_and(|i| i.version.0 >= 6);
+        let mut emu = self.load(SERVER, link)?;
+        if let Some((context, args)) = child {
+            emu.process_mut()
+                .unwrap()
+                .state
+                .attach_handle_context(context)?;
+            emu.set_startup_command_line(&args)?;
+        }
+        let state = &mut emu.process_mut().unwrap().state;
         // CE6 asks its hidden server window to validate the remote endpoint.
         // Supply the WM_COPYDATA peer descriptor normally sent by repllog.
         let mut peer = None;
@@ -89,7 +119,7 @@ impl Device {
                     .is_some_and(|net| !net.addrinfo.is_empty())
             {
                 if let Some(tx) = signal.take() {
-                    let _ = tx.send(());
+                    let _ = tx.send(None);
                 }
             }
             if let Some(hwnd) = s.window_procs.keys().next() {
@@ -109,15 +139,23 @@ impl Device {
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = thread::Builder::new()
             .name("CE RAPI".into())
-            .spawn(move || self.serve(network, cancel, tx))?;
+            .spawn(move || {
+                let mut vfs = pocket_kernel::vfs::Vfs::default();
+                vfs.inherit_namespace(&self.mounts);
+                if vfs.resolve_mounted_file(partner::AGENT).is_some() {
+                    self.run_agent(network, cancel, tx)
+                } else {
+                    self.serve(network, cancel, tx, None)
+                }
+            })?;
         let mut service = Service {
             stop,
             worker: Some(worker),
         };
-        if rx.recv_timeout(TIMEOUT).is_err() {
+        let Ok(slots) = rx.recv_timeout(TIMEOUT) else {
             service.finish()?;
             bail!("Server not ready");
-        }
+        };
         let deadline = Instant::now() + TIMEOUT;
         loop {
             if let Ok(stream) = link.connect(
@@ -128,6 +166,8 @@ impl Device {
                     stream,
                     service,
                     usable: true,
+                    slots,
+                    bound: None,
                 };
                 client.attributes(SERVER)?;
                 return Ok(client);
@@ -165,6 +205,8 @@ pub struct Client {
     stream: Stream,
     service: Service,
     usable: bool,
+    bound: Option<u32>,
+    slots: Option<[u32; 2]>,
 }
 
 fn words(values: &[u32]) -> Vec<u8> {
@@ -298,4 +340,6 @@ impl Client {
 }
 
 mod dock;
+mod partner;
+mod store;
 pub use dock::{Attachment, Command, Dock};

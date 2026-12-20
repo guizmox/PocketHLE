@@ -1,10 +1,16 @@
 #![cfg(feature = "unicorn")]
-use pocket_core::{activesync::Device, ce_image::WindowsCeImage, Emulator};
+use pocket_core::{
+    activesync::{Command, Device, Dock},
+    ce_image::WindowsCeImage,
+    Emulator,
+};
 use std::{path::PathBuf, sync::Arc};
 
 #[test]
 #[ignore = "Requires extracted CE4 and CE6 ROMs under POCKETHLE_TEST_IMAGES"]
 fn native_rapi_file_roundtrip() -> anyhow::Result<()> {
+    let library = tempfile::tempdir()?;
+    let mut ids = Vec::new();
     for version in [4, 6] {
         let root = PathBuf::from(std::env::var("POCKETHLE_TEST_IMAGES")?)
             .join(format!("ce{version}"))
@@ -20,7 +26,7 @@ fn native_rapi_file_roundtrip() -> anyhow::Result<()> {
         let state = &mut emu.process_mut().unwrap().state;
         image.configure_device(state, tmp.path())?;
 
-        let mut client = Device::capture(state, Some(image)).connect()?;
+        let mut client = Device::capture(state, Some(image.clone())).connect()?;
         let path = r"\transfer.bin";
         let bytes = vec![42; 40001];
 
@@ -37,7 +43,39 @@ fn native_rapi_file_roundtrip() -> anyhow::Result<()> {
             shell.create(r"\Flash Disk\sample.bin", &bytes)?;
             assert_eq!(std::fs::read(flash.join("sample.bin"))?, bytes);
         }
-        println!("CE{version} native read/write passed");
+        let dock = Dock::default();
+        let lease = dock.attach(
+            Device::capture(state, Some(image))
+                .with_library(library.path(), &format!("ce{version}")),
+        )?;
+        if version == 4 {
+            let file = library.path().join("input.vcf");
+            std::fs::write(
+                &file,
+                "BEGIN:VCARD\nUID:one\nFN:Alice\nTEL:123\nEND:VCARD\n",
+            )?;
+            assert!(run(&dock, Command::Import(file)).starts_with("Imported"));
+        }
+        for _ in 0..2 {
+            let msg = run(&dock, Command::Enable);
+            assert!(
+                msg.ends_with("1 records · 0 conflicts"),
+                "CE{version} {msg}"
+            );
+            assert_eq!(state.cedb.snapshot()?.records.len(), 1);
+            assert_eq!(run(&dock, Command::Disable), "Disconnected");
+        }
+        let id = state
+            .registry
+            .value(
+                r"HKLM\Software\Microsoft\Windows CE Services\Partners\P1",
+                "PId",
+            )
+            .unwrap();
+        assert!(!ids.contains(&id));
+        ids.push(id);
+        drop(lease);
+        println!("CE{version} native read/write and pairing passed");
     }
     Ok(())
 }
@@ -45,7 +83,6 @@ fn native_rapi_file_roundtrip() -> anyhow::Result<()> {
 #[test]
 #[ignore = "Requires GTShell and Windows/rapisrv.exe under POCKETHLE_TEST_IMAGES/gtshell"]
 fn shell_file_channel() -> anyhow::Result<()> {
-    use pocket_core::activesync::{Command, Dock};
     let root = PathBuf::from(std::env::var("POCKETHLE_TEST_IMAGES")?)
         .join("gtshell")
         .canonicalize()?;
@@ -63,24 +100,17 @@ fn shell_file_channel() -> anyhow::Result<()> {
             .mount_read_only_filesystem(&guest, root.join(folder));
         state.vfs.mount_filesystem(&guest, upper);
     }
+    state.cedb.path = Some(tmp.path().join("contacts.json"));
     let dock = Dock::default();
-    let lease = dock.attach(Device::capture(state, None))?;
-    let run = |cmd| {
-        let mut status = dock.update(Some(cmd));
-        let start = std::time::Instant::now();
-        while status == "Working…" {
-            assert!(start.elapsed().as_secs() < 15);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            status = dock.update(None);
-        }
-        status
-    };
+    let lease = dock.attach(Device::capture(state, None).with_library(tmp.path(), "shell"))?;
+    let run = |cmd| run(&dock, cmd);
     let guest = r"\Flash Disk\transfer.dat";
     let input = tmp.path().join("input");
     let output = tmp.path().join("output");
     let data: Vec<_> = (0..=255u8).cycle().take(40001).collect();
     std::fs::write(&input, &data)?;
-    assert_eq!(run(Command::Enable), "RAPI file channel ready");
+    let msg = run(Command::Enable);
+    assert!(msg.starts_with("Connected"), "{msg}");
     assert!(dock.active());
     assert_eq!(
         run(Command::Send(input, guest.into())),
@@ -88,13 +118,77 @@ fn shell_file_channel() -> anyhow::Result<()> {
     );
     assert_eq!(run(Command::Disable), "Disconnected");
     assert!(!dock.active());
-    assert_eq!(run(Command::Enable), "RAPI file channel ready");
+    let msg = run(Command::Enable);
+    assert!(msg.starts_with("Connected"), "{msg}");
     assert_eq!(
         run(Command::Receive(output.clone(), guest.into())),
         "Transferred 40001 bytes"
     );
     assert_eq!(std::fs::read(output)?, data);
+    for (name,data) in [
+        ("test.vcf","BEGIN:VCARD\nVERSION:3.0\nUID:1\nFN:Alice\nTEL:123\nEND:VCARD\n"),
+        ("test.ics","BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:2\nSUMMARY:Dinner\nEND:VEVENT\nBEGIN:VTODO\nUID:3\nSUMMARY:Call\nEND:VTODO\nEND:VCALENDAR\n"),
+        ("test.eml","From: user@example.org\nMessage-ID: <4>\n\nTest"),
+    ]{
+        let file=tmp.path().join(name);
+        std::fs::write(&file,data)?;
+        let msg=run(Command::Import(file));assert!(msg.ends_with("0 conflicts"),"{msg}");
+    }
+    use pocket_core::kernel::cedb::GIVEN_NAME;
+    state.cedb.update(|db| {
+        assert_eq!(db.records.len(), 1);
+        db.records
+            .values_mut()
+            .next()?
+            .insert(GIVEN_NAME, "Bob".encode_utf16().collect());
+        Some(())
+    })?;
+    let msg = run(Command::Sync);
+    assert!(msg.contains("4 records · 0 conflicts"), "{msg}");
+    let out = tmp.path().join("out.vcf");
+    assert_eq!(run(Command::Export(out.clone())), "Exported 1 items");
+    assert!(std::fs::read_to_string(out)?.contains("FN:Bob"));
+    let folder = tmp.path().join("Flash Disk/ActiveSync");
+    let email = std::fs::read_dir(folder)?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "eml"))
+        .unwrap();
+    std::fs::write(
+        &email,
+        "From: user@example.org\nMessage-ID: <4>\n\nClient edit",
+    )?;
+    let msg = run(Command::Sync);
+    assert!(msg.ends_with("0 conflicts"), "{msg}");
+    let out = tmp.path().join("out.eml");
+    assert_eq!(run(Command::Export(out.clone())), "Exported 1 items");
+    assert!(std::fs::read_to_string(out)?.contains("Client edit"));
+    state.cedb.update(|db| {
+        db.records
+            .values_mut()
+            .next()?
+            .insert(GIVEN_NAME, "Claire".encode_utf16().collect());
+        Some(())
+    })?;
+    let file = tmp.path().join("edit.vcf");
+    std::fs::write(&file, "BEGIN:VCARD\nUID:1\nFN:David\nTEL:123\nEND:VCARD\n")?;
+    let result = run(Command::Import(file));
+    assert!(result.ends_with("1 conflicts"), "{result}");
+    assert_eq!(
+        state.cedb.snapshot()?.records.values().next().unwrap()[&GIVEN_NAME],
+        "Claire".encode_utf16().collect::<Vec<_>>()
+    );
     drop(lease);
     assert!(!dock.active());
     Ok(())
+}
+fn run(dock: &Dock, cmd: Command) -> String {
+    let mut status = dock.update(Some(cmd));
+    let start = std::time::Instant::now();
+    while status == "Working…" {
+        assert!(start.elapsed().as_secs() < 15);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        status = dock.update(None);
+    }
+    status
 }

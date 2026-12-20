@@ -148,7 +148,7 @@ PocketPC relative stylus movement. The controller editor uses connected host
 controllers; pairing and driver configuration remain host OS tasks.
 
 **Save Snapshot** and **Load Snapshot** are assignable controller commands for
-both device profiles. Physical **F5–F12** on Desktop and **F7–F12** on Android are reserved
+both device profiles. Physical **F4–F12** on Desktop and **F4 and F7–F12** on Android are reserved
 host shortcuts and cannot be assigned to a guest command or grid zone. The interface marks reserved keys
 in red. See the [input editor](FRONTENDS.md#visual-input-editor--desktop-and-android)
 and [host shortcut table](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)

@@ -11,10 +11,7 @@ pub const MAX_CONTACTS: usize = 5000;
 const MAX_SMS: usize = 100;
 pub(super) const CONTACTS_FILE: &str = "cedb-contacts.json";
 
-// WinCE contact property IDs with the CEVT_LPWSTR type in the low word.
-const GIVEN_NAME: u32 = 0x3a06_001f;
-const MOBILE_NUMBER: u32 = 0x3a1c_001f;
-const SORT_NAME: u32 = 0x4013_001f;
+use pocket_core::kernel::cedb::{GIVEN_NAME, MOBILE_NUMBER, SORT_NAME};
 
 #[derive(serde::Deserialize)]
 struct Contact {

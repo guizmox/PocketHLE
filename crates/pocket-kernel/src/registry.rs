@@ -156,6 +156,14 @@ pub fn canonical_key(path: &str) -> String {
 }
 
 impl Registry {
+    /// Share the device hive with a service that owns its own handle table.
+    pub fn process_view(&self) -> Self {
+        Self {
+            store: self.store.clone(),
+            ..Self::new()
+        }
+    }
+
     /// Independent values for a bounded CAB setup transaction. No live handles,
     /// persistence target or object-store charge escape into the helper process.
     pub fn isolated_copy(&self) -> Self {

@@ -10,7 +10,7 @@ import android.widget.TextView
 import java.io.File
 
 /** Transfers use an app-private exchange directory, without broad storage permissions. */
-internal fun showActiveSync(activity: Activity, handle: Long) {
+internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
     val root = activity.getExternalFilesDir("ActiveSync") ?: return
     val panel = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
@@ -26,9 +26,11 @@ internal fun showActiveSync(activity: Activity, handle: Long) {
         setSingleLine()
         panel.addView(this)
     }
-    label("Local RAPI file transfers only. New files up to 16 MiB.")
+    label("F4 connects and syncs. New files up to 16 MiB.")
     val status = label("")
     fun update(action: String = "", local: String = "", remote: String = "") {
+        val handle = currentSession()
+        if (handle == 0L || activity.isDestroyed) return
         status.text = NativeBridge.nativeActiveSync(handle, action, local, remote)
     }
     fun button(value: String, action: () -> Unit) {
@@ -52,14 +54,22 @@ internal fun showActiveSync(activity: Activity, handle: Long) {
     }
     button("Send to device") { transfer("send") }
     button("Copy to Android") { transfer("receive") }
+    label("Local library · enter a .vcf, .ics or .eml filename above. Export multiple messages to a new .mail folder.")
+    button("Import to library") { transfer("import") }
+    button("Export library") { transfer("export") }
+    button("Sync now") { update("sync") }
     val dialog = AlertDialog.Builder(activity)
-        .setTitle("ActiveSync")
+        .setTitle("ActiveSync (F4)")
         .setView(ScrollView(activity).apply { addView(panel) })
         .setNegativeButton("Close", null)
         .show()
     val poll = object : Runnable {
         override fun run() {
-            if (!dialog.isShowing || activity.isFinishing) return
+            if (!dialog.isShowing) return
+            if (activity.isFinishing || currentSession() == 0L) {
+                dialog.dismiss()
+                return
+            }
             update()
             status.postDelayed(this, 500)
         }

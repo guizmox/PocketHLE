@@ -165,6 +165,7 @@ internal class InputEditorState(raw: String) {
 
     fun shortFor(input: String, pad: Boolean, gizmondo: Boolean): String {
         if (pad && !gizmondo && input == "RightThumb") return "Mode ×2"
+        if (!pad && input.equals("F4", true)) return "Sync"
         if (!pad && input.equals("F8", true)) return "Library"
         val target = assignment(input, pad, gizmondo)
         if (target != "host") return short(target, gizmondo)

@@ -3374,7 +3374,9 @@ impl PocketLauncher {
         {
             use crate::controller_ui::{button, text_edit};
             use pocket_core::activesync::Command;
-            ui.label("Local RAPI file transfers only. New files up to 16 MiB. Existing files are never replaced.");
+            ui.label(
+                "F4 connects and syncs. Raw file transfers create new files only (16 MiB max).",
+            );
             let mut cmd = None;
             ui.horizontal(|ui| {
                 if button(ui, "Enable ActiveSync").clicked() && !self.snapshot_operation_busy() {
@@ -3395,6 +3397,19 @@ impl PocketLauncher {
                 }
                 if button(ui, "Copy to computer").clicked() {
                     cmd = Some(Command::Receive(local.into(), remote.clone()));
+                }
+            });
+            ui.separator();
+            ui.label("Local library · use the computer path above for .vcf, .ics or .eml. Export multiple messages to a new .mail folder.");
+            ui.horizontal_wrapped(|ui| {
+                if button(ui, "Import to library").clicked() {
+                    cmd = Some(Command::Import(local.into()));
+                }
+                if button(ui, "Export library").clicked() {
+                    cmd = Some(Command::Export(local.into()));
+                }
+                if button(ui, "Sync now").clicked() {
+                    cmd = Some(Command::Sync);
                 }
             });
             ui.label(self.runner.dock.update(cmd));
@@ -6514,6 +6529,13 @@ impl PocketLauncher {
                 ));
             }
             match key {
+                #[cfg(feature = "unicorn")]
+                egui::Key::F4 if !self.snapshot_operation_busy() => {
+                    self.status = self
+                        .runner
+                        .dock
+                        .update(Some(pocket_core::activesync::Command::Enable));
+                }
                 egui::Key::F5 => self.save_game_snapshot(),
                 egui::Key::F6 => self.restore_game_snapshot(),
                 egui::Key::F7 => self.cycle_rotation(ctx),

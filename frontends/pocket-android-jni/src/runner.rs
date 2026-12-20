@@ -272,6 +272,9 @@ impl Session {
         let command = match action {
             "enable" => Some(Command::Enable),
             "disable" => Some(Command::Disable),
+            "sync" => Some(Command::Sync),
+            "import" => Some(Command::Import(local)),
+            "export" => Some(Command::Export(local)),
             "send" => Some(Command::Send(local, remote)),
             "receive" => Some(Command::Receive(local, remote)),
             _ => None,
@@ -1134,10 +1137,13 @@ fn run_process_inner(
     let _attachment = if guest_path.is_none() && hook.ce_environment.is_some() {
         hook.state
             .dock
-            .attach(pocket_core::activesync::Device::capture(
-                &emu.process().unwrap().state,
-                ce_image.clone(),
-            ))
+            .attach(
+                pocket_core::activesync::Device::capture(
+                    &emu.process().unwrap().state,
+                    ce_image.clone(),
+                )
+                .with_library(library_root, &entry.id),
+            )
             .map_err(|e| log::warn!("ActiveSync unavailable: {e}"))
             .ok()
     } else {

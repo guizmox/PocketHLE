@@ -81,7 +81,7 @@ internal object DeckInputPolicy {
     }
 
     fun reservedKey(name: String) =
-        name.uppercase() in listOf("F7", "F8", "F9", "F10", "F11", "F12")
+        name.uppercase() in listOf("F4", "F7", "F8", "F9", "F10", "F11", "F12")
 
     fun key(name: String): Action? =
         when (name.uppercase()) {

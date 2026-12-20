@@ -970,10 +970,13 @@ impl Runner {
         #[cfg(feature = "unicorn")]
         let _attachment = if guest_path.is_none() && hook.ce_environment.is_some() {
             self.dock
-                .attach(pocket_core::activesync::Device::capture(
-                    &emu.process().unwrap().state,
-                    ce_image.clone(),
-                ))
+                .attach(
+                    pocket_core::activesync::Device::capture(
+                        &emu.process().unwrap().state,
+                        ce_image.clone(),
+                    )
+                    .with_library(library_root, &game.id),
+                )
                 .map_err(|e| log::warn!("ActiveSync unavailable: {e}"))
                 .ok()
         } else {

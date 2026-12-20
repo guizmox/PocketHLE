@@ -1,5 +1,5 @@
 //! One local partner per running image. File commands run off both UI and CPU threads.
-use super::{Client, Device};
+use super::{store::Action, Client, Device};
 use anyhow::{ensure, Result};
 use std::{
     fs::{File, OpenOptions},
@@ -13,6 +13,9 @@ const LIMIT: usize = 16 * 1024 * 1024;
 pub enum Command {
     Enable,
     Disable,
+    Import(PathBuf),
+    Export(PathBuf),
+    Sync,
     Send(PathBuf, String),
     Receive(PathBuf, String),
 }
@@ -21,11 +24,18 @@ impl Command {
     fn run(self, device: &Device, client: &mut Option<Client>) -> Result<String> {
         match self {
             Self::Enable => {
-                if client.is_none() {
+                if !client.as_ref().is_some_and(Client::connected) {
                     *client = Some(device.clone().connect()?);
                 }
-                Ok("RAPI file channel ready".into())
+                if device.library.is_some() {
+                    device.exchange(Action::Sync, client.as_mut())
+                } else {
+                    Ok("RAPI file channel ready".into())
+                }
             }
+            Self::Import(path) => device.exchange(Action::Import(&path), client.as_mut()),
+            Self::Export(path) => device.exchange(Action::Export(&path), None),
+            Self::Sync => device.exchange(Action::Sync, client.as_mut()),
             Self::Disable => {
                 *client = None;
                 Ok("Disconnected".into())

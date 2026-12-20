@@ -294,6 +294,7 @@ impl WindowsCeImage {
         if !registry_path.exists() {
             ce_hive::image::seed(&mut state.registry, &self.hives)?;
         }
+        state.cedb.path = Some(data.join("cedb-contacts.json"));
         state.registry.configure_persistence(&registry_path)?;
         self.complete_application_defaults(&mut state.registry)?;
         state.vfs.mount_read_only_filesystem("\\", &self.filesystem);

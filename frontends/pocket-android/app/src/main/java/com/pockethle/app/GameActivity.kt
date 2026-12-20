@@ -512,7 +512,7 @@ class GameActivity : AppCompatActivity() {
             if (windowsCeImage || gizmondoGame) setOnLongClickListener {
                 val handle = session
                 if (handle == 0L) false else {
-                    showActiveSync(this@GameActivity, handle)
+                    showActiveSync(this@GameActivity) { session }
                     true
                 }
             }
@@ -1224,6 +1224,12 @@ class GameActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_F4) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && session != 0L) {
+                NativeBridge.nativeActiveSync(session, "enable", "", "")
+            }
+            return true
+        }
         liveGrid?.let { grid ->
             if (grid.key(event)) return true
             if (grid.editing) return super.dispatchKeyEvent(event)
@@ -1356,7 +1362,6 @@ class GameActivity : AppCompatActivity() {
         KeyEvent.KEYCODE_F1 -> VK_F1
         KeyEvent.KEYCODE_F2 -> VK_F2
         KeyEvent.KEYCODE_F3 -> VK_F3
-        KeyEvent.KEYCODE_F4 -> 0x73
         KeyEvent.KEYCODE_F11 -> VK_F11
         else -> null
     }

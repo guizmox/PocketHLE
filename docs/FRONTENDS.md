@@ -11,7 +11,7 @@ the [Windows CE guide](WINDOWS-CE.md).
 
 - [Import and launch](#desktop-focus-and-import-launch-settings-prompt)
 - [Add data](#adding-data-to-an-installed-game) and [remove games](#removing-library-games)
-- [Local ActiveSync file transfers](#local-activesync-file-transfers)
+- [Local ActiveSync](#local-activesync)
 - [Desktop toolbar](#desktop-button-toolbar) and [snapshots](#experimental-snapshots)
 - [Default bindings](#factory-input-profiles), [input editor](#visual-input-editor--desktop-and-android) and [shortcuts](#colors-physical-feedback-and-host-shortcuts)
 - [Touch grid](#touch-zone-mapping), [stylus](#pocketpc-right-stick-stylus-modes) and [motion input](#pocketpc-accelerometer)
@@ -26,23 +26,36 @@ per-game data. Both start windowed at 1280×800 physical pixels, capped to the
 monitor. An explicit launch display argument of `0` requests fullscreen.
 See [Steam Deck setup](STEAMDECK.md) for Proton and Steam shortcuts.
 
-## Local ActiveSync file transfers
+## Local ActiveSync
 
-Start a Windows CE image or GTShell with `\Windows\rapisrv.exe` from its own ROM.
-On Desktop, open **ActiveSync** in the toolbar. On Android, press and hold
-**Exit**. Choose **Enable ActiveSync** and wait for **RAPI file channel ready**.
+Start a Windows CE image or GTShell with the [ActiveSync files from its ROM](GIZMONDO.md#make-your-own-zip-from-prepared-files).
+Press **F4** to connect and sync. To open the menu, click **ActiveSync (F4)**
+on Desktop or hold **Exit** on Android. **Enable ActiveSync** also connects.
 
-1. Enter a full local file path on Desktop. On Android, enter a filename in
-   the exchange folder shown in the dialog.
-2. Enter the complete device path, including the filename, for example
-   `\Flash Disk\sample.txt` on GTShell. Use an existing writable folder.
-3. Choose the transfer direction. The destination must be new. Files are
-   limited to 16 MiB. Check the byte count before disconnecting.
-4. Choose **Disconnect** before saving or restoring a snapshot.
+Each image pairs separately. All paired images share one local collection
+in the library's `ActiveSync/` folder. Only pair images you want to share
+these records with. No PC service, network connection or mail account is used.
 
-This experimental channel runs the device's RAPI server inside PocketHLE.
-It uses no host network. It does not establish a system-wide partnership
-or synchronize contacts, calendars, tasks or mail.
+- **Import to library** reads a UTF-8 file up to 8 MiB. Enter its full path
+  on Desktop or its filename in the Android folder shown. Import syncs
+  immediately when connected. Use **Sync now** after editing on the device.
+- **Export library** creates a new file. Use `.vcf` for contacts, `.ics` for
+  events and tasks, or a new folder name ending in `.mail` for email.
+- **Send** and **Copy** transfer individual files up to 16 MiB. Enter both
+  paths, including a new filename in an existing writable guest folder.
+  With only `rapisrv.exe`, these transfers are the only device operations.
+- **Disconnect** before saving or restoring a snapshot.
+
+Contacts use the guest Contacts Database (formatted name and first phone
+number). Events and tasks use simple iCalendar files without nested components.
+Messages use individual `.eml` files. These files sync in `\ActiveSync` on CE
+or `\Flash Disk\ActiveSync` on GTShell, one item per file. They do not populate
+the native Calendar, Tasks or Inbox applications.
+
+Keep the same UID or Message-ID when editing. Without one, changed content
+can create another item. Sync skips conflicting edits and missing records.
+It never propagates deletions. Export and compare both copies before resolving
+a conflict. Local data is stored unencrypted.
 
 ## Desktop button toolbar
 
@@ -349,11 +362,12 @@ View/Select and Menu/Start are immutable on both platforms:
 | Menu/Start | Next filter for the running application | Toggle recording on Desktop; consumed without action on Android |
 
 Host shortcuts take priority over assignments and touch grids. Desktop reserves
-physical F5–F12; Android reserves F7–F12. In this table, unqualified actions
+physical F4–F12; Android reserves F4 and F7–F12. In this table, unqualified actions
 apply to both platforms:
 
 | Key | Action |
 | --- | --- |
+| F4 | Connect ActiveSync without opening the transfer menu |
 | F5 / F6 | Save / Restore Snapshot on Desktop |
 | F7 | Next rotation |
 | F8 | Return to library; unsaved drafts are discarded |
