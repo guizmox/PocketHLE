@@ -295,7 +295,7 @@ fn merge_volume(
             }
             super::Change::Pull => {
                 total = total - raw.len() + current.len();
-                ensure!(total <= super::MAX as usize, "ActiveSync library full");
+                ensure!(total <= super::MAX as usize, "ActSync library full");
                 *raw = current;
                 link.revision = guest;
             }
@@ -371,9 +371,9 @@ fn merge_volume(
                     continue;
                 }
             } else {
-                ensure!(records.len() < 10000, "ActiveSync library full");
+                ensure!(records.len() < 10000, "ActSync library full");
                 total += raw.len();
-                ensure!(total <= super::MAX as usize, "ActiveSync library full");
+                ensure!(total <= super::MAX as usize, "ActSync library full");
                 records.insert(id.clone(), raw);
             }
             history.insert(id, Link { oid, db, revision });

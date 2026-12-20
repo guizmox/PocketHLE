@@ -1,4 +1,4 @@
-//! Local ActiveSync file channel. The image's ARM RAPI server executes all file operations.
+//! Local ActSync file channel. The image's ARM RAPI server executes all file operations.
 use crate::{ce_image::WindowsCeImage, Emulator};
 use anyhow::{bail, ensure, Context, Result};
 use pocket_kernel::{
@@ -28,6 +28,7 @@ pub type ProcessView = Box<dyn FnMut(&mut KernelState) -> Result<()> + Send>;
 pub struct Device {
     image: Option<Arc<WindowsCeImage>>,
     views: Option<Arc<dyn Fn() -> ProcessView + Send + Sync>>,
+    dock_link: pocket_kernel::local_stream::DockLink,
     screen: [u32; 2],
     mounts: pocket_kernel::vfs::VfsNamespace,
     shared: pocket_kernel::vfs::VfsShared,
@@ -43,6 +44,7 @@ impl Device {
         Self {
             image,
             views: None,
+            dock_link: state.dock_link.get_or_init(Default::default).clone(),
             screen: [state.framebuffer.width, state.framebuffer.height],
             mounts: state.vfs.namespace_snapshot(),
             shared: state.vfs.shared_context(),
@@ -62,7 +64,7 @@ impl Device {
     }
 
     pub fn with_library(mut self, root: &std::path::Path, id: &str) -> Self {
-        self.library = Some((root.join("ActiveSync"), id.into()));
+        self.library = Some((root.join("sync"), id.into()));
         self
     }
 
@@ -162,6 +164,7 @@ impl Device {
 
     /// Blocking calls belong on a transfer worker, never the emulation or UI thread.
     pub fn connect(self) -> Result<Client> {
+        let dock_link = self.dock_link.clone();
         let link = Link::default();
         let stop = Arc::new(AtomicBool::new(false));
         let ui = Arc::new(partner::Ui::default());
@@ -202,6 +205,7 @@ impl Device {
                     ui,
                 };
                 client.attributes(SERVER)?;
+                dock_link.attach(&client.service.stop);
                 return Ok(client);
             }
             if service.worker.as_ref().is_some_and(|w| w.is_finished()) {

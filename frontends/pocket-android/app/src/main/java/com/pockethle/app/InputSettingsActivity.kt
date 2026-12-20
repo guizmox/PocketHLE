@@ -427,7 +427,7 @@ class InputSettingsActivity : HostKeyActivity() {
         })
         body.addView(
             text(
-                "F4 is reserved for ActiveSync. Select an input to inspect it, or use Assign an input. Guest button assignments apply to the selected device profile. Save changes, then relaunch a running game to apply them."
+                "F4 is reserved for ActSync. Select an input to inspect it, or use Assign an input. Guest button assignments apply to the selected device profile. Save changes, then relaunch a running game to apply them."
             )
         )
         body.addView(

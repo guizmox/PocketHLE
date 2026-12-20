@@ -36,7 +36,7 @@ struct Machine {
 fn persist(dir: &Path, db: &Library) -> Result<()> {
     ensure!(
         db.records.len() <= 10000 && pocket_snapshot::value_len(db)? <= MAX,
-        "ActiveSync library full"
+        "ActSync library full"
     );
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     pocket_snapshot::write_value(&mut tmp, db)?;
@@ -140,14 +140,14 @@ impl Device {
         fs::create_dir_all(dir)?;
         ensure!(
             !dir.symlink_metadata()?.is_symlink(),
-            "Invalid ActiveSync directory"
+            "Invalid ActSync directory"
         );
         let lock = File::options()
             .create(true)
             .truncate(false)
             .write(true)
             .open(dir.join("sync.lock"))?;
-        lock.try_lock().context("ActiveSync library busy")?;
+        lock.try_lock().context("ActSync library busy")?;
         let mut db: Library = match File::open(dir.join("library-v2.bin")) {
             Ok(f) => {
                 let n = f.metadata()?.len();
@@ -217,13 +217,13 @@ impl Device {
         }
         let client = client
             .filter(|c| c.connected())
-            .context("Enable ActiveSync first")?;
+            .context("Enable ActSync first")?;
         let mut vfs = pocket_kernel::vfs::Vfs::default();
         vfs.inherit_namespace(&self.mounts);
         vfs.attach_shared_context(self.shared.clone());
-        let slots = client.slots.context(
-            "File channel only. Install the ActiveSync ROM components for synchronization",
-        )?;
+        let slots = client
+            .slots
+            .context("File channel only. Install the ROM sync components for synchronization")?;
         // A newly imported image may reuse the catalogue ID of a deleted one.
         let fresh = db.devices.get(profile).is_none_or(|m| {
             !(1..=2).any(|i| {

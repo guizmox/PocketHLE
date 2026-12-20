@@ -11,7 +11,7 @@ the [Windows CE guide](WINDOWS-CE.md).
 
 - [Import and launch](#desktop-focus-and-import-launch-settings-prompt)
 - [Add data](#adding-data-to-an-installed-game) and [remove games](#removing-library-games)
-- [Local ActiveSync](#local-activesync)
+- [Local ActSync](#local-actsync)
 - [Desktop toolbar](#desktop-button-toolbar) and [snapshots](#experimental-snapshots)
 - [Default bindings](#factory-input-profiles), [input editor](#visual-input-editor--desktop-and-android) and [shortcuts](#colors-physical-feedback-and-host-shortcuts)
 - [Touch grid](#touch-zone-mapping), [stylus](#pocketpc-right-stick-stylus-modes) and [motion input](#pocketpc-accelerometer)
@@ -26,14 +26,14 @@ per-game data. Both start windowed at 1280×800 physical pixels, capped to the
 monitor. An explicit launch display argument of `0` requests fullscreen.
 See [Steam Deck setup](STEAMDECK.md) for Proton and Steam shortcuts.
 
-## Local ActiveSync
+## Local ActSync
 
-Start a Windows CE image or GTShell with the [ActiveSync files from its ROM](GIZMONDO.md#make-your-own-zip-from-prepared-files).
-Press **F4** to connect and sync. To open the menu, click **ActiveSync (F4)**
-on Desktop or hold **Exit** on Android. **Enable ActiveSync** also connects.
+Start a Windows CE image or GTShell with the [sync components from its ROM](GIZMONDO.md#make-your-own-zip-from-prepared-files).
+Press **F4** to connect and sync. To open the menu, click **ActSync (F4)**
+on Desktop or hold **Exit** on Android. **Enable ActSync** also connects.
 
 Each image pairs separately. All paired images share one local collection
-in the library's `ActiveSync/` folder. Only pair images you want to share
+in the library's `sync/` folder. Only pair images you want to share
 these records with. No PC service, network connection or mail account is used.
 
 - **Import to library** reads a UTF-8 file up to 8 MiB. Enter its full path
@@ -43,7 +43,7 @@ these records with. No PC service, network connection or mail account is used.
   events and tasks, or a new folder name ending in `.mail` for email.
 - **Send Files** opens the host browser first. Select one file, open its
   destination on the device and choose **Use current folder**. **Receive Files**
-  reverses these steps. Android uses the app's ActiveSync folder. The filename
+  reverses these steps. Android uses the app's `sync/` folder. The filename
   stays unchanged. Transfers create new files only, up to 16 MiB each.
   With only `rapisrv.exe`, these transfers are the only device operations.
 
@@ -51,11 +51,12 @@ The menu shows the connected profile ID and, when available, its partnership
 ID. Device counts reflect the last sync, including only Inbox mail. A dash
 means unread. **Disconnect** is available when connected and idle.
 
-On the Windows CE desktop, the ROM's own **Connection Status** dialog can
-appear after pairing. **Sync Now** starts another merge and **Disconnect**
-ends the session. CE 6 also needs its own `Windows/udp2tcp.exe` for the
-dialog. If the ROM lacks dialog resources or you are in full-screen
-GTShell, use the PocketHLE menu to check the connection and sync.
+After pairing, the ROM's **Connection Status** dialog can appear on the
+Windows CE desktop or over GTShell. Click or tap **Sync Now** to merge
+again, or **Disconnect** to return to the underlying screen. The guest sees
+a local USB connection. No physical cable is needed. CE 6 also requires
+`Windows/udp2tcp.exe`. If the ROM lacks dialog resources, use the
+PocketHLE menu instead.
 
 After pairing, **Sync now** merges the local collection with the device's
 native databases. Reopen the guest app if it caches its list. An image without
@@ -93,7 +94,7 @@ reconnects without merging. Check your data before choosing **Sync now**.
 The shared library and attachment files are not rolled back with the snapshot.
 
 Keep the same UID or Message-ID when editing to avoid duplicates. Unsupported
-items may stay local. The library is unencrypted. Old guest ActiveSync
+items may stay local. The library is unencrypted. Old guest sync
 folders are untouched and no longer monitored.
 
 ## Desktop button toolbar
@@ -406,7 +407,7 @@ apply to both platforms:
 
 | Key | Action |
 | --- | --- |
-| F4 | Connect ActiveSync without opening the transfer menu |
+| F4 | Connect ActSync without opening the transfer menu |
 | F5 / F6 | Save / Restore Snapshot on Desktop |
 | F7 | Next rotation |
 | F8 | Return to library; unsaved drafts are discarded |

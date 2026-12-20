@@ -12,6 +12,7 @@ crates/pocket-core/src/activesync/store/native/calendar.rs
 crates/pocket-core/src/activesync/store/native/calendar/series.rs
 crates/pocket-core/src/activesync/store/native/mail.rs
 crates/pocket-core/src/activesync/store/native/mail/mime.rs
+crates/pocket-core/src/ce_desktop.rs
 crates/pocket-core/src/ce_image.rs
 crates/pocket-core/src/lib.rs
 crates/pocket-core/src/snapshot.rs
@@ -28,6 +29,7 @@ crates/pocket-library/src/stylus_grid.rs
 crates/pocket-session/src/ce.rs
 crates/pocket-session/src/gizmondo_profile/user_data.rs
 crates/pocket-session/tests/service.rs
+crates/pocket-winceapi/src/ce_phonebook.rs
 crates/pocket-winceapi/src/coredll.rs
 crates/pocket-winceapi/src/coredll/dialogs.rs
 crates/pocket-winceapi/src/coredll/registry_api.rs

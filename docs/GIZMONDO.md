@@ -245,7 +245,7 @@ ws2.dll
 
 | I want to use… | Additional files from the same ROM |
 | --- | --- |
-| [Local ActiveSync](FRONTENDS.md#local-activesync) | `repllog.exe`, `rapisrv.exe`, `rnaapp.exe`, `uicom.dll` |
+| [Local ActSync](FRONTENDS.md#local-actsync) | `repllog.exe`, `rapisrv.exe`, `rnaapp.exe`, `uicom.dll` |
 | Optional native calendar, tasks and mail libraries for guest applications | `calstore.dll`, `msgstore.dll`, `pimutil.dll`, `pimres.dll` from the same ROM. These libraries do not add apps to GTShell. |
 | Windows CE desktop and launcher | `explorer.exe`, `ceshell.dll`, `shcore.dll`, `launcher.exe` |
 | Control Panel on that desktop | `control.exe`, `ctlpnl.exe`, `cplmain.cpl`. Add `power.cpl` if available for the native battery page. |

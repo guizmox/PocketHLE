@@ -352,7 +352,7 @@ fn keyboard_assignment(config: &LauncherConfig, key: &str, gizmondo: bool) -> As
 
 fn keyboard_shortcut(key: &str) -> Option<&'static str> {
     match key.to_ascii_uppercase().as_str() {
-        "F4" => Some("ActiveSync"),
+        "F4" => Some("ActSync"),
         "F5" => Some("Save Snapshot"),
         "F6" => Some("Restore Snapshot"),
         "F7" => Some("Next rotation"),

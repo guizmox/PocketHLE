@@ -3,8 +3,36 @@
 use std::{
     collections::{HashMap, VecDeque},
     net::{Ipv4Addr, SocketAddrV4},
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
 };
+
+/// Non-owning reference to a running local dock. A guest hang-up signals
+/// the same cancellation flag as the partner, without retaining its worker.
+#[derive(Clone, Debug, Default)]
+pub struct DockLink(Arc<Mutex<Weak<AtomicBool>>>);
+
+impl DockLink {
+    pub fn attach(&self, stop: &Arc<AtomicBool>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(stop);
+    }
+
+    fn worker(&self) -> Option<Arc<AtomicBool>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
+    }
+
+    pub fn connected(&self) -> bool {
+        self.worker()
+            .is_some_and(|stop| !stop.load(Ordering::Acquire))
+    }
+
+    pub fn hang_up(&self) -> bool {
+        self.worker()
+            .is_some_and(|stop| !stop.swap(true, Ordering::AcqRel))
+    }
+}
 
 pub const WOULD_BLOCK: u32 = 10035;
 const CAPACITY: usize = 64 * 1024;

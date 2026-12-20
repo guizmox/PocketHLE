@@ -29,7 +29,7 @@ use pocket_core::{
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Mutex,
     },
 };
@@ -42,7 +42,7 @@ pub fn prepare(
 ) -> Result<Option<Arc<WindowsCeImage>>> {
     if !game.is_windows_ce() {
         if game.is_gizmondo_shell() {
-            cached.get_or_insert_with(|| Environment::with_image(None));
+            cached.get_or_insert_with(Environment::default);
         }
         return Ok(None);
     }
@@ -143,6 +143,7 @@ pub struct Environment {
     image: Option<Arc<WindowsCeImage>>,
     display: Arc<Mutex<Display>>,
     desktop_owner: Arc<AtomicU32>,
+    overlay: Arc<AtomicBool>,
     keyboard: DesktopInput,
 }
 #[derive(Default)]
@@ -186,6 +187,11 @@ struct FrameStamp {
     source: (u64, u64, u64),
     checked_at: std::time::Instant,
 }
+impl Default for Environment {
+    fn default() -> Self {
+        Self::with_image(None)
+    }
+}
 impl Environment {
     pub fn new(image: Arc<WindowsCeImage>) -> Self {
         Self::with_image(Some(image))
@@ -195,22 +201,27 @@ impl Environment {
         Self {
             image,
             display: Arc::new(Mutex::new(Display::default())),
+            overlay: Arc::default(),
             desktop_owner: Arc::new(AtomicU32::new(0)),
             keyboard: DesktopInput::default(),
         }
     }
 
-    /// An HLE session retains direct presentation until a native Windows CE
-    /// desktop appears. Its windows then share one display with its peers.
+    fn standalone(&self) -> bool {
+        self.image.is_none() && self.desktop_owner.load(Ordering::Acquire) == 0
+    }
+
+    /// Direct presentation only needs the compositor while a service is visible
+    /// or after a native desktop takes ownership of the display.
     pub fn active_for(&self, pid: u32, state: &KernelState) -> bool {
-        if self.image.is_some() || self.desktop_owner.load(Ordering::Acquire) != 0 {
+        if !self.standalone() {
             self.keyboard.set_active(true);
             return true;
         }
         if !state.window_rects.keys().any(|&hwnd| {
             state.is_shell_desktop_window(hwnd) && state.window_tree_visible(hwnd, |_| false)
         }) {
-            return false;
+            return pid == 1 && self.overlay.load(Ordering::Acquire);
         }
         let _ = self
             .desktop_owner
@@ -278,10 +289,21 @@ impl Environment {
             .display
             .lock()
             .map_err(|_| anyhow::anyhow!("CE display unavailable"))?;
-        Self::stage(&mut d, pid, state, foreground)?;
+        let backdrop = pid == 1 && self.standalone();
+        let returning = backdrop && !d.stamps.keys().any(|&owner| is_service(owner));
+        if returning {
+            // Bypass coalescing for the last frame before direct presentation.
+            d.stamps.remove(&pid);
+        }
+        Self::stage(&mut d, pid, state, foreground, backdrop)?;
         d.desktop.activate(foreground.load(Ordering::Acquire));
         if let Some(frame) = d.desktop.compose().map_err(anyhow::Error::msg)? {
             publish(frame)?;
+        }
+        // Publish the uncovered frame even if the application has stopped drawing.
+        if returning {
+            *d = Display::default();
+            self.overlay.store(false, Ordering::Release);
         }
         Ok(())
     }
@@ -290,6 +312,7 @@ impl Environment {
         pid: u32,
         state: &mut KernelState,
         foreground: &AtomicU32,
+        backdrop: bool,
     ) -> Result<()> {
         let now = std::time::Instant::now();
         // Coalesce intermediate GDI updates before reading CPU pixels. All
@@ -297,7 +320,7 @@ impl Environment {
         if d.stamps.get(&pid).is_none_or(|stamp| {
             now.saturating_duration_since(stamp.checked_at) >= std::time::Duration::from_millis(16)
         }) {
-            let raise = (!is_service(pid))
+            let raise = (!backdrop && !is_service(pid))
                 .then(|| d.tasks.synchronize(pid, state, foreground))
                 .flatten();
             let stamp = (
@@ -312,6 +335,11 @@ impl Environment {
                 .is_none_or(|previous| previous.source != stamp)
             {
                 let frame = ProcessFrame::capture(state).map_err(anyhow::Error::msg)?;
+                let frame = if backdrop {
+                    frame.into_backdrop()
+                } else {
+                    frame
+                };
                 d.desktop.publish(pid, frame).map_err(anyhow::Error::msg)?;
             }
             if let Some(hwnd) = raise {
@@ -348,8 +376,9 @@ impl Environment {
             let foreground = foreground.clone();
             let mut lease = None;
             Box::new(move |state| {
-                // Standalone games keep direct presentation until a CE shell owns the display.
-                if (env.image.is_none() && env.desktop_owner.load(Ordering::Acquire) == 0)
+                // A suspended root cannot pump events for a foreground child.
+                let focus = foreground.load(Ordering::Acquire);
+                if (env.standalone() && focus != 1 && !is_service(focus))
                     || !has_visible_window(state)
                 {
                     lease = None;
@@ -365,8 +394,11 @@ impl Environment {
                     .display
                     .lock()
                     .map_err(|_| anyhow::anyhow!("CE display unavailable"))?;
-                Self::stage(&mut d, pid, state, &foreground)?;
+                Self::stage(&mut d, pid, state, &foreground, false)?;
                 if first {
+                    if env.standalone() {
+                        env.overlay.store(true, Ordering::Release);
+                    }
                     foreground.store(pid, Ordering::Release);
                     d.desktop.activate(pid);
                 }
@@ -388,6 +420,7 @@ impl Environment {
             pid,
             foreground,
             desktop_owner: self.desktop_owner.clone(),
+            overlay: self.overlay.clone(),
             keyboard: self.keyboard.clone(),
         }
     }
@@ -424,6 +457,7 @@ pub struct ViewLease {
     pid: u32,
     foreground: Arc<AtomicU32>,
     desktop_owner: Arc<AtomicU32>,
+    overlay: Arc<AtomicBool>,
     keyboard: DesktopInput,
 }
 impl Drop for ViewLease {
@@ -444,7 +478,12 @@ impl Drop for ViewLease {
             if d.stamps.remove(&self.pid).is_none() {
                 return;
             }
+            let direct = self.overlay.load(Ordering::Acquire)
+                && self.desktop_owner.load(Ordering::Acquire) == 0;
             d.desktop.remove(self.pid, 0);
+            if direct && d.desktop.focused_process() == 0 {
+                d.desktop.activate(1);
+            }
             let _ = self.foreground.compare_exchange(
                 self.pid,
                 d.desktop.focused_process(),

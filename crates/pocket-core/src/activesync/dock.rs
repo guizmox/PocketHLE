@@ -56,7 +56,7 @@ impl Command {
                 let connection = client
                     .as_mut()
                     .filter(|c| c.connected())
-                    .ok_or_else(|| anyhow::anyhow!("Enable ActiveSync first"))?;
+                    .ok_or_else(|| anyhow::anyhow!("Enable ActSync first"))?;
                 let count = match op {
                     Self::Send(local, remote) => {
                         let file = File::open(local)?;
@@ -143,7 +143,7 @@ impl Dock {
         let shared = status.clone();
         let browser = device.clone();
         let worker = thread::Builder::new()
-            .name("ActiveSync".into())
+            .name("ActSync".into())
             .spawn(move || {
                 let mut device = device;
                 let mut client: Option<Client> = None;

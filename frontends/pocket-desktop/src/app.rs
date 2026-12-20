@@ -802,7 +802,7 @@ enum Screen {
     GizmondoOptions,
     PocketPcOptions,
     InputSettings,
-    ActiveSync,
+    ActSync,
     GameSettings,
     About,
     Run,
@@ -1962,7 +1962,7 @@ impl PocketLauncher {
             Screen::GizmondoOptions => Some(Action::Gizmondo),
             Screen::About => Some(Action::About),
             Screen::InputSettings => Some(Action::Input),
-            Screen::ActiveSync => Some(Action::ActiveSync),
+            Screen::ActSync => Some(Action::ActSync),
             Screen::Run => None,
         };
         let (recording, encoding) = {
@@ -2048,9 +2048,9 @@ impl PocketLauncher {
                     self.screen = Screen::GameSettings;
                 }
             }
-            Action::ActiveSync => {
+            Action::ActSync => {
                 self.release_all_keys();
-                self.screen = Screen::ActiveSync;
+                self.screen = Screen::ActSync;
             }
             Action::Emulator | Action::Input | Action::PocketPc | Action::Gizmondo => {
                 self.release_all_keys();
@@ -3377,7 +3377,7 @@ impl PocketLauncher {
     }
 
     fn ui_active_sync(&mut self, ui: &mut egui::Ui) {
-        ui.heading("ActiveSync");
+        ui.heading("ActSync");
         #[cfg(feature = "unicorn")]
         {
             use crate::controller_ui::{button, text_edit};
@@ -3410,7 +3410,7 @@ impl PocketLauncher {
                 };
                 if action(
                     !state.connected && !state.busy && state.profile.is_some(),
-                    "Enable ActiveSync",
+                    "Enable ActSync",
                 ) {
                     cmd = Some(Command::Enable);
                 }
@@ -8566,7 +8566,7 @@ impl eframe::App for PocketLauncher {
                     };
                     crate::controller_ui::page_scope(ui, page, |ui| self.ui_settings(ui));
                 }
-                Screen::ActiveSync => {
+                Screen::ActSync => {
                     crate::controller_ui::page_scope(ui, "active_sync", |ui| {
                         self.ui_active_sync(ui)
                     });

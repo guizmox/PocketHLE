@@ -339,11 +339,11 @@ The core tests also restore a snapshot with open PIM cursors, a recurring
 appointment and a multipart message.
 
 To test the native status dialog, add the CE 3 filesystem under `ce3/`.
-For CE 3, 4 and 6, include the original
-dialog resources and `commctrl.dll`, plus `udp2tcp.exe` for CE 6. Run
+Include the original dialog resources and `commctrl.dll` for each image,
+plus `udp2tcp.exe` for CE 6. Run
 `cargo test --locked -p pocket-session --features snapshots --test service -- --ignored`.
-The test uses the English 640×480 desktop fixtures and clicks **Sync Now**
-and **Disconnect** through the compositor.
+The tests click **Sync Now** and **Disconnect** on the English 640×480
+desktops and over GTShell at 320×240, then check that focus returns.
 [HARDWARE DIAG guide](../tools/hardware-diag/README.md) ·
 [Historical validation](history/VALIDATION.md)
 

@@ -59,6 +59,22 @@ pub struct ProcessFrame {
 }
 
 impl ProcessFrame {
+    /// A directly presented process has already composited its own windows.
+    /// Keep its pixels below all independent windows, even on a background click.
+    pub fn into_backdrop(mut self) -> Self {
+        self.layers.clear();
+        self.layers.push(Layer {
+            id: 0,
+            bounds: (0, 0, self.logical[0] as i32, self.logical[1] as i32),
+            kind: LayerKind::Desktop,
+            image: None,
+        });
+        self.window_regions.clear();
+        self.hotkeys.clear();
+        self.all_keys = false;
+        self
+    }
+
     pub fn capture(state: &mut KernelState) -> Result<Self, String> {
         let logical = [state.framebuffer.width, state.framebuffer.height];
         let window_outline = state.window_outline_borders();

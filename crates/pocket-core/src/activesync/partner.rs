@@ -68,7 +68,7 @@ impl Control {
                     let info = &self.pending[4..end];
                     let name = identity(info)?;
 
-                    log::info!("ActiveSync agent: {name}, CE {}.{}", info[4], info[5]);
+                    log::info!("ActSync agent: {name}, CE {}.{}", info[4], info[5]);
                     ensure!(
                         stream.write(&PING.to_le_bytes()) == Ok(4),
                         "Control acknowledgement failed"
@@ -77,7 +77,7 @@ impl Control {
                     self.pending.drain(..end);
                     continue;
                 }
-                _ => bail!("Unsupported or locked ActiveSync device"),
+                _ => bail!("Unsupported or locked ActSync device"),
             }
             self.pending.drain(..4);
         }
@@ -88,7 +88,7 @@ impl Control {
 fn identity(info: &[u8]) -> Result<String> {
     ensure!(
         matches!(word(info)?, 36 | 40) && info.len() >= word(info)? as usize,
-        "Invalid ActiveSync identity"
+        "Invalid ActSync identity"
     );
     let offset = word(&info[24..])? as usize;
     if offset == 0 {
@@ -279,7 +279,7 @@ impl Device {
                                 true
                             }
                             Err(e) => {
-                                log::warn!("ActiveSync relay unavailable: {e}");
+                                log::warn!("ActSync relay unavailable: {e}");
                                 false
                             }
                         }
@@ -312,7 +312,7 @@ impl Device {
                         Ok(true) => stop.store(true, Ordering::Release),
                         Ok(false) => {}
                         Err(e) => {
-                            log::warn!("ActiveSync status unavailable: {e}");
+                            log::warn!("ActSync status unavailable: {e}");
                             status = None;
                         }
                     }

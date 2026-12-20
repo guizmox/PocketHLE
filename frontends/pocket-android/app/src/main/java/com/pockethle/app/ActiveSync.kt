@@ -14,7 +14,7 @@ import org.json.JSONObject
 
 /** Transfers use an app-private exchange directory, without broad storage permissions. */
 internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
-    val root = activity.getExternalFilesDir("ActiveSync") ?: return
+    val root = activity.getExternalFilesDir("sync") ?: return
     val panel = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         val pad = (16 * resources.displayMetrics.density).toInt()
@@ -41,7 +41,7 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
         setOnClickListener { action() }
         panel.addView(this)
     }
-    val enable = button("Enable ActiveSync") { update("enable") }
+    val enable = button("Enable ActSync") { update("enable") }
     val disconnect = button("Disconnect") { update("disable") }
     val identity = label("")
     val counts = label("")
@@ -92,7 +92,7 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
             picker = builder.show()
         }
         if (!guest) {
-            kotlin.concurrent.thread(name = "ActiveSync file browser") {
+            kotlin.concurrent.thread(name = "ActSync file browser") {
                 val rows = runCatching {
                     check(folder.canonicalFile == folder.absoluteFile)
                     checkNotNull(folder.listFiles()).filter {
@@ -156,7 +156,7 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
         }
     }
     val dialog = AlertDialog.Builder(activity)
-        .setTitle("ActiveSync (F4)")
+        .setTitle("ActSync (F4)")
         .setView(ScrollView(activity).apply { addView(panel) })
         .setNegativeButton("Close", null)
         .show()

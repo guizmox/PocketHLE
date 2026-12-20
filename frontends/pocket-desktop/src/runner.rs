@@ -985,7 +985,7 @@ impl Runner {
                         hook.foreground.clone(),
                     ),
                 )
-                .map_err(|e| log::warn!("ActiveSync unavailable: {e}"))
+                .map_err(|e| log::warn!("ActSync unavailable: {e}"))
                 .ok()
         } else {
             None

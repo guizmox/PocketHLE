@@ -10,6 +10,7 @@ const NAME_SIZE: u32 = 48;
 const MAX_BYTES: u32 = 65536;
 const STATUS_SIZE: u32 = 304;
 const GPRS_CONNECTION: u32 = 0xb74f_0000;
+const DOCK_CONNECTION: u32 = GPRS_CONNECTION + 1;
 const CONNECTED: u32 = 0x2000;
 const DISCONNECTED: u32 = 0x2001;
 const WM_RASDIALEVENT: u32 = 0xcccd;
@@ -154,6 +155,45 @@ mod tests {
         );
         assert_eq!(cpu.read_u32_le(0x3504).unwrap(), GPRS_CONNECTION);
         assert_eq!(cpu.read_u32_le(0x3604).unwrap(), 1);
+        // The dock can coexist with a radio connection. A one-entry caller
+        // must be able to retry with the required size without losing GPRS.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        kernel.dock_link.get_or_init(Default::default).attach(&stop);
+        let enumerate = [0x3500, 0x3600, 0x3604];
+        assert_eq!(
+            api!("RasEnumConnections", &enumerate),
+            DispatchOutcome::ReturnedR0(603)
+        );
+        assert_eq!(cpu.read_u32_le(0x3600).unwrap(), 2 * CONN_SIZE);
+        assert_eq!(
+            api!("RasEnumConnections", &enumerate),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_u32_le(0x3604).unwrap(), 2);
+        assert_eq!(
+            cpu.read_u32_le(0x3504 + CONN_SIZE).unwrap(),
+            DOCK_CONNECTION
+        );
+        assert_eq!(
+            string(&cpu.read_mem(0x3508 + CONN_SIZE, 42).unwrap()).unwrap(),
+            "Desktop using USB"
+        );
+        assert_eq!(
+            api!("RasGetConnectStatus", &[DOCK_CONNECTION, 0x3300]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_u32_le(0x3304).unwrap(), CONNECTED);
+        assert_eq!(
+            api!("RasHangUp", &[DOCK_CONNECTION]),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert!(stop.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(
+            api!("RasEnumConnections", &enumerate),
+            DispatchOutcome::ReturnedR0(0)
+        );
+        assert_eq!(cpu.read_u32_le(0x3604).unwrap(), 1);
+
         assert_eq!(
             api!("RasHangUp", &[GPRS_CONNECTION]),
             DispatchOutcome::ReturnedR0(0)
@@ -542,19 +582,34 @@ fn enumerate(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, Kern
         if word(ctx, p)? != CONN_SIZE {
             return Err(632);
         }
-        let mut bytes = 0u32;
-        let mut connections = 0u32;
-        if let Some(name) = active_gprs(ctx) {
-            let mut connection = [0; CONN_SIZE as usize];
+        let entries = [
+            active_gprs(ctx).map(|name| (GPRS_CONNECTION, name)),
+            dock_connected(ctx).then_some((DOCK_CONNECTION, "Desktop using USB")),
+        ];
+        let connections = entries.iter().flatten().count() as u32;
+        let bytes = connections * CONN_SIZE;
+        if capacity < bytes {
+            ctx.cpu
+                .write_mem(size, &bytes.to_le_bytes())
+                .map_err(|_| 610u32)?;
+            return Err(603);
+        }
+        let mut output = [0; 2 * CONN_SIZE as usize];
+        for (connection, (handle, name)) in output
+            .chunks_exact_mut(CONN_SIZE as usize)
+            .zip(entries.into_iter().flatten())
+        {
             connection[..4].copy_from_slice(&CONN_SIZE.to_le_bytes());
-            connection[4..8].copy_from_slice(&GPRS_CONNECTION.to_le_bytes());
+            connection[4..8].copy_from_slice(&handle.to_le_bytes());
             for (slot, word) in connection[8..].chunks_exact_mut(2).zip(name.encode_utf16()) {
                 slot.copy_from_slice(&word.to_le_bytes());
             }
-            access(ctx, p, CONN_SIZE, Prot::WRITE)?;
-            ctx.cpu.write_mem(p, &connection).map_err(|_| 610u32)?;
-            bytes = CONN_SIZE;
-            connections = 1;
+        }
+        if bytes != 0 {
+            access(ctx, p, bytes, Prot::WRITE)?;
+            ctx.cpu
+                .write_mem(p, &output[..bytes as usize])
+                .map_err(|_| 610u32)?;
         }
         ctx.cpu
             .write_mem(size, &bytes.to_le_bytes())
@@ -630,8 +685,26 @@ fn dial(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelErr
     })())
 }
 
+fn dock_connected(ctx: &CallCtx<'_>) -> bool {
+    ctx.kernel
+        .dock_link
+        .get()
+        .is_some_and(|link| link.connected())
+}
+
 fn hang_up(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelError> {
-    if ctx.arg_u32(0)? != GPRS_CONNECTION || ctx.kernel.internet.gprs_ras_entry.take().is_none() {
+    let handle = ctx.arg_u32(0)?;
+    if handle == DOCK_CONNECTION {
+        return finish(
+            ctx.kernel
+                .dock_link
+                .get()
+                .filter(|link| link.hang_up())
+                .map(|_| ())
+                .ok_or(6),
+        );
+    }
+    if handle != GPRS_CONNECTION || ctx.kernel.internet.gprs_ras_entry.take().is_none() {
         return finish(Err(6));
     }
     ctx.kernel.internet.gprs_connected = false;
@@ -641,17 +714,17 @@ fn hang_up(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, Kernel
 fn connection_status(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelError> {
     let connection = ctx.arg_u32(0)?;
     let output = ctx.arg_u32(1)?;
-    if connection != GPRS_CONNECTION || ctx.kernel.internet.gprs_ras_entry.is_none() {
-        return finish(Err(6));
-    }
+    let connected = match connection {
+        GPRS_CONNECTION if ctx.kernel.internet.gprs_ras_entry.is_some() => {
+            active_gprs(ctx).is_some()
+        }
+        DOCK_CONNECTION if dock_connected(ctx) => true,
+        _ => return finish(Err(6)),
+    };
     finish((|| {
         let mut status = [0u8; STATUS_SIZE as usize];
         status[..4].copy_from_slice(&STATUS_SIZE.to_le_bytes());
-        let state = if active_gprs(ctx).is_some() {
-            CONNECTED
-        } else {
-            DISCONNECTED
-        };
+        let state = if connected { CONNECTED } else { DISCONNECTED };
         status[4..8].copy_from_slice(&state.to_le_bytes());
         access(ctx, output, STATUS_SIZE, Prot::WRITE)?;
         ctx.cpu.write_mem(output, &status).map_err(|_| 610u32)?;

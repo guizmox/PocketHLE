@@ -65,7 +65,7 @@ pub(super) fn insert(v: &mut Volume, mut row: Properties) -> Result<(u32, u32)> 
             .values()
             .any(|r| r.get(&0x12) == Some(&Value::U16(INBOX))
                 && r.get(&0x60012) == Some(&Value::U16(250))),
-        "Missing ActiveSync Inbox"
+        "Missing device Inbox"
     );
     let index_oid = alloc(v)?;
     let oid = alloc(v)?;

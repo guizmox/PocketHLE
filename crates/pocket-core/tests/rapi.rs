@@ -112,6 +112,7 @@ fn shell_file_channel() -> anyhow::Result<()> {
     let msg = run(Command::Enable);
     assert!(msg.starts_with("Connected"), "{msg}");
     assert!(dock.active());
+    assert!(tmp.path().join("sync").is_dir());
     assert_eq!(dock.status().profile.as_deref(), Some("shell"));
     assert!(dock.status().partner.is_some());
     assert!(dock.list("/../").is_err());
