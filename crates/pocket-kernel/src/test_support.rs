@@ -71,6 +71,7 @@ pub fn fresh_kernel() -> KernelState {
         gx_previous_readback: Vec::new(),
         gx_layout_scratch: Vec::new(),
         gapi_column_major: false,
+        gx_minimize_pending: false,
         mem_op_scratch: Vec::new(),
         mem_op_scratch_b: Vec::new(),
         bit_blt_src_scratch: Vec::new(),

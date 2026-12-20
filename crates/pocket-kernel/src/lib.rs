@@ -1473,6 +1473,8 @@ pub struct KernelState {
     pub gx_layout_scratch: Vec<u8>,
     /// Physical GAPI panel layout; false preserves the linear display profile.
     pub gapi_column_major: bool,
+    /// A task switch requested while the main window still owns the live GX display.
+    pub gx_minimize_pending: bool,
     /// Reusable scratch buffer for guest-side bulk-memory ops
     /// (`memcpy`, `memmove`, `memcmp`, `memset`). Derby and similar
     /// games drive blits row-by-row through guest `memcpy`, hitting
@@ -2949,14 +2951,25 @@ impl KernelState {
             }
         }
     }
+    pub fn standalone_pocket_pc(&self) -> bool {
+        self.gapi_action_key == gapi::VK_RETURN
+            && self.ce_version.is_none()
+            && !self.window_aux.classic.enabled
+            && self.shell_registration.taskbar.is_none()
+    }
+
+    pub fn owns_fullscreen_gx(&self, hwnd: u32) -> bool {
+        hwnd != 0
+            && self.controls.direct_surface_hwnd == hwnd
+            && self.gdi.shell_menus.gx_fullscreen
+            && self.controls.panel(hwnd).is_none()
+    }
+
     /// The standalone Pocket PC taskbar represents the main application.
     /// CE desktop images and classic windows have their own task selection.
     pub fn pocket_pc_main_window(&self, hwnd: u32) -> bool {
         hwnd == 0xdead0001
-            && self.gapi_action_key == gapi::VK_RETURN
-            && self.ce_version.is_none()
-            && !self.window_aux.classic.enabled
-            && self.shell_registration.taskbar.is_none()
+            && self.standalone_pocket_pc()
             && self.window_procs.contains_key(&hwnd)
             && self.is_taskbar_application_window(hwnd)
     }
@@ -5966,6 +5979,7 @@ impl Process {
                 gx_previous_readback: Vec::new(),
                 gx_layout_scratch: Vec::new(),
                 gapi_column_major: false,
+                gx_minimize_pending: false,
                 mem_op_scratch: Vec::new(),
                 mem_op_scratch_b: Vec::new(),
                 bit_blt_src_scratch: Vec::new(),

@@ -127,6 +127,7 @@ pub struct KernelSnapshot {
     0x0504, 1 => guest_fb_pitch: u32;
     0x0505, 1 => direct_fb_frames: u64;
     0x0506, 1 => gapi_column_major: bool;
+    0x0519, 1 => gx_minimize_pending: bool = false;
     0x0507, 1 => gx_last_pushed_counter: u64;
     0x0514, 1 => gx_suspended: bool = false;
     0x0515, 1 => gx_input_open: bool = false;
@@ -170,7 +171,7 @@ pub struct KernelSnapshot {
     0x0715, 1 => next_module_base: u32;
     0x0716, 1 => free_module_bases: Vec<u32>;
     0x0717, 1 => disabled_dll_thread_notifications: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
-    0x0718, 1 => image_metadata: crate::image_metadata::State = crate::image_metadata::State::default();
+    0x0718, 2 => image_metadata: crate::image_metadata::State = crate::image_metadata::State::default();
     // Windows and shell.
     0x0801, 1 => wnd_proc: u32;
     0x0802, 1 => window_class_procs: HashMap<String, u32>;
@@ -538,6 +539,7 @@ impl KernelState {
             guest_fb_pitch: self.guest_fb_pitch,
             direct_fb_frames: self.direct_fb_frames,
             gapi_column_major: self.gapi_column_major,
+            gx_minimize_pending: self.gx_minimize_pending,
             gx_last_pushed_counter: self.gx_last_pushed_counter,
             gx_suspended: self.gx_suspended,
             gx_input_open: self.gx_input_open,
@@ -1432,6 +1434,7 @@ impl KernelSnapshot {
         // subsequent guest writes. Pending host upload work is not guest state.
         state.pending_gapi_copy = false;
         state.gapi_column_major = self.gapi_column_major;
+        state.gx_minimize_pending = self.gx_minimize_pending;
         state.gx_last_pushed_counter = self.gx_last_pushed_counter;
         state.gx_suspended = self.gx_suspended;
         state.gx_input_open = self.gx_input_open;

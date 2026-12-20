@@ -1780,6 +1780,70 @@ fn pocket_pc_restore_keeps_fullscreen_preferences_and_excludes_other_shells() {
 }
 
 #[test]
+fn image_metadata_rejects_the_previous_layout_before_decoding() {
+    use pocket_snapshot::fields::{FieldSet, Plan};
+    let (_, mut k, _) = fixture();
+    k.image_metadata.high_resolution_aware = true;
+    assert!(cold(&mut k).image_metadata.high_resolution_aware);
+    let mut bytes = Vec::new();
+    Plan::new(&k.capture_snapshot().unwrap())
+        .unwrap()
+        .write(&mut bytes)
+        .unwrap();
+    let mut offset = 2;
+    while offset < bytes.len() {
+        let header = &mut bytes[offset..offset + 12];
+        if u16::from_le_bytes(header[..2].try_into().unwrap()) == 0x0718 {
+            assert_eq!(header[2..4], 2u16.to_le_bytes());
+            header[2..4].copy_from_slice(&1u16.to_le_bytes());
+            let err = pocket_kernel::KernelSnapshot::read_archive(&mut bytes.as_slice())
+                .err()
+                .unwrap();
+            assert!(err
+                .to_string()
+                .contains("0x0718 (image_metadata) version 1"));
+            return;
+        }
+        offset += 12 + u64::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+    }
+    panic!("image metadata missing");
+}
+
+#[test]
+fn deferred_minimize_survives_restore_and_can_be_cancelled() {
+    use pocket_kernel::Dispatcher;
+    for (cancel, api) in [
+        (false, "?GXSuspend@@YAHXZ"),
+        (false, "?GXCloseDisplay@@YAHXZ"),
+        (true, "?GXSuspend@@YAHXZ"),
+    ] {
+        let (mut cpu, mut k, mut d) = fixture();
+        fullscreen_gx(&mut k, 480, 800);
+        value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
+        assert!(k.gx_minimize_pending);
+        let mut k = cold(&mut k);
+        assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 2);
+        if cancel {
+            value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 9]);
+        }
+        let thunk = pocket_kernel::Thunk {
+            dll: "gx.dll".into(),
+            binding: pocket_pe::ImportBinding::Name(api.into()),
+            ..tests::dummy_thunk()
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                d.dispatch(&mut cpu, &thunk, &mut k).unwrap(),
+                DispatchOutcome::ReturnedR0(1)
+            );
+        }
+        assert!(!k.gx_minimize_pending);
+        assert_eq!(k.pocket_pc_minimized(), !cancel);
+        assert_eq!(k.posted_messages.len(), if cancel { 0 } else { 2 });
+    }
+}
+
+#[test]
 fn shell_minimize_respects_active_fullscreen_display_ownership() {
     for (fullscreen, suspended, owner, minimized) in [
         (true, false, FAKE_HWND, false),
@@ -1915,6 +1979,10 @@ fn legacy_gx_client_scale_tracks_the_display_and_its_owner() {
         assert_eq!(coordinates::client_scale(&k, 0), 1);
         assert_eq!(coordinates::client_scale(&k, 0x111), 1);
     }
+    // A client already laid out at logical resolution must not be halved again.
+    k.window_rects.insert(FAKE_HWND, (0, 0, 240, 400));
+    assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 1);
+    k.window_rects.insert(FAKE_HWND, (0, 0, 480, 800));
     k.image_metadata.high_resolution_aware = true;
     assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 1);
     k.image_metadata.high_resolution_aware = false;

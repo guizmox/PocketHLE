@@ -66,6 +66,7 @@ pub struct PreparedData {
     folder: String,
     staging: tempfile::TempDir,
     conflicts: Vec<String>,
+    replacement: Option<md5::Digest>,
     executables: Vec<String>,
     executable: Option<String>,
 }
@@ -104,9 +105,9 @@ impl PreparedData {
         }
     }
 
-    /// Device roots accept merges only. Clearing requires a selected subfolder.
+    /// Only confirmed conflicts in fully readable folders can be cleared. Device roots are excluded.
     pub fn can_replace_folder(&self) -> bool {
-        self.destination != Destination::DeviceRoot || !self.folder.is_empty()
+        self.replacement.is_some()
     }
 
     pub fn conflicts(&self) -> &[String] {
@@ -129,7 +130,7 @@ impl PreparedData {
     pub fn apply_with_mode(self, library: &mut Library, mode: WriteMode) -> Result<()> {
         ensure!(
             mode != WriteMode::ReplaceFolder || self.can_replace_folder(),
-            "Cannot clear the device root"
+            "Folder replacement is unavailable for this selection"
         );
         let _lock = library.lock_current_catalogue()?;
         let location = folders::resolve(library, &self.game_id, self.destination, &self.folder)?;
@@ -147,10 +148,6 @@ impl PreparedData {
             mode != WriteMode::NoOverwrite || conflicts.is_empty(),
             "Existing files require overwrite confirmation"
         );
-        ensure!(
-            mode != WriteMode::ReplaceFolder || !conflicts.is_empty(),
-            "Replacing the folder requires a confirmed conflict"
-        );
         let result = transaction(self.staging, |staging, backup, journal| {
             create_target(&self.target, journal)?;
             if mode == WriteMode::ReplaceFolder {
@@ -165,13 +162,13 @@ impl PreparedData {
                         }
                     }
                 }
-                for entry in sorted_entries(&self.target)? {
-                    if !pocket_kernel::vfs::Vfs::is_overlay_storage_component(
-                        &entry.file_name().to_string_lossy(),
-                    ) {
-                        displace(&entry.path(), backup, journal)?;
-                    }
-                }
+                // Check the actual displaced files before publishing. Any mismatch
+                // restores them through the same journal as a failed write.
+                let displaced = folder_digest(&self.target, Some((backup, journal)))?;
+                ensure!(
+                    Some(displaced) == self.replacement,
+                    "Folder changed; select the data again"
+                );
             }
             publish(&content, &self.target, backup, journal)?;
             let Some(selected) = &self.executable else {
@@ -436,7 +433,16 @@ pub fn prepare_in(
     {
         collect(&content, &content, &mut executables)?;
     }
+    let replacement = if !conflicts.is_empty()
+        && (destination != Destination::DeviceRoot || !folder.is_empty())
+    {
+        // An unreadable sibling must not prevent a non-destructive merge.
+        folder_digest(&location.target, None).ok()
+    } else {
+        None
+    };
     Ok(PreparedData {
+        replacement,
         game_id: id.into(),
         target: location.target,
         destination,
@@ -670,8 +676,85 @@ pub(crate) fn unpack_subtree(source: &Path, content: &Path, prefix: Option<&Path
     Ok(())
 }
 
+// Frame names, types and lengths so that a rename, empty directory or
+// same-length edit invalidates consent. Stream file data with bounded depth.
+fn folder_digest(
+    root: &Path,
+    mut displace_to: Option<(&Path, &mut Vec<Change>)>,
+) -> Result<md5::Digest> {
+    struct Inventory {
+        hash: md5::Context,
+        entries: usize,
+        bytes: u64,
+    }
+    impl Inventory {
+        fn visit(&mut self, path: &Path, name: &std::ffi::OsStr, depth: usize) -> Result<()> {
+            ensure!(
+                depth <= 128 && self.entries < MAX_ENTRIES,
+                "Folder too large"
+            );
+            self.entries += 1;
+            let meta = fs::symlink_metadata(path)?;
+            ensure!(!is_reparse_point(&meta), "Cannot replace linked data");
+            let name = name.as_encoded_bytes();
+            self.hash.consume(name.len().to_le_bytes());
+            self.hash.consume(name);
+            if meta.is_dir() {
+                self.hash.consume(b"D");
+                for child in sorted_entries(path)? {
+                    self.visit(&child.path(), &child.file_name(), depth + 1)?;
+                }
+                self.hash.consume(0usize.to_le_bytes());
+            } else {
+                ensure!(
+                    meta.is_file() && meta.len() <= MAX_BYTES - self.bytes,
+                    "Invalid or oversized data file"
+                );
+                self.hash.consume(b"F");
+                self.hash.consume(meta.len().to_le_bytes());
+                let mut file = File::open(path)?.take(meta.len() + 1);
+                let read = std::io::copy(&mut file, &mut self.hash)?;
+                ensure!(read == meta.len(), "File changed during inspection");
+                self.bytes += read;
+            }
+            Ok(())
+        }
+    }
+
+    let mut inventory = Inventory {
+        hash: md5::Context::new(),
+        entries: 0,
+        bytes: 0,
+    };
+    if root.try_exists()? {
+        for entry in sorted_entries(root)? {
+            let name = entry.file_name();
+            if pocket_kernel::vfs::Vfs::is_overlay_storage_component(&name.to_string_lossy()) {
+                continue;
+            }
+            let mut path = entry.path();
+            if let Some((backup, journal)) = &mut displace_to {
+                displace(&path, backup, journal)?;
+                let Some(Change::Replacement {
+                    backup: Some(saved),
+                    ..
+                }) = journal.last()
+                else {
+                    bail!("Folder changed; select the data again");
+                };
+                path = saved.clone();
+            }
+            inventory.visit(&path, &name, 1)?;
+        }
+    }
+    Ok(inventory.hash.compute())
+}
+
 fn sorted_entries(path: &Path) -> Result<Vec<fs::DirEntry>> {
-    let mut entries = fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
+    let mut entries = fs::read_dir(path)?
+        .take(MAX_ENTRIES + 1)
+        .collect::<std::io::Result<Vec<_>>>()?;
+    ensure!(entries.len() <= MAX_ENTRIES, "Too many directory entries");
     entries.sort_by_key(|e| e.file_name());
     Ok(entries)
 }
@@ -968,6 +1051,42 @@ mod tests {
         assert!(!dir.join("new").exists());
         assert!(pending.apply(&mut lib, false).is_err());
         assert!(!dir.join("new").exists());
+    }
+
+    #[test]
+    fn replacement_rechecks_unrelated_files_and_rolls_back() {
+        let (root, mut lib, _) = library();
+        let dest = Destination::DeviceRoot;
+        let dir = root
+            .path()
+            .join(pocket_kernel::vfs::POCKETPC_OBJECT_STORE)
+            .join("Data");
+        fs::create_dir_all(dir.join("nested")).unwrap();
+        fs::write(dir.join("old"), b"v1").unwrap();
+        let source = zip(root.path(), &[("old", b"v2")]);
+        let prepare = |lib: &Library| {
+            prepare_in(lib, "test", &source, "data.zip", true, dest, "Data").unwrap()
+        };
+        for name in ["new", "nested/save", "nested/save"] {
+            let pending = prepare(&lib);
+            assert!(pending.can_replace_folder());
+            let bytes = if dir.join(name).exists() {
+                b"bb"
+            } else {
+                b"aa"
+            };
+            fs::write(dir.join(name), bytes).unwrap();
+            assert!(pending
+                .apply_with_mode(&mut lib, WriteMode::ReplaceFolder)
+                .is_err());
+            assert_eq!(fs::read(dir.join(name)).unwrap(), bytes);
+            assert_eq!(fs::read(dir.join("old")).unwrap(), b"v1");
+        }
+        let pending = prepare(&lib);
+        fs::write(dir.join("new"), b"keep").unwrap();
+        pending.apply(&mut lib, true).unwrap();
+        assert_eq!(fs::read(dir.join("new")).unwrap(), b"keep");
+        assert_eq!(fs::read(dir.join("old")).unwrap(), b"v2");
     }
 
     #[test]

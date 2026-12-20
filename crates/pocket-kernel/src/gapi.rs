@@ -32,6 +32,9 @@ pub const VK_START: u16 = 0xD4;
 /// Smartphone builds call `VK_TACTION`.
 pub const VK_RETURN: u16 = 0x0D;
 
+/// Pocket PC application buttons in physical P1–P4 order, shared with USER.
+pub const POCKET_PC_BUTTONS: [u16; 4] = [0xC1, 0xC2, 0xC3, 0xC4];
+
 /// Size of a `GXKeyList` as declared in the PPC2003 SDK's `gx.h`:
 /// eight `{SHORT vkXxx; POINT ptXxx;}` entries, each padded to 12
 /// bytes so the `POINT` stays 4-aligned.
@@ -63,7 +66,7 @@ pub fn key_list_with_action(action: u16) -> [u8; KEY_LIST_BYTES] {
     // disappear from clients that whitelist the returned hardware keys.
     // Preserve the legacy/Gizmondo table for its separate device profile.
     if action == VK_RETURN {
-        keys[4..].copy_from_slice(&[0xC1, 0xC2, 0xC3, 0xC4]);
+        keys[4..].copy_from_slice(&POCKET_PC_BUTTONS);
     }
     let mut buf = [0u8; KEY_LIST_BYTES];
     for (i, vk) in keys.iter().enumerate() {

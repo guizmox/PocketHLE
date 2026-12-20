@@ -8,18 +8,12 @@ pub(super) fn origin(kernel: &KernelState, hwnd: u32) -> Option<(i32, i32)> {
 /// on VGA/WVGA. Only the fullscreen GX owner has a separate native surface.
 /// Hit testing, screen points and independent windows stay in display units.
 pub(super) fn client_scale(k: &KernelState, hwnd: u32) -> i32 {
-    if hwnd != 0
-        && hwnd == k.controls.direct_surface_hwnd
-        && k.gdi.shell_menus.gx_fullscreen
-        && k.gapi_action_key == pocket_kernel::gapi::VK_RETURN
-        && k.ce_version.is_none()
-        && !k.window_aux.classic.enabled
+    let (width, height) = (k.framebuffer.width, k.framebuffer.height);
+    if k.standalone_pocket_pc()
+        && k.owns_fullscreen_gx(hwnd)
         && !k.image_metadata.high_resolution_aware
-        && k.controls.panel(hwnd).is_none()
-        && matches!(
-            (k.framebuffer.width, k.framebuffer.height),
-            (480, 640 | 800) | (640 | 800, 480)
-        )
+        && matches!((width, height), (480, 640 | 800) | (640 | 800, 480))
+        && k.window_client_size(hwnd) == Some((width as i32, height as i32))
     {
         2
     } else {

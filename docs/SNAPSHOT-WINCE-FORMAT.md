@@ -163,6 +163,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0516` | 1 | Optional | Graphics | `all_keys` |
 | `0x0517` | 1 | Optional | Graphics | `hardware_keyboard_disabled` |
 | `0x0518` | 1 | Optional | Graphics | `main_panel_lock` |
+| `0x0519` | 1 | Optional | Graphics | `gx_minimize_pending` |
 | `0x0601` | 1 | Required | Scheduler and continuations | `schedule` |
 | `0x0602` | 1 | Optional | Scheduler and continuations | `timed_send` |
 | `0x0603` | 1 | Optional | Scheduler and continuations | `fibers` |
@@ -190,7 +191,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0715` | 1 | Required | Process and modules | `next_module_base` |
 | `0x0716` | 1 | Required | Process and modules | `free_module_bases` |
 | `0x0717` | 1 | Optional | Process and modules | `disabled_dll_thread_notifications` (empty when absent) |
-| `0x0718` | 1 | Optional | Process and modules | `image_metadata` |
+| `0x0718` | 2 | Optional | Process and modules | `image_metadata` including PE high-resolution awareness |
 | `0x0801` | 1 | Required | Windows and shell | `wnd_proc` |
 | `0x0802` | 1 | Required | Windows and shell | `window_class_procs` |
 | `0x0803` | 1 | Required | Windows and shell | `window_background` |

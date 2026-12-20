@@ -23,15 +23,16 @@ const EXTENDED: &[(u32, u32)] = &[
     (0xe11d, 0x13),
 ];
 
-// PocketHLE models P1..P4 as the application layer of the physical 1..4
-// keys. WM_KEY* keeps VK_APPn. A scan-only client sees the base key.
+// The emulated Pocket PC shares physical keys 1–4 with P1–P4.
+// Scan-only clients see the base key. WM_KEY* retains VK_APPn.
 fn device_scan(kernel: &KernelState, vk: u32) -> u32 {
-    if matches!(vk, 0xc1..=0xc4)
-        && kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
-        && kernel.ce_version.is_none()
-        && !kernel.window_aux.classic.enabled
-    {
-        return base_scan(u32::from(b'1') + (vk - 0xc1));
+    if kernel.standalone_pocket_pc() {
+        if let Some(index) = pocket_kernel::gapi::POCKET_PC_BUTTONS
+            .iter()
+            .position(|&button| u32::from(button) == vk)
+        {
+            return base_scan(u32::from(b'1') + index as u32);
+        }
     }
     scan(vk)
 }

@@ -331,6 +331,7 @@ use virtual_memory::*;
 mod window_lifecycle;
 pub use window_lifecycle::activate_taskbar_window;
 pub(crate) use window_lifecycle::apply_destroy_unwind;
+pub(crate) use window_lifecycle::finish_gx_minimize;
 pub(crate) use window_lifecycle::focus_belongs_to_window;
 pub use window_lifecycle::post_desktop_character;
 pub(crate) use window_lifecycle::prepare_destroy_unwind;

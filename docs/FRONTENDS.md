@@ -374,8 +374,8 @@ Number-row keys work with AZERTY and QWERTY layouts.
 | Guide/Mode short press | Tab | Unassigned |
 | Extra/Misc1 short press | Rotation | Rotation |
 
-The PocketPC profile sends P1–P4 as `VK_APP1`–`VK_APP4`. Games reading
-physical scan codes see the number-row keys 1–4, even with a controller.
+PocketPC sends P1–P4 as `VK_APP1`–`VK_APP4` with the physical scan codes
+of keys 1–4. This mapping also applies to controllers.
 
 To resume a minimized PocketPC game, tap the title bar (left edge at 90°
 counter-clockwise). Release and press any held keys again. A fullscreen GAPI

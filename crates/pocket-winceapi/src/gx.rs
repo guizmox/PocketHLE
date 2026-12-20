@@ -147,6 +147,7 @@ fn gx_open_display(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
     ctx.kernel.gx_suspended = false;
     ctx.kernel.gx_explicit_present = false;
     ensure_fb_mapped(ctx)?;
+    ctx.kernel.gx_minimize_pending = false;
     if ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN {
         ctx.kernel.controls.direct_surface_hwnd = ctx.arg_u32(0)?;
         if let Some(bitmap) = ctx
@@ -182,6 +183,7 @@ fn gx_open_display(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 }
 
 fn gx_close_display(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    crate::coredll::finish_gx_minimize(ctx.kernel);
     ctx.kernel.gx_draw_active = false;
     ctx.kernel.framebuffer.presentation_stats.reset();
     ctx.kernel.gx_suspended = false;
@@ -532,6 +534,7 @@ fn sample_signature(bytes: &[u8], stride_bytes: usize) -> u64 {
 }
 
 fn gx_suspend(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    crate::coredll::finish_gx_minimize(ctx.kernel);
     ctx.kernel.gx_suspended = true;
     Ok(DispatchOutcome::ReturnedR0(1))
 }

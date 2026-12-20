@@ -5783,22 +5783,23 @@ mod tests {
     }
 
     fn tmpdir(name: &str) -> PathBuf {
-        // Tests run in parallel and `now_unix_seconds` has one-second
-        // granularity, so the timestamp alone is not unique: two tests
-        // starting in the same second used to share a directory and
-        // read each other's fixture files. A process-wide counter makes
-        // every path distinct.
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut p = std::env::temp_dir();
-        p.push(format!(
-            "pockethle-library-test-{}-{}-{}",
-            name,
-            now_unix_seconds(),
-            unique
-        ));
-        let _ = fs::remove_dir_all(&p);
-        p
+        tempfile::Builder::new()
+            .prefix(&format!("pockethle-library-test-{name}-"))
+            .tempdir()
+            .unwrap()
+            .keep()
+    }
+
+    #[test]
+    fn repeated_fixture_names_reserve_independent_directories() {
+        let first = tmpdir("parallel");
+        fs::write(first.join("marker"), b"kept").unwrap();
+        let second = tmpdir("parallel");
+        assert_ne!(first, second);
+        assert!(first.join("marker").is_file());
+        assert!(!second.join("marker").exists());
+        fs::remove_dir_all(first).unwrap();
+        fs::remove_dir_all(second).unwrap();
     }
 
     #[test]
