@@ -164,9 +164,8 @@ pub(super) fn export(path: &Path, records: &Records) -> Result<String> {
     }
     if ext == "mail" {
         let folder = tempfile::tempdir_in(dir)?;
-        for (id, item) in records.iter().filter(|(k, _)| k.ends_with(".eml")) {
-            ensure!(key(item)? == *id, "Invalid message ID");
-            std::fs::write(folder.path().join(id), item)?;
+        for (_, item) in records.iter().filter(|(k, _)| k.ends_with(".eml")) {
+            std::fs::write(folder.path().join(format!("message-{count:05}.eml")), item)?;
             count += 1;
         }
         ensure!(

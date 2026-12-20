@@ -333,6 +333,8 @@ with extracted `ce4/`, `ce6/` and `gtshell/` profiles. Each needs its own
 the shell needs `Flash Disk2/GTShell.exe`. Run
 `cargo test --locked -p pocket-core --features unicorn --test rapi -- --ignored`.
 The tests use temporary writable layers and a local in-memory transport.
+They verify pairing and file transfers, then edit guest database records and
+check the exported contacts, events, tasks and messages.
 [HARDWARE DIAG guide](../tools/hardware-diag/README.md) ·
 [Historical validation](history/VALIDATION.md)
 

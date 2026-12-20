@@ -13,6 +13,7 @@ use std::{
 
 mod contacts;
 mod formats;
+mod native;
 use formats::{key, parse};
 const LIMIT: usize = 8 * 1024 * 1024;
 const MAX: u64 = 64 * 1024 * 1024;
@@ -23,6 +24,7 @@ type Records = BTreeMap<String, String>;
 struct Library {
     records: Records,
     devices: BTreeMap<String, Machine>,
+    native: BTreeMap<String, native::History>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Machine {
@@ -39,7 +41,7 @@ fn persist(dir: &Path, db: &Library) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     pocket_snapshot::write_value(&mut tmp, db)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(dir.join("library-v1.bin"))?;
+    tmp.persist(dir.join("library-v2.bin"))?;
     Ok(())
 }
 
@@ -55,10 +57,30 @@ impl Device {
         let base = registry.isolated_copy();
         let mut staged = base.isolated_copy();
         // repllog advertises partner IDs only when a replication object exists.
-        ensure!(
-            staged.create_key(r"HKLM\Windows CE Services\Synchronization\Objects\Contacts"),
-            "Cannot register contact store"
-        );
+        for object in ["Contacts", "Calendar", "Tasks", "Inbox"] {
+            ensure!(
+                staged.create_key(&format!(
+                    r"HKLM\Windows CE Services\Synchronization\Objects\{object}"
+                )),
+                "Cannot register {object}"
+            );
+        }
+        // calstore resolves its object store names through Explorer, including
+        // on images shipped without the desktop PIM applications.
+        let path = r"HKLM\Explorer\Database";
+        for (key, name) in [
+            ("AppointmentsDatabase", native::EVENTS),
+            ("TasksDatabase", native::TASKS),
+        ] {
+            match base.value(path, key) {
+                None => ensure!(
+                    staged.create_key(path) && staged.set_value(path, key, Sz(name.into())),
+                    "Cannot register {key}"
+                ),
+                Some(Sz(existing)) if existing.eq_ignore_ascii_case(name) => {}
+                _ => anyhow::bail!("Nonstandard calendar mapping for {key}"),
+            }
+        }
         let mut free = None;
         let mut existing = None;
         for i in [1, 2] {
@@ -79,9 +101,6 @@ impl Device {
                 slots.contains(&id),
                 "Replication agent did not recognize the saved partnership"
             );
-        }
-        if existing.is_some() && base.value(PARTNERS, "PCur") == Some(Dword(i)) {
-            return Ok(());
         }
         let path = format!(r"{PARTNERS}\P{i}");
         ensure!(
@@ -107,13 +126,32 @@ impl Device {
             .write(true)
             .open(dir.join("sync.lock"))?;
         lock.try_lock().context("ActiveSync library busy")?;
-        let mut db: Library = match File::open(dir.join("library-v1.bin")) {
+        let mut db: Library = match File::open(dir.join("library-v2.bin")) {
             Ok(f) => {
                 let n = f.metadata()?.len();
                 ensure!(n <= MAX, "Library too large");
                 pocket_snapshot::read_value(f, n)?
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Library::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let old = dir.join("library-v1.bin");
+                if old.try_exists()? {
+                    let f = File::open(old)?;
+                    let n = f.metadata()?.len();
+                    ensure!(n <= MAX, "Library too large");
+                    let (records, mut devices): (Records, BTreeMap<String, Machine>) =
+                        pocket_snapshot::read_value(f, n)?;
+                    for machine in devices.values_mut() {
+                        machine.baseline.retain(|id, _| id.ends_with(".vcf"));
+                    }
+                    Library {
+                        records,
+                        devices,
+                        ..Default::default()
+                    }
+                } else {
+                    Library::default()
+                }
+            }
             Err(e) => return Err(e.into()),
         };
         let mut prefix = String::new();
@@ -150,6 +188,7 @@ impl Device {
             })
         });
         if fresh {
+            db.native.remove(profile);
             let id = loop {
                 let n = std::collections::hash_map::RandomState::new().hash_one(profile) as u32;
                 if n != 0 && !db.devices.values().any(|d| d.id == n) {
@@ -175,15 +214,21 @@ impl Device {
         if let Some(path) = &self.contacts {
             conflicts += contacts::sync(path, machine, &mut db.records)?;
         }
-        let folder = if self.image.is_some() {
-            r"\ActiveSync"
-        } else {
-            r"\Flash Disk\ActiveSync"
-        };
-        conflicts += files(&mut vfs, client, folder, machine, &mut db.records)?;
+        let report = native::sync(
+            &mut vfs,
+            machine.id,
+            db.native.entry(profile.clone()).or_default(),
+            &mut db.records,
+        )?;
+        conflicts += report.conflicts;
         persist(dir, &db)?;
+        let skipped = if report.skipped == 0 {
+            String::new()
+        } else {
+            format!(" · {} unsupported", report.skipped)
+        };
         Ok(format!(
-            "{prefix}Connected · {} records · {conflicts} conflicts",
+            "{prefix}Connected · {} records · {conflicts} conflicts{skipped}",
             db.records.len()
         ))
     }
@@ -213,85 +258,6 @@ fn change(base: Option<&Fingerprint>, host: Fingerprint, guest: Fingerprint) -> 
     } else {
         Change::Conflict
     }
-}
-
-fn files(
-    vfs: &mut pocket_kernel::vfs::Vfs,
-    client: &mut Client,
-    folder: &str,
-    machine: &mut Machine,
-    records: &mut Records,
-) -> Result<usize> {
-    if vfs.list_dir(folder).is_none() {
-        vfs.create_directory(folder)
-            .map_err(|e| anyhow::anyhow!("Cannot create {folder} ({e})"))?;
-    }
-    let mut found = BTreeMap::new();
-    let mut total = 0;
-    for (name, size, is_dir) in vfs
-        .list_dir(folder)
-        .context("Cannot list exchange folder")?
-    {
-        if is_dir || !matches!(formats::extension(Path::new(&name)).as_str(), "ics" | "eml") {
-            continue;
-        }
-        ensure!(
-            !name.contains(['\\', '/', ':']) && size <= LIMIT as u64,
-            "Invalid exchange file"
-        );
-        let path = format!(r"{folder}\{name}");
-        ensure!(found.len() < 10000, "Too many client records");
-        let bytes = client.read(&path, LIMIT)?;
-        total += bytes.len();
-        ensure!(total <= MAX as usize, "Exchange folder too large");
-        let mut items = parse(Path::new(&name), std::str::from_utf8(&bytes)?)?;
-        ensure!(items.len() == 1, "Use one item per guest file");
-        let (k, text) = items.pop_first().context("Empty item")?;
-        ensure!(
-            found.insert(k, (path, text)).is_none(),
-            "Duplicate client UID"
-        );
-    }
-    let mut conflicts = 0;
-    for (k, (path, text)) in &found {
-        let local = records.entry(k.clone()).or_insert_with(|| text.clone());
-        match change(
-            machine.baseline.get(k),
-            fingerprint(local),
-            fingerprint(text),
-        ) {
-            Change::Conflict => {
-                conflicts += 1;
-                continue;
-            }
-            Change::Pull => local.clone_from(text),
-            Change::Push => {
-                ensure!(
-                    parse(
-                        Path::new(path),
-                        std::str::from_utf8(&client.read(path, LIMIT)?)?
-                    )? == BTreeMap::from([(k.clone(), text.clone())]),
-                    "Client changed during sync"
-                );
-                vfs.write_file_atomic(path, local.as_bytes(), false)
-                    .map_err(|e| anyhow::anyhow!("CE update failed ({e})"))?;
-            }
-            Change::Equal => {}
-        }
-        machine.baseline.insert(k.clone(), fingerprint(local));
-    }
-    for (k, data) in records {
-        if !k.ends_with(".vcf") && !found.contains_key(k) {
-            if machine.baseline.contains_key(k) {
-                conflicts += 1;
-                continue;
-            }
-            ensure!(key(data)? == *k, "Inconsistent record identity");
-            client.create(&format!(r"{folder}\{k}"), data.as_bytes())?;
-            machine.baseline.insert(k.clone(), fingerprint(data));
-        }
-    }
-    Ok(conflicts)
 }
 
 #[cfg(test)]

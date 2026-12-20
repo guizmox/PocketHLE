@@ -46,11 +46,21 @@ these records with. No PC service, network connection or mail account is used.
   With only `rapisrv.exe`, these transfers are the only device operations.
 - **Disconnect** before saving or restoring a snapshot.
 
-Contacts use the guest Contacts Database (formatted name and first phone
-number). Events and tasks use simple iCalendar files without nested components.
-Messages use individual `.eml` files. These files sync in `\ActiveSync` on CE
-or `\Flash Disk\ActiveSync` on GTShell, one item per file. They do not populate
-the native Calendar, Tasks or Inbox applications.
+After pairing, **Sync now** merges the local collection with the device's
+native databases. Reopen the guest app if it caches its list. An image without
+a Calendar, Tasks or Inbox app can store records but cannot display them.
+
+| Import | Fields synchronized in both directions |
+| --- | --- |
+| vCard (.vcf) | Contact name and first phone number |
+| iCalendar (.ics) | Appointment title, start, end and location, including all-day events |
+| iCalendar (.ics) | Task title, start, due date and completion |
+| Email (.eml) | One plain-text message with headers and body in the ActiveSync Inbox |
+
+Use UTC times or dates. Recurrences, named time zones, attachments and encoded
+mail bodies are outside this sync format. Unsupported items may stay local.
+Sync does not send mail. Files left by older versions in the guest ActiveSync
+folder are untouched and no longer monitored.
 
 Keep the same UID or Message-ID when editing. Without one, changed content
 can create another item. Sync skips conflicting edits and missing records.

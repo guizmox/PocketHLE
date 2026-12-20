@@ -272,10 +272,25 @@ impl Store {
         guid: Guid,
         change: impl FnOnce(&mut Volume) -> Result<T, u32>,
     ) -> Result<T, u32> {
+        self.edit(vfs, guid, |volume| {
+            change(volume).map(|result| (result, true))
+        })
+    }
+
+    /// Keep a read/modify/write pass under one lock. A read-only pass must
+    /// not rewrite the volume or consume a second copy of the guest quota.
+    pub fn edit<T>(
+        &mut self,
+        vfs: &mut Vfs,
+        guid: Guid,
+        change: impl FnOnce(&mut Volume) -> Result<(T, bool), u32>,
+    ) -> Result<T, u32> {
         let _gate = STORE_GATE.lock().map_err(|_| 29u32)?;
         let mut volume = self.load(vfs, guid)?;
-        let result = change(&mut volume)?;
-        save_file(vfs, &self.path(guid)?, &volume, false)?;
+        let (result, dirty) = change(&mut volume)?;
+        if dirty {
+            save_file(vfs, &self.path(guid)?, &volume, false)?;
+        }
         Ok(result)
     }
     pub fn open(&mut self, cursor: Cursor) -> Result<u32, u32> {

@@ -127,7 +127,7 @@ fn shell_file_channel() -> anyhow::Result<()> {
     assert_eq!(std::fs::read(output)?, data);
     for (name,data) in [
         ("test.vcf","BEGIN:VCARD\nVERSION:3.0\nUID:1\nFN:Alice\nTEL:123\nEND:VCARD\n"),
-        ("test.ics","BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:2\nSUMMARY:Dinner\nEND:VEVENT\nBEGIN:VTODO\nUID:3\nSUMMARY:Call\nEND:VTODO\nEND:VCALENDAR\n"),
+        ("test.ics","BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:2\nDTSTART:20261221T130000Z\nDTEND:20261221T140000Z\nSUMMARY:Dinner\nEND:VEVENT\nBEGIN:VTODO\nUID:3\nSUMMARY:Call\nEND:VTODO\nEND:VCALENDAR\n"),
         ("test.eml","From: user@example.org\nMessage-ID: <4>\n\nTest"),
     ]{
         let file=tmp.path().join(name);
@@ -148,18 +148,44 @@ fn shell_file_channel() -> anyhow::Result<()> {
     let out = tmp.path().join("out.vcf");
     assert_eq!(run(Command::Export(out.clone())), "Exported 1 items");
     assert!(std::fs::read_to_string(out)?.contains("FN:Bob"));
-    let folder = tmp.path().join("Flash Disk/ActiveSync");
-    let email = std::fs::read_dir(folder)?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.extension().is_some_and(|x| x == "eml"))
+    use pocket_core::kernel::cedb::generic::Value;
+    state
+        .cedb
+        .generic
+        .update(&mut state.vfs, [0; 16], |v| {
+            for (name, prop, value) in [
+                (
+                    "Appointments Database",
+                    0x37001f,
+                    Value::Text("Lunch".encode_utf16().collect()),
+                ),
+                ("Tasks Database", 0x410f0002, Value::I16(1)),
+                (
+                    r"\PMAILDB",
+                    0xa001f,
+                    Value::Text("Client edit".encode_utf16().collect()),
+                ),
+            ] {
+                let db = v.databases.values_mut().find(|d| d.name == name).unwrap();
+                let row = db
+                    .records
+                    .values_mut()
+                    .find(|r| r.contains_key(&prop))
+                    .unwrap();
+                row.insert(prop, value);
+            }
+            Ok(())
+        })
         .unwrap();
-    std::fs::write(
-        &email,
-        "From: user@example.org\nMessage-ID: <4>\n\nClient edit",
-    )?;
     let msg = run(Command::Sync);
     assert!(msg.ends_with("0 conflicts"), "{msg}");
+    let out = tmp.path().join("out.ics");
+    assert_eq!(run(Command::Export(out.clone())), "Exported 2 items");
+    let cal = std::fs::read_to_string(out)?;
+    assert!(
+        cal.contains("SUMMARY:Lunch") && cal.contains("STATUS:COMPLETED"),
+        "{cal}"
+    );
     let out = tmp.path().join("out.eml");
     assert_eq!(run(Command::Export(out.clone())), "Exported 1 items");
     assert!(std::fs::read_to_string(out)?.contains("Client edit"));
