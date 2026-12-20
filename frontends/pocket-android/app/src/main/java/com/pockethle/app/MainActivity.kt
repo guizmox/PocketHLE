@@ -81,22 +81,12 @@ class MainActivity : HostKeyActivity() {
             is AddDataModel.Step.Destination -> {
                 dialog.setTitle("Choose data destination")
                 val game = libraryGames.firstOrNull { it.id == step.gameId }
-                val options = if (game?.isGizmondoShell == true) {
-                    listOf(
-                        AddDataModel.Destination.FLASH_DISK2,
-                        AddDataModel.Destination.FLASH_DISK,
-                        AddDataModel.Destination.WINDOWS,
-                        AddDataModel.Destination.SD_CARD,
-                    )
-                } else {
-                    buildList {
-                        add(AddDataModel.Destination.APPLICATION_FOLDER)
-                        add(AddDataModel.Destination.MY_DOCUMENTS)
-                        if (game?.isWindowsCe == true) add(AddDataModel.Destination.DEVICE_ROOT)
-                        if (game?.isGizmondo == true) add(AddDataModel.Destination.SD_CARD)
-                    }
+                    ?: return addDataModel.cancel()
+                val options = AddDataModel.Destination.options(game)
+                val labels = options.map {
+                    if (it == AddDataModel.Destination.DEVICE_ROOT && !game.isWindowsCe) "Device Root (shared)" else it.label
                 }
-                dialog.setChoices(options.map { it.label }) { index ->
+                dialog.setChoices(labels) { index ->
                     addDataModel.chooseDestination(options[index])
                 }
                 dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel") { _, _ -> addDataModel.cancel() }
@@ -134,9 +124,17 @@ class MainActivity : HostKeyActivity() {
             }
             is AddDataModel.Step.Overwrite -> {
                 dialog.setTitle("Replace existing data?")
-                dialog.setMessage("Destination — ${step.folder}\n\nMerge replaces the conflicts below. Clearing the folder removes all its writable files and subfolders before import. Read-only files remain available.\n\n" + step.paths.joinToString("\n"))
+                val instructions = buildString {
+                    append("Destination — ${step.folder}\n\nMerge replaces the conflicts below.")
+                    if (step.canReplaceFolder) {
+                        append(" Clearing the folder removes all its writable files and subfolders before import. Read-only files remain available.")
+                    }
+                }
+                dialog.setMessage("$instructions\n\n" + step.paths.joinToString("\n"))
                 dialog.setButton(android.content.DialogInterface.BUTTON_POSITIVE, "Merge") { _, _ -> addDataModel.confirmOverwrite() }
-                dialog.setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "Clear folder and import") { _, _ -> addDataModel.confirmReplaceFolder() }
+                if (step.canReplaceFolder) {
+                    dialog.setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "Clear folder and import") { _, _ -> addDataModel.confirmReplaceFolder() }
+                }
                 dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel") { _, _ -> addDataModel.cancel() }
             }
             is AddDataModel.Step.Notice -> {

@@ -224,7 +224,7 @@ flowchart TD
     D --> E[For ZIP files, extract contents or copy unchanged]
     E --> F[If offered, keep the current EXE or select a new one]
     F --> G{File conflicts?}
-    G -->|Yes| H[Merge, clear folder and import, or cancel]
+    G -->|Yes| H[Review conflicts and choose how to proceed]
     G -->|No| I[Apply data]
     H -->|Confirmed| I
     I -->|No EXE selected| J[Done]
@@ -238,19 +238,21 @@ flowchart TD
 Check the destination shown above the conflicts. **Merge** overwrites the
 listed files and keeps the others. **Clear folder and import** removes all
 writable files and subfolders there, including unrelated files. Read-only
-files remain available.
+files remain available. At **Device Root**, conflicts allow only **Merge**
+or **Cancel**. To clear a folder, select a subfolder first.
 
 | Entry | Available destinations |
 | --- | --- |
-| Pocket PC | Application folder, My Documents |
+| Pocket PC | Application folder, My Documents, Device Root (shared) |
 | Windows CE image | Application folder, My Documents, device root |
 | Gizmondo game | Application folder, My Documents, SD Card |
 | GTShell | Flash Disk2, Flash Disk, Windows, SD Card |
 
-For Pocket PC games that require a folder at the device root, create it
-under `object-store-pocketpc` in the library. For example, `\Data\Levels`
-maps to `object-store-pocketpc/Data/Levels`. This storage is shared across
-Pocket PC games. The per-game `saves` folder overlays the application folder.
+On Pocket PC, **Device Root (shared)** writes to `object-store-pocketpc`
+in the library. Browse to an existing folder or extract a ZIP at the root
+to create its folder tree. For example, `Data/Maps/level.dat` becomes
+`\Data\Maps\level.dat`. Use **My Documents** for private data. A game's
+own file takes priority over a shared file at the same guest path.
 
 To replace a whole GTShell card, use **Import SD card** in the shell launch
 options. Select a ZIP or VHD and confirm replacement if the card is nonempty.
@@ -290,8 +292,8 @@ for destinations and conflict handling. Choose **Use this folder** at the
 destination root or in a subfolder. **Extract contents** preserves the ZIP
 directory structure. **Copy ZIP unchanged** stores the archive as a file.
 
-An EXE added to **Application Folder** or **Device Root** can become the
-launch executable. **My Documents** and **SD Card** only add data.
+An EXE added to **Application Folder** can become the launch executable.
+**Device Root** offers this choice only for Windows CE images.
 
 Gizmondo SD Card additions use the game's writable card backing, which is
 shared by the guest's `\SD Card` and `\Storage Card` aliases.

@@ -25,6 +25,9 @@ use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// Shared backing directory for the Pocket PC root mount.
+pub const POCKETPC_OBJECT_STORE: &str = "object-store-pocketpc";
+
 #[path = "vfs_contract.rs"]
 mod contracts;
 #[path = "vfs_mapping.rs"]

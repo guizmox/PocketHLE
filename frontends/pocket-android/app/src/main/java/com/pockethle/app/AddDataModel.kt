@@ -26,7 +26,15 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
         SD_CARD(3, "SD Card"),
         FLASH_DISK(4, "Flash Disk"),
         FLASH_DISK2(5, "Flash Disk2"),
-        WINDOWS(6, "Windows")
+        WINDOWS(6, "Windows");
+
+        companion object {
+            fun options(game: GameEntry): List<Destination> = when {
+                game.isGizmondoShell -> listOf(FLASH_DISK2, FLASH_DISK, WINDOWS, SD_CARD)
+                game.isGizmondo -> listOf(APPLICATION_FOLDER, MY_DOCUMENTS, SD_CARD)
+                else -> listOf(APPLICATION_FOLDER, MY_DOCUMENTS, DEVICE_ROOT)
+            }
+        }
     }
 
     sealed class Step {
@@ -41,7 +49,7 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
         ) : Step()
         data class Zip(val folder: Folder) : Step()
         data class Executable(val paths: List<String>) : Step()
-        data class Overwrite(val folder: String, val paths: List<String>) : Step()
+        data class Overwrite(val folder: String, val paths: List<String>, val canReplaceFolder: Boolean) : Step()
         data class Notice(val success: Boolean, val message: String, val launchOptions: JSONObject? = null) : Step()
     }
 
@@ -147,7 +155,7 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
                     return List(array.length()) { array.getString(it) }
                 }
                 overwrite = strings("conflicts").takeIf { it.isNotEmpty() }?.let {
-                    Step.Overwrite(json.getString("folder_label"), it)
+                    Step.Overwrite(json.getString("folder_label"), it, json.getBoolean("can_replace_folder"))
                 }
                 executables = strings("executables")
                 executable = ""
@@ -173,7 +181,7 @@ class AddDataModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun confirmReplaceFolder() {
-        if (step.value is Step.Overwrite) commit(WriteMode.REPLACE_FOLDER)
+        if ((step.value as? Step.Overwrite)?.canReplaceFolder == true) commit(WriteMode.REPLACE_FOLDER)
     }
 
     private fun commit(mode: WriteMode) {

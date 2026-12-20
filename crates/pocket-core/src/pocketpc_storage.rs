@@ -4,7 +4,7 @@ use pocket_kernel::vfs::Vfs;
 use std::path::Path;
 
 pub(crate) fn mount(vfs: &mut Vfs, library_root: &Path) -> std::io::Result<()> {
-    let root = library_root.join("object-store-pocketpc");
+    let root = library_root.join(pocket_kernel::vfs::POCKETPC_OBJECT_STORE);
     std::fs::create_dir_all(&root)?;
     let canonical = root.canonicalize()?;
     // Standard WinCE directories; existing files and registration are preserved.

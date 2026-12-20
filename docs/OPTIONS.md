@@ -286,7 +286,7 @@ These are actions or live controls, rather than additional per-game settings.
 | --- | --- |
 | **Information** | Both; detected game/API/hardware information and the selected launch executable. |
 | **Switch Launch Executable** | Desktop and Android, for PocketPC and Windows CE. Lists installed executables, saves the selection and runs the shared launch-advice workflow where necessary. |
-| **Add/Replace Data** | Desktop and Android. Choose a destination and browse its subfolders. Gizmondo adds **SD Card** and Windows CE adds **Device Root**. ZIP extraction preserves folders. |
+| **Add/Replace Data** | Desktop and Android. Choose a destination and browse its subfolders. Gizmondo adds **SD Card**. **Device Root** is shared on Pocket PC and private to each Windows CE image. ZIP extraction preserves folders. |
 | **Rename**, **Remove**, **Application ID** | Both platforms; library management. Removing a title is distinct from stopping its emulation. |
 | **Upscale ×2** | Desktop action for the running session. PocketPC and Gizmondo can display the image at twice its usual windowed size when space allows. Windows CE images continue to fit the available area. The action can grow the window within the monitor bounds. |
 | **Filter**, **Rotation**, **Fullscreen** | See [per-application filters](#presentation-filter). The in-game rotation button (F7 on Desktop) turns the picture 90° clockwise per press and saves the angle for this game. F12 toggles fullscreen. |

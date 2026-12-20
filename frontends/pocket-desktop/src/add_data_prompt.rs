@@ -71,16 +71,16 @@ impl DataPrompt {
                                 vec![Destination::FlashDisk2, Destination::FlashDisk, Destination::Windows, Destination::SdCard]
                             } else {
                                 let mut options = vec![Destination::ApplicationFolder, Destination::MyDocuments];
-                                if *windows_ce {
-                                    options.push(Destination::DeviceRoot);
-                                }
-                                if *gizmondo {
-                                    options.push(Destination::SdCard);
-                                }
+                                options.push(if *gizmondo { Destination::SdCard } else { Destination::DeviceRoot });
                                 options
                             };
                             for option in options {
-                                if crate::controller_ui::button(ui, option.label()).clicked() {
+                                let label = if option == Destination::DeviceRoot && !*windows_ce {
+                                    "Device Root (shared)"
+                                } else {
+                                    option.label()
+                                };
+                                if crate::controller_ui::button(ui, label).clicked() {
                                     destination = Some(option);
                                 }
                             }
@@ -130,12 +130,17 @@ impl DataPrompt {
                         }
                         DataPrompt::Overwrite(pending) => {
                             ui.strong(format!("Destination — {}", pending.destination_label()));
-                            ui.label("Merge replaces the conflicts below. Clearing the folder removes all its writable files and subfolders before import. Read-only files remain available.");
+                            ui.label("Merge replaces the conflicts below.");
+                            if pending.can_replace_folder() {
+                                ui.label("Clearing the folder removes all its writable files and subfolders before import. Read-only files remain available.");
+                            }
                             egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                                 for path in pending.conflicts() { ui.label(path); }
                             });
                             if crate::controller_ui::button(ui, "Merge").clicked() { choice = Some(true); }
-                            replace_folder = crate::controller_ui::button(ui, "Clear folder and import").clicked();
+                            if pending.can_replace_folder() {
+                                replace_folder = crate::controller_ui::button(ui, "Clear folder and import").clicked();
+                            }
                         }
                         DataPrompt::Notice { message, .. } => {
                             egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| { ui.label(message); });
@@ -198,25 +203,33 @@ mod tests {
     }
 
     #[test]
-    fn controller_can_choose_my_documents() {
-        let ctx = egui::Context::default();
-        let mut nav = Navigation::default();
-        let prompt = DataPrompt::Destination {
-            windows_ce: false,
-            gizmondo: false,
-            gizmondo_shell: false,
-            id: "game".into(),
-            path: "data.zip".into(),
-        };
-        assert_eq!(frame(&ctx, &mut nav, &prompt), None);
-        assert_eq!(frame(&ctx, &mut nav, &prompt), None);
-        nav.press("DPadDown");
-        assert_eq!(frame(&ctx, &mut nav, &prompt), None);
-        nav.press("South");
-        assert_eq!(
-            frame(&ctx, &mut nav, &prompt),
-            Some(DataChoice::Destination(Destination::MyDocuments))
-        );
+    fn controller_can_choose_data_destinations() {
+        for (gizmondo, down, expected) in [
+            (false, 1, Destination::MyDocuments),
+            (false, 2, Destination::DeviceRoot),
+            (true, 2, Destination::SdCard),
+        ] {
+            let ctx = egui::Context::default();
+            let mut nav = Navigation::default();
+            let prompt = DataPrompt::Destination {
+                windows_ce: false,
+                gizmondo,
+                gizmondo_shell: false,
+                id: "game".into(),
+                path: "data.zip".into(),
+            };
+            assert_eq!(frame(&ctx, &mut nav, &prompt), None);
+            assert_eq!(frame(&ctx, &mut nav, &prompt), None);
+            for _ in 0..down {
+                nav.press("DPadDown");
+                assert_eq!(frame(&ctx, &mut nav, &prompt), None);
+            }
+            nav.press("South");
+            assert_eq!(
+                frame(&ctx, &mut nav, &prompt),
+                Some(DataChoice::Destination(expected))
+            );
+        }
     }
 
     #[test]

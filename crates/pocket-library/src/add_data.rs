@@ -104,6 +104,11 @@ impl PreparedData {
         }
     }
 
+    /// Device roots accept merges only. Clearing requires a selected subfolder.
+    pub fn can_replace_folder(&self) -> bool {
+        self.destination != Destination::DeviceRoot || !self.folder.is_empty()
+    }
+
     pub fn conflicts(&self) -> &[String] {
         &self.conflicts
     }
@@ -122,6 +127,10 @@ impl PreparedData {
     }
 
     pub fn apply_with_mode(self, library: &mut Library, mode: WriteMode) -> Result<()> {
+        ensure!(
+            mode != WriteMode::ReplaceFolder || self.can_replace_folder(),
+            "Cannot clear the device root"
+        );
         let _lock = library.lock_current_catalogue()?;
         let location = folders::resolve(library, &self.game_id, self.destination, &self.folder)?;
         ensure!(
@@ -422,10 +431,8 @@ pub fn prepare_in(
     }
     let mut executables = Vec::new();
     if !game.is_gizmondo_shell()
-        && matches!(
-            destination,
-            Destination::ApplicationFolder | Destination::DeviceRoot
-        )
+        && (destination == Destination::ApplicationFolder
+            || (destination == Destination::DeviceRoot && game.is_windows_ce()))
     {
         collect(&content, &content, &mut executables)?;
     }
@@ -493,10 +500,24 @@ fn target(library: &Library, id: &str, destination: Destination) -> Result<PathB
         }
         return Ok(target);
     }
-    ensure!(
-        destination != Destination::DeviceRoot,
-        "Device Root is for Windows CE environments"
-    );
+    if destination == Destination::DeviceRoot {
+        ensure!(
+            !crate::is_gizmondo_game(game, library.root()),
+            "Device Root is for Pocket PC and Windows CE"
+        );
+        // Use the exact host spelling used at launch, even before first boot.
+        let root = library.root().canonicalize()?;
+        let store = root.join(pocket_kernel::vfs::POCKETPC_OBJECT_STORE);
+        match fs::symlink_metadata(&store) {
+            Ok(_) => ensure!(
+                pocket_cab::plain_path_below(&root, &store, true),
+                "Invalid Pocket PC object store"
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        return Ok(store);
+    }
     if destination == Destination::ApplicationFolder {
         return Ok(extracted.canonicalize()?);
     }
@@ -568,7 +589,7 @@ pub(crate) fn child(parent: &Path, name: &std::ffi::OsStr) -> Result<PathBuf> {
     let path = matches.pop().unwrap_or_else(|| parent.join(name));
     match fs::symlink_metadata(&path) {
         Ok(meta) => ensure!(
-            meta.is_dir() || meta.is_file(),
+            (meta.is_dir() || meta.is_file()) && !is_reparse_point(&meta),
             "Links and special files are not supported: {}",
             path.display()
         ),
@@ -576,6 +597,19 @@ pub(crate) fn child(parent: &Path, name: &std::ffi::OsStr) -> Result<PathBuf> {
         Err(e) => return Err(e.into()),
     }
     Ok(path)
+}
+
+// Windows junctions can look like ordinary directories.
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_symlink()
+    }
 }
 
 fn unpack(source: &Path, content: &Path) -> Result<()> {
@@ -768,6 +802,130 @@ mod tests {
         }
         zip.finish().unwrap();
         source
+    }
+
+    #[test]
+    fn pocket_pc_device_root_browses_and_merges_without_replacing_the_root() {
+        let (root, mut lib, extracted) = library();
+        let store = root.path().join(pocket_kernel::vfs::POCKETPC_OBJECT_STORE);
+        let dest = Destination::DeviceRoot;
+        assert!(list_folders(&lib, "test", dest, "").unwrap().is_empty());
+        let source = zip(
+            root.path(),
+            &[("Data/Maps/old", b"v1"), ("tool.exe", b"data")],
+        );
+        let prepare =
+            |lib: &Library| prepare_at(lib, "test", &source, "data.zip", true, dest).unwrap();
+        let mut pending = prepare(&lib);
+        assert!(pending.executables().is_empty());
+        assert!(pending.choose_executable(Some("tool.exe")).is_err());
+        assert!(!store.exists());
+        pending.apply(&mut lib, false).unwrap();
+        assert_eq!(list_folders(&lib, "test", dest, "").unwrap(), ["Data"]);
+        assert_eq!(list_folders(&lib, "test", dest, "data").unwrap(), ["Maps"]);
+        assert!(!extracted.join("tool.exe").exists());
+        zip(root.path(), &[("data/maps/old", b"v2")]);
+        let pending = prepare(&lib);
+        assert_eq!(pending.conflicts().len(), 1);
+        assert!(!pending.can_replace_folder());
+        assert!(pending
+            .apply_with_mode(&mut lib, WriteMode::ReplaceFolder)
+            .is_err());
+        let maps = store.join("Data/Maps");
+        assert_eq!(fs::read(maps.join("old")).unwrap(), b"v1");
+        prepare(&lib).apply(&mut lib, true).unwrap();
+        assert_eq!(fs::read(maps.join("old")).unwrap(), b"v2");
+        zip(root.path(), &[("Data", b"file")]);
+        assert!(prepare_at(&lib, "test", &source, "data.zip", true, dest).is_err());
+        for path in ["..", ".", "/", "Data/..", "Data//Maps"] {
+            assert!(list_folders(&lib, "test", dest, path).is_err());
+        }
+        fs::write(maps.join("obsolete"), b"remove").unwrap();
+        zip(root.path(), &[("old", b"v3")]);
+        let pending =
+            prepare_in(&lib, "test", &source, "data.zip", true, dest, "data/maps").unwrap();
+        assert!(pending.can_replace_folder());
+        pending
+            .apply_with_mode(&mut lib, WriteMode::ReplaceFolder)
+            .unwrap();
+        assert!(!maps.join("obsolete").exists());
+        assert_eq!(fs::read(maps.join("old")).unwrap(), b"v3");
+        assert_eq!(fs::read(store.join("tool.exe")).unwrap(), b"data");
+    }
+
+    #[test]
+    fn pocket_pc_documents_override_shared_files_without_modifying_them() {
+        let (root, mut lib, _) = library();
+        let shared = root.path().join(pocket_kernel::vfs::POCKETPC_OBJECT_STORE);
+        let docs = lib
+            .get("test")
+            .unwrap()
+            .save_dir(root.path())
+            .join("my-documents");
+        let archive = zip(root.path(), &[("My Documents/settings.ini", b"shared")]);
+        prepare_at(
+            &lib,
+            "test",
+            &archive,
+            "data.zip",
+            true,
+            Destination::DeviceRoot,
+        )
+        .unwrap()
+        .apply(&mut lib, false)
+        .unwrap();
+        let mut vfs = pocket_kernel::vfs::Vfs::new();
+        vfs.mount_filesystem("\\", &shared);
+        vfs.mount_isolated_save_dir(r"\My Documents", &docs);
+        let file = r"\My Documents\settings.ini";
+        let original = shared.join("My Documents/settings.ini");
+        assert_eq!(vfs.resolve(file).unwrap(), original);
+        let source = root.path().join("settings.ini");
+        fs::write(&source, b"private").unwrap();
+        prepare_at(
+            &lib,
+            "test",
+            &source,
+            "settings.ini",
+            false,
+            Destination::MyDocuments,
+        )
+        .unwrap()
+        .apply(&mut lib, false)
+        .unwrap();
+        assert_eq!(vfs.resolve(file).unwrap(), docs.join("settings.ini"));
+        assert_eq!(fs::read(original).unwrap(), b"shared");
+    }
+
+    #[test]
+    fn device_root_rejects_gizmondo_profiles() {
+        for platform in [
+            crate::GamePlatform::Gizmondo,
+            crate::GamePlatform::GizmondoShell,
+        ] {
+            let (_root, lib, _) = library_for(platform);
+            assert!(list_folders(&lib, "test", Destination::DeviceRoot, "").is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn device_root_rechecks_links_before_committing() {
+        use std::os::unix::fs::symlink;
+        let (root, mut lib, dir) = library();
+        let store = root.path().join(pocket_kernel::vfs::POCKETPC_OBJECT_STORE);
+        let dest = Destination::DeviceRoot;
+        symlink(&dir, &store).unwrap();
+        assert!(list_folders(&lib, "test", dest, "").is_err());
+        fs::remove_file(&store).unwrap();
+        fs::create_dir_all(store.join("Data")).unwrap();
+        let source = root.path().join("source");
+        fs::write(&source, b"data").unwrap();
+        let pending = prepare_in(&lib, "test", &source, "new", false, dest, "Data").unwrap();
+        fs::remove_dir(store.join("Data")).unwrap();
+        symlink(&dir, store.join("Data")).unwrap();
+        assert!(pending.apply(&mut lib, false).is_err());
+        assert!(!dir.join("new").exists());
     }
 
     #[test]

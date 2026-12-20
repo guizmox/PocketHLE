@@ -13,6 +13,7 @@ struct Layer {
 
 pub(super) struct Location {
     pub(super) target: PathBuf,
+    device_root: bool,
     visible: Vec<PathBuf>,
     mount_children: Vec<String>,
 }
@@ -22,6 +23,11 @@ impl Location {
         let mut conflicts = BTreeMap::new();
         for path in &self.visible {
             for name in find_conflicts(content, path)? {
+                // Merge must not clear a directory by replacing it with a file.
+                ensure!(
+                    !self.device_root || !path.join(&name).is_dir(),
+                    "Cannot replace a device directory with a file: {name}"
+                );
                 conflicts.entry(name.to_ascii_lowercase()).or_insert(name);
             }
         }
@@ -54,6 +60,7 @@ pub fn list_folders(
             let key = name.to_ascii_lowercase();
             if seen.insert(key.clone())
                 && entry.file_type()?.is_dir()
+                && !super::is_reparse_point(&entry.metadata()?)
                 && crate::backup::safe_path(&name).is_ok()
             {
                 directories.insert(key, name);
@@ -124,6 +131,7 @@ pub(super) fn resolve(
         "Destination folder no longer exists"
     );
     Ok(Location {
+        device_root: destination == Destination::DeviceRoot && parts.is_empty(),
         target,
         visible,
         mount_children,
