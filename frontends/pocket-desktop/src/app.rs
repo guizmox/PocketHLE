@@ -334,7 +334,7 @@ pub struct PocketLauncher {
     library_busy: bool,
     restore_archive: Option<std::path::PathBuf>,
     #[cfg(feature = "unicorn")]
-    sync_local: String,
+    sync_dialog_profile: Option<String>,
     #[cfg(feature = "unicorn")]
     sync_source: Option<std::path::PathBuf>,
     #[cfg(feature = "unicorn")]
@@ -1122,7 +1122,7 @@ impl PocketLauncher {
             library_busy: false,
             restore_archive: None,
             #[cfg(feature = "unicorn")]
-            sync_local: Default::default(),
+            sync_dialog_profile: None,
             #[cfg(feature = "unicorn")]
             sync_source: None,
             #[cfg(feature = "unicorn")]
@@ -2105,6 +2105,10 @@ impl PocketLauncher {
         if self.runner.dock.active() {
             return true;
         }
+        self.snapshot_in_progress()
+    }
+
+    fn snapshot_in_progress(&self) -> bool {
         #[cfg(feature = "unicorn")]
         if self.snapshot_preflight.is_some() {
             return true;
@@ -3380,12 +3384,12 @@ impl PocketLauncher {
         ui.heading("ActSync");
         #[cfg(feature = "unicorn")]
         {
-            use crate::controller_ui::{button, text_edit};
+            use crate::controller_ui::add_enabled;
             use pocket_core::activesync::Command;
             ui.label(
                 "F4 connects and syncs. Raw file transfers create new files only (16 MiB max).",
             );
-            if !self.runner.dock.active() && self.snapshot_operation_busy() {
+            if self.snapshot_in_progress() {
                 ui.label("Snapshot in progress");
                 return;
             }
@@ -3433,7 +3437,7 @@ impl PocketLauncher {
             egui::Grid::new("sync_counts").striped(true).show(ui, |ui| {
                 ui.strong("Collection");
                 ui.strong("Library");
-                ui.strong("Device · last sync");
+                ui.strong("Device");
                 ui.end_row();
                 for (i, label) in ["Contacts", "Calendar", "Tasks", "Inbox"]
                     .iter()
@@ -3446,15 +3450,28 @@ impl PocketLauncher {
                     ui.end_row();
                 }
             });
-            ui.label("Local library · .vcf, .ics or .eml. Export multiple messages to a new .mail folder.");
-            text_edit(ui, &mut self.sync_local, "Full local path");
-            let local = &self.sync_local;
+            let last_sync = state
+                .counts
+                .last_sync_ms
+                .map(pocket_library::snapshot_slot::format_timestamp)
+                .unwrap_or_else(|| {
+                    if state.counts.local.is_some() {
+                        "Never"
+                    } else {
+                        "—"
+                    }
+                    .into()
+                });
+            ui.label(format!("Last successful sync: {last_sync}"));
+            ui.label("Image library · .vcf, .ics or .eml. Export multiple messages to a new .mail folder.");
+            let available = state.profile.is_some() && !state.busy;
+            let mut dialog = None;
             ui.horizontal_wrapped(|ui| {
-                if button(ui, "Import to library").clicked() {
-                    cmd = Some(Command::Import(local.into()));
+                if add_enabled(ui, available, egui::Button::new("Import to library")).clicked() {
+                    dialog = Some(Purpose::SyncImport);
                 }
-                if button(ui, "Export library").clicked() {
-                    cmd = Some(Command::Export(local.into()));
+                if add_enabled(ui, available, egui::Button::new("Export library")).clicked() {
+                    dialog = Some(Purpose::SyncExport);
                 }
                 if crate::controller_ui::add_enabled(ui, ready, egui::Button::new("Sync now"))
                     .clicked()
@@ -3470,8 +3487,14 @@ impl PocketLauncher {
             if self.sync_confirm {
                 ui.label("Remove exact matches from the local library using the selected file, or apply pending deletions in both directions.");
                 ui.horizontal_wrapped(|ui| {
-                    if button(ui, "Remove exact file matches").clicked() {
-                        cmd = Some(Command::Remove(local.into()));
+                    if add_enabled(
+                        ui,
+                        available,
+                        egui::Button::new("Remove exact file matches"),
+                    )
+                    .clicked()
+                    {
+                        dialog = Some(Purpose::SyncRemove);
                     }
                     if crate::controller_ui::add_enabled(
                         ui,
@@ -3484,7 +3507,16 @@ impl PocketLauncher {
                     }
                 });
             }
-            if cmd.is_some() {
+            if let Some(purpose) = dialog {
+                self.sync_dialog_profile = state.profile;
+                let name = if purpose == Purpose::SyncExport {
+                    "contacts.vcf"
+                } else {
+                    ""
+                };
+                self.open_file_dialog(purpose, None, name.into());
+            }
+            if cmd.is_some() || dialog.is_some() {
                 self.sync_confirm = false;
             }
             ui.label(self.runner.dock.update(cmd));
@@ -6605,7 +6637,7 @@ impl PocketLauncher {
             }
             match key {
                 #[cfg(feature = "unicorn")]
-                egui::Key::F4 if !self.snapshot_operation_busy() => {
+                egui::Key::F4 if !self.snapshot_in_progress() => {
                     self.status = self
                         .runner
                         .dock
@@ -7005,6 +7037,29 @@ impl PocketLauncher {
         use crate::file_dialog::{Outcome, Purpose};
         match outcome {
             #[cfg(feature = "unicorn")]
+            Outcome::Cancelled(Purpose::SyncImport | Purpose::SyncExport | Purpose::SyncRemove) => {
+                self.sync_dialog_profile = None;
+            }
+            #[cfg(feature = "unicorn")]
+            Outcome::Selected(
+                purpose @ (Purpose::SyncImport | Purpose::SyncExport | Purpose::SyncRemove),
+                path,
+            ) => {
+                use pocket_core::activesync::Command;
+                let Some(profile) = self.sync_dialog_profile.take() else {
+                    return;
+                };
+                if !self.snapshot_in_progress() {
+                    let cmd = match purpose {
+                        Purpose::SyncImport => Command::Import(path),
+                        Purpose::SyncExport => Command::Export(path),
+                        Purpose::SyncRemove => Command::Remove(path),
+                        _ => unreachable!(),
+                    };
+                    self.status = self.runner.dock.update_for_profile(&profile, cmd);
+                }
+            }
+            #[cfg(feature = "unicorn")]
             Outcome::Cancelled(
                 Purpose::SendSource
                 | Purpose::ReceiveSource
@@ -7049,7 +7104,7 @@ impl PocketLauncher {
                 } else {
                     Command::Receive(dest, guest(source))
                 };
-                if !self.snapshot_operation_busy() {
+                if !self.snapshot_in_progress() {
                     self.runner.dock.update(Some(cmd));
                 }
             }

@@ -16,15 +16,27 @@ pub fn path_for(library_root: &Path, game: &crate::GameEntry) -> PathBuf {
         .join("snapshot-01.bin")
 }
 
-/// Keep the installed slot even if the new executable cannot restore it.
+/// Retain host data outside mounted saves when updating the same installation.
 pub(super) fn preserve_for_import(
     root: &Path,
     previous: &crate::GameEntry,
     staged: &Path,
 ) -> io::Result<()> {
-    let source = root.join(previous.relative_dir()).join(DIRECTORY);
-    let destination = staged.join(DIRECTORY);
-    // An installer add-on may have copied an older slot during preparation.
+    for folder in [DIRECTORY, "sync"] {
+        preserve_host_folder(root, previous, staged, folder)?;
+    }
+    Ok(())
+}
+
+fn preserve_host_folder(
+    root: &Path,
+    previous: &crate::GameEntry,
+    staged: &Path,
+    folder: &str,
+) -> io::Result<()> {
+    let source = root.join(previous.relative_dir()).join(folder);
+    let destination = staged.join(folder);
+    // An installer add-on may have copied older host data during preparation.
     if destination.exists() {
         fs::remove_dir_all(&destination)?;
     }
@@ -33,7 +45,7 @@ pub(super) fn preserve_for_import(
         Ok(_) => {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
-                "invalid snapshot directory",
+                "invalid host data directory",
             ))
         }
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
@@ -111,6 +123,27 @@ pub fn format_timestamp(timestamp_ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_keeps_the_installed_sync_database() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let game: crate::GameEntry = serde_json::from_value(serde_json::json!({
+            "id": "image",
+            "display_name": "Image",
+            "executable": "extracted/game.exe",
+            "source_cab": "image.zip"
+        }))?;
+        let source = root.path().join(game.relative_dir()).join("sync/profile");
+        fs::create_dir_all(&source)?;
+        fs::write(source.join("library.bin"), b"records")?;
+        let stage = tempfile::tempdir()?;
+        preserve_for_import(root.path(), &game, stage.path())?;
+        assert_eq!(
+            fs::read(stage.path().join("sync/profile/library.bin"))?,
+            b"records"
+        );
+        Ok(())
+    }
 
     #[test]
     fn snapshot_slot_is_optional_and_replaced_only_on_success() {

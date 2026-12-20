@@ -32,15 +32,17 @@ Start a Windows CE image or GTShell with the [sync components from its ROM](GIZM
 Press **F4** to connect and sync. To open the menu, click **ActSync (F4)**
 on Desktop or hold **Exit** on Android. **Enable ActSync** also connects.
 
-Each image pairs separately. All paired images share one local collection
-in the library's `sync/` folder. Only pair images you want to share
-these records with. No PC service, network connection or mail account is used.
+Each installation keeps its records, partnership and last successful sync in
+its own host-side `sync/` directory, outside the guest mounts. Updating an
+installation keeps this data. Removing the installation removes it. ActSync
+does not read the former shared collection or clean up existing guest records.
 
-- **Import to library** reads a UTF-8 file up to 8 MiB. Enter its full path
-  on Desktop or its filename in the Android folder shown. Import syncs
-  immediately when connected. Use **Sync now** after editing on the device.
-- **Export library** creates a new file. Use `.vcf` for contacts, `.ics` for
-  events and tasks, or a new folder name ending in `.mail` for email.
+- **Import to library** opens the built-in browser for UTF-8 `.vcf`, `.ics`
+  and `.eml` files up to 8 MiB. Android browses the app's exchange folder.
+  Import syncs immediately when connected, except after a snapshot restore.
+- **Export library** opens the browser to choose a folder and a new name.
+  Use `.vcf` for contacts, `.ics` for events and tasks, `.eml` for one message
+  or `.mail` for a new folder of messages.
 - **Send Files** opens the host browser first. Select one file, open its
   destination on the device and choose **Use current folder**. **Receive Files**
   reverses these steps. Android uses the app's `sync/` folder. The filename
@@ -49,7 +51,8 @@ these records with. No PC service, network connection or mail account is used.
 
 The menu shows the connected profile ID and, when available, its partnership
 ID. Device counts reflect the last sync, including only Inbox mail. A dash
-means unread. **Disconnect** is available when connected and idle.
+means unread. The date advances only after a sync without conflicts or skipped
+items. It survives disconnection and restart. **Disconnect** is available when connected and idle.
 
 After pairing, the ROM's **Connection Status** dialog can appear on the
 Windows CE desktop or over GTShell. Click or tap **Sync Now** to merge
@@ -82,16 +85,16 @@ a device edit. WinCE gets a text representation and up to 32 attachments in
 attachments. Keep bodies under 30,000 UTF-16 units. Sync never sends mail.
 
 **Deletions.** Normal sync skips missing or conflicting records. Export a backup
-first. To remove records locally, select a file containing the exact records
-and choose **Remove exact file matches**. Choose **Sync deletions** on each
-paired device to apply removals in both directions. Desktop requires
+first. To remove records locally, choose **Remove exact file matches**
+and select a file containing the exact records. Choose **Sync deletions** to
+apply removals in both directions for this image. Desktop requires
 **Allow one deletion operation** and Android asks for confirmation. A changed
 record is kept for comparison. Attachment files can remain on disk because
 other messages or snapshots may reference them.
 
 **Snapshots.** Disconnect before saving or restoring. After a restore, F4
 reconnects without merging. Check your data before choosing **Sync now**.
-The shared library and attachment files are not rolled back with the snapshot.
+The image’s local library and attachment files are not rolled back with the snapshot.
 
 Keep the same UID or Message-ID when editing to avoid duplicates. Unsupported
 items may stay local. The library is unencrypted. Old guest sync

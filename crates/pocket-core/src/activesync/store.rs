@@ -1,4 +1,4 @@
-//! One local collection, with separate change tracking for each guest installation.
+//! Each installation owns its records, partnership and sync history.
 use super::{Client, Device};
 use anyhow::{ensure, Context, Result};
 use pocket_kernel::registry::RegistryValue::{Dword, Sz};
@@ -23,14 +23,60 @@ type Records = BTreeMap<String, String>;
 #[derive(Default, Serialize, Deserialize)]
 struct Library {
     records: Records,
-    devices: BTreeMap<String, Machine>,
-    native: BTreeMap<String, native::History>,
+    machine: Machine,
+    native: native::History,
+    last_sync_ms: Option<u64>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Machine {
     id: u32,
     baseline: BTreeMap<String, Fingerprint>,
     contacts: BTreeMap<u32, String>,
+}
+
+const DATABASE: &str = "library-v3.bin";
+
+fn open_library(root: &Path, profile: &str) -> Result<(std::path::PathBuf, File, Library)> {
+    fs::create_dir_all(root)?;
+    ensure!(
+        root.parent()
+            .is_some_and(|parent| pocket_cab::plain_path_below(parent, root, true)),
+        "Invalid ActSync root"
+    );
+    // Profile strings need not be safe filenames, even on case-insensitive hosts.
+    let dir = root.join(formats::hex_digest(profile.as_bytes()));
+    fs::create_dir_all(&dir)?;
+    ensure!(
+        pocket_cab::plain_path_below(root, &dir, true),
+        "Invalid ActSync directory"
+    );
+    for name in ["sync.lock", DATABASE] {
+        let path = dir.join(name);
+        match path.symlink_metadata() {
+            Ok(_) => ensure!(
+                pocket_cab::plain_path_below(&dir, &path, false),
+                "Invalid ActSync file"
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("sync.lock"))?;
+    lock.try_lock().context("ActSync library busy")?;
+    let db = match File::open(dir.join(DATABASE)) {
+        Ok(f) => {
+            let n = f.metadata()?.len();
+            ensure!(n <= MAX, "Library too large");
+            pocket_snapshot::read_value(f, n)?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Library::default(),
+        Err(e) => return Err(e.into()),
+    };
+    Ok((dir, lock, db))
 }
 
 fn persist(dir: &Path, db: &Library) -> Result<()> {
@@ -41,7 +87,7 @@ fn persist(dir: &Path, db: &Library) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     pocket_snapshot::write_value(&mut tmp, db)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(dir.join("library-v2.bin"))?;
+    tmp.persist(dir.join(DATABASE))?;
     Ok(())
 }
 
@@ -136,46 +182,10 @@ impl Device {
         client: Option<&mut Client>,
         counts: &mut super::dock::Counts,
     ) -> Result<String> {
-        let (dir, profile) = self.library.as_ref().context("Missing library")?;
-        fs::create_dir_all(dir)?;
-        ensure!(
-            !dir.symlink_metadata()?.is_symlink(),
-            "Invalid ActSync directory"
-        );
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join("sync.lock"))?;
-        lock.try_lock().context("ActSync library busy")?;
-        let mut db: Library = match File::open(dir.join("library-v2.bin")) {
-            Ok(f) => {
-                let n = f.metadata()?.len();
-                ensure!(n <= MAX, "Library too large");
-                pocket_snapshot::read_value(f, n)?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let old = dir.join("library-v1.bin");
-                if old.try_exists()? {
-                    let f = File::open(old)?;
-                    let n = f.metadata()?.len();
-                    ensure!(n <= MAX, "Library too large");
-                    let (records, mut devices): (Records, BTreeMap<String, Machine>) =
-                        pocket_snapshot::read_value(f, n)?;
-                    for machine in devices.values_mut() {
-                        machine.baseline.retain(|id, _| id.ends_with(".vcf"));
-                    }
-                    Library {
-                        records,
-                        devices,
-                        ..Default::default()
-                    }
-                } else {
-                    Library::default()
-                }
-            }
-            Err(e) => return Err(e.into()),
-        };
+        let (root, profile) = self.library.as_ref().context("Missing library")?;
+        let (dir, _lock, mut db) = open_library(root, profile)?;
+        let dir = dir.as_path();
+        counts.last_sync_ms = db.last_sync_ms;
         counts.local = Some(native::counts(&db.records));
         let mut prefix = String::new();
         let deletions = matches!(action, Action::SyncDeletions);
@@ -184,8 +194,13 @@ impl Device {
             Action::Export(path) => return formats::export(path, &db.records),
             Action::Import(path) | Action::Remove(path) => {
                 let mut data = String::new();
+                ensure!(path.symlink_metadata()?.is_file(), "Select a regular file");
                 let file = File::open(path)?;
-                ensure!(file.metadata()?.is_file(), "Select a regular file");
+                let meta = file.metadata()?;
+                ensure!(
+                    meta.is_file() && meta.len() <= LIMIT as u64,
+                    "Expected a file up to 8 MiB"
+                );
                 file.take(LIMIT as u64 + 1).read_to_string(&mut data)?;
                 let incoming = parse(path, &data)?;
                 if matches!(action, Action::Remove(_)) {
@@ -201,7 +216,7 @@ impl Device {
                     persist(dir, &db)?;
                     counts.local = Some(native::counts(&db.records));
                     return Ok(format!(
-                        "Removed {} locally. Confirm Sync deletions on each device.",
+                        "Removed {} locally. Confirm Sync deletions on this device.",
                         incoming.len()
                     ));
                 }
@@ -224,54 +239,57 @@ impl Device {
         let slots = client
             .slots
             .context("File channel only. Install the ROM sync components for synchronization")?;
-        // A newly imported image may reuse the catalogue ID of a deleted one.
-        let fresh = db.devices.get(profile).is_none_or(|m| {
-            !(1..=2).any(|i| {
-                self.registry.value(&format!(r"{PARTNERS}\P{i}"), "PId") == Some(Dword(m.id))
-            })
-        });
-        if fresh {
-            db.native.remove(profile);
+        let paired = db.machine.id != 0
+            && (1..=2).any(|i| {
+                self.registry.value(&format!(r"{PARTNERS}\P{i}"), "PId")
+                    == Some(Dword(db.machine.id))
+            });
+        if !paired {
+            db.native = Default::default();
             let id = loop {
                 let n = std::collections::hash_map::RandomState::new().hash_one(profile) as u32;
-                if n != 0 && !db.devices.values().any(|d| d.id == n) {
+                if n != 0 && !slots.contains(&n) {
                     break n;
                 }
             };
-            db.devices.insert(
-                profile.clone(),
-                Machine {
-                    id,
-                    ..Default::default()
-                },
-            );
+            db.machine = Machine {
+                id,
+                ..Default::default()
+            };
             persist(dir, &db)?;
         }
-        let machine = db.devices.get_mut(profile).context("Missing partnership")?;
+        let machine = &mut db.machine;
         if client.bound != Some(machine.id) {
             self.bind(machine.id, slots)?;
             client.bound = Some(machine.id);
         }
 
         let sync = client.ui.begin();
+        let mut remote = [None; 4];
         let mut conflicts = 0;
         if let Some(path) = &self.contacts {
             let (n, size) = contacts::sync(path, machine, &mut db.records, deletions)?;
             conflicts += n;
-            counts.remote[0] = Some(size);
+            remote[0] = Some(size);
         }
         let report = native::sync(
             &mut vfs,
             machine.id,
-            db.native.entry(profile.clone()).or_default(),
+            &mut db.native,
             &mut db.records,
             deletions,
         )?;
-        counts.remote[1..].copy_from_slice(&report.counts.map(Some));
+        remote[1..].copy_from_slice(&report.counts.map(Some));
         conflicts += report.conflicts;
+        let success = conflicts == 0 && report.skipped == 0;
+        if success {
+            db.last_sync_ms = Some(std::time::UNIX_EPOCH.elapsed()?.as_millis() as u64);
+        }
         persist(dir, &db)?;
         counts.local = Some(native::counts(&db.records));
-        sync.complete(conflicts == 0 && report.skipped == 0);
+        counts.remote = remote;
+        counts.last_sync_ms = db.last_sync_ms;
+        sync.complete(success);
         let skipped = if report.skipped == 0 {
             String::new()
         } else {
@@ -313,6 +331,60 @@ fn change(base: Option<&Fingerprint>, host: Fingerprint, guest: Fingerprint) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profiles_have_independent_records_locks_and_timestamps() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let (a, lock, mut db) = open_library(root, "CE")?;
+        db.records = parse(
+            Path::new("one.vcf"),
+            "BEGIN:VCARD\nUID:1\nFN:Alice\nEND:VCARD\n",
+        )?;
+        db.last_sync_ms = Some(1234);
+        persist(&a, &db)?;
+        let (b, _other_lock, other) = open_library(root, "ce")?;
+        assert_ne!(a, b);
+        assert!(open_library(root, "CE").is_err());
+        assert!(other.records.is_empty());
+        assert_eq!(other.last_sync_ms, None);
+        drop(lock);
+        let (_, _lock, reopened) = open_library(root, "CE")?;
+        assert_eq!(reopened.records, db.records);
+        assert_eq!(reopened.last_sync_ms, Some(1234));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_database_does_not_replace_records_or_retain_lock() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let (dir, lock, _) = open_library(root, "image")?;
+        drop(lock);
+        let path = dir.join(DATABASE);
+        fs::write(&path, b"broken")?;
+        assert!(open_library(root, "image").is_err());
+        assert_eq!(fs::read(&path)?, b"broken");
+        File::create(&path)?.set_len(MAX + 1)?;
+        assert!(open_library(root, "image").is_err());
+        fs::remove_file(path)?;
+        open_library(root, "image")?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn library_rejects_links_to_another_profile() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let (a, _lock, db) = open_library(root, "a")?;
+        persist(&a, &db)?;
+        let (b, lock, _) = open_library(root, "b")?;
+        drop(lock);
+        std::os::unix::fs::symlink(a.join(DATABASE), b.join(DATABASE))?;
+        assert!(open_library(root, "b").is_err());
+        Ok(())
+    }
+
     #[test]
     fn merge_requires_a_common_revision() {
         let a = fingerprint("a");

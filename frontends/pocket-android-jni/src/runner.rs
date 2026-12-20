@@ -1203,7 +1203,7 @@ fn run_process_inner(
                         ce_image.clone(),
                     )
                     .after_restore(restored.is_some())
-                    .with_library(library_root, &entry.id),
+                    .with_library(&library_root.join(entry.relative_dir()), &entry.id),
                     hook.foreground.clone(),
                 ),
             )

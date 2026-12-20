@@ -17,6 +17,12 @@ pub enum Purpose {
     RestoreBackup,
     SaveBackup,
     #[cfg(feature = "unicorn")]
+    SyncImport,
+    #[cfg(feature = "unicorn")]
+    SyncRemove,
+    #[cfg(feature = "unicorn")]
+    SyncExport,
+    #[cfg(feature = "unicorn")]
     SendSource,
     #[cfg(feature = "unicorn")]
     SendFolder,
@@ -26,6 +32,13 @@ pub enum Purpose {
     ReceiveFolder,
 }
 impl Purpose {
+    fn saving(self) -> bool {
+        #[cfg(feature = "unicorn")]
+        if self == Self::SyncExport {
+            return true;
+        }
+        self == Self::SaveBackup
+    }
     fn folder(self) -> bool {
         #[cfg(feature = "unicorn")]
         if matches!(self, Self::SendFolder | Self::ReceiveFolder) {
@@ -42,6 +55,12 @@ impl Purpose {
     }
     fn title(self) -> &'static str {
         match self {
+            #[cfg(feature = "unicorn")]
+            Self::SyncImport => "ActSync · Import .vcf, .ics or .eml",
+            #[cfg(feature = "unicorn")]
+            Self::SyncRemove => "ActSync · Remove exact matches from this image’s library",
+            #[cfg(feature = "unicorn")]
+            Self::SyncExport => "ActSync · Create a new .vcf, .ics, .eml or .mail",
             #[cfg(feature = "unicorn")]
             Self::SendSource => "Send Files · Choose a file on this computer",
             #[cfg(feature = "unicorn")]
@@ -70,6 +89,10 @@ impl Purpose {
         let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
         let extensions: &[&str] = match self {
             Self::Import => &["rar", "cab", "zip", "vhd", "exe", "dll"],
+            #[cfg(feature = "unicorn")]
+            Self::SyncImport | Self::SyncRemove => &["vcf", "ics", "eml"],
+            #[cfg(feature = "unicorn")]
+            Self::SyncExport => &["vcf", "ics", "eml", "mail"],
             Self::GtshellContacts => &["vcf", "vcard"],
             Self::GtshellSms => &["xml"],
             Self::GtshellCard => &["zip", "vhd"],
@@ -459,7 +482,7 @@ impl FileDialog {
         self.path_text = self.directory.to_string_lossy().into_owned();
         self.search.clear();
         self.selected = None;
-        if self.purpose != Purpose::SaveBackup && !self.purpose.folder() {
+        if !self.purpose.saving() && !self.purpose.folder() {
             self.filename.clear();
         }
         self.zone_memory = Default::default();
@@ -538,6 +561,26 @@ impl FileDialog {
         }
     }
     fn choose(&mut self, path: PathBuf) {
+        #[cfg(feature = "unicorn")]
+        if matches!(
+            self.purpose,
+            Purpose::SyncImport | Purpose::SyncRemove | Purpose::SyncExport
+        ) {
+            if !self.purpose.accepts(&path) {
+                self.error = Some("Choose a supported ActSync file type.".into());
+                return;
+            }
+            if self.purpose == Purpose::SyncExport {
+                if !valid_leaf(&self.filename) || path.parent() != Some(self.directory.as_path()) {
+                    self.error = Some("Choose a filename in the current folder.".into());
+                } else if path.try_exists().unwrap_or(true) {
+                    self.error = Some("Choose a new name. Exports cannot overwrite files.".into());
+                } else {
+                    self.finished = Some(Outcome::Selected(self.purpose, path));
+                }
+                return;
+            }
+        }
         if self.purpose == Purpose::SaveBackup {
             match std::fs::metadata(&path) {
                 Ok(meta) if meta.is_dir() => {
@@ -656,7 +699,7 @@ impl FileDialog {
                                 if response.clicked() || response.has_focus() {
                                     self.selected = Some(entry.path.clone());
                                     if !entry.directory { self.filename = entry.name.clone(); }
-                                    else if self.purpose != Purpose::SaveBackup && !self.purpose.folder() { self.filename.clear(); }
+                                    else if !self.purpose.saving() && !self.purpose.folder() { self.filename.clear(); }
                                 }
                                 let open = response.double_clicked() || (response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
                                 if open { picked = Some((entry.path.clone(), entry.directory)); }
@@ -668,7 +711,7 @@ impl FileDialog {
                 });
                 if let Some((path, directory)) = picked {
                     if directory { self.navigate(path); }
-                    else if self.purpose == Purpose::SaveBackup { self.filename = path.file_name().unwrap().to_string_lossy().into_owned(); }
+                    else if self.purpose.saving() { self.filename = path.file_name().unwrap().to_string_lossy().into_owned(); }
                     else { self.choose(path); }
                 }
                 if let Some(mut name) = self.new_folder.take() {
@@ -700,6 +743,12 @@ impl FileDialog {
                     let label = match self.purpose {
                         #[cfg(feature="unicorn")]
                         Purpose::SendSource|Purpose::ReceiveSource|Purpose::SendFolder|Purpose::ReceiveFolder=>"Next",
+                        #[cfg(feature = "unicorn")]
+                        Purpose::SyncImport => "Import",
+                        #[cfg(feature = "unicorn")]
+                        Purpose::SyncRemove => "Remove matches",
+                        #[cfg(feature = "unicorn")]
+                        Purpose::SyncExport => "Export",
                         Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellContacts | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
                     if track(&mut zones, 2, pad::add_enabled(ui, !self.loading && (!self.filename.is_empty() || self.selected.is_some()), egui::Button::new(label))).clicked() {
                         if self.purpose == Purpose::SaveBackup {
@@ -820,6 +869,32 @@ mod tests {
         assert!(Purpose::AddData.accepts(Path::new("data_without_extension")));
     }
     #[test]
+    #[cfg(feature = "unicorn")]
+    fn sync_file_filters_and_new_exports() {
+        for purpose in [Purpose::SyncImport, Purpose::SyncRemove] {
+            for file in ["a.VCF", "b.ics", "c.EmL"] {
+                assert!(purpose.accepts(Path::new(file)));
+            }
+            assert!(!purpose.accepts(Path::new("x.mail")));
+            assert!(!purpose.accepts(Path::new("x.zip")));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut dialog =
+            FileDialog::new(Purpose::SyncExport, Some(dir.path().into()), "a.vcf".into());
+        let file = dir.path().join("a.vcf");
+        std::fs::write(&file, "existing").unwrap();
+        dialog.choose(file);
+        assert!(dialog.finished.is_none());
+        dialog.filename = "inbox.mail".into();
+        let path = dir.path().join("inbox.mail");
+        dialog.choose(path.clone());
+        assert_eq!(
+            dialog.finished,
+            Some(Outcome::Selected(Purpose::SyncExport, path))
+        );
+    }
+
+    #[test]
     fn backup_names_cannot_escape_folder_and_zip_suffix_is_not_duplicated() {
         for name in ["", " ", ".", "..", "../backup", "sub/backup", "sub\\backup"] {
             assert!(backup_filename(name).is_err(), "{name:?}");
@@ -918,17 +993,27 @@ mod tests {
     }
     #[test]
     fn controller_can_focus_and_open_a_file_without_mouse() {
+        open_with_controller(Purpose::Import, "game.CAB");
+    }
+
+    #[cfg(feature = "unicorn")]
+    #[test]
+    fn controller_imports_a_vcard_without_typing() {
+        open_with_controller(Purpose::SyncImport, "Alice.VCF");
+    }
+
+    fn open_with_controller(purpose: Purpose, name: &str) {
         let dir = temp_dir().unwrap();
-        let path = dir.path().join("game.CAB");
-        std::fs::write(&path, b"cab").unwrap();
-        let mut dialog = FileDialog::new(Purpose::Import, Some(dir.path().into()), String::new());
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"test").unwrap();
+        let mut dialog = FileDialog::new(purpose, Some(dir.path().into()), String::new());
         loaded(&mut dialog);
         let ctx = egui::Context::default();
         let mut pad = pad::Navigation::default();
         let mut found = false;
         for _ in 0..40 {
             let (_, label) = frame(&ctx, &mut pad, &mut dialog);
-            if label.contains("game.CAB") {
+            if label.contains(name) {
                 found = true;
                 break;
             }
@@ -938,7 +1023,7 @@ mod tests {
         pad.press("South");
         assert_eq!(
             frame(&ctx, &mut pad, &mut dialog).0,
-            Some(Outcome::Selected(Purpose::Import, path))
+            Some(Outcome::Selected(purpose, path))
         );
     }
     #[test]

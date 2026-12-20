@@ -981,7 +981,7 @@ impl Runner {
                             ce_image.clone(),
                         )
                         .after_restore(restored.is_some())
-                        .with_library(library_root, &game.id),
+                        .with_library(&library_root.join(game.relative_dir()), &game.id),
                         hook.foreground.clone(),
                     ),
                 )

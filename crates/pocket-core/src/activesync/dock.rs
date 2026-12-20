@@ -93,6 +93,7 @@ pub struct Counts {
     /// Contacts, appointments, tasks, Inbox messages. None means unread.
     pub local: Option<[usize; 4]>,
     pub remote: [Option<usize>; 4],
+    pub last_sync_ms: Option<u64>,
 }
 
 #[derive(Default, Clone)]
@@ -149,8 +150,12 @@ impl Dock {
                 let mut client: Option<Client> = None;
                 let mut counts = Counts::default();
                 if device.library.is_some() {
-                    let _ = device.exchange(Action::Inspect, None, &mut counts);
-                    shared.lock().unwrap_or_else(|e| e.into_inner()).counts = counts;
+                    let result = device.exchange(Action::Inspect, None, &mut counts);
+                    let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    state.counts = counts;
+                    if let Err(e) = result {
+                        state.message = format!("Cannot read ActSync library: {e:#}");
+                    }
                 }
                 loop {
                     // Sleep indefinitely while undocked. Notice an exited ARM server
@@ -263,6 +268,15 @@ impl Dock {
             })
     }
     pub fn update(&self, command: Option<Command>) -> String {
+        self.submit(None, command)
+    }
+
+    /// Check the dialog's target under the same lock used to enqueue the command.
+    pub fn update_for_profile(&self, profile: &str, command: Command) -> String {
+        self.submit(Some(profile), Some(command))
+    }
+
+    fn submit(&self, profile: Option<&str>, command: Option<Command>) -> String {
         let slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let Some(session) = slot.as_ref() else {
             return "Start a Windows CE image or GTShell first.".into();
@@ -270,6 +284,9 @@ impl Dock {
         let mut status = session.status.lock().unwrap_or_else(|e| e.into_inner());
         if session.worker.is_finished() {
             return "Service stopped".into();
+        }
+        if profile.is_some() && profile != status.profile.as_deref() {
+            return "ActSync image changed. Select the file again.".into();
         }
         if !status.busy {
             if let Some(cmd) = command {

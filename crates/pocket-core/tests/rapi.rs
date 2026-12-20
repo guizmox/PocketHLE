@@ -56,13 +56,14 @@ fn native_rapi_file_roundtrip() -> anyhow::Result<()> {
             )?;
             assert!(run(&dock, Command::Import(file)).starts_with("Imported"));
         }
+        let expected = usize::from(version == 4);
         for _ in 0..2 {
             let msg = run(&dock, Command::Enable);
             assert!(
-                msg.ends_with("1 records · 0 conflicts"),
+                msg.ends_with(&format!("{expected} records · 0 conflicts")),
                 "CE{version} {msg}"
             );
-            assert_eq!(state.cedb.snapshot()?.records.len(), 1);
+            assert_eq!(state.cedb.snapshot()?.records.len(), expected);
             assert_eq!(run(&dock, Command::Disable), "Disconnected");
         }
         let id = state
@@ -80,19 +81,16 @@ fn native_rapi_file_roundtrip() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "Requires GTShell and Windows/rapisrv.exe under POCKETHLE_TEST_IMAGES/gtshell"]
-fn shell_file_channel() -> anyhow::Result<()> {
+fn load_shell(overlay: &std::path::Path) -> anyhow::Result<Emulator> {
     let root = PathBuf::from(std::env::var("POCKETHLE_TEST_IMAGES")?)
         .join("gtshell")
         .canonicalize()?;
-    let tmp = tempfile::tempdir()?;
     let mut emu = Emulator::with_unicorn_cpu()?;
     emu.set_gizmondo_platform_identity();
     emu.load_pe(root.join("Flash Disk2/GTShell.exe"))?;
     let state = &mut emu.process_mut().unwrap().state;
     for folder in ["Windows", "Flash Disk", "Flash Disk2"] {
-        let upper = tmp.path().join(folder);
+        let upper = overlay.join(folder);
         std::fs::create_dir(&upper)?;
         let guest = format!("\\{folder}");
         state
@@ -100,7 +98,16 @@ fn shell_file_channel() -> anyhow::Result<()> {
             .mount_read_only_filesystem(&guest, root.join(folder));
         state.vfs.mount_filesystem(&guest, upper);
     }
-    state.cedb.path = Some(tmp.path().join("contacts.json"));
+    state.cedb.path = Some(overlay.join("contacts.json"));
+    Ok(emu)
+}
+
+#[test]
+#[ignore = "Requires GTShell and Windows/rapisrv.exe under POCKETHLE_TEST_IMAGES/gtshell"]
+fn shell_file_channel() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut emu = load_shell(tmp.path())?;
+    let state = &mut emu.process_mut().unwrap().state;
     let dock = Dock::default();
     let lease = dock.attach(Device::capture(state, None).with_library(tmp.path(), "shell"))?;
     let run = |cmd| run(&dock, cmd);
@@ -111,6 +118,8 @@ fn shell_file_channel() -> anyhow::Result<()> {
     std::fs::write(&input, &data)?;
     let msg = run(Command::Enable);
     assert!(msg.starts_with("Connected"), "{msg}");
+    let first_sync = dock.status().counts.last_sync_ms;
+    assert!(first_sync.is_some());
     assert!(dock.active());
     assert!(tmp.path().join("sync").is_dir());
     assert_eq!(dock.status().profile.as_deref(), Some("shell"));
@@ -125,6 +134,7 @@ fn shell_file_channel() -> anyhow::Result<()> {
         "Transferred 40001 bytes"
     );
     assert_eq!(run(Command::Disable), "Disconnected");
+    assert_eq!(dock.status().counts.last_sync_ms, first_sync);
     assert!(!dock.active());
     assert!(dock.list("/").is_err());
     assert_eq!(dock.status().counts.remote, [None; 4]);
@@ -142,7 +152,9 @@ fn shell_file_channel() -> anyhow::Result<()> {
     ]{
         let file=tmp.path().join(name);
         std::fs::write(&file,data)?;
-        let msg=run(Command::Import(file));assert!(msg.ends_with("0 conflicts"),"{msg}");
+        assert_eq!(dock.update_for_profile("shell", Command::Import(file)), "Working…");
+        let msg = wait_for_dock(&dock);
+        assert!(msg.ends_with("0 conflicts"), "{msg}");
     }
     assert_eq!(dock.status().counts.local, Some([1; 4]));
     assert_eq!(dock.status().counts.remote, [Some(1); 4]);
@@ -225,7 +237,9 @@ fn shell_file_channel() -> anyhow::Result<()> {
     let file = tmp.path().join("out.ics");
     assert!(run(Command::Remove(file.clone())).starts_with("Removed 2 locally"));
     assert!(run(Command::Remove(file)).contains("cancelled"));
+    let last_sync = dock.status().counts.last_sync_ms;
     assert!(run(Command::SyncDeletions).ends_with("1 conflicts"));
+    assert_eq!(dock.status().counts.last_sync_ms, last_sync);
     let volume = state
         .cedb
         .generic
@@ -242,17 +256,49 @@ fn shell_file_channel() -> anyhow::Result<()> {
     assert!(!dock.active());
     assert!(dock.list("/").is_err());
     assert_eq!(dock.status().counts.remote, [None; 4]);
+    // A second instance of the same ROM has its own VFS and no shared records.
+    let overlay = tempfile::tempdir()?;
+    let mut second = load_shell(overlay.path())?;
+    let second_state = &mut second.process_mut().unwrap().state;
+    let other =
+        dock.attach(Device::capture(second_state, None).with_library(tmp.path(), "other"))?;
+    let stale = Command::Import(tmp.path().join("test.vcf"));
+    assert!(dock
+        .update_for_profile("shell", stale)
+        .contains("image changed"));
+    let export = tmp.path().join("other.vcf");
+    assert!(run(Command::Export(export.clone())).contains("No matching records"));
+    assert!(!export.exists());
+    assert_eq!(dock.status().counts.local, Some([0; 4]));
+    assert_eq!(dock.status().counts.last_sync_ms, None);
+    let msg = run(Command::Enable);
+    assert!(msg.ends_with("0 records · 0 conflicts"), "{msg}");
+    assert_eq!(dock.status().counts.remote, [Some(0); 4]);
+    let card = overlay.path().join("second.vcf");
+    std::fs::write(&card, "BEGIN:VCARD\nUID:1\nFN:Other\nTEL:456\nEND:VCARD\n")?;
+    assert!(run(Command::Import(card)).ends_with("1 records · 0 conflicts"));
+    drop(other);
     let _restored = dock.attach(
         Device::capture(state, None)
             .after_restore(true)
             .with_library(tmp.path(), "shell"),
     )?;
     assert!(run(Command::Enable).starts_with("Connected after restore"));
+    assert_eq!(dock.status().counts.last_sync_ms, last_sync);
+    let original = tmp.path().join("original.vcf");
+    assert_eq!(run(Command::Export(original.clone())), "Exported 1 items");
+    let contact = std::fs::read_to_string(original)?;
+    assert!(contact.contains("FN:David") && !contact.contains("FN:Other"));
     assert_eq!(run(Command::Disable), "Disconnected");
     Ok(())
 }
 fn run(dock: &Dock, cmd: Command) -> String {
-    let mut status = dock.update(Some(cmd));
+    dock.update(Some(cmd));
+    wait_for_dock(dock)
+}
+
+fn wait_for_dock(dock: &Dock) -> String {
+    let mut status = dock.update(None);
     let start = std::time::Instant::now();
     while status == "Working…" {
         assert!(start.elapsed().as_secs() < 15);
