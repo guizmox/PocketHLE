@@ -164,6 +164,7 @@ pub fn fresh_kernel() -> KernelState {
         thread_proc_permissions: Default::default(),
         legacy_winsock: Default::default(),
         ipv4: Default::default(),
+        local_streams: None,
         notification_icons: Default::default(),
         winsock_last_errors: Default::default(),
         crt_new_handler: 0,

@@ -333,6 +333,8 @@ pub struct PocketLauncher {
     updating_import: bool,
     library_busy: bool,
     restore_archive: Option<std::path::PathBuf>,
+    #[cfg(feature = "unicorn")]
+    sync_paths: [String; 2],
     file_dialog: Option<crate::file_dialog::FileDialog>,
     pending_run: Option<(GameEntry, bool)>,
     snapshot_result: Option<(String, Receiver<Result<u64, String>>)>,
@@ -796,6 +798,7 @@ enum Screen {
     GizmondoOptions,
     PocketPcOptions,
     InputSettings,
+    ActiveSync,
     GameSettings,
     About,
     Run,
@@ -1114,6 +1117,8 @@ impl PocketLauncher {
             updating_import: false,
             library_busy: false,
             restore_archive: None,
+            #[cfg(feature = "unicorn")]
+            sync_paths: Default::default(),
             file_dialog: None,
             pending_run: None,
             snapshot_result: None,
@@ -1948,11 +1953,8 @@ impl PocketLauncher {
             Screen::PocketPcOptions => Some(Action::PocketPc),
             Screen::GizmondoOptions => Some(Action::Gizmondo),
             Screen::About => Some(Action::About),
-            Screen::InputSettings => Some(if self.input_controller {
-                Action::Controller
-            } else {
-                Action::Keyboard
-            }),
+            Screen::InputSettings => Some(Action::Input),
+            Screen::ActiveSync => Some(Action::ActiveSync),
             Screen::Run => None,
         };
         let (recording, encoding) = {
@@ -2038,11 +2040,11 @@ impl PocketLauncher {
                     self.screen = Screen::GameSettings;
                 }
             }
-            Action::Emulator
-            | Action::Keyboard
-            | Action::Controller
-            | Action::PocketPc
-            | Action::Gizmondo => {
+            Action::ActiveSync => {
+                self.release_all_keys();
+                self.screen = Screen::ActiveSync;
+            }
+            Action::Emulator | Action::Input | Action::PocketPc | Action::Gizmondo => {
                 self.release_all_keys();
                 self.config_draft = Some(self.settings_draft());
                 self.screen = match action {
@@ -2050,7 +2052,6 @@ impl PocketLauncher {
                     Action::PocketPc => Screen::PocketPcOptions,
                     Action::Gizmondo => Screen::GizmondoOptions,
                     _ => {
-                        self.input_controller = action == Action::Controller;
                         self.bindings_visual.clear_live();
                         Screen::InputSettings
                     }
@@ -2092,6 +2093,10 @@ impl PocketLauncher {
         ));
     }
     fn snapshot_operation_busy(&self) -> bool {
+        #[cfg(feature = "unicorn")]
+        if self.runner.dock.active() {
+            return true;
+        }
         #[cfg(feature = "unicorn")]
         if self.snapshot_preflight.is_some() {
             return true;
@@ -3363,6 +3368,43 @@ impl PocketLauncher {
             });
     }
 
+    fn ui_active_sync(&mut self, ui: &mut egui::Ui) {
+        ui.heading("ActiveSync");
+        #[cfg(feature = "unicorn")]
+        {
+            use crate::controller_ui::{button, text_edit};
+            use pocket_core::activesync::Command;
+            ui.label("Local RAPI file transfers only. New files up to 16 MiB. Existing files are never replaced.");
+            let mut cmd = None;
+            ui.horizontal(|ui| {
+                if button(ui, "Enable ActiveSync").clicked() && !self.snapshot_operation_busy() {
+                    cmd = Some(Command::Enable);
+                }
+                if button(ui, "Disconnect").clicked() {
+                    cmd = Some(Command::Disable);
+                }
+            });
+            ui.label("File on this computer");
+            text_edit(ui, &mut self.sync_paths[0], "Full local path");
+            ui.label("File on device");
+            text_edit(ui, &mut self.sync_paths[1], r"\My Documents\example.txt");
+            let [local, remote] = &self.sync_paths;
+            ui.horizontal(|ui| {
+                if button(ui, "Send to device").clicked() {
+                    cmd = Some(Command::Send(local.into(), remote.clone()));
+                }
+                if button(ui, "Copy to computer").clicked() {
+                    cmd = Some(Command::Receive(local.into(), remote.clone()));
+                }
+            });
+            ui.label(self.runner.dock.update(cmd));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        #[cfg(not(feature = "unicorn"))]
+        ui.label("Requires Unicorn.");
+    }
+
     fn ui_settings(&mut self, ui: &mut egui::Ui) {
         let Some(mut draft) = self.config_draft.take() else {
             return;
@@ -3372,7 +3414,32 @@ impl PocketLauncher {
         let gizmondo = self.screen == Screen::GizmondoOptions;
         let pocketpc = self.screen == Screen::PocketPcOptions;
         let input = self.screen == Screen::InputSettings;
-        let scroll_id = if gizmondo {
+        if input {
+            ui.horizontal(|ui| {
+                ui.heading("Input");
+                ui.add_enabled_ui(!self.bindings_visual.quick_active(), |ui| {
+                    for (controller, label) in [(false, "Keyboard"), (true, "Controller")] {
+                        if crate::controller_ui::selectable_value(
+                            ui,
+                            &mut self.input_controller,
+                            controller,
+                            label,
+                        )
+                        .changed()
+                        {
+                            self.bindings_visual.clear_live();
+                        }
+                    }
+                });
+            });
+        }
+        let scroll_id = if input {
+            if self.input_controller {
+                "controller_scroll"
+            } else {
+                "keyboard_scroll"
+            }
+        } else if gizmondo {
             "gizmondo_options_scroll"
         } else if pocketpc {
             "pocketpc_options_scroll"
@@ -3380,7 +3447,9 @@ impl PocketLauncher {
             "emulator_options_scroll"
         };
         ScrollArea::vertical().id_source(scroll_id).auto_shrink([false,false]).show(ui,|ui| {
-        ui.heading(if input { if self.input_controller { "External controller bindings" } else { "Keyboard bindings" } } else if gizmondo { "Gizmondo options" } else if pocketpc { "PocketPC options" } else { "Emulator Settings" });
+        if !input {
+            ui.heading(if gizmondo { "Gizmondo options" } else if pocketpc { "PocketPC options" } else { "Emulator Settings" });
+        }
         if input { self.ui_keybindings(ui, &mut draft);save_clicked |= self.bindings_visual.take_quick_save(); } else {
         if gizmondo {
         crate::controller_ui::checkbox(ui, &mut draft.gps_enabled, "GPS / host location (GPS1)")
@@ -8350,6 +8419,11 @@ impl eframe::App for PocketLauncher {
                         _ => "emulator_settings",
                     };
                     crate::controller_ui::page_scope(ui, page, |ui| self.ui_settings(ui));
+                }
+                Screen::ActiveSync => {
+                    crate::controller_ui::page_scope(ui, "active_sync", |ui| {
+                        self.ui_active_sync(ui)
+                    });
                 }
                 Screen::GameSettings if self.stylus_editor.is_some() => {
                     ui.heading("PocketPC controls");

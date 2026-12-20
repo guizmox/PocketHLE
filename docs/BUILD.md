@@ -326,6 +326,13 @@ The fixture-dependent `arm-diagnostics` feature enables Unicorn. Generate the
 fixtures before selecting it for `pocket-core`, `pocket-desktop` or
 `pocket-android-jni`. Ordinary CPU and API unit tests run independently.
 Use disposable fixtures for quota and lifecycle tests.
+
+For the optional native RAPI tests, set `POCKETHLE_TEST_IMAGES` to a directory
+with extracted `ce4/`, `ce6/` and `gtshell/` profiles. Each needs its own
+`Windows/rapisrv.exe`. The CE images also need `Windows/explorer.exe` and
+the shell needs `Flash Disk2/GTShell.exe`. Run
+`cargo test --locked -p pocket-core --features unicorn --test rapi -- --ignored`.
+The tests use temporary writable layers and a local in-memory transport.
 [HARDWARE DIAG guide](../tools/hardware-diag/README.md) ·
 [Historical validation](history/VALIDATION.md)
 

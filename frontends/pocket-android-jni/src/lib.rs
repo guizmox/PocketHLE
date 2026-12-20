@@ -1603,6 +1603,27 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativePollDependencyN
         .unwrap_or(std::ptr::null_mut())
 }
 
+#[cfg(feature = "unicorn")]
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativeActiveSync<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    handle: jlong,
+    action: JString<'a>,
+    local: JString<'a>,
+    remote: JString<'a>,
+) -> jstring {
+    let result = (|| {
+        let session = session_from_handle(handle)?;
+        let action = jstring_to_string(&mut env, action)?;
+        let path = jstring_to_string(&mut env, local)?;
+        let guest = jstring_to_string(&mut env, remote)?;
+        Some(session.active_sync(&action, path.into(), guest))
+    })()
+    .unwrap_or_else(|| "Session unavailable".into());
+    new_jstring(&env, result)
+}
+
 /// Snapshot UI commands are asynchronous; the worker owns all CPU/GL state.
 #[no_mangle]
 pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativeRequestSnapshot(

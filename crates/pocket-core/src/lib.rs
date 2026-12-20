@@ -12,6 +12,8 @@
 //! When compiled with `--features unicorn`, [`Emulator::with_unicorn_cpu`]
 //! provides a fully working ARM backend.
 
+#[cfg(feature = "unicorn")]
+pub mod activesync;
 mod cab_setup;
 pub mod ce_desktop;
 pub mod ce_image;

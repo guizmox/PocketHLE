@@ -97,6 +97,7 @@ pub mod internet;
 pub mod ipv4;
 mod key_repeat;
 pub mod local_document;
+pub mod local_stream;
 pub mod memory_division;
 mod mips_native_thunks;
 pub mod msgbox;
@@ -1757,6 +1758,7 @@ pub struct KernelState {
     /// Winsock errors belong to the calling thread and survive status reads.
     pub legacy_winsock: desktop_services::LegacyWinsock,
     pub ipv4: ipv4::State,
+    pub local_streams: Option<local_stream::Network>,
     pub notification_icons: HashMap<(u32, u32), desktop_services::NotificationIcon>,
     winsock_last_errors: HashMap<usize, u32>,
     pub crt_new_handler: u32,
@@ -6062,6 +6064,7 @@ impl Process {
                 thread_proc_permissions: HashMap::new(),
                 legacy_winsock: Default::default(),
                 ipv4: Default::default(),
+                local_streams: None,
                 notification_icons: HashMap::new(),
                 winsock_last_errors: HashMap::new(),
                 crt_new_handler: 0,

@@ -9,8 +9,7 @@ import org.json.JSONObject
 
 /** Shared input-first assistant with read-only skin feedback and selected-input summary. */
 class InputSettingsActivity : HostKeyActivity() {
-    private val controllerOnly: Boolean
-        get() = intent.getBooleanExtra("controller", false)
+    private var controllerOnly = false
 
     private val shortcuts = AssignmentShortcuts()
     private val liveInput = InputLiveState()
@@ -362,6 +361,7 @@ class InputSettingsActivity : HostKeyActivity() {
             finish()
             return
         }
+        controllerOnly = savedInstanceState?.getBoolean("controller") ?: false
         gizmondo = savedInstanceState?.getBoolean("gizmondo") ?: false
         zoomKeyboard = savedInstanceState?.getBoolean("zoom") ?: false
         selected[false] = savedInstanceState?.getString("key") ?: "Z"
@@ -375,11 +375,29 @@ class InputSettingsActivity : HostKeyActivity() {
             out.putString("originalConfig", originalConfig)
             out.putString("draft", state.json.toString())
         }
+        out.putBoolean("controller", controllerOnly)
         out.putBoolean("gizmondo", gizmondo)
         out.putBoolean("zoom", zoomKeyboard)
         out.putString("key", selected[false])
         out.putString("control", selected[true])
     }
+
+    private fun tabs(first: String, second: String, selected: Boolean, change: (Boolean) -> Unit) =
+        RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            val secondId = View.generateViewId()
+            listOf(first, second).forEachIndexed { index, label ->
+                addView(RadioButton(context).apply {
+                    id = if (index == 1) secondId else View.generateViewId()
+                    text = label
+                    setTextColor(Color.WHITE)
+                    isChecked = selected == (index == 1)
+                })
+            }
+            setOnCheckedChangeListener { _, id ->
+                if (id != View.NO_ID && (id == secondId) != selected) change(id == secondId)
+            }
+        }
 
     private fun render() {
         livePictures.clear()
@@ -392,31 +410,21 @@ class InputSettingsActivity : HostKeyActivity() {
                 setBackgroundColor(Color.rgb(23, 25, 29))
                 setPadding(dp(12), dp(8), dp(12), dp(8))
             }
-        root.addView(
-            text(if (controllerOnly) "External controller bindings" else "Keyboard bindings", 22f)
-        )
+        root.addView(tabs("Keyboard", "Controller", controllerOnly) { controller ->
+            controllerOnly = controller
+            scroll?.scrollTo(0, 0)
+            render()
+        })
         val actions = LinearLayout(this)
         actions.addView(button("Save") { save() }, LinearLayout.LayoutParams(0, dp(48), 1f))
         actions.addView(button("Cancel") { finish() }, LinearLayout.LayoutParams(0, dp(48), 1f))
         root.addView(actions)
         val body = column()
-        val profiles = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        listOf(false to "Pocket PC", true to "Gizmondo").forEachIndexed { index, (value, label) ->
-            profiles.addView(
-                RadioButton(this).apply {
-                    id = 100 + index
-                    text = label
-                    setTextColor(Color.WHITE)
-                    isChecked = gizmondo == value
-                }
-            )
-        }
-        profiles.setOnCheckedChangeListener { _, id ->
-            gizmondo = id == 101
-            render()
-        }
         body.addView(text("Device profile"))
-        body.addView(profiles)
+        body.addView(tabs("Pocket PC", "Gizmondo", gizmondo) { profile ->
+            gizmondo = profile
+            render()
+        })
         body.addView(
             text(
                 "Select an input to inspect it, or use Assign an input. Guest button assignments apply to the selected device profile. Save changes, then relaunch a running game to apply them."

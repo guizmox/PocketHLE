@@ -35,7 +35,7 @@ pub(super) fn open(ctx: &mut CallCtx<'_>, kind: u32, protocol: u32) -> Outcome {
     }
 }
 
-fn read_address(ctx: &mut CallCtx<'_>, ptr: u32, len: u32) -> Result<SocketAddrV4, u32> {
+pub(super) fn read_address(ctx: &mut CallCtx<'_>, ptr: u32, len: u32) -> Result<SocketAddrV4, u32> {
     if (len as i32) < SOCKADDR_LEN as i32 || !access(ctx, ptr, SOCKADDR_LEN, Prot::READ) {
         return Err(10014);
     }
@@ -49,7 +49,7 @@ fn read_address(ctx: &mut CallCtx<'_>, ptr: u32, len: u32) -> Result<SocketAddrV
     ))
 }
 
-fn can_write_address(
+pub(super) fn can_write_address(
     ctx: &mut CallCtx<'_>,
     ptr: u32,
     len: u32,
@@ -59,7 +59,7 @@ fn can_write_address(
         && access(ctx, ptr, SOCKADDR_LEN, Prot::WRITE))
 }
 
-fn write_address(
+pub(super) fn write_address(
     ctx: &mut CallCtx<'_>,
     ptr: u32,
     len: u32,

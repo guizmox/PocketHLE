@@ -291,6 +291,9 @@ impl KernelState {
         coordinated: bool,
         at: Instant,
     ) -> Result<KernelSnapshot, String> {
+        if self.local_streams.is_some() {
+            return Err("Disconnect the internal device link before saving a snapshot.".into());
+        }
         if self.object_handles.device_shutdown_requested() {
             return Err("The Windows CE device is shutting down.".into());
         }

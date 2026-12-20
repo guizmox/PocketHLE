@@ -2,6 +2,7 @@
 use crate::{CallCtx, WinCeDispatcher};
 mod datagrams;
 mod sockets;
+mod streams;
 use pocket_kernel::{DispatchOutcome, KernelError};
 
 const SOCKET_ERROR: u32 = u32::MAX;
@@ -88,6 +89,9 @@ fn cleanup(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     ctx.kernel.vfs.bluetooth.startups -= 1;
     if ctx.kernel.vfs.bluetooth.startups == 0 {
         ctx.kernel.ipv4.clear();
+        if let Some(net) = ctx.kernel.local_streams.as_mut() {
+            net.sockets.clear();
+        }
         ctx.kernel.vfs.bluetooth.lookups.clear();
         ctx.kernel.vfs.bluetooth.sockets.clear();
         ctx.kernel.vfs.bluetooth.socket_deadlines.clear();
@@ -840,5 +844,12 @@ mod address_tests {
         ] {
             assert_eq!(parse_ipv4(text), None, "{text}");
         }
+    }
+}
+
+impl WinCeDispatcher {
+    pub fn register_local_resolver(&mut self) {
+        self.register_handler("ws2.dll", "getaddrinfo", streams::getaddrinfo);
+        self.register_handler("ws2.dll", "freeaddrinfo", streams::freeaddrinfo);
     }
 }

@@ -11,6 +11,7 @@ the [Windows CE guide](WINDOWS-CE.md).
 
 - [Import and launch](#desktop-focus-and-import-launch-settings-prompt)
 - [Add data](#adding-data-to-an-installed-game) and [remove games](#removing-library-games)
+- [Local ActiveSync file transfers](#local-activesync-file-transfers)
 - [Desktop toolbar](#desktop-button-toolbar) and [snapshots](#experimental-snapshots)
 - [Default bindings](#factory-input-profiles), [input editor](#visual-input-editor--desktop-and-android) and [shortcuts](#colors-physical-feedback-and-host-shortcuts)
 - [Touch grid](#touch-zone-mapping), [stylus](#pocketpc-right-stick-stylus-modes) and [motion input](#pocketpc-accelerometer)
@@ -24,6 +25,24 @@ and `config-steamdeck.json`, respectively, while sharing the game catalogue and
 per-game data. Both start windowed at 1280×800 physical pixels, capped to the
 monitor. An explicit launch display argument of `0` requests fullscreen.
 See [Steam Deck setup](STEAMDECK.md) for Proton and Steam shortcuts.
+
+## Local ActiveSync file transfers
+
+Start a Windows CE image or GTShell with `\Windows\rapisrv.exe` from its own ROM.
+On Desktop, open **ActiveSync** in the toolbar. On Android, press and hold
+**Exit**. Choose **Enable ActiveSync** and wait for **RAPI file channel ready**.
+
+1. Enter a full local file path on Desktop. On Android, enter a filename in
+   the exchange folder shown in the dialog.
+2. Enter the complete device path, including the filename, for example
+   `\Flash Disk\sample.txt` on GTShell. Use an existing writable folder.
+3. Choose the transfer direction. The destination must be new. Files are
+   limited to 16 MiB. Check the byte count before disconnecting.
+4. Choose **Disconnect** before saving or restoring a snapshot.
+
+This experimental channel runs the device's RAPI server inside PocketHLE.
+It uses no host network. It does not establish a system-wide partnership
+or synchronize contacts, calendars, tasks or mail.
 
 ## Desktop button toolbar
 
@@ -292,8 +311,7 @@ back to positional names such as Bottom/Right/Left/Top button.
 
 ## Visual input editor — desktop and Android
 
-Open **Keyboard** or **Controller** on Desktop; Android uses **Keyboard bindings**
-and **External controller bindings**. Choose the PocketPC or Gizmondo device
+Open **Input** and select **Keyboard** or **Controller**. Choose the PocketPC or Gizmondo device
 profile, then select an input on the diagram or in the list to inspect it.
 
 To change an assignment:

@@ -1,0 +1,301 @@
+//! Local ActiveSync file channel. The image's ARM RAPI server executes all file operations.
+use crate::{ce_image::WindowsCeImage, Emulator};
+use anyhow::{bail, ensure, Context, Result};
+use pocket_kernel::{
+    local_stream::{Link, Network, Stream, WOULD_BLOCK},
+    FrameAction, KernelState,
+};
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const HOST: Ipv4Addr = Ipv4Addr::new(192, 168, 55, 100);
+const DEVICE: Ipv4Addr = Ipv4Addr::new(192, 168, 55, 101);
+const SERVER: &str = r"\Windows\rapisrv.exe";
+const CHUNK: usize = 16384;
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone)]
+pub struct Device {
+    image: Option<Arc<WindowsCeImage>>,
+    mounts: pocket_kernel::vfs::VfsNamespace,
+    shared: pocket_kernel::vfs::VfsShared,
+    ram: Option<pocket_kernel::memory_division::MemoryDivision>,
+}
+
+impl Device {
+    pub fn capture(state: &KernelState, image: Option<Arc<WindowsCeImage>>) -> Self {
+        Self {
+            image,
+            mounts: state.vfs.namespace_snapshot(),
+            shared: state.vfs.shared_context(),
+            ram: state.memory_division.clone(),
+        }
+    }
+
+    fn serve(
+        self,
+        link: Link,
+        stop: Arc<AtomicBool>,
+        ready: std::sync::mpsc::Sender<()>,
+    ) -> Result<()> {
+        let mut emu = Emulator::with_unicorn_cpu()?;
+        emu.dispatcher.register_local_resolver();
+        let ce6 = self.image.as_ref().is_some_and(|i| i.version.0 >= 6);
+        if let Some(image) = self.image {
+            emu.set_windows_ce_image(image)?;
+        } else {
+            emu.set_gizmondo_platform_identity();
+        }
+        let mut vfs = pocket_kernel::vfs::Vfs::default();
+        vfs.inherit_namespace(&self.mounts);
+        let path = vfs
+            .resolve_mounted_file(SERVER)
+            .context("Missing \\Windows\\rapisrv.exe")?;
+        emu.load_pe(path)?;
+        emu.set_module_path(SERVER);
+        emu.set_default_dir("\\Windows\\");
+        emu.max_slices = 0;
+        emu.set_synthetic_message_budget(0);
+        ensure!(emu.set_memory_division(self.ram), "Insufficient CE memory");
+        let state = &mut emu.process_mut().context("Missing service process")?.state;
+        state.vfs.inherit_namespace(&self.mounts);
+        state.vfs.attach_shared_context(self.shared);
+        state.local_streams = Some(Network::new(link, DEVICE, HOST));
+        // CE6 asks its hidden server window to validate the remote endpoint.
+        // Supply the WM_COPYDATA peer descriptor normally sent by repllog.
+        let mut peer = None;
+        if ce6 {
+            let addr = state.heap.alloc(30).context("No memory for peer address")?;
+            let mut data = words(&[501, 18, addr + 12]);
+            data.extend("ppp_peer\0".encode_utf16().flat_map(u16::to_le_bytes));
+            emu.write_guest_memory(addr, &data)?;
+            peer = Some(addr);
+        }
+        let mut signal = Some(ready);
+        emu.run_with_hook(&mut |s: &mut KernelState| {
+            if stop.load(Ordering::Acquire) {
+                return FrameAction::Stop;
+            }
+            if !ce6
+                || s.local_streams
+                    .as_ref()
+                    .is_some_and(|net| !net.addrinfo.is_empty())
+            {
+                if let Some(tx) = signal.take() {
+                    let _ = tx.send(());
+                }
+            }
+            if let Some(hwnd) = s.window_procs.keys().next() {
+                if let Some(addr) = peer.take() {
+                    s.posted_messages.push_back((*hwnd, 74, 0, addr));
+                }
+            }
+            FrameAction::Continue
+        })
+    }
+
+    /// Blocking calls belong on a transfer worker, never the emulation or UI thread.
+    pub fn connect(self) -> Result<Client> {
+        let link = Link::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (network, cancel) = (link.clone(), stop.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("CE RAPI".into())
+            .spawn(move || self.serve(network, cancel, tx))?;
+        let mut service = Service {
+            stop,
+            worker: Some(worker),
+        };
+        if rx.recv_timeout(TIMEOUT).is_err() {
+            service.finish()?;
+            bail!("Server not ready");
+        }
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Ok(stream) = link.connect(
+                SocketAddrV4::new(HOST, 50000),
+                SocketAddrV4::new(DEVICE, 990),
+            ) {
+                let mut client = Client {
+                    stream,
+                    service,
+                    usable: true,
+                };
+                client.attributes(SERVER)?;
+                return Ok(client);
+            }
+            if service.worker.as_ref().is_some_and(|w| w.is_finished()) {
+                service.finish()?;
+                bail!("RAPI server exited during startup");
+            }
+            wait(deadline)?;
+        }
+    }
+}
+
+struct Service {
+    stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<Result<()>>>,
+}
+impl Service {
+    fn finish(&mut self) -> Result<()> {
+        self.stop.store(true, Ordering::Release);
+        if let Some(w) = self.worker.take() {
+            w.join()
+                .map_err(|_| anyhow::anyhow!("RAPI worker panicked"))??;
+        }
+        Ok(())
+    }
+}
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
+pub struct Client {
+    stream: Stream,
+    service: Service,
+    usable: bool,
+}
+
+fn words(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+fn word(bytes: &[u8]) -> Result<u32> {
+    Ok(u32::from_le_bytes(
+        bytes.get(..4).context("Short RAPI reply")?.try_into()?,
+    ))
+}
+fn path_request(args: &[u32], path: &str) -> Result<Vec<u8>> {
+    ensure!(
+        path.starts_with('\\')
+            && path
+                .split('\\')
+                .skip(1)
+                .all(|s| !matches!(s, "" | "." | ".."))
+            && !path.contains(['/', ':', '\0', '*', '?'])
+            && path.encode_utf16().count() < 260,
+        "Invalid CE path"
+    );
+    let mut request = words(args);
+    request.extend(words(&[1, path.encode_utf16().count() as u32 + 1]));
+    request.extend(path.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    Ok(request)
+}
+fn wait(deadline: Instant) -> Result<()> {
+    ensure!(Instant::now() < deadline, "RAPI timeout");
+    thread::sleep(Duration::from_millis(1));
+    Ok(())
+}
+fn transfer(size: usize, mut op: impl FnMut(usize) -> Result<usize, u32>) -> Result<()> {
+    let deadline = Instant::now() + TIMEOUT;
+    let mut offset = 0;
+    while offset < size {
+        match op(offset) {
+            Ok(0) => bail!("RAPI disconnected"),
+            Ok(n) => offset += n,
+            Err(WOULD_BLOCK) => wait(deadline)?,
+            Err(e) => bail!("Device link error {e}"),
+        }
+    }
+    Ok(())
+}
+impl Client {
+    pub fn connected(&self) -> bool {
+        self.usable
+            && self
+                .service
+                .worker
+                .as_ref()
+                .is_some_and(|w| !w.is_finished())
+    }
+    fn call(&mut self, mut request: Vec<u8>, failure: u32) -> Result<(u32, Vec<u8>)> {
+        ensure!(self.connected(), "Device disconnected");
+        // A truncated frame must never be treated as the next reply.
+        self.usable = false;
+        request.splice(..0, (request.len() as u32).to_le_bytes());
+        transfer(request.len(), |i| self.stream.write(&request[i..]))?;
+        let mut header = [0; 4];
+        transfer(4, |i| self.stream.read(&mut header[i..], false))?;
+        let len = u32::from_le_bytes(header) as usize;
+        ensure!(
+            (8..=CHUNK + 16).contains(&len),
+            "Invalid RAPI frame size {len}"
+        );
+        let mut data = vec![0; len];
+        transfer(len, |i| self.stream.read(&mut data[i..], false))?;
+        let error = word(&data[4..])?;
+        ensure!(word(&data)? == 0, "RAPI error {error:#x}");
+        let result = word(&data[8..])?;
+        self.usable = true;
+        ensure!(result != failure, "WinCE error {error}");
+        Ok((result, data))
+    }
+    pub fn attributes(&mut self, path: &str) -> Result<u32> {
+        Ok(self.call(path_request(&[3], path)?, u32::MAX)?.0)
+    }
+    fn file<T>(
+        &mut self,
+        path: &str,
+        write: bool,
+        op: impl FnOnce(&mut Self, u32) -> Result<T>,
+    ) -> Result<T> {
+        let (access, creation) = if write {
+            (0x40000000, 1)
+        } else {
+            (0x80000000, 3)
+        };
+        let (h, _) = self.call(
+            path_request(&[5, access, 0, creation, 128, 0], path)?,
+            u32::MAX,
+        )?;
+        let result = op(self, h);
+        let close = self.call(words(&[8, h]), 0);
+        let value = result?;
+        close?;
+        Ok(value)
+    }
+    pub fn read(&mut self, path: &str, limit: usize) -> Result<Vec<u8>> {
+        self.file(path, false, |client, h| {
+            let mut out = Vec::new();
+            loop {
+                let (_, data) = client.call(words(&[6, h, 1, CHUNK as u32, 0, 0]), 0)?;
+                let n = word(&data[12..])? as usize;
+                ensure!(n <= CHUNK && data.len() == 16 + n, "Invalid read length");
+                if n == 0 {
+                    return Ok(out);
+                }
+                ensure!(n <= limit - out.len(), "File exceeds transfer limit");
+                out.extend_from_slice(&data[16..]);
+            }
+        })
+    }
+    /// CREATE_NEW protects existing guest files, including ROM resources.
+    pub fn create(&mut self, path: &str, bytes: &[u8]) -> Result<()> {
+        self.file(path, true, |client, h| {
+            for chunk in bytes.chunks(CHUNK) {
+                let mut request = words(&[7, h, 1, chunk.len() as u32]);
+                request.extend_from_slice(chunk);
+                request.extend(0u32.to_le_bytes());
+                let (_, data) = client.call(request, 0)?;
+                ensure!(
+                    word(&data[12..])? as usize == chunk.len(),
+                    "Incomplete CE write"
+                );
+            }
+            Ok(())
+        })
+    }
+}
+
+mod dock;
+pub use dock::{Attachment, Command, Dock};

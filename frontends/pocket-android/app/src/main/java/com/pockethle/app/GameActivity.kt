@@ -509,6 +509,13 @@ class GameActivity : AppCompatActivity() {
         usageOverlay = findViewById(R.id.usage_overlay)
 
         findViewById<View>(R.id.btn_stop_emulation).apply {
+            if (windowsCeImage || gizmondoGame) setOnLongClickListener {
+                val handle = session
+                if (handle == 0L) false else {
+                    showActiveSync(this@GameActivity, handle)
+                    true
+                }
+            }
             setOnTouchListener { view, event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     controlHaptic(view)

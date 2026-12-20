@@ -230,17 +230,15 @@ class SettingsActivity : HostKeyActivity() {
                     writeConfig(); true
                 }
             })
-            for ((controller, label) in listOf(false to "Keyboard bindings", true to "External controller bindings")) {
-                input.addPreference(Preference(requireContext()).apply {
-                    key = if (controller) "controller_bindings" else "keyboard_bindings"
-                    title = label
-                    summary = if (controller) "Inspect and edit external controller assignments." else "Inspect and edit keyboard assignments."
-                    setOnPreferenceClickListener {
-                        startActivity(android.content.Intent(requireContext(), InputSettingsActivity::class.java).putExtra("controller", controller))
-                        true
-                    }
-                })
-            }
+            input.addPreference(Preference(requireContext()).apply {
+                key = "input_bindings"
+                title = "Input"
+                summary = "Keyboard and external controller assignments."
+                setOnPreferenceClickListener {
+                    startActivity(android.content.Intent(requireContext(), InputSettingsActivity::class.java))
+                    true
+                }
+            })
             findPreference<androidx.preference.PreferenceCategory>("graphics_options")!!.addPreference(SwitchPreferenceCompat(requireContext()).apply {
                 key="gpu_renderer"; title="GPU rendering"; isPersistent=false; isChecked=current.gpuRenderer
                 summary="Host OpenGL for OpenGL ES 1.x. Takes effect the next time a game launches."

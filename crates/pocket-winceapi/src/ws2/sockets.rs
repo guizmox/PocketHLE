@@ -87,6 +87,15 @@ fn socket(ctx: &mut CallCtx<'_>) -> Outcome {
     let family = ctx.arg_u32(0)?;
     let kind = ctx.arg_u32(1)?;
     let protocol = ctx.arg_u32(2)?;
+    if let Some(net) = &mut ctx.kernel.local_streams {
+        let result = match (family, kind, protocol) {
+            (2, 1, 0 | 6) => net.open(),
+            (2, 1, _) => Err(10043),
+            (2, _, _) => Err(10044),
+            _ => Err(10047),
+        };
+        return streams::finish(ctx, result);
+    }
     if family == 2 {
         return datagrams::open(ctx, kind, protocol);
     }
@@ -150,6 +159,9 @@ fn bind(ctx: &mut CallCtx<'_>) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
     }
+    if ctx.kernel.local_streams.is_some() {
+        return streams::bind(ctx);
+    }
     let h = ctx.arg_u32(0)?;
     if pocket_kernel::ipv4::is_handle(h) {
         return datagrams::bind_or_connect(ctx, h, false);
@@ -181,6 +193,9 @@ fn listen(ctx: &mut CallCtx<'_>) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
     }
+    if ctx.kernel.local_streams.is_some() {
+        return streams::listen(ctx);
+    }
     let h = ctx.arg_u32(0)?;
     let backlog = ctx.arg_u32(1)? as i32;
     if !valid(ctx, h) {
@@ -203,6 +218,9 @@ fn listen(ctx: &mut CallCtx<'_>) -> Outcome {
 fn connect(ctx: &mut CallCtx<'_>) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
+    }
+    if ctx.kernel.local_streams.is_some() {
+        return streams::connect(ctx);
     }
     let h = ctx.arg_u32(0)?;
     if pocket_kernel::ipv4::is_handle(h) {
@@ -301,6 +319,9 @@ fn accept(ctx: &mut CallCtx<'_>) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
     }
+    if ctx.kernel.local_streams.is_some() {
+        return streams::accept(ctx);
+    }
     let h = ctx.arg_u32(0)?;
     let ptr = ctx.arg_u32(1)?;
     let lenptr = ctx.arg_u32(2)?;
@@ -347,6 +368,9 @@ fn receive_from(ctx: &mut CallCtx<'_>) -> Outcome {
 fn transfer(ctx: &mut CallCtx<'_>, sending: bool, addressed: bool) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
+    }
+    if ctx.kernel.local_streams.is_some() {
+        return streams::transfer(ctx, sending);
     }
     let h = ctx.arg_u32(0)?;
     if pocket_kernel::ipv4::is_handle(h) {
@@ -409,6 +433,9 @@ fn close(ctx: &mut CallCtx<'_>) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
     }
+    if ctx.kernel.local_streams.is_some() {
+        return streams::close(ctx);
+    }
     let h = ctx.arg_u32(0)?;
     let removed = if pocket_kernel::ipv4::is_handle(h) {
         ctx.kernel.ipv4.sockets.remove(&h).is_some()
@@ -424,6 +451,9 @@ fn close(ctx: &mut CallCtx<'_>) -> Outcome {
 fn shutdown(ctx: &mut CallCtx<'_>) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
+    }
+    if ctx.kernel.local_streams.is_some() {
+        return streams::shutdown(ctx);
     }
     let h = ctx.arg_u32(0)?;
     let how = ctx.arg_u32(1)? as i32;
@@ -443,6 +473,9 @@ fn shutdown(ctx: &mut CallCtx<'_>) -> Outcome {
 fn ioctl(ctx: &mut CallCtx<'_>) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
+    }
+    if ctx.kernel.local_streams.is_some() {
+        return streams::ioctl(ctx);
     }
     let h = ctx.arg_u32(0)?;
     if pocket_kernel::ipv4::is_handle(h) {
@@ -490,6 +523,9 @@ fn ioctl(ctx: &mut CallCtx<'_>) -> Outcome {
 fn set_option(ctx: &mut CallCtx<'_>) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
+    }
+    if ctx.kernel.local_streams.is_some() {
+        return streams::option(ctx, true);
     }
     let h = ctx.arg_u32(0)?;
     if pocket_kernel::ipv4::is_handle(h) {
@@ -540,6 +576,9 @@ fn set_option(ctx: &mut CallCtx<'_>) -> Outcome {
 fn get_option(ctx: &mut CallCtx<'_>) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
+    }
+    if ctx.kernel.local_streams.is_some() {
+        return streams::option(ctx, false);
     }
     let h = ctx.arg_u32(0)?;
     if pocket_kernel::ipv4::is_handle(h) {
@@ -597,6 +636,9 @@ fn peer_address(ctx: &mut CallCtx<'_>) -> Outcome {
 fn address(ctx: &mut CallCtx<'_>, peer: bool) -> Outcome {
     if !initialized(ctx) {
         return error(ctx, 10093);
+    }
+    if ctx.kernel.local_streams.is_some() {
+        return streams::address(ctx, peer);
     }
     let h = ctx.arg_u32(0)?;
     if pocket_kernel::ipv4::is_handle(h) {
@@ -670,7 +712,14 @@ fn select(ctx: &mut CallCtx<'_>) -> Outcome {
         }
         for j in 0..count {
             let h = ctx.cpu.read_u32_le(*ptr + 4 + j * 4)?;
-            if !valid(ctx, h) && !ctx.kernel.ipv4.sockets.contains_key(&h) {
+            if !valid(ctx, h)
+                && !ctx.kernel.ipv4.sockets.contains_key(&h)
+                && !ctx
+                    .kernel
+                    .local_streams
+                    .as_ref()
+                    .is_some_and(|net| net.sockets.contains_key(&h))
+            {
                 return error(ctx, 10038);
             }
             if !sets[i].contains(&h) {
@@ -689,10 +738,13 @@ fn select(ctx: &mut CallCtx<'_>) -> Outcome {
         }
         let sec = ctx.cpu.read_u32_le(timeout)? as i32;
         let usec = ctx.cpu.read_u32_le(timeout + 4)? as i32;
-        if sec < 0 || !(0..1_000_000).contains(&usec) {
+        if sec == -1 && usec == 0 && ctx.kernel.local_streams.is_some() {
+            None
+        } else if sec < 0 || !(0..1_000_000).contains(&usec) {
             return error(ctx, 10022);
+        } else {
+            Some(Duration::from_secs(sec as u64) + Duration::from_micros(usec as u64))
         }
-        Some(Duration::from_secs(sec as u64) + Duration::from_micros(usec as u64))
     };
     let mut ready: [Vec<u32>; 3] = Default::default();
     let mut results = std::collections::HashMap::new();
@@ -701,7 +753,14 @@ fn select(ctx: &mut CallCtx<'_>) -> Outcome {
             let result = match results.get(&h) {
                 Some(r) => *r,
                 None => {
-                    let probe = if let Some(socket) = ctx.kernel.ipv4.sockets.get_mut(&h) {
+                    let probe = if let Some(socket) = ctx
+                        .kernel
+                        .local_streams
+                        .as_ref()
+                        .and_then(|n| n.sockets.get(&h))
+                    {
+                        socket.readiness()
+                    } else if let Some(socket) = ctx.kernel.ipv4.sockets.get_mut(&h) {
                         socket.readiness().map_err(|e| datagrams::io_error(&e))
                     } else if let Some(socket) = ctx.kernel.vfs.bluetooth.sockets.get_mut(&h) {
                         socket.native.readiness()

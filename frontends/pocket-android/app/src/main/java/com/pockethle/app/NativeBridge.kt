@@ -132,6 +132,7 @@ object NativeBridge {
      * [nativeFinishGame] is called, after which the handle is
      * invalid and **must not** be passed back in.
      */
+    @JvmStatic external fun nativeActiveSync(handle: Long, action: String, local: String, remote: String): String
     @JvmStatic external fun nativeRequestSnapshot(handle: Long, restore: Boolean): Boolean
     @JvmStatic external fun nativePollSnapshotNotice(handle: Long): String?
     @JvmStatic external fun nativeStartGameWithDiagnostic(libraryRoot: String, id: String, presentation: Long = 0): String

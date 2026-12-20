@@ -139,29 +139,40 @@ pub(crate) fn host_by_name(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
         return error(ctx, 11001, 0);
     };
     let thread = ctx.kernel.current_thread;
-    let addresses =
-        if name.eq_ignore_ascii_case("PocketHLE") || name.eq_ignore_ascii_case("localhost") {
+    let addresses = if let Some(net) = &ctx.kernel.local_streams {
+        if name.eq_ignore_ascii_case("ppp_peer") {
+            vec![net.peer]
+        } else if name.eq_ignore_ascii_case("PocketHLE") {
+            vec![net.address]
+        } else if name.eq_ignore_ascii_case("localhost") {
             vec![Ipv4Addr::LOCALHOST]
-        } else if ctx.thunk.dll.eq_ignore_ascii_case("ws2.dll") && !name.is_empty() {
-            if let Ok(address) = name.parse::<Ipv4Addr>() {
-                vec![address]
-            } else {
-                match ctx.kernel.ipv4.resolve(thread, name) {
-                    Ok(None) => return crate::bluetooth::retry(ctx),
-                    Ok(Some(addresses)) => {
-                        crate::bluetooth::finish_wait(ctx)?;
-                        addresses
-                    }
-                    Err(code) => {
-                        crate::bluetooth::finish_wait(ctx)?;
-                        crate::coredll::set_thread_error(ctx, code);
-                        return error(ctx, code, 0);
-                    }
-                }
-            }
+        } else if let Ok(ip) = name.parse::<Ipv4Addr>() {
+            vec![ip]
         } else {
             return error(ctx, 11001, 0);
-        };
+        }
+    } else if name.eq_ignore_ascii_case("PocketHLE") || name.eq_ignore_ascii_case("localhost") {
+        vec![Ipv4Addr::LOCALHOST]
+    } else if ctx.thunk.dll.eq_ignore_ascii_case("ws2.dll") && !name.is_empty() {
+        if let Ok(address) = name.parse::<Ipv4Addr>() {
+            vec![address]
+        } else {
+            match ctx.kernel.ipv4.resolve(thread, name) {
+                Ok(None) => return crate::bluetooth::retry(ctx),
+                Ok(Some(addresses)) => {
+                    crate::bluetooth::finish_wait(ctx)?;
+                    addresses
+                }
+                Err(code) => {
+                    crate::bluetooth::finish_wait(ctx)?;
+                    crate::coredll::set_thread_error(ctx, code);
+                    return error(ctx, code, 0);
+                }
+            }
+        }
+    } else {
+        return error(ctx, 11001, 0);
+    };
     let previous = ctx
         .kernel
         .legacy_winsock

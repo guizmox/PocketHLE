@@ -57,6 +57,8 @@ fn presentation_phase(
 
 #[derive(Debug, Clone)]
 pub struct Runner {
+    #[cfg(feature = "unicorn")]
+    pub(crate) dock: pocket_core::activesync::Dock,
     visual: Arc<pocket_session::visual::VisualState>,
     pub(crate) sms_prompts: Arc<crate::cellular::Prompts>,
     library_profile: pocket_library::LauncherProfile,
@@ -71,6 +73,8 @@ pub struct Runner {
 impl Default for Runner {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "unicorn")]
+            dock: Default::default(),
             visual: Default::default(),
             sms_prompts: Default::default(),
             library_profile: Default::default(),
@@ -963,6 +967,18 @@ impl Runner {
                 }
             }
         }
+        #[cfg(feature = "unicorn")]
+        let _attachment = if guest_path.is_none() && hook.ce_environment.is_some() {
+            self.dock
+                .attach(pocket_core::activesync::Device::capture(
+                    &emu.process().unwrap().state,
+                    ce_image.clone(),
+                ))
+                .map_err(|e| log::warn!("ActiveSync unavailable: {e}"))
+                .ok()
+        } else {
+            None
+        };
         emu.start_audio();
         let ce_view = hook.ce_environment.as_ref().map(|environment| {
             environment.bind_keyboard(hook.pid, &mut emu.process_mut().unwrap().state);

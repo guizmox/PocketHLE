@@ -120,6 +120,8 @@ pub enum InputCommand {
 /// Shared between the worker thread and the UI thread for the
 /// lifetime of one game session.
 pub(crate) struct SessionState {
+    #[cfg(feature = "unicorn")]
+    dock: pocket_core::activesync::Dock,
     visual: pocket_session::visual::VisualState,
     user_stop: Arc<AtomicBool>,
     session_error: Arc<Mutex<Option<String>>>,
@@ -181,6 +183,8 @@ impl SessionState {
             presentation: None,
             stop_all: Arc::new(AtomicBool::new(false)),
             latest_frame: Mutex::new(None),
+            #[cfg(feature = "unicorn")]
+            dock: Default::default(),
             visual: Default::default(),
             system_media: Mutex::new(None),
             presentation_stats: Mutex::new(None),
@@ -259,7 +263,27 @@ impl Session {
         self.send_input(InputCommand::Stop);
     }
 
+    #[cfg(feature = "unicorn")]
+    pub fn active_sync(&self, action: &str, local: std::path::PathBuf, remote: String) -> String {
+        use pocket_core::activesync::Command;
+        if self.state.snapshot_busy.load(Ordering::Acquire) {
+            return "Snapshot in progress".into();
+        }
+        let command = match action {
+            "enable" => Some(Command::Enable),
+            "disable" => Some(Command::Disable),
+            "send" => Some(Command::Send(local, remote)),
+            "receive" => Some(Command::Receive(local, remote)),
+            _ => None,
+        };
+        self.state.dock.update(command)
+    }
+
     pub fn request_snapshot(&self, restore: bool) -> bool {
+        #[cfg(feature = "unicorn")]
+        if self.state.dock.active() {
+            return false;
+        }
         if !cfg!(feature = "unicorn")
             || !self.is_running()
             || self
@@ -1106,6 +1130,19 @@ fn run_process_inner(
             return (error, 13);
         }
     }
+    #[cfg(feature = "unicorn")]
+    let _attachment = if guest_path.is_none() && hook.ce_environment.is_some() {
+        hook.state
+            .dock
+            .attach(pocket_core::activesync::Device::capture(
+                &emu.process().unwrap().state,
+                ce_image.clone(),
+            ))
+            .map_err(|e| log::warn!("ActiveSync unavailable: {e}"))
+            .ok()
+    } else {
+        None
+    };
     let ce_view = hook.ce_environment.as_ref().map(|environment| {
         environment.bind_keyboard(hook.pid, &mut emu.process_mut().unwrap().state);
         environment.lease(hook.pid, hook.foreground.clone())
