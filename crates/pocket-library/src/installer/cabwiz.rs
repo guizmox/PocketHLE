@@ -3,6 +3,8 @@ use super::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 
+const MAX_VARIANTS: usize = 32;
+
 type Sections = BTreeMap<String, Vec<String>>;
 fn text(bytes: &[u8]) -> Result<String> {
     if bytes.starts_with(&[0xff, 0xfe]) {
@@ -168,14 +170,65 @@ fn number(s: &str) -> Result<u32> {
     .map_err(|_| "Invalid INF number".into())
 }
 pub(super) fn is_manifest(file: &Cabinet) -> bool {
-    file.name.to_ascii_lowercase().ends_with(".inf")
-        && sections(&file.bytes).is_ok_and(|s| {
-            pairs(&s, "version").is_ok_and(|p| {
-                scalar(&p, "cesignature").is_ok_and(|s| s.eq_ignore_ascii_case("$Windows CE$"))
-            })
-        })
+    file.name.to_ascii_lowercase().ends_with(".inf") && is_ce_inf(&file.bytes)
 }
+pub(super) fn is_ce_inf(bytes: &[u8]) -> bool {
+    sections(bytes).is_ok_and(|s| {
+        pairs(&s, "version").is_ok_and(|p| {
+            scalar(&p, "cesignature").is_ok_and(|s| s.eq_ignore_ascii_case("$Windows CE$"))
+        })
+    })
+}
+// CEAppMgr lists the actual CABs to build. An INF can also declare
+// processors whose input directories were not shipped in the installer.
+fn requested_cabs(files: &[Cabinet]) -> Result<HashSet<String>> {
+    let mut names = HashSet::new();
+    for file in files
+        .iter()
+        .filter(|f| f.name.to_ascii_lowercase().ends_with(".ini"))
+    {
+        let Ok(ini) = sections(&file.bytes) else {
+            continue;
+        };
+        if !ini.contains_key("ceappmanager") {
+            continue;
+        }
+        let component = scalar(&pairs(&ini, "ceappmanager")?, "component")?;
+        let section = pairs(&ini, &component)?;
+        for name in csv(section.get("cabfiles").ok_or("Missing CEAppMgr CabFiles")?)? {
+            let name = relative(&name)?;
+            if !name.to_ascii_lowercase().ends_with(".cab") {
+                return Err("Invalid CEAppMgr cabinet name".into());
+            }
+            let prefix = file.name.rsplit_once('/').map_or("", |(dir, _)| dir);
+            let path = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            names.insert(path.to_ascii_lowercase());
+            if names.len() > MAX_VARIANTS {
+                return Err("Too many CEAppMgr cabinets".into());
+            }
+        }
+    }
+    Ok(names)
+}
+
 pub(super) fn extract(files: &[Cabinet], budget: &mut usize) -> Result<Vec<Cabinet>> {
+    build(files, budget, HashSet::new())
+}
+
+pub(super) fn from_app_manager(files: &[Cabinet], budget: &mut usize) -> Result<Vec<Cabinet>> {
+    build(files, budget, requested_cabs(files)?)
+}
+
+fn build(
+    files: &[Cabinet],
+    budget: &mut usize,
+    mut requested: HashSet<String>,
+) -> Result<Vec<Cabinet>> {
+    let filter_variants = !requested.is_empty();
     let mut result = Vec::new();
     for manifest in files.iter().filter(|f| is_manifest(f)) {
         let s = sections(&manifest.bytes)?;
@@ -201,7 +254,18 @@ pub(super) fn extract(files: &[Cabinet], budget: &mut usize) -> Result<Vec<Cabin
             variants
         };
         for variant in variants {
-            if result.len() >= 32 {
+            if filter_variants {
+                let stem = &manifest.name[..manifest.name.len() - 4];
+                let suffix = if variant.is_empty() {
+                    String::new()
+                } else {
+                    format!(".{variant}")
+                };
+                if !requested.remove(&format!("{stem}{suffix}.cab").to_ascii_lowercase()) {
+                    continue;
+                }
+            }
+            if result.len() >= MAX_VARIANTS {
                 return Err("Too many CabWiz variants".into());
             }
             let decorated = |base: &str| {
@@ -221,7 +285,7 @@ pub(super) fn extract(files: &[Cabinet], budget: &mut usize) -> Result<Vec<Cabin
             let device = merge("cedevice")?;
             let processor = device
                 .get("processortype")
-                .map(|v| number(&csv(v)?[0]))
+                .map(|v| number(&expand(&csv(v)?[0], &vars)?))
                 .transpose()?
                 .unwrap_or(0);
             let commands = merge("defaultinstall")?;
@@ -261,9 +325,15 @@ pub(super) fn extract(files: &[Cabinet], budget: &mut usize) -> Result<Vec<Cabin
                     if fields.is_empty() || fields[0].is_empty() || fields.len() > 4 {
                         return Err("Invalid INF CopyFiles row".into());
                     }
-                    if fields.get(2).is_some_and(|v| !v.is_empty())
-                        || fields.get(3).is_some_and(|v| !v.is_empty() && v != "0")
-                    {
+                    // A fresh CAB has no existing destination to replace.
+                    // Accept the warning and shared-file flags only.
+                    let flags = fields
+                        .get(3)
+                        .filter(|v| !v.is_empty())
+                        .map(|v| number(v))
+                        .transpose()?
+                        .unwrap_or(0);
+                    if fields.get(2).is_some_and(|v| !v.is_empty()) || flags & !0x8000_0001 != 0 {
                         return Err("Unsupported INF copy flags".into());
                     }
                     let name = expand(&fields[0], &vars)?;
@@ -286,7 +356,11 @@ pub(super) fn extract(files: &[Cabinet], budget: &mut usize) -> Result<Vec<Cabin
                         .ok_or("Missing INF source disk")?)?;
                     let directory = disk.get(3).ok_or("Missing INF source directory")?;
                     let directory = expand(directory, &vars)?;
-                    let wanted = relative(&if directory.is_empty() {
+                    let directory = directory
+                        .strip_prefix(".\\")
+                        .or_else(|| directory.strip_prefix("./"))
+                        .unwrap_or(&directory);
+                    let wanted = relative(&if directory.is_empty() || directory == "." {
                         source.clone()
                     } else {
                         format!("{directory}/{source}")
@@ -406,6 +480,9 @@ pub(super) fn extract(files: &[Cabinet], budget: &mut usize) -> Result<Vec<Cabin
             result.push(Cabinet { name, bytes });
         }
     }
+    if !requested.is_empty() {
+        return Err("Missing declared CEAppMgr cabinet".into());
+    }
     if result.is_empty() {
         return Err("No WinCE CabWiz manifest found".into());
     }
@@ -458,6 +535,8 @@ mod tests {
         for bad in [
             INF.replace("1=,Files,,arm", "1=,Files,,..\\arm"),
             INF.replace("game.exe=1", "other.exe=1"),
+            INF.replace("[Files]\ngame.exe", "[Files]\ngame.exe,,,0x10"),
+            INF.replace("1=,Files,,arm", "1=,Files,,.\\..\\arm"),
             INF.replace(
                 "CopyFiles=Files",
                 "CopyFiles=Files\nRunPreSetupCommands=Run",
@@ -468,6 +547,16 @@ mod tests {
         }
         assert!(extract(&sample(INF), &mut 1).is_err());
     }
+    #[test]
+    fn declared_cabinets_must_all_be_present() {
+        let mut files = sample(INF);
+        files.push(Cabinet {
+            name: "device.ini".into(),
+            bytes: b"[CEAppManager]\nComponent=Example\n[Example]\nCabFiles=package.arm.cab,package.mips.cab".to_vec(),
+        });
+        assert!(from_app_manager(&files, &mut { LIMIT }).is_err());
+    }
+
     #[test]
     fn quoted_comments_and_case_insensitive_substitutions_are_preserved() {
         assert_eq!(

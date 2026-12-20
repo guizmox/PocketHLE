@@ -138,7 +138,10 @@ The Pocket PC importer supports these installer and archive families:
   `.exe` in **Import**. PocketHLE extracts the CAB without running Windows
   Setup. Import and reimport were verified with **Harry Putters Crazy Golf v1.0**.
 * NSIS installers, including supported solid and legacy bzip2 variants.
-* Legacy Inno Setup 2.0.11 installers with internal zlib payloads.
+* Inno Setup 2.0.11 and 3.0.5 installers with internal zlib payloads.
+  Supported 3.0.5 layouts can also supply loose files and a CabWiz INF.
+  The importer uses the CEAppMgr cabinet list, when present, to offer the
+  packaged CPU variants without running the Windows installer.
 * Supported Wise sequential DEFLATE and VISE ESIV installers.
 * PocketSetup PS2 and EC2 installers with supported file catalogues.
 
