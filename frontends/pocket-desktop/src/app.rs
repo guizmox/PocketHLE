@@ -3395,6 +3395,7 @@ impl PocketLauncher {
             }
             use crate::file_dialog::{FileDialog, Purpose};
             let mut cmd = None;
+            let mut dialog = None;
             let state = self.runner.dock.status();
             let ready = state.connected && !state.busy;
             if state.connected {
@@ -3422,15 +3423,10 @@ impl PocketLauncher {
                     cmd = Some(Command::Disable);
                 }
                 if action(ready, "Send Files") {
-                    self.open_file_dialog(Purpose::SendSource, None, String::new());
+                    dialog = Some(Purpose::SendSource);
                 }
                 if action(ready, "Receive Files") {
-                    self.controller_ui.stop_repeat();
-                    self.file_dialog = Some(FileDialog::device(
-                        Purpose::ReceiveSource,
-                        self.runner.dock.clone(),
-                        String::new(),
-                    ));
+                    dialog = Some(Purpose::ReceiveSource);
                 }
             });
             ui.separator();
@@ -3465,7 +3461,6 @@ impl PocketLauncher {
             ui.label(format!("Last successful sync: {last_sync}"));
             ui.label("Image library · .vcf, .ics or .eml. Export multiple messages to a new .mail folder.");
             let available = state.profile.is_some() && !state.busy;
-            let mut dialog = None;
             ui.horizontal_wrapped(|ui| {
                 if add_enabled(ui, available, egui::Button::new("Import to library")).clicked() {
                     dialog = Some(Purpose::SyncImport);
@@ -3509,12 +3504,22 @@ impl PocketLauncher {
             }
             if let Some(purpose) = dialog {
                 self.sync_dialog_profile = state.profile;
-                let name = if purpose == Purpose::SyncExport {
-                    "contacts.vcf"
+                self.sync_source = None;
+                if purpose == Purpose::ReceiveSource {
+                    self.controller_ui.stop_repeat();
+                    self.file_dialog = Some(FileDialog::device(
+                        purpose,
+                        self.runner.dock.clone(),
+                        String::new(),
+                    ));
                 } else {
-                    ""
-                };
-                self.open_file_dialog(purpose, None, name.into());
+                    let name = if purpose == Purpose::SyncExport {
+                        "contacts.vcf"
+                    } else {
+                        ""
+                    };
+                    self.open_file_dialog(purpose, None, name.into());
+                }
             }
             if cmd.is_some() || dialog.is_some() {
                 self.sync_confirm = false;
@@ -7037,10 +7042,6 @@ impl PocketLauncher {
         use crate::file_dialog::{Outcome, Purpose};
         match outcome {
             #[cfg(feature = "unicorn")]
-            Outcome::Cancelled(Purpose::SyncImport | Purpose::SyncExport | Purpose::SyncRemove) => {
-                self.sync_dialog_profile = None;
-            }
-            #[cfg(feature = "unicorn")]
             Outcome::Selected(
                 purpose @ (Purpose::SyncImport | Purpose::SyncExport | Purpose::SyncRemove),
                 path,
@@ -7061,11 +7062,15 @@ impl PocketLauncher {
             }
             #[cfg(feature = "unicorn")]
             Outcome::Cancelled(
-                Purpose::SendSource
+                Purpose::SyncImport
+                | Purpose::SyncExport
+                | Purpose::SyncRemove
+                | Purpose::SendSource
                 | Purpose::ReceiveSource
                 | Purpose::SendFolder
                 | Purpose::ReceiveFolder,
             ) => {
+                self.sync_dialog_profile = None;
                 self.sync_source = None;
             }
             #[cfg(feature = "unicorn")]
@@ -7091,7 +7096,9 @@ impl PocketLauncher {
             #[cfg(feature = "unicorn")]
             Outcome::Selected(purpose @ (Purpose::SendFolder | Purpose::ReceiveFolder), folder) => {
                 use pocket_core::activesync::Command;
-                let Some(source) = self.sync_source.take() else {
+                let (Some(source), Some(profile)) =
+                    (self.sync_source.take(), self.sync_dialog_profile.take())
+                else {
                     return;
                 };
                 let Some(name) = source.file_name() else {
@@ -7105,7 +7112,7 @@ impl PocketLauncher {
                     Command::Receive(dest, guest(source))
                 };
                 if !self.snapshot_in_progress() {
-                    self.runner.dock.update(Some(cmd));
+                    self.status = self.runner.dock.update_for_profile(&profile, cmd);
                 }
             }
             Outcome::Cancelled(_) => {

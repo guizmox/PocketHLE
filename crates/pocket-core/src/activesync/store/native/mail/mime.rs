@@ -40,6 +40,7 @@ fn path(name: &str) -> Result<String> {
 }
 
 pub(super) fn project(raw: &str) -> Result<(String, Files)> {
+    ensure!(raw.len() <= MAX, "Large MIME input");
     let (header, _) = raw.split_once("\r\n\r\n").context("Missing headers")?;
     if field(header, "Content-Type").is_none()
         && field(header, "Content-Transfer-Encoding").is_none()
@@ -48,10 +49,7 @@ pub(super) fn project(raw: &str) -> Result<(String, Files)> {
     {
         return Ok((raw.into(), vec![]));
     }
-    ensure!(
-        raw.len() <= MAX && header.len() <= 16384,
-        "Large MIME input"
-    );
+    ensure!(header.len() <= 16384, "Large MIME input");
     let msg = MessageParser::default()
         .parse(raw.as_bytes())
         .context("Malformed MIME message")?;
@@ -70,10 +68,14 @@ pub(super) fn project(raw: &str) -> Result<(String, Files)> {
         );
     }
     let mut files = vec![];
+    let mut remaining = MAX;
     for (i, p) in msg.attachments().enumerate() {
         let name = p.attachment_name().unwrap_or("attachment.bin");
         path(name)?;
         let bytes = p.contents();
+        remaining = remaining
+            .checked_sub(bytes.len())
+            .context("Attachments too large")?;
         let digest = hex_digest(bytes);
         let leaf = format!("{}-{}-{name}", &digest[..24], i + 1);
         path(&leaf)?;
@@ -160,9 +162,12 @@ pub(super) fn restore(
             || p.contains_key(&PARTS),
         "Missing attachment descriptors"
     );
-    if let Some(Value::Blob(blob)) = p.get(&PARTS) {
+    if let Some(parts) = p.get(&PARTS) {
+        let Value::Blob(blob) = parts else {
+            anyhow::bail!("Invalid attachment descriptor type");
+        };
         ensure!(
-            blob.len() <= 32768 && blob.len() % 2 == 0,
+            blob.len() <= 32768 && blob.len().is_multiple_of(2) && blob.ends_with(&[0, 0, 0, 0]),
             "Bad attachment table"
         );
         let s = String::from_utf16(
@@ -189,7 +194,7 @@ pub(super) fn restore(
             files.push((value.to_string(), data));
         }
         ensure!(
-            p.get(&COUNTER) == Some(&Value::U32(files.len() as u32)),
+            !files.is_empty() && p.get(&COUNTER) == Some(&Value::U32(files.len() as u32)),
             "Incomplete attachments"
         );
     }
@@ -231,6 +236,16 @@ mod tests {
     "--b\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHi=21\r\n",
     "--b\r\nContent-Type: text/html\r\n\r\n<b>Hi!</b>\r\n--b--\r\n",
     "--a\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=demo.bin\r\nContent-Transfer-Encoding: base64\r\n\r\nAP8B\r\n--a--\r\n");
+    #[test]
+    fn malformed_descriptors_never_turn_into_plain_mail() {
+        let mut row =
+            Properties::from([(FOLDER, Value::U32(0x400000fe)), (COUNTER, Value::U32(1))]);
+        for invalid in [Value::U32(0), Value::Blob(vec![]), Value::Blob(vec![0])] {
+            row.insert(PARTS, invalid);
+            assert!(restore(&mut Vfs::default(), &row, String::new(), None).is_err());
+        }
+    }
+
     #[test]
     fn mime_survives_native_import_and_export() -> Result<()> {
         let dir = tempfile::tempdir()?;

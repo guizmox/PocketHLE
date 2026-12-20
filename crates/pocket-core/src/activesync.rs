@@ -116,12 +116,12 @@ impl Device {
         let mut emu = self.load(SERVER, link)?;
         if let Some((context, args)) = child {
             emu.process_mut()
-                .unwrap()
+                .context("Missing server process")?
                 .state
                 .attach_handle_context(context)?;
             emu.set_startup_command_line(&args)?;
         }
-        let state = &mut emu.process_mut().unwrap().state;
+        let state = &mut emu.process_mut().context("Missing server process")?.state;
         // CE6 asks its hidden server window to validate the remote endpoint.
         // Supply the WM_COPYDATA peer descriptor normally sent by repllog.
         let mut peer = None;
@@ -233,7 +233,9 @@ impl Service {
 }
 impl Drop for Service {
     fn drop(&mut self) {
-        let _ = self.finish();
+        if let Err(error) = self.finish() {
+            log::warn!("ActSync service stopped with an error: {error:#}");
+        }
     }
 }
 
@@ -354,6 +356,7 @@ impl Client {
                     return Ok(out);
                 }
                 ensure!(n <= limit - out.len(), "File exceeds transfer limit");
+                out.try_reserve(n)?;
                 out.extend_from_slice(&data[16..]);
             }
         })

@@ -4,10 +4,9 @@ use anyhow::{ensure, Context, Result};
 use pocket_kernel::registry::RegistryValue::{Dword, Sz};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     hash::BuildHasher,
-    io::Read,
     path::Path,
 };
 
@@ -16,6 +15,7 @@ mod formats;
 mod native;
 use formats::{key, parse};
 const LIMIT: usize = 8 * 1024 * 1024;
+const MAX_RECORDS: usize = 10_000;
 const MAX: u64 = 64 * 1024 * 1024;
 const PARTNERS: &str = r"HKLM\Software\Microsoft\Windows CE Services\Partners";
 type Records = BTreeMap<String, String>;
@@ -81,7 +81,7 @@ fn open_library(root: &Path, profile: &str) -> Result<(std::path::PathBuf, File,
 
 fn persist(dir: &Path, db: &Library) -> Result<()> {
     ensure!(
-        db.records.len() <= 10000 && pocket_snapshot::value_len(db)? <= MAX,
+        db.records.len() <= MAX_RECORDS && pocket_snapshot::value_len(db)? <= MAX,
         "ActSync library full"
     );
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
@@ -193,16 +193,12 @@ impl Device {
             Action::Inspect => return Ok(String::new()),
             Action::Export(path) => return formats::export(path, &db.records),
             Action::Import(path) | Action::Remove(path) => {
-                let mut data = String::new();
-                ensure!(path.symlink_metadata()?.is_file(), "Select a regular file");
-                let file = File::open(path)?;
-                let meta = file.metadata()?;
-                ensure!(
-                    meta.is_file() && meta.len() <= LIMIT as u64,
-                    "Expected a file up to 8 MiB"
-                );
-                file.take(LIMIT as u64 + 1).read_to_string(&mut data)?;
-                let incoming = parse(path, &data)?;
+                let data = super::dock::read_local(path, LIMIT)?;
+                let incoming = parse(
+                    path,
+                    std::str::from_utf8(&data).context("Expected UTF-8 data")?,
+                )?;
+                drop(data);
                 if matches!(action, Action::Remove(_)) {
                     ensure!(
                         incoming
@@ -311,6 +307,35 @@ enum Change {
 }
 type Fingerprint = [u8; 32];
 
+/// CE may discard UIDs. Never guess which of several identical projections
+/// to pair, or push the ambiguous candidates back as new device records.
+#[derive(Default)]
+struct Candidates(BTreeMap<Fingerprint, Vec<String>>);
+
+enum Pairing {
+    New,
+    Unique(String),
+    Conflict,
+}
+
+impl Candidates {
+    fn add(&mut self, revision: Fingerprint, id: &str) {
+        self.0.entry(revision).or_default().push(id.to_owned());
+    }
+
+    fn resolve(&mut self, revision: &Fingerprint, blocked: &mut BTreeSet<String>) -> Pairing {
+        let Some(ids) = self.0.get_mut(revision) else {
+            return Pairing::New;
+        };
+        // An empty bucket has already been claimed by another guest row.
+        if ids.len() == 1 {
+            return Pairing::Unique(ids.remove(0));
+        }
+        blocked.extend(std::mem::take(ids));
+        Pairing::Conflict
+    }
+}
+
 fn fingerprint(data: &str) -> Fingerprint {
     use sha2::{Digest, Sha256};
     Sha256::digest(data.as_bytes()).into()
@@ -351,6 +376,19 @@ mod tests {
         let (_, _lock, reopened) = open_library(root, "CE")?;
         assert_eq!(reopened.records, db.records);
         assert_eq!(reopened.last_sync_ms, Some(1234));
+        Ok(())
+    }
+
+    #[test]
+    fn host_reads_reject_directories_and_oversized_inputs() -> Result<()> {
+        use super::super::dock::read_local;
+        let tmp = tempfile::tempdir()?;
+        assert!(read_local(tmp.path(), LIMIT).is_err());
+        let file = tmp.path().join("input.vcf");
+        File::create(&file)?.set_len(LIMIT as u64 + 1)?;
+        assert!(read_local(&file, LIMIT).is_err());
+        fs::write(&file, b"card")?;
+        assert_eq!(read_local(&file, 4)?, b"card");
         Ok(())
     }
 
@@ -407,6 +445,26 @@ mod tests {
         assert_eq!(parse(&path, &fs::read_to_string(&path)?)?, records);
         Ok(())
     }
+    #[test]
+    fn ambiguous_contact_does_not_bind_or_push_duplicates() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("contacts.json");
+        let card = "BEGIN:VCARD\nUID:1\nFN:Pat\nTEL:123\nEND:VCARD\n";
+        let mut records = parse(Path::new("x.vcf"), card)?;
+        contacts::sync(&path, &mut Machine::default(), &mut records, false)?;
+        records.extend(parse(Path::new("x.vcf"), &card.replace("UID:1", "UID:2"))?);
+        let mut machine = Machine::default();
+        for _ in 0..2 {
+            assert_eq!(
+                contacts::sync(&path, &mut machine, &mut records, true)?,
+                (1, 1)
+            );
+            assert!(machine.contacts.is_empty());
+            assert_eq!(records.len(), 2);
+        }
+        Ok(())
+    }
+
     #[test]
     fn contacts_keep_extra_properties_and_do_not_duplicate() -> Result<()> {
         use pocket_kernel::cedb::{ContactStore, GIVEN_NAME};

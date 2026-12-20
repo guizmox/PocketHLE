@@ -2,7 +2,7 @@
 //! file directly or hold its lock across RAPI calls.
 use super::{
     formats::{field, key},
-    Fingerprint, Records,
+    Candidates, Fingerprint, Pairing, Records,
 };
 use anyhow::{ensure, Context, Result};
 use pocket_kernel::{
@@ -327,7 +327,7 @@ fn merge_volume(
 
     // Some applications strip UIDs. Match an unpaired row by its projection
     // only when there is exactly one local candidate.
-    let mut pending = BTreeMap::new();
+    let mut pending = Candidates::default();
     let mut blocked = BTreeSet::new();
     for (id, raw) in records.iter() {
         let Some(kind) = kind_of(id) else { continue };
@@ -335,10 +335,7 @@ fn merge_volume(
             continue;
         }
         if let Ok(p) = encode(kind, raw) {
-            pending
-                .entry(revision(&p)?)
-                .and_modify(|v| *v = None)
-                .or_insert(Some(id.clone()));
+            pending.add(revision(&p)?, id);
         }
     }
     for kind in [Event, Task, Mail] {
@@ -359,7 +356,14 @@ fn merge_volume(
                 continue;
             };
             let revision = revision(&p)?;
-            let id = pending.remove(&revision).flatten().unwrap_or(key(&raw)?);
+            let id = match pending.resolve(&revision, &mut blocked) {
+                Pairing::New => key(&raw)?,
+                Pairing::Unique(id) => id,
+                Pairing::Conflict => {
+                    report.conflicts += 1;
+                    continue;
+                }
+            };
             if history.contains_key(&id) {
                 report.conflicts += 1;
                 continue;
@@ -371,7 +375,7 @@ fn merge_volume(
                     continue;
                 }
             } else {
-                ensure!(records.len() < 10000, "ActSync library full");
+                ensure!(records.len() < super::MAX_RECORDS, "ActSync library full");
                 total += raw.len();
                 ensure!(total <= super::MAX as usize, "ActSync library full");
                 records.insert(id.clone(), raw);
@@ -420,6 +424,28 @@ mod tests {
             .unwrap()
     }
     #[test]
+    fn ambiguous_appointment_is_not_duplicated_or_silently_paired() -> Result<()> {
+        let mut v = volume();
+        calendar::insert(&mut v, Event, encode(Event, EVENT)?)?;
+        let other = EVENT.replace("UID:1", "UID:2");
+        let mut items = Records::from([(key(EVENT)?, EVENT.into()), (key(&other)?, other)]);
+        let mut history = History::new();
+        let report = merge(&mut v, 3, &mut history, &mut items)?;
+        assert_eq!(report.conflicts, 1);
+        assert!(!report.dirty && history.is_empty());
+        assert_eq!(items.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_recurrence_cannot_be_flattened() -> Result<()> {
+        let mut row = encode(Event, EVENT)?;
+        row.insert(0x40150041, Value::U32(1));
+        assert!(decode(&mut Vfs::default(), Event, &row, "event", None).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn calendar_preserves_unknown_fields_and_detects_conflicts() -> Result<()> {
         let mut v = volume();
         let id = key(EVENT)?;
@@ -454,7 +480,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn inbox_is_shared_without_duplicate_messages_or_silent_replacement() -> Result<()> {
+    fn inbox_repairing_prevents_duplicates_and_silent_replacement() -> Result<()> {
         let mut a = volume();
         mail::insert(&mut a, mail::encode(MAIL)?)?;
         let mut records = Records::new();

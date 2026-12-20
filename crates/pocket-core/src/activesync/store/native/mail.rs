@@ -168,7 +168,11 @@ pub(super) fn decode(
     let Some(Value::Blob(blob)) = p.get(&HEADER) else {
         anyhow::bail!("Missing header")
     };
-    ensure!(blob.len().is_multiple_of(2), "Invalid Unicode mail");
+    // Bound the UTF-16 allocation before decoding untrusted CE properties.
+    ensure!(
+        blob.len() <= (4096 + 6) * 2 && blob.len().is_multiple_of(2),
+        "Invalid Unicode mail"
+    );
     let units: Vec<_> = blob
         .chunks_exact(2)
         .map(|a| u16::from_le_bytes([a[0], a[1]]))

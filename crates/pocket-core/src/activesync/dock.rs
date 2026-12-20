@@ -4,12 +4,32 @@ use anyhow::{ensure, Result};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex},
     thread,
 };
 
 const LIMIT: usize = 16 * 1024 * 1024;
+/// Bound allocation before reading. A shortened or growing input must not be
+/// interpreted as a complete import, especially for a confirmed removal.
+pub(super) fn read_local(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    ensure!(path.symlink_metadata()?.is_file(), "Select a regular file");
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_file(), "Select a regular file");
+    ensure!(
+        meta.len() <= limit as u64,
+        "File exceeds {} MiB",
+        limit / (1024 * 1024)
+    );
+    let size = meta.len() as usize;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size + 1)?;
+    file.take(size as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() == size, "File changed during transfer");
+    Ok(bytes)
+}
+
 pub enum Command {
     Enable,
     Disable,
@@ -59,11 +79,7 @@ impl Command {
                     .ok_or_else(|| anyhow::anyhow!("Enable ActSync first"))?;
                 let count = match op {
                     Self::Send(local, remote) => {
-                        let file = File::open(local)?;
-                        ensure!(file.metadata()?.is_file(), "Select a regular file");
-                        let mut bytes = Vec::new();
-                        file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
-                        ensure!(bytes.len() <= LIMIT, "File exceeds 16 MiB");
+                        let bytes = read_local(&local, LIMIT)?;
                         connection.create(&remote, &bytes)?;
                         bytes.len()
                     }
@@ -93,6 +109,7 @@ pub struct Counts {
     /// Contacts, appointments, tasks, Inbox messages. None means unread.
     pub local: Option<[usize; 4]>,
     pub remote: [Option<usize>; 4],
+    /// Last clean, persisted exchange, in milliseconds since the Unix epoch.
     pub last_sync_ms: Option<u64>,
 }
 

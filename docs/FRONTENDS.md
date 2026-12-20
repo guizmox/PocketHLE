@@ -32,10 +32,9 @@ Start a Windows CE image or GTShell with the [sync components from its ROM](GIZM
 Press **F4** to connect and sync. To open the menu, click **ActSync (F4)**
 on Desktop or hold **Exit** on Android. **Enable ActSync** also connects.
 
-Each installation keeps its records, partnership and last successful sync in
-its own host-side `sync/` directory, outside the guest mounts. Updating an
-installation keeps this data. Removing the installation removes it. ActSync
-does not read the former shared collection or clean up existing guest records.
+Each installation has a private `sync/` directory outside the guest mounts.
+Updates preserve it, and uninstalling removes it. ActSync ignores the old
+shared collection. Records already copied to the guest stay there.
 
 - **Import to library** opens the built-in browser for UTF-8 `.vcf`, `.ics`
   and `.eml` files up to 8 MiB. Android browses the app's exchange folder.
@@ -49,10 +48,10 @@ does not read the former shared collection or clean up existing guest records.
   stays unchanged. Transfers create new files only, up to 16 MiB each.
   With only `rapisrv.exe`, these transfers are the only device operations.
 
-The menu shows the connected profile ID and, when available, its partnership
-ID. Device counts reflect the last sync, including only Inbox mail. A dash
-means unread. The date advances only after a sync without conflicts or skipped
-items. It survives disconnection and restart. **Disconnect** is available when connected and idle.
+The menu shows the profile, partnership and device counts from the last
+exchange. A dash means unread. The last successful sync time survives a
+restart and advances only when no records conflict or are skipped. Desktop
+shows UTC and Android shows local time.
 
 After pairing, the ROM's **Connection Status** dialog can appear on the
 Windows CE desktop or over GTShell. Click or tap **Sync Now** to merge
@@ -61,9 +60,9 @@ a local USB connection. No physical cable is needed. CE 6 also requires
 `Windows/udp2tcp.exe`. If the ROM lacks dialog resources, use the
 PocketHLE menu instead.
 
-After pairing, **Sync now** merges the local collection with the device's
-native databases. Reopen the guest app if it caches its list. An image without
-a Calendar, Tasks or Inbox app can store records but cannot display them.
+**Sync now** merges records in both directions. If several local records
+match the same unpaired device entry, ActSync reports a conflict. Reopen
+the guest app if it caches its list.
 
 | Import | Fields synchronized in both directions |
 | --- | --- |
@@ -96,9 +95,8 @@ other messages or snapshots may reference them.
 reconnects without merging. Check your data before choosing **Sync now**.
 The image’s local library and attachment files are not rolled back with the snapshot.
 
-Keep the same UID or Message-ID when editing to avoid duplicates. Unsupported
-items may stay local. The library is unencrypted. Old guest sync
-folders are untouched and no longer monitored.
+Keep the same UID or Message-ID when editing. Unsupported items may stay
+local. The library is unencrypted.
 
 ## Desktop button toolbar
 

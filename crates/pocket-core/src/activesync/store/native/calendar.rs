@@ -170,7 +170,8 @@ pub(super) fn encode(k: Kind, s: &str) -> Result<Properties> {
 pub(super) fn decode(k: Kind, p: &Properties, uid: &str, base: Option<&str>) -> Result<String> {
     let (pattern, flag) = recurrence_keys(k);
     ensure!(
-        p.contains_key(&pattern) || matches!(p.get(&flag), None | Some(Value::I16(0))),
+        matches!(p.get(&pattern), Some(Value::Blob(_)))
+            || (!p.contains_key(&pattern) && matches!(p.get(&flag), None | Some(Value::I16(0)))),
         "Recurring item"
     );
     let component = if k == Event { "VEVENT" } else { "VTODO" };

@@ -1,6 +1,9 @@
 //! Merge only the fields supported by the guest contact store. Preserve other
 //! vCard lines and guest properties when changing a phone number or name.
-use super::{change, fingerprint, formats::field, key, Change, Fingerprint, Machine, Records};
+use super::{
+    change, fingerprint, formats::field, key, Candidates, Change, Fingerprint, Machine, Pairing,
+    Records,
+};
 use anyhow::{ensure, Context, Result};
 use pocket_kernel::cedb::{ContactStore, Properties, GIVEN_NAME, MOBILE_NUMBER, SORT_NAME};
 use std::path::Path;
@@ -129,11 +132,12 @@ fn merge(
             !resolved
         });
     }
-    let index: std::collections::BTreeMap<_, _> = records
-        .iter()
-        .filter(|(k, _)| k.ends_with(".vcf"))
-        .map(|(k, v)| (digest(fields(v)), k.clone()))
-        .collect();
+    let mut index = Candidates::default();
+    for (id, card) in records.iter() {
+        if id.ends_with(".vcf") && !machine.baseline.contains_key(id) {
+            index.add(digest(fields(card)), id);
+        }
+    }
 
     let mut seen = std::collections::BTreeSet::new();
     for (&oid, props) in &mut db.records {
@@ -146,13 +150,25 @@ fn merge(
         let guest = (name.as_str(), number.as_str());
         let id = if let Some(k) = machine.contacts.get(&oid) {
             k.clone()
-        } else if let Some(id) = index.get(&digest(guest)) {
-            id.clone()
         } else {
-            let card=format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pockethle-{}-{oid}\r\nFN:{name}\r\nTEL;TYPE=CELL:{number}\r\nEND:VCARD\r\n",machine.id);
-            let id = key(&card)?;
-            records.entry(id.clone()).or_insert(card);
-            id
+            match index.resolve(&digest(guest), &mut seen) {
+                Pairing::Unique(id) => id,
+                Pairing::Conflict => {
+                    conflicts += 1;
+                    continue;
+                }
+                Pairing::New => {
+                    let card = format!(
+                        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pockethle-{}-{oid}\r\n\
+                         FN:{name}\r\nTEL;TYPE=CELL:{number}\r\nEND:VCARD\r\n",
+                        machine.id
+                    );
+                    let id = key(&card)?;
+                    ensure!(records.len() < super::MAX_RECORDS, "ActSync library full");
+                    records.entry(id.clone()).or_insert(card);
+                    id
+                }
+            }
         };
         if !seen.insert(id.clone()) {
             conflicts += 1;
