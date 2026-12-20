@@ -1035,8 +1035,7 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
             sp: ctx.cpu.read_reg(ArmReg::Sp)?,
         };
         let (screen_w, screen_h) = screen_dims(ctx);
-        let size_lparam =
-            coordinates::client_lparam(ctx.kernel, hwnd, screen_w as i32, screen_h as i32);
+        let size_lparam = coordinates::client_lparam(screen_w as i32, screen_h as i32);
         // The queued copy would otherwise arrive a second time.
         ctx.kernel
             .pending_startup
@@ -1416,7 +1415,7 @@ pub(super) fn notify_window_resize(
         ctx.kernel
             .posted_messages
             .retain(|m| m.0 != hwnd || m.1 != WM_SIZE);
-        let lp = coordinates::client_lparam(ctx.kernel, hwnd, w, h);
+        let lp = coordinates::client_lparam(w, h);
         return crate::ce_notify::begin_window_call(ctx, proc, [hwnd, WM_SIZE, 0, lp]);
     }
     // queue_window_size expects outer dimensions and computes dialog clients.
@@ -1448,7 +1447,7 @@ pub(crate) fn queue_window_size(kernel: &mut KernelState, hwnd: u32, w: i32, h: 
             hwnd,
             WM_SIZE,
             0,
-            coordinates::client_lparam(kernel, hwnd, w.max(0), h.max(0)),
+            coordinates::client_lparam(w.max(0), h.max(0)),
         ));
     }
 }
@@ -1943,8 +1942,7 @@ pub(super) fn get_monitor_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         ctx.kernel.set_last_error(87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let w = ctx.kernel.framebuffer.width;
-    let h = ctx.kernel.framebuffer.height;
+    let (w, h) = screen_dims(ctx);
     let mut bytes = vec![0; size as usize];
     for (at, value) in [(0, size), (12, w), (16, h), (28, w), (32, h), (36, 1)] {
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -2790,7 +2788,7 @@ pub(super) fn get_class_name_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
 }
 
 pub(super) fn screen_dims(ctx: &CallCtx<'_>) -> (u32, u32) {
-    (ctx.kernel.framebuffer.width, ctx.kernel.framebuffer.height)
+    ctx.kernel.user_screen_size()
 }
 
 pub(super) fn window_from_point(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -2819,8 +2817,7 @@ pub(super) fn get_client_rect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
         write_rect(ctx, lp_rect, 0, 0)?;
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
-    let scale = coordinates::client_scale(ctx.kernel, hwnd);
-    write_rect(ctx, lp_rect, w / scale, h / scale)?;
+    write_rect(ctx, lp_rect, w, h)?;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 

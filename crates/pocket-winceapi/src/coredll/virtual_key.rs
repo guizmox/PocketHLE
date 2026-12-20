@@ -23,20 +23,8 @@ const EXTENDED: &[(u32, u32)] = &[
     (0xe11d, 0x13),
 ];
 
-// The emulated Pocket PC shares physical keys 1–4 with P1–P4.
-// Scan-only clients see the base key. WM_KEY* retains VK_APPn.
-fn device_scan(kernel: &KernelState, vk: u32) -> u32 {
-    if kernel.standalone_pocket_pc() {
-        if let Some(index) = pocket_kernel::gapi::POCKET_PC_BUTTONS
-            .iter()
-            .position(|&button| u32::from(button) == vk)
-        {
-            return base_scan(u32::from(b'1') + index as u32);
-        }
-    }
-    scan(vk)
-}
-
+// A virtual key without a keyboard-driver mapping has no scan code.
+// In particular, VK_APPn is independent of the number row.
 fn scan(vk: u32) -> u32 {
     match vk {
         0 => 0,
@@ -90,21 +78,21 @@ fn character(vk: u32) -> u32 {
 pub(super) fn map_virtual_key(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let code = ctx.arg_u32(0)?;
     let result = match ctx.arg_u32(1)? {
-        0 => device_scan(ctx.kernel, code) & 255,
+        0 => scan(code) & 255,
         1 => match from_scan(code) {
             key @ 0xa0..=0xa5 => 0x10 + (key - 0xa0) / 2,
             key => key,
         },
         2 => character(code),
         3 => from_scan(code),
-        4 => device_scan(ctx.kernel, code),
+        4 => scan(code),
         _ => 0,
     };
     Ok(DispatchOutcome::ReturnedR0(result))
 }
 
-pub(super) fn key_lparam(kernel: &KernelState, vk: u16) -> u32 {
-    let code = device_scan(kernel, vk.into());
+pub(super) fn key_lparam(vk: u16) -> u32 {
+    let code = scan(vk.into());
     1 | ((code & 255) << 16) | (u32::from(code >> 8 == 0xe0) << 24)
 }
 

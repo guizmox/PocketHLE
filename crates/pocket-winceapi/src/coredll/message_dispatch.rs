@@ -516,20 +516,9 @@ pub(super) fn write_message_at(
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK
     ) {
         let (ox, oy) = coordinates::origin(ctx.kernel, hwnd).unwrap_or((0, 0));
-        let scale = coordinates::client_scale(ctx.kernel, hwnd);
         let x = i32::from(lp as u16 as i16);
         let y = i32::from((lp >> 16) as u16 as i16);
-        let cursor = ctx.kernel.controls.cursor_position;
-        // A logical point can represent several pixels. Preserve the actual
-        // stylus position when it belongs to that cell.
-        if scale > 1
-            && cursor.0.wrapping_sub(ox).div_euclid(scale) == x
-            && cursor.1.wrapping_sub(oy).div_euclid(scale) == y
-        {
-            cursor
-        } else {
-            (ox.wrapping_add(x * scale), oy.wrapping_add(y * scale))
-        }
+        (ox.wrapping_add(x), oy.wrapping_add(y))
     } else {
         ctx.kernel.controls.cursor_position
     };
@@ -696,10 +685,7 @@ pub(super) const BN_CLICKED: u32 = 0;
 /// Convert a host-driven [`pocket_kernel::InputEvent`] into the
 /// `(msg, wParam, lParam)` triple a real Win32 window message
 /// would carry. Returns `None` for events we don't currently model.
-pub(super) fn input_to_message(
-    kernel: &KernelState,
-    ev: pocket_kernel::InputEvent,
-) -> Option<(u32, u32, u32)> {
+pub(super) fn input_to_message(ev: pocket_kernel::InputEvent) -> Option<(u32, u32, u32)> {
     match ev {
         InputEvent::Text { character } => Some((0x102, character as u32, 1)),
         InputEvent::MouseMessage {
@@ -730,12 +716,12 @@ pub(super) fn input_to_message(
             Some((WM_MOUSEMOVE, MK_LBUTTON, lparam))
         }
         pocket_kernel::InputEvent::KeyDown { vk } => {
-            Some((WM_KEYDOWN, vk as u32, virtual_key::key_lparam(kernel, vk)))
+            Some((WM_KEYDOWN, vk as u32, virtual_key::key_lparam(vk)))
         }
         pocket_kernel::InputEvent::KeyUp { vk } => Some((
             WM_KEYUP,
             vk as u32,
-            0xC000_0000 | virtual_key::key_lparam(kernel, vk),
+            0xC000_0000 | virtual_key::key_lparam(vk),
         )),
         InputEvent::HotKey {
             registration,
@@ -869,7 +855,7 @@ pub(super) fn key_repeat_if_due(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32)
     Some((
         WM_KEYDOWN,
         vk as u32,
-        0x4000_0000 | virtual_key::key_lparam(ctx.kernel, vk),
+        0x4000_0000 | virtual_key::key_lparam(vk),
     ))
 }
 
@@ -883,7 +869,7 @@ pub(super) fn repeat_message(kernel: &KernelState, vk: u16) -> Option<(u32, u32,
         input_window(kernel),
         WM_KEYDOWN,
         u32::from(vk),
-        0x4000_0000 | virtual_key::key_lparam(kernel, vk),
+        0x4000_0000 | virtual_key::key_lparam(vk),
     ))
 }
 
@@ -1157,7 +1143,12 @@ pub(super) fn input_window_thread(kernel: &KernelState) -> usize {
     if let Some(menu) = kernel.gdi.shell_menus.tracking.as_ref() {
         return menu.thread;
     }
-    let target = match kernel.pending_input.front() {
+    let target = match kernel
+        .pending_input
+        .front()
+        .copied()
+        .map(|ev| input_dispatch::user_input(kernel, ev))
+    {
         Some(
             InputEvent::PointerDown { x, y }
             | InputEvent::PointerUp { x, y }
@@ -1172,7 +1163,7 @@ pub(super) fn input_window_thread(kernel: &KernelState) -> usize {
                 .pointer_capture
                 .get(&focused_thread)
                 .copied()
-                .or_else(|| pointer_window_at(kernel, i32::from(*x), i32::from(*y)))
+                .or_else(|| pointer_window_at(kernel, i32::from(x), i32::from(y)))
                 .unwrap_or(focus)
         }
         _ => focus,
@@ -1864,9 +1855,10 @@ pub(super) fn queued_message_ready(
             })
         }
         || kernel.pending_input.iter().any(|&e| {
-            addressed_input_for_thread(kernel, e, owner).is_some_and(|m| {
-                window_thread(kernel, m.0) == owner && message_wake_class(m.1) & mask != 0
-            })
+            addressed_input_for_thread(kernel, input_dispatch::user_input(kernel, e), owner)
+                .is_some_and(|m| {
+                    window_thread(kernel, m.0) == owner && message_wake_class(m.1) & mask != 0
+                })
         })
         || (mask & 0x10 != 0
             && kernel

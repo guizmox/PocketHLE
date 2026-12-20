@@ -306,7 +306,7 @@ pub(super) fn enum_display_settings(ctx: &mut CallCtx<'_>) -> Result<DispatchOut
         .write_mem(dm + DM_FIELDS, &FIELDS_MASK.to_le_bytes())?;
     ctx.cpu
         .write_mem(dm + DM_BITSPERPEL, &16u32.to_le_bytes())?;
-    let (screen_w, screen_h) = screen_dims(ctx);
+    let (screen_w, screen_h) = (ctx.kernel.framebuffer.width, ctx.kernel.framebuffer.height);
     ctx.cpu
         .write_mem(dm + DM_PELSWIDTH, &screen_w.to_le_bytes())?;
     ctx.cpu
@@ -369,7 +369,7 @@ pub(super) fn change_display_settings_ex(
     }
     let fields = read_u32(ctx, dm + OFF_FIELDS)?;
     let flags = ctx.arg_u32(3)?;
-    let (cur_w, cur_h) = screen_dims(ctx);
+    let (cur_w, cur_h) = (ctx.kernel.framebuffer.width, ctx.kernel.framebuffer.height);
 
     if fields & DM_DISPLAYQUERYORIENTATION_FLAG != 0 {
         // We can present any rotation, because rotating is only a

@@ -1822,7 +1822,7 @@ fn deferred_minimize_survives_restore_and_can_be_cancelled() {
         value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
         assert!(k.gx_minimize_pending);
         let mut k = cold(&mut k);
-        assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 2);
+        assert_eq!(k.user_pixel_scale(), 2);
         if cancel {
             value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 9]);
         }
@@ -1866,17 +1866,17 @@ fn shell_minimize_respects_active_fullscreen_display_ownership() {
 }
 
 #[test]
-fn pocket_pc_application_buttons_preserve_vk_and_physical_scan() {
+fn application_buttons_are_not_number_keys() {
     let (mut cpu, mut k, mut d) = fixture();
     pocket_pc_application(&mut k);
-    for vk in 0xc1u16..=0xc4 {
+    for vk in pocket_kernel::gapi::POCKET_PC_BUTTONS {
         let key = u32::from(vk);
         let scan = key - 0xc1 + 2;
-        let lp = (scan << 16) | 1;
+        let lp = 1;
         for mode in [0, 4] {
             assert_eq!(
                 value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[key, mode]),
-                scan
+                0
             );
         }
         assert_eq!(
@@ -1888,36 +1888,32 @@ fn pocket_pc_application_buttons_preserve_vk_and_physical_scan() {
             0
         );
         assert_eq!(
-            input_to_message(&k, InputEvent::KeyDown { vk }),
+            input_to_message(InputEvent::KeyDown { vk }),
             Some((WM_KEYDOWN, key, lp))
         );
         assert_eq!(repeat_message(&k, vk).unwrap().3, lp | 0x4000_0000);
         assert_eq!(
-            input_to_message(&k, InputEvent::KeyUp { vk }),
+            input_to_message(InputEvent::KeyUp { vk }),
             Some((WM_KEYUP, key, lp | 0xc000_0000))
         );
     }
 }
 
 #[test]
-fn pocket_pc_button_scans_are_local_to_the_device_profile() {
+fn physical_digit_scans_round_trip_independently_of_the_application_keys() {
     let (mut cpu, mut k, mut d) = fixture();
     pocket_pc_application(&mut k);
-    for (action, ce, classic) in [
-        (pocket_kernel::gapi::VK_A, None, false),
-        (pocket_kernel::gapi::VK_RETURN, Some((5, 0, 0)), false),
-        (pocket_kernel::gapi::VK_RETURN, None, true),
-    ] {
-        k.gapi_action_key = action;
-        k.ce_version = ce;
-        k.set_classic_windows(classic);
+    for digit in b'1'..=b'4' {
+        let vk = u32::from(digit);
+        let scan = value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[vk, 0]);
+        assert_eq!(scan, u32::from(digit - b'1') + 2);
         assert_eq!(
-            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[0xc1, 0]),
-            0
+            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[scan, 1]),
+            vk
         );
         assert_eq!(
-            input_to_message(&k, InputEvent::KeyDown { vk: 0xc1 }),
-            Some((WM_KEYDOWN, 0xc1, 1))
+            input_to_message(InputEvent::KeyDown { vk: digit.into() }),
+            Some((WM_KEYDOWN, vk, 1 | (scan << 16)))
         );
     }
 }
@@ -1956,15 +1952,15 @@ fn fullscreen_gx(k: &mut KernelState, width: u32, height: u32) {
         pocket_kernel::Framebuffer::new(width, height),
     )
     .unwrap();
-    k.window_rects
-        .insert(FAKE_HWND, (0, 0, width as i32, height as i32));
+    let (w, h) = k.user_screen_size();
+    k.window_rects.insert(FAKE_HWND, (0, 0, w as i32, h as i32));
     k.controls.direct_surface_hwnd = FAKE_HWND;
     k.gdi.shell_menus.gx_fullscreen = true;
 }
 
 #[test]
-fn legacy_gx_client_scale_tracks_the_display_and_its_owner() {
-    let (_, mut k, _) = fixture();
+fn pocket_pc_logical_metrics_do_not_depend_on_display_ownership() {
+    let (mut cpu, mut k, mut d) = fixture();
     for (w, h, scale) in [
         (240, 320, 1),
         (400, 240, 1),
@@ -1975,29 +1971,99 @@ fn legacy_gx_client_scale_tracks_the_display_and_its_owner() {
         (480, 800, 2),
     ] {
         fullscreen_gx(&mut k, w, h);
-        assert_eq!(coordinates::client_scale(&k, FAKE_HWND), scale);
-        assert_eq!(coordinates::client_scale(&k, 0), 1);
-        assert_eq!(coordinates::client_scale(&k, 0x111), 1);
+        for owner in [0, FAKE_HWND] {
+            k.controls.direct_surface_hwnd = owner;
+            k.gdi.shell_menus.gx_fullscreen = owner != 0;
+            for (index, pixels) in [w, h].into_iter().enumerate() {
+                let logical = pixels / scale;
+                assert_eq!(
+                    value(
+                        &mut cpu,
+                        &mut k,
+                        &mut d,
+                        "GetSystemMetrics",
+                        &[index as u32]
+                    ),
+                    logical
+                );
+                assert_eq!(
+                    value(
+                        &mut cpu,
+                        &mut k,
+                        &mut d,
+                        "GetDeviceCaps",
+                        &[0, 8 + index as u32 * 2]
+                    ),
+                    logical
+                );
+            }
+            assert_eq!((k.framebuffer.width, k.framebuffer.height), (w, h));
+        }
     }
-    // A client already laid out at logical resolution must not be halved again.
-    k.window_rects.insert(FAKE_HWND, (0, 0, 240, 400));
-    assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 1);
-    k.window_rects.insert(FAKE_HWND, (0, 0, 480, 800));
+    assert_eq!(
+        value(&mut cpu, &mut k, &mut d, "GetDeviceCaps", &[0, 88]),
+        96
+    );
     k.image_metadata.high_resolution_aware = true;
-    assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 1);
+    assert_eq!(
+        value(&mut cpu, &mut k, &mut d, "GetDeviceCaps", &[0, 90]),
+        192
+    );
+    assert_eq!(k.user_screen_size(), (480, 800));
     k.image_metadata.high_resolution_aware = false;
-    k.gdi.shell_menus.gx_fullscreen = false;
-    assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 1);
-    k.gdi.shell_menus.gx_fullscreen = true;
     k.ce_version = Some((5, 0, 0));
-    assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 1);
+    assert_eq!(k.user_screen_size(), (480, 800));
     k.ce_version = None;
     k.gapi_action_key = pocket_kernel::gapi::VK_A;
-    assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 1);
+    assert_eq!(k.user_screen_size(), (480, 800));
 }
 
 #[test]
-fn legacy_gx_pointer_messages_keep_screen_points_and_scale_client_points_once() {
+fn legacy_gdi_doubles_only_the_presented_copy() {
+    let (_, mut k, _) = fixture();
+    fullscreen_gx(&mut k, 480, 800);
+    k.controls.direct_surface_hwnd = 0;
+    k.gdi.shell_menus.gx_fullscreen = false;
+    let offset = (399 * 480 + 239) * 2;
+    let end = 480 * 800 * 2;
+    k.framebuffer.cpu_mut().unwrap().pixels[offset..offset + 2].copy_from_slice(&[12, 34]);
+    let frame = k.presentation_framebuffer().unwrap();
+    for row in [end - 960, end] {
+        assert_eq!(&frame.pixels[row - 4..row], &[12, 34, 12, 34]);
+    }
+    drop(frame);
+    k.fb_mapped = true;
+    let frame = k.presentation_framebuffer().unwrap();
+    assert_eq!(&frame.pixels[offset..offset + 2], &[12, 34]);
+    assert_eq!(&frame.pixels[end - 4..end], &[0; 4]);
+}
+
+#[test]
+fn guest_cursor_injection_round_trips_in_logical_coordinates() {
+    let (mut cpu, mut k, mut d) = fixture();
+    fullscreen_gx(&mut k, 480, 800);
+    k.pending_startup.clear();
+    k.pending_create = None;
+    let p = 0x50000000;
+    value(&mut cpu, &mut k, &mut d, "SetCursorPos", &[111, 189]);
+    assert_eq!(
+        value(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "PeekMessageW",
+            &[p, 0, WM_MOUSEMOVE, WM_MOUSEMOVE, 1]
+        ),
+        1
+    );
+    assert_eq!(cpu.read_u32_le(p + 12).unwrap(), 111 | (189 << 16));
+    value(&mut cpu, &mut k, &mut d, "GetCursorPos", &[p]);
+    assert_eq!(cpu.read_u32_le(p).unwrap(), 111);
+    assert_eq!(cpu.read_u32_le(p + 4).unwrap(), 189);
+}
+
+#[test]
+fn physical_stylus_is_converted_once_for_peek_cursor_and_message_position() {
     let (mut cpu, mut k, mut d) = fixture();
     fullscreen_gx(&mut k, 480, 800);
     k.pending_startup.clear();
@@ -2026,15 +2092,15 @@ fn legacy_gx_pointer_messages_keep_screen_points_and_scale_client_points_once() 
                 cpu.read_mem(p + 12, 4).unwrap(),
                 (239u32 | 399 << 16).to_le_bytes()
             );
-            assert_eq!(cpu.read_mem(p + 20, 4).unwrap(), 479u32.to_le_bytes());
-            assert_eq!(cpu.read_mem(p + 24, 4).unwrap(), 799u32.to_le_bytes());
+            assert_eq!(cpu.read_mem(p + 20, 4).unwrap(), 239u32.to_le_bytes());
+            assert_eq!(cpu.read_mem(p + 24, 4).unwrap(), 399u32.to_le_bytes());
         }
         assert!(k.pending_input.is_empty());
         assert_eq!(
             value(&mut cpu, &mut k, &mut d, "GetMessagePos", &[]),
-            479 | 799 << 16
+            239 | 399 << 16
         );
-        assert_eq!(k.controls.cursor_position, (479, 799));
+        assert_eq!(k.controls.cursor_position, (239, 399));
     }
 }
 
@@ -2046,15 +2112,15 @@ fn legacy_gx_point_mapping_includes_capture_and_signed_offsets() {
     value(&mut cpu, &mut k, &mut d, "GetClientRect", &[FAKE_HWND, p]);
     assert_eq!(cpu.read_mem(p + 8, 4).unwrap(), 400u32.to_le_bytes());
     assert_eq!(cpu.read_mem(p + 12, 4).unwrap(), 240u32.to_le_bytes());
-    k.window_rects.insert(FAKE_HWND, (10, 20, 800, 480));
+    k.window_rects.insert(FAKE_HWND, (10, 20, 400, 240));
     k.controls.pointer_capture.insert(0, FAKE_HWND);
     let ev = InputEvent::PointerMove { x: 9, y: 25 };
-    assert_eq!(addressed_input(&k, ev).unwrap().3, 0x0002_ffff);
+    assert_eq!(addressed_input(&k, ev).unwrap().3, 0x0005_ffff);
     words(&mut cpu, p, &[9, 25]);
     value(&mut cpu, &mut k, &mut d, "ScreenToClient", &[FAKE_HWND, p]);
     assert_eq!(cpu.read_mem(p, 4).unwrap(), (-1i32).to_le_bytes());
-    assert_eq!(cpu.read_mem(p + 4, 4).unwrap(), 2u32.to_le_bytes());
+    assert_eq!(cpu.read_mem(p + 4, 4).unwrap(), 5u32.to_le_bytes());
     value(&mut cpu, &mut k, &mut d, "ClientToScreen", &[FAKE_HWND, p]);
-    assert_eq!(cpu.read_mem(p, 4).unwrap(), 8u32.to_le_bytes());
-    assert_eq!(cpu.read_mem(p + 4, 4).unwrap(), 24u32.to_le_bytes());
+    assert_eq!(cpu.read_mem(p, 4).unwrap(), 9u32.to_le_bytes());
+    assert_eq!(cpu.read_mem(p + 4, 4).unwrap(), 25u32.to_le_bytes());
 }

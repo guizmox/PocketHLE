@@ -139,7 +139,7 @@ Other versions may need different settings.
 | SimCity 2000 (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | Snails (PDAmill) | Portrait | Auto | 90° CW | Default | — |
 | Snow Rally City Stage v1.1 Demo (OmniGSoft) | Portrait | Auto | 0° | Default | — |
-| Sonic (Gameloft) | Portrait | 480×800 | 0° | Default | — |
+| Sonic (Gameloft) | Portrait | 480×800 | 0° | Default | Tap the copyright screen or press Enter. P1 pauses the game. |
 | SPACRally3D Beta (Pierre-Alain Savy) | Portrait | Auto | 0° | 20 | — |
 | Spawn (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | Sphere mobile (Nikita) | Portrait | Auto | 0° | Default | — |

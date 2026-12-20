@@ -202,8 +202,6 @@ fn find_host_input(
     // A render probe observes raw input. It must neither activate an HLE
     // control nor discard a queued key while looking only for mouse input.
     let target = input_window(ctx.kernel);
-    let scaled =
-        coordinates::client_scale(ctx.kernel, ctx.kernel.controls.direct_surface_hwnd) != 1;
     let input = ctx
         .kernel
         .pending_input
@@ -211,23 +209,23 @@ fn find_host_input(
         .enumerate()
         .find_map(|(i, &event)| {
             let event = remap_input(
-                event,
+                input_dispatch::user_input(ctx.kernel, event),
                 ctx.kernel.gapi_keys_queried,
                 ctx.kernel.gapi_action_key,
             );
             let event = local_hotkey(ctx.kernel, event);
             let m = if matches!(event, InputEvent::HotKey { .. })
-                || (scaled && pointer_position(event).is_some())
+                || pointer_position(event).is_some()
             {
                 addressed_input(ctx.kernel, event)?
             } else {
-                let (msg, wp, lp) = input_to_message(ctx.kernel, event)?;
+                let (msg, wp, lp) = input_to_message(event)?;
                 (target, msg, wp, lp)
             };
             accepts(ctx.kernel, m).then_some((i, event, m))
         });
     if let Some((i, event, m)) = input {
-        // PM_NOREMOVE must report the same physical point without advancing the cursor.
+        // PM_NOREMOVE must report the same screen point without advancing the cursor.
         *point = pointer_position(event);
         if remove {
             ctx.kernel.remove_pending_input(i);

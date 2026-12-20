@@ -2792,9 +2792,19 @@ impl KernelState {
             return Ok(std::borrow::Cow::Borrowed(&view.frame));
         }
         self.sync_window_bars()?;
+        let double_gdi = self.user_pixel_scale() == 2
+            && !self.fb_mapped
+            && self.framebuffer.directdraw.fullscreen_owner.is_none()
+            && !self.framebuffer.has_system_video()
+            && self.framebuffer.gpu_source().is_none()
+            && self
+                .framebuffer
+                .resident_cpu()
+                .is_some_and(|frame| frame.presentation_rgb565_unadjusted().is_some());
         let menu = self.presentation_menu_handle();
         let window_outline = drag.then(|| self.window_outline_borders()).flatten();
-        if (!self.shell_keyboard.sip || !self.shell_keyboard.visible)
+        if !double_gdi
+            && (!self.shell_keyboard.sip || !self.shell_keyboard.visible)
             && menu.is_none()
             && self.native_caret().is_none()
             && !self.window_aux.classic.enabled
@@ -2852,6 +2862,9 @@ impl KernelState {
                 h as u32,
                 clip,
             );
+        }
+        if double_gdi {
+            frame.double_gdi_pixels();
         }
         Ok(std::borrow::Cow::Owned(frame))
     }
@@ -3018,6 +3031,7 @@ impl KernelState {
         {
             return true;
         }
+        let (screen_width, screen_height) = self.user_screen_size();
         let fullscreen = self.window_styles.get(&hwnd).is_some_and(|&(style, _)| {
             // WS_VISIBLE without WS_CHILD or WS_CAPTION. A title alone is not
             // evidence of window chrome; fullscreen engines also set titles.
@@ -3025,8 +3039,8 @@ impl KernelState {
         }) && self.window_rects.get(&hwnd).is_some_and(|&(x, y, w, h)| {
             x <= 0
                 && y <= 0
-                && i64::from(x) + i64::from(w) >= i64::from(self.framebuffer.width)
-                && i64::from(y) + i64::from(h) >= i64::from(self.framebuffer.height)
+                && i64::from(x) + i64::from(w) >= i64::from(screen_width)
+                && i64::from(y) + i64::from(h) >= i64::from(screen_height)
         });
         !fullscreen
     }
@@ -3037,6 +3051,37 @@ impl KernelState {
         self.ce_version
             .or(self.pocketpc_version)
             .unwrap_or((5, 2, 19208))
+    }
+
+    // Standalone Pocket PC models VGA and WVGA panels at twice QVGA density.
+    fn panel_dpi(&self) -> u16 {
+        let (w, h) = (self.framebuffer.width, self.framebuffer.height);
+        if self.standalone_pocket_pc() && matches!((w.min(h), w.max(h)), (480, 640 | 800)) {
+            192
+        } else {
+            96
+        }
+    }
+
+    pub fn user_dpi(&self) -> u16 {
+        if self.image_metadata.high_resolution_aware {
+            self.panel_dpi()
+        } else {
+            96
+        }
+    }
+
+    /// Physical pixels per USER coordinate, independent of GX ownership.
+    pub fn user_pixel_scale(&self) -> u16 {
+        self.panel_dpi() / self.user_dpi()
+    }
+
+    pub fn user_screen_size(&self) -> (u32, u32) {
+        let scale = u32::from(self.user_pixel_scale());
+        (
+            self.framebuffer.width / scale,
+            self.framebuffer.height / scale,
+        )
     }
 
     pub fn window_client_size(&self, hwnd: u32) -> Option<(i32, i32)> {
@@ -3069,10 +3114,10 @@ impl KernelState {
             .or_else(|| {
                 // GetDesktopWindow returns the synthetic desktop before a shell
                 // has registered a real one. Its client is the entire display.
-                (hwnd == 0xdead0001 || hwnd == taskbar::SYNTHETIC_DESKTOP).then_some((
-                    self.framebuffer.width as i32,
-                    self.framebuffer.height as i32,
-                ))
+                (hwnd == 0xdead0001 || hwnd == taskbar::SYNTHETIC_DESKTOP).then(|| {
+                    let (w, h) = self.user_screen_size();
+                    (w as i32, h as i32)
+                })
             })
     }
     pub fn is_shell_desktop_window(&self, hwnd: u32) -> bool {

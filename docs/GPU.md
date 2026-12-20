@@ -483,10 +483,10 @@ A `GXEndDraw` inside dispatched `WM_PAINT` publishes pixels without a second
 wait or frame count. Preserve the dispatched message ID across waits and
 snapshots. Nested timers and ordinary draws keep normal pacing.
 
-On VGA/WVGA PocketPC, a fullscreen GAPI client covering the native display
-receives one client coordinate per 2×2 pixels unless it declares
-`CEUX/HI_RES_AWARE`. Smaller clients keep their own coordinates. GAPI pixels
-and screen points stay native.
+PocketHLE models standalone VGA and WVGA PocketPC screens at 192 dpi.
+By default, window metrics, pointer coordinates and GDI use 96 dpi from
+launch. Each logical pixel covers 2×2 panel pixels. `CEUX/HI_RES_AWARE`
+selects native coordinates. GAPI and `GETRAWFRAMEBUFFER` use panel pixels.
 
 ### GAPI drawing threads and retained-pointer publication
 

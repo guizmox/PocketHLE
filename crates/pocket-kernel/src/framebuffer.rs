@@ -440,6 +440,24 @@ impl Framebuffer {
             .then_some(self.pixels.as_slice())
     }
 
+    /// Expand the logical GDI area on the presentation copy only. Work
+    /// backwards so writes never overwrite unread RGB565 pixels.
+    pub(crate) fn double_gdi_pixels(&mut self) {
+        debug_assert!(self.presentation_rgb565_unadjusted().is_some());
+        let stride = self.stride_bytes() as usize;
+        for y in (0..self.height as usize / 2).rev() {
+            let src = y * stride;
+            let dst = 2 * src;
+            for x in (0..self.width as usize / 2).rev() {
+                let i = src + x * 2;
+                let [lo, hi] = [self.pixels[i], self.pixels[i + 1]];
+                let out = dst + 4 * x;
+                self.pixels[out..out + 4].copy_from_slice(&[lo, hi, lo, hi]);
+            }
+            self.pixels.copy_within(dst..dst + stride, dst + stride);
+        }
+    }
+
     pub fn snapshot_presentation_rgba8888_into(&self, out: &mut Vec<u8>) {
         let Some(image) = self.render_presentation.as_ref() else {
             return self.snapshot_rgba8888_into(out);

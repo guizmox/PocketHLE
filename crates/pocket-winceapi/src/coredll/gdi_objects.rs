@@ -685,12 +685,11 @@ pub(super) fn get_device_caps(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
     let index = ctx.arg_u32(1)?;
     let (screen_w, screen_h) = screen_dims(ctx);
     let v = match index {
-        8 => screen_w,  // HORZRES
-        10 => screen_h, // VERTRES
-        12 => 16,       // BITSPIXEL
-        14 => 1,        // PLANES
-        88 => 96,       // LOGPIXELSX
-        90 => 96,       // LOGPIXELSY
+        8 => screen_w,                               // HORZRES
+        10 => screen_h,                              // VERTRES
+        12 => 16,                                    // BITSPIXEL
+        14 => 1,                                     // PLANES
+        88 | 90 => u32::from(ctx.kernel.user_dpi()), // LOGPIXELSX/Y
         _ => 0,
     };
     Ok(DispatchOutcome::ReturnedR0(v))

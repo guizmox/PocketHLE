@@ -1103,7 +1103,7 @@ pub(super) fn addressed_input_for_thread(
             && kernel.window_aux.hotkeys.contains(&registration))
         .then(|| registration.message(down));
     }
-    let (message, wp, lp) = input_to_message(kernel, event)?;
+    let (message, wp, lp) = input_to_message(event)?;
     let (x, y) = match event {
         InputEvent::PointerDown { x, y }
         | InputEvent::PointerUp { x, y }
@@ -1147,8 +1147,7 @@ pub(super) fn addressed_input_for_thread(
         })
     {
         let (ox, oy) = coordinates::origin(kernel, hwnd).unwrap_or((0, 0));
-        let local =
-            coordinates::client_lparam(kernel, hwnd, x.wrapping_sub(ox), y.wrapping_sub(oy));
+        let local = coordinates::client_lparam(x.wrapping_sub(ox), y.wrapping_sub(oy));
         return Some((hwnd, message, wp, local));
     }
     let active = active_window(kernel);
@@ -1167,8 +1166,7 @@ pub(super) fn addressed_input_for_thread(
         kernel.controls.get(*h).is_some() || kernel.controls.panel_handles().next().is_none()
     }) {
         let (ox, oy) = coordinates::origin(kernel, hwnd)?;
-        let local =
-            coordinates::client_lparam(kernel, hwnd, x.wrapping_sub(ox), y.wrapping_sub(oy));
+        let local = coordinates::client_lparam(x.wrapping_sub(ox), y.wrapping_sub(oy));
         return Some((hwnd, message, wp, local));
     }
     let root = pointer_target.unwrap_or(active);
@@ -1246,7 +1244,7 @@ pub(super) fn addressed_input_for_thread(
         };
         (root, ox, oy)
     };
-    let local = coordinates::client_lparam(kernel, hwnd, x.wrapping_sub(ox), y.wrapping_sub(oy));
+    let local = coordinates::client_lparam(x.wrapping_sub(ox), y.wrapping_sub(oy));
     crate::window_enable::input_enabled(kernel, hwnd).then_some((hwnd, message, wp, local))
 }
 
@@ -1399,10 +1397,34 @@ pub(super) fn take_pending_input(ctx: &mut CallCtx<'_>) -> Option<InputEvent> {
         restore_active_dialog_focus(ctx.kernel);
     }
     Some(remap_input(
-        ev,
+        user_input(ctx.kernel, ev),
         ctx.kernel.gapi_keys_queried,
         ctx.kernel.gapi_action_key,
     ))
+}
+
+/// Host events stay in panel pixels in the queue, including during PM_NOREMOVE.
+/// Convert once before hit testing, capture and client-origin translation.
+pub(super) fn user_input(kernel: &KernelState, ev: InputEvent) -> InputEvent {
+    let scale = kernel.user_pixel_scale();
+    if scale != 1 {
+        return map_pointer(ev, |v| v / scale);
+    }
+    ev
+}
+
+fn map_pointer(mut ev: InputEvent, map: impl Fn(u16) -> u16) -> InputEvent {
+    match &mut ev {
+        InputEvent::PointerDown { x, y }
+        | InputEvent::PointerMove { x, y }
+        | InputEvent::PointerUp { x, y }
+        | InputEvent::MouseMessage { x, y, .. } => {
+            *x = map(*x);
+            *y = map(*y);
+        }
+        _ => {}
+    }
+    ev
 }
 
 /// A modal return can leave the saved focus in an earlier popup. Do not
@@ -1535,7 +1557,14 @@ fn inject_pointer_events(state: &mut KernelState, events: &[InputEvent]) {
     {
         let _ = desktop.inject(events);
     } else {
-        state.pending_input.extend(events.iter().copied());
+        // Guest injection starts in USER units. Queue it in the same units as host events.
+        let scale = state.user_pixel_scale();
+        state.pending_input.extend(
+            events
+                .iter()
+                .copied()
+                .map(|ev| map_pointer(ev, |v| v.saturating_mul(scale))),
+        );
     }
 }
 
@@ -1547,18 +1576,9 @@ pub(super) fn mouse_event(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     let data = ctx.arg_u32(3)?;
     let _extra = ctx.arg_u32(4)?;
     let (old_x, old_y) = ctx.kernel.controls.cursor_position;
-    let max_x = ctx
-        .kernel
-        .framebuffer
-        .width
-        .saturating_sub(1)
-        .min(u16::MAX as u32) as i64;
-    let max_y = ctx
-        .kernel
-        .framebuffer
-        .height
-        .saturating_sub(1)
-        .min(u16::MAX as u32) as i64;
+    let (w, h) = screen_dims(ctx);
+    let max_x = w.saturating_sub(1).min(u16::MAX as u32) as i64;
+    let max_y = h.saturating_sub(1).min(u16::MAX as u32) as i64;
     let (x, y) = if flags & 0x8000 != 0 {
         (
             (i64::from(dx.min(65535)) * max_x + 32767) / 65535,
@@ -1615,18 +1635,9 @@ pub(super) fn mouse_event(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
 pub(super) fn set_cursor_pos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let x = ctx.arg_u32(0)? as i32;
     let y = ctx.arg_u32(1)? as i32;
-    let max_x = ctx
-        .kernel
-        .framebuffer
-        .width
-        .saturating_sub(1)
-        .min(u16::MAX as u32) as i32;
-    let max_y = ctx
-        .kernel
-        .framebuffer
-        .height
-        .saturating_sub(1)
-        .min(u16::MAX as u32) as i32;
+    let (w, h) = screen_dims(ctx);
+    let max_x = w.saturating_sub(1).min(u16::MAX as u32) as i32;
+    let max_y = h.saturating_sub(1).min(u16::MAX as u32) as i32;
     let position = (x.clamp(0, max_x), y.clamp(0, max_y));
     if ctx.kernel.controls.cursor_position != position {
         ctx.kernel.controls.cursor_position = position;
