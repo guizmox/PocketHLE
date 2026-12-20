@@ -294,7 +294,7 @@ neither advances playback nor requests another decoded frame.
   advancing the guest counters.
 
 `GPU_SHARED` uses the same [display shaders](../frontends/shared-assets/shaders)
-as Desktop. `shared_convert` times CPU submission. Software, xBRZ, IPS,
+as Desktop. Software, xBRZ, IPS,
 composition and pool pressure can require CPU presentation.
 See [Android transport checks](history/GRAPHICS-EVIDENCE.md#android-shared-presentation).
 

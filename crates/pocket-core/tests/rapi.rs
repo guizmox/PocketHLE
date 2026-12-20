@@ -488,3 +488,69 @@ fn interrupted_exchange_keeps_committed_contacts_and_retries_failed_reads() -> a
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "Requires the GTShell ROM under POCKETHLE_TEST_IMAGES/gtshell"]
+fn missing_library_reuses_the_guest_partnership() -> anyhow::Result<()> {
+    use pocket_core::kernel::{
+        cedb::{GIVEN_NAME, MOBILE_NUMBER},
+        registry::RegistryValue::{Dword, Sz},
+    };
+    let tmp = tempfile::tempdir()?;
+    let mut emu = load_shell(tmp.path())?;
+    let state = &mut emu.process_mut().unwrap().state;
+    state.cedb.update(|db| {
+        for n in 1..=8 {
+            let oid = db.alloc_oid()?;
+            db.records.insert(
+                oid,
+                [
+                    (GIVEN_NAME, format!("Contact {n}").encode_utf16().collect()),
+                    (MOBILE_NUMBER, format!("123{n}").encode_utf16().collect()),
+                ]
+                .into(),
+            );
+        }
+        Some(())
+    })?;
+    let original = state.cedb.snapshot()?.records;
+    let dock = Dock::default();
+    let _lease = dock.attach(Device::capture(state, None).with_library(tmp.path(), "shell"))?;
+    let enable = || {
+        let msg = run(&dock, Command::Enable);
+        assert!(msg.ends_with("8 records · 0 conflicts"), "{msg}");
+        assert_eq!(dock.status().counts.local, Some([8, 0, 0, 0]));
+        dock.status().partner.unwrap()
+    };
+    let first = enable();
+    assert_eq!(run(&dock, Command::Disable), "Disconnected");
+    let other = r"HKLM\Software\Microsoft\Windows CE Services\Partners\P2";
+    let other_id = if first == 42 { 43 } else { 42 };
+    assert!(state.registry.create_key(other));
+    assert!(state.registry.set_value(other, "PId", Dword(other_id)));
+    assert!(state
+        .registry
+        .set_value(other, "PName", Sz("Other PC".into())));
+    for _ in 0..2 {
+        std::fs::remove_dir_all(tmp.path().join("sync"))?;
+        assert_eq!(enable(), first);
+        assert_eq!(run(&dock, Command::Disable), "Disconnected");
+        assert_eq!(state.registry.value(other, "PId"), Some(Dword(other_id)));
+        assert_eq!(
+            state.registry.value(other, "PName"),
+            Some(Sz("Other PC".into()))
+        );
+        assert_eq!(state.cedb.snapshot()?.records, original);
+    }
+    // Older builds could leave two PocketHLE slots after a host reset.
+    let partners = r"HKLM\Software\Microsoft\Windows CE Services\Partners";
+    assert!(state
+        .registry
+        .set_value(other, "PName", Sz("PocketHLE".into())));
+    assert!(state.registry.set_value(partners, "PCur", Dword(2)));
+    std::fs::remove_dir_all(tmp.path().join("sync"))?;
+    assert_eq!(enable(), other_id);
+    assert_eq!(dock.status().counts.remote[0], Some(8));
+    assert_eq!(state.cedb.snapshot()?.records, original);
+    Ok(())
+}

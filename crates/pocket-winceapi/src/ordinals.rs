@@ -26,12 +26,7 @@ const BTD_JSON: &str = include_str!("../data/btd-ordinals.json");
 
 #[derive(Debug, Deserialize)]
 struct OrdinalFile {
-    /// Pretty name of the DLL — informational.
-    #[allow(dead_code)]
-    dll: String,
-    /// Ordinal -> exported name.
-    #[serde(rename = "ordinals")]
-    map: HashMap<String, String>,
+    ordinals: HashMap<String, String>,
 }
 
 static ORDINAL_TABLES: Lazy<HashMap<String, HashMap<u16, String>>> = Lazy::new(|| {
@@ -45,8 +40,8 @@ static ORDINAL_TABLES: Lazy<HashMap<String, HashMap<u16, String>>> = Lazy::new(|
     ] {
         match serde_json::from_str::<OrdinalFile>(json) {
             Ok(file) => {
-                let mut converted = HashMap::with_capacity(file.map.len());
-                for (k, v) in file.map {
+                let mut converted = HashMap::with_capacity(file.ordinals.len());
+                for (k, v) in file.ordinals {
                     if let Ok(ord) = k.parse::<u16>() {
                         converted.insert(ord, v);
                     }
@@ -88,7 +83,7 @@ pub fn lookup_for_arch(dll: &str, ordinal: u16, arch: pocket_cpu::Arch) -> Optio
             let file: OrdinalFile =
                 serde_json::from_str(include_str!("../data/coredll-mips-ordinals.json"))
                     .expect("valid bundled MIPS ordinal table");
-            file.map
+            file.ordinals
                 .into_iter()
                 .map(|(key, value)| (key.parse().expect("valid ordinal"), value))
                 .collect()

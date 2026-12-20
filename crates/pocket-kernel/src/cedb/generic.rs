@@ -608,6 +608,22 @@ impl Snapshot {
 mod tests {
     use super::*;
     #[test]
+    fn obsolete_typed_record_is_rejected_before_decoding() {
+        use pocket_snapshot::fields::FieldSet;
+        let mut record = 1u16.to_le_bytes().to_vec();
+        record.extend(0x030bu16.to_le_bytes());
+        record.extend(1u16.to_le_bytes());
+        record.extend(0u64.to_le_bytes());
+        let error = crate::KernelSnapshot::read_archive(&mut record.as_slice())
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "unsupported state record 0x030b (typed_cedb) version 1"
+        );
+    }
+
+    #[test]
     fn volume_checkpoint_defers_host_publication_and_keeps_cursor_and_types() {
         let dir = tempfile::tempdir().unwrap();
         let mut v = Vfs::new();
@@ -636,7 +652,13 @@ mod tests {
                 sort: Default::default(),
             })
             .unwrap();
+        let search = store.enumerate(&mut v, None, 0).unwrap();
+        assert_eq!(store.next_database(&mut v, search), Ok(([0; 16], 1)));
         let saved = store.capture_checkpoint(&mut v).unwrap();
+        let mut bytes = Vec::new();
+        pocket_snapshot::write_value(&mut bytes, &saved).unwrap();
+        let saved: Snapshot =
+            pocket_snapshot::read_value(bytes.as_slice(), bytes.len() as u64).unwrap();
         store
             .update(&mut v, guid, |v| {
                 v.databases.get_mut(&oid).unwrap().name = "newer".into();
@@ -654,6 +676,9 @@ mod tests {
             restored.snapshot(&mut v, guid).unwrap().databases[&oid].name,
             "typed"
         );
+        assert_eq!(restored.next_database(&mut v, search), Ok((guid, oid)));
+        assert_eq!(restored.next_database(&mut v, search), Err(259));
+        assert!(restored.close_search(search));
         assert_eq!(restored.cursors.len(), 1);
         assert_eq!(restored.unmount(guid), Err(32));
         let bad = restored.update(&mut v, guid, |v| {

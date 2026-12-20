@@ -93,7 +93,7 @@ pub struct KernelSnapshot {
     0x0307, 1 => zlib: zlib::ZlibStreams;
     0x0308, 1 => native_com: crate::com::NativeState = crate::com::NativeState::default();
     0x0309, 1 => com_streams: crate::com::Streams = crate::com::Streams::default();
-    0x030b, 1 => typed_cedb: cedb::generic::Snapshot = cedb::generic::Snapshot::default();
+    0x030b, 2 => typed_cedb: cedb::generic::Snapshot = cedb::generic::Snapshot::default();
     0x030a, 1 => com_bindings: crate::com::Bindings = crate::com::Bindings::default();
     0x030c, 1 => automation: crate::automation::Snapshot = crate::automation::Snapshot::default();
     0x0318, 2 => automation_arrays: HashMap<u32, crate::automation::ArrayVector>, decode = crate::automation::read_array_record = HashMap::new();

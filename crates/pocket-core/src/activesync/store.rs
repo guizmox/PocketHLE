@@ -137,10 +137,55 @@ pub(super) enum Action<'a> {
     Remove(&'a Path),
 }
 
+// A missing host database must not consume another CE partnership slot.
+// Never adopt a foreign host, even if its ID matches a stale local copy.
+fn partnership(
+    registry: &pocket_kernel::registry::Registry,
+    saved: u32,
+    slots: [u32; 2],
+    profile: &str,
+) -> Result<(u32, u32)> {
+    let current = registry.value(PARTNERS, "PCur");
+    let mut free = None;
+    let mut owned = None;
+    let mut unrecognized = false;
+    for index in 1..=2 {
+        let path = format!(r"{PARTNERS}\P{index}");
+        match (registry.value(&path, "PId"), registry.value(&path, "PName")) {
+            (Some(Dword(id)), Some(Sz(name))) if id != 0 && name == "PocketHLE" => {
+                if !slots.contains(&id) {
+                    unrecognized = true;
+                } else if saved == id {
+                    return Ok((index, id));
+                } else if owned.is_none() || current == Some(Dword(index)) {
+                    owned = Some((index, id));
+                }
+            }
+            (None | Some(Dword(0)), None) if free.is_none() => free = Some(index),
+            _ => {}
+        }
+    }
+    if let Some(pair) = owned {
+        return Ok(pair);
+    }
+    ensure!(
+        !unrecognized,
+        "Replication agent did not recognize the saved partnership"
+    );
+    let index = free.context("Both guest partnership slots are occupied")?;
+    loop {
+        let id = std::collections::hash_map::RandomState::new().hash_one(profile) as u32;
+        if id != 0 && !slots.contains(&id) {
+            return Ok((index, id));
+        }
+    }
+}
+
 impl Device {
-    fn bind(&self, id: u32, slots: [u32; 2]) -> Result<()> {
+    fn bind(&self, saved: u32, slots: [u32; 2], profile: &str) -> Result<u32> {
         let mut registry = self.registry.process_view();
         let base = registry.isolated_copy();
+        let (i, id) = partnership(&base, saved, slots, profile)?;
         let mut staged = base.isolated_copy();
         // repllog advertises partner IDs only when a replication object exists.
         for object in ["Contacts", "Calendar", "Tasks", "Inbox"] {
@@ -181,27 +226,6 @@ impl Device {
                 );
             }
         }
-        let mut free = None;
-        let mut existing = None;
-        for i in [1, 2] {
-            let path = format!(r"{PARTNERS}\P{i}");
-            match (base.value(&path, "PId"), base.value(&path, "PName")) {
-                (Some(Dword(n)), Some(Sz(name))) if n == id && name == "PocketHLE" => {
-                    existing = Some(i)
-                }
-                (None | Some(Dword(0)), None) if free.is_none() => free = Some(i),
-                _ => {}
-            }
-        }
-        let i = existing
-            .or(free)
-            .context("Both guest partnership slots are occupied")?;
-        if existing.is_some() {
-            ensure!(
-                slots.contains(&id),
-                "Replication agent did not recognize the saved partnership"
-            );
-        }
         let path = format!(r"{PARTNERS}\P{i}");
         ensure!(
             staged.set_value(&path, "PId", Dword(id))
@@ -210,7 +234,7 @@ impl Device {
                 && registry.commit_isolated_persistent(&base, &staged),
             "Cannot save guest partnership"
         );
-        Ok(())
+        Ok(id)
     }
 
     fn sync_vfs(&self) -> pocket_kernel::vfs::Vfs {
@@ -230,6 +254,12 @@ impl Device {
         client: Option<&mut Client>,
         counts: &mut super::dock::Counts,
     ) -> Result<String> {
+        // Include library and registry errors in the native status exchange.
+        let ui = client.as_ref().map(|c| c.ui.clone());
+        let sync = ui
+            .as_ref()
+            .filter(|_| matches!(action, Action::Sync | Action::SyncDeletions))
+            .map(|ui| ui.begin());
         let (root, profile) = self.library.as_ref().context("Missing library")?;
         let (dir, _lock, mut db) = open_library(root, profile)?;
         let dir = dir.as_path();
@@ -293,36 +323,30 @@ impl Device {
         let client = client
             .filter(|c| c.connected())
             .context("Enable ActSync first")?;
+        // An import enters the sync phase only after it has been saved locally.
+        let sync = sync.unwrap_or_else(|| client.ui.begin());
         let mut vfs = self.sync_vfs();
         let slots = client
             .slots
             .context("File channel only. Install the ROM sync components for synchronization")?;
-        let paired = db.machine.id != 0
-            && (1..=2).any(|i| {
-                self.registry.value(&format!(r"{PARTNERS}\P{i}"), "PId")
-                    == Some(Dword(db.machine.id))
-            });
-        if !paired {
+        let id = match client.bound {
+            Some(id) => id,
+            None => {
+                let id = self.bind(db.machine.id, slots, profile)?;
+                client.bound = Some(id);
+                id
+            }
+        };
+        if db.machine.id != id {
             db.native = Default::default();
-            let id = loop {
-                let n = std::collections::hash_map::RandomState::new().hash_one(profile) as u32;
-                if n != 0 && !slots.contains(&n) {
-                    break n;
-                }
-            };
             db.machine = Machine {
                 id,
                 ..Default::default()
             };
+            db.last_sync_ms = None;
             persist(dir, &db)?;
         }
-        let machine = &mut db.machine;
-        if client.bound != Some(machine.id) {
-            self.bind(machine.id, slots)?;
-            client.bound = Some(machine.id);
-        }
 
-        let sync = client.ui.begin();
         counts.remote = [None; 4];
         let mut conflicts = 0;
         if let Some(path) = &self.contacts {
@@ -435,6 +459,30 @@ fn change(base: Option<&Fingerprint>, host: Fingerprint, guest: Fingerprint) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recover_only_recognized_partnerships_for_this_host() -> Result<()> {
+        let mut reg = pocket_kernel::registry::Registry::new();
+        for index in 1..=2 {
+            let path = format!(r"{PARTNERS}\P{index}");
+            assert!(reg.create_key(&path));
+            assert!(reg.set_value(&path, "PId", Dword(index)));
+            assert!(reg.set_value(&path, "PName", Sz("PocketHLE".into())));
+        }
+        assert!(reg.set_value(PARTNERS, "PCur", Dword(2)));
+        assert_eq!(partnership(&reg, 0, [1, 2], "image")?, (2, 2));
+        assert_eq!(partnership(&reg, 1, [1, 2], "image")?, (1, 1));
+        assert!(partnership(&reg, 1, [0, 0], "image").is_err());
+        for index in 1..=2 {
+            assert!(reg.set_value(
+                &format!(r"{PARTNERS}\P{index}"),
+                "PName",
+                Sz("Other".into())
+            ));
+        }
+        assert!(partnership(&reg, 1, [1, 2], "image").is_err());
+        Ok(())
+    }
+
     #[test]
     fn profiles_have_independent_records_locks_and_timestamps() -> Result<()> {
         let tmp = tempfile::tempdir()?;

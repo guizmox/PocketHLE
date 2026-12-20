@@ -115,7 +115,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0308` | 1 | Optional | Process services | `native_com` |
 | `0x0309` | 1 | Optional | Process services | `com_streams` |
 | `0x030a` | 1 | Optional | Process services | `com_bindings` |
-| `0x030b` | 1 | Optional | Process services | `typed_cedb` |
+| `0x030b` | 2 | Optional | Process services | `typed_cedb` |
 | `0x030c` | 1 | Optional | Process services | `automation` |
 | `0x030d` | 1 | Optional | Process services | `console` |
 | `0x030e` | 1 | Optional | Process services | `device_settings` |
@@ -331,6 +331,9 @@ can restore a PAL1 submission notification after the host has finished sending.
 Native-DAL snapshots from before the host SMS bridge recover the main
 executable's `SmsSend` thunk for subsequent calls. Snapshots made against
 the older emulated DAL remain incompatible with the native firmware DLL.
+
+Typed CEDB record `0x030b` version 2 saves pending database enumerations.
+Version 1 is rejected. Create a fresh snapshot if your slot contains it.
 
 Contacts and message files live in the profile's writable data. A snapshot
 with an open Contacts Database cursor carries the database contents needed

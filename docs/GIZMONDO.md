@@ -251,6 +251,9 @@ ws2.dll
 | Control Panel on that desktop | `control.exe`, `ctlpnl.exe`, `cplmain.cpl`. Add `power.cpl` if available for the native battery page. |
 | GPS & Web Services | `shdocvw.dll`, `mshtml.dll`, `urlmon.dll`, `IECEExt.dll`, `msls31.dll`, `mlang.dll`, `shdoclc.dll`, `jscript.dll` and **`default.hv`**. |
 
+The ROM’s `default.hv` also supplies OEM settings used by the native
+backup utility. Keep it in `device/Windows/` even without the browser.
+
 For the browser, copy the eight DLLs as extracted. The ninth file,
 `default.hv`, comes from **`device/rom/Registry/`**. Put it directly in
 `device/Windows/` with the DLLs. The base profile plus the browser alone
@@ -338,10 +341,11 @@ available. **Cancel** discards the staged import.
 
 | Guest volume | Writable area relative to the profile |
 | --- | --- |
+| Guest root outside the volumes below | `saves/root/` |
 | `\Flash Disk\` | `saves/flash/` |
 | `\Flash Disk2\` | `saves/flash2/` |
 | `\Windows\` | `saves/windows/` |
-| `\SD Card\` | `saves/cards/sd-card/` |
+| `\SD Card\` and `\Storage Card\` | `saves/cards/sd-card/` |
 
 The emulated **Flash Disk** has a 32 MiB quota for files in `saves/flash/`.
 Wallpapers, ringtones and SmartAdds saved to **Device** share that space.

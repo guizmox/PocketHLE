@@ -29,16 +29,13 @@ pub const CL_DLL_NAMES: [&str; 2] = ["libgles_cl.dll", "libgles_cl"];
 
 #[derive(Debug, Deserialize)]
 struct OrdinalFile {
-    #[allow(dead_code)]
-    dll: String,
-    #[serde(rename = "ordinals")]
-    map: HashMap<String, String>,
+    ordinals: HashMap<String, String>,
 }
 
 fn parse(dll: &str, json: &str) -> HashMap<u16, String> {
     match serde_json::from_str::<OrdinalFile>(json) {
         Ok(file) => file
-            .map
+            .ordinals
             .into_iter()
             .filter_map(|(k, v)| k.parse::<u16>().ok().map(|ord| (ord, v)))
             .collect(),

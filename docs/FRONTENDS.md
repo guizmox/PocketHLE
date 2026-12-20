@@ -31,7 +31,9 @@ See [Steam Deck setup](STEAMDECK.md) for Proton and Steam shortcuts.
 Each [Windows CE image](WINDOWS-CE.md#import-and-launch) or
 [GTShell installation](GIZMONDO.md#make-your-own-zip-from-prepared-files)
 has its own library, partnership and sync history. Updates preserve them.
-Uninstalling the image removes them.
+Uninstalling the image removes them. If only the host library is lost,
+**Enable ActSync** reuses the image’s recognized PocketHLE partnership.
+It cannot recover records that existed only on the host. Other PCs keep their slots.
 
 - **Desktop** — Open **ActSync (F4)** in the toolbar.
 - **Android** — Tap **Menu → ActSync** or hold **Menu**. In controller
@@ -54,7 +56,7 @@ Use the built-in browser for files. Android’s app-wide `sync/` exchange
 folder is separate from each image’s private library.
 
 - **Import to library** accepts UTF-8 `.vcf`, `.ics` and `.eml` files up to
-  8 MiB. It syncs immediately when connected, except after a snapshot restore.
+  8 MiB and 5,000 items per file. It syncs immediately when connected, except after a snapshot restore.
 - **Export library** defaults to `library.zip` with this image’s database and
   one file per contact, event, task and message. Sync first to include guest
   changes. The ZIP is unencrypted and cannot be imported directly.
@@ -100,7 +102,8 @@ other messages or snapshots may reference them.
 reconnects without merging. Check your data before choosing **Sync now**.
 The image’s local library and attachment files are not rolled back with the snapshot.
 
-Unsupported items may stay local. The library is unencrypted.
+Unsupported items may stay local. Each unencrypted library holds up to
+10,000 items and 64 MiB of serialized data.
 
 ## Desktop button toolbar
 

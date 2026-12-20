@@ -178,10 +178,9 @@ blocks and copies adjacent populated blocks together. This avoids committing
 unused heap pages on hosts with demand paging. The decoder still holds the
 uncompressed bytes until restore consumes them. No scan runs during gameplay.
 
-Executable virtual-TLB promotions use ARMv5/v6's 1 KiB tiny-page granularity,
-independently of the 4 KiB allocation and image pages. Snapshot validation must
-accept these sub-page addresses, while retaining sorted, unique, aligned and
-32-bit-range checks. Chix exercises this distinction during ordinary execution.
+ARM uses 4 KiB virtual TLB pages. Restore accepts older 1 KiB fetch promotion
+hints, aligns them to 4 KiB and merges duplicates. Validation still requires
+sorted, unique hints aligned to at least 1 KiB within the 32-bit address space.
 [ARM memory snapshot](../crates/pocket-cpu/src/unicorn_memory_snapshot.rs) ·
 [ARM execution snapshot](../crates/pocket-cpu/src/unicorn_execution_snapshot.rs)
 
@@ -205,7 +204,7 @@ accept these sub-page addresses, while retaining sorted, unique, aligned and
 | Winsock IPv4 UDP | Guest socket IDs, addresses and options are saved. The host socket binds again on first use, and reports the host error if the saved address is unavailable. Queued datagrams are discarded and pending DNS lookups restart. |
 | Bluetooth Classic | Registered COM ports, open aliases, receive queues, sockets, inquiry progress, partial-write offsets and timeout settings. Restore retains received data then reports transport loss (normally 10054); pending discovery is cancelled (995). It does not reconnect endpoints, restart discovery or replay outbound writes. New operations use the current permission-gated native service. |
 | zlib.dll HLE streams | Decoder state, bounded sliding output window, partial header/dictionary negotiation, checksum, terminal status and handle allocator. Restore resumes the stream at its saved input/output position without replaying consumed input. |
-| CEDB | Open Contacts Database cursors, allocator and database contents. Persistent backing is queued into the common file transaction using the current launch path. Closed persistent databases are not rewound. |
+| CEDB | Open Contacts Database cursors, allocator and database contents. Persistent backing is queued into the common file transaction using the current launch path. Closed persistent contact stores keep current data. Typed CEDB saves mounted volumes, volumes with open cursors and pending database enumeration results. The [ActSync library](FRONTENDS.md#local-actsync) stays outside the snapshot. |
 
 Unsupported live resources cause capture to fail with a diagnostic. HTTP and
 Bluetooth providers must explicitly support non-consuming receive capture;

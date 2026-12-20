@@ -13,7 +13,6 @@ use crate::{regs::ArmReg, Arch, Cpu, CpuError, Prot, StopReason};
 struct Page {
     bytes: Vec<u8>,
     shared: Option<(std::sync::Arc<crate::shared_memory::SharedRegion>, u32)>,
-    #[allow(dead_code)]
     prot: Prot,
 }
 

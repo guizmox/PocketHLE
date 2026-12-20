@@ -13,17 +13,31 @@ enum Phase {
 }
 
 #[derive(Default)]
-pub(in crate::activesync) struct Ui {
-    phase: Mutex<Phase>,
-    requested: AtomicBool,
+struct State {
+    phase: Phase,
+    requested: bool,
 }
 
+#[derive(Default)]
+pub(in crate::activesync) struct Ui(Mutex<State>);
+
 impl Ui {
-    pub(in crate::activesync) fn take_request(&self) -> bool {
-        self.requested.swap(false, Ordering::AcqRel)
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    pub(in crate::activesync) fn take_request(&self) -> bool {
+        let mut state = self.state();
+        if !std::mem::take(&mut state.requested) {
+            return false;
+        }
+        // Never expose the previous result while the worker starts a new merge.
+        state.phase = Phase::Syncing;
+        true
+    }
+
     pub(in crate::activesync) fn begin(&self) -> Exchange<'_> {
-        *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = Phase::Syncing;
+        self.state().phase = Phase::Syncing;
         Exchange(self)
     }
 }
@@ -31,15 +45,15 @@ pub(in crate::activesync) struct Exchange<'a>(&'a Ui);
 impl Exchange<'_> {
     pub(in crate::activesync) fn complete(self, clean: bool) {
         if clean {
-            *self.0.phase.lock().unwrap_or_else(|e| e.into_inner()) = Phase::Current;
+            self.0.state().phase = Phase::Current;
         }
     }
 }
 impl Drop for Exchange<'_> {
     fn drop(&mut self) {
-        let mut phase = self.0.phase.lock().unwrap_or_else(|e| e.into_inner());
-        if *phase == Phase::Syncing {
-            *phase = Phase::Failed;
+        let mut state = self.0.state();
+        if state.phase == Phase::Syncing {
+            state.phase = Phase::Failed;
         }
     }
 }
@@ -96,8 +110,7 @@ impl Channel {
         })
     }
     pub(super) fn poll(&mut self, state: &mut KernelState) -> Result<bool> {
-        let phase = *self.ui.phase.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.opened && phase != Phase::Idle {
+        if !self.opened && self.ui.state().phase != Phase::Idle {
             // Same activation request as a second invocation of repllog.
             if let Some((&hwnd, _)) = state
                 .window_classes
@@ -139,7 +152,7 @@ impl Channel {
                         self.sent = Phase::Idle;
                     }
                     2 => {
-                        self.ui.requested.store(true, Ordering::Release);
+                        self.ui.state().requested = true;
                         self.sent = Phase::Idle;
                     }
                     _ => {}
@@ -151,7 +164,14 @@ impl Channel {
         if !self.ready {
             return Ok(false);
         }
-        if phase != self.sent && !self.ui.requested.load(Ordering::Acquire) {
+        let phase = {
+            let state = self.ui.state();
+            if state.requested {
+                return Ok(false);
+            }
+            state.phase
+        };
+        if phase != self.sent {
             let data = packet(phase, &self.current);
             ensure!(peer.write(&data) == Ok(data.len()), "Status write failed");
             self.sent = phase;
@@ -194,18 +214,30 @@ fn packet(phase: Phase, current: &[u16]) -> Vec<u8> {
 mod tests {
     use super::*;
     #[test]
+    fn guest_request_cannot_replay_previous_success() {
+        let ui = Ui::default();
+        ui.begin().complete(true);
+        ui.state().requested = true;
+        assert!(ui.take_request());
+        assert!(ui.state().phase == Phase::Syncing);
+        assert!(!ui.take_request());
+        drop(ui.begin());
+        assert!(ui.state().phase == Phase::Failed);
+    }
+
+    #[test]
     fn only_a_clean_exchange_reports_current() {
         let ui = Ui::default();
         for outcome in [None, Some(false), Some(true)] {
             {
                 let exchange = ui.begin();
-                assert!(*ui.phase.lock().unwrap() == Phase::Syncing);
+                assert!(ui.state().phase == Phase::Syncing);
                 if let Some(clean) = outcome {
                     exchange.complete(clean);
                 }
             }
             let packet = packet(
-                *ui.phase.lock().unwrap(),
+                ui.state().phase,
                 &"$UPTODATE$".encode_utf16().collect::<Vec<_>>(),
             );
             if outcome == Some(true) {
