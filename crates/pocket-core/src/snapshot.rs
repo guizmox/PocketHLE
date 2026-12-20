@@ -37,9 +37,11 @@ pub struct SessionSnapshot {
     executable: [u8; 32],
     environment: std::collections::BTreeMap<String, String>,
     cpu: ArmExecutionSnapshot,
-    kernel: KernelSnapshot,
-    egl: EglSessionSnapshot,
-    native_d3dm: Option<pocket_winceapi::d3dm::Snapshot>,
+    // Child sessions decode while the parent is still on the stack. Keep large
+    // sections out of the by-value session and its deserialization temporaries.
+    kernel: Box<KernelSnapshot>,
+    egl: Box<EglSessionSnapshot>,
+    native_d3dm: Option<Box<pocket_winceapi::d3dm::Snapshot>>,
     programmable: Option<pocket_winceapi::gles2::ProgrammableSnapshot>,
     media: pocket_winceapi::MediaSnapshot,
     media_events: pocket_winceapi::MediaEventSnapshot,
@@ -112,9 +114,11 @@ impl SessionSnapshot {
             environment: Default::default(),
             executable,
             cpu,
-            kernel,
-            egl,
-            native_d3dm: pocket_winceapi::d3dm::capture().map_err(anyhow::Error::msg)?,
+            kernel: Box::new(kernel),
+            egl: Box::new(egl),
+            native_d3dm: pocket_winceapi::d3dm::capture()
+                .map_err(anyhow::Error::msg)?
+                .map(Box::new),
             programmable,
             media,
             media_events: pocket_winceapi::capture_snapshot_media_events()
@@ -159,7 +163,7 @@ impl SessionSnapshot {
             ),
         )?;
         write_section(&mut buffered, &mut remaining, ARM, &self.cpu)?;
-        let kernel = pocket_snapshot::fields::Plan::new(&self.kernel)?;
+        let kernel = pocket_snapshot::fields::Plan::new(self.kernel.as_ref())?;
         consume_budget(&mut remaining, kernel.encoded_len())?;
         buffered.write_all(&KERNEL.to_le_bytes())?;
         buffered.write_all(&KERNEL_VERSION.to_le_bytes())?;
@@ -251,7 +255,7 @@ impl SessionSnapshot {
                 (ARM, 1) => cpu = Some(read_section(&mut section)?),
                 (KERNEL, KERNEL_VERSION) => {
                     use pocket_snapshot::fields::FieldSet;
-                    kernel = Some(KernelSnapshot::read_archive(&mut section)?);
+                    kernel = Some(Box::new(KernelSnapshot::read_archive(&mut section)?));
                 }
                 (KERNEL, _) => {
                     return Err(invalid(format!(
@@ -477,8 +481,11 @@ impl Emulator {
             .transpose()
             .map_err(anyhow::Error::msg)?;
         saved.egl.restore().map_err(anyhow::Error::msg)?;
-        pocket_winceapi::d3dm::restore_snapshot(saved.native_d3dm, &process.state)
-            .map_err(anyhow::Error::msg)?;
+        pocket_winceapi::d3dm::restore_snapshot(
+            saved.native_d3dm.map(|state| *state),
+            &process.state,
+        )
+        .map_err(anyhow::Error::msg)?;
         pocket_winceapi::gles2::restore_snapshot(saved.programmable).map_err(anyhow::Error::msg)?;
         saved
             .media
