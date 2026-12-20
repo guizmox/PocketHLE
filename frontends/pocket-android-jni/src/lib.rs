@@ -1618,7 +1618,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativeActiveSync<'a>(
         let action = jstring_to_string(&mut env, action)?;
         let path = jstring_to_string(&mut env, local)?;
         let guest = jstring_to_string(&mut env, remote)?;
-        Some(session.active_sync(&action, path.into(), guest))
+        Some(session.active_sync(&action, path, guest))
     })()
     .unwrap_or_else(|| "Session unavailable".into());
     new_jstring(&env, result)

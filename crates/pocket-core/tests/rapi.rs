@@ -382,16 +382,38 @@ fn contacts_survive_late_guest_changes_and_restart() -> anyhow::Result<()> {
             format!("BEGIN:VCARD\nVERSION:3.0\nFN:Local {i}\nTEL;TYPE=CELL:123{i}\nEND:VCARD\n")
         })
         .collect::<String>();
-    std::fs::write(&input, cards)?;
+    std::fs::write(&input, &cards)?;
     let dock = Dock::default();
     let last_sync;
     {
         let mut emu = load_shell(tmp.path())?;
         let state = &mut emu.process_mut().unwrap().state;
         let _lease = dock.attach(Device::capture(state, None).with_library(tmp.path(), "shell"))?;
+        let stale = Command::ImportVcards(cards.clone());
+        assert!(dock
+            .update_for_profile("previous", stale)
+            .contains("image changed"));
+        let first = cards.split_inclusive("END:VCARD").next().unwrap();
+        assert_eq!(
+            dock.update_for_profile("shell", Command::ImportVcards(first.to_owned())),
+            "Working…"
+        );
+        assert!(wait_for_dock(&dock).starts_with("Imported 1 locally"));
+        assert_eq!(dock.status().counts.local, Some([1, 0, 0, 0]));
+        assert!(state.cedb.snapshot()?.records.is_empty());
         assert!(run(&dock, Command::Enable).starts_with("Connected"));
-        for _ in 0..2 {
-            let msg = run(&dock, Command::Import(input.clone()));
+        assert_eq!(state.cedb.snapshot()?.records.len(), 1);
+        let malformed = format!("{cards}BEGIN:VCARD\nFN:Incomplete");
+        assert!(run(&dock, Command::ImportVcards(malformed)).contains("incomplete"));
+        assert_eq!(dock.status().counts.local, Some([1, 0, 0, 0]));
+        assert_eq!(state.cedb.snapshot()?.records.len(), 1);
+        // The same contacts from memory and a file must share identities.
+        for command in [
+            Command::ImportVcards(cards.clone()),
+            Command::Import(input),
+            Command::ImportVcards(cards),
+        ] {
+            let msg = run(&dock, command);
             assert!(msg.ends_with("3 records · 0 conflicts"), "{msg}");
             assert_eq!(state.cedb.snapshot()?.records.len(), 3);
             assert_eq!(dock.status().counts.remote[0], Some(3));

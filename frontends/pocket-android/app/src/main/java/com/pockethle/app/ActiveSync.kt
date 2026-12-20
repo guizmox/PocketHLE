@@ -1,13 +1,20 @@
 package com.pockethle.app
 
-import android.app.Activity
 import android.app.AlertDialog
+import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,7 +26,7 @@ private enum class SessionAction(val label: String) {
 }
 
 internal fun showSessionMenu(
-    activity: Activity,
+    activity: GameActivity,
     currentSession: () -> Long,
     supportsActSync: Boolean,
     settings: () -> Unit,
@@ -46,7 +53,7 @@ internal fun showSessionMenu(
 }
 
 /** Transfers use an app-private exchange directory, without broad storage permissions. */
-internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
+internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) {
     val root = activity.getExternalFilesDir("sync")
     val panel = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
@@ -214,6 +221,25 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
     label(root?.let { "Android folder: ${it.absolutePath}" } ?: "Exchange folder unavailable")
     label("Export .zip for the full library or .vcf, .ics, .eml or .mail for individual collections.")
     val importFile = button("Import to library") { browse(PickerAction.IMPORT) }
+    var profile: String? = null
+    var importing: Job? = null
+    val contacts = button("Import contacts from this device") {
+        val target = profile ?: return@button
+        if (importing?.isActive == true) return@button
+        importing = activity.lifecycleScope.launch {
+            try {
+                check(activity.requestContactsPermission()) { "Contacts access denied. You can import a vCard instead." }
+                val cards = activity.readContactCards()
+                if (currentSession() != session || activity.isFinishing || activity.isDestroyed) return@launch
+                val result = NativeBridge.nativeActiveSync(session, "importVcards", cards, target)
+                if (result != "Working…") Toast.makeText(activity, result, Toast.LENGTH_LONG).show()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Toast.makeText(activity, error.message ?: "Contact import failed.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     val exportFile = button("Export library") { browse(PickerAction.EXPORT) }
     val sync = button("Sync now") { update("sync") }
     val remove = button("Remove exact file matches") { browse(PickerAction.REMOVE) }
@@ -237,7 +263,10 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
             val raw = NativeBridge.nativeActiveSync(session, "status", "", "")
             val state = if (raw.startsWith("{")) JSONObject(raw) else JSONObject()
             val connected = state.optBoolean("connected")
-            val busy = state.optBoolean("busy")
+            profile = if (state.isNull("profile")) null else state.getString("profile")
+            val reading = importing?.isActive == true
+            val busy = reading || state.optBoolean("busy")
+            contacts.isEnabled = !busy && profile != null
             listOf(importFile, exportFile, remove).forEach {
                 it.isEnabled = root != null && !busy && !state.isNull("profile")
             }
@@ -262,6 +291,7 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
                 "$label    ${value("local", i)} / ${value("remote", i)}"
             }.joinToString("\n", prefix = "Last successful sync: $last\nLibrary / Device\n")
             status.text = when {
+                reading -> "Reading contacts…"
                 busy -> "Working…"
                 raw.startsWith("{") -> state.optString("message").ifBlank { "Start a Windows CE image or GTShell first." }
                 else -> raw
@@ -270,8 +300,50 @@ internal fun showActiveSync(activity: Activity, currentSession: () -> Long) {
         }
     }
     dialog.setOnDismissListener {
+        importing?.cancel()
         picker?.dismiss()
         status.removeCallbacks(poll)
     }
     poll.run()
+}
+
+private suspend fun GameActivity.readContactCards(): String = withContext(Dispatchers.IO) {
+    val cursor = contentResolver.query(
+        Phone.CONTENT_URI, arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER), null, null, null
+    ) ?: error("Could not read contacts.")
+    cursor.use {
+        val batch = ContactCards()
+        while (it.moveToNext()) {
+            ensureActive()
+            batch.add(it.getString(0), it.getString(1))
+        }
+        batch.finish()
+    }
+}
+
+// One card per distinct phone row. Keep the same limits as file imports and
+// reject an oversized batch before submitting any part of it.
+internal class ContactCards {
+    private val cards = linkedSetOf<String>()
+    private var bytes = 0
+
+    fun add(displayName: String?, phone: String?) {
+        val name = displayName?.trim().orEmpty()
+        val number = phone?.trim().orEmpty()
+        if (name.isEmpty() || number.isEmpty()) return
+        check('\u0000' !in name && '\u0000' !in number) { "Invalid contact data." }
+        check(name.length <= 1024 && number.length <= 128) { "Contact name or phone number too long." }
+        val card = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:${escape(name)}\r\nTEL;TYPE=CELL:${escape(number)}\r\nEND:VCARD\r\n"
+        if (!cards.add(card)) return
+        bytes += card.toByteArray().size
+        check(cards.size <= 5000 && bytes <= 8 * 1024 * 1024) { "Contact import exceeds the ActSync limit." }
+    }
+
+    private fun escape(value: String) = value.replace("\\", "\\\\").replace(",", "\\,")
+        .replace(";", "\\;").replace('\r', ' ').replace('\n', ' ')
+
+    fun finish(): String {
+        check(cards.isNotEmpty()) { "No contacts with a name and phone number found." }
+        return cards.joinToString("")
+    }
 }

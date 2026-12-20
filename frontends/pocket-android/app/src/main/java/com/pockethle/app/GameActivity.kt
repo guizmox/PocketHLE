@@ -28,6 +28,7 @@ import android.view.KeyEvent
 import android.content.pm.PackageManager
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CompletableDeferred
 
 /**
  * Hosts the emulator output for one game.
@@ -40,6 +41,27 @@ import androidx.core.content.ContextCompat
  * worker to stop on Back / `onDestroy`.
  */
 class GameActivity : AppCompatActivity() {
+    private var contactsRequest: CompletableDeferred<Boolean>? = null
+    private val contactsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        contactsRequest?.complete(granted)
+        contactsRequest = null
+    }
+
+    internal suspend fun requestContactsPermission(): Boolean {
+        val permission = android.Manifest.permission.READ_CONTACTS
+        if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) return true
+        contactsRequest?.let { return it.await() }
+        val request = CompletableDeferred<Boolean>()
+        contactsRequest = request
+        try {
+            contactsPermission.launch(permission)
+        } catch (error: RuntimeException) {
+            contactsRequest = null
+            throw error
+        }
+        return request.await()
+    }
+
     private var smsPermissionId = 0L
     private val smsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         val id = smsPermissionId

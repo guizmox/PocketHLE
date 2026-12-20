@@ -1,23 +1,12 @@
-//! Import contact and SMS backup files into one stopped Gizmondo shell profile.
+//! Import SMS backup files into one stopped Gizmondo shell profile.
 use anyhow::{bail, ensure, Result};
-use pocket_core::kernel::cedb::{ContactStore, Properties};
 use pocket_library::{gizmondo_profile::FLASH, GameEntry};
-use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 
 pub const MAX_IMPORT_BYTES: usize = 8 * 1024 * 1024;
-pub const MAX_CONTACTS: usize = 5000;
 const MAX_SMS: usize = 100;
 pub(super) const CONTACTS_FILE: &str = "cedb-contacts.json";
-
-use pocket_core::kernel::cedb::{GIVEN_NAME, MOBILE_NUMBER, SORT_NAME};
-
-#[derive(serde::Deserialize)]
-struct Contact {
-    name: String,
-    number: String,
-}
 
 struct Sms {
     number: String,
@@ -27,23 +16,18 @@ struct Sms {
     read: bool,
 }
 
-pub fn import_file(game: &GameEntry, root: &Path, kind: &str, path: &Path) -> Result<usize> {
+pub fn import_sms_file(game: &GameEntry, root: &Path, path: &Path) -> Result<usize> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(MAX_IMPORT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    import_bytes(game, root, kind, &bytes)
+    import_sms_bytes(game, root, &bytes)
 }
 
-pub fn import_bytes(game: &GameEntry, root: &Path, kind: &str, bytes: &[u8]) -> Result<usize> {
+pub fn import_sms_bytes(game: &GameEntry, root: &Path, bytes: &[u8]) -> Result<usize> {
     ensure!(bytes.len() <= MAX_IMPORT_BYTES, "Import file is too large");
     let saves = checked_save_dir(game, root)?;
-    match kind {
-        "contacts" => import_contacts(&saves, vcard_contacts(std::str::from_utf8(bytes)?)?),
-        "device_contacts" => import_contacts(&saves, serde_json::from_slice(bytes)?),
-        "sms" => import_sms(&saves, xml_sms(bytes)?),
-        _ => bail!("Unknown GTShell import type"),
-    }
+    import_sms(&saves, xml_sms(bytes)?)
 }
 
 fn checked_save_dir(game: &GameEntry, root: &Path) -> Result<std::path::PathBuf> {
@@ -54,151 +38,6 @@ fn checked_save_dir(game: &GameEntry, root: &Path) -> Result<std::path::PathBuf>
         "Invalid GTShell save directory"
     );
     Ok(saves)
-}
-
-fn import_contacts(saves: &Path, contacts: Vec<Contact>) -> Result<usize> {
-    let path = saves.join(CONTACTS_FILE);
-    match path.symlink_metadata() {
-        Ok(_) => ensure!(
-            pocket_core::cab::plain_path_below(saves, &path, false),
-            "Invalid GTShell contacts file"
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    let candidates: Vec<Properties> = contacts
-        .into_iter()
-        .take(MAX_CONTACTS)
-        .filter_map(|contact| {
-            let name = contact.name.trim();
-            let number = contact
-                .number
-                .trim()
-                .strip_prefix("tel:")
-                .unwrap_or(contact.number.trim());
-            let number: String = number
-                .chars()
-                .filter(|ch| !matches!(ch, ' ' | '(' | ')' | '-' | '.'))
-                .collect();
-            if name.is_empty()
-                || name.contains('\0')
-                || number.is_empty()
-                || number.len() > 30
-                || !number
-                    .strip_prefix('+')
-                    .unwrap_or(&number)
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit())
-                || number == "+"
-            {
-                return None;
-            }
-            let name: Vec<_> = name
-                .chars()
-                .take(80)
-                .collect::<String>()
-                .encode_utf16()
-                .collect();
-            Some(BTreeMap::from([
-                (GIVEN_NAME, name.clone()),
-                (SORT_NAME, name),
-                (MOBILE_NUMBER, number.encode_utf16().collect()),
-            ]))
-        })
-        .collect();
-    let mut store = ContactStore::default();
-    store.path = Some(path);
-    let mut count = 0;
-    let mut exhausted = false;
-    store
-        .update(|db| {
-            let mut existing: HashSet<_> = db
-                .records
-                .values()
-                .filter_map(|record| {
-                    Some((
-                        record.get(&SORT_NAME)?.clone(),
-                        record.get(&MOBILE_NUMBER)?.clone(),
-                    ))
-                })
-                .collect();
-            for record in candidates {
-                if existing.insert((record[&SORT_NAME].clone(), record[&MOBILE_NUMBER].clone())) {
-                    let Some(next) = db.alloc_oid() else {
-                        exhausted = true;
-                        return None;
-                    };
-                    db.records.insert(next, record);
-                    count += 1;
-                }
-            }
-            if count == 0 {
-                return None;
-            }
-            db.sort = SORT_NAME;
-            Some(())
-        })?
-        .map_or_else(
-            || {
-                ensure!(!exhausted, "GTShell contact IDs are exhausted");
-                Ok(0)
-            },
-            |()| Ok(count),
-        )
-}
-
-fn vcard_contacts(file: &str) -> Result<Vec<Contact>> {
-    let mut unfolded = Vec::<String>::new();
-    for line in file.lines() {
-        if let Some(continuation) = line.strip_prefix([' ', '\t']) {
-            if let Some(previous) = unfolded.last_mut() {
-                previous.push_str(continuation);
-            }
-        } else {
-            unfolded.push(line.to_owned());
-        }
-    }
-    let mut output = Vec::new();
-    let mut name = None;
-    let mut numbers = Vec::new();
-    let mut cards = 0;
-    for line in unfolded {
-        if line.eq_ignore_ascii_case("BEGIN:VCARD") {
-            name = None;
-            numbers.clear();
-        } else if line.eq_ignore_ascii_case("END:VCARD") {
-            cards += 1;
-            if let Some(name) = name.take() {
-                output.extend(
-                    numbers
-                        .drain(..)
-                        .take(MAX_CONTACTS - output.len())
-                        .map(|number| Contact {
-                            name: String::clone(&name),
-                            number,
-                        }),
-                );
-            }
-            if output.len() >= MAX_CONTACTS {
-                break;
-            }
-        } else if let Some((attribute, value)) = line.split_once(':') {
-            let field = attribute.split(';').next().unwrap_or_default();
-            let field = field.rsplit('.').next().unwrap_or_default();
-            if field.eq_ignore_ascii_case("FN") {
-                name = Some(
-                    value
-                        .replace("\\,", ",")
-                        .replace("\\;", ";")
-                        .replace("\\\\", "\\"),
-                );
-            } else if field.eq_ignore_ascii_case("TEL") {
-                numbers.push(value.to_owned());
-            }
-        }
-    }
-    ensure!(cards != 0, "Expected a UTF-8 vCard file");
-    Ok(output)
 }
 
 fn xml_sms(bytes: &[u8]) -> Result<Vec<Sms>> {
@@ -413,12 +252,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_exports_preserve_names_and_decode_sms_escaping() {
-        let vcard = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Alice\r\n Example\r\nTEL;TYPE=CELL:+33123456789\r\nEND:VCARD\r\n";
-        let contacts = vcard_contacts(vcard).unwrap();
-        assert_eq!(contacts.len(), 1);
-        assert_eq!(contacts[0].name, "AliceExample");
-        assert_eq!(contacts[0].number, "+33123456789");
+    fn sms_backup_decodes_escaping_and_preserves_status() {
         let file = br#"<smses><sms address="+33123456789" body="Exemple &amp; test" date="1796894401000" type="1" read="0"/><sms address="12345" body="Draft" date="1796894400000" type="3" read="1"/></smses>"#;
         let sms = xml_sms(file).unwrap();
         assert_eq!(sms.len(), 1);

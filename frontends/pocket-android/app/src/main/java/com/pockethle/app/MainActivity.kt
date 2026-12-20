@@ -1217,30 +1217,6 @@ class MainActivity : HostKeyActivity() {
         }
     }
 
-    private var contactsPermissionCallback: ((Boolean) -> Unit)? = null
-    private val contactsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val callback = contactsPermissionCallback
-        contactsPermissionCallback = null
-        callback?.invoke(granted)
-    }
-
-    private fun requestContactsPermission(callback: (Boolean) -> Unit) {
-        val permission = android.Manifest.permission.READ_CONTACTS
-        if (androidx.core.content.ContextCompat.checkSelfPermission(this, permission) ==
-            android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            callback(true)
-            return
-        }
-        contactsPermissionCallback = callback
-        try {
-            contactsPermission.launch(permission)
-        } catch (error: RuntimeException) {
-            contactsPermissionCallback = null
-            throw error
-        }
-    }
-
     private fun launchGame(entry: GameEntry) {
         if (libraryBusy || firstImportActive || launchPending) return
         launchPending = true
@@ -1253,7 +1229,7 @@ class MainActivity : HostKeyActivity() {
                         }
                     }
                     GtshellOptions(this@MainActivity, rootDir, entry, options, ::pickGtshellDocument,
-                        ::requestContactsPermission, ::handleHostKeyEvent,
+                        ::handleHostKeyEvent,
                         onLaunch = { startGame(entry) }, onDismiss = { launchPending = false }).show()
                     return@launch
                 }

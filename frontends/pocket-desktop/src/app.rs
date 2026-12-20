@@ -7134,21 +7134,16 @@ impl PocketLauncher {
                     });
                 }
             }
-            Outcome::Selected(purpose @ (Purpose::GtshellContacts | Purpose::GtshellSms), path) => {
+            Outcome::Selected(Purpose::GtshellSms, path) => {
                 if let Some((game, _)) = &self.gtshell_startup {
-                    let kind = if purpose == Purpose::GtshellContacts {
-                        "contacts"
-                    } else {
-                        "sms"
-                    };
                     self.gtshell_data_importing = true;
                     self.gtshell_data_notice = Some("Importing…".into());
                     let root = self.library.root().to_path_buf();
                     let game = game.clone();
                     let tx = self.events_tx.clone();
                     std::thread::spawn(move || {
-                        let result = pocket_session::gizmondo_profile::user_data::import_file(
-                            &game, &root, kind, &path,
+                        let result = pocket_session::gizmondo_profile::user_data::import_sms_file(
+                            &game, &root, &path,
                         )
                         .map_err(|error| format!("{error:#}"));
                         let _ = tx.send(UiEvent::GtshellDataImported(result));
@@ -7405,10 +7400,9 @@ impl PocketLauncher {
                             options.smartadds = Some(smartadds);
                         }
                         ui.separator();
-                        if crate::controller_ui::button(ui, "Import contacts from file…").clicked()
-                        {
-                            import = Some(crate::file_dialog::Purpose::GtshellContacts);
-                        }
+                        ui.label(
+                            "Use ActSync during emulation to sync contacts and other PIM data.",
+                        );
                         if crate::controller_ui::button(ui, "Import up to 100 SMS from file…")
                             .clicked()
                         {

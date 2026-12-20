@@ -57,6 +57,9 @@ folder is separate from each image’s private library.
 
 - **Import to library** accepts UTF-8 `.vcf`, `.ics` and `.eml` files up to
   8 MiB and 5,000 items per file. It syncs immediately when connected, except after a snapshot restore.
+- **Import contacts from this device** (Android) asks for Contacts access
+  and imports one card per distinct name and phone number into the current
+  library. The same limits and sync rules apply. Android contacts stay unchanged.
 - **Export library** defaults to `library.zip` with this image’s database and
   one file per contact, event, task and message. Sync first to include guest
   changes. The ZIP is unencrypted and cannot be imported directly.

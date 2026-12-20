@@ -270,7 +270,7 @@ impl Session {
     }
 
     #[cfg(feature = "unicorn")]
-    pub fn active_sync(&self, action: &str, local: std::path::PathBuf, remote: String) -> String {
+    pub fn active_sync(&self, action: &str, local: String, remote: String) -> String {
         use pocket_core::activesync::Command;
         let _gate = self
             .state
@@ -317,16 +317,19 @@ impl Session {
                 _ => "Folder unavailable".into(),
             };
         }
+        if action == "importVcards" {
+            return dock.update_for_profile(&remote, Command::ImportVcards(local));
+        }
         let command = match action {
             "enable" => Some(Command::Enable),
             "disable" => Some(Command::Disable),
             "sync" => Some(Command::Sync),
             "deletions" => Some(Command::SyncDeletions),
-            "remove" => Some(Command::Remove(local)),
-            "import" => Some(Command::Import(local)),
-            "export" => Some(Command::Export(local)),
-            "send" => Some(Command::Send(local, remote)),
-            "receive" => Some(Command::Receive(local, remote)),
+            "remove" => Some(Command::Remove(local.into())),
+            "import" => Some(Command::Import(local.into())),
+            "export" => Some(Command::Export(local.into())),
+            "send" => Some(Command::Send(local.into(), remote)),
+            "receive" => Some(Command::Receive(local.into(), remote)),
             _ => None,
         };
         self.state.dock.update(command)

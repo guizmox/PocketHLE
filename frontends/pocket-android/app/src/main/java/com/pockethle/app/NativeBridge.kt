@@ -72,7 +72,7 @@ object NativeBridge {
     @JvmStatic external fun isColorsGame(libraryRoot: String, id: String): Boolean
     @JvmStatic external fun readGtshellOptions(libraryRoot: String, id: String): String
     @JvmStatic external fun writeGtshellOptions(libraryRoot: String, id: String, options: String): String
-    @JvmStatic external fun importGtshellData(libraryRoot: String, id: String, kind: String, data: ByteArray): String
+    @JvmStatic external fun importGtshellSms(libraryRoot: String, id: String, data: ByteArray): String
     @JvmStatic external fun colorsLanguages(libraryRoot: String, id: String): String
     @JvmStatic external fun unlockColorsTurfWars(libraryRoot: String, id: String): String
 

@@ -34,6 +34,7 @@ pub enum Command {
     Enable,
     Disable,
     Import(PathBuf),
+    ImportVcards(String),
     Export(PathBuf),
     Sync,
     SyncDeletions,
@@ -65,6 +66,9 @@ impl Command {
                 }
             }
             Self::Import(path) => device.exchange(Action::Import(&path), client.as_mut(), counts),
+            Self::ImportVcards(cards) => {
+                device.exchange(Action::ImportVcards(&cards), client.as_mut(), counts)
+            }
             Self::Export(path) => device.exchange(Action::Export(&path), None, counts),
             Self::SyncDeletions => device.exchange(Action::SyncDeletions, client.as_mut(), counts),
             Self::Remove(path) => device.exchange(Action::Remove(&path), None, counts),
@@ -339,15 +343,16 @@ impl Dock {
             return "Service stopped".into();
         }
         if profile.is_some() && profile != status.profile.as_deref() {
-            return "ActSync image changed. Select the file again.".into();
+            return "ActSync image changed. Try again.".into();
         }
-        if !status.busy {
-            if let Some(cmd) = command {
-                if session.tx.try_send(cmd).is_err() {
-                    return "Service unavailable".into();
-                }
-                status.busy = true;
+        if let Some(cmd) = command {
+            if status.busy {
+                return "ActSync busy. Try again.".into();
             }
+            if session.tx.try_send(cmd).is_err() {
+                return "Service unavailable".into();
+            }
+            status.busy = true;
         }
         if status.busy {
             "Working…".into()

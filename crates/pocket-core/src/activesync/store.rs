@@ -131,6 +131,7 @@ fn persist(dir: &Path, db: &Library) -> Result<()> {
 pub(super) enum Action<'a> {
     Inspect,
     Import(&'a Path),
+    ImportVcards(&'a str),
     Export(&'a Path),
     Sync,
     SyncDeletions,
@@ -267,7 +268,7 @@ impl Device {
         counts.local = Some(native::counts(&db.records));
         let mut prefix = String::new();
         let deletions = matches!(action, Action::SyncDeletions);
-        match action {
+        let incoming = match action {
             Action::Inspect => {
                 counts.remote = [None; 4];
                 let contacts = self.contact_count();
@@ -286,6 +287,7 @@ impl Device {
                 return formats::archive(path, &db);
             }
             Action::Export(path) => return formats::export(path, &db.records),
+            Action::ImportVcards(cards) => Some(formats::parse_format("vcf", cards)?),
             Action::Import(path) | Action::Remove(path) => {
                 let data = super::dock::read_local(path, LIMIT)?;
                 let incoming = parse(
@@ -310,15 +312,18 @@ impl Device {
                         incoming.len()
                     ));
                 }
-                prefix = format!("Imported {} locally. ", incoming.len());
-                import_records(&mut db.records, incoming)?;
-                persist(dir, &db)?;
-                counts.local = Some(native::counts(&db.records));
-                if client.is_none() || self.restored {
-                    return Ok(prefix);
-                }
+                Some(incoming)
             }
-            Action::Sync | Action::SyncDeletions => {}
+            Action::Sync | Action::SyncDeletions => None,
+        };
+        if let Some(incoming) = incoming {
+            prefix = format!("Imported {} locally. ", incoming.len());
+            import_records(&mut db.records, incoming)?;
+            persist(dir, &db)?;
+            counts.local = Some(native::counts(&db.records));
+            if client.is_none() || self.restored {
+                return Ok(prefix);
+            }
         }
         let client = client
             .filter(|c| c.connected())

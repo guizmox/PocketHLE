@@ -446,7 +446,6 @@ button to go back.
 | **Server origin** | The default is the VPS used for Colors. Enter an HTTPS origin such as `https://my-server.example` to replace it. To use the original addresses, turn off both MyGiz options and clear the field. |
 | **Send registration to this server** | On for new profiles. Profiles saved before this option was introduced keep it off until enabled. PocketHLE forwards the wizard's encoded registration packet to the configured HTTPS or local loopback server. |
 | **Enable SmartAdds** | On by default. Launch once to choose a language if the profile is new. SmartAdds uses **GPRS/data** and the configured server’s catalogue. |
-| **Import contacts** | On Android, use **Import contacts from this device** and allow Contacts access when prompted. On Android and desktop you can also select a UTF-8 vCard with names and phone numbers. |
 | **Import up to 100 SMS** | Select an SMS Backup & Restore XML export on Android or desktop. The import selects the 100 newest received and sent SMS and adds them to GTShell's Inbox and Sent folders. The Messaging counter shows unread SMS. Reimport the same XML to repair the read status of messages written by an older PocketHLE build. |
 | **Import SD Card (ZIP or VHD image)…** | Select a ZIP or fixed FAT VHD. Confirm replacement before the import removes any existing files or saves on the card. |
 
@@ -463,17 +462,13 @@ virtual IMEI. GTShell leaves the host SIM's IMSI and phone number blank.
 GTShell retains the local registration status in `user.opt`. Profiles created
 with previous versions also retain any saved registration bypass setting.
 
-Imports add records to this profile's writable data. Reimporting the same
-source skips duplicates. GTShell stores contacts in its WinCE Contacts
-Database and messages under `Flash Disk/MyMessages`. On Android, the system
-file picker grants access to the selected file. SMS import uses this picker
-without access to the device’s SMS history. PocketHLE imports each file
-up to a size of 8 MiB.
+Use [ActSync](FRONTENDS.md#local-actsync) during emulation to sync contacts,
+calendar, tasks and mail. A snapshot can restore an earlier contact list.
+Capture a new one after syncing.
 
-A snapshot taken while the Contacts Database is open can restore its earlier
-contact list. Launch GTShell from the library after importing to see the new data,
-then capture a new snapshot. An outbound SMS must finish or be cancelled before you can capture
-a snapshot.
+SMS imports skip duplicates and write to `Flash Disk/MyMessages`. Android
+reads only the selected XML file (up to 8 MiB), without SMS history access.
+Finish or cancel any outgoing SMS before taking a snapshot.
 [Snapshot behavior](SNAPSHOT-WINCE-FORMAT.md#gtshell-radio-and-data)
 
 The server override matches requests to `mygiz.gizmondo.com` and

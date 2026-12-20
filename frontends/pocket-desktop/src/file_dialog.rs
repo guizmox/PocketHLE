@@ -11,7 +11,6 @@ use std::{
 pub enum Purpose {
     Import,
     AddData,
-    GtshellContacts,
     GtshellSms,
     GtshellCard,
     RestoreBackup,
@@ -71,7 +70,6 @@ impl Purpose {
             Self::ReceiveFolder => "Receive Files · Choose a folder on this computer",
             Self::Import => "Import an application or installer",
             Self::AddData => "Add/Replace Data — select a file",
-            Self::GtshellContacts => "Import a vCard contacts export",
             Self::GtshellSms => "Import an SMS Backup & Restore XML export",
             Self::GtshellCard => "Import an SD card ZIP or VHD",
             Self::RestoreBackup => "Open PocketHLE-Reborn backup",
@@ -93,7 +91,6 @@ impl Purpose {
             Self::SyncImport | Self::SyncRemove => &["vcf", "ics", "eml"],
             #[cfg(feature = "unicorn")]
             Self::SyncExport => &["zip", "vcf", "ics", "eml", "mail"],
-            Self::GtshellContacts => &["vcf", "vcard"],
             Self::GtshellSms => &["xml"],
             Self::GtshellCard => &["zip", "vhd"],
             _ => &["zip"],
@@ -749,7 +746,7 @@ impl FileDialog {
                         Purpose::SyncRemove => "Remove matches",
                         #[cfg(feature = "unicorn")]
                         Purpose::SyncExport => "Export",
-                        Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellContacts | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
+                        Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
                     if track(&mut zones, 2, pad::add_enabled(ui, !self.loading && (!self.filename.is_empty() || self.selected.is_some()), egui::Button::new(label))).clicked() {
                         if self.purpose == Purpose::SaveBackup {
                             match backup_filename(&self.filename) { Ok(name) => self.choose(self.directory.join(name)), Err(error) => self.error = Some(error) }

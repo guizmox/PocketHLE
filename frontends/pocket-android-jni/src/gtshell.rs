@@ -77,7 +77,6 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_readGtshellOptions<'l
             pocket_library::gizmondo_profile::IMPORT_SD_CARD_LABEL.into();
         options["max_sim_number_len"] =
             pocket_core::kernel::device_status::SimulatedIdentity::MAX_NUMBER_LEN.into();
-        options["max_contacts"] = serde_json::Value::from(user_data::MAX_CONTACTS);
         options["max_import_bytes"] = serde_json::Value::from(MAX_IMPORT_BYTES);
         Ok(options)
     })
@@ -100,22 +99,20 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_writeGtshellOptions<'
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_pockethle_app_NativeBridge_importGtshellData<'local>(
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_importGtshellSms<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
     root: JString<'local>,
     id: JString<'local>,
-    kind: JString<'local>,
     data: JByteArray<'local>,
 ) -> jstring {
     with_profile(env, root, id, |env, library, game| {
-        let kind = jstring_to_string(env, kind).context("Missing import type")?;
         ensure!(
             env.get_array_length(&data)? as usize <= MAX_IMPORT_BYTES,
             "Import file is too large"
         );
         let data = env.convert_byte_array(&data)?;
-        let count = user_data::import_bytes(&game, library.root(), &kind, &data)?;
+        let count = user_data::import_sms_bytes(&game, library.root(), &data)?;
         Ok(serde_json::json!({"count": count}))
     })
 }

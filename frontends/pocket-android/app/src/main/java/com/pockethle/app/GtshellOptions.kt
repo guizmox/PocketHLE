@@ -2,9 +2,7 @@ package com.pockethle.app
 
 import android.content.DialogInterface
 import android.net.Uri
-import android.provider.BaseColumns
 import android.provider.OpenableColumns
-import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.text.InputFilter
 import android.text.InputType
 import android.view.KeyEvent
@@ -24,7 +22,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
-import org.json.JSONArray
 import org.json.JSONObject
 
 internal class GtshellOptions(
@@ -33,7 +30,6 @@ internal class GtshellOptions(
     private val entry: GameEntry,
     private val options: JSONObject,
     private val pickDocument: ((Uri?) -> Unit) -> Unit,
-    private val requestContactsPermission: ((Boolean) -> Unit) -> Unit,
     private val hostKey: (KeyEvent) -> Boolean,
     private val onLaunch: () -> Unit,
     private val onDismiss: () -> Unit,
@@ -102,8 +98,7 @@ internal class GtshellOptions(
             isChecked = options.optBoolean("smartadds", true)
         }.also { content.addView(it) }
         fun action(title: String) = Button(activity).apply { text = title }.also { content.addView(it) }
-        val deviceContacts = action("Import contacts from this device")
-        val contacts = action("Import contacts from vCard…")
+        label("Use ActSync during emulation to sync contacts and other PIM data.")
         val sms = action("Import up to 100 SMS from XML…")
         val card = action(options.getString("import_sd_card_label"))
         val status = label("")
@@ -120,18 +115,18 @@ internal class GtshellOptions(
         }
         val launch = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
         fun busy(value: Boolean) {
-            listOf(deviceContacts, contacts, sms, card, launch, dialog.getButton(AlertDialog.BUTTON_NEGATIVE))
+            listOf(sms, card, launch, dialog.getButton(AlertDialog.BUTTON_NEGATIVE))
                 .forEach { it.isEnabled = !value }
             dialog.setCancelable(!value)
             dialog.setCanceledOnTouchOutside(!value)
             dialog.controllerCancel = !value
         }
-        fun importData(kind: String, load: () -> ByteArray) {
+        fun importSms(uri: Uri) {
             activity.lifecycleScope.launch {
                 try {
                     val count = withContext(Dispatchers.IO) {
-                        val data = load()
-                        checked(NativeBridge.importGtshellData(root, entry.id, kind, data)).getInt("count")
+                        val data = readDocument(uri, options.getInt("max_import_bytes"))
+                        checked(NativeBridge.importGtshellSms(root, entry.id, data)).getInt("count")
                     }
                     status.text = "Imported or updated $count records."
                 } catch (error: CancellationException) {
@@ -143,37 +138,18 @@ internal class GtshellOptions(
                 }
             }
         }
-        val byteLimit = options.getInt("max_import_bytes")
-        fun importFile(kind: String) {
+        sms.setOnClickListener {
             busy(true)
             try {
                 pickDocument { uri ->
                     if (uri == null) busy(false)
-                    else importData(kind) { readDocument(uri, byteLimit) }
+                    else importSms(uri)
                 }
             } catch (error: RuntimeException) {
                 status.text = error.message ?: "Could not open the file picker."
                 busy(false)
             }
         }
-        deviceContacts.setOnClickListener {
-            busy(true)
-            try {
-                requestContactsPermission { granted ->
-                    if (granted) {
-                        importData("device_contacts") { readContacts(options.getInt("max_contacts"), byteLimit) }
-                    } else {
-                        status.text = "Contacts access was denied. You can import a vCard instead."
-                        busy(false)
-                    }
-                }
-            } catch (error: RuntimeException) {
-                status.text = error.message ?: "Could not request Contacts access."
-                busy(false)
-            }
-        }
-        contacts.setOnClickListener { importFile("contacts") }
-        sms.setOnClickListener { importFile("sms") }
         card.setOnClickListener {
             busy(true)
             try {
@@ -257,25 +233,6 @@ internal class GtshellOptions(
             checked(NativeBridge.importGtshellCard(root, entry.id, cache.absolutePath, name))
         } finally {
             cache.delete()
-        }
-    }
-
-    private fun readContacts(maxContacts: Int, byteLimit: Int): ByteArray {
-        val contacts = JSONArray()
-        val columns = arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER)
-        val cursor = activity.contentResolver.query(
-            Phone.CONTENT_URI, columns, null, null, BaseColumns._ID,
-        ) ?: error("Could not read the Contacts database.")
-        cursor.use {
-            while (contacts.length() < maxContacts && it.moveToNext()) {
-                val name = it.getString(0)?.trim().orEmpty()
-                val number = it.getString(1)?.trim().orEmpty()
-                if (name.isEmpty() || number.isEmpty() || number.length > 128) continue
-                contacts.put(JSONObject().put("name", name.take(160)).put("number", number))
-            }
-        }
-        return contacts.toString().toByteArray(Charsets.UTF_8).also {
-            check(it.size <= byteLimit) { "Contact import is too large." }
         }
     }
 

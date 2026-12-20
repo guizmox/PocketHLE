@@ -65,11 +65,14 @@ pub(super) fn hex_digest(bytes: &[u8]) -> String {
 }
 
 pub(super) fn parse(path: &Path, input: &str) -> Result<Records> {
+    parse_format(&extension(path), input)
+}
+
+pub(super) fn parse_format(ext: &str, input: &str) -> Result<Records> {
     ensure!(
         input.len() <= LIMIT && !input.contains('\0'),
         "Expected UTF-8 data up to 8 MiB"
     );
-    let ext = extension(path);
     let text = input.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     ensure!(!text.contains('\r'), "Invalid line ending");
     let mut records = Records::new();

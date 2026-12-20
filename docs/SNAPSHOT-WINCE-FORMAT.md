@@ -340,7 +340,7 @@ with an open Contacts Database cursor carries the database contents needed
 by that cursor, so loading it can bring back the contact list from the time of
 capture. A closed persistent contacts store uses the files in the current
 profile. To keep newly imported contacts when resuming later, capture a
-new snapshot after launching the profile with those contacts.
+new snapshot after syncing those contacts with ActSync.
 
 ## Window layout, control and paint records
 
