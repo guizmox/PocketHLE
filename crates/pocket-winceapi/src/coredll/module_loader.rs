@@ -1313,6 +1313,7 @@ pub(super) fn map_resource_module_inner(
             set_thread_error(ctx, 193);
             return Ok(None);
         }
+        image.bind_sdl_gapi_activation(pocket_kernel::SDL_GAPI_ACTIVATE_VA);
     }
     let section_mappings = match image.section_mappings_at(base, fixed) {
         Ok(mappings)

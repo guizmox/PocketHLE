@@ -374,11 +374,8 @@ Number-row keys work with AZERTY and QWERTY layouts.
 | Guide/Mode short press | Tab | Unassigned |
 | Extra/Misc1 short press | Rotation | Rotation |
 
-Standalone PocketPC sends P1–P4 as `VK_APP1`–`VK_APP4` with extended
-Set 1 scan codes for mail, media, calculator and browser home. Turbo keeps
-the Windows Mobile Talk key (`VK_F3`) with a dedicated phone scan code.
-The centre Action button sends `VK_RETURN` with handheld scan code `0xF2`.
-Other profiles keep their own keyboard layout.
+PocketPC sends P1–P4 as `VK_APP1`–`VK_APP4`. These application buttons
+have no scan codes in the emulated US keyboard layout.
 
 To resume a minimized PocketPC game, tap the title bar (left edge at 90°
 counter-clockwise). Release and press any held keys again. A GAPI window

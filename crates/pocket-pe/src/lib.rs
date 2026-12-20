@@ -27,6 +27,7 @@ pub use icon::{icon_from_pe_bytes, IconImage};
 pub mod ansi;
 mod architecture;
 mod cerom;
+mod sdl_gapi;
 mod upx_metadata;
 pub use architecture::file_machine;
 pub mod resources;
@@ -50,6 +51,7 @@ pub mod machine {
 }
 
 pub mod subsystem {
+    pub const WINDOWS_GUI: u16 = 2;
     pub const WINDOWS_CE_GUI: u16 = 9;
 }
 
@@ -140,8 +142,7 @@ pub struct LoadedImage {
     /// Imports keyed by (dll lower-cased, binding) so callers can build
     /// the IAT stub map.
     pub imports: Vec<ImportSymbol>,
-    /// Map from RVA to "DLL name" for every export of this image, if the
-    /// PE happens to be a DLL. For executables this is empty.
+    /// Named exports mapped to RVAs. Executables may export embedded libraries.
     pub exports: IndexMap<String, u32>,
     /// Flat list of `.rsrc` directory entries. Empty if the image
     /// has no resource section.
@@ -233,70 +234,75 @@ impl LoadedImage {
         Ok(mappings)
     }
 
-    /// Address and size of the legacy CE ARM function table after mapping.
-    pub fn ce_function_table(&self, mapped_base: u32) -> Option<(u32, u32)> {
-        if self.subsystem != subsystem::WINDOWS_CE_GUI
-            || !matches!(self.machine, machine::ARM | machine::THUMB)
+    // Some legacy ARM linkers mark CE executables as Windows GUI. For that
+    // ambiguous subsystem require a complete, ordered table of in-image VAs.
+    fn ce_pdata(&self) -> Option<(u32, &[u8])> {
+        if !matches!(self.machine, machine::ARM | machine::THUMB)
+            || !matches!(
+                self.subsystem,
+                subsystem::WINDOWS_CE_GUI | subsystem::WINDOWS_GUI
+            )
         {
             return None;
         }
-        let section = self
-            .sections
-            .iter()
-            .find(|section| section.name == ".pdata")?;
-        let bytes = section
-            .virtual_size
-            .min(u32::try_from(section.data.len()).ok()?) as usize;
-        let size = section.data[..bytes]
-            .chunks_exact(8)
-            .rposition(|record| record[..4] != [0; 4])?
-            .checked_add(1)?
-            .checked_mul(8)? as u32;
-        let address = mapped_base.checked_add(section.virtual_address)?;
-        (size != 0 && address.checked_add(size).is_some()).then_some((address, size))
+        let section = self.sections.iter().find(|s| s.name == ".pdata")?;
+        let data = &section.data[..(section.virtual_size as usize).min(section.data.len())];
+        let count = data.chunks_exact(8).rposition(|r| r[..4] != [0; 4])? + 1;
+        let records = &data[..count * 8];
+        if self.subsystem == subsystem::WINDOWS_GUI {
+            if data[records.len()..].iter().any(|&b| b != 0)
+                || section.virtual_address.checked_add(records.len() as u32)? > self.size_of_image
+            {
+                return None;
+            }
+            let mut previous_end = self.image_base;
+            for record in records.chunks_exact(8) {
+                let (range, _) = self.ce_function_range(record)?;
+                if range.start < previous_end {
+                    return None;
+                }
+                previous_end = range.end;
+            }
+        }
+        Some((section.virtual_address, records))
     }
 
-    /// CE's packed `.pdata` records describe the instruction set per function.
-    /// CalNot loads a Thumb-tagged pimres.dll whose DllMain is an ARM leaf;
-    /// its `cmp r1, #0` entry is not recognizable as a usual ARM prologue.
-    /// ARMNT uses a different unwind format and must keep its existing path.
+    fn ce_function_range(&self, record: &[u8]) -> Option<(std::ops::Range<u32>, bool)> {
+        let start = LittleEndian::read_u32(record) & !1;
+        let packed = LittleEndian::read_u32(&record[4..]);
+        let length = (packed >> 8) & 0x003f_ffff;
+        let thumb = packed & (1 << 30) == 0;
+        let end = start.checked_add(length * if thumb { 2 } else { 4 })?;
+        (length != 0
+            && (packed & 255) <= length
+            && start >= self.image_base
+            && end <= self.image_base.checked_add(self.size_of_image)?)
+        .then_some((start..end, thumb))
+    }
+
+    /// Address and size of the legacy CE ARM function table after mapping.
+    pub fn ce_function_table(&self, mapped_base: u32) -> Option<(u32, u32)> {
+        let (rva, records) = self.ce_pdata()?;
+        let address = mapped_base.checked_add(rva)?;
+        let size = u32::try_from(records.len()).ok()?;
+        address.checked_add(size)?;
+        Some((address, size))
+    }
+
+    /// A Thumb-tagged CE image can still have an ARM entry point.
     pub fn ce_pdata_entry_uses_thumb(&self) -> Option<bool> {
         if let Some(value) = self.ce_entry_thumb {
             return Some(value);
         }
-        if self.machine != machine::THUMB
-            || self.subsystem != subsystem::WINDOWS_CE_GUI
-            || self.entry_point == 0
-        {
+        if self.machine != machine::THUMB || self.entry_point == 0 {
             return None;
         }
         let entry = self.image_base.checked_add(self.entry_point & !1)?;
-        let image_end = self.image_base.checked_add(self.size_of_image)?;
-        for section in &self.sections {
-            if section.name != ".pdata" {
-                continue;
-            }
-            let size = (section.virtual_size as usize).min(section.data.len());
-            for record in section.data[..size].chunks_exact(8) {
-                let start = LittleEndian::read_u32(&record[..4]) & !1;
-                let packed = LittleEndian::read_u32(&record[4..]);
-                let length = (packed >> 8) & 0x003f_ffff;
-                let arm = packed & (1 << 30) != 0;
-                let bytes = length.checked_mul(if arm { 4 } else { 2 })?;
-                let Some(end) = start.checked_add(bytes) else {
-                    continue;
-                };
-                if length != 0
-                    && start >= self.image_base
-                    && end <= image_end
-                    && entry >= start
-                    && entry < end
-                {
-                    return Some(!arm);
-                }
-            }
-        }
-        None
+        let (_, records) = self.ce_pdata()?;
+        records.chunks_exact(8).find_map(|record| {
+            let (range, thumb) = self.ce_function_range(record)?;
+            range.contains(&entry).then_some(thumb)
+        })
     }
 
     pub fn entry_va(&self) -> u32 {
@@ -1458,9 +1464,8 @@ mod tests {
         assert_eq!(normalize_import_dll(""), "");
     }
 
-    #[test]
-    fn machine_names() {
-        let img = LoadedImage {
+    pub(super) fn arm_image() -> LoadedImage {
+        LoadedImage {
             source_path: "x".into(),
             machine: machine::ARM,
             subsystem: subsystem::WINDOWS_CE_GUI,
@@ -1475,7 +1480,43 @@ mod tests {
             exports: IndexMap::new(),
             resources: vec![],
             managed_runtime: None,
-        };
+        }
+    }
+
+    #[test]
+    fn windows_gui_requires_valid_legacy_arm_pdata() {
+        let mut img = arm_image();
+        img.machine = machine::THUMB;
+        img.subsystem = subsystem::WINDOWS_GUI;
+        img.size_of_image = 0x3000;
+        img.entry_point = 0x1000;
+        img.sections.push(LoadedSection {
+            name: ".pdata".into(),
+            virtual_address: 0x2000,
+            virtual_size: 24,
+            characteristics: 0,
+            data: [0x11000u32, 0xc0000401, 0x11011, 0x400, 0, 0]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect(),
+        });
+        assert_eq!(img.ce_function_table(0x20000), Some((0x22000, 16)));
+        assert_eq!(img.ce_pdata_entry_uses_thumb(), Some(false));
+        img.entry_point = 0x1011;
+        assert_eq!(img.ce_pdata_entry_uses_thumb(), Some(true));
+        img.machine = machine::ARMNT;
+        assert_eq!(img.ce_function_table(img.image_base), None);
+        img.machine = machine::THUMB;
+        for start in [0x11008u32, 0x12ffe, 0xffff_fffc, 0x1000] {
+            img.sections[0].data[8..12].copy_from_slice(&start.to_le_bytes());
+            assert_eq!(img.ce_function_table(img.image_base), None);
+            assert_eq!(img.ce_pdata_entry_uses_thumb(), None);
+        }
+    }
+
+    #[test]
+    fn machine_names() {
+        let img = arm_image();
         assert_eq!(img.machine_name(), "ARM (legacy)");
         assert_eq!(img.entry_va(), 0x10000);
     }

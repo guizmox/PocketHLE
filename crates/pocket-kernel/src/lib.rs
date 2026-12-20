@@ -175,6 +175,9 @@ pub enum EglSurfaceFormat {
 /// page filled with `bx lr` so any such jump returns harmlessly.
 pub const KERNEL_TRAP_BASE: u32 = 0xF000_0000;
 pub const STATIC_DLL_ATTACH_RETURN_VA: u32 = KERNEL_TRAP_BASE + 12;
+/// SDL 1.2 GAPI_Activate is a void callback with an empty body. Reserve a
+/// dedicated ARM `bx lr` in the unhooked part of the return page.
+pub const SDL_GAPI_ACTIVATE_VA: u32 = KERNEL_TRAP_BASE + 0x14;
 pub const KERNEL_TRAP_SIZE: u32 = 0x0001_0000;
 // CE implicit-call ABI: FIRST_METHOD - ((api_set << 8) | method) * 4.
 const CE_FIRST_METHOD: u32 = 0xF001_0000;
@@ -5456,6 +5459,9 @@ impl Process {
                 "unsupported executable machine 0x{:04x}; PocketHLE-Reborn's CPU backend executes ARM and MIPS WinCE images only",
                 image.machine
             )));
+        }
+        if cpu.arch() == Arch::Arm {
+            image.bind_sdl_gapi_activation(SDL_GAPI_ACTIVATE_VA);
         }
         // Reserve image sections; IAT writes and the first guest access page them in.
         let image_memory = std::sync::Arc::new(image_memory::ImageMemory::default());

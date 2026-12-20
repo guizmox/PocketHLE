@@ -1103,7 +1103,7 @@ pub(super) fn addressed_input_for_thread(
             && kernel.window_aux.hotkeys.contains(&registration))
         .then(|| registration.message(down));
     }
-    let (message, wp, lp) = input_to_message(kernel, event)?;
+    let (message, wp, lp) = input_to_message(event)?;
     let (x, y) = match event {
         InputEvent::PointerDown { x, y }
         | InputEvent::PointerUp { x, y }

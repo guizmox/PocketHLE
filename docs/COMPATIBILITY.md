@@ -139,7 +139,7 @@ Other versions may need different settings.
 | SimCity 2000 (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | Snails (PDAmill) | Portrait | Auto | 90° CW | Default | — |
 | Snow Rally City Stage v1.1 Demo (OmniGSoft) | Portrait | Auto | 0° | Default | — |
-| Sonic (Gameloft) | Portrait | 480×800 | 0° | Default | Cancelling Exit with Action resumes play in a smaller viewport. |
+| Sonic (Gameloft) | Portrait | 480×800 | 0° | Default | P1–P4 and Turbo minimize the game. Tap the title bar to resume. Cancelling Exit shrinks the viewport. |
 | SPACRally3D Beta (Pierre-Alain Savy) | Portrait | Auto | 0° | 20 | — |
 | Spawn (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | Sphere mobile (Nikita) | Portrait | Auto | 0° | Default | — |

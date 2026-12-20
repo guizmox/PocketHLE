@@ -416,6 +416,50 @@ mod legacy {
     }
 
     #[test]
+    fn guest_null_callback_still_faults_after_sdl_activation() {
+        let mut guest = image(false, false, false, 4);
+        // Outside the protected functions, first call the empty SDL callback,
+        // then make a real null call. Only the latter should reach the filter.
+        let entry = TEXT + 0x800;
+        guest.entry_point = entry - guest.image_base;
+        let mut code = Code(std::mem::take(&mut guest.sections[0].data));
+        code.word(
+            entry,
+            &[
+                0xe59fc00c, // ldr ip, =GAPI_Activate
+                0xe12fff3c, // blx ip
+                0xe3a0c000, // mov ip, #0
+                0xe12fff3c, // blx ip
+                0xeafffffe, // no return
+                pocket_core::kernel::SDL_GAPI_ACTIVATE_VA,
+            ],
+        );
+        code.word(
+            FILTER,
+            &[
+                0xe5901000, // ldr r1, [r0] (EXCEPTION_RECORD)
+                0xe5912014, // ldr r2, [r1, #20] (operation)
+                0xe5913018, // ldr r3, [r1, #24] (fault address)
+                0xe59f0008, // ldr r0, =marker
+                0xe880000c, // stmia r0, {r2,r3}
+                0xe3a00000, // continue search
+                0xe12fff1e, MARKER,
+            ],
+        );
+        code.word(MARKER, &[0, u32::MAX]);
+        guest.sections[0].data = code.0;
+        let mut cpu = UnicornCpu::new().unwrap();
+        let mut dispatcher = WinCeDispatcher::new();
+        let mut process =
+            Process::map_into(guest, &mut cpu, &resolve_ordinal, &dispatcher).unwrap();
+        process.state.ce_runtime.exception_filter = FILTER;
+        run_main_loop(&mut cpu, &mut process, &mut dispatcher, 1000, 128).unwrap();
+        assert_eq!(cpu.read_u32_le(MARKER).unwrap(), 8);
+        assert_eq!(cpu.read_u32_le(MARKER + 4).unwrap(), 0);
+        assert_eq!(process.state.process_exit_code, Some(0xc0000005));
+    }
+
+    #[test]
     fn crt_filter_forwards_exception_pointers_by_ordinal_and_preserves_unwind() {
         let mut guest = image(false, true, true, 4);
         guest.imports.push(ImportSymbol {

@@ -1875,111 +1875,57 @@ fn dynamic_gx_input_exports_are_distinct() {
 }
 
 #[test]
-fn pda_buttons_use_distinct_extended_scans() {
+fn pocket_pc_capture_preserves_keyboard_scans() {
+    let (mut cpu, mut k, mut d) = fixture();
+    fullscreen_gx(&mut k, 480, 800);
+    value(&mut cpu, &mut k, &mut d, "AllKeys", &[1]);
+    for (vk, scan) in [(0x0d, 0x1c), (0x72, 0x3d)] {
+        assert_eq!(
+            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[vk, 4]),
+            scan
+        );
+        assert_eq!(
+            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[scan, 3]),
+            vk
+        );
+        assert_eq!(
+            input_to_message(InputEvent::KeyDown { vk: vk as u16 }),
+            Some((WM_KEYDOWN, vk, 1 | (scan << 16)))
+        );
+    }
+}
+
+#[test]
+fn application_buttons_are_not_number_keys() {
     let (mut cpu, mut k, mut d) = fixture();
     pocket_pc_application(&mut k);
-    for (vk, code) in pocket_kernel::gapi::POCKET_PC_BUTTONS
-        .into_iter()
-        .zip([0xe06c, 0xe06d, 0xe021, 0xe032])
-        .chain([(0x72, 0xe012)])
-    {
+    for vk in pocket_kernel::gapi::POCKET_PC_BUTTONS {
         let key = u32::from(vk);
-        let lp = 1 | (1 << 24) | ((code & 255) << 16);
-        for (input, mode, expected) in [
-            (key, 0, code & 255),
-            (key, 4, code),
-            (code, 1, key),
-            (code, 3, key),
-        ] {
+        let scan = key - 0xc1 + 2;
+        let lp = 1;
+        for mode in [0, 4] {
             assert_eq!(
-                value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[input, mode]),
-                expected
+                value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[key, mode]),
+                0
             );
         }
-        assert_ne!(
-            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[code & 255, 1]),
-            key
+        assert_eq!(
+            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[scan, 1]),
+            u32::from(b'1') + key - 0xc1
         );
         assert_eq!(
             value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[key, 2]),
             0
         );
         assert_eq!(
-            input_to_message(&k, InputEvent::KeyDown { vk }),
+            input_to_message(InputEvent::KeyDown { vk }),
             Some((WM_KEYDOWN, key, lp))
         );
         assert_eq!(repeat_message(&k, vk).unwrap().3, lp | 0x4000_0000);
         assert_eq!(
-            input_to_message(&k, InputEvent::KeyUp { vk }),
+            input_to_message(InputEvent::KeyUp { vk }),
             Some((WM_KEYUP, key, lp | 0xc000_0000))
         );
-    }
-}
-
-#[test]
-fn handheld_action_and_keyboard_enter_both_translate_to_return() {
-    let (mut cpu, mut k, mut d) = fixture();
-    pocket_pc_application(&mut k);
-    for code in [0x1c, 0xf2] {
-        assert_eq!(
-            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[code, 1]),
-            13
-        );
-    }
-    assert_eq!(
-        value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[13, 0]),
-        0xf2
-    );
-    assert_eq!(
-        value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[13, 2]),
-        13
-    );
-    let press = InputEvent::KeyDown { vk: 13 };
-    assert_eq!(
-        input_to_message(&k, press),
-        Some((WM_KEYDOWN, 13, 0x00f20001))
-    );
-    assert_eq!(repeat_message(&k, 13).unwrap().3, 0x40f20001);
-    assert_eq!(
-        input_to_message(&k, InputEvent::KeyUp { vk: 13 }),
-        Some((WM_KEYUP, 13, 0xc0f20001))
-    );
-    k.ce_version = Some((5, 0, 0));
-    assert_eq!(
-        input_to_message(&k, press),
-        Some((WM_KEYDOWN, 13, 0x001c0001))
-    );
-}
-
-#[test]
-fn application_scans_are_local_to_the_standalone_pda() {
-    let (mut cpu, mut k, mut d) = fixture();
-    pocket_pc_application(&mut k);
-    for image in [true, false] {
-        k.ce_version = image.then_some((5, 0, 0));
-        if !image {
-            k.gapi_action_key = pocket_kernel::gapi::VK_A;
-        }
-        assert_eq!(
-            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[0x72, 4]),
-            0x3d
-        );
-        for vk in pocket_kernel::gapi::POCKET_PC_BUTTONS {
-            assert_eq!(
-                input_to_message(&k, InputEvent::KeyDown { vk }),
-                Some((WM_KEYDOWN, u32::from(vk), 1))
-            );
-            assert_eq!(
-                value(
-                    &mut cpu,
-                    &mut k,
-                    &mut d,
-                    "MapVirtualKeyW",
-                    &[u32::from(vk), 4]
-                ),
-                0
-            );
-        }
     }
 }
 
@@ -1996,7 +1942,7 @@ fn physical_digit_scans_round_trip_independently_of_the_application_keys() {
             vk
         );
         assert_eq!(
-            input_to_message(&k, InputEvent::KeyDown { vk: digit.into() }),
+            input_to_message(InputEvent::KeyDown { vk: digit.into() }),
             Some((WM_KEYDOWN, vk, 1 | (scan << 16)))
         );
     }

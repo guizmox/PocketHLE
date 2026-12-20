@@ -22,6 +22,10 @@ defined in the [record registry](SNAPSHOT-WINCE-FORMAT.md).
   and leaves the installed image bytes intact. Export-name discovery accepts
   metadata-only addresses under the PE validator's rules. Executable imports
   require valid mapped targets.
+- For ARM builds of SDL 1.2.13, the loader can bind a missing `WIN_Activate`
+  to the [empty GAPI callback used by SDL 1.2.15](https://sources.debian.org/src/libsdl1.2/1.2.15%2Bdfsg2-6/src/video/gapi/SDL_gapivideo.c/#L2525).
+  It changes one data pointer in memory only when the SDL exports, window
+  procedure and both video drivers identify the same missing binding.
 - CE image DLL lookup uses exact guest paths through the mounted VFS.
   A bare name searches the application directory, Windows and the device
   root. Dependencies also search next to their importer in the guest

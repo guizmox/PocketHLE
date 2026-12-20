@@ -219,7 +219,7 @@ fn find_host_input(
             {
                 addressed_input(ctx.kernel, event)?
             } else {
-                let (msg, wp, lp) = input_to_message(ctx.kernel, event)?;
+                let (msg, wp, lp) = input_to_message(event)?;
                 (target, msg, wp, lp)
             };
             accepts(ctx.kernel, m).then_some((i, event, m))
