@@ -151,7 +151,31 @@ pub struct LoadedImage {
     pub managed_runtime: Option<String>,
 }
 
+fn is_resolution_flag(r: &ResourceEntry) -> bool {
+    r.size >= 2
+        && matches!(&r.ty, ResourceKey::Name(s) if s == "CEUX")
+        && matches!(&r.name, ResourceKey::Name(s) if s == "HI_RES_AWARE")
+}
+
 impl LoadedImage {
+    /// Read the Windows Mobile native-resolution flag before paging the sections.
+    pub fn high_resolution_aware(&self) -> bool {
+        self.resources
+            .iter()
+            .filter(|r| is_resolution_flag(r))
+            .any(|r| {
+                self.sections.iter().any(|section| {
+                    let Some(offset) = r.data_rva.checked_sub(section.virtual_address) else {
+                        return false;
+                    };
+                    section
+                        .data
+                        .get(offset as usize..)
+                        .is_some_and(|bytes| bytes.starts_with(&[1, 0]))
+                })
+            })
+    }
+
     /// Page mappings for a runtime DLL. Fixed CE ROM modules may keep writable
     /// data below their code base, represented by a wrapping 32-bit RVA. Such
     /// data retains its preferred VA; relocatable/non-CE images keep ordinary
@@ -512,10 +536,7 @@ pub fn file_metadata(bytes: &[u8]) -> Result<FileMetadata, LoadError> {
         .unwrap_or_default()
         .iter()
         .any(|r| {
-            if !matches!(&r.ty, ResourceKey::Name(s) if s == "CEUX")
-                || !matches!(&r.name, ResourceKey::Name(s) if s == "HI_RES_AWARE")
-                || r.size < 2
-            {
+            if !is_resolution_flag(r) {
                 return false;
             }
             pe.sections.iter().any(|section| {

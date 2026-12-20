@@ -496,19 +496,40 @@ pub(super) fn write_retrieved_message(
     wp: u32,
     lp: u32,
 ) -> Result<(), KernelError> {
+    write_message_at(ctx, out, (hwnd, message, wp, lp), None)
+}
+
+pub(super) fn write_message_at(
+    ctx: &mut CallCtx<'_>,
+    out: u32,
+    (hwnd, message, wp, lp): (u32, u32, u32, u32),
+    screen_point: Option<(i32, i32)>,
+) -> Result<(), KernelError> {
     if ctx.kernel.current_thread == 0 {
         ctx.kernel.peek_idle_observed = false;
     }
     write_synthetic_msg_for_hwnd(ctx.cpu, out, hwnd, message, wp, lp)?;
-    let point = if matches!(
+    let point = if let Some(point) = screen_point {
+        point
+    } else if matches!(
         message,
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK
     ) {
         let (ox, oy) = coordinates::origin(ctx.kernel, hwnd).unwrap_or((0, 0));
-        (
-            ox + i32::from(lp as u16 as i16),
-            oy + i32::from((lp >> 16) as u16 as i16),
-        )
+        let scale = coordinates::client_scale(ctx.kernel, hwnd);
+        let x = i32::from(lp as u16 as i16);
+        let y = i32::from((lp >> 16) as u16 as i16);
+        let cursor = ctx.kernel.controls.cursor_position;
+        // A logical point can represent several pixels. Preserve the actual
+        // stylus position when it belongs to that cell.
+        if scale > 1
+            && cursor.0.wrapping_sub(ox).div_euclid(scale) == x
+            && cursor.1.wrapping_sub(oy).div_euclid(scale) == y
+        {
+            cursor
+        } else {
+            (ox.wrapping_add(x * scale), oy.wrapping_add(y * scale))
+        }
     } else {
         ctx.kernel.controls.cursor_position
     };
@@ -675,7 +696,10 @@ pub(super) const BN_CLICKED: u32 = 0;
 /// Convert a host-driven [`pocket_kernel::InputEvent`] into the
 /// `(msg, wParam, lParam)` triple a real Win32 window message
 /// would carry. Returns `None` for events we don't currently model.
-pub(super) fn input_to_message(ev: pocket_kernel::InputEvent) -> Option<(u32, u32, u32)> {
+pub(super) fn input_to_message(
+    kernel: &KernelState,
+    ev: pocket_kernel::InputEvent,
+) -> Option<(u32, u32, u32)> {
     match ev {
         InputEvent::Text { character } => Some((0x102, character as u32, 1)),
         InputEvent::MouseMessage {
@@ -706,12 +730,12 @@ pub(super) fn input_to_message(ev: pocket_kernel::InputEvent) -> Option<(u32, u3
             Some((WM_MOUSEMOVE, MK_LBUTTON, lparam))
         }
         pocket_kernel::InputEvent::KeyDown { vk } => {
-            Some((WM_KEYDOWN, vk as u32, virtual_key::key_lparam(vk)))
+            Some((WM_KEYDOWN, vk as u32, virtual_key::key_lparam(kernel, vk)))
         }
         pocket_kernel::InputEvent::KeyUp { vk } => Some((
             WM_KEYUP,
             vk as u32,
-            0xC000_0000 | virtual_key::key_lparam(vk),
+            0xC000_0000 | virtual_key::key_lparam(kernel, vk),
         )),
         InputEvent::HotKey {
             registration,
@@ -845,7 +869,7 @@ pub(super) fn key_repeat_if_due(ctx: &mut CallCtx<'_>) -> Option<(u32, u32, u32)
     Some((
         WM_KEYDOWN,
         vk as u32,
-        0x4000_0000 | virtual_key::key_lparam(vk),
+        0x4000_0000 | virtual_key::key_lparam(ctx.kernel, vk),
     ))
 }
 
@@ -859,7 +883,7 @@ pub(super) fn repeat_message(kernel: &KernelState, vk: u16) -> Option<(u32, u32,
         input_window(kernel),
         WM_KEYDOWN,
         u32::from(vk),
-        0x4000_0000 | virtual_key::key_lparam(vk),
+        0x4000_0000 | virtual_key::key_lparam(kernel, vk),
     ))
 }
 

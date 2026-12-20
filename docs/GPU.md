@@ -483,6 +483,11 @@ A `GXEndDraw` inside dispatched `WM_PAINT` publishes pixels without a second
 wait or frame count. Preserve the dispatched message ID across waits and
 snapshots. Nested timers and ordinary draws keep normal pacing.
 
+On VGA and WVGA PocketPC displays, a fullscreen GAPI window without
+`CEUX/HI_RES_AWARE` receives one client coordinate per 2×2 display pixels.
+GAPI pixels and screen points stay native. Windowed clients and applications
+that declare high-resolution support keep native coordinates.
+
 ### GAPI drawing threads and retained-pointer publication
 
 Only the acquiring thread can publish an active retained pointer through

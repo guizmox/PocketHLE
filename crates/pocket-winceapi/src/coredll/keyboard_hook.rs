@@ -210,7 +210,7 @@ fn post_keybd_message(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         return fail(ctx, 8);
     }
     for event in events {
-        if let Some((message, wp, lp)) = input_to_message(event) {
+        if let Some((message, wp, lp)) = input_to_message(ctx.kernel, event) {
             ctx.kernel
                 .posted_messages
                 .push_back((target, message, wp, lp));

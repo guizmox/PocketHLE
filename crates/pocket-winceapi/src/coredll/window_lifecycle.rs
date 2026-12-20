@@ -793,6 +793,7 @@ const WM_KILLFOCUS: u32 = 8;
 fn minimize_pocket_pc(kernel: &mut KernelState, hwnd: u32) {
     // Prince of Persia HD pauses on key release. Its own WM_ACTIVATE
     // handler restarts audio and requests fullscreen when selected again.
+    kernel.reset_foreground_input();
     kernel.active_window = 0;
     let focus = std::mem::take(&mut kernel.controls.focus);
     // Deactivate the still-restored window before committing the minimized
@@ -1026,7 +1027,8 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
             sp: ctx.cpu.read_reg(ArmReg::Sp)?,
         };
         let (screen_w, screen_h) = screen_dims(ctx);
-        let size_lparam = (screen_w & 0xFFFF) | ((screen_h & 0xFFFF) << 16);
+        let size_lparam =
+            coordinates::client_lparam(ctx.kernel, hwnd, screen_w as i32, screen_h as i32);
         // The queued copy would otherwise arrive a second time.
         ctx.kernel
             .pending_startup
@@ -1406,7 +1408,7 @@ pub(super) fn notify_window_resize(
         ctx.kernel
             .posted_messages
             .retain(|m| m.0 != hwnd || m.1 != WM_SIZE);
-        let lp = (w as u32 & 0xffff) | ((h as u32 & 0xffff) << 16);
+        let lp = coordinates::client_lparam(ctx.kernel, hwnd, w, h);
         return crate::ce_notify::begin_window_call(ctx, proc, [hwnd, WM_SIZE, 0, lp]);
     }
     // queue_window_size expects outer dimensions and computes dialog clients.
@@ -1438,7 +1440,7 @@ pub(crate) fn queue_window_size(kernel: &mut KernelState, hwnd: u32, w: i32, h: 
             hwnd,
             WM_SIZE,
             0,
-            (w.max(0) as u32 & 0xffff) | ((h.max(0) as u32 & 0xffff) << 16),
+            coordinates::client_lparam(kernel, hwnd, w.max(0), h.max(0)),
         ));
     }
 }
@@ -2809,7 +2811,8 @@ pub(super) fn get_client_rect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
         write_rect(ctx, lp_rect, 0, 0)?;
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
-    write_rect(ctx, lp_rect, w, h)?;
+    let scale = coordinates::client_scale(ctx.kernel, hwnd);
+    write_rect(ctx, lp_rect, w / scale, h / scale)?;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 

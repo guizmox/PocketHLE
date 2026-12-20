@@ -23,6 +23,19 @@ const EXTENDED: &[(u32, u32)] = &[
     (0xe11d, 0x13),
 ];
 
+// PocketHLE models P1..P4 as the application layer of the physical 1..4
+// keys. WM_KEY* keeps VK_APPn. A scan-only client sees the base key.
+fn device_scan(kernel: &KernelState, vk: u32) -> u32 {
+    if matches!(vk, 0xc1..=0xc4)
+        && kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
+        && kernel.ce_version.is_none()
+        && !kernel.window_aux.classic.enabled
+    {
+        return base_scan(u32::from(b'1') + (vk - 0xc1));
+    }
+    scan(vk)
+}
+
 fn scan(vk: u32) -> u32 {
     match vk {
         0 => 0,
@@ -76,21 +89,21 @@ fn character(vk: u32) -> u32 {
 pub(super) fn map_virtual_key(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let code = ctx.arg_u32(0)?;
     let result = match ctx.arg_u32(1)? {
-        0 => scan(code) & 255,
+        0 => device_scan(ctx.kernel, code) & 255,
         1 => match from_scan(code) {
             key @ 0xa0..=0xa5 => 0x10 + (key - 0xa0) / 2,
             key => key,
         },
         2 => character(code),
         3 => from_scan(code),
-        4 => scan(code),
+        4 => device_scan(ctx.kernel, code),
         _ => 0,
     };
     Ok(DispatchOutcome::ReturnedR0(result))
 }
 
-pub(super) fn key_lparam(vk: u16) -> u32 {
-    let code = scan(vk.into());
+pub(super) fn key_lparam(kernel: &KernelState, vk: u16) -> u32 {
+    let code = device_scan(kernel, vk.into());
     1 | ((code & 255) << 16) | (u32::from(code >> 8 == 0xe0) << 24)
 }
 

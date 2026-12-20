@@ -374,10 +374,12 @@ Number-row keys work with AZERTY and QWERTY layouts.
 | Guide/Mode short press | Tab | Unassigned |
 | Extra/Misc1 short press | Rotation | Rotation |
 
-Some PocketPC games, including *Prince of Persia HD*, can minimize when you
-release **Action**. The launcher leaves an active fullscreen GAPI display in place. To resume, tap or click the PocketPC title bar. With
-90° counter-clockwise rotation, the bar runs along the left edge. The first
-tap restores the application. Use a separate tap to select an item in the game.
+The PocketPC profile sends P1–P4 as `VK_APP1`–`VK_APP4`. Games reading
+physical scan codes see the number-row keys 1–4, even with a controller.
+
+To resume a minimized PocketPC game, tap the title bar (left edge at 90°
+counter-clockwise). Release and press any held keys again. A fullscreen GAPI
+window stays in front until it suspends or releases its display.
 
 Guide and Extra are customizable and have no default hold action. Extra requires
 an OS-delivered input; Android has no standard adapter for it. Controller prompts

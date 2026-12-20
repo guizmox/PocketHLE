@@ -1411,26 +1411,7 @@ impl ScreenPref {
         if self != Self::Portrait {
             return self.size();
         }
-        let high_resolution = image.is_some_and(|image| {
-            image.resources.iter().any(|resource| {
-                use pocket_pe::resources::ResourceKey;
-                if !matches!(&resource.ty,ResourceKey::Name(s) if s=="CEUX")
-                    || !matches!(&resource.name,ResourceKey::Name(s) if s=="HI_RES_AWARE")
-                    || resource.size < 2
-                {
-                    return false;
-                }
-                let va = resource.data_rva;
-                image.sections.iter().any(|section| {
-                    let Some(offset) = va.checked_sub(section.virtual_address).map(|v| v as usize)
-                    else {
-                        return false;
-                    };
-                    section.data.get(offset..offset.saturating_add(2)) == Some(&[1, 0][..])
-                })
-            })
-        });
-        if high_resolution {
+        if image.is_some_and(pocket_pe::LoadedImage::high_resolution_aware) {
             Self::Vga.size()
         } else {
             Self::Portrait.size()

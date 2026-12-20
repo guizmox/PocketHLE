@@ -1800,3 +1800,193 @@ fn shell_minimize_respects_active_fullscreen_display_ownership() {
         }
     }
 }
+
+#[test]
+fn pocket_pc_application_buttons_preserve_vk_and_physical_scan() {
+    let (mut cpu, mut k, mut d) = fixture();
+    pocket_pc_application(&mut k);
+    for vk in 0xc1u16..=0xc4 {
+        let key = u32::from(vk);
+        let scan = key - 0xc1 + 2;
+        let lp = (scan << 16) | 1;
+        for mode in [0, 4] {
+            assert_eq!(
+                value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[key, mode]),
+                scan
+            );
+        }
+        assert_eq!(
+            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[scan, 1]),
+            u32::from(b'1') + key - 0xc1
+        );
+        assert_eq!(
+            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[key, 2]),
+            0
+        );
+        assert_eq!(
+            input_to_message(&k, InputEvent::KeyDown { vk }),
+            Some((WM_KEYDOWN, key, lp))
+        );
+        assert_eq!(repeat_message(&k, vk).unwrap().3, lp | 0x4000_0000);
+        assert_eq!(
+            input_to_message(&k, InputEvent::KeyUp { vk }),
+            Some((WM_KEYUP, key, lp | 0xc000_0000))
+        );
+    }
+}
+
+#[test]
+fn pocket_pc_button_scans_are_local_to_the_device_profile() {
+    let (mut cpu, mut k, mut d) = fixture();
+    pocket_pc_application(&mut k);
+    for (action, ce, classic) in [
+        (pocket_kernel::gapi::VK_A, None, false),
+        (pocket_kernel::gapi::VK_RETURN, Some((5, 0, 0)), false),
+        (pocket_kernel::gapi::VK_RETURN, None, true),
+    ] {
+        k.gapi_action_key = action;
+        k.ce_version = ce;
+        k.set_classic_windows(classic);
+        assert_eq!(
+            value(&mut cpu, &mut k, &mut d, "MapVirtualKeyW", &[0xc1, 0]),
+            0
+        );
+        assert_eq!(
+            input_to_message(&k, InputEvent::KeyDown { vk: 0xc1 }),
+            Some((WM_KEYDOWN, 0xc1, 1))
+        );
+    }
+}
+
+#[test]
+fn suspended_display_does_not_repeat_keys_across_task_switches() {
+    let (mut cpu, mut k, mut d) = fixture();
+    pocket_pc_application(&mut k);
+    k.gdi.shell_menus.gx_fullscreen = true;
+    k.controls.direct_surface_hwnd = FAKE_HWND;
+    k.hold_key(0xc1, 0);
+    value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
+    assert_eq!(k.held_keys(), &[0xc1]);
+    k.gx_suspended = true;
+    value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
+    assert!(k.pocket_pc_minimized());
+    assert!(!k.pressed_keys[0xc1]);
+    let thunk = tests::dummy_thunk();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut k,
+        thunk: &thunk,
+    };
+    update_key_state(&mut ctx, InputEvent::KeyDown { vk: 0x25 });
+    assert!(restore_pocket_pc(ctx.kernel, FAKE_HWND));
+    assert!(ctx.kernel.gx_suspended);
+    assert!(ctx.kernel.held_keys().is_empty());
+    assert_eq!(ctx.kernel.key_repeat_deadline(), None);
+    update_key_state(&mut ctx, InputEvent::KeyDown { vk: 0x26 });
+    assert_eq!(ctx.kernel.held_keys(), &[0x26]);
+}
+
+fn fullscreen_gx(k: &mut KernelState, width: u32, height: u32) {
+    pocket_pc_application(k);
+    k.framebuffer = pocket_kernel::framebuffer::deferred::DeferredFramebuffer::new(
+        pocket_kernel::Framebuffer::new(width, height),
+    )
+    .unwrap();
+    k.window_rects
+        .insert(FAKE_HWND, (0, 0, width as i32, height as i32));
+    k.controls.direct_surface_hwnd = FAKE_HWND;
+    k.gdi.shell_menus.gx_fullscreen = true;
+}
+
+#[test]
+fn legacy_gx_client_scale_tracks_the_display_and_its_owner() {
+    let (_, mut k, _) = fixture();
+    for (w, h, scale) in [
+        (240, 320, 1),
+        (400, 240, 1),
+        (320, 480, 1),
+        (480, 640, 2),
+        (640, 480, 2),
+        (800, 480, 2),
+        (480, 800, 2),
+    ] {
+        fullscreen_gx(&mut k, w, h);
+        assert_eq!(coordinates::client_scale(&k, FAKE_HWND), scale);
+        assert_eq!(coordinates::client_scale(&k, 0), 1);
+        assert_eq!(coordinates::client_scale(&k, 0x111), 1);
+    }
+    k.image_metadata.high_resolution_aware = true;
+    assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 1);
+    k.image_metadata.high_resolution_aware = false;
+    k.gdi.shell_menus.gx_fullscreen = false;
+    assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 1);
+    k.gdi.shell_menus.gx_fullscreen = true;
+    k.ce_version = Some((5, 0, 0));
+    assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 1);
+    k.ce_version = None;
+    k.gapi_action_key = pocket_kernel::gapi::VK_A;
+    assert_eq!(coordinates::client_scale(&k, FAKE_HWND), 1);
+}
+
+#[test]
+fn legacy_gx_pointer_messages_keep_screen_points_and_scale_client_points_once() {
+    let (mut cpu, mut k, mut d) = fixture();
+    fullscreen_gx(&mut k, 480, 800);
+    k.pending_startup.clear();
+    k.pending_create = None;
+    let p = 0x50000000;
+    let x = 479;
+    let y = 799;
+    for (ev, msg) in [
+        (InputEvent::PointerDown { x, y }, WM_LBUTTONDOWN),
+        (InputEvent::PointerMove { x, y }, WM_MOUSEMOVE),
+        (InputEvent::PointerUp { x, y }, WM_LBUTTONUP),
+    ] {
+        k.pending_input.push_back(ev);
+        for remove in [0, 1] {
+            assert_eq!(
+                value(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "PeekMessageW",
+                    &[p, 0, msg, msg, remove]
+                ),
+                1
+            );
+            assert_eq!(
+                cpu.read_mem(p + 12, 4).unwrap(),
+                (239u32 | 399 << 16).to_le_bytes()
+            );
+            assert_eq!(cpu.read_mem(p + 20, 4).unwrap(), 479u32.to_le_bytes());
+            assert_eq!(cpu.read_mem(p + 24, 4).unwrap(), 799u32.to_le_bytes());
+        }
+        assert!(k.pending_input.is_empty());
+        assert_eq!(
+            value(&mut cpu, &mut k, &mut d, "GetMessagePos", &[]),
+            479 | 799 << 16
+        );
+        assert_eq!(k.controls.cursor_position, (479, 799));
+    }
+}
+
+#[test]
+fn legacy_gx_point_mapping_includes_capture_and_signed_offsets() {
+    let (mut cpu, mut k, mut d) = fixture();
+    fullscreen_gx(&mut k, 800, 480);
+    let p = 0x50000000;
+    value(&mut cpu, &mut k, &mut d, "GetClientRect", &[FAKE_HWND, p]);
+    assert_eq!(cpu.read_mem(p + 8, 4).unwrap(), 400u32.to_le_bytes());
+    assert_eq!(cpu.read_mem(p + 12, 4).unwrap(), 240u32.to_le_bytes());
+    k.window_rects.insert(FAKE_HWND, (10, 20, 800, 480));
+    k.controls.pointer_capture.insert(0, FAKE_HWND);
+    let ev = InputEvent::PointerMove { x: 9, y: 25 };
+    assert_eq!(addressed_input(&k, ev).unwrap().3, 0x0002_ffff);
+    words(&mut cpu, p, &[9, 25]);
+    value(&mut cpu, &mut k, &mut d, "ScreenToClient", &[FAKE_HWND, p]);
+    assert_eq!(cpu.read_mem(p, 4).unwrap(), (-1i32).to_le_bytes());
+    assert_eq!(cpu.read_mem(p + 4, 4).unwrap(), 2u32.to_le_bytes());
+    value(&mut cpu, &mut k, &mut d, "ClientToScreen", &[FAKE_HWND, p]);
+    assert_eq!(cpu.read_mem(p, 4).unwrap(), 8u32.to_le_bytes());
+    assert_eq!(cpu.read_mem(p + 4, 4).unwrap(), 24u32.to_le_bytes());
+}

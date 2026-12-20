@@ -26,9 +26,10 @@ pub(super) fn peek(
     mode: u32,
 ) -> Result<DispatchOutcome, KernelError> {
     let remove = mode & 1 != 0;
-    let found = find(ctx, window, low, high, remove);
+    let mut point = None;
+    let found = find(ctx, window, low, high, remove, &mut point);
     if let Some(m) = found {
-        write_retrieved_message(ctx, out, m.0, m.1, m.2, m.3)?;
+        write_message_at(ctx, out, m, point)?;
         if remove {
             ctx.kernel.synthetic_message_count += 1;
         }
@@ -45,7 +46,14 @@ pub(super) fn peek(
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
-fn find(ctx: &mut CallCtx<'_>, window: u32, low: u32, high: u32, remove: bool) -> Option<Message> {
+fn find(
+    ctx: &mut CallCtx<'_>,
+    window: u32,
+    low: u32,
+    high: u32,
+    remove: bool,
+    point: &mut Option<(i32, i32)>,
+) -> Option<Message> {
     let accepts = |kernel: &KernelState, m| matches(kernel, m, window, low, high);
     if let Some(index) = ctx.kernel.current_thread.checked_sub(1) {
         let queue = &ctx.kernel.threads.get(index)?.messages;
@@ -70,7 +78,7 @@ fn find(ctx: &mut CallCtx<'_>, window: u32, low: u32, high: u32, remove: bool) -
                 Some(ctx.kernel.posted_messages[i])
             };
         }
-        if let Some(input) = find_host_input(ctx, window, low, high, remove) {
+        if let Some(input) = find_host_input(ctx, window, low, high, remove, point) {
             return Some(input);
         }
     } else {
@@ -104,7 +112,7 @@ fn find(ctx: &mut CallCtx<'_>, window: u32, low: u32, high: u32, remove: bool) -
             };
             return Some((FAKE_HWND, msg, wp, lp));
         }
-        if let Some(input) = find_host_input(ctx, window, low, high, remove) {
+        if let Some(input) = find_host_input(ctx, window, low, high, remove, point) {
             return Some(input);
         }
         let mixer = ctx.kernel.threads.iter().any(|t| t.started && !t.finished);
@@ -183,6 +191,7 @@ fn find_host_input(
     low: u32,
     high: u32,
     remove: bool,
+    point: &mut Option<(i32, i32)>,
 ) -> Option<Message> {
     if !pending_input_is_available(ctx)
         || input_window_thread(ctx.kernel) != ctx.kernel.current_thread
@@ -193,6 +202,8 @@ fn find_host_input(
     // A render probe observes raw input. It must neither activate an HLE
     // control nor discard a queued key while looking only for mouse input.
     let target = input_window(ctx.kernel);
+    let scaled =
+        coordinates::client_scale(ctx.kernel, ctx.kernel.controls.direct_surface_hwnd) != 1;
     let input = ctx
         .kernel
         .pending_input
@@ -205,15 +216,19 @@ fn find_host_input(
                 ctx.kernel.gapi_action_key,
             );
             let event = local_hotkey(ctx.kernel, event);
-            let m = if matches!(event, InputEvent::HotKey { .. }) {
+            let m = if matches!(event, InputEvent::HotKey { .. })
+                || (scaled && pointer_position(event).is_some())
+            {
                 addressed_input(ctx.kernel, event)?
             } else {
-                let (msg, wp, lp) = input_to_message(event)?;
+                let (msg, wp, lp) = input_to_message(ctx.kernel, event)?;
                 (target, msg, wp, lp)
             };
             accepts(ctx.kernel, m).then_some((i, event, m))
         });
     if let Some((i, event, m)) = input {
+        // PM_NOREMOVE must report the same physical point without advancing the cursor.
+        *point = pointer_position(event);
         if remove {
             ctx.kernel.remove_pending_input(i);
             if matches!(event, InputEvent::KeyDown { .. }) {

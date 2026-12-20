@@ -5388,6 +5388,7 @@ impl Process {
         dispatcher: &dyn Dispatcher,
         rom_data_start: Option<u32>,
     ) -> Result<Self, KernelError> {
+        let high_resolution_aware = image.high_resolution_aware();
         image.ce_entry_thumb = image.ce_pdata_entry_uses_thumb();
         if let Some(runtime) = image.managed_runtime.as_deref() {
             return Err(KernelError::Loader(format!(
@@ -5947,6 +5948,7 @@ impl Process {
                 next_module_base: MODULE_REGION_BASE,
                 free_module_bases: Vec::new(),
                 image_metadata: image_metadata::State {
+                    high_resolution_aware,
                     process_version: (u32::from(subsystem_version.0) << 16)
                         | u32::from(subsystem_version.1),
                     ce_function_tables: ce_function_table

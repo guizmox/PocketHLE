@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct State {
+    pub high_resolution_aware: bool,
     pub process_version: u32,
     pub versions: BTreeMap<u32, u32>,
     /// A fixed ROM address consumes a normal loader slot for its lifetime.

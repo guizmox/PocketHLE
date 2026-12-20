@@ -858,7 +858,22 @@ pub(crate) fn monotonic_ms() -> u64 {
     monotonic_micros() / 1000
 }
 
+pub(super) fn pointer_position(ev: InputEvent) -> Option<(i32, i32)> {
+    match ev {
+        InputEvent::PointerDown { x, y }
+        | InputEvent::PointerMove { x, y }
+        | InputEvent::PointerUp { x, y }
+        | InputEvent::MouseMessage { x, y, .. } => Some((i32::from(x), i32::from(y))),
+        _ => None,
+    }
+}
+
 pub(super) fn update_key_state(ctx: &mut CallCtx<'_>, ev: pocket_kernel::InputEvent) {
+    // Background keys belong to the shell. They must not arm a repeat
+    // that outlives the taskbar interaction.
+    if ev.key_edge().is_some() && ctx.kernel.pocket_pc_minimized() {
+        return;
+    }
     if let InputEvent::HotKey {
         registration,
         down,
@@ -878,12 +893,8 @@ pub(super) fn update_key_state(ctx: &mut CallCtx<'_>, ev: pocket_kernel::InputEv
         };
         return update_key_state(ctx, edge);
     }
-    if let InputEvent::PointerDown { x, y }
-    | InputEvent::PointerMove { x, y }
-    | InputEvent::PointerUp { x, y }
-    | InputEvent::MouseMessage { x, y, .. } = ev
-    {
-        ctx.kernel.controls.cursor_position = (i32::from(x), i32::from(y));
+    if let Some(point) = pointer_position(ev) {
+        ctx.kernel.controls.cursor_position = point;
     }
     match ev {
         InputEvent::MouseMessage { message, .. } => match message {
@@ -1092,7 +1103,7 @@ pub(super) fn addressed_input_for_thread(
             && kernel.window_aux.hotkeys.contains(&registration))
         .then(|| registration.message(down));
     }
-    let (message, wp, lp) = input_to_message(event)?;
+    let (message, wp, lp) = input_to_message(kernel, event)?;
     let (x, y) = match event {
         InputEvent::PointerDown { x, y }
         | InputEvent::PointerUp { x, y }
@@ -1136,7 +1147,8 @@ pub(super) fn addressed_input_for_thread(
         })
     {
         let (ox, oy) = coordinates::origin(kernel, hwnd).unwrap_or((0, 0));
-        let local = (((y - oy) as u32 & 0xffff) << 16) | ((x - ox) as u32 & 0xffff);
+        let local =
+            coordinates::client_lparam(kernel, hwnd, x.wrapping_sub(ox), y.wrapping_sub(oy));
         return Some((hwnd, message, wp, local));
     }
     let active = active_window(kernel);
@@ -1155,7 +1167,8 @@ pub(super) fn addressed_input_for_thread(
         kernel.controls.get(*h).is_some() || kernel.controls.panel_handles().next().is_none()
     }) {
         let (ox, oy) = coordinates::origin(kernel, hwnd)?;
-        let local = (((y - oy) as u32 & 0xffff) << 16) | ((x - ox) as u32 & 0xffff);
+        let local =
+            coordinates::client_lparam(kernel, hwnd, x.wrapping_sub(ox), y.wrapping_sub(oy));
         return Some((hwnd, message, wp, local));
     }
     let root = pointer_target.unwrap_or(active);
@@ -1233,7 +1246,7 @@ pub(super) fn addressed_input_for_thread(
         };
         (root, ox, oy)
     };
-    let local = (((y - oy) as u32 & 0xffff) << 16) | ((x - ox) as u32 & 0xffff);
+    let local = coordinates::client_lparam(kernel, hwnd, x.wrapping_sub(ox), y.wrapping_sub(oy));
     crate::window_enable::input_enabled(kernel, hwnd).then_some((hwnd, message, wp, local))
 }
 
