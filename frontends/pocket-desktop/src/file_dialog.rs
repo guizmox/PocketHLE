@@ -16,10 +16,40 @@ pub enum Purpose {
     GtshellCard,
     RestoreBackup,
     SaveBackup,
+    #[cfg(feature = "unicorn")]
+    SendSource,
+    #[cfg(feature = "unicorn")]
+    SendFolder,
+    #[cfg(feature = "unicorn")]
+    ReceiveSource,
+    #[cfg(feature = "unicorn")]
+    ReceiveFolder,
 }
 impl Purpose {
+    fn folder(self) -> bool {
+        #[cfg(feature = "unicorn")]
+        if matches!(self, Self::SendFolder | Self::ReceiveFolder) {
+            return true;
+        }
+        false
+    }
+    fn guest(self) -> bool {
+        #[cfg(feature = "unicorn")]
+        if matches!(self, Self::SendFolder | Self::ReceiveSource) {
+            return true;
+        }
+        false
+    }
     fn title(self) -> &'static str {
         match self {
+            #[cfg(feature = "unicorn")]
+            Self::SendSource => "Send Files · Choose a file on this computer",
+            #[cfg(feature = "unicorn")]
+            Self::ReceiveSource => "Receive Files · Choose a file on the device",
+            #[cfg(feature = "unicorn")]
+            Self::SendFolder => "Send Files · Choose a device folder",
+            #[cfg(feature = "unicorn")]
+            Self::ReceiveFolder => "Receive Files · Choose a folder on this computer",
             Self::Import => "Import an application or installer",
             Self::AddData => "Add/Replace Data — select a file",
             Self::GtshellContacts => "Import a vCard contacts export",
@@ -30,6 +60,10 @@ impl Purpose {
         }
     }
     fn accepts(self, path: &Path) -> bool {
+        #[cfg(feature = "unicorn")]
+        if matches!(self, Self::SendSource | Self::ReceiveSource) {
+            return true;
+        }
         if self == Self::AddData {
             return true;
         }
@@ -345,6 +379,34 @@ fn backup_filename(name: &str) -> Result<String, String> {
 
 impl FileDialog {
     pub fn new(purpose: Purpose, initial: Option<PathBuf>, filename: String) -> Self {
+        assert!(!purpose.guest());
+        Self::with_reader(purpose, initial, filename, list_directory)
+    }
+    #[cfg(feature = "unicorn")]
+    pub fn device(purpose: Purpose, dock: pocket_core::activesync::Dock, filename: String) -> Self {
+        assert!(purpose.guest());
+        Self::with_reader(purpose, Some("/".into()), filename, move |dir| {
+            let rows = dock
+                .list(&dir.to_string_lossy())
+                .map_err(|e| e.to_string())?;
+            Ok(rows
+                .into_iter()
+                .map(|(name, size, directory)| Entry {
+                    path: dir.join(&name),
+                    name,
+                    directory,
+                    hidden: false,
+                    size,
+                })
+                .collect())
+        })
+    }
+    fn with_reader(
+        purpose: Purpose,
+        initial: Option<PathBuf>,
+        filename: String,
+        reader: impl Fn(&Path) -> Result<Vec<Entry>, String> + Send + 'static,
+    ) -> Self {
         let (requests, queue) = mpsc::channel::<(u64, PathBuf)>();
         let (completed, results) = mpsc::channel();
         // A single reader per dialog; collapse pending navigation requests.
@@ -354,7 +416,7 @@ impl FileDialog {
                 while let Ok(next) = queue.try_recv() {
                     request = next;
                 }
-                let result = list_directory(&request.1);
+                let result = reader(&request.1);
                 if completed
                     .send(Listing {
                         generation: request.0,
@@ -397,7 +459,7 @@ impl FileDialog {
         self.path_text = self.directory.to_string_lossy().into_owned();
         self.search.clear();
         self.selected = None;
-        if self.purpose != Purpose::SaveBackup {
+        if self.purpose != Purpose::SaveBackup && !self.purpose.folder() {
             self.filename.clear();
         }
         self.zone_memory = Default::default();
@@ -487,7 +549,15 @@ impl FileDialog {
                 }
                 Err(e) => self.error = Some(format!("Cannot access {}: {e}", path.display())),
             }
-        } else if path.is_file() {
+        } else if self.purpose.folder()
+            || (if self.purpose.guest() {
+                self.entries
+                    .iter()
+                    .any(|entry| !entry.directory && entry.path == path)
+            } else {
+                path.is_file()
+            })
+        {
             self.finished = Some(Outcome::Selected(self.purpose, path));
         } else {
             self.error =
@@ -529,6 +599,7 @@ impl FileDialog {
                 ui.horizontal(|ui| {
                     if track(&mut zones, 0, pad::add_enabled(ui, self.directory.parent().is_some(), egui::Button::new("Up (LB)"))).clicked() { self.parent(); }
                     if track(&mut zones, 0, pad::button(ui, "Refresh")).clicked() { self.refresh(); }
+                    if self.purpose.guest() {ui.label(&self.path_text);} else {
                     ui.spacing_mut().text_edit_width = (ui.available_width() - 175.0).max(60.0);
                     let response = track(&mut zones, 0, pad::text_edit(ui, &mut self.path_text, "Folder path"));
                     let enter = response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -536,9 +607,10 @@ impl FileDialog {
                         let path = PathBuf::from(&self.path_text);
                         self.navigate(if path.is_absolute() { path } else { self.directory.join(path) });
                     }
-                    if track(&mut zones, 0, pad::button(ui, "New folder…")).clicked() { self.new_folder = Some(String::new()); }
+                    if track(&mut zones, 0, pad::button(ui, "New folder…")).clicked() { self.new_folder = Some(String::new()); } }
                 });
                 ui.horizontal_wrapped(|ui| {
+                    if self.purpose.guest() {return;}
                     for (label, path) in places() {
                         if track(&mut zones, 0, pad::add_enabled(ui, true, egui::Button::new(label).frame(false))).clicked() { self.navigate(path); }
                     }
@@ -572,7 +644,7 @@ impl FileDialog {
                         .max_height((height - 34.0).max(40.0)).auto_shrink([false, false]).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         for entry in &self.entries {
-                            if (!self.show_hidden && entry.hidden) || !entry.name.to_lowercase().contains(&search)
+                            if (self.purpose.folder() && !entry.directory) || (!self.show_hidden && entry.hidden) || !entry.name.to_lowercase().contains(&search)
                                 || (!entry.directory && !self.all_files && !self.purpose.accepts(&entry.path)) { continue; }
                             count += 1;
                             ui.push_id(&entry.path, |ui| {
@@ -584,7 +656,7 @@ impl FileDialog {
                                 if response.clicked() || response.has_focus() {
                                     self.selected = Some(entry.path.clone());
                                     if !entry.directory { self.filename = entry.name.clone(); }
-                                    else if self.purpose != Purpose::SaveBackup { self.filename.clear(); }
+                                    else if self.purpose != Purpose::SaveBackup && !self.purpose.folder() { self.filename.clear(); }
                                 }
                                 let open = response.double_clicked() || (response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
                                 if open { picked = Some((entry.path.clone(), entry.directory)); }
@@ -615,15 +687,24 @@ impl FileDialog {
                     if keep_form { self.new_folder = Some(name); }
                 }
                 ui.horizontal(|ui| {
+                    if self.purpose.folder() {
+                        ui.label(&self.filename);
+                        if track(&mut zones, 2, pad::button(ui,"Cancel")).clicked(){self.cancel();}
+                        if track(&mut zones, 2, pad::add_enabled(ui,!self.loading && self.error.is_none(),egui::Button::new("Use current folder"))).clicked(){self.choose(self.directory.clone());}
+                        return;
+                    }
                     ui.label("File name:");
                     ui.spacing_mut().text_edit_width = (ui.available_width() - 185.0).max(80.0);
                     track(&mut zones, 2, pad::text_edit(ui, &mut self.filename, "Select a file"));
                     if track(&mut zones, 2, pad::button(ui, "Cancel")).clicked() { self.finished = Some(Outcome::Cancelled(self.purpose)); }
-                    let label = match self.purpose { Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellContacts | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
+                    let label = match self.purpose {
+                        #[cfg(feature="unicorn")]
+                        Purpose::SendSource|Purpose::ReceiveSource|Purpose::SendFolder|Purpose::ReceiveFolder=>"Next",
+                        Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellContacts | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
                     if track(&mut zones, 2, pad::add_enabled(ui, !self.loading && (!self.filename.is_empty() || self.selected.is_some()), egui::Button::new(label))).clicked() {
                         if self.purpose == Purpose::SaveBackup {
                             match backup_filename(&self.filename) { Ok(name) => self.choose(self.directory.join(name)), Err(error) => self.error = Some(error) }
-                        } else if self.selected.as_ref().is_some_and(|path| path.is_dir()) && self.filename.is_empty() {
+                        } else if self.selected.as_ref().is_some_and(|path| self.entries.iter().any(|e| e.directory && &e.path==path)) && self.filename.is_empty() {
                             self.navigate(self.selected.clone().unwrap());
                         } else {
                             let path = self.selected.as_ref().filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy() == self.filename))
@@ -972,6 +1053,45 @@ mod tests {
         frame(&ctx, &mut pad, &mut dialog);
         assert_eq!(ctx.memory(|m| m.focused()), Some(file));
     }
+    #[cfg(feature = "unicorn")]
+    #[test]
+    fn transfer_uses_device_entries_without_host_fallback() {
+        let mut picker = FileDialog::with_reader(
+            Purpose::ReceiveSource,
+            Some("/".into()),
+            String::new(),
+            |_| Ok(Vec::new()),
+        );
+        let path = PathBuf::from("/device-only.txt");
+        picker.choose(path.clone());
+        assert!(picker.finished.is_none());
+        picker.entries.push(Entry {
+            path: path.clone(),
+            name: "device-only.txt".into(),
+            directory: false,
+            hidden: false,
+            size: 5,
+        });
+        picker.choose(path.clone());
+        assert_eq!(
+            picker.finished,
+            Some(Outcome::Selected(Purpose::ReceiveSource, path))
+        );
+        let mut target = FileDialog::with_reader(
+            Purpose::SendFolder,
+            Some("/".into()),
+            "file.dat".into(),
+            |_| Ok(Vec::new()),
+        );
+        target.navigate("/Windows".into());
+        assert_eq!(target.filename, "file.dat");
+        target.choose(target.directory.clone());
+        assert_eq!(
+            target.finished,
+            Some(Outcome::Selected(Purpose::SendFolder, "/Windows".into()))
+        );
+    }
+
     #[test]
     fn entering_save_folder_preserves_backup_name() {
         let dir = temp_dir().unwrap();

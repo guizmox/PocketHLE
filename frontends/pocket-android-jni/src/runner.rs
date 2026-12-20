@@ -122,6 +122,8 @@ pub enum InputCommand {
 pub(crate) struct SessionState {
     #[cfg(feature = "unicorn")]
     dock: pocket_core::activesync::Dock,
+    #[cfg(feature = "unicorn")]
+    sync_listing: Mutex<Option<std::sync::mpsc::Receiver<String>>>,
     visual: pocket_session::visual::VisualState,
     user_stop: Arc<AtomicBool>,
     session_error: Arc<Mutex<Option<String>>>,
@@ -187,6 +189,8 @@ impl SessionState {
             latest_frame: Mutex::new(None),
             #[cfg(feature = "unicorn")]
             dock: Default::default(),
+            #[cfg(feature = "unicorn")]
+            sync_listing: Default::default(),
             visual: Default::default(),
             system_media: Mutex::new(None),
             presentation_stats: Mutex::new(None),
@@ -275,6 +279,43 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner());
         if self.state.snapshot_busy.load(Ordering::Acquire) {
             return "Snapshot in progress".into();
+        }
+        let dock = &self.state.dock;
+        if action == "status" {
+            return serde_json::to_string(&dock.status()).unwrap_or_default();
+        }
+        if matches!(action, "list" | "pollList") {
+            // No JNI handles leave the UI thread. Only the VFS view is shared.
+            let mut slot = self
+                .state
+                .sync_listing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if action == "list" {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let dock = dock.clone();
+                let worker = std::thread::Builder::new()
+                    .name("Device browser".into())
+                    .spawn(move || {
+                        let result = match dock.list(&remote) {
+                            Ok(rows) => serde_json::to_string(&rows).unwrap_or_default(),
+                            Err(e) => e.to_string(),
+                        };
+                        let _ = tx.send(result);
+                    });
+                if let Err(e) = worker {
+                    return e.to_string();
+                }
+                *slot = Some(rx);
+            }
+            return match slot.as_ref().map(|rx| rx.try_recv()) {
+                Some(Ok(rows)) => {
+                    *slot = None;
+                    rows
+                }
+                Some(Err(std::sync::mpsc::TryRecvError::Empty)) => String::new(),
+                _ => "Folder unavailable".into(),
+            };
         }
         let command = match action {
             "enable" => Some(Command::Enable),

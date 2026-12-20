@@ -41,9 +41,17 @@ these records with. No PC service, network connection or mail account is used.
   immediately when connected. Use **Sync now** after editing on the device.
 - **Export library** creates a new file. Use `.vcf` for contacts, `.ics` for
   events and tasks, or a new folder name ending in `.mail` for email.
-- **Send** and **Copy** transfer individual files up to 16 MiB. Enter both
-  paths, including a new filename in an existing writable guest folder.
+- **Send Files** opens the host browser first. Select one file, open its
+  destination on the device and choose **Use current folder**. **Receive Files**
+  reverses these steps. Android uses the app's ActiveSync folder. The filename
+  stays unchanged. Transfers create new files only, up to 16 MiB each.
   With only `rapisrv.exe`, these transfers are the only device operations.
+
+The menu shows the connected profile ID and, when available, its partnership
+ID. Device counts reflect the last sync, including only Inbox mail. A dash
+means unread. **Disconnect** is available when connected and idle.
+The ROM's replication agent runs separately from the visible desktop. Its
+windows are not displayed. Check the connection in PocketHLE.
 
 After pairing, **Sync now** merges the local collection with the device's
 native databases. Reopen the guest app if it caches its list. An image without

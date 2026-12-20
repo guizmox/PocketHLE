@@ -46,6 +46,7 @@ fn persist(dir: &Path, db: &Library) -> Result<()> {
 }
 
 pub(super) enum Action<'a> {
+    Inspect,
     Import(&'a Path),
     Export(&'a Path),
     Sync,
@@ -129,7 +130,12 @@ impl Device {
         Ok(())
     }
 
-    pub(super) fn exchange(&self, action: Action, client: Option<&mut Client>) -> Result<String> {
+    pub(super) fn exchange(
+        &self,
+        action: Action,
+        client: Option<&mut Client>,
+        counts: &mut super::dock::Counts,
+    ) -> Result<String> {
         let (dir, profile) = self.library.as_ref().context("Missing library")?;
         fs::create_dir_all(dir)?;
         ensure!(
@@ -170,9 +176,11 @@ impl Device {
             }
             Err(e) => return Err(e.into()),
         };
+        counts.local = Some(native::counts(&db.records));
         let mut prefix = String::new();
         let deletions = matches!(action, Action::SyncDeletions);
         match action {
+            Action::Inspect => return Ok(String::new()),
             Action::Export(path) => return formats::export(path, &db.records),
             Action::Import(path) | Action::Remove(path) => {
                 let mut data = String::new();
@@ -191,6 +199,7 @@ impl Device {
                         db.records.remove(id);
                     }
                     persist(dir, &db)?;
+                    counts.local = Some(native::counts(&db.records));
                     return Ok(format!(
                         "Removed {} locally. Confirm Sync deletions on each device.",
                         incoming.len()
@@ -199,6 +208,7 @@ impl Device {
                 prefix = format!("Imported {} locally. ", incoming.len());
                 db.records.extend(incoming);
                 persist(dir, &db)?;
+                counts.local = Some(native::counts(&db.records));
                 if client.is_none() || self.restored {
                     return Ok(prefix);
                 }
@@ -245,7 +255,9 @@ impl Device {
 
         let mut conflicts = 0;
         if let Some(path) = &self.contacts {
-            conflicts += contacts::sync(path, machine, &mut db.records, deletions)?;
+            let (n, size) = contacts::sync(path, machine, &mut db.records, deletions)?;
+            conflicts += n;
+            counts.remote[0] = Some(size);
         }
         let report = native::sync(
             &mut vfs,
@@ -254,8 +266,10 @@ impl Device {
             &mut db.records,
             deletions,
         )?;
+        counts.remote[1..].copy_from_slice(&report.counts.map(Some));
         conflicts += report.conflicts;
         persist(dir, &db)?;
+        counts.local = Some(native::counts(&db.records));
         let skipped = if report.skipped == 0 {
             String::new()
         } else {
@@ -332,7 +346,10 @@ mod tests {
         let mut store = ContactStore::default();
         store.path = Some(path.clone());
         for _ in 0..2 {
-            assert_eq!(contacts::sync(&path, &mut machine, &mut records, false)?, 0);
+            assert_eq!(
+                contacts::sync(&path, &mut machine, &mut records, false)?.0,
+                0
+            );
         }
         store.update(|db| {
             assert_eq!(db.records.len(), 1);

@@ -112,12 +112,21 @@ fn shell_file_channel() -> anyhow::Result<()> {
     let msg = run(Command::Enable);
     assert!(msg.starts_with("Connected"), "{msg}");
     assert!(dock.active());
+    assert_eq!(dock.status().profile.as_deref(), Some("shell"));
+    assert!(dock.status().partner.is_some());
+    assert!(dock.list("/../").is_err());
+    assert!(dock
+        .list("/")?
+        .iter()
+        .any(|(name, _, dir)| *dir && name.eq_ignore_ascii_case("Windows")));
     assert_eq!(
         run(Command::Send(input, guest.into())),
         "Transferred 40001 bytes"
     );
     assert_eq!(run(Command::Disable), "Disconnected");
     assert!(!dock.active());
+    assert!(dock.list("/").is_err());
+    assert_eq!(dock.status().counts.remote, [None; 4]);
     let msg = run(Command::Enable);
     assert!(msg.starts_with("Connected"), "{msg}");
     assert_eq!(
@@ -134,6 +143,14 @@ fn shell_file_channel() -> anyhow::Result<()> {
         std::fs::write(&file,data)?;
         let msg=run(Command::Import(file));assert!(msg.ends_with("0 conflicts"),"{msg}");
     }
+    assert_eq!(dock.status().counts.local, Some([1; 4]));
+    assert_eq!(dock.status().counts.remote, [Some(1); 4]);
+    assert!(dock
+        .list("/Flash Disk")?
+        .iter()
+        .any(|(name, size, dir)| !dir
+            && name.eq_ignore_ascii_case("transfer.dat")
+            && *size == 40001));
     use pocket_core::kernel::cedb::GIVEN_NAME;
     state.cedb.update(|db| {
         assert_eq!(db.records.len(), 1);
@@ -222,6 +239,8 @@ fn shell_file_channel() -> anyhow::Result<()> {
     }
     drop(lease);
     assert!(!dock.active());
+    assert!(dock.list("/").is_err());
+    assert_eq!(dock.status().counts.remote, [None; 4]);
     let _restored = dock.attach(
         Device::capture(state, None)
             .after_restore(true)

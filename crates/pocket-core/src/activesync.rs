@@ -351,4 +351,4 @@ impl Client {
 mod dock;
 mod partner;
 mod store;
-pub use dock::{Attachment, Command, Dock};
+pub use dock::{Attachment, Command, Counts, Dock, Status};

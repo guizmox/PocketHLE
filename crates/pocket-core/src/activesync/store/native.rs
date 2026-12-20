@@ -35,6 +35,7 @@ pub(super) type History = BTreeMap<String, Link>;
 pub(super) struct Report {
     pub conflicts: usize,
     pub skipped: usize,
+    pub counts: [usize; 3],
     dirty: bool,
 }
 
@@ -46,6 +47,20 @@ fn name(kind: Kind) -> &'static str {
         Task => TASKS,
         Mail => mail::MESSAGES,
     }
+}
+pub(super) fn counts(records: &Records) -> [usize; 4] {
+    let mut result = [0; 4];
+    for key in records.keys() {
+        let index = match kind_of(key) {
+            Some(Event) => 1,
+            Some(Task) => 2,
+            Some(Mail) => 3,
+            None if key.ends_with(".vcf") => 0,
+            None => continue,
+        };
+        result[index] += 1;
+    }
+    result
 }
 fn kind_of(key: &str) -> Option<Kind> {
     match key.split_once('-')?.0 {
@@ -132,6 +147,17 @@ pub(super) fn sync(
                 let deleted = deletions && reconcile(vol, device, history, records, vfs)?;
                 let mut r = merge_volume(vol, device, history, records, vfs, &mut created)?;
                 r.dirty |= deleted;
+                r.counts = [Event, Task, Mail].map(|kind| {
+                    let Some(id) = find(vol, name(kind)) else {
+                        return 0;
+                    };
+                    let rows = &vol.databases[&id].records;
+                    if kind == Mail {
+                        rows.values().filter(|row| mail::inbox(row)).count()
+                    } else {
+                        rows.len()
+                    }
+                });
                 Ok(r)
             })();
             let dirty = result.as_ref().is_ok_and(|r| r.dirty);

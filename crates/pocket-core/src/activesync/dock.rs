@@ -23,7 +23,12 @@ pub enum Command {
 }
 
 impl Command {
-    fn run(self, device: &Device, client: &mut Option<Client>) -> Result<String> {
+    fn run(
+        self,
+        device: &Device,
+        client: &mut Option<Client>,
+        counts: &mut Counts,
+    ) -> Result<String> {
         match self {
             Self::Enable => {
                 if !client.as_ref().is_some_and(Client::connected) {
@@ -33,16 +38,16 @@ impl Command {
                     return Ok("Connected after restore. Sync now to merge saved device records with the current library.".into());
                 }
                 if device.library.is_some() {
-                    device.exchange(Action::Sync, client.as_mut())
+                    device.exchange(Action::Sync, client.as_mut(), counts)
                 } else {
                     Ok("RAPI file channel ready".into())
                 }
             }
-            Self::Import(path) => device.exchange(Action::Import(&path), client.as_mut()),
-            Self::Export(path) => device.exchange(Action::Export(&path), None),
-            Self::SyncDeletions => device.exchange(Action::SyncDeletions, client.as_mut()),
-            Self::Remove(path) => device.exchange(Action::Remove(&path), None),
-            Self::Sync => device.exchange(Action::Sync, client.as_mut()),
+            Self::Import(path) => device.exchange(Action::Import(&path), client.as_mut(), counts),
+            Self::Export(path) => device.exchange(Action::Export(&path), None, counts),
+            Self::SyncDeletions => device.exchange(Action::SyncDeletions, client.as_mut(), counts),
+            Self::Remove(path) => device.exchange(Action::Remove(&path), None, counts),
+            Self::Sync => device.exchange(Action::Sync, client.as_mut(), counts),
             Self::Disable => {
                 *client = None;
                 Ok("Disconnected".into())
@@ -83,19 +88,34 @@ impl Command {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct Counts {
+    /// Contacts, appointments, tasks, Inbox messages. None means unread.
+    pub local: Option<[usize; 4]>,
+    pub remote: [Option<usize>; 4],
+}
+
+#[derive(Default, Clone)]
 pub struct Dock(Arc<Mutex<Option<Session>>>);
-#[derive(Debug)]
+impl std::fmt::Debug for Dock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Dock")
+    }
+}
 struct Session {
+    device: Device,
     tx: mpsc::SyncSender<Command>,
     status: Arc<Mutex<Status>>,
     worker: thread::JoinHandle<()>,
 }
-#[derive(Debug, Default)]
-struct Status {
-    busy: bool,
-    connected: bool,
-    message: String,
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct Status {
+    pub busy: bool,
+    pub connected: bool,
+    pub message: String,
+    pub profile: Option<String>,
+    pub partner: Option<u32>,
+    pub counts: Counts,
 }
 pub struct Attachment(Dock);
 impl Drop for Attachment {
@@ -116,18 +136,50 @@ impl Dock {
         }
         let (tx, rx) = mpsc::sync_channel::<Command>(1);
         let status = Arc::new(Mutex::new(Status {
+            profile: device.library.as_ref().map(|(_, id)| id.clone()),
             message: "Disconnected".into(),
             ..Default::default()
         }));
         let shared = status.clone();
+        let browser = device.clone();
         let worker = thread::Builder::new()
             .name("ActiveSync".into())
             .spawn(move || {
                 let mut device = device;
-                let mut client = None;
-                for command in rx {
+                let mut client: Option<Client> = None;
+                let mut counts = Counts::default();
+                if device.library.is_some() {
+                    let _ = device.exchange(Action::Inspect, None, &mut counts);
+                    shared.lock().unwrap_or_else(|e| e.into_inner()).counts = counts;
+                }
+                loop {
+                    // Sleep indefinitely while undocked. Notice an exited ARM server
+                    // even when the user has not made another transfer yet.
+                    let command = if let Some(link) = client.as_ref() {
+                        match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                            Ok(command) => command,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                if !link.connected() {
+                                    client = None;
+                                    counts.remote = [None; 4];
+                                    let mut state =
+                                        shared.lock().unwrap_or_else(|e| e.into_inner());
+                                    state.connected = false;
+                                    state.partner = None;
+                                    state.counts = counts;
+                                    state.message = "Device disconnected".into();
+                                }
+                                continue;
+                            }
+                        }
+                    } else if let Ok(command) = rx.recv() {
+                        command
+                    } else {
+                        break;
+                    };
                     let merge = matches!(command, Command::Sync | Command::SyncDeletions);
-                    let result = command.run(&device, &mut client);
+                    let result = command.run(&device, &mut client, &mut counts);
                     if merge && result.is_ok() {
                         device.restored = false;
                     }
@@ -137,11 +189,62 @@ impl Dock {
                     let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
                     state.busy = false;
                     state.connected = client.is_some();
+                    if !state.connected {
+                        counts.remote = [None; 4];
+                    }
+                    state.counts = counts;
+                    state.partner = client.as_ref().and_then(|c| c.bound);
                     state.message = result.unwrap_or_else(|e| format!("Transfer error: {e:#}"));
                 }
             })?;
-        *slot = Some(Session { tx, status, worker });
+        *slot = Some(Session {
+            device: browser,
+            tx,
+            status,
+            worker,
+        });
         Ok(Attachment(self.clone()))
+    }
+    pub fn status(&self) -> Status {
+        let slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match slot.as_ref() {
+            Some(s) if !s.worker.is_finished() => {
+                s.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            }
+            _ => Status::default(),
+        }
+    }
+
+    /// Browse the same merged namespace as the ARM file server, never a host path.
+    pub fn list(&self, path: &str) -> Result<Vec<(String, u64, bool)>> {
+        let device = {
+            let slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let s = slot.as_ref().ok_or_else(|| anyhow::anyhow!("No session"))?;
+            ensure!(
+                !s.worker.is_finished()
+                    && s.status.lock().unwrap_or_else(|e| e.into_inner()).connected,
+                "Disconnected"
+            );
+            s.device.clone()
+        };
+        let path = path.replace('/', r"\");
+        ensure!(
+            path.starts_with('\\')
+                && !path.contains([':', '\0'])
+                && !path.split('\\').any(|p| matches!(p, "." | "..")),
+            "Invalid folder"
+        );
+        let mut vfs = pocket_kernel::vfs::Vfs::default();
+        vfs.inherit_namespace(&device.mounts);
+        vfs.attach_shared_context(device.shared);
+        let mut rows = vfs
+            .list_dir(&path)
+            .ok_or_else(|| anyhow::anyhow!("Cannot read folder"))?;
+        rows.retain(|(n, _, _)| {
+            !matches!(n.as_str(), "" | "." | "..") && !n.contains(['/', '\\', ':', '\0'])
+        });
+        rows.sort_by_key(|row| !row.2);
+        Ok(rows)
     }
     pub fn active(&self) -> bool {
         self.0

@@ -48,6 +48,7 @@ frontends/pocket-android/app/src/main/java/com/pockethle/app/StylusGrid.kt
 frontends/pocket-android/app/src/test/java/com/pockethle/app/InputEditorStateTest.kt
 frontends/pocket-desktop/src/app.rs
 frontends/pocket-desktop/src/bindings_visual.rs
+frontends/pocket-desktop/src/file_dialog.rs
 frontends/pocket-desktop/src/host_shortcuts.rs
 frontends/pocket-desktop/src/runner.rs
 frontends/pocket-desktop/src/toolbar_ui.rs

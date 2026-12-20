@@ -72,14 +72,14 @@ pub(super) fn sync(
     machine: &mut Machine,
     records: &mut Records,
     deletions: bool,
-) -> Result<usize> {
+) -> Result<(usize, usize)> {
     let mut store = ContactStore::default();
     store.path = Some(path.into());
-    let mut outcome = Ok(0);
+    let mut outcome = Ok((0, 0));
     store.update(
         |db| match merge(db, machine, records, deletions && path.is_file()) {
             Ok((dirty, count)) => {
-                outcome = Ok(count);
+                outcome = Ok((count, db.records.len()));
                 dirty.then_some(())
             }
             Err(err) => {

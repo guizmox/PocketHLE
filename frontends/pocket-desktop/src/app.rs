@@ -334,7 +334,9 @@ pub struct PocketLauncher {
     library_busy: bool,
     restore_archive: Option<std::path::PathBuf>,
     #[cfg(feature = "unicorn")]
-    sync_paths: [String; 2],
+    sync_local: String,
+    #[cfg(feature = "unicorn")]
+    sync_source: Option<std::path::PathBuf>,
     #[cfg(feature = "unicorn")]
     sync_confirm: bool,
     file_dialog: Option<crate::file_dialog::FileDialog>,
@@ -1120,7 +1122,9 @@ impl PocketLauncher {
             library_busy: false,
             restore_archive: None,
             #[cfg(feature = "unicorn")]
-            sync_paths: Default::default(),
+            sync_local: Default::default(),
+            #[cfg(feature = "unicorn")]
+            sync_source: None,
             #[cfg(feature = "unicorn")]
             sync_confirm: false,
             file_dialog: None,
@@ -3385,30 +3389,66 @@ impl PocketLauncher {
                 ui.label("Snapshot in progress");
                 return;
             }
+            use crate::file_dialog::{FileDialog, Purpose};
             let mut cmd = None;
-            ui.horizontal(|ui| {
-                if button(ui, "Enable ActiveSync").clicked() && !self.snapshot_operation_busy() {
+            let state = self.runner.dock.status();
+            let ready = state.connected && !state.busy;
+            if state.connected {
+                let partner = state
+                    .partner
+                    .map(|id| format!(" · Partnership {id:08X}"))
+                    .unwrap_or_default();
+                ui.label(format!(
+                    "Connected · {}{partner}",
+                    state.profile.as_deref().unwrap_or("Windows CE")
+                ));
+            }
+            ui.horizontal_wrapped(|ui| {
+                let mut action = |enabled, label| {
+                    crate::controller_ui::add_enabled(ui, enabled, egui::Button::new(label))
+                        .clicked()
+                };
+                if action(
+                    !state.connected && !state.busy && state.profile.is_some(),
+                    "Enable ActiveSync",
+                ) {
                     cmd = Some(Command::Enable);
                 }
-                if button(ui, "Disconnect").clicked() {
+                if action(ready, "Disconnect") {
                     cmd = Some(Command::Disable);
                 }
-            });
-            ui.label("File on this computer");
-            text_edit(ui, &mut self.sync_paths[0], "Full local path");
-            ui.label("File on device");
-            text_edit(ui, &mut self.sync_paths[1], r"\My Documents\example.txt");
-            let [local, remote] = &self.sync_paths;
-            ui.horizontal(|ui| {
-                if button(ui, "Send to device").clicked() {
-                    cmd = Some(Command::Send(local.into(), remote.clone()));
+                if action(ready, "Send Files") {
+                    self.open_file_dialog(Purpose::SendSource, None, String::new());
                 }
-                if button(ui, "Copy to computer").clicked() {
-                    cmd = Some(Command::Receive(local.into(), remote.clone()));
+                if action(ready, "Receive Files") {
+                    self.controller_ui.stop_repeat();
+                    self.file_dialog = Some(FileDialog::device(
+                        Purpose::ReceiveSource,
+                        self.runner.dock.clone(),
+                        String::new(),
+                    ));
                 }
             });
             ui.separator();
-            ui.label("Local library · use the computer path above for .vcf, .ics or .eml. Export multiple messages to a new .mail folder.");
+            egui::Grid::new("sync_counts").striped(true).show(ui, |ui| {
+                ui.strong("Collection");
+                ui.strong("Library");
+                ui.strong("Device · last sync");
+                ui.end_row();
+                for (i, label) in ["Contacts", "Calendar", "Tasks", "Inbox"]
+                    .iter()
+                    .enumerate()
+                {
+                    ui.label(*label);
+                    for value in [state.counts.local.map(|n| n[i]), state.counts.remote[i]] {
+                        ui.label(value.map_or_else(|| "—".into(), |n| n.to_string()));
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.label("Local library · .vcf, .ics or .eml. Export multiple messages to a new .mail folder.");
+            text_edit(ui, &mut self.sync_local, "Full local path");
+            let local = &self.sync_local;
             ui.horizontal_wrapped(|ui| {
                 if button(ui, "Import to library").clicked() {
                     cmd = Some(Command::Import(local.into()));
@@ -3416,7 +3456,9 @@ impl PocketLauncher {
                 if button(ui, "Export library").clicked() {
                     cmd = Some(Command::Export(local.into()));
                 }
-                if button(ui, "Sync now").clicked() {
+                if crate::controller_ui::add_enabled(ui, ready, egui::Button::new("Sync now"))
+                    .clicked()
+                {
                     cmd = Some(Command::Sync);
                 }
             });
@@ -3431,7 +3473,13 @@ impl PocketLauncher {
                     if button(ui, "Remove exact file matches").clicked() {
                         cmd = Some(Command::Remove(local.into()));
                     }
-                    if button(ui, "Sync deletions").clicked() {
+                    if crate::controller_ui::add_enabled(
+                        ui,
+                        ready,
+                        egui::Button::new("Sync deletions"),
+                    )
+                    .clicked()
+                    {
                         cmd = Some(Command::SyncDeletions);
                     }
                 });
@@ -6956,6 +7004,55 @@ impl PocketLauncher {
         self.controller_ui.stop_repeat();
         use crate::file_dialog::{Outcome, Purpose};
         match outcome {
+            #[cfg(feature = "unicorn")]
+            Outcome::Cancelled(
+                Purpose::SendSource
+                | Purpose::ReceiveSource
+                | Purpose::SendFolder
+                | Purpose::ReceiveFolder,
+            ) => {
+                self.sync_source = None;
+            }
+            #[cfg(feature = "unicorn")]
+            Outcome::Selected(purpose @ (Purpose::SendSource | Purpose::ReceiveSource), path) => {
+                let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+                else {
+                    return;
+                };
+                if name.contains(['\\', ':']) {
+                    return;
+                }
+                self.sync_source = Some(path);
+                if purpose == Purpose::SendSource {
+                    self.file_dialog = Some(crate::file_dialog::FileDialog::device(
+                        Purpose::SendFolder,
+                        self.runner.dock.clone(),
+                        name,
+                    ));
+                } else {
+                    self.open_file_dialog(Purpose::ReceiveFolder, None, name);
+                }
+            }
+            #[cfg(feature = "unicorn")]
+            Outcome::Selected(purpose @ (Purpose::SendFolder | Purpose::ReceiveFolder), folder) => {
+                use pocket_core::activesync::Command;
+                let Some(source) = self.sync_source.take() else {
+                    return;
+                };
+                let Some(name) = source.file_name() else {
+                    return;
+                };
+                let dest = folder.join(name);
+                let guest = |p: std::path::PathBuf| p.to_string_lossy().replace('/', r"\");
+                let cmd = if purpose == Purpose::SendFolder {
+                    Command::Send(source, guest(dest))
+                } else {
+                    Command::Receive(dest, guest(source))
+                };
+                if !self.snapshot_operation_busy() {
+                    self.runner.dock.update(Some(cmd));
+                }
+            }
             Outcome::Cancelled(_) => {
                 self.library_busy = false;
                 self.data_game = None;
