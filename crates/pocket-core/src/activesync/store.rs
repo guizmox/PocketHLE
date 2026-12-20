@@ -253,6 +253,7 @@ impl Device {
             client.bound = Some(machine.id);
         }
 
+        let sync = client.ui.begin();
         let mut conflicts = 0;
         if let Some(path) = &self.contacts {
             let (n, size) = contacts::sync(path, machine, &mut db.records, deletions)?;
@@ -270,6 +271,7 @@ impl Device {
         conflicts += report.conflicts;
         persist(dir, &db)?;
         counts.local = Some(native::counts(&db.records));
+        sync.complete(conflicts == 0 && report.skipped == 0);
         let skipped = if report.skipped == 0 {
             String::new()
         } else {

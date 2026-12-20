@@ -50,8 +50,12 @@ these records with. No PC service, network connection or mail account is used.
 The menu shows the connected profile ID and, when available, its partnership
 ID. Device counts reflect the last sync, including only Inbox mail. A dash
 means unread. **Disconnect** is available when connected and idle.
-The ROM's replication agent runs separately from the visible desktop. Its
-windows are not displayed. Check the connection in PocketHLE.
+
+On the Windows CE desktop, the ROM's own **Connection Status** dialog can
+appear after pairing. **Sync Now** starts another merge and **Disconnect**
+ends the session. CE 6 also needs its own `Windows/udp2tcp.exe` for the
+dialog. If the ROM lacks dialog resources or you are in full-screen
+GTShell, use the PocketHLE menu to check the connection and sync.
 
 After pairing, **Sync now** merges the local collection with the device's
 native databases. Reopen the guest app if it caches its list. An image without

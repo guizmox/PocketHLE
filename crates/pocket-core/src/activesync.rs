@@ -21,9 +21,14 @@ const SERVER: &str = r"\Windows\rapisrv.exe";
 const CHUNK: usize = 16384;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Created and dropped on the service thread. No guest pointers leave it.
+pub type ProcessView = Box<dyn FnMut(&mut KernelState) -> Result<()> + Send>;
+
 #[derive(Clone)]
 pub struct Device {
     image: Option<Arc<WindowsCeImage>>,
+    views: Option<Arc<dyn Fn() -> ProcessView + Send + Sync>>,
+    screen: [u32; 2],
     mounts: pocket_kernel::vfs::VfsNamespace,
     shared: pocket_kernel::vfs::VfsShared,
     registry: Arc<pocket_kernel::registry::Registry>,
@@ -37,6 +42,8 @@ impl Device {
     pub fn capture(state: &KernelState, image: Option<Arc<WindowsCeImage>>) -> Self {
         Self {
             image,
+            views: None,
+            screen: [state.framebuffer.width, state.framebuffer.height],
             mounts: state.vfs.namespace_snapshot(),
             shared: state.vfs.shared_context(),
             registry: Arc::new(state.registry.process_view()),
@@ -59,6 +66,11 @@ impl Device {
         self
     }
 
+    pub fn with_views(mut self, factory: impl Fn() -> ProcessView + Send + Sync + 'static) -> Self {
+        self.views = Some(Arc::new(factory));
+        self
+    }
+
     fn load(&self, exe: &str, link: Link) -> Result<Emulator> {
         let mut emu = Emulator::with_unicorn_cpu()?;
         emu.dispatcher.register_local_resolver();
@@ -73,6 +85,7 @@ impl Device {
         let path = vfs
             .resolve_mounted_file(exe)
             .with_context(|| format!("Missing {exe}"))?;
+        emu.set_screen_size(self.screen[0], self.screen[1]);
         emu.load_pe(path)?;
         emu.set_module_path(exe);
         emu.set_default_dir("\\Windows\\");
@@ -117,10 +130,17 @@ impl Device {
             emu.write_guest_memory(addr, &data)?;
             peer = Some(addr);
         }
+        let mut view = self.views.as_ref().map(|f| f());
         let mut signal = Some(ready);
         emu.run_with_hook(&mut |s: &mut KernelState| {
             if stop.load(Ordering::Acquire) {
                 return FrameAction::Stop;
+            }
+            if let Some(publish) = &mut view {
+                if let Err(e) = publish(s) {
+                    log::warn!("RAPI window unavailable: {e}");
+                    view = None;
+                }
             }
             if !ce6
                 || s.local_streams
@@ -144,6 +164,8 @@ impl Device {
     pub fn connect(self) -> Result<Client> {
         let link = Link::default();
         let stop = Arc::new(AtomicBool::new(false));
+        let ui = Arc::new(partner::Ui::default());
+        let events = ui.clone();
         let (network, cancel) = (link.clone(), stop.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = thread::Builder::new()
@@ -152,7 +174,7 @@ impl Device {
                 let mut vfs = pocket_kernel::vfs::Vfs::default();
                 vfs.inherit_namespace(&self.mounts);
                 if vfs.resolve_mounted_file(partner::AGENT).is_some() {
-                    self.run_agent(network, cancel, tx)
+                    self.run_agent(network, cancel, tx, events)
                 } else {
                     self.serve(network, cancel, tx, None)
                 }
@@ -177,6 +199,7 @@ impl Device {
                     usable: true,
                     slots,
                     bound: None,
+                    ui,
                 };
                 client.attributes(SERVER)?;
                 return Ok(client);
@@ -211,6 +234,7 @@ impl Drop for Service {
 }
 
 pub struct Client {
+    ui: Arc<partner::Ui>,
     stream: Stream,
     service: Service,
     usable: bool,

@@ -169,8 +169,14 @@ impl Dock {
                                     state.partner = None;
                                     state.counts = counts;
                                     state.message = "Device disconnected".into();
+                                    continue;
                                 }
-                                continue;
+                                let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                                if state.busy || !link.ui.take_request() {
+                                    continue;
+                                }
+                                state.busy = true;
+                                Command::Sync
                             }
                         }
                     } else if let Ok(command) = rx.recv() {

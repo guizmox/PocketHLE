@@ -968,15 +968,22 @@ impl Runner {
             }
         }
         #[cfg(feature = "unicorn")]
-        let _attachment = if guest_path.is_none() && hook.ce_environment.is_some() {
+        let _attachment = if let Some(environment) = hook
+            .ce_environment
+            .as_ref()
+            .filter(|_| guest_path.is_none())
+        {
             self.dock
                 .attach(
-                    pocket_core::activesync::Device::capture(
-                        &emu.process().unwrap().state,
-                        ce_image.clone(),
-                    )
-                    .after_restore(restored.is_some())
-                    .with_library(library_root, &game.id),
+                    environment.attach_services(
+                        pocket_core::activesync::Device::capture(
+                            &emu.process().unwrap().state,
+                            ce_image.clone(),
+                        )
+                        .after_restore(restored.is_some())
+                        .with_library(library_root, &game.id),
+                        hook.foreground.clone(),
+                    ),
                 )
                 .map_err(|e| log::warn!("ActiveSync unavailable: {e}"))
                 .ok()
@@ -1873,7 +1880,12 @@ impl FrameHook for RunHook {
             .filter(|environment| environment.active_for(self.pid, state));
 
         self.reap_children();
-        let active = self.foreground.load(Ordering::Acquire) == self.pid;
+        let active = {
+            let focus = self.foreground.load(Ordering::Acquire);
+            ce_environment
+                .as_ref()
+                .map_or(focus == self.pid, |env| env.pumps_input(self.pid, focus))
+        };
         if active {
             self.visual.set_cursor(state.controls.cursor_handle);
         }

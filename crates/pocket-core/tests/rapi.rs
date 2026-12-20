@@ -260,3 +260,44 @@ fn run(dock: &Dock, cmd: Command) -> String {
     }
     status
 }
+
+#[test]
+#[ignore = "Requires CE 2.11 under POCKETHLE_TEST_IMAGES/ce2"]
+fn legacy_rapi_roundtrip() -> anyhow::Result<()> {
+    let root = PathBuf::from(std::env::var("POCKETHLE_TEST_IMAGES")?)
+        .join("ce2")
+        .canonicalize()?;
+    let image = Arc::new(WindowsCeImage::load(&root, (2, 11, 0))?);
+    let mut emu = Emulator::with_unicorn_cpu()?;
+    emu.set_windows_ce_image(image.clone())?;
+    emu.load_pe(root.join("Windows/explorer.exe"))?;
+    let tmp = tempfile::tempdir()?;
+    let state = &mut emu.process_mut().unwrap().state;
+    image.configure_device(state, tmp.path())?;
+    let dock = Dock::default();
+    let library = tempfile::tempdir()?;
+    let _lease = dock.attach(
+        Device::capture(state, Some(image))
+            .with_library(library.path(), "legacy")
+            .with_views(|| Box::new(|_| Ok(()))),
+    )?;
+    let msg = run(&dock, Command::Enable);
+    assert!(dock.status().connected, "{msg}");
+    assert!(dock.status().partner.is_some());
+    let from = library.path().join("input.bin");
+    let to = library.path().join("output.bin");
+    let bytes = vec![42; 40001];
+    std::fs::write(&from, &bytes)?;
+    let path = r"\transfer.bin";
+    assert_eq!(
+        run(&dock, Command::Send(from, path.into())),
+        "Transferred 40001 bytes"
+    );
+    assert_eq!(
+        run(&dock, Command::Receive(to.clone(), path.into())),
+        "Transferred 40001 bytes"
+    );
+    assert_eq!(std::fs::read(to)?, bytes);
+    assert_eq!(run(&dock, Command::Disable), "Disconnected");
+    Ok(())
+}

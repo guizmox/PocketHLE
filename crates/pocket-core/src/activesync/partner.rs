@@ -1,7 +1,9 @@
 //! CE connection manager. The original replication agent initiates the
 //! control connection. No TCP, DNS, USB or host RAS provider is involved.
 use super::*;
+mod status;
 use pocket_kernel::local_stream::Server;
+pub(super) use status::Ui;
 
 pub(super) const AGENT: &str = r"\Windows\repllog.exe";
 const CONTROL: u16 = 5679;
@@ -111,13 +113,82 @@ fn identity(info: &[u8]) -> Result<String> {
     bail!("Unterminated device name")
 }
 
+/// WM_NETCONNECT carries the link handle at 4 and the connectoid at 16.
+/// CE 2 verifies the legacy phonebook entry. Newer agents use the
+/// unnamed point-to-point connection provided by the dock.
+fn ras_connection(state: &KernelState) -> Result<Vec<u8>> {
+    let mut record = vec![0; 16];
+    if matches!(state.ce_version, Some((2, _, _))) {
+        let name = match state.registry.value(r"HKCU\ControlPanel\Comm", "Cnct") {
+            Some(pocket_kernel::registry::RegistryValue::Sz(name)) if !name.is_empty() => name,
+            _ => "Direct".to_owned(),
+        };
+        ensure!(
+            name.encode_utf16().count() <= 128,
+            "Connection name is too long"
+        );
+        record.extend(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    }
+    record.resize(record.len().max(60), 0);
+    let size = record.len() as u32;
+    record[..4].copy_from_slice(&size.to_le_bytes());
+    record[4..8].copy_from_slice(&1u32.to_le_bytes());
+    Ok(record)
+}
+
 impl Device {
+    // CE6 starts its relay before signalling the connection-status event.
+    // Load the ROM executable before reporting CreateProcess success.
+    fn start_relay(
+        &self,
+        link: Link,
+        context: pocket_kernel::ProcessHandleContext,
+        args: &str,
+    ) -> Result<Service> {
+        let device = self.clone();
+        let args = args.to_owned();
+        let (ready, rx) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = stop.clone();
+        let worker = thread::Builder::new()
+            .name("CE relay".into())
+            .spawn(move || {
+                let mut emu = device.load(r"\Windows\udp2tcp.exe", link)?;
+                emu.process_mut()
+                    .context("Missing relay")?
+                    .state
+                    .attach_handle_context(context)?;
+                emu.set_startup_command_line(&args)?;
+                ready.send(())?;
+                emu.run_with_hook(&mut |_: &mut KernelState| {
+                    if cancel.load(Ordering::Acquire) {
+                        FrameAction::Stop
+                    } else {
+                        FrameAction::Continue
+                    }
+                })
+            })?;
+        let mut service = Service {
+            stop,
+            worker: Some(worker),
+        };
+        if rx.recv_timeout(TIMEOUT).is_err() {
+            service.finish()?;
+            bail!("Relay startup failed");
+        }
+        Ok(service)
+    }
+
     pub(super) fn run_agent(
         self,
         link: Link,
         stop: Arc<AtomicBool>,
         ready: std::sync::mpsc::Sender<Option<[u32; 2]>>,
+        ui: Arc<Ui>,
     ) -> Result<()> {
+        let mut view = self.views.as_ref().map(|f| f());
+
+        let mut relay = None;
         let mut control = Control::new(&link)?;
         let mut agent = self.load(AGENT, link.clone())?;
         agent.set_startup_command_line("/auto")?;
@@ -126,15 +197,47 @@ impl Device {
             .context("Missing replication agent")?
             .state;
         state.process_launch_enabled = true;
-        // A private point-to-point connection has no physical phonebook entry.
-        // WM_NETCONNECT carries the connectoid at byte 16 and the link handle at 4.
+        // A stripped resource directory makes the guest abort the connection
+        // when asked to show a dialog. Keep background replication available.
+        let has_dialogs = state
+            .resources
+            .iter()
+            .any(|e| e.ty == crate::pe::ResourceKey::Id(5));
+        let needs_relay = matches!(state.ce_version, Some((6, _, _)));
+        let can_display = has_dialogs
+            && (!needs_relay
+                || state
+                    .vfs
+                    .resolve_mounted_file(r"\Windows\udp2tcp.exe")
+                    .is_some());
+        let mut status = if view.is_some() && can_display {
+            Some(status::Channel::new(&link, ui)?)
+        } else {
+            None
+        };
+        // Legacy CE 2 replication uses the already-open transport before
+        // initializing Winsock for its UI. Scope this to the private agent.
+        if matches!(state.ce_version, Some((2, _, _))) {
+            state.vfs.bluetooth.startups = 1;
+        }
+        // Only this isolated agent sees the dock's default policy. Preserve
+        // an explicit ROM/device policy, including a disabled one.
+        let path = r"HKLM\Software\Microsoft\Windows CE Services";
+        if status.is_some()
+            && needs_relay
+            && state.registry.value(path, "AllowRemoteSync").is_none()
+        {
+            state.registry.set_volatile_value(
+                path,
+                "AllowRemoteSync",
+                pocket_kernel::registry::RegistryValue::Dword(1),
+            );
+        }
+        let notification = ras_connection(state)?;
         let record = state
             .heap
-            .alloc(60)
+            .alloc(notification.len() as u32)
             .context("No memory for RAS connection")?;
-        let mut notification = [0u8; 60];
-        notification[..4].copy_from_slice(&60u32.to_le_bytes());
-        notification[4..8].copy_from_slice(&1u32.to_le_bytes());
         agent.write_guest_memory(record, &notification)?;
         let (tx, rx) = std::sync::mpsc::channel();
         let mut server = None;
@@ -163,6 +266,24 @@ impl Device {
                                 move || device.serve(net, cancel, tx, Some((context, args))),
                             )?);
                         true
+                    } else if exe.eq_ignore_ascii_case("udp2tcp.exe")
+                        && relay.is_none()
+                        && status.is_some()
+                    {
+                        let context = s
+                            .child_handle_context(req.process_handle)
+                            .context("Missing relay context")?;
+                        context.table.allow_start();
+                        match self.start_relay(link.clone(), context, &req.command_line) {
+                            Ok(worker) => {
+                                relay = Some(worker);
+                                true
+                            }
+                            Err(e) => {
+                                log::warn!("ActiveSync relay unavailable: {e}");
+                                false
+                            }
+                        }
                     } else if exe.eq_ignore_ascii_case("rnaapp.exe") && server.is_some() {
                         let hwnd = *s
                             .window_procs
@@ -187,6 +308,19 @@ impl Device {
                     }
                 }
                 control.poll()?;
+                if let Some(channel) = &mut status {
+                    match channel.poll(s) {
+                        Ok(true) => stop.store(true, Ordering::Release),
+                        Ok(false) => {}
+                        Err(e) => {
+                            log::warn!("ActiveSync status unavailable: {e}");
+                            status = None;
+                        }
+                    }
+                }
+                if let Some(publish) = &mut view {
+                    publish(s)?;
+                }
                 listening |= rx.try_recv().is_ok();
                 if control.slots.is_some() && listening {
                     if let Some(tx) = signal.take() {

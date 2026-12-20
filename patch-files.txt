@@ -3,6 +3,7 @@ crates/pocket-core/Cargo.toml
 crates/pocket-core/src/activesync.rs
 crates/pocket-core/src/activesync/dock.rs
 crates/pocket-core/src/activesync/partner.rs
+crates/pocket-core/src/activesync/partner/status.rs
 crates/pocket-core/src/activesync/store.rs
 crates/pocket-core/src/activesync/store/contacts.rs
 crates/pocket-core/src/activesync/store/formats.rs
@@ -24,7 +25,11 @@ crates/pocket-kernel/src/registry.rs
 crates/pocket-kernel/src/test_support.rs
 crates/pocket-library/src/keybindings.rs
 crates/pocket-library/src/stylus_grid.rs
+crates/pocket-session/src/ce.rs
 crates/pocket-session/src/gizmondo_profile/user_data.rs
+crates/pocket-session/tests/service.rs
+crates/pocket-winceapi/src/coredll/dialogs.rs
+crates/pocket-winceapi/src/coredll/registry_api.rs
 crates/pocket-winceapi/src/legacy_services.rs
 crates/pocket-winceapi/src/ws2.rs
 crates/pocket-winceapi/src/ws2/datagrams.rs

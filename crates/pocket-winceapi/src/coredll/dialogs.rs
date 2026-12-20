@@ -146,6 +146,11 @@ pub(super) fn dialog_box_indirect_param_w(
         return Ok(DispatchOutcome::JumpTo(proc));
     }
 
+    // A modal message loop must service synchronous sends from other threads.
+    if let Some(outcome) = send_timeout::service(ctx)? {
+        return Ok(outcome);
+    }
+
     // EndDialog supplied a result or DestroyWindow retired the modal HWND.
     if let Some(result) = ctx.kernel.modal_dialog.as_ref().and_then(|d| d.result) {
         log::debug!("DialogBoxIndirectParamW answered with {result}");

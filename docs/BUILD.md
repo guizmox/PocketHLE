@@ -328,7 +328,7 @@ fixtures before selecting it for `pocket-core`, `pocket-desktop` or
 Use disposable fixtures for quota and lifecycle tests.
 
 For the optional native RAPI tests, set `POCKETHLE_TEST_IMAGES` to a directory
-with extracted `ce4/`, `ce6/` and `gtshell/` profiles. Each needs its own
+with extracted `ce2/` (2.11), `ce4/`, `ce6/` and `gtshell/` profiles. Each needs its own
 `repllog.exe`, `rapisrv.exe`, `rnaapp.exe` and `uicom.dll` in `Windows/`. The CE images also need `Windows/explorer.exe` and
 the shell needs `Flash Disk2/GTShell.exe`. Run
 `cargo test --locked -p pocket-core --features unicorn --test rapi -- --ignored`.
@@ -337,6 +337,12 @@ They verify pairing and file transfers, then edit guest database records and
 check exported contacts, events, tasks, mail, confirmed deletes and reconnection.
 The core tests also restore a snapshot with open PIM cursors, a recurring
 appointment and a multipart message.
+
+To test the native status dialog on CE 4 and CE 6, include the original
+dialog resources and `commctrl.dll`, plus `udp2tcp.exe` for CE 6. Run
+`cargo test --locked -p pocket-session --features snapshots --test service -- --ignored`.
+The test uses the English 640×480 desktop fixtures and clicks **Sync Now**
+and **Disconnect** through the compositor.
 [HARDWARE DIAG guide](../tools/hardware-diag/README.md) ·
 [Historical validation](history/VALIDATION.md)
 

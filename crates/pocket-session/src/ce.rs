@@ -278,13 +278,28 @@ impl Environment {
             .display
             .lock()
             .map_err(|_| anyhow::anyhow!("CE display unavailable"))?;
+        Self::stage(&mut d, pid, state, foreground)?;
+        d.desktop.activate(foreground.load(Ordering::Acquire));
+        if let Some(frame) = d.desktop.compose().map_err(anyhow::Error::msg)? {
+            publish(frame)?;
+        }
+        Ok(())
+    }
+    fn stage(
+        d: &mut Display,
+        pid: u32,
+        state: &mut KernelState,
+        foreground: &AtomicU32,
+    ) -> Result<()> {
         let now = std::time::Instant::now();
         // Coalesce intermediate GDI updates before reading CPU pixels. All
         // hosts share this policy, including unfocused CE child processes.
         if d.stamps.get(&pid).is_none_or(|stamp| {
             now.saturating_duration_since(stamp.checked_at) >= std::time::Duration::from_millis(16)
         }) {
-            let raise = d.tasks.synchronize(pid, state, foreground);
+            let raise = (!is_service(pid))
+                .then(|| d.tasks.synchronize(pid, state, foreground))
+                .flatten();
             let stamp = (
                 state.framebuffer.frame_counter,
                 state.framebuffer.presentation_stats.completed(),
@@ -310,12 +325,56 @@ impl Environment {
                 },
             );
         }
-        d.desktop.activate(foreground.load(Ordering::Acquire));
-        if let Some(frame) = d.desktop.compose().map_err(anyhow::Error::msg)? {
-            publish(frame)?;
-        }
         Ok(())
     }
+
+    /// Service workers do not own a frontend input receiver. The root
+    /// keeps pumping host events while the desktop routes them to the view.
+    pub fn pumps_input(&self, pid: u32, focus: u32) -> bool {
+        pid == focus || (pid == 1 && is_service(focus))
+    }
+
+    #[cfg(feature = "snapshots")]
+    pub fn attach_services(
+        &self,
+        device: pocket_core::activesync::Device,
+        foreground: Arc<AtomicU32>,
+    ) -> pocket_core::activesync::Device {
+        let env = self.clone();
+        let next = AtomicU32::new(u32::MAX);
+        device.with_views(move || {
+            let pid = next.fetch_sub(1, Ordering::Relaxed);
+            let env = env.clone();
+            let foreground = foreground.clone();
+            let mut lease = None;
+            Box::new(move |state| {
+                // Standalone games keep direct presentation until a CE shell owns the display.
+                if (env.image.is_none() && env.desktop_owner.load(Ordering::Acquire) == 0)
+                    || !has_visible_window(state)
+                {
+                    lease = None;
+                    return Ok(());
+                }
+                let first = lease.is_none();
+                if first {
+                    lease = Some(env.lease(pid, foreground.clone()));
+                    env.bind_keyboard(pid, state);
+                }
+                env.drain(pid, state, &foreground)?;
+                let mut d = env
+                    .display
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("CE display unavailable"))?;
+                Self::stage(&mut d, pid, state, &foreground)?;
+                if first {
+                    foreground.store(pid, Ordering::Release);
+                    d.desktop.activate(pid);
+                }
+                Ok(())
+            })
+        })
+    }
+
     pub fn bind_keyboard(&self, pid: u32, state: &mut KernelState) {
         if state.window_aux.keyboard_hook.is_some() && !self.keyboard.register(pid) {
             state.window_aux.keyboard_hook = None;
@@ -333,6 +392,32 @@ impl Environment {
         }
     }
 }
+// Separate compositor IDs from CE's normal, ascending process IDs.
+fn is_service(pid: u32) -> bool {
+    pid & 0x8000_0000 != 0
+}
+
+#[cfg(feature = "snapshots")]
+fn has_visible_window(state: &KernelState) -> bool {
+    state
+        .controls
+        .panel_handles()
+        .any(|h| state.controls.panel(h).is_some_and(|p| p.visible))
+        || state.window_rects.keys().any(|&h| {
+            state.window_tree_visible(h, |_| false)
+                && state
+                    .native_window_screen_rect(h)
+                    .is_some_and(|(x, y, w, h)| {
+                        w > 0
+                            && h > 0
+                            && x.saturating_add(w) > 0
+                            && y.saturating_add(h) > 0
+                            && x < state.framebuffer.width as i32
+                            && y < state.framebuffer.height as i32
+                    })
+        })
+}
+
 /// Derived presentation/input storage ends with its process on every exit path.
 pub struct ViewLease {
     display: Arc<Mutex<Display>>,

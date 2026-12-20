@@ -104,6 +104,21 @@ fn reg_query_value_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
         log::debug!("RegQueryValueExW(0x{key:08x}, {name:?}) -> bad key handle");
         return Ok(DispatchOutcome::ReturnedR0(ERROR_NOT_FOUND));
     };
+    // CE6 system components can pass a subkey in the otherwise reserved
+    // third argument when querying a predefined root.
+    let subkey = ctx.arg_u32(2)?;
+    let path = if subkey != 0
+        && matches!(ctx.kernel.ce_version, Some((6, _, _)))
+        && matches!(key, 0x80000000..=0x80000003)
+    {
+        read_wstr(ctx, subkey, 260)
+            .ok()
+            .and_then(|s| String::from_utf16(&s).ok())
+            .filter(|s| s.contains('\\'))
+            .map_or_else(|| path.clone(), |s| format!(r"{path}\{s}"))
+    } else {
+        path
+    };
     let Some(value) = ctx.kernel.registry.value(&path, &name) else {
         log::debug!("RegQueryValueExW({path}, {name:?}) -> ERROR_FILE_NOT_FOUND");
         crate::startup_trace::note(format_args!("RegQueryValueExW({path}, {name:?}) error=2"));

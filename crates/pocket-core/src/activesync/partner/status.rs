@@ -1,0 +1,174 @@
+//! Desktop status channel used by the ROM's replication UI, separate
+//! from the control and RAPI streams. Only the guest creates windows.
+use super::*;
+use std::sync::Mutex;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Idle,
+    Syncing,
+    Current,
+    Failed,
+}
+
+#[derive(Default)]
+pub(in crate::activesync) struct Ui {
+    phase: Mutex<Phase>,
+    requested: AtomicBool,
+}
+
+impl Ui {
+    pub(in crate::activesync) fn take_request(&self) -> bool {
+        self.requested.swap(false, Ordering::AcqRel)
+    }
+    pub(in crate::activesync) fn begin(&self) -> Exchange<'_> {
+        *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = Phase::Syncing;
+        Exchange(self)
+    }
+}
+pub(in crate::activesync) struct Exchange<'a>(&'a Ui);
+impl Exchange<'_> {
+    pub(in crate::activesync) fn complete(self, clean: bool) {
+        if clean {
+            *self.0.phase.lock().unwrap_or_else(|e| e.into_inner()) = Phase::Current;
+        }
+    }
+}
+impl Drop for Exchange<'_> {
+    fn drop(&mut self) {
+        let mut phase = self.0.phase.lock().unwrap_or_else(|e| e.into_inner());
+        if *phase == Phase::Syncing {
+            *phase = Phase::Failed;
+        }
+    }
+}
+
+pub(super) struct Channel {
+    listener: Server,
+    ui: Arc<Ui>,
+    opened: bool,
+    peer: Option<Stream>,
+    sent: Phase,
+    ready: bool,
+}
+
+impl Channel {
+    pub(super) fn new(link: &Link, ui: Arc<Ui>) -> Result<Self> {
+        let listener = link
+            .listen(SocketAddrV4::new(HOST, 999), 1)
+            .map_err(|e| anyhow::anyhow!("Status listener: {e}"))?;
+        Ok(Self {
+            listener,
+            ui,
+            opened: false,
+            peer: None,
+            sent: Phase::Idle,
+            ready: false,
+        })
+    }
+    pub(super) fn poll(&mut self, state: &mut KernelState) -> Result<bool> {
+        let phase = *self.ui.phase.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.opened && phase != Phase::Idle {
+            // Same activation request as a second invocation of repllog.
+            if let Some((&hwnd, _)) = state
+                .window_classes
+                .iter()
+                .find(|(_, name)| name.eq_ignore_ascii_case("ReplLog"))
+            {
+                state.posted_messages.push_back((hwnd, 0x400 + 113, 1, 0));
+                self.opened = true;
+            }
+        }
+        if self.peer.is_none() {
+            match self.listener.accept() {
+                Ok(stream) => {
+                    self.peer = Some(stream);
+                    self.ready = false;
+                    self.sent = Phase::Idle;
+                }
+                Err(WOULD_BLOCK) => return Ok(false),
+                Err(e) => bail!("Status accept: {e}"),
+            }
+        }
+        let peer = self.peer.as_ref().context("Missing UI stream")?;
+        let mut command = [0; 4];
+        match peer.read(&mut command, true) {
+            Ok(0) => {
+                self.peer = None;
+                return Ok(false);
+            }
+            Ok(4) => {
+                ensure!(
+                    peer.read(&mut command, false) == Ok(4),
+                    "Short status command"
+                );
+                match u32::from_le_bytes(command) {
+                    0 => return Ok(true),
+                    // The initial status request follows WM_INITDIALOG.
+                    1 => {
+                        self.ready = true;
+                        self.sent = Phase::Idle;
+                    }
+                    2 => {
+                        self.ui.requested.store(true, Ordering::Release);
+                        self.sent = Phase::Idle;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(_) | Err(WOULD_BLOCK) => {}
+            Err(e) => bail!("Status read: {e}"),
+        }
+        if !self.ready {
+            return Ok(false);
+        }
+        if phase != self.sent && !self.ui.requested.load(Ordering::Acquire) {
+            let data = packet(phase);
+            ensure!(peer.write(&data) == Ok(data.len()), "Status write failed");
+            self.sent = phase;
+        }
+        Ok(false)
+    }
+}
+
+fn packet(phase: Phase) -> Vec<u8> {
+    // High word = command, low word = payload size in bytes.
+    let (kind, text) = match phase {
+        Phase::Idle => return Vec::new(),
+        Phase::Syncing => return words(&[90 << 16]),
+        Phase::Current => (1, "$UPTODATE$"),
+        Phase::Failed => (10, ""),
+    };
+    let mut data = words(&[(kind << 16) | ((text.len() + 1) * 2) as u32]);
+    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    data.extend_from_slice(&(91u32 << 16).to_le_bytes());
+    data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_clean_exchange_reports_current() {
+        let ui = Ui::default();
+        for outcome in [None, Some(false), Some(true)] {
+            {
+                let exchange = ui.begin();
+                assert!(*ui.phase.lock().unwrap() == Phase::Syncing);
+                if let Some(clean) = outcome {
+                    exchange.complete(clean);
+                }
+            }
+            let packet = packet(*ui.phase.lock().unwrap());
+            let expected = if outcome == Some(true) {
+                [22, 0, 1, 0]
+            } else {
+                [2, 0, 10, 0]
+            };
+            assert_eq!(packet[..4], expected);
+            assert_eq!(packet.len(), 8 + expected[0] as usize);
+            assert!(packet.ends_with(&[0, 0, 91, 0]));
+        }
+    }
+}

@@ -1189,16 +1189,23 @@ fn run_process_inner(
         }
     }
     #[cfg(feature = "unicorn")]
-    let _attachment = if guest_path.is_none() && hook.ce_environment.is_some() {
+    let _attachment = if let Some(environment) = hook
+        .ce_environment
+        .as_ref()
+        .filter(|_| guest_path.is_none())
+    {
         hook.state
             .dock
             .attach(
-                pocket_core::activesync::Device::capture(
-                    &emu.process().unwrap().state,
-                    ce_image.clone(),
-                )
-                .after_restore(restored.is_some())
-                .with_library(library_root, &entry.id),
+                environment.attach_services(
+                    pocket_core::activesync::Device::capture(
+                        &emu.process().unwrap().state,
+                        ce_image.clone(),
+                    )
+                    .after_restore(restored.is_some())
+                    .with_library(library_root, &entry.id),
+                    hook.foreground.clone(),
+                ),
             )
             .map_err(|e| log::warn!("ActiveSync unavailable: {e}"))
             .ok()
@@ -1867,7 +1874,11 @@ impl FrameHook for SessionHook {
         self.reap_children();
         let mut ce_input = std::collections::VecDeque::new();
         let mut stop_requested = self.stop_all.load(Ordering::Acquire);
-        if !self.input_disconnected && self.foreground.load(Ordering::Acquire) == self.pid {
+        let focus = self.foreground.load(Ordering::Acquire);
+        let active = ce_environment
+            .as_ref()
+            .map_or(focus == self.pid, |env| env.pumps_input(self.pid, focus));
+        if !self.input_disconnected && active {
             let status = winceapi::system_media_status();
             let media_active = status.is_some();
             let input_rx = Arc::clone(&self.input_rx);
