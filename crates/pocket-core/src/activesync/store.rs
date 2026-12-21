@@ -119,7 +119,16 @@ struct Prepared {
 impl Prepared {
     fn publish(self) -> Result<()> {
         let committed = self.destination.with_file_name(COMMITTED);
-        drop(self.file.persist_noclobber(&committed)?);
+        // open_library recovered any pending commit under the same exclusive lock.
+        // A regular same-directory rename also works on hosts without hard links.
+        match committed.symlink_metadata() {
+            Ok(_) => anyhow::bail!("Pending ActSync commit already exists"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        self.file
+            .persist(&committed)
+            .context("Committing ActSync library")?;
         fs::rename(committed, self.destination).context("Publishing ActSync library")?;
         Ok(())
     }
@@ -127,7 +136,10 @@ impl Prepared {
 
 fn persist(dir: &Path, db: &Library) -> Result<()> {
     // A standalone import has no device write to recover.
-    stage(dir, db)?.file.persist(dir.join(DATABASE))?;
+    stage(dir, db)?
+        .file
+        .persist(dir.join(DATABASE))
+        .context("Saving ActSync library")?;
     Ok(())
 }
 
@@ -721,6 +733,8 @@ mod tests {
         persist(&dir, &db)?;
         db.last_sync_ms = Some(42);
         stage(&dir, &db)?.file.persist(dir.join(COMMITTED))?;
+        db.last_sync_ms = Some(99);
+        assert!(stage(&dir, &db)?.publish().is_err());
         drop(lock);
         let (_, lock, recovered) = open_library(tmp.path(), "device")?;
         assert_eq!(recovered.last_sync_ms, Some(42));

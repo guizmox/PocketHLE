@@ -24,6 +24,8 @@ use thiserror::Error;
 
 mod install_recovery;
 mod installer_resources;
+mod publish;
+pub use publish::persist_new;
 
 #[derive(Debug, Error)]
 pub enum CabError {

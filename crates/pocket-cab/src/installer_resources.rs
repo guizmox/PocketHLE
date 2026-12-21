@@ -129,7 +129,7 @@ fn decode_resource(source: &Path, destination: &Path, limit: u64) -> io::Result<
         }
     }
     output.flush()?;
-    output.persist_noclobber(destination).map_err(|e| e.error)?;
+    super::persist_new(output, destination)?;
     Ok(decoder.total_out())
 }
 
