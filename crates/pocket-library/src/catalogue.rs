@@ -185,36 +185,12 @@ impl Library {
 pub(super) const CATALOGUE_LOCK_FILE: &str = ".pockethle-catalogue.lock";
 
 pub(super) fn lock_catalogue(root: &Path) -> Result<fs::File, LibraryError> {
-    let file = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join(CATALOGUE_LOCK_FILE))?;
-    #[cfg(target_os = "android")]
-    lock_with_flock(&file)?;
-    #[cfg(not(target_os = "android"))]
-    file.lock()?;
+    let file = pocket_file_lock::acquire(
+        &root.join(CATALOGUE_LOCK_FILE),
+        pocket_file_lock::Mode::Blocking,
+    )?;
     super::transaction::recover(root)?;
     Ok(file)
-}
-
-// Rust 1.90's std::fs::File::lock does not implement Android. Use an
-// exclusive lock on the same open file, which releases it when it is dropped.
-#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
-fn lock_with_flock(file: &fs::File) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-
-    loop {
-        // SAFETY: the borrowed File keeps this descriptor live during flock.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Ok(());
-        }
-        let error = std::io::Error::last_os_error();
-        if error.kind() != std::io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
 }
 
 pub(super) fn read_catalogue(path: &Path) -> Result<LibraryFile, LibraryError> {
@@ -308,25 +284,4 @@ fn concurrent_json_publication_uses_independent_temporary_files() {
     assert_eq!(value.len(), 4096);
     assert!(value.iter().all(|&number| number == value[0]));
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn android_flock_excludes_other_catalogue_handles_until_drop() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join(CATALOGUE_LOCK_FILE);
-    let first = fs::File::create(&path).unwrap();
-    let second = fs::File::options()
-        .read(true)
-        .write(true)
-        .open(path)
-        .unwrap();
-
-    lock_with_flock(&first).unwrap();
-    assert!(matches!(
-        second.try_lock(),
-        Err(std::fs::TryLockError::WouldBlock)
-    ));
-    drop(first);
-    second.try_lock().unwrap();
 }

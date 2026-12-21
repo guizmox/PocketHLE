@@ -30,6 +30,10 @@ Each GTShell profile or CE image has its own `saves/registry.json` and
 `saves/cedb-contacts.json`. Applications running on that device share them.
 Android's app-wide `sync/` folder is a separate file exchange area.
 
+Catalogue updates wait for `.pockethle-catalogue.lock`. ActSync reports
+a busy library if another operation holds that profile's `sync.lock`.
+Both files remain on disk after the lock is released.
+
 ## How guest paths map to files
 
 The virtual filesystem (VFS) checks the most specific folder first. At the

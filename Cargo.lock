@@ -3125,12 +3125,12 @@ dependencies = [
  "mail-parser",
  "pocket-cab",
  "pocket-cpu",
+ "pocket-file-lock",
  "pocket-gles",
  "pocket-kernel",
  "pocket-pe",
  "pocket-snapshot",
  "pocket-winceapi",
- "rustix 1.1.6",
  "serde",
  "serde_bytes",
  "sha2",
@@ -3192,6 +3192,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pocket-file-lock"
+version = "0.8.0"
+dependencies = [
+ "rustix 1.1.6",
+ "tempfile",
+]
+
+[[package]]
 name = "pocket-gles"
 version = "0.8.0"
 dependencies = [
@@ -3247,12 +3255,12 @@ dependencies = [
  "flate2",
  "getrandom 0.3.4",
  "image 0.25.10",
- "libc",
  "log",
  "md5",
  "newtua-nsis",
  "png 0.17.16",
  "pocket-cab",
+ "pocket-file-lock",
  "pocket-kernel",
  "pocket-netcf",
  "pocket-pe",

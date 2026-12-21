@@ -13,6 +13,7 @@ release-updates = ["dep:ureq", "dep:rustls", "dep:rustls-native-certs", "dep:web
 
 [dependencies]
 getrandom = "0.3"
+pocket-file-lock = { path = "../pocket-file-lock" }
 pocket-kernel = { path = "../pocket-kernel", default-features = false }
 pocket-netcf = { path = "../pocket-netcf" }
 anyhow.workspace = true
@@ -39,9 +40,3 @@ png = "0.17"
 image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
 
 tempfile = "3"
-
-[target.'cfg(target_os = "android")'.dependencies]
-libc = "0.2"
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-libc = "0.2"

@@ -12,7 +12,6 @@ use std::{
 
 mod contacts;
 mod formats;
-mod lock;
 mod native;
 use formats::{key, parse};
 const LIMIT: usize = 8 * 1024 * 1024;
@@ -63,12 +62,15 @@ fn open_library(root: &Path, profile: &str) -> Result<(std::path::PathBuf, File,
             Err(e) => return Err(e.into()),
         }
     }
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("sync.lock"))?;
-    lock::acquire(&lock)?;
+    let lock = match pocket_file_lock::acquire(
+        &dir.join("sync.lock"),
+        pocket_file_lock::Mode::NonBlocking,
+    ) {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            anyhow::bail!("ActSync library busy")
+        }
+        result => result.context("Cannot lock ActSync library")?,
+    };
     // Only completed guest writes can leave a committed revision. Validate
     // it under the profile lock before replacing the previous database.
     let pending = dir.join(COMMITTED);
