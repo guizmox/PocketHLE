@@ -24,14 +24,14 @@ float distance_rgb(vec3 a, vec3 b) {
     vec3 d = a - b;
     return dot(d*d, vec3(0.25,0.5,0.25));
 }
-void main() {
+vec4 reconstruct() {
     vec2 uv = u_origin + v_pos.x*u_dx + v_pos.y*u_dy;
     vec2 p = uv*u_size - 0.5;
     vec2 base = floor(p), f = fract(p);
     vec2 cell = floor(uv*u_size);
     vec4 center = sample_pixel(cell);
-    if (u_filter == 0) { out_color = center; return; }
-    if (u_filter == 1) { out_color = texture(u_frame,uv); return; }
+    if (u_filter == 0) return center;
+    if (u_filter == 1) return texture(u_frame,uv);
     vec4 a = sample_pixel(base), b = sample_pixel(base+vec2(1,0));
     vec4 c = sample_pixel(base+vec2(0,1)), d = sample_pixel(base+vec2(1,1));
     vec4 low = min(min(a,b),min(c,d)), high = max(max(a,b),max(c,d));
@@ -77,5 +77,13 @@ void main() {
         vec4 diagonal = mix(center,(horizontal+vertical)*0.5,coverage);
         color = mix(color,diagonal,confidence);
     }
-    out_color = vec4(color.rgb,1.0);
+    return vec4(color.rgb,1.0);
+}
+void main() {
+    vec4 pixel = reconstruct();
+#ifdef POCKET_GRAYSCALE
+    // Rec. 709 luma on the displayed RGB values, after spatial filtering.
+    pixel.rgb = vec3(dot(pixel.rgb, vec3(0.2126, 0.7152, 0.0722)));
+#endif
+    out_color = pixel;
 }

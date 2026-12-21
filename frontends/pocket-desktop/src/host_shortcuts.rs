@@ -30,7 +30,7 @@ pub fn normalize_number_row(raw: &mut egui::RawInput) {
     }
 }
 
-pub fn take(ctx: &Context) -> Vec<Key> {
+pub fn take(ctx: &Context) -> Vec<(Key, egui::Modifiers)> {
     ctx.input_mut(|input| {
         let keys = input
             .events
@@ -40,8 +40,11 @@ pub fn take(ctx: &Context) -> Vec<Key> {
                     key,
                     pressed: true,
                     repeat: false,
+                    modifiers,
                     ..
-                } if pocket_library::keybindings::reserved_host_key(key.name()) => Some(*key),
+                } if pocket_library::keybindings::reserved_host_key(key.name()) => {
+                    Some((*key, *modifiers))
+                }
                 _ => None,
             })
             .collect();
@@ -117,6 +120,22 @@ mod tests {
     }
 
     #[test]
+    fn shift_f9_keeps_the_modifiers_of_the_key_press() {
+        let ctx = Context::default();
+        let mut press = event(Key::F9, true, false);
+        if let Event::Key { modifiers, .. } = &mut press {
+            *modifiers = egui::Modifiers::SHIFT;
+        }
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![press, event(Key::F9, false, false)],
+                ..Default::default()
+            },
+            |ctx| assert_eq!(take(ctx), vec![(Key::F9, egui::Modifiers::SHIFT)]),
+        );
+    }
+
+    #[test]
     fn host_keys_are_taken_before_editor_capture_and_repeats_do_not_trigger_actions() {
         let ctx = Context::default();
         let _ = ctx.run(
@@ -139,7 +158,10 @@ mod tests {
             },
             |ctx| {
                 assert_eq!(
-                    take(ctx),
+                    take(ctx)
+                        .into_iter()
+                        .map(|(key, _)| key)
+                        .collect::<Vec<_>>(),
                     vec![
                         Key::F4,
                         Key::F5,

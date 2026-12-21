@@ -272,6 +272,14 @@ unsafe fn paint_impl(
         gl.color_mask(true, false, true, false);
     }
     r.queue(f, filter);
+    repaint(gl, r, filter, uv)
+}
+unsafe fn repaint(
+    gl: &glow::Context,
+    r: &mut reconstruction::Reconstruction,
+    filter: i32,
+    uv: [f32; 6],
+) -> Vec<u8> {
     r.paint(gl, uv, filter);
     let mut pixels = vec![0; 96 * 64 * 4];
     gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
@@ -287,6 +295,69 @@ unsafe fn paint_impl(
     assert_eq!(gl.get_error(), glow::NO_ERROR);
     pixels
 }
+#[test]
+#[ignore = "requires native EGL desktop GL/GLES"]
+fn grayscale_repaints_without_reuploading_or_changing_the_filter() {
+    unsafe {
+        for es in [false, true] {
+            let ui = Ui::new(es);
+            let gl =
+                glow::Context::from_loader_function_cstr(|n| (ui.get)(n.as_ptr()).cast_const());
+            let mut owner = pocket_gles::gpu::ExternalGpuContext::capture_current().unwrap();
+            let mut r = reconstruction::Reconstruction::new(
+                &gl,
+                Some(owner.consumer()),
+                Arc::new(AtomicBool::new(false)),
+                true,
+            )
+            .unwrap();
+            let (texture, target) = output(&gl, 96, 64);
+            let frame = frame(owner.source(), 320, 240, 1, 11);
+            let mut cpu = frame.clone();
+            cpu.shared = None;
+            let uv = [0., 1., 0., -1., 1., 0.];
+            let mut cached = None;
+            for source in [&frame, &cpu] {
+                for filter in 0..=7 {
+                    if filter == 6 && source.shared.is_some() {
+                        continue; // xBRZ uses CPU pixels.
+                    }
+                    let color = paint(&gl, &mut r, source, filter, uv, target);
+                    assert_eq!(r.grayscale_program, cached);
+                    assert!(color.chunks_exact(4).any(|p| p[0] != p[1]));
+                    let image = r.drawn_image_id();
+                    let input = r.texture;
+                    assert!(r.toggle_grayscale());
+                    let gray = repaint(&gl, &mut r, filter, uv);
+                    assert!(r.grayscale_program.is_some());
+                    cached = r.grayscale_program;
+                    for (src, dst) in color.chunks_exact(4).zip(gray.chunks_exact(4)) {
+                        let y = 0.2126 * src[0] as f32
+                            + 0.7152 * src[1] as f32
+                            + 0.0722 * src[2] as f32;
+                        assert!((dst[0] as f32 - y).abs() <= 1.1);
+                        assert_eq!(dst, &[dst[0], dst[0], dst[0], src[3]]);
+                    }
+                    assert!(!r.toggle_grayscale());
+                    assert_eq!(repaint(&gl, &mut r, filter, uv), color);
+                    assert_eq!(r.drawn_image_id(), image);
+                    assert_eq!(r.texture, input);
+                }
+            }
+            assert!(r.toggle_grayscale());
+            r.end_session();
+            assert!(!r.grayscale);
+            r.destroy(&gl);
+            drop(frame);
+            drop(cpu);
+            owner.close();
+            gl.delete_framebuffer(target);
+            gl.delete_texture(texture);
+            assert_eq!(gl.get_error(), glow::NO_ERROR);
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires native EGL desktop GL/GLES; compares real presenter paths"]
 fn presenter_shared_and_cpu_paths_match_all_gpu_filters_and_fallbacks() {

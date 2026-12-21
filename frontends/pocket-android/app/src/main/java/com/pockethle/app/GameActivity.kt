@@ -570,7 +570,17 @@ class GameActivity : AppCompatActivity() {
             text = "Menu"
             contentDescription = "Session menu"
             setOnClickListener {
-                showSessionMenu(this@GameActivity, { session }, supportsActSync, ::settings, ::stop)
+                showSessionMenu(
+                    this@GameActivity, { session }, supportsActSync, glRenderer.grayscale,
+                    toggleGrayscale = {
+                        surface.queueEvent {
+                            glRenderer.toggleGrayscale()
+                            surface.requestRender()
+                        }
+                    },
+                    settings = ::settings,
+                    stop = ::stop
+                )
             }
             if (supportsActSync) {
                 setOnLongClickListener {

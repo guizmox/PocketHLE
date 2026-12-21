@@ -103,6 +103,10 @@ Lanczos, Bilinear and Nearest.
 For PocketPC and Gizmondo, [controller shortcuts](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
 also cycle the current entry's filter. See [filter choices and rendering cost](GPU.md#display-size-and-filters).
 
+Toggle grayscale for the current session with **Shift+F9** on Desktop or
+**Menu → Grayscale** on Android (**Restore color** to turn it off).
+It runs after the selected filter and leaves host controls in color.
+
 ## Global PocketPC options
 
 These are defaults for PocketPC/Windows Mobile games, not Gizmondo settings.

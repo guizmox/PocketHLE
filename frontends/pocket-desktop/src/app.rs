@@ -6594,7 +6594,7 @@ impl PocketLauncher {
     fn handle_host_keys(&mut self, ctx: &egui::Context) {
         let keys = crate::host_shortcuts::take(ctx);
         let mut fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        for key in keys {
+        for (key, modifiers) in keys {
             if let Some(editor) = self.stylus_editor.as_mut().filter(|e| e.waiting.is_some()) {
                 editor.reserved_input_attempt();
                 continue;
@@ -6640,6 +6640,25 @@ impl PocketLauncher {
                         }
                         self.release_all_keys();
                         self.screen = Screen::Library;
+                        ctx.request_repaint();
+                    }
+                }
+                egui::Key::F9 if modifiers == egui::Modifiers::SHIFT => {
+                    if self.screen == Screen::Run && self.running_game.is_some() {
+                        let message = match &self.reconstruction {
+                            Some(renderer) => {
+                                let mut renderer =
+                                    renderer.lock().unwrap_or_else(|e| e.into_inner());
+                                if renderer.toggle_grayscale() {
+                                    "Grayscale on"
+                                } else {
+                                    "Grayscale off"
+                                }
+                            }
+                            None => "Grayscale requires OpenGL",
+                        };
+                        self.control_notice =
+                            Some((message.into(), Instant::now() + Duration::from_secs(3)));
                         ctx.request_repaint();
                     }
                 }

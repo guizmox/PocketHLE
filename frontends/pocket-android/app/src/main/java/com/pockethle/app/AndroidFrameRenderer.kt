@@ -32,6 +32,10 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     private var uploaded: GameActivity.FrameSnapshot? = null
     private var texture = 0
     private var program = 0
+    @Volatile var grayscale = false
+        private set
+    private var grayscaleProgram = 0
+
     private var vao = 0
     private var textureW = 0
     private var textureH = 0
@@ -50,11 +54,29 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         NativeBridge.nativePresentationCpuFilter(presentation, filter == "xbrz")
     }
 
+    /** GL thread only. Keep the uploaded frame and any cached SMAA result. */
+    fun toggleGrayscale() { grayscale = !grayscale }
+
+    private fun prepareGrayscale() {
+        try {
+            grayscaleProgram = compileProgram(
+                asset("reconstruction.vert"),
+                "#define POCKET_GRAYSCALE 1\n" + asset("reconstruction.frag")
+            )
+        } catch (e: Exception) {
+            grayscale = false
+            Log.w("PocketHLE", "Grayscale unavailable, keeping color", e)
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(app, "Grayscale unavailable", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         failed = false; uploaded = null; textureW = 0; textureH = 0
         // Context recreation destroys old GL names; do not try to delete them in the new context.
         smaa = null
+        grayscaleProgram = 0
         sharedProgram=0;sharedFbo=0;sharedFrame=null;packedProgram=0;packedTexture=0
         uploadKind=0
         try {
@@ -76,6 +98,8 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     override fun onDrawFrame(gl: GL10?) {
         if (stopped || failed) return
         val frame = pending ?: return
+        // Compile before acquiring the shared texture through JNI.
+        if (grayscale && grayscaleProgram == 0) prepareGrayscale()
         if (frame.sharedToken != 0L) {
             val drawn = NativeBridge.nativeDrawPresentation(presentation,this)
             if (!drawn) uploaded?.let { renderFrame(it) }
@@ -147,14 +171,15 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                 frame.presentationWidth,frame.presentationHeight,turn,pocketPc,controllerFullscreen)
             val drawnW=rect.width;val drawnH=rect.height
             val x=rect.left;val y=viewH-rect.top-drawnH
-            glViewport(x,y,drawnW,drawnH);glUseProgram(program)
+            val display = if (grayscale) grayscaleProgram else program
+            glViewport(x,y,drawnW,drawnH);glUseProgram(display)
             glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,filtered)
-            glUniform1i(glGetUniformLocation(program,"u_frame"),0)
-            glUniform2f(glGetUniformLocation(program,"u_size"),textureW.toFloat(),textureH.toFloat())
+            glUniform1i(glGetUniformLocation(display,"u_frame"),0)
+            glUniform2f(glGetUniformLocation(display,"u_size"),textureW.toFloat(),textureH.toFloat())
             val mode = when(filter) { "none","nearest" -> 0; "bilinear","xbrz","smaa_soft" -> 1; "bicubic" -> 2; "lanczos" -> 4; else -> 3 }
-            glUniform1i(glGetUniformLocation(program,"u_filter"),mode)
+            glUniform1i(glGetUniformLocation(display,"u_filter"),mode)
             val uv = when(turn) { 90 -> floatArrayOf(0f,1f,0f,-1f,1f,0f);180 -> floatArrayOf(1f,1f,-1f,0f,0f,-1f);270 -> floatArrayOf(1f,0f,0f,1f,-1f,0f);else -> floatArrayOf(0f,0f,1f,0f,0f,1f) }
-            listOf("u_origin","u_dx","u_dy").forEachIndexed { i,name -> glUniform2f(glGetUniformLocation(program,name),uv[i*2],uv[i*2+1]) }
+            listOf("u_origin","u_dx","u_dy").forEachIndexed { i,name -> glUniform2f(glGetUniformLocation(display,name),uv[i*2],uv[i*2+1]) }
             glDrawArrays(GL_TRIANGLES,0,3)
             if (countFps) frameCounter.presented(frame)
             if (!drewFirstFrame) {
@@ -217,6 +242,8 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     fun releaseSharedObjects() {
         if(texture!=0) glDeleteTextures(1,intArrayOf(texture),0)
         if(program!=0) glDeleteProgram(program)
+        if (grayscaleProgram != 0) glDeleteProgram(grayscaleProgram)
+        grayscaleProgram = 0
         if(sharedProgram!=0) glDeleteProgram(sharedProgram)
         if(packedProgram!=0) glDeleteProgram(packedProgram)
         if(packedTexture!=0) glDeleteTextures(1,intArrayOf(packedTexture),0)

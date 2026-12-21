@@ -12,7 +12,11 @@ enum PresentationPath {
     Retained(&'static str),
     Failed,
 }
+const DISPLAY_FRAGMENT: &str = include_str!("../../shared-assets/shaders/reconstruction.frag");
+
 pub struct Reconstruction {
+    grayscale: bool,
+    grayscale_program: Option<glow::Program>,
     program: glow::Program,
     vao: glow::VertexArray,
     texture: glow::Texture,
@@ -43,10 +47,7 @@ impl Reconstruction {
         export_policy: std::sync::Arc<std::sync::atomic::AtomicBool>,
         shared_requested: bool,
     ) -> Result<Self, String> {
-        let program = crate::display_program::link(
-            gl,
-            include_str!("../../shared-assets/shaders/reconstruction.frag"),
-        )?;
+        let program = crate::display_program::link(gl, DISPLAY_FRAGMENT)?;
         unsafe {
             let vao = match gl.create_vertex_array() {
                 Ok(v) => v,
@@ -87,6 +88,8 @@ impl Reconstruction {
             }
             export_policy.store(copy_program.is_some(), std::sync::atomic::Ordering::Relaxed);
             Ok(Self {
+                grayscale: false,
+                grayscale_program: None,
                 program,
                 vao,
                 texture,
@@ -112,7 +115,34 @@ impl Reconstruction {
             })
         }
     }
+    pub fn toggle_grayscale(&mut self) -> bool {
+        self.grayscale = !self.grayscale;
+        self.grayscale
+    }
+
+    fn display_program(&mut self, gl: &glow::Context) -> glow::Program {
+        if !self.grayscale {
+            return self.program;
+        }
+        if let Some(program) = self.grayscale_program {
+            return program;
+        }
+        let source = format!("#define POCKET_GRAYSCALE 1\n{DISPLAY_FRAGMENT}");
+        match crate::display_program::link(gl, &source) {
+            Ok(program) => {
+                self.grayscale_program = Some(program);
+                program
+            }
+            Err(error) => {
+                self.grayscale = false;
+                log::warn!("Grayscale unavailable, keeping color: {error}");
+                self.program
+            }
+        }
+    }
+
     pub fn end_session(&mut self) {
+        self.grayscale = false;
         self.export_policy
             .store(false, std::sync::atomic::Ordering::Release);
         self.pending.take();
@@ -310,21 +340,22 @@ impl Reconstruction {
             }
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(output_texture));
-            gl.use_program(Some(self.program));
+            let program = self.display_program(gl);
+            gl.use_program(Some(program));
             gl.bind_vertex_array(Some(self.vao));
-            gl.uniform_1_i32(gl.get_uniform_location(self.program, "u_frame").as_ref(), 0);
+            gl.uniform_1_i32(gl.get_uniform_location(program, "u_frame").as_ref(), 0);
             gl.uniform_1_i32(
-                gl.get_uniform_location(self.program, "u_filter").as_ref(),
+                gl.get_uniform_location(program, "u_filter").as_ref(),
                 output_filter,
             );
             gl.uniform_2_f32(
-                gl.get_uniform_location(self.program, "u_size").as_ref(),
+                gl.get_uniform_location(program, "u_size").as_ref(),
                 self.size[0] as f32,
                 self.size[1] as f32,
             );
             for (name, offset) in [("u_origin", 0), ("u_dx", 2), ("u_dy", 4)] {
                 gl.uniform_2_f32(
-                    gl.get_uniform_location(self.program, name).as_ref(),
+                    gl.get_uniform_location(program, name).as_ref(),
                     uv[offset],
                     uv[offset + 1],
                 );
@@ -546,6 +577,9 @@ impl Reconstruction {
             let _ = consumer.collect_retired_frames();
         }
         unsafe {
+            if let Some(p) = self.grayscale_program.take() {
+                gl.delete_program(p);
+            }
             if let Some(p) = self.copy_program.take() {
                 gl.delete_program(p);
             }
@@ -650,6 +684,8 @@ mod session_lifetime_tests {
     fn presenter() -> Reconstruction {
         let id = NonZeroU32::new(1).unwrap();
         Reconstruction {
+            grayscale: false,
+            grayscale_program: None,
             program: glow::NativeProgram(id),
             vao: glow::NativeVertexArray(id),
             texture: glow::NativeTexture(id),
