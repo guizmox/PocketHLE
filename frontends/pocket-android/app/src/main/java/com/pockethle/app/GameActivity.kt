@@ -60,7 +60,7 @@ class GameActivity : AppCompatActivity() {
                     if (name.isEmpty()) null else {
                         val file = ExternalShader.files(gameRoot).firstOrNull { it.name == name }
                             ?: error("Missing shader")
-                        ExternalShader.load(file)
+                        ExternalShader.load(file, GameSettings.parameters(settings))
                     }
                 }
             }

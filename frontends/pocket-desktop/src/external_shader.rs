@@ -1,6 +1,7 @@
 //! One session-local display effect. File access never needs a GL context.
-use crate::libretro;
+use crate::libretro::Chain;
 use eframe::glow::{self, HasContext};
+use pocket_library::shader_preset::{Preset, Values, MAX_SOURCE};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -73,36 +74,70 @@ pub(super) fn validate(bytes: &[u8]) -> Result<String, String> {
     Ok(code)
 }
 
+pub(super) fn read_preset(path: &Path, bytes: &[u8]) -> Result<(Preset, Vec<Vec<u8>>), String> {
+    let preset = Preset::parse(bytes)?;
+    let parent = path.parent().ok_or("Missing preset directory")?;
+    let mut originals = Vec::new();
+    for pass in &preset.passes {
+        let mut file = parent.to_owned();
+        for part in pass.source.split('/') {
+            file.push(part);
+            if file.is_symlink() {
+                return Err("Linked shader paths are unsupported".into());
+            }
+        }
+        originals.push(read_bounded(&file, MAX_SOURCE)?);
+    }
+    Ok((preset.build(&originals)?, originals))
+}
+
 enum Source {
     Effect(String),
-    Preset { code: String, linear: bool },
+    Preset(Preset, Values),
+}
+
+enum Program {
+    Effect(glow::Program),
+    Preset(Chain),
+}
+
+impl Program {
+    fn release(self, gl: &glow::Context) {
+        match self {
+            Self::Effect(p) => unsafe { gl.delete_program(p) },
+            Self::Preset(chain) => chain.release(gl),
+        }
+    }
 }
 
 impl Source {
-    fn load(path: &Path) -> Result<Self, String> {
+    fn load(path: &Path, values: &Values) -> Result<Self, String> {
         let bytes = read_file(path)?;
         if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("glslp"))
         {
-            let preset = libretro::Preset::parse(&bytes)?;
-            let source = read_bounded(&preset.resolve(path)?, libretro::MAX_SOURCE)?;
-            Ok(Self::Preset {
-                code: libretro::code(&source)?,
-                linear: preset.linear,
-            })
+            Ok(Self::Preset(read_preset(path, &bytes)?.0, values.clone()))
         } else {
             validate(&bytes).map(Self::Effect)
         }
     }
-
-    fn link(&self, gl: &glow::Context, base: &str) -> Result<glow::Program, String> {
+    fn link(
+        self,
+        gl: &glow::Context,
+        base: &str,
+        size: [u32; 2],
+        rotated: bool,
+    ) -> Result<Program, String> {
         match self {
             Self::Effect(code) => crate::display_program::link(
                 gl,
                 &format!("#define POCKET_EXTERNAL 1\n{base}\n#line 1\n{code}\n"),
-            ),
-            Self::Preset { code, .. } => libretro::link(gl, code),
+            )
+            .map(Program::Effect),
+            Self::Preset(preset, values) => {
+                Chain::new(gl, preset, &values, size, rotated).map(Program::Preset)
+            }
         }
     }
 }
@@ -110,29 +145,36 @@ impl Source {
 #[derive(Default)]
 pub struct ExternalShader {
     pending: Option<(PathBuf, Source)>,
-    preset_linear: Option<bool>,
     loaded: Option<PathBuf>,
-    retired: Option<glow::Program>,
-    program: Option<glow::Program>,
+    retired: Option<Program>,
+    program: Option<Program>,
     notice: Option<String>,
 }
 
 impl ExternalShader {
-    pub fn select(&mut self, root: &Path, name: &str) {
+    pub fn select(&mut self, root: &Path, name: &str, values: &Values) {
         let dir = root.join("shaders");
         if name.is_empty() {
             self.disable();
         } else if valid_name(name) && !dir.is_symlink() {
-            self.request(&dir.join(name));
+            let file = dir.join(name);
+            if self.loaded.as_ref() == Some(&file) {
+                if let Some(Program::Preset(chain)) = &mut self.program {
+                    self.pending = None;
+                    chain.set_values(values);
+                    return;
+                }
+            }
+            self.request(&file, values);
         } else {
             self.disable();
             self.notice = Some("Invalid shader selection".into());
         }
     }
 
-    pub fn request(&mut self, path: &Path) {
+    pub fn request(&mut self, path: &Path, values: &Values) {
         self.pending = None;
-        match Source::load(path) {
+        match Source::load(path, values) {
             Ok(source) => self.pending = Some((path.to_owned(), source)),
             Err(error) => self.notice = Some(error),
         }
@@ -152,7 +194,6 @@ impl ExternalShader {
 
     fn retire(&mut self) {
         self.loaded = None;
-        self.preset_linear = None;
         if let Some(program) = self.program.take() {
             self.retired = Some(program);
         }
@@ -161,7 +202,7 @@ impl ExternalShader {
 
     pub fn collect(&mut self, gl: &glow::Context) {
         if let Some(old) = self.retired.take() {
-            unsafe { gl.delete_program(old) };
+            old.release(gl);
         }
     }
 
@@ -174,20 +215,18 @@ impl ExternalShader {
         self.retire();
     }
 
-    pub fn preset_linear(&self) -> Option<bool> {
-        self.preset_linear
-    }
-
-    pub fn prepare(&mut self, gl: &glow::Context, base: &str) -> Option<glow::Program> {
+    pub fn prepare(
+        &mut self,
+        gl: &glow::Context,
+        base: &str,
+        size: [u32; 2],
+        rotated: bool,
+    ) -> Option<glow::Program> {
         self.collect(gl);
         if let Some((path, source)) = self.pending.take() {
-            match source.link(gl, base) {
+            match source.link(gl, base, size, rotated) {
                 Ok(program) => {
                     self.release(gl);
-                    self.preset_linear = match source {
-                        Source::Preset { linear, .. } => Some(linear),
-                        Source::Effect(_) => None,
-                    };
                     self.loaded = Some(path);
                     self.program = Some(program);
                     self.notice = Some("Shader loaded".into());
@@ -201,15 +240,30 @@ impl ExternalShader {
                 }
             }
         }
-        self.program
+        if let Some(Program::Preset(chain)) = &mut self.program {
+            if let Err(error) = chain.resize(gl, size, rotated) {
+                self.release(gl);
+                self.notice = Some(format!("Shader disabled: {error}"));
+            }
+        }
+        match self.program {
+            Some(Program::Effect(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn chain(&self) -> Option<&Chain> {
+        match &self.program {
+            Some(Program::Preset(c)) => Some(c),
+            _ => None,
+        }
     }
 
     pub fn release(&mut self, gl: &glow::Context) {
         self.collect(gl);
         self.loaded = None;
-        self.preset_linear = None;
         if let Some(old) = self.program.take() {
-            unsafe { gl.delete_program(old) };
+            old.release(gl);
         }
     }
 }

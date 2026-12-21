@@ -313,23 +313,23 @@ impl Reconstruction {
                 }
             }
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(output_texture));
             let program = self
                 .external
-                .prepare(gl, DISPLAY_FRAGMENT)
+                .prepare(gl, DISPLAY_FRAGMENT, self.size, uv[2] == 0.0)
                 .unwrap_or(self.program);
-            gl.use_program(Some(program));
             gl.bind_vertex_array(Some(self.vao));
-            for (name, offset) in [("u_origin", 0), ("u_dx", 2), ("u_dy", 4)] {
-                gl.uniform_2_f32(
-                    gl.get_uniform_location(program, name).as_ref(),
-                    uv[offset],
-                    uv[offset + 1],
-                );
-            }
-            if let Some(linear) = self.external.preset_linear() {
-                crate::libretro::draw(gl, program, self.size, uv[2] == 0.0, linear);
+            if let Some(chain) = self.external.chain() {
+                chain.draw(gl, output_texture, uv);
             } else {
+                gl.bind_texture(glow::TEXTURE_2D, Some(output_texture));
+                gl.use_program(Some(program));
+                for (name, offset) in [("u_origin", 0), ("u_dx", 2), ("u_dy", 4)] {
+                    gl.uniform_2_f32(
+                        gl.get_uniform_location(program, name).as_ref(),
+                        uv[offset],
+                        uv[offset + 1],
+                    );
+                }
                 gl.uniform_1_i32(gl.get_uniform_location(program, "u_frame").as_ref(), 0);
                 gl.uniform_1_i32(
                     gl.get_uniform_location(program, "u_filter").as_ref(),

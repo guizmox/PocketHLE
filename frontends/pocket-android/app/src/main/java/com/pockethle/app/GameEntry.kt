@@ -113,6 +113,7 @@ data class GameSettings(
     val frameRateLimit: String? = null,
     val upscaleFilter: String = PresentationFilters.DEFAULT,
     val displayShader: String = "",
+    val shaderParameters: Map<String, Float> = emptyMap(),
     val gpuCompatibilityProfile: String = "generic",
     val windowsCe: String? = null,
     val directKeyboardInput: Boolean? = null,
@@ -156,6 +157,7 @@ data class GameSettings(
         put("rotation", rotation)
         put("upscale_filter", upscaleFilter)
         put("display_shader", displayShader)
+        put("shader_parameters", JSONObject(shaderParameters))
         put("pocketpc_touch_steering", pocketpcTouchSteering)
         put("pocketpc_tilt_input", pocketpcTiltInput?.id ?: JSONObject.NULL)
         put("accelerometer_arrows", accelerometerArrows)
@@ -210,7 +212,14 @@ data class GameSettings(
             rotation = "none",
         )
 
+        fun parameters(obj: JSONObject): Map<String, Float> {
+            val params = obj.optJSONObject("shader_parameters") ?: return emptyMap()
+            return params.keys().asSequence().associateWith { params.optDouble(it).toFloat() }
+                .filterValues { it.isFinite() }
+        }
+
         fun fromJson(obj: JSONObject): GameSettings = GameSettings(
+            shaderParameters = parameters(obj),
             cpuBackend = obj.optString("cpu_backend", "unicorn"),
             maxSlices = obj.optLong("max_slices", 50_000_000L),
             instructionsPerSlice = obj.optLong("instructions_per_slice", 1_000_000L),

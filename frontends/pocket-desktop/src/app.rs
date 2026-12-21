@@ -4235,7 +4235,12 @@ impl PocketLauncher {
             });
         ui.add_space(10.0);
         ui.separator();
-        self.shader_library.choose(ui, &mut draft.display_shader);
+        self.shader_library.choose(
+            ui,
+            self.library.root(),
+            &mut draft.display_shader,
+            &mut draft.shader_parameters,
+        );
         if !is_gizmondo {
             ui.add_space(10.0);
             ui.separator();
@@ -4345,10 +4350,10 @@ impl PocketLauncher {
             self.stylus_editor = None;
             self.release_all_keys();
             let shader_changed = self.running_game_id.as_deref() == Some(id.as_str())
-                && self
-                    .library
-                    .get(&id)
-                    .is_some_and(|game| game.settings.display_shader != draft.display_shader);
+                && self.library.get(&id).is_some_and(|game| {
+                    game.settings.display_shader != draft.display_shader
+                        || game.settings.shader_parameters != draft.shader_parameters
+                });
             if let Err(e) = self.library.update_settings(&id, draft) {
                 self.status = format!("Could not save application settings: {e}");
             } else {
@@ -4360,7 +4365,11 @@ impl PocketLauncher {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .external
-                            .select(self.library.root(), &game.settings.display_shader);
+                            .select(
+                                self.library.root(),
+                                &game.settings.display_shader,
+                                &game.settings.shader_parameters,
+                            );
                     }
                 }
                 self.status = "Application settings saved.".to_string();
@@ -7749,9 +7758,11 @@ impl PocketLauncher {
         if let Some(renderer) = self.reconstruction.as_ref() {
             let mut renderer = renderer.lock().unwrap_or_else(|e| e.into_inner());
             renderer.begin_session(self.upscale_filter.gpu_filter());
-            renderer
-                .external
-                .select(self.library.root(), &game.settings.display_shader);
+            renderer.external.select(
+                self.library.root(),
+                &game.settings.display_shader,
+                &game.settings.shader_parameters,
+            );
         }
         // Start turned the way this game was saved: a portrait-rendered
         // landscape title is unplayable until it is turned, and the user

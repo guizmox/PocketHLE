@@ -1,56 +1,43 @@
 package com.pockethle.app
 
 import android.opengl.GLES30.*
+import org.json.JSONObject
 
-/** A single combined GLSL document, drawn directly to the presentation viewport. */
-internal data class LibretroPreset(val source: String, val linear: Boolean) {
+/** The shared Rust parser validates both the source list and the completed preset. */
+internal data class LibretroPreset(
+    val passes: List<Pass>,
+    val parameters: List<Parameter>,
+    val descriptor: String,
+) {
+    data class Pass(val source: String, val linear: Boolean, val scale: Int, val code: String,
+                    val viewportX: Boolean, val viewportY: Boolean)
+    data class Parameter(val id: String, val label: String, val default: Float,
+                         val min: Float, val max: Float, val step: Float) {
+        fun value(values: Map<String, Float>) = values[id]?.takeIf { it in min..max } ?: default
+    }
+
     companion object {
         const val MAX_SOURCE = 65536
-        private val part = Regex("[A-Za-z0-9._ -]+")
-        private val directive = Regex("""^\s*#\s*(include|extension|version)""")
+        const val MAX_PASSES = 4
 
-        fun parse(bytes: ByteArray): LibretroPreset {
-            val text = bytes.decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF")
-            val keys = mutableSetOf<String>()
-            var source: String? = null
-            var linear = true
-            for (line in text.lineSequence().map(String::trim)) {
-                if (line.isEmpty() || line.startsWith("//")) continue
-                if (line.startsWith('#')) {
-                    require(!line.trimStart('#').trimStart().startsWith("reference")) { "Unsupported preset reference" }
-                    continue
-                }
-                require('=' in line) { "Invalid preset line" }
-                val key = line.substringBefore('=').trim()
-                val value = line.substringAfter('=').trim().removeSurrounding("\"")
-                require(keys.add(key)) { "Duplicate preset key: $key" }
-                when (key) {
-                    "shaders" -> require(value == "1") { "Only one pass is supported" }
-                    "shader0" -> source = value
-                    "filter_linear0" -> linear = value.toBooleanStrict()
-                    "wrap_mode0" -> require(value == "clamp_to_edge")
-                    "mipmap_input0" -> require(value == "false")
-                    "scale_type0" -> require(value == "viewport")
-                    else -> error("Unsupported preset option: $key")
-                }
-            }
-            require("shaders" in keys && source != null && source.length <= 240 &&
-                source.endsWith(".glsl", true) && source.split('/').all {
-                    part.matches(it) && !it.endsWith(' ') && !it.endsWith('.')
-                }) { "Expected shaders=1 and a local relative .glsl path" }
-            return LibretroPreset(source, linear)
-        }
-
-        fun code(bytes: ByteArray): String {
-            require(bytes.size <= MAX_SOURCE)
-            // Some legacy packs contain non-UTF-8 comments. Keep the original file on disk.
-            val s = bytes.decodeToString().removePrefix("\uFEFF")
-                .removePrefix("#version 130\n").removePrefix("#version 130\r\n")
-            require('\u0000' !in s && "VERTEX" in s && "FRAGMENT" in s &&
-                "COMPAT_ATTRIBUTE vec4 VertexCoord;" in s && "COMPAT_ATTRIBUTE vec4 TexCoord;" in s &&
-                s.lineSequence().none { directive.containsMatchIn(it) }
-            ) { "Expected combined Libretro GLSL without includes, extensions or version" }
-            return s
+        fun parse(bytes: ByteArray, name: String = "", sources: List<ByteArray> = emptyList()): LibretroPreset {
+            val result = JSONObject(NativeBridge.shaderPreset(name, bytes, sources.toTypedArray()))
+            require(!result.has("error")) { result.optString("error") }
+            val passes = result.getJSONArray("passes")
+            val params = result.getJSONArray("parameters")
+            return LibretroPreset(
+                List(passes.length()) { i ->
+                    val pass = passes.getJSONObject(i)
+                    Pass(pass.getString("source"), pass.getBoolean("linear"), pass.getInt("scale"), pass.getString("code"),
+                        pass.getJSONArray("viewport").getBoolean(0), pass.getJSONArray("viewport").getBoolean(1))
+                },
+                List(params.length()) { i ->
+                    val p = params.getJSONObject(i)
+                    Parameter(p.getString("id"), p.getString("label"), p.getDouble("default").toFloat(),
+                        p.getDouble("min").toFloat(), p.getDouble("max").toFloat(), p.getDouble("step").toFloat())
+                },
+                result.optString("descriptor")
+            )
         }
 
         fun vertex(source: String, adapter: String): String {
@@ -58,10 +45,10 @@ internal data class LibretroPreset(val source: String, val linear: Boolean) {
                 .replace("COMPAT_ATTRIBUTE vec4 TexCoord;", "vec4 TexCoord;")
                 .replace("COMPAT_ATTRIBUTE vec4 COLOR;", "const vec4 COLOR = vec4(1.0);")
                 .replace("uniform mat4 MVPMatrix;", "const mat4 MVPMatrix = mat4(1.0);")
-            return "#define VERTEX 1\n#define main pocketVertex\n#line 1\n$body\n$adapter"
+            return "#define VERTEX 1\n#define PARAMETER_UNIFORM 1\n#define main pocketVertex\n#line 1\n$body\n$adapter"
         }
 
-        fun checkInputs(program: Int) {
+        fun checkInputs(program: Int, parameters: List<Parameter>) {
             val count = IntArray(1)
             val size = IntArray(1)
             val type = IntArray(1)
@@ -76,9 +63,9 @@ internal data class LibretroPreset(val source: String, val linear: Boolean) {
                 val name = glGetActiveUniform(program, it, size, 0, type, 0)
                 val expected = when (name) {
                     "Texture" -> { texture = true; GL_SAMPLER_2D }
-                    "InputSize", "TextureSize", "OutputSize", "u_origin", "u_dx", "u_dy" -> GL_FLOAT_VEC2
+                    "OrigInputSize", "OrigTextureSize", "InputSize", "TextureSize", "OutputSize", "u_origin", "u_dx", "u_dy" -> GL_FLOAT_VEC2
                     "FrameDirection" -> GL_INT
-                    else -> error("Unsupported uniform: $name")
+                    else -> if (parameters.any { p -> p.id == name }) GL_FLOAT else error("Unsupported uniform: $name")
                 }
                 require(size[0] == 1 && type[0] == expected) { "Invalid uniform: $name" }
             }
@@ -86,18 +73,4 @@ internal data class LibretroPreset(val source: String, val linear: Boolean) {
         }
     }
 
-    fun draw(program: Int, w: Int, h: Int, outW: Int, outH: Int) {
-        glUniform2f(glGetUniformLocation(program, "InputSize"), w.toFloat(), h.toFloat())
-        glUniform2f(glGetUniformLocation(program, "TextureSize"), w.toFloat(), h.toFloat())
-        glUniform2f(glGetUniformLocation(program, "OutputSize"), outW.toFloat(), outH.toFloat())
-        glUniform1i(glGetUniformLocation(program, "FrameDirection"), 1)
-        if (!linear) filter(GL_NEAREST)
-        glDrawArrays(GL_TRIANGLES, 0, 3)
-        if (!linear) filter(GL_LINEAR)
-    }
-
-    private fun filter(mode: Int) {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mode)
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mode)
-    }
 }

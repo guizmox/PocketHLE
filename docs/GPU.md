@@ -47,11 +47,16 @@ The frontend fits the rendered image to the display. On Gizmondo the multiplier
 also sets a minimum presentation density for non-GLES images without resizing
 guest memory. [Filters](OPTIONS.md#presentation-filter) run after rendering.
 xBRZ processes pixels on the CPU. SMAA uses the active GL context.
-[Display shaders](OPTIONS.md#shaders) use the existing final draw. A PocketHLE
-effect runs after spatial reconstruction. A single-pass Libretro preset
-replaces that reconstruction and selects its own sampling. Both receive
-any xBRZ or SMAA preprocessing. The host links and checks the new program
-on the current context before replacing the active program.
+[Display shaders](OPTIONS.md#shaders) receive any SMAA or xBRZ preprocessing.
+PocketHLE effects run after spatial reconstruction. A Libretro chain replaces
+that reconstruction. Each pass samples the preceding image. Only the last
+draw rotates the result into the game viewport. The host draws controls later.
+
+Intermediate RGBA8 textures stay on the GPU and are reused until the
+input size, viewport dimensions or preset change. Their combined limit is 64 MiB per chain. During
+replacement, the previous chain stays alive until the candidate is ready.
+Changing parameter values updates uniforms without relinking. **Off** uses
+the original display program with no extra draw or intermediate image.
 
 ## FPS and frame limits
 

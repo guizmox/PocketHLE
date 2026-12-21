@@ -933,6 +933,11 @@ fn libretro_presets_rotate_filter_and_recover() {
             for name in ["Linear.glslp", "Nearest.glslp"] {
                 crate::shader_library::install(root, &retro.join(name)).unwrap();
             }
+            crate::shader_library::install(root, &retro.join("DetailColor.glslp")).unwrap();
+            let neutral = pocket_library::shader_preset::Values::from([
+                ("DETAIL".into(), 0.into()),
+                ("SATURATION".into(), 1.into()),
+            ]);
             r.begin_session(1);
             for coords in [
                 [0., 0., 1., 0., 0., 1.],
@@ -941,12 +946,34 @@ fn libretro_presets_rotate_filter_and_recover() {
                 [1., 0., 0., 1., -1., 0.],
             ] {
                 let reference = paint(&gl, &mut r, &f, 1, coords, target);
-                r.external.select(root, "Linear.glslp");
+                r.external.select(root, "DetailColor.glslp", &neutral);
+                let identity = repaint(&gl, &mut r, 0, coords);
+                let message = r.external.take_notice().unwrap();
+                assert!(message.starts_with("Shader loaded"), "{message}");
+                assert!(
+                    identity
+                        .iter()
+                        .zip(&reference)
+                        .all(|(a, b)| a.abs_diff(*b) <= 1),
+                    "Two-pass orientation or color mismatch"
+                );
+                r.external
+                    .select(root, "DetailColor.glslp", &Default::default());
+                let enhanced = repaint(&gl, &mut r, 0, coords);
+                assert!(enhanced != identity);
+                assert!(
+                    r.external.take_notice().is_none(),
+                    "Parameter changes must not relink"
+                );
+                r.external.select(root, "DetailColor.glslp", &neutral);
+                assert!(repaint(&gl, &mut r, 0, coords) == identity);
+                r.external.select(root, "Linear.glslp", &Default::default());
                 let result = repaint(&gl, &mut r, 0, coords);
                 let notice = r.external.take_notice().unwrap();
                 assert!(notice.starts_with("Shader loaded"), "{notice}");
                 assert!(result == reference, "identity changed");
-                r.external.select(root, "Nearest.glslp");
+                r.external
+                    .select(root, "Nearest.glslp", &Default::default());
                 let nearest = repaint(&gl, &mut r, 1, coords);
                 assert!(r
                     .external
@@ -967,13 +994,77 @@ fn libretro_presets_rotate_filter_and_recover() {
                         ),
                 )
                 .unwrap();
-                r.external.request(&bad);
+                r.external.request(&bad, &Default::default());
                 assert!(repaint(&gl, &mut r, 1, coords) == nearest);
                 let error = r.external.take_notice().unwrap();
                 assert!(error.contains("PrevTexture"), "{error}");
                 assert!(r.external.forget(&root.join("shaders/Nearest.glslp")));
                 assert!(repaint(&gl, &mut r, 1, coords) == reference);
             }
+            // Four passes, repeated inputs, resizing and recovery from an invalid second pass.
+            let repeated = root.join("Repeated.glslp");
+            std::fs::copy(retro.join("shaders/Copy.glsl"), root.join("Repeat.glsl")).unwrap();
+            std::fs::write(
+                &repeated,
+                concat!(
+                    "shaders=4\nshader0=Repeat.glsl\nscale0=2\nshader1=Repeat.glsl\n",
+                    "shader2=Repeat.glsl\nshader3=Repeat.glsl"
+                ),
+            )
+            .unwrap();
+            crate::shader_library::install(root, &repeated).unwrap();
+            r.external
+                .select(root, "Repeated.glslp", &Default::default());
+            let scaled = paint(&gl, &mut r, &f, 1, uv, target);
+            assert!(r
+                .external
+                .take_notice()
+                .unwrap()
+                .starts_with("Shader loaded"));
+            let second = root.join("Second.glslp");
+            std::fs::write(&second, "shaders=2\nshader0=Repeat.glsl\nshader1=Bad.glsl").unwrap();
+            r.external.request(&second, &Default::default());
+            assert!(repaint(&gl, &mut r, 1, uv) == scaled);
+            assert!(r.external.take_notice().unwrap().contains("Pass 2"));
+            let mut resized = frame(owner.source(), 64, 48, 1, 11);
+            resized.shared = None;
+            let pixels = paint(&gl, &mut r, &resized, 1, uv, target);
+            assert!(pixels != scaled && r.external.take_notice().is_none());
+            assert!(r.external.forget(&root.join("shaders/Repeated.glslp")));
+            drop(resized);
+            // The first pass of a separable scaler follows the rotated viewport's X
+            // axis. The host can resize and clip a retained frame without reupload.
+            let axes = root.join("Axes.glslp");
+            std::fs::write(
+                &axes,
+                "shaders=2\nshader0=Repeat.glsl\nscale_type_x0=viewport\nshader1=Repeat.glsl",
+            )
+            .unwrap();
+            crate::shader_library::install(root, &axes).unwrap();
+            r.external.select(root, "Axes.glslp", &Default::default());
+            paint(&gl, &mut r, &f, 1, uv, target);
+            assert_eq!(r.external.chain().unwrap().target_sizes(), [[64, 30]]);
+            gl.viewport(3, 2, 88, 59);
+            gl.enable(glow::SCISSOR_TEST);
+            gl.scissor(5, 7, 24, 16);
+            gl.color_mask(true, false, true, false);
+            repaint(&gl, &mut r, 1, uv);
+            assert_eq!(r.external.chain().unwrap().target_sizes(), [[59, 30]]);
+            let mut viewport = [0; 4];
+            let mut mask = [0; 4];
+            gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
+            gl.get_parameter_i32_slice(glow::COLOR_WRITEMASK, &mut mask);
+            assert_eq!(viewport, [3, 2, 88, 59]);
+            assert_eq!(mask, [1, 0, 1, 0]);
+            assert!(gl.is_enabled(glow::SCISSOR_TEST));
+            assert_eq!(
+                gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING) as u32,
+                target.0.get()
+            );
+            gl.disable(glow::SCISSOR_TEST);
+            gl.color_mask(true, true, true, true);
+            gl.viewport(0, 0, 96, 64);
+            r.external.select(root, "", &Default::default());
             if let Some(pack) = std::env::var_os("POCKET_GLSL_SHADERS") {
                 for path in [
                     "nearest.glslp",
@@ -981,19 +1072,30 @@ fn libretro_presets_rotate_filter_and_recover() {
                     "interpolation/sharp-bilinear-simple.glslp",
                     "interpolation/sharp-bilinear.glslp",
                     "sharpen/adaptive-sharpen.glslp",
+                    "crt/crt-lottes.glslp",
+                    "crt/crt-easymode.glslp",
+                    "handheld/lcd3x.glslp",
+                    "handheld/lcd-grid.glslp",
+                    "xbrz/xbrz-freescale.glslp",
+                    "fsr/fsr.glslp",
+                    "windowed/lanczos3-fast.glslp",
+                    "windowed/lanczos2-fast.glslp",
                 ] {
                     let original = std::path::Path::new(&pack).join(path);
                     crate::shader_library::install(root, &original).unwrap();
-                    r.external
-                        .select(root, original.file_name().unwrap().to_str().unwrap());
+                    r.external.select(
+                        root,
+                        original.file_name().unwrap().to_str().unwrap(),
+                        &Default::default(),
+                    );
                     repaint(&gl, &mut r, 1, uv);
                     let notice = r.external.take_notice().unwrap();
                     assert!(
                         notice.starts_with("Shader loaded"),
                         "{path} es={es}: {notice}"
                     );
-                    r.external.select(root, "");
-                    assert!(r.external.preset_linear().is_none());
+                    r.external.select(root, "", &Default::default());
+                    assert!(r.external.chain().is_none());
                 }
             }
             r.end_session();
@@ -1030,8 +1132,33 @@ fn external_effects_reload_and_restore_on_a_retained_frame() {
             let file = dir.path().join("test.glsl");
             let examples =
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shaders");
-            for name in ["Detail", "Vibrance", "SoftGlow", "Deband565", "PocketLCD"] {
-                r.external.request(&examples.join(format!("{name}.glsl")));
+            // Detect an invisible grid, including lines falling between pixel centers.
+            for scale in 1..=4 {
+                let sample = frame(owner.source(), 96 / scale, 60 / scale, 1, 11);
+                let upright = [0., 1., 1., 0., 0., -1.];
+                paint(&gl, &mut r, &sample, 0, upright, target);
+                gl.viewport(0, 0, 96, 60);
+                let plain = repaint(&gl, &mut r, 0, upright);
+                r.external
+                    .request(&examples.join("PocketLCD.glsl"), &Default::default());
+                let lcd = repaint(&gl, &mut r, 0, upright);
+                let mut darkened = 0;
+                for (src, dst) in plain.chunks_exact(4).zip(lcd.chunks_exact(4)).take(96 * 60) {
+                    assert_eq!(src[3], dst[3]);
+                    if (0..3).any(|c| src[c].saturating_sub(dst[c]) >= 24) {
+                        darkened += 1;
+                    }
+                }
+                assert!(
+                    (96 * 60 / 4..96 * 60 * 3 / 4).contains(&darkened),
+                    "LCD {scale}x es={es}: {darkened}"
+                );
+                r.external.disable();
+                assert_eq!(repaint(&gl, &mut r, 0, upright), plain);
+            }
+            for name in ["Detail", "Vibrance", "SoftGlow", "Deband565"] {
+                r.external
+                    .request(&examples.join(format!("{name}.glsl")), &Default::default());
                 paint(&gl, &mut r, &f, 3, uv, target);
                 let notice = r.external.take_notice().unwrap();
                 assert!(notice.starts_with("Shader loaded"), "{name}: {notice}");
@@ -1050,7 +1177,7 @@ fn external_effects_reload_and_restore_on_a_retained_frame() {
                     "vec3 pocketEffect(vec3 c, vec2 uv, vec2 t) { return 1.0 - c; }",
                 )
                 .unwrap();
-                r.external.request(&file);
+                r.external.request(&file, &Default::default());
                 let effect = repaint(&gl, &mut r, filter, uv);
                 assert!(r
                     .external
@@ -1068,7 +1195,7 @@ fn external_effects_reload_and_restore_on_a_retained_frame() {
                     "vec3 pocketEffect(vec3 c, vec2 uv, vec2 t) { return missing; }",
                 )
                 .unwrap();
-                r.external.request(&file);
+                r.external.request(&file, &Default::default());
                 assert_eq!(repaint(&gl, &mut r, filter, uv), effect);
                 assert!(r
                     .external

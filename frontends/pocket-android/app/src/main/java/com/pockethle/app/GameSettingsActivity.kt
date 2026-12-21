@@ -69,6 +69,7 @@ class GameSettingsActivity : HostKeyActivity() {
                     entries = (listOf("Off") + names).toTypedArray()
                     entryValues = (listOf("") + names).toTypedArray()
                     value = current.displayShader.takeIf { it in names }.orEmpty()
+                    refreshParameters()
                     if (names.isEmpty()) {
                         summary = "Off · Import files in Emulator Options → Shaders."
                     } else {
@@ -78,9 +79,10 @@ class GameSettingsActivity : HostKeyActivity() {
                 }
                 setOnPreferenceChangeListener { _, newValue ->
                     val previous = current
-                    current = current.copy(displayShader = newValue.toString())
+                    if (newValue == previous.displayShader) return@setOnPreferenceChangeListener true
+                    current = current.copy(displayShader = newValue.toString(), shaderParameters = emptyMap())
                     val saved = writeGameSettings()
-                    if (!saved) current = previous
+                    if (!saved) current = previous else refreshParameters()
                     saved
                 }
             }
@@ -470,6 +472,57 @@ class GameSettingsActivity : HostKeyActivity() {
             enable("dpad_deadzone", enabled || current.windowsCe == null)
         }
 
+        private var parameterJob: kotlinx.coroutines.Job? = null
+
+        private fun saveParameters(values: Map<String, Float>): Boolean {
+            val previous = current
+            current = current.copy(shaderParameters = values)
+            if (writeGameSettings()) return true
+            current = previous
+            return false
+        }
+
+        private fun refreshParameters() {
+            parameterJob?.cancel()
+            val group = findPreference<androidx.preference.PreferenceCategory>("shaders_category") ?: return
+            while (group.preferenceCount > 1) group.removePreference(group.getPreference(1))
+            val name = current.displayShader
+            if (!name.endsWith(".glslp", true)) return
+            parameterJob = lifecycleScope.launch {
+                val preset = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val file = ExternalShader.files(rootDir).first { it.name == name }
+                        ExternalShader.load(file).preset
+                    }.getOrNull()
+                } ?: return@launch
+                if (preset.parameters.isEmpty()) return@launch
+                for (p in preset.parameters) {
+                    group.addPreference(androidx.preference.SeekBarPreference(requireContext()).apply {
+                        title = p.label
+                        isPersistent = false
+                        max = Math.round((p.max - p.min) / p.step)
+                        seekBarIncrement = 1
+                        val initial = p.value(current.shaderParameters)
+                        value = Math.round((initial - p.min) / p.step)
+                        summary = initial.toString()
+                        setOnPreferenceChangeListener { _, index ->
+                            val next = (p.min + (index as Int) * p.step).coerceIn(p.min, p.max)
+                            val saved = saveParameters(current.shaderParameters + (p.id to next))
+                            if (saved) summary = next.toString()
+                            saved
+                        }
+                    })
+                }
+                group.addPreference(androidx.preference.Preference(requireContext()).apply {
+                    title = "Reset shader parameters"
+                    setOnPreferenceClickListener {
+                        if (saveParameters(emptyMap())) refreshParameters()
+                        true
+                    }
+                })
+            }
+        }
+
         private fun writeGameSettings(): Boolean {
             if (gameId.isEmpty()) return false
             val result = runCatching { org.json.JSONObject(NativeBridge.writeGameSettings(rootDir, gameId, current.toJson().toString())) }.getOrNull()
@@ -478,7 +531,8 @@ class GameSettingsActivity : HostKeyActivity() {
             val versionSaved = saved != null && (if (saved.isNull("pocketpc_version")) null else saved.optString("pocketpc_version")) == current.pocketpcVersion
             val eglFormatSaved = saved?.optString("egl_surface_format") == current.eglSurfaceFormat
             val filterSaved = saved?.optString("upscale_filter") == current.upscaleFilter &&
-                saved.optString("display_shader") == current.displayShader
+                saved.optString("display_shader") == current.displayShader &&
+                GameSettings.parameters(saved) == current.shaderParameters
             val keyboardSaved = saved != null && (if (saved.isNull("direct_keyboard_input")) null
                 else saved.optBoolean("direct_keyboard_input")) == current.directKeyboardInput
             val succeeded = keyboardSaved && result?.optBoolean("ok", false) == true && frameLimitSaved && versionSaved && eglFormatSaved && filterSaved && saved?.optString("screen") == current.screen

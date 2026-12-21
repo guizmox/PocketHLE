@@ -1,9 +1,11 @@
 # PocketHLE display shaders
 
 See [shader controls](../../docs/OPTIONS.md#shaders) for import and selection.
-Choose the preset file for the examples in `Retro/`. Both reference
-`shaders/Copy.glsl`. At a non-integer scale, compare the smooth edges of
-`Linear.glslp` with the distinct pixels of `Nearest.glslp`.
+For a two-pass example, import [DetailColor.glslp](Retro/DetailColor.glslp).
+Adjust detail strength first, then color saturation. To check neutral output,
+set detail to 0 and saturation to 1 and compare with Bilinear at the same size.
+[Linear](Retro/Linear.glslp) and [Nearest](Retro/Nearest.glslp) use the
+same source with different sampling. Compare them at a non-integer scale.
 
 | File | Try it with | What to look for |
 | --- | --- | --- |
@@ -11,7 +13,7 @@ Choose the preset file for the examples in `Retro/`. Both reference
 | Vibrance.glsl | Muted scenes | Richer midtones with less boost on already saturated colors. |
 | Deband565.glsl | RGB565 skies or fog | Softer color steps. Fine texture can soften too. |
 | SoftGlow.glsl | Headlights, neon and bright effects | A short halo around highlights. Bright text also glows. |
-| PocketLCD.glsl | Nearest at 3× or more | A grid aligned to source pixels. It fades at small scales. |
+| PocketLCD.glsl | Nearest | A three-pixel display mask at 2× and below, blending into a source-aligned grid at 3× and above. |
 
 ## PocketHLE effects
 
@@ -35,22 +37,45 @@ The display clamps RGB, preserves alpha and draws host controls separately.
 Only load trusted code. The loader limits the format and size, but cannot
 guarantee GPU runtime cost or driver behavior.
 
-## Single-pass Libretro GLSL
+## Libretro GLSL
 
-Use the same filename rules with `.glslp` for the UTF-8 preset (16 KiB).
-Set `shaders = 1` and `shader0` to a relative `.glsl` path within the
-extracted directory (64 KiB source). Use forward slashes. Optional keys are
-`filter_linear0` (defaults to true), `wrap_mode0 = clamp_to_edge`,
-`mipmap_input0 = false` and `scale_type0 = viewport`. Additional keys,
-references, parent paths and includes are unsupported.
+Keep the extracted directory structure. Use the same filename rules for
+the UTF-8 `.glslp` (16 KiB). Set `shaders` to 1–4 and specify each `shaderN`
+starting at zero. Use relative paths with forward slashes inside the preset
+directory. Each source is limited to 64 KiB. Parent paths, includes,
+references, additional textures, history and active frame counters are unsupported.
+
+| Setting | Supported values |
+| --- | --- |
+| `filter_linearN` | `true` (default) or `false` |
+| `wrap_modeN`, `mipmap_inputN` | `clamp_to_edge`, `false` |
+| Intermediate `scale_typeN` | `source` (preceding image, default) or `viewport` |
+| Intermediate `scaleN` | Integer 1–4 (default 1) |
+| Final `scale_typeN`, `scaleN` | `viewport` (default), 1 |
+
+Use `scale_type_xN` and `scale_type_yN` instead of `scale_typeN` to size axes
+independently. A final axis can use `source` if the preceding pass already
+produces the viewport dimension on that axis.
 
 Use a combined `VERTEX` / `FRAGMENT` source with the declarations in
 [Copy.glsl](Retro/shaders/Copy.glsl). The adapter also recognizes
 `COMPAT_ATTRIBUTE vec4 COLOR;` as white and accepts a leading `#version 130`.
-It supplies one `sampler2D Texture`, `vec2 InputSize`, `TextureSize` and
-`OutputSize` in game orientation, and `int FrameDirection` set to 1.
-Parameters use the shader's own fallback definitions. Active frame counters,
-history, extra textures, intermediate scaling and additional passes are unsupported.
+Each pass receives one `sampler2D Texture` and `int FrameDirection` set to 1.
+The `vec2` uniforms `OrigInputSize` and `OrigTextureSize` describe the image
+entering the chain. `InputSize`, `TextureSize` and `OutputSize` describe the
+current pass. All dimensions use game orientation.
+See [display memory and rendering](../../docs/GPU.md#display-size-and-filters).
 
-For example, try [Sharp Bilinear Simple](https://github.com/libretro/glsl-shaders/tree/69d34290a8bb300764b7fcf4171c820874c6e09a/interpolation)
-from the Libretro collection. Keep its `shaders/` directory alongside the preset.
+Declare up to 32 float controls with `#pragma parameter ID "Label" default min max step`
+and a matching uniform under `PARAMETER_UNIFORM`. The optional step defaults
+to one hundredth of the range. Identical declarations share one value across
+passes. The preset may list IDs in `parameters` separated by semicolons and
+set values with `ID = number`. Per-game adjustments override those values.
+See [DetailPass.glsl](Retro/shaders/DetailPass.glsl).
+
+External examples include [FSR](https://github.com/libretro/glsl-shaders/tree/69d34290a8bb300764b7fcf4171c820874c6e09a/fsr)
+and [Lanczos 3 Fast](https://github.com/libretro/glsl-shaders/blob/69d34290a8bb300764b7fcf4171c820874c6e09a/windowed/lanczos3-fast.glslp).
+Keep both sources for each preset in its `shaders/` subdirectory.
+Adaptive Sharpen works in its single-pass form. Its multipass variant uses
+token pasting (`##`), which the adapter rejects for GLES portability, and
+requires intermediate values outside the RGBA8 range.

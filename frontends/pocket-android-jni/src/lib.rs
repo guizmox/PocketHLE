@@ -912,6 +912,48 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_readGameSettings<'loc
     }
 }
 
+// Empty sources request the document list for Android's storage picker.
+// A complete set validates parameters and produces the same plan as desktop.
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_shaderPreset<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    name: JString<'local>,
+    descriptor: jni::objects::JByteArray<'local>,
+    sources: jni::objects::JObjectArray<'local>,
+) -> jstring {
+    use pocket_library::shader_preset::{Preset, MAX_DESCRIPTOR, MAX_SOURCE};
+    let result = (|| -> anyhow::Result<String> {
+        let name = jstring_to_string(&mut env, name).context("Missing preset name")?;
+        anyhow::ensure!(
+            env.get_array_length(&descriptor)? as usize <= MAX_DESCRIPTOR,
+            "Preset too large"
+        );
+        let preset =
+            Preset::parse(&env.convert_byte_array(&descriptor)?).map_err(anyhow::Error::msg)?;
+        let count = env.get_array_length(&sources)?;
+        if count == 0 {
+            return Ok(serde_json::to_string(&preset)?);
+        }
+        anyhow::ensure!(count as usize == preset.passes.len(), "Incomplete preset");
+        let mut bytes = Vec::new();
+        for index in 0..count {
+            let item =
+                jni::objects::JByteArray::from(env.get_object_array_element(&sources, index)?);
+            anyhow::ensure!(
+                env.get_array_length(&item)? as usize <= MAX_SOURCE,
+                "Pass too large"
+            );
+            bytes.push(env.convert_byte_array(&item)?);
+        }
+        let preset = preset.build(&bytes).map_err(anyhow::Error::msg)?;
+        let mut json = serde_json::to_value(&preset)?;
+        json["descriptor"] = preset.descriptor(&name).map_err(anyhow::Error::msg)?.into();
+        Ok(json.to_string())
+    })();
+    new_jstring(&env, result.unwrap_or_else(|e| error_json(&e.to_string())))
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_pockethle_app_NativeBridge_clearDisplayShader<'local>(
     mut env: JNIEnv<'local>,

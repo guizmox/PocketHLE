@@ -32,7 +32,14 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     private var uploaded: GameActivity.FrameSnapshot? = null
     private var texture = 0
     private var program = 0
-    private var externalProgram = 0
+    private class Compiled(val source: ExternalShader.Effect, val program: Int, val chain: ShaderChain?) {
+        fun release(sharedOnly: Boolean = false) {
+            if (program != 0) glDeleteProgram(program)
+            chain?.release(sharedOnly)
+        }
+    }
+    private var active: Compiled? = null
+    private var prepared: Compiled? = null
     private var loadedShader: ExternalShader.Effect? = null
     private var pendingSource: ExternalShader.Effect? = null
 
@@ -60,36 +67,68 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if (source == null) loadedShader = null
     }
 
+    private fun rejected(e: Exception) {
+        Log.w("PocketHLE", "Shader rejected", e)
+        Handler(Looper.getMainLooper()).post {
+            Toast.makeText(app, "Shader rejected: ${e.message?.take(120)}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun prepareExternal() {
         val candidate = pendingSource ?: loadedShader ?: return
-        pendingSource = null
+        if (active != null && loadedShader?.file == candidate.file && loadedShader?.preset == candidate.preset &&
+            loadedShader?.code == candidate.code) {
+            loadedShader = candidate
+            pendingSource = null
+            return
+        }
         try {
-            if (externalProgram == 0 || candidate != loadedShader) {
-                val next = if (candidate.preset == null) {
-                    val fragment = "#define POCKET_EXTERNAL 1\n" + asset("reconstruction.frag") +
-                        "\n#line 1\n" + candidate.code + "\n"
-                    compileProgram(asset("reconstruction.vert"), fragment)
-                } else {
-                    val vertex = LibretroPreset.vertex(candidate.code, asset("libretro.vert"))
-                    val id = compileProgram(vertex, "#define FRAGMENT 1\n#line 1\n${candidate.code}\n")
-                    try {
-                        LibretroPreset.checkInputs(id)
-                        id
-                    } catch (e: Exception) {
-                        glDeleteProgram(id)
-                        throw e
-                    }
+            val preset = candidate.preset
+            prepared = if (preset == null) {
+                val fragment = "#define POCKET_EXTERNAL 1\n" + asset("reconstruction.frag") +
+                    "\n#line 1\n" + candidate.code + "\n"
+                Compiled(candidate, compileProgram(asset("reconstruction.vert"), fragment), null)
+            } else {
+                val chain = ShaderChain(preset)
+                try {
+                    chain.compile(asset("libretro.vert"), ::compileProgram)
+                    Compiled(candidate, 0, chain)
+                } catch (e: Exception) {
+                    chain.release()
+                    throw e
                 }
-                if (externalProgram != 0) glDeleteProgram(externalProgram)
-                externalProgram = next
-                loadedShader = candidate
             }
+            pendingSource = candidate
         } catch (e: Exception) {
-            Log.w("PocketHLE", "Shader rejected", e)
-            Handler(Looper.getMainLooper()).post {
-                Toast.makeText(app, "Shader rejected: ${e.message?.take(120)}", Toast.LENGTH_LONG).show()
+            pendingSource = null
+            if (active == null && candidate == loadedShader) loadedShader = null
+            rejected(e)
+        }
+    }
+
+    // Only the converted frame knows its actual texture size (including xBRZ).
+    private fun commitExternal(outW: Int, outH: Int) {
+        prepared?.let { candidate ->
+            try {
+                candidate.chain?.resize(textureW, textureH, outW, outH)
+                active?.release()
+                active = candidate
+                loadedShader = pendingSource
+            } catch (e: Exception) {
+                candidate.release()
+                if (active == null && pendingSource == loadedShader) loadedShader = null
+                rejected(e)
             }
-            if (externalProgram == 0 && candidate == loadedShader) loadedShader = null
+            prepared = null
+            pendingSource = null
+        }
+        try {
+            active?.chain?.resize(textureW, textureH, outW, outH)
+        } catch (e: Exception) {
+            active?.release()
+            active = null
+            loadedShader = null
+            rejected(e)
         }
     }
 
@@ -97,7 +136,8 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         failed = false; uploaded = null; textureW = 0; textureH = 0
         // Context recreation destroys old GL names; do not try to delete them in the new context.
         smaa = null
-        externalProgram = 0
+        active = null
+        prepared = null
         sharedProgram=0;sharedFbo=0;sharedFrame=null;packedProgram=0;packedTexture=0
         uploadKind=0
         try {
@@ -120,11 +160,17 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if (stopped || failed) return
         val frame = pending ?: return
         // Compile before acquiring the shared texture through JNI.
-        if (loadedShader == null && externalProgram != 0) {
-            glDeleteProgram(externalProgram)
-            externalProgram = 0
+        // A shared frame can be unavailable after compilation. A later selection
+        // supersedes that candidate even if it has never reached renderFrame.
+        if (prepared != null && prepared?.source !== pendingSource) {
+            prepared?.release()
+            prepared = null
         }
-        if (pendingSource != null || (loadedShader != null && externalProgram == 0)) prepareExternal()
+        if (loadedShader == null) {
+            active?.release()
+            active = null
+        }
+        if (prepared == null && (pendingSource != null || (loadedShader != null && active == null))) prepareExternal()
         if (frame.sharedToken != 0L) {
             val drawn = NativeBridge.nativeDrawPresentation(presentation,this)
             if (!drawn) uploaded?.let { renderFrame(it) }
@@ -196,17 +242,18 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                 frame.presentationWidth,frame.presentationHeight,turn,pocketPc,controllerFullscreen)
             val drawnW=rect.width;val drawnH=rect.height
             val x=rect.left;val y=viewH-rect.top-drawnH
-            val display = if (externalProgram != 0) externalProgram else program
-            glViewport(x,y,drawnW,drawnH);glUseProgram(display)
-            glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,filtered)
+            glActiveTexture(GL_TEXTURE0)
+            if (turn == 90 || turn == 270) commitExternal(drawnH, drawnW) else commitExternal(drawnW, drawnH)
             val uv = when(turn) { 90 -> floatArrayOf(0f,1f,0f,-1f,1f,0f);180 -> floatArrayOf(1f,1f,-1f,0f,0f,-1f);270 -> floatArrayOf(1f,0f,0f,1f,-1f,0f);else -> floatArrayOf(0f,0f,1f,0f,0f,1f) }
-            listOf("u_origin","u_dx","u_dy").forEachIndexed { i,name -> glUniform2f(glGetUniformLocation(display,name),uv[i*2],uv[i*2+1]) }
-            val preset = if (externalProgram != 0) loadedShader?.preset else null
-            if (preset != null) {
-                val rotated = turn == 90 || turn == 270
-                preset.draw(display, textureW, textureH,
-                    if (rotated) drawnH else drawnW, if (rotated) drawnW else drawnH)
+            val chain = active?.chain
+            if (chain != null) {
+                chain.draw(filtered, textureW, textureH, x, y, drawnW, drawnH, uv, checkNotNull(loadedShader).values)
             } else {
+                val display = active?.program ?: program
+                glViewport(x, y, drawnW, drawnH)
+                glUseProgram(display)
+                glBindTexture(GL_TEXTURE_2D, filtered)
+                bindTransform(display, uv)
                 glUniform1i(glGetUniformLocation(display,"u_frame"),0)
                 glUniform2f(glGetUniformLocation(display,"u_size"),textureW.toFloat(),textureH.toFloat())
                 val mode = when(filter) { "none","nearest" -> 0; "bilinear","xbrz","smaa_soft" -> 1; "bicubic" -> 2; "lanczos" -> 4; else -> 3 }
@@ -274,8 +321,10 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     fun releaseSharedObjects() {
         if(texture!=0) glDeleteTextures(1,intArrayOf(texture),0)
         if(program!=0) glDeleteProgram(program)
-        if (externalProgram != 0) glDeleteProgram(externalProgram)
-        externalProgram = 0
+        active?.release(sharedOnly = true)
+        prepared?.release(sharedOnly = true)
+        active = null
+        prepared = null
         if(sharedProgram!=0) glDeleteProgram(sharedProgram)
         if(packedProgram!=0) glDeleteProgram(packedProgram)
         if(packedTexture!=0) glDeleteTextures(1,intArrayOf(packedTexture),0)

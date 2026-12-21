@@ -109,17 +109,22 @@ Select a game and open **Game Options → Shaders**. Choose **Off** or one
 installed effect. Desktop applies the choice with **Save**. **Cancel** keeps
 the previous setting. Android saves the choice immediately and applies it
 when you return to play. During a session use **Menu → Settings → Shaders**
-on Android. Each game remembers its own choice.
+on Android.
+
+Each game remembers one choice and its parameter values. For presets with
+adjustable controls, use the sliders or **Reset shader parameters** to
+restore the preset defaults. Changing presets or choosing **Off** clears
+the previous adjustments for that game.
 
 Use **Emulator Options → Shaders** to manage the shared collection. Extract
-the pack first. Import a trusted PocketHLE `.glsl` or a supported single-pass
-Libretro `.glslp`. Android asks you to select the referenced `.glsl` as a
-second document. Existing names cannot be overwritten.
+a trusted pack first. Select a PocketHLE `.glsl` or a Libretro `.glslp`.
+Android asks for each distinct source document in order. Existing names
+cannot be overwritten. See [examples and limits](../examples/shaders/README.md).
 
-Removing an installed copy sets affected games to **Off** and preserves
-their filters and the original files. A missing file at launch falls back
-to the selected filter. A link failure during play keeps the last working
-program for that session. See [examples and limits](../examples/shaders/README.md).
+Removing a shader sets affected games to **Off** and clears their adjustments.
+The original files and presentation filters stay intact. If a replacement
+cannot compile or allocate its images, the previous working effect stays
+active. At launch or after a failed resize, the selected filter takes over.
 
 ## Global PocketPC options
 

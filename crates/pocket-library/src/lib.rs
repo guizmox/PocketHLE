@@ -66,6 +66,7 @@ pub mod keybindings;
 mod persistence_tests;
 pub mod save_data;
 pub mod session_diagnostic;
+pub mod shader_preset;
 pub mod smartphone_keypad;
 pub mod snapshot_slot;
 pub mod stylus;
@@ -975,6 +976,8 @@ pub struct GameSettings {
     /// Filename in the shared shader library. Empty means disabled.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub display_shader: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shader_parameters: shader_preset::Values,
     /// Display-relative arrows hold fixed touch zones; left-stick tilt controls position.
     #[serde(default)]
     pub pocketpc_touch_steering: bool,
@@ -1240,6 +1243,7 @@ impl Default for GameSettings {
             frame_rate_limit: None,
             upscale_filter: default_upscale_filter(),
             display_shader: String::new(),
+            shader_parameters: Default::default(),
             pocketpc_touch_steering: false,
             pocketpc_tilt_input: None,
             accelerometer_arrows: AccelerometerArrows::Disabled,
@@ -4009,6 +4013,7 @@ impl Library {
         for (index, entry) in next.games.iter_mut().enumerate() {
             if entry.settings.display_shader == name {
                 entry.settings.display_shader.clear();
+                entry.settings.shader_parameters.clear();
                 changed.push(index);
             }
         }
@@ -6358,6 +6363,7 @@ mod tests {
             lib.save().unwrap();
             let mut settings = lib.get(id).unwrap().settings.clone();
             settings.display_shader = name.into();
+            settings.shader_parameters.insert("TEST".into(), 1.into());
             settings.upscale_filter = "smaa".into();
             lib.update_settings(id, settings).unwrap();
         }
@@ -6372,6 +6378,10 @@ mod tests {
             let path = root.path().join(game.relative_dir()).join("game.json");
             let saved: GameEntry = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
             assert_eq!(saved.settings.display_shader, expected);
+            assert_eq!(
+                saved.settings.shader_parameters.is_empty(),
+                expected.is_empty()
+            );
         }
     }
 

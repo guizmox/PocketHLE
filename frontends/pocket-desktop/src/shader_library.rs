@@ -2,9 +2,9 @@
 use crate::{
     controller_ui,
     external_shader::{read_file, valid_name, validate},
-    libretro::Preset,
 };
 use eframe::egui;
+use pocket_library::shader_preset::{copy_name, Parameter, Values, MAX_PASSES};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -28,12 +28,8 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
     }
     let destination = dir.join(name);
     if name.to_ascii_lowercase().ends_with(".glslp") {
-        let preset = Preset::parse(&bytes)?;
-        let source = crate::external_shader::read_bounded(
-            &preset.resolve(path)?,
-            crate::libretro::MAX_SOURCE,
-        )?;
-        crate::libretro::code(&source)?;
+        let (preset, originals) = crate::external_shader::read_preset(path, &bytes)?;
+        let descriptor = preset.descriptor(name)?;
         let sources = dir.join(".sources");
         if !sources.exists() {
             fs::create_dir(&sources).map_err(|e| e.to_string())?;
@@ -41,14 +37,20 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
         if sources.is_symlink() || !sources.is_dir() {
             return Err("Invalid source directory".into());
         }
-        let copy = sources.join(format!("{name}.glsl"));
-        write_new(&copy, &source)?;
-        let descriptor = format!(
-            "shaders = 1\nshader0 = \".sources/{name}.glsl\"\nfilter_linear0 = {}\n",
-            preset.linear
-        );
-        if let Err(e) = write_new(&destination, descriptor.as_bytes()) {
-            let _ = fs::remove_file(copy);
+        // Publish the descriptor last. Only roll back files created by this import.
+        let mut created = Vec::new();
+        let result = (|| {
+            for (index, bytes) in originals.iter().enumerate() {
+                let copy = sources.join(copy_name(name, index));
+                write_new(&copy, bytes)?;
+                created.push(copy);
+            }
+            write_new(&destination, descriptor.as_bytes())
+        })();
+        if let Err(e) = result {
+            for file in created {
+                let _ = fs::remove_file(file);
+            }
             return Err(e);
         }
     } else {
@@ -108,10 +110,12 @@ fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
     fs::remove_file(&file).map_err(|e| e.to_string())?;
     let sources = dir.join(".sources");
     if name.to_ascii_lowercase().ends_with(".glslp") && !sources.is_symlink() {
-        let copy = sources.join(format!("{name}.glsl"));
-        if copy.is_file() && !copy.is_symlink() {
-            if let Err(e) = fs::remove_file(copy) {
-                log::warn!("Failed to clean up preset source: {e}");
+        for i in 0..MAX_PASSES {
+            let copy = sources.join(copy_name(name, i));
+            if copy.is_file() && !copy.is_symlink() {
+                if let Err(e) = fs::remove_file(copy) {
+                    log::warn!("Failed to clean up preset source: {e}");
+                }
             }
         }
     }
@@ -121,6 +125,7 @@ fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
 #[derive(Default)]
 pub struct ShaderLibrary {
     names: Vec<String>,
+    controls: Option<(String, Result<Vec<Parameter>, String>)>,
     confirm: Option<String>,
     error: Option<String>,
 }
@@ -134,6 +139,7 @@ impl ShaderLibrary {
     pub fn refresh(&mut self, root: &Path) {
         self.confirm = None;
         self.names.clear();
+        self.controls = None;
         self.error = installed(root).map(|files| self.names = files).err();
     }
 
@@ -143,7 +149,14 @@ impl ShaderLibrary {
         result.unwrap_or_else(|e| format!("Shader import failed: {e}"))
     }
 
-    pub fn choose(&self, ui: &mut egui::Ui, selection: &mut String) {
+    pub fn choose(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: &Path,
+        selection: &mut String,
+        values: &mut Values,
+    ) {
+        let before = selection.clone();
         ui.heading("Shaders");
         if let Some(error) = &self.error {
             ui.label(error);
@@ -167,6 +180,52 @@ impl ShaderLibrary {
             });
         if self.names.is_empty() {
             ui.weak("Import files in Emulator Options → Shaders.");
+        }
+        if before != *selection {
+            values.clear();
+            self.controls = None;
+        }
+        if !selection.to_ascii_lowercase().ends_with(".glslp") {
+            return;
+        }
+        if !self
+            .controls
+            .as_ref()
+            .is_some_and(|(key, _)| key == selection)
+        {
+            let path = root.join("shaders").join(&*selection);
+            let result = read_file(&path)
+                .and_then(|bytes| crate::external_shader::read_preset(&path, &bytes))
+                .map(|(preset, _)| preset.parameters);
+            self.controls = Some((selection.clone(), result));
+        }
+        let Some((_, result)) = &self.controls else {
+            return;
+        };
+        let params = match result {
+            Ok(p) => p,
+            Err(e) => {
+                ui.label(e);
+                return;
+            }
+        };
+        for param in params {
+            let mut value = param.value(values);
+            let response = controller_ui::add_enabled(
+                ui,
+                true,
+                egui::Slider::new(&mut value, param.min..=param.max)
+                    .step_by(param.step as f64)
+                    .text(&param.label),
+            );
+            if response.changed() {
+                if let Some(number) = serde_json::Number::from_f64(value as f64) {
+                    values.insert(param.id.clone(), number);
+                }
+            }
+        }
+        if !params.is_empty() && controller_ui::button(ui, "Reset shader parameters").clicked() {
+            values.clear();
         }
     }
 
@@ -225,6 +284,26 @@ impl ShaderLibrary {
 mod tests {
     use super::*;
     #[test]
+    fn incomplete_or_conflicting_preset_leaves_no_partial_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let preset = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/shaders/Retro/DetailColor.glslp");
+        let copies = root.join("shaders/.sources");
+        fs::create_dir_all(&copies).unwrap();
+        let conflict = copies.join("DetailColor.glslp.1.glsl");
+        fs::write(&conflict, "keep").unwrap();
+        assert!(install(root, &preset).is_err());
+        assert_eq!(fs::read_to_string(&conflict).unwrap(), "keep");
+        assert!(!copies.join("DetailColor.glslp.glsl").exists());
+        assert!(installed(root).unwrap().is_empty());
+        fs::remove_file(conflict).unwrap();
+        install(root, &preset).unwrap();
+        remove(root, "DetailColor.glslp").unwrap();
+        assert_eq!(fs::read_dir(copies).unwrap().count(), 0);
+    }
+
+    #[test]
     fn presets_keep_independent_copies_and_never_delete_a_referenced_path() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -236,14 +315,8 @@ mod tests {
         let library = root.join("shaders");
         let file = library.join("Linear.glslp");
         let other = library.join("Nearest.glslp");
-        let pass = Preset::parse(&read_file(&file).unwrap())
-            .unwrap()
-            .resolve(&file)
-            .unwrap();
-        let keep = Preset::parse(&read_file(&other).unwrap())
-            .unwrap()
-            .resolve(&other)
-            .unwrap();
+        let pass = library.join(".sources/Linear.glslp.glsl");
+        let keep = library.join(".sources/Nearest.glslp.glsl");
         assert_eq!(
             fs::read(&pass).unwrap(),
             fs::read(examples.join("shaders/Copy.glsl")).unwrap()

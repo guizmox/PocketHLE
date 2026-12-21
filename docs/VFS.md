@@ -14,14 +14,14 @@ PocketHLE creates files and folders as needed.
 | `winceos/<id>/` | One [Windows CE device](WINDOWS-CE.md#files-and-isolation). |
 | `object-store-pocketpc/`, `registry-pocketpc.json` | Device root and registry shared by native Pocket PC and Windows Mobile games. |
 | `flash/`, `registry-gizmondo.json` | Flash Disk and registry shared by standalone Gizmondo games. Some alternative builds use a private `saves/flash/`. |
-| `shaders/` | Shared [display effects](OPTIONS.md#shaders). Each installed preset has its own source under `.sources/`. |
+| `shaders/` | Shared [display effects](OPTIONS.md#shaders). Each preset owns a copy of every pass under `.sources/`. |
 | `screenshots/`, `recordings/` | Desktop captures and videos. |
 
 ## Inside each entry
 
 | Path | Contents |
 | --- | --- |
-| `game.json` | Local copy of this entry's catalogue record. |
+| `game.json` | Local copy of this entry's catalogue record, including the shader choice and parameter overrides. |
 | `extracted/` | Installed files. A retained installer such as `source.cab` sits alongside this folder. |
 | `saves/` | Persistent changes, including game progress, settings and files written by applications. |
 | `snapshots/snapshot-01.bin` | Saved [emulation session](SNAPSHOTS.md). |

@@ -40,10 +40,12 @@ class SettingsActivity : HostKeyActivity() {
     class GlobalPreferencesFragment : ScrollingTitlePreferenceFragment() {
         private lateinit var rootDir: String
         private var descriptor: ExternalShader.Document? = null
+        private val sourceUris = arrayListOf<String>()
 
         override fun onSaveInstanceState(outState: Bundle) {
             super.onSaveInstanceState(outState)
             descriptor?.let {
+                outState.putStringArrayList("sourceUris", ArrayList(sourceUris))
                 outState.putString("presetName", it.name)
                 outState.putByteArray("presetBytes", it.bytes)
             }
@@ -52,28 +54,38 @@ class SettingsActivity : HostKeyActivity() {
         private val shaderPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             val pending = descriptor
             descriptor = null
-            if (uri == null) return@registerForActivityResult
+            if (uri == null) {
+                sourceUris.clear()
+                return@registerForActivityResult
+            }
             val app = requireContext().applicationContext
             lifecycleScope.launch {
                 val message = try {
-                    val document = withContext(Dispatchers.IO) {
-                        ExternalShader.document(app.contentResolver, uri, pending != null)
+                    val input = pending ?: withContext(Dispatchers.IO) {
+                        ExternalShader.document(app.contentResolver, uri, false)
                     }
-                    if (pending == null && document.name.endsWith(".glslp", true)) {
-                        val preset = LibretroPreset.parse(document.bytes)
-                        AlertDialog.Builder(requireContext())
-                            .setTitle("Select shader source")
-                            .setMessage("Choose ${preset.source} from the extracted pack.")
-                            .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Choose") { _, _ ->
-                                descriptor = document
-                                pickShader()
-                            }.show()
-                        return@launch
+                    if (pending != null) sourceUris.add(uri.toString())
+                    if (input.name.endsWith(".glslp", true)) {
+                        val paths = LibretroPreset.parse(input.bytes).passes.map { it.source }.distinct()
+                        if (sourceUris.size < paths.size) {
+                            AlertDialog.Builder(requireContext())
+                                .setTitle("Shader source ${sourceUris.size + 1} of ${paths.size}")
+                                .setMessage("Choose ${paths[sourceUris.size]} from the extracted pack.")
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Choose") { _, _ ->
+                                    descriptor = input
+                                    pickShader()
+                                }.show()
+                            return@launch
+                        }
                     }
+                    val selected = sourceUris.toList()
+                    sourceUris.clear()
                     val name = withContext(Dispatchers.IO) {
-                        val input = pending ?: document
-                        ExternalShader.install(rootDir, input.name, input.bytes, document.takeIf { pending != null })
+                        val sources = selected.map {
+                            ExternalShader.document(app.contentResolver, android.net.Uri.parse(it), true)
+                        }
+                        ExternalShader.install(rootDir, input.name, input.bytes, sources)
                     }
                     refreshShaders()
                     "Imported $name. Choose it in Game Options → Shaders."
@@ -144,7 +156,10 @@ class SettingsActivity : HostKeyActivity() {
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
             val name = savedInstanceState?.getString("presetName")
             val bytes = savedInstanceState?.getByteArray("presetBytes")
-            if (name != null && bytes != null) descriptor = ExternalShader.Document(name, bytes)
+            if (name != null && bytes != null) {
+                descriptor = ExternalShader.Document(name, bytes)
+                sourceUris.addAll(savedInstanceState.getStringArrayList("sourceUris").orEmpty())
+            }
             rootDir = LibraryPaths.root(requireContext())
             current = readConfig() ?: LauncherConfig.default()
             original = current
@@ -347,6 +362,7 @@ class SettingsActivity : HostKeyActivity() {
             })
             findPreference<Preference>("import_shader")!!.setOnPreferenceClickListener {
                 descriptor = null
+                sourceUris.clear()
                 pickShader()
                 true
             }

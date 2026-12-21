@@ -1,118 +1,8 @@
-//! Single-pass GLSL presets. Keep document parsing independent of the current context.
+//! GL programs and intermediate images for a linear chain of Libretro passes.
 use eframe::glow::{self, HasContext};
-use std::path::Path;
+use pocket_library::shader_preset::{Parameter, Preset, Values};
 
-pub const MAX_SOURCE: usize = 65536;
-
-#[derive(Debug)]
-pub struct Preset {
-    pub source: String,
-    pub linear: bool,
-}
-
-impl Preset {
-    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
-        let text = std::str::from_utf8(bytes).map_err(|_| "Expected UTF-8 preset")?;
-        let mut keys = std::collections::HashSet::new();
-        let mut source = None;
-        let mut linear = true;
-        for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
-            if line.is_empty()
-                || line.starts_with("//")
-                || (line.starts_with('#')
-                    && !line
-                        .trim_start_matches('#')
-                        .trim_start()
-                        .starts_with("reference"))
-            {
-                continue;
-            }
-            let (key, value) = line
-                .split_once('=')
-                .ok_or("Invalid preset line or reference")?;
-            let key = key.trim();
-            if !keys.insert(key) {
-                return Err(format!("Duplicate preset key: {key}"));
-            }
-            let value = value.trim();
-            let value = value
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .unwrap_or(value);
-            match (key, value) {
-                ("shaders", "1")
-                | ("wrap_mode0", "clamp_to_edge")
-                | ("mipmap_input0", "false")
-                | ("scale_type0", "viewport") => (),
-                ("shader0", v) => source = Some(v),
-                ("filter_linear0", "true" | "false") => linear = value == "true",
-                ("shaders", _) => return Err("Only one pass is supported".into()),
-                _ => return Err(format!("Unsupported preset option: {key}={value}")),
-            }
-        }
-        let source = source.ok_or("Missing shader0")?;
-        if !keys.contains("shaders")
-            || source.len() > 240
-            || !source.to_ascii_lowercase().ends_with(".glsl")
-            || source.split('/').any(|s| {
-                s.is_empty()
-                    || s == "."
-                    || s == ".."
-                    || s.ends_with([' ', '.'])
-                    || !s
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b" ._-".contains(&c))
-            })
-        {
-            return Err("Expected shaders=1 and a local relative .glsl path".into());
-        }
-        Ok(Self {
-            source: source.into(),
-            linear,
-        })
-    }
-
-    pub fn resolve(&self, path: &Path) -> Result<std::path::PathBuf, String> {
-        let mut file = path.parent().ok_or("Missing preset directory")?.to_owned();
-        for part in self.source.split('/') {
-            file.push(part);
-            if file.is_symlink() {
-                return Err("Linked shader paths are unsupported".into());
-            }
-        }
-        Ok(file)
-    }
-}
-
-// Older packs contain non-UTF-8 comment bytes. Preserve the original file on disk.
-pub fn code(bytes: &[u8]) -> Result<String, String> {
-    let decoded = String::from_utf8_lossy(bytes);
-    let s = decoded.trim_start_matches('\u{feff}');
-    let s = s
-        .strip_prefix("#version 130\n")
-        .or_else(|| s.strip_prefix("#version 130\r\n"))
-        .unwrap_or(s);
-    if s.contains('\0')
-        || !s.contains("VERTEX")
-        || !s.contains("FRAGMENT")
-        || !s.contains("COMPAT_ATTRIBUTE vec4 VertexCoord;")
-        || !s.contains("COMPAT_ATTRIBUTE vec4 TexCoord;")
-        || s.lines()
-            .filter_map(|l| l.trim_start().strip_prefix('#'))
-            .any(|d| {
-                ["include", "extension", "version"]
-                    .iter()
-                    .any(|key| d.trim_start().starts_with(key))
-            })
-    {
-        return Err(
-            "Expected combined Libretro GLSL without includes, extensions or version".into(),
-        );
-    }
-    Ok(s.to_owned())
-}
-
-pub fn link(gl: &glow::Context, source: &str) -> Result<glow::Program, String> {
+fn link(gl: &glow::Context, source: &str, params: &[Parameter]) -> Result<glow::Program, String> {
     let body = source
         .replace("COMPAT_ATTRIBUTE vec4 VertexCoord;", "vec4 VertexCoord;")
         .replace("COMPAT_ATTRIBUTE vec4 TexCoord;", "vec4 TexCoord;")
@@ -125,10 +15,10 @@ pub fn link(gl: &glow::Context, source: &str) -> Result<glow::Program, String> {
             "const mat4 MVPMatrix = mat4(1.0);",
         );
     let adapter = include_str!("../../shared-assets/shaders/libretro.vert");
-    let vertex = format!("#define VERTEX 1\n#define main pocketVertex\n#line 1\n{body}\n{adapter}");
-    let fragment = format!("#define FRAGMENT 1\n#line 1\n{source}\n");
+    let vertex = format!("#define VERTEX 1\n#define PARAMETER_UNIFORM 1\n#define main pocketVertex\n#line 1\n{body}\n{adapter}");
+    let fragment = format!("#define FRAGMENT 1\n#define PARAMETER_UNIFORM 1\n#line 1\n{source}\n");
     let program = crate::display_program::link_sources(gl, &vertex, &fragment)?;
-    if let Err(e) = check_inputs(gl, program) {
+    if let Err(e) = check_inputs(gl, program, params) {
         unsafe {
             gl.delete_program(program);
         }
@@ -138,7 +28,7 @@ pub fn link(gl: &glow::Context, source: &str) -> Result<glow::Program, String> {
 }
 
 // Validate the linked interface, including uniforms hidden behind macros.
-fn check_inputs(gl: &glow::Context, p: glow::Program) -> Result<(), String> {
+fn check_inputs(gl: &glow::Context, p: glow::Program, params: &[Parameter]) -> Result<(), String> {
     unsafe {
         for i in 0..gl.get_active_attributes(p) {
             let a = gl
@@ -154,10 +44,12 @@ fn check_inputs(gl: &glow::Context, p: glow::Program) -> Result<(), String> {
             match (u.name.as_str(), u.utype, u.size) {
                 ("Texture", glow::SAMPLER_2D, 1) => texture = true,
                 (
-                    "InputSize" | "TextureSize" | "OutputSize" | "u_origin" | "u_dx" | "u_dy",
+                    "OrigInputSize" | "OrigTextureSize" | "InputSize" | "TextureSize"
+                    | "OutputSize" | "u_origin" | "u_dx" | "u_dy",
                     glow::FLOAT_VEC2,
                     1,
                 ) => (),
+                (id, glow::FLOAT, 1) if params.iter().any(|p| p.id == id) => (),
                 ("FrameDirection", glow::INT, 1) => (),
                 _ => return Err(format!("Unsupported uniform: {}", u.name)),
             }
@@ -169,41 +61,336 @@ fn check_inputs(gl: &glow::Context, p: glow::Program) -> Result<(), String> {
     Ok(())
 }
 
-pub unsafe fn draw(
-    gl: &glow::Context,
-    p: glow::Program,
-    size: [u32; 2],
-    rotated: bool,
+struct Stage {
+    program: glow::Program,
     linear: bool,
-) {
-    for name in ["InputSize", "TextureSize"] {
-        gl.uniform_2_f32(
-            gl.get_uniform_location(p, name).as_ref(),
-            size[0] as f32,
-            size[1] as f32,
+    scale: u32,
+    viewport: [bool; 2],
+    parameters: Vec<(glow::UniformLocation, usize)>,
+    sizes: [Option<glow::UniformLocation>; 5],
+    transform: [Option<glow::UniformLocation>; 3],
+}
+
+struct Target {
+    texture: glow::Texture,
+    framebuffer: glow::Framebuffer,
+    size: [u32; 2],
+}
+
+impl Target {
+    unsafe fn new(gl: &glow::Context, size: [u32; 2]) -> Result<Self, String> {
+        let texture = gl.create_texture()?;
+        let framebuffer = gl.create_framebuffer().map_err(|error| {
+            gl.delete_texture(texture);
+            error
+        })?;
+        let target = Self {
+            texture,
+            framebuffer,
+            size,
+        };
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            size[0] as i32,
+            size[1] as i32,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            None,
+        );
+        filter(gl, glow::LINEAR);
+        for key in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, key, glow::CLAMP_TO_EDGE as i32);
+        }
+        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(framebuffer));
+        gl.framebuffer_texture_2d(
+            glow::DRAW_FRAMEBUFFER,
+            glow::COLOR_ATTACHMENT0,
+            glow::TEXTURE_2D,
+            Some(texture),
+            0,
+        );
+        let status = gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER);
+        if gl.get_error() != glow::NO_ERROR || status != glow::FRAMEBUFFER_COMPLETE {
+            target.release(gl);
+            return Err("Cannot allocate intermediate RGBA8 image".into());
+        }
+        Ok(target)
+    }
+    unsafe fn release(self, gl: &glow::Context) {
+        gl.delete_framebuffer(self.framebuffer);
+        gl.delete_texture(self.texture);
+    }
+}
+
+unsafe fn filter(gl: &glow::Context, mode: u32) {
+    for key in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+        gl.tex_parameter_i32(glow::TEXTURE_2D, key, mode as i32);
+    }
+}
+
+fn dimensions(
+    size: [u32; 2],
+    output: [u32; 2],
+    scales: impl Iterator<Item = (u32, [bool; 2])>,
+    limit: u32,
+) -> Result<Vec<[u32; 2]>, String> {
+    let mut previous = size;
+    let mut remaining = 64 * 1024 * 1024u64;
+    let mut sizes = Vec::new();
+    for (scale, viewport) in scales {
+        let next: [u32; 2] = std::array::from_fn(|axis| {
+            let base = if viewport[axis] {
+                output[axis]
+            } else {
+                previous[axis]
+            };
+            base.saturating_mul(scale)
+        });
+        if next.iter().any(|v| *v == 0 || *v > limit) {
+            return Err("Shader texture exceeds GPU limit".into());
+        }
+        let bytes = 4 * u64::from(next[0]) * u64::from(next[1]);
+        remaining = remaining
+            .checked_sub(bytes)
+            .ok_or("Shader targets exceed 64 MiB")?;
+        sizes.push(next);
+        previous = next;
+    }
+    Ok(sizes)
+}
+
+unsafe fn current_target(gl: &glow::Context) -> Option<glow::Framebuffer> {
+    std::num::NonZeroU32::new(gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING) as u32)
+        .map(glow::NativeFramebuffer)
+}
+
+#[derive(Default)]
+pub struct Chain {
+    stages: Vec<Stage>,
+    targets: Vec<Target>,
+    input: [u32; 2],
+    viewport: [i32; 4],
+    output: [u32; 2],
+    params: Vec<Parameter>,
+    values: Vec<f32>,
+}
+
+impl Chain {
+    pub fn new(
+        gl: &glow::Context,
+        preset: Preset,
+        values: &Values,
+        input: [u32; 2],
+        rotated: bool,
+    ) -> Result<Self, String> {
+        let mut chain = Self {
+            params: preset.parameters,
+            ..Self::default()
+        };
+        chain.set_values(values);
+        let result = (|| {
+            for (i, pass) in preset.passes.iter().enumerate() {
+                let program = link(gl, &pass.code, &chain.params)
+                    .map_err(|e| format!("Pass {}: {e}", i + 1))?;
+                let location = |key: &str| unsafe { gl.get_uniform_location(program, key) };
+                let parameters = chain
+                    .params
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| location(&p.id).map(|l| (l, i)))
+                    .collect();
+                chain.stages.push(Stage {
+                    program,
+                    linear: pass.linear,
+                    scale: pass.scale,
+                    viewport: pass.viewport,
+                    parameters,
+                    sizes: [
+                        "OrigInputSize",
+                        "OrigTextureSize",
+                        "InputSize",
+                        "TextureSize",
+                        "OutputSize",
+                    ]
+                    .map(location),
+                    transform: ["u_origin", "u_dx", "u_dy"].map(location),
+                });
+                unsafe {
+                    gl.use_program(Some(program));
+                    gl.uniform_1_i32(location("FrameDirection").as_ref(), 1);
+                    gl.use_program(None);
+                }
+            }
+            chain.resize(gl, input, rotated)
+        })();
+        if let Err(e) = result {
+            chain.release(gl);
+            return Err(e);
+        }
+        Ok(chain)
+    }
+
+    #[cfg(test)]
+    pub fn target_sizes(&self) -> Vec<[u32; 2]> {
+        self.targets.iter().map(|t| t.size).collect()
+    }
+
+    pub fn set_values(&mut self, values: &Values) {
+        self.values = self.params.iter().map(|p| p.value(values)).collect();
+    }
+
+    pub fn resize(
+        &mut self,
+        gl: &glow::Context,
+        input: [u32; 2],
+        rotated: bool,
+    ) -> Result<(), String> {
+        unsafe {
+            gl.get_parameter_i32_slice(glow::VIEWPORT, &mut self.viewport);
+        }
+        let mut output = [self.viewport[2] as u32, self.viewport[3] as u32];
+        if rotated {
+            output.swap(0, 1);
+        }
+        if self.input == input && self.output == output {
+            return Ok(());
+        }
+        self.output = output;
+        if self.stages.len() > 1 {
+            unsafe {
+                let limit = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) as u32;
+                let sizes = dimensions(
+                    input,
+                    output,
+                    self.stages[..self.stages.len() - 1]
+                        .iter()
+                        .map(|s| (s.scale, s.viewport)),
+                    limit,
+                )?;
+                if self
+                    .targets
+                    .iter()
+                    .map(|t| t.size)
+                    .eq(sizes.iter().copied())
+                {
+                    self.input = input;
+                    return Ok(());
+                }
+                let saved = current_target(gl);
+                for old in self.targets.drain(..) {
+                    old.release(gl);
+                }
+                let result = sizes.into_iter().try_for_each(|size| {
+                    Target::new(gl, size).map(|target| self.targets.push(target))
+                });
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, saved);
+                result?;
+            }
+        }
+        self.input = input;
+        Ok(())
+    }
+
+    pub unsafe fn draw(&self, gl: &glow::Context, mut texture: glow::Texture, uv: [f32; 6]) {
+        let viewport = self.viewport;
+        let output = self.output;
+        let mut input = self.input;
+        if !self.targets.is_empty() {
+            let saved = current_target(gl);
+            let caps = [
+                glow::SCISSOR_TEST,
+                glow::BLEND,
+                glow::DITHER,
+                glow::DEPTH_TEST,
+                glow::STENCIL_TEST,
+                glow::CULL_FACE,
+            ];
+            let enabled = caps.map(|c| gl.is_enabled(c));
+            let mut mask = [0; 4];
+            gl.get_parameter_i32_slice(glow::COLOR_WRITEMASK, &mut mask);
+            gl.color_mask(true, true, true, true);
+            for cap in caps {
+                gl.disable(cap);
+            }
+            for (stage, target) in self.stages.iter().zip(&self.targets) {
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(target.framebuffer));
+                gl.viewport(0, 0, target.size[0] as i32, target.size[1] as i32);
+                // Row zero is the first source row. Rotate only on the final draw.
+                stage.draw(
+                    gl,
+                    texture,
+                    [self.input, input, target.size],
+                    [0., 1., 1., 0., 0., -1.],
+                    &self.values,
+                );
+                input = target.size;
+                texture = target.texture;
+            }
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, saved);
+            gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            gl.color_mask(mask[0] != 0, mask[1] != 0, mask[2] != 0, mask[3] != 0);
+            for (cap, on) in caps.into_iter().zip(enabled) {
+                if on {
+                    gl.enable(cap);
+                }
+            }
+        }
+        self.stages.last().unwrap().draw(
+            gl,
+            texture,
+            [self.input, input, output],
+            uv,
+            &self.values,
         );
     }
-    if let Some(location) = gl.get_uniform_location(p, "OutputSize") {
-        let mut viewport = [0; 4];
-        gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
-        if rotated {
-            viewport.swap(2, 3);
+
+    pub fn release(self, gl: &glow::Context) {
+        unsafe {
+            for stage in self.stages {
+                gl.delete_program(stage.program);
+            }
+            for target in self.targets {
+                target.release(gl);
+            }
         }
-        gl.uniform_2_f32(Some(&location), viewport[2] as f32, viewport[3] as f32);
     }
-    gl.uniform_1_i32(gl.get_uniform_location(p, "FrameDirection").as_ref(), 1);
-    // Texture defaults to unit zero. Both reconstruction and SMAA own linear textures.
-    let filter = |mode| {
-        for param in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-            gl.tex_parameter_i32(glow::TEXTURE_2D, param, mode as i32);
+}
+
+impl Stage {
+    unsafe fn draw(
+        &self,
+        gl: &glow::Context,
+        texture: glow::Texture,
+        [original, input, output]: [[u32; 2]; 3],
+        uv: [f32; 6],
+        values: &[f32],
+    ) {
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.use_program(Some(self.program));
+        for (loc, pair) in self.transform.iter().zip(uv.chunks_exact(2)) {
+            gl.uniform_2_f32(loc.as_ref(), pair[0], pair[1]);
         }
-    };
-    if !linear {
-        filter(glow::NEAREST);
-    }
-    gl.draw_arrays(glow::TRIANGLES, 0, 3);
-    if !linear {
-        filter(glow::LINEAR);
+        for (loc, size) in self
+            .sizes
+            .iter()
+            .zip([original, original, input, input, output])
+        {
+            gl.uniform_2_f32(loc.as_ref(), size[0] as f32, size[1] as f32);
+        }
+        for (location, index) in &self.parameters {
+            gl.uniform_1_f32(Some(location), values[*index]);
+        }
+        if !self.linear {
+            filter(gl, glow::NEAREST);
+        }
+        gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        if !self.linear {
+            filter(gl, glow::LINEAR);
+        }
     }
 }
 
@@ -211,35 +398,18 @@ pub unsafe fn draw(
 mod tests {
     use super::*;
     #[test]
-    fn bounded_single_pass_only() {
-        for value in [
-            "../a.glsl",
-            "/file.glsl",
-            "C:/file.glsl",
-            "dir\\file.glsl",
-            "a.png",
-            "a//b.glsl",
-            "a/./b.glsl",
-            "a/.. /b.glsl",
-        ] {
-            assert!(Preset::parse(format!("shaders=1\nshader0={value}").as_bytes()).is_err());
-        }
-        let good = "shaders = \"1\"\r\nshader0 = shaders/a.glsl\n";
-        assert!(Preset::parse(good.as_bytes()).unwrap().linear);
-        for extra in [
-            "shaders=2",
-            "shader1=b.glsl",
-            "filter_linear0=on",
-            "textures=LUT",
-            "scale_type0=source",
-            "feedback_pass=0",
-            "#reference other.glslp",
-            "parameters=brightness",
-        ] {
-            assert!(
-                Preset::parse(format!("{good}{extra}").as_bytes()).is_err(),
-                "{extra}"
-            );
-        }
+    fn intermediate_budget_is_aggregate_and_checks_each_axis() {
+        assert_eq!(
+            dimensions(
+                [320, 240],
+                [800, 600],
+                [(2, [false; 2]), (1, [true, false])].into_iter(),
+                4096
+            )
+            .unwrap(),
+            [[640, 480], [800, 480]]
+        );
+        assert!(dimensions([4096, 4096], [1; 2], [(1, [false; 2]); 2].into_iter(), 8192).is_err());
+        assert!(dimensions([4096, 1], [1; 2], [(2, [false; 2])].into_iter(), 4096).is_err());
     }
 }

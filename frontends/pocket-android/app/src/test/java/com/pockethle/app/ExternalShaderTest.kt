@@ -13,11 +13,12 @@ class ExternalShaderTest {
         val old = org.json.JSONObject().put("upscale_filter", "smaa").put("unrelated", true)
         val original = GameSettings.fromJson(old)
         assertEquals("", original.displayShader)
-        val json = original.copy(displayShader = "A.glslp").toJson()
+        val json = original.copy(displayShader = "A.glslp", shaderParameters = mapOf("GAIN" to 0.6f)).toJson()
         assertTrue(json.getBoolean("unrelated"))
         val loaded = GameSettings.fromJson(json)
         assertEquals("A.glslp", loaded.displayShader)
         assertEquals("smaa", loaded.upscaleFilter)
+        assertEquals(mapOf("GAIN" to 0.6f), loaded.shaderParameters)
         assertEquals("", GameSettings.fromJson(loaded.copy(displayShader = "").toJson()).displayShader)
     }
 
@@ -45,6 +46,9 @@ class ExternalShaderTest {
 
     @Test fun presetOwnsItsSourceAndRejectsUnsupportedFeatures() {
         val root = folder.root.absolutePath
+        // The JVM needs a host build of the same JNI library used on Android.
+        val paths = System.getProperty("java.library.path").orEmpty().split(java.io.File.pathSeparator)
+        org.junit.Assume.assumeTrue(paths.any { java.io.File(it, System.mapLibraryName("pockethle_jni")).isFile })
         val descriptor = "shaders = 1\nshader0 = shaders/Copy.glsl\nfilter_linear0 = false"
         val bytes = descriptor.toByteArray()
         val source = "VERTEX FRAGMENT COMPAT_ATTRIBUTE vec4 VertexCoord; COMPAT_ATTRIBUTE vec4 TexCoord;"
@@ -53,15 +57,27 @@ class ExternalShaderTest {
             assertTrue(runCatching { LibretroPreset.parse("$descriptor\n$invalid".toByteArray()) }.isFailure)
         }
         assertTrue(runCatching { LibretroPreset.parse(descriptor.replace("shaders/", "../").toByteArray()) }.isFailure)
-        assertTrue(runCatching { ExternalShader.install(root, "A.glslp", bytes, pass.copy(name = "B.glsl")) }.isFailure)
-        ExternalShader.install(root, "A.glslp", bytes, pass)
-        ExternalShader.install(root, "B.glslp", bytes, pass)
-        assertTrue(runCatching { ExternalShader.install(root, "A.glslp", bytes, pass) }.isFailure)
+        assertTrue(runCatching { ExternalShader.install(root, "A.glslp", bytes, listOf(pass.copy(name = "B.glsl"))) }.isFailure)
+        ExternalShader.install(root, "A.glslp", bytes, listOf(pass))
+        ExternalShader.install(root, "B.glslp", bytes, listOf(pass))
+        assertTrue(runCatching { ExternalShader.install(root, "A.glslp", bytes, listOf(pass)) }.isFailure)
         val a = ExternalShader.files(root).first()
-        assertEquals(false, ExternalShader.load(a).preset?.linear)
+        assertEquals(false, ExternalShader.load(a).preset?.passes?.single()?.linear)
         ExternalShader.remove(root, "A.glslp")
-        assertFalse(ExternalShader.available(a))
-        assertEquals(source, ExternalShader.load(ExternalShader.files(root).single()).code)
-        ExternalShader.install(root, "A.glslp", bytes, pass)
+        assertFalse(a.exists())
+        assertEquals(source, ExternalShader.load(ExternalShader.files(root).single()).preset?.passes?.single()?.code)
+        ExternalShader.install(root, "A.glslp", bytes, listOf(pass))
+        val pair = "shaders=2\nshader0=first.glsl\nscale_type_x0=viewport\nshader1=second.glsl\nGAIN=0.5".toByteArray()
+        val second = ExternalShader.Document("second.glsl", ("#pragma parameter GAIN \"Gain\" 0.1 0 1 0.1\n" + source).toByteArray())
+        val first = pass.copy(name = "first.glsl")
+        assertTrue(runCatching { ExternalShader.install(root, "Pair.glslp", pair, listOf(first)) }.isFailure)
+        ExternalShader.install(root, "Pair.glslp", pair, listOf(first, second))
+        val preset = ExternalShader.load(ExternalShader.files(root).last()).preset!!
+        assertEquals(2, preset.passes.size)
+        assertTrue(preset.passes.first().viewportX)
+        assertFalse(preset.passes.first().viewportY)
+        assertEquals(0.5f, preset.parameters.single().default)
+        ExternalShader.remove(root, "Pair.glslp")
+        ExternalShader.install(root, "Pair.glslp", pair, listOf(first, second))
     }
 }

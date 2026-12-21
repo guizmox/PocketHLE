@@ -111,6 +111,7 @@ object NativeBridge {
 
     /** Returns the per-game settings as JSON. */
     @JvmStatic external fun displayChoices(libraryRoot: String, id: String): String
+    @JvmStatic external fun shaderPreset(name: String, descriptor: ByteArray, sources: Array<ByteArray>): String
     @JvmStatic external fun clearDisplayShader(libraryRoot: String, name: String): String
 
     @JvmStatic external fun readGameSettings(libraryRoot: String, id: String): String

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = "lib/arm64-v8a/libpockethle_jni.so"
 SHADERS = (
     "reconstruction.vert",
+    "libretro.vert",
     "reconstruction.frag",
     "smaa/SMAA.glsl",
     "smaa/AreaTex.bin",

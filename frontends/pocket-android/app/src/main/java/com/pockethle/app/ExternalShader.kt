@@ -8,7 +8,8 @@ import java.io.InputStream
 
 /** Read only explicitly selected documents. Never resolve a path through a provider. */
 internal object ExternalShader {
-    data class Effect(val file: File, val code: String, val preset: LibretroPreset? = null)
+    data class Effect(val file: File, val code: String, val preset: LibretroPreset? = null,
+                      val values: Map<String, Float> = emptyMap())
 
     private const val LIMIT = 16 * 1024
     private val filename = Regex("[A-Za-z0-9_-][A-Za-z0-9_ -]{0,63}\\.glslp?", RegexOption.IGNORE_CASE)
@@ -48,20 +49,23 @@ internal object ExternalShader {
         return dir
     }
 
-    private fun copyPath(file: File) = File(file.parentFile, ".sources/${file.name}.glsl")
-
-    fun available(file: File): Boolean {
-        fun regular(f: File) = f.isFile && f.canonicalFile == f
-        return regular(file) && (!file.name.endsWith(".glslp", true) || regular(copyPath(file)))
+    private fun copyPath(file: File, index: Int): File {
+        val suffix = if (index == 0) "" else ".$index"
+        return File(file.parentFile, ".sources/${file.name}$suffix.glsl")
     }
 
-    fun load(file: File): Effect {
-        require(available(file)) { "Shader unavailable" }
+    fun load(file: File, values: Map<String, Float> = emptyMap()): Effect {
+        require(file.isFile && file.canonicalFile == file) { "Shader unavailable" }
         if (!file.name.endsWith(".glslp", true)) return Effect(file, file.inputStream().use(::read))
-        val preset = LibretroPreset.parse(file.inputStream().use { readBytes(it) })
-        require(preset.source == ".sources/${file.name}.glsl") { "Reimport the preset" }
-        val bytes = copyPath(file).inputStream().use { readBytes(it, LibretroPreset.MAX_SOURCE) }
-        return Effect(file, LibretroPreset.code(bytes), preset)
+        val bytes = file.inputStream().use { readBytes(it) }
+        val sources = LibretroPreset.parse(bytes).passes.mapIndexed { index, pass ->
+            val copy = copyPath(file, index)
+            require(pass.source == ".sources/${copy.name}" && copy.isFile && copy.canonicalFile == copy) {
+                "Missing or invalid shader pass ${index + 1}"
+            }
+            copy.inputStream().use { readBytes(it, LibretroPreset.MAX_SOURCE) }
+        }
+        return Effect(file, "", LibretroPreset.parse(bytes, file.name, sources), values)
     }
 
     fun remove(root: String, name: String) {
@@ -69,8 +73,10 @@ internal object ExternalShader {
         val file = File(directory(root), name)
         check(file.canonicalFile == file && file.isFile && file.delete()) { "Shader unavailable" }
         if (name.endsWith(".glslp", true)) {
-            val copy = copyPath(file)
-            if (copy.canonicalFile == copy && copy.isFile) copy.delete()
+            repeat(LibretroPreset.MAX_PASSES) { index ->
+                val copy = copyPath(file, index)
+                if (copy.canonicalFile == copy && copy.isFile) check(copy.delete()) { "Could not remove ${copy.name}" }
+            }
         }
     }
 
@@ -93,25 +99,34 @@ internal object ExternalShader {
         return Document(name, bytes)
     }
 
-    fun install(root: String, name: String, source: ByteArray, pass: Document? = null): String {
+    fun install(root: String, name: String, source: ByteArray, documents: List<Document> = emptyList()): String {
         require(source.size <= LIMIT)
         require(filename.matches(name)) { "Use a simple .glsl or .glslp filename" }
         val dir = directory(root)
         require(dir.isDirectory || dir.mkdir()) { "Shader directory unavailable" }
         val file = File(dir, name)
         if (name.endsWith(".glslp", true)) {
-            val preset = LibretroPreset.parse(source)
-            require(pass != null && pass.name == preset.source.substringAfterLast('/')) { "Select ${preset.source}" }
-            LibretroPreset.code(pass.bytes)
-            val copy = copyPath(file)
-            val folder = checkNotNull(copy.parentFile)
+            val passes = LibretroPreset.parse(source).passes
+            val paths = passes.map { it.source }.distinct()
+            require(paths.size == documents.size) { "Incomplete preset" }
+            val inputs = paths.zip(documents).associate { (path, document) ->
+                require(document.name == path.substringAfterLast('/')) { "Select $path" }
+                path to document.bytes
+            }
+            val sources = passes.map { inputs.getValue(it.source) }
+            val preset = LibretroPreset.parse(source, name, sources)
+            val folder = File(dir, ".sources")
             require(folder.canonicalFile == folder && (folder.isDirectory || folder.mkdir()))
-            val descriptor = "shaders = 1\nshader0 = \".sources/$name.glsl\"\nfilter_linear0 = ${preset.linear}\n"
-            writeNew(copy, pass.bytes)
+            val created = mutableListOf<File>()
             try {
-                writeNew(file, descriptor.toByteArray())
+                sources.forEachIndexed { index, bytes ->
+                    val copy = copyPath(file, index)
+                    writeNew(copy, bytes)
+                    created.add(copy)
+                }
+                writeNew(file, preset.descriptor.toByteArray())
             } catch (e: Exception) {
-                copy.delete()
+                created.forEach { it.delete() }
                 throw e
             }
         } else {
