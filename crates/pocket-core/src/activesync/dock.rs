@@ -11,7 +11,7 @@ use std::{
 
 const LIMIT: usize = 16 * 1024 * 1024;
 /// Bound allocation before reading. A shortened or growing input must not be
-/// interpreted as a complete import, especially for a confirmed removal.
+/// interpreted as a complete import.
 pub(super) fn read_local(path: &Path, limit: usize) -> Result<Vec<u8>> {
     ensure!(path.symlink_metadata()?.is_file(), "Select a regular file");
     let file = File::open(path)?;
@@ -41,6 +41,19 @@ pub enum Command {
     Receive(PathBuf, String),
 }
 
+impl Device {
+    fn initialize(&self, link: &mut Client, counts: &mut Counts) -> Result<String> {
+        if self.library.is_none() || link.slots.is_none() {
+            return Ok("RAPI file channel ready".into());
+        }
+        if self.restored {
+            self.exchange(Action::Inspect, None, counts)?;
+            return Ok("Connected after restore. Sync now to merge saved device records with the current library.".into());
+        }
+        self.exchange(Action::Sync, Some(link), counts)
+    }
+}
+
 impl Command {
     fn run(
         self,
@@ -50,18 +63,16 @@ impl Command {
     ) -> Result<String> {
         match self {
             Self::Enable => {
-                if !client.as_ref().is_some_and(Client::connected) {
-                    *client = Some(device.clone().connect()?);
+                if let Some(link) = client.as_mut().filter(|link| link.connected()) {
+                    return device.initialize(link, counts);
                 }
-                if device.restored && device.library.is_some() {
-                    device.exchange(Action::Inspect, None, counts)?;
-                    return Ok("Connected after restore. Sync now to merge saved device records with the current library.".into());
-                }
-                if device.library.is_some() {
-                    device.exchange(Action::Sync, client.as_mut(), counts)
-                } else {
-                    Ok("RAPI file channel ready".into())
-                }
+                // Publish a new connection only after initialization succeeds.
+                // Dropping the provisional client stops its RAPI worker on error.
+                *client = None;
+                let mut link = device.clone().connect()?;
+                let message = device.initialize(&mut link, counts)?;
+                *client = Some(link);
+                Ok(message)
             }
             Self::Import(path) => device.exchange(Action::Import(&path), client.as_mut(), counts),
             Self::ImportVcards(cards) => {

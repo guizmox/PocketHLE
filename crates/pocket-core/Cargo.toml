@@ -41,6 +41,9 @@ pocket-cpu = { path = "../pocket-cpu" }
 pocket-kernel = { path = "../pocket-kernel", default-features = false }
 pocket-winceapi = { path = "../pocket-winceapi", default-features = false }
 
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [[example]]
 name = "startup_probe"
 required-features = ["unicorn"]

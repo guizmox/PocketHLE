@@ -213,6 +213,28 @@ fn packet(phase: Phase, current: &[u16]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_sync_activates_the_guest_dialog_once_when_its_window_is_ready() -> Result<()> {
+        let mut agent = crate::snapshot::tests::fixture(0);
+        let state = &mut agent.process.as_mut().unwrap().state;
+        let ui = Arc::new(Ui::default());
+        let link = Link::default();
+        let mut channel = Channel::new(&link, ui.clone(), state, agent.cpu.as_mut())?;
+        ui.begin().complete(true);
+        channel.poll(state)?;
+        assert!(!channel.opened);
+        state.window_classes.insert(42, "ReplLog".into());
+        channel.poll(state)?;
+        channel.poll(state)?;
+        assert_eq!(
+            state.posted_messages.pop_front(),
+            Some((42, 0x400 + 113, 1, 0))
+        );
+        assert!(state.posted_messages.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn guest_request_cannot_replay_previous_success() {
         let ui = Ui::default();

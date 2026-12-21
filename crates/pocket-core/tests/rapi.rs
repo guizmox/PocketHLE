@@ -109,8 +109,14 @@ fn shell_file_channel() -> anyhow::Result<()> {
     let mut emu = load_shell(tmp.path())?;
     let state = &mut emu.process_mut().unwrap().state;
     let dock = Dock::default();
+    let root = tmp.path().join("sync");
+    std::fs::write(&root, b"not a directory")?;
     let lease = dock.attach(Device::capture(state, None).with_library(tmp.path(), "shell"))?;
     let run = |cmd| run(&dock, cmd);
+    assert!(run(Command::Enable).starts_with("Transfer error:"));
+    assert!(!dock.status().connected && !dock.active());
+    assert_eq!(dock.status().partner, None);
+    std::fs::remove_file(root)?;
     let guest = r"\Flash Disk\transfer.dat";
     let input = tmp.path().join("input");
     let output = tmp.path().join("output");
@@ -493,6 +499,7 @@ fn interrupted_exchange_keeps_committed_contacts_and_retries_failed_reads() -> a
     std::fs::write(&volume, b"invalid")?;
     let status = run(Command::Sync);
     assert!(status.contains("CE object store error"), "{status}");
+    assert!(dock.status().connected);
     let counts = dock.status().counts;
     assert_eq!(counts.last_sync_ms, last);
     assert_eq!(counts.local, Some([1, 0, 0, 0]));

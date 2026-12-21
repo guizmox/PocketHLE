@@ -12,6 +12,7 @@ use std::{
 
 mod contacts;
 mod formats;
+mod lock;
 mod native;
 use formats::{key, parse};
 const LIMIT: usize = 8 * 1024 * 1024;
@@ -67,7 +68,7 @@ fn open_library(root: &Path, profile: &str) -> Result<(std::path::PathBuf, File,
         .truncate(false)
         .write(true)
         .open(dir.join("sync.lock"))?;
-    lock.try_lock().context("ActSync library busy")?;
+    lock::acquire(&lock)?;
     // Only completed guest writes can leave a committed revision. Validate
     // it under the profile lock before replacing the previous database.
     let pending = dir.join(COMMITTED);
@@ -480,7 +481,8 @@ mod tests {
         persist(&a, &db)?;
         let (b, _other_lock, other) = open_library(root, "ce")?;
         assert_ne!(a, b);
-        assert!(open_library(root, "CE").is_err());
+        let error = open_library(root, "CE").err().context("Lock not held")?;
+        assert_eq!(error.to_string(), "ActSync library busy");
         assert!(other.records.is_empty());
         assert_eq!(other.last_sync_ms, None);
         drop(lock);
