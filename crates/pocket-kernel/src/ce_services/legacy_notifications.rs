@@ -24,6 +24,7 @@ struct Alert {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LegacyNotifications {
+    pub(super) watches: BTreeMap<u32, super::directory::Watch>,
     filesystem: Option<(u32, u32)>,
     file_changes: VecDeque<FileChange>,
     user_alerts: BTreeMap<u32, Alert>,
@@ -52,6 +53,8 @@ impl LegacyNotifications {
                         .is_some_and(|p| !valid_name(p, 1024))
                     || (matches!(change.event, 1 | 0x20000) != change.destination.is_some())
             })
+            || self.watches.len() > 1024
+            || self.watches.values().any(|w| !w.valid())
             || self.user_alerts.len() > MAX_USER_ALERTS
             || (self.last_alert != 0 && !(FIRST_ALERT..=LAST_ALERT).contains(&self.last_alert))
             || self.user_alerts.iter().any(|(&id, a)| {
@@ -74,6 +77,7 @@ impl LegacyNotifications {
     }
 
     pub(super) fn release(&mut self, owner: u32) {
+        self.watches.retain(|_, watch| watch.owner() != owner);
         if self.file_owner() == Some(owner) {
             self.filesystem = None;
             self.file_changes.clear();

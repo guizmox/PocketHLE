@@ -226,3 +226,83 @@ pub(super) fn message(
     }
     Ok(Some(result))
 }
+
+// CE applications subclass the edit portion of a combo through GetDlgItem.
+// Materialise it on demand, leaving drop-down lists without an editor.
+const CBID_EDIT: u32 = 1001;
+
+pub(super) fn edit_child(k: &mut KernelState, hwnd: u32, id: u32) -> Option<u32> {
+    let c = k.controls.get(hwnd)?;
+    if id != CBID_EDIT || !c.has_combo_edit() {
+        return None;
+    }
+    let font = c.font;
+    let text = c.text.clone();
+    let thread = window_thread(k, hwnd);
+    let edit = k
+        .controls
+        .create(hwnd, ControlClass::Edit, id, text, 0x50000080, 1, 1, 0, 0);
+    if edit == 0 {
+        return Some(0);
+    }
+    k.controls.get_mut(edit).unwrap().font = font;
+    k.window_threads.insert(edit, thread);
+    k.window_parents.insert(edit, hwnd);
+    layout_edit(k, hwnd);
+    Some(edit)
+}
+
+// A rebar can assign the final bounds after the edit has been subclassed.
+pub(super) fn layout_edit(k: &mut KernelState, hwnd: u32) {
+    let Some(c) = k.controls.get(hwnd).filter(|c| c.has_combo_edit()) else {
+        return;
+    };
+    let Some(edit) = k
+        .controls
+        .by_id(hwnd, CBID_EDIT)
+        .filter(|c| c.class == ControlClass::Edit)
+        .map(|c| c.hwnd)
+    else {
+        return;
+    };
+    let (w, h) = (
+        c.w.saturating_sub(19).max(0),
+        c.choice_closed_height().saturating_sub(2).max(0),
+    );
+    let child = k.controls.get_mut(edit).unwrap();
+    child.w = w;
+    child.h = h;
+    k.window_rects.insert(edit, (1, 1, w, h));
+    k.controls.set_child_z_order(edit, 0);
+    resize_window_dc(k, edit);
+}
+
+pub(super) fn sync_edit(k: &mut KernelState, hwnd: u32) {
+    let Some(c) = k.controls.get(hwnd) else {
+        return;
+    };
+    let other = if c.has_combo_edit() {
+        k.controls
+            .by_id(hwnd, CBID_EDIT)
+            .filter(|child| child.class == ControlClass::Edit)
+            .map(|child| child.hwnd)
+    } else if c.class == ControlClass::Edit
+        && c.id == CBID_EDIT
+        && k.controls.get(c.parent).is_some_and(|p| p.has_combo_edit())
+    {
+        Some(c.parent)
+    } else {
+        None
+    };
+    if let Some(other) = other {
+        if k.controls
+            .get(other)
+            .is_some_and(|target| target.text != c.text)
+        {
+            let text = c.text.clone();
+            let target = k.controls.get_mut(other).unwrap();
+            target.text = text;
+            target.edit.reset();
+        }
+    }
+}

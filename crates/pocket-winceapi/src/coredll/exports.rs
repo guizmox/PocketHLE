@@ -335,6 +335,11 @@ pub fn register(d: &mut WinCeDispatcher) {
         "FindCloseChangeNotification",
         file_find::find_close_change_notification,
     );
+    d.register_handler(
+        dll,
+        "CeGetFileNotificationInfo",
+        file_find::get_file_notification_info,
+    );
     d.register_handler(dll, "DeleteFileW", delete_file_w);
     d.register_handler(dll, "GetFileAttributesW", get_file_attributes_w);
     d.register_handler(dll, "GetFileAttributesExW", get_file_attributes_ex_w);
@@ -343,7 +348,8 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "GetTempPathW", get_temp_path_w);
     d.register_handler(dll, "GetTempFileNameW", temporary_files::get);
     d.register_handler(dll, "RemoveDirectoryW", remove_directory_w);
-    d.register_handler(dll, "CopyFileW", copy_file_w);
+    d.register_handler(dll, "CopyFileW", file_copy::copy_file_w);
+    d.register_handler(dll, "CopyFileExW", file_copy::copy_file_ex_w);
     d.register_handler(dll, "MoveFileW", move_file_w);
     d.register_handler(dll, "DeleteAndRenameFile", delete_and_rename_file);
     d.register_handler(dll, "SetEndOfFile", set_end_of_file);

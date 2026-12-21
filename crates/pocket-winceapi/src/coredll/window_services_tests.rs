@@ -2198,3 +2198,28 @@ fn legacy_gx_point_mapping_includes_capture_and_signed_offsets() {
     assert_eq!(cpu.read_mem(p, 4).unwrap(), 9u32.to_le_bytes());
     assert_eq!(cpu.read_mem(p + 4, 4).unwrap(), 25u32.to_le_bytes());
 }
+
+#[test]
+fn directory_watch_restores_pending_names_and_rearms_after_read() {
+    use pocket_kernel::ce_services::FileChange;
+    let (mut cpu, mut k, mut d) = fixture();
+    let h = value(&mut cpu, &mut k, &mut d, "CreateEventW", &[0, 1, 0, 0]);
+    assert_ne!(h, 0);
+    k.watch_directory(h, r"\Documents", false, 0x80000001)
+        .unwrap();
+    let change = FileChange {
+        event: 2,
+        path: r"\Documents\a".into(),
+        destination: None,
+    };
+    k.notify_directories(&change).unwrap();
+    let restored = cold(&mut k);
+    assert!(restored.object_handles.services.has_directory_watches());
+    assert!(restored.events.get(&h).unwrap().signalled);
+    let (record, remaining) = restored.read_directory_changes(h, 16).unwrap();
+    assert_eq!(remaining, 0);
+    assert_eq!(&record[12..], b"a\0\0\0");
+    assert!(!restored.events.get(&h).unwrap().signalled);
+    restored.notify_directories(&change).unwrap();
+    assert!(restored.events.get(&h).unwrap().signalled);
+}

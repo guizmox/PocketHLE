@@ -17289,3 +17289,51 @@ fn activating_position_change_completes_only_pending_pocket_pc_focus() {
         );
     }
 }
+
+#[test]
+fn overdue_worker_timer_cannot_monopolize_the_pump() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    let thunk = dummy_thunk();
+    let mut main = [0; 17];
+    main[15] = 0x5010;
+    main[16] = 0x10;
+    let mut worker = GuestThread::new(
+        0x10000, 0, 0x20000, 0x1000, 0x30000, main[15], 0xdead7c00, main,
+    );
+    worker.started = true;
+    kernel.threads.push(worker);
+    kernel.current_thread = 1;
+    let mut regs = main;
+    regs[0] = 0x1000;
+    regs[14] = 0x4100;
+    regs[15] = thunk.thunk_va;
+    write_guest_regs(&mut cpu, &regs).unwrap();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    ctx.kernel.timers.insert((1, FAKE_HWND, 2), (1, 0, 0));
+    ctx.kernel.worker_preempt_after_ms = u64::MAX;
+    assert_eq!(
+        get_message_w(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(1)
+    );
+    assert_eq!(ctx.kernel.current_thread, 1);
+    ctx.kernel.worker_preempt_after_ms = 0;
+    ctx.kernel.timers.insert((1, FAKE_HWND, 2), (1, 0, 0));
+    assert_eq!(
+        get_message_w(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(main[15])
+    );
+    assert_eq!(ctx.kernel.current_thread, 0);
+    assert_eq!(
+        ctx.cpu.read_mem(0x1004, 8).unwrap(),
+        [WM_TIMER.to_le_bytes(), 2u32.to_le_bytes()].concat()
+    );
+    let saved = &ctx.kernel.threads[0];
+    assert_eq!(saved.worker_regs[0], 1);
+    assert_eq!(saved.worker_regs[15], regs[14]);
+    assert!(!saved.parked_in_pump);
+}

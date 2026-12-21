@@ -134,7 +134,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x031a` | 1 | Optional | Process services | `ce_function_tables` |
 | `0x031b` | 1 | Optional | Process services | `taskbar_notifications` |
 | `0x031c` | 2 | Optional | Process services | `cedb_notifications` (reads version 1) |
-| `0x0321` | 1 | Optional | Process services | `ce_legacy_notifications` |
+| `0x0321` | 2 | Optional | Process services | `ce_legacy_notifications` |
 | `0x0322` | 1 | Optional | Process services | `gprs_ras_entry` |
 | `0x0323` | 1 | Optional | Process services | `internet_response_files` |
 | `0x0401` | 1 | Required | Media | `audio` |
@@ -244,7 +244,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0833` | 1 | Required | Windows and shell | `window_menus` |
 | `0x0834` | 1 | Required | Windows and shell | `next_menu_handle` |
 | `0x0835` | 1 | Required | Windows and shell | `sub_menus` |
-| `0x0836` | 3 | Optional | Windows and shell | `edit_controls` |
+| `0x0836` | 4 | Optional | Windows and shell | `edit_controls` |
 | `0x0837` | 1 | Optional | Windows and shell | `indeterminate_checks` |
 | `0x0838` | 1 | Optional | Windows and shell | `window_create_scratch` |
 | `0x0839` | 2 | Optional | Windows and shell | `clipboard` |
@@ -262,7 +262,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0845` | 1 | Optional | Windows and shell | `sip_default_rect` |
 | `0x0846` | 1 | Optional | Windows and shell | `list_states` |
 | `0x0847` | 1 | Optional | Windows and shell | `list_callbacks` |
-| `0x0848` | 1 | Optional | Windows and shell | `modal_interaction` |
+| `0x0848` | 2 | Optional | Windows and shell | `modal_interaction` |
 | `0x0849` | 1 | Optional | Windows and shell | `bar_extensions` |
 | `0x084a` | 1 | Optional | Windows and shell | `paint_regions` |
 | `0x084b` | 1 | Optional | Windows and shell | `input_contexts` |
@@ -439,8 +439,9 @@ records own their bytes; no host pointer or second string payload is serialized.
 Record `0x0847` retains native list callback flags, explicitly cached subitems,
 in-flight display columns and file-dialog filter/image-list ownership. It validates
 row extents, continuation storage and resource owners against the ordinary control
-and GDI records. Record `0x0848` holds modal caption-drag and close-button state;
-modal pixels and geometry keep their existing owner.
+and GDI records. Record `0x0848` holds the modal input owner, caption drag and
+close-button state. Record `0x0836` tracks the list item being edited.
+Directory watches and pending changes belong to device record `0x0321`.
 
 Record `0x0314` holds synchronous PlaySound continuations and stream generations.
 PCM data and playback cursors stay in the shared audio record. Waiting, stopping,

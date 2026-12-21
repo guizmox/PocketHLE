@@ -104,6 +104,7 @@ impl ControlClass {
 const BS_TYPE_MASK: u32 = 0x000F;
 const BS_DEFPUSHBUTTON: u32 = 0x0001;
 const BS_CHECKBOX: u32 = 0x0002;
+const BS_MULTILINE: u32 = 0x2000;
 const BS_AUTOCHECKBOX: u32 = 0x0003;
 const BS_RADIOBUTTON: u32 = 0x0004;
 const BS_3STATE: u32 = 0x0005;
@@ -860,6 +861,61 @@ impl ChildWindow {
             }
         }
     }
+    pub fn clamp_list_scroll(&mut self) {
+        let page = self.h.saturating_sub(self.list_header_height()).max(0);
+        self.list_scroll_y = self
+            .list_scroll_y
+            .clamp(0, self.list_content_height().saturating_sub(page).max(0));
+    }
+
+    /// Keep item data, display caches and selection in lockstep. Explicit
+    /// icon positions describe the slots, not the items occupying them.
+    pub fn swap_list_rows(&mut self, a: usize, b: usize) {
+        let n = self.list_items.len();
+        if a >= n || b >= n || a == b {
+            return;
+        }
+        self.list_items.swap(a, b);
+        macro_rules! swap {
+            ($field:ident,$default:expr) => {
+                if !self.$field.is_empty() {
+                    self.$field.resize_with(n, || $default);
+                    self.$field.swap(a, b);
+                }
+            };
+        }
+        swap!(list_images, -1);
+        swap!(list_states, 0);
+        swap!(list_text_callbacks, false);
+        swap!(list_cached_text, Default::default());
+        swap!(list_image_callbacks, false);
+        swap!(list_subitems, Default::default());
+        let index = |i| {
+            if i == a {
+                b
+            } else if i == b {
+                a
+            } else {
+                i
+            }
+        };
+        self.list_selected = self.list_selected.map(index);
+        if let Some(s) = &mut self.list_selection {
+            s.focused = s.focused.map(index);
+            s.anchor = s.anchor.map(index);
+            let left = s.selected.remove(&a);
+            let right = s.selected.remove(&b);
+            if left {
+                s.selected.insert(b);
+            }
+            if right {
+                s.selected.insert(a);
+            }
+        }
+        for (i, _, _) in &mut self.list_state_changes {
+            *i = index(*i);
+        }
+    }
     pub fn list_deleted(&mut self, index: usize) {
         if let Some(s) = &mut self.list_selection {
             s.selected = s
@@ -890,7 +946,7 @@ impl ChildWindow {
         self.list_state_changes.clear();
     }
     pub fn has_combo_edit(&self) -> bool {
-        self.class == ControlClass::ComboBox && matches!(self.style & 3, 1 | 2)
+        self.class == ControlClass::ComboBox && self.style & 3 != 3
     }
 
     pub fn is_text_editable(&self) -> bool {
@@ -2213,7 +2269,11 @@ impl ChildWindow {
         if self.image != 0 {
             return;
         }
-        self.draw_caption(surf, tx, ty, x + w - 2, face);
+        if self.style & BS_MULTILINE != 0 {
+            self.draw_text_block(surf, face, [x + 2 + nudge, y + 2 + nudge, w - 4, h - 4]);
+        } else {
+            self.draw_caption(surf, tx, ty, x + w - 2, face);
+        }
 
         if focused {
             dotted_rect(surf, x + 3, y + 3, w - 6, h - 6, Self::TEXT);
@@ -2296,7 +2356,11 @@ impl ChildWindow {
         );
         let tx = self.x + side + 4;
         let ty = self.y + ((self.h - crate::text::layout(face, &[]).height) / 2).max(0);
-        self.draw_caption(surf, tx, ty, self.x + self.w, face);
+        if self.style & BS_MULTILINE != 0 {
+            self.draw_text_block(surf, face, [tx, self.y, self.w - side - 4, self.h]);
+        } else {
+            self.draw_caption(surf, tx, ty, self.x + self.w, face);
+        }
         if focused {
             dotted_rect(surf, tx - 2, self.y, self.w - side - 2, self.h, Self::TEXT);
         }
@@ -2338,12 +2402,27 @@ impl ChildWindow {
         if !matches!(kind, 0 | 1 | 2 | 11 | 12) {
             return;
         }
-        let wrap = matches!(kind, 0 | 1 | 2);
+        self.draw_text_block(surf, face, [self.x, self.y, self.w, self.h]);
+    }
+
+    fn draw_text_block(
+        &self,
+        surf: &mut Surface<'_>,
+        face: Option<&crate::gdi::Font>,
+        [left, top, width, height]: [i32; 4],
+    ) {
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let button = self.class == ControlClass::Button;
+        let kind = self.style & 0x1f;
+        let wrap = button || matches!(kind, 0 | 1 | 2);
+        let simple = !button && kind == 11;
         let measure =
             |text: &str| crate::text::layout(face, &text.encode_utf16().collect::<Vec<_>>()).width;
         let mut lines = Vec::new();
         let text = self.text.replace("\r\n", "\n").replace('\r', "\n");
-        let text = if kind == 11 {
+        let text = if simple {
             text.replace('\n', " ")
         } else {
             text
@@ -2360,7 +2439,7 @@ impl ChildWindow {
                 } else {
                     format!("{line} {word}")
                 };
-                if !line.is_empty() && measure(&candidate) > self.w {
+                if !line.is_empty() && measure(&candidate) > width {
                     lines.push(std::mem::take(&mut line));
                     line.push_str(word);
                 } else {
@@ -2370,26 +2449,36 @@ impl ChildWindow {
             lines.push(line);
         }
         let line_height = crate::text::layout(face, &[]).height.max(1);
-        let height = line_height.saturating_mul(lines.len() as i32);
-        let mut y = self.y
-            + if self.style & 0x200 != 0 && lines.len() == 1 {
-                (self.h - height).max(0) / 2
+        let block_height = line_height.saturating_mul(lines.len() as i32);
+        let mut y = top
+            + if button || (self.style & 0x200 != 0 && lines.len() == 1) {
+                (height - block_height).max(0) / 2
             } else {
                 0
             };
-        let clip = [self.x, self.y, self.x + self.w, self.y + self.h];
+        let align = if button {
+            match self.style & 0x300 {
+                0x100 => 0,
+                0x200 => 2,
+                0x300 => 1,
+                _ => u32::from(!self.is_check_like()),
+            }
+        } else {
+            kind
+        };
+        let clip = [left, top, left + width, top + height];
         for text in lines {
             if y >= clip[3] {
                 break;
             }
             let line = crate::text::layout(face, &text.encode_utf16().collect::<Vec<_>>());
-            let x = self.x
-                + match kind {
-                    1 => (self.w - line.width) / 2,
-                    2 => self.w - line.width,
+            let x = left
+                + match align {
+                    1 => (width - line.width) / 2,
+                    2 => width - line.width,
                     _ => 0,
                 };
-            if self.enabled || kind == 11 {
+            if self.enabled || simple {
                 line.draw(
                     surf,
                     x,
@@ -3220,6 +3309,13 @@ impl Controls {
                     start.max(end) as usize <= text.encode_utf16().count()
                 })
             };
+            if edit.list_item.is_some()
+                && self
+                    .get(control.parent)
+                    .is_none_or(|parent| parent.class != ControlClass::ListView)
+            {
+                return Err("checkpoint label editor has no list view".into());
+            }
             if edit.first_line > 0x100000
                 || edit.scroll_x < 0
                 || edit.scroll_x > 0x10000000
@@ -3548,6 +3644,7 @@ impl Controls {
                 && x < left.saturating_add(p.w)
                 && y < top.saturating_add(p.h)
         });
+        let mut decoration = None;
         self.children
             .iter()
             .rev()
@@ -3558,14 +3655,24 @@ impl Controls {
                     .rev()
                     .filter(|c| !(c.class == ControlClass::ComboBox && c.choice_open)),
             )
-            .find(|c| {
+            .filter(|c| {
                 let (ox, oy) = self.parent_origin(c.parent);
                 panel.map_or(true, |p| c.parent == p.hwnd)
                     && !c.is_group_box()
                     && self.is_showing(c)
                     && c.contains(x - ox, y - oy)
             })
+            .find(|c| {
+                // A passive label yields to a sibling underneath. Keep it as
+                // fallback so clicks on decoration still reach the dialog.
+                if panel.is_some() && c.class == ControlClass::Static && c.style & 0x100 == 0 {
+                    decoration.get_or_insert(c.hwnd);
+                    return false;
+                }
+                true
+            })
             .map(|c| c.hwnd)
+            .or(decoration)
     }
 
     /// Stylus down. Takes the focus, and arms a push button.
@@ -4842,6 +4949,31 @@ mod tests {
         let mut bitmap = Bitmap::new(w, h);
         Surface::Bitmap(&mut bitmap).fill_rect(0, 0, w as i32, h as i32, 0xffff);
         bitmap
+    }
+
+    #[test]
+    fn multiline_check_wraps_beside_the_glyph_only_when_requested() {
+        let mut c = standard_test_control(
+            ControlClass::Button,
+            BS_AUTOCHECKBOX | BS_MULTILINE,
+            "Near Route",
+            ChildWindow::CHECK_BOX + 4 + 34,
+            16,
+        );
+        let mut actual = standard_canvas(64, 24);
+        c.render_check(&mut Surface::Bitmap(&mut actual), false, None);
+        let mut expected = standard_canvas(64, 24);
+        c.text.clear();
+        let mut surf = Surface::Bitmap(&mut expected);
+        c.render_check(&mut surf, false, None);
+        font::draw_str(&mut surf, ChildWindow::CHECK_BOX + 4, 0, "Near", 0);
+        font::draw_str(&mut surf, ChildWindow::CHECK_BOX + 4, 8, "Route", 0);
+        assert_eq!(actual.pixels, expected.pixels);
+        c.style &= !BS_MULTILINE;
+        c.text = "Near Route".into();
+        let mut single = standard_canvas(64, 24);
+        c.render_check(&mut Surface::Bitmap(&mut single), false, None);
+        assert_ne!(actual.pixels, single.pixels);
     }
 
     #[test]

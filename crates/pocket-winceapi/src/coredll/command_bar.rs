@@ -335,6 +335,7 @@ pub(super) fn layout(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<bool, KernelErr
                 ctx.kernel.window_rects.insert(h, (c.x, c.y, c.w, c.h));
             }
         }
+        choice_controls::layout_edit(ctx.kernel, h);
         resize_window_dc(ctx.kernel, h);
         if previous != window_client_size(ctx.kernel, h)
             && ctx.kernel.window_procs.get(&h).is_some_and(|p| *p != 0)

@@ -282,7 +282,7 @@ pub(super) fn dialog_box_indirect_param_w(
             InputEvent::KeyDown { vk } => ctx.kernel.controls.key_down_in(input_parent, vk),
             _ => None,
         };
-        notify_combo_focus_change(ctx.kernel, previous_focus);
+        notify_control_focus_change(ctx.kernel, previous_focus);
         log::trace!("modal dialog input {ev:?} -> {action:?}");
         repaint_controls(ctx);
         ctx.kernel.framebuffer.mark_dirty();
@@ -549,6 +549,7 @@ pub(crate) fn start_message_box(ctx: &mut CallCtx<'_>, text: &str, caption: &str
         }
     }
     let mut modal = MessageBox::new(text, caption, style, sw, sh);
+    modal.interaction.owner = (ctx.kernel.current_thread, ctx.thunk.thunk_va);
     modal.set_movable(ctx.kernel.window_aux.classic.enabled);
     ctx.kernel.modal = Some(modal);
     ctx.kernel.message_box_spins = 0;
@@ -556,6 +557,15 @@ pub(crate) fn start_message_box(ctx: &mut CallCtx<'_>, text: &str, caption: &str
 }
 
 pub(crate) fn poll_message_box(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if ctx
+        .kernel
+        .modal
+        .as_ref()
+        .is_some_and(|m| m.interaction.owner != (ctx.kernel.current_thread, ctx.thunk.thunk_va))
+    {
+        // Another thread's box must finish before this call can show its own.
+        return Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va));
+    }
     // Feed the box every input event the host has queued. These must not
     // reach the application: it is modal, and on a device its window
     // owns the stylus until it closes.
@@ -574,6 +584,9 @@ pub(crate) fn poll_message_box(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
             _ => {}
         }
         ctx.kernel.framebuffer.mark_dirty();
+        if modal.result.is_some() {
+            break;
+        }
     }
 
     // Answered — take the box down and hand the id back.

@@ -52,8 +52,10 @@ mod file_version;
 mod focus;
 mod format_message;
 mod frame_drawing;
+mod list_edit;
 #[path = "coredll/list_paint.rs"]
 mod list_paint;
+mod list_sort;
 pub(crate) mod menu_api;
 #[path = "coredll/mixer.rs"]
 mod mixer;
@@ -217,6 +219,7 @@ use dialogs::*;
 mod exports;
 pub use exports::register;
 
+mod file_copy;
 mod file_io;
 pub(crate) use file_io::read_guest_file_for;
 use file_io::*;
@@ -457,3 +460,6 @@ mod combo_edit_tests;
 #[cfg(test)]
 #[path = "coredll/thread_callbacks_tests.rs"]
 mod thread_callbacks_tests;
+
+#[cfg(test)]
+mod shell_file_tests;

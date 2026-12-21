@@ -319,24 +319,55 @@ fn is_valid_locale(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 }
 
 fn get_locale_info_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let _locale = ctx.arg_u32(0)?;
+    let locale = ctx.arg_u32(0)?;
     let kind = ctx.arg_u32(1)?;
     let dst = ctx.arg_u32(2)?;
     let cap = ctx.arg_u32(3)?;
-    let value = match kind {
-        0x00000002 => "en-US",
-        0x00000004 => "English",
-        0x0000000e => "US",
-        0x0000000f => "USD",
-        _ => "",
+    const NO_USER_OVERRIDE: u32 = 0x80000000;
+    let (key, default) = match kind & !NO_USER_OVERRIDE {
+        2 => ("", "en-US"),
+        4 => ("", "English"),
+        0xe => ("sDecimal", "."),
+        0xf => ("sThousand", ","),
+        0x10 => ("sGrouping", "3;0"),
+        0x11 => ("iDigits", "2"),
+        0x12 => ("iLZero", "1"),
+        0x14 => ("sCurrency", "$"),
+        0x15 => ("", "USD"),
+        _ => {
+            set_thread_error(ctx, 1004);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
     };
-    if dst == 0 || cap == 0 {
-        return Ok(DispatchOutcome::ReturnedR0(
-            (value.encode_utf16().count() + 1) as u32,
-        ));
+    let mut value = default.to_owned();
+    if kind & NO_USER_OVERRIDE == 0
+        && !key.is_empty()
+        && matches!(locale, 0 | 0x400 | DEFAULT_LOCALE)
+    {
+        if let Some(pocket_kernel::registry::RegistryValue::Sz(user)) = ctx
+            .kernel
+            .registry
+            .value(r"HKCU\ControlPanel\International", key)
+        {
+            value = user;
+        }
     }
-    let written = write_wide_str(ctx.cpu, dst, cap, value)?;
-    Ok(DispatchOutcome::ReturnedR0(written + 1))
+    let needed = value.encode_utf16().count() as u32 + 1;
+    if cap != 0 {
+        if cap < needed || !crate::guest_memory::access(ctx, dst, needed * 2, Prot::WRITE)? {
+            set_thread_error(
+                ctx,
+                if cap < needed {
+                    122
+                } else {
+                    ERROR_INVALID_PARAMETER
+                },
+            );
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+        write_wide_str(ctx.cpu, dst, cap, &value)?;
+    }
+    Ok(DispatchOutcome::ReturnedR0(needed))
 }
 
 fn get_acp(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

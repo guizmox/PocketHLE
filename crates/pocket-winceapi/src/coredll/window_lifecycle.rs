@@ -1204,6 +1204,7 @@ pub(super) fn move_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         child.y = y;
         child.w = w;
         child.h = h;
+        choice_controls::layout_edit(ctx.kernel, hwnd);
         log::debug!("MoveWindow(0x{hwnd:08x}) -> ({x},{y},{w},{h})");
         repaint_controls(ctx);
     }
@@ -1321,6 +1322,7 @@ pub(super) fn apply_window_pos_values(
         if sized {
             child.w = w;
             child.h = h;
+            choice_controls::layout_edit(ctx.kernel, hwnd);
         }
         repaint_controls(ctx);
     } else if let Some(panel) = ctx.kernel.controls.panel_mut(hwnd) {
@@ -1720,10 +1722,25 @@ pub(super) fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
             }
             return control_color::paint(ctx, hwnd, false);
         }
+        if message == 0x1030
+            && ctx
+                .kernel
+                .controls
+                .get(hwnd)
+                .is_some_and(|c| c.class == ControlClass::ListView)
+        {
+            return list_sort::start(ctx, hwnd, wp, lp);
+        }
+        if let Some(outcome) = list_edit::dispatch(ctx, hwnd, message, wp)? {
+            return Ok(outcome);
+        }
         if let Some(outcome) = list_paint::query_item(ctx, hwnd, message, wp, lp)? {
             return Ok(outcome);
         }
         let result = control_message(ctx, hwnd, message, wp, lp)?;
+        if mutating || message == 0x14e {
+            choice_controls::sync_edit(ctx.kernel, hwnd);
+        }
         if let Some(control) = ctx
             .kernel
             .controls
@@ -1877,6 +1894,9 @@ pub(super) fn get_dlg_item(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
         let found = child.hwnd;
         log::trace!("GetDlgItem(0x{hwnd:08x}, {id}) -> 0x{found:08x}");
         return Ok(DispatchOutcome::ReturnedR0(found));
+    }
+    if let Some(edit) = choice_controls::edit_child(ctx.kernel, hwnd, id) {
+        return Ok(DispatchOutcome::ReturnedR0(edit));
     }
     let found = ctx
         .kernel
@@ -2629,6 +2649,7 @@ pub(super) fn set_control_text(ctx: &mut CallCtx<'_>, hwnd: u32, text: &str) {
     if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
         child.text = text.to_string();
         child.edit.reset();
+        choice_controls::sync_edit(ctx.kernel, hwnd);
         ctx.kernel.gdi.owner_draw_states.remove(&hwnd);
         ctx.kernel.gdi.list_paint_stamps.remove(&hwnd);
         ctx.kernel.gdi.dialog_backgrounds.remove(&hwnd);

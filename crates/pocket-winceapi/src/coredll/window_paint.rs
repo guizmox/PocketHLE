@@ -77,6 +77,16 @@ pub(super) fn window_dc(ctx: &mut CallCtx<'_>, hwnd: u32) -> u32 {
     let bitmap = ctx.kernel.gdi.create_compatible_bitmap(w, h);
     ctx.kernel.gdi.bitmap_mut(bitmap).unwrap().painted = Some(vec![0; (w * h) as usize]);
     ctx.kernel.gdi.dc_mut(dc).unwrap().selected_bitmap = Some(bitmap);
+    // Measure control text with the same template font used for painting.
+    if let Some(font) = ctx
+        .kernel
+        .controls
+        .get(hwnd)
+        .map(|c| c.font)
+        .filter(|f| *f != 0)
+    {
+        ctx.kernel.gdi.dc_mut(dc).unwrap().selected_font = font;
+    }
     ctx.kernel.window_dcs.insert(hwnd, dc);
     ctx.kernel.gdi.pending_window_erases.insert(hwnd);
     dc

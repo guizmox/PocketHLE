@@ -173,6 +173,12 @@ pub(super) fn resume_stateful_control(
     if Frame::pending(ctx, WINCE)? {
         let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
         let f = Frame::enter(ctx, WINCE, owner)?;
+        if f.get(ctx, 1)? == list_sort::FRAME {
+            return list_sort::resume(ctx, f).map(Some);
+        }
+        if f.get(ctx, 1)? == list_edit::FRAME {
+            return list_edit::resume(ctx, f).map(Some);
+        }
         if f.get(ctx, 1)? == LIST_SELECTION_FRAME {
             return list_selection_notification(ctx, 0, 0, 0).map(Some);
         }
@@ -196,10 +202,9 @@ pub(crate) fn send_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
 /// Deliver a message after servicing the caller's synchronous queue. The queue
 /// also uses this entry for built-in recipients without re-entering itself.
 pub(super) fn send_message_local(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if let Some(outcome) = resume_stateful_control(ctx)? {
-        return Ok(outcome);
-    }
-    if let Some(outcome) = finish_control_notify(ctx)? {
+    // A built-in procedure may have yielded to its parent (e.g. custom
+    // drawing). Resume it before interpreting the parent's result as an HWND.
+    if let Some(outcome) = resume_notify_builtin(ctx)? {
         return Ok(outcome);
     }
     let hwnd = ctx.arg_u32(0)?;
@@ -1491,6 +1496,14 @@ pub(super) fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
         }
         if let Some((hwnd, msg, wp, lp)) = timer_message_if_due(ctx, true) {
             write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
+            // A timer may be due every time the pump runs. Yield at the
+            // completed GetMessage boundary, with the MSG and BOOL intact,
+            // instead of waiting for an empty queue that may never occur.
+            if monotonic_ms() >= ctx.kernel.worker_preempt_after_ms {
+                if let Some(outcome) = park_worker(ctx, 1)? {
+                    return Ok(outcome);
+                }
+            }
             return Ok(DispatchOutcome::ReturnedR0(1));
         }
         if let Some(next) = ctx

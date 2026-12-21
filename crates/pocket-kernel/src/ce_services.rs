@@ -7,6 +7,7 @@ use std::{
         Arc, Mutex,
     },
 };
+mod directory;
 mod legacy_notifications;
 mod shell_call;
 pub use legacy_notifications::{FileChange, LegacyNotifications};
@@ -74,6 +75,7 @@ struct Device {
     pending: AtomicBool,
     providers: AtomicBool,
     file_callback: AtomicBool,
+    directory_watches: AtomicBool,
     clock: AtomicI64,
     restored: Mutex<Option<Snapshot>>,
     shell_calls: Mutex<shell_call::Calls>,
@@ -235,6 +237,12 @@ impl Snapshot {
             .chain(self.afs.values().map(|(p, _)| *p))
             .chain(self.suspended.map(|s| s.0))
             .chain(self.legacy_notifications.file_owner())
+            .chain(
+                self.legacy_notifications
+                    .watches
+                    .values()
+                    .map(directory::Watch::owner),
+            )
     }
 }
 fn valid_afs(s: &str) -> bool {
@@ -258,11 +266,21 @@ impl Context {
         self.0
             .providers
             .store(!data.sets.is_empty(), Ordering::Release);
+        self.0.directory_watches.store(
+            !data.legacy_notifications.watches.is_empty(),
+            Ordering::Release,
+        );
         self.0.file_callback.store(
             data.legacy_notifications.file_owner().is_some(),
             Ordering::Release,
         );
         result
+    }
+    pub fn has_directory_watches(&self) -> bool {
+        self.0.directory_watches.load(Ordering::Acquire)
+    }
+    pub fn has_file_listeners(&self) -> bool {
+        self.has_file_callback() || self.has_directory_watches()
     }
     pub fn configure_api_set_abi(&self, abi: ApiSetAbi) -> Result<(), u32> {
         self.with(|d| {
@@ -336,6 +354,10 @@ impl Context {
         self.0
             .providers
             .store(!s.sets.is_empty(), Ordering::Release);
+        self.0.directory_watches.store(
+            !s.legacy_notifications.watches.is_empty(),
+            Ordering::Release,
+        );
         self.0.file_callback.store(
             s.legacy_notifications.file_owner().is_some(),
             Ordering::Release,

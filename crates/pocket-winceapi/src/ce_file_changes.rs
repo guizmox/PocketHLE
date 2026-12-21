@@ -59,13 +59,21 @@ fn register_callback(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 
 pub fn enqueue(ctx: &CallCtx<'_>, event: u32, path: &str, destination: Option<&str>) {
     let services = &ctx.kernel.object_handles.services;
-    if services.has_file_callback() {
+    if services.has_file_listeners() {
         let vfs = &ctx.kernel.vfs;
         let event = FileChange {
             event,
             path: vfs.full_guest_path(path),
             destination: destination.map(|p| vfs.full_guest_path(p)),
         };
+        if services.has_directory_watches() {
+            if let Err(error) = ctx.kernel.notify_directories(&event) {
+                log::error!("Could not signal directory change: {error}");
+            }
+        }
+        if !services.has_file_callback() {
+            return;
+        }
         if let Err(error) = services.queue_file_change(event) {
             log::warn!("Could not queue WinCE file notification: {error}");
         }

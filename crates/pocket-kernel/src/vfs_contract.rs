@@ -157,6 +157,68 @@ fn busy(state: &mut Shared, key: &str) -> bool {
     });
     state.leases.get(key).is_some_and(|v| !v.is_empty())
 }
+#[derive(Clone, Copy, Debug)]
+pub struct CopyProgress {
+    pub source: u32,
+    pub destination: u32,
+    pub size: u64,
+    pub transferred: u64,
+}
+
+pub(super) struct PendingCopy {
+    thread: usize,
+    copy: FileCopy,
+}
+
+struct FileCopy {
+    progress: CopyProgress,
+    dest: file_io::StagedFile,
+    times: [u64; 3],
+}
+
+impl FileCopy {
+    fn advance(&mut self, vfs: &mut Vfs, single_chunk: bool) -> Result<(), u32> {
+        let p = &mut self.progress;
+        if p.transferred >= p.size {
+            return Ok(());
+        }
+        if vfs.position(p.source) != Some(p.transferred)
+            || vfs.position(p.destination) != Some(p.transferred)
+        {
+            return Err(87);
+        }
+        let mut buffer = vec![0u8; (p.size - p.transferred).min(64 * 1024) as usize];
+        while p.transferred < p.size {
+            let limit = (p.size - p.transferred).min(buffer.len() as u64) as usize;
+            let n = vfs
+                .read(p.source, &mut buffer[..limit])
+                .filter(|n| *n != 0)
+                .ok_or_else(|| vfs.read_failure_error(p.source))?;
+            vfs.write_file_contents(p.destination, &buffer[..n])?;
+            p.transferred += n as u64;
+            if single_chunk {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self, vfs: &mut Vfs, result: Result<(), u32>) -> Result<(), u32> {
+        let result =
+            result.and_then(|_| vfs.set_file_times(self.dest.handle, self.times.map(Some)));
+        let exclusive = self.dest.create_new;
+        let result = vfs.finish_stage(self.dest, result);
+        vfs.close(self.progress.source);
+        result.map_err(|error| if exclusive && error == 183 { 80 } else { error })
+    }
+}
+
+impl Drop for Vfs {
+    fn drop(&mut self) {
+        self.retire_copies(|_| true);
+    }
+}
+
 impl Vfs {
     /// Copy through guest file contracts, including sharing and volume quota.
     pub fn copy_file(&mut self, from: &str, to: &str, fail_if_exists: bool) -> Result<(), u32> {
@@ -170,6 +232,18 @@ impl Vfs {
         fail_if_exists: bool,
         attribute_mask: u32,
     ) -> Result<(), u32> {
+        let mut copy = self.prepare_copy(from, to, fail_if_exists, attribute_mask)?;
+        let result = copy.advance(self, false);
+        copy.finish(self, result)
+    }
+
+    fn prepare_copy(
+        &mut self,
+        from: &str,
+        to: &str,
+        fail_if_exists: bool,
+        attribute_mask: u32,
+    ) -> Result<FileCopy, u32> {
         let source = self.open_file(from, 1, 1, 3, false, 0)?.handle;
         let result = (|| {
             let size = self.size(source).ok_or(30u32)?;
@@ -209,30 +283,80 @@ impl Vfs {
             let attrs = self.attributes(from)? & attribute_mask;
             let times = self.file_times(source).ok_or(30u32)?;
             let attrs = if attrs == 0 { 0x80 } else { attrs };
-            self.stage_file(to, fail_if_exists, Some(attrs), |vfs, dest| {
-                let mut buffer = [0u8; 16 * 1024];
-                loop {
-                    let count = vfs
-                        .read(source, &mut buffer)
-                        .ok_or_else(|| vfs.read_failure_error(source))?;
-                    if count == 0 {
-                        break;
-                    }
-                    vfs.write_file_contents(dest, &buffer[..count])?;
-                }
-                vfs.set_file_times(dest, times.map(Some))
-            })
-            .map_err(|error| {
-                if fail_if_exists && error == 183 {
-                    80
-                } else {
-                    error
-                }
+            let dest = self.begin_stage(to, fail_if_exists, Some(attrs))?;
+            Ok(FileCopy {
+                progress: CopyProgress {
+                    source,
+                    destination: dest.handle,
+                    size,
+                    transferred: 0,
+                },
+                dest,
+                times,
             })
         })();
-        self.close(source);
+        if result.is_err() {
+            self.close(source);
+        }
         result
     }
+
+    /// Keep transfer state outside the guest-writable callback frame.
+    pub fn begin_copy(
+        &mut self,
+        thread: usize,
+        frame: u32,
+        from: &str,
+        to: &str,
+        exclusive: bool,
+    ) -> Result<CopyProgress, u32> {
+        if self.copies.contains_key(&frame) {
+            return Err(87);
+        }
+        let copy = self.prepare_copy(from, to, exclusive, 0x27)?;
+        let progress = copy.progress;
+        self.copies.insert(frame, PendingCopy { thread, copy });
+        Ok(progress)
+    }
+
+    pub fn advance_copy(&mut self, frame: u32, quiet: bool) -> Result<Option<CopyProgress>, u32> {
+        let mut pending = self.copies.remove(&frame).ok_or(6u32)?;
+        let copy = &mut pending.copy;
+        let before = copy.progress.transferred;
+        let result = copy
+            .advance(self, !quiet)
+            .map(|()| (!quiet && before != copy.progress.transferred).then_some(copy.progress));
+        self.copies.insert(frame, pending);
+        result
+    }
+
+    pub fn publish_copy(&mut self, frame: u32) -> Result<String, u32> {
+        let copy = self.copies.remove(&frame).ok_or(6u32)?.copy;
+        let path = copy.dest.path.clone();
+        copy.finish(self, Ok(()))?;
+        Ok(path)
+    }
+
+    pub fn abort_copy(&mut self, frame: u32) {
+        if let Some(pending) = self.copies.remove(&frame) {
+            let _ = pending.copy.finish(self, Err(1235));
+        }
+    }
+
+    pub(crate) fn retire_copies(&mut self, finished: impl Fn(usize) -> bool) {
+        if self.copies.is_empty() {
+            return;
+        }
+        let abandoned: Vec<_> = self
+            .copies
+            .iter()
+            .filter_map(|(&frame, p)| finished(p.thread).then_some(frame))
+            .collect();
+        for frame in abandoned {
+            self.abort_copy(frame);
+        }
+    }
+
     pub fn shared_context(&self) -> VfsShared {
         self.shared.clone()
     }
@@ -2382,6 +2506,25 @@ mod tests {
         assert!(v.set_end_of_file(h));
         assert_eq!(v.disk_space("\\Flash Disk\\").unwrap(), before);
     }
+    #[test]
+    fn move_preserves_the_requested_spelling_without_overwriting_an_alias() {
+        let d = tempfile::tempdir().unwrap();
+        let mut v = mounted(d.path());
+        std::fs::write(d.path().join("Source.txt"), b"data").unwrap();
+        v.move_guest_file(r"\flash disk\SOURCE.txt", r"\Flash Disk\New Name.TXT")
+            .unwrap();
+        assert_eq!(
+            std::fs::read(d.path().join("New Name.TXT")).unwrap(),
+            b"data"
+        );
+        std::fs::write(d.path().join("other"), b"other").unwrap();
+        assert_eq!(
+            v.move_guest_file(r"\Flash Disk\other", r"\Flash Disk\new name.txt"),
+            Err(183)
+        );
+        assert_eq!(std::fs::read(d.path().join("other")).unwrap(), b"other");
+    }
+
     #[test]
     fn directory_removal_and_rename_do_not_succeed_fictitiously() {
         let d = tempfile::tempdir().unwrap();

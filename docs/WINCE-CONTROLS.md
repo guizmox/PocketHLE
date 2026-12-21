@@ -101,6 +101,15 @@ thread exit or unwind. Allocator and clipboard operations reject USER-owned
 blocks. Deferred cross-thread layouts and asynchronous positioning fail before
 committing any geometry. See [layout record ownership](SNAPSHOT-WINCE-FORMAT.md#window-layout-control-and-paint-records).
 
+## List-view editing and sorting
+
+With `LVS_EDITLABELS`, `LVM_EDITLABELW` creates a child edit control. The
+parent can veto editing or reject the new label through `WM_NOTIFY`. Enter
+or loss of focus submits the text. Escape cancels. The parent handles any file rename.
+
+`LVM_SORTITEMS` calls the guest comparator with each pair of item data values
+and the supplied sort parameter. Selection and subitems follow their rows.
+
 ## List-view painting and scrollbars
 
 Display-info and item custom-draw notifications run for items intersecting
@@ -184,6 +193,8 @@ checked state across adjacent group members; separators/non-group buttons bound
 the group, while hidden/disabled members remain members. Pointer activation and
 TB_CHECKBUTTON use the same group service, including shell toolbar projections.
 
+Editable combos expose their edit child through `GetDlgItem` (1001). Its bounds
+follow the combo when the parent or a rebar resizes it.
 Combo focus changes send CBN_SETFOCUS/CBN_KILLFOCUS, and explicit item acceptance
 sends CBN_SELENDOK followed by selection-change and dropdown-close notifications.
 Programmatic CB_SETCURSEL does not notify. Followups stay addressed to the sender

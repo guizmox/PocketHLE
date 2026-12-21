@@ -99,7 +99,7 @@ pub struct KernelSnapshot {
     0x0318, 2 => automation_arrays: HashMap<u32, crate::automation::ArrayVector>, decode = crate::automation::read_array_record = HashMap::new();
     0x030d, 1 => console: crate::console::State = crate::console::State::default();
     0x030f, 1 => ce_services: crate::ce_services::Snapshot = crate::ce_services::Snapshot::default();
-    0x0321, 1 => ce_legacy_notifications: crate::ce_services::LegacyNotifications = Default::default();
+    0x0321, 2 => ce_legacy_notifications: crate::ce_services::LegacyNotifications = Default::default();
     0x0314, 1 => system_sounds: system_sound::SoundState = system_sound::SoundState::default();
     0x0316, 1 => com_errors: crate::com_error::State = crate::com_error::State::default();
     0x0315, 1 => property_sheets: crate::property_sheets::State = crate::property_sheets::State::default();
@@ -234,7 +234,7 @@ pub struct KernelSnapshot {
     0x0833, 1 => window_menus: HashMap<u32, u32>;
     0x0834, 1 => next_menu_handle: u32;
     0x0835, 1 => sub_menus: HashMap<(u32, u32), u32>;
-    0x0836, 3 => edit_controls: HashMap<u32, controls::edit::EditState> = HashMap::new();
+    0x0836, 4 => edit_controls: HashMap<u32, controls::edit::EditState> = HashMap::new();
     0x0837, 1 => indeterminate_checks: std::collections::HashSet<u32> = std::collections::HashSet::new();
     0x0838, 1 => window_create_scratch: HashMap<(usize, u32, u32), u32> = HashMap::new();
     0x0839, 2 => clipboard: crate::clipboard::Snapshot = crate::clipboard::Snapshot::default();
@@ -247,7 +247,7 @@ pub struct KernelSnapshot {
     0x0840, 1 => carets: crate::caret::Carets = crate::caret::Carets::default();
     0x0841, 1 => classic_windows: crate::windowing::ClassicWindows = crate::windowing::ClassicWindows::default();
     0x0842, 1 => native_bars: controls::bars::Snapshot = controls::bars::Snapshot::default();
-    0x0848, 1 => modal_interaction: Option<msgbox::Interaction> = None;
+    0x0848, 2 => modal_interaction: Option<msgbox::Interaction> = None;
     0x0847, 1 => list_callbacks: controls::list_callbacks::Snapshot = controls::list_callbacks::Snapshot::default();
     0x0846, 1 => list_states: HashMap<u32, Vec<u32>> = HashMap::new();
     0x0844, 1 => control_panel: Option<crate::device_settings::ControlPanel> = None;
@@ -974,7 +974,7 @@ impl KernelSnapshot {
         self.system_sounds
             .validate(|thread| self.schedule.contains_thread(thread))?;
         if let Some(interaction) = &self.modal_interaction {
-            if self.modal.is_none() {
+            if self.modal.is_none() || !self.schedule.contains_thread(interaction.owner.0) {
                 return Err("Missing modal interaction owner".into());
             }
             interaction.validate()?;

@@ -1,8 +1,8 @@
 //! WinCE file enumeration, storage-card searches and directory notifications.
 
 use super::{
-    close_handle, read_wstr, reset_event, set_thread_error, vfs_api_path, vfs_probe_output,
-    INVALID_HANDLE_VALUE,
+    close_handle, event_key, process_handles, reset_event, set_thread_error, vfs_api_bool,
+    vfs_api_path, vfs_probe_output, Prot, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE,
 };
 use crate::CallCtx;
 use pocket_kernel::handles::HandleObject;
@@ -237,68 +237,83 @@ pub(super) fn find_close(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     }
 }
 
-/// `HANDLE FindFirstChangeNotificationW(LPCWSTR path, BOOL subtree,
-///                                      DWORD filter)`
-///
-/// A directory watch, answered with a manual-reset event that exists but
-/// never fires. Nothing in this HLE mutates a mounted host directory
-/// behind the guest's back, so "no change has happened yet" is the honest
-/// answer for the whole run — and it is also the answer that means *the
-/// card is still in the slot*.
-///
-/// That distinction is the point. Ball Busters runs from the Gizmondo's
-/// SD card, so during startup it watches the directory it was launched
-/// from and then waits on that handle alongside its quit event. Returning
-/// a failure here — which is what an unimplemented call did, by leaving
-/// R0 at 0 — reads to the game as "the directory I live on cannot even be
-/// watched", and it puts up its "SD card removed. Please reinsert" screen
-/// instead of the main menu.
-///
-/// A watch on a directory that genuinely is not there still fails, so a
-/// missing `--rom-dir` mount keeps meaning what it should.
 pub(super) fn find_first_change_notification_w(
     ctx: &mut CallCtx<'_>,
 ) -> Result<DispatchOutcome, KernelError> {
-    const INVALID_HANDLE_VALUE: u32 = 0xFFFF_FFFF;
-    let path_p = ctx.arg_u32(0)?;
     let subtree = ctx.arg_u32(1)? != 0;
     let filter = ctx.arg_u32(2)?;
-    let path = if path_p == 0 {
-        String::new()
-    } else {
-        String::from_utf16_lossy(&read_wstr(ctx, path_p, 260).unwrap_or_default())
-    };
-    if path.is_empty() || ctx.kernel.vfs.list_dir(&path).is_none() {
-        log::debug!(
-            "FindFirstChangeNotificationW({path:?}, subtree={subtree}, filter=0x{filter:08x}) \
-             -> INVALID_HANDLE_VALUE (no such directory)"
+    let result = vfs_api_path(ctx, 0)?.and_then(|path| {
+        if filter & 0x7fff_ffff == 0 {
+            return Err(87);
+        }
+        if ctx.kernel.vfs.list_dir(&path).is_none() {
+            return Err(3);
+        }
+        let handle = ctx.kernel.object_handles.reserve().ok_or(8u32)?;
+        ctx.kernel
+            .object_handles
+            .bind(handle, HandleObject::Event(handle));
+        ctx.kernel.events.insert(
+            handle,
+            pocket_kernel::EventObject {
+                manual_reset: true,
+                signalled: false,
+            },
         );
-        return Ok(DispatchOutcome::ReturnedR0(INVALID_HANDLE_VALUE));
-    }
-    let Some(handle) = ctx.kernel.object_handles.reserve() else {
-        set_thread_error(ctx, 8);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    };
-    ctx.kernel
-        .object_handles
-        .bind(handle, HandleObject::Event(handle));
-    ctx.kernel.events.insert(
-        handle,
-        pocket_kernel::EventObject {
-            manual_reset: true,
-            signalled: false,
-        },
-    );
-    log::debug!(
-        "FindFirstChangeNotificationW({path:?}, subtree={subtree}, filter=0x{filter:08x}) \
-         -> 0x{handle:08x} (never signalled)"
-    );
-    Ok(DispatchOutcome::ReturnedR0(handle))
+        if let Err(e) = ctx.kernel.watch_directory(handle, &path, subtree, filter) {
+            process_handles::close_owned_handle(ctx.kernel, handle);
+            return Err(e);
+        }
+        Ok(handle)
+    });
+    Ok(DispatchOutcome::ReturnedR0(result.unwrap_or_else(|e| {
+        set_thread_error(ctx, e);
+        u32::MAX
+    })))
 }
 
-/// `BOOL FindNextChangeNotification(HANDLE)` — re-arms the watch. The
-/// event never fired, so there is nothing to clear; succeeding is what
-/// keeps a guest that re-arms in a loop from treating it as an error.
+/// A zero-length query reports the pending size without consuming records.
+/// Only complete, DWORD-aligned FILE_NOTIFY_INFORMATION entries are returned.
+pub(super) fn get_file_notification_info(
+    ctx: &mut CallCtx<'_>,
+) -> Result<DispatchOutcome, KernelError> {
+    let handle = ctx.arg_u32(0)?;
+    let flags = ctx.arg_u32(1)?;
+    let buffer = ctx.arg_u32(2)?;
+    let capacity = ctx.arg_u32(3)?;
+    let returned = ctx.arg_u32(4)?;
+    let available = ctx.arg_u32(5)?;
+    if flags != 0
+        || (capacity != 0 && !crate::guest_memory::access(ctx, buffer, capacity, Prot::WRITE)?)
+        || (returned != 0 && !crate::guest_memory::access(ctx, returned, 4, Prot::WRITE)?)
+        || (available != 0 && !crate::guest_memory::access(ctx, available, 4, Prot::WRITE)?)
+    {
+        return vfs_api_bool(ctx, Err(ERROR_INVALID_PARAMETER));
+    }
+    let key = event_key(ctx.kernel, handle);
+    let (data, remaining) = match ctx.kernel.read_directory_changes(key, capacity) {
+        Ok(v) => v,
+        Err(e) => return vfs_api_bool(ctx, Err(e)),
+    };
+    if returned != 0 {
+        ctx.cpu
+            .write_mem(returned, &(data.len() as u32).to_le_bytes())?;
+    }
+    if available != 0 {
+        ctx.cpu.write_mem(available, &remaining.to_le_bytes())?;
+    }
+    if !data.is_empty() {
+        ctx.cpu.write_mem(buffer, &data)?;
+    }
+    if remaining != 0 && buffer != 0 {
+        if data.is_empty() {
+            return vfs_api_bool(ctx, Err(122));
+        }
+        set_thread_error(ctx, 234);
+    }
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
+
 pub(super) fn find_next_change_notification(
     ctx: &mut CallCtx<'_>,
 ) -> Result<DispatchOutcome, KernelError> {

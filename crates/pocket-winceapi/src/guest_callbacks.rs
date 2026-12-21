@@ -228,7 +228,7 @@ impl Frame {
         args: &[u32],
     ) -> Result<DispatchOutcome, KernelError> {
         let root = self.namespace.root;
-        if callee == 0 || args.len() > 12 {
+        if callee == 0 || args.len() > 13 {
             return Err(KernelError::Dispatch("Invalid guest callback".into()));
         }
         let continuation = *ctx.kernel.dynamic_exports[&self.owner]
@@ -471,6 +471,7 @@ fn restore_region(ctx: &mut CallCtx<'_>, frame: u32) -> Result<(), KernelError> 
 }
 
 fn release_temporary(ctx: &mut CallCtx<'_>, frame: u32) -> Result<(), KernelError> {
+    ctx.kernel.vfs.abort_copy(frame);
     let owned = word(ctx, frame + 40)?;
     if owned != 0 {
         ctx.kernel.heap.free(owned);

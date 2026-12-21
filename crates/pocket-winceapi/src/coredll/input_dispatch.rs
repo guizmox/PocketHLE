@@ -218,7 +218,7 @@ pub(super) fn controls_take_input(
             // matters through the press that captured it.
             _ => None,
         };
-    notify_combo_focus_change(ctx.kernel, previous_focus);
+    notify_control_focus_change(ctx.kernel, previous_focus);
     let action = action?;
     // The control's appearance changed (pressed, focused, new text), and
     // on a device it would have invalidated itself.
@@ -252,7 +252,7 @@ pub(super) fn control_pointer_message(
             .controls
             .pointer_move_with_fonts(x, y, &ctx.kernel.gdi),
     };
-    notify_combo_focus_change(ctx.kernel, previous_focus);
+    notify_control_focus_change(ctx.kernel, previous_focus);
     if action.is_some() {
         repaint_controls(ctx);
     }
@@ -287,6 +287,9 @@ pub(super) fn control_action_message(
             code,
             index,
         } => {
+            if matches!(code, 1 | 9 | 0x300) {
+                choice_controls::sync_edit(ctx.kernel, hwnd);
+            }
             if code == 0x300
                 && ctx
                     .kernel
@@ -671,10 +674,18 @@ pub(super) fn set_focus(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
     focus::set(ctx)
 }
 
-pub(super) fn notify_combo_focus_change(kernel: &mut KernelState, previous: u32) {
+pub(super) fn notify_control_focus_change(kernel: &mut KernelState, previous: u32) {
     let current = kernel.controls.focus;
     if previous == current {
         return;
+    }
+    if kernel
+        .controls
+        .get(previous)
+        .is_some_and(|c| c.edit.list_item.is_some())
+        && kernel.posted_messages.len() < 256
+    {
+        kernel.posted_messages.push_front((previous, 8, current, 0));
     }
     for (hwnd, code) in [(previous, 4), (current, 3)] {
         if kernel
@@ -717,7 +728,7 @@ pub(crate) fn set_focus_value(
             repaint_controls(ctx);
         }
     }
-    notify_combo_focus_change(ctx.kernel, previous);
+    notify_control_focus_change(ctx.kernel, previous);
     remember_window_focus(ctx.kernel);
     crate::shell_keyboard::service(ctx);
     // No prior focus is NULL, not a fabricated previous window handle.
@@ -1253,6 +1264,9 @@ pub(super) fn pending_input_is_available(ctx: &CallCtx<'_>) -> bool {
 }
 
 fn pending_input_is_available_for(kernel: &KernelState, owner: usize, thunk: u32) -> bool {
+    if let Some(modal) = &kernel.modal {
+        return modal.interaction.owner == (owner, thunk);
+    }
     if let Some(doc) = &kernel.local_document {
         return (doc.navigation.owner.0, doc.navigation.owner.1) == (owner, thunk);
     }

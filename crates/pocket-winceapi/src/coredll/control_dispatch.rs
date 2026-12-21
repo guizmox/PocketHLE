@@ -600,6 +600,7 @@ pub(super) fn list_view_message(
                 if (wp as usize) < c.list_image_callbacks.len() {
                     c.list_image_callbacks.remove(wp as usize);
                 }
+                c.clamp_list_scroll();
                 1
             } else {
                 0
@@ -939,7 +940,7 @@ pub(super) fn control_message(
                 &ctx.kernel.gdi,
             );
         }
-        notify_combo_focus_change(ctx.kernel, previous);
+        notify_control_focus_change(ctx.kernel, previous);
         queue_list_selection_changes(ctx.kernel);
         repaint_controls(ctx);
         return Ok(0);

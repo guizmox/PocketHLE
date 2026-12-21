@@ -127,6 +127,8 @@ pub struct MessageBox {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Interaction {
+    /// Only the call displaying this box may consume its input.
+    pub owner: (usize, u32),
     screen: (i32, i32),
     movable: bool,
     drag_offset: Option<(i32, i32)>,

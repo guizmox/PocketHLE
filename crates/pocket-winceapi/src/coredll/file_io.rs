@@ -144,7 +144,7 @@ pub(super) fn create_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
                 .open_file(&name, access, share, disposition, false, attributes)
 .inspect_err(|error|crate::startup_trace::note(format_args!("CreateFileW {name:?} access={flags:#x} disposition={disposition} error={error}")))?;
         if matches!(disposition, 1 | 2 | 4 | 5)
-            && ctx.kernel.object_handles.services.has_file_callback()
+            && ctx.kernel.object_handles.services.has_file_listeners()
             && ctx
                 .kernel
                 .vfs
@@ -466,7 +466,7 @@ pub(super) fn move_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     let result = from.and_then(|from| {
         to.and_then(|to| {
             ctx.kernel.vfs.move_guest_file(&from, &to)?;
-            if ctx.kernel.object_handles.services.has_file_callback() {
+            if ctx.kernel.object_handles.services.has_file_listeners() {
                 let folder = ctx
                     .kernel
                     .vfs
@@ -479,22 +479,6 @@ pub(super) fn move_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
                     Some(&to),
                 );
             }
-            Ok(())
-        })
-    });
-    vfs_api_bool(ctx, result)
-}
-
-pub(super) fn copy_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let fail_if_exists = ctx.arg_u32(2)? != 0;
-    let from = vfs_api_path(ctx, 0)?;
-    let to = vfs_api_path(ctx, 1)?;
-    let result = from.and_then(|from| {
-        to.and_then(|to| {
-            let existed = ctx.kernel.object_handles.services.has_file_callback()
-                && ctx.kernel.vfs.attributes(&to).is_ok();
-            ctx.kernel.vfs.copy_file(&from, &to, fail_if_exists)?;
-            crate::ce_file_changes::enqueue(ctx, if existed { 0x2000 } else { 2 }, &to, None);
             Ok(())
         })
     });
@@ -607,7 +591,11 @@ pub(crate) fn read_guest_file_for(ctx: &mut CallCtx<'_>, path: &str) -> Option<V
 
 pub(super) fn set_file_attributes_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let flags = ctx.arg_u32(1)?;
-    let result = vfs_api_path(ctx, 0)?.and_then(|p| ctx.kernel.vfs.set_attributes(&p, flags));
+    let result = vfs_api_path(ctx, 0)?.and_then(|p| {
+        ctx.kernel.vfs.set_attributes(&p, flags)?;
+        crate::ce_file_changes::enqueue(ctx, 0x800, &p, None);
+        Ok(())
+    });
     vfs_api_bool(ctx, result)
 }
 
@@ -618,7 +606,12 @@ pub(super) fn delete_and_rename_file(
     let destination = vfs_api_path(ctx, 0)?;
     let source = vfs_api_path(ctx, 1)?;
     let result = destination.and_then(|destination| {
-        source.and_then(|source| ctx.kernel.vfs.replace_file(&destination, &source))
+        source.and_then(|source| {
+            ctx.kernel.vfs.replace_file(&destination, &source)?;
+            crate::ce_file_changes::enqueue(ctx, 4, &source, None);
+            crate::ce_file_changes::enqueue(ctx, 0x2000, &destination, None);
+            Ok(())
+        })
     });
     vfs_api_bool(ctx, result)
 }

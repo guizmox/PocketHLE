@@ -215,6 +215,7 @@ pub(super) fn close_owned_handle(kernel: &mut KernelState, handle: u32) -> bool 
         }
         HandleObject::Event(key) => {
             if last {
+                kernel.remove_directory_watch(key);
                 kernel.events.remove(&key);
             }
         }
@@ -385,6 +386,7 @@ fn close_namespace_handle(kernel: &mut KernelState, pid: u32, handle: u32) {
         if last {
             match object {
                 HandleObject::Event(key) => {
+                    kernel.remove_directory_watch(key);
                     kernel.events.remove(&key);
                 }
                 HandleObject::Semaphore(key) => {

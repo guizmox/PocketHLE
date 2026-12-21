@@ -38,6 +38,10 @@ available.
 
 See [library storage](VFS.md) for the device files and writable overlay.
 
+Explorer receives directory notifications for guest file creation, copying,
+renaming and deletion. Changes made directly on the host may need **Refresh**.
+Wait for a copy to finish or cancel it before taking a device snapshot.
+
 Each import creates a separate device, even when it uses the same ZIP.
 Applications and their children share that device's overlay and registry.
 The image's hives seed a new device on its first launch. A supported flat

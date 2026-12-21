@@ -34,8 +34,8 @@ mod contracts;
 mod mapping;
 pub(crate) use contracts::read_snapshot_record;
 pub use contracts::{
-    ConsoleSnapshot, FileInfo, FindEntry, MetadataSnapshot, OpenResult, SnapshotFileCommit,
-    TemporaryFiles, VfsFileSnapshot, VfsShared,
+    ConsoleSnapshot, CopyProgress, FileInfo, FindEntry, MetadataSnapshot, OpenResult,
+    SnapshotFileCommit, TemporaryFiles, VfsFileSnapshot, VfsShared,
 };
 pub use mapping::MappedFile;
 #[path = "vfs_pal.rs"]
@@ -736,6 +736,7 @@ pub struct BluetoothOpen {
 
 /// Mount-point + open-handle table.
 pub struct Vfs {
+    copies: HashMap<u32, contracts::PendingCopy>,
     snapshot_metadata: contracts::MetadataSnapshot,
     snapshot_files: contracts::SnapshotFileWrites,
     snapshot_restore_domain: Option<Arc<Mutex<SnapshotRestoreDomain>>>,
@@ -809,6 +810,7 @@ impl Vfs {
             mounts: Vec::new(),
             metadata_names: RefCell::default(),
             snapshot_files: Default::default(),
+            copies: HashMap::new(),
             snapshot_metadata: Default::default(),
             snapshot_restore_domain: None,
             snapshot_hidden_handles: Vec::new(),
@@ -2124,7 +2126,9 @@ impl Vfs {
             return true;
         }
         let from_normalised = self.normalise_guest_path(from);
-        let to_normalised = self.normalise_guest_path(to);
+        // Fold only for mount lookup. The new directory entry keeps its spelling.
+        let spelling = self.spelled_guest_path(to);
+        let to_normalised = spelling.to_ascii_lowercase();
         let Some(mount) = self
             .matching_mounts(&from_normalised)
             .into_iter()
@@ -2139,7 +2143,7 @@ impl Vfs {
         if to_normalised != root && !to_normalised.starts_with(&mount.prefix) {
             return false;
         }
-        let Some(destination) = self.host_path_for_mount(mount, &to_normalised) else {
+        let Some(destination) = self.host_path_for_mount(mount, &spelling) else {
             return false;
         };
         if destination.exists() {
@@ -2686,6 +2690,7 @@ impl Vfs {
     /// of would do anyway: CeGCC's `crt3.c` calls `_fcloseall` on its way
     /// into `ExitProcess`, and nothing reads a handle after that.
     pub fn close_all(&mut self) -> usize {
+        self.retire_copies(|_| true);
         for of in self.handles.values_mut() {
             if let Ok(mut file) = of.lock() {
                 let _ = file.file.flush();

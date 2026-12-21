@@ -2,6 +2,8 @@
 //! existing serialized ChildWindow layouts unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EditState {
+    /// Row and item data while this control edits a list-view label.
+    pub list_item: Option<(u32, u32)>,
     pub selection: Option<(u32, u32)>,
     pub limit: u32,
     pub modified: bool,
@@ -14,6 +16,7 @@ impl Default for EditState {
     fn default() -> Self {
         Self {
             selection: None,
+            list_item: None,
             limit: 30000,
             modified: false,
             undo: None,

@@ -101,7 +101,7 @@ pub(super) fn activate(kernel: &mut KernelState, hwnd: u32) {
         }
         kernel.active_window = hwnd;
         kernel.controls.focus = hwnd;
-        notify_combo_focus_change(kernel, previous_focus);
+        notify_control_focus_change(kernel, previous_focus);
         kernel
             .posted_messages
             .push_back((hwnd, WM_ACTIVATE, 1, old));

@@ -296,6 +296,9 @@ impl Vfs {
         coordinated: bool,
         at: std::time::Instant,
     ) -> Result<VfsFileSnapshot, String> {
+        if !self.copies.is_empty() {
+            return Err("checkpoint during file copy callback".into());
+        }
         for (present, kind) in [(
             mapping_files.is_empty() && !self.section_files.is_empty(),
             "file mapping",

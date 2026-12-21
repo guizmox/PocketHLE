@@ -2337,6 +2337,16 @@ impl KernelState {
             .collect();
         let finished = |thread: usize| finished_threads.contains(&thread);
         if self
+            .modal
+            .as_ref()
+            .is_some_and(|m| finished(m.interaction.owner.0))
+        {
+            self.modal = None;
+            self.message_box_spins = 0;
+            self.framebuffer.mark_dirty();
+        }
+        self.vfs.retire_copies(finished);
+        if self
             .outbound_sms
             .as_ref()
             .is_some_and(|sms| finished(sms.caller.0))

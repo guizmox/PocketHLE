@@ -1,5 +1,14 @@
 //! Bounded guest-file reads and replacing renames share the VFS contracts.
 use super::*;
+
+pub(super) struct StagedFile {
+    pub(super) path: String,
+    temporary: String,
+    pub(super) handle: u32,
+    pub(super) create_new: bool,
+    attributes: Option<u32>,
+}
+
 impl Vfs {
     pub fn replace_file(&self, destination: &str, source: &str) -> Result<(), u32> {
         self.publish_file(destination, source, false, None)
@@ -268,26 +277,54 @@ impl Vfs {
         attributes: Option<u32>,
         write: impl FnOnce(&mut Self, u32) -> Result<(), u32>,
     ) -> Result<(), u32> {
+        let staged = self.begin_stage(path, create_new, attributes)?;
+        let result = write(self, staged.handle);
+        self.finish_stage(staged, result)
+    }
+
+    pub(super) fn begin_stage(
+        &mut self,
+        path: &str,
+        create_new: bool,
+        attributes: Option<u32>,
+    ) -> Result<StagedFile, u32> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = self.full_guest_path(path);
         let parent = path.rsplit_once('\\').map(|(p, _)| p).unwrap_or("");
-        let mut temporary = None;
         for _ in 0..128 {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let name = format!("{parent}\\.pockethle-atomic-{id:016x}.tmp");
             match self.open_file(&name, 3, 0, 1, false, 0) {
                 Ok(open) => {
-                    temporary = Some((name, open.handle));
-                    break;
+                    return Ok(StagedFile {
+                        path,
+                        temporary: name,
+                        handle: open.handle,
+                        create_new,
+                        attributes,
+                    });
                 }
                 Err(80 | 183) => {}
                 Err(error) => return Err(error),
             }
         }
-        let (temporary, handle) = temporary.ok_or(80u32)?;
-        let result =
-            write(self, handle).and_then(|_| self.flush(handle).map_err(|error| io_error(&error)));
+        Err(80)
+    }
+
+    pub(super) fn finish_stage(
+        &mut self,
+        staged: StagedFile,
+        result: Result<(), u32>,
+    ) -> Result<(), u32> {
+        let StagedFile {
+            path,
+            temporary,
+            handle,
+            create_new,
+            attributes,
+        } = staged;
+        let result = result.and_then(|_| self.flush(handle).map_err(|error| io_error(&error)));
         self.close(handle);
         let result =
             result.and_then(|_| self.publish_file(&path, &temporary, create_new, attributes));
@@ -333,6 +370,34 @@ impl Vfs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_copy_never_publishes_or_leaves_open_handles() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let target = root.path().join("target");
+        std::fs::write(&source, vec![1u8; 70000]).unwrap();
+        std::fs::write(&target, b"keep").unwrap();
+        for teardown in [false, true] {
+            let mut vfs = Vfs::new();
+            vfs.mount_save_dir("/", root.path());
+            let p = vfs
+                .begin_copy(7, 42, r"\source", r"\target", false)
+                .unwrap();
+            assert!(vfs.capture_file_snapshot().is_err());
+            assert!(vfs.advance_copy(42, false).unwrap().is_some());
+            vfs.retire_copies(|thread| thread != 7);
+            assert!(vfs.is_open(p.source) && vfs.is_open(p.destination));
+            if !teardown {
+                vfs.retire_copies(|thread| thread == 7);
+                assert!(!vfs.is_open(p.source) && !vfs.is_open(p.destination));
+                assert!(vfs.capture_file_snapshot().is_ok());
+            }
+            drop(vfs);
+            assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+        }
+    }
+
     #[test]
     fn copy_over_installed_file_keeps_its_spelling() {
         let installed = tempfile::tempdir().unwrap();
