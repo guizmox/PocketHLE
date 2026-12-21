@@ -134,8 +134,6 @@ pub(super) enum Action<'a> {
     ImportVcards(&'a str),
     Export(&'a Path),
     Sync,
-    SyncDeletions,
-    Remove(&'a Path),
 }
 
 // A missing host database must not consume another CE partnership slot.
@@ -259,7 +257,7 @@ impl Device {
         let ui = client.as_ref().map(|c| c.ui.clone());
         let sync = ui
             .as_ref()
-            .filter(|_| matches!(action, Action::Sync | Action::SyncDeletions))
+            .filter(|_| matches!(action, Action::Sync))
             .map(|ui| ui.begin());
         let (root, profile) = self.library.as_ref().context("Missing library")?;
         let (dir, _lock, mut db) = open_library(root, profile)?;
@@ -267,7 +265,6 @@ impl Device {
         counts.last_sync_ms = db.last_sync_ms;
         counts.local = Some(native::counts(&db.records));
         let mut prefix = String::new();
-        let deletions = matches!(action, Action::SyncDeletions);
         let incoming = match action {
             Action::Inspect => {
                 counts.remote = [None; 4];
@@ -288,33 +285,15 @@ impl Device {
             }
             Action::Export(path) => return formats::export(path, &db.records),
             Action::ImportVcards(cards) => Some(formats::parse_format("vcf", cards)?),
-            Action::Import(path) | Action::Remove(path) => {
+            Action::Import(path) => {
                 let data = super::dock::read_local(path, LIMIT)?;
                 let incoming = parse(
                     path,
                     std::str::from_utf8(&data).context("Expected UTF-8 data")?,
                 )?;
-                drop(data);
-                if matches!(action, Action::Remove(_)) {
-                    ensure!(
-                        incoming
-                            .iter()
-                            .all(|(id, raw)| db.records.get(id) == Some(raw)),
-                        "Delete cancelled. Export the current records first"
-                    );
-                    for id in incoming.keys() {
-                        db.records.remove(id);
-                    }
-                    persist(dir, &db)?;
-                    counts.local = Some(native::counts(&db.records));
-                    return Ok(format!(
-                        "Removed {} locally. Confirm Sync deletions on this device.",
-                        incoming.len()
-                    ));
-                }
                 Some(incoming)
             }
-            Action::Sync | Action::SyncDeletions => None,
+            Action::Sync => None,
         };
         if let Some(incoming) = incoming {
             prefix = format!("Imported {} locally. ", incoming.len());
@@ -355,12 +334,12 @@ impl Device {
         counts.remote = [None; 4];
         let mut conflicts = 0;
         if let Some(path) = &self.contacts {
-            let (n, size) = contacts::commit(path, &mut db, deletions, |db| stage(dir, db))?;
+            let (n, size) = contacts::commit(path, &mut db, |db| stage(dir, db))?;
             conflicts += n;
             counts.remote[0] = Some(size);
             counts.local = Some(native::counts(&db.records));
         }
-        let report = native::commit(&mut vfs, &mut db, deletions, |db, report| {
+        let report = native::commit(&mut vfs, &mut db, |db, report| {
             if conflicts == 0 && report.conflicts == 0 && report.skipped == 0 {
                 db.last_sync_ms = Some(std::time::UNIX_EPOCH.elapsed()?.as_millis() as u64);
             }
@@ -606,19 +585,68 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn contact_sync_propagates_deletions_only_for_unchanged_pairs() -> Result<()> {
+        use pocket_kernel::cedb::ContactStore;
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("contacts.json");
+        let mut machine = Machine::default();
+        let card = "BEGIN:VCARD\nUID:1\nFN:Pat\nTEL:123\nEND:VCARD\n";
+        let mut records = parse(Path::new("x.vcf"), card)?;
+        let mut guest = ContactStore::default();
+        guest.path = Some(path.clone());
+        assert_eq!(contacts::sync(&path, &mut machine, &mut records)?, (0, 1));
+        guest.update(|db| {
+            db.records.clear();
+            Some(())
+        })?;
+        let original = records.clone();
+        *records.values_mut().next().unwrap() = card.replace("123", "456");
+        assert_eq!(contacts::sync(&path, &mut machine, &mut records)?, (1, 0));
+        assert!(records.values().next().unwrap().contains("456"));
+
+        records = original.clone();
+        assert_eq!(contacts::sync(&path, &mut machine, &mut records)?, (0, 0));
+        assert!(records.is_empty() && machine.contacts.is_empty() && machine.baseline.is_empty());
+
+        records = original;
+        assert_eq!(contacts::sync(&path, &mut machine, &mut records)?, (0, 1));
+        records.clear();
+        assert_eq!(contacts::sync(&path, &mut machine, &mut records)?, (0, 0));
+        assert!(guest.snapshot()?.records.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn missing_contact_store_does_not_delete_library_cards() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("contacts.json");
+        let mut machine = Machine::default();
+        let mut records = parse(Path::new("x.vcf"), "BEGIN:VCARD\nFN:Pat\nEND:VCARD\n")?;
+        contacts::sync(&path, &mut machine, &mut records)?;
+        fs::remove_file(&path)?;
+        records.extend(parse(
+            Path::new("new.vcf"),
+            "BEGIN:VCARD\nFN:Sam\nEND:VCARD\n",
+        )?);
+        for _ in 0..2 {
+            assert_eq!(contacts::sync(&path, &mut machine, &mut records)?, (1, 0));
+            assert_eq!(records.len(), 2);
+            assert!(!path.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn ambiguous_contact_does_not_bind_or_push_duplicates() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("contacts.json");
         let card = "BEGIN:VCARD\nUID:1\nFN:Pat\nTEL:123\nEND:VCARD\n";
         let mut records = parse(Path::new("x.vcf"), card)?;
-        contacts::sync(&path, &mut Machine::default(), &mut records, false)?;
+        contacts::sync(&path, &mut Machine::default(), &mut records)?;
         records.extend(parse(Path::new("x.vcf"), &card.replace("UID:1", "UID:2"))?);
         let mut machine = Machine::default();
         for _ in 0..2 {
-            assert_eq!(
-                contacts::sync(&path, &mut machine, &mut records, true)?,
-                (1, 1)
-            );
+            assert_eq!(contacts::sync(&path, &mut machine, &mut records)?, (1, 1));
             assert!(machine.contacts.is_empty());
             assert_eq!(records.len(), 2);
         }
@@ -634,7 +662,7 @@ mod tests {
         let original = "BEGIN:VCARD\nFN:Pat\nTEL:123\nEND:VCARD\n";
         let mut records = parse(&file, original)?;
         let mut machine = Machine::default();
-        contacts::sync(&path, &mut machine, &mut records, false)?;
+        contacts::sync(&path, &mut machine, &mut records)?;
         let mut guest = ContactStore::default();
         guest.path = Some(path.clone());
         guest.update(|db| {
@@ -644,7 +672,7 @@ mod tests {
                 .insert(GIVEN_NAME, "Patti".encode_utf16().collect());
             Some(())
         })?;
-        contacts::sync(&path, &mut machine, &mut records, false)?;
+        contacts::sync(&path, &mut machine, &mut records)?;
         formats::export(&file, &records)?;
         let exported = parse(&file, &fs::read_to_string(&file)?)?;
         assert_eq!(exported, records);
@@ -653,10 +681,7 @@ mod tests {
         assert!(import_records(&mut records, parse(&file, &stale)?).is_err());
         assert_eq!(records.len(), 1);
         assert!(records.values().next().unwrap().contains("FN:Patti"));
-        assert_eq!(
-            contacts::sync(&path, &mut machine, &mut records, false)?,
-            (0, 1)
-        );
+        assert_eq!(contacts::sync(&path, &mut machine, &mut records)?, (0, 1));
         Ok(())
     }
 
@@ -677,11 +702,8 @@ mod tests {
         })?;
         let mut records = parse(Path::new("one.vcf"), "BEGIN:VCARD\nFN:Pat\nEND:VCARD\n")?;
         let mut machine = Machine::default();
-        for delete in [false, true] {
-            assert_eq!(
-                contacts::sync(&path, &mut machine, &mut records, delete)?,
-                (2, 2)
-            );
+        for _ in 0..2 {
+            assert_eq!(contacts::sync(&path, &mut machine, &mut records)?, (2, 2));
             assert!(machine.contacts.is_empty() && machine.baseline.is_empty());
             assert_eq!(records.len(), 1);
         }
@@ -715,9 +737,7 @@ mod tests {
             records: parse(Path::new("one.vcf"), "BEGIN:VCARD\nFN:Pat\nEND:VCARD\n")?,
             ..Default::default()
         };
-        let result = contacts::commit(&path, &mut db, false, |db| {
-            stage(&tmp.path().join("missing"), db)
-        });
+        let result = contacts::commit(&path, &mut db, |db| stage(&tmp.path().join("missing"), db));
         assert!(result.is_err());
         assert!(!path.exists());
         Ok(())
@@ -732,10 +752,7 @@ mod tests {
             let card = format!("BEGIN:VCARD\nUID:1\nFN:{name}\nTEL:123\nEND:VCARD\n");
             let mut records = parse(Path::new("x.vcf"), &card)?;
             for _ in 0..2 {
-                assert_eq!(
-                    contacts::sync(&path, &mut machine, &mut records, false)?,
-                    (0, 1)
-                );
+                assert_eq!(contacts::sync(&path, &mut machine, &mut records)?, (0, 1));
                 assert_eq!(
                     formats::field(records.values().next().unwrap(), "FN"),
                     Some(name)
@@ -758,10 +775,7 @@ mod tests {
         let mut store = ContactStore::default();
         store.path = Some(path.clone());
         for _ in 0..2 {
-            assert_eq!(
-                contacts::sync(&path, &mut machine, &mut records, false)?.0,
-                0
-            );
+            assert_eq!(contacts::sync(&path, &mut machine, &mut records)?.0, 0);
         }
         store.update(|db| {
             assert_eq!(db.records.len(), 1);
@@ -771,7 +785,7 @@ mod tests {
                 .insert(GIVEN_NAME, "Thomas".encode_utf16().collect());
             Some(())
         })?;
-        contacts::sync(&path, &mut machine, &mut records, false)?;
+        contacts::sync(&path, &mut machine, &mut records)?;
         let card = records.values().next().unwrap();
         assert_eq!(formats::field(card, "FN"), Some("Thomas"));
         assert_eq!(formats::field(card, "EMAIL"), Some("user@example.org"));

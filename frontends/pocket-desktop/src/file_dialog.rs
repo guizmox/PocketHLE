@@ -18,8 +18,6 @@ pub enum Purpose {
     #[cfg(feature = "unicorn")]
     SyncImport,
     #[cfg(feature = "unicorn")]
-    SyncRemove,
-    #[cfg(feature = "unicorn")]
     SyncExport,
     #[cfg(feature = "unicorn")]
     SendSource,
@@ -57,8 +55,6 @@ impl Purpose {
             #[cfg(feature = "unicorn")]
             Self::SyncImport => "ActSync · Import .vcf, .ics or .eml",
             #[cfg(feature = "unicorn")]
-            Self::SyncRemove => "ActSync · Remove exact matches from this image’s library",
-            #[cfg(feature = "unicorn")]
             Self::SyncExport => "ActSync · Create a new .zip, .vcf, .ics, .eml or .mail",
             #[cfg(feature = "unicorn")]
             Self::SendSource => "Send Files · Choose a file on this computer",
@@ -88,7 +84,7 @@ impl Purpose {
         let extensions: &[&str] = match self {
             Self::Import => &["rar", "cab", "zip", "vhd", "exe", "dll"],
             #[cfg(feature = "unicorn")]
-            Self::SyncImport | Self::SyncRemove => &["vcf", "ics", "eml"],
+            Self::SyncImport => &["vcf", "ics", "eml"],
             #[cfg(feature = "unicorn")]
             Self::SyncExport => &["zip", "vcf", "ics", "eml", "mail"],
             Self::GtshellSms => &["xml"],
@@ -559,10 +555,7 @@ impl FileDialog {
     }
     fn choose(&mut self, path: PathBuf) {
         #[cfg(feature = "unicorn")]
-        if matches!(
-            self.purpose,
-            Purpose::SyncImport | Purpose::SyncRemove | Purpose::SyncExport
-        ) {
+        if matches!(self.purpose, Purpose::SyncImport | Purpose::SyncExport) {
             if !self.purpose.accepts(&path) {
                 self.error = Some("Choose a supported ActSync file type.".into());
                 return;
@@ -743,8 +736,6 @@ impl FileDialog {
                         #[cfg(feature = "unicorn")]
                         Purpose::SyncImport => "Import",
                         #[cfg(feature = "unicorn")]
-                        Purpose::SyncRemove => "Remove matches",
-                        #[cfg(feature = "unicorn")]
                         Purpose::SyncExport => "Export",
                         Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
                     if track(&mut zones, 2, pad::add_enabled(ui, !self.loading && (!self.filename.is_empty() || self.selected.is_some()), egui::Button::new(label))).clicked() {
@@ -868,13 +859,11 @@ mod tests {
     #[test]
     #[cfg(feature = "unicorn")]
     fn sync_file_filters_and_new_exports() {
-        for purpose in [Purpose::SyncImport, Purpose::SyncRemove] {
-            for file in ["a.VCF", "b.ics", "c.EmL"] {
-                assert!(purpose.accepts(Path::new(file)));
-            }
-            assert!(!purpose.accepts(Path::new("x.mail")));
-            assert!(!purpose.accepts(Path::new("x.zip")));
+        for file in ["a.VCF", "b.ics", "c.EmL"] {
+            assert!(Purpose::SyncImport.accepts(Path::new(file)));
         }
+        assert!(!Purpose::SyncImport.accepts(Path::new("x.mail")));
+        assert!(!Purpose::SyncImport.accepts(Path::new("x.zip")));
         let dir = tempfile::tempdir().unwrap();
         assert!(Purpose::SyncExport.accepts(Path::new("library.ZIP")));
         let mut dialog =

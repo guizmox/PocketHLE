@@ -324,8 +324,6 @@ impl Session {
             "enable" => Some(Command::Enable),
             "disable" => Some(Command::Disable),
             "sync" => Some(Command::Sync),
-            "deletions" => Some(Command::SyncDeletions),
-            "remove" => Some(Command::Remove(local.into())),
             "import" => Some(Command::Import(local.into())),
             "export" => Some(Command::Export(local.into())),
             "send" => Some(Command::Send(local.into(), remote)),

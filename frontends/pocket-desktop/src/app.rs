@@ -338,7 +338,6 @@ pub struct PocketLauncher {
     #[cfg(feature = "unicorn")]
     sync_source: Option<std::path::PathBuf>,
     #[cfg(feature = "unicorn")]
-    sync_confirm: bool,
     file_dialog: Option<crate::file_dialog::FileDialog>,
     pending_run: Option<(GameEntry, bool)>,
     snapshot_result: Option<(String, Receiver<Result<u64, String>>)>,
@@ -1126,7 +1125,6 @@ impl PocketLauncher {
             #[cfg(feature = "unicorn")]
             sync_source: None,
             #[cfg(feature = "unicorn")]
-            sync_confirm: false,
             file_dialog: None,
             pending_run: None,
             snapshot_result: None,
@@ -3474,34 +3472,6 @@ impl PocketLauncher {
                     cmd = Some(Command::Sync);
                 }
             });
-            crate::controller_ui::checkbox(
-                ui,
-                &mut self.sync_confirm,
-                "Allow one deletion operation",
-            );
-            if self.sync_confirm {
-                ui.label("Remove exact matches from the local library using the selected file, or apply pending deletions in both directions.");
-                ui.horizontal_wrapped(|ui| {
-                    if add_enabled(
-                        ui,
-                        available,
-                        egui::Button::new("Remove exact file matches"),
-                    )
-                    .clicked()
-                    {
-                        dialog = Some(Purpose::SyncRemove);
-                    }
-                    if crate::controller_ui::add_enabled(
-                        ui,
-                        ready,
-                        egui::Button::new("Sync deletions"),
-                    )
-                    .clicked()
-                    {
-                        cmd = Some(Command::SyncDeletions);
-                    }
-                });
-            }
             if let Some(purpose) = dialog {
                 self.sync_dialog_profile = state.profile;
                 self.sync_source = None;
@@ -3520,9 +3490,6 @@ impl PocketLauncher {
                     };
                     self.open_file_dialog(purpose, None, name.into());
                 }
-            }
-            if cmd.is_some() || dialog.is_some() {
-                self.sync_confirm = false;
             }
             ui.label(self.runner.dock.update(cmd));
             ui.ctx()
@@ -7042,10 +7009,7 @@ impl PocketLauncher {
         use crate::file_dialog::{Outcome, Purpose};
         match outcome {
             #[cfg(feature = "unicorn")]
-            Outcome::Selected(
-                purpose @ (Purpose::SyncImport | Purpose::SyncExport | Purpose::SyncRemove),
-                path,
-            ) => {
+            Outcome::Selected(purpose @ (Purpose::SyncImport | Purpose::SyncExport), path) => {
                 use pocket_core::activesync::Command;
                 let Some(profile) = self.sync_dialog_profile.take() else {
                     return;
@@ -7054,7 +7018,6 @@ impl PocketLauncher {
                     let cmd = match purpose {
                         Purpose::SyncImport => Command::Import(path),
                         Purpose::SyncExport => Command::Export(path),
-                        Purpose::SyncRemove => Command::Remove(path),
                         _ => unreachable!(),
                     };
                     self.status = self.runner.dock.update_for_profile(&profile, cmd);
@@ -7064,7 +7027,6 @@ impl PocketLauncher {
             Outcome::Cancelled(
                 Purpose::SyncImport
                 | Purpose::SyncExport
-                | Purpose::SyncRemove
                 | Purpose::SendSource
                 | Purpose::ReceiveSource
                 | Purpose::SendFolder

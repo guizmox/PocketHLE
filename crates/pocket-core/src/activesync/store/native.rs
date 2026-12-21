@@ -159,7 +159,6 @@ fn sync(
     device: u32,
     history: &mut History,
     records: &mut Records,
-    deletions: bool,
 ) -> Result<Report> {
     let dir = tempfile::tempdir()?;
     let mut db = super::Library {
@@ -168,9 +167,7 @@ fn sync(
         ..Default::default()
     };
     db.machine.id = device;
-    let result = commit(vfs, &mut db, deletions, |db, _| {
-        super::stage(dir.path(), db)
-    });
+    let result = commit(vfs, &mut db, |db, _| super::stage(dir.path(), db));
     *history = db.native;
     *records = db.records;
     result
@@ -179,7 +176,6 @@ fn sync(
 pub(super) fn commit(
     vfs: &mut Vfs,
     library: &mut super::Library,
-    deletions: bool,
     prepare: impl FnOnce(&mut super::Library, &Report) -> Result<super::Prepared>,
 ) -> Result<Report> {
     let mut store = Store::default();
@@ -190,7 +186,7 @@ pub(super) fn commit(
                 let device = library.machine.id;
                 let history = &mut library.native;
                 let records = &mut library.records;
-                let deleted = deletions && reconcile(vol, device, history, records, vfs)?;
+                let deleted = reconcile(vol, device, history, records, vfs)?;
                 let mut r = merge_volume(vol, device, history, records, vfs, &mut created)?;
                 r.dirty |= deleted;
                 r.counts = device_counts(vol);
@@ -572,7 +568,7 @@ mod tests {
             })
             .unwrap();
         let mut items = Records::from([(key(EVENT)?, EVENT.into()), (key(MAIL)?, MAIL.into())]);
-        assert!(sync(&mut vfs, 1, &mut History::new(), &mut items, false).is_err());
+        assert!(sync(&mut vfs, 1, &mut History::new(), &mut items).is_err());
         let v = store.snapshot(&mut vfs, [0; 16]).unwrap();
         assert_eq!(v.databases.len(), 1);
         assert!(find(&v, EVENTS).is_none());
@@ -599,7 +595,7 @@ mod tests {
 mod deletion_tests {
     use super::*;
     #[test]
-    fn confirmed_delete_propagates_only_unchanged_records() -> Result<()> {
+    fn sync_propagates_only_unchanged_deletions() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut vfs = Vfs::default();
         vfs.mount_filesystem(r"\Windows", dir.path());
@@ -607,7 +603,7 @@ mod deletion_tests {
         let task="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:t\r\nSUMMARY:Lunch\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
         let mut local = Records::from([(key(mail)?, mail.into()), (key(task)?, task.into())]);
         let mut h = History::new();
-        sync(&mut vfs, 1, &mut h, &mut local, false)?;
+        sync(&mut vfs, 1, &mut h, &mut local)?;
         local.remove(&key(mail)?);
         let t = &h[&key(task)?];
         let mut store = Store::default();
@@ -617,9 +613,8 @@ mod deletion_tests {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(sync(&mut vfs, 1, &mut h, &mut local, false)?.conflicts, 2);
         local.insert(key(task)?, task.replace("Lunch", "New"));
-        assert_eq!(sync(&mut vfs, 1, &mut h, &mut local, true)?.conflicts, 1);
+        assert_eq!(sync(&mut vfs, 1, &mut h, &mut local)?.conflicts, 1);
         let v = store.snapshot(&mut vfs, [0; 16]).unwrap();
         assert_eq!(
             v.databases[&find(&v, mail::MESSAGES).unwrap()]
@@ -628,7 +623,7 @@ mod deletion_tests {
             1
         );
         local.insert(key(task)?, task.into());
-        assert_eq!(sync(&mut vfs, 1, &mut h, &mut local, true)?.conflicts, 0);
+        assert_eq!(sync(&mut vfs, 1, &mut h, &mut local)?.conflicts, 0);
         assert!(h.is_empty() && local.is_empty());
         Ok(())
     }
@@ -653,7 +648,7 @@ fn snapshot_roundtrip_with_open_calendar_and_mail() -> Result<()> {
         records.insert(key(raw)?, raw.into());
     }
     let mut history = History::new();
-    sync(&mut state.vfs, 1, &mut history, &mut records, false)?;
+    sync(&mut state.vfs, 1, &mut history, &mut records)?;
     for link in history.values() {
         state
             .cedb
@@ -687,7 +682,7 @@ fn snapshot_roundtrip_with_open_calendar_and_mail() -> Result<()> {
     dest.restore_snapshot(SessionSnapshot::read(bytes.as_slice())?)?;
     let state = &mut dest.process.as_mut().unwrap().state;
     assert_eq!(state.cedb.generic.cursors.len(), 2);
-    let r = sync(&mut state.vfs, 1, &mut history, &mut records, false)?;
+    let r = sync(&mut state.vfs, 1, &mut history, &mut records)?;
     assert!(!r.dirty && r.conflicts == 0 && r.skipped == 0);
     Ok(())
 }

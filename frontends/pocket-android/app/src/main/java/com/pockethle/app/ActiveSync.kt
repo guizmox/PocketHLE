@@ -12,6 +12,8 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -19,7 +21,7 @@ import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
-private enum class PickerAction { SEND, RECEIVE, IMPORT, EXPORT, REMOVE }
+private enum class DocumentAction(val command: String) { SEND("send"), IMPORT("import") }
 
 private enum class SessionAction(val label: String) {
     SETTINGS("Settings"), ACT_SYNC("ActSync"), EXIT("Exit emulation")
@@ -52,7 +54,6 @@ internal fun showSessionMenu(
         .show()
 }
 
-/** Transfers use an app-private exchange directory, without broad storage permissions. */
 internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) {
     val root = activity.getExternalFilesDir("sync")
     val panel = LinearLayout(activity).apply {
@@ -82,14 +83,6 @@ internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) 
     val counts = label("")
     var picker: AlertDialog? = null
     val session = currentSession()
-    fun confirm(message: String, action: () -> Unit) {
-        picker = AlertDialog.Builder(activity)
-            .setTitle("Confirm deletion")
-            .setMessage(message)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Delete") { _, _ -> if (currentSession() == session) action() }
-            .show()
-    }
     val formats = setOf("vcf", "ics", "eml")
     fun exportTo(folder: File) {
         val name = EditText(activity).apply {
@@ -117,19 +110,15 @@ internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) 
             }
         }
     }
-    fun browse(action: PickerAction, source: File? = null, path: String = "") {
+    fun browse(guest: Boolean, saveAs: String? = null, path: String = "", select: (File) -> Unit) {
         if (session == 0L || currentSession() != session || activity.isDestroyed) return
-        val send = action == PickerAction.SEND
-        val transfer = send || action == PickerAction.RECEIVE
-        val guest = transfer && send == (source != null)
         val base = if (guest) File("/") else root ?: return
         val folder = File(base, path)
         val title = if (guest) "Device" else "Android"
-        val prompt = when (action) {
-            PickerAction.EXPORT -> "Choose an export folder"
-            PickerAction.IMPORT -> "Import .vcf, .ics or .eml"
-            PickerAction.REMOVE -> "Choose exact matches to remove"
-            else -> if (source == null) "Choose a file" else "Save ${source.name} here"
+        val prompt = when {
+            saveAs != null -> "Save $saveAs here"
+            guest -> "Choose a file"
+            else -> "Choose an export folder"
         }
         val dialog = AlertDialog.Builder(activity)
             .setTitle("$title · $prompt")
@@ -144,10 +133,8 @@ internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) 
         fun display(rows: List<Pair<String, Boolean>>) {
             if (!dialog.isShowing || currentSession() != session || activity.isDestroyed) return
             dialog.dismiss()
-            val items = rows.filter { (name, dir) ->
-                dir || (source == null && action != PickerAction.EXPORT &&
-                    (transfer || File(name).extension.lowercase() in formats))
-            }
+            val chooseFile = guest && saveAs == null
+            val items = rows.filter { (_, dir) -> dir || chooseFile }
             val builder = AlertDialog.Builder(activity)
                 .setTitle("$title · $prompt\n${folder.path}")
                 .setNegativeButton("Cancel", null)
@@ -157,29 +144,18 @@ internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) 
                     val file = File(base, next)
                     when {
                         currentSession() != session -> Unit
-                        dir -> browse(action, source, next)
-                        action == PickerAction.IMPORT -> update("import", file.path)
-                        action == PickerAction.REMOVE -> confirm("Remove exact matches from $next in this image’s library?") {
-                            update("remove", file.path)
-                        }
-                        else -> browse(action, file)
+                        dir -> browse(guest, saveAs, next, select)
+                        else -> select(file)
                     }
                 }
             if (path.isNotEmpty()) {
-                builder.setNeutralButton("Up") { _, _ -> browse(action, source, path.substringBeforeLast('/', "")) }
-            }
-            if (action == PickerAction.EXPORT) {
-                builder.setPositiveButton("Use current folder") { _, _ ->
-                    if (currentSession() == session) exportTo(folder)
+                builder.setNeutralButton("Up") { _, _ ->
+                    browse(guest, saveAs, path.substringBeforeLast('/', ""), select)
                 }
-            } else if (source != null) {
+            }
+            if (!chooseFile) {
                 builder.setPositiveButton("Use current folder") { _, _ ->
-                    if (currentSession() == session) {
-                        val dest = File(folder, source.name)
-                        val local = if (send) source else dest
-                        val remote = if (send) dest else source
-                        update(if (send) "send" else "receive", local.path, remote.path.replace('/', '\\'))
-                    }
+                    if (currentSession() == session) select(if (saveAs == null) folder else File(folder, saveAs))
                 }
             }
             picker = builder.show()
@@ -216,12 +192,70 @@ internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) 
         }
         read("list")
     }
-    val send = button("Send Files") { browse(PickerAction.SEND) }
-    val receive = button("Receive Files") { browse(PickerAction.RECEIVE) }
-    label(root?.let { "Android folder: ${it.absolutePath}" } ?: "Exchange folder unavailable")
-    label("Export .zip for the full library or .vcf, .ics, .eml or .mail for individual collections.")
-    val importFile = button("Import to library") { browse(PickerAction.IMPORT) }
     var profile: String? = null
+    var documentJob: Job? = null
+    fun documentTask(block: suspend () -> Unit) {
+        documentJob = activity.lifecycleScope.launch {
+            try {
+                block()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Toast.makeText(activity, error.message ?: "Document unavailable.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    fun choose(action: DocumentAction) {
+        val target = profile ?: return
+        if (documentJob?.isActive == true) return
+        fun active() = currentSession() == session && !activity.isFinishing && !activity.isDestroyed
+        documentTask {
+            val uri = activity.pickSyncDocument() ?: return@documentTask
+            val document = activity.contentResolver.syncDocument(uri, action == DocumentAction.SEND)
+            if (!active()) return@documentTask
+            suspend fun submit(remote: String = "") {
+                document.stage(activity.cacheDir, {
+                    activity.contentResolver.openInputStream(uri) ?: error("Cannot open document.")
+                }) { file ->
+                    withContext(Dispatchers.Main.immediate) {
+                        if (!active()) return@withContext
+                        val state = NativeBridge.nativeActiveSync(session, "status", "", "")
+                        check(state.startsWith("{") && JSONObject(state).optString("profile") == target) {
+                            "ActSync image changed. Choose the file again."
+                        }
+                        val result = NativeBridge.nativeActiveSync(session, action.command, file.path, remote)
+                        check(result == "Working…") { result }
+                        // JNI queues the path. Closing the panel must not unlink it mid-transfer.
+                        withContext(NonCancellable) {
+                            while (active()) {
+                                delay(100)
+                                if (!active()) break
+                                val raw = NativeBridge.nativeActiveSync(session, "status", "", "")
+                                if (raw.startsWith("{") && !JSONObject(raw).optBoolean("busy")) break
+                            }
+                        }
+                    }
+                }
+            }
+            when (action) {
+                DocumentAction.SEND -> browse(guest = true, saveAs = document.name) { dest ->
+                    documentTask { submit(dest.path.replace('/', '\\')) }
+                }
+                DocumentAction.IMPORT -> submit()
+            }
+        }
+    }
+    val send = button("Send Files") { choose(DocumentAction.SEND) }
+    val receive = button("Receive Files") {
+        browse(guest = true) { remote ->
+            browse(guest = false, saveAs = remote.name) { local ->
+                update("receive", local.path, remote.path.replace('/', '\\'))
+            }
+        }
+    }
+    label(root?.let { "Receive and export folder: ${it.absolutePath}" } ?: "Exchange folder unavailable")
+    label("Export .zip for the full library or .vcf, .ics, .eml or .mail for individual collections.")
+    val importFile = button("Import to library") { choose(DocumentAction.IMPORT) }
     var importing: Job? = null
     val contacts = button("Import contacts from this device") {
         val target = profile ?: return@button
@@ -240,14 +274,8 @@ internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) 
             }
         }
     }
-    val exportFile = button("Export library") { browse(PickerAction.EXPORT) }
+    val exportFile = button("Export library") { browse(guest = false, select = ::exportTo) }
     val sync = button("Sync now") { update("sync") }
-    val remove = button("Remove exact file matches") { browse(PickerAction.REMOVE) }
-    val deletions = button("Sync deletions") {
-        confirm("Apply missing records in both directions? This can remove records from the library and this device.") {
-            update("deletions")
-        }
-    }
     val dialog = AlertDialog.Builder(activity)
         .setTitle("ActSync (F4)")
         .setView(ScrollView(activity).apply { addView(panel) })
@@ -265,14 +293,13 @@ internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) 
             val connected = state.optBoolean("connected")
             profile = if (state.isNull("profile")) null else state.getString("profile")
             val reading = importing?.isActive == true
-            val busy = reading || state.optBoolean("busy")
-            contacts.isEnabled = !busy && profile != null
-            listOf(importFile, exportFile, remove).forEach {
-                it.isEnabled = root != null && !busy && !state.isNull("profile")
-            }
+            val busy = reading || documentJob?.isActive == true || state.optBoolean("busy")
+            listOf(contacts, importFile).forEach { it.isEnabled = !busy && profile != null }
+            exportFile.isEnabled = root != null && !busy && profile != null
             enable.isEnabled = !connected && !busy && !state.isNull("profile")
-            listOf(disconnect, sync, deletions).forEach { it.isEnabled = connected && !busy }
-            listOf(send, receive).forEach { it.isEnabled = root != null && connected && !busy }
+            listOf(disconnect, sync).forEach { it.isEnabled = connected && !busy }
+            send.isEnabled = connected && !busy && profile != null
+            receive.isEnabled = root != null && connected && !busy
             identity.text = if (connected) {
                 val partner = if (state.isNull("partner")) "" else " · Partnership %08X".format(state.getLong("partner"))
                 "Connected · ${state.optString("profile")}$partner"
@@ -300,6 +327,7 @@ internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) 
         }
     }
     dialog.setOnDismissListener {
+        documentJob?.cancel()
         importing?.cancel()
         picker?.dismiss()
         status.removeCallbacks(poll)

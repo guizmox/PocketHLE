@@ -41,6 +41,8 @@ fi
 # Reuse the already built media prefix only with identical build inputs.
 baseline() (
     cd "$base_dir" || exit 1
+    # Cargo can reuse stale workspace crates across worktrees with the same relative paths.
+    export CARGO_TARGET_DIR="$base_dir/target/cargo"
     if git diff --quiet "$BASE_SHA" "$GITHUB_SHA" -- tools/build-ffmpeg.sh tools/build-openh264.sh \
         third-party/ffmpeg third-party/openh264 crates/pocket-winceapi/build.rs &&
         grep -q POCKETHLE_FFMPEG_STATIC_DIR crates/pocket-winceapi/build.rs; then

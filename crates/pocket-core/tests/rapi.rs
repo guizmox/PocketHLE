@@ -256,24 +256,30 @@ fn shell_file_channel() -> anyhow::Result<()> {
         state.cedb.snapshot()?.records.values().next().unwrap()[&GIVEN_NAME],
         "Claire".encode_utf16().collect::<Vec<_>>()
     );
-    let file = tmp.path().join("out.ics");
-    assert!(run(Command::Remove(file.clone())).starts_with("Removed 2 locally"));
-    assert!(run(Command::Remove(file)).contains("cancelled"));
-    let last_sync = dock.status().counts.last_sync_ms;
-    assert!(run(Command::SyncDeletions).ends_with("1 conflicts"));
-    assert_eq!(dock.status().counts.last_sync_ms, last_sync);
-    let volume = state
+    state
         .cedb
         .generic
-        .snapshot(&mut state.vfs, [0; 16])
+        .update(&mut state.vfs, [0; 16], |volume| {
+            for name in ["Appointments Database", "Tasks Database"] {
+                let db = volume
+                    .databases
+                    .values_mut()
+                    .find(|db| db.name == name)
+                    .unwrap();
+                assert_eq!(db.records.len(), 1);
+                db.records.clear();
+            }
+            Ok(())
+        })
         .unwrap();
-    for db in volume
-        .databases
-        .values()
-        .filter(|d| matches!(d.name.as_str(), "Appointments Database" | "Tasks Database"))
-    {
-        assert!(db.records.is_empty());
-    }
+    let last_sync = dock.status().counts.last_sync_ms;
+    assert!(run(Command::Sync).ends_with("1 conflicts"));
+    assert_eq!(dock.status().counts.last_sync_ms, last_sync);
+    assert_eq!(dock.status().counts.local, Some([1, 0, 0, 1]));
+    assert_eq!(
+        dock.status().counts.remote,
+        [Some(1), Some(0), Some(0), Some(1)]
+    );
     drop(lease);
     assert!(!dock.active());
     assert!(dock.list("/").is_err());

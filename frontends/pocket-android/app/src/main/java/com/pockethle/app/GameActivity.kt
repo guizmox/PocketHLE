@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -41,6 +42,27 @@ import kotlinx.coroutines.CompletableDeferred
  * worker to stop on Back / `onDestroy`.
  */
 class GameActivity : AppCompatActivity() {
+    private var syncDocumentRequest: CompletableDeferred<Uri?>? = null
+    private val syncDocumentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val request = syncDocumentRequest
+        syncDocumentRequest = null
+        request?.complete(uri)
+    }
+
+    internal suspend fun pickSyncDocument(): Uri? {
+        check(syncDocumentRequest == null) { "A file picker is already open." }
+        val request = CompletableDeferred<Uri?>()
+        syncDocumentRequest = request
+        try {
+            // Providers do not agree on MIME types for calendar and contact files.
+            syncDocumentPicker.launch(arrayOf("*/*"))
+        } catch (error: RuntimeException) {
+            syncDocumentRequest = null
+            throw error
+        }
+        return request.await()
+    }
+
     private var contactsRequest: CompletableDeferred<Boolean>? = null
     private val contactsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         contactsRequest?.complete(granted)

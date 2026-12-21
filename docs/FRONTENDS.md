@@ -52,8 +52,9 @@ without copying data. A dash means unread. **Last successful sync** survives
 restarts and advances only when nothing was skipped or in conflict
 (UTC on Desktop, local time on Android).
 
-Use the built-in browser for files. See [storage locations](VFS.md) for
-the device library and Android exchange folder.
+Desktop uses the built-in browser. Android uses the system picker for
+**Send Files** and **Import to library**. Browse the emulated device in
+PocketHLE. Android receives and exports files to the [exchange folder](VFS.md).
 
 - **Import to library** accepts UTF-8 `.vcf`, `.ics` and `.eml` files up to
   8 MiB and 5,000 items per file. It syncs immediately when connected, except after a snapshot restore.
@@ -93,13 +94,10 @@ a device edit. WinCE gets a text representation and up to 32 attachments in
 `\Windows\Attachments`. Device edits can produce a simpler text message with
 attachments. Keep bodies under 30,000 UTF-16 units. Sync never sends mail.
 
-**Deletions.** Normal sync skips missing or conflicting records. Export a backup
-first. To remove records locally, choose **Remove exact file matches**
-and select a file containing the exact records. Choose **Sync deletions** to
-apply removals in both directions for this image. Desktop requires
-**Allow one deletion operation** and Android asks for confirmation. A changed
-record is kept for comparison. Attachment files can remain on disk because
-other messages or snapshots may reference them.
+**Deletions.** Sync automatically propagates deletions in both directions
+for previously synced records. If a synced field changed on the remaining
+copy, ActSync keeps it and reports a conflict. A missing database does
+not count as a deletion.
 
 **Snapshots.** Disconnect before saving or restoring. After a restore, F4
 reconnects without merging. Check your data before choosing **Sync now**.

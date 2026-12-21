@@ -37,8 +37,6 @@ pub enum Command {
     ImportVcards(String),
     Export(PathBuf),
     Sync,
-    SyncDeletions,
-    Remove(PathBuf),
     Send(PathBuf, String),
     Receive(PathBuf, String),
 }
@@ -70,8 +68,6 @@ impl Command {
                 device.exchange(Action::ImportVcards(&cards), client.as_mut(), counts)
             }
             Self::Export(path) => device.exchange(Action::Export(&path), None, counts),
-            Self::SyncDeletions => device.exchange(Action::SyncDeletions, client.as_mut(), counts),
-            Self::Remove(path) => device.exchange(Action::Remove(&path), None, counts),
             Self::Sync => device.exchange(Action::Sync, client.as_mut(), counts),
             Self::Disable => {
                 *client = None;
@@ -242,7 +238,7 @@ impl Dock {
                             Command::Sync
                         }
                     };
-                    let merge = matches!(command, Command::Sync | Command::SyncDeletions);
+                    let merge = matches!(command, Command::Sync);
                     let result = command.run(&device, &mut client, &mut counts);
                     if result.is_err() && device.library.is_some() {
                         // A previous collection may already have committed.

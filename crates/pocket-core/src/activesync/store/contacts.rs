@@ -92,7 +92,6 @@ pub(super) fn sync(
     path: &Path,
     machine: &mut Machine,
     records: &mut Records,
-    deletions: bool,
 ) -> Result<(usize, usize)> {
     let dir = tempfile::tempdir()?;
     let mut db = super::Library {
@@ -100,7 +99,7 @@ pub(super) fn sync(
         records: std::mem::take(records),
         ..Default::default()
     };
-    let result = commit(path, &mut db, deletions, |db| super::stage(dir.path(), db));
+    let result = commit(path, &mut db, |db| super::stage(dir.path(), db));
     *machine = db.machine;
     *records = db.records;
     result
@@ -109,7 +108,6 @@ pub(super) fn sync(
 pub(super) fn commit(
     path: &Path,
     library: &mut super::Library,
-    deletions: bool,
     prepare: impl FnOnce(&super::Library) -> Result<super::Prepared>,
 ) -> Result<(usize, usize)> {
     let mut store = open(path);
@@ -119,7 +117,7 @@ pub(super) fn commit(
             db,
             &mut library.machine,
             &mut library.records,
-            deletions && path.is_file(),
+            path.is_file(),
         )
         .and_then(|(dirty, conflicts)| Ok((dirty, conflicts, db.records.len(), prepare(library)?)));
         let dirty = result.as_ref().is_ok_and(|r| r.0);
@@ -165,36 +163,36 @@ fn merge(
     db: &mut pocket_kernel::cedb::Contacts,
     machine: &mut Machine,
     records: &mut Records,
-    deletions: bool,
+    store_exists: bool,
 ) -> Result<(bool, usize)> {
     let mut conflicts = 0;
     let mut dirty = false;
-    // A missing file is not proof of an intentional deletion.
-    if deletions {
-        machine.contacts.retain(|oid, id| {
-            let base = machine.baseline.get(id);
-            let resolved = match (db.records.get(oid), records.get(id)) {
-                (None, None) => true,
-                (None, Some(card)) if base == Some(&card_digest(card)) => {
-                    records.remove(id);
-                    true
-                }
-                (Some(row), None)
-                    if base
-                        == Some(&digest((&read(row, GIVEN_NAME), &read(row, MOBILE_NUMBER)))) =>
-                {
-                    db.records.remove(oid);
-                    dirty = true;
-                    true
-                }
-                _ => false,
-            };
-            if resolved {
-                machine.baseline.remove(id);
-            }
-            !resolved
-        });
+    // Recreating only newly imported rows would make old links look deleted on the next sync.
+    if !store_exists && !machine.contacts.is_empty() {
+        return Ok((false, machine.contacts.len()));
     }
+    machine.contacts.retain(|oid, id| {
+        let base = machine.baseline.get(id);
+        let resolved = match (db.records.get(oid), records.get(id)) {
+            (None, None) => true,
+            (None, Some(card)) if base == Some(&card_digest(card)) => {
+                records.remove(id);
+                true
+            }
+            (Some(row), None)
+                if base == Some(&digest((&read(row, GIVEN_NAME), &read(row, MOBILE_NUMBER)))) =>
+            {
+                db.records.remove(oid);
+                dirty = true;
+                true
+            }
+            _ => false,
+        };
+        if resolved {
+            machine.baseline.remove(id);
+        }
+        !resolved
+    });
     let mut index = Candidates::default();
     for (id, card) in records.iter() {
         if id.ends_with(".vcf") && !machine.baseline.contains_key(id) {
