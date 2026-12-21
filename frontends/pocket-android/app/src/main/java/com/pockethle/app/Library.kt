@@ -2,6 +2,9 @@ package com.pockethle.app
 
 import android.content.Context
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.util.UUID
 
 /**
  * Helpers to compute the on-device library root and copy ContentResolver
@@ -21,23 +24,27 @@ object LibraryPaths {
         return library.absolutePath
     }
 
-    /**
-     * Copy a `content://` URI (e.g. from the system file picker) to a
-     * temp file under `cacheDir/imports/` so the Rust side can `open()`
-     * it normally. Returns the absolute path.
-     */
-    fun copyUriToCache(ctx: Context, uri: android.net.Uri, suggestedName: String): File {
-        val cacheRoot = File(ctx.cacheDir, "imports").also { it.mkdirs() }
+    /** Keep the original extension, but never mix files from different picker requests. */
+    internal fun <T> withCachedImport(
+        cache: File,
+        suggestedName: String,
+        open: () -> InputStream,
+        prepare: (File) -> T,
+    ): T {
         val safe = suggestedName
             .lowercase()
             .replace(Regex("[^a-z0-9._-]"), "_")
             .ifEmpty { "import.cab" }
-        val dest = File(cacheRoot, safe)
-        ctx.contentResolver.openInputStream(uri)?.use { input ->
-            dest.outputStream().use { output ->
-                input.copyTo(output)
-            }
-        } ?: throw java.io.IOException("could not open input stream for $uri")
-        return dest
+        require(safe != "." && safe != "..") { "Invalid document name" }
+        val directory = File(cache, "import-${UUID.randomUUID()}")
+        if (!directory.mkdir()) throw IOException("Cannot create import directory")
+        val file = File(directory, safe)
+        try {
+            open().use { input -> file.outputStream().use { input.copyTo(it) } }
+            return prepare(file)
+        } finally {
+            file.delete()
+            directory.delete()
+        }
     }
 }

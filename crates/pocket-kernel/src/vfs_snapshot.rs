@@ -1774,7 +1774,7 @@ mod tests {
         let target = tempfile::tempdir().unwrap();
         let path = original.path().join("data.dat");
         std::fs::write(&path, b"123456").unwrap();
-        std::fs::copy(&path, target.path().join("data.dat")).unwrap();
+        pocket_host_fs::copy_data(&path, target.path().join("data.dat")).unwrap();
         let mut vfs = Vfs::new();
         vfs.mount_read_only(r"\SD Card\", original.path());
         let input = vfs

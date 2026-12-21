@@ -195,7 +195,7 @@ pub(crate) fn prepare(
             }
             let dest = extracted.join(rel);
             fs::create_dir_all(dest.parent().unwrap())?;
-            fs::copy(path, dest)?;
+            pocket_host_fs::copy_data(path, dest)?;
         }
     } else {
         crate::add_data::unpack_subtree(source, &extracted, Some(&image))

@@ -174,7 +174,7 @@ pub(super) fn archive(path: &Path, db: &super::Library) -> Result<String> {
         zip.write_all(item.as_bytes())?;
     }
     zip.finish()?.sync_all()?;
-    pocket_cab::persist_new(tmp, path).context("Publishing ActSync export")?;
+    pocket_host_fs::persist_new(tmp, path).context("Publishing ActSync export")?;
     Ok(format!(
         "Exported {} items and library database",
         db.records.len()
@@ -225,7 +225,7 @@ pub(super) fn export(path: &Path, records: &Records) -> Result<String> {
             write!(tmp, "END:VCALENDAR\r\n")?;
         }
         tmp.as_file().sync_all()?;
-        pocket_cab::persist_new(tmp, path).context("Publishing ActSync export")?;
+        pocket_host_fs::persist_new(tmp, path).context("Publishing ActSync export")?;
     }
     Ok(format!("Exported {count} items"))
 }

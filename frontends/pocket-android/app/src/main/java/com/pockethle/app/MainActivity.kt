@@ -620,15 +620,17 @@ class MainActivity : HostKeyActivity() {
     private fun handleImport(uri: Uri) {
         if (libraryBusy || confirmingImportNames) return
         setLibraryBusy("Importing applications…")
-        val name = queryDisplayName(uri) ?: "import.cab"
         val snack = Snackbar.make(recycler, R.string.import_in_progress, Snackbar.LENGTH_INDEFINITE)
         snack.show()
         lifecycleScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
                     runCatching {
-                        val cabFile = LibraryPaths.copyUriToCache(this@MainActivity, uri, name)
-                        val raw = NativeBridge.prepareImport(rootDir, cabFile.absolutePath)
+                        val raw = LibraryPaths.withCachedImport(
+                            cacheDir,
+                            queryDisplayName(uri) ?: "import.cab",
+                            open = { contentResolver.openInputStream(uri) ?: error("Cannot open document") },
+                        ) { file -> NativeBridge.prepareImport(rootDir, file.absolutePath) }
                         val obj = JSONObject(raw)
                         if (!obj.optBoolean("ok", false)) error(obj.optString("error"))
                         val token = obj.getString("token").toLong()

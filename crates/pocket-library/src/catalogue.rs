@@ -185,9 +185,9 @@ impl Library {
 pub(super) const CATALOGUE_LOCK_FILE: &str = ".pockethle-catalogue.lock";
 
 pub(super) fn lock_catalogue(root: &Path) -> Result<fs::File, LibraryError> {
-    let file = pocket_file_lock::acquire(
+    let file = pocket_host_fs::lock::acquire(
         &root.join(CATALOGUE_LOCK_FILE),
-        pocket_file_lock::Mode::Blocking,
+        pocket_host_fs::lock::Mode::Blocking,
     )?;
     super::transaction::recover(root)?;
     Ok(file)

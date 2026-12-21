@@ -1,0 +1,16 @@
+[package]
+name = "pocket-host-fs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Host file locking, copying and publication for PocketHLE."
+
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[dependencies]
+log.workspace = true
+tempfile = "3"

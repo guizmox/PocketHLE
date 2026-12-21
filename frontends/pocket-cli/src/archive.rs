@@ -571,7 +571,7 @@ fn materialise_long_names(
         if let Some(parent) = dest.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if let Err(e) = std::fs::copy(src, &dest) {
+        if let Err(e) = pocket_host_fs::copy_data(src, &dest) {
             log::warn!(
                 "failed to copy {} -> {}: {e}",
                 src.display(),
@@ -701,7 +701,7 @@ fn materialise_legacy_install_files(
             dest.display()
         );
         if dest != src.extracted_path {
-            match std::fs::copy(&src.extracted_path, &dest) {
+            match pocket_host_fs::copy_data(&src.extracted_path, &dest) {
                 Ok(_) => log::debug!(
                     "legacy CAB copied {} exists={}",
                     dest.display(),
@@ -719,7 +719,7 @@ fn materialise_legacy_install_files(
         if let Some(basename) = basename {
             let alias = root.join(basename);
             if alias != src.extracted_path && alias != dest {
-                match std::fs::copy(&src.extracted_path, &alias) {
+                match pocket_host_fs::copy_data(&src.extracted_path, &alias) {
                     Ok(_) => log::debug!(
                         "legacy CAB root alias {} -> {}",
                         src.short_name,
@@ -1336,7 +1336,7 @@ mod tests {
         );
         let install_dir = dir.path().join("resources").join("scenes");
         std::fs::create_dir_all(&install_dir).unwrap();
-        std::fs::copy(scenes, install_dir.join("scenes.zip")).unwrap();
+        pocket_host_fs::copy_data(scenes, install_dir.join("scenes.zip")).unwrap();
 
         extract_payload_archives(dir.path()).unwrap();
 

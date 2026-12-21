@@ -403,7 +403,7 @@ pub fn prepare_in(
             "Select a single filename"
         );
         ensure!(fs::metadata(source)?.is_file(), "Select a file");
-        fs::copy(source, content.join(relative))?;
+        pocket_host_fs::copy_data(source, content.join(relative))?;
     }
     let conflicts = location.conflicts(&content)?;
     fn collect(dir: &Path, root: &Path, out: &mut Vec<String>) -> Result<()> {

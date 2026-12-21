@@ -821,7 +821,7 @@ impl Vfs {
                 {
                     return Err(1224);
                 }
-                std::fs::copy(source, &target).map_err(|e| io_error(&e))?;
+                pocket_host_fs::copy_data(source, &target).map_err(|e| io_error(&e))?;
             }
             let k = if target.exists() {
                 target.canonicalize().map_err(|e| io_error(&e))?

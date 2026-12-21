@@ -3034,7 +3034,7 @@ impl Library {
         let extracted_dir = game_dir.join("extracted");
         fs::create_dir_all(&extracted_dir)?;
         let dest_exe = extracted_dir.join(&source_name);
-        fs::copy(exe_path, &dest_exe)?;
+        pocket_host_fs::copy_data(exe_path, &dest_exe)?;
         let companions = copy_sibling_libraries(exe_path, &extracted_dir, &game_dir);
 
         let executable = dest_exe
@@ -3311,7 +3311,7 @@ impl Library {
                 nested_dir.join(main_cab.file_name().ok_or(LibraryError::NoExecutable)?);
             for cab in &nested_cabs {
                 let name = cab.file_name().ok_or(LibraryError::NoExecutable)?;
-                fs::copy(cab, nested_dir.join(name))?;
+                pocket_host_fs::copy_data(cab, nested_dir.join(name))?;
             }
             return self
                 .import_cab(&staged_main)
@@ -3532,7 +3532,7 @@ impl Library {
                     .join(save_data::SAVE_DIR_NAME)
                     .join(file.strip_prefix(&saves).unwrap());
                 fs::create_dir_all(dest.parent().unwrap())?;
-                fs::copy(file, dest)?;
+                pocket_host_fs::copy_data(file, dest)?;
             }
         }
         Ok(())
@@ -3629,7 +3629,7 @@ impl Library {
                 let dest = destination.join("extracted").join(relative);
                 if !dest.exists() {
                     fs::create_dir_all(dest.parent().unwrap())?;
-                    fs::copy(file, dest)?;
+                    pocket_host_fs::copy_data(file, dest)?;
                 }
             }
             let mut entry = source.clone();
@@ -3888,7 +3888,7 @@ impl Library {
         for file in import_tree_files(&card_root)? {
             let dest = extracted.join(file.strip_prefix(&card_root).unwrap());
             fs::create_dir_all(dest.parent().unwrap())?;
-            fs::copy(file, &dest)?;
+            pocket_host_fs::copy_data(file, &dest)?;
             files.push(dest);
         }
         self.import_game_trees(staging, source.clone(), &extracted, &files, Some(source))
@@ -4153,7 +4153,7 @@ fn copy_sibling_libraries(exe_path: &Path, dest_dir: &Path, game_dir: &Path) -> 
             continue;
         };
         let dest = dest_dir.join(name);
-        if let Err(e) = fs::copy(src, &dest) {
+        if let Err(e) = pocket_host_fs::copy_data(src, &dest) {
             log::warn!("could not copy support library {}: {e}", src.display());
             continue;
         }
@@ -4332,7 +4332,7 @@ fn materialise_legacy_install_files(
             let _ = fs::create_dir_all(parent);
         }
         if dest != src.extracted_path {
-            let _ = fs::copy(&src.extracted_path, &dest);
+            let _ = pocket_host_fs::copy_data(&src.extracted_path, &dest);
         }
     }
 }
@@ -4772,7 +4772,7 @@ fn import_installer_choice(
         for file in import_tree_files(source)? {
             let destination = game_dir.join(file.strip_prefix(source).unwrap());
             fs::create_dir_all(destination.parent().unwrap())?;
-            fs::copy(file, destination)?;
+            pocket_host_fs::copy_data(file, destination)?;
         }
         let extraction = tempfile::tempdir_in(&library.root)?;
         let (files, header) = pocket_cab::extract_for_install(&choice.path, extraction.path())?;
@@ -4807,7 +4807,7 @@ fn import_installer_choice(
                 }
                 fs::write(setup_root.join("install-dir.txt"), install_dir)?;
                 for (index, file) in setup_files.iter().enumerate() {
-                    fs::copy(
+                    pocket_host_fs::copy_data(
                         &file.extracted_path,
                         setup_root.join(format!("setup-{index}.999")),
                     )?;

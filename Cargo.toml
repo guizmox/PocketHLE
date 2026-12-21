@@ -5,7 +5,7 @@ members = [
     "crates/pocket-cab",
     "crates/pocket-pe",
     "crates/pocket-cpu",
-    "crates/pocket-file-lock",
+    "crates/pocket-host-fs",
     "crates/pocket-kernel",
     "crates/pocket-winceapi",
     "crates/pocket-gles",

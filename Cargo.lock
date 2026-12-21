@@ -3091,6 +3091,7 @@ dependencies = [
  "cab",
  "flate2",
  "log",
+ "pocket-host-fs",
  "serde",
  "tempfile",
  "thiserror 1.0.69",
@@ -3107,6 +3108,7 @@ dependencies = [
  "log",
  "minifb",
  "pocket-core",
+ "pocket-host-fs",
  "pocket-library",
  "pocket-session",
  "rars",
@@ -3125,8 +3127,8 @@ dependencies = [
  "mail-parser",
  "pocket-cab",
  "pocket-cpu",
- "pocket-file-lock",
  "pocket-gles",
+ "pocket-host-fs",
  "pocket-kernel",
  "pocket-pe",
  "pocket-snapshot",
@@ -3192,14 +3194,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pocket-file-lock"
-version = "0.8.0"
-dependencies = [
- "rustix 1.1.6",
- "tempfile",
-]
-
-[[package]]
 name = "pocket-gles"
 version = "0.8.0"
 dependencies = [
@@ -3209,6 +3203,15 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "texture2ddecoder",
+]
+
+[[package]]
+name = "pocket-host-fs"
+version = "0.8.0"
+dependencies = [
+ "log",
+ "rustix 1.1.6",
+ "tempfile",
 ]
 
 [[package]]
@@ -3228,6 +3231,7 @@ dependencies = [
  "miniz_oxide",
  "png 0.17.16",
  "pocket-cpu",
+ "pocket-host-fs",
  "pocket-pe",
  "pocket-snapshot",
  "quick-xml",
@@ -3260,7 +3264,7 @@ dependencies = [
  "newtua-nsis",
  "png 0.17.16",
  "pocket-cab",
- "pocket-file-lock",
+ "pocket-host-fs",
  "pocket-kernel",
  "pocket-netcf",
  "pocket-pe",

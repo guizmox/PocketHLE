@@ -62,9 +62,9 @@ fn open_library(root: &Path, profile: &str) -> Result<(std::path::PathBuf, File,
             Err(e) => return Err(e.into()),
         }
     }
-    let lock = match pocket_file_lock::acquire(
+    let lock = match pocket_host_fs::lock::acquire(
         &dir.join("sync.lock"),
-        pocket_file_lock::Mode::NonBlocking,
+        pocket_host_fs::lock::Mode::NonBlocking,
     ) {
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
             anyhow::bail!("ActSync library busy")

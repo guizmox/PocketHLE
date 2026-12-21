@@ -318,7 +318,7 @@ fn copy_tree(source: &Path, target: &Path, overwrite: bool, root: bool) -> Resul
             if dest.is_dir() {
                 fs::remove_dir_all(&dest)?;
             }
-            fs::copy(entry.path(), dest)?;
+            pocket_host_fs::copy_data(entry.path(), dest)?;
         } else {
             bail!("Unsupported file in library");
         }

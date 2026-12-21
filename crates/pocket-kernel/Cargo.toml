@@ -20,6 +20,7 @@ default = ["audio-cpal"]
 audio-cpal = ["dep:cpal"]
 
 [dependencies]
+pocket-host-fs = { path = "../pocket-host-fs" }
 sha1 = "0.11"
 ab_glyph = "=0.2.33"
 ttf-parser = "=0.25.1"

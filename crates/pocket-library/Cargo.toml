@@ -13,7 +13,7 @@ release-updates = ["dep:ureq", "dep:rustls", "dep:rustls-native-certs", "dep:web
 
 [dependencies]
 getrandom = "0.3"
-pocket-file-lock = { path = "../pocket-file-lock" }
+pocket-host-fs = { path = "../pocket-host-fs" }
 pocket-kernel = { path = "../pocket-kernel", default-features = false }
 pocket-netcf = { path = "../pocket-netcf" }
 anyhow.workspace = true

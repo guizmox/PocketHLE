@@ -12,7 +12,7 @@ description = "PocketHLE top-level Emulator: glues loader, CPU, kernel and API s
 # Explicitly opt in to executable HARDWARE DIAG integration tests.
 arm-diagnostics = ["unicorn"]
 default = []
-unicorn = ["pocket-cpu/unicorn", "dep:pocket-file-lock", "dep:serde", "dep:serde_bytes", "dep:pocket-snapshot", "dep:time", "dep:mail-parser", "dep:base64", "dep:zip"]
+unicorn = ["pocket-cpu/unicorn", "dep:pocket-host-fs", "dep:serde", "dep:serde_bytes", "dep:pocket-snapshot", "dep:time", "dep:mail-parser", "dep:base64", "dep:zip"]
 # Real-time audio output via cpal. Forwards to the same feature on
 # the kernel + winceapi crates so that pulling it in here is enough
 # to activate the cpal stack across the whole stack. Off by default
@@ -33,7 +33,7 @@ tempfile = "3"
 zip = { version = "9.9", optional = true, default-features = false, features = ["deflate-flate2-zlib-rs"] }
 serde = { workspace = true, optional = true }
 serde_bytes = { workspace = true, optional = true }
-pocket-file-lock = { path = "../pocket-file-lock", optional = true }
+pocket-host-fs = { path = "../pocket-host-fs", optional = true }
 pocket-snapshot = { path = "../pocket-snapshot", optional = true }
 
 pocket-cab = { path = "../pocket-cab" }

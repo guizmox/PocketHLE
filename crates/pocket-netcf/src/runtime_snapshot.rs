@@ -421,7 +421,11 @@ mod tests {
         let bytes = std::fs::read(&executable).unwrap();
         let saves = tempfile::tempdir().unwrap();
         if let Some(settings) = std::env::var_os("POCKETHLE_DIAMOND_BEER_SETTINGS") {
-            std::fs::copy(settings, saves.path().join("Settings.xml")).unwrap();
+            std::fs::write(
+                saves.path().join("Settings.xml"),
+                std::fs::read(settings).unwrap(),
+            )
+            .unwrap();
         }
         let gpu = std::env::var_os("POCKETHLE_NETCF_TEST_GPU").is_some();
         let mut session = Session::start_in(

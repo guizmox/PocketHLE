@@ -129,7 +129,7 @@ fn decode_resource(source: &Path, destination: &Path, limit: u64) -> io::Result<
         }
     }
     output.flush()?;
-    super::persist_new(output, destination)?;
+    pocket_host_fs::persist_new(output, destination)?;
     Ok(decoder.total_out())
 }
 

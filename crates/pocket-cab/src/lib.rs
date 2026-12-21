@@ -24,8 +24,6 @@ use thiserror::Error;
 
 mod install_recovery;
 mod installer_resources;
-mod publish;
-pub use publish::persist_new;
 
 #[derive(Debug, Error)]
 pub enum CabError {
@@ -1510,7 +1508,7 @@ pub fn materialise_setup_names(root: &Path, files: &[CabFile]) -> Vec<(PathBuf, 
             }
         }
 
-        match fs::copy(&src.extracted_path, &dest) {
+        match pocket_host_fs::copy_data(&src.extracted_path, &dest) {
             Ok(_) => {
                 log::debug!("materialised {} as {}", src.short_name, dest.display());
                 created.push((src.extracted_path.clone(), dest));
@@ -1905,7 +1903,7 @@ pub fn materialise_install_header_names(
                 continue;
             }
         }
-        match fs::copy(&src.extracted_path, &dest) {
+        match pocket_host_fs::copy_data(&src.extracted_path, &dest) {
             Ok(_) => {
                 log::debug!("materialised {} as {}", src.short_name, dest.display());
                 created.push((src.extracted_path.clone(), dest));
@@ -2060,7 +2058,7 @@ mod tests {
             .unwrap();
         assert!(source.is_file());
 
-        fs::copy(&source, &second).unwrap();
+        pocket_host_fs::copy_data(&source, &second).unwrap();
         copies.push((source.clone(), second.clone()));
         remove_materialised_cab_sources(&root, Some(&setup), None, &copies, &root.join("app.exe"))
             .unwrap();

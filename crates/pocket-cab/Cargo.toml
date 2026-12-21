@@ -9,6 +9,7 @@ authors.workspace = true
 description = "Microsoft .CAB extractor wrapper for PocketHLE."
 
 [dependencies]
+pocket-host-fs = { path = "../pocket-host-fs" }
 thiserror.workspace = true
 log.workspace = true
 serde.workspace = true

@@ -54,7 +54,7 @@ fn preserve_host_folder(
     for file in crate::import_tree_files(&source)? {
         let target = destination.join(file.strip_prefix(&source).unwrap());
         fs::create_dir_all(target.parent().unwrap())?;
-        fs::copy(file, target)?;
+        pocket_host_fs::copy_data(file, target)?;
     }
     Ok(())
 }
