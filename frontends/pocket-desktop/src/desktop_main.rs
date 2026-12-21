@@ -231,7 +231,7 @@ fn run_launcher() -> Result<()> {
             .with_maximized(false)
             .with_min_inner_size([640.0, 420.0])
             .with_fullscreen(fullscreen)
-            .with_title(title),
+            .with_title(format!("{title} {}", env!("CARGO_PKG_VERSION"))),
         ..Default::default()
     };
     let mut library_slot = Some(library);

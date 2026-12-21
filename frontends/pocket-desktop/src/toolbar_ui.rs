@@ -26,7 +26,6 @@ pub enum Action {
 }
 
 pub struct State<'a> {
-    pub version: &'a str,
     pub selected: Option<Action>,
     pub resume: bool,
     pub import: bool,
@@ -142,24 +141,28 @@ fn button(ui: &mut Ui, action: Action, state: &State<'_>, width: f32) -> bool {
     .inner
 }
 
-fn group<const N: usize>(
+fn group(
     ui: &mut Ui,
     title: &str,
-    rows: &[[Action; N]],
-    width: f32,
+    rows: &[&[Action]],
+    column_width: f32,
     state: &State<'_>,
     selected: &mut Option<Action>,
 ) {
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-        ui.set_width(width * N as f32 + 6.0 * (N - 1) as f32);
+        const GAP: f32 = 6.0;
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        let columns = rows.iter().map(|row| row.len()).max().unwrap_or(0).max(1);
+        let span = (column_width + GAP) * columns as f32;
+        ui.set_width(span - GAP);
         ui.label(
             RichText::new(title)
                 .size(11.0)
                 .color(Color32::from_gray(163)),
         );
-        for row in rows {
+        for &row in rows.iter().filter(|row| !row.is_empty()) {
             ui.horizontal(|ui| {
+                let width = span / row.len() as f32 - GAP;
                 for action in row {
                     if button(ui, *action, state, width) {
                         *selected = Some(*action);
@@ -190,13 +193,6 @@ pub struct Output {
 pub fn show(ui: &mut Ui, state: &State<'_>) -> Output {
     use Action::*;
     let mut action = None;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("PocketHLE-Reborn {}", state.version)).size(17.0));
-        if state.resume && button(ui, Resume, state, 120.0) {
-            action = Some(Resume);
-        }
-    });
-    ui.add_space(3.0);
     egui::ScrollArea::horizontal()
         .id_source("main_toolbar_buttons")
         .auto_shrink([false, true])
@@ -205,7 +201,10 @@ pub fn show(ui: &mut Ui, state: &State<'_>) -> Output {
                 group(
                     ui,
                     "GAME LIBRARY",
-                    &[[Library, Import], [Backup, Restore]],
+                    &[
+                        &[Library, Import],
+                        if state.resume { &[Resume] } else { &[Backup, Restore] },
+                    ],
                     80.0,
                     state,
                     &mut action,
@@ -214,7 +213,7 @@ pub fn show(ui: &mut Ui, state: &State<'_>) -> Output {
                 group(
                     ui,
                     "SETTINGS",
-                    &[[Emulator, Game, Input], [ActSync, PocketPc, Gizmondo]],
+                    &[&[Emulator, Game, Input], &[ActSync, PocketPc, Gizmondo]],
                     98.0,
                     state,
                     &mut action,
@@ -224,8 +223,8 @@ pub fn show(ui: &mut Ui, state: &State<'_>) -> Output {
                     ui,
                     "FEATURES",
                     &[
-                        [Upscale, Filter, Rotation],
-                        [Fullscreen, Screenshot, Recording],
+                        &[Upscale, Filter, Rotation],
+                        &[Fullscreen, Screenshot, Recording],
                     ],
                     134.0,
                     state,
@@ -236,14 +235,14 @@ pub fn show(ui: &mut Ui, state: &State<'_>) -> Output {
                     group(
                         ui,
                         "SNAPSHOT",
-                        &[[SaveSnapshot], [RestoreSnapshot]],
+                        &[&[SaveSnapshot], &[RestoreSnapshot]],
                         128.0,
                         state,
                         &mut action,
                     );
                     separator(ui);
                 }
-                group(ui, "ABOUT", &[[About]], 80.0, state, &mut action);
+                group(ui, "ABOUT", &[&[About]], 80.0, state, &mut action);
             });
         });
     ui.separator();
@@ -257,7 +256,6 @@ mod tests {
 
     fn state() -> State<'static> {
         State {
-            version: env!("CARGO_PKG_VERSION"),
             selected: None,
             resume: false,
             import: true,
@@ -339,14 +337,15 @@ mod tests {
             pressed,
             modifiers: Default::default(),
         };
+        let width = ctx.screen_rect().width();
         frame(
             ctx,
             nav,
             state,
-            1280.0,
+            width,
             vec![egui::Event::PointerMoved(point), event(true)],
         );
-        frame(ctx, nav, state, 1280.0, vec![event(false)]).1
+        frame(ctx, nav, state, width, vec![event(false)]).1
     }
 
     #[test]
@@ -424,6 +423,26 @@ mod tests {
             assert!(rect.right() < 1240.0, "{label} is clipped");
             assert_eq!(click(&ctx, &mut nav, &state, rect.center()), Some(action));
         }
+    }
+
+    #[test]
+    fn returning_to_a_running_game_does_not_add_a_toolbar_row() {
+        let ctx = egui::Context::default();
+        let mut nav = Navigation::default();
+        let mut state = state();
+        state.snapshot = true;
+        let (library, _, _) = frame(&ctx, &mut nav, &state, 640.0, vec![]);
+        state.resume = true;
+        state.backup = false;
+        let (running, _, _) = frame(&ctx, &mut nav, &state, 640.0, vec![]);
+        let resume = text_rect(&running.shapes, "Return to game");
+        assert!(resume.left() >= 0.0 && resume.right() < 640.0);
+        assert!(resume.top() >= text_rect(&running.shapes, "Library (F8)").bottom());
+        assert_eq!(
+            text_rect(&library.shapes, "Page control").top(),
+            text_rect(&running.shapes, "Page control").top()
+        );
+        assert_eq!(click(&ctx, &mut nav, &state, resume.center()), Some(Action::Resume));
     }
 
     #[test]
@@ -509,7 +528,7 @@ mod tests {
             let state = state();
             let (output, _, page) = frame(&ctx, &mut nav, &state, width, vec![]);
             assert!(
-                text_rect(&output.shapes, "Page control").top() < 180.0,
+                text_rect(&output.shapes, "Page control").top() < 135.0,
                 "toolbar grew beyond two rows"
             );
             ctx.memory_mut(|m| m.request_focus(page));

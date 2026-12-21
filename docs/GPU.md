@@ -484,9 +484,11 @@ wait or frame count. Preserve the dispatched message ID across waits and
 snapshots. Nested timers and ordinary draws keep normal pacing.
 
 PocketHLE models standalone VGA and WVGA PocketPC screens at 192 dpi.
-By default, window metrics, pointer coordinates and GDI use 96 dpi from
-launch. Each logical pixel covers 2×2 panel pixels. `CEUX/HI_RES_AWARE`
-selects native coordinates. GAPI and `GETRAWFRAMEBUFFER` use panel pixels.
+[Windows Mobile compatibility scaling](https://learn.microsoft.com/en-us/previous-versions/bb416287(v=msdn.10))
+applies to executables targeting subsystem 4.20 or earlier unless they set
+`CEUX/HI_RES_AWARE`. They see 96 dpi for window metrics, pointer input and
+GDI. From subsystem 4.21 onward these use native coordinates. GAPI and
+`GETRAWFRAMEBUFFER` always use panel pixels.
 
 ### GAPI drawing threads and retained-pointer publication
 

@@ -1992,7 +1992,6 @@ impl PocketLauncher {
             .and_then(|slot| slot.timestamp)
             .map(pocket_library::snapshot_slot::format_timestamp);
         let state = State {
-            version: env!("CARGO_PKG_VERSION"),
             selected,
             resume: self.running_game.is_some() && self.screen != Screen::Run,
             import: !self.library_busy && self.file_dialog.is_none(),
@@ -8505,27 +8504,13 @@ impl eframe::App for PocketLauncher {
                 );
             });
             egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let reserve = 45.0;
-                    ui.add_sized(
-                        Vec2::new(
-                            (ui.available_width() - reserve).max(0.0),
-                            ui.text_style_height(&egui::TextStyle::Small),
-                        ),
-                        egui::Label::new(
-                            RichText::new(self.status.lines().next().unwrap_or("")).small(),
-                        )
-                        .truncate(true),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(self.status.lines().next().unwrap_or("")).small(),
                     )
-                    .on_hover_text(&self.status);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                .small()
-                                .color(Color32::from_gray(140)),
-                        );
-                    });
-                });
+                    .truncate(true),
+                )
+                .on_hover_text(&self.status);
                 ui.add(
                     egui::Label::new(
                         RichText::new(crate::controller_labels::text(

@@ -3058,7 +3058,12 @@ impl KernelState {
     }
 
     pub fn user_dpi(&self) -> u16 {
-        if self.image_metadata.high_resolution_aware {
+        // Windows Mobile virtualizes only applications targeting subsystem
+        // 4.20 or earlier. HI_RES_AWARE opts those older binaries out.
+        const NATIVE_DPI_SUBSYSTEM: u32 = (4 << 16) | 21;
+        if self.image_metadata.process_version >= NATIVE_DPI_SUBSYSTEM
+            || self.image_metadata.high_resolution_aware
+        {
             self.panel_dpi()
         } else {
             96

@@ -2050,6 +2050,49 @@ fn pocket_pc_logical_metrics_do_not_depend_on_display_ownership() {
 }
 
 #[test]
+fn pocket_pc_subsystem_controls_metrics_and_touch_before_graphics_startup() {
+    for (major, minor, aware, scale) in [
+        (4u32, 20u32, false, 2u32),
+        (4, 20, true, 1),
+        (4, 21, false, 1),
+        (5, 2, false, 1),
+    ] {
+        let (mut cpu, mut k, mut d) = fixture();
+        k.image_metadata.process_version = (major << 16) | minor;
+        k.image_metadata.high_resolution_aware = aware;
+        fullscreen_gx(&mut k, 800, 480);
+        k.controls.direct_surface_hwnd = 0;
+        k.gdi.shell_menus.gx_fullscreen = false;
+        k.pending_startup.clear();
+        k.pending_create = None;
+        let p = 0x50000000;
+        let (w, h) = (800 / scale, 480 / scale);
+        assert_eq!(value(&mut cpu, &mut k, &mut d, "GetSystemMetrics", &[0]), w);
+        assert_eq!(value(&mut cpu, &mut k, &mut d, "GetSystemMetrics", &[1]), h);
+        assert_eq!(
+            value(&mut cpu, &mut k, &mut d, "GetDeviceCaps", &[0, 88]),
+            192 / scale
+        );
+        value(&mut cpu, &mut k, &mut d, "GetClientRect", &[FAKE_HWND, p]);
+        assert_eq!(cpu.read_u32_le(p + 8).unwrap(), w);
+        assert_eq!(cpu.read_u32_le(p + 12).unwrap(), h);
+        k.pending_input
+            .push_back(InputEvent::PointerDown { x: 799, y: 479 });
+        assert_eq!(
+            value(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "PeekMessageW",
+                &[p, 0, WM_LBUTTONDOWN, WM_LBUTTONDOWN, 1]
+            ),
+            1
+        );
+        assert_eq!(cpu.read_u32_le(p + 12).unwrap(), (w - 1) | ((h - 1) << 16));
+    }
+}
+
+#[test]
 fn legacy_gdi_doubles_only_the_presented_copy() {
     let (_, mut k, _) = fixture();
     fullscreen_gx(&mut k, 480, 800);
