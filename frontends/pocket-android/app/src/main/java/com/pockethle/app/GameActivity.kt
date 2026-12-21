@@ -46,39 +46,32 @@ import kotlinx.coroutines.withContext
  * worker to stop on Back / `onDestroy`.
  */
 class GameActivity : AppCompatActivity() {
-    internal fun showShaders() {
-        val handle = session
-        lifecycleScope.launch {
-            val files = withContext(Dispatchers.IO) { runCatching { ExternalShader.files(gameRoot) } }
-                .getOrElse {
-                    Toast.makeText(this@GameActivity, "Shader directory unavailable", Toast.LENGTH_LONG).show()
-                    return@launch
-                }
-            if (isFinishing || session != handle) return@launch
-            val labels = listOf("Off") + files.map { it.nameWithoutExtension }
-            android.app.AlertDialog.Builder(this@GameActivity)
-                .setTitle(if (files.isEmpty()) "Import shaders in Emulator Options → Shaders" else "Shaders")
-                .setItems(labels.toTypedArray()) { _, index ->
-                    lifecycleScope.launch select@{
-                        val source = if (index == 0) null else withContext(Dispatchers.IO) {
-                            runCatching {
-                                val file = files[index - 1]
-                                require(file.canonicalFile == file && file.isFile)
-                                ExternalShader.Effect(file, file.inputStream().use(ExternalShader::read))
-                            }
-                        }.getOrElse {
-                            Toast.makeText(this@GameActivity, "Shader unavailable: ${it.message}", Toast.LENGTH_LONG).show()
-                            return@select
-                        }
-                        if (isFinishing || session != handle) return@select
-                        surface.queueEvent {
-                            glRenderer.selectShader(source)
-                            surface.requestRender()
-                        }
+    private var shaderRefresh: kotlinx.coroutines.Job? = null
+
+    // Read the saved game choice at launch and when returning from Game Options.
+    private fun refreshShader() {
+        shaderRefresh?.cancel()
+        if (gameId.isEmpty() || !::surface.isInitialized || !::glRenderer.isInitialized) return
+        shaderRefresh = lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val settings = JSONObject(NativeBridge.readGameSettings(gameRoot, gameId))
+                    val name = settings.optString("display_shader")
+                    if (name.isEmpty()) null else {
+                        val file = ExternalShader.files(gameRoot).firstOrNull { it.name == name }
+                            ?: error("Missing shader")
+                        ExternalShader.load(file)
                     }
                 }
-                .setNegativeButton("Cancel", null)
-                .show()
+            }
+            if (isFinishing || isDestroyed) return@launch
+            result.exceptionOrNull()?.let {
+                Toast.makeText(this@GameActivity, "Shader unavailable. Using the selected filter.", Toast.LENGTH_LONG).show()
+            }
+            surface.queueEvent {
+                glRenderer.selectShader(result.getOrNull())
+                surface.requestRender()
+            }
         }
     }
 
@@ -611,13 +604,7 @@ class GameActivity : AppCompatActivity() {
             contentDescription = "Session menu"
             setOnClickListener {
                 showSessionMenu(
-                    this@GameActivity, { session }, supportsActSync, glRenderer.grayscale,
-                    toggleGrayscale = {
-                        surface.queueEvent {
-                            glRenderer.toggleGrayscale()
-                            surface.requestRender()
-                        }
-                    },
+                    this@GameActivity, { session }, supportsActSync,
                     settings = ::settings,
                     stop = ::stop
                 )
@@ -802,17 +789,7 @@ class GameActivity : AppCompatActivity() {
         frontendFps = null
         if (::glRenderer.isInitialized) fpsMeter.reset(glRenderer.presentedFrameCount, System.nanoTime())
         if (::surface.isInitialized) surface.onResume()
-        if (::glRenderer.isInitialized) glRenderer.loadedShader?.let { effect ->
-            lifecycleScope.launch {
-                val available = withContext(Dispatchers.IO) {
-                    runCatching { effect.file.isFile && effect.file.canonicalFile == effect.file }.getOrDefault(false)
-                }
-                if (!available && !isFinishing) surface.queueEvent {
-                    glRenderer.forgetShader(effect)
-                    surface.requestRender()
-                }
-            }
-        }
+        refreshShader()
         updateCameraOrientation()
         CameraHost.resume()
         GpsHost.resume()
@@ -1354,6 +1331,7 @@ class GameActivity : AppCompatActivity() {
             if (grid.editing) return super.dispatchKeyEvent(event)
         }
         val keyAction=InputBindings.keyName(event)?.let {DeckInputPolicy.key(it)}
+        if (keyAction == DeckInputPolicy.Action.NEXT_FILTER && !event.hasNoModifiers()) return true
         if(keyAction!=null) {
             if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0 && ::glRenderer.isInitialized) performHostShortcut(keyAction)
             return true

@@ -11,6 +11,9 @@
         <SeekBarPreference android:key="frame_rate_limit" android:title="Frame rate limit" android:persistent="false" />
         <ListPreference android:key="gpu_compatibility_profile" android:title="GPU compatibility profile" android:persistent="false" />
     </PreferenceCategory>
+    <PreferenceCategory android:key="shaders_category" android:title="Shaders">
+        <ListPreference android:key="display_shader" android:title="Shader" android:persistent="false" />
+    </PreferenceCategory>
     <PreferenceCategory android:key="device_identity_category" android:title="Device Identity">
     </PreferenceCategory>
 </PreferenceScreen>

@@ -4,6 +4,14 @@ use eframe::glow::{self, HasContext};
 const VERTEX: &str = include_str!("../../shared-assets/shaders/reconstruction.vert");
 
 pub(crate) fn link(gl: &glow::Context, fragment: &str) -> Result<glow::Program, String> {
+    link_sources(gl, VERTEX, fragment)
+}
+
+pub(crate) fn link_sources(
+    gl: &glow::Context,
+    vertex: &str,
+    fragment: &str,
+) -> Result<glow::Program, String> {
     let prefix = if gl.version().is_embedded {
         "#version 300 es\nprecision highp float;\nprecision highp int;\n"
     } else {
@@ -14,7 +22,7 @@ pub(crate) fn link(gl: &glow::Context, fragment: &str) -> Result<glow::Program, 
         let mut attached = Vec::with_capacity(2);
         let result = (|| {
             for (kind, source) in [
-                (glow::VERTEX_SHADER, VERTEX),
+                (glow::VERTEX_SHADER, vertex),
                 (glow::FRAGMENT_SHADER, fragment),
             ] {
                 let shader = gl.create_shader(kind)?;

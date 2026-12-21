@@ -32,14 +32,9 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     private var uploaded: GameActivity.FrameSnapshot? = null
     private var texture = 0
     private var program = 0
-    @Volatile var grayscale = false
-        private set
-    private var grayscaleProgram = 0
     private var externalProgram = 0
-    @Volatile var loadedShader: ExternalShader.Effect? = null
-        private set
+    private var loadedShader: ExternalShader.Effect? = null
     private var pendingSource: ExternalShader.Effect? = null
-    private var externalEnabled = false
 
     private var vao = 0
     private var textureW = 0
@@ -59,31 +54,10 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         NativeBridge.nativePresentationCpuFilter(presentation, filter == "xbrz")
     }
 
-    /** GL thread only. Keep the uploaded frame and any cached SMAA result. */
-    fun toggleGrayscale() {
-        pendingSource = null
-        externalEnabled = false
-        grayscale = !grayscale
-    }
-
     // queueEvent may run before a surface exists. Link only in onDrawFrame.
     fun selectShader(source: ExternalShader.Effect?) {
         pendingSource = source
-        if (source == null) {
-            externalEnabled = false
-            grayscale = false
-        }
-    }
-
-    fun forgetShader(effect: ExternalShader.Effect) {
-        if (loadedShader !== effect) return
-        loadedShader = null
-        if (externalEnabled) {
-            externalEnabled = false
-            Handler(Looper.getMainLooper()).post {
-                Toast.makeText(app, "Shader unavailable. Restored the selected filter.", Toast.LENGTH_LONG).show()
-            }
-        }
+        if (source == null) loadedShader = null
     }
 
     private fun prepareExternal() {
@@ -91,36 +65,31 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         pendingSource = null
         try {
             if (externalProgram == 0 || candidate != loadedShader) {
-                val fragment = "#define POCKET_EXTERNAL 1\n" + asset("reconstruction.frag") +
-                    "\n#line 1\n" + candidate.code + "\n"
-                val next = compileProgram(asset("reconstruction.vert"), fragment)
+                val next = if (candidate.preset == null) {
+                    val fragment = "#define POCKET_EXTERNAL 1\n" + asset("reconstruction.frag") +
+                        "\n#line 1\n" + candidate.code + "\n"
+                    compileProgram(asset("reconstruction.vert"), fragment)
+                } else {
+                    val vertex = LibretroPreset.vertex(candidate.code, asset("libretro.vert"))
+                    val id = compileProgram(vertex, "#define FRAGMENT 1\n#line 1\n${candidate.code}\n")
+                    try {
+                        LibretroPreset.checkInputs(id)
+                        id
+                    } catch (e: Exception) {
+                        glDeleteProgram(id)
+                        throw e
+                    }
+                }
                 if (externalProgram != 0) glDeleteProgram(externalProgram)
                 externalProgram = next
                 loadedShader = candidate
             }
-            grayscale = false
-            externalEnabled = true
         } catch (e: Exception) {
             Log.w("PocketHLE", "Shader rejected", e)
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(app, "Shader rejected: ${e.message?.take(120)}", Toast.LENGTH_LONG).show()
             }
-            if (externalProgram == 0 && candidate == loadedShader) externalEnabled = false
-        }
-    }
-
-    private fun prepareGrayscale() {
-        try {
-            grayscaleProgram = compileProgram(
-                asset("reconstruction.vert"),
-                "#define POCKET_GRAYSCALE 1\n" + asset("reconstruction.frag")
-            )
-        } catch (e: Exception) {
-            grayscale = false
-            Log.w("PocketHLE", "Grayscale unavailable, keeping color", e)
-            Handler(Looper.getMainLooper()).post {
-                Toast.makeText(app, "Grayscale unavailable", Toast.LENGTH_SHORT).show()
-            }
+            if (externalProgram == 0 && candidate == loadedShader) loadedShader = null
         }
     }
 
@@ -129,7 +98,6 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         // Context recreation destroys old GL names; do not try to delete them in the new context.
         smaa = null
         externalProgram = 0
-        grayscaleProgram = 0
         sharedProgram=0;sharedFbo=0;sharedFrame=null;packedProgram=0;packedTexture=0
         uploadKind=0
         try {
@@ -156,8 +124,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             glDeleteProgram(externalProgram)
             externalProgram = 0
         }
-        if (pendingSource != null || (externalEnabled && externalProgram == 0)) prepareExternal()
-        if (grayscale && grayscaleProgram == 0) prepareGrayscale()
+        if (pendingSource != null || (loadedShader != null && externalProgram == 0)) prepareExternal()
         if (frame.sharedToken != 0L) {
             val drawn = NativeBridge.nativeDrawPresentation(presentation,this)
             if (!drawn) uploaded?.let { renderFrame(it) }
@@ -229,20 +196,23 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                 frame.presentationWidth,frame.presentationHeight,turn,pocketPc,controllerFullscreen)
             val drawnW=rect.width;val drawnH=rect.height
             val x=rect.left;val y=viewH-rect.top-drawnH
-            val display = when {
-                externalEnabled && externalProgram != 0 -> externalProgram
-                grayscale -> grayscaleProgram
-                else -> program
-            }
+            val display = if (externalProgram != 0) externalProgram else program
             glViewport(x,y,drawnW,drawnH);glUseProgram(display)
             glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,filtered)
-            glUniform1i(glGetUniformLocation(display,"u_frame"),0)
-            glUniform2f(glGetUniformLocation(display,"u_size"),textureW.toFloat(),textureH.toFloat())
-            val mode = when(filter) { "none","nearest" -> 0; "bilinear","xbrz","smaa_soft" -> 1; "bicubic" -> 2; "lanczos" -> 4; else -> 3 }
-            glUniform1i(glGetUniformLocation(display,"u_filter"),mode)
             val uv = when(turn) { 90 -> floatArrayOf(0f,1f,0f,-1f,1f,0f);180 -> floatArrayOf(1f,1f,-1f,0f,0f,-1f);270 -> floatArrayOf(1f,0f,0f,1f,-1f,0f);else -> floatArrayOf(0f,0f,1f,0f,0f,1f) }
             listOf("u_origin","u_dx","u_dy").forEachIndexed { i,name -> glUniform2f(glGetUniformLocation(display,name),uv[i*2],uv[i*2+1]) }
-            glDrawArrays(GL_TRIANGLES,0,3)
+            val preset = if (externalProgram != 0) loadedShader?.preset else null
+            if (preset != null) {
+                val rotated = turn == 90 || turn == 270
+                preset.draw(display, textureW, textureH,
+                    if (rotated) drawnH else drawnW, if (rotated) drawnW else drawnH)
+            } else {
+                glUniform1i(glGetUniformLocation(display,"u_frame"),0)
+                glUniform2f(glGetUniformLocation(display,"u_size"),textureW.toFloat(),textureH.toFloat())
+                val mode = when(filter) { "none","nearest" -> 0; "bilinear","xbrz","smaa_soft" -> 1; "bicubic" -> 2; "lanczos" -> 4; else -> 3 }
+                glUniform1i(glGetUniformLocation(display,"u_filter"),mode)
+                glDrawArrays(GL_TRIANGLES,0,3)
+            }
             if (countFps) frameCounter.presented(frame)
             if (!drewFirstFrame) {
                 drewFirstFrame = true
@@ -306,8 +276,6 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if(program!=0) glDeleteProgram(program)
         if (externalProgram != 0) glDeleteProgram(externalProgram)
         externalProgram = 0
-        if (grayscaleProgram != 0) glDeleteProgram(grayscaleProgram)
-        grayscaleProgram = 0
         if(sharedProgram!=0) glDeleteProgram(sharedProgram)
         if(packedProgram!=0) glDeleteProgram(packedProgram)
         if(packedTexture!=0) glDeleteTextures(1,intArrayOf(packedTexture),0)

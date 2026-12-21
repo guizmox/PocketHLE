@@ -913,6 +913,25 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_readGameSettings<'loc
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_clearDisplayShader<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    library_root: JString<'local>,
+    name: JString<'local>,
+) -> jstring {
+    let Some(root) = jstring_to_path(&mut env, library_root) else {
+        return new_jstring(&env, error_json("missing library root"));
+    };
+    let Some(name) = jstring_to_string(&mut env, name) else {
+        return new_jstring(&env, error_json("missing shader name"));
+    };
+    match Library::open(&root).and_then(|mut lib| lib.clear_display_shader(&name)) {
+        Ok(()) => new_jstring(&env, "{\"ok\":true}"),
+        Err(e) => new_jstring(&env, error_json(&format!("clearDisplayShader: {e:#}"))),
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_pockethle_app_NativeBridge_writeGameSettings<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,

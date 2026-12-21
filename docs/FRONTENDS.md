@@ -112,6 +112,7 @@ The toolbar groups **Game library**, **Settings**, **Features**, **Snapshot** an
 **About**. Small windows scroll horizontally. Use directions to select a button,
 South to activate it, and **L3** to switch between the toolbar and page.
 **Return to game** resumes a session running behind a settings page.
+Choose [shaders](OPTIONS.md#shaders) in **Game Options**.
 
 Features provides **Upscale ×2**, **Filter**, **Rotation**, **Fullscreen**,
 **Screenshot** and **Record video**. See [display actions and settings](OPTIONS.md#other-launcher-and-in-game-actions)

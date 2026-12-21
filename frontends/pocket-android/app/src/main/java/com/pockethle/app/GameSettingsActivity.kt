@@ -3,6 +3,10 @@ package com.pockethle.app
 import android.os.Bundle
 import androidx.appcompat.widget.Toolbar
 import androidx.preference.ListPreference
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -54,6 +58,32 @@ class GameSettingsActivity : HostKeyActivity() {
             val graphics = display?.optJSONObject("graphics")
             val showGles = !isGizmondo && (current.windowsCe != null || graphics?.optBoolean("gles") == true)
             setPreferencesFromResource(R.xml.preferences_game, rootKey)
+            findPreference<ListPreference>("display_shader")?.apply {
+                isEnabled = false
+                lifecycleScope.launch {
+                    val files = withContext(Dispatchers.IO) { runCatching { ExternalShader.files(rootDir) } }
+                    val names = files.getOrElse {
+                        summary = "Shader directory unavailable"
+                        return@launch
+                    }.map { it.name }
+                    entries = (listOf("Off") + names).toTypedArray()
+                    entryValues = (listOf("") + names).toTypedArray()
+                    value = current.displayShader.takeIf { it in names }.orEmpty()
+                    if (names.isEmpty()) {
+                        summary = "Off · Import files in Emulator Options → Shaders."
+                    } else {
+                        summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
+                        isEnabled = true
+                    }
+                }
+                setOnPreferenceChangeListener { _, newValue ->
+                    val previous = current
+                    current = current.copy(displayShader = newValue.toString())
+                    val saved = writeGameSettings()
+                    if (!saved) current = previous
+                    saved
+                }
+            }
             findPreference<ListPreference>("upscale_filter")?.apply {
                 val filters = PresentationFilters.ids
                 entries = filters.map(PresentationFilters::label).toTypedArray()
@@ -447,7 +477,8 @@ class GameSettingsActivity : HostKeyActivity() {
             val frameLimitSaved = saved != null && saved.has("frame_rate_limit") && (if (saved.isNull("frame_rate_limit")) null else saved.optString("frame_rate_limit")) == current.frameRateLimit
             val versionSaved = saved != null && (if (saved.isNull("pocketpc_version")) null else saved.optString("pocketpc_version")) == current.pocketpcVersion
             val eglFormatSaved = saved?.optString("egl_surface_format") == current.eglSurfaceFormat
-            val filterSaved = saved?.optString("upscale_filter") == current.upscaleFilter
+            val filterSaved = saved?.optString("upscale_filter") == current.upscaleFilter &&
+                saved.optString("display_shader") == current.displayShader
             val keyboardSaved = saved != null && (if (saved.isNull("direct_keyboard_input")) null
                 else saved.optBoolean("direct_keyboard_input")) == current.directKeyboardInput
             val succeeded = keyboardSaved && result?.optBoolean("ok", false) == true && frameLimitSaved && versionSaved && eglFormatSaved && filterSaved && saved?.optString("screen") == current.screen

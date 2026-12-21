@@ -296,69 +296,6 @@ unsafe fn repaint(
     pixels
 }
 #[test]
-#[ignore = "requires native EGL desktop GL/GLES"]
-fn grayscale_repaints_without_reuploading_or_changing_the_filter() {
-    unsafe {
-        for es in [false, true] {
-            let ui = Ui::new(es);
-            let gl =
-                glow::Context::from_loader_function_cstr(|n| (ui.get)(n.as_ptr()).cast_const());
-            let mut owner = pocket_gles::gpu::ExternalGpuContext::capture_current().unwrap();
-            let mut r = reconstruction::Reconstruction::new(
-                &gl,
-                Some(owner.consumer()),
-                Arc::new(AtomicBool::new(false)),
-                true,
-            )
-            .unwrap();
-            let (texture, target) = output(&gl, 96, 64);
-            let frame = frame(owner.source(), 320, 240, 1, 11);
-            let mut cpu = frame.clone();
-            cpu.shared = None;
-            let uv = [0., 1., 0., -1., 1., 0.];
-            let mut cached = None;
-            for source in [&frame, &cpu] {
-                for filter in 0..=7 {
-                    if filter == 6 && source.shared.is_some() {
-                        continue; // xBRZ uses CPU pixels.
-                    }
-                    let color = paint(&gl, &mut r, source, filter, uv, target);
-                    assert_eq!(r.grayscale_program, cached);
-                    assert!(color.chunks_exact(4).any(|p| p[0] != p[1]));
-                    let image = r.drawn_image_id();
-                    let input = r.texture;
-                    assert!(r.toggle_grayscale());
-                    let gray = repaint(&gl, &mut r, filter, uv);
-                    assert!(r.grayscale_program.is_some());
-                    cached = r.grayscale_program;
-                    for (src, dst) in color.chunks_exact(4).zip(gray.chunks_exact(4)) {
-                        let y = 0.2126 * src[0] as f32
-                            + 0.7152 * src[1] as f32
-                            + 0.0722 * src[2] as f32;
-                        assert!((dst[0] as f32 - y).abs() <= 1.1);
-                        assert_eq!(dst, &[dst[0], dst[0], dst[0], src[3]]);
-                    }
-                    assert!(!r.toggle_grayscale());
-                    assert_eq!(repaint(&gl, &mut r, filter, uv), color);
-                    assert_eq!(r.drawn_image_id(), image);
-                    assert_eq!(r.texture, input);
-                }
-            }
-            assert!(r.toggle_grayscale());
-            r.end_session();
-            assert!(!r.grayscale);
-            r.destroy(&gl);
-            drop(frame);
-            drop(cpu);
-            owner.close();
-            gl.delete_framebuffer(target);
-            gl.delete_texture(texture);
-            assert_eq!(gl.get_error(), glow::NO_ERROR);
-        }
-    }
-}
-
-#[test]
 #[ignore = "requires native EGL desktop GL/GLES; compares real presenter paths"]
 fn presenter_shared_and_cpu_paths_match_all_gpu_filters_and_fallbacks() {
     unsafe {
@@ -971,6 +908,107 @@ fn displayed_identity_follows_painted_image_not_queued_or_failed_frames() {
 }
 #[test]
 #[ignore = "requires native EGL desktop GL/GLES"]
+fn libretro_presets_rotate_filter_and_recover() {
+    unsafe {
+        for es in [false, true] {
+            let ui = Ui::new(es);
+            let gl =
+                glow::Context::from_loader_function_cstr(|n| (ui.get)(n.as_ptr()).cast_const());
+            let mut owner = pocket_gles::gpu::ExternalGpuContext::capture_current().unwrap();
+            let mut r = reconstruction::Reconstruction::new(
+                &gl,
+                Some(owner.consumer()),
+                Arc::new(AtomicBool::new(false)),
+                true,
+            )
+            .unwrap();
+            let (texture, target) = output(&gl, 96, 64);
+            let f = frame(owner.source(), 40, 30, 1, 11);
+            let uv = [0., 1., 0., -1., 1., 0.];
+            let dir = tempfile::tempdir().unwrap();
+            let examples =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shaders");
+            let retro = examples.join("Retro");
+            let root = dir.path();
+            for name in ["Linear.glslp", "Nearest.glslp"] {
+                crate::shader_library::install(root, &retro.join(name)).unwrap();
+            }
+            r.begin_session(1);
+            for coords in [
+                [0., 0., 1., 0., 0., 1.],
+                uv,
+                [1., 1., -1., 0., 0., -1.],
+                [1., 0., 0., 1., -1., 0.],
+            ] {
+                let reference = paint(&gl, &mut r, &f, 1, coords, target);
+                r.external.select(root, "Linear.glslp");
+                let result = repaint(&gl, &mut r, 0, coords);
+                let notice = r.external.take_notice().unwrap();
+                assert!(notice.starts_with("Shader loaded"), "{notice}");
+                assert!(result == reference, "identity changed");
+                r.external.select(root, "Nearest.glslp");
+                let nearest = repaint(&gl, &mut r, 1, coords);
+                assert!(r
+                    .external
+                    .take_notice()
+                    .unwrap()
+                    .starts_with("Shader loaded"));
+                assert!(nearest != result);
+                let bad = dir.path().join("Bad.glslp");
+                std::fs::write(&bad, "shaders=1\nshader0=Bad.glsl").unwrap();
+                let source = std::fs::read_to_string(retro.join("shaders/Copy.glsl")).unwrap();
+                std::fs::write(
+                    dir.path().join("Bad.glsl"),
+                    source
+                        .replace("in vec2 uv;", "in vec2 uv; uniform sampler2D PrevTexture;")
+                        .replace(
+                            "texture(Texture, uv)",
+                            "texture(Texture, uv)+texture(PrevTexture,uv)",
+                        ),
+                )
+                .unwrap();
+                r.external.request(&bad);
+                assert!(repaint(&gl, &mut r, 1, coords) == nearest);
+                let error = r.external.take_notice().unwrap();
+                assert!(error.contains("PrevTexture"), "{error}");
+                assert!(r.external.forget(&root.join("shaders/Nearest.glslp")));
+                assert!(repaint(&gl, &mut r, 1, coords) == reference);
+            }
+            if let Some(pack) = std::env::var_os("POCKET_GLSL_SHADERS") {
+                for path in [
+                    "nearest.glslp",
+                    "bilinear.glslp",
+                    "interpolation/sharp-bilinear-simple.glslp",
+                    "interpolation/sharp-bilinear.glslp",
+                    "sharpen/adaptive-sharpen.glslp",
+                ] {
+                    let original = std::path::Path::new(&pack).join(path);
+                    crate::shader_library::install(root, &original).unwrap();
+                    r.external
+                        .select(root, original.file_name().unwrap().to_str().unwrap());
+                    repaint(&gl, &mut r, 1, uv);
+                    let notice = r.external.take_notice().unwrap();
+                    assert!(
+                        notice.starts_with("Shader loaded"),
+                        "{path} es={es}: {notice}"
+                    );
+                    r.external.select(root, "");
+                    assert!(r.external.preset_linear().is_none());
+                }
+            }
+            r.end_session();
+            r.collect_session_resources(&gl);
+            r.destroy(&gl);
+            drop(f);
+            owner.close();
+            gl.delete_framebuffer(target);
+            gl.delete_texture(texture);
+            assert_eq!(gl.get_error(), glow::NO_ERROR);
+        }
+    }
+}
+#[test]
+#[ignore = "requires native EGL desktop GL/GLES"]
 fn external_effects_reload_and_restore_on_a_retained_frame() {
     unsafe {
         for es in [false, true] {
@@ -998,7 +1036,7 @@ fn external_effects_reload_and_restore_on_a_retained_frame() {
                 let notice = r.external.take_notice().unwrap();
                 assert!(notice.starts_with("Shader loaded"), "{name}: {notice}");
             }
-            assert!(!r.external.toggle());
+            r.external.disable();
             assert!(f.deferred.as_ref().unwrap().cached_rgba().is_none());
             for filter in [0, 1, 2, 3, 4, 5, 7, 6] {
                 if filter == 6 {
@@ -1037,27 +1075,15 @@ fn external_effects_reload_and_restore_on_a_retained_frame() {
                     .take_notice()
                     .unwrap()
                     .starts_with("Shader rejected"));
-                assert!(!r.external.toggle());
-                assert_eq!(repaint(&gl, &mut r, filter, uv), color);
-                assert!(r.external.toggle());
-                assert_eq!(repaint(&gl, &mut r, filter, uv), effect);
-                assert!(r.toggle_grayscale());
-                let gray = repaint(&gl, &mut r, filter, uv);
-                assert!(gray.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2]));
-                assert!(!r.toggle_grayscale());
-                assert_eq!(repaint(&gl, &mut r, filter, uv), color);
                 assert_eq!(r.drawn_image_id(), image);
-                assert!(r.external.toggle());
                 assert!(!r.external.forget(&dir.path().join("unrelated.glsl")));
                 assert_eq!(repaint(&gl, &mut r, filter, uv), effect);
                 assert!(r.external.forget(&file));
                 assert_eq!(repaint(&gl, &mut r, filter, uv), color);
-                assert!(!r.external.toggle());
                 assert_eq!(r.texture, input);
             }
             r.end_session();
             r.collect_session_resources(&gl);
-            assert!(!r.external.toggle());
             r.destroy(&gl);
             drop(f);
             owner.close();

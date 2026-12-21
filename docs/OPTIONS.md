@@ -103,25 +103,23 @@ Lanczos, Bilinear and Nearest.
 For PocketPC and Gizmondo, [controller shortcuts](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
 also cycle the current entry's filter. See [filter choices and rendering cost](GPU.md#display-size-and-filters).
 
-Toggle grayscale for the current session with **Shift+F9** on Desktop or
-**Menu → Grayscale** on Android (**Restore color** to turn it off).
-It runs after the selected filter and leaves host controls in color.
-
 ## Shaders
 
-Open **Emulator Options → Shaders** to import or remove shared effects.
-Import copies a trusted PocketHLE `.glsl` file into the library's `shaders`
-folder. Changes take effect immediately. Existing names cannot be overwritten.
-Confirm removal to delete only the installed copy. Removing the active shader
-restores the selected presentation filter.
+Select a game and open **Game Options → Shaders**. Choose **Off** or one
+installed effect. Desktop applies the choice with **Save**. **Cancel** keeps
+the previous setting. Android saves the choice immediately and applies it
+when you return to play. During a session use **Menu → Settings → Shaders**
+on Android. Each game remembers its own choice.
 
-During play, **Ctrl+F9** opens a shader on Desktop. **Ctrl+Shift+F9** toggles
-the loaded effect. On Android use **Menu → Shaders** and choose a name or
-**Off**. Grayscale and external effects are mutually exclusive. Selection
-lasts for the session. A failed replacement leaves the previous effect intact.
+Use **Emulator Options → Shaders** to manage the shared collection. Extract
+the pack first. Import a trusted PocketHLE `.glsl` or a supported single-pass
+Libretro `.glslp`. Android asks you to select the referenced `.glsl` as a
+second document. Existing names cannot be overwritten.
 
-See [examples and file format](../examples/shaders/README.md). Extract the
-files before import. Libretro presets are not supported yet.
+Removing an installed copy sets affected games to **Off** and preserves
+their filters and the original files. A missing file at launch falls back
+to the selected filter. A link failure during play keeps the last working
+program for that session. See [examples and limits](../examples/shaders/README.md).
 
 ## Global PocketPC options
 
@@ -326,8 +324,8 @@ library, plus Continue when the current session can still run. See
 **Windows CE profile** selects CE 2.11, 3, 4, 5 or 6 explicitly. It determines
 the system version and API-set ABI. Export names come from the imported image.
 Changing the profile can invalidate a snapshot captured with the previous
-profile. Screen, rotation and the [presentation filter](#presentation-filter)
-reuse the existing per-entry settings. The guest desktop uses
+profile. Screen, rotation, the [presentation filter](#presentation-filter)
+and [shader](#shaders) reuse the existing per-entry settings. The guest desktop uses
 [host keyboard and pointer input](FRONTENDS.md#android-controls).
 
 On Desktop and Android, Windows CE images default to **Direct Keyboard**. Under **Game Options → Controls → Control mode**, choose **Normal** to use the configured bindings instead. Relaunch the image after changing modes. Normal restores the on-screen controls.

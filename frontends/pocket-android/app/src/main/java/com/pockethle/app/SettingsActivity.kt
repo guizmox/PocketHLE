@@ -39,16 +39,44 @@ class SettingsActivity : HostKeyActivity() {
 
     class GlobalPreferencesFragment : ScrollingTitlePreferenceFragment() {
         private lateinit var rootDir: String
+        private var descriptor: ExternalShader.Document? = null
+
+        override fun onSaveInstanceState(outState: Bundle) {
+            super.onSaveInstanceState(outState)
+            descriptor?.let {
+                outState.putString("presetName", it.name)
+                outState.putByteArray("presetBytes", it.bytes)
+            }
+        }
+
         private val shaderPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val pending = descriptor
+            descriptor = null
             if (uri == null) return@registerForActivityResult
             val app = requireContext().applicationContext
             lifecycleScope.launch {
                 val message = try {
+                    val document = withContext(Dispatchers.IO) {
+                        ExternalShader.document(app.contentResolver, uri, pending != null)
+                    }
+                    if (pending == null && document.name.endsWith(".glslp", true)) {
+                        val preset = LibretroPreset.parse(document.bytes)
+                        AlertDialog.Builder(requireContext())
+                            .setTitle("Select shader source")
+                            .setMessage("Choose ${preset.source} from the extracted pack.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Choose") { _, _ ->
+                                descriptor = document
+                                pickShader()
+                            }.show()
+                        return@launch
+                    }
                     val name = withContext(Dispatchers.IO) {
-                        ExternalShader.importFile(app.contentResolver, uri, rootDir)
+                        val input = pending ?: document
+                        ExternalShader.install(rootDir, input.name, input.bytes, document.takeIf { pending != null })
                     }
                     refreshShaders()
-                    "Imported $name. Choose it from Menu → Shaders during play."
+                    "Imported $name. Choose it in Game Options → Shaders."
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -57,6 +85,8 @@ class SettingsActivity : HostKeyActivity() {
                 Toast.makeText(app, message, Toast.LENGTH_LONG).show()
             }
         }
+
+        private fun pickShader(): Unit = shaderPicker.launch(arrayOf("*/*"))
 
         private var shaderRefresh: kotlinx.coroutines.Job? = null
 
@@ -82,7 +112,7 @@ class SettingsActivity : HostKeyActivity() {
                         setOnPreferenceClickListener {
                             AlertDialog.Builder(requireContext())
                                 .setTitle("Remove ${file.name}?")
-                                .setMessage("Remove this copy for all games? The original file will be kept.")
+                                .setMessage("Remove this copy and disable it for all games? The original file will be kept.")
                                 .setNegativeButton("Cancel", null)
                                 .setPositiveButton("Remove") { _, _ -> removeShader(file.name) }
                                 .show()
@@ -95,7 +125,13 @@ class SettingsActivity : HostKeyActivity() {
 
         private fun removeShader(name: String) {
             lifecycleScope.launch {
-                val result = withContext(Dispatchers.IO) { runCatching { ExternalShader.remove(rootDir, name) } }
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val response = JSONObject(NativeBridge.clearDisplayShader(rootDir, name))
+                        check(response.optBoolean("ok")) { response.optString("error") }
+                        ExternalShader.remove(rootDir, name)
+                    }
+                }
                 if (!isAdded) return@launch
                 val message = result.fold({ "Removed $name" }, { "Cannot remove shader: ${it.message}" })
                 Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
@@ -106,6 +142,9 @@ class SettingsActivity : HostKeyActivity() {
         private var current: LauncherConfig = LauncherConfig.default()
         private var original: LauncherConfig = current
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
+            val name = savedInstanceState?.getString("presetName")
+            val bytes = savedInstanceState?.getByteArray("presetBytes")
+            if (name != null && bytes != null) descriptor = ExternalShader.Document(name, bytes)
             rootDir = LibraryPaths.root(requireContext())
             current = readConfig() ?: LauncherConfig.default()
             original = current
@@ -307,7 +346,8 @@ class SettingsActivity : HostKeyActivity() {
                 }
             })
             findPreference<Preference>("import_shader")!!.setOnPreferenceClickListener {
-                shaderPicker.launch(arrayOf("*/*"))
+                descriptor = null
+                pickShader()
                 true
             }
             findPreference<androidx.preference.PreferenceCategory>("graphics_options")!!.addPreference(SwitchPreferenceCompat(requireContext()).apply {

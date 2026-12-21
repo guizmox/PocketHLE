@@ -112,6 +112,7 @@ data class GameSettings(
     val rotation: String,
     val frameRateLimit: String? = null,
     val upscaleFilter: String = PresentationFilters.DEFAULT,
+    val displayShader: String = "",
     val gpuCompatibilityProfile: String = "generic",
     val windowsCe: String? = null,
     val directKeyboardInput: Boolean? = null,
@@ -154,6 +155,7 @@ data class GameSettings(
         put("screen", screen)
         put("rotation", rotation)
         put("upscale_filter", upscaleFilter)
+        put("display_shader", displayShader)
         put("pocketpc_touch_steering", pocketpcTouchSteering)
         put("pocketpc_tilt_input", pocketpcTiltInput?.id ?: JSONObject.NULL)
         put("accelerometer_arrows", accelerometerArrows)
@@ -214,6 +216,7 @@ data class GameSettings(
             instructionsPerSlice = obj.optLong("instructions_per_slice", 1_000_000L),
             screen = obj.optString("screen", "portrait"),
             rotation = obj.optString("rotation", "none").ifEmpty { "none" },
+            displayShader = obj.optString("display_shader"),
             upscaleFilter = obj.optString("upscale_filter").takeIf { it in PresentationFilters.ids }
                 ?: PresentationFilters.DEFAULT,
             dpadDeadzone = obj.optString("dpad_deadzone", "large"),

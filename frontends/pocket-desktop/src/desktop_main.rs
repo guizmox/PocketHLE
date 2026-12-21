@@ -18,6 +18,7 @@ mod desktop_pointer;
 mod display_program;
 mod executable_picker;
 mod external_shader;
+mod libretro;
 mod file_dialog;
 mod fullscreen_layout;
 mod gamepad;

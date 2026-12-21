@@ -1,7 +1,8 @@
 //! Installed shaders are private copies. Never remove an import source by path.
 use crate::{
     controller_ui,
-    external_shader::{read_file, validate},
+    external_shader::{read_file, valid_name, validate},
+    libretro::Preset,
 };
 use eframe::egui;
 use std::{
@@ -9,29 +10,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn valid_name(name: &str) -> bool {
-    let Some((stem, ext)) = name.rsplit_once('.') else {
-        return false;
-    };
-    ext.eq_ignore_ascii_case("glsl")
-        && (1..=64).contains(&stem.len())
-        && !stem.starts_with(' ')
-        && stem
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'-'))
-}
-
-fn install(root: &Path, path: &Path) -> Result<String, String> {
-    use std::io::Write;
+pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
     let bytes = read_file(path)?;
-    validate(&bytes)?;
     let dir = root.join("shaders");
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("Invalid shader name")?;
     if !valid_name(name) {
-        return Err("Use a simple .glsl filename (up to 64 characters)".into());
+        return Err("Use a simple .glsl or .glslp filename (up to 64 characters)".into());
     }
     if !dir.exists() {
         std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
@@ -40,19 +27,54 @@ fn install(root: &Path, path: &Path) -> Result<String, String> {
         return Err("Invalid shader directory".into());
     }
     let destination = dir.join(name);
-    let mut output = std::fs::File::create_new(&destination).map_err(|e| {
+    if name.to_ascii_lowercase().ends_with(".glslp") {
+        let preset = Preset::parse(&bytes)?;
+        let source = crate::external_shader::read_bounded(
+            &preset.resolve(path)?,
+            crate::libretro::MAX_SOURCE,
+        )?;
+        crate::libretro::code(&source)?;
+        let sources = dir.join(".sources");
+        if !sources.exists() {
+            fs::create_dir(&sources).map_err(|e| e.to_string())?;
+        }
+        if sources.is_symlink() || !sources.is_dir() {
+            return Err("Invalid source directory".into());
+        }
+        let copy = sources.join(format!("{name}.glsl"));
+        write_new(&copy, &source)?;
+        let descriptor = format!(
+            "shaders = 1\nshader0 = \".sources/{name}.glsl\"\nfilter_linear0 = {}\n",
+            preset.linear
+        );
+        if let Err(e) = write_new(&destination, descriptor.as_bytes()) {
+            let _ = fs::remove_file(copy);
+            return Err(e);
+        }
+    } else {
+        validate(&bytes)?;
+        write_new(&destination, &bytes)?;
+    }
+    Ok(format!(
+        "Imported {name} · Select it in Game Options → Shaders"
+    ))
+}
+
+fn write_new(destination: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut output = std::fs::File::create_new(destination).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             "Shader already exists. Rename the file to keep both.".to_owned()
         } else {
             e.to_string()
         }
     })?;
-    if let Err(e) = output.write_all(&bytes) {
+    if let Err(e) = output.write_all(bytes) {
         drop(output);
         let _ = std::fs::remove_file(destination);
         return Err(e.to_string());
     }
-    Ok(format!("Imported {name} · Ctrl+F9 during play"))
+    Ok(())
 }
 
 fn installed(root: &Path) -> Result<Vec<String>, String> {
@@ -84,6 +106,15 @@ fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
         return Err("Shader file unavailable".into());
     }
     fs::remove_file(&file).map_err(|e| e.to_string())?;
+    let sources = dir.join(".sources");
+    if name.to_ascii_lowercase().ends_with(".glslp") && !sources.is_symlink() {
+        let copy = sources.join(format!("{name}.glsl"));
+        if copy.is_file() && !copy.is_symlink() {
+            if let Err(e) = fs::remove_file(copy) {
+                log::warn!("Failed to clean up preset source: {e}");
+            }
+        }
+    }
     Ok(file)
 }
 
@@ -112,9 +143,40 @@ impl ShaderLibrary {
         result.unwrap_or_else(|e| format!("Shader import failed: {e}"))
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, root: &Path) -> Option<Action> {
+    pub fn choose(&self, ui: &mut egui::Ui, selection: &mut String) {
         ui.heading("Shaders");
-        ui.label("Shared across games. Changes apply immediately. Load a shader during play with Ctrl+F9.");
+        if let Some(error) = &self.error {
+            ui.label(error);
+            return;
+        }
+        if !self.names.contains(selection) {
+            selection.clear();
+        }
+        let label = if selection.is_empty() {
+            "Off"
+        } else {
+            selection.as_str()
+        };
+        controller_ui::ComboBox::from_id_source("game_display_shader")
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                controller_ui::selectable_value(ui, selection, String::new(), "Off");
+                for name in &self.names {
+                    controller_ui::selectable_value(ui, selection, name.clone(), name.as_str());
+                }
+            });
+        if self.names.is_empty() {
+            ui.weak("Import files in Emulator Options → Shaders.");
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        library: &mut pocket_library::Library,
+    ) -> Option<Action> {
+        ui.heading("Shaders");
+        ui.label("Manage shared files here. Choose an effect in Game Options → Shaders.");
         if controller_ui::button(ui, "Import shader…").clicked() {
             self.confirm = None;
             return Some(Action::Import);
@@ -130,7 +192,7 @@ impl ShaderLibrary {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(name);
                     if self.confirm.as_ref() == Some(name) {
-                        ui.label("Remove this copy for all games?");
+                        ui.label("Remove and disable for all games?");
                         if controller_ui::button(ui, "Cancel").clicked() {
                             self.confirm = None;
                         }
@@ -143,8 +205,12 @@ impl ShaderLibrary {
                 });
             });
         }
-        let result = remove(root, &confirmed?);
-        self.refresh(root);
+        let name = confirmed?;
+        let result = library
+            .clear_display_shader(&name)
+            .map_err(|e| e.to_string())
+            .and_then(|_| remove(library.root(), &name));
+        self.refresh(library.root());
         match result {
             Ok(file) => Some(Action::Removed(file)),
             Err(error) => {
@@ -158,6 +224,52 @@ impl ShaderLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn presets_keep_independent_copies_and_never_delete_a_referenced_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shaders/Retro");
+        for name in ["Linear.glslp", "Nearest.glslp"] {
+            install(root, &examples.join(name)).unwrap();
+            assert!(install(root, &examples.join(name)).is_err());
+        }
+        let library = root.join("shaders");
+        let file = library.join("Linear.glslp");
+        let other = library.join("Nearest.glslp");
+        let pass = Preset::parse(&read_file(&file).unwrap())
+            .unwrap()
+            .resolve(&file)
+            .unwrap();
+        let keep = Preset::parse(&read_file(&other).unwrap())
+            .unwrap()
+            .resolve(&other)
+            .unwrap();
+        assert_eq!(
+            fs::read(&pass).unwrap(),
+            fs::read(examples.join("shaders/Copy.glsl")).unwrap()
+        );
+        fs::copy(&other, &file).unwrap();
+        remove(root, "Linear.glslp").unwrap();
+        assert!(!pass.exists());
+        assert!(keep.is_file());
+        assert_eq!(installed(root).unwrap(), ["Nearest.glslp"]);
+        install(root, &examples.join("Linear.glslp")).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preset_cannot_follow_a_link_out_of_its_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Demo.glslp");
+        fs::write(&path, "shaders=1\nshader0=linked/Copy.glsl").unwrap();
+        std::os::unix::fs::symlink(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shaders/Retro/shaders"),
+            dir.path().join("linked"),
+        )
+        .unwrap();
+        assert!(install(dir.path(), &path).is_err());
+    }
+
     #[test]
     fn removal_only_touches_an_installed_copy() {
         let root = tempfile::tempdir().unwrap();

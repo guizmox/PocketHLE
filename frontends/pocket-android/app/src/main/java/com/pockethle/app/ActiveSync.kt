@@ -24,15 +24,13 @@ import org.json.JSONObject
 private enum class DocumentAction(val command: String) { SEND("send"), IMPORT("import") }
 
 private enum class SessionAction(val label: String) {
-    SETTINGS("Settings"), GRAYSCALE("Grayscale"), SHADERS("Shaders"), ACT_SYNC("ActSync"), EXIT("Exit emulation")
+    SETTINGS("Settings"), ACT_SYNC("ActSync"), EXIT("Exit emulation")
 }
 
 internal fun showSessionMenu(
     activity: GameActivity,
     currentSession: () -> Long,
     supportsActSync: Boolean,
-    grayscale: Boolean,
-    toggleGrayscale: () -> Unit,
     settings: () -> Unit,
     stop: () -> Unit
 ) {
@@ -40,14 +38,10 @@ internal fun showSessionMenu(
     val actions = SessionAction.entries.filter { supportsActSync || it != SessionAction.ACT_SYNC }
     AlertDialog.Builder(activity)
         .setTitle("PocketHLE")
-        .setItems(actions.map {
-            if (it == SessionAction.GRAYSCALE && grayscale) "Restore color" else it.label
-        }.toTypedArray()) { _, index ->
+        .setItems(actions.map { it.label }.toTypedArray()) { _, index ->
             if (currentSession() != session || activity.isFinishing || activity.isDestroyed) return@setItems
             when (actions[index]) {
                 SessionAction.SETTINGS -> settings()
-                SessionAction.GRAYSCALE -> toggleGrayscale()
-                SessionAction.SHADERS -> activity.showShaders()
                 SessionAction.EXIT -> stop()
                 SessionAction.ACT_SYNC -> if (session != 0L) {
                     showActiveSync(activity, currentSession)

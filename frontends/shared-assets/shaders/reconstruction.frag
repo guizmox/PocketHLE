@@ -87,9 +87,6 @@ void main() {
 #ifdef POCKET_EXTERNAL
     vec2 uv = u_origin + v_pos.x*u_dx + v_pos.y*u_dy;
     pixel.rgb = clamp(pocketEffect(pixel.rgb, uv, 1.0 / u_size), 0.0, 1.0);
-#elif defined(POCKET_GRAYSCALE)
-    // Rec. 709 luma on the displayed RGB values, after spatial filtering.
-    pixel.rgb = vec3(dot(pixel.rgb, vec3(0.2126, 0.7152, 0.0722)));
 #endif
     out_color = pixel;
 }

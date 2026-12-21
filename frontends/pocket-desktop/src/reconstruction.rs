@@ -16,8 +16,6 @@ const DISPLAY_FRAGMENT: &str = include_str!("../../shared-assets/shaders/reconst
 
 pub struct Reconstruction {
     pub(crate) external: crate::external_shader::ExternalShader,
-    grayscale: bool,
-    grayscale_program: Option<glow::Program>,
     program: glow::Program,
     vao: glow::VertexArray,
     texture: glow::Texture,
@@ -90,8 +88,6 @@ impl Reconstruction {
             export_policy.store(copy_program.is_some(), std::sync::atomic::Ordering::Relaxed);
             Ok(Self {
                 external: Default::default(),
-                grayscale: false,
-                grayscale_program: None,
                 program,
                 vao,
                 texture,
@@ -117,41 +113,9 @@ impl Reconstruction {
             })
         }
     }
-    pub fn toggle_grayscale(&mut self) -> bool {
-        self.external.disable();
-        self.grayscale = !self.grayscale;
-        self.grayscale
-    }
-
-    fn display_program(&mut self, gl: &glow::Context) -> glow::Program {
-        if let Some(program) = self.external.prepare(gl, DISPLAY_FRAGMENT) {
-            self.grayscale = false;
-            return program;
-        }
-        if !self.grayscale {
-            return self.program;
-        }
-        if let Some(program) = self.grayscale_program {
-            return program;
-        }
-        let source = format!("#define POCKET_GRAYSCALE 1\n{DISPLAY_FRAGMENT}");
-        match crate::display_program::link(gl, &source) {
-            Ok(program) => {
-                self.grayscale_program = Some(program);
-                program
-            }
-            Err(error) => {
-                self.grayscale = false;
-                log::warn!("Grayscale unavailable, keeping color: {error}");
-                self.program
-            }
-        }
-    }
-
     pub fn end_session(&mut self) {
         self.external.disable();
         self.external.take_notice();
-        self.grayscale = false;
         self.export_policy
             .store(false, std::sync::atomic::Ordering::Release);
         self.pending.take();
@@ -350,19 +314,12 @@ impl Reconstruction {
             }
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(output_texture));
-            let program = self.display_program(gl);
+            let program = self
+                .external
+                .prepare(gl, DISPLAY_FRAGMENT)
+                .unwrap_or(self.program);
             gl.use_program(Some(program));
             gl.bind_vertex_array(Some(self.vao));
-            gl.uniform_1_i32(gl.get_uniform_location(program, "u_frame").as_ref(), 0);
-            gl.uniform_1_i32(
-                gl.get_uniform_location(program, "u_filter").as_ref(),
-                output_filter,
-            );
-            gl.uniform_2_f32(
-                gl.get_uniform_location(program, "u_size").as_ref(),
-                self.size[0] as f32,
-                self.size[1] as f32,
-            );
             for (name, offset) in [("u_origin", 0), ("u_dx", 2), ("u_dy", 4)] {
                 gl.uniform_2_f32(
                     gl.get_uniform_location(program, name).as_ref(),
@@ -370,7 +327,21 @@ impl Reconstruction {
                     uv[offset + 1],
                 );
             }
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            if let Some(linear) = self.external.preset_linear() {
+                crate::libretro::draw(gl, program, self.size, uv[2] == 0.0, linear);
+            } else {
+                gl.uniform_1_i32(gl.get_uniform_location(program, "u_frame").as_ref(), 0);
+                gl.uniform_1_i32(
+                    gl.get_uniform_location(program, "u_filter").as_ref(),
+                    output_filter,
+                );
+                gl.uniform_2_f32(
+                    gl.get_uniform_location(program, "u_size").as_ref(),
+                    self.size[0] as f32,
+                    self.size[1] as f32,
+                );
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            }
             gl.bind_vertex_array(None);
             gl.use_program(None);
             gl.bind_texture(glow::TEXTURE_2D, None);
@@ -588,9 +559,6 @@ impl Reconstruction {
             let _ = consumer.collect_retired_frames();
         }
         unsafe {
-            if let Some(p) = self.grayscale_program.take() {
-                gl.delete_program(p);
-            }
             if let Some(p) = self.copy_program.take() {
                 gl.delete_program(p);
             }
@@ -695,8 +663,6 @@ mod session_lifetime_tests {
     fn presenter() -> Reconstruction {
         let id = NonZeroU32::new(1).unwrap();
         Reconstruction {
-            grayscale: false,
-            grayscale_program: None,
             external: Default::default(),
             program: glow::NativeProgram(id),
             vao: glow::NativeVertexArray(id),

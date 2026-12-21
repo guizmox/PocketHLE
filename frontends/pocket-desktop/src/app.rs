@@ -2044,6 +2044,7 @@ impl PocketLauncher {
                 if let Some(game) = game {
                     self.release_all_keys();
                     self.game_settings_draft = Some((game.id, game.settings, None));
+                    self.shader_library.refresh(self.library.root());
                     self.screen = Screen::GameSettings;
                 }
             }
@@ -2653,6 +2654,7 @@ impl PocketLauncher {
                     3 => {
                         self.game_settings_draft =
                             Some((game.id.clone(), game.settings.clone(), None));
+                        self.shader_library.refresh(self.library.root());
                         self.screen = Screen::GameSettings;
                     }
                     4 => {
@@ -3179,6 +3181,7 @@ impl PocketLauncher {
             if open_settings {
                 self.selected_game = Some(id.clone());
                 self.game_settings_draft = Some((id.clone(), settings, Some(advice.display)));
+                self.shader_library.refresh(self.library.root());
                 self.screen = Screen::GameSettings;
             }
             ctx.data_mut(|data| data.remove::<Draft>(draft_id));
@@ -3352,6 +3355,7 @@ impl PocketLauncher {
                     if crate::controller_ui::button(ui, "Application settings").clicked() {
                         self.game_settings_draft =
                             Some((game.id.clone(), game.settings.clone(), None));
+                        self.shader_library.refresh(self.library.root());
                         self.screen = Screen::GameSettings;
                     }
                 });
@@ -3650,7 +3654,7 @@ impl PocketLauncher {
         });
         ui.add_space(10.0);
         ui.separator();
-        match self.shader_library.show(ui, self.library.root()) {
+        match self.shader_library.show(ui, &mut self.library) {
             Some(crate::shader_library::Action::Import) => {
                 self.open_file_dialog(crate::file_dialog::Purpose::ImportShader, None, String::new());
             }
@@ -4229,6 +4233,9 @@ impl PocketLauncher {
                     ui.end_row();
                 }
             });
+        ui.add_space(10.0);
+        ui.separator();
+        self.shader_library.choose(ui, &mut draft.display_shader);
         if !is_gizmondo {
             ui.add_space(10.0);
             ui.separator();
@@ -4337,9 +4344,25 @@ impl PocketLauncher {
             self.grid_preview = false;
             self.stylus_editor = None;
             self.release_all_keys();
+            let shader_changed = self.running_game_id.as_deref() == Some(id.as_str())
+                && self
+                    .library
+                    .get(&id)
+                    .is_some_and(|game| game.settings.display_shader != draft.display_shader);
             if let Err(e) = self.library.update_settings(&id, draft) {
                 self.status = format!("Could not save application settings: {e}");
             } else {
+                if shader_changed {
+                    if let (Some(renderer), Some(game)) =
+                        (&self.reconstruction, self.library.get(&id))
+                    {
+                        renderer
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .external
+                            .select(self.library.root(), &game.settings.display_shader);
+                    }
+                }
                 self.status = "Application settings saved.".to_string();
             }
             self.screen = if self.running_game.is_some() {
@@ -6614,7 +6637,7 @@ impl PocketLauncher {
     fn handle_host_keys(&mut self, ctx: &egui::Context) {
         let keys = crate::host_shortcuts::take(ctx);
         let mut fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        for (key, modifiers) in keys {
+        for key in keys {
             if let Some(editor) = self.stylus_editor.as_mut().filter(|e| e.waiting.is_some()) {
                 editor.reserved_input_attempt();
                 continue;
@@ -6660,55 +6683,6 @@ impl PocketLauncher {
                         }
                         self.release_all_keys();
                         self.screen = Screen::Library;
-                        ctx.request_repaint();
-                    }
-                }
-                egui::Key::F9 if modifiers.ctrl && !modifiers.alt => {
-                    if self.screen != Screen::Run
-                        || self.running_game.is_none()
-                        || self.file_dialog.is_some()
-                    {
-                        continue;
-                    }
-                    if self.reconstruction.is_none() {
-                        self.control_notice = Some((
-                            "Shaders require OpenGL".into(),
-                            Instant::now() + Duration::from_secs(3),
-                        ));
-                    } else if modifiers.shift {
-                        if let Some(renderer) = &self.reconstruction {
-                            renderer
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .external
-                                .toggle();
-                        }
-                    } else {
-                        self.release_all_keys();
-                        self.open_file_dialog(
-                            crate::file_dialog::Purpose::Shader,
-                            Some(self.library.root().join("shaders")).filter(|dir| dir.is_dir()),
-                            String::new(),
-                        );
-                    }
-                    ctx.request_repaint();
-                }
-                egui::Key::F9 if modifiers == egui::Modifiers::SHIFT => {
-                    if self.screen == Screen::Run && self.running_game.is_some() {
-                        let message = match &self.reconstruction {
-                            Some(renderer) => {
-                                let mut renderer =
-                                    renderer.lock().unwrap_or_else(|e| e.into_inner());
-                                if renderer.toggle_grayscale() {
-                                    "Grayscale on"
-                                } else {
-                                    "Grayscale off"
-                                }
-                            }
-                            None => "Grayscale requires OpenGL",
-                        };
-                        self.control_notice =
-                            Some((message.into(), Instant::now() + Duration::from_secs(3)));
                         ctx.request_repaint();
                     }
                 }
@@ -7145,7 +7119,7 @@ impl PocketLauncher {
                     self.status = self.runner.dock.update_for_profile(&profile, cmd);
                 }
             }
-            Outcome::Cancelled(Purpose::Shader | Purpose::ImportShader) => {}
+            Outcome::Cancelled(Purpose::ImportShader) => {}
             Outcome::Cancelled(_) => {
                 self.library_busy = false;
                 self.data_game = None;
@@ -7187,17 +7161,6 @@ impl PocketLauncher {
             Outcome::Selected(Purpose::ImportShader, path) => {
                 let message = self.shader_library.import(self.library.root(), &path);
                 self.control_notice = Some((message, Instant::now() + Duration::from_secs(5)));
-            }
-            Outcome::Selected(Purpose::Shader, path) => {
-                if self.screen == Screen::Run && self.running_game.is_some() {
-                    if let Some(renderer) = &self.reconstruction {
-                        renderer
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .external
-                            .request(&path);
-                    }
-                }
             }
             Outcome::Selected(Purpose::Import, path) => self.import_selected_file(path),
             Outcome::Selected(Purpose::RestoreBackup, path) => {
@@ -7784,10 +7747,11 @@ impl PocketLauncher {
         self.rate_badge = None;
         self.upscale_filter = UpscaleFilter::from_id(&game.settings.upscale_filter);
         if let Some(renderer) = self.reconstruction.as_ref() {
+            let mut renderer = renderer.lock().unwrap_or_else(|e| e.into_inner());
+            renderer.begin_session(self.upscale_filter.gpu_filter());
             renderer
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .begin_session(self.upscale_filter.gpu_filter());
+                .external
+                .select(self.library.root(), &game.settings.display_shader);
         }
         // Start turned the way this game was saved: a portrait-rendered
         // landscape title is unplayable until it is turned, and the user

@@ -1,4 +1,5 @@
 //! One session-local display effect. File access never needs a GL context.
+use crate::libretro;
 use eframe::glow::{self, HasContext};
 use std::{
     io::Read,
@@ -7,18 +8,33 @@ use std::{
 
 const LIMIT: usize = 16 * 1024;
 
+pub(super) fn valid_name(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    (ext.eq_ignore_ascii_case("glsl") || ext.eq_ignore_ascii_case("glslp"))
+        && (1..=64).contains(&stem.len())
+        && !stem.starts_with(' ')
+        && stem
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'-'))
+}
+
 pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, String> {
-    if !path.is_file()
-        || !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("glsl"))
-    {
-        return Err("Choose a PocketHLE .glsl file".into());
+    read_bounded(path, LIMIT)
+}
+
+pub(super) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    if !path.is_file() || path.is_symlink() {
+        return Err("Shader file unavailable".into());
     }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
-        .and_then(|file| file.take(LIMIT as u64 + 1).read_to_end(&mut bytes))
+        .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes))
         .map_err(|e| format!("Cannot read shader: {e}"))?;
+    if bytes.len() > limit {
+        return Err(format!("Shader file exceeds {} KiB", limit / 1024));
+    }
     Ok(bytes)
 }
 
@@ -57,19 +73,66 @@ pub(super) fn validate(bytes: &[u8]) -> Result<String, String> {
     Ok(code)
 }
 
+enum Source {
+    Effect(String),
+    Preset { code: String, linear: bool },
+}
+
+impl Source {
+    fn load(path: &Path) -> Result<Self, String> {
+        let bytes = read_file(path)?;
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("glslp"))
+        {
+            let preset = libretro::Preset::parse(&bytes)?;
+            let source = read_bounded(&preset.resolve(path)?, libretro::MAX_SOURCE)?;
+            Ok(Self::Preset {
+                code: libretro::code(&source)?,
+                linear: preset.linear,
+            })
+        } else {
+            validate(&bytes).map(Self::Effect)
+        }
+    }
+
+    fn link(&self, gl: &glow::Context, base: &str) -> Result<glow::Program, String> {
+        match self {
+            Self::Effect(code) => crate::display_program::link(
+                gl,
+                &format!("#define POCKET_EXTERNAL 1\n{base}\n#line 1\n{code}\n"),
+            ),
+            Self::Preset { code, .. } => libretro::link(gl, code),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ExternalShader {
-    pending: Option<(PathBuf, String)>,
+    pending: Option<(PathBuf, Source)>,
+    preset_linear: Option<bool>,
     loaded: Option<PathBuf>,
     retired: Option<glow::Program>,
     program: Option<glow::Program>,
-    enabled: bool,
     notice: Option<String>,
 }
 
 impl ExternalShader {
+    pub fn select(&mut self, root: &Path, name: &str) {
+        let dir = root.join("shaders");
+        if name.is_empty() {
+            self.disable();
+        } else if valid_name(name) && !dir.is_symlink() {
+            self.request(&dir.join(name));
+        } else {
+            self.disable();
+            self.notice = Some("Invalid shader selection".into());
+        }
+    }
+
     pub fn request(&mut self, path: &Path) {
-        match read_file(path).and_then(|bytes| validate(&bytes)) {
+        self.pending = None;
+        match Source::load(path) {
             Ok(source) => self.pending = Some((path.to_owned(), source)),
             Err(error) => self.notice = Some(error),
         }
@@ -83,12 +146,17 @@ impl ExternalShader {
         if self.loaded.as_deref() != Some(path) {
             return false;
         }
-        let was_enabled = self.enabled;
+        self.retire();
+        true
+    }
+
+    fn retire(&mut self) {
         self.loaded = None;
-        self.enabled = false;
-        self.retired = self.program.take();
+        self.preset_linear = None;
+        if let Some(program) = self.program.take() {
+            self.retired = Some(program);
+        }
         self.notice = None;
-        was_enabled
     }
 
     pub fn collect(&mut self, gl: &glow::Context) {
@@ -101,35 +169,28 @@ impl ExternalShader {
         self.notice.take()
     }
 
-    pub fn toggle(&mut self) -> bool {
-        self.enabled = self.program.is_some() && !self.enabled;
-        self.notice = Some(
-            match (self.program.is_some(), self.enabled) {
-                (false, _) => "Load a shader with Ctrl+F9",
-                (_, true) => "Shader on",
-                _ => "Shader off",
-            }
-            .into(),
-        );
-        self.enabled
+    pub fn disable(&mut self) {
+        self.pending = None;
+        self.retire();
     }
 
-    pub fn disable(&mut self) {
-        self.enabled = false;
-        self.pending = None;
+    pub fn preset_linear(&self) -> Option<bool> {
+        self.preset_linear
     }
 
     pub fn prepare(&mut self, gl: &glow::Context, base: &str) -> Option<glow::Program> {
         self.collect(gl);
         if let Some((path, source)) = self.pending.take() {
-            let fragment = format!("#define POCKET_EXTERNAL 1\n{base}\n#line 1\n{source}\n");
-            match crate::display_program::link(gl, &fragment) {
+            match source.link(gl, base) {
                 Ok(program) => {
                     self.release(gl);
+                    self.preset_linear = match source {
+                        Source::Preset { linear, .. } => Some(linear),
+                        Source::Effect(_) => None,
+                    };
                     self.loaded = Some(path);
                     self.program = Some(program);
-                    self.enabled = true;
-                    self.notice = Some("Shader loaded · Ctrl+Shift+F9 to toggle".into());
+                    self.notice = Some("Shader loaded".into());
                 }
                 Err(error) => {
                     log::warn!("Shader rejected: {error}");
@@ -140,12 +201,13 @@ impl ExternalShader {
                 }
             }
         }
-        self.program.filter(|_| self.enabled)
+        self.program
     }
 
     pub fn release(&mut self, gl: &glow::Context) {
         self.collect(gl);
         self.loaded = None;
+        self.preset_linear = None;
         if let Some(old) = self.program.take() {
             unsafe { gl.delete_program(old) };
         }
@@ -178,6 +240,6 @@ mod tests {
         std::fs::write(&file, good).unwrap();
         assert_eq!(read_file(&file).unwrap(), good.as_bytes());
         std::fs::write(&file, format!("{good}{}", " ".repeat(LIMIT))).unwrap();
-        assert!(validate(&read_file(&file).unwrap()).is_err());
+        assert!(read_file(&file).is_err());
     }
 }

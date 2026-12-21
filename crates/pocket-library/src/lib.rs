@@ -972,6 +972,9 @@ pub struct GameSettings {
     /// Host presentation filter, independent of the emulated display.
     #[serde(default = "default_upscale_filter")]
     pub upscale_filter: String,
+    /// Filename in the shared shader library. Empty means disabled.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_shader: String,
     /// Display-relative arrows hold fixed touch zones; left-stick tilt controls position.
     #[serde(default)]
     pub pocketpc_touch_steering: bool,
@@ -1236,6 +1239,7 @@ impl Default for GameSettings {
             storage_card_dir: None,
             frame_rate_limit: None,
             upscale_filter: default_upscale_filter(),
+            display_shader: String::new(),
             pocketpc_touch_steering: false,
             pocketpc_tilt_input: None,
             accelerometer_arrows: AccelerometerArrows::Disabled,
@@ -3997,6 +4001,25 @@ impl Library {
         Ok(())
     }
 
+    /// Publish all affected manifests together so reimport cannot revive old choices.
+    pub fn clear_display_shader(&mut self, name: &str) -> Result<(), LibraryError> {
+        let _lock = self.lock_current_catalogue()?;
+        let mut next = self.library.clone();
+        let mut changed = Vec::new();
+        for (index, entry) in next.games.iter_mut().enumerate() {
+            if entry.settings.display_shader == name {
+                entry.settings.display_shader.clear();
+                changed.push(index);
+            }
+        }
+        if !changed.is_empty() {
+            let entries: Vec<_> = changed.iter().map(|&index| &next.games[index]).collect();
+            self.publish_metadata(&next, &entries, None)?;
+            self.library = next;
+        }
+        Ok(())
+    }
+
     /// Update the per-game settings and save the library.
     pub fn update_settings(
         &mut self,
@@ -6318,6 +6341,38 @@ mod tests {
             }
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn removing_shader_resets_only_matching_games_and_their_manifests() {
+        let root = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(root.path()).unwrap();
+        for (id, name) in [
+            ("first", "A.glslp"),
+            ("second", "A.glslp"),
+            ("third", "B.glsl"),
+        ] {
+            let mut entry = entry_with_install_dir(None);
+            entry.id = id.into();
+            lib.library.games.push(entry);
+            lib.save().unwrap();
+            let mut settings = lib.get(id).unwrap().settings.clone();
+            settings.display_shader = name.into();
+            settings.upscale_filter = "smaa".into();
+            lib.update_settings(id, settings).unwrap();
+        }
+        let mut lib = Library::open(root.path()).unwrap();
+        assert_eq!(lib.get("first").unwrap().settings.display_shader, "A.glslp");
+        lib.clear_display_shader("A.glslp").unwrap();
+        let lib = Library::open(root.path()).unwrap();
+        for game in lib.games() {
+            let expected = if game.id == "third" { "B.glsl" } else { "" };
+            assert_eq!(game.settings.display_shader, expected);
+            assert_eq!(game.settings.upscale_filter, "smaa");
+            let path = root.path().join(game.relative_dir()).join("game.json");
+            let saved: GameEntry = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(saved.settings.display_shader, expected);
+        }
     }
 
     #[test]

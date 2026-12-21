@@ -47,9 +47,11 @@ The frontend fits the rendered image to the display. On Gizmondo the multiplier
 also sets a minimum presentation density for non-GLES images without resizing
 guest memory. [Filters](OPTIONS.md#presentation-filter) run after rendering.
 xBRZ processes pixels on the CPU. SMAA uses the active GL context.
-Grayscale and [external shaders](OPTIONS.md#shaders) use variants of the
-final display program. Link on the current GL context before replacing a
-working program. Toggling the effect reuses the filtered texture.
+[Display shaders](OPTIONS.md#shaders) use the existing final draw. A PocketHLE
+effect runs after spatial reconstruction. A single-pass Libretro preset
+replaces that reconstruction and selects its own sampling. Both receive
+any xBRZ or SMAA preprocessing. The host links and checks the new program
+on the current context before replacing the active program.
 
 ## FPS and frame limits
 

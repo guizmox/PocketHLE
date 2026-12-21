@@ -9,6 +9,18 @@ class ExternalShaderTest {
     @get:Rule val folder = TemporaryFolder()
     private val source = "vec3 pocketEffect(vec3 c, vec2 uv, vec2 t) { return c; }"
 
+    @Test fun gameChoiceRoundTripsIndependentlyOfFilterAndOtherSettings() {
+        val old = org.json.JSONObject().put("upscale_filter", "smaa").put("unrelated", true)
+        val original = GameSettings.fromJson(old)
+        assertEquals("", original.displayShader)
+        val json = original.copy(displayShader = "A.glslp").toJson()
+        assertTrue(json.getBoolean("unrelated"))
+        val loaded = GameSettings.fromJson(json)
+        assertEquals("A.glslp", loaded.displayShader)
+        assertEquals("smaa", loaded.upscaleFilter)
+        assertEquals("", GameSettings.fromJson(loaded.copy(displayShader = "").toJson()).displayShader)
+    }
+
     @Test fun boundedDocument() {
         assertEquals(source, ExternalShader.read(("\uFEFF// test\r\n" + source).byteInputStream()).trim())
         for (text in listOf("", "void main() {}", "#include \"x\"\n$source", "$source $source",
@@ -29,5 +41,27 @@ class ExternalShaderTest {
         ExternalShader.remove(root, "Demo.glsl")
         assertEquals("Keep.glsl", ExternalShader.files(root).single().name)
         assertTrue(runCatching { ExternalShader.remove(root, "Demo.glsl") }.isFailure)
+    }
+
+    @Test fun presetOwnsItsSourceAndRejectsUnsupportedFeatures() {
+        val root = folder.root.absolutePath
+        val descriptor = "shaders = 1\nshader0 = shaders/Copy.glsl\nfilter_linear0 = false"
+        val bytes = descriptor.toByteArray()
+        val source = "VERTEX FRAGMENT COMPAT_ATTRIBUTE vec4 VertexCoord; COMPAT_ATTRIBUTE vec4 TexCoord;"
+        val pass = ExternalShader.Document("Copy.glsl", source.toByteArray())
+        for (invalid in listOf("shaders=2", "textures=LUT", "feedback_pass=0", "scale_type0=source", "#reference a")) {
+            assertTrue(runCatching { LibretroPreset.parse("$descriptor\n$invalid".toByteArray()) }.isFailure)
+        }
+        assertTrue(runCatching { LibretroPreset.parse(descriptor.replace("shaders/", "../").toByteArray()) }.isFailure)
+        assertTrue(runCatching { ExternalShader.install(root, "A.glslp", bytes, pass.copy(name = "B.glsl")) }.isFailure)
+        ExternalShader.install(root, "A.glslp", bytes, pass)
+        ExternalShader.install(root, "B.glslp", bytes, pass)
+        assertTrue(runCatching { ExternalShader.install(root, "A.glslp", bytes, pass) }.isFailure)
+        val a = ExternalShader.files(root).first()
+        assertEquals(false, ExternalShader.load(a).preset?.linear)
+        ExternalShader.remove(root, "A.glslp")
+        assertFalse(ExternalShader.available(a))
+        assertEquals(source, ExternalShader.load(ExternalShader.files(root).single()).code)
+        ExternalShader.install(root, "A.glslp", bytes, pass)
     }
 }
