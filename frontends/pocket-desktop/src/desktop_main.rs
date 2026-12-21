@@ -17,6 +17,7 @@ mod deck_navigation;
 mod desktop_pointer;
 mod display_program;
 mod executable_picker;
+mod external_shader;
 mod file_dialog;
 mod fullscreen_layout;
 mod gamepad;
@@ -35,6 +36,7 @@ mod remove_game;
 mod rumble;
 mod runner;
 mod screenshot;
+mod shader_library;
 mod smaa;
 mod toolbar_ui;
 

@@ -107,6 +107,22 @@ Toggle grayscale for the current session with **Shift+F9** on Desktop or
 **Menu → Grayscale** on Android (**Restore color** to turn it off).
 It runs after the selected filter and leaves host controls in color.
 
+## Shaders
+
+Open **Emulator Options → Shaders** to import or remove shared effects.
+Import copies a trusted PocketHLE `.glsl` file into the library's `shaders`
+folder. Changes take effect immediately. Existing names cannot be overwritten.
+Confirm removal to delete only the installed copy. Removing the active shader
+restores the selected presentation filter.
+
+During play, **Ctrl+F9** opens a shader on Desktop. **Ctrl+Shift+F9** toggles
+the loaded effect. On Android use **Menu → Shaders** and choose a name or
+**Off**. Grayscale and external effects are mutually exclusive. Selection
+lasts for the session. A failed replacement leaves the previous effect intact.
+
+See [examples and file format](../examples/shaders/README.md). Extract the
+files before import. Libretro presets are not supported yet.
+
 ## Global PocketPC options
 
 These are defaults for PocketPC/Windows Mobile games, not Gizmondo settings.

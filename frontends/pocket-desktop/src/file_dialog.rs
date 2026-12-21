@@ -10,6 +10,8 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
     Import,
+    Shader,
+    ImportShader,
     AddData,
     GtshellSms,
     GtshellCard,
@@ -64,6 +66,8 @@ impl Purpose {
             Self::SendFolder => "Send Files · Choose a device folder",
             #[cfg(feature = "unicorn")]
             Self::ReceiveFolder => "Receive Files · Choose a folder on this computer",
+            Self::ImportShader => "Import a trusted PocketHLE shader (.glsl)",
+            Self::Shader => "Load a trusted PocketHLE shader (.glsl)",
             Self::Import => "Import an application or installer",
             Self::AddData => "Add/Replace Data — select a file",
             Self::GtshellSms => "Import an SMS Backup & Restore XML export",
@@ -82,6 +86,7 @@ impl Purpose {
         }
         let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
         let extensions: &[&str] = match self {
+            Self::Shader | Self::ImportShader => &["glsl"],
             Self::Import => &["rar", "cab", "zip", "vhd", "exe", "dll"],
             #[cfg(feature = "unicorn")]
             Self::SyncImport => &["vcf", "ics", "eml"],
@@ -737,6 +742,7 @@ impl FileDialog {
                         Purpose::SyncImport => "Import",
                         #[cfg(feature = "unicorn")]
                         Purpose::SyncExport => "Export",
+                        Purpose::Shader => "Load shader", Purpose::ImportShader => "Import shader",
                         Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
                     if track(&mut zones, 2, pad::add_enabled(ui, !self.loading && (!self.filename.is_empty() || self.selected.is_some()), egui::Button::new(label))).clicked() {
                         if self.purpose == Purpose::SaveBackup {
@@ -853,6 +859,8 @@ mod tests {
         assert!(!Purpose::RestoreBackup.accepts(Path::new("game.cab")));
         assert!(!Purpose::Import.accepts(Path::new("notes.txt")));
         assert!(Purpose::AddData.accepts(Path::new("notes.txt")));
+        assert!(Purpose::Shader.accepts(Path::new("effect.GLSL")));
+        assert!(!Purpose::Shader.accepts(Path::new("preset.glslp")));
         assert!(Purpose::AddData.accepts(Path::new("DATA.ZIP")));
         assert!(Purpose::AddData.accepts(Path::new("data_without_extension")));
     }

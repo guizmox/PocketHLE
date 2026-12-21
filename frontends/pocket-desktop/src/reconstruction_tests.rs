@@ -969,3 +969,101 @@ fn displayed_identity_follows_painted_image_not_queued_or_failed_frames() {
         }
     }
 }
+#[test]
+#[ignore = "requires native EGL desktop GL/GLES"]
+fn external_effects_reload_and_restore_on_a_retained_frame() {
+    unsafe {
+        for es in [false, true] {
+            let ui = Ui::new(es);
+            let gl =
+                glow::Context::from_loader_function_cstr(|n| (ui.get)(n.as_ptr()).cast_const());
+            let mut owner = pocket_gles::gpu::ExternalGpuContext::capture_current().unwrap();
+            let mut r = reconstruction::Reconstruction::new(
+                &gl,
+                Some(owner.consumer()),
+                Arc::new(AtomicBool::new(false)),
+                true,
+            )
+            .unwrap();
+            let (texture, target) = output(&gl, 96, 64);
+            let mut f = frame(owner.source(), 320, 240, 1, 11);
+            let uv = [0., 1., 0., -1., 1., 0.];
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("test.glsl");
+            let examples =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shaders");
+            for name in ["Detail", "Vibrance", "SoftGlow", "Deband565", "PocketLCD"] {
+                r.external.request(&examples.join(format!("{name}.glsl")));
+                paint(&gl, &mut r, &f, 3, uv, target);
+                let notice = r.external.take_notice().unwrap();
+                assert!(notice.starts_with("Shader loaded"), "{name}: {notice}");
+            }
+            assert!(!r.external.toggle());
+            assert!(f.deferred.as_ref().unwrap().cached_rgba().is_none());
+            for filter in [0, 1, 2, 3, 4, 5, 7, 6] {
+                if filter == 6 {
+                    f.shared = None;
+                }
+                let color = paint(&gl, &mut r, &f, filter, uv, target);
+                let image = r.drawn_image_id();
+                let input = r.texture;
+                std::fs::write(
+                    &file,
+                    "vec3 pocketEffect(vec3 c, vec2 uv, vec2 t) { return 1.0 - c; }",
+                )
+                .unwrap();
+                r.external.request(&file);
+                let effect = repaint(&gl, &mut r, filter, uv);
+                assert!(r
+                    .external
+                    .take_notice()
+                    .unwrap()
+                    .starts_with("Shader loaded"));
+                for (src, dst) in color.chunks_exact(4).zip(effect.chunks_exact(4)) {
+                    for channel in 0..3 {
+                        assert!((255 - src[channel]).abs_diff(dst[channel]) <= 1);
+                    }
+                    assert_eq!(src[3], dst[3]);
+                }
+                std::fs::write(
+                    &file,
+                    "vec3 pocketEffect(vec3 c, vec2 uv, vec2 t) { return missing; }",
+                )
+                .unwrap();
+                r.external.request(&file);
+                assert_eq!(repaint(&gl, &mut r, filter, uv), effect);
+                assert!(r
+                    .external
+                    .take_notice()
+                    .unwrap()
+                    .starts_with("Shader rejected"));
+                assert!(!r.external.toggle());
+                assert_eq!(repaint(&gl, &mut r, filter, uv), color);
+                assert!(r.external.toggle());
+                assert_eq!(repaint(&gl, &mut r, filter, uv), effect);
+                assert!(r.toggle_grayscale());
+                let gray = repaint(&gl, &mut r, filter, uv);
+                assert!(gray.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2]));
+                assert!(!r.toggle_grayscale());
+                assert_eq!(repaint(&gl, &mut r, filter, uv), color);
+                assert_eq!(r.drawn_image_id(), image);
+                assert!(r.external.toggle());
+                assert!(!r.external.forget(&dir.path().join("unrelated.glsl")));
+                assert_eq!(repaint(&gl, &mut r, filter, uv), effect);
+                assert!(r.external.forget(&file));
+                assert_eq!(repaint(&gl, &mut r, filter, uv), color);
+                assert!(!r.external.toggle());
+                assert_eq!(r.texture, input);
+            }
+            r.end_session();
+            r.collect_session_resources(&gl);
+            assert!(!r.external.toggle());
+            r.destroy(&gl);
+            drop(f);
+            owner.close();
+            gl.delete_framebuffer(target);
+            gl.delete_texture(texture);
+            assert_eq!(gl.get_error(), glow::NO_ERROR);
+        }
+    }
+}

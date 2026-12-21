@@ -119,7 +119,7 @@ fn button(ui: &mut Ui, action: Action, state: &State<'_>, width: f32) -> bool {
             }
             Restore => response.on_hover_text("Restore a ZIP library backup; stop the game first"),
             Filter => response.on_hover_text(format!(
-                "{}\nActivate to select the next filter\nShift+F9 toggles grayscale for this session",
+                "{}\nActivate to select the next filter\nShift+F9 toggles grayscale\nCtrl+F9 loads a shader\nCtrl+Shift+F9 toggles the loaded shader",
                 state.filter_help
             )),
             Rotation => response.on_hover_text("Next rotation: 0° → 90° → 180° → 270°"),

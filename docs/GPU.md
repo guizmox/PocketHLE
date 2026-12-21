@@ -47,8 +47,9 @@ The frontend fits the rendered image to the display. On Gizmondo the multiplier
 also sets a minimum presentation density for non-GLES images without resizing
 guest memory. [Filters](OPTIONS.md#presentation-filter) run after rendering.
 xBRZ processes pixels on the CPU. SMAA uses the active GL context.
-Grayscale uses a variant of the final display program, compiled on first
-use per GL context. Toggling it reuses the filtered texture.
+Grayscale and [external shaders](OPTIONS.md#shaders) use variants of the
+final display program. Link on the current GL context before replacing a
+working program. Toggling the effect reuses the filtered texture.
 
 ## FPS and frame limits
 

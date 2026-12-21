@@ -287,6 +287,7 @@ pub struct PocketLauncher {
     analysis_cache: std::collections::HashMap<String, GameAnalysis>,
     upscale_x2: bool,
     upscale_window_pending: bool,
+    shader_library: crate::shader_library::ShaderLibrary,
     upscale_filter: UpscaleFilter,
     control_notice: Option<(String, Instant)>,
     deck_menu_press: Option<(usize, Instant)>,
@@ -1071,6 +1072,7 @@ impl PocketLauncher {
             analysis_cache: std::collections::HashMap::new(),
             upscale_x2: false,
             upscale_window_pending: false,
+            shader_library: Default::default(),
             upscale_filter: UpscaleFilter::None,
             control_notice: None,
             deck_menu_press: None,
@@ -2053,7 +2055,10 @@ impl PocketLauncher {
                 self.release_all_keys();
                 self.config_draft = Some(self.settings_draft());
                 self.screen = match action {
-                    Action::Emulator => Screen::Settings,
+                    Action::Emulator => {
+                        self.shader_library.refresh(self.library.root());
+                        Screen::Settings
+                    }
                     Action::PocketPc => Screen::PocketPcOptions,
                     Action::Gizmondo => Screen::GizmondoOptions,
                     _ => {
@@ -3541,7 +3546,7 @@ impl PocketLauncher {
         };
         ScrollArea::vertical().id_source(scroll_id).auto_shrink([false,false]).show(ui,|ui| {
         if !input {
-            ui.heading(if gizmondo { "Gizmondo options" } else if pocketpc { "PocketPC options" } else { "Emulator Settings" });
+            ui.heading(if gizmondo { "Gizmondo options" } else if pocketpc { "PocketPC options" } else { "Emulator Options" });
         }
         if input { self.ui_keybindings(ui, &mut draft);save_clicked |= self.bindings_visual.take_quick_save(); } else {
         if gizmondo {
@@ -3643,6 +3648,21 @@ impl PocketLauncher {
 
 
         });
+        ui.add_space(10.0);
+        ui.separator();
+        match self.shader_library.show(ui, self.library.root()) {
+            Some(crate::shader_library::Action::Import) => {
+                self.open_file_dialog(crate::file_dialog::Purpose::ImportShader, None, String::new());
+            }
+            Some(crate::shader_library::Action::Removed(file)) => {
+                let active = self.reconstruction.as_ref().is_some_and(|r| {
+                    r.lock().unwrap_or_else(|e| e.into_inner()).external.forget(&file)
+                });
+                let message = if active { "Shader removed. Restored the selected filter." } else { "Shader removed." };
+                self.control_notice = Some((message.into(), Instant::now() + Duration::from_secs(4)));
+            }
+            None => {}
+        }
         ui.add_space(10.0);
         ui.separator();
         ui.heading("Video Recording");
@@ -6643,6 +6663,36 @@ impl PocketLauncher {
                         ctx.request_repaint();
                     }
                 }
+                egui::Key::F9 if modifiers.ctrl && !modifiers.alt => {
+                    if self.screen != Screen::Run
+                        || self.running_game.is_none()
+                        || self.file_dialog.is_some()
+                    {
+                        continue;
+                    }
+                    if self.reconstruction.is_none() {
+                        self.control_notice = Some((
+                            "Shaders require OpenGL".into(),
+                            Instant::now() + Duration::from_secs(3),
+                        ));
+                    } else if modifiers.shift {
+                        if let Some(renderer) = &self.reconstruction {
+                            renderer
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .external
+                                .toggle();
+                        }
+                    } else {
+                        self.release_all_keys();
+                        self.open_file_dialog(
+                            crate::file_dialog::Purpose::Shader,
+                            Some(self.library.root().join("shaders")).filter(|dir| dir.is_dir()),
+                            String::new(),
+                        );
+                    }
+                    ctx.request_repaint();
+                }
                 egui::Key::F9 if modifiers == egui::Modifiers::SHIFT => {
                     if self.screen == Screen::Run && self.running_game.is_some() {
                         let message = match &self.reconstruction {
@@ -7095,6 +7145,7 @@ impl PocketLauncher {
                     self.status = self.runner.dock.update_for_profile(&profile, cmd);
                 }
             }
+            Outcome::Cancelled(Purpose::Shader | Purpose::ImportShader) => {}
             Outcome::Cancelled(_) => {
                 self.library_busy = false;
                 self.data_game = None;
@@ -7132,6 +7183,21 @@ impl PocketLauncher {
             }
             Outcome::Selected(Purpose::GtshellCard, path) => {
                 self.gtshell_card_import = Some(path);
+            }
+            Outcome::Selected(Purpose::ImportShader, path) => {
+                let message = self.shader_library.import(self.library.root(), &path);
+                self.control_notice = Some((message, Instant::now() + Duration::from_secs(5)));
+            }
+            Outcome::Selected(Purpose::Shader, path) => {
+                if self.screen == Screen::Run && self.running_game.is_some() {
+                    if let Some(renderer) = &self.reconstruction {
+                        renderer
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .external
+                            .request(&path);
+                    }
+                }
             }
             Outcome::Selected(Purpose::Import, path) => self.import_selected_file(path),
             Outcome::Selected(Purpose::RestoreBackup, path) => {
@@ -8114,21 +8180,21 @@ impl eframe::App for PocketLauncher {
             return;
         }
         if let Some(renderer) = self.reconstruction.as_ref() {
-            if renderer
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .needs_session_cleanup()
-            {
+            let mut state = renderer.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(message) = state.external.take_notice() {
+                self.control_notice = Some((message, Instant::now() + Duration::from_secs(5)));
+            }
+            if state.needs_session_cleanup() {
                 let renderer = renderer.clone();
                 ctx.layer_painter(egui::LayerId::background())
                     .add(egui::PaintCallback {
                         rect: ctx.screen_rect(),
                         callback: std::sync::Arc::new(eframe::egui_glow::CallbackFn::new(
-                            move |_, _| {
+                            move |_, painter| {
                                 renderer
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .collect_session_resources();
+                                    .collect_session_resources(painter.gl());
                             },
                         )),
                     });

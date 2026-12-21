@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
- <PreferenceScreen android:key="emulator_options" android:title="Emulator Settings">
+ <PreferenceScreen android:key="emulator_options" android:title="Emulator Options">
   <PreferenceCategory android:key="graphics_options" android:title="Graphics" android:order="10"/>
+  <PreferenceCategory android:key="shader_options" android:title="Shaders" android:order="15">
+   <Preference android:key="import_shader" android:title="Import shader" android:summary="Add a trusted PocketHLE .glsl file for all games." android:persistent="false"/>
+  </PreferenceCategory>
   <PreferenceCategory android:key="misc_options" android:title="Misc" android:order="20">
   <SwitchPreferenceCompat android:key="experimental_vfp" android:title="Experimental VFP fast mode" android:summary="Applies on next launch. Can produce incorrect ARM floating-point results or flags." android:persistent="false"/>
   <Preference android:key="library_root" android:title="Game library folder" android:selectable="false"/>

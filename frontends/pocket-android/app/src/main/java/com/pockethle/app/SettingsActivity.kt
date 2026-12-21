@@ -1,6 +1,9 @@
 package com.pockethle.app
 
 import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.CancellationException
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.Toolbar
 import androidx.lifecycle.lifecycleScope
@@ -36,6 +39,70 @@ class SettingsActivity : HostKeyActivity() {
 
     class GlobalPreferencesFragment : ScrollingTitlePreferenceFragment() {
         private lateinit var rootDir: String
+        private val shaderPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val app = requireContext().applicationContext
+            lifecycleScope.launch {
+                val message = try {
+                    val name = withContext(Dispatchers.IO) {
+                        ExternalShader.importFile(app.contentResolver, uri, rootDir)
+                    }
+                    refreshShaders()
+                    "Imported $name. Choose it from Menu → Shaders during play."
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "Shader import failed: ${e.message}"
+                }
+                Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+            }
+        }
+
+        private var shaderRefresh: kotlinx.coroutines.Job? = null
+
+        private fun refreshShaders() {
+            if (preferenceScreen.key != "emulator_options") return
+            val group = findPreference<androidx.preference.PreferenceCategory>("shader_options") ?: return
+            shaderRefresh?.cancel()
+            shaderRefresh = lifecycleScope.launch {
+                val files = withContext(Dispatchers.IO) { runCatching { ExternalShader.files(rootDir) } }
+                if (!isAdded) return@launch
+                while (group.preferenceCount > 1) group.removePreference(group.getPreference(1))
+                if (files.getOrNull().isNullOrEmpty()) {
+                    group.addPreference(Preference(requireContext()).apply {
+                        title = if (files.isSuccess) "No shaders installed" else "Shader directory unavailable"
+                        isSelectable = false
+                    })
+                }
+                files.getOrNull()?.forEach { file ->
+                    group.addPreference(Preference(requireContext()).apply {
+                        title = file.name
+                        summary = "Remove from the shared shader library…"
+                        isPersistent = false
+                        setOnPreferenceClickListener {
+                            AlertDialog.Builder(requireContext())
+                                .setTitle("Remove ${file.name}?")
+                                .setMessage("Remove this copy for all games? The original file will be kept.")
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Remove") { _, _ -> removeShader(file.name) }
+                                .show()
+                            true
+                        }
+                    })
+                }
+            }
+        }
+
+        private fun removeShader(name: String) {
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) { runCatching { ExternalShader.remove(rootDir, name) } }
+                if (!isAdded) return@launch
+                val message = result.fold({ "Removed $name" }, { "Cannot remove shader: ${it.message}" })
+                Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
+                refreshShaders()
+            }
+        }
+
         private var current: LauncherConfig = LauncherConfig.default()
         private var original: LauncherConfig = current
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
@@ -239,6 +306,10 @@ class SettingsActivity : HostKeyActivity() {
                     true
                 }
             })
+            findPreference<Preference>("import_shader")!!.setOnPreferenceClickListener {
+                shaderPicker.launch(arrayOf("*/*"))
+                true
+            }
             findPreference<androidx.preference.PreferenceCategory>("graphics_options")!!.addPreference(SwitchPreferenceCompat(requireContext()).apply {
                 key="gpu_renderer"; title="GPU rendering"; isPersistent=false; isChecked=current.gpuRenderer
                 summary="Host OpenGL for OpenGL ES 1.x. Takes effect the next time a game launches."
@@ -374,6 +445,7 @@ class SettingsActivity : HostKeyActivity() {
 
         override fun onResume() {
             super.onResume()
+            refreshShaders()
             // Reload independently saved visual bindings before any later preference write.
             readConfig()?.let {
                 current = it

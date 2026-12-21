@@ -15,6 +15,7 @@ enum PresentationPath {
 const DISPLAY_FRAGMENT: &str = include_str!("../../shared-assets/shaders/reconstruction.frag");
 
 pub struct Reconstruction {
+    pub(crate) external: crate::external_shader::ExternalShader,
     grayscale: bool,
     grayscale_program: Option<glow::Program>,
     program: glow::Program,
@@ -88,6 +89,7 @@ impl Reconstruction {
             }
             export_policy.store(copy_program.is_some(), std::sync::atomic::Ordering::Relaxed);
             Ok(Self {
+                external: Default::default(),
                 grayscale: false,
                 grayscale_program: None,
                 program,
@@ -116,11 +118,16 @@ impl Reconstruction {
         }
     }
     pub fn toggle_grayscale(&mut self) -> bool {
+        self.external.disable();
         self.grayscale = !self.grayscale;
         self.grayscale
     }
 
     fn display_program(&mut self, gl: &glow::Context) -> glow::Program {
+        if let Some(program) = self.external.prepare(gl, DISPLAY_FRAGMENT) {
+            self.grayscale = false;
+            return program;
+        }
         if !self.grayscale {
             return self.program;
         }
@@ -142,6 +149,8 @@ impl Reconstruction {
     }
 
     pub fn end_session(&mut self) {
+        self.external.disable();
+        self.external.take_notice();
         self.grayscale = false;
         self.export_policy
             .store(false, std::sync::atomic::Ordering::Release);
@@ -169,10 +178,11 @@ impl Reconstruction {
     }
     /// UI update can run without a current GL context. Perform native cleanup
     /// only from a paint callback, including while the library is visible.
-    pub fn collect_session_resources(&mut self) {
+    pub fn collect_session_resources(&mut self, gl: &glow::Context) {
         if !self.session_cleanup_pending {
             return;
         }
+        self.external.release(gl);
         pocket_core::winceapi::gles::deferred_frame::release_reader();
         if let Some(consumer) = self.consumer.as_mut() {
             if let Err(error) = consumer.collect_retired_frames() {
@@ -236,7 +246,7 @@ impl Reconstruction {
         self.drawn_image_id
     }
     pub fn paint(&mut self, gl: &glow::Context, uv: [f32; 6], filter: i32) {
-        self.collect_session_resources();
+        self.collect_session_resources(gl);
         self.drawn_image_id = None;
         if let Some(consumer) = self.consumer.as_mut() {
             let _ = consumer.collect_retired_frames();
@@ -569,6 +579,7 @@ impl Reconstruction {
         result
     }
     pub fn destroy(&mut self, gl: &glow::Context) {
+        self.external.release(gl);
         if let Some(smaa) = self.smaa.take() {
             smaa.destroy(gl);
         }
@@ -686,6 +697,7 @@ mod session_lifetime_tests {
         Reconstruction {
             grayscale: false,
             grayscale_program: None,
+            external: Default::default(),
             program: glow::NativeProgram(id),
             vao: glow::NativeVertexArray(id),
             texture: glow::NativeTexture(id),

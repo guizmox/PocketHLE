@@ -30,6 +30,10 @@ import android.content.pm.PackageManager
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Hosts the emulator output for one game.
@@ -42,6 +46,42 @@ import kotlinx.coroutines.CompletableDeferred
  * worker to stop on Back / `onDestroy`.
  */
 class GameActivity : AppCompatActivity() {
+    internal fun showShaders() {
+        val handle = session
+        lifecycleScope.launch {
+            val files = withContext(Dispatchers.IO) { runCatching { ExternalShader.files(gameRoot) } }
+                .getOrElse {
+                    Toast.makeText(this@GameActivity, "Shader directory unavailable", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+            if (isFinishing || session != handle) return@launch
+            val labels = listOf("Off") + files.map { it.nameWithoutExtension }
+            android.app.AlertDialog.Builder(this@GameActivity)
+                .setTitle(if (files.isEmpty()) "Import shaders in Emulator Options → Shaders" else "Shaders")
+                .setItems(labels.toTypedArray()) { _, index ->
+                    lifecycleScope.launch select@{
+                        val source = if (index == 0) null else withContext(Dispatchers.IO) {
+                            runCatching {
+                                val file = files[index - 1]
+                                require(file.canonicalFile == file && file.isFile)
+                                ExternalShader.Effect(file, file.inputStream().use(ExternalShader::read))
+                            }
+                        }.getOrElse {
+                            Toast.makeText(this@GameActivity, "Shader unavailable: ${it.message}", Toast.LENGTH_LONG).show()
+                            return@select
+                        }
+                        if (isFinishing || session != handle) return@select
+                        surface.queueEvent {
+                            glRenderer.selectShader(source)
+                            surface.requestRender()
+                        }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
     private var syncDocumentRequest: CompletableDeferred<Uri?>? = null
     private val syncDocumentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val request = syncDocumentRequest
@@ -762,6 +802,17 @@ class GameActivity : AppCompatActivity() {
         frontendFps = null
         if (::glRenderer.isInitialized) fpsMeter.reset(glRenderer.presentedFrameCount, System.nanoTime())
         if (::surface.isInitialized) surface.onResume()
+        if (::glRenderer.isInitialized) glRenderer.loadedShader?.let { effect ->
+            lifecycleScope.launch {
+                val available = withContext(Dispatchers.IO) {
+                    runCatching { effect.file.isFile && effect.file.canonicalFile == effect.file }.getOrDefault(false)
+                }
+                if (!available && !isFinishing) surface.queueEvent {
+                    glRenderer.forgetShader(effect)
+                    surface.requestRender()
+                }
+            }
+        }
         updateCameraOrientation()
         CameraHost.resume()
         GpsHost.resume()

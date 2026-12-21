@@ -35,6 +35,11 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     @Volatile var grayscale = false
         private set
     private var grayscaleProgram = 0
+    private var externalProgram = 0
+    @Volatile var loadedShader: ExternalShader.Effect? = null
+        private set
+    private var pendingSource: ExternalShader.Effect? = null
+    private var externalEnabled = false
 
     private var vao = 0
     private var textureW = 0
@@ -55,7 +60,54 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     }
 
     /** GL thread only. Keep the uploaded frame and any cached SMAA result. */
-    fun toggleGrayscale() { grayscale = !grayscale }
+    fun toggleGrayscale() {
+        pendingSource = null
+        externalEnabled = false
+        grayscale = !grayscale
+    }
+
+    // queueEvent may run before a surface exists. Link only in onDrawFrame.
+    fun selectShader(source: ExternalShader.Effect?) {
+        pendingSource = source
+        if (source == null) {
+            externalEnabled = false
+            grayscale = false
+        }
+    }
+
+    fun forgetShader(effect: ExternalShader.Effect) {
+        if (loadedShader !== effect) return
+        loadedShader = null
+        if (externalEnabled) {
+            externalEnabled = false
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(app, "Shader unavailable. Restored the selected filter.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun prepareExternal() {
+        val candidate = pendingSource ?: loadedShader ?: return
+        pendingSource = null
+        try {
+            if (externalProgram == 0 || candidate != loadedShader) {
+                val fragment = "#define POCKET_EXTERNAL 1\n" + asset("reconstruction.frag") +
+                    "\n#line 1\n" + candidate.code + "\n"
+                val next = compileProgram(asset("reconstruction.vert"), fragment)
+                if (externalProgram != 0) glDeleteProgram(externalProgram)
+                externalProgram = next
+                loadedShader = candidate
+            }
+            grayscale = false
+            externalEnabled = true
+        } catch (e: Exception) {
+            Log.w("PocketHLE", "Shader rejected", e)
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(app, "Shader rejected: ${e.message?.take(120)}", Toast.LENGTH_LONG).show()
+            }
+            if (externalProgram == 0 && candidate == loadedShader) externalEnabled = false
+        }
+    }
 
     private fun prepareGrayscale() {
         try {
@@ -76,6 +128,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         failed = false; uploaded = null; textureW = 0; textureH = 0
         // Context recreation destroys old GL names; do not try to delete them in the new context.
         smaa = null
+        externalProgram = 0
         grayscaleProgram = 0
         sharedProgram=0;sharedFbo=0;sharedFrame=null;packedProgram=0;packedTexture=0
         uploadKind=0
@@ -99,6 +152,11 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if (stopped || failed) return
         val frame = pending ?: return
         // Compile before acquiring the shared texture through JNI.
+        if (loadedShader == null && externalProgram != 0) {
+            glDeleteProgram(externalProgram)
+            externalProgram = 0
+        }
+        if (pendingSource != null || (externalEnabled && externalProgram == 0)) prepareExternal()
         if (grayscale && grayscaleProgram == 0) prepareGrayscale()
         if (frame.sharedToken != 0L) {
             val drawn = NativeBridge.nativeDrawPresentation(presentation,this)
@@ -171,7 +229,11 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                 frame.presentationWidth,frame.presentationHeight,turn,pocketPc,controllerFullscreen)
             val drawnW=rect.width;val drawnH=rect.height
             val x=rect.left;val y=viewH-rect.top-drawnH
-            val display = if (grayscale) grayscaleProgram else program
+            val display = when {
+                externalEnabled && externalProgram != 0 -> externalProgram
+                grayscale -> grayscaleProgram
+                else -> program
+            }
             glViewport(x,y,drawnW,drawnH);glUseProgram(display)
             glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,filtered)
             glUniform1i(glGetUniformLocation(display,"u_frame"),0)
@@ -242,6 +304,8 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     fun releaseSharedObjects() {
         if(texture!=0) glDeleteTextures(1,intArrayOf(texture),0)
         if(program!=0) glDeleteProgram(program)
+        if (externalProgram != 0) glDeleteProgram(externalProgram)
+        externalProgram = 0
         if (grayscaleProgram != 0) glDeleteProgram(grayscaleProgram)
         grayscaleProgram = 0
         if(sharedProgram!=0) glDeleteProgram(sharedProgram)
