@@ -130,15 +130,16 @@ omits build, test and third-party dependencies. Update it with
 | Workspace package | Direct runtime dependencies |
 | --- | --- |
 | `pocket-android-jni` | `pocket-core`, `pocket-library`, `pocket-netcf`, `pocket-session` |
-| `pocket-cab` | None |
-| `pocket-cli` | `pocket-core`, `pocket-library`, `pocket-session` |
-| `pocket-core` | `pocket-cab`, `pocket-cpu`, `pocket-kernel`, `pocket-pe`, `pocket-snapshot`, `pocket-winceapi` |
+| `pocket-cab` | `pocket-host-fs` |
+| `pocket-cli` | `pocket-core`, `pocket-host-fs`, `pocket-library`, `pocket-session` |
+| `pocket-core` | `pocket-cab`, `pocket-cpu`, `pocket-host-fs`, `pocket-kernel`, `pocket-pe`, `pocket-snapshot`, `pocket-winceapi` |
 | `pocket-cpu` | None |
 | `pocket-d3dm` | `pocket-gles` |
 | `pocket-desktop` | `pocket-core`, `pocket-library`, `pocket-netcf`, `pocket-session` |
 | `pocket-gles` | None |
-| `pocket-kernel` | `pocket-cpu`, `pocket-pe`, `pocket-snapshot` |
-| `pocket-library` | `pocket-cab`, `pocket-kernel`, `pocket-netcf`, `pocket-pe` |
+| `pocket-host-fs` | None |
+| `pocket-kernel` | `pocket-cpu`, `pocket-host-fs`, `pocket-pe`, `pocket-snapshot` |
+| `pocket-library` | `pocket-cab`, `pocket-host-fs`, `pocket-kernel`, `pocket-netcf`, `pocket-pe` |
 | `pocket-netcf` | `pocket-cab`, `pocket-d3dm`, `pocket-gles`, `pocket-kernel`, `pocket-snapshot` |
 | `pocket-pe` | None |
 | `pocket-session` | `pocket-core`, `pocket-library`, `pocket-netcf` |
@@ -148,6 +149,7 @@ omits build, test and third-party dependencies. Update it with
 
 | Crate | Responsibility |
 | --- | --- |
+| `pocket-host-fs` | Shared host file locking, copying and publication. |
 | `pocket-cab` | Extracts Windows CE CABs and interprets their installation metadata, including destination paths. |
 | `pocket-pe` | Parses and lays out PE32 images; collects imports, exports, resources, icons. Detects managed (.NET CF) images. |
 | `pocket-cpu` | `Cpu` trait over two backends: `stub` (trace-only) and `unicorn` (Unicorn Engine 2). |
