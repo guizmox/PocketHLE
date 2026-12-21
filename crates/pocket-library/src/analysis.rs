@@ -1389,12 +1389,10 @@ mod catalogue_cache_tests {
             cache.get(&file, |_| panic!("unknown result must also be cached")),
             None
         );
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&file)
-            .unwrap()
-            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
-            .unwrap();
+        // A stale stamp with identical length must invalidate the cache even
+        // on volumes where callers cannot set the host modification time.
+        let (_, cached_time, _) = cache.entries.get_mut(&file).unwrap();
+        *cached_time -= std::time::Duration::from_secs(1);
         assert_eq!(cache.get(&file, |_| Some("OpenGL ES")), Some("OpenGL ES"));
         std::fs::remove_file(&file).unwrap();
         assert_eq!(cache.get(&file, |_| None), None);

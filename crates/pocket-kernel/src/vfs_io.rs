@@ -193,9 +193,9 @@ impl Vfs {
             .temporary_files
             .retain(|name| !name.eq_ignore_ascii_case(&self.full_guest_path(source)));
         state.volume_usage.clear();
-        state.creation_times.remove(&destination_key);
-        if let Some(time) = state.creation_times.remove(&source_key) {
-            state.creation_times.insert(destination_key.clone(), time);
+        state.time_overrides.remove(&destination_key);
+        if let Some(time) = state.time_overrides.remove(&source_key) {
+            state.time_overrides.insert(destination_key.clone(), time);
         }
         state.attributes.remove(&destination_key);
         let source_attributes = state.attributes.remove(&source_key);

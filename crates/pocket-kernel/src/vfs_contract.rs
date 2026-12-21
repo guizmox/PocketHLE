@@ -37,7 +37,7 @@ pub(super) struct Shared {
     #[cfg(test)]
     volume_scans: usize,
     attributes: HashMap<String, u32>,
-    creation_times: HashMap<String, u64>,
+    time_overrides: HashMap<String, timestamps::Overrides>,
     temporary_files: std::collections::HashSet<String>,
     bluetooth: crate::bluetooth::Service,
     camera: crate::camera::Service,
@@ -1231,10 +1231,7 @@ impl Vfs {
         let (meta, key, read_only) = self.host_file_metadata(path, child)?;
         let shared = self.shared.0.lock().map_err(|_| 29u32)?;
         let attributes = self.host_attributes(path, &meta, &key, read_only, &shared);
-        let mut times = timestamps::metadata_times(&meta);
-        if let Some(time) = shared.creation_times.get(&key) {
-            times[0] = *time;
-        }
+        let times = shared.effective_times(&key, &meta);
         Ok(FileInfo {
             attributes,
             times,
@@ -1442,7 +1439,7 @@ impl Vfs {
             return Err(5);
         }
         s.attributes.remove(&key);
-        s.creation_times.remove(&key);
+        s.time_overrides.remove(&key);
         s.temporary_files
             .retain(|name| !name.eq_ignore_ascii_case(&self.full_guest_path(path)));
         Ok(())
@@ -1486,8 +1483,8 @@ impl Vfs {
         if !self.move_file_raw(from, to) {
             return Err(5);
         }
-        if let Some(time) = s.creation_times.remove(&source) {
-            s.creation_times.insert(dest.clone(), time);
+        if let Some(time) = s.time_overrides.remove(&source) {
+            s.time_overrides.insert(dest.clone(), time);
         }
         s.temporary_files
             .retain(|name| !name.eq_ignore_ascii_case(&self.full_guest_path(from)));

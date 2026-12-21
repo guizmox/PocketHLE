@@ -14,21 +14,25 @@ fn contains(bytes: &[u8], needle: &[u8]) -> bool {
     bytes.windows(needle.len()).any(|w| w == needle)
 }
 
-pub(super) fn materialise(files: &[CabFile], names: &[(PathBuf, PathBuf)]) {
+pub(super) fn materialise(files: &[CabFile], names: &[(PathBuf, PathBuf)]) -> io::Result<()> {
     // IonFx setup DLLs (including GeoRally EX) explicitly name each compressed
     // resource and embed zlib. Require both pieces of evidence; .cmp alone says
     // nothing about a file's format or whether its installer decompresses it.
-    let installers: Vec<_> = files
+    let mut installers = Vec::new();
+    for file in files
         .iter()
         .filter(|f| f.short_name.to_ascii_lowercase().ends_with(".999"))
-        .filter_map(|f| fs::read(&f.extracted_path).ok())
-        .filter(|b| {
-            b.starts_with(b"MZ") && contains(b, b"Install_Exit") && contains(b, b"inflate 1.")
-        })
-        .map(|b| b.to_ascii_lowercase())
-        .collect();
+    {
+        let bytes = fs::read(&file.extracted_path)?;
+        if bytes.starts_with(b"MZ")
+            && contains(&bytes, b"Install_Exit")
+            && contains(&bytes, b"inflate 1.")
+        {
+            installers.push(bytes.to_ascii_lowercase());
+        }
+    }
     if installers.is_empty() {
-        return;
+        return Ok(());
     }
     let mut candidates: Vec<_> = names
         .iter()
@@ -67,17 +71,13 @@ pub(super) fn materialise(files: &[CabFile], names: &[(PathBuf, PathBuf)]) {
         {
             continue;
         }
-        if destination.exists() || budget == 0 {
+        if destination.try_exists()? {
             continue;
         }
-        match decode_resource(&source, &destination, budget.min(FILE_LIMIT)) {
-            Ok(size) => {
-                budget -= size;
-                log::info!("installed compressed resource {}", destination.display());
-            }
-            Err(error) => log::warn!("could not finalize {}: {error}", source.display()),
-        }
+        budget -= decode_resource(&source, &destination, budget.min(FILE_LIMIT))?;
+        log::info!("installed compressed resource {}", destination.display());
     }
+    Ok(())
 }
 
 fn decode_resource(source: &Path, destination: &Path, limit: u64) -> io::Result<u64> {
@@ -173,7 +173,7 @@ mod tests {
     fn cab_resources_require_installer_evidence_and_preserve_existing_files() {
         let f = Fixture::new();
         let resource = f.file("world.pak.cmp", &compressed(&vec![42u8; 200_000]));
-        materialise(std::slice::from_ref(&resource), &[]);
+        materialise(std::slice::from_ref(&resource), &[]).unwrap();
         assert!(!f.0.join("world.pak").exists());
         let mut installer = b"MZ Install_Exit inflate 1.2.2 ".to_vec();
         installer.extend(
@@ -183,18 +183,27 @@ mod tests {
         );
         let setup = f.file("setup.999", &installer);
         let files = [setup, resource];
-        materialise(&files, &[]);
+        materialise(&files, &[]).unwrap();
         assert_eq!(
             fs::read(f.0.join("world.pak")).unwrap(),
             vec![42u8; 200_000]
         );
         fs::write(f.0.join("world.pak"), b"keep installed changes").unwrap();
-        materialise(&files, &[]);
+        materialise(&files, &[]).unwrap();
         assert_eq!(
             fs::read(f.0.join("world.pak")).unwrap(),
             b"keep installed changes"
         );
         assert!(f.0.join("world.pak.cmp").exists());
+    }
+    #[test]
+    fn damaged_declared_resource_aborts_without_partial_output() {
+        let f = Fixture::new();
+        let setup = f.file("setup.999", b"MZ Install_Exit inflate 1.2.2 world.pak.cmp");
+        let asset = f.file("world.pak.cmp", b"invalid compressed data");
+        assert!(materialise(&[setup, asset], &[]).is_err());
+        assert_eq!(fs::read_dir(&f.0).unwrap().count(), 2);
+        assert!(!f.0.join("world.pak").exists());
     }
     #[test]
     fn streaming_resource_checks_exact_budget_and_never_replaces_files() {

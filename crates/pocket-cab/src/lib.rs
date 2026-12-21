@@ -29,6 +29,12 @@ mod installer_resources;
 pub enum CabError {
     #[error("io error: {0}")]
     Io(#[from] io::Error),
+    #[error("cannot install {}: {source}", path.display())]
+    Install {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("cab parse error: {0}")]
     Parse(String),
     #[error("file `{0}` not found in cabinet")]
@@ -1458,29 +1464,25 @@ fn parse_setup_integer(raw: &str) -> Option<u32> {
 /// the same rename map so a game imported into the library behaves
 /// exactly like one passed to `pockethle run` directly.
 ///
-/// Copies (rather than links) are used so the directory stays
-/// self-contained. Failures are logged and skipped: the short-name file
-/// is still on disk, and a partially renamed game may still boot.
-///
-/// Returns the `(short name on disk, long name on disk)` pairs that were
-/// created, so a caller that has to name one of the files (the launcher
-/// picks an entry-point executable) can prefer the long name the device
-/// would have shown.
-pub fn materialise_setup_names(root: &Path, files: &[CabFile]) -> Vec<(PathBuf, PathBuf)> {
-    let Some(script) = files
+/// Returns the installed source/destination pairs. An I/O failure aborts
+/// installation so the caller can discard its staging directory.
+pub fn materialise_setup_names(
+    root: &Path,
+    files: &[CabFile],
+) -> Result<Vec<(PathBuf, PathBuf)>, CabError> {
+    let Some(xml) = files
         .iter()
         .find(|f| f.short_name.eq_ignore_ascii_case("_setup.xml"))
-        .and_then(|f| fs::read(&f.extracted_path).ok())
-        .map(|bytes| WinCeSetupScript::parse_bytes(&bytes))
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
+    let script = WinCeSetupScript::parse_bytes(&fs::read(&xml.extracted_path)?);
     let install_root = script.install_root();
     materialise_declared_directories(
         root,
         install_root.as_deref().map(|p| p.trim_end_matches('\\')),
         &script.install_dirs,
-    );
+    )?;
 
     let mut created = Vec::new();
     for (short, long) in &script.renames {
@@ -1500,28 +1502,11 @@ pub fn materialise_setup_names(root: &Path, files: &[CabFile]) -> Vec<(PathBuf, 
             continue;
         }
 
-        // `data\music\` only exists on the host once we create it.
-        if let Some(parent) = dest.parent() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                log::debug!("could not create {}: {e}", parent.display());
-                continue;
-            }
-        }
-
-        match pocket_host_fs::copy_data(&src.extracted_path, &dest) {
-            Ok(_) => {
-                log::debug!("materialised {} as {}", src.short_name, dest.display());
-                created.push((src.extracted_path.clone(), dest));
-            }
-            Err(e) => log::debug!(
-                "could not materialise {} as {}: {e}",
-                src.short_name,
-                dest.display()
-            ),
-        }
+        copy_install_file(root, &src.extracted_path, &dest)?;
+        created.push((src.extracted_path.clone(), dest));
     }
-    installer_resources::materialise(files, &created);
-    created
+    installer_resources::materialise(files, &created)?;
+    Ok(created)
 }
 
 /// Remove raw cabinet member names after entry-point and metadata discovery.
@@ -1788,11 +1773,47 @@ impl WinCeInstallHeader {
 }
 
 /// Materialize only application-local, explicitly declared installer folders.
+fn ensure_install_directory(root: &Path, directory: &Path) -> io::Result<()> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid CAB directory");
+    let mut target = root.to_path_buf();
+    for component in directory
+        .strip_prefix(root)
+        .map_err(|_| invalid())?
+        .components()
+    {
+        let std::path::Component::Normal(part) = component else {
+            return Err(invalid());
+        };
+        target.push(part);
+        match fs::symlink_metadata(&target) {
+            Ok(_) if plain_path_below(root, &target, true) => {}
+            Ok(_) => return Err(invalid()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&target)?,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Install a named member below the extraction root without following directory links.
+pub fn copy_install_file(root: &Path, source: &Path, destination: &Path) -> Result<(), CabError> {
+    let install = || -> io::Result<()> {
+        let parent = destination.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        ensure_install_directory(root, parent)?;
+        pocket_host_fs::copy_data(source, destination)?;
+        Ok(())
+    };
+    install().map_err(|source| CabError::Install {
+        path: destination.into(),
+        source,
+    })
+}
+
 fn materialise_declared_directories(
     root: &Path,
     install_root: Option<&str>,
     directories: &[String],
-) {
+) -> Result<(), CabError> {
     if let Some(prefix) = install_root {
         for directory in directories {
             let directory = directory.trim_end_matches('\\');
@@ -1814,30 +1835,14 @@ fn materialise_declared_directories(
             {
                 continue;
             }
-            // Reject existing symlinks before creating a component; install
-            // metadata must not escape an extraction through host links.
-            let mut target = root.to_path_buf();
-            let result = relative.split('\\').try_for_each(|part| {
-                target.push(part);
-                match fs::symlink_metadata(&target) {
-                    Ok(_) if plain_path_below(root, &target, true) => Ok(()),
-                    Ok(_) => Err(std::io::Error::other(
-                        "CAB directory path is not a real directory",
-                    )),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        fs::create_dir(&target)
-                    }
-                    Err(error) => Err(error),
-                }
-            });
-            if let Err(error) = result {
-                log::debug!(
-                    "could not create CAB directory {}: {error}",
-                    target.display()
-                );
-            }
+            let target = join_guest_relative(root, relative);
+            ensure_install_directory(root, &target).map_err(|source| CabError::Install {
+                path: target,
+                source,
+            })?;
         }
     }
+    Ok(())
 }
 
 /// Recreate the long file names a legacy `.000` (MSCE) install header
@@ -1857,13 +1862,13 @@ pub fn materialise_install_header_names(
     root: &Path,
     files: &[CabFile],
     header: &WinCeInstallHeader,
-) -> Vec<(PathBuf, PathBuf)> {
+) -> Result<Vec<(PathBuf, PathBuf)>, CabError> {
     let install_root = header
         .install_dir
         .as_deref()
         .map(|d| d.trim_end_matches('\\'));
 
-    materialise_declared_directories(root, install_root, &header.directories);
+    materialise_declared_directories(root, install_root, &header.directories)?;
 
     // The numeric extension identifies the member. Keep ambiguous IDs out
     // of the copy list so cleanup cannot consume either candidate.
@@ -1897,26 +1902,11 @@ pub fn materialise_install_header_names(
         if dest == src.extracted_path {
             continue;
         }
-        if let Some(parent) = dest.parent() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                log::debug!("could not create {}: {e}", parent.display());
-                continue;
-            }
-        }
-        match pocket_host_fs::copy_data(&src.extracted_path, &dest) {
-            Ok(_) => {
-                log::debug!("materialised {} as {}", src.short_name, dest.display());
-                created.push((src.extracted_path.clone(), dest));
-            }
-            Err(e) => log::debug!(
-                "could not materialise {} as {}: {e}",
-                src.short_name,
-                dest.display()
-            ),
-        }
+        copy_install_file(root, &src.extracted_path, &dest)?;
+        created.push((src.extracted_path.clone(), dest));
     }
-    installer_resources::materialise(files, &created);
-    created
+    installer_resources::materialise(files, &created)?;
+    Ok(created)
 }
 
 /// Strip `root` from a guest destination, rejecting traversal.
@@ -1959,6 +1949,36 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn install_failure_reports_the_declared_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let header = WinCeInstallHeader::parse_bytes(&synthetic_msce()).unwrap();
+        let file = CabFile {
+            short_name: "asset.002".into(),
+            extracted_path: root.join("missing"),
+            size: 1,
+        };
+        let error = materialise_install_header_names(root, &[file], &header).unwrap_err();
+        assert!(
+            matches!(error, CabError::Install {path, source} if path.ends_with("level.dat") && source.kind() == io::ErrorKind::NotFound)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_never_creates_directories_through_a_link() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("media")).unwrap();
+        let source = root.path().join("asset.001");
+        fs::write(&source, b"file").unwrap();
+        assert!(
+            copy_install_file(root.path(), &source, &root.path().join("media/sub/data")).is_err()
+        );
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn ansi_install_names_are_materialised_on_import() {
         assert_eq!(decode_ascii(b"r\xe9veil \x80\0ignored"), "réveil €");
         assert_eq!(decode_ascii("réveil €".as_bytes()), "réveil €");
@@ -1979,7 +1999,7 @@ mod tests {
             extracted_path: payload,
             size: 8,
         }];
-        let paths = materialise_install_header_names(&root, &files, &header);
+        let paths = materialise_install_header_names(&root, &files, &header).unwrap();
         assert_eq!(paths.len(), 1);
         assert_eq!(paths[0].1.file_name().unwrap(), "lÉvel.dat");
         assert_eq!(fs::read(&paths[0].1).unwrap(), b"original");
@@ -2019,7 +2039,7 @@ mod tests {
         for file in &files {
             fs::write(&file.extracted_path, &file.short_name).unwrap();
         }
-        let copies = materialise_install_header_names(&root, &files, &header);
+        let copies = materialise_install_header_names(&root, &files, &header).unwrap();
         assert_eq!(copies.len(), 2);
         remove_materialised_cab_sources(&root, None, Some(&header), &copies, &root.join("app.exe"))
             .unwrap();
@@ -2491,11 +2511,11 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("pocket-cab-empty-dirs-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
-        materialise_install_header_names(&root, &[], &header);
+        materialise_install_header_names(&root, &[], &header).unwrap();
         assert!(root.as_path().join("data").is_dir());
         assert_eq!(fs::read_dir(root.as_path()).unwrap().count(), 1);
         fs::write(root.as_path().join("data/user.stn"), b"keep").unwrap();
-        materialise_install_header_names(root.as_path(), &[], &header);
+        materialise_install_header_names(root.as_path(), &[], &header).unwrap();
         assert_eq!(
             fs::read(root.as_path().join("data/user.stn")).unwrap(),
             b"keep"

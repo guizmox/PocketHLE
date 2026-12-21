@@ -335,8 +335,8 @@ fn prepare_cab(path: &Path) -> Result<Launcher> {
     // `ZumaPPC_VS2008.exe`). Parse `_setup.xml` (or the binary `.000`
     // install header) and materialise the installed names before choosing
     // an executable and removing consumed XML cabinet member names.
-    let setup = parse_setup_script(&files);
-    let long_names = materialise_long_names(tmp.path(), &files, &setup);
+    let setup = parse_setup_script(&files)?;
+    let long_names = materialise_long_names(tmp.path(), &files, &setup)?;
     // A `.000` header that parsed as a real MSCE file names every
     // payload exactly, so the reconstruct-by-guesswork paths below only
     // add wrong names. They stay for headers we could not parse.
@@ -345,11 +345,11 @@ fn prepare_cab(path: &Path) -> Result<Launcher> {
     if structured {
         if let Some(h) = header.as_ref() {
             header_names =
-                pocket_core::cab::materialise_install_header_names(tmp.path(), &files, h);
+                pocket_core::cab::materialise_install_header_names(tmp.path(), &files, h)?;
         }
     } else {
         if setup.is_none() {
-            materialise_legacy_install_files(tmp.path(), &files, header.as_ref());
+            materialise_legacy_install_files(tmp.path(), &files, header.as_ref())?;
         }
         if long_names.is_empty() && header.as_ref().is_none_or(|h| h.files.is_empty()) {
             pocket_library::cab_defaults::legacy_assets(
@@ -515,27 +515,26 @@ fn guest_exe_path(
 /// Try to locate `_setup.xml` among the extracted files and parse it.
 fn parse_setup_script(
     files: &[pocket_core::cab::CabFile],
-) -> Option<pocket_core::cab::WinCeSetupScript> {
-    let xml = files
+) -> Result<Option<pocket_core::cab::WinCeSetupScript>> {
+    let Some(xml) = files
         .iter()
-        .find(|f| f.short_name.eq_ignore_ascii_case("_setup.xml"))?;
-    let bytes = std::fs::read(&xml.extracted_path).ok()?;
-    Some(pocket_core::cab::WinCeSetupScript::parse_bytes(&bytes))
+        .find(|f| f.short_name.eq_ignore_ascii_case("_setup.xml"))
+    else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(&xml.extracted_path)?;
+    Ok(Some(pocket_core::cab::WinCeSetupScript::parse_bytes(
+        &bytes,
+    )))
 }
 
-/// Create copies of each cab entry under their `_setup.xml` long name
-/// in the same directory. We use `std::fs::copy` (not hardlinks) so the
-/// temp directory stays self-contained and the cleanup logic doesn't
-/// have to special-case shared inodes. Errors are logged and ignored:
-/// the short-name copy is still on disk and partially-renamed games
-/// can still boot from it.
 fn materialise_long_names(
     root: &Path,
     files: &[pocket_core::cab::CabFile],
     setup: &Option<pocket_core::cab::WinCeSetupScript>,
-) -> Vec<(PathBuf, PathBuf)> {
+) -> Result<Vec<(PathBuf, PathBuf)>> {
     let Some(setup) = setup else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut copies = Vec::new();
     let install_root = setup.install_root();
@@ -568,21 +567,10 @@ fn materialise_long_names(
         if dest == *src {
             continue;
         }
-        if let Some(parent) = dest.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Err(e) = pocket_host_fs::copy_data(src, &dest) {
-            log::warn!(
-                "failed to copy {} -> {}: {e}",
-                src.display(),
-                dest.display()
-            );
-        } else {
-            log::debug!("materialised {} as {}", short, dest.display());
-            copies.push((src.to_path_buf(), dest));
-        }
+        pocket_core::cab::copy_install_file(root, src, &dest)?;
+        copies.push((src.to_path_buf(), dest));
     }
-    copies
+    Ok(copies)
 }
 
 fn extract_payload_archives(root: &Path) -> Result<()> {
@@ -644,8 +632,8 @@ fn materialise_legacy_install_files(
     root: &Path,
     files: &[pocket_core::cab::CabFile],
     header: Option<&pocket_core::cab::WinCeInstallHeader>,
-) {
-    let Some(header) = header else { return };
+) -> Result<()> {
+    let Some(header) = header else { return Ok(()) };
     let install_dir = header.install_dir.as_deref().unwrap_or("");
     for entry in &header.files {
         let Some(source_id) = entry.source.rsplit('.').next() else {
@@ -692,46 +680,17 @@ fn materialise_legacy_install_files(
             continue;
         }
         let dest = root.join(relative.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR));
-        if let Some(parent) = dest.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        log::debug!(
-            "legacy CAB materialize {} -> {}",
-            src.short_name,
-            dest.display()
-        );
         if dest != src.extracted_path {
-            match pocket_host_fs::copy_data(&src.extracted_path, &dest) {
-                Ok(_) => log::debug!(
-                    "legacy CAB copied {} exists={}",
-                    dest.display(),
-                    dest.exists()
-                ),
-                Err(error) => log::debug!(
-                    "legacy CAB copy {} -> {} failed: {error}",
-                    src.short_name,
-                    dest.display()
-                ),
-            }
+            pocket_core::cab::copy_install_file(root, &src.extracted_path, &dest)?;
         }
-        let basename = relative.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR);
-        let basename = Path::new(&basename).file_name().map(|name| name.to_owned());
-        if let Some(basename) = basename {
-            let alias = root.join(basename);
+        if let Some(name) = dest.file_name() {
+            let alias = root.join(name);
             if alias != src.extracted_path && alias != dest {
-                match pocket_host_fs::copy_data(&src.extracted_path, &alias) {
-                    Ok(_) => log::debug!(
-                        "legacy CAB root alias {} -> {}",
-                        src.short_name,
-                        alias.display()
-                    ),
-                    Err(error) => {
-                        log::debug!("legacy CAB root alias {} failed: {error}", src.short_name)
-                    }
-                }
+                pocket_core::cab::copy_install_file(root, &src.extracted_path, &alias)?;
             }
         }
     }
+    Ok(())
 }
 
 /// If `_setup.xml` declared a specific entry as the install target

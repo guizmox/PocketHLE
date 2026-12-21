@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Default, Serialize, Deserialize)]
 pub struct MetadataSnapshot {
     ram: HashMap<u64, u64>,
-    creation: Vec<(usize, String, Vec<String>, u64)>,
+    overrides: Vec<(usize, String, Vec<String>, timestamps::Overrides)>,
 }
 impl MetadataSnapshot {
     pub(crate) fn ram_time(&self, id: u64) -> u64 {
@@ -53,7 +53,7 @@ impl Vfs {
             );
         }
         let shared = self.shared.0.lock().map_err(|_| "VFS metadata poisoned")?;
-        for (key, time) in &shared.creation_times {
+        for (key, time) in &shared.time_overrides {
             for (index, mount) in self.mounts.iter().enumerate() {
                 let root = mount
                     .host_dir
@@ -66,7 +66,7 @@ impl Vfs {
                 if let Some(relative) =
                     normalized.strip_prefix(&(root.trim_end_matches('/').to_owned() + "/"))
                 {
-                    saved.creation.push((
+                    saved.overrides.push((
                         index,
                         mount.prefix.clone(),
                         relative.split('/').map(str::to_owned).collect(),
@@ -80,13 +80,14 @@ impl Vfs {
     }
     pub(crate) fn prepare_metadata(&mut self, saved: MetadataSnapshot) -> Result<(), String> {
         if saved.ram.len() > 65536
-            || saved.creation.len() > 65536
+            || saved.overrides.len() > 65536
             || saved.ram.keys().any(|id| *id == 0)
         {
             return Err("VFS timestamp quota or identity invalid".into());
         }
         let mut restored = HashMap::new();
-        for (index, prefix, relative, time) in &saved.creation {
+        for (index, prefix, relative, time) in &saved.overrides {
+            time.validate()?;
             let mount = self
                 .mounts
                 .get(*index)
@@ -119,7 +120,7 @@ impl Vfs {
         }
         let mut state = self.shared.0.lock().map_err(|_| "VFS metadata poisoned")?;
         for (key, time) in restored {
-            state.creation_times.insert(key, time);
+            state.time_overrides.insert(key, time);
         }
         drop(state);
         self.snapshot_metadata = saved;

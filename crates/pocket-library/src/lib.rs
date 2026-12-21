@@ -115,6 +115,12 @@ pub enum LibraryError {
     Serde(#[from] serde_json::Error),
     #[error("cab error: {0}")]
     Cab(#[from] pocket_cab::CabError),
+    #[error("could not import resource CAB {}: {source}", path.display())]
+    ResourceCab {
+        path: PathBuf,
+        #[source]
+        source: pocket_cab::CabError,
+    },
     #[error("zip error: {0}")]
     Zip(#[from] zip::result::ZipError),
     #[error("rar error: {0}")]
@@ -2764,11 +2770,8 @@ impl Library {
         fs::create_dir_all(&extracted_dir)?;
 
         let (files, header) = pocket_cab::extract_for_install(cab_path, &extracted_dir)?;
-        for (index, companion) in find_resource_companion_cabs(cab_path)
-            .into_iter()
-            .enumerate()
-        {
-            import_resource_companion_cab(&game_dir, &extracted_dir, index, &companion, None);
+        for companion in find_resource_companion_cabs(cab_path)? {
+            import_resource_companion_cab(&game_dir, &extracted_dir, &companion, None)?;
         }
         // A cabinet stores its payload under generated 8.3 names and keeps
         // the real destination names in `_setup.xml`. The game only ever
@@ -2776,7 +2779,7 @@ impl Library {
         // `Asphalt2_SPV_C600.exe` -- so recreate them before picking an
         // entry point. Without this a title that runs fine through
         // `pockethle run` fails to load its data from the library.
-        let long_names = pocket_cab::materialise_setup_names(&extracted_dir, &files);
+        let long_names = pocket_cab::materialise_setup_names(&extracted_dir, &files)?;
         // Cabs predating `_setup.xml` keep the same mapping in their
         // binary `.000` header instead. Rayman Ultimate records all 198
         // of its payload names there and nowhere else, so a library
@@ -2785,9 +2788,9 @@ impl Library {
         let structured_header = header.as_ref().filter(|h| h.structured);
         let mut header_names = Vec::new();
         if let Some(h) = structured_header {
-            header_names = pocket_cab::materialise_install_header_names(&extracted_dir, &files, h);
+            header_names = pocket_cab::materialise_install_header_names(&extracted_dir, &files, h)?;
         } else {
-            materialise_legacy_install_files(&extracted_dir, &files, header.as_ref());
+            materialise_legacy_install_files(&extracted_dir, &files, header.as_ref())?;
             if long_names.is_empty() && header.as_ref().is_none_or(|h| h.files.is_empty()) {
                 cab_defaults::legacy_assets(
                     &extracted_dir,
@@ -2955,8 +2958,8 @@ impl Library {
             companions: record_extracted_libraries(&extracted_dir, &game_dir),
         };
 
-        for (index, companion) in resources.iter().enumerate() {
-            import_resource_companion_cab(&game_dir, &extracted_dir, index, companion, None);
+        for companion in resources {
+            import_resource_companion_cab(&game_dir, &extracted_dir, companion, None)?;
         }
         self.publish_direct_import(staging, entry, game_dir)
     }
@@ -4216,90 +4219,80 @@ fn align_resource_root(root: &str, header: &mut pocket_cab::WinCeInstallHeader) 
 fn import_resource_companion_cab(
     game_dir: &Path,
     extracted_dir: &Path,
-    index: usize,
     companion: &Path,
     application_root: Option<&str>,
-) {
-    let staging = game_dir.join(format!(".resource-cab-{index}"));
-    if fs::create_dir_all(&staging).is_err() {
-        return;
-    }
-    match pocket_cab::extract_for_install(companion, &staging) {
-        Ok((companion_files, mut companion_header)) => {
-            if let (Some(root), Some(header)) = (application_root, companion_header.as_mut()) {
-                align_resource_root(root, header);
+) -> Result<(), LibraryError> {
+    let staging = tempfile::Builder::new()
+        .prefix(".resource-cab-")
+        .tempdir_in(game_dir)?;
+    let (files, mut header) =
+        pocket_cab::extract_for_install(companion, staging.path()).map_err(|source| {
+            LibraryError::ResourceCab {
+                path: companion.into(),
+                source,
             }
-            if let Some(header) = companion_header.as_ref().filter(|h| h.structured) {
-                pocket_cab::materialise_install_header_names(
-                    extracted_dir,
-                    &companion_files,
-                    header,
-                );
-            } else {
-                materialise_legacy_install_files(
-                    extracted_dir,
-                    &companion_files,
-                    companion_header.as_ref(),
-                );
-            }
-            log::info!(
-                "imported companion resource cabinet {}",
-                companion.display()
-            );
-        }
-        Err(error) => {
-            log::warn!(
-                "could not import companion resource cabinet {}: {error}",
-                companion.display()
-            );
-        }
+        })?;
+    if let (Some(root), Some(header)) = (application_root, header.as_mut()) {
+        align_resource_root(root, header);
     }
-    let _ = fs::remove_dir_all(staging);
+    if let Some(header) = header.as_ref().filter(|h| h.structured) {
+        pocket_cab::materialise_install_header_names(extracted_dir, &files, header)?;
+    } else {
+        materialise_legacy_install_files(extracted_dir, &files, header.as_ref())?;
+    }
+    staging.close()?;
+    log::info!(
+        "imported companion resource cabinet {}",
+        companion.display()
+    );
+    Ok(())
 }
 
-fn find_resource_companion_cabs(source: &Path) -> Vec<PathBuf> {
-    let Some(parent) = source.parent() else {
-        return Vec::new();
-    };
+fn find_resource_companion_cabs(source: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let parent = source
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let source_stem = source
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let family = source_stem.split(['-', '_']).next().unwrap_or(&source_stem);
-    let mut matches: Vec<PathBuf> = fs::read_dir(parent)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path != source)
-        .filter(|path| {
-            path.extension()
-                .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let family = source_stem.split(['-', '_']).next().unwrap_or(source_stem);
+    let mut matches = Vec::new();
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.file_name() == source.file_name()
+            || !path
+                .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("cab"))
-        })
-        .filter(|path| {
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            stem.split(['-', '_'])
-                .next()
-                .is_some_and(|candidate| candidate == family)
-                && (stem.contains("res") || stem.contains("resource"))
-        })
-        .collect();
+        {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if stem
+            .split(['-', '_'])
+            .next()
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(family))
+            && stem.to_ascii_lowercase().contains("res")
+            && entry.file_type()?.is_file()
+        {
+            matches.push(path);
+        }
+    }
     matches.sort();
-    matches
+    Ok(matches)
 }
 
 fn materialise_legacy_install_files(
     root: &Path,
     files: &[pocket_cab::CabFile],
     header: Option<&pocket_cab::WinCeInstallHeader>,
-) {
-    let Some(header) = header else { return };
+) -> Result<(), pocket_cab::CabError> {
+    let Some(header) = header else { return Ok(()) };
     let install_dir = header.install_dir.as_deref().unwrap_or("");
     for entry in &header.files {
         let Some(source_id) = entry.source.rsplit('.').next() else {
@@ -4328,13 +4321,11 @@ fn materialise_legacy_install_files(
             .split(['\\', '/'])
             .filter(|part| !part.is_empty())
             .fold(root.to_path_buf(), |acc, part| acc.join(part));
-        if let Some(parent) = dest.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         if dest != src.extracted_path {
-            let _ = pocket_host_fs::copy_data(&src.extracted_path, &dest);
+            pocket_cab::copy_install_file(root, &src.extracted_path, &dest)?;
         }
     }
+    Ok(())
 }
 
 /// Install directory the cabinet's `_setup.xml` declares.
@@ -4822,7 +4813,7 @@ fn import_installer_choice(
         let mut registry = std::mem::take(&mut header.registry);
         register_cab_install_dir(&mut registry, &header);
         header.registry = registry;
-        pocket_cab::materialise_install_header_names(&game_dir.join("extracted"), &files, &header);
+        pocket_cab::materialise_install_header_names(&game_dir.join("extracted"), &files, &header)?;
         let mut entry = game.clone();
         for value in header.registry {
             entry.registry.retain(|old| {
@@ -4839,14 +4830,13 @@ fn import_installer_choice(
     let entry = library.import_cab(&choice.path)?.clone();
     let game_dir = library.root.join("games").join(&entry.id);
     let extracted = game_dir.join("extracted");
-    for (index, resource) in choice.resources.iter().enumerate() {
+    for resource in &choice.resources {
         import_resource_companion_cab(
             &game_dir,
             &extracted,
-            index,
             resource,
             entry.install_dir.as_deref(),
-        );
+        )?;
     }
     Ok(entry)
 }
@@ -6714,6 +6704,70 @@ mod tests {
     }
 
     #[test]
+    fn failed_resource_cab_does_not_publish_an_update() {
+        let root = tempfile::tempdir().unwrap();
+        let library_root = root.path().join("library");
+        let mut library = Library::open(&library_root).unwrap();
+        let cabinet = root.path().join("game.cab");
+        let stub = root.path().join("stub.exe");
+        write_stub_pe(&stub, pocket_pe::machine::ARM, 0x0102);
+        let mut bytes = fs::read(&stub).unwrap();
+        write_test_cab(&cabinet, &[("game.exe", &bytes)]);
+        let installed = library.import_cab(&cabinet).unwrap().clone();
+        let executable = installed.executable_path(&library_root);
+        let original = fs::read(&executable).unwrap();
+        let saves = installed.save_dir(&library_root);
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("progress.dat"), b"keep").unwrap();
+        let catalogue = library_root.join("library.json");
+        let previous = fs::read(&catalogue).unwrap();
+        bytes.extend_from_slice(b"update");
+        write_test_cab(&cabinet, &[("game.exe", &bytes)]);
+        fs::write(root.path().join("game-res.cab"), b"broken").unwrap();
+        let err = library.import_cab(&cabinet).unwrap_err();
+        assert!(err.to_string().contains("game-res.cab"), "{err}");
+        assert_eq!(fs::read(catalogue).unwrap(), previous);
+        assert_eq!(fs::read(executable).unwrap(), original);
+        assert_eq!(fs::read(saves.join("progress.dat")).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(library_root.join("games")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn legacy_copy_errors_include_the_destination_and_keep_existing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("asset.001");
+        let files = [pocket_cab::CabFile {
+            short_name: "asset.001".into(),
+            extracted_path: source.clone(),
+            size: 3,
+        }];
+        let header = pocket_cab::WinCeInstallHeader {
+            files: vec![pocket_cab::WinCeInstallFile {
+                file_id: 1,
+                source: ".001".into(),
+                destination: r"media\data.bin".into(),
+            }],
+            ..Default::default()
+        };
+        let install = || super::materialise_legacy_install_files(root, &files, Some(&header));
+        fs::write(root.join("media"), b"block").unwrap();
+        assert!(install().unwrap_err().to_string().contains("data.bin"));
+        assert_eq!(fs::read(root.join("media")).unwrap(), b"block");
+        fs::remove_file(root.join("media")).unwrap();
+        fs::create_dir(root.join("media")).unwrap();
+        let target = root.join("media/data.bin");
+        fs::write(&target, b"old").unwrap();
+        assert!(
+            matches!(install(), Err(pocket_cab::CabError::Install {source,..}) if source.kind() == std::io::ErrorKind::NotFound)
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        fs::write(source, b"new").unwrap();
+        install().unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"new");
+    }
+
+    #[test]
     fn cab_collision_preserves_an_existing_installation() {
         let root = tempfile::tempdir().unwrap();
         let library_root = root.path().join("library");
@@ -8311,7 +8365,7 @@ mod tests {
         for name in ["wwp.CAB", "wwp-res.CAB", "wwp-2003.CAB", "other-res.CAB"] {
             fs::write(root.join(name), []).unwrap();
         }
-        let found = find_resource_companion_cabs(&root.join("wwp.CAB"));
+        let found = find_resource_companion_cabs(&root.join("wwp.CAB")).unwrap();
         assert_eq!(found, vec![root.join("wwp-res.CAB")]);
     }
 
@@ -8888,7 +8942,7 @@ mod resource_destination_tests {
             ..Default::default()
         };
         super::align_resource_root(r"\apps\example\", &mut header);
-        pocket_cab::materialise_install_header_names(temp.path(), &[file], &header);
+        pocket_cab::materialise_install_header_names(temp.path(), &[file], &header).unwrap();
         assert_eq!(
             std::fs::read(temp.path().join("media/data.bin")).unwrap(),
             b"asset"

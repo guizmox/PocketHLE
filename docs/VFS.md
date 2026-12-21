@@ -50,3 +50,8 @@ For example, importing `notes.txt` into **Device Root (shared) → My Documents*
 makes it available to Pocket PC games at `\My Documents\notes.txt`. Importing
 another copy through **My Documents** gives that game its own version and
 leaves the shared file intact.
+
+When a writable volume rejects explicit file dates, PocketHLE logs the
+refusal and keeps the guest dates in the session and its snapshots.
+A fresh launch reads the host dates. Read-only files and I/O errors still
+fail the guest operation.

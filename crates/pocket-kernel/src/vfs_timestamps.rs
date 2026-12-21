@@ -1,5 +1,5 @@
 //! Pocket CMD's COPY reads source FILETIMEs and applies them to the open
-//! destination. Set real backing metadata, shared by reopened/child handles.
+//! destination. All processes see the same host and emulated timestamps.
 use super::*;
 use std::{
     fs::FileTimes,
@@ -38,32 +38,116 @@ fn from_file_time(time: u64) -> Result<SystemTime, u32> {
     .ok_or(87)
 }
 
+// A zero FILETIME means no override. Only keep an emulated access or write
+// time while its corresponding host timestamp remains unchanged.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Overrides {
+    values: [u64; 3],
+    backing: [u64; 2],
+    length: u64,
+}
+
+impl Overrides {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        for value in self.values {
+            if value != 0 {
+                from_file_time(value).map_err(|_| "invalid VFS timestamp")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Shared {
+    pub(super) fn effective_times(&self, key: &str, metadata: &std::fs::Metadata) -> [u64; 3] {
+        let mut times = metadata_times(metadata);
+        if let Some(saved) = self.time_overrides.get(key) {
+            for (i, time) in times.iter_mut().enumerate() {
+                if saved.values[i] != 0
+                    && (i != 2 || saved.length == metadata.len())
+                    && (i == 0 || saved.backing[i - 1] == *time)
+                {
+                    *time = saved.values[i];
+                }
+            }
+        }
+        times
+    }
+
+    fn apply_times(
+        &mut self,
+        key: String,
+        metadata: &std::fs::Metadata,
+        times: [Option<u64>; 3],
+        write: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<(), u32> {
+        let mut saved = self.time_overrides.get(&key).copied().unwrap_or_default();
+        let full = self.time_overrides.len() >= 65536 && !self.time_overrides.contains_key(&key);
+        #[cfg(not(windows))]
+        if times[0].is_some() && full {
+            return Err(8);
+        }
+        let mut emulated = false;
+        if cfg!(windows) || times[1].is_some() || times[2].is_some() {
+            if let Err(error) = write() {
+                // Some Unix volumes allow file writes but reject explicit dates.
+                // EACCES, EROFS and actual I/O failures must reach the guest.
+                #[cfg(unix)]
+                let unsupported = error.raw_os_error() == Some(libc::EPERM)
+                    || error.kind() == std::io::ErrorKind::Unsupported;
+                #[cfg(not(unix))]
+                let unsupported = false;
+                if !unsupported {
+                    return Err(io_error(&error));
+                }
+                if full {
+                    return Err(8);
+                }
+                log::warn!("Host rejected file timestamps for {key} ({error}), using VFS metadata");
+                emulated = true;
+            }
+        }
+        let host = metadata_times(metadata);
+        for (i, value) in times.into_iter().enumerate() {
+            if let Some(value) = value {
+                saved.values[i] = if emulated || (i == 0 && !cfg!(windows)) {
+                    value
+                } else {
+                    0
+                };
+                if i != 0 {
+                    saved.backing[i - 1] = host[i];
+                    if i == 2 {
+                        saved.length = metadata.len();
+                    }
+                }
+            }
+        }
+        if saved.values == [0; 3] {
+            self.time_overrides.remove(&key);
+        } else {
+            self.time_overrides.insert(key, saved);
+        }
+        Ok(())
+    }
+}
+
 impl Vfs {
     /// Creation/access/write timestamps. Zero means the store has no timestamp.
     pub fn file_times(&self, handle: u32) -> Option<[u64; 3]> {
-        #[cfg(not(windows))]
-        let state = self.shared.0.lock().ok()?;
         if let Some(open) = self.ram_handles.get(&handle) {
             return Some([open.lock().ok()?.file.lock().ok()?.time; 3]);
         }
+        let state = self.shared.0.lock().ok()?;
         let open = self.handles.get(&handle)?.lock().ok()?;
         let metadata = open.file.metadata().ok()?;
-        let times = metadata_times(&metadata);
-        #[cfg(not(windows))]
-        let times = {
-            let mut times = times;
-            let key = open
-                .host_path
-                .canonicalize()
-                .ok()?
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            if let Some(time) = state.creation_times.get(&key) {
-                times[0] = *time;
-            }
-            times
-        };
-        Some(times)
+        let key = open
+            .host_path
+            .canonicalize()
+            .ok()?
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        Some(state.effective_times(&key, &metadata))
     }
 
     /// None and a zero FILETIME leave a field unchanged. Validate every field
@@ -76,7 +160,6 @@ impl Vfs {
                 *slot = Some(from_file_time(value)?);
             }
         }
-        #[allow(unused_mut)] // Birth-time fallback is writable only on non-Windows stores.
         let mut state = self.shared.0.lock().map_err(|_| 29u32)?;
         if let Some(open) = self.ram_handles.get(&handle) {
             let open = open.lock().map_err(|_| 29u32)?;
@@ -123,13 +206,6 @@ impl Vfs {
         {
             return Err(5);
         }
-        #[cfg(not(windows))]
-        if times[0].is_some()
-            && state.creation_times.len() >= 65536
-            && !state.creation_times.contains_key(&key)
-        {
-            return Err(8);
-        }
         if converted.iter().all(Option::is_none) {
             return Ok(());
         }
@@ -145,20 +221,57 @@ impl Vfs {
             use std::os::windows::fs::FileTimesExt;
             native = native.set_created(time);
         }
-        if cfg!(windows) || converted[1].is_some() || converted[2].is_some() {
-            open.file.set_times(native).map_err(|e| io_error(&e))?;
-        }
-        #[cfg(not(windows))]
-        if let Some(time) = times[0] {
-            state.creation_times.insert(key, time);
-        }
-        Ok(())
+        state.apply_times(key, &metadata, times, || open.file.set_times(native))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn rejected_dates_survive_snapshot_and_rename_but_not_new_host_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount_filesystem("\\", dir.path());
+        let path = dir.path().join("source");
+        std::fs::write(&path, b"source").unwrap();
+        let key = path
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let meta = path.metadata().unwrap();
+        let times = [UNIX_OFFSET + 10, UNIX_OFFSET + 20, UNIX_OFFSET + 30];
+        {
+            let mut state = vfs.shared.0.lock().unwrap();
+            let fail = |code| Err(std::io::Error::from_raw_os_error(code));
+            state
+                .apply_times(key.clone(), &meta, times.map(Some), || fail(libc::EPERM))
+                .unwrap();
+            for code in [libc::EACCES, libc::EIO, libc::EROFS] {
+                assert!(state
+                    .apply_times(key.clone(), &meta, [Some(1); 3], || fail(code))
+                    .is_err());
+                assert_eq!(state.effective_times(&key, &meta), times);
+            }
+        }
+        let snapshot = vfs.capture_metadata(&HashMap::new()).unwrap();
+        let mut restored = Vfs::new();
+        restored.mount_filesystem("\\", dir.path());
+        restored.prepare_metadata(snapshot).unwrap();
+        restored.rename("\\source", "\\target").unwrap();
+        assert_eq!(restored.file_information("\\target").unwrap().times, times);
+        let target = dir.path().join("target");
+        std::fs::write(&target, b"changed").unwrap();
+        assert_eq!(
+            restored.file_information("\\target").unwrap().times[2],
+            metadata_times(&target.metadata().unwrap())[2]
+        );
+        restored.delete("\\target").unwrap();
+        assert!(restored.shared.0.lock().unwrap().time_overrides.is_empty());
+    }
 
     #[test]
     fn copy_and_set_times_preserve_metadata_in_reopened_and_child_files() {
