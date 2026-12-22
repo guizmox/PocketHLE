@@ -2,9 +2,10 @@
 
 See [shader controls](../../docs/OPTIONS.md#shaders) for import, live tuning and removal.
 Use trusted files. Size limits cannot guarantee GPU cost or driver behavior.
-Use UTF-8. Shader and preset files allow 16 KiB, graphics packs 128 KiB. Before the extension, use
-1–64 ASCII letters, digits, spaces, underscores or hyphens. Avoid a leading space.
-For 3D materials, see [game-specific graphics packs](#game-specific-graphics-packs).
+Use UTF-8. Shader and preset descriptors allow 16 KiB. See
+[graphics packs](#game-specific-graphics-packs) for their separate limits.
+Before the extension, use 1–64 ASCII letters, digits, spaces, underscores or
+hyphens. Avoid a leading space.
 
 | File | Try it with | What to look for |
 | --- | --- | --- |
@@ -128,7 +129,8 @@ the same mask. [ChicaneGloss](ChicaneGloss.phgfx) accents the orange paint
 and darkens the road with cool highlights. [ChicaneNeon](ChicaneNeon.phgfx)
 uses the same finishes with magenta bodywork and boosted highlights.
 Use the [Desktop inspector](../../docs/OPTIONS.md#material-inspector-desktop)
-to create a variant or [reimport edited captures](../../docs/OPTIONS.md#capture-a-route). [PNG replacements](../../docs/OPTIONS.md#texture-replacement)
+to create a variant or [reimport edited captures](../../docs/OPTIONS.md#capture-a-route).
+[PNG replacements](../../docs/OPTIONS.md#texture-replacement)
 travel with the exported ZIP on Desktop and Android. The descriptor alone carries color rules only.
 
 A [complete pack](../../docs/OPTIONS.md#complete-packs) ZIP contains
@@ -137,7 +139,7 @@ A [complete pack](../../docs/OPTIONS.md#complete-packs) ZIP contains
 PNGs under `textures/`. The material file must target the manifest game.
 The importer checks exact member names and rejects extra files.
 
-A `.phgfx` file is JSON up to 128 KiB. Set `game` to the exact library entry ID
+A `.phgfx` file is JSON up to 192 KiB. Set `game` to the exact library entry ID
 from `game.json`. Version 1 stores a single rule at the top level. Version 2
 stores 1–256 rules in the `materials` array. Signatures must be unique.
 A [GLES 2.0 texture pack](../../docs/GPU.md#gles-20-texture-packs) uses

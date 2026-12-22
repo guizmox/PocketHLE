@@ -103,7 +103,7 @@ class DeckInputPolicyTest {
     }
 
     @Test
-    fun gizmondoHasNoTurboAndLegacyF3DisplaysBrightness() {
+    fun gizmondoHidesTurboAndIgnoresLegacyTurboKeys() {
         val state = InputEditorState("{}")
         assertFalse(state.visibleButtons(true).contains("turbo"))
         assertTrue(state.visibleButtons(false).contains("turbo"))

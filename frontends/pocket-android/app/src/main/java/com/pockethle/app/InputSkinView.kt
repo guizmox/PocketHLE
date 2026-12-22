@@ -260,7 +260,8 @@ internal class InputSkinView(
         fun color(target: String?) =
             when {
                 target == null -> Color.rgb(145, 149, 156)
-                target == "host" || target == "rotate_screen" -> Color.rgb(176, 135, 231)
+                target == "host" || target == "rotate_screen" || target == "toggle_shader" ||
+                    target == "save_snapshot" || target == "load_snapshot" -> PURPLE
                 target == "center_tap" || target.startsWith("stylus:") -> Color.rgb(93, 194, 162)
                 else -> BLUE
             }

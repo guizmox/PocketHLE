@@ -51,16 +51,23 @@ pub(crate) fn pack_dir(root: &Path) -> anyhow::Result<PathBuf> {
     Ok(dir)
 }
 
-// Read only known members by name. No archive path is used as an extraction path.
-pub(crate) fn open_archive(path: &Path, max_entries: usize) -> anyhow::Result<Archive> {
-    let file = fs::File::open(path)?;
+pub(crate) fn check_archive_size(file: &fs::File) -> anyhow::Result<()> {
     anyhow::ensure!(
         file.metadata()?.len() <= ARCHIVE_LIMIT,
-        "Pack ZIP exceeds 128 MiB"
+        "ZIP exceeds {} MiB. Reduce the pack or record a shorter capture.",
+        ARCHIVE_LIMIT / (1024 * 1024)
     );
+    Ok(())
+}
+
+// Read only known members by name. No archive path is used as an extraction path.
+pub(crate) fn open_archive(path: &Path) -> anyhow::Result<Archive> {
+    let file = fs::File::open(path)?;
+    check_archive_size(&file)?;
     let mut zip = Archive::new(file)?;
+    // A working ZIP can contain more images than a playable pack, plus its manifest and folder.
     anyhow::ensure!(
-        (1..=max_entries).contains(&zip.len()) && !zip.has_duplicate_names(),
+        (1..=pack::MAX_CAPTURE_MATERIALS + 2).contains(&zip.len()) && !zip.has_duplicate_names(),
         "Invalid pack contents"
     );
     zip.validate_header_consistency()?;
@@ -69,10 +76,14 @@ pub(crate) fn open_archive(path: &Path, max_entries: usize) -> anyhow::Result<Ar
 }
 
 pub fn import_zip(root: &Path, path: &Path) -> anyhow::Result<String> {
-    let mut zip = open_archive(path, pack::MAX_RULES + MAX_PASSES + 3)?;
+    let mut zip = open_archive(path)?;
     anyhow::ensure!(
-        zip.index_for_name("manifest.json").is_none(),
+        zip.index_for_name(texture_pack::CAPTURE_MANIFEST).is_none(),
         "For a texture capture, use Material Inspector → Import edited ZIP on Desktop."
+    );
+    anyhow::ensure!(
+        zip.len() <= pack::MAX_RULES + MAX_PASSES + 3,
+        "Invalid pack contents"
     );
     if zip.index_for_name(MANIFEST).is_some() {
         return import_complete(root, &mut zip);

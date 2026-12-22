@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ShaderTunerTest {
+    @Test fun resumingRecognizesReloadedPresetsAndStandaloneShaders() {
+        val preset = LibretroPreset(emptyList(), emptyList(), "preset")
+        val active = ExternalShader.Effect(java.io.File("A.glslp"), "", preset)
+        assertTrue(sameDisplayShader(active, active.copy(preset = preset.copy())))
+        assertFalse(sameDisplayShader(active, active.copy(file = java.io.File("B.glslp"))))
+        assertFalse(sameDisplayShader(active, active.copy(preset = preset.copy(descriptor = "changed"))))
+        val single = ExternalShader.Effect(java.io.File("A.glsl"), "source")
+        assertTrue(sameDisplayShader(single, single.copy()))
+        assertFalse(sameDisplayShader(single, single.copy(code = "changed")))
+        assertFalse(sameDisplayShader(single, null))
+        assertFalse(sameDisplayShader(null, null))
+    }
+
     @Test fun tuningOnlyUpdatesTheCurrentSelection() {
         val preset = LibretroPreset(emptyList(), emptyList(), "")
         val active = ExternalShader.Effect(java.io.File("A.glslp"), "", preset)

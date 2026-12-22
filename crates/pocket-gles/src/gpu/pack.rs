@@ -6,9 +6,13 @@ pub use super::{
 };
 use std::cell::RefCell;
 
-pub const LIMIT: usize = 128 * 1024;
-
 pub const MAX_RULES: usize = 256;
+// Leave room for full GLES 1.1 combiner state and tuned colors on every rule.
+pub const LIMIT: usize = 192 * 1024;
+pub const MAX_CAPTURE_MATERIALS: usize = 2048;
+pub const MAX_IMAGE_SIDE: u32 = 2048;
+pub const CAPTURE_BUDGET: usize = 64 * 1024 * 1024;
+pub const IMAGE_BUDGET: usize = 128 * 1024 * 1024;
 pub const MAX_BOOST: f32 = 5.;
 pub const MAX_THRESHOLD: f32 = 0.95;
 
@@ -58,20 +62,19 @@ pub struct Pack {
     images: Vec<(usize, super::Texture)>,
 }
 
-pub const CAPTURE_BUDGET: usize = 64 * 1024 * 1024;
-pub const IMAGE_BUDGET: usize = 128 * 1024 * 1024;
-
 // Count every level, including the 1-pixel tail of rectangular images.
 pub fn image_bytes(key: TextureKey, mut w: u32, mut h: u32) -> Result<usize, String> {
     if w == 0
         || h == 0
-        || w > 2048
-        || h > 2048
+        || w > MAX_IMAGE_SIDE
+        || h > MAX_IMAGE_SIDE
         || ![1, 2, 4]
             .into_iter()
             .any(|n| key.width.checked_mul(n) == Some(w) && key.height.checked_mul(n) == Some(h))
     {
-        return Err("Use a PNG at 1×, 2× or 4× the original size, up to 2048 per side.".into());
+        return Err(format!(
+            "Use a PNG at 1×, 2× or 4× the original size, up to {MAX_IMAGE_SIDE} per side."
+        ));
     }
     let mut total = 0;
     loop {
@@ -322,7 +325,7 @@ impl Renderer {
 
 pub fn parse(bytes: &[u8]) -> Result<Pack, String> {
     if bytes.len() > LIMIT {
-        return Err("Graphics pack exceeds 128 KiB".into());
+        return Err(format!("Graphics pack exceeds {} KiB", LIMIT / 1024));
     }
     let d: Descriptor = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let rules = match (d.version, d.material, d.color, d.mask, d.materials) {

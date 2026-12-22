@@ -40,7 +40,13 @@ impl Purpose {
         if self == Self::SyncExport {
             return true;
         }
-        matches!(self, Self::SaveBackup | Self::ExportShader | Self::ExportCapture | Self::ExportTexture)
+        self == Self::SaveBackup || self.graphics_export()
+    }
+    fn graphics_export(self) -> bool {
+        matches!(
+            self,
+            Self::ExportShader | Self::ExportCapture | Self::ExportTexture
+        )
     }
     fn folder(self) -> bool {
         #[cfg(feature = "unicorn")]
@@ -398,7 +404,11 @@ fn save_filename(name: &str, purpose: Purpose) -> Result<String, String> {
     if !valid_leaf(name) {
         return Err("Enter a filename without a folder path.".into());
     }
-    let extension = if purpose == Purpose::ExportTexture { "png" } else { "zip" };
+    let extension = if purpose == Purpose::ExportTexture {
+        "png"
+    } else {
+        "zip"
+    };
     if Path::new(name).extension().is_none() {
         return Ok(format!("{name}.{extension}"));
     }
@@ -586,7 +596,7 @@ impl FileDialog {
                 return;
             }
         }
-        if matches!(self.purpose, Purpose::ExportShader | Purpose::ExportCapture | Purpose::ExportTexture) {
+        if self.purpose.graphics_export() {
             if path.parent() != Some(self.directory.as_path())
                 || !self.purpose.accepts(&path)
                 || path.try_exists().unwrap_or(true)
@@ -767,7 +777,7 @@ impl FileDialog {
                         Purpose::ImportShader => "Import shader",
                         Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
                     if track(&mut zones, 2, pad::add_enabled(ui, !self.loading && (!self.filename.is_empty() || self.selected.is_some()), egui::Button::new(label))).clicked() {
-                        if matches!(self.purpose, Purpose::SaveBackup | Purpose::ExportShader | Purpose::ExportCapture | Purpose::ExportTexture) {
+                        if self.purpose == Purpose::SaveBackup || self.purpose.graphics_export() {
                             match save_filename(&self.filename, self.purpose) { Ok(name) => self.choose(self.directory.join(name)), Err(error) => self.error = Some(error) }
                         } else if self.selected.as_ref().is_some_and(|path| self.entries.iter().any(|e| e.directory && &e.path==path)) && self.filename.is_empty() {
                             self.navigate(self.selected.clone().unwrap());
@@ -912,14 +922,46 @@ mod tests {
     }
 
     #[test]
+    fn capture_dialog_uses_new_zip_files() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("textures.zip");
+        let mut dialog = FileDialog::new(
+            Purpose::ExportCapture,
+            Some(home.path().into()),
+            String::new(),
+        );
+        assert_eq!(
+            save_filename("textures", dialog.purpose).unwrap(),
+            "textures.zip"
+        );
+        assert!(Purpose::ImportCapture.accepts(&path));
+        std::fs::write(&path, "existing").unwrap();
+        dialog.choose(path);
+        assert!(dialog.finished.is_none());
+        assert!(dialog.error.is_some());
+    }
+
+    #[test]
     fn backup_names_cannot_escape_folder_and_zip_suffix_is_not_duplicated() {
         for name in ["", " ", ".", "..", "../backup", "sub/backup", "sub\\backup"] {
-            assert!(save_filename(name, Purpose::SaveBackup).is_err(), "{name:?}");
+            assert!(
+                save_filename(name, Purpose::SaveBackup).is_err(),
+                "{name:?}"
+            );
         }
-        assert_eq!(save_filename("test", Purpose::ExportTexture).unwrap(), "test.png");
+        assert_eq!(
+            save_filename("test", Purpose::ExportTexture).unwrap(),
+            "test.png"
+        );
         assert!(save_filename("test.zip", Purpose::ExportTexture).is_err());
-        assert_eq!(save_filename("backup", Purpose::SaveBackup).unwrap(), "backup.zip");
-        assert_eq!(save_filename("sauvegarde.ZIP", Purpose::SaveBackup).unwrap(), "sauvegarde.ZIP");
+        assert_eq!(
+            save_filename("backup", Purpose::SaveBackup).unwrap(),
+            "backup.zip"
+        );
+        assert_eq!(
+            save_filename("sauvegarde.ZIP", Purpose::SaveBackup).unwrap(),
+            "sauvegarde.ZIP"
+        );
         assert!(save_filename("backup.txt", Purpose::SaveBackup).is_err());
     }
     #[test]

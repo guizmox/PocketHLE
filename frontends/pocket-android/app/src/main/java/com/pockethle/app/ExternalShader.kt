@@ -13,7 +13,8 @@ internal object ExternalShader {
                       val values: Map<String, Float> = emptyMap())
 
     private const val LIMIT = 16 * 1024
-    private const val PACK_LIMIT = 128 * 1024
+    private const val PACK_LIMIT = 192 * 1024 // pocket_gles::gpu::pack::LIMIT
+    private const val ZIP_LIMIT = 128 * 1024 * 1024
     private fun fileLimit(name: String) = if (isPack(name)) PACK_LIMIT else LIMIT
     private val filename = Regex("[A-Za-z0-9_-][A-Za-z0-9_ -]{0,63}\\.(?:[gG][lL][sS][lL][pP]?|[pP][hH][gG][fF][xX])")
 
@@ -78,11 +79,11 @@ internal object ExternalShader {
         try {
             temp.outputStream().use { out ->
                 val buffer = ByteArray(65536)
-                var remaining = 128 * 1024 * 1024
+                var remaining = ZIP_LIMIT
                 while (true) {
                     val n = input.read(buffer)
                     if (n < 0) break
-                    require(n in 1..remaining) { "Invalid read or ZIP exceeds 128 MiB" }
+                    require(n in 1..remaining) { "Invalid read or ZIP exceeds ${ZIP_LIMIT / (1024 * 1024)} MiB" }
                     out.write(buffer, 0, n)
                     remaining -= n
                 }

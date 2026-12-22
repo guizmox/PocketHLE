@@ -220,7 +220,6 @@ copies once. The 128 MiB limit covers one set of levels, excluding temporary
 buffers, driver overhead and the separate CPU copy. Missing, invalid or
 unsupported images fall back to the original texture. Guest storage, render
 targets, signatures and snapshots retain their original texture data.
-The inspector reads original CPU data and keeps a copy during extended capture.
 
 #### Material matching
 
@@ -236,24 +235,21 @@ Otherwise it uses row-major RGBA8 bytes. Mip levels above the base and sampler
 settings are outside the key. CRC collisions are possible. GPU copies and
 live render textures are excluded from matching.
 
-The [Desktop inspector](OPTIONS.md#material-inspector-desktop) samples eligible
-draws in the current GLES 1.x context in a quick 500 ms probe, up to 128 signatures and 256
-texture names. It checks each name once and skips later revisions. Only an
-explicit capture samples CPU pixels or retains compressed blocks for preview.
-The UI processes up to three thumbnails per repaint, each at most 48×48.
-Compressed levels above 512 pixels per side or 256 KiB without a smaller
-usable mip get a numbered button. Highlight
-uses a temporary draw override, so it can also appear in captured frames.
-Display shaders apply independently after these edits.
+The [Desktop inspector](OPTIONS.md#capture-a-route) has two capture modes.
 
-Extended Desktop capture follows eligible GLES 1.x draws across changes of
-texture name or revision. It stores original base levels, including compressed
-blocks, once per texture key. GLES 2.0 starts with the retained uploads and
-adds eligible uploads during recording, even when the live cache is full.
-A recording stops at 64 MiB of source data or 2,048 signatures. Thumbnails,
-the previous selection and the GLES 2.0 live cache are separate. Capture
-does not enumerate unseen assets or read GPU memory. PNG encoding runs on
-an export worker after capture.
+- The 500 ms GLES 1.x scan samples up to 128 signatures and 256 texture
+  names in the current context. It skips later revisions. Compressed levels
+  above 512 pixels per side or 256 KiB without a smaller usable mip get
+  a numbered button.
+- Extended capture follows eligible draws across revisions and reused names.
+  It retains original base levels or compressed blocks once per texture key.
+  The recording budget excludes thumbnails, the preceding capture and the
+  [GLES 2.0 live cache](#gles-20-texture-packs).
+
+The UI builds up to three 48×48 thumbnails per repaint. Export encodes PNGs
+on a worker. Reimport compares dimensions and SHA-256 of decoded RGBA8 pixels.
+Neither operation needs GPU readback. Highlight uses a temporary draw override
+and can appear in screenshots. Display shaders run after material edits.
 
 Only a material-filtered program keeps a match cache. Eligible draws check
 state and dimensions before hashing. The first candidate for a guest name
@@ -504,8 +500,10 @@ and guest texture copies carry no depth.
 ### GLES 2.0 texture packs
 
 [Capture](OPTIONS.md#material-inspector-desktop) is opt-in for one launch.
-It retains up to 128 original base uploads within 64 MiB per context.
-Desktop builds up to three thumbnails per repaint. No GPU readback is needed.
+The live cache retains up to 128 original base uploads within 64 MiB per
+context. [Extended recording](OPTIONS.md#capture-a-route) starts with these
+uploads and collects subsequent eligible uploads even after the cache fills.
+It can include textures that have not yet appeared on screen.
 
 Supported inputs are complete, tightly packed 2D RGB8, RGBA8 and ATC uploads
 up to 2048 pixels per side. The key uses dimensions, GL format and CRC-32 of

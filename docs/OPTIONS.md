@@ -146,7 +146,7 @@ removable copy. Imported shaders may have the same title.
 | `.glsl` | PocketHLE display effect | On return to play |
 | `.glslp` | Libretro display preset with 1–4 passes | On return to play |
 | `.phgfx` alone | GLES 1.x color rules for the matching game ID | On game restart |
-| Graphics pack ZIP | Up to 256 material rules with their replacement PNGs | On game restart |
+| Graphics pack ZIP | [Material rules and replacement PNGs](#capture-a-route) | On game restart |
 
 Both GLES 1.x and GLES 2.0 games can use a display shader alongside
 a texture pack. Keep packs for the two APIs separate. GLES 1.x GPU supports
@@ -156,6 +156,10 @@ Import the exported ZIP directly. Every GLES 2.0 rule needs its PNG.
 Restart after changing or removing a pack. Existing pack selections migrate
 automatically. Only switching off or replacing the display shader clears its
 adjustments. The [scaling filter](#presentation-filter) is saved separately.
+
+Use **F3** or the controller's **Toggle shader** command to compare the
+result with the filtered game image. This leaves the graphics pack and
+saved selection intact. In **Tune Shader** it toggles **Original**.
 
 During normal play, select a preset with parameters and choose **Tune Shader**.
 The game keeps running at the same size and position. Sliders replace the
@@ -264,53 +268,52 @@ Both platforms use exported packs with PNGs. Editing requires Desktop.
 
 #### Capture a route
 
-The default **500 ms** probe keeps thumbnails. To retain originals, select
-**5 s**, **15 s**, **30 s**, **60 s** or **Manual** and choose **Capture textures**.
-Play normally. **Save** or the timer returns to the inspector. **Cancel** or
-leaving gameplay discards the new recording. On GLES 2.0 enable capture
-before launch as described above.
+The default **500 ms** scan keeps thumbnails. To retain originals, choose
+**5 s**, **15 s**, **30 s**, **60 s** or **Manual**, then **Capture textures**.
+GLES 2.0 requires capture enabled before launch. Play normally, including
+in fullscreen. **Save**, the timer or a capture limit returns you to the
+inspector. **Cancel** or leaving gameplay discards the new recording.
 
-Choose a thumbnail to edit, or **Export all…** to write a working ZIP in
-the background. The manifest links each source CRC32, size and GL format to the game and all
-matching draw signatures. Export before capturing again, changing games
-or stopping play.
+Capture retains up to 2,048 material signatures and 64 MiB of source data.
+It skips images over 2,048 pixels per side. One texture can match several
+materials. Choose **Export all…** before another capture or a game change.
+The export runs in the background. If the ZIP would exceed 128 MiB, record
+a shorter section.
 
-Edit the PNGs, keeping the names, the `textures/` folder and the original
-`manifest.json` at the ZIP root. In the same game's **Material Inspector**,
-start with an empty draft and choose **Import edited ZIP…**. The inspector
-compares decoded RGBA pixels with the export fingerprints. Re-encoding
-unchanged pixels adds no rules. All signatures for each changed PNG return
-to the draft. A shared texture can cost several rules and image copies.
-If the draft would exceed 256 rules or the texture budget, the whole import
-is rejected. Restore some original PNGs and retry. Older captures without
-fingerprints require a fresh export.
+| ZIP | Where to open it | Purpose |
+| --- | --- | --- |
+| **Export all…** | Desktop **Material Inspector → Import edited ZIP…** | Edit the captured PNGs and recover their material assignments. |
+| **Export** on a graphics pack | **Import shader or graphics pack** on Desktop or Android | Install a playable pack for the same game ID. |
 
-To combine replacements with material effects, import first. Select a draft
-entry and adjust its finish. Capture again to add effects to unchanged
-textures. For effects alone, start directly from a capture.
+1. Keep `manifest.json` at the ZIP root and all PNGs under their original
+   names in `textures/`. Older exports without fingerprints need a new capture.
+2. Start with an empty draft for the same game and import the edited ZIP.
+   Only changed pixels or dimensions add rules. Re-encoding identical pixels
+   leaves the draft empty. Each changed PNG restores all its signatures.
+3. Select a draft entry to adjust its finish. Capture again to add effects
+   to unchanged textures. For effects alone, start directly from a capture.
+4. Name the pack, choose **Create graphics pack**, **Save** and restart.
 
-Name the pack, choose **Create graphics pack**, **Save** and restart the game.
-The pack descriptor allows 128 KiB. Share the exported graphics pack ZIP
-for use on Desktop or Android. Keep the capture ZIP for further editing.
+A pack allows 256 rules and 128 MiB of decoded images including mipmaps.
+Shared images count once per matching rule. If either limit is exceeded,
+the inspector rejects the entire import. Restore some original PNGs and retry.
 
 #### Texture replacement
 
-- Select a material and choose **Export PNG**. After a quick probe the
-  texture must still be loaded. The file contains the original base image
-  with alpha. Select a thumbnail or draft entry for a larger view (up to
-  256 pixels per side). It shows the draft PNG when available, otherwise
-  the captured source. A quick probe only retains a thumbnail. Material
-  effects are visible through **Tune material**.
-- On GLES 1.x use **Assign effect** first. Choose **Original colors** to keep
-  the replacement colors. On GLES 2.0 only [static textures](GPU.md#gles-20-texture-packs)
-  are eligible. A snapshot can skip uploads, so start normally to apply a pack.
-- Supply a PNG at 1×, 2× or 4× both dimensions,
-  at most 2048 pixels per side and 24 MiB per file. Each pack allows 128 MiB
-  of decoded replacements including mipmaps.
-- **Restore original** clears the draft image and removes its texture-only rule on GLES 2.0. Create the pack,
-  save the selection and restart to apply changes. On GLES 1.x, **Tune material** previews
-  colors on the original texture. During play the pack applies color edits
-  after sampling the replacement.
+- Select a thumbnail or draft entry to see the replacement PNG or captured
+  source beside its controls. In narrow windows the controls move below it.
+  The preview fits within 256 × 256 pixels. A quick scan enlarges only the
+  thumbnail. Use **Tune material** to check effects in play.
+- **Export PNG** writes the original base image with alpha. After a quick
+  scan the texture must still be loaded.
+- On GLES 1.x choose **Assign effect** first. **Original colors** preserves
+  the PNG colors. Live tuning shows the effect on the game's own image.
+  Restart with the saved pack to see the effect on the replacement.
+- On GLES 2.0 only [static textures](GPU.md#gles-20-texture-packs) qualify.
+  Start normally to apply a pack, since a snapshot can skip uploads.
+- Use a PNG at 1×, 2× or 4× both dimensions, up to 2,048 pixels per side
+  and 24 MiB per file. **Restore original** clears the draft PNG and
+  removes its texture-only rule on GLES 2.0.
 
 ## Global PocketPC options
 
@@ -356,11 +359,11 @@ for capture, timing, reset and saving.
 PocketPC relative stylus movement. The controller editor uses connected host
 controllers; pairing and driver configuration remain host OS tasks.
 
-**Toggle shader** (F3), **Save Snapshot** and **Load Snapshot** are assignable controller commands for
-both device profiles. Physical **F3–F12** on Desktop and **F3–F4 and F7–F12** on Android are reserved
-host shortcuts and cannot be assigned to a guest command or grid zone. The interface marks reserved keys
-in red. See the [input editor](FRONTENDS.md#visual-input-editor--desktop-and-android)
-and [host shortcut table](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
+Both profiles let you assign **Toggle shader**, **Save Snapshot** and
+**Load Snapshot** to a controller. Reserved keys appear in red and cannot
+be assigned to guest commands or grid zones. See the
+[input editor](FRONTENDS.md#visual-input-editor--desktop-and-android) and
+[host shortcut table](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
 for the full command list, reset behavior and immutable shortcuts.
 
 ## Per-game PocketPC options

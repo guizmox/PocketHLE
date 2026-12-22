@@ -107,9 +107,10 @@ class GameActivity : AppCompatActivity() {
                     updateSnapshotControls()
                 }
             }
+            val tuning = controllerFullscreenHost.tuner != null
             surface.queueEvent {
                 glRenderer.setFilter(settings.upscaleFilter)
-                glRenderer.bypassShader = false
+                if (tuning) glRenderer.bypassShader = false
                 glRenderer.selectShader(effect)
                 surface.requestRender()
             }

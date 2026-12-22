@@ -9,7 +9,6 @@ use pocket_core::winceapi::gles::pack::{self, MaterialKey, Rule, Sample};
 use pocket_core::winceapi::gles::MATERIAL_PREVIEW_SIDE;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -145,6 +144,10 @@ fn preview_image(image: &image::RgbaImage) -> image::RgbaImage {
     image::imageops::thumbnail(image, scale(w), scale(h))
 }
 
+fn slider_size(ui: &egui::Ui) -> egui::Vec2 {
+    egui::vec2(ui.spacing().slider_width + 58., 40.)
+}
+
 fn texture_colors(ui: &mut egui::Ui, rule: &mut Rule) {
     let mut index = effect_index(rule).unwrap_or(0);
     ui.horizontal_wrapped(|ui| {
@@ -179,7 +182,7 @@ fn texture_colors(ui: &mut egui::Ui, rule: &mut Rule) {
             // Reserve a slider before wrapping. A vertical child alone can
             // expand beyond the inspector column on narrow windows.
             ui.allocate_ui_with_layout(
-                egui::vec2(ui.spacing().slider_width + 58., 40.),
+                slider_size(ui),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.label(label);
@@ -378,6 +381,13 @@ impl Inspector {
         }
     }
 
+    // Only wait on shutdown. The worker replies after the ZIP has been finalized.
+    pub(crate) fn finish_export(&mut self) {
+        if let Some(rx) = self.exporting.take() {
+            let _ = rx.recv();
+        }
+    }
+
     pub(crate) fn poll_export(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.exporting {
             match rx.try_recv() {
@@ -420,24 +430,26 @@ impl Inspector {
     }
 
     pub(crate) fn cancel_pending(&mut self) {
-        if self.pending.is_some() {
-            self.pending = None;
-        }
+        self.pending = None;
     }
 
     pub(crate) fn take_capture(&mut self, game: &str) -> bool {
         self.game == game && std::mem::take(&mut self.capture_gles2)
     }
 
-    pub(crate) fn end_capture(&mut self) {
-        self.recording = None;
+    fn clear_samples(&mut self) {
         self.captured = None;
-        self.samples.clear();
-        self.enlarged = None;
         self.scan = None;
+        self.samples.clear();
+        self.selected = None;
+        self.enlarged = None;
+    }
+
+    pub(crate) fn end_capture(&mut self) {
+        self.cancel_recording();
+        self.clear_samples();
         self.highlight = None;
         self.cancel_pending();
-        self.selected = None;
         self.message.clear();
     }
 
@@ -528,7 +540,9 @@ impl Inspector {
         if let Some((_, _, handle)) = &self.enlarged {
             let size = egui::vec2(t.width as f32, t.height as f32);
             let side = ui.available_width().min(MATERIAL_PREVIEW_SIDE as f32);
-            ui.image((handle.id(), size * (side / size.x.max(size.y))));
+            // Keep the controls aligned when switching between portrait and square images.
+            let size = size * (side / size.x.max(size.y));
+            ui.add_sized([side, size.y], egui::Image::new((handle.id(), size)));
         }
     }
 
@@ -543,6 +557,8 @@ impl Inspector {
         if self.game != *id {
             *self = Self {
                 game: id.clone(),
+                // A background export owns its snapshot and outlives the selected game.
+                exporting: self.exporting.take(),
                 ..Self::default()
             };
         }
@@ -630,9 +646,39 @@ impl Inspector {
         if !self.message.is_empty() {
             ui.label(&self.message);
         }
+        // Keep room for two sliders next to the preview, or stack the editor.
+        let min_width =
+            MATERIAL_PREVIEW_SIDE as f32 + 2. * (slider_size(ui).x + ui.spacing().item_spacing.x);
+        let layout = if ui.available_width() >= min_width {
+            egui::Layout::left_to_right(egui::Align::Min)
+        } else {
+            egui::Layout::top_down(egui::Align::Min)
+        };
+        let action = ui
+            .with_layout(layout, |ui| {
+                if let Some(key) = self.selected {
+                    self.show_texture(ui, key);
+                }
+                ui.vertical(|ui| self.edit_material(ui, input, root, id))
+                    .inner
+            })
+            .inner;
+        if !self.rules.is_empty() {
+            ui.separator();
+            self.show_rules(ui);
+        }
+        action
+    }
+
+    fn edit_material(
+        &mut self,
+        ui: &mut egui::Ui,
+        input: Option<&Sender<InputCommand>>,
+        root: &Path,
+        id: &str,
+    ) -> Option<Action> {
         if let Some(key) = self.selected {
             ui.label(label(&key));
-            self.show_texture(ui, key);
             let assigned = self.rules.iter().position(|r| r.material == key);
             if !key.gles2 {
                 ui.horizontal_wrapped(|ui| {
@@ -719,6 +765,7 @@ impl Inspector {
         if self.rules.is_empty() {
             return None;
         }
+        ui.separator();
         ui.label(format!(
             "Pack draft · {} / {} materials",
             self.rules.len(),
@@ -729,13 +776,30 @@ impl Inspector {
         } else {
             "Textures apply on restart. Export the created pack as a ZIP to share them."
         });
+        pad::text_edit(ui, &mut self.name, "New pack name without extension");
+        if pad::button(ui, "Create graphics pack").clicked() {
+            match create(root, id, &self.name, &self.rules, &self.images) {
+                Ok(file) => {
+                    self.message =
+                        format!("Created {file}. Save the selection and restart the game.");
+                    self.images.clear();
+                    self.rules.clear();
+                    self.name.clear();
+                    return Some(Action::Created(file));
+                }
+                Err(e) => self.message = e,
+            }
+        }
         if pad::button(ui, "Discard draft").clicked() {
             self.images.clear();
             self.rules.clear();
             self.name.clear();
             self.message.clear();
-            return None;
         }
+        None
+    }
+
+    fn show_rules(&mut self, ui: &mut egui::Ui) {
         let mut remove = None;
         let mut select = None;
         for (i, r) in self.rules.iter().enumerate() {
@@ -775,23 +839,7 @@ impl Inspector {
         if let Some(i) = remove {
             self.images.remove(&self.rules.remove(i).material);
             self.message.clear();
-            return None;
         }
-        pad::text_edit(ui, &mut self.name, "New pack name without extension");
-        if pad::button(ui, "Create graphics pack").clicked() {
-            match create(root, id, &self.name, &self.rules, &self.images) {
-                Ok(file) => {
-                    self.message =
-                        format!("Created {file}. Save the selection and restart the game.");
-                    self.images.clear();
-                    self.rules.clear();
-                    self.name.clear();
-                    return Some(Action::Created(file));
-                }
-                Err(e) => self.message = e,
-            }
-        }
-        None
     }
 
     pub(crate) fn cancel_recording(&mut self) {
@@ -811,11 +859,12 @@ impl Inspector {
         ui.horizontal_wrapped(|ui| {
             let secs = rec.start.elapsed().as_secs();
             ui.label(format!(
-                "Recording textures  {:02}:{:02}  ·  {}  ·  {:.1} / 64 MiB",
+                "Recording textures  {:02}:{:02}  ·  {}  ·  {:.1} / {} MiB",
                 secs / 60,
                 secs % 60,
                 count,
-                bytes as f32 / 1048576.
+                bytes as f32 / 1048576.,
+                pack::CAPTURE_BUDGET / (1024 * 1024)
             ));
             save |= pad::button(ui, "Save").clicked();
             cancel = pad::button(ui, "Cancel").clicked();
@@ -834,9 +883,7 @@ impl Inspector {
                 "No eligible textures. For GLES 2.0, enable capture before launch.".into();
             return true;
         }
-        self.samples.clear();
-        self.enlarged = None;
-        self.selected = None;
+        self.clear_samples();
         let (tx, rx) = mpsc::channel();
         for &key in &data.materials {
             let _ = tx.send(Sample::captured(key, data.originals[&key.texture].clone()));
@@ -908,11 +955,8 @@ impl Inspector {
                 self.message = "Game session ended.".into();
                 return false;
             }
-            self.captured = None;
+            self.clear_samples();
             let (tx, rx) = mpsc::channel();
-            self.samples.clear();
-            self.enlarged = None;
-            self.selected = None;
             self.message.clear();
             self.scan = Some(rx);
             let _ = input.send(InputCommand::ScanMaterials(tx));
@@ -984,6 +1028,7 @@ impl Inspector {
                         }
                     })
                 });
+            ui.separator();
         }
         if let Some(key) = select {
             self.select(key);
@@ -1052,17 +1097,34 @@ mod tests {
         }
     }
 
+    fn draft(id: &str) -> super::super::Draft {
+        super::super::Draft {
+            id: id.into(),
+            shader: String::new(),
+            pack: String::new(),
+            values: Default::default(),
+        }
+    }
+
     #[test]
-    fn texture_controls_fit_narrow_columns_without_editing_the_draft() {
+    fn texture_controls_reflow_without_editing_the_draft() {
         let mut rule = pack::parse(include_bytes!(
             "../../../examples/shaders/ChicaneBlue.phgfx"
         ))
         .unwrap()
         .rules()[0];
         rule.material = MaterialKey::programmable(rule.material.texture);
+        rule.material.texture.width = 64;
+        rule.material.texture.height = 128;
         (_, rule.color, rule.highlights) = EFFECTS[9];
-        let saved = rule;
-        for width in [300., 540., 610.] {
+        let mut editor = Inspector::default();
+        editor.rules.push(rule);
+        editor
+            .images
+            .insert(rule.material, image::RgbaImage::new(64, 128));
+        editor.select(rule.material);
+        let draft = draft("");
+        for (width, beside) in [(300., false), (540., false), (610., true), (844., true)] {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1070,10 +1132,10 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = egui::Context::default().run(input, |ctx| {
+            let output = egui::Context::default().run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let available = ui.available_width();
-                    texture_colors(ui, &mut rule);
+                    editor.show(ui, None, Path::new("."), &draft);
                     assert!(
                         ui.min_rect().width() <= available + 1.,
                         "{width}: {:?}",
@@ -1081,7 +1143,17 @@ mod tests {
                     );
                 });
             });
-            assert_eq!(rule, saved);
+            let title = label(&rule.material);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == title => Some(t.pos),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(pos.x >= MATERIAL_PREVIEW_SIDE as f32, beside, "{width}");
+            assert_eq!(editor.rules, [rule]);
         }
     }
 
@@ -1124,6 +1196,38 @@ mod tests {
         assert_eq!(editor.images[&key].as_raw(), &rgba);
         editor.end_capture();
         assert!(editor.captured.is_none());
+        assert!(editor.enlarged.is_none());
+    }
+
+    #[test]
+    fn capture_export_survives_switching_games() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("capture.zip");
+        let ctx = egui::Context::default();
+        let mut editor = Inspector {
+            game: "first".into(),
+            ..Default::default()
+        };
+        let rgba = [4, 3, 2, 128];
+        let key = MaterialKey::programmable(pack::TextureKey::from_bytes(1, 1, 0x1908, &rgba));
+        let mut data = pack::Captured::default();
+        data.materials.push(key);
+        data.originals.insert(key.texture, Arc::from(rgba));
+        editor.captured = Some(Arc::new(data));
+        editor.texture_file(Purpose::ExportCapture, path.clone(), None);
+        let draft = draft("second");
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor.show(ui, None, home.path(), &draft);
+            });
+        });
+        assert!(editor.captured.is_none());
+        assert!(editor.exporting.is_some());
+        editor.finish_export();
+        assert!(texture_pack::import_capture(&path, "first")
+            .unwrap_err()
+            .to_string()
+            .contains("No modified"));
     }
 
     #[test]
@@ -1202,14 +1306,15 @@ mod tests {
         let rules: Vec<_> = (0..pack::MAX_RULES)
             .map(|i| {
                 let mut material = base.rules()[0].material;
-                material.texture.crc32 += i as u32;
+                material.env = pocket_gles::raster::TexEnvMode::Combine(Default::default());
+                material.texture.crc32 = 2_985_212_054 + i as u32;
                 Rule {
                     material,
                     color,
                     highlights,
                     mask: None,
-                    adjustments: Some([0.12, 1.1, 1.3, 25., 0.9, 1.1, 1.1, 1.3]),
-                    highlight_tuning: Some([3.1, 0.23]),
+                    adjustments: Some([-0.12, 1.12, 1.32, -125., 0.95, 1.08, 1.13, 1.32]),
+                    highlight_tuning: Some([3.15, 0.23]),
                 }
             })
             .collect();

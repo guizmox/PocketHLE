@@ -370,8 +370,8 @@ impl Renderer {
         let Some(data) = data else { return Ok(()) };
         if id == 0
             || self.edits.as_ref().unwrap().targets.contains(&id)
-            || !(1..=2048).contains(&w)
-            || !(1..=2048).contains(&h)
+            || !(1..=pack::MAX_IMAGE_SIDE as i32).contains(&w)
+            || !(1..=pack::MAX_IMAGE_SIDE as i32).contains(&h)
         {
             return Ok(());
         }

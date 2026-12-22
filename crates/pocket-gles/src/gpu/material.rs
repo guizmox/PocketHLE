@@ -1,5 +1,8 @@
 //! Optional draw selection. Never decode, read back or copy pixels to identify a texture.
+use super::pack::{CAPTURE_BUDGET, MAX_CAPTURE_MATERIALS, MAX_IMAGE_SIDE};
 use super::{HashMap, HashSet, PipelineState, TexEnvMode, Texture, TextureStage, GL_RGBA};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -280,13 +283,13 @@ pub struct Sample {
 }
 
 enum Preview {
-    Upload(std::sync::Arc<[u8]>),
+    Upload(Arc<[u8]>),
     Pixels([usize; 2], Vec<u8>),
     Compressed(crate::texture::CompressedLevel),
 }
 
 impl Sample {
-    pub fn programmable(texture: TextureKey, data: std::sync::Arc<[u8]>) -> Self {
+    pub fn programmable(texture: TextureKey, data: Arc<[u8]>) -> Self {
         Self::captured(MaterialKey::programmable(texture), data)
     }
     pub fn captured(key: MaterialKey, data: Arc<[u8]>) -> Self {
@@ -356,9 +359,6 @@ fn preview(tex: &Texture) -> Option<Preview> {
     Some(Preview::Compressed(c.clone()))
 }
 
-use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
-
 /// Owned by the inspector. Renderers keep only weak handles, so cancellation,
 /// navigation and shutdown need no round trip through the input queue.
 #[derive(Default)]
@@ -388,7 +388,8 @@ impl CaptureSink {
     }
 
     pub fn record(&self, key: MaterialKey, len: usize, source: impl FnOnce() -> Arc<[u8]>) {
-        if self.expired() {
+        let t = key.texture;
+        if self.expired() || t.width.max(t.height) > MAX_IMAGE_SIDE {
             return;
         }
         let Some(target) = self.target.upgrade() else {
@@ -398,13 +399,12 @@ impl CaptureSink {
         if batch.full || batch.materials.contains(&key) {
             return;
         }
-        let t = key.texture;
-        if batch.materials.len() >= 2048 || t.width.max(t.height) > 4096 {
+        if batch.materials.len() >= MAX_CAPTURE_MATERIALS {
             batch.full = true;
             return;
         }
         if !batch.originals.contains_key(&t) {
-            if len > super::pack::CAPTURE_BUDGET - batch.bytes {
+            if len > CAPTURE_BUDGET - batch.bytes {
                 batch.full = true;
                 return;
             }
@@ -486,7 +486,10 @@ impl Scan {
                 alpha_test: state.alpha_test,
                 blend: state.blend,
             };
-            if !quick && self.keys.len() > 2048 {
+            if !quick && texture.width.max(texture.height) > MAX_IMAGE_SIDE {
+                continue;
+            }
+            if !quick && self.keys.len() > MAX_CAPTURE_MATERIALS {
                 return;
             }
             if !self.keys.insert(key) {
@@ -530,6 +533,13 @@ mod tests {
         let expired = CaptureSink::new(&target, Some(Instant::now()));
         expired.record(key, 4, || panic!("expired session"));
         let sink = CaptureSink::new(&target, None);
+        let oversized = MaterialKey::programmable(TextureKey::from_bytes(
+            MAX_IMAGE_SIDE + 1,
+            1,
+            GL_RGBA,
+            &data,
+        ));
+        sink.record(oversized, 4, || panic!("oversized source"));
         sink.record(key, 4, || Arc::from(data));
         sink.record(key, 4, || panic!("duplicate"));
         sink.record(MaterialKey { blend: true, ..key }, 4, || {

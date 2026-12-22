@@ -64,6 +64,9 @@ class InputEditorStateTest {
         assertEquals(0x1b, giz.keyboardName("E"))
         assertEquals("action", DeckInputPolicy.keyboardGuest("3", "action", true))
         assertEquals(DeckInputPolicy.Action.TOGGLE_SHADER, DeckInputPolicy.key("F3"))
+        assertTrue(state.assign("South", true, "toggle_shader", true))
+        assertEquals("Shader", state.shortFor("South", true, true))
+        assertEquals(state.shortFor("F3", false, true), state.shortFor("South", true, true))
         for (i in 1..9) for (character in listOf('&'.code, '!'.code, '1'.code)) {
             assertEquals(
                 "$i",

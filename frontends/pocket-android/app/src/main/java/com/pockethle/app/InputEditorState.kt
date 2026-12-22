@@ -94,6 +94,7 @@ internal class InputEditorState(raw: String) {
             target == "center_tap" -> "Tap"
             target == "stylus_click" -> "Click ×2"
             target == "rotate_screen" -> "Rotate"
+            target == "toggle_shader" -> DeckInputPolicy.short(DeckInputPolicy.Action.TOGGLE_SHADER)
             gizmondo && target in gizmondoNames -> gizmondoNames.getValue(target!!)
             target == "action" -> "Act"
             !gizmondo && target == "soft1" -> "Tab"

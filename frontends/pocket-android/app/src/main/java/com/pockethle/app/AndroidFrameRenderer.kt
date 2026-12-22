@@ -11,6 +11,10 @@ import java.nio.ByteBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
+// Resuming reloads the same source into new objects. Slider values do not require a relink.
+internal fun sameDisplayShader(a: ExternalShader.Effect?, b: ExternalShader.Effect?): Boolean =
+    a != null && b != null && a.file == b.file && a.preset == b.preset && a.code == b.code
+
 // Slider edits are copies of one selection. A selection that failed to link
 // must not retry on every slider event, or change the fallback's uniforms.
 internal fun sameTuningPreset(a: ExternalShader.Effect?, b: ExternalShader.Effect?): Boolean =
@@ -62,6 +66,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     }
     // Set on the GL thread for temporary comparison, keeping compiled programs alive.
     var bypassShader = false
+        set(value) { field = value && (pendingSource != null || loadedShader != null) }
     private var active: Compiled? = null
     private var prepared: Compiled? = null
     private var loadedShader: ExternalShader.Effect? = null
@@ -95,6 +100,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
 
     // queueEvent may run before a surface exists. Link only in onDrawFrame.
     fun selectShader(source: ExternalShader.Effect?) {
+        if (!sameDisplayShader(pendingSource ?: loadedShader, source)) bypassShader = false
         pendingSource = source
         if (source == null) loadedShader = null
     }
@@ -124,8 +130,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
 
     private fun prepareExternal() {
         val candidate = pendingSource ?: loadedShader ?: return
-        if (active != null && loadedShader?.file == candidate.file && loadedShader?.preset == candidate.preset &&
-            loadedShader?.code == candidate.code) {
+        if (active != null && sameDisplayShader(loadedShader, candidate)) {
             active?.chain?.pendingValues = candidate.values
             loadedShader = candidate
             pendingSource = null

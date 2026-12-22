@@ -229,8 +229,6 @@ impl GuestButton {
     }
 }
 
-/// Physical F3-F12 belong to the frontend, never to a guest binding.
-/// This does not reserve guest VK_F11 (Gizmondo Power), which other host keys can send.
 pub const ROTATION_COMMAND: u16 = 0x1001;
 pub const SCREENSHOT_COMMAND: u16 = 0x1002;
 pub const STYLUS_CLICK_COMMAND: u16 = 0x1003;
@@ -239,6 +237,7 @@ pub const SAVE_SNAPSHOT_COMMAND: u16 = 0x1005;
 pub const LOAD_SNAPSHOT_COMMAND: u16 = 0x1006;
 pub const TOGGLE_SHADER_COMMAND: u16 = 0x1007;
 
+/// Reserve physical F3–F12 without blocking guest VKs sent by other controls.
 pub fn reserved_host_key(key: &str) -> bool {
     matches!(
         key.to_ascii_uppercase().as_str(),
@@ -382,9 +381,7 @@ impl KeyBindings {
     pub fn fill_missing_buttons(&mut self) {
         for button in GuestButton::ALL {
             if !self.bindings.iter().any(|b| b.button == button) {
-                // Use the normal binding path so a newly introduced default
-                // cannot leave the
-                // same host key attached to an older control such as Turbo.
+                // Bind normally so a new default cannot leave a key assigned twice.
                 let keys = button
                     .default_keys()
                     .iter()
@@ -843,10 +840,7 @@ pub fn keyboard_button_for_profile(
             ("5", None) => return Some(GizPiano5),
             ("A", None) => return Some(Soft1),
             ("E", None) => return Some(Soft2),
-            ("F1", Some(GizPiano1))
-            | ("F2", Some(GizPiano2))
-            | ("F3", Some(GizPiano3))
-            | ("F4", Some(GizPiano4)) => return None,
+            ("F1", Some(GizPiano1)) | ("F2", Some(GizPiano2)) => return None,
             _ => {}
         }
         return button.filter(|b| {

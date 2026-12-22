@@ -5040,12 +5040,6 @@ impl PocketLauncher {
 
     fn ui_run(&mut self, ui: &mut egui::Ui) {
         self.grow_window_for_upscale(ui);
-        if self.shader_library.inspector.recording_bar(ui) {
-            self.release_all_keys();
-            self.shader_library.return_from_highlight = false;
-            self.screen = Screen::Shaders;
-            return;
-        }
         if self.direct_keyboard {
             self.ui_fullscreen_game(ui);
         } else if self.running_is_gizmondo {
@@ -6913,16 +6907,26 @@ impl PocketLauncher {
         ctx.request_repaint();
     }
 
-    /// Run reserved host keys before any editor, grid or guest key consumer.
     fn toggle_shader(&mut self) {
-        if self.screen != Screen::Run { return; }
-        if let Some(tuner) = self.shader_library.tuner.as_mut().filter(|t| !t.is_material()) {
+        if self.screen != Screen::Run {
+            return;
+        }
+        if let Some(tuner) = self
+            .shader_library
+            .tuner
+            .as_mut()
+            .filter(|t| !t.is_material())
+        {
             tuner.original = !tuner.original;
-        } else if self.running_entry().is_some_and(|g| !g.settings.display_shader.is_empty()) {
+        } else if self
+            .running_entry()
+            .is_some_and(|g| !g.settings.display_shader.is_empty())
+        {
             self.shader_library.bypass = !self.shader_library.bypass;
         }
     }
 
+    /// Run reserved host keys before any editor, grid or guest key consumer.
     fn handle_host_keys(&mut self, ctx: &egui::Context) {
         let keys = crate::host_shortcuts::take(ctx);
         let mut fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -7409,9 +7413,17 @@ impl PocketLauncher {
                     self.status = self.runner.dock.update_for_profile(&profile, cmd);
                 }
             }
-            Outcome::Cancelled(Purpose::ExportTexture | Purpose::ExportCapture | Purpose::ImportCapture | Purpose::ImportTexture) => {}
+            Outcome::Cancelled(
+                Purpose::ExportTexture
+                | Purpose::ExportCapture
+                | Purpose::ImportCapture
+                | Purpose::ImportTexture,
+            ) => {}
             Outcome::Selected(
-                purpose @ (Purpose::ExportTexture | Purpose::ExportCapture | Purpose::ImportCapture | Purpose::ImportTexture),
+                purpose @ (Purpose::ExportTexture
+                | Purpose::ExportCapture
+                | Purpose::ImportCapture
+                | Purpose::ImportTexture),
                 path,
             ) => {
                 self.shader_library
@@ -8273,6 +8285,7 @@ impl eframe::App for PocketLauncher {
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         self.cancel_center_tap();
         self.finish_shared_gpu_worker();
+        self.shader_library.inspector.finish_export();
         self.recording
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -8330,10 +8343,10 @@ impl eframe::App for PocketLauncher {
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.shader_library.inspector.poll_export(ctx);
-        // A late preview reply must not keep an override alive after navigation.
         if self.screen != Screen::Run {
             self.shader_library.inspector.cancel_recording();
         }
+        // A late preview reply must not keep an override alive after navigation.
         if self.screen != Screen::Shaders {
             self.shader_library.inspector.cancel_pending();
         }
@@ -8930,6 +8943,13 @@ impl eframe::App for PocketLauncher {
             if self.library_busy && self.screen != Screen::About {
                 ui.spinner();
                 ui.label(&self.status);
+                return;
+            }
+            // The recording controls and deadline apply in game-only fullscreen too.
+            if self.screen == Screen::Run && self.shader_library.inspector.recording_bar(ui) {
+                self.release_all_keys();
+                self.shader_library.return_from_highlight = false;
+                self.screen = Screen::Shaders;
                 return;
             }
             if console_only {

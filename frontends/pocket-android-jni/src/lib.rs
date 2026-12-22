@@ -1137,7 +1137,11 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_validateShaderFile<'l
         } else {
             pocket_library::shader_preset::MAX_DESCRIPTOR
         };
-        anyhow::ensure!(env.get_array_length(&bytes)? as usize <= limit, "File exceeds {} KiB", limit / 1024);
+        anyhow::ensure!(
+            env.get_array_length(&bytes)? as usize <= limit,
+            "File exceeds {} KiB",
+            limit / 1024
+        );
         let data = env.convert_byte_array(&bytes)?;
         if pack != 0 {
             pocket_session::texture_pack::validate_standalone(&data).map_err(anyhow::Error::msg)?;

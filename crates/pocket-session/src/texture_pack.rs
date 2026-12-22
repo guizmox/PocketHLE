@@ -1,5 +1,6 @@
 //! Installed material PNGs and portable archives. Only generated file names, never paths from the descriptor.
 use crate::graphics_pack::{self, is_pack, valid_name};
+use crate::shader_archive::{entry, pack_dir, write_new, Archive, ARCHIVE_LIMIT};
 use image::{ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use pocket_core::winceapi::gles::pack::{self, MaterialKey, Rule};
 use sha2::{Digest, Sha256};
@@ -11,7 +12,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::shader_archive::{entry, pack_dir, write_new, Archive, ARCHIVE_LIMIT};
+const PNG_LIMIT: u64 = 24 * 1024 * 1024;
+pub(crate) const CAPTURE_MANIFEST: &str = "manifest.json";
+const MANIFEST_LIMIT: u64 = 2 * 1024 * 1024;
+const CAPTURE_VERSION: u8 = 2;
+
 pub type Images = HashMap<MaterialKey, RgbaImage>;
 
 pub fn directory(file: &Path) -> PathBuf {
@@ -41,8 +46,8 @@ pub fn replace(images: &mut Images, key: MaterialKey, path: &Path) -> Result<(),
         return Err("Select a regular PNG file.".into());
     }
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
-    if file.metadata().map_err(|e| e.to_string())?.len() > 24 * 1024 * 1024 {
-        return Err("PNG exceeds 24 MiB.".into());
+    if file.metadata().map_err(|e| e.to_string())?.len() > PNG_LIMIT {
+        return Err(format!("PNG exceeds {} MiB.", PNG_LIMIT / (1024 * 1024)));
     }
     decode(images, key, BufReader::new(file))
 }
@@ -63,8 +68,8 @@ fn read_png(
 ) -> Result<RgbaImage, String> {
     let mut reader = ImageReader::with_format(input, ImageFormat::Png);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(2048);
-    limits.max_image_height = Some(2048);
+    limits.max_image_width = Some(pack::MAX_IMAGE_SIDE);
+    limits.max_image_height = Some(pack::MAX_IMAGE_SIDE);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
     let decoder = reader.into_decoder().map_err(|e| e.to_string())?;
@@ -80,7 +85,10 @@ pub fn check_budget(images: &Images, key: MaterialKey, w: u32, h: u32) -> Result
         total += pack::image_bytes(other.texture, image.width(), image.height())?;
     }
     if total > pack::IMAGE_BUDGET {
-        return Err("Pack exceeds 128 MiB with mipmaps.".into());
+        return Err(format!(
+            "Pack exceeds {} MiB with mipmaps.",
+            pack::IMAGE_BUDGET / (1024 * 1024)
+        ));
     }
     Ok(())
 }
@@ -239,7 +247,7 @@ pub(crate) fn import_images(
         if zip.index_for_name(&member).is_none() {
             continue;
         }
-        let data = entry(zip, &member, remaining.min(24 * 1024 * 1024))?;
+        let data = entry(zip, &member, remaining.min(PNG_LIMIT))?;
         remaining -= data.len() as u64;
         decode(&mut images, r.material, Cursor::new(data)).map_err(anyhow::Error::msg)?;
     }
@@ -307,14 +315,14 @@ fn fingerprint(image: &RgbaImage) -> String {
         .collect()
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct CaptureManifest {
     version: u8,
     game: String,
     textures: Vec<CaptureFile>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct CaptureFile {
     file: String,
     materials: Vec<MaterialKey>,
@@ -323,12 +331,12 @@ struct CaptureFile {
 }
 
 fn open_capture(path: &Path, game: &str) -> anyhow::Result<(Archive, CaptureManifest)> {
-    let mut zip = crate::shader_archive::open_archive(path, 2050)?;
+    let mut zip = crate::shader_archive::open_archive(path)?;
     let manifest: CaptureManifest =
-        serde_json::from_slice(&entry(&mut zip, "manifest.json", 2 * 1024 * 1024)?)?;
+        serde_json::from_slice(&entry(&mut zip, CAPTURE_MANIFEST, MANIFEST_LIMIT)?)?;
     anyhow::ensure!(manifest.game == game, "Capture belongs to another game.");
     anyhow::ensure!(
-        manifest.version == 2 && !manifest.textures.is_empty(),
+        manifest.version == CAPTURE_VERSION && !manifest.textures.is_empty(),
         "Export a fresh capture with image fingerprints."
     );
     let mut seen = std::collections::HashSet::new();
@@ -340,7 +348,7 @@ fn open_capture(path: &Path, game: &str) -> anyhow::Result<(Archive, CaptureMani
             .ok_or_else(|| anyhow::anyhow!("Missing material"))?;
         count += item.materials.len();
         anyhow::ensure!(
-            count <= 2048
+            count <= pack::MAX_CAPTURE_MATERIALS
                 && seen.insert(&item.file)
                 && item.file == capture_name(first.texture)
                 && zip.index_for_name(&item.file).is_some()
@@ -369,13 +377,14 @@ pub fn import_capture(path: &Path, game: &str) -> anyhow::Result<(Vec<MaterialKe
     let mut remaining = ARCHIVE_LIMIT;
     for item in manifest.textures {
         let key = item.materials[0].texture;
-        let data = entry(&mut zip, &item.file, remaining.min(24 * 1024 * 1024))?;
+        let data = entry(&mut zip, &item.file, remaining.min(PNG_LIMIT))?;
         remaining -= data.len() as u64;
         let image = read_png(Cursor::new(data), |w, h| {
             pack::image_bytes(key, w, h).map(|_| ())
         })
         .map_err(|e| anyhow::anyhow!("{}: {e}", item.file))?;
-        if image.dimensions() == (key.width, key.height) && item.rgba_sha256 == fingerprint(&image)
+        if image.dimensions() == (key.width, key.height)
+            && item.rgba_sha256.eq_ignore_ascii_case(&fingerprint(&image))
         {
             continue;
         }
@@ -418,14 +427,29 @@ pub fn export_capture(path: &Path, game: &str, data: &pack::Captured) -> anyhow:
                 .ok_or_else(|| anyhow::anyhow!("Cannot decode {name}"))?;
             zip.start_file(&name, options)?;
             zip.write_all(&png(&image).map_err(anyhow::Error::msg)?)?;
-            let materials: Vec<_> = data.materials.iter().filter(|m| m.texture == key).collect();
-            entries.push(serde_json::json!({"file":name,"materials":materials,"rgba_sha256":fingerprint(&image)}));
+            entries.push(CaptureFile {
+                file: name,
+                materials: data
+                    .materials
+                    .iter()
+                    .filter(|m| m.texture == key)
+                    .copied()
+                    .collect(),
+                rgba_sha256: fingerprint(&image),
+            });
         }
-        zip.start_file("manifest.json", options)?;
-        serde_json::to_writer_pretty(
-            zip,
-            &serde_json::json!({"version":2,"game":game,"textures":entries}),
-        )?;
+        // A full capture of Combine stages fits only with compact JSON.
+        let manifest = serde_json::to_vec(&CaptureManifest {
+            version: CAPTURE_VERSION,
+            game: game.to_owned(),
+            textures: entries,
+        })?;
+        anyhow::ensure!(
+            manifest.len() as u64 <= MANIFEST_LIMIT,
+            "Capture manifest too large"
+        );
+        zip.start_file(CAPTURE_MANIFEST, options)?;
+        zip.write_all(&manifest)?;
         Ok(())
     })
 }
@@ -438,8 +462,10 @@ fn write_archive(
     let result = (|| -> anyhow::Result<()> {
         let mut zip = zip::ZipWriter::new(output);
         write(&mut zip)?;
-        zip.finish()?.flush()?;
-        Ok(())
+        let mut file = zip.finish()?;
+        file.flush()?;
+        // Compressed guest textures may expand substantially when saved as PNG.
+        crate::shader_archive::check_archive_size(&file)
     })();
     if result.is_err() {
         let _ = fs::remove_file(path);
@@ -451,6 +477,94 @@ fn write_archive(
 mod tests {
     use super::*;
     const DUO: &[u8] = include_bytes!("../../../examples/shaders/ChicaneDuo.phgfx");
+
+    #[test]
+    fn full_capture_with_combine_stages_reopens_in_the_inspector() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("full.zip");
+        let mut batch = pack::Captured::default();
+        let mut material = pack::parse(DUO).unwrap().rules()[0].material;
+        material.env = serde_json::from_value(serde_json::json!({"Combine": {
+            "rgb": 8448, "alpha": 8448,
+            "rgb_sources": [5890, 34168, 34166], "alpha_sources": [5890, 34168, 34166],
+            "rgb_operands": [768, 768, 770], "alpha_operands": [770, 770, 770],
+            "rgb_scale": 1, "alpha_scale": 1
+        }}))
+        .unwrap();
+        for n in 0..pack::MAX_CAPTURE_MATERIALS {
+            let rgba = (n as u32).to_le_bytes();
+            material.texture = pack::TextureKey::from_bytes(1, 1, 0x1908, &rgba);
+            batch.materials.push(material);
+            batch.originals.insert(material.texture, rgba.into());
+        }
+        export_capture(&path, "demo", &batch).unwrap();
+        let (_, manifest) = open_capture(&path, "demo").unwrap();
+        assert_eq!(manifest.textures.len(), pack::MAX_CAPTURE_MATERIALS);
+        assert!(crate::shader_archive::import_zip(home.path(), &path)
+            .unwrap_err()
+            .to_string()
+            .contains("Material Inspector"));
+    }
+
+    #[test]
+    fn one_changed_png_restores_every_matching_signature() {
+        let home = tempfile::tempdir().unwrap();
+        let mut batch = pack::Captured::default();
+        let mut first = pack::parse(DUO).unwrap().rules()[0].material;
+        for value in [1u8, 2] {
+            let rgba = [value; 4];
+            first.texture = pack::TextureKey::from_bytes(1, 1, 0x1908, &rgba);
+            batch.materials.push(first);
+            batch.originals.insert(first.texture, rgba.into());
+        }
+        let second = MaterialKey {
+            blend: !first.blend,
+            ..first
+        };
+        batch.materials.push(second);
+        let source = home.path().join("source.zip");
+        export_capture(&source, "demo", &batch).unwrap();
+        let (mut original, mut manifest) = open_capture(&source, "demo").unwrap();
+        let path = home.path().join("edited.zip");
+        let replacement = RgbaImage::new(1, 1);
+        write_archive(&path, |zip| {
+            let options = zip::write::SimpleFileOptions::default();
+            for item in &mut manifest.textures {
+                zip.start_file(&item.file, options)?;
+                if item.materials.contains(&first) {
+                    zip.write_all(&png(&replacement).unwrap())?;
+                } else {
+                    item.rgba_sha256.make_ascii_uppercase();
+                    zip.write_all(&entry(&mut original, &item.file, 4096)?)?;
+                }
+            }
+            zip.start_file(CAPTURE_MANIFEST, options)?;
+            serde_json::to_writer(zip, &manifest)?;
+            Ok(())
+        })
+        .unwrap();
+        let (keys, images) = import_capture(&path, "demo").unwrap();
+        assert_eq!(keys, [first, second]);
+        assert_eq!(images[&first], replacement);
+        assert_eq!(images[&second], replacement);
+    }
+
+    #[test]
+    fn oversized_export_removes_the_partial_zip() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("large.zip");
+        let error = write_archive(&path, |_| {
+            // Extend a sparse test file instead of encoding 128 MiB of PNGs.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)?
+                .set_len(ARCHIVE_LIMIT + 1)?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("128 MiB"));
+        assert!(!path.exists());
+    }
 
     #[test]
     fn edited_capture_counts_only_changed_images_and_never_truncates() {
@@ -470,13 +584,13 @@ mod tests {
             .to_string()
             .contains("No modified"));
         let mut source = Archive::new(fs::File::open(original).unwrap()).unwrap();
-        let manifest = entry(&mut source, "manifest.json", 1024 * 1024).unwrap();
+        let manifest = entry(&mut source, CAPTURE_MANIFEST, 1024 * 1024).unwrap();
         let replacement = png(&RgbaImage::new(2, 2)).unwrap();
         for count in [1, pack::MAX_RULES, pack::MAX_RULES + 1] {
             let path = home.path().join(format!("{count}.zip"));
             write_archive(&path, |zip| {
                 let options = zip::write::SimpleFileOptions::default();
-                zip.start_file("manifest.json", options)?;
+                zip.start_file(CAPTURE_MANIFEST, options)?;
                 zip.write_all(&manifest)?;
                 for (i, key) in batch.materials.iter().enumerate() {
                     let name = capture_name(key.texture);
@@ -517,7 +631,7 @@ mod tests {
         let mut zip = Archive::new(fs::File::open(&path).unwrap()).unwrap();
         assert_eq!(zip.len(), 2);
         let manifest: serde_json::Value =
-            serde_json::from_slice(&entry(&mut zip, "manifest.json", 4096).unwrap()).unwrap();
+            serde_json::from_slice(&entry(&mut zip, CAPTURE_MANIFEST, 4096).unwrap()).unwrap();
         let item = &manifest["textures"][0];
         assert_eq!(
             item["materials"][0],
