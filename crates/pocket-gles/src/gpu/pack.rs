@@ -1,6 +1,9 @@
 //! Declarative material edits for one game session. No GLSL or paths supplied by the file.
 use super::Renderer;
-pub use super::{material::Sample, MaterialKey, TextureKey};
+pub use super::{
+    material::{CaptureSink, Captured, Sample},
+    MaterialKey, TextureKey,
+};
 use std::cell::RefCell;
 
 pub const LIMIT: usize = 16 * 1024;
@@ -287,10 +290,18 @@ impl Renderer {
     }
 
     pub fn scan_materials(&mut self, output: std::sync::mpsc::Sender<Sample>) {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        self.start_scan(super::material::Destination::Quick(until, output));
+    }
+
+    pub fn record_textures(&mut self, sink: CaptureSink) {
+        self.start_scan(super::material::Destination::Extended(sink));
+    }
+
+    fn start_scan(&mut self, output: super::material::Destination) {
         self.material_scan = Some(Box::new(super::material::Scan {
-            until: std::time::Instant::now() + std::time::Duration::from_millis(500),
             output,
-            keys: Vec::new(),
+            keys: Default::default(),
             textures: Default::default(),
         }));
     }

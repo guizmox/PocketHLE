@@ -268,12 +268,10 @@ pub(crate) fn export_with(
         .read_to_end(&mut bytes)?;
     let pack = pack::parse(&bytes).map_err(anyhow::Error::msg)?;
     let images = read(&file, pack.rules()).map_err(anyhow::Error::msg)?;
-    let output = fs::File::create_new(path)?;
-    let result = (|| -> anyhow::Result<()> {
-        let mut zip = zip::ZipWriter::new(output);
+    write_archive(path, |zip| {
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
-        extra(&mut zip, &pack.game)?;
+        extra(zip, &pack.game)?;
         zip.start_file(member, options)?;
         zip.write_all(&bytes)?;
         for (i, r) in pack.rules().iter().enumerate() {
@@ -282,6 +280,51 @@ pub(crate) fn export_with(
                 zip.write_all(&png(image).map_err(anyhow::Error::msg)?)?;
             }
         }
+        Ok(())
+    })
+}
+
+/// A working set, not an installed graphics pack. One PNG per source, even
+/// when different draw signatures bind the same original.
+pub fn export_capture(path: &Path, game: &str, data: &pack::Captured) -> anyhow::Result<()> {
+    anyhow::ensure!(!data.originals.is_empty(), "No captured textures");
+    write_archive(path, |zip| {
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let mut entries = Vec::new();
+        let mut keys: Vec<_> = data.originals.keys().copied().collect();
+        keys.sort_by_key(|t| (t.crc32, t.width, t.height, t.format));
+        for key in keys {
+            let name = format!(
+                "textures/{:08X}-{}x{}-{:X}.png",
+                key.crc32, key.width, key.height, key.format
+            );
+            let image = key
+                .decode_upload(&data.originals[&key])
+                .and_then(|pixels| RgbaImage::from_raw(key.width, key.height, pixels))
+                .ok_or_else(|| anyhow::anyhow!("Cannot decode {name}"))?;
+            zip.start_file(&name, options)?;
+            zip.write_all(&png(&image).map_err(anyhow::Error::msg)?)?;
+            let materials: Vec<_> = data.materials.iter().filter(|m| m.texture == key).collect();
+            entries.push(serde_json::json!({"file":name,"materials":materials}));
+        }
+        zip.start_file("manifest.json", options)?;
+        serde_json::to_writer_pretty(
+            zip,
+            &serde_json::json!({"version":1,"game":game,"textures":entries}),
+        )?;
+        Ok(())
+    })
+}
+
+fn write_archive(
+    path: &Path,
+    write: impl FnOnce(&mut zip::ZipWriter<fs::File>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let output = fs::File::create_new(path)?;
+    let result = (|| -> anyhow::Result<()> {
+        let mut zip = zip::ZipWriter::new(output);
+        write(&mut zip)?;
         zip.finish()?.flush()?;
         Ok(())
     })();
@@ -295,6 +338,38 @@ pub(crate) fn export_with(
 mod tests {
     use super::*;
     const DUO: &[u8] = include_bytes!("../../../examples/shaders/ChicaneDuo.phgfx");
+
+    #[test]
+    fn work_archive_preserves_pixels_identity_and_existing_files() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("textures.zip");
+        let bytes = [1u8, 2, 3, 4];
+        let key = pack::TextureKey::from_bytes(1, 1, 0x1908, &bytes);
+        let mut batch = pack::Captured::default();
+        batch.originals.insert(key, bytes.into());
+        batch.materials.push(MaterialKey::programmable(key));
+        export_capture(&path, "demo", &batch).unwrap();
+        assert!(export_capture(&path, "demo", &batch).is_err());
+        let mut zip = Archive::new(fs::File::open(&path).unwrap()).unwrap();
+        assert_eq!(zip.len(), 2);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&entry(&mut zip, "manifest.json", 4096).unwrap()).unwrap();
+        let item = &manifest["textures"][0];
+        assert_eq!(
+            item["materials"][0],
+            serde_json::to_value(batch.materials[0]).unwrap()
+        );
+        let file = item["file"].as_str().unwrap();
+        let pixels = image::load_from_memory(&entry(&mut zip, file, 4096).unwrap())
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(pixels.as_raw(), &bytes);
+        drop(zip);
+        fs::remove_file(&path).unwrap();
+        batch.originals.insert(key, vec![0].into());
+        assert!(export_capture(&path, "demo", &batch).is_err());
+        assert!(!path.exists());
+    }
 
     #[test]
     fn programmable_packs_need_every_png_except_at_launch() {

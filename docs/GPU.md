@@ -237,7 +237,7 @@ settings are outside the key. CRC collisions are possible. GPU copies and
 live render textures are excluded from matching.
 
 The [Desktop inspector](OPTIONS.md#material-inspector-desktop) samples eligible
-draws in the current GLES 1.x context for 500 ms, up to 128 signatures and 256
+draws in the current GLES 1.x context in a quick 500 ms probe, up to 128 signatures and 256
 texture names. It checks each name once and skips later revisions. Only an
 explicit capture samples CPU pixels or retains compressed blocks for preview.
 The UI processes up to three thumbnails per repaint, each at most 48×48.
@@ -245,6 +245,15 @@ Compressed levels above 512 pixels per side or 256 KiB without a smaller
 usable mip get a numbered button. Highlight
 uses a temporary draw override, so it can also appear in captured frames.
 Display shaders apply independently after these edits.
+
+Extended Desktop capture follows eligible GLES 1.x draws across changes of
+texture name or revision. It stores original base levels, including compressed
+blocks, once per texture key. GLES 2.0 starts with the retained uploads and
+adds eligible uploads during recording, even when the live cache is full.
+A recording stops at 64 MiB of source data or 2,048 signatures. Thumbnails,
+the previous selection and the GLES 2.0 live cache are separate. Capture
+does not enumerate unseen assets or read GPU memory. PNG encoding runs on
+an export worker after capture.
 
 Only a material-filtered program keeps a match cache. Eligible draws check
 state and dimensions before hashing. The first candidate for a guest name

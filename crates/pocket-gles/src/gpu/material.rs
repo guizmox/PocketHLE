@@ -287,8 +287,11 @@ enum Preview {
 
 impl Sample {
     pub fn programmable(texture: TextureKey, data: std::sync::Arc<[u8]>) -> Self {
+        Self::captured(MaterialKey::programmable(texture), data)
+    }
+    pub fn captured(key: MaterialKey, data: Arc<[u8]>) -> Self {
         Self {
-            key: MaterialKey::programmable(texture),
+            key,
             preview: Some(Preview::Upload(data)),
         }
     }
@@ -353,11 +356,83 @@ fn preview(tex: &Texture) -> Option<Preview> {
     Some(Preview::Compressed(c.clone()))
 }
 
-/// Short, explicit diagnostic on the owning GL thread. No guest names leave the renderer.
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
+
+/// Owned by the inspector. Renderers keep only weak handles, so cancellation,
+/// navigation and shutdown need no round trip through the input queue.
+#[derive(Default)]
+pub struct Captured {
+    pub originals: HashMap<TextureKey, Arc<[u8]>>,
+    pub materials: Vec<MaterialKey>,
+    pub bytes: usize,
+    pub full: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct CaptureSink {
+    target: Weak<Mutex<Captured>>,
+    until: Option<Instant>,
+}
+
+impl CaptureSink {
+    pub fn new(target: &Arc<Mutex<Captured>>, until: Option<Instant>) -> Self {
+        Self {
+            target: Arc::downgrade(target),
+            until,
+        }
+    }
+
+    pub fn expired(&self) -> bool {
+        self.target.strong_count() == 0 || self.until.is_some_and(|t| Instant::now() >= t)
+    }
+
+    pub fn record(&self, key: MaterialKey, len: usize, source: impl FnOnce() -> Arc<[u8]>) {
+        if self.expired() {
+            return;
+        }
+        let Some(target) = self.target.upgrade() else {
+            return;
+        };
+        let mut batch = target.lock().unwrap_or_else(|e| e.into_inner());
+        if batch.full || batch.materials.contains(&key) {
+            return;
+        }
+        let t = key.texture;
+        if batch.materials.len() >= 2048 || t.width.max(t.height) > 4096 {
+            batch.full = true;
+            return;
+        }
+        if !batch.originals.contains_key(&t) {
+            if len > super::pack::IMAGE_BUDGET - batch.bytes {
+                batch.full = true;
+                return;
+            }
+            batch.originals.insert(t, source());
+            batch.bytes += len;
+        }
+        batch.materials.push(key);
+    }
+}
+
+pub(super) enum Destination {
+    Quick(Instant, std::sync::mpsc::Sender<Sample>),
+    Extended(CaptureSink),
+}
+
+impl Destination {
+    pub(super) fn expired(&self) -> bool {
+        match self {
+            Self::Quick(until, _) => Instant::now() >= *until,
+            Self::Extended(sink) => sink.expired(),
+        }
+    }
+}
+
+/// No guest names leave the renderer.
 pub(super) struct Scan {
-    pub(super) until: std::time::Instant,
-    pub(super) output: std::sync::mpsc::Sender<Sample>,
-    pub(super) keys: Vec<MaterialKey>,
+    pub(super) output: Destination,
+    pub(super) keys: HashSet<MaterialKey>,
     pub(super) textures: HashMap<u32, (u64, Option<TextureKey>)>,
 }
 
@@ -371,7 +446,8 @@ impl Scan {
         resident: &HashSet<u32>,
     ) {
         for stage in stages {
-            if self.keys.len() >= 128 || self.textures.len() >= 256 {
+            let quick = matches!(self.output, Destination::Quick(..));
+            if quick && (self.keys.len() >= 128 || self.textures.len() >= 256) {
                 break;
             }
             let name = names[stage.unit];
@@ -381,7 +457,19 @@ impl Scan {
             if resident.contains(&name) || tex.gpu_copy.is_some() {
                 continue;
             }
-            // Sample each guest name once. Skip animated replacements during this scan.
+            // The quick probe skips animated revisions. A long scan follows reused names.
+            if !quick {
+                if self.textures.len() >= 4096 {
+                    self.textures.clear();
+                }
+                if self
+                    .textures
+                    .get(&name)
+                    .is_some_and(|(r, _)| *r != tex.revision)
+                {
+                    self.textures.remove(&name);
+                }
+            }
             let (revision, texture) = *self
                 .textures
                 .entry(name)
@@ -398,12 +486,32 @@ impl Scan {
                 alpha_test: state.alpha_test,
                 blend: state.blend,
             };
-            if !self.keys.contains(&key) {
-                self.keys.push(key);
-                let _ = self.output.send(Sample {
-                    key,
-                    preview: preview(tex),
-                });
+            if !quick && self.keys.len() > 2048 {
+                return;
+            }
+            if !self.keys.insert(key) {
+                continue;
+            }
+            match &self.output {
+                Destination::Quick(_, tx) => {
+                    let _ = tx.send(Sample {
+                        key,
+                        preview: preview(tex),
+                    });
+                }
+                Destination::Extended(sink) => {
+                    let level = tex.base_level;
+                    if let Some(c) = tex.compressed.get(&level) {
+                        sink.record(key, c.bytes.len(), || c.bytes.clone());
+                    } else {
+                        let data = if level == 0 {
+                            &tex.rgba
+                        } else {
+                            &tex.mipmaps[&level].2
+                        };
+                        sink.record(key, data.len(), || Arc::from(data.as_slice()));
+                    }
+                }
             }
         }
     }
@@ -413,6 +521,34 @@ impl Scan {
 mod tests {
     use super::*;
     use crate::{texture::Filter, GL_COMPRESSED_RGB_S3TC_DXT1_EXT, GL_TEXTURE_BASE_LEVEL_SGIS};
+
+    #[test]
+    fn capture_keeps_shared_sources_once_and_obeys_stop_and_budget() {
+        let target = Arc::default();
+        let data = [1u8; 4];
+        let key = MaterialKey::programmable(TextureKey::from_bytes(1, 1, GL_RGBA, &data));
+        let expired = CaptureSink::new(&target, Some(Instant::now()));
+        expired.record(key, 4, || panic!("expired session"));
+        let sink = CaptureSink::new(&target, None);
+        sink.record(key, 4, || Arc::from(data));
+        sink.record(key, 4, || panic!("duplicate"));
+        sink.record(MaterialKey { blend: true, ..key }, 4, || {
+            panic!("shared original")
+        });
+        let other = MaterialKey::programmable(TextureKey::from_bytes(1, 1, GL_RGBA, &[0; 4]));
+        sink.record(other, super::super::pack::IMAGE_BUDGET, || {
+            panic!("over budget")
+        });
+        let batch = target.lock().unwrap();
+        assert_eq!(
+            (batch.materials.len(), batch.originals.len(), batch.bytes),
+            (2, 1, 4)
+        );
+        assert!(batch.full);
+        drop(batch);
+        drop(target);
+        assert!(sink.expired());
+    }
 
     #[test]
     fn key_uses_base_level_and_keeps_compressed_storage() {

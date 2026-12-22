@@ -109,6 +109,7 @@ class GameActivity : AppCompatActivity() {
             }
             surface.queueEvent {
                 glRenderer.setFilter(settings.upscaleFilter)
+                glRenderer.bypassShader = false
                 glRenderer.selectShader(effect)
                 surface.requestRender()
             }
@@ -1298,7 +1299,16 @@ class GameActivity : AppCompatActivity() {
             DeckInputPolicy.Action.ROTATION -> cycleRotation()
             DeckInputPolicy.Action.FULLSCREEN -> setControllerFullscreen(!glRenderer.controllerFullscreen)
             DeckInputPolicy.Action.EXIT -> finish()
+            DeckInputPolicy.Action.TOGGLE_SHADER -> toggleShader()
             DeckInputPolicy.Action.NEXT_FILTER -> cycleFilter()
+        }
+    }
+
+    private fun toggleShader() {
+        controllerFullscreenHost.tuner?.let { it.toggleOriginal(); return }
+        surface.queueEvent {
+            glRenderer.bypassShader = !glRenderer.bypassShader
+            surface.requestRender()
         }
     }
 
@@ -1384,7 +1394,7 @@ class GameActivity : AppCompatActivity() {
             if (grid.editing) return super.dispatchKeyEvent(event)
         }
         val keyAction=InputBindings.keyName(event)?.let {DeckInputPolicy.key(it)}
-        if (keyAction == DeckInputPolicy.Action.NEXT_FILTER && !event.hasNoModifiers()) return true
+        if ((keyAction == DeckInputPolicy.Action.NEXT_FILTER || keyAction == DeckInputPolicy.Action.TOGGLE_SHADER) && !event.hasNoModifiers()) return true
         if(keyAction!=null) {
             if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0 && ::glRenderer.isInitialized) performHostShortcut(keyAction)
             return true
@@ -1746,6 +1756,7 @@ class GameActivity : AppCompatActivity() {
 
     private fun acquireGuestKey(handle: Long, requestedVk: Int) {
         if (liveGrid?.editing == true) return
+        if (requestedVk == DeckInputPolicy.TOGGLE_SHADER_COMMAND) { if (handle == session) toggleShader(); return }
         if(requestedVk==DeckInputPolicy.STYLUS_CLICK_COMMAND) {if(handle==session) stylusButton(true);return}
         if (requestedVk == DeckInputPolicy.ROTATION_COMMAND) { if (handle == session) cycleRotation(); return }
         if (requestedVk == DeckInputPolicy.SAVE_SNAPSHOT_COMMAND || requestedVk == DeckInputPolicy.LOAD_SNAPSHOT_COMMAND) {
@@ -1764,7 +1775,7 @@ class GameActivity : AppCompatActivity() {
 
     private fun releaseGuestKey(handle: Long, requestedVk: Int) {
         if(requestedVk==DeckInputPolicy.STYLUS_CLICK_COMMAND) {if(handle==session) stylusButton(false);return}
-        if (requestedVk == CenterTapPulse.COMMAND || requestedVk == DeckInputPolicy.ROTATION_COMMAND || requestedVk == DeckInputPolicy.SCREENSHOT_COMMAND || requestedVk == DeckInputPolicy.SAVE_SNAPSHOT_COMMAND || requestedVk == DeckInputPolicy.LOAD_SNAPSHOT_COMMAND) return
+        if (requestedVk == DeckInputPolicy.TOGGLE_SHADER_COMMAND || requestedVk == CenterTapPulse.COMMAND || requestedVk == DeckInputPolicy.ROTATION_COMMAND || requestedVk == DeckInputPolicy.SCREENSHOT_COMMAND || requestedVk == DeckInputPolicy.SAVE_SNAPSHOT_COMMAND || requestedVk == DeckInputPolicy.LOAD_SNAPSHOT_COMMAND) return
         val vk=rotatedDirection(requestedVk)
         val count = heldGuestKeys[vk] ?: return
         if (count <= 1) {

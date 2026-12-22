@@ -103,9 +103,7 @@
     },
     {
       "button": "giz_piano3",
-      "keys": [
-        "F3"
-      ]
+      "keys": []
     },
     {
       "button": "giz_piano4",
@@ -158,6 +156,10 @@
     {
       "button": "load_snapshot",
       "keys": []
+    },
+    {
+      "button": "toggle_shader",
+      "keys": []
     }
   ],
   "ppc_overrides": {
@@ -199,6 +201,7 @@
     "screenshot": 4098,
     "stylus_click": 4099,
     "save_snapshot": 4101,
-    "load_snapshot": 4102
+    "load_snapshot": 4102,
+    "toggle_shader": 4103
   }
 }

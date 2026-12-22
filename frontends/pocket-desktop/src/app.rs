@@ -1919,6 +1919,7 @@ impl PocketLauncher {
                             | pocket_library::keybindings::SCREENSHOT_COMMAND
                             | pocket_library::keybindings::STYLUS_CLICK_COMMAND
                             | pocket_library::keybindings::SAVE_SNAPSHOT_COMMAND
+                            | pocket_library::keybindings::TOGGLE_SHADER_COMMAND
                             | pocket_library::keybindings::LOAD_SNAPSHOT_COMMAND
                     ) {
                         recording.observe(InputEvent::KeyDown { vk: *vk });
@@ -4529,6 +4530,7 @@ impl PocketLauncher {
         }
         .into();
         if running {
+            self.shader_library.bypass = false;
             self.apply_display_shader(&draft.shader, &draft.values);
         }
         self.screen = if self.running_game.is_some() {
@@ -4686,7 +4688,8 @@ impl PocketLauncher {
                 .shader_library
                 .tuner
                 .as_ref()
-                .is_some_and(|t| !t.is_material() && t.original);
+                .filter(|t| !t.is_material())
+                .map_or(self.shader_library.bypass, |t| t.original);
             ui.painter().add(egui::PaintCallback {
                 rect,
                 callback: std::sync::Arc::new(eframe::egui_glow::CallbackFn::new(
@@ -5034,6 +5037,12 @@ impl PocketLauncher {
 
     fn ui_run(&mut self, ui: &mut egui::Ui) {
         self.grow_window_for_upscale(ui);
+        if self.shader_library.inspector.recording_bar(ui) {
+            self.release_all_keys();
+            self.shader_library.return_from_highlight = false;
+            self.screen = Screen::Shaders;
+            return;
+        }
         if self.direct_keyboard {
             self.ui_fullscreen_game(ui);
         } else if self.running_is_gizmondo {
@@ -5870,6 +5879,7 @@ impl PocketLauncher {
                     vk @ (pocket_library::keybindings::ROTATION_COMMAND
                     | pocket_library::keybindings::SCREENSHOT_COMMAND
                     | pocket_library::keybindings::SAVE_SNAPSHOT_COMMAND
+                    | pocket_library::keybindings::TOGGLE_SHADER_COMMAND
                     | pocket_library::keybindings::LOAD_SNAPSHOT_COMMAND),
             } => {
                 if self.screen == Screen::Run {
@@ -5882,6 +5892,7 @@ impl PocketLauncher {
                     pocket_library::keybindings::ROTATION_COMMAND
                     | pocket_library::keybindings::SCREENSHOT_COMMAND
                     | pocket_library::keybindings::SAVE_SNAPSHOT_COMMAND
+                    | pocket_library::keybindings::TOGGLE_SHADER_COMMAND
                     | pocket_library::keybindings::LOAD_SNAPSHOT_COMMAND,
             } => return,
             InputEvent::KeyDown {
@@ -6900,6 +6911,15 @@ impl PocketLauncher {
     }
 
     /// Run reserved host keys before any editor, grid or guest key consumer.
+    fn toggle_shader(&mut self) {
+        if self.screen != Screen::Run { return; }
+        if let Some(tuner) = self.shader_library.tuner.as_mut().filter(|t| !t.is_material()) {
+            tuner.original = !tuner.original;
+        } else if self.running_entry().is_some_and(|g| !g.settings.display_shader.is_empty()) {
+            self.shader_library.bypass = !self.shader_library.bypass;
+        }
+    }
+
     fn handle_host_keys(&mut self, ctx: &egui::Context) {
         let keys = crate::host_shortcuts::take(ctx);
         let mut fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -6952,6 +6972,7 @@ impl PocketLauncher {
                         ctx.request_repaint();
                     }
                 }
+                egui::Key::F3 => self.toggle_shader(),
                 egui::Key::F9 => {
                     self.cycle_deck_upscale_filter(ctx, true);
                 }
@@ -7385,9 +7406,9 @@ impl PocketLauncher {
                     self.status = self.runner.dock.update_for_profile(&profile, cmd);
                 }
             }
-            Outcome::Cancelled(Purpose::ExportTexture | Purpose::ImportTexture) => {}
+            Outcome::Cancelled(Purpose::ExportTexture | Purpose::ExportCapture | Purpose::ImportTexture) => {}
             Outcome::Selected(
-                purpose @ (Purpose::ExportTexture | Purpose::ImportTexture),
+                purpose @ (Purpose::ExportTexture | Purpose::ExportCapture | Purpose::ImportTexture),
                 path,
             ) => {
                 self.shader_library
@@ -8029,6 +8050,7 @@ impl PocketLauncher {
         self.last_frame_status = None;
         self.frame_stats.reset();
         self.rate_badge = None;
+        self.shader_library.bypass = false;
         self.upscale_filter = UpscaleFilter::from_id(&game.settings.upscale_filter);
         if let Some(renderer) = self.reconstruction.as_ref() {
             let mut renderer = renderer.lock().unwrap_or_else(|e| e.into_inner());
@@ -8306,6 +8328,9 @@ impl eframe::App for PocketLauncher {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.shader_library.inspector.poll_export(ctx);
         // A late preview reply must not keep an override alive after navigation.
+        if self.screen != Screen::Run {
+            self.shader_library.inspector.cancel_recording();
+        }
         if self.screen != Screen::Shaders {
             self.shader_library.inspector.cancel_pending();
         }
@@ -8331,6 +8356,7 @@ impl eframe::App for PocketLauncher {
                 pocket_library::keybindings::STYLUS_CLICK_COMMAND => self.stylus_button(true),
                 pocket_library::keybindings::STYLUS_RELEASE_COMMAND => self.stylus_button(false),
                 pocket_library::keybindings::SAVE_SNAPSHOT_COMMAND => self.save_game_snapshot(),
+                pocket_library::keybindings::TOGGLE_SHADER_COMMAND => self.toggle_shader(),
                 pocket_library::keybindings::LOAD_SNAPSHOT_COMMAND => self.restore_game_snapshot(),
                 pocket_library::keybindings::ROTATION_COMMAND => self.cycle_rotation(ctx),
                 pocket_library::keybindings::SCREENSHOT_COMMAND

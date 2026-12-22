@@ -68,6 +68,14 @@ pub fn capture_textures_on_start() {
     });
 }
 
+pub(crate) fn record_textures(sink: &pocket_gles::gpu::pack::CaptureSink) {
+    SESSION.with_borrow_mut(|s| {
+        if let Some(r) = s.as_mut().and_then(|s| s.renderer.as_mut()) {
+            r.record_textures(sink);
+        }
+    });
+}
+
 pub(crate) fn scan_textures(tx: &std::sync::mpsc::Sender<pocket_gles::gpu::pack::Sample>) {
     SESSION.with_borrow(|s| {
         if let Some(r) = s.as_ref().and_then(|s| s.renderer.as_ref()) {

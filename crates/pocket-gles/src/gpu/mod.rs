@@ -2576,6 +2576,9 @@ impl Renderer {
         if let Some(edit) = &mut self.draw_override {
             edit.material.retain_matches(&keep);
         }
+        if let Some(scan) = &mut self.material_scan {
+            scan.textures.retain(|name, _| keep(name));
+        }
         let names: Vec<_> = self.textures.keys().copied().filter(|n| !keep(n)).collect();
         if names.is_empty() || self.host.make_current().is_err() {
             return;
@@ -2729,6 +2732,9 @@ impl Renderer {
         }
         for &name in names {
             if name != 0 {
+                if let Some(scan) = &mut self.material_scan {
+                    scan.textures.remove(&name);
+                }
                 self.evict_texture(name);
             }
         }
@@ -3192,7 +3198,7 @@ impl Renderer {
         if self
             .material_scan
             .as_ref()
-            .is_some_and(|scan| std::time::Instant::now() >= scan.until)
+            .is_some_and(|scan| scan.output.expired())
         {
             self.material_scan = None;
         }

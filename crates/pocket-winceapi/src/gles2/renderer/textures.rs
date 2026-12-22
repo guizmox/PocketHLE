@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(super) struct Textures {
     capture: bool,
+    recording: Option<pack::CaptureSink>,
     preview: Option<Preview>,
     targets: HashSet<u32>,
     // One guest texture may already be bound to several units when its base changes.
@@ -101,6 +102,18 @@ impl Renderer {
 
     pub(in crate::gles2) fn enable_capture(&mut self) {
         self.edits.get_or_insert_with(Box::default).capture = true;
+    }
+
+    pub(in crate::gles2) fn record_textures(&mut self, sink: &pack::CaptureSink) {
+        let Some(edits) = self.edits.as_mut().filter(|e| e.capture) else {
+            return;
+        };
+        for (key, bytes) in edits.originals.values() {
+            sink.record(pack::MaterialKey::programmable(*key), bytes.len(), || {
+                bytes.clone()
+            });
+        }
+        edits.recording = Some(sink.clone());
     }
 
     pub(in crate::gles2) fn samples(&self, tx: &std::sync::mpsc::Sender<Sample>) {
@@ -377,11 +390,20 @@ impl Renderer {
             return Ok(());
         }
         let edits = self.edits.as_mut().unwrap();
+        if edits
+            .recording
+            .as_ref()
+            .is_some_and(pack::CaptureSink::expired)
+        {
+            edits.recording = None;
+        }
+        let recording = edits.recording.is_some();
         let capture = edits.capture
             && edits.originals.len() < 128
             && edits.captured + data.len() <= pack::IMAGE_BUDGET;
         pack::with_programmable_images(|rules, images| {
             if !capture
+                && !recording
                 && !images.iter().any(|(i, _)| {
                     let t = rules[*i].material.texture;
                     (t.width, t.height, t.format) == (w, h, format)
@@ -394,6 +416,15 @@ impl Renderer {
                 let edits = self.edits.as_mut().unwrap();
                 edits.captured += data.len();
                 edits.originals.insert(id, (key, data.into()));
+            }
+            let edits = self.edits.as_ref().unwrap();
+            if let Some(sink) = &edits.recording {
+                sink.record(pack::MaterialKey::programmable(key), data.len(), || {
+                    edits
+                        .originals
+                        .get(&id)
+                        .map_or_else(|| data.into(), |(_, bytes)| bytes.clone())
+                });
             }
             if let Some((_, image)) = images
                 .iter()
@@ -541,6 +572,34 @@ mod tests {
         let mut pack = pack::parse(desc.to_string().as_bytes()).unwrap();
         pack.replace_texture(0, 8, 8, vec![42; 8 * 8 * 4]).unwrap();
         pack::enter(Some(pack))
+    }
+
+    #[test]
+    #[ignore = "requires native OpenGL"]
+    fn recording_tracks_resident_and_redefined_images_after_deletion() -> Result<()> {
+        let mut r = Renderer::new(16, 16, 1)?;
+        r.enable_capture();
+        let mut id = 0u32;
+        invoke!(r,"glGenTextures",(1=>i32,&mut id=>*mut u32),());
+        invoke!(r,"glBindTexture",(TEXTURE_2D=>u32,id=>u32),());
+        r.static_image(2, 2, RGBA, Some(&[1; 16]))?;
+        let target = std::sync::Arc::default();
+        r.record_textures(&pack::CaptureSink::new(&target, None));
+        for n in [2, 2, 1] {
+            r.static_image(2, 2, RGBA, Some(&[n; 16]))?;
+        }
+        r.deleted_texture(id)?;
+        let batch = target.lock().unwrap();
+        assert_eq!(
+            (batch.originals.len(), batch.materials.len(), batch.bytes),
+            (2, 2, 32)
+        );
+        for n in [1, 2] {
+            let key = TextureKey::from_bytes(2, 2, RGBA, &[n; 16]);
+            assert_eq!(key.decode_upload(&batch.originals[&key]).unwrap(), [n; 16]);
+            assert!(r.pixels(key).is_none());
+        }
+        Ok(())
     }
 
     #[test]

@@ -32,7 +32,7 @@ internal data class GridInput(val source:String,val name:String) {
     })
     fun conflict(fullscreen:String?):String? {
         val input=canonical()
-        if(source=="keyboard" && (input.name == "ESCAPE" || DeckInputPolicy.reservedKey(input.name))) return "This input is reserved by PocketHLE-Reborn (Escape / F4 / F7–F12)."
+        if(source=="keyboard" && (input.name == "ESCAPE" || DeckInputPolicy.reservedKey(input.name))) return "This input is reserved by PocketHLE-Reborn (Escape / F3–F4 / F7–F12)."
         if(source=="controller" && DeckInputPolicy.reserved(input.name,false)) return "This input is reserved by PocketHLE-Reborn."
         if(source=="controller" && fullscreen!=null && input==GridInput("controller",fullscreen).canonical()) return "This input is assigned to fullscreen in PocketHLE-Reborn settings."
         return null

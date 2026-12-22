@@ -12,12 +12,13 @@ class InputEditorStateTest {
         )
 
     @Test
-    fun snapshotCommandsAreAssignableToControllerAndPersistForBothProfiles() {
+    fun hostCommandsAreAssignableToControllerAndPersistForBothProfiles() {
         for (giz in listOf(false, true)) {
             val state = draft()
             for ((id, vk) in listOf(
                 "save_snapshot" to DeckInputPolicy.SAVE_SNAPSHOT_COMMAND,
                 "load_snapshot" to DeckInputPolicy.LOAD_SNAPSHOT_COMMAND,
+                "toggle_shader" to DeckInputPolicy.TOGGLE_SHADER_COMMAND,
             )) {
                 assertTrue(state.visibleButtons(giz, true).contains(id))
                 assertFalse(state.visibleButtons(giz, false).contains(id))
@@ -48,13 +49,21 @@ class InputEditorStateTest {
             assertEquals("pocket_pc_app$i", state.assignment("$i", false, false))
             assertEquals(0xc0 + i, ppc.keyboardName("$i"))
         }
-        for (key in listOf("F1", "F2", "F3", "F5")) {
+        for (key in listOf("F1", "F2", "F5")) {
             assertNull(state.assignment(key, false, false))
             assertNull(ppc.keyboardName(key))
         }
         assertNull(state.assignment("T", false, true))
         assertNull(giz.keyboardName("T"))
-        assertEquals(0x72, giz.keyboardName("F3"))
+        assertEquals("host", state.assignment("F3", false, false))
+        assertNull(giz.keyboardName("F3"))
+        for ((i, vk) in listOf(0x70, 0x71, 0x72, 0x73, 0x7a).withIndex()) {
+            assertEquals(vk, giz.keyboardName((i + 1).toString()))
+        }
+        assertEquals(0x09, giz.keyboardName("A"))
+        assertEquals(0x1b, giz.keyboardName("E"))
+        assertEquals("action", DeckInputPolicy.keyboardGuest("3", "action", true))
+        assertEquals(DeckInputPolicy.Action.TOGGLE_SHADER, DeckInputPolicy.key("F3"))
         for (i in 1..9) for (character in listOf('&'.code, '!'.code, '1'.code)) {
             assertEquals(
                 "$i",
@@ -161,7 +170,7 @@ class InputEditorStateTest {
 
     @Test
     fun functionKeysAreImmutableEvenWithLegacyGuestAndLongOverrides() {
-        for (name in listOf("F4", "F7", "F8", "F9", "F10", "F11", "F12")) {
+        for (name in listOf("F3", "F4", "F7", "F8", "F9", "F10", "F11", "F12")) {
             val key = InputGestures.bindingKey(false, false, name)
             val raw =
                 JSONObject()

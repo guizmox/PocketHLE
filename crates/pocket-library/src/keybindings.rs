@@ -87,11 +87,12 @@ pub enum GuestButton {
     StylusClick,
     SaveSnapshot,
     LoadSnapshot,
+    ToggleShader,
 }
 
 impl GuestButton {
     /// Every button, in the order the settings UI lists them.
-    pub const ALL: [GuestButton; 26] = [
+    pub const ALL: [GuestButton; 27] = [
         GuestButton::DpadUp,
         GuestButton::DpadDown,
         GuestButton::DpadLeft,
@@ -118,6 +119,7 @@ impl GuestButton {
         GuestButton::StylusClick,
         GuestButton::SaveSnapshot,
         GuestButton::LoadSnapshot,
+        GuestButton::ToggleShader,
     ];
 
     /// Guest VK for device buttons, or a host-command tag consumed by frontends.
@@ -150,6 +152,7 @@ impl GuestButton {
             GuestButton::StylusClick => STYLUS_CLICK_COMMAND,
             GuestButton::SaveSnapshot => SAVE_SNAPSHOT_COMMAND,
             GuestButton::LoadSnapshot => LOAD_SNAPSHOT_COMMAND,
+            GuestButton::ToggleShader => TOGGLE_SHADER_COMMAND,
         }
     }
 
@@ -181,6 +184,7 @@ impl GuestButton {
             GuestButton::StylusClick => "Stylus click / mode",
             GuestButton::SaveSnapshot => "Save Snapshot",
             GuestButton::LoadSnapshot => "Load Snapshot",
+            GuestButton::ToggleShader => "Toggle shader",
         }
     }
 
@@ -206,7 +210,7 @@ impl GuestButton {
             GuestButton::Turbo => &["T"],
             GuestButton::GizPiano1 => &["F1"],
             GuestButton::GizPiano2 => &["F2"],
-            GuestButton::GizPiano3 => &["F3"],
+            GuestButton::GizPiano3 => &[],
             GuestButton::GizPiano4 => &["F4"],
             GuestButton::GizPiano5 => &["F5"],
             // Opt-in bindings: never steal an existing keyboard/controller key.
@@ -219,12 +223,13 @@ impl GuestButton {
             | GuestButton::Screenshot
             | GuestButton::StylusClick
             | GuestButton::SaveSnapshot
-            | GuestButton::LoadSnapshot => &[],
+            | GuestButton::LoadSnapshot
+            | GuestButton::ToggleShader => &[],
         }
     }
 }
 
-/// Physical F4-F12 belong to the frontend, never to a guest binding.
+/// Physical F3-F12 belong to the frontend, never to a guest binding.
 /// This does not reserve guest VK_F11 (Gizmondo Power), which other host keys can send.
 pub const ROTATION_COMMAND: u16 = 0x1001;
 pub const SCREENSHOT_COMMAND: u16 = 0x1002;
@@ -232,11 +237,12 @@ pub const STYLUS_CLICK_COMMAND: u16 = 0x1003;
 pub const STYLUS_RELEASE_COMMAND: u16 = 0x1004;
 pub const SAVE_SNAPSHOT_COMMAND: u16 = 0x1005;
 pub const LOAD_SNAPSHOT_COMMAND: u16 = 0x1006;
+pub const TOGGLE_SHADER_COMMAND: u16 = 0x1007;
 
 pub fn reserved_host_key(key: &str) -> bool {
     matches!(
         key.to_ascii_uppercase().as_str(),
-        "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11" | "F12"
+        "F3" | "F4" | "F5" | "F6" | "F7" | "F8" | "F9" | "F10" | "F11" | "F12"
     )
 }
 
@@ -377,7 +383,7 @@ impl KeyBindings {
         for button in GuestButton::ALL {
             if !self.bindings.iter().any(|b| b.button == button) {
                 // Use the normal binding path so a newly introduced default
-                // (notably Gizmondo Brightness = host F3) cannot leave the
+                // cannot leave the
                 // same host key attached to an older control such as Turbo.
                 let keys = button
                     .default_keys()
@@ -395,7 +401,9 @@ mod tests {
     #[test]
     fn host_function_keys_are_never_guest_bindings_even_in_legacy_json() {
         let mut keys = super::KeyBindings::default();
-        for name in ["F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"] {
+        for name in [
+            "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+        ] {
             keys.bind(super::GuestButton::Action, name);
             assert_eq!(keys.vk_for_key(name), None);
             let raw = format!(r#"[{{"button":"action","keys":["{name}"]}}]"#);
@@ -441,7 +449,14 @@ mod tests {
     fn defaults_cover_every_button() {
         let bindings = KeyBindings::default();
         assert_eq!(bindings.bindings.len(), GuestButton::ALL.len());
-        for button in GuestButton::ALL[..16].iter().copied() {
+        // Piano keys use the profile's number row. Physical F3 is a host shortcut.
+        for (i, &button) in GuestButton::ALL[11..16].iter().enumerate() {
+            assert_eq!(
+                super::keyboard_button_for_profile(&bindings, &(i + 1).to_string(), true),
+                Some(button)
+            );
+        }
+        for button in GuestButton::ALL[..11].iter().copied() {
             assert!(
                 !bindings.keys_for(button).is_empty(),
                 "{button:?} has no default key"

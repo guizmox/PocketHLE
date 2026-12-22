@@ -43,6 +43,7 @@ internal class ShaderTuner(
 ) : FrameLayout(controls.context) {
     private var draft = saved
     private val original = CheckBox(context).apply { text = "Original" }
+    fun toggleOriginal() = original.toggle()
     private val bar = HorizontalScrollView(context)
     private val inline = (controls as? PocketPcControls)?.hostActionsOnly == true
     private val buttons = LinearLayout(context).apply { gravity = Gravity.CENTER }

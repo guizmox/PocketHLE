@@ -52,6 +52,7 @@ impl Assignment {
                 StylusClick => "Click ×2",
                 SaveSnapshot => "Save Snapshot",
                 LoadSnapshot => "Load Snapshot",
+                ToggleShader => "Shader",
             },
         }
     }
@@ -150,7 +151,8 @@ impl Assignment {
                 GuestButton::RotateScreen
                 | GuestButton::Screenshot
                 | GuestButton::SaveSnapshot
-                | GuestButton::LoadSnapshot,
+                | GuestButton::LoadSnapshot
+                | GuestButton::ToggleShader,
             ) => PURPLE,
             Self::Guest(_) => BLUE,
             Self::Stylus(_) => GREEN,
@@ -275,6 +277,7 @@ fn visible_buttons(gizmondo: bool) -> impl Iterator<Item = GuestButton> {
                         | GuestButton::Screenshot
                         | GuestButton::SaveSnapshot
                         | GuestButton::LoadSnapshot
+                        | GuestButton::ToggleShader
                 )
         } else {
             index < 11 || index >= 16
@@ -352,6 +355,7 @@ fn keyboard_assignment(config: &LauncherConfig, key: &str, gizmondo: bool) -> As
 
 fn keyboard_shortcut(key: &str) -> Option<&'static str> {
     match key.to_ascii_uppercase().as_str() {
+        "F3" => Some("Toggle shader"),
         "F4" => Some("ActSync"),
         "F5" => Some("Save Snapshot"),
         "F6" => Some("Restore Snapshot"),
@@ -476,7 +480,12 @@ fn assignment_targets(
             visible_buttons(gizmondo)
                 .filter(|b| {
                     controller
-                        || !matches!(b, GuestButton::SaveSnapshot | GuestButton::LoadSnapshot)
+                        || !matches!(
+                            b,
+                            GuestButton::SaveSnapshot
+                                | GuestButton::LoadSnapshot
+                                | GuestButton::ToggleShader
+                        )
                 })
                 .filter(|b| *b != GuestButton::StylusClick || (!long && !controller))
                 .map(Assignment::Guest),
@@ -1129,7 +1138,13 @@ impl Editor {
         let prefix = pocket_library::input_gestures::binding_key(self.gizmondo, controller, "");
         let missing: Vec<_> = visible_buttons(self.gizmondo)
             .filter(|b| {
-                controller || !matches!(b, GuestButton::SaveSnapshot | GuestButton::LoadSnapshot)
+                controller
+                    || !matches!(
+                        b,
+                        GuestButton::SaveSnapshot
+                            | GuestButton::LoadSnapshot
+                            | GuestButton::ToggleShader
+                    )
             })
             .filter(|b| {
                 if controller {
@@ -1586,6 +1601,7 @@ impl Editor {
             "Fullscreen"
         } else if shortcut.is_some() {
             match name {
+                "F3" => "Shader",
                 "F4" => "Sync",
                 "F5" => "Save",
                 "F6" => "Restore",
@@ -1844,9 +1860,13 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_are_controller_targets_for_both_profiles_and_survive_reload() {
+    fn host_commands_are_controller_targets_for_both_profiles_and_survive_reload() {
         for gizmondo in [false, true] {
-            for button in [GuestButton::SaveSnapshot, GuestButton::LoadSnapshot] {
+            for button in [
+                GuestButton::SaveSnapshot,
+                GuestButton::LoadSnapshot,
+                GuestButton::ToggleShader,
+            ] {
                 assert!(visible_buttons(gizmondo).any(|b| b == button));
                 for long in [false, true] {
                     assert!(assignment_targets(gizmondo, true, Some("Mode"), long)
@@ -2000,7 +2020,9 @@ mod tests {
     fn reserved_function_keys_reject_all_assignments_and_ignore_stale_overrides() {
         let mut e = Editor::default();
         let mut c = LauncherConfig::default();
-        for key in ["F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"] {
+        for key in [
+            "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+        ] {
             let id = pocket_library::input_gestures::binding_key(false, false, key);
             c.short_press_bindings
                 .insert(id.clone(), Some(GuestButton::Action));

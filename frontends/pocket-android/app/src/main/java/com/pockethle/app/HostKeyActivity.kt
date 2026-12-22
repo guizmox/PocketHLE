@@ -96,7 +96,7 @@ abstract class HostKeyActivity : AppCompatActivity() {
                 )
                 if (this !is MainActivity) finish()
             }
-            DeckInputPolicy.Action.NEXT_FILTER -> {} // Requires an active game image.
+            DeckInputPolicy.Action.TOGGLE_SHADER, DeckInputPolicy.Action.NEXT_FILTER -> {} // Requires an active game image.
             DeckInputPolicy.Action.FULLSCREEN -> {
                 if (!hostFullscreen) barWasShowing = supportActionBar?.isShowing == true
                 hostFullscreen = !hostFullscreen

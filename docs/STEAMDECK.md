@@ -105,7 +105,7 @@ stick to navigate and A to choose a value, confirm or open game settings. See
 
 ## Physical keyboard host keys
 
-F4–F12 are reserved for PocketHLE-Reborn, independent of guest VKs. The
+F3–F12 are reserved for PocketHLE-Reborn, independent of guest VKs. The
 [shared host-key table](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
 owns their actions and platform differences; keyboard defaults are in
 [factory profiles](FRONTENDS.md#factory-input-profiles). F8 is shown on Library

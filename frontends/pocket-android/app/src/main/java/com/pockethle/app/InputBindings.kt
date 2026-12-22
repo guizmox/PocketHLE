@@ -119,6 +119,7 @@ internal class InputBindings(private val config: LauncherConfig, private val giz
                 "rotate_screen" to ("Rotation" to DeckInputPolicy.ROTATION_COMMAND),
                 "screenshot" to ("Screenshot" to DeckInputPolicy.SCREENSHOT_COMMAND),
                 "save_snapshot" to ("Save Snapshot" to DeckInputPolicy.SAVE_SNAPSHOT_COMMAND),
+                "toggle_shader" to ("Toggle shader" to DeckInputPolicy.TOGGLE_SHADER_COMMAND),
                 "load_snapshot" to ("Load Snapshot" to DeckInputPolicy.LOAD_SNAPSHOT_COMMAND),
             )
 
@@ -139,7 +140,6 @@ internal class InputBindings(private val config: LauncherConfig, private val giz
                         "turbo" to "T",
                         "giz_piano1" to "F1",
                         "giz_piano2" to "F2",
-                        "giz_piano3" to "F3",
                         "giz_piano4" to "F4",
                         "giz_piano5" to "F5",
                     )

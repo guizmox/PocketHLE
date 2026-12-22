@@ -262,10 +262,25 @@ with an empty draft. Existing masks are preserved. **Discard draft** leaves
 installed packs intact. Create the file before switching games or quitting.
 Both platforms use exported packs with PNGs. Editing requires Desktop.
 
+#### Capture a route
+
+The default **500 ms** probe keeps thumbnails. To retain originals, select
+**5 s**, **15 s**, **30 s**, **60 s** or **Manual** and choose **Capture textures**.
+Play normally. **Save** or the timer returns to the inspector. **Cancel** or
+leaving gameplay discards the new recording. On GLES 2.0 enable capture
+before launch as described above.
+
+Choose a thumbnail to edit, or **Export all…** to write a working ZIP in
+the background. Keep the PNG names and `manifest.json` together. The
+manifest links each source CRC32, size and GL format to the game and all
+matching draw signatures. This ZIP is for editing. Use **Replace texture…**
+for edited PNGs and **Create graphics pack** to make a playable pack (up to
+32 rules). Export before capturing again, changing games or stopping play.
+
 #### Texture replacement
 
-- During play, select a captured material and choose **Export PNG** while
-  the texture is still available. The file contains the original base image
+- Select a material and choose **Export PNG**. After a quick probe the
+  texture must still be loaded. The file contains the original base image
   with alpha. Thumbnails always show the source.
 - On GLES 1.x use **Assign effect** first. Choose **Original colors** to keep
   the replacement colors. On GLES 2.0 only [static textures](GPU.md#gles-20-texture-packs)
@@ -322,8 +337,8 @@ for capture, timing, reset and saving.
 PocketPC relative stylus movement. The controller editor uses connected host
 controllers; pairing and driver configuration remain host OS tasks.
 
-**Save Snapshot** and **Load Snapshot** are assignable controller commands for
-both device profiles. Physical **F4–F12** on Desktop and **F4 and F7–F12** on Android are reserved
+**Toggle shader** (F3), **Save Snapshot** and **Load Snapshot** are assignable controller commands for
+both device profiles. Physical **F3–F12** on Desktop and **F3–F4 and F7–F12** on Android are reserved
 host shortcuts and cannot be assigned to a guest command or grid zone. The interface marks reserved keys
 in red. See the [input editor](FRONTENDS.md#visual-input-editor--desktop-and-android)
 and [host shortcut table](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)

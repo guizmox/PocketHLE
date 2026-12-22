@@ -328,6 +328,7 @@ pub struct ShaderLibrary {
     pub tuner: Option<Tuner>,
     pub draft: Option<Draft>,
     pub return_from_highlight: bool,
+    pub bypass: bool,
     pub inspector: material_inspector::Inspector,
     pub exporting: Option<Export>,
     names: Vec<String>,

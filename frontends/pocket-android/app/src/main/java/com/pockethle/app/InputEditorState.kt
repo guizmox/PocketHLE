@@ -32,7 +32,7 @@ internal class InputEditorState(raw: String) {
     fun visibleButtons(gizmondo: Boolean, controller: Boolean = true) =
         InputBindings.buttons.keys
             .filter { it != "screenshot" }
-            .filter { controller || it !in listOf("save_snapshot", "load_snapshot") }
+            .filter { controller || it !in listOf("save_snapshot", "load_snapshot", "toggle_shader") }
             .filter {
                 if (gizmondo) !it.startsWith("pocket_pc_app") && it != "turbo" && it != "center_tap" && it != "stylus_click"
                 else !it.startsWith("giz_piano")
@@ -266,7 +266,7 @@ internal class InputEditorState(raw: String) {
     }
 
     fun assign(input: String, pad: Boolean, target: String?, gizmondo: Boolean? = null): Boolean {
-        if (!pad && target in listOf("save_snapshot", "load_snapshot")) return false
+        if (!pad && target in listOf("save_snapshot", "load_snapshot", "toggle_shader")) return false
         if ((pad && target=="stylus_click") || target == "screenshot" || (gizmondo == true && target in listOf("center_tap","stylus_click")) || (pad && target?.startsWith("stylus:") == true)) return false
         if (fixed(input, pad, gizmondo ?: false)) return false
         if (!pad && DeckInputPolicy.reservedKey(input)) return false

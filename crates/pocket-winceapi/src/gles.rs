@@ -640,6 +640,15 @@ fn with_ctx<R>(f: impl FnOnce(&mut Context) -> R) -> R {
 }
 
 /// Desktop inspection runs on the guest thread for both APIs.
+pub fn record_textures(sink: pack::CaptureSink) {
+    crate::gles2::record_textures(&sink);
+    with_ctx(|ctx| {
+        if let Some(gpu) = ctx.attachment_renderer() {
+            gpu.record_textures(sink);
+        }
+    });
+}
+
 pub fn scan_materials(output: std::sync::mpsc::Sender<pack::Sample>) {
     crate::gles2::scan_textures(&output);
     with_ctx(|ctx| {

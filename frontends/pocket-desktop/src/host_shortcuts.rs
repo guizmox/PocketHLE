@@ -42,7 +42,7 @@ pub fn take(ctx: &Context) -> Vec<Key> {
                     repeat: false,
                     modifiers,
                     ..
-                } if (*key != Key::F9 || modifiers.is_none())
+                } if (!matches!(key, Key::F3 | Key::F9) || modifiers.is_none())
                     && pocket_library::keybindings::reserved_host_key(key.name()) =>
                 {
                     Some(*key)
@@ -152,6 +152,7 @@ mod tests {
         let _ = ctx.run(
             egui::RawInput {
                 events: vec![
+                    event(Key::F3, true, false),
                     event(Key::F4, true, false),
                     event(Key::F4, true, true),
                     event(Key::F4, false, false),
@@ -171,6 +172,7 @@ mod tests {
                 assert_eq!(
                     take(ctx),
                     vec![
+                        Key::F3,
                         Key::F4,
                         Key::F5,
                         Key::F6,

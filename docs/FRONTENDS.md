@@ -425,11 +425,12 @@ View/Select and Menu/Start are immutable on both platforms:
 | Menu/Start | Next scaling filter for the running application | Toggle recording on Desktop; consumed without action on Android |
 
 Host shortcuts take priority over assignments and touch grids. Desktop reserves
-physical F4–F12; Android reserves F4 and F7–F12. In this table, unqualified actions
+physical F3–F12; Android reserves F3–F4 and F7–F12. In this table, unqualified actions
 apply to both platforms:
 
 | Key | Action |
 | --- | --- |
+| F3 | Toggle the current display shader without changing the scaling filter, pack or saved settings. In Tune Shader this toggles Original. |
 | F4 | Connect and sync a Windows CE image or GTShell without opening the panel |
 | F5 / F6 | Save / Restore Snapshot on Desktop |
 | F7 | Next rotation |

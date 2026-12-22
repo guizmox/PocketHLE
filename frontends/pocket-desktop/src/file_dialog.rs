@@ -13,6 +13,7 @@ pub enum Purpose {
     ImportShader,
     ImportTexture,
     ExportTexture,
+    ExportCapture,
     ExportShader,
     AddData,
     GtshellSms,
@@ -38,7 +39,7 @@ impl Purpose {
         if self == Self::SyncExport {
             return true;
         }
-        matches!(self, Self::SaveBackup | Self::ExportShader | Self::ExportTexture)
+        matches!(self, Self::SaveBackup | Self::ExportShader | Self::ExportCapture | Self::ExportTexture)
     }
     fn folder(self) -> bool {
         #[cfg(feature = "unicorn")]
@@ -68,6 +69,7 @@ impl Purpose {
             Self::SendFolder => "Send Files · Choose a device folder",
             #[cfg(feature = "unicorn")]
             Self::ReceiveFolder => "Receive Files · Choose a folder on this computer",
+            Self::ExportCapture => "Export captured textures (.zip)",
             Self::ExportTexture => "Export original texture (.png)",
             Self::ImportTexture => "Replace texture (.png)",
             Self::ExportShader => "Export shader or graphics pack (.zip)",
@@ -582,7 +584,7 @@ impl FileDialog {
                 return;
             }
         }
-        if matches!(self.purpose, Purpose::ExportShader | Purpose::ExportTexture) {
+        if matches!(self.purpose, Purpose::ExportShader | Purpose::ExportCapture | Purpose::ExportTexture) {
             if path.parent() != Some(self.directory.as_path())
                 || !self.purpose.accepts(&path)
                 || path.try_exists().unwrap_or(true)
@@ -757,12 +759,12 @@ impl FileDialog {
                         Purpose::SyncImport => "Import",
                         #[cfg(feature = "unicorn")]
                         Purpose::SyncExport => "Export",
-                        Purpose::ExportShader | Purpose::ExportTexture => "Export",
+                        Purpose::ExportShader | Purpose::ExportCapture | Purpose::ExportTexture => "Export",
                         Purpose::ImportTexture => "Replace",
                         Purpose::ImportShader => "Import shader",
                         Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
                     if track(&mut zones, 2, pad::add_enabled(ui, !self.loading && (!self.filename.is_empty() || self.selected.is_some()), egui::Button::new(label))).clicked() {
-                        if matches!(self.purpose, Purpose::SaveBackup | Purpose::ExportShader | Purpose::ExportTexture) {
+                        if matches!(self.purpose, Purpose::SaveBackup | Purpose::ExportShader | Purpose::ExportCapture | Purpose::ExportTexture) {
                             match save_filename(&self.filename, self.purpose) { Ok(name) => self.choose(self.directory.join(name)), Err(error) => self.error = Some(error) }
                         } else if self.selected.as_ref().is_some_and(|path| self.entries.iter().any(|e| e.directory && &e.path==path)) && self.filename.is_empty() {
                             self.navigate(self.selected.clone().unwrap());

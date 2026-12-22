@@ -54,7 +54,7 @@ impl HostInput {
     pub fn conflict(&self, fullscreen: Option<&str>) -> Option<&'static str> {
         match self.clone().canonical() {
             Self::Keyboard(n) if n == "ESCAPE" || crate::keybindings::reserved_host_key(&n) => {
-                Some("This input is reserved by PocketHLE-Reborn (Escape / F4–F12).")
+                Some("This input is reserved by PocketHLE-Reborn (Escape / F3–F12).")
             }
             Self::Controller(n)
                 if matches!(n.as_str(), "Select" | "Start")
@@ -270,7 +270,7 @@ mod tests {
     fn conflicts_rotation_and_resize() {
         let mut g = StylusGrid::default();
         for name in [
-            "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "Escape",
+            "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "Escape",
         ] {
             assert!(g.bind(0, HostInput::Keyboard(name.into()), None).is_err());
         }

@@ -1302,6 +1302,7 @@ pub enum InputCommand {
         pocket_core::winceapi::gles::pack::TextureKey,
         Sender<Result<Vec<u8>, String>>,
     ),
+    RecordTextures(pocket_core::winceapi::gles::pack::CaptureSink),
     ScanMaterials(Sender<pocket_core::winceapi::gles::pack::Sample>),
     HighlightMaterial(
         pocket_core::winceapi::gles::pack::MaterialKey,
@@ -1669,6 +1670,9 @@ impl RunHook {
 
                         Ok(InputCommand::ExportTexture(key, tx)) => {
                             let _ = tx.send(pocket_core::winceapi::gles::original_pixels(key));
+                        }
+                        Ok(InputCommand::RecordTextures(sink)) => {
+                            pocket_core::winceapi::gles::record_textures(sink)
                         }
                         Ok(InputCommand::ScanMaterials(tx)) => {
                             pocket_core::winceapi::gles::scan_materials(tx)

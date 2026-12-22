@@ -7,6 +7,7 @@ internal object DeckInputPolicy {
     const val SCREENSHOT_COMMAND = 0x1002 // Portable config tag; unsupported on Android.
     const val SAVE_SNAPSHOT_COMMAND = 0x1005
     const val LOAD_SNAPSHOT_COMMAND = 0x1006
+    const val TOGGLE_SHADER_COMMAND = 0x1007
     const val HOLD_MS = 650L
 
     enum class Action {
@@ -14,6 +15,7 @@ internal object DeckInputPolicy {
         FULLSCREEN,
         EXIT,
         NEXT_FILTER,
+        TOGGLE_SHADER,
     }
 
     fun tap(control: String): Action? =
@@ -62,10 +64,19 @@ internal object DeckInputPolicy {
 
     fun keyboardGuest(name: String, current: String?, gizmondo: Boolean): String? {
         if (current == "screenshot") return null
-        if (gizmondo)
-            return current?.takeUnless {
-                it == "turbo" || it == "stylus_click" || it == "center_tap" || it.startsWith("pocket_pc_app")
+        if (gizmondo) {
+            // Profile overrides have already been resolved. Translate the legacy shared map.
+            return when {
+                name == "1" && current in listOf(null, "soft1") -> "giz_piano1"
+                name == "2" && current in listOf(null, "soft2") -> "giz_piano2"
+                current == null && name in listOf("3", "4", "5") -> "giz_piano$name"
+                current == null && name.equals("A", true) -> "soft1"
+                current == null && name.equals("E", true) -> "soft2"
+                else -> current?.takeUnless {
+                    it == "turbo" || it == "stylus_click" || it == "center_tap" || it.startsWith("pocket_pc_app")
+                }
             }
+        }
         if (current?.startsWith("giz_piano") == true) return null
         return when {
             name.equals("P",true) && current in listOf(null,"stylus_click") -> "stylus_click"
@@ -81,10 +92,11 @@ internal object DeckInputPolicy {
     }
 
     fun reservedKey(name: String) =
-        name.uppercase() in listOf("F4", "F7", "F8", "F9", "F10", "F11", "F12")
+        name.uppercase() in listOf("F3", "F4", "F7", "F8", "F9", "F10", "F11", "F12")
 
     fun key(name: String): Action? =
         when (name.uppercase()) {
+            "F3" -> Action.TOGGLE_SHADER
             "F7" -> Action.ROTATION
             "F8" -> Action.EXIT
             "F9" -> Action.NEXT_FILTER
@@ -97,12 +109,14 @@ internal object DeckInputPolicy {
             Action.ROTATION -> "Rotation"
             Action.FULLSCREEN -> "Fullscreen"
             Action.EXIT -> "Return to library"
+            Action.TOGGLE_SHADER -> "Toggle shader"
             Action.NEXT_FILTER -> "Next filter"
         }
 
     fun short(action: Action) =
         when (action) {
             Action.EXIT -> "Exit"
+            Action.TOGGLE_SHADER -> "Shader"
             Action.NEXT_FILTER -> "Filter"
             Action.ROTATION -> "Rotate"
             Action.FULLSCREEN -> "Full"

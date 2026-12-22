@@ -10,6 +10,24 @@ use pocket_core::winceapi::gles::MATERIAL_PREVIEW_SIDE;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const DURATIONS: &[(&str, u64)] = &[
+    ("500 ms", 0),
+    ("5 s", 5),
+    ("15 s", 15),
+    ("30 s", 30),
+    ("60 s", 60),
+    ("Manual", 0),
+];
+
+struct Recording {
+    start: Instant,
+    until: Option<Instant>,
+    data: Arc<Mutex<pack::Captured>>,
+}
+
 struct PixelRequest {
     key: MaterialKey,
     // Without a destination the captured original becomes the draft image.
@@ -25,6 +43,10 @@ pub(crate) struct Inspector {
     pub(crate) dialog: Option<(Purpose, String)>,
     pixels: Option<PixelRequest>,
     scan: Option<Receiver<Sample>>,
+    duration: usize,
+    recording: Option<Recording>,
+    captured: Option<Arc<pack::Captured>>,
+    exporting: Option<Receiver<String>>,
     pending: Option<(Rule, Receiver<Result<pack::LiveControl, String>>)>,
     highlight: Option<Receiver<Result<(), String>>>,
     samples: Vec<(MaterialKey, Option<egui::TextureHandle>)>,
@@ -252,6 +274,28 @@ impl Inspector {
         path: std::path::PathBuf,
         input: Option<&Sender<InputCommand>>,
     ) {
+        if purpose == Purpose::ExportCapture {
+            let Some(data) = self.captured.clone() else {
+                return;
+            };
+            let game = self.game.clone();
+            let (tx, rx) = mpsc::channel();
+            self.exporting = Some(rx);
+            self.message = "Exporting textures…".into();
+            std::thread::spawn(move || {
+                let result = texture_pack::export_capture(&path, &game, &data)
+                    .map(|_| {
+                        format!(
+                            "Exported {} textures to {}",
+                            data.originals.len(),
+                            path.display()
+                        )
+                    })
+                    .unwrap_or_else(|e| e.to_string());
+                let _ = tx.send(result);
+            });
+            return;
+        }
         let Some(key) = self.selected else { return };
         if purpose == Purpose::ExportTexture {
             self.request_pixels(input, key, Some(path));
@@ -291,11 +335,25 @@ impl Inspector {
         path: Option<std::path::PathBuf>,
     ) {
         let (tx, rx) = mpsc::channel();
-        if input.is_some_and(|input| {
-            input
-                .send(InputCommand::ExportTexture(key.texture, tx))
-                .is_ok()
-        }) {
+        let cached = self
+            .captured
+            .as_ref()
+            .and_then(|data| data.originals.get(&key.texture));
+        let requested = if let Some(bytes) = cached {
+            tx.send(
+                key.texture
+                    .decode_upload(bytes)
+                    .ok_or_else(|| "Cannot decode original".into()),
+            )
+            .is_ok()
+        } else {
+            input.is_some_and(|input| {
+                input
+                    .send(InputCommand::ExportTexture(key.texture, tx))
+                    .is_ok()
+            })
+        };
+        if requested {
             self.pixels = Some(PixelRequest {
                 key,
                 export_to: path,
@@ -308,6 +366,15 @@ impl Inspector {
     }
 
     pub(crate) fn poll_export(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.exporting {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+                result => {
+                    self.message = result.unwrap_or_else(|_| "Export interrupted.".into());
+                    self.exporting = None;
+                }
+            }
+        }
         let Some(request) = self.pixels.take() else {
             return;
         };
@@ -350,6 +417,8 @@ impl Inspector {
     }
 
     pub(crate) fn end_capture(&mut self) {
+        self.recording = None;
+        self.captured = None;
         self.samples.clear();
         self.scan = None;
         self.highlight = None;
@@ -636,6 +705,63 @@ impl Inspector {
         None
     }
 
+    pub(crate) fn cancel_recording(&mut self) {
+        self.recording = None;
+    }
+
+    pub(crate) fn recording_bar(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(rec) = &self.recording else {
+            return false;
+        };
+        let (count, bytes, full) = {
+            let data = rec.data.lock().unwrap_or_else(|e| e.into_inner());
+            (data.originals.len(), data.bytes, data.full)
+        };
+        let mut save = full || rec.until.is_some_and(|t| Instant::now() >= t);
+        let mut cancel = false;
+        ui.horizontal_wrapped(|ui| {
+            let secs = rec.start.elapsed().as_secs();
+            ui.label(format!(
+                "Recording textures  {:02}:{:02}  ·  {}  ·  {:.1} / 64 MiB",
+                secs / 60,
+                secs % 60,
+                count,
+                bytes as f32 / 1048576.
+            ));
+            save |= pad::button(ui, "Save").clicked();
+            cancel = pad::button(ui, "Cancel").clicked();
+        });
+        if !save && !cancel {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            return false;
+        }
+        let rec = self.recording.take().unwrap();
+        if cancel {
+            return true;
+        }
+        let data = std::mem::take(&mut *rec.data.lock().unwrap_or_else(|e| e.into_inner()));
+        if data.originals.is_empty() {
+            self.message =
+                "No eligible textures. For GLES 2.0, enable capture before launch.".into();
+            return true;
+        }
+        self.samples.clear();
+        self.selected = None;
+        let (tx, rx) = mpsc::channel();
+        for &key in &data.materials {
+            let _ = tx.send(Sample::captured(key, data.originals[&key.texture].clone()));
+        }
+        self.scan = Some(rx);
+        self.message = if data.full {
+            "Capture limit reached. Saved a partial set."
+        } else {
+            "Select a thumbnail to edit or export all originals."
+        }
+        .into();
+        self.captured = Some(Arc::new(data));
+        true
+    }
+
     fn capture(&mut self, ui: &mut egui::Ui, input: &Sender<InputCommand>) -> bool {
         if let Some(rx) = &self.highlight {
             match rx.try_recv() {
@@ -651,7 +777,48 @@ impl Inspector {
                 Err(TryRecvError::Empty) => ui.ctx().request_repaint(),
             }
         }
-        if pad::button(ui, "Capture materials").clicked() {
+        let start = ui
+            .horizontal_wrapped(|ui| {
+                pad::ComboBox::from_id_source("capture_time")
+                    .selected_text(DURATIONS[self.duration].0)
+                    .show_ui(ui, |ui| {
+                        for (i, (label, _)) in DURATIONS.iter().enumerate() {
+                            pad::selectable_value(ui, &mut self.duration, i, *label);
+                        }
+                    });
+                let start = pad::button(
+                    ui,
+                    if self.duration == 0 {
+                        "Capture materials"
+                    } else {
+                        "Capture textures"
+                    },
+                )
+                .clicked();
+                if let Some(data) = &self.captured {
+                    ui.label(format!("{} textures", data.originals.len()));
+                    if self.exporting.is_none() && pad::button(ui, "Export all…").clicked() {
+                        self.dialog = Some((Purpose::ExportCapture, "Textures.zip".into()));
+                    }
+                }
+                start
+            })
+            .inner;
+        if start {
+            if self.duration != 0 {
+                let start = Instant::now();
+                let secs = DURATIONS[self.duration].1;
+                let until = (secs != 0).then(|| start + Duration::from_secs(secs));
+                let data = Arc::default();
+                let sink = pack::CaptureSink::new(&data, until);
+                if input.send(InputCommand::RecordTextures(sink)).is_ok() {
+                    self.recording = Some(Recording { start, until, data });
+                    return true;
+                }
+                self.message = "Game session ended.".into();
+                return false;
+            }
+            self.captured = None;
             let (tx, rx) = mpsc::channel();
             self.samples.clear();
             self.selected = None;
@@ -825,6 +992,33 @@ mod tests {
             });
             assert_eq!(rule, saved);
         }
+    }
+
+    #[test]
+    fn timed_capture_returns_to_inspector_and_edits_without_live_pixels() {
+        let ctx = egui::Context::default();
+        let mut editor = Inspector::default();
+        let data = Arc::default();
+        let sink = pack::CaptureSink::new(&data, None);
+        let rgba = [4, 3, 2, 128];
+        let key = MaterialKey::programmable(pack::TextureKey::from_bytes(1, 1, 0x1908, &rgba));
+        sink.record(key, 4, || Arc::from(rgba));
+        editor.recording = Some(Recording {
+            start: Instant::now(),
+            until: Some(Instant::now()),
+            data,
+        });
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(editor.recording_bar(ui));
+            });
+        });
+        assert!(sink.expired());
+        editor.request_pixels(None, key, None);
+        editor.poll_export(&ctx);
+        assert_eq!(editor.images[&key].as_raw(), &rgba);
+        editor.end_capture();
+        assert!(editor.captured.is_none());
     }
 
     #[test]
