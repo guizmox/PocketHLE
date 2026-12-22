@@ -107,6 +107,27 @@ pub(crate) struct VertexStream {
 }
 
 impl VertexStream {
+    // Pre-projected geometry (THPS2) can supply perspective W directly.
+    // Probe one triangle in the validated host snapshot, never a native VBO.
+    fn projected(&self) -> bool {
+        let Some(a) = self.attributes[0] else {
+            return false;
+        };
+        if a.size != 4 || self.vertex_store.is_some() {
+            return false;
+        }
+        let one = match a.ty {
+            GL_FLOAT => 1f32.to_ne_bytes(),
+            GL_FIXED => 65536i32.to_ne_bytes(),
+            _ => return false,
+        };
+        (0..self.count.min(3)).any(|i| {
+            let index = self.indices.get(i).map_or(i, |&j| j as usize);
+            let w = a.offset + index * a.stride as usize + 12;
+            self.bytes[w..w + 4] != one
+        })
+    }
+
     /// Preserve typed snapshots and expand only attributes needed by GL_FLAT.
     /// Geometry/UVs use each corner; colour and lighting data use corner 3.
     /// No guest addresses or live guest buffers reach the driver.
@@ -1422,6 +1443,8 @@ pub struct Renderer {
     program: u32,
     draw_override: Option<Box<DrawOverride>>,
     material_scan: Option<Box<material::Scan>>,
+    goforce_5500: bool,
+    replacements: Option<Box<material::Replacements>>,
     preview: Option<pack::Preview>,
     alternate_program: Option<ProgramState>,
     affine_program: bool,
@@ -1673,6 +1696,8 @@ impl Renderer {
                 program: 0,
                 draw_override: None,
                 material_scan: None,
+                goforce_5500: false,
+                replacements: None,
                 preview: None,
                 alternate_program: None,
                 affine_program: false,
@@ -2579,6 +2604,9 @@ impl Renderer {
         if let Some(scan) = &mut self.material_scan {
             scan.textures.retain(|name, _| keep(name));
         }
+        if let Some(r) = &mut self.replacements {
+            r.cache.retain(|name, _| keep(name));
+        }
         let names: Vec<_> = self.textures.keys().copied().filter(|n| !keep(n)).collect();
         if names.is_empty() || self.host.make_current().is_err() {
             return;
@@ -2591,6 +2619,9 @@ impl Renderer {
     /// Requires the owning context. Cache invalidation includes the local
     /// default texture, whereas a guest deletion must leave it intact.
     fn evict_texture(&mut self, name: u32) {
+        if let Some(r) = &mut self.replacements {
+            r.cache.remove(&name);
+        }
         if let Some(edit) = &mut self.draw_override {
             match &mut edit.material {
                 Selection::All => {}
@@ -3000,6 +3031,9 @@ impl Renderer {
         surface_rgb: Option<&str>,
         material: Option<MaterialKey>,
     ) -> Result<(), String> {
+        if self.goforce_5500 && (clip_xy.is_some() || surface_rgb.is_some()) {
+            return Err("GoForce 5500 supports texture replacement only.".into());
+        }
         if clip_xy.is_none() && surface_rgb.is_none() && self.draw_override.is_none() {
             return Ok(());
         }
@@ -3202,14 +3236,18 @@ impl Renderer {
         {
             self.material_scan = None;
         }
-        let eligible = (self.draw_override.is_some() || self.material_scan.is_some())
+        let eligible = (self.draw_override.is_some()
+            || self.material_scan.is_some()
+            || self.replacements.is_some())
             && !self.in_attachment_pass()
             && state.depth_test
             && matches!(mode, GL_TRIANGLES | GL_TRIANGLE_STRIP | GL_TRIANGLE_FAN)
-            && transforms.is_some_and(|t| t.projection[11] != 0. && t.projection[15] == 0.)
+            // A combined camera transform can leave a nonzero constant in W.
+            && transforms.is_some_and(|t| {
+                t.projection[11] != 0. || stream.is_some_and(VertexStream::projected)
+            })
             && state.coverage.is_none()
-            && combiner.is_none()
-            && !wide_draw
+            && (self.goforce_5500 || (combiner.is_none() && !wide_draw))
             && !range;
         if eligible {
             if let Some(scan) = &mut self.material_scan {
@@ -3723,7 +3761,22 @@ impl Renderer {
                 let mut lod_limit = [1., 1., 0., 0.];
                 if stage.is_some() {
                     if let Some(tex) = textures.get(&name).filter(|t| t.is_complete()) {
-                        if let Some((_, image)) = replacement.filter(|(unit, _)| *unit == i) {
+                        let image = replacement
+                            .filter(|(unit, _)| *unit == i)
+                            .map(|(_, id)| id)
+                            .or_else(|| {
+                                if !eligible {
+                                    return None;
+                                }
+                                let r = self.replacements.as_mut()?;
+                                if tex.gpu_copy.is_some()
+                                    || self.attachments.resident.contains(&name)
+                                {
+                                    return None;
+                                }
+                                r.lookup(name, tex)
+                            });
+                        if let Some(image) = image {
                             id = image;
                             (self.gl.BindTexture)(GL_TEXTURE_2D, id);
                             let params = (tex.min_filter, tex.mag_filter, tex.wrap_s, tex.wrap_t);
@@ -4321,6 +4374,11 @@ impl Drop for Renderer {
             self.delete_transfers();
             if let Some(resolve) = self.logical_resolve.take() {
                 resolve.delete(&self.gl);
+            }
+            if let Some(r) = &self.replacements {
+                for id in r.images.values() {
+                    (self.gl.DeleteTextures)(1, id);
+                }
             }
             for (id, _) in self.textures.values() {
                 (self.gl.DeleteTextures)(1, id);
@@ -5863,6 +5921,28 @@ mod tests {
         stream.attributes[7] = stream.attributes[0];
         stream.indices = vec![0, 1, 2, 2, 1, 3];
         stream
+    }
+
+    #[test]
+    fn preprojected_positions_require_non_unit_w_in_the_draw() {
+        let mut stream = VertexStream::default();
+        stream.count = 4;
+        stream.attributes[0] = Some(StreamAttribute {
+            size: 4,
+            ty: GL_FLOAT,
+            normalized: 0,
+            stride: 16,
+            offset: 0,
+        });
+        for w in [1f32, 1., 1., 2.] {
+            stream.bytes.extend([0; 12]);
+            stream.bytes.extend(w.to_ne_bytes());
+        }
+        assert!(!stream.projected());
+        stream.indices = vec![3, 0, 1];
+        assert!(stream.projected());
+        stream.attributes[0].as_mut().unwrap().size = 3;
+        assert!(!stream.projected());
     }
 
     #[test]
@@ -7875,7 +7955,7 @@ mod tests {
                 assert_eq!(draw(&mut gpu, Some(&transforms), &fog), original);
 
                 let key = MaterialKey {
-                    gles2: false,
+                    texture_only: false,
                     texture: TextureKey::from_texture(&textures[&1]).unwrap(),
                     unit: 0,
                     env: stages[0].env,
@@ -7889,6 +7969,11 @@ mod tests {
                 gpu.set_draw_override(shift, swap, Some(key)).unwrap();
                 let shifted_blue = [[0, 0], [0, 255]];
                 assert_eq!(draw(&mut gpu, Some(&transforms), &state), shifted_blue);
+                // Fold the same camera translation into the projection.
+                let mut combined = identity();
+                combined.projection[10] = 0.;
+                combined.projection[11] = -1.;
+                assert_eq!(draw(&mut gpu, Some(&combined), &state), shifted_blue);
                 assert_eq!(draw(&mut gpu, None, &state), original);
                 assert_eq!(draw(&mut gpu, Some(&ortho), &state), original);
                 let mut overlay = state.clone();
@@ -7955,7 +8040,7 @@ mod tests {
                     hd.replace_texture(0, 2, 2, [0, 255, 0, 255].repeat(4))
                         .unwrap();
                     {
-                        let _scope = pack::enter(Some(hd));
+                        let _scope = pack::enter(Some(hd), false);
                         pack::apply(&mut gpu);
                         gpu.invalidate_texture_cache();
                         assert_eq!(draw(&mut gpu, Some(&transforms), &state)[0], [0, 0]);
@@ -8024,8 +8109,10 @@ mod tests {
                     {
                         let data =
                             serde_json::json!({"version":2,"game":"test","materials":[lit,red]});
-                        let _scope =
-                            pack::enter(Some(pack::parse(data.to_string().as_bytes()).unwrap()));
+                        let _scope = pack::enter(
+                            Some(pack::parse(data.to_string().as_bytes()).unwrap()),
+                            false,
+                        );
                         pack::apply(&mut gpu);
                         let mut alpha = state.clone();
                         alpha.alpha_test = true;
@@ -8059,8 +8146,10 @@ mod tests {
                     };
                     for rules in [vec![adjusted], vec![adjusted, red]] {
                         let data = serde_json::json!({"version":2,"game":"test","materials":rules});
-                        let _scope =
-                            pack::enter(Some(pack::parse(data.to_string().as_bytes()).unwrap()));
+                        let _scope = pack::enter(
+                            Some(pack::parse(data.to_string().as_bytes()).unwrap()),
+                            false,
+                        );
                         pack::apply(&mut gpu);
                         assert_eq!(draw(&mut gpu, Some(&transforms), &state), preview);
                         assert!(gpu.tune_material(blue).is_err());
@@ -8070,7 +8159,7 @@ mod tests {
                         &serde_json::json!({"version":2,"game":"test","materials":[blue,red]}),
                     )
                     .unwrap();
-                    let _scope = pack::enter(Some(pack::parse(&bytes).unwrap()));
+                    let _scope = pack::enter(Some(pack::parse(&bytes).unwrap()), false);
                     pack::apply(&mut gpu);
                     let mut alpha = state.clone();
                     alpha.alpha_test = true;

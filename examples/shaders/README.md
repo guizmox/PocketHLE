@@ -139,20 +139,20 @@ A [complete pack](../../docs/OPTIONS.md#complete-packs) ZIP contains
 PNGs under `textures/`. The material file must target the manifest game.
 The importer checks exact member names and rejects extra files.
 
-A `.phgfx` file is JSON up to 192 KiB. Set `game` to the exact library entry ID
+A `.phgfx` file is JSON up to 384 KiB. Set `game` to the exact library entry ID
 from `game.json`. Version 1 stores a single rule at the top level. Version 2
-stores 1–256 rules in the `materials` array. Signatures must be unique.
-A [GLES 2.0 texture pack](../../docs/GPU.md#gles-20-texture-packs) uses
-`material.gles2: true` on every entry. The editor saves unit 0, `Replace`,
-both flags false and an identity color matrix. Desktop applies color and
+stores 1–512 rules in the `materials` array. Signatures must be unique.
+[GLES 2.0](../../docs/GPU.md#gles-20-texture-packs) and GoForce 5500 packs use
+`material.texture_only: true` on every entry. The editor saves unit 0, `Replace`,
+both flags false and an identity color matrix. Only the GLES 2.0 editor applies color and
 highlight adjustments to the PNG's RGB channels when creating the pack.
 Guest lighting still runs on those pixels. Matching uses only the texture
-key and applies to all units. Each GLES 2.0 entry requires one PNG in the
+key and applies to all units. Each texture-only entry requires one PNG in the
 exported ZIP. At launch, a missing or unreadable image falls back to the
 original texture without disabling other valid replacements.
 
 For [fixed-function GPU materials](../../docs/GPU.md#native-draw-shaders)
-omit `gles2`. The first match wins per draw.
+omit `texture_only`. The first match wins per draw.
 
 - `material.texture` stores base width, height, numeric GL format and unsigned
   decimal CRC-32. See [material matching](../../docs/GPU.md#material-matching)

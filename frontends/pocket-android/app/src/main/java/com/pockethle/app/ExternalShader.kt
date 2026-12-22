@@ -13,7 +13,7 @@ internal object ExternalShader {
                       val values: Map<String, Float> = emptyMap())
 
     private const val LIMIT = 16 * 1024
-    private const val PACK_LIMIT = 192 * 1024 // pocket_gles::gpu::pack::LIMIT
+    private const val PACK_LIMIT = 384 * 1024 // pocket_gles::gpu::pack::LIMIT
     private const val ZIP_LIMIT = 128 * 1024 * 1024
     private fun fileLimit(name: String) = if (isPack(name)) PACK_LIMIT else LIMIT
     private val filename = Regex("[A-Za-z0-9_-][A-Za-z0-9_ -]{0,63}\\.(?:[gG][lL][sS][lL][pP]?|[pP][hH][gG][fF][xX])")

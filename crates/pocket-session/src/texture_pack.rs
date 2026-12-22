@@ -124,15 +124,15 @@ fn load(
     Ok(images)
 }
 
-// A GLES 2.0 rule has no color fallback. Enforce this for authoring and
+// A texture-only rule has no color fallback. Enforce this for authoring and
 // sharing, while keeping the per-image fallback when launching a game.
 fn check_images(rules: &[Rule], images: &Images) -> Result<(), String> {
     if rules
         .iter()
-        .any(|r| r.material.gles2 && !images.contains_key(&r.material))
+        .any(|r| r.material.texture_only && !images.contains_key(&r.material))
     {
         return Err(
-            "GLES 2.0 requires a PNG per texture. Import the exported ZIP including its textures."
+            "Texture-only packs require a PNG per texture. Import the exported ZIP including its textures."
                 .into(),
         );
     }
@@ -146,7 +146,7 @@ pub fn validate_standalone(bytes: &[u8]) -> Result<(), String> {
 /// GLES 2.0 edits exist only in the draft. The portable rule always points
 /// to the finished pixels, so importing a copy cannot repeat a color edit.
 pub fn portable(mut rule: Rule) -> Rule {
-    if rule.material.gles2 {
+    if rule.material.texture_only {
         rule.color = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
         rule.adjustments = None;
         rule.highlights = None;
@@ -208,8 +208,13 @@ pub fn remove(file: &Path, rules: &[Rule]) {
 }
 
 pub(crate) fn enter(root: &Path, game: &pocket_library::GameEntry) -> pack::Scope {
+    let goforce = graphics_pack::goforce_5500(root, game);
     let Some(mut pack) = graphics_pack::selected(root, game) else {
-        return pack::enter(None);
+        return pack::enter(None, goforce);
+    };
+    if goforce && !pack.rules()[0].material.texture_only {
+        log::warn!("Ignoring material pack on GoForce 5500");
+        return pack::enter(None, true);
     };
     let file = root.join("shaders").join(&game.settings.graphics_pack);
     match load(&file, pack.rules(), |e| {
@@ -229,7 +234,7 @@ pub(crate) fn enter(root: &Path, game: &pocket_library::GameEntry) -> pack::Scop
         }
         Err(e) => log::warn!("Using original textures: {e}"),
     }
-    pack::enter(Some(pack))
+    pack::enter(Some(pack), goforce)
 }
 
 pub(crate) fn import_images(
@@ -354,7 +359,7 @@ fn open_capture(path: &Path, game: &str) -> anyhow::Result<(Archive, CaptureMani
                 && zip.index_for_name(&item.file).is_some()
                 && item.materials.iter().all(|k| k.texture == first.texture
                     && k.unit < 4
-                    && (!k.gles2 || *k == MaterialKey::programmable(k.texture)))
+                    && (!k.texture_only || *k == MaterialKey::programmable(k.texture)))
                 && item.rgba_sha256.len() == 64
                 && item.rgba_sha256.bytes().all(|b| b.is_ascii_hexdigit()),
             "Missing or inconsistent texture {}",
@@ -396,8 +401,10 @@ pub fn import_capture(path: &Path, game: &str) -> anyhow::Result<(Vec<MaterialKe
         for material in item.materials {
             anyhow::ensure!(
                 !images.contains_key(&material)
-                    && keys.first().is_none_or(|k| k.gles2 == material.gles2),
-                "Duplicate signature or mixed GLES versions."
+                    && keys
+                        .first()
+                        .is_none_or(|k| k.texture_only == material.texture_only),
+                "Duplicate signature or mixed rule types."
             );
             check_budget(&images, material, image.width(), image.height())
                 .map_err(|e| anyhow::anyhow!("{}: {e}", item.file))?;

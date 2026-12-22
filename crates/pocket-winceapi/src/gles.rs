@@ -671,7 +671,7 @@ pub fn tune_material(
     rule: pack::Rule,
     image: Option<(u32, u32, Vec<u8>)>,
 ) -> Result<pack::LiveControl, String> {
-    if rule.material.gles2 {
+    if rule.material.texture_only {
         return crate::gles2::tune_texture(rule, image.ok_or("Missing draft image.")?);
     }
     with_ctx(|ctx| {
@@ -682,7 +682,7 @@ pub fn tune_material(
 }
 
 pub fn highlight_material(key: pack::MaterialKey) -> Result<(), String> {
-    if key.gles2 {
+    if key.texture_only {
         return crate::gles2::highlight_texture(key.texture);
     }
     with_ctx(|ctx| {

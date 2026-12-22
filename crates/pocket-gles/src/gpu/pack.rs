@@ -6,9 +6,9 @@ pub use super::{
 };
 use std::cell::RefCell;
 
-pub const MAX_RULES: usize = 256;
+pub const MAX_RULES: usize = 512;
 // Leave room for full GLES 1.1 combiner state and tuned colors on every rule.
-pub const LIMIT: usize = 192 * 1024;
+pub const LIMIT: usize = MAX_RULES * 768;
 pub const MAX_CAPTURE_MATERIALS: usize = 2048;
 pub const MAX_IMAGE_SIDE: u32 = 2048;
 pub const CAPTURE_BUDGET: usize = 64 * 1024 * 1024;
@@ -254,6 +254,9 @@ impl Renderer {
         if self.draw_override.is_some() && self.preview.is_none() {
             return Err("Disable the graphics pack and restart before tuning.".into());
         }
+        if self.goforce_5500 {
+            return Err("GoForce 5500 supports texture replacement only.".into());
+        }
         Pack::install_uniforms(&[rule], self, true, &[])?;
         let (control, updates) = std::sync::mpsc::channel();
         self.preview = Some(Preview::Tune {
@@ -304,6 +307,7 @@ impl Renderer {
 
     fn start_scan(&mut self, output: super::material::Destination) {
         self.material_scan = Some(Box::new(super::material::Scan {
+            texture_only: self.goforce_5500,
             output,
             keys: Default::default(),
             textures: Default::default(),
@@ -343,17 +347,18 @@ pub fn parse(bytes: &[u8]) -> Result<Pack, String> {
     if d.game.trim().is_empty() || !(1..=MAX_RULES).contains(&rules.len()) {
         return Err(format!("Specify a game and 1–{MAX_RULES} materials"));
     }
+    let mut seen = std::collections::HashSet::with_capacity(rules.len());
     for (i, rule) in rules.iter().enumerate() {
         let k = rule.material;
-        if k.gles2 != rules[0].material.gles2
-            || (k.gles2
+        if k.texture_only != rules[0].material.texture_only
+            || (k.texture_only
                 && (k != MaterialKey::programmable(k.texture)
                     || rule.color != [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
                     || rule.mask.is_some()
                     || rule.adjustments.is_some()
                     || rule.highlights.is_some()))
         {
-            return Err("GLES 2.0 packs support texture replacements only. Keep GLES 1.x effects in a separate pack.".into());
+            return Err("Texture-only packs require unmodified rules. Keep material effects in a separate pack.".into());
         }
         if k.unit >= 4
             || k.texture.width == 0
@@ -383,7 +388,7 @@ pub fn parse(bytes: &[u8]) -> Result<Pack, String> {
         {
             return Err(format!("Invalid graphics pack material {}", i + 1));
         }
-        if rules[..i].iter().any(|r| r.material == k) {
+        if !seen.insert(k) {
             return Err(format!("Duplicate material {}", i + 1));
         }
     }
@@ -476,36 +481,55 @@ impl Rule {
 
 // Contexts can be recreated during restore. Never serialize the host selection.
 thread_local! {
-    static ACTIVE: RefCell<Option<Pack>> = const { RefCell::new(None) };
+    static ACTIVE: RefCell<(Option<Pack>, bool)> = const { RefCell::new((None, false)) };
 }
 
 #[must_use]
-pub struct Scope(Option<Pack>, std::marker::PhantomData<std::rc::Rc<()>>);
+pub struct Scope(
+    (Option<Pack>, bool),
+    std::marker::PhantomData<std::rc::Rc<()>>,
+);
 
-pub fn enter(pack: Option<Pack>) -> Scope {
-    Scope(ACTIVE.replace(pack), std::marker::PhantomData)
+pub fn enter(pack: Option<Pack>, goforce_5500: bool) -> Scope {
+    Scope(
+        ACTIVE.replace((pack, goforce_5500)),
+        std::marker::PhantomData,
+    )
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        ACTIVE.set(self.0.take());
+        ACTIVE.set(std::mem::take(&mut self.0));
     }
 }
 
 /// Borrow the already decoded PNG and its full mip pyramid only at upload time.
 pub fn with_programmable_images<R>(f: impl FnOnce(&[Rule], &[(usize, crate::Texture)]) -> R) -> R {
-    ACTIVE.with_borrow(|p| match p {
-        Some(p) if p.rules[0].material.gles2 => f(&p.rules, &p.images),
+    ACTIVE.with_borrow(|(p, _)| match p {
+        Some(p) if p.rules[0].material.texture_only => f(&p.rules, &p.images),
         _ => f(&[], &[]),
     })
 }
 
 pub(super) fn apply(renderer: &mut Renderer) {
-    ACTIVE.with_borrow(|active| {
-        if let Some(p) = active {
-            if p.rules[0].material.gles2 {
+    ACTIVE.with_borrow(|(active, goforce)| {
+        renderer.goforce_5500 = *goforce;
+        let Some(p) = active else { return };
+        if *goforce {
+            if !p.rules[0].material.texture_only || p.images.is_empty() {
                 return;
             }
+            let mut replacements = Box::<super::material::Replacements>::default();
+            for (i, image) in &p.images {
+                match renderer.upload_replacement(image) {
+                    Ok(id) => {
+                        replacements.images.insert(p.rules[*i].material.texture, id);
+                    }
+                    Err(e) => log::warn!("Using original texture for rule {}: {e}", i + 1),
+                }
+            }
+            renderer.replacements = Some(replacements);
+        } else if !p.rules[0].material.texture_only {
             if let Err(e) = p.install(renderer) {
                 log::warn!("Graphics pack disabled: {e}");
             }
@@ -523,14 +547,24 @@ mod tests {
     #[ignore = "requires native GL and GLES"]
     fn pack_follows_new_renderers_only_within_the_game() {
         {
-            let _scope = enter(Some(parse(SAMPLE.as_bytes()).unwrap()));
+            let _scope = enter(Some(parse(SAMPLE.as_bytes()).unwrap()), false);
             assert!(Renderer::new(4, 4).unwrap().draw_override.is_some());
             assert!(Renderer::new_es_for_test(4, 4)
                 .unwrap()
                 .draw_override
                 .is_some());
         }
-        assert!(Renderer::new(4, 4).unwrap().draw_override.is_none());
+        {
+            let pack = parse(SAMPLE.as_bytes()).unwrap();
+            let rule = pack.rules[0];
+            let _scope = enter(Some(pack), true);
+            let mut gpu = Renderer::new(4, 4).unwrap();
+            assert!(gpu.draw_override.is_none());
+            assert!(gpu.highlight_material(rule.material).is_err());
+            assert!(gpu.tune_material(rule).is_err());
+        }
+        let gpu = Renderer::new(4, 4).unwrap();
+        assert!(!gpu.goforce_5500 && gpu.draw_override.is_none());
     }
 
     #[test]
@@ -621,14 +655,14 @@ mod tests {
         assert_eq!(p.rules[0].material.texture.crc32, 0xb1eeb896);
         assert!(p.rules[0].expression().contains("smoothstep"));
         {
-            let _game = enter(Some(p));
+            let _game = enter(Some(p), false);
             {
-                let _child = enter(None);
-                ACTIVE.with_borrow(|a| assert!(a.is_none()));
+                let _child = enter(None, false);
+                ACTIVE.with_borrow(|(a, _)| assert!(a.is_none()));
             }
-            ACTIVE.with_borrow(|a| assert_eq!(a.as_ref().unwrap().game, "GZGA200016"));
+            ACTIVE.with_borrow(|(a, _)| assert_eq!(a.as_ref().unwrap().game, "GZGA200016"));
         }
-        ACTIVE.with_borrow(|a| assert!(a.is_none()));
+        ACTIVE.with_borrow(|(a, _)| assert!(a.is_none()));
         for invalid in [
             SAMPLE.replace("0.12", "0"),
             SAMPLE.replace("0.12", "1e50"),

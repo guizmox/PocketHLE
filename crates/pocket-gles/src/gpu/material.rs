@@ -56,12 +56,12 @@ impl TextureKey {
     }
 }
 
-/// A draw signature, not a unique object ID. Other texture units may be active.
+/// A draw signature or a texture-only key shared by GLES 2.0 and GoForce 5500.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialKey {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub gles2: bool,
+    pub texture_only: bool,
     pub texture: TextureKey,
     pub unit: usize,
     pub env: TexEnvMode,
@@ -73,7 +73,7 @@ impl MaterialKey {
     pub fn programmable(texture: TextureKey) -> Self {
         Self {
             texture,
-            gles2: true,
+            texture_only: true,
             unit: 0,
             env: TexEnvMode::Replace,
             alpha_test: false,
@@ -146,6 +146,27 @@ impl Matcher {
         let hit = TextureKey::from_texture(tex) == Some(k.texture);
         self.cache.insert(name, (tex.revision, hit));
         hit
+    }
+}
+
+// GoForce keeps the game's combiner and can replace several samplers in one draw.
+// Cache misses too, until the guest changes or releases the image.
+#[derive(Default)]
+pub(super) struct Replacements {
+    pub images: HashMap<TextureKey, u32>,
+    pub cache: HashMap<u32, (u64, Option<u32>)>,
+}
+
+impl Replacements {
+    pub fn lookup(&mut self, name: u32, tex: &Texture) -> Option<u32> {
+        if let Some(&(revision, id)) = self.cache.get(&name) {
+            if revision == tex.revision {
+                return id;
+            }
+        }
+        let id = TextureKey::from_texture(tex).and_then(|k| self.images.get(&k).copied());
+        self.cache.insert(name, (tex.revision, id));
+        id
     }
 }
 
@@ -237,7 +258,7 @@ impl Multi {
             }
             let Some(texture) = entry.1 else { continue };
             let key = MaterialKey {
-                gles2: false,
+                texture_only: false,
                 texture,
                 unit: stage.unit,
                 env: stage.env,
@@ -431,6 +452,7 @@ impl Destination {
 
 /// No guest names leave the renderer.
 pub(super) struct Scan {
+    pub(super) texture_only: bool,
     pub(super) output: Destination,
     pub(super) keys: HashSet<MaterialKey>,
     pub(super) textures: HashMap<u32, (u64, Option<TextureKey>)>,
@@ -478,13 +500,17 @@ impl Scan {
                 continue;
             }
             let Some(texture) = texture else { continue };
-            let key = MaterialKey {
-                gles2: false,
-                texture,
-                unit: stage.unit,
-                env: stage.env,
-                alpha_test: state.alpha_test,
-                blend: state.blend,
+            let key = if self.texture_only {
+                MaterialKey::programmable(texture)
+            } else {
+                MaterialKey {
+                    texture_only: false,
+                    texture,
+                    unit: stage.unit,
+                    env: stage.env,
+                    alpha_test: state.alpha_test,
+                    blend: state.blend,
+                }
             };
             if !quick && texture.width.max(texture.height) > MAX_IMAGE_SIDE {
                 continue;
@@ -595,7 +621,7 @@ mod tests {
             vec![],
         );
         let key = MaterialKey {
-            gles2: false,
+            texture_only: false,
             texture: TextureKey::from_texture(&tex).unwrap(),
             unit: 0,
             env: TexEnvMode::Modulate,
@@ -621,11 +647,27 @@ mod tests {
     }
 
     #[test]
+    fn texture_only_cache_tracks_hits_and_misses_by_revision() {
+        let mut tex = Texture::default();
+        tex.set_level(0, 1, 1, vec![1; 4]);
+        let mut replacements = Replacements::default();
+        replacements
+            .images
+            .insert(TextureKey::from_texture(&tex).unwrap(), 17);
+        assert_eq!(replacements.lookup(3, &tex), Some(17));
+        tex.set_level(0, 1, 1, vec![2; 4]);
+        assert_eq!(replacements.lookup(3, &tex), None);
+        assert_eq!(replacements.cache[&3], (tex.revision, None));
+        tex.set_level(0, 1, 1, vec![1; 4]);
+        assert_eq!(replacements.lookup(3, &tex), Some(17));
+    }
+
+    #[test]
     fn matching_tracks_revision_reuse_and_draw_state() {
         let mut tex = Texture::default();
         tex.set_level(0, 1, 1, vec![8; 4]);
         let key = MaterialKey {
-            gles2: false,
+            texture_only: false,
             texture: TextureKey::from_texture(&tex).unwrap(),
             unit: 1,
             env: TexEnvMode::Modulate,

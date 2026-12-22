@@ -180,10 +180,20 @@ one linked program. Each argument is optional. Three `None` values disable it.
 | `surface_rgb` | Replace RGB after texturing and alpha rejection, before fog, logic operations and blending. RGB clamps to [0, 1]. Alpha stays unchanged. |
 | `material` | Restrict both edits to one [signature](#material-matching). |
 
-Only depth-tested perspective triangles, strips and fans qualify. Clip-space
-vertices, attachment passes, coverage, NV combiners, units 4–5 and explicit
-LOD ranges bypass the edit. Perspective HUDs can match. Edited RGB565 draws
-use the full shader and can cost more.
+Material capture and edits require depth-tested triangles, strips or fans.
+Normally the projection makes W depend on Z, even with a constant term
+(Richard Burns Rally). For pre-projected streams (THPS2), the first triangle
+must supply a non-unit W in float or fixed-point positions. This fallback
+only reads validated CPU data when scanning or editing. Clip-space vertices,
+attachment passes, coverage, NV combiners, units 4–5 and explicit LOD ranges
+are excluded. Perspective menus and HUDs can match. Edited RGB565 draws use the full
+shader and can cost more.
+
+**GoForce 5500** uses the same scene checks but allows NVIDIA combiners
+and units 4–5 for texture replacement. It keeps the original program,
+looks up each sampled image independently and caches hits and misses by
+guest name and revision. It uses the GLES 2.0 texture-only key and PNG
+format. No draw override, material preview or highlight runs on this profile.
 
 The first two arguments accept trusted single-line GLSL expressions up to
 1,024 bytes each. A failed replacement preserves the previous program.
@@ -191,7 +201,7 @@ A successful edit survives resolution changes until renderer destruction.
 
 For [graphics packs](../examples/shaders/README.md#game-specific-graphics-packs),
 the [session loader](../crates/pocket-session/src/graphics_pack.rs) checks
-the file and game ID at launch. Each new GLES 1.x GPU renderer compiles
+the file and game ID at launch. Each fixed-function material renderer compiles
 a [color transform](../crates/pocket-gles/src/gpu/pack.rs) from validated
 numbers only. Missing files and compile failures leave stock rendering active.
 Restoring a snapshot recreates the program from the current selection.
@@ -251,7 +261,7 @@ on a worker. Reimport compares dimensions and SHA-256 of decoded RGBA8 pixels.
 Neither operation needs GPU readback. Highlight uses a temporary draw override
 and can appear in screenshots. Display shaders run after material edits.
 
-Only a material-filtered program keeps a match cache. Eligible draws check
+Material programs cache matches by signature. Eligible draws check
 state and dimensions before hashing. The first candidate for a guest name
 and revision pays for a full scan of the stored bytes. Repeated matches and
 misses reuse the result. Dynamic textures can pay again after every update.

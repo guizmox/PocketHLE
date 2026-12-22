@@ -306,15 +306,17 @@ impl Tuner {
 }
 
 pub struct Draft {
+    goforce: bool,
     pub id: String,
     pub shader: String,
     pub pack: String,
     pub values: Values,
 }
 
-impl From<&pocket_library::GameEntry> for Draft {
-    fn from(game: &pocket_library::GameEntry) -> Self {
+impl Draft {
+    pub fn new(game: &pocket_library::GameEntry, root: &Path) -> Self {
         Self {
+            goforce: pocket_session::graphics_pack::goforce_5500(root, game),
             id: game.id.clone(),
             shader: game.settings.display_shader.clone(),
             pack: game.settings.graphics_pack.clone(),

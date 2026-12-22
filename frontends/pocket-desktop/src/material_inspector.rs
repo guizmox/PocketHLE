@@ -37,6 +37,7 @@ struct PixelRequest {
 #[derive(Default)]
 pub(crate) struct Inspector {
     game: String,
+    goforce: bool,
     capture_gles2: bool,
     images: Images,
     pub(crate) dialog: Option<(Purpose, String)>,
@@ -248,8 +249,8 @@ pub(super) enum Action {
 
 fn label(key: &MaterialKey) -> String {
     let t = key.texture;
-    if key.gles2 {
-        return format!("{}×{} · {:08X} · GLES 2.0", t.width, t.height, t.crc32);
+    if key.texture_only {
+        return format!("{}×{} · {:08X} · Texture", t.width, t.height, t.crc32);
     }
     format!(
         "{}×{} · {:08X} · unit {} · {}{}{}",
@@ -318,7 +319,7 @@ impl Inspector {
             self.message = match texture_pack::replace(&mut self.images, key, &path) {
                 Ok(()) => {
                     self.enlarged = None;
-                    if key.gles2 && !self.rules.iter().any(|r| r.material == key) {
+                    if key.texture_only && !self.rules.iter().any(|r| r.material == key) {
                         self.assign(key);
                     }
                     "Replacement added to draft. Create a pack and restart to apply.".into()
@@ -332,9 +333,9 @@ impl Inspector {
         if self
             .rules
             .first()
-            .is_some_and(|r| r.material.gles2 != key.gles2)
+            .is_some_and(|r| r.material.texture_only != key.texture_only)
         {
-            self.message = "Keep GLES 1.x and 2.0 in separate packs.".into();
+            self.message = "Keep texture-only and material rules in separate packs.".into();
             return false;
         }
         if self.rules.len() >= pack::MAX_RULES && !self.rules.iter().any(|r| r.material == key) {
@@ -462,6 +463,10 @@ impl Inspector {
     }
 
     fn load_capture(&mut self, keys: Vec<MaterialKey>, images: Images) {
+        if self.goforce && keys.iter().any(|k| !k.texture_only) {
+            self.message = "GoForce 5500 needs a texture-only capture.".into();
+            return;
+        }
         // Import only into an empty draft. Keep every signature for shared textures.
         if !self.rules.is_empty() {
             self.message = "Create or discard the current draft first.".into();
@@ -483,7 +488,11 @@ impl Inspector {
         if !self.can_add(material) {
             return;
         }
-        let (_, color, highlights) = EFFECTS[if material.gles2 { 0 } else { self.effect }];
+        let (_, color, highlights) = EFFECTS[if material.texture_only {
+            0
+        } else {
+            self.effect
+        }];
         if let Some(r) = self.rules.iter_mut().find(|r| r.material == material) {
             r.color = color;
             if r.highlights != highlights {
@@ -554,9 +563,10 @@ impl Inspector {
         draft: &super::Draft,
     ) -> Option<Action> {
         let id = &draft.id;
-        if self.game != *id {
+        if self.game != *id || self.goforce != draft.goforce {
             *self = Self {
                 game: id.clone(),
+                goforce: draft.goforce,
                 // A background export owns its snapshot and outlives the selected game.
                 exporting: self.exporting.take(),
                 ..Self::default()
@@ -615,6 +625,9 @@ impl Inspector {
             && pad::button(ui, "Edit a copy of selected pack").clicked()
         {
             match read_rules(root, id, &draft.pack).and_then(|rules| {
+                if self.goforce && !rules[0].material.texture_only {
+                    return Err("GoForce 5500 needs a texture-only pack.".into());
+                }
                 let images = texture_pack::read(&root.join("shaders").join(&draft.pack), &rules)?;
                 Ok((rules, images))
             }) {
@@ -628,14 +641,17 @@ impl Inspector {
                 Err(e) => self.message = e,
             }
         }
+        if self.goforce {
+            ui.weak("GoForce 5500 · PNG replacements only. Shared textures affect all matching objects.");
+        }
         if let Some(input) = input {
-            ui.weak(
-                "Shared textures can affect several objects. For GLES 2.0, enable capture before launch.",
-            );
+            if !self.goforce {
+                ui.weak("Shared textures can affect several objects. For GLES 2.0, enable capture before launch.");
+            }
             if self.capture(ui, input) {
                 return Some(Action::ShowGame);
             }
-        } else {
+        } else if !self.goforce {
             pad::checkbox(
                 ui,
                 &mut self.capture_gles2,
@@ -680,7 +696,9 @@ impl Inspector {
         if let Some(key) = self.selected {
             ui.label(label(&key));
             let assigned = self.rules.iter().position(|r| r.material == key);
-            if !key.gles2 {
+            if self.goforce {
+                ui.weak("Create a pack and restart to apply replacements.");
+            } else if !key.texture_only {
                 ui.horizontal_wrapped(|ui| {
                     pad::ComboBox::from_id_source("effect")
                         .selected_text(EFFECTS[self.effect].0)
@@ -713,7 +731,7 @@ impl Inspector {
                 return None;
             }
             ui.horizontal_wrapped(|ui| {
-                if let Some(input) = input {
+                if let Some(input) = input.filter(|_| !self.goforce) {
                     if let Some(i) = assigned {
                         if pad::button(ui, "Tune material")
                             .on_hover_text("Preview the draft in play. GLES 2.0 previews use up to 256 pixels per side.")
@@ -721,7 +739,7 @@ impl Inspector {
                         {
                             let (tx, rx) = mpsc::channel();
                             let rule = self.rules[i];
-                            let image = self.images.get(&key).filter(|_| key.gles2).map(preview_image);
+                            let image = self.images.get(&key).filter(|_| key.texture_only).map(preview_image);
                             self.pending = Some((rule, rx));
                             let _ = input.send(InputCommand::TuneMaterial(Box::new((rule, image)), tx));
                             self.message.clear();
@@ -743,7 +761,7 @@ impl Inspector {
                         format!("{:08X}.png", key.texture.crc32),
                     ));
                 }
-                if assigned.is_some() || key.gles2 {
+                if assigned.is_some() || key.texture_only {
                     if pad::button(ui, "Replace texture…").clicked() {
                         self.dialog = Some((Purpose::ImportTexture, String::new()));
                     }
@@ -751,7 +769,7 @@ impl Inspector {
                         ui.label(format!("{}×{} · PNG", image.width(), image.height()));
                         if pad::button(ui, "Restore original").clicked() {
                             self.images.remove(&key);
-                            if key.gles2 {
+                            if key.texture_only {
                                 self.rules.retain(|r| r.material != key);
                             }
                             self.message.clear();
@@ -803,7 +821,11 @@ impl Inspector {
         let mut remove = None;
         let mut select = None;
         for (i, r) in self.rules.iter().enumerate() {
-            let effect = effect_index(r).map_or("Custom", |i| EFFECTS[i].0);
+            let effect = if self.goforce {
+                "Texture"
+            } else {
+                effect_index(r).map_or("Custom", |i| EFFECTS[i].0)
+            };
             ui.push_id(i, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let title = format!(
@@ -879,8 +901,7 @@ impl Inspector {
         }
         let data = std::mem::take(&mut *rec.data.lock().unwrap_or_else(|e| e.into_inner()));
         if data.originals.is_empty() {
-            self.message =
-                "No eligible textures. For GLES 2.0, enable capture before launch.".into();
+            self.message = "No eligible textures in this scene.".into();
             return true;
         }
         self.clear_samples();
@@ -925,7 +946,7 @@ impl Inspector {
                     });
                 let start = pad::button(
                     ui,
-                    if self.duration == 0 {
+                    if self.duration == 0 && !self.goforce {
                         "Capture materials"
                     } else {
                         "Capture textures"
@@ -984,9 +1005,7 @@ impl Inspector {
                     Err(TryRecvError::Disconnected) => {
                         self.scan = None;
                         if self.samples.is_empty() {
-                            self.message =
-                                "No eligible textures. For GLES 2.0, enable capture before starting the game."
-                                    .into();
+                            self.message = "No eligible textures in this scene.".into();
                         }
                         break;
                     }
@@ -1099,10 +1118,57 @@ mod tests {
 
     fn draft(id: &str) -> super::super::Draft {
         super::super::Draft {
+            goforce: false,
             id: id.into(),
             shader: String::new(),
             pack: String::new(),
             values: Default::default(),
+        }
+    }
+
+    #[test]
+    fn goforce_offers_png_tools_without_material_controls() {
+        let mut draft = draft("");
+        draft.goforce = true;
+        let mut editor = Inspector {
+            goforce: true,
+            ..Default::default()
+        };
+        let key = pack::parse(include_bytes!(
+            "../../../examples/shaders/ChicaneBlue.phgfx"
+        ))
+        .unwrap()
+        .rules()[0]
+            .material;
+        editor.load_capture(vec![key], Images::new());
+        assert!(editor.rules.is_empty());
+        let key = MaterialKey::programmable(key.texture);
+        editor.load_capture(
+            vec![key],
+            Images::from([(key, image::RgbaImage::new(4, 4))]),
+        );
+        let (tx, _rx) = mpsc::channel();
+        let output = egui::Context::default().run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor.show(ui, Some(&tx), Path::new("."), &draft);
+            });
+        });
+        let visible = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+        };
+        for label in ["Export PNG", "Replace texture…", "Capture textures"] {
+            assert!(visible(label), "{label}");
+        }
+        for label in [
+            "Highlight (4 s)",
+            "Tune material",
+            "Assign effect",
+            "Reset colors",
+        ] {
+            assert!(!visible(label), "{label}");
         }
     }
 

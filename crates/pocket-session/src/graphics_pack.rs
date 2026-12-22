@@ -32,6 +32,11 @@ pub fn load(root: &Path, name: &str, id: &str) -> anyhow::Result<pack::Pack> {
     Ok(pack)
 }
 
+pub fn goforce_5500(root: &Path, game: &pocket_library::GameEntry) -> bool {
+    game.settings.gpu_compatibility_profile.nvidia_combiners()
+        && !pocket_library::is_gizmondo_game(game, root)
+}
+
 pub fn enter(root: &Path, game: &pocket_library::GameEntry) -> pack::Scope {
     crate::texture_pack::enter(root, game)
 }

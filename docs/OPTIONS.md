@@ -150,8 +150,8 @@ removable copy. Imported shaders may have the same title.
 
 Both GLES 1.x and GLES 2.0 games can use a display shader alongside
 a texture pack. Keep packs for the two APIs separate. GLES 1.x GPU supports
-live material effects. GLES 2.0 stores edits in the replacement PNGs.
-Import the exported ZIP directly. Every GLES 2.0 rule needs its PNG.
+live material effects except on GoForce 5500. GLES 2.0 and GoForce 5500
+use texture-only packs with one PNG per rule. Import the exported ZIP directly.
 
 Restart after changing or removing a pack. Existing pack selections migrate
 automatically. Only switching off or replacing the display shader clears its
@@ -234,7 +234,13 @@ open **Shaders → Capture materials**. Select a thumbnail.
    remain off. Copies start from the saved pixels with neutral controls.
    The original slider positions are not stored in the pack.
 
-**GLES 1.x** — Capture directly in play.
+**GoForce 5500** — Choose **Capture textures** in play. Select a thumbnail, use
+**Export PNG** or **Replace texture…**, then **Create graphics pack**,
+**Save** and restart. [Route capture](#capture-a-route) works without a
+launch setting. Matching images share a replacement across texture units.
+Material effects, live tuning and highlighting are unavailable.
+
+**Other GLES 1.x GPU profiles** — Capture directly in play.
 
 1. In a GLES 1.x GPU scene, open **Shaders** and choose **Capture materials**.
    Select a texture thumbnail or its numbered button if no preview is available.
@@ -290,11 +296,11 @@ a shorter section.
 2. Start with an empty draft for the same game and import the edited ZIP.
    Only changed pixels or dimensions add rules. Re-encoding identical pixels
    leaves the draft empty. Each changed PNG restores all its signatures.
-3. Select a draft entry to adjust its finish. Capture again to add effects
-   to unchanged textures. For effects alone, start directly from a capture.
+3. Where supported, select a draft entry to adjust its finish. For effects
+   alone, start directly from a capture. GoForce 5500 uses the PNGs as supplied.
 4. Name the pack, choose **Create graphics pack**, **Save** and restart.
 
-A pack allows 256 rules and 128 MiB of decoded images including mipmaps.
+A pack allows 512 rules and 128 MiB of decoded images including mipmaps.
 Shared images count once per matching rule. If either limit is exceeded,
 the inspector rejects the entire import. Restore some original PNGs and retry.
 
@@ -303,17 +309,17 @@ the inspector rejects the entire import. Restore some original PNGs and retry.
 - Select a thumbnail or draft entry to see the replacement PNG or captured
   source beside its controls. In narrow windows the controls move below it.
   The preview fits within 256 × 256 pixels. A quick scan enlarges only the
-  thumbnail. Use **Tune material** to check effects in play.
+  thumbnail. Where available, **Tune material** previews effects in play.
 - **Export PNG** writes the original base image with alpha. After a quick
   scan the texture must still be loaded.
-- On GLES 1.x choose **Assign effect** first. **Original colors** preserves
-  the PNG colors. Live tuning shows the effect on the game's own image.
+- On GLES 1.x except GoForce 5500, choose **Assign effect** first.
+  **Original colors** preserves the PNG colors. Live tuning shows the effect on the game's own image.
   Restart with the saved pack to see the effect on the replacement.
 - On GLES 2.0 only [static textures](GPU.md#gles-20-texture-packs) qualify.
   Start normally to apply a pack, since a snapshot can skip uploads.
 - Use a PNG at 1×, 2× or 4× both dimensions, up to 2,048 pixels per side
   and 24 MiB per file. **Restore original** clears the draft PNG and
-  removes its texture-only rule on GLES 2.0.
+  removes its texture-only rule on GLES 2.0 or GoForce 5500.
 
 ## Global PocketPC options
 

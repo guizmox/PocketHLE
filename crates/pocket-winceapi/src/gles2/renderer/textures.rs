@@ -571,7 +571,7 @@ mod tests {
         let desc = serde_json::json!({"version":1,"game":"test","material":pack::MaterialKey::programmable(key),"color":[[1,0,0],[0,1,0],[0,0,1]]});
         let mut pack = pack::parse(desc.to_string().as_bytes()).unwrap();
         pack.replace_texture(0, 8, 8, vec![42; 8 * 8 * 4]).unwrap();
-        pack::enter(Some(pack))
+        pack::enter(Some(pack), false)
     }
 
     #[test]

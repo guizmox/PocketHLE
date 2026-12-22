@@ -2064,7 +2064,8 @@ impl PocketLauncher {
                 if !self.shader_library.return_from_highlight
                     || self.shader_library.draft.as_ref().map(|d| &d.id) != game.map(|g| &g.id)
                 {
-                    self.shader_library.draft = game.map(crate::shader_library::Draft::from);
+                    self.shader_library.draft =
+                        game.map(|g| crate::shader_library::Draft::new(g, self.library.root()));
                 }
                 self.shader_library.return_from_highlight = false;
                 self.screen = Screen::Shaders;
