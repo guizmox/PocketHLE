@@ -404,7 +404,7 @@ impl CaptureSink {
             return;
         }
         if !batch.originals.contains_key(&t) {
-            if len > super::pack::IMAGE_BUDGET - batch.bytes {
+            if len > super::pack::CAPTURE_BUDGET - batch.bytes {
                 batch.full = true;
                 return;
             }
@@ -536,7 +536,7 @@ mod tests {
             panic!("shared original")
         });
         let other = MaterialKey::programmable(TextureKey::from_bytes(1, 1, GL_RGBA, &[0; 4]));
-        sink.record(other, super::super::pack::IMAGE_BUDGET, || {
+        sink.record(other, super::super::pack::CAPTURE_BUDGET, || {
             panic!("over budget")
         });
         let batch = target.lock().unwrap();

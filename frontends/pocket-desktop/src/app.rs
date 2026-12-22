@@ -4387,12 +4387,15 @@ impl PocketLauncher {
         let mut preview = false;
         let mut save = false;
         let mut cancel = false;
-        ui.columns(2, |cols| {
-            // egui columns justify their children. Leave controls at their natural width.
-            action = cols[0]
-                .vertical(|ui| self.shader_library.show(ui, &mut self.library))
-                .inner;
-            cols[1].vertical(|ui| {
+        ui.horizontal_top(|ui| {
+            let width = (ui.available_width() - ui.spacing().item_spacing.x).max(0.0);
+            let library_width = (width / 3.0).max(220.0).min(width / 2.0);
+            ui.vertical(|ui| {
+                ui.set_width(library_width);
+                action = self.shader_library.show(ui, &mut self.library);
+            });
+            ui.vertical(|ui| {
+                ui.set_width(width - library_width);
                 let Some(mut draft) = self.shader_library.draft.take() else {
                     ui.heading("Game configuration");
                     ui.weak("Select a game in the library to assign a shader or graphics pack.");
@@ -7406,9 +7409,9 @@ impl PocketLauncher {
                     self.status = self.runner.dock.update_for_profile(&profile, cmd);
                 }
             }
-            Outcome::Cancelled(Purpose::ExportTexture | Purpose::ExportCapture | Purpose::ImportTexture) => {}
+            Outcome::Cancelled(Purpose::ExportTexture | Purpose::ExportCapture | Purpose::ImportCapture | Purpose::ImportTexture) => {}
             Outcome::Selected(
-                purpose @ (Purpose::ExportTexture | Purpose::ExportCapture | Purpose::ImportTexture),
+                purpose @ (Purpose::ExportTexture | Purpose::ExportCapture | Purpose::ImportCapture | Purpose::ImportTexture),
                 path,
             ) => {
                 self.shader_library

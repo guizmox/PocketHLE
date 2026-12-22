@@ -8,7 +8,16 @@ use pocket_session::shader_archive::{read_bounded, read_installed, validate_effe
 use std::path::{Path, PathBuf};
 
 pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, String> {
-    read_bounded(path, LIMIT)
+    let limit = if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(is_pack)
+    {
+        pocket_core::winceapi::gles::pack::LIMIT
+    } else {
+        LIMIT
+    };
+    read_bounded(path, limit)
 }
 
 pub(super) fn read_import(path: &Path, bytes: &[u8]) -> Result<(Preset, Vec<Vec<u8>>), String> {

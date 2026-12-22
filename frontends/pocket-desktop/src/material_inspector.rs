@@ -47,10 +47,12 @@ pub(crate) struct Inspector {
     recording: Option<Recording>,
     captured: Option<Arc<pack::Captured>>,
     exporting: Option<Receiver<String>>,
+    importing: Option<Receiver<Result<(Vec<MaterialKey>, Images), String>>>,
     pending: Option<(Rule, Receiver<Result<pack::LiveControl, String>>)>,
     highlight: Option<Receiver<Result<(), String>>>,
     samples: Vec<(MaterialKey, Option<egui::TextureHandle>)>,
     selected: Option<MaterialKey>,
+    enlarged: Option<(MaterialKey, bool, egui::TextureHandle)>,
     rules: Vec<Rule>,
     effect: usize,
     name: String,
@@ -203,7 +205,7 @@ fn create(
         return Err("Use 1–64 letters (A–Z), digits, spaces, _ or -.".into());
     }
     // Serialize f32 values directly. A JSON Value widens them to f64 and
-    // can push a valid 32-material descriptor over its 16 KiB limit.
+    // can push a full descriptor over the pack size limit.
     #[derive(serde::Serialize)]
     struct Descriptor<'a> {
         version: u8,
@@ -274,6 +276,16 @@ impl Inspector {
         path: std::path::PathBuf,
         input: Option<&Sender<InputCommand>>,
     ) {
+        if purpose == Purpose::ImportCapture {
+            let game = self.game.clone();
+            let (tx, rx) = mpsc::channel();
+            self.importing = Some(rx);
+            std::thread::spawn(move || {
+                let _ =
+                    tx.send(texture_pack::import_capture(&path, &game).map_err(|e| e.to_string()));
+            });
+            return;
+        }
         if purpose == Purpose::ExportCapture {
             let Some(data) = self.captured.clone() else {
                 return;
@@ -302,6 +314,7 @@ impl Inspector {
         } else if self.can_add(key) {
             self.message = match texture_pack::replace(&mut self.images, key, &path) {
                 Ok(()) => {
+                    self.enlarged = None;
                     if key.gles2 && !self.rules.iter().any(|r| r.material == key) {
                         self.assign(key);
                     }
@@ -420,6 +433,7 @@ impl Inspector {
         self.recording = None;
         self.captured = None;
         self.samples.clear();
+        self.enlarged = None;
         self.scan = None;
         self.highlight = None;
         self.cancel_pending();
@@ -433,6 +447,24 @@ impl Inspector {
             self.select(rule.material);
             self.message = "Updated draft. Create a graphics pack to keep your changes.".into();
         }
+    }
+
+    fn load_capture(&mut self, keys: Vec<MaterialKey>, images: Images) {
+        // Import only into an empty draft. Keep every signature for shared textures.
+        if !self.rules.is_empty() {
+            self.message = "Create or discard the current draft first.".into();
+            return;
+        }
+        self.effect = 0;
+        self.images = images;
+        for &key in &keys {
+            self.assign(key);
+        }
+        self.select(keys[0]);
+        self.message = format!(
+            "Imported {} material assignments. Name the pack and choose Create graphics pack.",
+            keys.len()
+        );
     }
 
     fn assign(&mut self, material: MaterialKey) {
@@ -460,11 +492,43 @@ impl Inspector {
     }
 
     fn select(&mut self, key: MaterialKey) {
+        self.enlarged = None;
         self.selected = Some(key);
         if let Some(rule) = self.rules.iter().find(|r| r.material == key) {
             if let Some(i) = effect_index(rule) {
                 self.effect = i;
             }
+        }
+    }
+
+    // Keep only the selected image at inspection size. A quick scan retains thumbnails only.
+    fn show_texture(&mut self, ui: &mut egui::Ui, key: MaterialKey) {
+        let png = self.images.get(&key);
+        let t = key.texture;
+        if !matches!(&self.enlarged, Some((k, draft, _)) if *k == key && *draft == png.is_some()) {
+            let image = png.map(preview_image).or_else(|| {
+                let bytes = self.captured.as_ref()?.originals.get(&t)?;
+                let rgba = image::RgbaImage::from_raw(t.width, t.height, t.decode_upload(bytes)?)?;
+                Some(preview_image(&rgba))
+            });
+            let handle = if let Some(image) = image {
+                let size = [image.width() as usize, image.height() as usize];
+                ui.ctx().load_texture(
+                    "selected texture",
+                    egui::ColorImage::from_rgba_unmultiplied(size, &image),
+                    egui::TextureOptions::NEAREST,
+                )
+            } else if let Some((_, Some(icon))) = self.samples.iter().find(|(k, _)| *k == key) {
+                icon.clone()
+            } else {
+                return;
+            };
+            self.enlarged = Some((key, png.is_some(), handle));
+        }
+        if let Some((_, _, handle)) = &self.enlarged {
+            let size = egui::vec2(t.width as f32, t.height as f32);
+            let side = ui.available_width().min(MATERIAL_PREVIEW_SIDE as f32);
+            ui.image((handle.id(), size * (side / size.x.max(size.y))));
         }
     }
 
@@ -506,6 +570,30 @@ impl Inspector {
             ui.label("Reading original texture…");
             return None;
         }
+        if let Some(rx) = &self.importing {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    ui.label("Checking texture changes…");
+                    ui.ctx().request_repaint_after(Duration::from_millis(50));
+                    return None;
+                }
+                Ok(Ok((keys, images))) => self.load_capture(keys, images),
+                Ok(Err(message)) => self.message = message,
+                Err(TryRecvError::Disconnected) => {
+                    self.message = "Texture import interrupted.".into()
+                }
+            }
+            self.importing = None;
+        }
+        if self.rules.is_empty()
+            && pad::button(ui, "Import edited ZIP…")
+                .on_hover_text(
+                    "Restore changed PNGs and their original material assignments from a capture.",
+                )
+                .clicked()
+        {
+            self.dialog = Some((Purpose::ImportCapture, String::new()));
+        }
         if !draft.pack.is_empty()
             && self.rules.is_empty()
             && pad::button(ui, "Edit a copy of selected pack").clicked()
@@ -544,6 +632,7 @@ impl Inspector {
         }
         if let Some(key) = self.selected {
             ui.label(label(&key));
+            self.show_texture(ui, key);
             let assigned = self.rules.iter().position(|r| r.material == key);
             if !key.gles2 {
                 ui.horizontal_wrapped(|ui| {
@@ -746,6 +835,7 @@ impl Inspector {
             return true;
         }
         self.samples.clear();
+        self.enlarged = None;
         self.selected = None;
         let (tx, rx) = mpsc::channel();
         for &key in &data.materials {
@@ -821,6 +911,7 @@ impl Inspector {
             self.captured = None;
             let (tx, rx) = mpsc::channel();
             self.samples.clear();
+            self.enlarged = None;
             self.selected = None;
             self.message.clear();
             self.scan = Some(rx);
@@ -1014,6 +1105,20 @@ mod tests {
             });
         });
         assert!(sink.expired());
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor.show_texture(ui, key);
+                let original = editor.enlarged.as_ref().unwrap().2.id();
+                editor.show_texture(ui, key);
+                assert_eq!(editor.enlarged.as_ref().unwrap().2.id(), original);
+                editor.images.insert(key, image::RgbaImage::new(2, 2));
+                editor.show_texture(ui, key);
+                assert_eq!(editor.enlarged.as_ref().unwrap().2.size(), [2, 2]);
+                editor.images.clear();
+                editor.show_texture(ui, key);
+                assert_eq!(editor.enlarged.as_ref().unwrap().2.size(), [1, 1]);
+            });
+        });
         editor.request_pixels(None, key, None);
         editor.poll_export(&ctx);
         assert_eq!(editor.images[&key].as_raw(), &rgba);

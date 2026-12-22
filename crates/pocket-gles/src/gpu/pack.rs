@@ -6,9 +6,9 @@ pub use super::{
 };
 use std::cell::RefCell;
 
-pub const LIMIT: usize = 16 * 1024;
+pub const LIMIT: usize = 128 * 1024;
 
-pub const MAX_RULES: usize = 32;
+pub const MAX_RULES: usize = 256;
 pub const MAX_BOOST: f32 = 5.;
 pub const MAX_THRESHOLD: f32 = 0.95;
 
@@ -58,7 +58,8 @@ pub struct Pack {
     images: Vec<(usize, super::Texture)>,
 }
 
-pub const IMAGE_BUDGET: usize = 64 * 1024 * 1024;
+pub const CAPTURE_BUDGET: usize = 64 * 1024 * 1024;
+pub const IMAGE_BUDGET: usize = 128 * 1024 * 1024;
 
 // Count every level, including the 1-pixel tail of rectangular images.
 pub fn image_bytes(key: TextureKey, mut w: u32, mut h: u32) -> Result<usize, String> {
@@ -321,7 +322,7 @@ impl Renderer {
 
 pub fn parse(bytes: &[u8]) -> Result<Pack, String> {
     if bytes.len() > LIMIT {
-        return Err("Graphics pack exceeds 16 KiB".into());
+        return Err("Graphics pack exceeds 128 KiB".into());
     }
     let d: Descriptor = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let rules = match (d.version, d.material, d.color, d.mask, d.materials) {

@@ -400,7 +400,7 @@ impl Renderer {
         let recording = edits.recording.is_some();
         let capture = edits.capture
             && edits.originals.len() < 128
-            && edits.captured + data.len() <= pack::IMAGE_BUDGET;
+            && edits.captured + data.len() <= pack::CAPTURE_BUDGET;
         pack::with_programmable_images(|rules, images| {
             if !capture
                 && !recording

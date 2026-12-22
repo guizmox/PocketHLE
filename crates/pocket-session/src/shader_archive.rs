@@ -29,7 +29,7 @@ pub fn write_new(destination: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) const ARCHIVE_LIMIT: u64 = 96 * 1024 * 1024;
+pub(crate) const ARCHIVE_LIMIT: u64 = 128 * 1024 * 1024;
 pub(crate) type Archive = zip::ZipArchive<fs::File>;
 
 pub(crate) fn entry(zip: &mut Archive, name: &str, limit: u64) -> anyhow::Result<Vec<u8>> {
@@ -52,19 +52,28 @@ pub(crate) fn pack_dir(root: &Path) -> anyhow::Result<PathBuf> {
 }
 
 // Read only known members by name. No archive path is used as an extraction path.
-pub fn import_zip(root: &Path, path: &Path) -> anyhow::Result<String> {
+pub(crate) fn open_archive(path: &Path, max_entries: usize) -> anyhow::Result<Archive> {
     let file = fs::File::open(path)?;
     anyhow::ensure!(
         file.metadata()?.len() <= ARCHIVE_LIMIT,
-        "Pack ZIP exceeds 96 MiB"
+        "Pack ZIP exceeds 128 MiB"
     );
     let mut zip = Archive::new(file)?;
     anyhow::ensure!(
-        (1..=pack::MAX_RULES + MAX_PASSES + 3).contains(&zip.len()) && !zip.has_duplicate_names(),
+        (1..=max_entries).contains(&zip.len()) && !zip.has_duplicate_names(),
         "Invalid pack contents"
     );
     zip.validate_header_consistency()?;
     anyhow::ensure!(!zip.has_overlapping_entries()?, "Overlapping ZIP entries");
+    Ok(zip)
+}
+
+pub fn import_zip(root: &Path, path: &Path) -> anyhow::Result<String> {
+    let mut zip = open_archive(path, pack::MAX_RULES + MAX_PASSES + 3)?;
+    anyhow::ensure!(
+        zip.index_for_name("manifest.json").is_none(),
+        "For a texture capture, use Material Inspector → Import edited ZIP on Desktop."
+    );
     if zip.index_for_name(MANIFEST).is_some() {
         return import_complete(root, &mut zip);
     }

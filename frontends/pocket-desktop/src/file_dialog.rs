@@ -12,6 +12,7 @@ pub enum Purpose {
     Import,
     ImportShader,
     ImportTexture,
+    ImportCapture,
     ExportTexture,
     ExportCapture,
     ExportShader,
@@ -71,6 +72,7 @@ impl Purpose {
             Self::ReceiveFolder => "Receive Files · Choose a folder on this computer",
             Self::ExportCapture => "Export captured textures (.zip)",
             Self::ExportTexture => "Export original texture (.png)",
+            Self::ImportCapture => "Import edited texture capture (.zip)",
             Self::ImportTexture => "Replace texture (.png)",
             Self::ExportShader => "Export shader or graphics pack (.zip)",
             Self::ImportShader => "Import a shader or graphics pack (.glsl, .glslp, .phgfx, .zip)",
@@ -761,6 +763,7 @@ impl FileDialog {
                         Purpose::SyncExport => "Export",
                         Purpose::ExportShader | Purpose::ExportCapture | Purpose::ExportTexture => "Export",
                         Purpose::ImportTexture => "Replace",
+                        Purpose::ImportCapture => "Import",
                         Purpose::ImportShader => "Import shader",
                         Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
                     if track(&mut zones, 2, pad::add_enabled(ui, !self.loading && (!self.filename.is_empty() || self.selected.is_some()), egui::Button::new(label))).clicked() {

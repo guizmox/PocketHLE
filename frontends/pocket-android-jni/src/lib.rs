@@ -1132,10 +1132,12 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_validateShaderFile<'l
     pack: jni::sys::jboolean,
 ) -> jstring {
     let result = (|| -> anyhow::Result<String> {
-        anyhow::ensure!(
-            env.get_array_length(&bytes)? as usize <= pocket_library::shader_preset::MAX_DESCRIPTOR,
-            "Shader file exceeds 16 KiB"
-        );
+        let limit = if pack != 0 {
+            pocket_core::winceapi::gles::pack::LIMIT
+        } else {
+            pocket_library::shader_preset::MAX_DESCRIPTOR
+        };
+        anyhow::ensure!(env.get_array_length(&bytes)? as usize <= limit, "File exceeds {} KiB", limit / 1024);
         let data = env.convert_byte_array(&bytes)?;
         if pack != 0 {
             pocket_session::texture_pack::validate_standalone(&data).map_err(anyhow::Error::msg)?;

@@ -2,6 +2,7 @@
 use crate::graphics_pack::{self, is_pack, valid_name};
 use image::{ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use pocket_core::winceapi::gles::pack::{self, MaterialKey, Rule};
+use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::{
     collections::HashMap,
@@ -51,6 +52,15 @@ fn decode(
     key: MaterialKey,
     input: impl std::io::BufRead + std::io::Seek,
 ) -> Result<(), String> {
+    let image = read_png(input, |w, h| check_budget(images, key, w, h))?;
+    images.insert(key, image);
+    Ok(())
+}
+
+fn read_png(
+    input: impl std::io::BufRead + std::io::Seek,
+    check: impl FnOnce(u32, u32) -> Result<(), String>,
+) -> Result<RgbaImage, String> {
     let mut reader = ImageReader::with_format(input, ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(2048);
@@ -59,10 +69,9 @@ fn decode(
     reader.limits(limits);
     let decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions();
-    check_budget(images, key, w, h)?;
+    check(w, h)?;
     let image = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    images.insert(key, image.into_rgba8());
-    Ok(())
+    Ok(image.into_rgba8())
 }
 
 pub fn check_budget(images: &Images, key: MaterialKey, w: u32, h: u32) -> Result<(), String> {
@@ -71,7 +80,7 @@ pub fn check_budget(images: &Images, key: MaterialKey, w: u32, h: u32) -> Result
         total += pack::image_bytes(other.texture, image.width(), image.height())?;
     }
     if total > pack::IMAGE_BUDGET {
-        return Err("Pack exceeds 64 MiB with mipmaps.".into());
+        return Err("Pack exceeds 128 MiB with mipmaps.".into());
     }
     Ok(())
 }
@@ -284,6 +293,113 @@ pub(crate) fn export_with(
     })
 }
 
+fn capture_name(key: pack::TextureKey) -> String {
+    format!(
+        "textures/{:08X}-{}x{}-{:X}.png",
+        key.crc32, key.width, key.height, key.format
+    )
+}
+
+fn fingerprint(image: &RgbaImage) -> String {
+    Sha256::digest(image.as_raw())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[derive(serde::Deserialize)]
+struct CaptureManifest {
+    version: u8,
+    game: String,
+    textures: Vec<CaptureFile>,
+}
+
+#[derive(serde::Deserialize)]
+struct CaptureFile {
+    file: String,
+    materials: Vec<MaterialKey>,
+    #[serde(default)]
+    rgba_sha256: String,
+}
+
+fn open_capture(path: &Path, game: &str) -> anyhow::Result<(Archive, CaptureManifest)> {
+    let mut zip = crate::shader_archive::open_archive(path, 2050)?;
+    let manifest: CaptureManifest =
+        serde_json::from_slice(&entry(&mut zip, "manifest.json", 2 * 1024 * 1024)?)?;
+    anyhow::ensure!(manifest.game == game, "Capture belongs to another game.");
+    anyhow::ensure!(
+        manifest.version == 2 && !manifest.textures.is_empty(),
+        "Export a fresh capture with image fingerprints."
+    );
+    let mut seen = std::collections::HashSet::new();
+    let mut count = 0;
+    for item in &manifest.textures {
+        let first = item
+            .materials
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("Missing material"))?;
+        count += item.materials.len();
+        anyhow::ensure!(
+            count <= 2048
+                && seen.insert(&item.file)
+                && item.file == capture_name(first.texture)
+                && zip.index_for_name(&item.file).is_some()
+                && item.materials.iter().all(|k| k.texture == first.texture
+                    && k.unit < 4
+                    && (!k.gles2 || *k == MaterialKey::programmable(k.texture)))
+                && item.rgba_sha256.len() == 64
+                && item.rgba_sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Missing or inconsistent texture {}",
+            item.file
+        );
+    }
+    let dir = usize::from(zip.index_for_name("textures/").is_some());
+    anyhow::ensure!(
+        zip.len() == seen.len() + 1 + dir,
+        "Unexpected files in texture ZIP."
+    );
+    Ok((zip, manifest))
+}
+
+/// Keep manifest order. A draw can match several texture units and the first rule wins.
+pub fn import_capture(path: &Path, game: &str) -> anyhow::Result<(Vec<MaterialKey>, Images)> {
+    let (mut zip, manifest) = open_capture(path, game)?;
+    let mut keys: Vec<MaterialKey> = Vec::new();
+    let mut images = Images::new();
+    let mut remaining = ARCHIVE_LIMIT;
+    for item in manifest.textures {
+        let key = item.materials[0].texture;
+        let data = entry(&mut zip, &item.file, remaining.min(24 * 1024 * 1024))?;
+        remaining -= data.len() as u64;
+        let image = read_png(Cursor::new(data), |w, h| {
+            pack::image_bytes(key, w, h).map(|_| ())
+        })
+        .map_err(|e| anyhow::anyhow!("{}: {e}", item.file))?;
+        if image.dimensions() == (key.width, key.height) && item.rgba_sha256 == fingerprint(&image)
+        {
+            continue;
+        }
+        anyhow::ensure!(
+            keys.len() + item.materials.len() <= pack::MAX_RULES,
+            "Edited textures exceed {} material rules. Restore some original PNGs.",
+            pack::MAX_RULES
+        );
+        for material in item.materials {
+            anyhow::ensure!(
+                !images.contains_key(&material)
+                    && keys.first().is_none_or(|k| k.gles2 == material.gles2),
+                "Duplicate signature or mixed GLES versions."
+            );
+            check_budget(&images, material, image.width(), image.height())
+                .map_err(|e| anyhow::anyhow!("{}: {e}", item.file))?;
+            keys.push(material);
+            images.insert(material, image.clone());
+        }
+    }
+    anyhow::ensure!(!keys.is_empty(), "No modified textures found.");
+    Ok((keys, images))
+}
+
 /// A working set, not an installed graphics pack. One PNG per source, even
 /// when different draw signatures bind the same original.
 pub fn export_capture(path: &Path, game: &str, data: &pack::Captured) -> anyhow::Result<()> {
@@ -295,10 +411,7 @@ pub fn export_capture(path: &Path, game: &str, data: &pack::Captured) -> anyhow:
         let mut keys: Vec<_> = data.originals.keys().copied().collect();
         keys.sort_by_key(|t| (t.crc32, t.width, t.height, t.format));
         for key in keys {
-            let name = format!(
-                "textures/{:08X}-{}x{}-{:X}.png",
-                key.crc32, key.width, key.height, key.format
-            );
+            let name = capture_name(key);
             let image = key
                 .decode_upload(&data.originals[&key])
                 .and_then(|pixels| RgbaImage::from_raw(key.width, key.height, pixels))
@@ -306,12 +419,12 @@ pub fn export_capture(path: &Path, game: &str, data: &pack::Captured) -> anyhow:
             zip.start_file(&name, options)?;
             zip.write_all(&png(&image).map_err(anyhow::Error::msg)?)?;
             let materials: Vec<_> = data.materials.iter().filter(|m| m.texture == key).collect();
-            entries.push(serde_json::json!({"file":name,"materials":materials}));
+            entries.push(serde_json::json!({"file":name,"materials":materials,"rgba_sha256":fingerprint(&image)}));
         }
         zip.start_file("manifest.json", options)?;
         serde_json::to_writer_pretty(
             zip,
-            &serde_json::json!({"version":1,"game":game,"textures":entries}),
+            &serde_json::json!({"version":2,"game":game,"textures":entries}),
         )?;
         Ok(())
     })
@@ -338,6 +451,57 @@ fn write_archive(
 mod tests {
     use super::*;
     const DUO: &[u8] = include_bytes!("../../../examples/shaders/ChicaneDuo.phgfx");
+
+    #[test]
+    fn edited_capture_counts_only_changed_images_and_never_truncates() {
+        let home = tempfile::tempdir().unwrap();
+        let original = home.path().join("original.zip");
+        let mut batch = pack::Captured::default();
+        for n in 0..=pack::MAX_RULES {
+            let rgba = [n as u8, (n >> 8) as u8, 3, 255];
+            let key = pack::TextureKey::from_bytes(1, 1, 0x1908, &rgba);
+            batch.materials.push(MaterialKey::programmable(key));
+            batch.originals.insert(key, rgba.into());
+        }
+        export_capture(&original, "demo", &batch).unwrap();
+        assert!(import_capture(&original, "other").is_err());
+        assert!(import_capture(&original, "demo")
+            .unwrap_err()
+            .to_string()
+            .contains("No modified"));
+        let mut source = Archive::new(fs::File::open(original).unwrap()).unwrap();
+        let manifest = entry(&mut source, "manifest.json", 1024 * 1024).unwrap();
+        let replacement = png(&RgbaImage::new(2, 2)).unwrap();
+        for count in [1, pack::MAX_RULES, pack::MAX_RULES + 1] {
+            let path = home.path().join(format!("{count}.zip"));
+            write_archive(&path, |zip| {
+                let options = zip::write::SimpleFileOptions::default();
+                zip.start_file("manifest.json", options)?;
+                zip.write_all(&manifest)?;
+                for (i, key) in batch.materials.iter().enumerate() {
+                    let name = capture_name(key.texture);
+                    zip.start_file(&name, options)?;
+                    if i < count {
+                        zip.write_all(&replacement)?;
+                    } else {
+                        zip.write_all(&entry(&mut source, &name, 4096)?)?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+            let result = import_capture(&path, "demo");
+            if count > pack::MAX_RULES {
+                assert!(result.unwrap_err().to_string().contains("material rules"));
+            } else {
+                let (keys, images) = result.unwrap();
+                assert_eq!((keys.len(), images.len()), (count, count));
+                for key in &batch.materials[..count] {
+                    assert_eq!(images[key].dimensions(), (2, 2));
+                }
+            }
+        }
+    }
 
     #[test]
     fn work_archive_preserves_pixels_identity_and_existing_files() {
@@ -479,6 +643,8 @@ mod tests {
             height: 512,
             ..key
         };
-        assert!(pack::image_bytes(max, 2048, 2048).unwrap() * 4 > pack::IMAGE_BUDGET);
+        let bytes = pack::image_bytes(max, 2048, 2048).unwrap();
+        assert!(bytes * 6 <= pack::IMAGE_BUDGET);
+        assert!(bytes * 7 > pack::IMAGE_BUDGET);
     }
 }

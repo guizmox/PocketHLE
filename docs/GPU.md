@@ -216,11 +216,11 @@ the next draw removes the temporary override. Existing packs remain isolated.
 [Texture replacements](OPTIONS.md#texture-replacement) reuse the winning
 rule and its texture unit. The loader decodes PNGs at launch and keeps
 RGBA8 mip chains for renderer recreation. Each renderer uploads its own
-copies once. The 64 MiB limit covers one set of levels, excluding temporary
+copies once. The 128 MiB limit covers one set of levels, excluding temporary
 buffers, driver overhead and the separate CPU copy. Missing, invalid or
 unsupported images fall back to the original texture. Guest storage, render
 targets, signatures and snapshots retain their original texture data.
-The inspector exports only a matching CPU image on request.
+The inspector reads original CPU data and keeps a copy during extended capture.
 
 #### Material matching
 

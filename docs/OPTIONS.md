@@ -132,7 +132,7 @@ Built-ins are read-only. Use **Save as preset** to make an exportable,
 removable copy. Imported shaders may have the same title.
 
 1. For external files, choose **Import shader or graphics pack**. Select a file or a ZIP exported
-   from **Shaders** (96 MiB maximum). Extract other archives first.
+   from **Shaders** (128 MiB maximum). Extract other archives first.
    For [Libretro presets](COMPATIBLE-SHADERS.md), keep the folder structure.
    Desktop reads the sources automatically. Android asks for each distinct
    source. Import never overwrites an installed file. The GPU compiles the
@@ -146,7 +146,7 @@ removable copy. Imported shaders may have the same title.
 | `.glsl` | PocketHLE display effect | On return to play |
 | `.glslp` | Libretro display preset with 1–4 passes | On return to play |
 | `.phgfx` alone | GLES 1.x color rules for the matching game ID | On game restart |
-| Graphics pack ZIP | Up to 32 material rules with their replacement PNGs | On game restart |
+| Graphics pack ZIP | Up to 256 material rules with their replacement PNGs | On game restart |
 
 Both GLES 1.x and GLES 2.0 games can use a display shader alongside
 a texture pack. Keep packs for the two APIs separate. GLES 1.x GPU supports
@@ -271,22 +271,41 @@ leaving gameplay discards the new recording. On GLES 2.0 enable capture
 before launch as described above.
 
 Choose a thumbnail to edit, or **Export all…** to write a working ZIP in
-the background. Keep the PNG names and `manifest.json` together. The
-manifest links each source CRC32, size and GL format to the game and all
-matching draw signatures. This ZIP is for editing. Use **Replace texture…**
-for edited PNGs and **Create graphics pack** to make a playable pack (up to
-32 rules). Export before capturing again, changing games or stopping play.
+the background. The manifest links each source CRC32, size and GL format to the game and all
+matching draw signatures. Export before capturing again, changing games
+or stopping play.
+
+Edit the PNGs, keeping the names, the `textures/` folder and the original
+`manifest.json` at the ZIP root. In the same game's **Material Inspector**,
+start with an empty draft and choose **Import edited ZIP…**. The inspector
+compares decoded RGBA pixels with the export fingerprints. Re-encoding
+unchanged pixels adds no rules. All signatures for each changed PNG return
+to the draft. A shared texture can cost several rules and image copies.
+If the draft would exceed 256 rules or the texture budget, the whole import
+is rejected. Restore some original PNGs and retry. Older captures without
+fingerprints require a fresh export.
+
+To combine replacements with material effects, import first. Select a draft
+entry and adjust its finish. Capture again to add effects to unchanged
+textures. For effects alone, start directly from a capture.
+
+Name the pack, choose **Create graphics pack**, **Save** and restart the game.
+The pack descriptor allows 128 KiB. Share the exported graphics pack ZIP
+for use on Desktop or Android. Keep the capture ZIP for further editing.
 
 #### Texture replacement
 
 - Select a material and choose **Export PNG**. After a quick probe the
   texture must still be loaded. The file contains the original base image
-  with alpha. Thumbnails always show the source.
+  with alpha. Select a thumbnail or draft entry for a larger view (up to
+  256 pixels per side). It shows the draft PNG when available, otherwise
+  the captured source. A quick probe only retains a thumbnail. Material
+  effects are visible through **Tune material**.
 - On GLES 1.x use **Assign effect** first. Choose **Original colors** to keep
   the replacement colors. On GLES 2.0 only [static textures](GPU.md#gles-20-texture-packs)
   are eligible. A snapshot can skip uploads, so start normally to apply a pack.
 - Supply a PNG at 1×, 2× or 4× both dimensions,
-  at most 2048 pixels per side and 24 MiB per file. Each pack allows 64 MiB
+  at most 2048 pixels per side and 24 MiB per file. Each pack allows 128 MiB
   of decoded replacements including mipmaps.
 - **Restore original** clears the draft image and removes its texture-only rule on GLES 2.0. Create the pack,
   save the selection and restart to apply changes. On GLES 1.x, **Tune material** previews

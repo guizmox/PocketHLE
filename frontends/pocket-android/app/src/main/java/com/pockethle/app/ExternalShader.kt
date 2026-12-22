@@ -13,6 +13,8 @@ internal object ExternalShader {
                       val values: Map<String, Float> = emptyMap())
 
     private const val LIMIT = 16 * 1024
+    private const val PACK_LIMIT = 128 * 1024
+    private fun fileLimit(name: String) = if (isPack(name)) PACK_LIMIT else LIMIT
     private val filename = Regex("[A-Za-z0-9_-][A-Za-z0-9_ -]{0,63}\\.(?:[gG][lL][sS][lL][pP]?|[pP][hH][gG][fF][xX])")
 
     private fun readBytes(input: InputStream, limit: Int = LIMIT): ByteArray {
@@ -76,11 +78,11 @@ internal object ExternalShader {
         try {
             temp.outputStream().use { out ->
                 val buffer = ByteArray(65536)
-                var remaining = 96 * 1024 * 1024
+                var remaining = 128 * 1024 * 1024
                 while (true) {
                     val n = input.read(buffer)
                     if (n < 0) break
-                    require(n in 1..remaining) { "Invalid read or ZIP exceeds 96 MiB" }
+                    require(n in 1..remaining) { "Invalid read or ZIP exceeds 128 MiB" }
                     out.write(buffer, 0, n)
                     remaining -= n
                 }
@@ -110,7 +112,7 @@ internal object ExternalShader {
             .filter { filename.matches(it.name) && it.isFile && it.canonicalFile == it }
             .filter { file ->
                 gameId == null || !isPack(file.name) || runCatching {
-                    file.inputStream().use { NativeBridge.graphicsPackTarget(readBytes(it)) } == gameId
+                    file.inputStream().use { NativeBridge.graphicsPackTarget(readBytes(it, PACK_LIMIT)) } == gameId
                 }.getOrDefault(false)
             }
             .sortedBy { it.name.lowercase() }
@@ -132,13 +134,13 @@ internal object ExternalShader {
 
     fun document(resolver: ContentResolver, uri: Uri, pass: Boolean, name: String = documentName(resolver, uri)): Document {
         if (!pass) checkImportName(name)
-        val limit = if (pass) LibretroPreset.MAX_SOURCE else LIMIT
+        val limit = if (pass) LibretroPreset.MAX_SOURCE else fileLimit(name)
         val bytes = resolver.openInputStream(uri)?.use { readBytes(it, limit) } ?: error("Cannot open shader")
         return Document(name, bytes)
     }
 
     fun install(root: String, name: String, source: ByteArray, documents: List<Document> = emptyList()): String {
-        require(source.size <= LIMIT) { "Shader file exceeds 16 KiB" }
+        require(source.size <= fileLimit(name)) { "File exceeds ${fileLimit(name) / 1024} KiB" }
         checkImportName(name)
         val dir = directory(root)
         require(dir.isDirectory || dir.mkdir()) { "Shader directory unavailable" }
