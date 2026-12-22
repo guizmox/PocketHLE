@@ -121,6 +121,11 @@ band and **Gizmondo LCD** adds a panel pattern. **Cel Shade** simplifies
 shading and outlines edges. **Comic Ink** adds printed dots and hatching.
 These are screen effects and also affect menus and text.
 
+**Relief and Light** treats image brightness as surface height. Tune fine and
+broad relief, then change the lighting angle and gloss. Raise edge protection
+for text. Increase the light threshold to limit bloom and flares to bright
+spots. Set lens flare, star rays and chromatic fringe to zero to reduce sampling.
+
 The four **Depth** variants add a second pass for games with shared depth.
 Try the regular version first, especially with xBRZ or on 2D games.
 Built-ins are read-only. Use **Save as preset** to make an exportable,

@@ -28,6 +28,7 @@ assets!(
     "Neon Pulse",
     "NextGen",
     "Pure HD",
+    "Relief and Light",
     "Cel Shade Depth",
     "Grand Tour Depth",
     "Miniature Depth",
@@ -60,6 +61,9 @@ pub(crate) fn load(name: &str) -> Result<(Preset, Vec<Vec<u8>>), String> {
             "Neon.glsl" => include_bytes!("../../../frontends/shared-assets/essentials/Neon.glsl"),
             "Panel.glsl" => {
                 include_bytes!("../../../frontends/shared-assets/essentials/Panel.glsl")
+            }
+            "ReliefLight.glsl" => {
+                include_bytes!("../../../frontends/shared-assets/essentials/ReliefLight.glsl")
             }
             "Tilt.glsl" => include_bytes!("../../../frontends/shared-assets/essentials/Tilt.glsl"),
             _ => return Err(format!("Missing built-in source {}", pass.source)),
