@@ -70,6 +70,30 @@ internal object ExternalShader {
         return Effect(file, "", LibretroPreset.parse(bytes, file.name, sources), values)
     }
 
+    // Use a visible sources directory so Android document pickers can find the passes.
+    fun exportZip(root: String, name: String): ByteArray {
+        val file = files(root).first { it.name == name }
+        val bytes = file.inputStream().use { readBytes(it) }
+        val output = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(output).use { zip ->
+            fun add(path: String, data: ByteArray) {
+                zip.putNextEntry(java.util.zip.ZipEntry(path))
+                zip.write(data)
+                zip.closeEntry()
+            }
+            if (name.endsWith(".glslp", true)) {
+                val preset = checkNotNull(load(root, name).preset)
+                add(name, preset.descriptor.replace("\".sources/", "\"sources/").toByteArray())
+                preset.passes.indices.forEach { index ->
+                    val source = copyPath(file, index)
+                    require(source.canonicalFile == source && source.isFile)
+                    add("sources/${source.name}", source.inputStream().use { readBytes(it, LibretroPreset.MAX_SOURCE) })
+                }
+            } else add(name, bytes)
+        }
+        return output.toByteArray()
+    }
+
     fun remove(root: String, name: String) {
         require(filename.matches(name)) { "Invalid shader name" }
         val file = File(directory(root), name)

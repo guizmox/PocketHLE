@@ -7,6 +7,7 @@
         android:title="@string/search_games"
         app:actionViewClass="androidx.appcompat.widget.SearchView"
         app:showAsAction="always|collapseActionView" />
+    <item android:id="@+id/action_shaders" android:title="Shaders" app:showAsAction="never" />
     <item android:id="@+id/action_backup" android:title="Save library backup (ZIP)" app:showAsAction="never" />
     <item android:id="@+id/action_restore" android:title="Restore library backup (ZIP)" app:showAsAction="never" />
     <item

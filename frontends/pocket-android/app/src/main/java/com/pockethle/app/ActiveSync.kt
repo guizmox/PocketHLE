@@ -24,7 +24,7 @@ import org.json.JSONObject
 private enum class DocumentAction(val command: String) { SEND("send"), IMPORT("import") }
 
 private enum class SessionAction(val label: String) {
-    SETTINGS("Settings"), ACT_SYNC("ActSync"), EXIT("Exit emulation")
+    SETTINGS("Settings"), SHADERS("Shaders"), ACT_SYNC("ActSync"), EXIT("Exit emulation")
 }
 
 internal fun showSessionMenu(
@@ -32,6 +32,7 @@ internal fun showSessionMenu(
     currentSession: () -> Long,
     supportsActSync: Boolean,
     settings: () -> Unit,
+    shaders: () -> Unit,
     stop: () -> Unit
 ) {
     val session = currentSession()
@@ -42,6 +43,7 @@ internal fun showSessionMenu(
             if (currentSession() != session || activity.isFinishing || activity.isDestroyed) return@setItems
             when (actions[index]) {
                 SessionAction.SETTINGS -> settings()
+                SessionAction.SHADERS -> shaders()
                 SessionAction.EXIT -> stop()
                 SessionAction.ACT_SYNC -> if (session != 0L) {
                     showActiveSync(activity, currentSession)

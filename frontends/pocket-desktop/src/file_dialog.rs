@@ -11,6 +11,7 @@ use std::{
 pub enum Purpose {
     Import,
     ImportShader,
+    ExportShader,
     AddData,
     GtshellSms,
     GtshellCard,
@@ -35,7 +36,7 @@ impl Purpose {
         if self == Self::SyncExport {
             return true;
         }
-        self == Self::SaveBackup
+        matches!(self, Self::SaveBackup | Self::ExportShader)
     }
     fn folder(self) -> bool {
         #[cfg(feature = "unicorn")]
@@ -65,6 +66,7 @@ impl Purpose {
             Self::SendFolder => "Send Files · Choose a device folder",
             #[cfg(feature = "unicorn")]
             Self::ReceiveFolder => "Receive Files · Choose a folder on this computer",
+            Self::ExportShader => "Export shader or graphics pack (.zip)",
             Self::ImportShader => "Import a trusted shader (.glsl, .glslp or .phgfx)",
             Self::Import => "Import an application or installer",
             Self::AddData => "Add/Replace Data — select a file",
@@ -383,7 +385,7 @@ fn valid_leaf(name: &str) -> bool {
         )
         && (!cfg!(windows) || !name.contains(['<', '>', ':', '"', '|', '?', '*']))
 }
-fn backup_filename(name: &str) -> Result<String, String> {
+fn zip_filename(name: &str) -> Result<String, String> {
     if !valid_leaf(name) {
         return Err("Enter a filename without a folder path.".into());
     }
@@ -391,7 +393,7 @@ fn backup_filename(name: &str) -> Result<String, String> {
         return Ok(format!("{name}.zip"));
     }
     if !Purpose::SaveBackup.accepts(Path::new(name)) {
-        return Err("A PocketHLE-Reborn backup must use the .zip extension.".into());
+        return Err("Use the .zip extension.".into());
     }
     Ok(name.to_owned())
 }
@@ -574,7 +576,16 @@ impl FileDialog {
                 return;
             }
         }
-        if self.purpose == Purpose::SaveBackup {
+        if self.purpose == Purpose::ExportShader {
+            if path.parent() != Some(self.directory.as_path())
+                || !self.purpose.accepts(&path)
+                || path.try_exists().unwrap_or(true)
+            {
+                self.error = Some("Choose a new .zip file in this folder.".into());
+            } else {
+                self.finished = Some(Outcome::Selected(self.purpose, path));
+            }
+        } else if self.purpose == Purpose::SaveBackup {
             match std::fs::metadata(&path) {
                 Ok(meta) if meta.is_dir() => {
                     self.error = Some("This name belongs to a folder.".into())
@@ -740,11 +751,12 @@ impl FileDialog {
                         Purpose::SyncImport => "Import",
                         #[cfg(feature = "unicorn")]
                         Purpose::SyncExport => "Export",
+                        Purpose::ExportShader => "Export",
                         Purpose::ImportShader => "Import shader",
                         Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
                     if track(&mut zones, 2, pad::add_enabled(ui, !self.loading && (!self.filename.is_empty() || self.selected.is_some()), egui::Button::new(label))).clicked() {
-                        if self.purpose == Purpose::SaveBackup {
-                            match backup_filename(&self.filename) { Ok(name) => self.choose(self.directory.join(name)), Err(error) => self.error = Some(error) }
+                        if matches!(self.purpose, Purpose::SaveBackup | Purpose::ExportShader) {
+                            match zip_filename(&self.filename) { Ok(name) => self.choose(self.directory.join(name)), Err(error) => self.error = Some(error) }
                         } else if self.selected.as_ref().is_some_and(|path| self.entries.iter().any(|e| e.directory && &e.path==path)) && self.filename.is_empty() {
                             self.navigate(self.selected.clone().unwrap());
                         } else {
@@ -890,11 +902,11 @@ mod tests {
     #[test]
     fn backup_names_cannot_escape_folder_and_zip_suffix_is_not_duplicated() {
         for name in ["", " ", ".", "..", "../backup", "sub/backup", "sub\\backup"] {
-            assert!(backup_filename(name).is_err(), "{name:?}");
+            assert!(zip_filename(name).is_err(), "{name:?}");
         }
-        assert_eq!(backup_filename("backup").unwrap(), "backup.zip");
-        assert_eq!(backup_filename("sauvegarde.ZIP").unwrap(), "sauvegarde.ZIP");
-        assert!(backup_filename("backup.txt").is_err());
+        assert_eq!(zip_filename("backup").unwrap(), "backup.zip");
+        assert_eq!(zip_filename("sauvegarde.ZIP").unwrap(), "sauvegarde.ZIP");
+        assert!(zip_filename("backup.txt").is_err());
     }
     #[test]
     fn overwrite_requires_confirmation_and_cancel_never_writes() {

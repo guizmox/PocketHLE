@@ -3,10 +3,6 @@ package com.pockethle.app
 import android.os.Bundle
 import androidx.appcompat.widget.Toolbar
 import androidx.preference.ListPreference
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -58,43 +54,6 @@ class GameSettingsActivity : HostKeyActivity() {
             val graphics = display?.optJSONObject("graphics")
             val showGles = !isGizmondo && (current.windowsCe != null || graphics?.optBoolean("gles") == true)
             setPreferencesFromResource(R.xml.preferences_game, rootKey)
-            findPreference<ListPreference>("display_shader")?.apply {
-                isEnabled = false
-                lifecycleScope.launch {
-                    val files = withContext(Dispatchers.IO) { runCatching { ExternalShader.files(rootDir, gameId) } }
-                    val names = files.getOrElse {
-                        summary = "Shader directory unavailable"
-                        return@launch
-                    }.map { it.name }
-                    entries = (listOf("Off") + names).toTypedArray()
-                    entryValues = (listOf("") + names).toTypedArray()
-                    value = current.displayShader.takeIf { it in names }.orEmpty()
-                    if (!value.isNullOrEmpty()) refreshTuneAction()
-                    if (names.isEmpty()) {
-                        summary = "Off · Import files in Emulator Options → Shaders."
-                    } else {
-                        summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
-                        isEnabled = true
-                    }
-                }
-                setOnPreferenceChangeListener { _, newValue ->
-                    val previous = current
-                    if (newValue == previous.displayShader) return@setOnPreferenceChangeListener true
-                    current = current.copy(displayShader = newValue.toString(), shaderParameters = emptyMap())
-                    val saved = writeGameSettings()
-                    if (!saved) {
-                        current = previous
-                    } else {
-                        refreshTuneAction()
-                        if (ExternalShader.isPack(previous.displayShader) &&
-                            requireActivity().intent.getBooleanExtra(EXTRA_IN_SESSION, false)
-                        ) {
-                            android.widget.Toast.makeText(context, "Restart the game to remove the previous pack.", android.widget.Toast.LENGTH_LONG).show()
-                        }
-                    }
-                    saved
-                }
-            }
             findPreference<ListPreference>("upscale_filter")?.apply {
                 val filters = PresentationFilters.ids
                 entries = filters.map(PresentationFilters::label).toTypedArray()
@@ -481,43 +440,6 @@ class GameSettingsActivity : HostKeyActivity() {
             enable("dpad_deadzone", enabled || current.windowsCe == null)
         }
 
-        private var parameterJob: kotlinx.coroutines.Job? = null
-
-        private fun refreshTuneAction() {
-            parameterJob?.cancel()
-            val group = findPreference<androidx.preference.PreferenceCategory>("shaders_category") ?: return
-            while (group.preferenceCount > 1) group.removePreference(group.getPreference(1))
-            val name = current.displayShader
-            if (ExternalShader.isPack(name)) {
-                group.addPreference(androidx.preference.Preference(requireContext()).apply {
-                    title = "3D graphics pack"
-                    summary = "Restart the game to apply or remove."
-                    isSelectable = false
-                })
-                return
-            }
-            if (!name.endsWith(".glslp", true)) return
-            val host = requireActivity()
-            val canTune = host.intent.getBooleanExtra(EXTRA_CAN_TUNE, false)
-            parameterJob = lifecycleScope.launch {
-                val adjustable = withContext(Dispatchers.IO) {
-                    runCatching { ExternalShader.load(rootDir, name).preset?.parameters?.isNotEmpty() == true }
-                        .getOrDefault(false)
-                }
-                if (!adjustable) return@launch
-                group.addPreference(androidx.preference.Preference(requireContext()).apply {
-                    title = "Tune Shader"
-                    isEnabled = canTune
-                    if (!canTune) summary = "Open Settings during normal gameplay to tune this preset."
-                    setOnPreferenceClickListener {
-                        host.setResult(android.app.Activity.RESULT_OK)
-                        host.finish()
-                        true
-                    }
-                })
-            }
-        }
-
         private fun writeGameSettings(): Boolean {
             if (gameId.isEmpty()) return false
             val result = runCatching { org.json.JSONObject(NativeBridge.writeGameSettings(rootDir, gameId, current.toJson().toString())) }.getOrNull()
@@ -525,9 +447,7 @@ class GameSettingsActivity : HostKeyActivity() {
             val frameLimitSaved = saved != null && saved.has("frame_rate_limit") && (if (saved.isNull("frame_rate_limit")) null else saved.optString("frame_rate_limit")) == current.frameRateLimit
             val versionSaved = saved != null && (if (saved.isNull("pocketpc_version")) null else saved.optString("pocketpc_version")) == current.pocketpcVersion
             val eglFormatSaved = saved?.optString("egl_surface_format") == current.eglSurfaceFormat
-            val filterSaved = saved?.optString("upscale_filter") == current.upscaleFilter &&
-                saved.optString("display_shader") == current.displayShader &&
-                GameSettings.parameters(saved) == current.shaderParameters
+            val filterSaved = saved?.optString("upscale_filter") == current.upscaleFilter
             val keyboardSaved = saved != null && (if (saved.isNull("direct_keyboard_input")) null
                 else saved.optBoolean("direct_keyboard_input")) == current.directKeyboardInput
             val succeeded = keyboardSaved && result?.optBoolean("ok", false) == true && frameLimitSaved && versionSaved && eglFormatSaved && filterSaved && saved?.optString("screen") == current.screen
@@ -539,7 +459,6 @@ class GameSettingsActivity : HostKeyActivity() {
     }
 
     companion object {
-        const val EXTRA_CAN_TUNE = "com.pockethle.app.EXTRA_CAN_TUNE"
         const val EXTRA_IN_SESSION = "com.pockethle.app.EXTRA_IN_SESSION"
         const val EXTRA_GAME_ID = "com.pockethle.app.EXTRA_GAME_ID_SETTINGS"
         const val EXTRA_GAME_NAME = "com.pockethle.app.EXTRA_GAME_NAME_SETTINGS"

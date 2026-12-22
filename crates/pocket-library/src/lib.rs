@@ -242,7 +242,7 @@ pub struct GameEntry {
     #[serde(default)]
     pub imported_at: i64,
     /// Per-game runtime settings.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_entry_settings")]
     pub settings: GameSettings,
     /// Launcher icon extracted from the executable's `RT_GROUP_ICON`
     /// resource, stored as a PNG relative to
@@ -976,6 +976,9 @@ pub struct GameSettings {
     /// Filename in the shared shader library. Empty means disabled.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub display_shader: String,
+    /// Optional game-specific draw edits. Applied at session start.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub graphics_pack: String,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub shader_parameters: shader_preset::Values,
     /// Display-relative arrows hold fixed touch zones; left-stick tilt controls position.
@@ -1111,6 +1114,23 @@ impl DpadDeadzone {
     }
 }
 
+// Both the catalogue and backup manifests used display_shader for packs.
+fn read_entry_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GameSettings, D::Error> {
+    let mut settings = GameSettings::deserialize(d)?;
+    if settings
+        .display_shader
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("phgfx"))
+    {
+        let legacy = std::mem::take(&mut settings.display_shader);
+        if settings.graphics_pack.is_empty() {
+            settings.graphics_pack = legacy;
+        }
+        settings.shader_parameters.clear();
+    }
+    Ok(settings)
+}
+
 impl GameSettings {
     /// Rotate only the picture. The console controls keep their native axes.
     pub fn presentation_rotation(&self, gizmondo: bool) -> RotationPref {
@@ -1243,6 +1263,7 @@ impl Default for GameSettings {
             frame_rate_limit: None,
             upscale_filter: default_upscale_filter(),
             display_shader: String::new(),
+            graphics_pack: String::new(),
             shader_parameters: Default::default(),
             pocketpc_touch_steering: false,
             pocketpc_tilt_input: None,
@@ -4011,7 +4032,10 @@ impl Library {
         let mut next = self.library.clone();
         let mut changed = Vec::new();
         for (index, entry) in next.games.iter_mut().enumerate() {
-            if entry.settings.display_shader == name {
+            if entry.settings.graphics_pack == name {
+                entry.settings.graphics_pack.clear();
+                changed.push(index);
+            } else if entry.settings.display_shader == name {
                 entry.settings.display_shader.clear();
                 entry.settings.shader_parameters.clear();
                 changed.push(index);
@@ -6349,6 +6373,15 @@ mod tests {
     }
 
     #[test]
+    fn legacy_pack_moves_to_its_own_slot() {
+        let mut entry = entry_with_install_dir(None);
+        entry.settings.display_shader = "Blue.PHGFX".into();
+        let restored: GameEntry = serde_json::from_value(serde_json::to_value(entry).unwrap()).unwrap();
+        assert_eq!(restored.settings.graphics_pack, "Blue.PHGFX");
+        assert!(restored.settings.display_shader.is_empty());
+    }
+
+    #[test]
     fn removing_shader_resets_only_matching_games_and_their_manifests() {
         let root = tempfile::tempdir().unwrap();
         let mut lib = Library::open(root.path()).unwrap();
@@ -6363,6 +6396,7 @@ mod tests {
             lib.save().unwrap();
             let mut settings = lib.get(id).unwrap().settings.clone();
             settings.display_shader = name.into();
+            settings.graphics_pack = format!("{id}.phgfx");
             settings
                 .shader_parameters
                 .insert("TEST".into(), gain.into());
@@ -6378,6 +6412,7 @@ mod tests {
                 serde_json::Number::from(gain)
             );
         }
+        lib.clear_display_shader("third.phgfx").unwrap();
         lib.clear_display_shader("A.glslp").unwrap();
         let lib = Library::open(root.path()).unwrap();
         for game in lib.games() {
@@ -6387,6 +6422,8 @@ mod tests {
             let path = root.path().join(game.relative_dir()).join("game.json");
             let saved: GameEntry = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
             assert_eq!(saved.settings.display_shader, expected);
+            assert_eq!(saved.settings.graphics_pack.is_empty(), game.id == "third");
+            assert_eq!(saved.settings.graphics_pack, game.settings.graphics_pack);
             assert_eq!(
                 saved.settings.shader_parameters.is_empty(),
                 expected.is_empty()

@@ -1415,6 +1415,8 @@ pub struct Renderer {
     gl: Gl,
     program: u32,
     draw_override: Option<Box<DrawOverride>>,
+    material_scan: Option<Box<material::Scan>>,
+    highlight_until: Option<std::time::Instant>,
     alternate_program: Option<ProgramState>,
     affine_program: bool,
     combiner_programs: HashMap<(SpecializedShader, bool), ProgramState>,
@@ -1664,6 +1666,8 @@ impl Renderer {
                 gl,
                 program: 0,
                 draw_override: None,
+                material_scan: None,
+                highlight_until: None,
                 alternate_program: None,
                 affine_program: false,
                 combiner_programs: HashMap::new(),
@@ -3021,6 +3025,7 @@ impl Renderer {
         } else {
             None
         };
+        self.highlight_until = None;
         if let Some(old) = std::mem::replace(&mut self.draw_override, next) {
             unsafe { (self.gl.DeleteProgram)(old.program.0) };
         }
@@ -3168,7 +3173,13 @@ impl Renderer {
             });
         // Restrict edits to depth-tested perspective triangles. Keep special
         // fragment programs intact and use the full fixed shader for edits.
-        let edited = self.draw_override.is_some()
+        if self.highlight_until.is_some_and(|until| std::time::Instant::now() >= until) {
+            self.set_draw_override(None, None, None)?;
+        }
+        if self.material_scan.as_ref().is_some_and(|scan| std::time::Instant::now() >= scan.until) {
+            self.material_scan = None;
+        }
+        let eligible = (self.draw_override.is_some() || self.material_scan.is_some())
             && !self.in_attachment_pass()
             && state.depth_test
             && matches!(mode, GL_TRIANGLES | GL_TRIANGLE_STRIP | GL_TRIANGLE_FAN)
@@ -3176,7 +3187,13 @@ impl Renderer {
             && state.coverage.is_none()
             && combiner.is_none()
             && !wide_draw
-            && !range
+            && !range;
+        if eligible {
+            if let Some(scan) = &mut self.material_scan {
+                scan.observe(state, stages, names, textures, &self.attachments.resident);
+            }
+        }
+        let edited = eligible && self.draw_override.is_some()
             && self
                 .draw_override
                 .as_mut()
@@ -7846,6 +7863,21 @@ mod tests {
                 // The old filter must also survive a rejected replacement.
                 assert_eq!(draw(&mut gpu, Some(&transforms), &blended)[1], [0, 0]);
                 gpu.set_draw_override(None, None, None).unwrap();
+                assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
+                let (tx, rx) = std::sync::mpsc::channel();
+                gpu.scan_materials(tx);
+                assert_eq!(draw(&mut gpu, Some(&ortho), &state), original);
+                assert!(rx.try_recv().is_err());
+                for _ in 0..2 {
+                    assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
+                }
+                assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![key]);
+                gpu.set_draw_override(None, swap, Some(key)).unwrap();
+                assert!(gpu.highlight_material(key).is_err());
+                gpu.set_draw_override(None, None, None).unwrap();
+                gpu.highlight_material(key).unwrap();
+                assert_eq!(draw(&mut gpu, Some(&transforms), &state)[0], [255, 255]);
+                gpu.highlight_until = Some(std::time::Instant::now());
                 assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
                 gpu.poll_error().unwrap();
             }

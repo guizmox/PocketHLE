@@ -296,6 +296,11 @@ class MainActivity : HostKeyActivity() {
         recycler = findViewById(R.id.recycler)
         adapter = GameAdapter(
             onRun = { entry -> launchGame(entry) },
+            onShaders = { entry ->
+                startActivity(Intent(this, ShadersActivity::class.java)
+                    .putExtra(GameSettingsActivity.EXTRA_GAME_ID, entry.id)
+                    .putExtra(GameSettingsActivity.EXTRA_GAME_NAME, entry.displayName))
+            },
             onSettings = { entry ->
                 startActivity(
                     Intent(this, GameSettingsActivity::class.java)
@@ -459,6 +464,10 @@ class MainActivity : HostKeyActivity() {
         return when (item.itemId) {
             R.id.action_backup -> { saveLibraryBackup(); true }
             R.id.action_restore -> { restoreBackup.launch(arrayOf("application/zip", "application/octet-stream", "*/*")); true }
+            R.id.action_shaders -> {
+                startActivity(Intent(this, ShadersActivity::class.java))
+                true
+            }
             R.id.action_settings -> {
                 startActivity(Intent(this, SettingsActivity::class.java))
                 true

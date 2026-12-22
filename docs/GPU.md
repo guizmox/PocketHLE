@@ -205,6 +205,12 @@ Otherwise it uses row-major RGBA8 bytes. Mip levels above the base and sampler
 settings are outside the key. CRC collisions are possible. GPU copies and
 live render textures are excluded from matching.
 
+The [Desktop inspector](OPTIONS.md#material-inspector-desktop) samples eligible
+draws in the current GLES 1.x context for 500 ms, up to 128 signatures and 256
+texture names. It checks each name once and skips later revisions. Highlight
+uses a temporary draw override, so it can also appear in captured frames.
+Display shaders apply independently after these edits.
+
 Only a material-filtered program keeps a match cache. Eligible draws check
 state and dimensions before hashing. The first candidate for a guest name
 and revision pays for a full scan of the stored bytes. Repeated matches and

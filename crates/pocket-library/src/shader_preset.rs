@@ -117,6 +117,35 @@ pub fn copy_name(name: &str, index: usize) -> String {
     }
 }
 
+/// Make the private pass copies visible to file pickers after extraction.
+pub fn export_zip(name: &str, data: &[u8], sources: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    use std::io::{Cursor, Write};
+    if name.contains(['/', '\\', ':']) || matches!(name, "" | "." | "..") {
+        return Err("Invalid filename".into());
+    }
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut add = |path: &str, bytes: &[u8]| -> Result<(), String> {
+        zip.start_file(path, zip::write::SimpleFileOptions::default())
+            .map_err(|e| e.to_string())?;
+        zip.write_all(bytes).map_err(|e| e.to_string())
+    };
+    if name.to_ascii_lowercase().ends_with(".glslp") {
+        let preset = Preset::parse(data)?.build(sources)?;
+        let descriptor = preset
+            .descriptor(name)?
+            .replace("\".sources/", "\"sources/");
+        add(name, descriptor.as_bytes())?;
+        for (i, source) in sources.iter().enumerate() {
+            add(&format!("sources/{}", copy_name(name, i)), source)?;
+        }
+    } else {
+        add(name, data)?;
+    }
+    zip.finish()
+        .map(|z| z.into_inner())
+        .map_err(|e| e.to_string())
+}
+
 impl Preset {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() > MAX_DESCRIPTOR {
@@ -382,6 +411,36 @@ mod tests {
     use super::*;
     const COPY: &[u8] = include_bytes!("../../../examples/shaders/Retro/shaders/Copy.glsl");
     const PRESET: &[u8] = include_bytes!("../../../examples/shaders/Retro/DetailColor.glslp");
+
+    #[test]
+    fn exported_passes_are_visible_and_reimportable() {
+        use std::io::{Cursor, Read};
+        let sources = vec![COPY.to_vec(), COPY.to_vec()];
+        let data = b"shaders=2\nshader0=A.glsl\nshader1=A.glsl";
+        let bytes = export_zip("Test.glslp", data, &sources).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut descriptor = Vec::new();
+        archive
+            .by_name("Test.glslp")
+            .unwrap()
+            .read_to_end(&mut descriptor)
+            .unwrap();
+        let preset = Preset::parse(&descriptor).unwrap();
+        let mut copied = Vec::new();
+        for pass in &preset.passes {
+            assert!(pass.source.starts_with("sources/"));
+            let mut source = Vec::new();
+            archive
+                .by_name(&pass.source)
+                .unwrap()
+                .read_to_end(&mut source)
+                .unwrap();
+            copied.push(source);
+        }
+        assert_eq!(copied, sources);
+        assert!(preset.build(&copied).is_ok());
+        assert!(export_zip("../test.glsl", COPY, &[]).is_err());
+    }
 
     #[test]
     fn installed_preset_preserves_parameters_and_paths() {

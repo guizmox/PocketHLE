@@ -1,5 +1,6 @@
 //! One declarative edit per game session. No GLSL or paths supplied by the file.
-use super::{MaterialKey, Renderer};
+pub use super::MaterialKey;
+use super::Renderer;
 use std::cell::RefCell;
 
 pub const LIMIT: usize = 16 * 1024;
@@ -18,6 +19,27 @@ pub struct Pack {
     pub game: String,
     key: MaterialKey,
     rgb: String,
+}
+
+impl Renderer {
+    pub fn scan_materials(&mut self, output: std::sync::mpsc::Sender<MaterialKey>) {
+        self.material_scan = Some(Box::new(super::material::Scan {
+            until: std::time::Instant::now() + std::time::Duration::from_millis(500),
+            output,
+            keys: Vec::new(),
+            textures: Default::default(),
+        }));
+    }
+
+    /// Never replace an active game pack for a preview.
+    pub fn highlight_material(&mut self, key: MaterialKey) -> Result<(), String> {
+        if self.draw_override.is_some() && self.highlight_until.is_none() {
+            return Err("Disable the graphics pack and restart before highlighting.".into());
+        }
+        self.set_draw_override(None, Some("vec3(1.,0.,1.)"), Some(key))?;
+        self.highlight_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
+        Ok(())
+    }
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Pack, String> {

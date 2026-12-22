@@ -105,15 +105,19 @@ also cycle the current entry's filter. See [filter choices and rendering cost](G
 
 ## Shaders
 
-1. Extract any archive first. Choose **Emulator Options → Shaders → Import shader**.
-   Choose a [tested Libretro preset](COMPATIBLE-SHADERS.md) or see the
-   [supported formats](../examples/shaders/README.md). For a preset, keep the
-   sources alongside it. Desktop reads them automatically. Android prompts for
-   each distinct source. Rename duplicates before import.
-   Import checks the files. The GPU compiles the effect when you use it in a game.
-2. In **Game Options → Shaders**, select **Off** or one installed file.
-   Desktop uses **Save** or **Cancel**. Android saves immediately, including
-   under **Menu → Settings → Shaders** during play.
+On Desktop open **Features → Shaders**. The running game takes priority over
+the library selection. On Android open **Shaders** from the library menu to
+manage files, from a game's ⋮ menu to configure it, or from **Menu → Shaders**
+during play. Without a game only the shared library is available.
+
+1. Extract the archive and choose **Import shader or graphics pack**. For a
+   [tested Libretro preset](COMPATIBLE-SHADERS.md), keep its folder structure.
+   Desktop reads its sources automatically. Android asks for each distinct
+   source. Rename duplicates before import. Import checks the files. The GPU
+   compiles the effect when you use it.
+2. Choose a **Display shader** and a **Graphics pack** independently, or set
+   either to **Off**. Desktop uses **Save** or **Cancel**. Android saves each
+   selection immediately. Import, export and removal are immediate on both.
 
 | File | Effect | When it applies |
 | --- | --- | --- |
@@ -121,9 +125,9 @@ also cycle the current entry's filter. See [filter choices and rendering cost](G
 | `.glslp` | Libretro display preset with 1–4 passes | On return to play |
 | `.phgfx` | One 3D material, listed only for the matching game ID | On game restart |
 
-**Restart the game whenever switching to or from a pack**, including after
-removal. The [presentation filter](#presentation-filter) is saved separately.
-Switching files or choosing **Off** clears this game's adjustments.
+Restart after changing or removing a pack. Existing pack selections migrate
+automatically. Only switching off or replacing the display shader clears its
+adjustments. The [scaling filter](#presentation-filter) is saved separately.
 
 During normal play, select a preset with parameters and choose **Tune Shader**.
 The game keeps running at the same size and position. Sliders replace the
@@ -136,11 +140,10 @@ On desktop, the main toolbar remains available. Use **F12** to leave
 game-only fullscreen and see the controls. Changing the filter or rotation
 keeps tuning active. Switching pages discards unsaved changes.
 
-- **Original** temporarily bypasses the shader and keeps the selected filter.
+- **Original** bypasses the display shader and keeps the filter and active pack.
 - **Defaults** restores the preset values and clears **Original**.
-- **Save** returns to the usual controls. Desktop also saves pending Game
-  Options. Android already saved the file choice when you selected it.
-- **Cancel** discards tuning changes. Desktop returns to Game Options.
+- **Save** returns to the usual controls. Desktop also saves the two selections.
+- **Cancel** discards tuning changes. Desktop returns to Shaders.
   Android returns to play, as does Back.
 
 [Depth effects](../examples/shaders/README.md#depth-atmosphere) temporarily
@@ -148,8 +151,20 @@ use the filter alone with xBRZ or when shared depth is missing.
 If a new display effect fails to compile or allocate, the previous working
 effect stays active. At launch or after a failed resize the filter takes over.
 
-Remove files in **Emulator Options → Shaders**. This resets affected entries
-to **Off** and keeps the original source files and saved filters.
+**Export** saves a ZIP containing the installed file and any preset sources.
+Extract it before importing. Per-game slider values stay with the game.
+**Remove** clears that selection for every affected game and keeps the
+original import files. On Android tap the library item for both actions.
+
+### Material Inspector (Desktop)
+
+With a GLES 1.x GPU game running, open **Shaders** and choose **Capture materials**
+during a 3D scene. Select a signature and use **Highlight in game** to see
+matching surfaces in magenta for four seconds. Disable any active pack and
+restart before highlighting. Reopen **Shaders**, choose a color effect, enter
+a new name and select **Create graphics pack**. This installs a
+[single-material pack](../examples/shaders/README.md#game-specific-graphics-packs).
+Save and restart to apply it. Objects sharing a signature receive the same edit.
 
 ## Global PocketPC options
 
@@ -337,6 +352,7 @@ These are actions or live controls, rather than additional per-game settings.
 | **Add/Replace Data** | Desktop and Android. Choose a destination and browse or create subfolders. Gizmondo adds **SD Card**. **Device Root** is shared on Pocket PC and private to each Windows CE image. ZIP extraction preserves folders. |
 | **Rename**, **Remove**, **Application ID** | Both platforms; library management. Removing a title is distinct from stopping its emulation. |
 | **Upscale ×2** | Desktop action for the running session. PocketPC and Gizmondo can display the image at twice its usual windowed size when space allows. Windows CE images continue to fit the available area. The action can grow the window within the monitor bounds. |
+| **Shaders** | [Manage files, assign effects and tune a preset](#shaders). |
 | **Scaling Filter**, **Rotation**, **Fullscreen** | See [per-application filters](#presentation-filter). The in-game rotation button (F7 on Desktop) turns the picture 90° clockwise per press and saves the angle for this game. F12 toggles fullscreen. |
 | **Screenshot**, **Record video** | Desktop F10 and F11 capture the rendered game rectangle with its rotation, filter and visible shader effects. A snapshot saves emulation state separately. |
 | **Save Snapshot**, **Restore Snapshot** | See [snapshot controls and slot locations](FRONTENDS.md#experimental-snapshots). |

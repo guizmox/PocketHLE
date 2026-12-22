@@ -1,9 +1,9 @@
 # Compatible shaders
 
 Download the [tested Libretro GLSL archive](https://github.com/libretro/glsl-shaders/archive/69d34290a8bb300764b7fcf4171c820874c6e09a.zip) and extract it. Keep the folders intact.
-In **Emulator Options → Shaders → Import shader**, select a **.glslp** file.
+In **Shaders → Import shader or graphics pack**, select a **.glslp** file.
 On Android, choose each requested source from the extracted archive.
-Select the preset in **Game Options → Shaders**. See [shader controls](OPTIONS.md#shaders).
+Choose it under **Display shader** for the game. See [shader controls](OPTIONS.md#shaders).
 
 ## Start here
 

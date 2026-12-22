@@ -295,8 +295,9 @@ retain their own filters. See [shader controls](OPTIONS.md#shaders).
 
 For a material pack, use [ChicaneBlue](../examples/shaders/README.md#game-specific-graphics-packs)
 on the matching entry and check that another game does not list it. Restart
-with the pack selected, then restore a snapshot and wait for a new draw.
-After removal and restart, verify the original colors and the saved filter.
+with a pack and a preset selected, then restore a snapshot and wait for a new draw.
+Check that **Original** keeps the pack. Remove the pack and restart. Verify the
+original material and the saved preset, slider values and filter.
 Run the native pack test separately on Linux with EGL.
 
 ```sh

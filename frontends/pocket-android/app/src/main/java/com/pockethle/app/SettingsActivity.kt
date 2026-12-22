@@ -2,8 +2,6 @@ package com.pockethle.app
 
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
-import kotlinx.coroutines.CancellationException
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.Toolbar
 import androidx.lifecycle.lifecycleScope
@@ -39,136 +37,9 @@ class SettingsActivity : HostKeyActivity() {
 
     class GlobalPreferencesFragment : ScrollingTitlePreferenceFragment() {
         private lateinit var rootDir: String
-        private var descriptor: ExternalShader.Document? = null
-        private val sourceUris = arrayListOf<String>()
-
-        override fun onSaveInstanceState(outState: Bundle) {
-            super.onSaveInstanceState(outState)
-            descriptor?.let {
-                outState.putStringArrayList("sourceUris", ArrayList(sourceUris))
-                outState.putString("presetName", it.name)
-                outState.putByteArray("presetBytes", it.bytes)
-            }
-        }
-
-        private val shaderPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            val pending = descriptor
-            descriptor = null
-            if (uri == null) {
-                sourceUris.clear()
-                return@registerForActivityResult
-            }
-            val app = requireContext().applicationContext
-            lifecycleScope.launch {
-                val message = try {
-                    val input = pending ?: withContext(Dispatchers.IO) {
-                        ExternalShader.document(app.contentResolver, uri, false)
-                    }
-                    if (pending != null) sourceUris.add(uri.toString())
-                    if (input.name.endsWith(".glslp", true)) {
-                        val paths = LibretroPreset.parse(input.bytes).passes.map { it.source }.distinct()
-                        if (sourceUris.size < paths.size) {
-                            AlertDialog.Builder(requireContext())
-                                .setTitle("Shader source ${sourceUris.size + 1} of ${paths.size}")
-                                .setMessage("Choose ${paths[sourceUris.size]} from the extracted pack.")
-                                .setNegativeButton("Cancel", null)
-                                .setPositiveButton("Choose") { _, _ ->
-                                    descriptor = input
-                                    pickShader()
-                                }.show()
-                            return@launch
-                        }
-                    }
-                    val selected = sourceUris.toList()
-                    sourceUris.clear()
-                    val name = withContext(Dispatchers.IO) {
-                        val sources = selected.map {
-                            ExternalShader.document(app.contentResolver, android.net.Uri.parse(it), true)
-                        }
-                        ExternalShader.install(rootDir, input.name, input.bytes, sources)
-                    }
-                    refreshShaders()
-                    if (ExternalShader.isPack(name)) {
-                        "Pack imported. Select for the matching game, then restart it."
-                    } else {
-                        "Imported. Select in Game Options → Shaders to test on this GPU."
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    sourceUris.clear()
-                    if (isAdded) AlertDialog.Builder(requireContext())
-                        .setTitle("Shader import failed")
-                        .setMessage(e.message ?: "Check the selected files and try again.")
-                        .setPositiveButton(android.R.string.ok, null).show()
-                    return@launch
-                }
-                Toast.makeText(app, message, Toast.LENGTH_LONG).show()
-            }
-        }
-
-        private fun pickShader(): Unit = shaderPicker.launch(arrayOf("*/*"))
-
-        private var shaderRefresh: kotlinx.coroutines.Job? = null
-
-        private fun refreshShaders() {
-            if (preferenceScreen.key != "emulator_options") return
-            val group = findPreference<androidx.preference.PreferenceCategory>("shader_options") ?: return
-            shaderRefresh?.cancel()
-            shaderRefresh = lifecycleScope.launch {
-                val files = withContext(Dispatchers.IO) { runCatching { ExternalShader.files(rootDir) } }
-                if (!isAdded) return@launch
-                while (group.preferenceCount > 1) group.removePreference(group.getPreference(1))
-                if (files.getOrNull().isNullOrEmpty()) {
-                    group.addPreference(Preference(requireContext()).apply {
-                        title = if (files.isSuccess) "No shaders installed" else "Shader directory unavailable"
-                        isSelectable = false
-                    })
-                }
-                files.getOrNull()?.forEach { file ->
-                    group.addPreference(Preference(requireContext()).apply {
-                        title = file.name
-                        summary = "Remove from the shared shader library…"
-                        isPersistent = false
-                        setOnPreferenceClickListener {
-                            AlertDialog.Builder(requireContext())
-                                .setTitle("Remove ${file.name}?")
-                                .setMessage("Remove this copy and disable it for all games? The original file will be kept.")
-                                .setNegativeButton("Cancel", null)
-                                .setPositiveButton("Remove") { _, _ -> removeShader(file.name) }
-                                .show()
-                            true
-                        }
-                    })
-                }
-            }
-        }
-
-        private fun removeShader(name: String) {
-            lifecycleScope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val response = JSONObject(NativeBridge.clearDisplayShader(rootDir, name))
-                        check(response.optBoolean("ok")) { response.optString("error") }
-                        ExternalShader.remove(rootDir, name)
-                    }
-                }
-                if (!isAdded) return@launch
-                val message = result.fold({ "Removed $name" }, { "Cannot remove shader: ${it.message}" })
-                Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
-                refreshShaders()
-            }
-        }
-
         private var current: LauncherConfig = LauncherConfig.default()
         private var original: LauncherConfig = current
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
-            val name = savedInstanceState?.getString("presetName")
-            val bytes = savedInstanceState?.getByteArray("presetBytes")
-            if (name != null && bytes != null) {
-                descriptor = ExternalShader.Document(name, bytes)
-                sourceUris.addAll(savedInstanceState.getStringArrayList("sourceUris").orEmpty())
-            }
             rootDir = LibraryPaths.root(requireContext())
             current = readConfig() ?: LauncherConfig.default()
             original = current
@@ -369,12 +240,6 @@ class SettingsActivity : HostKeyActivity() {
                     true
                 }
             })
-            findPreference<Preference>("import_shader")!!.setOnPreferenceClickListener {
-                descriptor = null
-                sourceUris.clear()
-                pickShader()
-                true
-            }
             findPreference<androidx.preference.PreferenceCategory>("graphics_options")!!.addPreference(SwitchPreferenceCompat(requireContext()).apply {
                 key="gpu_renderer"; title="GPU rendering"; isPersistent=false; isChecked=current.gpuRenderer
                 summary="Host OpenGL for OpenGL ES 1.x. Takes effect the next time a game launches."
@@ -510,7 +375,6 @@ class SettingsActivity : HostKeyActivity() {
 
         override fun onResume() {
             super.onResume()
-            refreshShaders()
             // Reload independently saved visual bindings before any later preference write.
             readConfig()?.let {
                 current = it

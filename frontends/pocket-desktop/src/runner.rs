@@ -1286,6 +1286,8 @@ pub(crate) type SystemMediaView = Arc<Mutex<Option<SystemMediaStatus>>>;
 /// Command pushed by the GUI thread into the running emulator.
 #[derive(Debug, Clone)]
 pub enum InputCommand {
+    ScanMaterials(Sender<pocket_core::winceapi::gles::pack::MaterialKey>),
+    HighlightMaterial(pocket_core::winceapi::gles::pack::MaterialKey, Sender<Result<(), String>>),
     #[cfg(feature = "unicorn")]
     SaveSnapshot(Sender<Result<u64, String>>),
     SystemMedia(SystemMediaCommand),
@@ -1646,6 +1648,10 @@ impl RunHook {
                             pending.push_back(ev);
                         }
 
+                        Ok(InputCommand::ScanMaterials(tx)) => pocket_core::winceapi::gles::scan_materials(tx),
+                        Ok(InputCommand::HighlightMaterial(key, tx)) => {
+                            let _ = tx.send(pocket_core::winceapi::gles::highlight_material(key));
+                        }
                         Ok(InputCommand::SystemMedia(command)) => {
                             self.media_commands.push(command);
                         }

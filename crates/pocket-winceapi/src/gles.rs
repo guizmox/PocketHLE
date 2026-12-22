@@ -639,6 +639,19 @@ fn with_ctx<R>(f: impl FnOnce(&mut Context) -> R) -> R {
     CTX.with(|context| f(&mut context.borrow_mut()))
 }
 
+/// Desktop inspector commands run on the guest thread, with its current GLES 1.x context.
+pub fn scan_materials(output: std::sync::mpsc::Sender<pack::MaterialKey>) {
+    with_ctx(|ctx| {
+        if let Some(gpu) = ctx.attachment_renderer() {
+            gpu.scan_materials(output);
+        }
+    });
+}
+
+pub fn highlight_material(key: pack::MaterialKey) -> Result<(), String> {
+    with_ctx(|ctx| ctx.attachment_renderer().ok_or("No active GLES 1.x GPU context")?.highlight_material(key))
+}
+
 // ---- transform -------------------------------------------------------------
 
 fn gl_matrix_mode(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

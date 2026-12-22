@@ -18,6 +18,7 @@ import androidx.recyclerview.widget.RecyclerView
  */
 class GameAdapter(
     private val onRun: (GameEntry) -> Unit,
+    private val onShaders: (GameEntry) -> Unit,
     private val onSettings: (GameEntry) -> Unit,
     private val onAddData: (GameEntry) -> Unit,
     private val onSwitchExecutable: (GameEntry) -> Unit,
@@ -85,6 +86,7 @@ class GameAdapter(
             popup.menu.add(0, 2, 1, R.string.action_play)
             popup.menu.add(0, 3, 2, "Rename...")
             popup.menu.add(0, 0, 3, R.string.action_settings)
+            popup.menu.add(0, 8, 3, "Shaders")
             popup.menu.add(0, 6, 4, "Add/Replace Data")
             if (!entry.isGizmondo) popup.menu.add(0, 7, 5, "Switch Launch Executable")
             popup.menu.add(0, 1, 6, R.string.action_remove)
@@ -95,6 +97,7 @@ class GameAdapter(
                     3 -> onRename(entry)
                     4 -> onInformation(entry)
                     0 -> onSettings(entry)
+                    8 -> onShaders(entry)
                     6 -> onAddData(entry)
                     7 -> onSwitchExecutable(entry)
                     1 -> onRemove(entry)

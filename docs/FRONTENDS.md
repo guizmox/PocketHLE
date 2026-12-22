@@ -112,9 +112,9 @@ The toolbar groups **Game library**, **Settings**, **Features**, **Snapshot** an
 **About**. Small windows scroll horizontally. Use directions to select a button,
 South to activate it, and **L3** to switch between the toolbar and page.
 **Return to game** resumes a session running behind a settings page.
-Choose [shaders](OPTIONS.md#shaders) in **Game Options**.
 
-Features provides **Upscale ×2**, **Scaling Filter**, **Rotation**, **Fullscreen**,
+Features provides **Upscale ×2**, **Scaling Filter**, **Rotation**,
+[**Shaders**](OPTIONS.md#shaders), **Fullscreen**,
 **Screenshot** and **Record video**. See [display actions and settings](OPTIONS.md#other-launcher-and-in-game-actions)
 for window sizing, and [Scaling Filter](OPTIONS.md#presentation-filter) for the selection
 saved to each entry. Fullscreen gameplay hides the host toolbar.

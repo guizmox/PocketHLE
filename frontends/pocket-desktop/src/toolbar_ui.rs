@@ -15,6 +15,7 @@ pub enum Action {
     Gizmondo,
     Upscale,
     Filter,
+    Shaders,
     Rotation,
     Fullscreen,
     Screenshot,
@@ -59,6 +60,7 @@ fn button(ui: &mut Ui, action: Action, state: &State<'_>, width: f32) -> bool {
         PocketPc => "PocketPC".into(),
         Gizmondo => "Gizmondo".into(),
         Upscale => "Upscale ×2".into(),
+        Shaders => "Shaders".into(),
         Filter => format!("Scaling Filter (F9)\n{}", state.filter),
         Rotation => format!("Rotation: {}° (F7)", state.rotation),
         Fullscreen => "Fullscreen (F12)".into(),
@@ -164,6 +166,12 @@ fn group(
             ui.horizontal(|ui| {
                 let width = span / row.len() as f32 - GAP;
                 for action in row {
+                    // Share the first row's width without wrapping the filter onto a third line.
+                    let width = match action {
+                        Action::Filter => width + 22.0,
+                        Action::Shaders => width - 22.0,
+                        _ => width,
+                    };
                     if button(ui, *action, state, width) {
                         *selected = Some(*action);
                     }
@@ -223,10 +231,10 @@ pub fn show(ui: &mut Ui, state: &State<'_>) -> Output {
                     ui,
                     "FEATURES",
                     &[
-                        &[Upscale, Filter, Rotation],
+                        &[Upscale, Filter, Rotation, Shaders],
                         &[Fullscreen, Screenshot, Recording],
                     ],
-                    134.0,
+                    99.0,
                     state,
                     &mut action,
                 );
@@ -367,6 +375,7 @@ mod tests {
             "Upscale ×2",
             "Scaling Filter (F9)\nReconstruction",
             "Rotation: 270° (F7)",
+            "Shaders",
             "Fullscreen (F12)",
             "Screenshot (F10)",
             "Record video (F11)",
@@ -377,6 +386,7 @@ mod tests {
             .map(|label| text_rect(&output.shapes, label))
             .collect();
         for (i, rect) in rects.iter().enumerate() {
+            assert!(rect.height() <= 32., "{} uses more than two lines: {:?}", labels[i], rect);
             for (j, other) in rects.iter().enumerate().skip(i + 1) {
                 assert!(
                     !rect.intersects(*other),
@@ -418,6 +428,7 @@ mod tests {
             ("Scaling Filter (F9)\nReconstruction", Action::Filter),
             ("Save Snapshot (F5)", Action::SaveSnapshot),
             ("Restore Snapshot (F6)", Action::RestoreSnapshot),
+            ("Shaders", Action::Shaders),
             ("About", Action::About),
         ] {
             let rect = text_rect(&output.shapes, label);

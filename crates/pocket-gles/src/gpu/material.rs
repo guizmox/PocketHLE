@@ -1,7 +1,7 @@
 //! Optional draw selection. Never decode, read back or copy pixels to identify a texture.
 use super::{HashMap, HashSet, PipelineState, TexEnvMode, Texture, TextureStage, GL_RGBA};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TextureKey {
     pub width: u32,
@@ -36,7 +36,7 @@ impl TextureKey {
 }
 
 /// A draw signature, not a unique object ID. Other texture units may be active.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialKey {
     pub texture: TextureKey,
@@ -99,6 +99,58 @@ impl Matcher {
         let hit = TextureKey::from_texture(tex) == Some(k.texture);
         self.cache.insert(name, (tex.revision, hit));
         hit
+    }
+}
+
+/// Short, explicit diagnostic on the owning GL thread. No guest names leave the renderer.
+pub(super) struct Scan {
+    pub(super) until: std::time::Instant,
+    pub(super) output: std::sync::mpsc::Sender<MaterialKey>,
+    pub(super) keys: Vec<MaterialKey>,
+    pub(super) textures: HashMap<u32, (u64, Option<TextureKey>)>,
+}
+
+impl Scan {
+    pub(super) fn observe(
+        &mut self,
+        state: &PipelineState,
+        stages: &[TextureStage],
+        names: [u32; 6],
+        textures: &HashMap<u32, Texture>,
+        resident: &HashSet<u32>,
+    ) {
+        for stage in stages {
+            if self.keys.len() >= 128 || self.textures.len() >= 256 {
+                break;
+            }
+            let name = names[stage.unit];
+            let Some(tex) = textures.get(&name) else {
+                continue;
+            };
+            if resident.contains(&name) || tex.gpu_copy.is_some() {
+                continue;
+            }
+            // Sample each guest name once. Skip animated replacements during this scan.
+            let (revision, texture) = *self
+                .textures
+                .entry(name)
+                .or_insert_with(|| (tex.revision, TextureKey::from_texture(tex)));
+            if revision != tex.revision {
+                continue;
+            }
+            let Some(texture) = texture else { continue };
+            let key = MaterialKey {
+                texture,
+                unit: stage.unit,
+                env: stage.env,
+                alpha_test: state.alpha_test,
+                blend: state.blend,
+            };
+            if !self.keys.contains(&key) {
+                self.keys.push(key);
+                let _ = self.output.send(key);
+            }
+        }
     }
 }
 

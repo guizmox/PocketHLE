@@ -1,4 +1,6 @@
 //! Installed shaders are private copies. Never remove an import source by path.
+#[path = "material_inspector.rs"]
+mod material_inspector;
 use crate::{
     controller_ui,
     external_shader::{read_file, validate},
@@ -65,7 +67,7 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
     let next = if is_pack(name) {
         "Select for the matching game, then restart it."
     } else {
-        "Select in Game Options → Shaders to test on this GPU."
+        "Select for a game to test on this GPU."
     };
     Ok(format!("Imported {name}. {next}"))
 }
@@ -243,9 +245,31 @@ impl Tuner {
     }
 }
 
+pub struct Draft {
+    pub id: String,
+    pub shader: String,
+    pub pack: String,
+    pub values: Values,
+}
+
+impl From<&pocket_library::GameEntry> for Draft {
+    fn from(game: &pocket_library::GameEntry) -> Self {
+        Self {
+            id: game.id.clone(),
+            shader: game.settings.display_shader.clone(),
+            pack: game.settings.graphics_pack.clone(),
+            values: game.settings.shader_parameters.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ShaderLibrary {
     pub tuner: Option<Tuner>,
+    pub draft: Option<Draft>,
+    pub return_from_highlight: bool,
+    pub inspector: material_inspector::Inspector,
+    pub exporting: Option<String>,
     names: Vec<String>,
     targets: std::collections::HashMap<String, String>,
     controls: Option<(String, Result<Vec<Parameter>, String>)>,
@@ -255,10 +279,29 @@ pub struct ShaderLibrary {
 
 pub enum Action {
     Import,
+    Export(String),
     Removed(PathBuf),
 }
 
 impl ShaderLibrary {
+    pub fn inspect(
+        &mut self,
+        ui: &mut egui::Ui,
+        input: &std::sync::mpsc::Sender<crate::runner::InputCommand>,
+        root: &Path,
+        draft: &mut Draft,
+    ) -> bool {
+        match self.inspector.show(ui, input, root, &draft.id) {
+            Some(material_inspector::Action::Created(file)) => {
+                self.refresh(root);
+                draft.pack = file;
+            }
+            Some(material_inspector::Action::ShowGame) => return true,
+            None => {}
+        }
+        false
+    }
+
     pub fn refresh(&mut self, root: &Path) {
         self.confirm = None;
         self.names.clear();
@@ -278,50 +321,71 @@ impl ShaderLibrary {
         result.unwrap_or_else(|e| format!("Shader import failed: {e}"))
     }
 
+    pub fn export(&mut self, root: &Path, path: &Path) -> Result<(), String> {
+        let name = self.exporting.take().ok_or("Select a file first")?;
+        if !installed(root)?.contains(&name) {
+            return Err("File no longer available".into());
+        }
+        let file = root.join("shaders").join(&name);
+        let bytes = read_file(&file)?;
+        let sources = if name.to_ascii_lowercase().ends_with(".glslp") {
+            crate::external_shader::read_preset(&file, &bytes)?.1
+        } else {
+            Vec::new()
+        };
+        write_new(
+            path,
+            &pocket_library::shader_preset::export_zip(&name, &bytes, &sources)?,
+        )
+    }
+
     pub fn choose(
         &mut self,
         ui: &mut egui::Ui,
         id: &str,
         root: &Path,
-        selection: &mut String,
-        values: &mut Values,
+        draft: &mut Draft,
         live: bool,
     ) {
-        let before = selection.clone();
-        ui.heading("Shaders");
-        if let Some(error) = &self.error {
-            ui.label(error);
+        if self.error.is_some() {
             return;
         }
-        let available =
-            |name: &String| !is_pack(name) || self.targets.get(name).is_some_and(|game| game == id);
-        if !self.names.contains(selection) || !available(selection) {
-            selection.clear();
-        }
-        let label = if selection.is_empty() {
-            "Off"
-        } else {
-            selection.as_str()
-        };
-        controller_ui::ComboBox::from_id_source("game_display_shader")
-            .selected_text(label)
-            .show_ui(ui, |ui| {
-                controller_ui::selectable_value(ui, selection, String::new(), "Off");
-                for name in self.names.iter().filter(|n| available(n)) {
-                    controller_ui::selectable_value(ui, selection, name.clone(), name.as_str());
+        for (label, selection, pack) in [
+            ("Display shader", &mut draft.shader, false),
+            ("Graphics pack", &mut draft.pack, true),
+        ] {
+            let before = selection.clone();
+            let available = |name: &String| {
+                if pack {
+                    self.targets.get(name).is_some_and(|game| game == id)
+                } else {
+                    !is_pack(name)
                 }
-            });
-        if !self.names.iter().any(available) {
-            ui.weak("Import files in Emulator Options → Shaders.");
+            };
+            if !self.names.contains(selection) || !available(selection) {
+                selection.clear();
+            }
+            ui.label(label);
+            controller_ui::ComboBox::from_id_source(label)
+                .selected_text(if selection.is_empty() {
+                    "Off"
+                } else {
+                    selection.as_str()
+                })
+                .show_ui(ui, |ui| {
+                    controller_ui::selectable_value(ui, selection, String::new(), "Off");
+                    for name in self.names.iter().filter(|n| available(n)) {
+                        controller_ui::selectable_value(ui, selection, name.clone(), name.as_str());
+                    }
+                });
+            if !pack && *selection != before {
+                draft.values.clear();
+                self.controls = None;
+            }
         }
-        if before != *selection {
-            values.clear();
-            self.controls = None;
-        }
-        if is_pack(selection) {
-            ui.weak("3D graphics pack · Restart the game to apply or remove.");
-            return;
-        }
+        ui.weak("Restart the game after changing the graphics pack.");
+        let selection = &draft.shader;
+        let values = &draft.values;
         if !selection.to_ascii_lowercase().ends_with(".glslp") {
             return;
         }
@@ -365,9 +429,8 @@ impl ShaderLibrary {
         ui: &mut egui::Ui,
         library: &mut pocket_library::Library,
     ) -> Option<Action> {
-        ui.heading("Shaders");
-        ui.label("Manage shared files here. Choose an effect in Game Options → Shaders.");
-        if controller_ui::button(ui, "Import shader…").clicked() {
+        ui.heading("Shared library");
+        if controller_ui::button(ui, "Import shader or graphics pack…").clicked() {
             self.confirm = None;
             return Some(Action::Import);
         }
@@ -377,6 +440,7 @@ impl ShaderLibrary {
             ui.weak("No shaders installed.");
         }
         let mut confirmed = None;
+        let mut export = None;
         for name in &self.names {
             ui.push_id(name, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -389,11 +453,19 @@ impl ShaderLibrary {
                         if controller_ui::button(ui, "Confirm removal").clicked() {
                             confirmed = Some(name.clone());
                         }
-                    } else if controller_ui::button(ui, "Remove…").clicked() {
-                        self.confirm = Some(name.clone());
+                    } else {
+                        if controller_ui::button(ui, "Export…").clicked() {
+                            export = Some(name.clone());
+                        }
+                        if controller_ui::button(ui, "Remove…").clicked() {
+                            self.confirm = Some(name.clone());
+                        }
                     }
                 });
             });
+        }
+        if let Some(name) = export {
+            return Some(Action::Export(name));
         }
         let name = confirmed?;
         let result = library
@@ -452,6 +524,14 @@ mod tests {
         let mut ui = ShaderLibrary::default();
         ui.refresh(root);
         assert_eq!(ui.targets[name], "GZGA200016");
+        let archive = root.join("pack.zip");
+        ui.exporting = Some(name.into());
+        ui.export(root, &archive).unwrap();
+        let exported = fs::read(&archive).unwrap();
+        assert!(exported.starts_with(b"PK"));
+        ui.exporting = Some(name.into());
+        assert!(ui.export(root, &archive).is_err());
+        assert_eq!(fs::read(&archive).unwrap(), exported);
         assert!(install(root, &path).is_err());
         remove(root, name).unwrap();
         ui.refresh(root);

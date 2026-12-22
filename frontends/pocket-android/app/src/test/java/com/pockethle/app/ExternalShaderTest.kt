@@ -14,10 +14,11 @@ class ExternalShaderTest {
         val old = org.json.JSONObject().put("upscale_filter", "smaa").put("unrelated", true)
         val original = GameSettings.fromJson(old)
         assertEquals("", original.displayShader)
-        val json = original.copy(displayShader = "A.glslp", shaderParameters = mapOf("GAIN" to 0.6f)).toJson()
+        val json = original.copy(displayShader = "A.glslp", graphicsPack = "Blue.phgfx", shaderParameters = mapOf("GAIN" to 0.6f)).toJson()
         assertTrue(json.getBoolean("unrelated"))
         val loaded = GameSettings.fromJson(json)
         assertEquals("A.glslp", loaded.displayShader)
+        assertEquals("Blue.phgfx", loaded.graphicsPack)
         assertEquals("smaa", loaded.upscaleFilter)
         assertEquals(mapOf("GAIN" to 0.6f), loaded.shaderParameters)
         assertEquals("", GameSettings.fromJson(loaded.copy(displayShader = "").toJson()).displayShader)
@@ -87,9 +88,24 @@ class ExternalShaderTest {
         val doc = ExternalShader.Document("pass.glsl", shader.toByteArray())
         val preset = "shaders=2\nshader0=pass.glsl\nshader1=pass.glsl"
         ExternalShader.install(root, "Gain.glslp", preset.toByteArray(), listOf(doc))
+        val exported = ExternalShader.exportZip(root, "Gain.glslp")
+        val entries = mutableMapOf<String, ByteArray>()
+        java.util.zip.ZipInputStream(exported.inputStream()).use { input ->
+            while (true) {
+                val entry = input.nextEntry ?: break
+                entries[entry.name] = input.readBytes()
+            }
+        }
+        val descriptor = entries.getValue("Gain.glslp")
+        val docs = LibretroPreset.parse(descriptor).passes.map {
+            assertTrue(it.source.startsWith("sources/"))
+            ExternalShader.Document(it.source.substringAfter('/'), entries.getValue(it.source))
+        }
+        ExternalShader.install(root, "Again.glslp", descriptor, docs)
+        assertEquals(2, ExternalShader.load(root, "Again.glslp").preset!!.passes.size)
         val values = mapOf("a" to 0.3f, "b" to 0.8f)
         for ((id, gain) in values) {
-            val settings = read(id).copy(displayShader = "Gain.glslp", upscaleFilter = "smaa",
+            val settings = read(id).copy(displayShader = "Gain.glslp", graphicsPack = "Blue.phgfx", upscaleFilter = "smaa",
                 shaderParameters = mapOf("GAIN" to gain))
             val saved = JSONObject(NativeBridge.writeGameSettings(root, id, settings.toJson().toString()))
             assertTrue(saved.toString(), saved.optBoolean("ok"))
@@ -104,6 +120,7 @@ class ExternalShaderTest {
         for (id in values.keys) {
             val settings = read(id)
             assertEquals("", settings.displayShader)
+            assertEquals("Blue.phgfx", settings.graphicsPack)
             assertTrue(settings.shaderParameters.isEmpty())
             assertEquals("smaa", settings.upscaleFilter)
         }
