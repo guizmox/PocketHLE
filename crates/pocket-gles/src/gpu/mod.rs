@@ -1406,6 +1406,7 @@ pub struct Renderer {
     host: Host,
     gl: Gl,
     program: u32,
+    vertex_override: Option<Box<ProgramState>>,
     alternate_program: Option<ProgramState>,
     affine_program: bool,
     combiner_programs: HashMap<(SpecializedShader, bool), ProgramState>,
@@ -1654,6 +1655,7 @@ impl Renderer {
                 host,
                 gl,
                 program: 0,
+                vertex_override: None,
                 alternate_program: None,
                 affine_program: false,
                 combiner_programs: HashMap::new(),
@@ -2960,6 +2962,34 @@ impl Renderer {
         }
     }
 
+    /// Install a trusted GLSL vec2 expression of the projected vec4 `clip` on
+    /// this surface only. Call on configuration changes, never per draw.
+    /// None restores stock rendering. A failed replacement leaves it unchanged.
+    pub fn set_vertex_override(&mut self, expression: Option<&str>) -> Result<(), String> {
+        if expression.is_none() && self.vertex_override.is_none() {
+            return Ok(());
+        }
+        self.host.make_current()?;
+        let next = if let Some(expr) = expression {
+            if expr.len() > 1024
+                || expr.trim().is_empty()
+                || expr.contains(['\\', '\0', '\n', '\r', '#', ';', '{', '}'])
+            {
+                return Err("expected one vertex XY expression".into());
+            }
+            let vs = format!("#define POCKET_CLIP_XY(clip) ({expr})\n{VERTEX}");
+            Some(Box::new(unsafe {
+                self.compile_draw_variant(&vs, FRAGMENT, &[])?
+            }))
+        } else {
+            None
+        };
+        if let Some(old) = std::mem::replace(&mut self.vertex_override, next) {
+            unsafe { (self.gl.DeleteProgram)(old.0) };
+        }
+        Ok(())
+    }
+
     fn swap_program_state(&mut self, other: &mut ProgramState) {
         std::mem::swap(&mut self.program, &mut other.0);
         std::mem::swap(&mut self.uniforms, &mut other.1);
@@ -3099,7 +3129,19 @@ impl Renderer {
             || combiner.as_ref().is_some_and(|(program, _)| {
                 program.framebuffer_needs_primitive_order(feedback_writes)
             });
-        let affine = state.coverage.is_none()
+        // Restrict edits to depth-tested perspective triangles. Keep special
+        // fragment programs intact and use the full fixed shader for edits.
+        let edited = self.vertex_override.is_some()
+            && !self.in_attachment_pass()
+            && state.depth_test
+            && matches!(mode, GL_TRIANGLES | GL_TRIANGLE_STRIP | GL_TRIANGLE_FAN)
+            && transforms.is_some_and(|t| t.projection[11] != 0. && t.projection[15] == 0.)
+            && state.coverage.is_none()
+            && combiner.is_none()
+            && !wide_draw
+            && !range;
+        let affine = !edited
+            && state.coverage.is_none()
             && combiner.is_none()
             && !range
             && mode != GL_POINTS
@@ -3136,7 +3178,8 @@ impl Renderer {
         if self.simple_active && !simple {
             self.select_simple_program(false)?;
         }
-        let untextured = state.coverage.is_none()
+        let untextured = !edited
+            && state.coverage.is_none()
             && combiner.is_none()
             && replay_offset_units == 0.
             && !simple
@@ -3284,7 +3327,15 @@ impl Renderer {
             }
             self.packed_scratch = packed;
         }
-        let combiner_state = if let Some((program, _)) = &combiner {
+        let mut override_state = if edited {
+            self.vertex_override.take()
+        } else {
+            None
+        };
+        let combiner_state = if let Some(shader) = &mut override_state {
+            self.swap_program_state(shader);
+            None
+        } else if let Some((program, _)) = &combiner {
             let mut shader = self.take_combiner_program(program, range)?;
             self.swap_program_state(&mut shader);
             Some((SpecializedShader::Combiner(program.id()), shader))
@@ -3884,7 +3935,10 @@ impl Renderer {
             // exports/reads/finish and explicit guest queries instead.
             Ok(())
         })();
-        if let Some((id, mut shader)) = combiner_state {
+        if let Some(mut shader) = override_state {
+            self.swap_program_state(&mut shader);
+            self.vertex_override = Some(shader);
+        } else if let Some((id, mut shader)) = combiner_state {
             self.swap_program_state(&mut shader);
             if self.combiner_programs.len() >= 128 {
                 for (_, (program, _, _)) in self.combiner_programs.drain() {
@@ -4179,6 +4233,9 @@ impl Drop for Renderer {
             self.retire_geometry(true);
             (self.gl.DeleteBuffers)(1, &self.buffer);
             (self.gl.DeleteBuffers)(1, &self.index_buffer);
+            if let Some(shader) = &self.vertex_override {
+                (self.gl.DeleteProgram)(shader.0);
+            }
             if let Some((program, _, _)) = &self.simple_program {
                 (self.gl.DeleteProgram)(*program);
             }
@@ -7596,14 +7653,21 @@ mod tests {
     #[test]
     #[ignore = "requires native desktop GL and GLES"]
     fn draw_variants_isolate_clip_and_surface_edits() {
-        let transforms = VertexTransforms {
+        let identity = || VertexTransforms {
             lighting: Default::default(),
             normal_matrix: IDENTITY,
             projection: IDENTITY,
             modelview: IDENTITY,
             textures: [IDENTITY; 6],
         };
+        let ortho = identity();
+        let mut transforms = identity();
+        transforms.modelview[14] = -1.;
+        transforms.projection[10] = 0.;
+        transforms.projection[11] = -1.;
+        transforms.projection[15] = 0.;
         let state = PipelineState {
+            depth_test: true,
             viewport: (0, 0, 8, 8),
             ..Default::default()
         };
@@ -7622,24 +7686,33 @@ mod tests {
             for simple in [false, true] {
                 gpu.set_surface_rgb565(simple).unwrap();
                 let mut target = RenderTarget::with_format(8, 8, simple);
-                let mut draw = |gpu: &mut Renderer, object_space| {
-                    gpu.clear(8, 8, &state, [0.; 4], 1., GL_COLOR_BUFFER_BIT)
-                        .unwrap();
-                    if object_space {
+                let mut draw = |gpu: &mut Renderer,
+                                transform: Option<&VertexTransforms>,
+                                state: &PipelineState| {
+                    gpu.clear(
+                        8,
+                        8,
+                        state,
+                        [0.; 4],
+                        1.,
+                        GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT,
+                    )
+                    .unwrap();
+                    if let Some(transform) = transform {
                         gpu.draw_object_space(
                             &target,
-                            &state,
+                            state,
                             GL_TRIANGLES,
                             &vertices,
                             &[],
                             &textures,
                             [0; 6],
-                            &transforms,
+                            transform,
                         )
                     } else {
                         gpu.draw(
                             &target,
-                            &state,
+                            state,
                             GL_TRIANGLES,
                             &vertices,
                             &[],
@@ -7657,7 +7730,7 @@ mod tests {
                 };
                 gpu.select_affine_program(true);
                 gpu.select_simple_program(simple).unwrap();
-                let original = draw(&mut gpu, true);
+                let original = draw(&mut gpu, Some(&transforms), &state);
                 assert_eq!(original, [[255, 0], [0, 0]]);
                 let (vs, fs) = affine_shader_sources();
                 let fs = if simple { SIMPLE_FRAGMENT } else { &fs };
@@ -7666,14 +7739,34 @@ mod tests {
                 let mut variant =
                     unsafe { gpu.compile_draw_variant(&vertex, &fragment, &[]).unwrap() };
                 gpu.swap_program_state(&mut variant);
-                assert_eq!(draw(&mut gpu, true), [[0, 0], [0, 255]]);
-                assert_eq!(draw(&mut gpu, false), [[0, 255], [0, 0]]);
+                assert_eq!(
+                    draw(&mut gpu, Some(&transforms), &state),
+                    [[0, 0], [0, 255]]
+                );
+                assert_eq!(draw(&mut gpu, None, &state), [[0, 255], [0, 0]]);
                 gpu.swap_program_state(&mut variant);
                 unsafe {
                     (gpu.gl.DeleteProgram)(variant.0);
                     assert!(gpu.compile_draw_variant(&vs, "invalid", &[]).is_err());
                 }
-                assert_eq!(draw(&mut gpu, true), original);
+                assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
+                gpu.set_vertex_override(Some("clip.xy + vec2(clip.w, 0.0)"))
+                    .unwrap();
+                let shifted = [[0, 0], [255, 0]];
+                assert_eq!(draw(&mut gpu, Some(&transforms), &state), shifted);
+                assert_eq!(draw(&mut gpu, None, &state), original);
+                assert_eq!(draw(&mut gpu, Some(&ortho), &state), original);
+                let mut overlay = state.clone();
+                overlay.depth_test = false;
+                assert_eq!(draw(&mut gpu, Some(&transforms), &overlay), original);
+                for bad in ["invalid", "clip.xy\0", "clip.xy\n#error"] {
+                    assert!(gpu.set_vertex_override(Some(bad)).is_err());
+                    assert_eq!(draw(&mut gpu, Some(&transforms), &state), shifted);
+                }
+                gpu.set_vertex_override(Some("clip.xy")).unwrap();
+                assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
+                gpu.set_vertex_override(None).unwrap();
+                assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
                 gpu.poll_error().unwrap();
             }
         }

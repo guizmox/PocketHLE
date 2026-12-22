@@ -168,8 +168,8 @@ allocation failure. Explicit D3DM reservations can fail. Snapshots omit GL handl
 
 GLES 1.x and D3DM route streamed, indexed and expanded geometry through
 [`Renderer::draw_inner`](../crates/pocket-gles/src/gpu/mod.rs). Its fixed
-shaders have two internal compile-time expressions, both undefined in
-normal builds. Imported [display shaders](OPTIONS.md#shaders) cannot set them.
+shaders have two internal compile-time expressions, both undefined by
+default. Imported [display shaders](OPTIONS.md#shaders) cannot set them.
 
 | Expression | Scope |
 | --- | --- |
@@ -181,10 +181,26 @@ overlays. Transform availability identifies neither a material nor a camera.
 Software rasterization, guest GLES 2.0 programs, driver probes, transfers
 and presentation run separately.
 
-Keep a linked variant with its own uniform locations and cached values.
-A failed candidate must leave the current program intact. The native test
-`draw_variants_isolate_clip_and_surface_edits` checks pixel positions,
-color and restoration on desktop GL and GLES.
+For the selected native window renderer, call
+`renderer.set_vertex_override(Some("clip.xy * vec2(0.9, 1.0)"))?`
+to narrow the projected geometry horizontally. Pass `None` to restore the
+original. The host supplies a trusted, single-line GLSL expression returning
+`vec2` from `vec4 clip` (up to 1,024 bytes). This is an internal API.
+The frontends do not load expressions from files or offer a new setting.
+
+The override applies to depth-tested triangles, strips and fans with a
+perspective matrix (W depends on Z and has no constant term). Attachment
+passes, coverage, NV combiners, units 4–5 and explicit LOD ranges keep
+their own programs. Edited draws use the full fixed shader, including on
+RGB565. This can cost more than the optimized path. A perspective HUD can
+still match, and adjacent draws using different paths can separate.
+
+Install only on configuration changes. A successful link replaces one
+program with its own uniform cache. Failure preserves the previous selection.
+The selection follows the surface across resolution changes and expires with
+the renderer. Reapply after recreation. The native test
+`draw_variants_isolate_clip_and_surface_edits` checks pixels, exclusions,
+failed replacement and restoration on desktop GL and GLES.
 
 </details>
 
