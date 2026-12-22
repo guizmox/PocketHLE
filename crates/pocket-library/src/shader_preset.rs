@@ -124,22 +124,14 @@ pub fn export_zip(name: &str, data: &[u8], sources: &[Vec<u8>]) -> Result<Vec<u8
         return Err("Invalid filename".into());
     }
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let mut add = |path: &str, bytes: &[u8]| -> Result<(), String> {
-        zip.start_file(path, zip::write::SimpleFileOptions::default())
-            .map_err(|e| e.to_string())?;
-        zip.write_all(bytes).map_err(|e| e.to_string())
-    };
     if name.to_ascii_lowercase().ends_with(".glslp") {
-        let preset = Preset::parse(data)?.build(sources)?;
-        let descriptor = preset
-            .descriptor(name)?
-            .replace("\".sources/", "\"sources/");
-        add(name, descriptor.as_bytes())?;
-        for (i, source) in sources.iter().enumerate() {
-            add(&format!("sources/{}", copy_name(name, i)), source)?;
-        }
+        Preset::parse(data)?
+            .build(sources)?
+            .write_zip(&mut zip, name, sources)?;
     } else {
-        add(name, data)?;
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .map_err(|e| e.to_string())?;
+        zip.write_all(data).map_err(|e| e.to_string())?;
     }
     zip.finish()
         .map(|z| z.into_inner())
@@ -343,6 +335,30 @@ impl Preset {
             self.settings.insert(p.id.clone(), p.default.to_string());
         }
         self
+    }
+
+    /// Write the same portable layout for standalone presets and complete packs.
+    pub fn write_zip<W: std::io::Write + std::io::Seek>(
+        &self,
+        zip: &mut zip::ZipWriter<W>,
+        name: &str,
+        sources: &[Vec<u8>],
+    ) -> Result<(), String> {
+        use std::io::Write;
+        if sources.len() != self.passes.len() || name.contains(['/', '\\', ':']) {
+            return Err("Invalid preset export".into());
+        }
+        let mut add = |path: &str, bytes: &[u8]| -> Result<(), String> {
+            zip.start_file(path, zip::write::SimpleFileOptions::default())
+                .map_err(|e| e.to_string())?;
+            zip.write_all(bytes).map_err(|e| e.to_string())
+        };
+        let descriptor = self.descriptor(name)?.replace("\".sources/", "\"sources/");
+        add(name, descriptor.as_bytes())?;
+        for (i, source) in sources.iter().enumerate() {
+            add(&format!("sources/{}", copy_name(name, i)), source)?;
+        }
+        Ok(())
     }
 
     pub fn descriptor(&self, name: &str) -> Result<String, String> {

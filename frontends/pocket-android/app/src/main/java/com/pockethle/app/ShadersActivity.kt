@@ -102,7 +102,9 @@ class ShadersActivity : HostKeyActivity() {
                         }
                     }
                     refreshShaders()
-                    if (ExternalShader.isPack(name)) {
+                    if (name.endsWith(".zip")) {
+                        "Imported ${name.removeSuffix(".zip")}. Choose both matching entries for the game and restart."
+                    } else if (ExternalShader.isPack(name)) {
                         "Pack imported. Select for the matching game, then restart it."
                     } else {
                         "Imported. Select the shader for a game to test on this GPU."
@@ -141,6 +143,7 @@ class ShadersActivity : HostKeyActivity() {
                     bindChoice("display_shader", names.filterNot(ExternalShader::isPack), settings)
                     bindChoice("graphics_pack", names.filter(ExternalShader::isPack), settings)
                     updateTuner(settings?.optString("display_shader").orEmpty())
+                    updateExport()
                 }
                 while (group.preferenceCount > 1) group.removePreference(group.getPreference(1))
                 if (files.getOrNull().isNullOrEmpty()) {
@@ -194,12 +197,13 @@ class ShadersActivity : HostKeyActivity() {
             val name = exporting ?: return@registerForActivityResult
             exporting = null
             if (uri == null) return@registerForActivityResult
+            val game = if (name.endsWith(".zip")) gameId else null
             val app = requireContext().applicationContext
             lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         checkNotNull(app.contentResolver.openOutputStream(uri)).use {
-                            ExternalShader.export(rootDir, name, app.cacheDir, it)
+                            ExternalShader.export(rootDir, name, app.cacheDir, it, game)
                         }
                     }
                 }
@@ -231,7 +235,11 @@ class ShadersActivity : HostKeyActivity() {
                 true
             }
             requireNotNull(findPreference<Preference>("save_preset")).setOnPreferenceClickListener {
-                savePreset()
+                nameExport(false)
+                true
+            }
+            requireNotNull(findPreference<Preference>("export_complete")).setOnPreferenceClickListener {
+                nameExport(true)
                 true
             }
             requireNotNull(findPreference<Preference>("tune")).setOnPreferenceClickListener {
@@ -267,21 +275,37 @@ class ShadersActivity : HostKeyActivity() {
                 if (!ok) Toast.makeText(context, "Could not save selection.", Toast.LENGTH_LONG).show()
                 else if (key == "display_shader") updateTuner(new.toString())
                 else Toast.makeText(context, "Restart the game to apply pack changes.", Toast.LENGTH_LONG).show()
+                if (ok) updateExport(key, new.toString())
                 ok
             }
         }
 
-        private fun savePreset() {
+        private fun updateExport(changed: String? = null, value: String = "") {
+            fun selection(key: String) = if (key == changed) value else findPreference<ListPreference>(key)?.value.orEmpty()
+            requireNotNull(findPreference<Preference>("export_complete")).isEnabled =
+                selection("display_shader").endsWith(".glslp", true) && ExternalShader.isPack(selection("graphics_pack"))
+        }
+
+        private fun nameExport(complete: Boolean) {
             val input = android.widget.EditText(requireContext()).apply {
                 hint = "Name without extension"
                 setSingleLine()
             }
             AlertDialog.Builder(requireContext())
-                .setTitle("Save as preset")
+                .setTitle(if (complete) "Export complete pack" else "Save as preset")
                 .setView(input)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save") { _, _ ->
-                    val stem = input.text.toString()
+                    val stem = input.text.toString().trim()
+                    if (complete) {
+                        if (!stem.matches(Regex("[A-Za-z0-9 _-]{1,64}"))) {
+                            Toast.makeText(requireContext(), "Use 1–64 letters (A–Z), digits, spaces, _ or -.", Toast.LENGTH_LONG).show()
+                            return@setPositiveButton
+                        }
+                        exporting = "$stem.zip"
+                        exportPicker.launch("$stem.zip")
+                        return@setPositiveButton
+                    }
                     val id = gameId
                     lifecycleScope.launch {
                         val result = withContext(Dispatchers.IO) {

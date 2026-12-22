@@ -954,6 +954,32 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_exportGraphicsPack<'a
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_exportCompletePack<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    root: JString<'a>,
+    id: JString<'a>,
+    stem: JString<'a>,
+    path: JString<'a>,
+) {
+    let result = (|| -> anyhow::Result<()> {
+        let root = jstring_to_path(&mut env, root).context("Missing root")?;
+        let id = jstring_to_string(&mut env, id).context("Missing game")?;
+        let stem = jstring_to_string(&mut env, stem).context("Missing pack name")?;
+        let path = jstring_to_path(&mut env, path).context("Missing destination")?;
+        let library = Library::open(&root)?;
+        let settings = &library.get(&id).context("Unknown game")?.settings;
+        pocket_session::shader_archive::export_complete(
+            &root, &id, &settings.graphics_pack, &settings.display_shader,
+            &settings.shader_parameters, &stem, &path,
+        )
+    })();
+    if let Err(e) = result {
+        let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_pockethle_app_NativeBridge_removeGraphicsPack<'a>(
     mut env: JNIEnv<'a>,
     _class: JClass<'a>,

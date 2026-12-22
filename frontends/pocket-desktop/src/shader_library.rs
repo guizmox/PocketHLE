@@ -21,7 +21,9 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
     {
         let name =
             pocket_session::shader_archive::import_zip(root, path).map_err(|e| e.to_string())?;
-        return Ok(if is_pack(&name) {
+        return Ok(if let Some(stem) = name.strip_suffix(".zip") {
+            format!("Imported {stem}. Choose both matching entries for the game and restart.")
+        } else if is_pack(&name) {
             format!("Imported {name}. Select for the matching game, then restart it.")
         } else {
             format!("Imported {name}. Select it as a display shader.")
@@ -350,7 +352,7 @@ pub struct ShaderLibrary {
     pub draft: Option<Draft>,
     pub return_from_highlight: bool,
     pub inspector: material_inspector::Inspector,
-    pub exporting: Option<String>,
+    pub exporting: Option<Export>,
     names: Vec<String>,
     targets: std::collections::HashMap<String, String>,
     preset_name: String,
@@ -360,9 +362,14 @@ pub struct ShaderLibrary {
     error: Option<String>,
 }
 
+pub enum Export {
+    Item(String),
+    Complete,
+}
+
 pub enum Action {
     Import,
-    Export(String),
+    Export(Export),
     Removed(PathBuf),
 }
 
@@ -409,7 +416,26 @@ impl ShaderLibrary {
     }
 
     pub fn export(&mut self, root: &Path, path: &Path) -> Result<(), String> {
-        let name = self.exporting.take().ok_or("Select a file first")?;
+        let name = match self.exporting.take().ok_or("Select a file first")? {
+            Export::Item(name) => name,
+            Export::Complete => {
+                let draft = self.draft.as_ref().ok_or("Select a game first")?;
+                let stem = path
+                    .file_stem()
+                    .and_then(|n| n.to_str())
+                    .ok_or("Invalid ZIP name")?;
+                return pocket_session::shader_archive::export_complete(
+                    root,
+                    &draft.id,
+                    &draft.pack,
+                    &draft.shader,
+                    &draft.values,
+                    stem,
+                    path,
+                )
+                .map_err(|e| e.to_string());
+            }
+        };
         if !installed(root)?.contains(&name) {
             return Err("File no longer available".into());
         }
@@ -583,7 +609,7 @@ impl ShaderLibrary {
             });
         }
         if let Some(name) = export {
-            return Some(Action::Export(name));
+            return Some(Action::Export(Export::Item(name)));
         }
         let name = confirmed?;
         let result = library
@@ -643,11 +669,11 @@ mod tests {
         ui.refresh(root);
         assert_eq!(ui.targets[name], "GZGA200016");
         let archive = root.join("pack.zip");
-        ui.exporting = Some(name.into());
+        ui.exporting = Some(Export::Item(name.into()));
         ui.export(root, &archive).unwrap();
         let exported = fs::read(&archive).unwrap();
         assert!(exported.starts_with(b"PK"));
-        ui.exporting = Some(name.into());
+        ui.exporting = Some(Export::Item(name.into()));
         assert!(ui.export(root, &archive).is_err());
         assert_eq!(fs::read(&archive).unwrap(), exported);
         assert!(install(root, &path).is_err());
@@ -674,7 +700,7 @@ mod tests {
         let images = crate::texture_pack::Images::from([(key, image::RgbaImage::new(256, 256))]);
         crate::texture_pack::create(&file, bytes, p.rules(), &images).unwrap();
         let mut ui = ShaderLibrary::default();
-        ui.exporting = Some(name.into());
+        ui.exporting = Some(Export::Item(name.into()));
         let zip = root.join("complete.zip");
         ui.export(root, &zip).unwrap();
         assert!(install(root, &zip).is_err());

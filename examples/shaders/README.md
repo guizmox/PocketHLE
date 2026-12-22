@@ -129,6 +129,12 @@ Use the [Desktop inspector](../../docs/OPTIONS.md#material-inspector-desktop)
 to create a variant. [PNG replacements](../../docs/OPTIONS.md#texture-replacement)
 travel with the exported ZIP on Desktop and Android. The descriptor alone carries color rules only.
 
+A [complete pack](../../docs/OPTIONS.md#complete-packs) ZIP contains
+`pockethle.json` with `version` 1, `name` and `game` (library ID), plus
+`<name>.phgfx`, `<name>.glslp`, the passes under `sources/` and optional
+PNGs under `textures/`. The material file must target the manifest game.
+The importer checks exact member names and rejects extra files.
+
 A `.phgfx` file is JSON up to 16 KiB. Set `game` to the exact library entry ID
 from `game.json`. Version 1 stores a single rule at the top level. Version 2
 stores 1–32 rules in the `materials` array. Signatures must be unique.

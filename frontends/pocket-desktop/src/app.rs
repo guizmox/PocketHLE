@@ -4419,9 +4419,16 @@ impl PocketLauncher {
                 self.shader_library
                     .choose(ui, &id, self.library.root(), &mut draft, live);
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     save = crate::controller_ui::button(ui, "Save").clicked();
                     cancel = crate::controller_ui::button(ui, "Cancel").clicked();
+                    if !draft.pack.is_empty() && draft.shader.to_ascii_lowercase().ends_with(".glslp")
+                        && crate::controller_ui::button(ui, "Export complete pack…")
+                            .on_hover_text("Bundle both selections, their settings, sources and textures. The ZIP filename names the pack.")
+                            .clicked()
+                    {
+                        action = Some(crate::shader_library::Action::Export(crate::shader_library::Export::Complete));
+                    }
                 });
                 let input = self
                     .input_tx
@@ -4444,13 +4451,13 @@ impl PocketLauncher {
                     String::new(),
                 );
             }
-            Some(crate::shader_library::Action::Export(name)) => {
-                self.open_file_dialog(
-                    crate::file_dialog::Purpose::ExportShader,
-                    None,
-                    format!("{name}.zip"),
-                );
-                self.shader_library.exporting = Some(name);
+            Some(crate::shader_library::Action::Export(export)) => {
+                let filename = match &export {
+                    crate::shader_library::Export::Item(name) => format!("{name}.zip"),
+                    crate::shader_library::Export::Complete => "My Pack.zip".to_owned(),
+                };
+                self.open_file_dialog(crate::file_dialog::Purpose::ExportShader, None, filename);
+                self.shader_library.exporting = Some(export);
             }
             Some(crate::shader_library::Action::Removed(file)) => {
                 let active = self.reconstruction.as_ref().is_some_and(|r| {

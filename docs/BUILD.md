@@ -313,8 +313,10 @@ Export the car and road PNGs. Replace both with distinct 4× test patterns
 and restart. Verify the wheels and scenery are unchanged. Restore a snapshot,
 wait for a redraw and re-export the originals. Check alpha and pixel identity.
 Remove one replacement from a copy and verify the other survives restart.
-Export the two-image ZIP and import it on Android. Restart with the pack,
-verify both patterns and export back to a clean Desktop library.
+Export the two-image pack with a tuned two-pass preset using **Export
+complete pack…**. Import on Android, select both entries and restart. Check
+both patterns and the preset defaults. Export back to a clean Desktop library.
+Import twice and verify the second attempt leaves the first copy intact.
 Run the native pack test separately on Linux with EGL.
 
 ```sh

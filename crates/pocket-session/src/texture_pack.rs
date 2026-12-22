@@ -173,8 +173,9 @@ pub(crate) fn import_images(
     dest: &Path,
     bytes: &[u8],
     zip: &mut Archive,
+    other_entries: usize,
 ) -> anyhow::Result<()> {
-    let pack = pack::parse(&bytes).map_err(anyhow::Error::msg)?;
+    let pack = pack::parse(bytes).map_err(anyhow::Error::msg)?;
     let mut images = Images::new();
     let mut remaining = ARCHIVE_LIMIT;
     for (i, r) in pack.rules().iter().enumerate() {
@@ -187,7 +188,7 @@ pub(crate) fn import_images(
         decode(&mut images, r.material, Cursor::new(data)).map_err(anyhow::Error::msg)?;
     }
     anyhow::ensure!(
-        images.len() + 1 == zip.len(),
+        images.len() + 1 + other_entries == zip.len(),
         "Unexpected files in graphics pack"
     );
     fs::create_dir_all(&dir)?;
@@ -195,6 +196,16 @@ pub(crate) fn import_images(
 }
 
 pub fn export_zip(root: &Path, name: &str, path: &Path) -> anyhow::Result<()> {
+    export_with(root, name, name, path, |_, _| Ok(()))
+}
+
+pub(crate) fn export_with(
+    root: &Path,
+    name: &str,
+    member: &str,
+    path: &Path,
+    extra: impl FnOnce(&mut zip::ZipWriter<fs::File>, &str) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         valid_name(name) && is_pack(name),
         "Invalid graphics pack name"
@@ -215,7 +226,8 @@ pub fn export_zip(root: &Path, name: &str, path: &Path) -> anyhow::Result<()> {
         let mut zip = zip::ZipWriter::new(output);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
-        zip.start_file(name, options)?;
+        extra(&mut zip, &pack.game)?;
+        zip.start_file(member, options)?;
         zip.write_all(&bytes)?;
         for (i, r) in pack.rules().iter().enumerate() {
             if let Some(image) = images.get(&r.material) {

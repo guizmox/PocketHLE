@@ -110,8 +110,8 @@ the library selection. On Android open **Shaders** from the library menu to
 manage files, from a game's ⋮ menu to configure it, or from **Menu → Shaders**
 during play. Without a game only the shared library is available.
 
-1. Choose **Import shader or graphics pack**. Select a PocketHLE preset or
-   graphics pack ZIP directly (96 MiB maximum). Extract other archives first.
+1. Choose **Import shader or graphics pack**. Select a PocketHLE preset,
+   graphics pack or complete pack ZIP directly (96 MiB maximum). Extract other archives first.
    For [Libretro presets](COMPATIBLE-SHADERS.md), keep the folder structure.
    Desktop reads the sources automatically. Android asks for each distinct
    source. Import never overwrites an installed file. The GPU compiles the
@@ -161,6 +161,22 @@ replacement PNGs. Exporting the original preset omits per-game adjustments.
 Extract a standalone `.glsl` from its ZIP before import.
 **Remove** clears that selection for all games and deletes the installed
 copies only. On Android tap the library item for both actions.
+
+### Complete packs
+
+Choose a `.glslp` and a graphics pack for the same game, then **Export complete
+pack…**. Desktop uses the current selections and ZIP filename. Android uses
+the saved selections and prompts for the pack name. Use 1–64 ASCII letters,
+digits, spaces, underscores or hyphens. The ZIP includes the preset with
+the game's values as defaults, all passes, material rules and replacement PNGs.
+Only share assets you have permission to distribute.
+
+Import the ZIP once. Choose its matching names under **Display shader** and
+**Graphics pack**, save on Desktop, then restart the game. The pack requires
+the same library game ID. Another release may use different textures.
+The two copies remain independent. Removing one keeps the other.
+If a name is taken, export under a different name. Renaming just the ZIP
+does not change the names inside.
 
 ### Material Inspector (Desktop)
 

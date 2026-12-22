@@ -89,6 +89,34 @@ class ExternalShaderTest {
         assertTrue(ExternalShader.files(root).isEmpty())
     }
 
+    @Test fun completePackCopiesBothSelectionsWithoutActivatingThem() {
+        requireHostBridge()
+        val root = folder.root.canonicalPath
+        val id = "GZGA200016"
+        folder.newFile("library.json").writeText("""
+            {"games":[{"id":"$id","display_name":"Chicane","executable":"game.exe","source_cab":"game.cab",
+              "settings":{"display_shader":"DetailColor.glslp","graphics_pack":"ChicaneGloss.phgfx",
+                "shader_parameters":{"DETAIL":0.8}}}]}
+        """.trimIndent())
+        val examples = java.io.File("../../../examples/shaders")
+        val sources = listOf("DetailPass.glsl", "ColorPass.glsl").map {
+            ExternalShader.Document(it, examples.resolve("Retro/shaders/$it").readBytes())
+        }
+        ExternalShader.install(root, "DetailColor.glslp", examples.resolve("Retro/DetailColor.glslp").readBytes(), sources)
+        ExternalShader.install(root, "ChicaneGloss.phgfx", examples.resolve("ChicaneGloss.phgfx").readBytes())
+        val output = java.io.ByteArrayOutputStream()
+        ExternalShader.export(root, "Tour.zip", folder.root, output, id)
+        assertEquals("Tour.zip", ExternalShader.importZip(root, folder.root, output.toByteArray().inputStream()))
+        val preset = checkNotNull(ExternalShader.load(root, "Tour.glslp").preset)
+        assertEquals(2, preset.passes.size)
+        assertEquals(0.8f, preset.parameters.single { it.id == "DETAIL" }.default)
+        assertTrue(ExternalShader.files(root, id).any { it.name == "Tour.phgfx" })
+        assertFalse(ExternalShader.files(root, "other").any { it.name == "Tour.phgfx" })
+        val saved = GameSettings.fromJson(JSONObject(NativeBridge.readGameSettings(root, id)))
+        assertEquals("DetailColor.glslp", saved.displayShader)
+        assertEquals("ChicaneGloss.phgfx", saved.graphicsPack)
+    }
+
     @Test fun savedGameSettingsDriveTheInstalledEffectAndRemoval() {
         requireHostBridge()
         val root = folder.root.canonicalPath

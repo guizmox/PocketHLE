@@ -113,6 +113,7 @@ object NativeBridge {
     @JvmStatic external fun displayChoices(libraryRoot: String, id: String): String
     @JvmStatic external fun saveShaderPreset(root: String, source: String, stem: String, values: String): String
     @JvmStatic external fun importShaderArchive(root: String, path: String): String
+    @JvmStatic external fun exportCompletePack(root: String, id: String, stem: String, path: String)
     @JvmStatic external fun exportGraphicsPack(root: String, name: String, path: String)
     @JvmStatic external fun removeGraphicsPack(root: String, name: String)
     @JvmStatic external fun graphicsPackTarget(bytes: ByteArray): String

@@ -88,15 +88,16 @@ internal object ExternalShader {
         } finally { temp.delete() }
     }
 
-    fun export(root: String, name: String, cache: File, output: java.io.OutputStream) {
-        if (!isPack(name)) {
+    fun export(root: String, name: String, cache: File, output: java.io.OutputStream, game: String? = null) {
+        if (game == null && !isPack(name)) {
             output.write(exportZip(root, name))
             return
         }
         val temp = File.createTempFile("pack", ".zip", cache)
         check(temp.delete())
         try {
-            NativeBridge.exportGraphicsPack(root, name, temp.path)
+            if (game == null) NativeBridge.exportGraphicsPack(root, name, temp.path)
+            else NativeBridge.exportCompletePack(root, game, name.removeSuffix(".zip"), temp.path)
             temp.inputStream().use { it.copyTo(output) }
         } finally { temp.delete() }
     }
