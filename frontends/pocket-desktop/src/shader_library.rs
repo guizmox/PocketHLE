@@ -162,27 +162,29 @@ fn regions(room: egui::Rect) -> [egui::Rect; 3] {
 impl Tuner {
     pub fn show(&mut self, ui: &mut egui::Ui, name: &str) -> (egui::Rect, TuneAction) {
         let mut action = TuneAction::None;
+        ui.add(egui::Label::new(format!("Tune Shader · {name}")).truncate(true));
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().interact_size.y = 30.0;
-            ui.spacing_mut().button_padding.x = 12.0;
+            let gaps = 3.0 * ui.spacing().item_spacing.x;
+            let width = ((ui.available_width() - gaps) / 4.0).clamp(74.0, 100.0);
+            let size = egui::vec2(width, 34.0);
+            ui.add_space(((ui.available_width() - gaps - 4.0 * width) / 2.0).max(0.0));
             if ui
-                .button("Save")
+                .add_sized(size, egui::Button::new("Save"))
                 .on_hover_text("Save Game Options and return to play")
                 .clicked()
             {
                 action = TuneAction::Save;
             }
-            if ui.button("Defaults").clicked() {
+            if ui.add_sized(size, egui::Button::new("Defaults")).clicked() {
                 self.values.clear();
                 self.original = false;
                 action = TuneAction::Update;
             }
-            ui.checkbox(&mut self.original, "Original")
+            ui.add_sized(size, egui::Checkbox::new(&mut self.original, "Original"))
                 .on_hover_text("Keep the filter, bypass the shader");
-            if ui.button("Cancel").clicked() {
+            if ui.add_sized(size, egui::Button::new("Cancel")).clicked() {
                 action = TuneAction::Cancel;
             }
-            ui.strong(name);
         });
         ui.separator();
         let [left, image, right] = regions(ui.available_rect_before_wrap());
@@ -210,7 +212,7 @@ impl Tuner {
                                     action = TuneAction::Update;
                                 }
                             }
-                            ui.add_space(5.0);
+                            ui.add_space(2.0);
                         }
                     });
             });

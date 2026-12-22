@@ -246,10 +246,6 @@ impl ExternalShader {
         self.effect()?.1.depth.as_ref()
     }
 
-    pub fn is_active(&self) -> bool {
-        self.program.is_some()
-    }
-
     pub fn chain(&self) -> Option<&Chain> {
         match &self.program {
             Some(Program::Preset(c)) => Some(c),

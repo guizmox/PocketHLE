@@ -359,7 +359,7 @@ fn window_depth_tracks_the_displayed_image_and_selection() {
             .unwrap();
             r.external.request(&file, &Default::default());
             assert_eq!(repaint(&gl, &mut r, 0, uv), plain);
-            assert!(r.external.is_active() && r.external.depth_location().is_none());
+            assert!(r.external.effect().is_some() && r.external.depth_location().is_none());
             assert!(!frame(owner.source(), 48, 32, 1, 11)
                 .shared
                 .unwrap()

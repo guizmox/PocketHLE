@@ -126,7 +126,9 @@ Switching files or choosing **Off** clears this game's adjustments.
 During normal play, select a preset with parameters and choose **Tune Shader**.
 The game keeps running. Two scrollable columns replace the virtual buttons
 beside the game or below it in narrow windows. The keyboard, mouse and
-controller keep working. Adjust a slider to see the result immediately.
+controller keep working. The tuning controls sit above the game. In a desktop
+window the main toolbar stays available. Changing the filter or rotation keeps
+tuning active. Switching pages discards unsaved tuning changes.
 
 - **Original** temporarily bypasses the shader and keeps the selected filter.
 - **Defaults** restores the preset values and clears **Original**.

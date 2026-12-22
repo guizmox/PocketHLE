@@ -2045,6 +2045,10 @@ impl PocketLauncher {
                 self.release_all_keys();
                 self.screen = Screen::Run;
             }
+            Action::Game if self.shader_library.tuner.is_some() => {
+                self.release_all_keys();
+                self.screen = Screen::GameSettings;
+            }
             Action::Game => {
                 let id = self
                     .running_game_id
@@ -2096,6 +2100,13 @@ impl PocketLauncher {
             Action::Recording => self.toggle_recording(),
             Action::SaveSnapshot => self.save_game_snapshot(),
             Action::RestoreSnapshot => self.restore_game_snapshot(),
+        }
+        // Display actions keep tuning live. Leaving play cancels only the temporary effect.
+        if self.screen != Screen::Run && self.shader_library.tuner.take().is_some() {
+            self.apply_saved_shader();
+            if self.screen != Screen::GameSettings {
+                self.game_settings_draft = None;
+            }
         }
         ctx.request_repaint();
     }
@@ -4488,10 +4499,7 @@ impl PocketLauncher {
                 }
             }
             TuneAction::Cancel => {
-                self.shader_library.tuner = None;
-                self.apply_saved_shader();
-                self.release_all_keys();
-                self.screen = Screen::GameSettings;
+                self.handle_toolbar_action(ui.ctx(), crate::toolbar_ui::Action::Game)
             }
             TuneAction::Update => {
                 if let (Some(tuner), Some((_, draft, _))) =
@@ -8677,7 +8685,7 @@ impl eframe::App for PocketLauncher {
             }
         }
         let console_only = fullscreen && self.screen == Screen::Run;
-        if !console_only && self.shader_library.tuner.is_none() {
+        if !console_only {
             egui::TopBottomPanel::top("top").show(ctx, |ui| {
                 ui.add_enabled_ui(
                     self.information_game.is_none()

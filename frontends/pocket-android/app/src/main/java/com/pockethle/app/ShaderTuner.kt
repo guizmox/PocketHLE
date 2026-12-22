@@ -40,7 +40,8 @@ internal class ShaderTuner(
         val background = colors.getColor(0, 0xff080d15.toInt())
         colors.recycle()
         for (panel in listOf(bar, left, right)) panel.setBackgroundColor(background)
-        val buttons = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        bar.isFillViewport = true
+        val buttons = LinearLayout(context).apply { gravity = Gravity.CENTER }
         fun button(label: String, action: () -> Unit) {
             buttons.addView(Button(context).apply {
                 text = label
