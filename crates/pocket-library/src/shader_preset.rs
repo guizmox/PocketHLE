@@ -77,6 +77,7 @@ fn parameter(line: &str) -> Result<Parameter, String> {
             | "u_dx"
             | "u_dy"
             | "FrameDirection"
+            | "FrameCount"
     ) {
         return Err(format!("Reserved shader parameter: {id}"));
     }
@@ -339,10 +340,18 @@ fn code(bytes: &[u8]) -> Result<String, String> {
     }
     let decoded = String::from_utf8_lossy(bytes);
     let s = decoded.trim_start_matches('\u{feff}');
-    let s = s
-        .strip_prefix("#version 130\n")
-        .or_else(|| s.strip_prefix("#version 130\r\n"))
-        .unwrap_or(s);
+    // The host supplies its own GLSL version for both stages.
+    let s = match s.split_once('\n') {
+        Some((line, body))
+            if matches!(
+                line.trim_end(),
+                "#version 110" | "#version 120" | "#version 130" | "#version 140"
+            ) =>
+        {
+            body
+        }
+        _ => s,
+    };
     if s.lines().any(|line| {
         line.trim_start().starts_with('#') && line.split("//").next().unwrap_or("").contains("##")
     }) {
@@ -362,7 +371,7 @@ fn code(bytes: &[u8]) -> Result<String, String> {
             })
     {
         return Err(
-            "Use combined Libretro GLSL with VertexCoord and TexCoord, no includes or extensions, and no version except a leading #version 130.".into(),
+            "Use combined Libretro GLSL with VertexCoord and TexCoord, no includes or extensions, and only a leading #version 110, 120, 130 or 140 if needed.".into(),
         );
     }
     Ok(s.to_owned())
@@ -426,6 +435,22 @@ mod tests {
         }
         let unsupported = [b"#define join(arg) name##arg\n".as_slice(), COPY].concat();
         assert!(code(&unsupported).unwrap_err().contains("##"));
+    }
+
+    #[test]
+    fn only_known_leading_glsl_versions_are_removed() {
+        for version in [110, 120, 130, 140] {
+            let input = [format!("#version {version}\r\n").as_bytes(), COPY].concat();
+            assert_eq!(code(&input).unwrap(), code(COPY).unwrap());
+        }
+        for header in [
+            "#version 430",
+            "#version 300 es",
+            "#version 110\n#version 120",
+            "#version 120\n#include x",
+        ] {
+            assert!(code(&[header.as_bytes(), b"\n", COPY].concat()).is_err());
+        }
     }
 
     #[test]
@@ -500,6 +525,7 @@ mod tests {
             "u_windowDepth",
             "InputSize",
             "FrameDirection",
+            "FrameCount",
             "u_dx",
         ] {
             assert!(

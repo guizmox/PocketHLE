@@ -290,7 +290,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             }
             val chain = selected?.chain
             if (chain != null) {
-                chain.draw(filtered, textureW, textureH, x, y, drawnW, drawnH, uv, checkNotNull(loadedShader).values)
+                chain.draw(filtered, textureW, textureH, x, y, drawnW, drawnH, uv, checkNotNull(loadedShader).values, frame)
             } else {
                 val display = checkNotNull(selected?.display ?: base)
                 glViewport(x, y, drawnW, drawnH)

@@ -43,8 +43,8 @@ effect reads depth, PocketHLE skips the entire effect on frames without it.
 Choose the `.glslp` descriptor first. Set `shaders` to 1–4 and specify each
 `shaderN` starting at zero. Use relative paths with forward slashes inside
 the preset directory. Each source is limited to 64 KiB. Parent paths,
-includes, references, external textures, history and active frame counters
-are unsupported.
+includes, references, external textures, previous frames and sampling earlier
+passes beyond the preceding image are unsupported.
 
 Try [DetailColor](Retro/DetailColor.glslp) for two passes. Detail 0 and
 saturation 1 should match Bilinear. Compare [Linear](Retro/Linear.glslp)
@@ -66,8 +66,12 @@ produces the viewport dimension on that axis.
 
 Use a combined `VERTEX` / `FRAGMENT` source with the declarations in
 [Copy.glsl](Retro/shaders/Copy.glsl). The adapter also recognizes
-`COMPAT_ATTRIBUTE vec4 COLOR;` as white and accepts a leading `#version 130`.
+`COMPAT_ATTRIBUTE vec4 COLOR;` as white and replaces a leading `#version`
+of 110, 120, 130 or 140 with the host version.
 Each pass samples `sampler2D Texture`. The host sets `int FrameDirection` to 1.
+The optional `int FrameCount` starts at zero when the chain is built. It advances
+once per new game image drawn by the chain. All passes and redraws of the same
+image share that value. No previous image is required.
 The `vec2` uniforms `OrigInputSize` and `OrigTextureSize` describe the image
 entering the chain. `InputSize`, `TextureSize` and `OutputSize` describe the
 current pass. All dimensions use game orientation.
@@ -75,7 +79,7 @@ See [display memory and rendering](../../docs/GPU.md#display-size-and-filters).
 
 Declare up to 32 float controls with `#pragma parameter ID "Label" default min max step`
 and a matching uniform under `PARAMETER_UNIFORM`. IDs cannot reuse the
-sampler, direction or size uniforms above, `u_windowDepth`, `u_origin`, `u_dx`
+sampler, counter, direction or size uniforms above, `u_windowDepth`, `u_origin`, `u_dx`
 or `u_dy`. The default step is one hundredth of the range. Identical
 declarations share one value across passes. The preset may list IDs in `parameters` separated by semicolons and
 set values with `ID = number`. Per-game adjustments override those values.

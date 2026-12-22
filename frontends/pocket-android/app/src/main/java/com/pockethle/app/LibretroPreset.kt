@@ -65,7 +65,7 @@ internal data class LibretroPreset(
                     "Texture" -> { texture = true; GL_SAMPLER_2D }
                     "OrigInputSize", "OrigTextureSize", "InputSize", "TextureSize", "OutputSize", "u_origin", "u_dx", "u_dy" -> GL_FLOAT_VEC2
                     "u_windowDepth" -> GL_SAMPLER_2D
-                    "FrameDirection" -> GL_INT
+                    "FrameDirection", "FrameCount" -> GL_INT
                     else -> if (parameters.any { p -> p.id == name }) GL_FLOAT else error("Unsupported uniform: $name")
                 }
                 require(size[0] == 1 && type[0] == expected) { "Invalid uniform: $name" }

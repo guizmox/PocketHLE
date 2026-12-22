@@ -52,7 +52,7 @@ fn check_inputs(gl: &glow::Context, p: glow::Program, params: &[Parameter]) -> R
                     1,
                 ) => (),
                 (id, glow::FLOAT, 1) if params.iter().any(|p| p.id == id) => (),
-                ("FrameDirection", glow::INT, 1) => (),
+                ("FrameDirection" | "FrameCount", glow::INT, 1) => (),
                 _ => return Err(format!("Unsupported uniform: {}", u.name)),
             }
         }
@@ -68,6 +68,7 @@ struct Stage {
     linear: bool,
     scale: u32,
     viewport: [bool; 2],
+    frame_count: Option<glow::UniformLocation>,
     parameters: Vec<(glow::UniformLocation, usize)>,
     sizes: [Option<glow::UniformLocation>; 5],
     transform: [Option<glow::UniformLocation>; 3],
@@ -174,6 +175,8 @@ unsafe fn current_target(gl: &glow::Context) -> Option<glow::Framebuffer> {
 pub struct Chain {
     pub needs_depth: bool,
     stages: Vec<Stage>,
+    last_image: Option<u64>,
+    frame_count: i32,
     targets: Vec<Target>,
     input: [u32; 2],
     viewport: [i32; 4],
@@ -212,6 +215,7 @@ impl Chain {
                     scale: pass.scale,
                     viewport: pass.viewport,
                     parameters,
+                    frame_count: location("FrameCount"),
                     sizes: [
                         "OrigInputSize",
                         "OrigTextureSize",
@@ -302,7 +306,20 @@ impl Chain {
         Ok(())
     }
 
-    pub unsafe fn draw(&self, gl: &glow::Context, mut texture: glow::Texture, uv: [f32; 6]) {
+    pub unsafe fn draw(
+        &mut self,
+        gl: &glow::Context,
+        mut texture: glow::Texture,
+        uv: [f32; 6],
+        image: Option<u64>,
+    ) {
+        // Count distinct game images, never UI repaints or intermediate passes.
+        if self.last_image != image {
+            if self.last_image.is_some() {
+                self.frame_count = self.frame_count.wrapping_add(1) & i32::MAX;
+            }
+            self.last_image = image;
+        }
         let viewport = self.viewport;
         let output = self.output;
         let mut input = self.input;
@@ -333,6 +350,7 @@ impl Chain {
                     [self.input, input, target.size],
                     [0., 1., 1., 0., 0., -1.],
                     &self.values,
+                    self.frame_count,
                 );
                 input = target.size;
                 texture = target.texture;
@@ -352,6 +370,7 @@ impl Chain {
             [self.input, input, output],
             uv,
             &self.values,
+            self.frame_count,
         );
     }
 
@@ -375,9 +394,13 @@ impl Stage {
         [original, input, output]: [[u32; 2]; 3],
         uv: [f32; 6],
         values: &[f32],
+        frame_count: i32,
     ) {
         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
         gl.use_program(Some(self.program));
+        if let Some(loc) = &self.frame_count {
+            gl.uniform_1_i32(Some(loc), frame_count);
+        }
         for (loc, pair) in self.transform.iter().zip(uv.chunks_exact(2)) {
             gl.uniform_2_f32(loc.as_ref(), pair[0], pair[1]);
         }

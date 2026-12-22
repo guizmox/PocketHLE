@@ -384,7 +384,7 @@ impl Reconstruction {
             }
             gl.bind_vertex_array(Some(self.vao));
             if let Some(chain) = self.external.chain().filter(|_| !skip) {
-                chain.draw(gl, output_texture, uv);
+                chain.draw(gl, output_texture, uv, self.image_id);
             } else {
                 let (program, locations) = self
                     .external

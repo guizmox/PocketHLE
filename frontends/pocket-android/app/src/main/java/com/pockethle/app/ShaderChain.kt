@@ -5,6 +5,7 @@ import android.opengl.GLES30.*
 /** Owned by one presentation context. No guest GL names are retained. */
 internal class ShaderChain(private val preset: LibretroPreset) {
     private class Locations(program: Int, params: List<LibretroPreset.Parameter>) {
+        val frameCount = glGetUniformLocation(program, "FrameCount")
         val origin = glGetUniformLocation(program, "u_origin")
         val dx = glGetUniformLocation(program, "u_dx")
         val dy = glGetUniformLocation(program, "u_dy")
@@ -17,6 +18,7 @@ internal class ShaderChain(private val preset: LibretroPreset) {
     }
     var needsDepth = false
         private set
+    private var counter: PresentedFrameCounter? = null
     private val locations = mutableListOf<Locations>()
     private val programs = IntArray(preset.passes.size)
     private val textures = IntArray(programs.size - 1)
@@ -36,7 +38,9 @@ internal class ShaderChain(private val preset: LibretroPreset) {
             programs[index] = link(vertex, fragment)
             val program = programs[index]
             LibretroPreset.checkInputs(program, preset.parameters)
-            locations.add(Locations(program, preset.parameters))
+            val loc = Locations(program, preset.parameters)
+            locations.add(loc)
+            if (loc.frameCount >= 0 && counter == null) counter = PresentedFrameCounter()
             glUseProgram(program)
             glUniform1i(glGetUniformLocation(program, "FrameDirection"), 1)
             val depth = glGetUniformLocation(program, "u_windowDepth")
@@ -96,7 +100,8 @@ internal class ShaderChain(private val preset: LibretroPreset) {
     }
 
     fun draw(texture: Int, w: Int, h: Int, x: Int, y: Int, outW: Int, outH: Int,
-             uv: FloatArray, values: Map<String, Float>) {
+             uv: FloatArray, values: Map<String, Float>, frame: GameActivity.FrameSnapshot) {
+        counter?.presented(frame)
         var width = w
         var height = h
         var source = texture
@@ -119,6 +124,10 @@ internal class ShaderChain(private val preset: LibretroPreset) {
             glUseProgram(program)
             glBindTexture(GL_TEXTURE_2D, source)
             val loc = locations[i]
+            if (loc.frameCount >= 0) {
+                val index = (checkNotNull(counter).total - 1).toInt() and Int.MAX_VALUE
+                glUniform1i(loc.frameCount, index)
+            }
             val coords = if (last) uv else intermediateUV
             glUniform2f(loc.origin, coords[0], coords[1])
             glUniform2f(loc.dx, coords[2], coords[3])

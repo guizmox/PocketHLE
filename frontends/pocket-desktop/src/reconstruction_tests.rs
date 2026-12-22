@@ -1116,6 +1116,31 @@ fn libretro_presets_rotate_filter_and_recover() {
                 assert!(r.external.forget(&root.join("shaders/Nearest.glslp")));
                 assert!(repaint(&gl, &mut r, 1, coords) == reference);
             }
+            // Both passes see the same zero-based count. Rotation and redraws reuse it.
+            let counter = root.join("Counter.glslp");
+            std::fs::write(
+                &counter,
+                "shaders=2\nshader0=Counter.glsl\nshader1=Counter.glsl",
+            )
+            .unwrap();
+            let copy = std::fs::read_to_string(retro.join("shaders/Copy.glsl")).unwrap();
+            std::fs::write(
+                root.join("Counter.glsl"),
+                copy.replace("in vec2 uv;", "in vec2 uv; uniform int FrameCount;")
+                    .replace(
+                        "texture(Texture, uv)",
+                        "vec4(float(FrameCount)/255.0, texture(Texture, uv).r, 0.0, 1.0)",
+                    ),
+            )
+            .unwrap();
+            r.external.request(&counter, &Default::default());
+            for index in 0..3 {
+                let next = frame(owner.source(), 40, 30, 1, 11);
+                let pixels = paint(&gl, &mut r, &next, 1, uv, target);
+                assert_eq!(&pixels[..2], &[index, index]);
+                let again = repaint(&gl, &mut r, 1, [0., 0., 1., 0., 0., 1.]);
+                assert_eq!(&again[..2], &[index, index]);
+            }
             // Four passes, repeated inputs, resizing and recovery from an invalid second pass.
             let repeated = root.join("Repeated.glslp");
             std::fs::copy(retro.join("shaders/Copy.glsl"), root.join("Repeat.glsl")).unwrap();
