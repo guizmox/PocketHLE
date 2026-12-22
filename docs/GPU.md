@@ -381,6 +381,20 @@ reject duplicate live windows. GoForce accepts them.
 
 Keep display alpha opaque. See the [RGB565 fixture](history/GRAPHICS-EVIDENCE.md#rgb565-snapshot-fixture-correction).
 
+### Optional window depth
+
+Shared window swaps can copy raw depth on the GPU before the GLES 1.x
+discard or from the GLES 2.0 default window. The request belongs to the host
+share group and defaults to off. Current display shaders use color only.
+`SharedFrame::with_textures` lends both images under one fence pair, at the
+same physical size and orientation. Sample red for window Z. Projection,
+depth clears and HUD writes can prevent interpreting it as scene distance.
+
+The copy budget allows 64 MiB per pool divided equally across five slots
+at four bytes per pixel. Oversized frames stay color-only. A failed depth
+copy disables further attempts for that pool. CPU uploads, D3DM resolves,
+guest texture copies and previews carry no depth.
+
 ### Generic OpenGL ES 2.0 programmable rendering
 
 The profile dispatches 142 core entry points. Host GLES compiles GLSL ES.

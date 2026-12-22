@@ -2970,6 +2970,7 @@ mod tests {
             thunk: &thunk,
             kernel: &mut kernel,
         };
+        source.request_window_depth(true);
         with_shared_context_source(Some(source.clone()), || {
             crate::gles::with_shared_frame_export(Arc::new(AtomicBool::new(true)), || {
                 let mut renderer = Renderer::new(8, 8, 2)?;
@@ -3003,6 +3004,7 @@ mod tests {
                 let frame = crate::gles::take_shared_window_frame(&call.kernel.framebuffer)
                     .expect("programmable swap must publish a shared frame");
                 assert_eq!(frame.size(), (16, 16));
+                assert!(frame.has_depth());
                 assert!(frame.belongs_to_source(&source));
 
                 // Changing the renderer's window must leave the snapshot intact.

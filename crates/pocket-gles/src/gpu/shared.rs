@@ -4,15 +4,19 @@ use super::*;
 pub const RGB565_DISPLAY_FRAGMENT: &str = include_str!("shaders/rgb565_display.frag");
 /// Pre-filter conversion from native GL rows to top-down display pixels.
 pub const SHARED_DISPLAY_FRAGMENT: &str = include_str!("shaders/shared_display.frag");
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 
 #[derive(Default, Debug)]
 pub(crate) struct ShareGroup {
     retired: Mutex<Vec<Retired>>,
+    depth_requested: AtomicBool,
 }
 #[derive(Debug)]
 struct Retired {
-    texture: u32,
+    textures: [u32; 2],
     ready: usize,
     done: usize,
 }
@@ -111,6 +115,14 @@ impl SyncApi {
         }
     }
 }
+impl SharedContextSource {
+    /// Request raw window depth for future shared swaps in this share group.
+    /// Off by default. Existing leases, guest texture copies and CPU frames are unaffected.
+    pub fn request_window_depth(&self, enabled: bool) {
+        self.1.depth_requested.store(enabled, Ordering::Relaxed);
+    }
+}
+
 impl ShareGroup {
     unsafe fn collect(&self, load: impl Fn(&CStr) -> *mut c_void) -> Result<(), String> {
         if self
@@ -133,7 +145,7 @@ impl ShareGroup {
             // commands. Reuse requires a wait; retirement never reuses a name.
             sync.delete(r.ready);
             sync.delete(r.done);
-            delete(1, &r.texture);
+            delete(2, r.textures.as_ptr()); // GL ignores the zero name for color-only frames.
         }
         Ok(())
     }
@@ -148,6 +160,8 @@ struct SlotSync {
 #[derive(Debug)]
 struct Slot {
     texture: u32,
+    depth: u32,
+    depth_format: u32,
     width: u32,
     height: u32,
     rgb565: bool,
@@ -162,7 +176,7 @@ impl Drop for Slot {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(Retired {
-                texture: self.texture,
+                textures: [self.texture, self.depth],
                 ready: s.ready,
                 done: s.done,
             });
@@ -195,6 +209,10 @@ impl SharedFrame {
     pub fn belongs_to_source(&self, source: &SharedContextSource) -> bool {
         Arc::ptr_eq(&self.0.group, &source.1)
     }
+    /// True only when this particular color lease has a synchronized depth image.
+    pub fn has_depth(&self) -> bool {
+        self.0.depth != 0
+    }
     pub fn is_rgb565(&self) -> bool {
         self.0.rgb565
     }
@@ -224,6 +242,19 @@ impl SharedFrame {
         &self,
         ui: &mut SharedConsumer,
         draw: impl FnOnce(u32) -> R,
+    ) -> Result<R, String> {
+        self.with_textures(ui, |color, _| draw(color))
+    }
+
+    /// The optional depth texture shares the color image's size, origin and fences.
+    /// Its red component stores raw, potentially nonlinear window Z.
+    ///
+    /// # Safety
+    /// The current-context and lifetime rules of `with_consumer` apply to both names.
+    pub unsafe fn with_textures<R>(
+        &self,
+        ui: &mut SharedConsumer,
+        draw: impl FnOnce(u32, Option<u32>) -> R,
     ) -> Result<R, String> {
         if !Arc::ptr_eq(&self.0.group, &ui.source().1) || !ui.is_current() {
             return Err(
@@ -262,7 +293,7 @@ impl SharedFrame {
             api,
             flush,
         };
-        let result = draw(self.0.texture);
+        let result = draw(self.0.texture, self.has_depth().then_some(self.0.depth));
         drop(release);
         if s.poisoned {
             Err("shared frame completion fence failed".into())
@@ -293,6 +324,110 @@ impl SharedConsumer {
     }
 }
 
+unsafe fn snapshot_parameters(gl: &Gl) {
+    for (parameter, value) in [
+        (GL_TEXTURE_MIN_FILTER, GL_NEAREST),
+        (GL_TEXTURE_MAG_FILTER, GL_NEAREST),
+        (GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE),
+        (GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE),
+    ] {
+        (gl.TexParameteri)(GL_TEXTURE_2D, parameter, value as i32);
+    }
+}
+
+// One context-local draw FBO per producer. The programmable export lives with
+// its window context. Only the leased textures cross to the consumer.
+type Blit = unsafe extern "system" fn(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32);
+#[derive(Default)]
+struct DepthCopy {
+    fbo: u32,
+    blit: Option<Blit>,
+    failed: bool,
+}
+
+impl DepthCopy {
+    unsafe fn copy(
+        &mut self,
+        host: &Host,
+        gl: &Gl,
+        source: u32,
+        slot: &mut Slot,
+        format: u32,
+        resized: bool,
+    ) -> bool {
+        const DRAW: u32 = 0x8ca9;
+        const COLOR: u32 = 0x8ce0;
+        const DEPTH: u32 = 0x8d00;
+        let (w, h) = (slot.width as i32, slot.height as i32);
+        let blit = match self.blit {
+            Some(blit) => blit,
+            None => {
+                let ptr = host.load(c"glBlitFramebuffer");
+                if ptr.is_null() {
+                    return false;
+                }
+                (gl.GenFramebuffers)(1, &mut self.fbo);
+                if self.fbo == 0 {
+                    return false;
+                }
+                let blit = std::mem::transmute::<*mut c_void, Blit>(ptr);
+                self.blit = Some(blit);
+                blit
+            }
+        };
+        if slot.depth == 0 {
+            (gl.GenTextures)(1, &mut slot.depth);
+            if slot.depth == 0 {
+                return false;
+            }
+        }
+        if resized || slot.depth_format != format {
+            let (layout, kind) = match format {
+                0x81a5 => (0x1902, GL_UNSIGNED_SHORT),   // D16
+                0x81a6 => (0x1902, 0x1405),              // D24
+                attachments::PACKED => (0x84f9, 0x84fa), // D24S8
+                _ => return false,
+            };
+            (gl.BindTexture)(GL_TEXTURE_2D, slot.depth);
+            (gl.TexImage2D)(
+                GL_TEXTURE_2D,
+                0,
+                format as i32,
+                w,
+                h,
+                0,
+                layout,
+                kind,
+                std::ptr::null(),
+            );
+            snapshot_parameters(gl);
+            slot.depth_format = format;
+            (gl.BindTexture)(GL_TEXTURE_2D, slot.texture);
+        }
+        // Keep the window bound for reads. The color attachment makes the draw
+        // target complete on older desktop drivers. Only depth is copied.
+        (gl.BindFramebuffer)(DRAW, self.fbo);
+        (gl.FramebufferTexture2D)(DRAW, COLOR, GL_TEXTURE_2D, slot.texture, 0);
+        (gl.FramebufferTexture2D)(DRAW, DEPTH, GL_TEXTURE_2D, slot.depth, 0);
+        let complete = (gl.CheckFramebufferStatus)(DRAW) == 0x8cd5;
+        if complete {
+            let mut scissor = 0;
+            (gl.GetIntegerv)(GL_SCISSOR_TEST, &mut scissor);
+            if scissor != 0 {
+                (gl.Disable)(GL_SCISSOR_TEST);
+            }
+            blit(0, 0, w, h, 0, 0, w, h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+            if scissor != 0 {
+                (gl.Enable)(GL_SCISSOR_TEST);
+            }
+        }
+        (gl.FramebufferTexture2D)(DRAW, DEPTH, GL_TEXTURE_2D, 0, 0);
+        (gl.FramebufferTexture2D)(DRAW, COLOR, GL_TEXTURE_2D, 0, 0);
+        (gl.BindFramebuffer)(DRAW, source);
+        complete
+    }
+}
+
 // Desktop has one kernel image, one mailbox image, and up to two UI images
 // during receive/replace. Reserve one more slot to capture their successor.
 // Bounded mailbox transport is essential: capacity alone cannot bound a FIFO.
@@ -302,6 +437,7 @@ pub(super) struct FramePool {
     copy: unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, i32, i32),
     slots: Vec<Arc<Slot>>,
     pressure_events: u64,
+    depth: DepthCopy,
 }
 impl FramePool {
     unsafe fn new(host: &Host) -> Result<Self, String> {
@@ -318,6 +454,7 @@ impl FramePool {
             >(copy),
             slots: Vec::new(),
             pressure_events: 0,
+            depth: DepthCopy::default(),
         })
     }
     unsafe fn capture(
@@ -327,6 +464,7 @@ impl FramePool {
         fbo: u32,
         (width, height): (u32, u32),
         rgb565: bool,
+        depth_format: u32,
     ) -> Result<Option<SharedFrame>, String> {
         let group = host.shared_source().1;
         group.collect(|n| host.load(n))?;
@@ -341,6 +479,8 @@ impl FramePool {
                 }
                 self.slots.push(Arc::new(Slot {
                     texture,
+                    depth: 0,
+                    depth_format: 0,
                     width: 0,
                     height: 0,
                     rgb565: false,
@@ -366,6 +506,7 @@ impl FramePool {
         let slot = Arc::get_mut(&mut self.slots[index]).unwrap();
         let format_changed = slot.rgb565 != rgb565;
         slot.rgb565 = rgb565;
+        let resized = (slot.width, slot.height) != (width, height);
         let s = slot.sync.get_mut().unwrap_or_else(|e| e.into_inner());
         if s.poisoned {
             return Err("shared snapshot slot is poisoned".into());
@@ -378,7 +519,7 @@ impl FramePool {
         (gl.BindFramebuffer)(0x8d40, fbo);
         (gl.ActiveTexture)(GL_TEXTURE0);
         (gl.BindTexture)(GL_TEXTURE_2D, slot.texture);
-        if format_changed || (slot.width, slot.height) != (width, height) {
+        if format_changed || resized {
             (gl.TexImage2D)(
                 GL_TEXTURE_2D,
                 0,
@@ -396,18 +537,36 @@ impl FramePool {
                 },
                 std::ptr::null(),
             );
-            for (parameter, value) in [
-                (GL_TEXTURE_MIN_FILTER, GL_NEAREST),
-                (GL_TEXTURE_MAG_FILTER, GL_NEAREST),
-                (GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE),
-                (GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE),
-            ] {
-                (gl.TexParameteri)(GL_TEXTURE_2D, parameter, value as i32);
-            }
+            snapshot_parameters(gl);
             slot.width = width;
             slot.height = height;
         }
         (self.copy)(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width as i32, height as i32);
+        let requested = slot.group.depth_requested.load(Ordering::Relaxed);
+        // Budget all five leases together, counting D24 storage as four bytes.
+        const MAX_PIXELS: u64 = (64 << 20) / (4 * SNAPSHOT_CAPACITY as u64);
+        let capture = requested
+            && !self.depth.failed
+            && depth_format != 0
+            && u64::from(width) * u64::from(height) <= MAX_PIXELS;
+        if capture {
+            // A failed color command must never be treated as an optional depth error.
+            if let Err(error) = check_native_error(gl) {
+                s.poisoned = true;
+                return Err(error);
+            }
+            let complete = self.depth.copy(host, gl, fbo, slot, depth_format, resized);
+            if !matches!(upload_error(gl), Ok(0)) || !complete {
+                self.depth.failed = true;
+                log::warn!("Shared depth unavailable; retaining color-only presentation");
+            }
+        }
+        if slot.depth != 0 && (!capture || self.depth.failed) {
+            (gl.DeleteTextures)(1, &slot.depth);
+            slot.depth = 0;
+            slot.depth_format = 0;
+        }
+        let s = slot.sync.get_mut().unwrap_or_else(|e| e.into_inner());
         s.ready = self.sync.publish(gl.Flush);
         let result = check_native_error(gl);
         s.poisoned = result.is_err() || s.ready == 0;
@@ -443,6 +602,7 @@ impl ProgrammableFrameExport {
 
     /// Copy an RGBA window FBO into a leased texture, preserving guest bindings.
     /// The supplied FBOs must belong to the supplied current renderer.
+    /// Its default window has a single-sample D24S8 renderbuffer.
     pub fn snapshot(
         &mut self,
         host: &Host,
@@ -460,7 +620,9 @@ impl ProgrammableFrameExport {
             (self.gl.GetIntegerv)(0x84e0, &mut active);
             (self.gl.ActiveTexture)(GL_TEXTURE0);
             (self.gl.GetIntegerv)(0x8069, &mut texture);
-            let result = self.pool.capture(host, &self.gl, fbo, size, false);
+            let result = self
+                .pool
+                .capture(host, &self.gl, fbo, size, false, attachments::PACKED);
             (self.gl.BindTexture)(GL_TEXTURE_2D, texture as u32);
             (self.gl.ActiveTexture)(active as u32);
             (self.gl.BindFramebuffer)(0x8d40, restore_fbo);
@@ -501,6 +663,8 @@ impl Renderer {
             (self.gl.GenTextures)(1, &mut texture);
             let slot = Arc::new(Slot {
                 texture,
+                depth: 0,
+                depth_format: 0,
                 width,
                 height,
                 rgb565: true,
@@ -578,6 +742,8 @@ impl Renderer {
             (self.gl.GenTextures)(1, &mut texture);
             let slot = Arc::new(Slot {
                 texture,
+                depth: 0,
+                depth_format: 0,
                 width: old.width,
                 height: old.height,
                 rgb565: true,
@@ -696,6 +862,11 @@ impl Renderer {
                 self.fbo,
                 (self.width, self.height),
                 self.rgb565,
+                if self.in_attachment_pass() {
+                    0
+                } else {
+                    self.depth_format
+                },
             )
         };
         self.shared_frames = Some(pool);
@@ -728,7 +899,11 @@ impl Renderer {
         }
     }
     pub(super) fn retire_shared_frames(&mut self) {
-        self.shared_frames.take();
+        if let Some(pool) = self.shared_frames.take() {
+            if pool.depth.fbo != 0 {
+                unsafe { (self.gl.DeleteFramebuffers)(1, &pool.depth.fbo) };
+            }
+        }
         unsafe {
             let _ = self.host.shared_source().1.collect(|n| self.host.load(n));
         }
@@ -739,6 +914,106 @@ impl Renderer {
 mod tests {
     use super::*;
     use std::{sync::mpsc, time::Duration};
+
+    #[test]
+    #[ignore = "requires shared desktop GL and GLES 3 contexts"]
+    fn window_depth_tracks_the_leased_color_across_discard_and_resize() {
+        for es in [false, true] {
+            let mut ui = if es {
+                Renderer::new_es_for_test(8, 4)
+            } else {
+                Renderer::new(8, 4)
+            }
+            .unwrap();
+            let external = unsafe { ExternalGpuContext::capture_current().unwrap() };
+            let source = external.source();
+            let mut consumer = external.consumer();
+            let mut gpu = Renderer::new_shared(&source, 8, 4).unwrap();
+            assert!(!gpu.snapshot_shared_frame().unwrap().unwrap().has_depth());
+            assert_eq!(gpu.shared_frames.as_ref().unwrap().depth.fbo, 0);
+            source.request_window_depth(true);
+            for format in [0x81a5, 0x81a6, attachments::PACKED] {
+                if format == attachments::PACKED {
+                    gpu.enable_packed_depth().unwrap();
+                } else {
+                    gpu.depth_format = format;
+                    gpu.resize(7, 4).unwrap();
+                }
+                let mut state = PipelineState::default();
+                let mask = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT;
+                gpu.clear(8, 4, &state, [1., 0., 0., 1.], 0.25, mask)
+                    .unwrap();
+                state.scissor = Some((0, 2, 8, 2));
+                gpu.clear(8, 4, &state, [0., 1., 0., 1.], 0.75, mask)
+                    .unwrap();
+                let frame = gpu.snapshot_shared_frame().unwrap().unwrap();
+                assert_eq!(frame.0.depth_format, format, "es={es}");
+                let mut scissor = 0;
+                unsafe { (gpu.gl.GetIntegerv)(GL_SCISSOR_TEST, &mut scissor) };
+                assert_ne!(scissor, 0);
+                gpu.discard_window_depth(8, 4, &state).unwrap();
+                gpu.resize(4, 8).unwrap();
+                let next = gpu.snapshot_shared_frame().unwrap().unwrap();
+                assert_ne!(frame.0.depth, next.0.depth);
+                assert!(gpu.readback.is_empty());
+                ui.host.make_current().unwrap();
+                unsafe {
+                    frame
+                        .with_textures(&mut consumer, |color, depth| {
+                            for (texture, expected) in
+                                [(color, [255u8, 0]), (depth.unwrap(), [64, 191])]
+                            {
+                                ui.transfer_pixels(
+                                    texture,
+                                    ui.fbo,
+                                    8,
+                                    4,
+                                    1,
+                                    false,
+                                    transfer::Quantization::Preserve,
+                                    (8, 4),
+                                )
+                                .unwrap();
+                                let mut pixels = [0u8; 8 * 4 * 4];
+                                (ui.gl.ReadPixels)(
+                                    0,
+                                    0,
+                                    8,
+                                    4,
+                                    GL_RGBA,
+                                    GL_UNSIGNED_BYTE,
+                                    pixels.as_mut_ptr().cast(),
+                                );
+                                ui.check().unwrap();
+                                for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+                                    assert!(
+                                        pixel[0].abs_diff(expected[i / 16]) <= 1,
+                                        "es={es} format={format:#x} pixel={i} {pixel:?}"
+                                    );
+                                }
+                            }
+                        })
+                        .unwrap();
+                }
+                gpu.host.make_current().unwrap();
+            }
+            let retained = gpu.snapshot_shared_frame().unwrap().unwrap();
+            source.request_window_depth(false);
+            assert!(!gpu.snapshot_shared_frame().unwrap().unwrap().has_depth());
+            assert!(retained.has_depth());
+            drop(retained);
+
+            // Force an incompatible destination format. Color publication must
+            // survive the failed blit without leaking a stale depth texture.
+            source.request_window_depth(true);
+            gpu.depth_format = 0x81a5;
+            let fallback = gpu.snapshot_shared_frame().unwrap().unwrap();
+            assert!(gpu.shared_frames.as_ref().unwrap().depth.failed);
+            assert!(!fallback.has_depth());
+            gpu.poll_error().unwrap();
+            assert!(!gpu.snapshot_shared_frame().unwrap().unwrap().has_depth());
+        }
+    }
 
     unsafe fn read_sample(
         ui: &Renderer,

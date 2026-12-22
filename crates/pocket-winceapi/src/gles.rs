@@ -3844,6 +3844,7 @@ mod tests {
         let _g = guard();
         let ui = pocket_gles::gpu::Renderer::new(8, 8).unwrap();
         let source = ui.shared_context_source();
+        source.request_window_depth(true);
         with_shared_context_source(Some(source), || {
             for policy in [1, 3, 4, 5] {
                 for mapped in [false, true] {
@@ -3916,6 +3917,7 @@ mod tests {
                         }
                         if let Some(frame) = frame {
                             assert_eq!(frame.size(), size);
+                            assert!(frame.has_depth());
                             let retained_source = kernel.framebuffer.gpu_source().cloned().unwrap();
                             let duplicate = frame.clone();
                             SHARED_WINDOW.with(|s| {
