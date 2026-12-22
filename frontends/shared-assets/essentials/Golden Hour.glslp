@@ -1,0 +1,9 @@
+shaders = 1
+shader0 = Lens.glsl
+filter_linear0 = true
+parameters = "WARM;TEAL;BLOOM;SAT;FILM"
+WARM = 0.91
+TEAL = 0.55
+BLOOM = 0.68
+SAT = 1.22
+FILM = 0.15

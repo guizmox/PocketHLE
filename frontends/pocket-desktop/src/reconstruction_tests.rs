@@ -1228,6 +1228,16 @@ fn libretro_presets_rotate_filter_and_recover() {
             gl.color_mask(true, true, true, true);
             gl.viewport(0, 0, 96, 64);
             r.external.select(root, "", &Default::default());
+            for &name in pocket_session::essentials::NAMES {
+                r.external.select(root, name, &Default::default());
+                repaint(&gl, &mut r, 1, uv);
+                let notice = r.external.take_notice().unwrap();
+                assert!(
+                    notice.starts_with("Shader loaded"),
+                    "{name} es={es}: {notice}"
+                );
+                r.external.select(root, "", &Default::default());
+            }
             if let Some(pack) = std::env::var_os("POCKET_GLSL_SHADERS") {
                 let full = std::env::var_os("POCKET_SHADER_CATALOGUE").is_some();
                 let paths: Vec<_> = if full {

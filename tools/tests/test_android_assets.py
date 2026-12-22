@@ -175,6 +175,8 @@ class NativeInputs(unittest.TestCase):
             "crates/pocket-gles/src/gpu/shaders/shared_display.frag",
             "crates/pocket-library/data/gizmondo-titles.json",
             "frontends/pocket-android-jni/src/lib.rs",
+            "frontends/shared-assets/essentials/Ink.glsl",
+            "frontends/shared-assets/essentials/Comic Ink.glslp",
             "build-support/cmake/ndk.cmake",
             "vendor/unicorn-engine-sys/qemu/target/arm/translate.c",
             "vendor/unicorn-engine-sys/CMakeLists.txt",

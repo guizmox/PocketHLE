@@ -48,5 +48,6 @@ pub mod ce;
 pub mod devices;
 pub mod gizmondo_profile;
 pub mod graphics_pack;
+pub mod essentials;
 pub mod shader_archive;
 pub mod texture_pack;

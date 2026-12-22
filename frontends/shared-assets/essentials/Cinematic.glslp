@@ -1,0 +1,11 @@
+shaders = 1
+shader0 = Lens.glsl
+filter_linear0 = true
+parameters = "WARM;TEAL;FILM;SAT;GRAIN;SHADE;RAYS"
+WARM = 0.34
+TEAL = 0.95
+FILM = 0.49
+SAT = 0.89
+GRAIN = 0.035
+SHADE = 0.46
+RAYS = 0.34

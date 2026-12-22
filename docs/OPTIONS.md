@@ -112,7 +112,21 @@ during play. Both versions group **Tune Shader** and **Save as preset**
 under the selected configurable shader. **Export complete pack…** follows
 **Graphics pack**. Without a game only the shared library is available.
 
-1. Choose **Import shader or graphics pack**. Select a file or a ZIP exported
+**PocketHLE Essentials** is built in. Select a game, open **Display shader**
+and pick a look. New games start at **Off**. Try **Pure HD** for subtle detail,
+**NextGen** for stronger relief, **Grand Tour** for radial motion, or
+**Golden Hour** and **Cinematic** for warm and cool lighting. **Neon Pulse**
+adds glow, **Arcade Pop** boosts color, **Miniature** blurs around a focus
+band and **Gizmondo LCD** adds a panel pattern. **Cel Shade** simplifies
+shading and outlines edges. **Comic Ink** adds printed dots and hatching.
+These are screen effects and also affect menus and text.
+
+The four **Depth** variants add a second pass for games with shared depth.
+Try the regular version first, especially with xBRZ or on 2D games.
+Built-ins are read-only. Use **Save as preset** to make an exportable,
+removable copy. Imported shaders may have the same title.
+
+1. For external files, choose **Import shader or graphics pack**. Select a file or a ZIP exported
    from **Shaders** (96 MiB maximum). Extract other archives first.
    For [Libretro presets](COMPATIBLE-SHADERS.md), keep the folder structure.
    Desktop reads the sources automatically. Android asks for each distinct

@@ -130,13 +130,14 @@ class ShadersActivity : HostKeyActivity() {
         private fun refreshShaders() {
             val group = requireNotNull(findPreference<PreferenceCategory>("shader_options"))
             val id = gameId
+            val assets = requireContext().assets
             shaderRefresh?.cancel()
             shaderRefresh = lifecycleScope.launch {
                 val files = withContext(Dispatchers.IO) { runCatching { ExternalShader.files(rootDir) } }
                 if (!isAdded) return@launch
                 if (id.isNotEmpty()) {
                     val available = withContext(Dispatchers.IO) {
-                        runCatching { ExternalShader.files(rootDir, id).map { it.name } }
+                        runCatching { ExternalShader.essentials(assets) + ExternalShader.files(rootDir, id).map { it.name } }
                     }
                     val names = available.getOrDefault(emptyList())
                     val settings = runCatching { readSettings() }.getOrNull()
@@ -148,7 +149,7 @@ class ShadersActivity : HostKeyActivity() {
                 while (group.preferenceCount > 1) group.removePreference(group.getPreference(1))
                 if (files.getOrNull().isNullOrEmpty()) {
                     group.addPreference(Preference(requireContext()).apply {
-                        title = if (files.isSuccess) "No shaders installed" else "Shader directory unavailable"
+                        title = if (files.isSuccess) "Essentials are available under Display shader. No imports yet." else "Shader directory unavailable"
                         isSelectable = false
                     })
                 }
@@ -256,7 +257,9 @@ class ShadersActivity : HostKeyActivity() {
         private fun bindChoice(key: String, names: List<String>, settings: JSONObject?) {
             val pref = requireNotNull(findPreference<ListPreference>(key))
             val saved = settings?.optString(key)
-            pref.entries = (listOf("Off") + names).toTypedArray()
+            pref.entries = (listOf("Off") + names.map {
+                if (it.startsWith("@")) "Essentials · " + it.drop(1).removeSuffix(".glslp") else it
+            }).toTypedArray()
             pref.entryValues = (listOf("") + names).toTypedArray()
             pref.value = saved?.takeIf { it in names }.orEmpty()
             pref.isEnabled = saved != null && (names.isNotEmpty() || saved.isNotEmpty())
@@ -331,9 +334,10 @@ class ShadersActivity : HostKeyActivity() {
             if (!name.endsWith(".glslp", true)) return
             pref.isEnabled = requireActivity().intent.getBooleanExtra(CAN_TUNE, false)
             pref.summary = if (pref.isEnabled) null else "Open Menu → Shaders during normal gameplay."
+            val assets = requireContext().assets
             parameterJob = lifecycleScope.launch {
                 pref.isVisible = withContext(Dispatchers.IO) {
-                    runCatching { ExternalShader.load(rootDir, name).preset?.parameters?.isNotEmpty() == true }.getOrDefault(false)
+                    runCatching { ExternalShader.load(rootDir, name, assets = assets).preset?.parameters?.isNotEmpty() == true }.getOrDefault(false)
                 }
                 save.isVisible = pref.isVisible
             }

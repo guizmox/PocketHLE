@@ -12,12 +12,12 @@ STAMP = ROOT / 'target/android-native-build.json'
 # Include data compiled by include_str!/include_bytes! and patched native code.
 # The APK-only frontend assets are checked against the finished ZIP separately.
 SOURCE_DIRS = (
-    'crates', 'frontends/pocket-android-jni', 'build-support',
+    'crates', 'frontends/pocket-android-jni', 'frontends/shared-assets/essentials', 'build-support',
     'vendor/unicorn-engine-sys', 'vendor/grovedb-bincode', 'vendor/newtua-nsis',
     'vendor/rmp3', 'vendor/paste-compat',
 )
 TEXT = {'.rs', '.toml', '.lock', '.c', '.cpp', '.h', '.cmake', '.inc', '.def',
-        '.sh', '.mak', '.py', '.json', '.frag', '.vert', '.glsl'}
+        '.sh', '.mak', '.py', '.json', '.frag', '.vert', '.glsl', '.glslp'}
 SPECIAL = {'CMakeLists.txt', 'configure', 'create_config'}
 BINARY = {'.png', '.ttf', '.otf', '.bin', '.xz', '.gz'}
 

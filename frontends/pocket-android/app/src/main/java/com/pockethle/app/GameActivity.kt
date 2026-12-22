@@ -93,7 +93,7 @@ class GameActivity : AppCompatActivity() {
                 return@launch
             }
             val effect = if (settings.displayShader.isEmpty() || ExternalShader.isPack(settings.displayShader)) null else withContext(Dispatchers.IO) {
-                runCatching { ExternalShader.load(gameRoot, settings.displayShader, settings.shaderParameters) }
+                runCatching { ExternalShader.load(gameRoot, settings.displayShader, settings.shaderParameters, assets) }
             }.getOrElse {
                 Toast.makeText(this@GameActivity, "Shader unavailable. Using the selected filter.", Toast.LENGTH_LONG).show()
                 null

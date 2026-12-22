@@ -1,0 +1,9 @@
+shaders = 2
+shader0 = Ink.glsl
+filter_linear0 = true
+shader1 = Depth.glsl
+filter_linear1 = true
+parameters = "ZINK;FOG;OCC"
+ZINK = 0.85
+FOG = 0
+OCC = 0.2

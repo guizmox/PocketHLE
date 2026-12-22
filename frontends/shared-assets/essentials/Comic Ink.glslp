@@ -1,0 +1,12 @@
+shaders = 1
+shader0 = Ink.glsl
+filter_linear0 = true
+parameters = "INK;WIDTH;EDGE;LEVELS;SHADOW;SAT;DOTS;HATCH"
+INK = 0.96
+WIDTH = 1.35
+EDGE = 0.42
+LEVELS = 7
+SHADOW = 4
+SAT = 1.52
+DOTS = 0.71
+HATCH = 0.57

@@ -36,6 +36,8 @@ def required_assets(root):
     notices = root / "frontends/pocket-android/app/src/main/assets/licenses"
     for name in SHADERS:
         yield "assets/shaders/" + name, shared / name
+    for path in sorted((shared.parent / "essentials").glob("*.glsl*")):
+        yield "assets/essentials/" + path.name, path
     for name in INPUTS:
         yield "assets/" + name, root / "frontends/pocket-desktop/assets/input" / name
     for name in NOTICES:

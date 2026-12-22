@@ -1,0 +1,9 @@
+shaders = 2
+shader0 = Tilt.glsl
+filter_linear0 = true
+shader1 = Depth.glsl
+filter_linear1 = true
+parameters = "RADIUS;DOF;FOG"
+RADIUS = 0
+DOF = 3.7
+FOG = 0.12

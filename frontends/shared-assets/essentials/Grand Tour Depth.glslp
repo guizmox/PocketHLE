@@ -1,0 +1,12 @@
+shaders = 2
+shader0 = Lens.glsl
+filter_linear0 = true
+shader1 = Depth.glsl
+filter_linear1 = true
+parameters = "SPEED;FRINGE;SHADE;FILM;SAT;BLOOM"
+SPEED = 0.21
+FRINGE = 0.58
+SHADE = 0.35
+FILM = 0.38
+SAT = 1.24
+BLOOM = 0.46

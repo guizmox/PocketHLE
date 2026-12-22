@@ -1,6 +1,7 @@
 package com.pockethle.app
 
 import android.content.ContentResolver
+import android.content.res.AssetManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
@@ -40,7 +41,21 @@ internal object ExternalShader {
         return File(file.parentFile, ".sources/${file.name}$suffix.glsl")
     }
 
-    fun load(root: String, name: String, values: Map<String, Float> = emptyMap()): Effect {
+    // The @ namespace is never accepted by the file importer.
+    fun essentials(assets: AssetManager): List<String> =
+        assets.list("essentials").orEmpty().filter { it.endsWith(".glslp") }.sortedWith(compareBy({ it.endsWith(" Depth.glslp") }, { it }))
+            .map { "@$it" }
+
+    fun load(root: String, name: String, values: Map<String, Float> = emptyMap(),
+             assets: AssetManager? = null): Effect {
+        if (name.startsWith("@")) {
+            require(assets != null && name in essentials(assets)) { "Unknown built-in preset" }
+            val bytes = assets.open("essentials/${name.drop(1)}").use { readBytes(it) }
+            val sources = LibretroPreset.parse(bytes).passes.map { pass ->
+                assets.open("essentials/${pass.source}").use { readBytes(it, LibretroPreset.MAX_SOURCE) }
+            }
+            return Effect(File(name), "", LibretroPreset.parse(bytes, name, sources), values)
+        }
         require(filename.matches(name)) { "Invalid shader name" }
         val file = File(directory(root), name)
         require(file.isFile && file.canonicalFile == file) { "Shader unavailable" }

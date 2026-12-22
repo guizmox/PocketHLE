@@ -195,7 +195,7 @@ fn preset_copy(
     name: &str,
     values: &Values,
 ) -> Result<(Preset, Vec<Vec<u8>>), String> {
-    if !preset_name(source) || !preset_name(name) {
+    if !(preset_name(source) || crate::essentials::contains(source)) || !preset_name(name) {
         return Err("Use 1–64 ASCII letters, digits, spaces, _ or - without the extension.".into());
     }
     let (preset, sources) = read_installed(&root.join("shaders").join(source))?;
@@ -209,6 +209,13 @@ fn preset_copy(
 }
 
 pub fn read_installed(path: &Path) -> Result<(Preset, Vec<Vec<u8>>), String> {
+    if let Some(name) = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| n.starts_with('@'))
+    {
+        return crate::essentials::load(name);
+    }
     let descriptor = read_bounded(path, MAX_DESCRIPTOR)?;
     let preset = Preset::parse(&descriptor)?;
     let sources = installed_sources(path, &preset)?;

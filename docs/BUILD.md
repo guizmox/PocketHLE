@@ -158,7 +158,9 @@ The native build records a fingerprint of JNI and Rust sources, embedded data,
 local dependency patches, build configuration and the FFmpeg source archive.
 After changing these inputs or upgrading from the previous fingerprint format,
 run `bash tools/build-android-native.sh 4` before rebuilding the APK.
-Changes to the shared frontend shaders alone only require repackaging the APK.
+Changes under `frontends/shared-assets/shaders` only require repackaging.
+Changes under `frontends/shared-assets/essentials` also require a native
+rebuild because preset copies and complete pack exports use embedded sources.
 
 Run `python3 tools/tests/test_android_assets.py` without an SDK to check asset
 ownership, notice consistency and the validation logic using synthetic APKs.
@@ -279,7 +281,7 @@ On Linux with EGL, desktop OpenGL and OpenGL ES 3, run the presenter tests
 from the repository root. Set `POCKET_GLSL_SHADERS` to the extracted
 [Libretro pack](../examples/shaders/README.md#presets-to-try) directory
 containing `nearest.glslp` to include the external preset cases. Without it
-the tests use the repository examples.
+the tests use the repository examples and PocketHLE Essentials.
 
 ```sh
 cargo test --locked -p pocket-desktop --no-default-features --features unicorn \

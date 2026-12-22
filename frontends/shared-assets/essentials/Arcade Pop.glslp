@@ -1,0 +1,8 @@
+shaders = 1
+shader0 = Detail.glsl
+filter_linear0 = true
+parameters = "VIB;CURVE;SHARP;GLOW"
+VIB = 1.1
+CURVE = 0.43
+SHARP = 0.4
+GLOW = 0.95

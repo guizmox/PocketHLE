@@ -5,6 +5,7 @@ use crate::{controller_ui, external_shader::read_file};
 use eframe::egui;
 use pocket_core::winceapi::gles::pack;
 use pocket_library::shader_preset::{Parameter, Values};
+use pocket_session::essentials;
 use pocket_session::graphics_pack::{is_pack, target, valid_name};
 use pocket_session::shader_archive::{
     read_installed, remove, validate_effect as validate, write_new,
@@ -438,7 +439,9 @@ impl ShaderLibrary {
                     !is_pack(name)
                 }
             };
-            if !self.names.contains(selection) || !available(selection) {
+            if !(self.names.contains(selection) || essentials::contains(selection))
+                || !available(selection)
+            {
                 selection.clear();
             }
             ui.label(label);
@@ -446,10 +449,24 @@ impl ShaderLibrary {
                 .selected_text(if selection.is_empty() {
                     "Off"
                 } else {
-                    selection.as_str()
+                    essentials::label(selection)
                 })
                 .show_ui(ui, |ui| {
                     controller_ui::selectable_value(ui, selection, String::new(), "Off");
+                    if !pack {
+                        ui.weak("PocketHLE Essentials");
+                        for &name in essentials::NAMES {
+                            controller_ui::selectable_value(
+                                ui,
+                                selection,
+                                name.to_owned(),
+                                essentials::label(name),
+                            );
+                        }
+                        if self.names.iter().any(available) {
+                            ui.weak("My shaders");
+                        }
+                    }
                     for name in self.names.iter().filter(|n| available(n)) {
                         controller_ui::selectable_value(ui, selection, name.clone(), name.as_str());
                     }
@@ -551,7 +568,7 @@ impl ShaderLibrary {
         if let Some(error) = &self.error {
             ui.label(error);
         } else if self.names.is_empty() {
-            ui.weak("No shaders installed.");
+            ui.weak("Essentials are available under Display shader. No imports yet.");
         }
         let mut confirmed = None;
         let mut export = None;
@@ -603,6 +620,43 @@ mod tests {
 
     fn remove(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
         super::remove(&mut pocket_library::Library::open(root).unwrap(), name)
+    }
+
+    #[test]
+    fn essentials_match_android_assets_and_save_as_independent_presets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../shared-assets/essentials");
+        let mut names: Vec<_> = fs::read_dir(assets)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".glslp"))
+            .map(|n| format!("@{n}"))
+            .collect();
+        names.sort_by_key(|name| (name.ends_with(" Depth.glslp"), name.clone()));
+        assert_eq!(names, essentials::NAMES);
+        for id in names {
+            assert!(!valid_name(&id));
+            let (preset, sources) = read_installed(&root.join("shaders").join(&id)).unwrap();
+            let slider = preset.parameters.first().unwrap();
+            let mut values = Values::new();
+            values.insert(
+                slider.id.clone(),
+                serde_json::Number::from_f64(slider.max as f64).unwrap(),
+            );
+            let copy = pocket_session::shader_archive::save_preset(
+                root,
+                &id,
+                essentials::label(&id),
+                &values,
+            )
+            .unwrap();
+            let (variant, files) = read_installed(&root.join("shaders").join(copy)).unwrap();
+            assert_eq!(variant.parameters[0].default, slider.max);
+            assert_eq!(files, sources);
+        }
+        assert!(read_installed(&root.join("shaders/@Unknown.glslp")).is_err());
     }
 
     #[test]

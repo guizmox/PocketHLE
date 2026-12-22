@@ -52,6 +52,11 @@ PocketHLE effects run after spatial reconstruction. A Libretro chain replaces
 that reconstruction. Each pass samples the preceding image. Only the last
 draw rotates the result into the game viewport. The host draws controls later.
 
+[Essentials](../frontends/shared-assets/essentials) uses the same Libretro chain.
+A reserved `@` prefix distinguishes bundled IDs from filenames. Desktop and
+native exports resolve these through the embedded catalog. Android draws
+from the same sources packaged as assets. Only the selected preset is linked.
+
 **Off** adds no display pass or intermediate image. Each Libretro chain
 can use up to 64 MiB of intermediate RGBA8 textures. Matching sizes reuse
 storage. A replacement can coexist with the old chain until ready.

@@ -99,7 +99,9 @@ impl ExternalShader {
         let dir = root.join("shaders");
         if name.is_empty() || is_pack(name) {
             self.disable();
-        } else if valid_name(name) && !dir.is_symlink() {
+        } else if pocket_session::essentials::contains(name)
+            || (valid_name(name) && !dir.is_symlink())
+        {
             let file = dir.join(name);
             if self.loaded.as_ref() == Some(&file) {
                 if let Some(Program::Preset(chain)) = &mut self.program {
