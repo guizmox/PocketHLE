@@ -63,6 +63,23 @@ fn parameter(line: &str) -> Result<Parameter, String> {
     let error = "Invalid #pragma parameter";
     let (id, rest) = line.split_once('"').ok_or(error)?;
     let id = id.trim();
+    // A slider uploads a float. It must never alias a sampler, vector or frame input.
+    if matches!(
+        id,
+        "Texture"
+            | "u_windowDepth"
+            | "OrigInputSize"
+            | "OrigTextureSize"
+            | "InputSize"
+            | "TextureSize"
+            | "OutputSize"
+            | "u_origin"
+            | "u_dx"
+            | "u_dy"
+            | "FrameDirection"
+    ) {
+        return Err(format!("Reserved shader parameter: {id}"));
+    }
     let (label, values) = rest.split_once('"').ok_or(error)?;
     let args = values
         .split("//")
@@ -431,6 +448,22 @@ mod tests {
             .unwrap()
             .build(&[vec![0; MAX_SOURCE + 1]])
             .is_err());
+    }
+
+    #[test]
+    fn sliders_cannot_overwrite_renderer_uniforms() {
+        for name in [
+            "Texture",
+            "u_windowDepth",
+            "InputSize",
+            "FrameDirection",
+            "u_dx",
+        ] {
+            assert!(
+                parameter(&format!(r#"{name} "Gain" 1 0 2"#)).is_err(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

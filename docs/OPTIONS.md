@@ -98,67 +98,47 @@ Lanczos, Bilinear and Nearest.
 | Platform | Where to change it |
 | --- | --- |
 | Desktop | While the application is running, choose **Features → Filter** or press **F9** to cycle filters. |
-| Android | Open the entry's **Settings → Graphics → Filter** to choose a filter. Returning to the game applies the saved filter and display shader together. Press **F9** on an external keyboard while the application is running to cycle filters immediately. |
+| Android | Open the entry's **Settings → Graphics → Filter** to choose a filter. Press **F9** on an external keyboard while the application is running to cycle filters immediately. |
 
 For PocketPC and Gizmondo, [controller shortcuts](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
 also cycle the current entry's filter. See [filter choices and rendering cost](GPU.md#display-size-and-filters).
 
 ## Shaders
 
-Open **Emulator Options → Shaders → Import shader**. Select a PocketHLE
-`.glsl` effect, a Libretro `.glslp` preset or a game-specific `.phgfx` file
-from a trusted source. Extract any archive first.
-For a preset, keep the source files in place. Desktop reads them automatically.
-Android asks you to select each distinct source in order. Existing names
-cannot be overwritten. See [examples and limits](../examples/shaders/README.md).
+1. Extract any archive first. Choose **Emulator Options → Shaders → Import shader**.
+   See [examples and formats](../examples/shaders/README.md). For a preset, keep the
+   sources alongside it. Desktop reads them automatically. Android prompts for
+   each distinct source. Rename duplicates before import.
+2. In **Game Options → Shaders**, select **Off** or one installed file.
+   Desktop uses **Save** or **Cancel**. Android saves immediately, including
+   under **Menu → Settings → Shaders** during play.
 
-Select a game and open **Game Options → Shaders**. Choose **Off** or one
-installed effect. Sliders appear only for parameters declared by the preset.
-For display effects, Desktop **Save** applies the choice and **Cancel** keeps the previous
-setting. Android saves the choice immediately and applies it when you return
-to play. During a session use **Menu → Settings → Shaders** on Android.
+| File | Effect | When it applies |
+| --- | --- | --- |
+| `.glsl` | PocketHLE display effect | On return to play |
+| `.glslp` | Libretro display preset with 1–4 passes | On return to play |
+| `.phgfx` | One 3D material, listed only for the matching game ID | On game restart |
 
-A [3D graphics pack](../examples/shaders/README.md#game-specific-graphics-packs)
-appears only for the matching library ID. It occupies the same slot as a
-display effect. **Restart the game** after selecting, changing, disabling
-or deleting a pack. Its colors are applied as the game draws geometry,
-so there is no still preview or parameter panel. The upscale filter remains
-independent. If the file is unavailable or incompatible at launch, the
-game keeps its original materials.
+**Restart the game whenever switching to or from a pack**, including after
+removal. The [presentation filter](#presentation-filter) is saved separately.
+Sliders appear for declared preset parameters. **Reset shader parameters**
+restores defaults. Switching files or choosing **Off** clears this game's adjustments.
 
-Games can use the same shader with different slider values. Each game
-remembers only its current shader and settings. **Reset shader parameters**
-restores the preset defaults. Selecting another shader or **Off** clears the
-previous adjustments for that game.
+**Preview shader** compares a still frame with and without a display effect.
+Use **Show without shader** to keep the same filter and settings. A sample
+replaces unavailable frames. Material packs have no still preview.
 
-After selecting a display effect, open **Preview shader**. During a session the
-preview shows a still image from that game. If the game is not running or
-the frame is unavailable, you see a sample scene instead. **Show without
-shader** temporarily bypasses the effect while keeping the filter and slider
-values. Check scale-sensitive effects such as LCD grids at the intended
-display size.
+- Desktop updates the preview as you move sliders. Reopen it for a fresh frame.
+- Android captures the frame when you open Settings. Close the preview to
+  adjust sliders, then reopen it. Return to play and reopen Settings for a fresh frame.
 
-- On Desktop, tick **Preview shader** below the shader list. The latest
-  frame appears above the sliders. Adjustments update the same image.
-  To take a new frame, untick and reopen the preview. Choose **Save** or
-  **Cancel** when done.
-- On Android the image is taken when you open **Menu → Settings**. Close
-  the preview to adjust the sliders and reopen it to compare the same
-  scene. Return to play and reopen Settings for a new frame.
+[Depth effects](../examples/shaders/README.md#depth-atmosphere) temporarily
+use the filter alone in preview, with xBRZ or when shared depth is missing.
+If a new display effect fails to compile or allocate, the previous working
+effect stays active. At launch or after a failed resize the filter takes over.
 
-Try [DepthAtmosphere](../examples/shaders/README.md#depth-atmosphere)
-during gameplay on a 3D GLES title. Effects that need depth show only the
-game filter in preview, with xBRZ or on frames without shared GPU depth.
-They resume automatically when depth is available. The saved selection
-stays unchanged.
-
-Remove an installed shader in **Emulator Options → Shaders**. Confirming
-sets affected games to **Off** and clears their adjustments. The original
-files and presentation filters stay intact.
-
-If a replacement display effect cannot compile or allocate its images, the previous
-working effect stays active. At launch or after a failed resize, the selected
-filter takes over.
+Remove files in **Emulator Options → Shaders**. This resets affected entries
+to **Off** and keeps the original source files and saved filters.
 
 ## Global PocketPC options
 
@@ -347,7 +327,7 @@ These are actions or live controls, rather than additional per-game settings.
 | **Rename**, **Remove**, **Application ID** | Both platforms; library management. Removing a title is distinct from stopping its emulation. |
 | **Upscale ×2** | Desktop action for the running session. PocketPC and Gizmondo can display the image at twice its usual windowed size when space allows. Windows CE images continue to fit the available area. The action can grow the window within the monitor bounds. |
 | **Filter**, **Rotation**, **Fullscreen** | See [per-application filters](#presentation-filter). The in-game rotation button (F7 on Desktop) turns the picture 90° clockwise per press and saves the angle for this game. F12 toggles fullscreen. |
-| **Screenshot**, **Record video** | Desktop F10 and F11. Separate from snapshots and game FPS. |
+| **Screenshot**, **Record video** | Desktop F10 and F11 capture the rendered game rectangle with its rotation, filter and visible shader effects. A snapshot saves emulation state separately. |
 | **Save Snapshot**, **Restore Snapshot** | See [snapshot controls and slot locations](FRONTENDS.md#experimental-snapshots). |
 | **Volume**, **Brightness**, **Power**, **Geofence** | Gizmondo device controls. Colors can use the startup **Fake GPS** choice, manual coordinates or a randomized location near the Eiffel Tower; language, multiplayer origin and unlock workflow are described in [Colors](GIZMONDO.md#colors). |
 | **Backup**, **Restore**, updates | Both platforms; launcher maintenance. Backup restoration is distinct from loading a game snapshot. |

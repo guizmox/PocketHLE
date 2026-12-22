@@ -27,16 +27,31 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     private val app = context.applicationContext
     @Volatile private var pending: GameActivity.FrameSnapshot? = null
     @Volatile private var turn = 0
+    private val transforms = arrayOf(
+        floatArrayOf(0f,0f,1f,0f,0f,1f),
+        floatArrayOf(0f,1f,0f,-1f,1f,0f),
+        floatArrayOf(1f,1f,-1f,0f,0f,-1f),
+        floatArrayOf(1f,0f,0f,1f,-1f,0f),
+    )
     @Volatile var controllerFullscreen = false
     private val uploadBuffer = FrameUploadBuffer()
     private var uploaded: GameActivity.FrameSnapshot? = null
     private var texture = 0
-    private var program = 0
-    private class Compiled(val source: ExternalShader.Effect, val program: Int, val chain: ShaderChain?) {
-        val depthLocation = if (program == 0) -1 else glGetUniformLocation(program, "u_windowDepth")
-        val needsDepth = chain?.needsDepth ?: (depthLocation >= 0)
+    private class Display(val program: Int) {
+        val origin = glGetUniformLocation(program, "u_origin")
+        val dx = glGetUniformLocation(program, "u_dx")
+        val dy = glGetUniformLocation(program, "u_dy")
+        val frame = glGetUniformLocation(program, "u_frame")
+        val size = glGetUniformLocation(program, "u_size")
+        val filter = glGetUniformLocation(program, "u_filter")
+        val depth = glGetUniformLocation(program, "u_windowDepth")
+    }
+
+    private var base: Display? = null
+    private class Compiled(val source: ExternalShader.Effect, val display: Display?, val chain: ShaderChain?) {
+        val needsDepth = chain?.needsDepth ?: (checkNotNull(display).depth >= 0)
         fun release(sharedOnly: Boolean = false) {
-            if (program != 0) glDeleteProgram(program)
+            display?.let { glDeleteProgram(it.program) }
             chain?.release(sharedOnly)
         }
     }
@@ -121,12 +136,12 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             prepared = if (preset == null) {
                 val fragment = "#define POCKET_EXTERNAL 1\n" + asset("reconstruction.frag") +
                     "\n#line 1\n" + candidate.code + "\n"
-                Compiled(candidate, compileProgram(asset("reconstruction.vert"), fragment), null)
+                Compiled(candidate, Display(compileProgram(asset("reconstruction.vert"), fragment)), null)
             } else {
                 val chain = ShaderChain(preset)
                 try {
                     chain.compile(asset("libretro.vert"), ::compileProgram)
-                    Compiled(candidate, 0, chain)
+                    Compiled(candidate, null, chain)
                 } catch (e: Exception) {
                     chain.release()
                     throw e
@@ -176,11 +191,12 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         // Context recreation destroys old GL names; do not try to delete them in the new context.
         smaa = null
         active = null
+        base = null
         prepared = null
         sharedProgram=0;sharedFbo=0;sharedFrame=null;packedProgram=0;packedTexture=0
         uploadKind=0
         try {
-            program = compileProgram(asset("reconstruction.vert"), asset("reconstruction.frag"))
+            base = Display(compileProgram(asset("reconstruction.vert"), asset("reconstruction.frag")))
             val names = IntArray(1); glGenVertexArrays(1,names,0); vao=names[0]; glBindVertexArray(vao)
             texture = createTexture(1,1,GL_RGBA8,GL_RGBA,null)
             runCatching { compileProgram(asset("reconstruction.vert"), NativeBridge.nativeRgb565DisplayShader()) }
@@ -279,13 +295,14 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                 uploaded=frame
             }
             glBindFramebuffer(GL_FRAMEBUFFER,0)
+            val rotation = turn
             val rect = renderedDisplayRect(viewW,viewH,frame.width,frame.height,
-                frame.presentationWidth,frame.presentationHeight,turn,pocketPc,controllerFullscreen)
+                frame.presentationWidth,frame.presentationHeight,rotation,pocketPc,controllerFullscreen)
             val drawnW=rect.width;val drawnH=rect.height
             val x=rect.left;val y=viewH-rect.top-drawnH
             glActiveTexture(GL_TEXTURE0)
-            if (turn == 90 || turn == 270) commitExternal(drawnH, drawnW) else commitExternal(drawnW, drawnH)
-            val uv = when(turn) { 90 -> floatArrayOf(0f,1f,0f,-1f,1f,0f);180 -> floatArrayOf(1f,1f,-1f,0f,0f,-1f);270 -> floatArrayOf(1f,0f,0f,1f,-1f,0f);else -> floatArrayOf(0f,0f,1f,0f,0f,1f) }
+            if (rotation == 90 || rotation == 270) commitExternal(drawnH, drawnW) else commitExternal(drawnW, drawnH)
+            val uv = transforms[rotation / 90]
             val selected = active?.takeUnless { bypassShader || (it.needsDepth && (depth == 0 || filter == "xbrz")) }
             depthBound = selected?.needsDepth == true
             if (depthBound) {
@@ -297,16 +314,18 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             if (chain != null) {
                 chain.draw(filtered, textureW, textureH, x, y, drawnW, drawnH, uv, checkNotNull(loadedShader).values)
             } else {
-                val display = selected?.program ?: program
+                val display = checkNotNull(selected?.display ?: base)
                 glViewport(x, y, drawnW, drawnH)
-                glUseProgram(display)
+                glUseProgram(display.program)
                 glBindTexture(GL_TEXTURE_2D, filtered)
-                bindTransform(display, uv)
-                glUniform1i(glGetUniformLocation(display,"u_frame"),0)
-                glUniform2f(glGetUniformLocation(display,"u_size"),textureW.toFloat(),textureH.toFloat())
+                glUniform2f(display.origin, uv[0], uv[1])
+                glUniform2f(display.dx, uv[2], uv[3])
+                glUniform2f(display.dy, uv[4], uv[5])
+                glUniform1i(display.frame,0)
+                glUniform2f(display.size,textureW.toFloat(),textureH.toFloat())
                 val mode = when(filter) { "none","nearest" -> 0; "bilinear","xbrz","smaa_soft" -> 1; "bicubic" -> 2; "lanczos" -> 4; else -> 3 }
-                glUniform1i(glGetUniformLocation(display,"u_filter"),mode)
-                if (selected?.needsDepth == true) glUniform1i(selected.depthLocation, 1)
+                glUniform1i(display.filter,mode)
+                if (depthBound) glUniform1i(display.depth, 1)
                 glDrawArrays(GL_TRIANGLES,0,3)
             }
             if (countFps) frameCounter.presented(frame)
@@ -375,7 +394,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     /** Root is current and shares the old UI namespace; never delete its local FBO/VAO names. */
     fun releaseSharedObjects() {
         if(texture!=0) glDeleteTextures(1,intArrayOf(texture),0)
-        if(program!=0) glDeleteProgram(program)
+        base?.let { glDeleteProgram(it.program) }
         active?.release(sharedOnly = true)
         prepared?.release(sharedOnly = true)
         active = null
@@ -385,7 +404,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if(packedTexture!=0) glDeleteTextures(1,intArrayOf(packedTexture),0)
         uploadBuffer.release()
         smaa?.releaseSharedObjects()
-        texture=0;program=0;sharedProgram=0;packedProgram=0;packedTexture=0;smaa=null;uploaded=null
+        texture=0;base=null;sharedProgram=0;packedProgram=0;packedTexture=0;smaa=null;uploaded=null
     }
     private fun fail(e: Exception) {
         failed=true;Log.e("PocketHLE","Android presentation failed ($filter)",e)
@@ -433,6 +452,11 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             glDeleteTextures(2,intArrayOf(area,search),0)
             glDeleteTextures(targets.size,targets,0)
         }
+        private fun bind(program: Int, unit: Int, name: String, texture: Int) {
+            glActiveTexture(GL_TEXTURE0 + unit)
+            glBindTexture(GL_TEXTURE_2D, texture)
+            glUniform1i(glGetUniformLocation(program, name), unit)
+        }
         fun process(input: Int,w: Int,h: Int,soft: Boolean): Int {
             if(width != w || height != h) {
                 if(width != 0) { glDeleteTextures(3,targets,0);glDeleteFramebuffers(3,fbos,0) }
@@ -449,8 +473,18 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                 val p=programs[i];glUseProgram(p)
                 glUniform4f(glGetUniformLocation(p,"u_metrics"),1f/w,1f/h,w.toFloat(),h.toFloat())
                 glUniform1f(glGetUniformLocation(p,"u_threshold"),if(soft) .05f else .1f)
-                val textures=when(i) { 0 -> listOf("u_color" to input);1 -> listOf("u_edges" to targets[0],"u_area" to area,"u_search" to search);else -> listOf("u_color" to input,"u_blend" to targets[1]) }
-                textures.forEachIndexed { unit,(name,t) -> glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,t);glUniform1i(glGetUniformLocation(p,name),unit) }
+                when (i) {
+                    0 -> bind(p, 0, "u_color", input)
+                    1 -> {
+                        bind(p, 0, "u_edges", targets[0])
+                        bind(p, 1, "u_area", area)
+                        bind(p, 2, "u_search", search)
+                    }
+                    else -> {
+                        bind(p, 0, "u_color", input)
+                        bind(p, 1, "u_blend", targets[1])
+                    }
+                }
                 glDrawArrays(GL_TRIANGLES,0,3)
             }
             return targets[2]

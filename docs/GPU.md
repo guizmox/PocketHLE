@@ -52,20 +52,16 @@ PocketHLE effects run after spatial reconstruction. A Libretro chain replaces
 that reconstruction. Each pass samples the preceding image. Only the last
 draw rotates the result into the game viewport. The host draws controls later.
 
-Intermediate RGBA8 textures stay on the GPU and are reused until the
-input size, viewport dimensions or preset change. Their combined limit is 64 MiB per chain. During
-replacement, the previous chain stays alive until the candidate is ready.
-Changing parameter values updates uniforms without relinking. **Off** uses
-the original display program with no extra draw or intermediate image.
+**Off** adds no display pass or intermediate image. Each Libretro chain
+can use up to 64 MiB of intermediate RGBA8 textures. Matching sizes reuse
+storage. A replacement can coexist with the old chain until ready.
+Both frontends resolve display uniforms when linking. Slider changes
+update values without relinking.
 
-The [shader preview](OPTIONS.md#shaders) uses a separate presenter.
-Desktop freezes the current game's frame with the existing CPU snapshot
-path. Android reuses the uploaded CPU frame or reads the shared texture's
-conversion target once before pausing the game surface. This readback is
-limited to 16 MiB. Both paths start before presentation effects and fall
-back to the shared 160 × 120 sample if no frame is available. Comparison
-bypasses the shader without unloading its programs. Preview draws stay
-out of the guest frame queue, FPS counters, screenshots and recordings.
+The [preview](OPTIONS.md#shaders) has its own presenter. Desktop uses the
+existing CPU snapshot path. Android reuses a CPU frame or reads the shared
+conversion target once (16 MiB limit). Preview draws never enter the guest
+frame queue, FPS counters, screenshots or recordings.
 
 ## FPS and frame limits
 
@@ -166,53 +162,36 @@ allocation failure. Explicit D3DM reservations can fail. Snapshots omit GL handl
 
 ### Native draw shaders
 
-GLES 1.x and D3DM route streamed, indexed and expanded geometry through
-[`Renderer::draw_inner`](../crates/pocket-gles/src/gpu/mod.rs). On a selected
-window renderer, the host can customize the vertex position, the fragment
-color or both in one linked program. Both edits default to off.
+GLES 1.x and D3DM share [`Renderer::draw_inner`](../crates/pocket-gles/src/gpu/mod.rs).
+Edits affect the render target and subsequent reads. Software drawing,
+guest GLES 2.0 programs and [display effects](#display-size-and-filters)
+use separate paths.
 
-| Argument of `set_draw_override` | Input | Result |
-| --- | --- | --- |
-| `clip_xy` | Projected `vec4 clip` | `vec2` XY before depth mapping. Z and W stay unchanged. |
-| `surface_rgb` | `vec3 rgb` after texturing and alpha rejection | `vec3` clamped to [0, 1] before fog, logic operations and blending. Alpha stays unchanged. |
+The host API `set_draw_override(clip_xy, surface_rgb, material)` replaces
+one linked program. Each argument is optional. Three `None` values disable it.
 
-For example, `renderer.set_draw_override(None, Some("rgb.bgr"), None)?`
-swaps red and blue. Supply `Some("clip.xy * vec2(0.9, 1.0)")` as the first
-argument to narrow the geometry too. The third argument
-optionally limits the program to one material signature. Each call replaces
-the entire selection. Pass `(None, None, None)` to disable it.
+| Argument | Meaning |
+| --- | --- |
+| `clip_xy` | Replace projected XY before depth mapping. Z and W stay unchanged. |
+| `surface_rgb` | Replace RGB after texturing and alpha rejection, before fog, logic operations and blending. RGB clamps to [0, 1]. Alpha stays unchanged. |
+| `material` | Restrict both edits to one [signature](#material-matching). |
 
-This internal API accepts trusted, single-line GLSL expressions up to
-1,024 bytes each. The size and syntax checks do not sandbox GLSL.
-Imported [display shaders](OPTIONS.md#shaders) cannot set these expressions.
-Edits affect the actual render target, including subsequent reads and copies.
-Software rasterization, guest GLES 2.0 programs, driver probes, transfers
-and presentation run separately.
+Only depth-tested perspective triangles, strips and fans qualify. Clip-space
+vertices, attachment passes, coverage, NV combiners, units 4–5 and explicit
+LOD ranges bypass the edit. Perspective HUDs can match. Edited RGB565 draws
+use the full shader and can cost more.
 
-The override applies to depth-tested triangles, strips and fans with a
-perspective matrix (W depends on Z and has no constant term). Vertices
-already in clip space bypass both edits. Attachment passes, coverage, NV
-combiners, units 4–5 and explicit LOD ranges keep their own programs.
-Edited draws use the full fixed shader, including on RGB565.
-This can cost more than the optimized path. A perspective HUD can still
-match, and adjacent draws using different paths can separate.
+The first two arguments accept trusted single-line GLSL expressions up to
+1,024 bytes each. A failed replacement preserves the previous program.
+A successful edit survives resolution changes until renderer destruction.
 
-Install only on configuration changes. A successful link replaces one
-program with its own uniform cache. Failure preserves the previous selection.
-The selection follows the surface across resolution changes and expires with
-the renderer. Reapply after recreation. The native test
-`draw_variants_isolate_clip_and_surface_edits` checks textured pixels, alpha,
-blending, fog, exclusions, failed replacement and restoration on desktop
-GL and GLES.
-
-The [session loader](../crates/pocket-session/src/graphics_pack.rs) checks
-the installed file and game ID at launch. A thread-local scope supplies
-one [numeric color transform](../crates/pocket-gles/src/gpu/pack.rs) to
-each new fixed-function renderer, including native snapshot restoration.
-The renderer compiles the expression once. Only validated numbers enter
-the source. Missing files and compile failures leave stock rendering active.
-Snapshots retain captured pixels, so a change can first appear on redraw.
-See the [pack format](../examples/shaders/README.md#game-specific-graphics-packs).
+For [graphics packs](../examples/shaders/README.md#game-specific-graphics-packs),
+the [session loader](../crates/pocket-session/src/graphics_pack.rs) checks
+the file and game ID at launch. Each new renderer on that thread compiles
+a [color transform](../crates/pocket-gles/src/gpu/pack.rs) from validated
+numbers only. Missing files and compile failures leave stock rendering active.
+Restoring a snapshot recreates the program from the current selection.
+Captured pixels remain visible until the game redraws them.
 
 #### Material matching
 

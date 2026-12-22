@@ -3,6 +3,29 @@ use eframe::glow::{self, HasContext};
 
 const VERTEX: &str = include_str!("../../shared-assets/shaders/reconstruction.vert");
 
+// Uniform locations belong to a linked program, including after context recreation.
+#[derive(Default)]
+pub(crate) struct DisplayUniforms {
+    pub transform: [Option<glow::UniformLocation>; 3],
+    pub frame: Option<glow::UniformLocation>,
+    pub filter: Option<glow::UniformLocation>,
+    pub size: Option<glow::UniformLocation>,
+    pub depth: Option<glow::UniformLocation>,
+}
+
+impl DisplayUniforms {
+    pub fn new(gl: &glow::Context, program: glow::Program) -> Self {
+        let location = |name: &str| unsafe { gl.get_uniform_location(program, name) };
+        Self {
+            transform: ["u_origin", "u_dx", "u_dy"].map(location),
+            frame: location("u_frame"),
+            filter: location("u_filter"),
+            size: location("u_size"),
+            depth: location("u_windowDepth"),
+        }
+    }
+}
+
 pub(crate) fn link(gl: &glow::Context, fragment: &str) -> Result<glow::Program, String> {
     link_sources(gl, VERTEX, fragment)
 }

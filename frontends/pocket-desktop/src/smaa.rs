@@ -69,7 +69,9 @@ impl Smaa {
                 [160, 560],
                 glow::RG8,
                 glow::RG,
-                Some(include_bytes!("../../shared-assets/shaders/smaa/AreaTex.bin")),
+                Some(include_bytes!(
+                    "../../shared-assets/shaders/smaa/AreaTex.bin"
+                )),
             ) {
                 Ok(t) => t,
                 Err(e) => {
@@ -82,7 +84,9 @@ impl Smaa {
                 [64, 16],
                 glow::R8,
                 glow::RED,
-                Some(include_bytes!("../../shared-assets/shaders/smaa/SearchTex.bin")),
+                Some(include_bytes!(
+                    "../../shared-assets/shaders/smaa/SearchTex.bin"
+                )),
             ) {
                 Ok(t) => t,
                 Err(e) => {
@@ -192,19 +196,22 @@ impl Smaa {
                         gl.get_uniform_location(p, "u_threshold").as_ref(),
                         if soft { 0.05 } else { 0.1 },
                     );
-                    let bindings = match pass {
-                        0 => vec![("u_color", input)],
-                        1 => vec![
-                            ("u_edges", self.targets[0].0),
-                            ("u_area", self.area),
-                            ("u_search", self.search),
-                        ],
-                        _ => vec![("u_color", input), ("u_blend", self.targets[1].0)],
-                    };
-                    for (unit, (name, t)) in bindings.into_iter().enumerate() {
-                        gl.active_texture(glow::TEXTURE0 + unit as u32);
-                        gl.bind_texture(glow::TEXTURE_2D, Some(t));
+                    let bind = |unit: u32, name: &str, texture| {
+                        gl.active_texture(glow::TEXTURE0 + unit);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                         gl.uniform_1_i32(gl.get_uniform_location(p, name).as_ref(), unit as i32);
+                    };
+                    match pass {
+                        0 => bind(0, "u_color", input),
+                        1 => {
+                            bind(0, "u_edges", self.targets[0].0);
+                            bind(1, "u_area", self.area);
+                            bind(2, "u_search", self.search);
+                        }
+                        _ => {
+                            bind(0, "u_color", input);
+                            bind(1, "u_blend", self.targets[1].0);
+                        }
                     }
                     gl.draw_arrays(glow::TRIANGLES, 0, 3);
                 }

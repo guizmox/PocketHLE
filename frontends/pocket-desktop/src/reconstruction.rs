@@ -1,5 +1,5 @@
 //! Native GPU reconstruction, cached SMAA, and bounded xBRZ CPU preprocessing.
-use crate::runner::FrameSnapshot;
+use crate::{display_program::DisplayUniforms, runner::FrameSnapshot};
 use eframe::glow::{self, HasContext};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +17,7 @@ const DISPLAY_FRAGMENT: &str = include_str!("../../shared-assets/shaders/reconst
 pub struct Reconstruction {
     pub(crate) external: crate::external_shader::ExternalShader,
     program: glow::Program,
+    uniforms: DisplayUniforms,
     vao: glow::VertexArray,
     texture: glow::Texture,
     size: [u32; 2],
@@ -91,6 +92,7 @@ impl Reconstruction {
             Ok(Self {
                 external: Default::default(),
                 program,
+                uniforms: DisplayUniforms::new(gl, program),
                 vao,
                 texture,
                 size: [0, 0],
@@ -257,7 +259,7 @@ impl Reconstruction {
                         }
                         // Color-only draws can release the source as soon as conversion ends.
                         if draw_depth {
-                            self.draw(gl, uv, filter, bypass, frame.is_some(), depth);
+                            self.draw(gl, uv, filter, bypass, depth);
                         }
                         Ok::<_, String>(())
                     })
@@ -284,10 +286,7 @@ impl Reconstruction {
             self.consumer = Some(ui);
         }
         if let Some(f) = frame.as_ref().filter(|_| !copied) {
-            let result = unsafe {
-                gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-                self.upload_cpu(gl, f)
-            };
+            let result = unsafe { self.upload_cpu(gl, f) };
             match result {
                 Ok(format) => {
                     self.image_id = Some(f.image_id);
@@ -303,7 +302,7 @@ impl Reconstruction {
             }
         }
         if !drawn_with_depth {
-            self.draw(gl, uv, filter, bypass, frame.is_some(), None);
+            self.draw(gl, uv, filter, bypass, None);
         }
         self.set_depth_requested(
             enabled && !self.shared_failed && filter != 6 && self.external.needs_depth(),
@@ -328,19 +327,9 @@ impl Reconstruction {
         uv: [f32; 6],
         filter: i32,
         bypass: bool,
-        updated: bool,
         depth: Option<u32>,
     ) {
         unsafe {
-            if updated {
-                gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-                for name in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-                    gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::LINEAR as i32);
-                }
-                for name in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
-                    gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::CLAMP_TO_EDGE as i32);
-                }
-            }
             if self.size[0] == 0 {
                 self.current_path = Some(PresentationPath::Retained("no_valid_image_available"));
                 self.report_presentation(gl);
@@ -378,12 +367,10 @@ impl Reconstruction {
                 }
             }
             gl.active_texture(glow::TEXTURE0);
-            let effect = if bypass {
-                None
-            } else {
+            if !bypass {
                 self.external
-                    .prepare(gl, DISPLAY_FRAGMENT, self.size, uv[2] == 0.0)
-            };
+                    .prepare(gl, DISPLAY_FRAGMENT, self.size, uv[2] == 0.0);
+            }
             let needs_depth = !bypass && self.external.needs_depth();
             let depth = depth
                 .filter(|_| needs_depth)
@@ -398,28 +385,25 @@ impl Reconstruction {
             if let Some(chain) = self.external.chain().filter(|_| !skip) {
                 chain.draw(gl, output_texture, uv);
             } else {
-                let program = effect.filter(|_| !skip).unwrap_or(self.program);
+                let (program, locations) = self
+                    .external
+                    .effect()
+                    .filter(|_| !skip)
+                    .unwrap_or((self.program, &self.uniforms));
                 gl.bind_texture(glow::TEXTURE_2D, Some(output_texture));
                 gl.use_program(Some(program));
-                for (name, offset) in [("u_origin", 0), ("u_dx", 2), ("u_dy", 4)] {
-                    gl.uniform_2_f32(
-                        gl.get_uniform_location(program, name).as_ref(),
-                        uv[offset],
-                        uv[offset + 1],
-                    );
+                for (location, pair) in locations.transform.iter().zip(uv.chunks_exact(2)) {
+                    gl.uniform_2_f32(location.as_ref(), pair[0], pair[1]);
                 }
-                gl.uniform_1_i32(gl.get_uniform_location(program, "u_frame").as_ref(), 0);
-                gl.uniform_1_i32(
-                    gl.get_uniform_location(program, "u_filter").as_ref(),
-                    output_filter,
-                );
+                gl.uniform_1_i32(locations.frame.as_ref(), 0);
+                gl.uniform_1_i32(locations.filter.as_ref(), output_filter);
                 gl.uniform_2_f32(
-                    gl.get_uniform_location(program, "u_size").as_ref(),
+                    locations.size.as_ref(),
                     self.size[0] as f32,
                     self.size[1] as f32,
                 );
                 if depth.is_some() {
-                    gl.uniform_1_i32(self.external.depth_location(), 1);
+                    gl.uniform_1_i32(locations.depth.as_ref(), 1);
                 }
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
             }
@@ -435,6 +419,15 @@ impl Reconstruction {
             if self.current_path != Some(PresentationPath::Failed) {
                 self.drawn_image_id = self.image_id;
             }
+        }
+    }
+    // Configure the bound upload or conversion texture only when defining storage.
+    unsafe fn configure_texture(gl: &glow::Context) {
+        for name in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::LINEAR as i32);
+        }
+        for name in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::CLAMP_TO_EDGE as i32);
         }
     }
     unsafe fn staging_target(&mut self, gl: &glow::Context) -> Result<glow::Texture, String> {
@@ -502,6 +495,7 @@ impl Reconstruction {
                 glow::PixelUnpackData::Slice(pixels),
             );
         } else {
+            Self::configure_texture(gl);
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
@@ -558,6 +552,7 @@ impl Reconstruction {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             if allocate {
+                Self::configure_texture(gl);
                 gl.tex_image_2d(
                     glow::TEXTURE_2D,
                     0,
@@ -749,6 +744,7 @@ mod session_lifetime_tests {
         Reconstruction {
             external: Default::default(),
             program: glow::NativeProgram(id),
+            uniforms: Default::default(),
             vao: glow::NativeVertexArray(id),
             texture: glow::NativeTexture(id),
             size: [16, 16],

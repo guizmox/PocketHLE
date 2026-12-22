@@ -291,6 +291,16 @@ with different slider values. Verify that **Show without shader** keeps the
 scene fixed, then remove the preset. Both games should show **Off** and
 retain their own filters. See [shader controls](OPTIONS.md#shaders).
 
+For a material pack, use [ChicaneBlue](../examples/shaders/README.md#game-specific-graphics-packs)
+on the matching entry and check that another game does not list it. Restart
+with the pack selected, then restore a snapshot and wait for a new draw.
+After removal and restart, verify the original colors and the saved filter.
+Run the native pack test separately on Linux with EGL.
+
+```sh
+cargo test --locked -p pocket-gles --lib gpu::pack::tests -- --include-ignored --test-threads=1
+```
+
 ### Android rescue backup checks
 
 Run these commands from the repository root on Linux with Python 3.9+, Bash,

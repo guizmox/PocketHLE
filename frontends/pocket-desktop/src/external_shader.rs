@@ -1,5 +1,5 @@
 //! One session-local display effect. File access never needs a GL context.
-use crate::libretro::Chain;
+use crate::{display_program::DisplayUniforms, libretro::Chain};
 use eframe::glow::{self, HasContext};
 use pocket_library::shader_preset::{Preset, Values, MAX_SOURCE};
 use pocket_session::graphics_pack::{is_pack, valid_name};
@@ -86,7 +86,7 @@ enum Source {
 }
 
 enum Program {
-    Effect(glow::Program, Option<glow::UniformLocation>),
+    Effect(glow::Program, DisplayUniforms),
     Preset(Chain),
 }
 
@@ -123,7 +123,7 @@ impl Source {
                 gl,
                 &format!("#define POCKET_EXTERNAL 1\n{base}\n#line 1\n{code}\n"),
             )
-            .map(|p| Program::Effect(p, unsafe { gl.get_uniform_location(p, "u_windowDepth") })),
+            .map(|p| Program::Effect(p, DisplayUniforms::new(gl, p))),
             Self::Preset(preset, values) => {
                 Chain::new(gl, preset, &values, size, rotated).map(Program::Preset)
             }
@@ -204,13 +204,7 @@ impl ExternalShader {
         self.retire();
     }
 
-    pub fn prepare(
-        &mut self,
-        gl: &glow::Context,
-        base: &str,
-        size: [u32; 2],
-        rotated: bool,
-    ) -> Option<glow::Program> {
+    pub fn prepare(&mut self, gl: &glow::Context, base: &str, size: [u32; 2], rotated: bool) {
         self.collect(gl);
         if let Some((path, source)) = self.pending.take() {
             match source.link(gl, base, size, rotated) {
@@ -235,8 +229,11 @@ impl ExternalShader {
                 self.notice = Some(format!("Shader disabled: {error}"));
             }
         }
-        match self.program {
-            Some(Program::Effect(p, _)) => Some(p),
+    }
+
+    pub fn effect(&self) -> Option<(glow::Program, &DisplayUniforms)> {
+        match &self.program {
+            Some(Program::Effect(p, locations)) => Some((*p, locations)),
             _ => None,
         }
     }
@@ -246,10 +243,7 @@ impl ExternalShader {
     }
 
     pub fn depth_location(&self) -> Option<&glow::UniformLocation> {
-        match &self.program {
-            Some(Program::Effect(_, location)) => location.as_ref(),
-            _ => None,
-        }
+        self.effect()?.1.depth.as_ref()
     }
 
     pub fn is_active(&self) -> bool {

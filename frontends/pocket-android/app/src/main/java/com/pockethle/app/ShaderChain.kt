@@ -156,9 +156,3 @@ internal class ShaderChain(private val preset: LibretroPreset) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mode)
     }
 }
-
-internal fun bindTransform(program: Int, uv: FloatArray) {
-    glUniform2f(glGetUniformLocation(program, "u_origin"), uv[0], uv[1])
-    glUniform2f(glGetUniformLocation(program, "u_dx"), uv[2], uv[3])
-    glUniform2f(glGetUniformLocation(program, "u_dy"), uv[4], uv[5])
-}
