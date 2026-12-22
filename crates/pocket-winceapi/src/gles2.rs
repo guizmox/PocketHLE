@@ -76,6 +76,18 @@ pub(crate) fn scan_textures(tx: &std::sync::mpsc::Sender<pocket_gles::gpu::pack:
     });
 }
 
+pub(crate) fn highlight_texture(
+    key: pocket_gles::gpu::pack::TextureKey,
+) -> std::result::Result<(), String> {
+    SESSION.with_borrow_mut(|s| {
+        s.as_mut()
+            .and_then(|s| s.renderer.as_mut())
+            .ok_or("No active GLES 2.0 context")?
+            .highlight(key)
+            .map_err(|e| e.to_string())
+    })
+}
+
 pub(crate) fn original_pixels(key: pocket_gles::gpu::pack::TextureKey) -> Option<Vec<u8>> {
     SESSION.with_borrow(|s| s.as_ref()?.renderer.as_ref()?.pixels(key))
 }

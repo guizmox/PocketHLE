@@ -488,6 +488,7 @@ impl Renderer {
     pub(super) fn present(&mut self, ctx: &mut CallCtx<'_>) -> Result<()> {
         self.host.bind_client_api().map_err(error)?;
         self.host.make_current().map_err(error)?;
+        self.expire_highlight()?;
         ctx.kernel.framebuffer.resize(self.width, self.height);
         let shared = crate::gles::publish_shared_window(ctx, |source| self.snapshot(source))?;
         if !shared {

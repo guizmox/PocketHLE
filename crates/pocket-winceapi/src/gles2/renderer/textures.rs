@@ -8,6 +8,7 @@ use pocket_gles::{
 #[derive(Default)]
 pub(super) struct Textures {
     capture: bool,
+    highlight_until: Option<std::time::Instant>,
     targets: HashSet<u32>,
     // One guest texture may already be bound to several units when its base changes.
     units: Vec<u32>,
@@ -144,6 +145,72 @@ impl Renderer {
         Ok(())
     }
 
+    // Highlight and installed packs are mutually exclusive. Retain the captured
+    // pixels and guest bindings so the same texture remains editable afterwards.
+    fn clear_highlight(&mut self) -> Result<()> {
+        let Some(e) = &mut self.edits else {
+            return Ok(());
+        };
+        if e.highlight_until.take().is_none() {
+            return Ok(());
+        }
+        e.bound.clear();
+        e.allocated = 0;
+        for entry in std::mem::take(&mut e.replacements).into_values() {
+            self.delete_edit(entry.name)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn expire_highlight(&mut self) -> Result<()> {
+        if self
+            .edits
+            .as_ref()
+            .and_then(|e| e.highlight_until)
+            .is_some_and(|until| std::time::Instant::now() >= until)
+        {
+            self.clear_highlight()?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::gles2) fn highlight(&mut self, key: TextureKey) -> Result<()> {
+        if pack::with_programmable_images(|_, images| !images.is_empty()) {
+            return Err(error(
+                "Disable the graphics pack and restart before highlighting.",
+            ));
+        }
+        let Some(e) = &self.edits else {
+            return Err(error("Enable GLES 2.0 capture before launch."));
+        };
+        let ids: Vec<_> = e
+            .originals
+            .iter()
+            .filter_map(|(&id, (k, _))| (*k == key).then_some(id))
+            .collect();
+        if ids.is_empty() {
+            return Err(error("Texture no longer available. Capture again."));
+        }
+        self.host.make_programmable_current().map_err(error)?;
+        self.clear_highlight()?;
+        let restore = self.image_binding(TEXTURE_2D)?;
+        let mut marker = pocket_gles::Texture::default();
+        marker.set_level(0, 1, 1, vec![255, 0, 255, 255]);
+        self.edits.as_mut().unwrap().highlight_until =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
+        for id in ids {
+            if let Err(err) = self.install_edit(id, restore, &marker, 4) {
+                self.clear_highlight()?;
+                return Err(err);
+            }
+            if !self.edits.as_ref().unwrap().replacements.contains_key(&id) {
+                self.clear_highlight()?;
+                return Err(error("Could not upload highlight texture."));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn sampler_changed(&mut self, target: u32) {
         let Some(e) = &mut self.edits else { return };
         if target != TEXTURE_2D {
@@ -244,6 +311,16 @@ impl Renderer {
         if self.edits.as_ref().unwrap().allocated + bytes > pack::IMAGE_BUDGET {
             return Ok(());
         }
+        self.install_edit(id, id, image, bytes)
+    }
+
+    fn install_edit(
+        &mut self,
+        id: u32,
+        restore: u32,
+        image: &pocket_gles::Texture,
+        bytes: usize,
+    ) -> Result<()> {
         self.preserve_native_errors()?;
         let mut name = 0u32;
         invoke!(self,"glGenTextures",(1=>i32,&mut name=>*mut u32),());
@@ -259,10 +336,10 @@ impl Renderer {
             invoke!(self,"glTexImage2D",(TEXTURE_2D=>u32,level as i32=>i32,RGBA as i32=>i32,w as i32=>i32,h as i32=>i32,0=>i32,RGBA=>u32,UNSIGNED_BYTE=>u32,rgba.as_ptr().cast()=>*const c_void),());
         }
         invoke!(self,"glPixelStorei",(0x0cf5=>u32,self.unpack as i32=>i32),());
-        invoke!(self,"glBindTexture",(TEXTURE_2D=>u32,id=>u32),());
+        invoke!(self,"glBindTexture",(TEXTURE_2D=>u32,restore=>u32),());
         if invoke!(self, "glGetError", (), u32) != 0 {
             self.delete_edit(name)?;
-            log::warn!("Could not upload GLES2 replacement for {:08X}", key.crc32);
+            log::warn!("Could not upload GLES2 replacement for texture {}", id);
             return Ok(());
         }
         let e = self.edits.as_mut().unwrap();
@@ -275,7 +352,9 @@ impl Renderer {
                 dirty: true,
             },
         );
-        e.bind(self.active_texture, id);
+        if restore == id {
+            e.bind(self.active_texture, id);
+        }
         for (i, &other) in e.units.iter().enumerate() {
             let unit = GL_TEXTURE0 + i as u32;
             if other == id && unit != self.active_texture {
@@ -370,6 +449,7 @@ mod tests {
         invoke!(r,"glBindTexture",(TEXTURE_2D=>u32,id=>u32),());
         invoke!(r,"glTexImage2D",(TEXTURE_2D=>u32,0=>i32,RGBA as i32=>i32,4=>i32,4=>i32,0=>i32,RGBA=>u32,UNSIGNED_BYTE=>u32,data.as_ptr().cast()=>*const c_void),());
         r.static_image(4, 4, RGBA, Some(&data))?;
+        assert!(r.highlight(key).is_err());
         assert_eq!(r.pixels(key).unwrap(), data);
         let (tx, rx) = std::sync::mpsc::channel();
         r.samples(&tx);
@@ -393,6 +473,36 @@ mod tests {
             Ok(())
         })?;
         assert_eq!(invoke!(r, "glGetError", (), u32), 0);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires native OpenGL"]
+    fn highlight_expires_without_changing_captures_or_guest_bindings() -> Result<()> {
+        let mut r = Renderer::new(16, 16, 1)?;
+        r.enable_capture();
+        let data = [32; 64];
+        let key = TextureKey::from_bytes(4, 4, RGBA, &data);
+        let mut ids = [0u32; 3];
+        invoke!(r,"glGenTextures",(3=>i32,ids.as_mut_ptr()=>*mut u32),());
+        for id in ids {
+            invoke!(r,"glBindTexture",(TEXTURE_2D=>u32,id=>u32),());
+            r.edits.as_mut().unwrap().bind(GL_TEXTURE0, id);
+            if id != ids[2] {
+                r.static_image(4, 4, RGBA, Some(&data))?;
+            }
+        }
+        r.highlight(key)?;
+        assert_eq!(r.image_binding(TEXTURE_2D)?, ids[2]);
+        assert_eq!(r.edits.as_ref().unwrap().replacements.len(), 2);
+        assert!(r.edits.as_ref().unwrap().bound.is_empty());
+        r.deleted_texture(ids[0])?;
+        r.highlight(key)?;
+        r.edits.as_mut().unwrap().highlight_until = Some(std::time::Instant::now());
+        r.expire_highlight()?;
+        assert!(r.edits.as_ref().unwrap().replacements.is_empty());
+        assert_eq!(r.pixels(key).unwrap(), data);
+        assert_eq!(r.image_binding(TEXTURE_2D)?, ids[2]);
         Ok(())
     }
 

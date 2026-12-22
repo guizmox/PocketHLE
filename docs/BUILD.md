@@ -328,9 +328,11 @@ both patterns and the preset defaults. Export back to a clean Desktop library.
 Import twice and verify the second attempt leaves the first copy intact.
 
 For GLES 2.0, [enable upload capture](OPTIONS.md#material-inspector-desktop)
-before launching Electopia. Export the sand, replace it with a distinct 2× PNG
-and start again with capture off. Check the beach near and far, then disable
-the pack and restart. Run both native checks on Linux with EGL.
+before launching Electopia without a pack. Highlight the sand and check that
+the original returns after four seconds. Use **Edit original colors** and
+**Water tint**, create a pack and restart with capture off. Check the beach
+near and far. Repeat with a 2× PNG. Reimport a ZIP and check colors are not
+applied twice. Disable the pack and restart. Run the native checks on Linux with EGL.
 
 ```sh
 cargo test --locked -p pocket-gles --lib gpu::pack::tests -- --include-ignored --test-threads=1

@@ -142,7 +142,9 @@ from `game.json`. Version 1 stores a single rule at the top level. Version 2
 stores 1–32 rules in the `materials` array. Signatures must be unique.
 A [GLES 2.0 texture pack](../../docs/GPU.md#gles-20-texture-packs) uses
 `material.gles2: true` on every entry. The editor saves unit 0, `Replace`,
-both flags false and an identity color matrix. Matching uses only the texture
+both flags false and an identity color matrix. Desktop applies color and
+highlight adjustments to the PNG's RGB channels when creating the pack.
+Guest lighting still runs on those pixels. Matching uses only the texture
 key and applies to all units. Each GLES 2.0 entry requires one PNG in the
 exported ZIP. At launch, a missing or unreadable image falls back to the
 original texture without disabling other valid replacements.

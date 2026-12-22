@@ -130,9 +130,9 @@ under the selected configurable shader. **Export complete pack…** follows
 | Graphics pack ZIP | Up to 32 material rules with their replacement PNGs | On game restart |
 
 Both GLES 1.x and GLES 2.0 games can use a display shader alongside
-a texture pack. Color effects and **Tune material** require GLES 1.x GPU
-rendering. Keep packs for the two APIs separate. For GLES 2.0, import the
-exported ZIP directly. Every rule requires its replacement PNG.
+a texture pack. Keep packs for the two APIs separate. GLES 1.x GPU supports
+live material effects. GLES 2.0 stores edits in the replacement PNGs.
+Import the exported ZIP directly. Every GLES 2.0 rule needs its PNG.
 
 Restart after changing or removing a pack. Existing pack selections migrate
 automatically. Only switching off or replacing the display shader clears its
@@ -190,12 +190,22 @@ does not change the names inside.
 
 ### Material Inspector (Desktop)
 
-**GLES 2.0** — Before launching the game, open its **Shaders** page and
-check **Capture GLES 2.0 textures on next launch**. Start without a snapshot,
-reach the scene, then open **Shaders → Capture materials**. Select a thumbnail
-and use **Export PNG** or **Replace texture…** directly. Repeat as needed,
-choose **Create graphics pack**, save and restart. Capture is optional for
-playing with a pack. Textures shared by several objects change together.
+**GLES 2.0** — In the game's **Shaders** page, enable **Capture GLES 2.0
+textures on next launch**. Start without a snapshot, reach the scene and
+open **Shaders → Capture materials**. Select a thumbnail.
+
+1. With **Graphics pack** off, **Highlight (4 s)** briefly substitutes magenta
+   for matching textures. The game still shades them. A shared texture can
+   mark several objects. A mask or normal map may look different or show no
+   visible change.
+2. Choose **Edit original colors** to add the captured image to the draft,
+   or **Replace texture…** to use a PNG. Choose a finish and adjust its
+   colors. **Reset colors** keeps the draft image. Replacing the PNG keeps
+   the current settings. The game and source thumbnails stay unchanged.
+3. **Create graphics pack** applies each edit once to its image, preserving
+   alpha. **Save** and restart to see the result. Capture can remain off.
+   An edited copy starts from the saved pixels with neutral controls.
+   The original slider positions are not stored in the pack.
 
 **GLES 1.x** — Capture directly in play.
 
@@ -241,8 +251,8 @@ Both platforms use exported packs with PNGs. Editing requires Desktop.
   at most 2048 pixels per side and 24 MiB per file. Each pack allows 64 MiB
   of decoded replacements including mipmaps.
 - **Restore original** clears the draft image and removes its texture-only rule on GLES 2.0. Create the pack,
-  save the selection and restart to apply changes. **Tune material** previews
-  colors on the original texture only. When the pack runs, color edits apply
+  save the selection and restart to apply changes. On GLES 1.x, **Tune material** previews
+  colors on the original texture. During play the pack applies color edits
   after sampling the replacement.
 
 ## Global PocketPC options

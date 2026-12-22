@@ -115,17 +115,20 @@ fn regions(bounds: egui::Rect, screen: egui::Rect) -> [egui::Rect; 3] {
     [left, bar, right]
 }
 
+fn highlight_controls(rule: pack::Rule) -> Option<[(&'static str, f32, f32, f32, f32); 2]> {
+    rule.highlights.map(|h| {
+        [
+            ("Highlight boost", 0., pack::MAX_BOOST, 1., 0.05),
+            ("Highlight threshold", 0., pack::MAX_THRESHOLD, h[3], 0.01),
+        ]
+    })
+}
+
 impl Tuner {
     fn for_material(rule: pack::Rule, control: pack::LiveControl) -> Self {
-        let extra = rule.highlights.map(|h| {
-            [
-                ("Highlight boost", 0., pack::MAX_BOOST, 1., 0.05),
-                ("Highlight threshold", 0., pack::MAX_THRESHOLD, h[3], 0.01),
-            ]
-        });
         let params: Vec<_> = pack::CONTROLS
             .into_iter()
-            .chain(extra.into_iter().flatten())
+            .chain(highlight_controls(rule).into_iter().flatten())
             .map(|(name, min, max, default, step)| Parameter {
                 id: name.into(),
                 label: name.into(),

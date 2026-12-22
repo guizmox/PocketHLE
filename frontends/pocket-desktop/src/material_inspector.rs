@@ -9,17 +9,20 @@ use pocket_core::winceapi::gles::pack::{self, MaterialKey, Rule, Sample};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
+struct PixelRequest {
+    key: MaterialKey,
+    // Without a destination the captured original becomes the draft image.
+    export_to: Option<std::path::PathBuf>,
+    reply: Receiver<Result<Vec<u8>, String>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Inspector {
     game: String,
     capture_gles2: bool,
     images: Images,
     pub(crate) dialog: Option<(Purpose, String)>,
-    export: Option<(
-        std::path::PathBuf,
-        pack::TextureKey,
-        Receiver<Result<Vec<u8>, String>>,
-    )>,
+    pixels: Option<PixelRequest>,
     scan: Option<Receiver<Sample>>,
     pending: Option<(Rule, Receiver<Result<pack::LiveControl, String>>)>,
     highlight: Option<Receiver<Result<(), String>>>,
@@ -106,6 +109,55 @@ fn effect_index(rule: &Rule) -> Option<usize> {
         .position(|&(_, color, highlights)| color == rule.color && highlights == rule.highlights)
 }
 
+// Draft-only controls. Work on pixels is deferred until Create graphics pack.
+fn texture_colors(ui: &mut egui::Ui, rule: &mut Rule) {
+    let mut index = effect_index(rule).unwrap_or(0);
+    ui.horizontal_wrapped(|ui| {
+        pad::ComboBox::from_id_source("texture_finish")
+            .selected_text(EFFECTS[index].0)
+            .show_ui(ui, |ui| {
+                for (i, (name, ..)) in EFFECTS.iter().enumerate() {
+                    pad::selectable_value(ui, &mut index, i, *name);
+                }
+            });
+        if pad::button(ui, "Reset colors").clicked() {
+            index = 0;
+            rule.adjustments = None;
+        }
+    });
+    let (_, color, highlights) = EFFECTS[index];
+    rule.color = color;
+    if rule.highlights != highlights {
+        rule.highlights = highlights;
+        rule.highlight_tuning = None;
+    }
+    let defaults = pack::CONTROLS.map(|c| c.3);
+    let mut values = rule.adjustments.unwrap_or(defaults);
+    let mut light = rule
+        .highlight_tuning
+        .unwrap_or([1., highlights.unwrap_or_default()[3]]);
+    let controls = pack::CONTROLS
+        .into_iter()
+        .chain(super::highlight_controls(*rule).into_iter().flatten());
+    ui.horizontal_wrapped(|ui| {
+        for ((label, min, max, _, step), v) in controls.zip(values.iter_mut().chain(&mut light)) {
+            // Reserve a slider before wrapping. A vertical child alone can
+            // expand beyond the inspector column on narrow windows.
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.spacing().slider_width + 58., 40.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.label(label);
+                    ui.add(egui::Slider::new(v, min..=max).step_by(step as f64));
+                },
+            );
+        }
+    });
+    rule.adjustments = (values != defaults).then_some(values);
+    rule.highlight_tuning = highlights.and_then(|h| (light != [1., h[3]]).then_some(light));
+    ui.weak("Colors are baked into the PNG when you create the pack. Restart to see changes.");
+}
+
 fn create(
     root: &Path,
     id: &str,
@@ -128,9 +180,10 @@ fn create(
         #[serde(skip_serializing_if = "Option::is_none")]
         materials: Option<&'a [Rule]>,
     }
-    let (version, single, materials) = match rules {
+    let portable: Vec<_> = rules.iter().copied().map(texture_pack::portable).collect();
+    let (version, single, materials) = match portable.as_slice() {
         [r] if r.adjustments.is_none() && r.highlights.is_none() => (1, Some(r), None),
-        _ => (2, None, Some(rules)),
+        many => (2, None, Some(many)),
     };
     let bytes = serde_json::to_vec(&Descriptor {
         version,
@@ -190,36 +243,11 @@ impl Inspector {
     ) {
         let Some(key) = self.selected else { return };
         if purpose == Purpose::ExportTexture {
-            let (tx, rx) = mpsc::channel();
-            if input.is_some_and(|input| {
-                input
-                    .send(InputCommand::ExportTexture(key.texture, tx))
-                    .is_ok()
-            }) {
-                self.export = Some((path, key.texture, rx));
-                self.message = "Reading original texture…".into();
-            } else {
-                self.message = "Run the game to export.".into();
-            }
-        } else {
-            if self
-                .rules
-                .first()
-                .is_some_and(|r| r.material.gles2 != key.gles2)
-            {
-                self.message = "Keep GLES 1.x and 2.0 in separate packs.".into();
-                return;
-            }
-            if key.gles2
-                && self.rules.len() >= pack::MAX_RULES
-                && !self.rules.iter().any(|r| r.material == key)
-            {
-                self.message = "Pack is full.".into();
-                return;
-            }
+            self.request_pixels(input, key, Some(path));
+        } else if self.can_add(key) {
             self.message = match texture_pack::replace(&mut self.images, key, &path) {
                 Ok(()) => {
-                    if key.gles2 {
+                    if key.gles2 && !self.rules.iter().any(|r| r.material == key) {
                         self.assign(key);
                     }
                     "Replacement added to draft. Create a pack and restart to apply.".into()
@@ -229,27 +257,75 @@ impl Inspector {
         }
     }
 
+    fn can_add(&mut self, key: MaterialKey) -> bool {
+        if self
+            .rules
+            .first()
+            .is_some_and(|r| r.material.gles2 != key.gles2)
+        {
+            self.message = "Keep GLES 1.x and 2.0 in separate packs.".into();
+            return false;
+        }
+        if self.rules.len() >= pack::MAX_RULES && !self.rules.iter().any(|r| r.material == key) {
+            self.message = "Pack is full.".into();
+            return false;
+        }
+        true
+    }
+
+    fn request_pixels(
+        &mut self,
+        input: Option<&Sender<InputCommand>>,
+        key: MaterialKey,
+        path: Option<std::path::PathBuf>,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        if input.is_some_and(|input| {
+            input
+                .send(InputCommand::ExportTexture(key.texture, tx))
+                .is_ok()
+        }) {
+            self.pixels = Some(PixelRequest {
+                key,
+                export_to: path,
+                reply: rx,
+            });
+            self.message = "Reading original texture…".into();
+        } else {
+            self.message = "Run the game to read a texture.".into();
+        }
+    }
+
     pub(crate) fn poll_export(&mut self, ctx: &egui::Context) {
-        let Some((path, key, rx)) = &self.export else {
+        let Some(request) = self.pixels.take() else {
             return;
         };
-        let pixels = match rx.try_recv() {
+        let pixels = match request.reply.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Disconnected) => Err("Game session ended.".into()),
             Err(TryRecvError::Empty) => {
+                self.pixels = Some(request);
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 return;
             }
         };
+        let key = request.key;
         self.message = pixels
             .and_then(|rgba| {
-                let image = image::RgbaImage::from_raw(key.width, key.height, rgba)
+                let t = key.texture;
+                let image = image::RgbaImage::from_raw(t.width, t.height, rgba)
                     .ok_or("Invalid texture size")?;
-                texture_pack::save(path, &image)
+                if let Some(path) = request.export_to {
+                    texture_pack::save(&path, &image)?;
+                    Ok(format!("Exported {}", path.display()))
+                } else {
+                    texture_pack::check_budget(&self.images, key, t.width, t.height)?;
+                    self.images.insert(key, image);
+                    self.assign(key);
+                    Ok("Original added to draft. Edit colors below.".into())
+                }
             })
-            .map(|_| format!("Exported {}", path.display()))
             .unwrap_or_else(|e| e);
-        self.export = None;
     }
 
     pub(crate) fn cancel_pending(&mut self) {
@@ -280,12 +356,7 @@ impl Inspector {
     }
 
     fn assign(&mut self, material: MaterialKey) {
-        if self
-            .rules
-            .first()
-            .is_some_and(|r| r.material.gles2 != material.gles2)
-        {
-            self.message = "Keep GLES 1.x and 2.0 in separate packs.".into();
+        if !self.can_add(material) {
             return;
         }
         let (_, color, highlights) = EFFECTS[if material.gles2 { 0 } else { self.effect }];
@@ -295,7 +366,7 @@ impl Inspector {
                 r.highlights = highlights;
                 r.highlight_tuning = None;
             }
-        } else if self.rules.len() < pack::MAX_RULES {
+        } else {
             self.rules.push(Rule {
                 material,
                 color,
@@ -304,9 +375,6 @@ impl Inspector {
                 mask: None,
                 adjustments: None,
             });
-        } else {
-            self.message = format!("Maximum {} materials per pack.", pack::MAX_RULES);
-            return;
         }
         self.message.clear();
     }
@@ -353,6 +421,10 @@ impl Inspector {
                     return None;
                 }
             }
+        }
+        if self.pixels.as_ref().is_some_and(|p| p.export_to.is_none()) {
+            ui.label("Reading original texture…");
+            return None;
         }
         if !draft.pack.is_empty()
             && self.rules.is_empty()
@@ -430,17 +502,28 @@ impl Inspector {
                                 ui.ctx().request_repaint();
                             }
                         }
-                        if pad::button(ui, "Highlight (4 s)").clicked() {
-                            let (tx, rx) = mpsc::channel();
-                            self.highlight = Some(rx);
-                            let _ = input.send(InputCommand::HighlightMaterial(key, tx));
-                        }
                     }
                 });
+            } else if let Some(i) = assigned {
+                texture_colors(ui, &mut self.rules[i]);
+            } else if input.is_some()
+                && self.pixels.is_none()
+                && pad::button(ui, "Edit original colors").clicked()
+                && self.can_add(key)
+            {
+                self.request_pixels(input, key, None);
+                return None;
             }
             ui.horizontal_wrapped(|ui| {
+                if let Some(input) = input {
+                    if pad::button(ui, "Highlight (4 s)").clicked() {
+                        let (tx, rx) = mpsc::channel();
+                        self.highlight = Some(rx);
+                        let _ = input.send(InputCommand::HighlightMaterial(key, tx));
+                    }
+                }
                 if input.is_some()
-                    && self.export.is_none()
+                    && self.pixels.is_none()
                     && pad::button(ui, "Export PNG").clicked()
                 {
                     self.dialog = Some((
@@ -490,11 +573,7 @@ impl Inspector {
         let mut remove = None;
         let mut select = None;
         for (i, r) in self.rules.iter().enumerate() {
-            let effect = if r.material.gles2 {
-                "GLES 2.0"
-            } else {
-                effect_index(r).map_or("Custom", |i| EFFECTS[i].0)
-            };
+            let effect = effect_index(r).map_or("Custom", |i| EFFECTS[i].0);
             ui.push_id(i, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let title = format!(
@@ -682,7 +761,81 @@ mod tests {
             pixels
         );
         editor.rules[0].color = EFFECTS[1].1;
-        assert!(create(root, "demo", "Invalid", &editor.rules, &editor.images).is_err());
+        let edited = create(root, "demo", "Edited", &editor.rules, &editor.images).unwrap();
+        let rules = read_rules(root, "demo", &edited).unwrap();
+        assert_eq!(rules[0].color, EFFECTS[0].1);
+        let baked = texture_pack::read(&root.join("shaders").join(edited), &rules).unwrap();
+        assert_eq!(baked[&key].get_pixel(0, 0).0, [3, 2, 1, 200]);
+        assert_eq!(editor.images[&key], pixels);
+    }
+
+    #[test]
+    fn texture_controls_fit_narrow_columns_without_editing_the_draft() {
+        let mut rule = pack::parse(include_bytes!(
+            "../../../examples/shaders/ChicaneBlue.phgfx"
+        ))
+        .unwrap()
+        .rules()[0];
+        rule.material = MaterialKey::programmable(rule.material.texture);
+        (_, rule.color, rule.highlights) = EFFECTS[9];
+        let saved = rule;
+        for width in [300., 540., 610.] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 800.),
+                )),
+                ..Default::default()
+            };
+            let _ = egui::Context::default().run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let available = ui.available_width();
+                    texture_colors(ui, &mut rule);
+                    assert!(
+                        ui.min_rect().width() <= available + 1.,
+                        "{width}: {:?}",
+                        ui.min_rect()
+                    );
+                });
+            });
+            assert_eq!(rule, saved);
+        }
+    }
+
+    #[test]
+    fn captured_texture_colors_are_baked_once_per_entry() {
+        let home = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let mut editor = Inspector::default();
+        let (tx, rx) = mpsc::channel();
+        for n in [32, 192] {
+            let rgba = [n, n, n, 123];
+            let key = MaterialKey::programmable(pack::TextureKey::from_bytes(1, 1, 0x1908, &rgba));
+            editor.request_pixels(Some(&tx), key, None);
+            let InputCommand::ExportTexture(t, reply) = rx.recv().unwrap() else {
+                panic!()
+            };
+            assert_eq!(t, key.texture);
+            reply.send(Ok(rgba.to_vec())).unwrap();
+            editor.poll_export(&egui::Context::default());
+        }
+        let first = editor.rules[0].material;
+        let second = editor.rules[1].material;
+        editor.rules[0].adjustments = Some([0., 1., 1., 0., 1., 2., 0., 1.]);
+        editor.rules[1].highlights = Some([1., 0., 0., 0.2]);
+        editor.rules[1].highlight_tuning = Some([2., 0.4]);
+        let name = create(root, "demo", "Colors", &editor.rules, &editor.images).unwrap();
+        let zip = root.join("export.zip");
+        pocket_session::shader_archive::export_item(root, &name, &zip).unwrap();
+        let copy = pocket_session::shader_archive::import_zip(other.path(), &zip).unwrap();
+        let rules = read_rules(other.path(), "demo", &copy).unwrap();
+        assert_eq!(rules.len(), 2);
+        assert!(rules.iter().all(|r| texture_pack::portable(*r) == *r));
+        let images = texture_pack::read(&other.path().join("shaders").join(copy), &rules).unwrap();
+        assert_eq!(images[&first].as_raw(), &[64, 0, 32, 123]);
+        assert_eq!(images[&second].as_raw(), &[255, 192, 192, 123]);
+        assert_eq!(editor.images[&first].as_raw(), &[32, 32, 32, 123]);
     }
 
     #[test]

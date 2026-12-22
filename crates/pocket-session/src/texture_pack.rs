@@ -59,6 +59,13 @@ fn decode(
     reader.limits(limits);
     let decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let (w, h) = decoder.dimensions();
+    check_budget(images, key, w, h)?;
+    let image = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    images.insert(key, image.into_rgba8());
+    Ok(())
+}
+
+pub fn check_budget(images: &Images, key: MaterialKey, w: u32, h: u32) -> Result<(), String> {
     let mut total = pack::image_bytes(key.texture, w, h)?;
     for (other, image) in images.iter().filter(|(k, _)| **k != key) {
         total += pack::image_bytes(other.texture, image.width(), image.height())?;
@@ -66,8 +73,6 @@ fn decode(
     if total > pack::IMAGE_BUDGET {
         return Err("Pack exceeds 64 MiB with mipmaps.".into());
     }
-    let image = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    images.insert(key, image.into_rgba8());
     Ok(())
 }
 
@@ -121,6 +126,18 @@ pub fn validate_standalone(bytes: &[u8]) -> Result<(), String> {
     check_images(pack::parse(bytes)?.rules(), &Images::new())
 }
 
+/// GLES 2.0 edits exist only in the draft. The portable rule always points
+/// to the finished pixels, so importing a copy cannot repeat a color edit.
+pub fn portable(mut rule: Rule) -> Rule {
+    if rule.material.gles2 {
+        rule.color = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        rule.adjustments = None;
+        rule.highlights = None;
+        rule.highlight_tuning = None;
+    }
+    rule
+}
+
 pub fn create(file: &Path, bytes: &[u8], rules: &[Rule], images: &Images) -> Result<(), String> {
     check_images(rules, images)?;
     let dir = directory(file);
@@ -136,7 +153,15 @@ pub fn create(file: &Path, bytes: &[u8], rules: &[Rule], images: &Images) -> Res
         .enumerate()
         .try_for_each(|(i, r)| {
             if let Some(image) = images.get(&r.material) {
-                save(&dir.join(filename(i, r)), image)?;
+                let path = dir.join(filename(i, r));
+                if portable(*r) != *r {
+                    // One working image at a time. Never modify the draft on failure.
+                    let mut baked = image.clone();
+                    r.bake_rgb(baked.as_mut());
+                    save(&path, &baked)?;
+                } else {
+                    save(&path, image)?;
+                }
             }
             Ok(())
         })

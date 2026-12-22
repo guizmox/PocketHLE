@@ -424,6 +424,21 @@ impl Rule {
         rows
     }
 
+    /// Bake a color finish into a static GLES 2.0 image at authoring time.
+    /// Use the same affine transform and luminance curve as pocketRGB.
+    pub fn bake_rgb(&self, rgba: &mut [u8]) {
+        let [red, green, blue, _, light] = self.rows();
+        for pixel in rgba.chunks_exact_mut(4) {
+            let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(|c| c as f32 / 255.);
+            let dot = |row: [f32; 4]| r * row[0] + g * row[1] + b * row[2] + row[3];
+            let t = ((dot([0.213, 0.715, 0.072, 0.]) - light[3]) / (1. - light[3])).clamp(0., 1.);
+            let glow = t * t * (3. - 2. * t);
+            for (i, row) in [red, green, blue].into_iter().enumerate() {
+                pixel[i] = ((dot(row) + glow * light[i]) * 255.).round() as u8;
+            }
+        }
+    }
+
     fn expression(&self) -> String {
         let dot = |[r, g, b, offset]: [f32; 4]| {
             let mut value = format!("dot(rgb,vec3({r:?},{g:?},{b:?}))");
