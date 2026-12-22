@@ -1,6 +1,8 @@
 # PocketHLE display shaders
 
-See [shader controls](../../docs/OPTIONS.md#shaders) for import and selection.
+See [shader controls](../../docs/OPTIONS.md#shaders) for import and preview.
+Try PocketLCD on the sample sky and road markings. Toggle **Show without
+shader** to compare grid lines without losing settings.
 For a two-pass example, import [DetailColor.glslp](Retro/DetailColor.glslp).
 Adjust detail strength first, then color saturation. To check neutral output,
 set detail to 0 and saturation to 1 and compare with Bilinear at the same size.

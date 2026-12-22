@@ -38,6 +38,8 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             chain?.release(sharedOnly)
         }
     }
+    // Set on the GL thread for temporary comparison, keeping compiled programs alive.
+    var bypassShader = false
     private var active: Compiled? = null
     private var prepared: Compiled? = null
     private var loadedShader: ExternalShader.Effect? = null
@@ -67,11 +69,17 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if (source == null) loadedShader = null
     }
 
+    var previewFailure: ((String) -> Unit)? = null
+
+    private fun reportFailure(message: String) {
+        Handler(Looper.getMainLooper()).post {
+            previewFailure?.invoke(message) ?: Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun rejected(e: Exception) {
         Log.w("PocketHLE", "Shader rejected", e)
-        Handler(Looper.getMainLooper()).post {
-            Toast.makeText(app, "Shader rejected: ${e.message?.take(120)}", Toast.LENGTH_LONG).show()
-        }
+        reportFailure("Shader rejected: ${e.message?.take(120)}")
     }
 
     private fun prepareExternal() {
@@ -232,7 +240,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                         Log.i("PocketHLE",if(kind==1) "PRESENTATION=CPU_UPLOAD format=RGB565 conversion=GPU" else if(kind==2) "PRESENTATION=CPU_UPLOAD format=RGBA8 conversion=CPU" else "PRESENTATION=CPU_UPLOAD format=RGBA8 conversion=prepared")
                         uploadKind=kind
                     }
-                    NativeBridge.nativeReleasePresentationFrame(presentation)
+                    if (presentation != 0L) NativeBridge.nativeReleasePresentationFrame(presentation)
                 }
                 filtered = if(filter=="smaa" || filter=="smaa_soft") smaa!!.process(texture,textureW,textureH,filter == "smaa_soft") else texture
                 uploaded=frame
@@ -245,11 +253,12 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             glActiveTexture(GL_TEXTURE0)
             if (turn == 90 || turn == 270) commitExternal(drawnH, drawnW) else commitExternal(drawnW, drawnH)
             val uv = when(turn) { 90 -> floatArrayOf(0f,1f,0f,-1f,1f,0f);180 -> floatArrayOf(1f,1f,-1f,0f,0f,-1f);270 -> floatArrayOf(1f,0f,0f,1f,-1f,0f);else -> floatArrayOf(0f,0f,1f,0f,0f,1f) }
-            val chain = active?.chain
+            val selected = if (bypassShader) null else active
+            val chain = selected?.chain
             if (chain != null) {
                 chain.draw(filtered, textureW, textureH, x, y, drawnW, drawnH, uv, checkNotNull(loadedShader).values)
             } else {
-                val display = active?.program ?: program
+                val display = selected?.program ?: program
                 glViewport(x, y, drawnW, drawnH)
                 glUseProgram(display)
                 glBindTexture(GL_TEXTURE_2D, filtered)
@@ -334,7 +343,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     }
     private fun fail(e: Exception) {
         failed=true;Log.e("PocketHLE","Android presentation failed ($filter)",e)
-        Handler(Looper.getMainLooper()).post { Toast.makeText(app,"Rendering failed ($filter): ${e.message}",Toast.LENGTH_LONG).show() }
+        reportFailure("Rendering failed ($filter): ${e.message}")
     }
     private fun asset(name: String) = app.assets.open("shaders/$name").bufferedReader().use { it.readText() }
     private fun direct(bytes: ByteArray) = ByteBuffer.allocateDirect(bytes.size).apply { put(bytes);position(0) }

@@ -38,6 +38,7 @@ mod rumble;
 mod runner;
 mod screenshot;
 mod shader_library;
+mod shader_preview;
 mod smaa;
 mod toolbar_ui;
 

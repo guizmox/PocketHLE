@@ -111,10 +111,23 @@ the previous setting. Android saves the choice immediately and applies it
 when you return to play. During a session use **Menu → Settings → Shaders**
 on Android.
 
-Each game remembers one choice and its parameter values. For presets with
-adjustable controls, use the sliders or **Reset shader parameters** to
-restore the preset defaults. Changing presets or choosing **Off** clears
-the previous adjustments for that game.
+Games can use the same shader with different slider values. Each game
+remembers only its current shader and settings. **Reset shader parameters**
+restores the preset defaults. Selecting another shader or **Off** clears the
+previous adjustments for that game.
+
+After selecting an effect, open **Preview shader** to see a sample scene
+without launching the game. **Show without shader** temporarily bypasses
+the effect while keeping the presentation filter and slider values. Use it
+to compare the same scene at the same size without selecting **Off**.
+
+- On Desktop the preview follows the draft. Adjust the sliders while the
+  preview is open, then choose **Save** or **Cancel**.
+- On Android close the preview to change the sliders and reopen it to see
+  the new settings. Closing the preview leaves saved settings unchanged.
+
+The sample uses its own resolution. Check scale-sensitive effects such as
+LCD grids in the game at the intended display size.
 
 Use **Emulator Options → Shaders** to manage the shared collection. Extract
 a trusted pack first. Select a PocketHLE `.glsl` or a Libretro `.glslp`.

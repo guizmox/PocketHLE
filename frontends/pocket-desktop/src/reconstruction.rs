@@ -210,6 +210,14 @@ impl Reconstruction {
         self.drawn_image_id
     }
     pub fn paint(&mut self, gl: &glow::Context, uv: [f32; 6], filter: i32) {
+        self.paint_image(gl, uv, filter, false);
+    }
+
+    pub(crate) fn paint_sample(&mut self, gl: &glow::Context, filter: i32, original: bool) {
+        self.paint_image(gl, [0., 0., 1., 0., 0., 1.], filter, original);
+    }
+
+    fn paint_image(&mut self, gl: &glow::Context, uv: [f32; 6], filter: i32, bypass: bool) {
         self.collect_session_resources(gl);
         self.drawn_image_id = None;
         if let Some(consumer) = self.consumer.as_mut() {
@@ -313,12 +321,15 @@ impl Reconstruction {
                 }
             }
             gl.active_texture(glow::TEXTURE0);
-            let program = self
-                .external
-                .prepare(gl, DISPLAY_FRAGMENT, self.size, uv[2] == 0.0)
-                .unwrap_or(self.program);
+            let program = if bypass {
+                self.program
+            } else {
+                self.external
+                    .prepare(gl, DISPLAY_FRAGMENT, self.size, uv[2] == 0.0)
+                    .unwrap_or(self.program)
+            };
             gl.bind_vertex_array(Some(self.vao));
-            if let Some(chain) = self.external.chain() {
+            if let Some(chain) = self.external.chain().filter(|_| !bypass) {
                 chain.draw(gl, output_texture, uv);
             } else {
                 gl.bind_texture(glow::TEXTURE_2D, Some(output_texture));

@@ -10,6 +10,7 @@ from zipfile import BadZipFile, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = "lib/arm64-v8a/libpockethle_jni.so"
 SHADERS = (
+    "preview.png",
     "reconstruction.vert",
     "libretro.vert",
     "reconstruction.frag",

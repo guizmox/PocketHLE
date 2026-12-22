@@ -1220,3 +1220,22 @@ fn external_effects_reload_and_restore_on_a_retained_frame() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires native EGL desktop GL/GLES"]
+fn shader_preview_compares_without_changing_the_selection() {
+    unsafe {
+        for es in [false, true] {
+            let ui = Ui::new(es);
+            let gl =
+                glow::Context::from_loader_function_cstr(|n| (ui.get)(n.as_ptr()).cast_const());
+            let (texture, target) = output(&gl, 320, 240);
+            gl.viewport(0, 0, 320, 240);
+            gl.disable(glow::DITHER);
+            crate::shader_preview::check_comparison(&gl);
+            gl.delete_framebuffer(target);
+            gl.delete_texture(texture);
+            assert_eq!(gl.get_error(), glow::NO_ERROR);
+        }
+    }
+}

@@ -6352,10 +6352,10 @@ mod tests {
     fn removing_shader_resets_only_matching_games_and_their_manifests() {
         let root = tempfile::tempdir().unwrap();
         let mut lib = Library::open(root.path()).unwrap();
-        for (id, name) in [
-            ("first", "A.glslp"),
-            ("second", "A.glslp"),
-            ("third", "B.glsl"),
+        for (id, name, gain) in [
+            ("first", "A.glslp", 1),
+            ("second", "A.glslp", 2),
+            ("third", "B.glsl", 3),
         ] {
             let mut entry = entry_with_install_dir(None);
             entry.id = id.into();
@@ -6363,12 +6363,21 @@ mod tests {
             lib.save().unwrap();
             let mut settings = lib.get(id).unwrap().settings.clone();
             settings.display_shader = name.into();
-            settings.shader_parameters.insert("TEST".into(), 1.into());
+            settings
+                .shader_parameters
+                .insert("TEST".into(), gain.into());
             settings.upscale_filter = "smaa".into();
             lib.update_settings(id, settings).unwrap();
         }
         let mut lib = Library::open(root.path()).unwrap();
-        assert_eq!(lib.get("first").unwrap().settings.display_shader, "A.glslp");
+        for (id, gain) in [("first", 1), ("second", 2)] {
+            let settings = &lib.get(id).unwrap().settings;
+            assert_eq!(settings.display_shader, "A.glslp");
+            assert_eq!(
+                settings.shader_parameters["TEST"],
+                serde_json::Number::from(gain)
+            );
+        }
         lib.clear_display_shader("A.glslp").unwrap();
         let lib = Library::open(root.path()).unwrap();
         for game in lib.games() {

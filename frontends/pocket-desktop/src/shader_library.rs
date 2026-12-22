@@ -124,6 +124,7 @@ fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
 
 #[derive(Default)]
 pub struct ShaderLibrary {
+    pub preview: crate::shader_preview::Preview,
     names: Vec<String>,
     controls: Option<(String, Result<Vec<Parameter>, String>)>,
     confirm: Option<String>,
@@ -155,6 +156,7 @@ impl ShaderLibrary {
         root: &Path,
         selection: &mut String,
         values: &mut Values,
+        preview_filter: Option<i32>,
     ) {
         let before = selection.clone();
         ui.heading("Shaders");
@@ -184,6 +186,9 @@ impl ShaderLibrary {
         if before != *selection {
             values.clear();
             self.controls = None;
+        }
+        if let Some(filter) = preview_filter {
+            self.preview.show(ui, root, selection, values, filter);
         }
         if !selection.to_ascii_lowercase().ends_with(".glslp") {
             return;
@@ -221,11 +226,13 @@ impl ShaderLibrary {
             if response.changed() {
                 if let Some(number) = serde_json::Number::from_f64(value as f64) {
                     values.insert(param.id.clone(), number);
+                    ui.ctx().request_repaint();
                 }
             }
         }
         if !params.is_empty() && controller_ui::button(ui, "Reset shader parameters").clicked() {
             values.clear();
+            ui.ctx().request_repaint();
         }
     }
 

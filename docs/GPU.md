@@ -58,6 +58,11 @@ replacement, the previous chain stays alive until the candidate is ready.
 Changing parameter values updates uniforms without relinking. **Off** uses
 the original display program with no extra draw or intermediate image.
 
+The [shader preview](OPTIONS.md#shaders) uses a separate presenter and a
+shared 160 × 120 sample image. Comparison bypasses the selected effect
+without unloading its programs. The sample never enters the guest frame
+queue, FPS counters, screenshots or video recordings.
+
 ## FPS and frame limits
 
 | Indicator | What it measures |

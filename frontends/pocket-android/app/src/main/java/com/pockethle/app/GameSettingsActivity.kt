@@ -69,7 +69,7 @@ class GameSettingsActivity : HostKeyActivity() {
                     entries = (listOf("Off") + names).toTypedArray()
                     entryValues = (listOf("") + names).toTypedArray()
                     value = current.displayShader.takeIf { it in names }.orEmpty()
-                    refreshParameters()
+                    if (!value.isNullOrEmpty()) refreshParameters()
                     if (names.isEmpty()) {
                         summary = "Off · Import files in Emulator Options → Shaders."
                     } else {
@@ -487,6 +487,18 @@ class GameSettingsActivity : HostKeyActivity() {
             val group = findPreference<androidx.preference.PreferenceCategory>("shaders_category") ?: return
             while (group.preferenceCount > 1) group.removePreference(group.getPreference(1))
             val name = current.displayShader
+            if (name.isEmpty()) return
+            group.addPreference(androidx.preference.Preference(requireContext()).apply {
+                title = "Preview shader"
+                summary = "Compare a sample scene with and without this shader."
+                isPersistent = false
+                setOnPreferenceClickListener {
+                    if (!childFragmentManager.isStateSaved && childFragmentManager.findFragmentByTag("preview") == null) {
+                        ShaderPreviewDialog.create(current).showNow(childFragmentManager, "preview")
+                    }
+                    true
+                }
+            })
             if (!name.endsWith(".glslp", true)) return
             parameterJob = lifecycleScope.launch {
                 val preset = withContext(Dispatchers.IO) {

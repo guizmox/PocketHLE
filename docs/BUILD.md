@@ -164,7 +164,7 @@ Run `python3 tools/tests/test_android_assets.py` without an SDK to check asset
 ownership, notice consistency and the validation logic using synthetic APKs.
 To check an actual package, run `python3 tools/check-android-apk.py PATH_TO_APK`.
 The packaging script runs this automatically before copying the APK. It checks
-the arm64 bridge, shader inputs, controller and keyboard resources, default
+the arm64 bridge, shader inputs and preview image, controller and keyboard resources, default
 bindings and notices. Signing and alignment checks remain separate.
 
 With a phone accessible through adb:

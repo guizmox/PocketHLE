@@ -4235,11 +4235,15 @@ impl PocketLauncher {
             });
         ui.add_space(10.0);
         ui.separator();
+        let preview_filter = self.reconstruction.as_ref().map(|_| {
+            UpscaleFilter::from_id(&draft.upscale_filter).gpu_filter()
+        });
         self.shader_library.choose(
             ui,
             self.library.root(),
             &mut draft.display_shader,
             &mut draft.shader_parameters,
+            preview_filter,
         );
         if !is_gizmondo {
             ui.add_space(10.0);
@@ -4339,7 +4343,8 @@ impl PocketLauncher {
                         }
                     }
                     Err(error) => {
-                        self.status = format!("Could not save application settings: {error}")
+                        self.status = format!("Could not save application settings: {error}");
+                        self.game_settings_draft = Some((id, draft, display));
                     }
                 }
                 return;
@@ -4354,8 +4359,10 @@ impl PocketLauncher {
                     game.settings.display_shader != draft.display_shader
                         || game.settings.shader_parameters != draft.shader_parameters
                 });
-            if let Err(e) = self.library.update_settings(&id, draft) {
+            if let Err(e) = self.library.update_settings(&id, draft.clone()) {
                 self.status = format!("Could not save application settings: {e}");
+                self.game_settings_draft = Some((id, draft, display));
+                return;
             } else {
                 if shader_changed {
                     if let (Some(renderer), Some(game)) =
@@ -7971,6 +7978,9 @@ impl eframe::App for PocketLauncher {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .finish_and_wait();
+        if let Some(gl) = gl {
+            self.shader_library.preview.destroy(gl);
+        }
         if let (Some(gl), Some(renderer)) = (gl, self.reconstruction.take()) {
             renderer
                 .lock()
@@ -8023,6 +8033,9 @@ impl eframe::App for PocketLauncher {
         );
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.screen != Screen::GameSettings || self.grid_preview || self.stylus_editor.is_some() {
+            self.shader_library.preview.close(ctx);
+        }
         let released = self
             .center_tap
             .borrow_mut()
