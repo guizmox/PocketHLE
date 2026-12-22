@@ -33,6 +33,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     private var texture = 0
     private var program = 0
     private class Compiled(val source: ExternalShader.Effect, val program: Int, val chain: ShaderChain?) {
+        val depthLocation = if (program == 0) -1 else glGetUniformLocation(program, "u_windowDepth")
         fun release(sharedOnly: Boolean = false) {
             if (program != 0) glDeleteProgram(program)
             chain?.release(sharedOnly)
@@ -78,7 +79,13 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if (filter == value) return
         filter = value
         uploaded = null
-        NativeBridge.nativePresentationCpuFilter(presentation, filter == "xbrz")
+        updateFilters()
+    }
+
+    private fun updateFilters() {
+        if (presentation != 0L) {
+            NativeBridge.nativePresentationFilters(presentation, filter == "xbrz", (active?.depthLocation ?: -1) >= 0)
+        }
     }
 
     // queueEvent may run before a surface exists. Link only in onDrawFrame.
@@ -139,6 +146,10 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                 candidate.chain?.resize(textureW, textureH, outW, outH)
                 active?.release()
                 active = candidate
+                if (candidate.depthLocation >= 0 && previewFailure != null) {
+                    reportFailure("Depth unavailable in preview. Showing the game filter only.")
+                }
+                updateFilters()
                 loadedShader = pendingSource
             } catch (e: Exception) {
                 candidate.release()
@@ -192,9 +203,10 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             prepared?.release()
             prepared = null
         }
-        if (loadedShader == null) {
+        if (loadedShader == null && active != null) {
             active?.release()
             active = null
+            updateFilters()
         }
         if (prepared == null && (pendingSource != null || (loadedShader != null && active == null))) prepareExternal()
         if (frame.sharedToken != 0L) {
@@ -202,17 +214,17 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             if (!drawn) uploaded?.let { renderFrame(it) }
         } else renderFrame(frame)
     }
-    /** Called synchronously within SharedFrame.with_texture; never retain its GL name. */
+    /** Called synchronously within SharedFrame.with_textures; never retain either GL name. */
     @androidx.annotation.Keep
-    fun drawSharedTexture(source: Int, w: Int, h: Int, tw: Int, th: Int, backlight: Int, token: Long, rgb565: Boolean) {
+    fun drawSharedTexture(source: Int, depth: Int, w: Int, h: Int, tw: Int, th: Int, backlight: Int, token: Long, rgb565: Boolean) {
         var frame = sharedFrame
         if (frame == null || frame.sharedToken != token) {
             frame = GameActivity.FrameSnapshot(w,h,ByteArray(0),0,tw,th,token)
             sharedFrame = frame
         }
-        renderFrame(frame,source,backlight,rgb565)
+        renderFrame(frame,source,backlight,rgb565,depth)
     }
-    private fun renderFrame(frame: GameActivity.FrameSnapshot, sharedTexture: Int = 0, backlight: Int = 11, sharedRgb565: Boolean = false) {
+    private fun renderFrame(frame: GameActivity.FrameSnapshot, sharedTexture: Int = 0, backlight: Int = 11, sharedRgb565: Boolean = false, depth: Int = 0) {
         glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,viewW,viewH)
         glDisable(GL_SCISSOR_TEST);glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST)
         glClearColor(0f,0f,0f,1f);glClear(GL_COLOR_BUFFER_BIT)
@@ -271,7 +283,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             glActiveTexture(GL_TEXTURE0)
             if (turn == 90 || turn == 270) commitExternal(drawnH, drawnW) else commitExternal(drawnW, drawnH)
             val uv = when(turn) { 90 -> floatArrayOf(0f,1f,0f,-1f,1f,0f);180 -> floatArrayOf(1f,1f,-1f,0f,0f,-1f);270 -> floatArrayOf(1f,0f,0f,1f,-1f,0f);else -> floatArrayOf(0f,0f,1f,0f,0f,1f) }
-            val selected = if (bypassShader) null else active
+            val selected = active?.takeUnless { bypassShader || (it.depthLocation >= 0 && (depth == 0 || filter == "xbrz")) }
             val chain = selected?.chain
             if (chain != null) {
                 chain.draw(filtered, textureW, textureH, x, y, drawnW, drawnH, uv, checkNotNull(loadedShader).values)
@@ -285,7 +297,17 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                 glUniform2f(glGetUniformLocation(display,"u_size"),textureW.toFloat(),textureH.toFloat())
                 val mode = when(filter) { "none","nearest" -> 0; "bilinear","xbrz","smaa_soft" -> 1; "bicubic" -> 2; "lanczos" -> 4; else -> 3 }
                 glUniform1i(glGetUniformLocation(display,"u_filter"),mode)
+                val location = selected?.depthLocation ?: -1
+                if (location >= 0) {
+                    glActiveTexture(GL_TEXTURE1)
+                    glBindTexture(GL_TEXTURE_2D, depth)
+                    glUniform1i(location, 1)
+                }
                 glDrawArrays(GL_TRIANGLES,0,3)
+                if (location >= 0) {
+                    glBindTexture(GL_TEXTURE_2D, 0)
+                    glActiveTexture(GL_TEXTURE0)
+                }
             }
             if (countFps) frameCounter.presented(frame)
             if (!drewFirstFrame) {

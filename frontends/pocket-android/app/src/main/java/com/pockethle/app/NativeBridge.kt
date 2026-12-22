@@ -159,7 +159,7 @@ object NativeBridge {
     @JvmStatic external fun nativeAttachPresentation(id: Long, cpuFilter: Boolean): Boolean
     @JvmStatic external fun nativeDetachPresentation(id: Long)
     @JvmStatic external fun nativeClosePresentation(id: Long)
-    @JvmStatic external fun nativePresentationCpuFilter(id: Long, required: Boolean)
+    @JvmStatic external fun nativePresentationFilters(id: Long, cpu: Boolean, depth: Boolean)
     @JvmStatic external fun nativeReleasePresentationFrame(id: Long)
     @JvmStatic external fun nativeDrawPresentation(id: Long, renderer: Any): Boolean
     @JvmStatic external fun nativeSharedDisplayShader(): String

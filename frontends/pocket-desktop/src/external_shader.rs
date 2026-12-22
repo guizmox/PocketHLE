@@ -97,14 +97,14 @@ enum Source {
 }
 
 enum Program {
-    Effect(glow::Program),
+    Effect(glow::Program, Option<glow::UniformLocation>),
     Preset(Chain),
 }
 
 impl Program {
     fn release(self, gl: &glow::Context) {
         match self {
-            Self::Effect(p) => unsafe { gl.delete_program(p) },
+            Self::Effect(p, _) => unsafe { gl.delete_program(p) },
             Self::Preset(chain) => chain.release(gl),
         }
     }
@@ -134,7 +134,7 @@ impl Source {
                 gl,
                 &format!("#define POCKET_EXTERNAL 1\n{base}\n#line 1\n{code}\n"),
             )
-            .map(Program::Effect),
+            .map(|p| Program::Effect(p, unsafe { gl.get_uniform_location(p, "u_windowDepth") })),
             Self::Preset(preset, values) => {
                 Chain::new(gl, preset, &values, size, rotated).map(Program::Preset)
             }
@@ -247,7 +247,14 @@ impl ExternalShader {
             }
         }
         match self.program {
-            Some(Program::Effect(p)) => Some(p),
+            Some(Program::Effect(p, _)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn depth_location(&self) -> Option<&glow::UniformLocation> {
+        match &self.program {
+            Some(Program::Effect(_, location)) => location.as_ref(),
             _ => None,
         }
     }

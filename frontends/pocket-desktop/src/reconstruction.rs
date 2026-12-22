@@ -23,6 +23,8 @@ pub struct Reconstruction {
     staging: Option<glow::Texture>,
     staging_size: [u32; 2],
     pending: Option<FrameSnapshot>,
+    depth_requested: bool,
+    depth_frame: Option<pocket_core::winceapi::gles::SharedFrame>,
     session_cleanup_pending: bool,
     image_id: Option<u64>,
     drawn_image_id: Option<u64>,
@@ -95,6 +97,8 @@ impl Reconstruction {
                 staging: None,
                 staging_size: [0, 0],
                 pending: None,
+                depth_requested: false,
+                depth_frame: None,
                 session_cleanup_pending: false,
                 image_id: None,
                 drawn_image_id: None,
@@ -119,6 +123,7 @@ impl Reconstruction {
         self.export_policy
             .store(false, std::sync::atomic::Ordering::Release);
         self.pending.take();
+        self.set_depth_requested(false);
         self.image_id = None;
         self.drawn_image_id = None;
         self.size = [0, 0];
@@ -213,65 +218,124 @@ impl Reconstruction {
         self.paint_image(gl, uv, filter, false);
     }
 
-    pub(crate) fn paint_image(&mut self, gl: &glow::Context, uv: [f32; 6], filter: i32, bypass: bool) {
+    pub(crate) fn paint_image(
+        &mut self,
+        gl: &glow::Context,
+        uv: [f32; 6],
+        filter: i32,
+        bypass: bool,
+    ) {
         self.collect_session_resources(gl);
         self.drawn_image_id = None;
-        if let Some(consumer) = self.consumer.as_mut() {
-            let _ = consumer.collect_retired_frames();
+        let frame = self.pending.take();
+        // A redraw can borrow only the lease paired with the current staged color.
+        let retained = self.depth_frame.take();
+        let source = match &frame {
+            Some(f) => f.shared.as_ref(),
+            None => retained.as_ref(),
+        };
+        let mut reason = match (filter, source) {
+            (6, _) => "xbrz_cpu_filter",
+            (_, None) => "no_shared_frame_supplied",
+            _ => "shared_export_disabled",
+        };
+        let mut copied = false;
+        let mut drawn_with_depth = false;
+        unsafe { gl.active_texture(glow::TEXTURE0) };
+        let enabled = self
+            .export_policy
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(mut ui) = self.consumer.take() {
+            if let Some(source) = source.filter(|_| enabled) {
+                let draw_depth = source.has_depth() && filter != 6;
+                let result = unsafe {
+                    source.with_textures(&mut ui, |name, depth| {
+                        if let Some(f) = &frame {
+                            self.copy_shared(gl, f, name)?;
+                            self.image_id = Some(f.image_id);
+                            self.current_path = Some(PresentationPath::GpuShared);
+                        }
+                        // Color-only draws can release the source as soon as conversion ends.
+                        if draw_depth {
+                            self.draw(gl, uv, filter, bypass, frame.is_some(), depth);
+                        }
+                        Ok::<_, String>(())
+                    })
+                };
+                match result.and_then(|r| r) {
+                    Ok(()) => {
+                        copied = true;
+                        drawn_with_depth = draw_depth;
+                        if drawn_with_depth && self.external.depth_location().is_some() {
+                            self.depth_frame = Some(source.clone());
+                        }
+                    }
+                    Err(e) => {
+                        self.shared_failed = true;
+                        reason = "shared_gpu_conversion_failed";
+                        self.export_policy
+                            .store(false, std::sync::atomic::Ordering::Relaxed);
+                        log::warn!("Shared display conversion failed; retaining CPU upload: {e}");
+                    }
+                }
+            } else {
+                let _ = ui.collect_retired_frames();
+            }
+            self.consumer = Some(ui);
         }
+        if let Some(f) = frame.as_ref().filter(|_| !copied) {
+            let result = unsafe {
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+                self.upload_cpu(gl, f)
+            };
+            match result {
+                Ok(format) => {
+                    self.image_id = Some(f.image_id);
+                    self.current_path = Some(PresentationPath::Cpu { reason, format });
+                }
+                Err(error) => {
+                    log::warn!(
+                        "CPU presentation fallback unavailable; retaining last image: {error}"
+                    );
+                    self.current_path =
+                        Some(PresentationPath::Retained("gpu_and_cpu_frame_unavailable"));
+                }
+            }
+        }
+        if !drawn_with_depth {
+            self.draw(gl, uv, filter, bypass, frame.is_some(), None);
+        }
+        self.set_depth_requested(
+            enabled
+                && !self.shared_failed
+                && filter != 6
+                && self.external.depth_location().is_some(),
+        );
+    }
+
+    fn set_depth_requested(&mut self, enabled: bool) {
+        if !enabled {
+            self.depth_frame = None;
+        }
+        if self.depth_requested != enabled {
+            self.depth_requested = enabled;
+            if let Some(ui) = &self.consumer {
+                ui.request_window_depth(enabled);
+            }
+        }
+    }
+
+    fn draw(
+        &mut self,
+        gl: &glow::Context,
+        uv: [f32; 6],
+        filter: i32,
+        bypass: bool,
+        updated: bool,
+        depth: Option<u32>,
+    ) {
         unsafe {
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-            if let Some(frame) = self.pending.take() {
-                let mut cpu_reason = if filter == 6 {
-                    "xbrz_cpu_filter"
-                } else if frame.shared.is_none() {
-                    "no_shared_frame_supplied"
-                } else {
-                    "shared_export_disabled"
-                };
-                let copied = if frame.shared.is_some()
-                    && self
-                        .export_policy
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    match self.copy_shared(gl, &frame) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            self.shared_failed = true;
-                            cpu_reason = "shared_gpu_conversion_failed";
-                            self.export_policy
-                                .store(false, std::sync::atomic::Ordering::Relaxed);
-                            log::warn!(
-                                "Shared display conversion failed; retaining CPU upload: {e}"
-                            );
-                            false
-                        }
-                    }
-                } else {
-                    false
-                };
-                if copied {
-                    self.image_id = Some(frame.image_id);
-                    self.current_path = Some(PresentationPath::GpuShared);
-                }
-                if !copied {
-                    let result = self.upload_cpu(gl, &frame);
-                    match result {
-                        Ok(format) => {
-                            self.image_id = Some(frame.image_id);
-                            self.current_path = Some(PresentationPath::Cpu {
-                                reason: cpu_reason,
-                                format,
-                            });
-                        }
-                        Err(error) => {
-                            log::warn!("CPU presentation fallback unavailable; retaining last image: {error}");
-                            self.current_path =
-                                Some(PresentationPath::Retained("gpu_and_cpu_frame_unavailable"));
-                        }
-                    }
-                }
+            if updated {
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
                 for name in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
                     gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::LINEAR as i32);
@@ -317,13 +381,18 @@ impl Reconstruction {
                 }
             }
             gl.active_texture(glow::TEXTURE0);
-            let program = if bypass {
+            let mut program = if bypass {
                 self.program
             } else {
                 self.external
                     .prepare(gl, DISPLAY_FRAGMENT, self.size, uv[2] == 0.0)
                     .unwrap_or(self.program)
             };
+            let location = self.external.depth_location().filter(|_| !bypass);
+            let depth = depth.and_then(std::num::NonZeroU32::new).zip(location);
+            if location.is_some() && depth.is_none() {
+                program = self.program;
+            }
             gl.bind_vertex_array(Some(self.vao));
             if let Some(chain) = self.external.chain().filter(|_| !bypass) {
                 chain.draw(gl, output_texture, uv);
@@ -347,7 +416,16 @@ impl Reconstruction {
                     self.size[0] as f32,
                     self.size[1] as f32,
                 );
+                if let Some((name, location)) = depth {
+                    gl.active_texture(glow::TEXTURE1);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(glow::NativeTexture(name)));
+                    gl.uniform_1_i32(Some(location), 1);
+                }
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                if depth.is_some() {
+                    gl.bind_texture(glow::TEXTURE_2D, None);
+                    gl.active_texture(glow::TEXTURE0);
+                }
             }
             gl.bind_vertex_array(None);
             gl.use_program(None);
@@ -451,11 +529,11 @@ impl Reconstruction {
         &mut self,
         gl: &glow::Context,
         frame: &FrameSnapshot,
+        name: u32,
     ) -> Result<(), String> {
         let source = frame.shared.as_ref().ok_or("no shared snapshot")?;
         let vao = self.vao;
         let texture = self.staging_target(gl)?;
-        let consumer = self.consumer.as_mut().ok_or("no shared UI consumer")?;
         let program = self.copy_program.ok_or("no shared conversion program")?;
         let fbo = self.copy_fbo.ok_or("no shared conversion framebuffer")?;
         let framebuffer =
@@ -475,70 +553,67 @@ impl Reconstruction {
         gl.get_parameter_i32_slice(glow::COLOR_WRITEMASK, &mut mask);
         let size = [frame.texture_width, frame.texture_height];
         let allocate = self.staging_size != size;
-        let result = source
-            .with_consumer(consumer, |name| -> Result<(), String> {
-                gl.active_texture(glow::TEXTURE0);
-                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-                if allocate {
-                    gl.tex_image_2d(
-                        glow::TEXTURE_2D,
-                        0,
-                        glow::RGBA8 as i32,
-                        size[0] as i32,
-                        size[1] as i32,
-                        0,
-                        glow::RGBA,
-                        glow::UNSIGNED_BYTE,
-                        None,
-                    );
-                }
-                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(fbo));
-                gl.framebuffer_texture_2d(
-                    glow::DRAW_FRAMEBUFFER,
-                    glow::COLOR_ATTACHMENT0,
+        let result = (|| -> Result<(), String> {
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            if allocate {
+                gl.tex_image_2d(
                     glow::TEXTURE_2D,
-                    Some(texture),
                     0,
+                    glow::RGBA8 as i32,
+                    size[0] as i32,
+                    size[1] as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    None,
                 );
-                if gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE
-                {
-                    return Err("shared display framebuffer incomplete".into());
-                }
-                gl.viewport(0, 0, size[0] as i32, size[1] as i32);
-                for cap in caps {
-                    gl.disable(cap);
-                }
-                gl.color_mask(true, true, true, true);
-                gl.use_program(Some(program));
-                gl.bind_vertex_array(Some(vao));
-                gl.bind_texture(
-                    glow::TEXTURE_2D,
-                    std::num::NonZeroU32::new(name).map(glow::NativeTexture),
-                );
-                gl.uniform_1_i32(gl.get_uniform_location(program, "u_source").as_ref(), 0);
-                gl.uniform_1_i32(
-                    gl.get_uniform_location(program, "u_rgb565").as_ref(),
-                    i32::from(source.is_rgb565()),
-                );
-                gl.uniform_2_f32(
-                    gl.get_uniform_location(program, "u_size").as_ref(),
-                    size[0] as f32,
-                    size[1] as f32,
-                );
-                gl.uniform_1_i32(
-                    gl.get_uniform_location(program, "u_backlight").as_ref(),
-                    frame.backlight as i32,
-                );
-                gl.draw_arrays(glow::TRIANGLES, 0, 3);
-                gl.bind_texture(glow::TEXTURE_2D, None);
-                let error = gl.get_error();
-                if error == glow::NO_ERROR {
-                    Ok(())
-                } else {
-                    Err(format!("shared display GL error 0x{error:04x}"))
-                }
-            })
-            .and_then(|r| r);
+            }
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(
+                glow::DRAW_FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(texture),
+                0,
+            );
+            if gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                return Err("shared display framebuffer incomplete".into());
+            }
+            gl.viewport(0, 0, size[0] as i32, size[1] as i32);
+            for cap in caps {
+                gl.disable(cap);
+            }
+            gl.color_mask(true, true, true, true);
+            gl.use_program(Some(program));
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_texture(
+                glow::TEXTURE_2D,
+                std::num::NonZeroU32::new(name).map(glow::NativeTexture),
+            );
+            gl.uniform_1_i32(gl.get_uniform_location(program, "u_source").as_ref(), 0);
+            gl.uniform_1_i32(
+                gl.get_uniform_location(program, "u_rgb565").as_ref(),
+                i32::from(source.is_rgb565()),
+            );
+            gl.uniform_2_f32(
+                gl.get_uniform_location(program, "u_size").as_ref(),
+                size[0] as f32,
+                size[1] as f32,
+            );
+            gl.uniform_1_i32(
+                gl.get_uniform_location(program, "u_backlight").as_ref(),
+                frame.backlight as i32,
+            );
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            let error = gl.get_error();
+            if error == glow::NO_ERROR {
+                Ok(())
+            } else {
+                Err(format!("shared display GL error 0x{error:04x}"))
+            }
+        })();
         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, framebuffer);
         gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
         for (cap, on) in caps.into_iter().zip(enabled) {
@@ -562,6 +637,7 @@ impl Reconstruction {
             smaa.destroy(gl);
         }
         self.pending.take();
+        self.set_depth_requested(false);
         if let Some(consumer) = self.consumer.as_mut() {
             let _ = consumer.collect_retired_frames();
         }
@@ -678,6 +754,8 @@ mod session_lifetime_tests {
             staging: None,
             staging_size: [16, 16],
             pending: None,
+            depth_requested: false,
+            depth_frame: None,
             session_cleanup_pending: false,
             image_id: Some(5),
             drawn_image_id: Some(5),

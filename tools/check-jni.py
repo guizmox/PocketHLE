@@ -17,6 +17,7 @@ INPUT = {
     "Boolean": "jboolean",
     "Float": "jfloat",
     "ByteArray": "JByteArray",
+    "Array<ByteArray>": "JObjectArray",
     "Any": "JObject",
     "ShortArray": "JShortArray",
 }

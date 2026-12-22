@@ -37,6 +37,14 @@ coordinate with rotation already applied. `texel` is the inverse input texture
 size. Use `texture(u_frame, uv)` for extra samples. That texture includes any
 SMAA or xBRZ preprocessing, before the final spatial reconstruction.
 The display clamps RGB, preserves alpha and draws host controls separately.
+
+Use `float z = pocketDepth(uv);` inside a PocketHLE effect to read raw
+[window depth](../../docs/GPU.md#optional-window-depth) in [0, 1]. The helper
+samples the nearest texel, clamps at the edges and handles the vertical flip.
+Depth can be nonlinear, cleared or overwritten by the HUD. If the linked
+effect reads depth, PocketHLE skips the entire effect on frames without it,
+including previews. Libretro presets continue to receive color only.
+
 Only load trusted code. The loader limits the format and size, but cannot
 guarantee GPU runtime cost or driver behavior.
 

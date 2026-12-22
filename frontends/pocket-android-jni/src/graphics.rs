@@ -204,6 +204,9 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativeDetachPresentat
 ) {
     if let Some(p) = get(id) {
         p.ui_ready.store(false, Ordering::Release);
+        if let Some(source) = p.source() {
+            source.request_window_depth(false);
+        }
         p.refresh();
     }
     UI.with(|slot| {
@@ -211,13 +214,17 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativeDetachPresentat
     });
 }
 #[no_mangle]
-pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativePresentationCpuFilter(
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativePresentationFilters(
     _env: JNIEnv<'_>,
     _class: JClass<'_>,
     id: jlong,
     required: jboolean,
+    depth: jboolean,
 ) {
     if let Some(p) = get(id) {
+        if let Some(source) = p.source() {
+            source.request_window_depth(depth != 0 && required == 0);
+        }
         let previous = p.cpu_filter.swap(required != 0, Ordering::AcqRel);
         p.refresh();
         if required != 0 && !previous {
@@ -296,16 +303,17 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativeDrawPresentatio
         let ui = slot
             .get_mut(&(id as u64))
             .ok_or("Android consumer context is unavailable".to_string())?;
-        // Texture never escapes the synchronized consumer callback. The existing
+        // Neither texture escapes the synchronized consumer callback. The existing
         // SharedFrame code records a completion fence, also on callback failure.
         unsafe {
-            shared.with_texture(ui, |texture| {
+            shared.with_textures(&mut ui.consumer(), |texture, depth| {
                 env.call_method(
                     &renderer,
                     "drawSharedTexture",
-                    "(IIIIIIJZ)V",
+                    "(IIIIIIIJZ)V",
                     &[
                         (texture as i32).into(),
+                        (depth.unwrap_or(0) as i32).into(),
                         (frame.width as i32).into(),
                         (frame.height as i32).into(),
                         (frame.texture_width as i32).into(),

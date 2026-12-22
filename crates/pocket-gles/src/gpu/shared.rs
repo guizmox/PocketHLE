@@ -314,6 +314,11 @@ impl ExternalGpuContext {
 }
 
 impl SharedConsumer {
+    /// Set the depth preference for future swaps in this consumer's share group.
+    pub fn request_window_depth(&self, enabled: bool) {
+        self.source().request_window_depth(enabled);
+    }
+
     /// Call on the current UI GL thread after replacing/dropping GPU snapshots.
     /// Never deletes objects from an unrelated/recreated context generation.
     pub fn collect_retired_frames(&mut self) -> Result<(), String> {

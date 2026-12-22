@@ -154,7 +154,9 @@ fn frame(
             c.set_internal_resolution(policy);
             c.enable_gpu().unwrap();
             c.clear_color = [0.13, 0.54, 0.81, 0.25];
-            c.clear(pocket_gles::GL_COLOR_BUFFER_BIT);
+            c.clear_depth = 0.75;
+            c.clear(pocket_gles::GL_COLOR_BUFFER_BIT | pocket_gles::GL_DEPTH_BUFFER_BIT);
+            c.clear_depth = 0.25;
             for (rect, color) in [
                 ((0, 0, w as i32 / 2, h as i32 / 2), [0.97, 0.12, 0.37, 0.]),
                 (
@@ -165,7 +167,7 @@ fn frame(
             ] {
                 c.state.scissor = Some(rect);
                 c.clear_color = color;
-                c.clear(pocket_gles::GL_COLOR_BUFFER_BIT);
+                c.clear(pocket_gles::GL_COLOR_BUFFER_BIT | pocket_gles::GL_DEPTH_BUFFER_BIT);
             }
             let mut fb = pocket_core::kernel::Framebuffer::new(w, h);
             c.present_rgb565(&mut fb.pixels);
@@ -295,6 +297,78 @@ unsafe fn repaint(
     assert_eq!(gl.get_error(), glow::NO_ERROR);
     pixels
 }
+#[test]
+#[ignore = "requires native EGL desktop GL/GLES"]
+fn window_depth_tracks_the_displayed_image_and_selection() {
+    unsafe {
+        for es in [false, true] {
+            let ui = Ui::new(es);
+            let gl =
+                glow::Context::from_loader_function_cstr(|n| (ui.get)(n.as_ptr()).cast_const());
+            let mut owner = pocket_gles::gpu::ExternalGpuContext::capture_current().unwrap();
+            let mut r = reconstruction::Reconstruction::new(
+                &gl,
+                Some(owner.consumer()),
+                Default::default(),
+                true,
+            )
+            .unwrap();
+            let (texture, target) = output(&gl, 96, 64);
+            let uv = [0., 0., 1., 0., 0., 1.];
+            let mut first = frame(owner.source(), 48, 32, 1, 11);
+            assert!(!first.shared.as_ref().unwrap().has_depth());
+            let plain = paint(&gl, &mut r, &first, 0, uv, target);
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("Probe.glsl");
+            std::fs::write(&file, "vec3 pocketEffect(vec3 c, vec2 uv, vec2 t) { return vec3(pocketDepth(uv), c.g, c.b); }").unwrap();
+            r.external.request(&file, &Default::default());
+            assert_eq!(plain, repaint(&gl, &mut r, 0, uv));
+            let mut next = frame(owner.source(), 48, 32, 1, 11);
+            assert!(next.shared.as_ref().unwrap().has_depth());
+            next.rgba.clear();
+            let pixels = paint(&gl, &mut r, &next, 0, uv, target);
+            assert_eq!(pixels, repaint(&gl, &mut r, 0, uv));
+            assert!(next.deferred.as_ref().unwrap().cached_rgba().is_none());
+            // GL reads bottom-up. The first scissor covers the bottom left.
+            assert_eq!([pixels[0], pixels[96 * 63 * 4]], [64, 191]);
+            let rotated = repaint(&gl, &mut r, 0, [0., 1., 0., -1., 1., 0.]);
+            assert_eq!([rotated[0], rotated[95 * 4]], [191, 64]);
+            std::fs::write(
+                &file,
+                "vec3 pocketEffect(vec3 c, vec2 u, vec2 t) { return missing; }",
+            )
+            .unwrap();
+            r.external.request(&file, &Default::default());
+            assert_eq!(pixels, repaint(&gl, &mut r, 0, uv));
+            assert!(r.external.take_notice().unwrap().contains("rejected"));
+            first.shared = None;
+            assert_eq!(paint(&gl, &mut r, &first, 0, uv, target), plain);
+            assert_eq!(paint(&gl, &mut r, &next, 0, uv, target), pixels);
+            paint(&gl, &mut r, &first, 6, uv, target);
+            assert!(!r.depth_requested && r.depth_frame.is_none());
+            assert_eq!(paint(&gl, &mut r, &next, 0, uv, target), pixels);
+            assert!(r.external.forget(&file));
+            assert_eq!(repaint(&gl, &mut r, 0, uv), plain);
+            std::fs::write(
+                &file,
+                "vec3 pocketEffect(vec3 c, vec2 u, vec2 t) { return c; }",
+            )
+            .unwrap();
+            r.external.request(&file, &Default::default());
+            assert_eq!(repaint(&gl, &mut r, 0, uv), plain);
+            assert!(r.external.is_active() && r.external.depth_location().is_none());
+            assert!(!frame(owner.source(), 48, 32, 1, 11)
+                .shared
+                .unwrap()
+                .has_depth());
+            r.destroy(&gl);
+            gl.delete_framebuffer(target);
+            gl.delete_texture(texture);
+            owner.close();
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires native EGL desktop GL/GLES; compares real presenter paths"]
 fn presenter_shared_and_cpu_paths_match_all_gpu_filters_and_fallbacks() {

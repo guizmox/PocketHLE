@@ -80,6 +80,18 @@ vec4 reconstruct() {
     return vec4(color.rgb,1.0);
 }
 #ifdef POCKET_EXTERNAL
+#ifdef GL_ES
+uniform highp sampler2D u_windowDepth;
+#else
+uniform sampler2D u_windowDepth;
+#endif
+float pocketDepth(vec2 uv) {
+    // Match the top-down color conversion, even at exact texel boundaries.
+    ivec2 size = textureSize(u_windowDepth, 0);
+    ivec2 p = ivec2(clamp(uv, 0.0, 1.0) * vec2(size));
+    p = min(p, size - 1);
+    return texelFetch(u_windowDepth, ivec2(p.x, size.y - 1 - p.y), 0).r;
+}
 vec3 pocketEffect(vec3 color, vec2 uv, vec2 texel);
 #endif
 void main() {
