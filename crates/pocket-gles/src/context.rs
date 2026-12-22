@@ -583,7 +583,10 @@ impl Context {
     }
 
     pub fn original_pixels(&self, key: crate::gpu::TextureKey) -> Result<Vec<u8>, String> {
-        self.gpu.as_ref().ok_or("No active GLES 1.x GPU context")?.original_pixels(&self.textures, key)
+        self.gpu
+            .as_ref()
+            .ok_or("No active GLES 1.x GPU context")?
+            .original_pixels(&self.textures, key)
     }
 
     pub fn preload_texture(&mut self, name: u32) -> Result<(), String> {

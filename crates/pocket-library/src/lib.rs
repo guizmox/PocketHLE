@@ -6376,7 +6376,8 @@ mod tests {
     fn legacy_pack_moves_to_its_own_slot() {
         let mut entry = entry_with_install_dir(None);
         entry.settings.display_shader = "Blue.PHGFX".into();
-        let restored: GameEntry = serde_json::from_value(serde_json::to_value(entry).unwrap()).unwrap();
+        let restored: GameEntry =
+            serde_json::from_value(serde_json::to_value(entry).unwrap()).unwrap();
         assert_eq!(restored.settings.graphics_pack, "Blue.PHGFX");
         assert!(restored.settings.display_shader.is_empty());
     }

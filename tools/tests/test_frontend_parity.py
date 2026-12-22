@@ -33,16 +33,20 @@ class FrontendParity(unittest.TestCase):
         labels = self.desktop.split("const GAME_MENU_LABELS:", 1)[1].split("];", 1)[0]
         resources = ET.parse(ANDROID / "res/values/strings.xml")
         names = {node.get("name"): node.text for node in resources.findall("string")}
+        adapter = read(APP / "GameAdapter.kt")
         items = re.findall(
             r'popup.menu.add\(0, (\d+), (\d+), (.+?)\)',
-            read(APP / "GameAdapter.kt"),
+            adapter,
         )
-        self.assertEqual(len(items), 8)
+        # Android puts the Desktop Features shortcut after Settings.
+        expected = strings(labels)
+        expected.insert(expected.index("Settings") + 1, "Shaders")
+        self.assertIn("8 -> onShaders(entry)", adapter)
         ordered = sorted(items, key=lambda row: int(row[1]))
-        self.assertEqual([int(row[0]) for row in ordered], [4, 2, 3, 0, 6, 7, 1, 5])
+        self.assertEqual([int(row[0]) for row in ordered], [4, 2, 3, 0, 8, 6, 7, 1, 5])
         self.assertEqual(
             [names[x[9:]] if x.startswith("R.string.") else x.strip('"') for _, _, x in ordered],
-            strings(labels),
+            expected,
         )
 
     def test_frame_limits(self):
