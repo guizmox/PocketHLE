@@ -1183,8 +1183,13 @@ impl State {
             invoke!(renderer, function, (capability => u32), ());
         }
         for (unit, &(two, cube)) in self.textures.iter().enumerate() {
-            invoke!(renderer, "glActiveTexture", (GL_TEXTURE0 + unit as u32 => u32), ());
-            invoke!(renderer, "glBindTexture", (TEXTURE_2D => u32, host(renderer, Kind::Texture, two) => u32), ());
+            let unit = GL_TEXTURE0 + unit as u32;
+            let texture = host(renderer, Kind::Texture, two);
+            invoke!(renderer, "glActiveTexture", (unit => u32), ());
+            invoke!(renderer, "glBindTexture", (TEXTURE_2D => u32, texture => u32), ());
+            if let Some(edits) = &mut renderer.edits {
+                edits.bind(unit, texture);
+            }
             invoke!(renderer, "glBindTexture", (0x8513 => u32, host(renderer, Kind::Texture, cube) => u32), ());
         }
         for attribute in &self.attributes {
@@ -1551,6 +1556,7 @@ impl NativeCheckpoint {
                     };
                     invoke!(renderer, "glFramebufferTexture2D", (FRAMEBUFFER => u32, attachment.point => u32,
                         face => u32, object => u32, attachment.level => i32), ());
+                    renderer.render_target(object)?;
                 }
             }
             renderer.guest_framebuffers.insert(name);

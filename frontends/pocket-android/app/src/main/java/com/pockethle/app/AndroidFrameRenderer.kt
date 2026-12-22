@@ -11,6 +11,11 @@ import java.nio.ByteBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
+// Slider edits are copies of one selection. A selection that failed to link
+// must not retry on every slider event, or change the fallback's uniforms.
+internal fun sameTuningPreset(a: ExternalShader.Effect?, b: ExternalShader.Effect?): Boolean =
+    a?.preset != null && b != null && a.preset === b.preset && a.file == b.file
+
 /** Desktop shaders, including reference three-pass SMAA; filtering never alters guest geometry. */
 internal class AndroidFrameRenderer(context: Context, private var filter: String, private val countFps: Boolean = false, private val pocketPc: Boolean = false, private val presentation: Long = 0, private val firstFrameDrawn: () -> Unit = {}, private val ready: () -> Unit = {}) : GLSurfaceView.Renderer {
     private var uploadKind = 0
@@ -68,6 +73,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     private var viewW = 1
     private var viewH = 1
     private var smaa: Smaa? = null
+    private var smaaFailed = false
     private var filtered = 0
     private var failed = false
     private var drewFirstFrame = false
@@ -93,6 +99,17 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if (source == null) loadedShader = null
     }
 
+    fun tuneShader(effect: ExternalShader.Effect, original: Boolean) {
+        if (!sameTuningPreset(pendingSource ?: loadedShader, effect)) return
+        bypassShader = original
+        if (pendingSource != null) {
+            pendingSource = effect
+        } else {
+            loadedShader = effect
+            active?.chain?.pendingValues = effect.values
+        }
+    }
+
     private fun reportFailure(message: String) {
         Handler(Looper.getMainLooper()).post {
             Toast.makeText(app, message, Toast.LENGTH_LONG).show()
@@ -100,6 +117,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     }
 
     private fun rejected(e: Exception) {
+        bypassShader = false
         Log.w("PocketHLE", "Shader rejected", e)
         reportFailure("Shader rejected: ${e.message?.take(120)}")
     }
@@ -169,6 +187,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         failed = false; uploaded = null; textureW = 0; textureH = 0
         // Context recreation destroys old GL names; do not try to delete them in the new context.
         smaa = null
+        smaaFailed = false
         active = null
         base = null
         prepared = null
@@ -186,7 +205,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                     .onSuccess { sharedProgram=it;NativeBridge.nativeAttachPresentation(presentation,filter=="xbrz") }
                     .onFailure { Log.w("PocketHLE","PRESENTATION=CPU_UPLOAD reason=shared_conversion_shader",it) }
             }
-            if (filter == "smaa" || filter == "smaa_soft") smaa = Smaa()
+            prepareSmaa()
         } catch (e: Exception) { fail(e) } finally { ready() }
     }
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) { viewW=width;viewH=height }
@@ -194,11 +213,16 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if (stopped || failed) return
         val frame = pending ?: return
         // Compile before acquiring the shared texture through JNI.
+        prepareSmaa()
         // A shared frame can be unavailable after compilation. A later selection
         // supersedes that candidate even if it has never reached renderFrame.
         if (prepared != null && prepared?.source !== pendingSource) {
-            prepared?.release()
-            prepared = null
+            if (sameTuningPreset(prepared?.source, pendingSource)) {
+                prepared?.chain?.pendingValues = pendingSource?.values
+            } else {
+                prepared?.release()
+                prepared = null
+            }
         }
         if (loadedShader == null && active != null) {
             active?.release()
@@ -227,7 +251,6 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         glClearColor(0f,0f,0f,1f);glClear(GL_COLOR_BUFFER_BIT)
         var depthBound = false
         try {
-            if ((filter=="smaa" || filter=="smaa_soft") && smaa==null) smaa=Smaa()
             glBindVertexArray(vao)
             if (uploaded !== frame) {
                 if (sharedTexture != 0) {
@@ -270,7 +293,12 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                     }
                     if (presentation != 0L) NativeBridge.nativeReleasePresentationFrame(presentation)
                 }
-                filtered = if(filter=="smaa" || filter=="smaa_soft") smaa!!.process(texture,textureW,textureH,filter == "smaa_soft") else texture
+                filtered = if (usingSmaa) try {
+                    smaa?.process(texture, textureW, textureH, filter == "smaa_soft") ?: texture
+                } catch (e: Exception) {
+                    disableSmaa(e)
+                    texture
+                } else texture
                 uploaded=frame
             }
             glBindFramebuffer(GL_FRAMEBUFFER,0)
@@ -382,7 +410,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if(packedProgram!=0) glDeleteProgram(packedProgram)
         if(packedTexture!=0) glDeleteTextures(1,intArrayOf(packedTexture),0)
         uploadBuffer.release()
-        smaa?.releaseSharedObjects()
+        smaa?.release(sharedOnly = true)
         texture=0;base=null;sharedProgram=0;packedProgram=0;packedTexture=0;smaa=null;uploaded=null
     }
     private fun fail(e: Exception) {
@@ -415,21 +443,51 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         for (param in listOf(GL_TEXTURE_WRAP_S,GL_TEXTURE_WRAP_T)) glTexParameteri(GL_TEXTURE_2D,param,GL_CLAMP_TO_EDGE)
         return names[0]
     }
-    private inner class Smaa {
-        private val programs = listOf("edges.frag","weights.frag","blend.frag").map {
-            val header="uniform vec4 u_metrics;\nuniform float u_threshold;\n#define SMAA_RT_METRICS u_metrics\n#define SMAA_GLSL_3 1\n#define SMAA_MAX_SEARCH_STEPS 16\n#define SMAA_MAX_SEARCH_STEPS_DIAG 8\n#define SMAA_CORNER_ROUNDING 25\n#define SMAA_THRESHOLD u_threshold\n"
-            compileProgram(asset("reconstruction.vert"),header+asset("smaa/SMAA.glsl")+"\n"+asset("smaa/$it"))
+    private val usingSmaa get() = filter == "smaa" || filter == "smaa_soft"
+
+    private fun prepareSmaa() {
+        if (smaa != null || smaaFailed || !usingSmaa) return
+        val instance = Smaa()
+        smaa = instance
+        try {
+            instance.prepare()
+        } catch (e: Exception) {
+            disableSmaa(e)
         }
-        private val area=createTexture(160,560,GL_RG8,GL_RG,app.assets.open("shaders/smaa/AreaTex.bin").use { it.readBytes() })
-        private val search=createTexture(64,16,GL_R8,GL_RED,app.assets.open("shaders/smaa/SearchTex.bin").use { it.readBytes() })
+    }
+
+    // Keep the frame and any display shader. Retry only after context recreation.
+    private fun disableSmaa(error: Exception) {
+        smaaFailed = true
+        smaa?.release()
+        smaa = null
+        Log.w("PocketHLE", "SMAA unavailable, using reconstruction", error)
+    }
+
+    private inner class Smaa {
+        private val programs = IntArray(3)
+        private var area = 0
+        private var search = 0
+        fun prepare() {
+            val header="uniform vec4 u_metrics;\nuniform float u_threshold;\n#define SMAA_RT_METRICS u_metrics\n#define SMAA_GLSL_3 1\n#define SMAA_MAX_SEARCH_STEPS 16\n#define SMAA_MAX_SEARCH_STEPS_DIAG 8\n#define SMAA_CORNER_ROUNDING 25\n#define SMAA_THRESHOLD u_threshold\n"
+            val vertex = asset("reconstruction.vert")
+            val common = header + asset("smaa/SMAA.glsl") + "\n"
+            listOf("edges.frag", "weights.frag", "blend.frag").forEachIndexed { i, file ->
+                programs[i] = compileProgram(vertex, common + asset("smaa/$file"))
+            }
+            area = createTexture(160,560,GL_RG8,GL_RG,app.assets.open("shaders/smaa/AreaTex.bin").use { it.readBytes() })
+            search = createTexture(64,16,GL_R8,GL_RED,app.assets.open("shaders/smaa/SearchTex.bin").use { it.readBytes() })
+            check(glGetError() == GL_NO_ERROR && area != 0 && search != 0) { "SMAA lookup texture creation failed" }
+        }
         private val targets=IntArray(3)
         private val fbos=IntArray(3)
         private var width=0
         private var height=0
-        fun releaseSharedObjects() {
-            programs.forEach { glDeleteProgram(it) }
+        fun release(sharedOnly: Boolean = false) {
+            programs.forEach { if (it != 0) glDeleteProgram(it) }
             glDeleteTextures(2,intArrayOf(area,search),0)
             glDeleteTextures(targets.size,targets,0)
+            if (!sharedOnly) glDeleteFramebuffers(fbos.size, fbos, 0)
         }
         private fun bind(program: Int, unit: Int, name: String, texture: Int) {
             glActiveTexture(GL_TEXTURE0 + unit)
@@ -438,12 +496,17 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         }
         fun process(input: Int,w: Int,h: Int,soft: Boolean): Int {
             if(width != w || height != h) {
-                if(width != 0) { glDeleteTextures(3,targets,0);glDeleteFramebuffers(3,fbos,0) }
+                if(width != 0) {
+                    glDeleteTextures(3,targets,0)
+                    glDeleteFramebuffers(3,fbos,0)
+                    targets.fill(0)
+                }
                 glGenFramebuffers(3,fbos,0)
                 for(i in 0..2) {
                     targets[i]=createTexture(w,h,GL_RGBA8,GL_RGBA,null)
                     glBindFramebuffer(GL_FRAMEBUFFER,fbos[i]);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,targets[i],0)
-                    check(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE) { "SMAA framebuffer incomplete" }
+                    check(glGetError() == GL_NO_ERROR && fbos[i] != 0 && targets[i] != 0 &&
+                        glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) { "SMAA framebuffer incomplete" }
                 }
                 width=w;height=h
             }

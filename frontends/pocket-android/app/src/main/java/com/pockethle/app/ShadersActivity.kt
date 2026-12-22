@@ -178,14 +178,13 @@ class ShadersActivity : HostKeyActivity() {
         private fun removeShader(name: String) {
             lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val response = JSONObject(NativeBridge.clearDisplayShader(rootDir, name))
-                        check(response.optBoolean("ok")) { response.optString("error") }
-                        ExternalShader.remove(rootDir, name)
-                    }
+                    runCatching { ExternalShader.remove(rootDir, name) }
                 }
                 if (!isAdded) return@launch
-                val message = result.fold({ "Removed $name. Restart to unload an active pack." }, { "Cannot remove shader: ${it.message}" })
+                val message = result.fold({ retained ->
+                    if (retained.isEmpty()) "Removed $name. Restart to unload an active pack."
+                    else "Removed $name. Files retained in $retained."
+                }, { "Cannot remove shader: ${it.message}" })
                 Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
                 refreshShaders()
             }

@@ -86,7 +86,8 @@ pub fn import_zip(root: &Path, path: &Path) -> anyhow::Result<String> {
     );
     if is_pack(&name) {
         let bytes = entry(&mut zip, &name, pack::LIMIT as u64)?;
-        texture_pack::import_images(&dir, &dest, &bytes, &mut zip, 0)?;
+        let materials = pack::parse(&bytes).map_err(anyhow::Error::msg)?;
+        texture_pack::import_images(&dir, &dest, &bytes, materials.rules(), &mut zip, 0)?;
     } else if !preset_name(&name) {
         let bytes = entry(&mut zip, &name, MAX_DESCRIPTOR as u64)?;
         validate_effect(&bytes).map_err(anyhow::Error::msg)?;
@@ -200,7 +201,10 @@ fn preset_copy(
     let (preset, sources) = read_installed(&root.join("shaders").join(source))?;
     let preset = preset.with_values(values);
     // Verify that the exact file we are about to publish will load on both platforms.
-    Preset::parse(preset.descriptor(name)?.as_bytes())?.build(&sources)?;
+    let copy = Preset::parse(preset.descriptor(name)?.as_bytes())?.build(&sources)?;
+    if copy.parameters != preset.parameters {
+        return Err("Could not preserve preset controls".into());
+    }
     Ok((preset, sources))
 }
 
@@ -251,29 +255,66 @@ pub fn export_item(root: &Path, name: &str, path: &Path) -> Result<(), String> {
     )
 }
 
-pub fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
-    let dir = root.join("shaders");
+/// Keep the descriptor available for rollback until all game associations are
+/// cleared. A returned path identifies files retained for manual recovery.
+pub fn remove(
+    library: &mut pocket_library::Library,
+    name: &str,
+) -> Result<Option<PathBuf>, String> {
+    let dir = pack_dir(library.root()).map_err(|e| e.to_string())?;
     let file = dir.join(name);
-    if !valid_name(name) || dir.is_symlink() || file.is_symlink() || !file.is_file() {
+    if !valid_name(name) || file.is_symlink() || !file.is_file() {
         return Err("Shader file unavailable".into());
     }
-    if is_pack(name) {
-        texture_pack::uninstall(root, name).map_err(|e| e.to_string())?;
-        return Ok(file);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let recovery = dir.join(format!(".removed-{stamp}"));
+    fs::create_dir(&recovery).map_err(|e| e.to_string())?;
+    let staged = recovery.join(name);
+    if let Err(e) = fs::rename(&file, &staged) {
+        let _ = fs::remove_dir(&recovery);
+        return Err(e.to_string());
     }
-    fs::remove_file(&file).map_err(|e| e.to_string())?;
-    let sources = dir.join(".sources");
-    if preset_name(name) && !sources.is_symlink() {
-        for i in 0..MAX_PASSES {
-            let copy = sources.join(copy_name(name, i));
-            if copy.is_file() && !copy.is_symlink() {
-                if let Err(e) = fs::remove_file(copy) {
-                    log::warn!("Failed to clean up preset source: {e}");
-                }
+    if let Err(e) = library.clear_display_shader(name) {
+        if file.exists() || file.is_symlink() || fs::rename(&staged, &file).is_err() {
+            return Err(format!("{e}. Recover the shader from {}", staged.display()));
+        }
+        let _ = fs::remove_dir(&recovery);
+        return Err(e.to_string());
+    }
+
+    // Only delete recognized sidecars. Keep unknown files out of the way
+    // of a new import, including when a pack descriptor is no longer readable.
+    if is_pack(name) {
+        let images = texture_pack::directory(&file);
+        if images.is_dir() && !images.is_symlink() {
+            if let Ok(pack) = read_bounded(&staged, pack::LIMIT).and_then(|b| pack::parse(&b)) {
+                texture_pack::remove(&file, pack.rules());
+            }
+            if images.exists() && fs::rename(&images, texture_pack::directory(&staged)).is_err() {
+                log::warn!("Texture directory retained: {}", images.display());
+                let _ = fs::remove_file(&staged);
+                let _ = fs::remove_dir(&recovery);
+                return Ok(Some(images));
             }
         }
     }
-    Ok(file)
+    let sources = dir.join(".sources");
+    let mut retained = None;
+    if preset_name(name) && !sources.is_symlink() {
+        for i in 0..MAX_PASSES {
+            let copy = sources.join(copy_name(name, i));
+            if copy.is_file() && !copy.is_symlink() && fs::remove_file(&copy).is_err() {
+                retained = Some(sources.clone());
+            }
+        }
+    }
+    if fs::remove_file(staged).is_err() || fs::remove_dir(&recovery).is_err() {
+        retained = Some(recovery);
+    }
+    Ok(retained)
 }
 
 // A bounded input format, not a sandbox for untrusted GPU code.
@@ -370,14 +411,23 @@ fn import_complete(root: &Path, zip: &mut Archive) -> anyhow::Result<String> {
     );
     let (preset, sources) = read_zip_preset(zip, &shader)?;
     let bytes = entry(zip, &pack, pack::LIMIT as u64)?;
+    let materials = pack::parse(&bytes).map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
-        crate::graphics_pack::target(&bytes).map_err(anyhow::Error::msg)? == info.game,
+        materials.game == info.game,
         "Game ID mismatch between manifest and graphics pack"
     );
-    texture_pack::import_images(&dir, &dest, &bytes, zip, sources.len() + 2)?;
+    texture_pack::import_images(
+        &dir,
+        &dest,
+        &bytes,
+        materials.rules(),
+        zip,
+        sources.len() + 2,
+    )?;
     // install_preset rolls back its own copies. Remove only the pack just created.
     if let Err(e) = install_preset(root, &shader, &preset, &sources) {
-        texture_pack::uninstall(root, &pack)?;
+        fs::remove_file(&dest)?;
+        texture_pack::remove(&dest, materials.rules());
         anyhow::bail!(e);
     }
     Ok(format!("{name}.zip"))
@@ -406,6 +456,42 @@ mod tests {
     }
 
     #[test]
+    fn removal_rolls_back_on_catalogue_error_and_recovers_unknown_sidecars() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let mut library = pocket_library::Library::open(root).unwrap();
+        let dir = root.join("shaders");
+        let name = "Test.phgfx";
+        let file = dir.join(name);
+        let images = texture_pack::directory(&file);
+        fs::create_dir_all(&images).unwrap();
+        fs::write(&file, b"broken").unwrap();
+        fs::write(images.join("keep.png"), b"original").unwrap();
+        let catalogue = root.join("library.json");
+        let backup = fs::read(&catalogue).unwrap();
+        fs::write(&catalogue, b"unreadable").unwrap();
+        assert!(remove(&mut library, name).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"broken");
+        assert!(images.is_dir());
+        fs::write(&catalogue, backup).unwrap();
+        let recovered = remove(&mut library, name).unwrap().unwrap();
+        assert_eq!(
+            fs::read(texture_pack::directory(&recovered.join(name)).join("keep.png")).unwrap(),
+            b"original"
+        );
+        assert!(!file.exists() && !images.exists());
+        let bytes = include_bytes!("../../../examples/shaders/ChicaneDuo.phgfx");
+        texture_pack::create(
+            &file,
+            bytes,
+            pack::parse(bytes).unwrap().rules(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(remove(&mut library, name).unwrap().is_none());
+    }
+
+    #[test]
     fn standalone_round_trip_validates_before_install_and_never_overwrites() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
@@ -418,10 +504,10 @@ mod tests {
         export_item(root, name, &zip).unwrap();
         assert!(export_item(root, name, &zip).is_err());
         assert!(import_zip(root, &zip).is_err());
-        remove(root, name).unwrap();
+        remove(&mut pocket_library::Library::open(root).unwrap(), name).unwrap();
         assert_eq!(import_zip(root, &zip).unwrap(), name);
         assert_eq!(fs::read(&file).unwrap(), shader);
-        remove(root, name).unwrap();
+        remove(&mut pocket_library::Library::open(root).unwrap(), name).unwrap();
         fs::write(&zip, export_zip(name, b"void main() {}", &[]).unwrap()).unwrap();
         assert!(import_zip(root, &zip).is_err());
         assert!(!file.exists());

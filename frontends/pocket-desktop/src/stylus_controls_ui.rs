@@ -395,9 +395,10 @@ impl PocketLauncher {
         if !self.live_grid_dirty {
             return true;
         }
-        let Some(id) = self.running_game_id.as_deref() else {
+        let Some(game) = self.running_game.as_ref() else {
             return false;
         };
+        let id = &game.id;
         let Some(mut settings) = self.library.get(id).map(|game| game.settings.clone()) else {
             self.status = "Could not save touch grid: game not found.".into();
             return false;

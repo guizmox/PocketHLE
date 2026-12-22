@@ -25,6 +25,7 @@ class ExternalShaderTest {
     }
 
     @Test fun boundedDocument() {
+        requireHostBridge()
         assertEquals(source, ExternalShader.read(("\uFEFF// test\r\n" + source).byteInputStream()).trim())
         for (text in listOf("", "void main() {}", "#include \"x\"\n$source", "$source $source",
             source.replace("return", "while(true) return"), source + " ".repeat(16384))) {
@@ -33,6 +34,7 @@ class ExternalShaderTest {
     }
 
     @Test fun sharedCopyNeverOverwritesOrEscapes() {
+        requireHostBridge()
         val root = folder.root.absolutePath
         ExternalShader.install(root, "Demo.glsl", source.toByteArray())
         for (name in listOf("../escape.glsl", "nested/f.glsl", "Demo.glsl", "wrong.glslp",
@@ -92,6 +94,18 @@ class ExternalShaderTest {
         }
     }
 
+    @Test fun rawGles2DescriptorRequiresArchive() {
+        requireHostBridge()
+        val root = folder.root.canonicalPath
+        val descriptor = """{"version":1,"game":"Test","material":{"gles2":true,"unit":0,"env":"Replace",
+            "alpha_test":false,"blend":false,"texture":{"width":4,"height":4,"format":6408,"crc32":1}},
+            "color":[[1,0,0],[0,1,0],[0,0,1]]}""".toByteArray()
+        assertEquals("Test", NativeBridge.graphicsPackTarget(descriptor))
+        val error = runCatching { ExternalShader.install(root, "Missing.phgfx", descriptor) }.exceptionOrNull()
+        assertTrue(error?.message.orEmpty().contains("ZIP"))
+        assertTrue(ExternalShader.files(root).isEmpty())
+    }
+
     @Test fun graphicsPackIsLimitedToItsGame() {
         requireHostBridge()
         val root = folder.root.canonicalPath
@@ -130,6 +144,25 @@ class ExternalShaderTest {
         val saved = GameSettings.fromJson(JSONObject(NativeBridge.readGameSettings(root, id)))
         assertEquals("DetailColor.glslp", saved.displayShader)
         assertEquals("ChicaneGloss.phgfx", saved.graphicsPack)
+    }
+
+    @Test fun tuningMergesOnlyIntoTheSelectedPreset() {
+        requireHostBridge()
+        val root = folder.root.canonicalPath
+        folder.newFile("library.json").writeText("""
+            {"games":[{"id":"a","display_name":"A","executable":"game.exe","source_cab":"a.cab",
+              "settings":{"display_shader":"Gain.glslp","graphics_pack":"Gloss.phgfx","rotation":"cw90"}}]}
+        """.trimIndent())
+        fun read() = JSONObject(NativeBridge.readGameSettings(root, "a"))
+        val rotation = read().getString("rotation")
+        NativeBridge.saveShaderParameters(root, "a", "Gain.glslp", """{"GAIN":0.8}""")
+        assertTrue(runCatching { NativeBridge.saveShaderParameters(root, "a", "Old.glslp", "{}") }.isFailure)
+        val saved = read()
+        assertEquals(rotation, saved.getString("rotation"))
+        assertEquals("Gloss.phgfx", saved.getString("graphics_pack"))
+        assertEquals(0.8, saved.getJSONObject("shader_parameters").getDouble("GAIN"), 0.0001)
+        NativeBridge.saveShaderParameters(root, "a", "Gain.glslp", "{}")
+        assertTrue(GameSettings.parameters(read()).isEmpty())
     }
 
     @Test fun savedGameSettingsDriveTheInstalledEffectAndRemoval() {
@@ -187,7 +220,6 @@ class ExternalShaderTest {
         ExternalShader.remove(root, copy)
         assertEquals(copy, ExternalShader.importZip(root, folder.root, zip.inputStream()))
         assertEquals("Gain.glslp", read("a").displayShader)
-        assertTrue(JSONObject(NativeBridge.clearDisplayShader(root, "Gain.glslp")).getBoolean("ok"))
         ExternalShader.remove(root, "Gain.glslp")
         val variant = checkNotNull(ExternalShader.load(root, copy).preset)
         assertEquals(2, variant.passes.size)

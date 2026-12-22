@@ -245,7 +245,8 @@ Only a material-filtered program keeps a match cache. Eligible draws check
 state and dimensions before hashing. The first candidate for a guest name
 and revision pays for a full scan of the stored bytes. Repeated matches and
 misses reuse the result. Dynamic textures can pay again after every update.
-Eviction drops the entry. Replacing the program drops the cache. Neither
+Eviction drops the entry. EGL group changes invalidate signatures even
+when a replacement skipped the native upload. Replacing the program drops the cache. Neither
 keys nor cache modify snapshot data. Matching requires no pixel readback,
 decompression or extra rendering pass.
 
@@ -496,13 +497,14 @@ Supported inputs are complete, tightly packed 2D RGB8, RGBA8 and ATC uploads
 up to 2048 pixels per side. The key uses dimensions, GL format and CRC-32 of
 the original level-zero bytes before ATC decoding. Cubemaps, framebuffer
 targets and partial updates are excluded. Deleting or redefining a texture
-invalidates the previous match.
+invalidates the previous match. Rejected calls and empty subimage writes
+leave it intact. Reading sampler parameters does not invalidate the sampler.
 
 Only a selected pack with matching PNGs adds replacement bindings at draw
 time. The host texture uses the pack's generated mip chain and the game's
 filter and wrap modes. Guest bindings are restored after each draw.
-Snapshots keep the original images. Restored textures need a fresh upload
-to match again. With capture and packs off, no pixels are retained or hashed
+Snapshots keep the original images. Restore rebuilds the unit bindings
+and framebuffer exclusions. Textures need a fresh upload to match again. With capture and packs off, no pixels are retained or hashed
 for this feature.
 
 ### Generic OpenGL ES 2.0 programmable rendering

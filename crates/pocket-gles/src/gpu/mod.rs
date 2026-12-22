@@ -2566,24 +2566,21 @@ impl Renderer {
     /// EGL cache maintenance, independent of guest glDeleteTextures semantics.
     /// Shared named objects retain identity/revision across contexts; texture
     /// zero is context-local and must never survive a surface context switch.
-    pub fn retain_shared_texture_cache(&mut self, live: &std::collections::HashSet<u32>) {
-        let stale: Vec<_> = self
-            .textures
-            .keys()
-            .copied()
-            .filter(|name| *name == 0 || !live.contains(name))
-            .collect();
-        self.invalidate_texture_cache_entries(&stale);
+    pub fn retain_shared_texture_cache(&mut self, live: &HashSet<u32>) {
+        self.retain_texture_cache(|name| *name != 0 && live.contains(name));
     }
     pub fn invalidate_texture_cache(&mut self) {
-        let names: Vec<_> = self.textures.keys().copied().collect();
-        self.invalidate_texture_cache_entries(&names);
+        self.retain_texture_cache(|_| false);
     }
-    fn invalidate_texture_cache_entries(&mut self, names: &[u32]) {
+    fn retain_texture_cache(&mut self, keep: impl Fn(&u32) -> bool) {
+        if let Some(edit) = &mut self.draw_override {
+            edit.material.retain_matches(&keep);
+        }
+        let names: Vec<_> = self.textures.keys().copied().filter(|n| !keep(n)).collect();
         if names.is_empty() || self.host.make_current().is_err() {
             return;
         }
-        for &name in names {
+        for name in names {
             self.evict_texture(name);
         }
     }
@@ -3192,7 +3189,11 @@ impl Renderer {
         // Restrict edits to depth-tested perspective triangles. Keep special
         // fragment programs intact and use the full fixed shader for edits.
         let original = self.preview.is_some() && self.poll_preview()?;
-        if self.material_scan.as_ref().is_some_and(|scan| std::time::Instant::now() >= scan.until) {
+        if self
+            .material_scan
+            .as_ref()
+            .is_some_and(|scan| std::time::Instant::now() >= scan.until)
+        {
             self.material_scan = None;
         }
         let eligible = (self.draw_override.is_some() || self.material_scan.is_some())
@@ -3209,7 +3210,8 @@ impl Renderer {
                 scan.observe(state, stages, names, textures, &self.attachments.resident);
             }
         }
-        let edited = eligible && !original
+        let edited = eligible
+            && !original
             && self.draw_override.as_mut().is_some_and(|edit| {
                 let resident = &self.attachments.resident;
                 match &mut edit.material {
@@ -7906,7 +7908,10 @@ mod tests {
                 for _ in 0..2 {
                     assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
                 }
-                assert_eq!(rx.try_iter().map(|sample| sample.key).collect::<Vec<_>>(), vec![key]);
+                assert_eq!(
+                    rx.try_iter().map(|sample| sample.key).collect::<Vec<_>>(),
+                    vec![key]
+                );
                 gpu.set_draw_override(None, swap, Some(key)).unwrap();
                 assert!(gpu.highlight_material(key).is_err());
                 gpu.set_draw_override(None, None, None).unwrap();
@@ -7937,15 +7942,40 @@ mod tests {
                     };
                     // A host replacement must not contaminate the original image, even
                     // when the same object is drawn under a different material.
-                    let data = serde_json::json!({"version":2,"game":"test","materials":[blue,red]});
+                    let data =
+                        serde_json::json!({"version":2,"game":"test","materials":[blue,red]});
                     let mut hd = pack::parse(data.to_string().as_bytes()).unwrap();
                     assert!(hd.replace_texture(0, 3, 3, vec![0; 36]).is_err());
-                    hd.replace_texture(0, 2, 2, [0, 255, 0, 255].repeat(4)).unwrap();
+                    hd.replace_texture(0, 2, 2, [0, 255, 0, 255].repeat(4))
+                        .unwrap();
                     {
                         let _scope = pack::enter(Some(hd));
                         pack::apply(&mut gpu);
+                        gpu.invalidate_texture_cache();
                         assert_eq!(draw(&mut gpu, Some(&transforms), &state)[0], [0, 0]);
-                        assert_eq!(gpu.original_pixels(&textures, key.texture).unwrap(), [255, 0, 0, 128]);
+                        assert_eq!(
+                            gpu.original_pixels(&textures, key.texture).unwrap(),
+                            [255, 0, 0, 128]
+                        );
+                        // A different EGL group reuses this name and revision for blue.
+                        // No native upload of the original red texture was necessary.
+                        assert!(!gpu.textures.contains_key(&1));
+                        gpu.invalidate_texture_cache();
+                        let mut other = Texture::default();
+                        other.set_level(0, 1, 1, vec![0, 0, 255, 128]);
+                        assert_eq!(other.revision, textures[&1].revision);
+                        let Selection::Many(m) = &mut gpu.draw_override.as_mut().unwrap().material
+                        else {
+                            unreachable!()
+                        };
+                        assert!(!m.matches(
+                            &state,
+                            &stages,
+                            [1, 0, 0, 0, 0, 0],
+                            &HashMap::from([(1, other)]),
+                            &HashSet::new(),
+                        ));
+                        gpu.invalidate_texture_cache();
                         let mut alpha = state.clone();
                         alpha.alpha_test = true;
                         alpha.alpha_func = CompareFunc::Always;
@@ -7962,19 +7992,34 @@ mod tests {
                     let control = gpu.tune_material(lit).unwrap();
                     let pixel = draw(&mut gpu, Some(&transforms), &state)[0];
                     assert_eq!(pixel[0], 255);
-                    assert!((22..=38).contains(&pixel[1]), "unexpected highlight {pixel:?}");
-                    control.send(Some(pack::Rule { highlight_tuning: Some([5., 0.]), ..lit })).unwrap();
+                    assert!(
+                        (22..=38).contains(&pixel[1]),
+                        "unexpected highlight {pixel:?}"
+                    );
+                    control
+                        .send(Some(pack::Rule {
+                            highlight_tuning: Some([5., 0.]),
+                            ..lit
+                        }))
+                        .unwrap();
                     assert!(draw(&mut gpu, Some(&transforms), &state)[0][1] > 120);
                     let mut neutral = pack::CONTROLS.map(|c| c.3);
                     neutral[4] = 0.;
-                    control.send(Some(pack::Rule { adjustments: Some(neutral), ..lit })).unwrap();
+                    control
+                        .send(Some(pack::Rule {
+                            adjustments: Some(neutral),
+                            ..lit
+                        }))
+                        .unwrap();
                     assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
                     drop(control);
                     assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
                     // A plain rule in the same program must clear the previous highlight.
                     {
-                        let data = serde_json::json!({"version":2,"game":"test","materials":[lit,red]});
-                        let _scope = pack::enter(Some(pack::parse(data.to_string().as_bytes()).unwrap()));
+                        let data =
+                            serde_json::json!({"version":2,"game":"test","materials":[lit,red]});
+                        let _scope =
+                            pack::enter(Some(pack::parse(data.to_string().as_bytes()).unwrap()));
                         pack::apply(&mut gpu);
                         let mut alpha = state.clone();
                         alpha.alpha_test = true;
@@ -7990,17 +8035,26 @@ mod tests {
                     let mut values = pack::CONTROLS.map(|c| c.3);
                     values[0] = 0.25;
                     values[1] = 0.;
-                    control.send(Some(pack::Rule { adjustments: Some(values), ..blue })).unwrap();
+                    control
+                        .send(Some(pack::Rule {
+                            adjustments: Some(values),
+                            ..blue
+                        }))
+                        .unwrap();
                     let preview = draw(&mut gpu, Some(&transforms), &state);
                     assert_ne!(preview, original);
                     assert_ne!(preview[0], [0, 255]);
                     drop(control);
                     assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
                     assert!(gpu.draw_override.is_none());
-                    let adjusted = pack::Rule { adjustments: Some(values), ..blue };
+                    let adjusted = pack::Rule {
+                        adjustments: Some(values),
+                        ..blue
+                    };
                     for rules in [vec![adjusted], vec![adjusted, red]] {
                         let data = serde_json::json!({"version":2,"game":"test","materials":rules});
-                        let _scope = pack::enter(Some(pack::parse(data.to_string().as_bytes()).unwrap()));
+                        let _scope =
+                            pack::enter(Some(pack::parse(data.to_string().as_bytes()).unwrap()));
                         pack::apply(&mut gpu);
                         assert_eq!(draw(&mut gpu, Some(&transforms), &state), preview);
                         assert!(gpu.tune_material(blue).is_err());

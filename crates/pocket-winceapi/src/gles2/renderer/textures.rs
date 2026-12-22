@@ -158,12 +158,19 @@ impl Renderer {
         }
     }
 
-    pub(super) fn invalidate_image(&mut self, target: u32) -> Result<()> {
-        if self.edits.is_some() && target == TEXTURE_2D {
-            let id = self.image_binding(target)?;
-            self.forget_texture(id)?;
-        }
-        Ok(())
+    pub(super) fn watch_write(&self, target: u32, width: i32, height: i32) -> bool {
+        target == TEXTURE_2D
+            && width > 0
+            && height > 0
+            && self
+                .edits
+                .as_ref()
+                .is_some_and(|e| !e.originals.is_empty() || !e.replacements.is_empty())
+    }
+
+    pub(super) fn invalidate_image(&mut self) -> Result<()> {
+        let id = self.image_binding(TEXTURE_2D)?;
+        self.forget_texture(id)
     }
 
     // Only complete, tightly packed base uploads are candidates. Never fingerprint a draw.
@@ -342,15 +349,20 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hd_pack(key: TextureKey) -> pack::Scope {
+        let desc = serde_json::json!({"version":1,"game":"test","material":pack::MaterialKey::programmable(key),"color":[[1,0,0],[0,1,0],[0,0,1]]});
+        let mut pack = pack::parse(desc.to_string().as_bytes()).unwrap();
+        pack.replace_texture(0, 8, 8, vec![42; 8 * 8 * 4]).unwrap();
+        pack::enter(Some(pack))
+    }
+
     #[test]
     #[ignore = "requires native OpenGL"]
     fn hd_texture_preserves_guest_binding_and_invalidates_on_write() -> Result<()> {
         let data = [255u8; 4 * 4 * 4];
         let key = TextureKey::from_bytes(4, 4, RGBA, &data);
-        let desc = serde_json::json!({"version":1,"game":"test","material":pack::MaterialKey::programmable(key),"color":[[1,0,0],[0,1,0],[0,0,1]]});
-        let mut pack = pack::parse(desc.to_string().as_bytes()).unwrap();
-        pack.replace_texture(0, 8, 8, vec![42; 8 * 8 * 4]).unwrap();
-        let _scope = pack::enter(Some(pack));
+        let _scope = hd_pack(key);
         let mut r = Renderer::new(16, 16, 1)?;
         r.enable_capture();
         let mut id = 0u32;
@@ -374,13 +386,89 @@ mod tests {
             Ok(())
         })?;
         assert_eq!(r.image_binding(TEXTURE_2D)?, id);
-        r.invalidate_image(TEXTURE_2D)?;
+        r.invalidate_image()?;
         assert!(r.pixels(key).is_none());
         r.edited_draw(|gl| {
             assert_eq!(gl.image_binding(TEXTURE_2D)?, id);
             Ok(())
         })?;
         assert_eq!(invoke!(r, "glGetError", (), u32), 0);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires native OpenGL"]
+    fn guest_writes_and_restored_bindings_preserve_static_texture_rules() -> Result<()> {
+        use super::super::uniforms::native_tests::call;
+        let (mut cpu, mut kernel, _) = crate::bluetooth::tests::setup();
+        let thunk = pocket_kernel::Thunk {
+            thunk_va: 0,
+            iat_va: 0,
+            dll: "libglesv2.dll".into(),
+            binding: pocket_pe::ImportBinding::Name("glTexImage2D".into()),
+            friendly_name: None,
+        };
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        let data = [255u8; 4 * 4 * 4];
+        let key = TextureKey::from_bytes(4, 4, RGBA, &data);
+        let _scope = hd_pack(key);
+        let mut r = Renderer::new(16, 16, 1)?;
+        r.enable_capture();
+        ctx.cpu.write_mem(0x2000, &data)?;
+        let upload = [TEXTURE_2D, 0, RGBA, 4, 4, 0, RGBA, UNSIGNED_BYTE, 0x2000];
+        call(&mut r, &mut ctx, "glGenTextures", &[2, 0x1000])?;
+        let target = ctx.cpu.read_u32_le(0x1000)?;
+        let texture = ctx.cpu.read_u32_le(0x1004)?;
+        call(&mut r, &mut ctx, "glGenFramebuffers", &[1, 0x1008])?;
+        let fbo = ctx.cpu.read_u32_le(0x1008)?;
+        let mut run = |r: &mut Renderer, name: &str, args: &[u32]| call(r, &mut ctx, name, args);
+        run(&mut r, "glBindFramebuffer", &[FRAMEBUFFER, fbo])?;
+        run(&mut r, "glBindTexture", &[TEXTURE_2D, target])?;
+        run(&mut r, "glTexImage2D", &upload)?;
+        run(
+            &mut r,
+            "glFramebufferTexture2D",
+            &[FRAMEBUFFER, 0x8ce0, TEXTURE_2D, target, 0],
+        )?;
+        assert!(r.pixels(key).is_none());
+        for unit in [GL_TEXTURE0, GL_TEXTURE0 + 1] {
+            run(&mut r, "glActiveTexture", &[unit])?;
+            run(&mut r, "glBindTexture", &[TEXTURE_2D, texture])?;
+        }
+        run(&mut r, "glTexImage2D", &upload)?;
+        let native = r.image_binding(TEXTURE_2D)?;
+        r.edited_draw(|_| Ok(()))?;
+        run(&mut r, "glGetTexParameteriv", &[TEXTURE_2D, 0x2800, 0x100c])?;
+        assert!(!r.edits.as_ref().unwrap().replacements[&native].dirty);
+        run(
+            &mut r,
+            "glFramebufferTexture2D",
+            &[FRAMEBUFFER, 0, TEXTURE_2D, texture, 0],
+        )?;
+        assert_ne!(run(&mut r, "glGetError", &[])?, 0);
+        for (x, width, expected) in [(0, 0, 0), (4, 1, 0x0501), (0, 1, 0)] {
+            assert_eq!(r.pixels(key).unwrap(), data);
+            run(
+                &mut r,
+                "glTexSubImage2D",
+                &[TEXTURE_2D, 0, x, 0, width, 1, RGBA, UNSIGNED_BYTE, 0x2000],
+            )?;
+            assert_eq!(run(&mut r, "glGetError", &[])?, expected);
+        }
+        assert!(r.pixels(key).is_none());
+        let saved = r.capture_context().map_err(error)?;
+        let mut restored = saved.restore(1).map_err(error)?;
+        run(&mut restored, "glTexImage2D", &upload)?;
+        assert_eq!(restored.edits.as_ref().unwrap().bound.len(), 2);
+        run(&mut restored, "glBindTexture", &[TEXTURE_2D, target])?;
+        run(&mut restored, "glTexImage2D", &upload)?;
+        assert_eq!(restored.edits.as_ref().unwrap().bound.len(), 1);
+        assert_eq!(run(&mut restored, "glGetError", &[])?, 0);
         Ok(())
     }
 }

@@ -117,13 +117,28 @@ fn create(
     if !pocket_session::graphics_pack::valid_name(&file) {
         return Err("Use 1–64 letters (A–Z), digits, spaces, _ or -.".into());
     }
-    let data = match rules {
-        [r] if r.adjustments.is_none() && r.highlights.is_none() => serde_json::json!({
-            "version":1,"game":id,"material":r.material,"color":r.color,"mask":r.mask
-        }),
-        _ => serde_json::json!({"version":2,"game":id,"materials":rules}),
+    // Serialize f32 values directly. A JSON Value widens them to f64 and
+    // can push a valid 32-material descriptor over its 16 KiB limit.
+    #[derive(serde::Serialize)]
+    struct Descriptor<'a> {
+        version: u8,
+        game: &'a str,
+        #[serde(flatten)]
+        single: Option<&'a Rule>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        materials: Option<&'a [Rule]>,
+    }
+    let (version, single, materials) = match rules {
+        [r] if r.adjustments.is_none() && r.highlights.is_none() => (1, Some(r), None),
+        _ => (2, None, Some(rules)),
     };
-    let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&Descriptor {
+        version,
+        game: id,
+        single,
+        materials,
+    })
+    .map_err(|e| e.to_string())?;
     pack::parse(&bytes)?;
     let dir = root.join("shaders");
     if dir.is_symlink() {
@@ -693,6 +708,36 @@ mod tests {
             assert_eq!(read_rules(root.path(), "test", &file).unwrap(), rules);
             assert!(create(root.path(), "test", &name, &rules, &Images::new()).is_err());
         }
+    }
+
+    #[test]
+    fn all_material_slots_fit_with_tuned_highlights() {
+        let home = tempfile::tempdir().unwrap();
+        let base = pack::parse(include_bytes!(
+            "../../../examples/shaders/ChicaneBlue.phgfx"
+        ))
+        .unwrap();
+        let (_, color, highlights) = EFFECTS
+            .iter()
+            .find(|e| e.0 == "Polished steel")
+            .copied()
+            .unwrap();
+        let rules: Vec<_> = (0..pack::MAX_RULES)
+            .map(|i| {
+                let mut material = base.rules()[0].material;
+                material.texture.crc32 += i as u32;
+                Rule {
+                    material,
+                    color,
+                    highlights,
+                    mask: None,
+                    adjustments: Some([0.12, 1.1, 1.3, 25., 0.9, 1.1, 1.1, 1.3]),
+                    highlight_tuning: Some([3.1, 0.23]),
+                }
+            })
+            .collect();
+        let file = create(home.path(), "game", "Steel", &rules, &Images::new()).unwrap();
+        assert_eq!(read_rules(home.path(), "game", &file).unwrap(), rules);
     }
 
     #[test]

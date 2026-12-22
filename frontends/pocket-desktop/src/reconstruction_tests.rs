@@ -350,7 +350,7 @@ fn window_depth_tracks_the_displayed_image_and_selection() {
             paint(&gl, &mut r, &first, 6, uv, target);
             assert!(!r.depth_requested && r.depth_frame.is_none());
             assert_eq!(paint(&gl, &mut r, &next, 0, uv, target), pixels);
-            assert!(r.external.forget(&file));
+            assert!(r.external.forget(&file, false));
             assert_eq!(repaint(&gl, &mut r, 0, uv), plain);
             std::fs::write(
                 &file,
@@ -1072,7 +1072,10 @@ fn libretro_presets_rotate_filter_and_recover() {
                 [1., 0., 0., 1., -1., 0.],
             ] {
                 let reference = paint(&gl, &mut r, &f, 1, coords, target);
-                r.external.select(root, "DetailColor.glslp", &neutral);
+                r.external
+                    .select(root, "DetailColor.glslp", &Default::default());
+                assert!(r.external.selected("DetailColor.glslp"));
+                r.external.tune("DetailColor.glslp", &neutral);
                 let identity = repaint(&gl, &mut r, 0, coords);
                 let message = r.external.take_notice().unwrap();
                 assert!(message.starts_with("Shader loaded"), "{message}");
@@ -1095,7 +1098,7 @@ fn libretro_presets_rotate_filter_and_recover() {
                     r.external.take_notice().is_none(),
                     "Parameter changes must not relink"
                 );
-                r.external.select(root, "DetailColor.glslp", &neutral);
+                r.external.tune("DetailColor.glslp", &neutral);
                 assert!(repaint(&gl, &mut r, 0, coords) == identity);
                 r.external.select(root, "Linear.glslp", &Default::default());
                 let result = repaint(&gl, &mut r, 0, coords);
@@ -1115,8 +1118,21 @@ fn libretro_presets_rotate_filter_and_recover() {
                 assert!(repaint(&gl, &mut r, 1, coords) == nearest);
                 let error = r.external.take_notice().unwrap();
                 assert!(error.contains("PrevTexture"), "{error}");
-                assert!(r.external.forget(&root.join("shaders/Nearest.glslp")));
+                // A failed preset must not be recompiled by slider events,
+                // or keep the previous effect when the selection is removed.
+                assert!(!r.external.selected("Bad.glslp"));
+                r.external.tune("Bad.glslp", &neutral);
+                assert!(repaint(&gl, &mut r, 1, coords) == nearest);
+                assert!(r.external.take_notice().is_none());
+                assert!(r.external.forget(&root.join("shaders/Bad.glslp"), true));
                 assert!(repaint(&gl, &mut r, 1, coords) == reference);
+                // Cancelling a new preview when the saved preset fails to link.
+                r.external
+                    .select(root, "Nearest.glslp", &Default::default());
+                assert!(repaint(&gl, &mut r, 1, coords) == nearest);
+                r.external.restore(root, "Bad.glslp", &Default::default());
+                assert!(repaint(&gl, &mut r, 1, coords) == reference);
+                assert!(r.external.take_notice().unwrap().contains("PrevTexture"));
             }
             // Both passes see the same zero-based count. Rotation and redraws reuse it.
             let counter = root.join("Counter.glslp");
@@ -1175,7 +1191,9 @@ fn libretro_presets_rotate_filter_and_recover() {
             resized.shared = None;
             let pixels = paint(&gl, &mut r, &resized, 1, uv, target);
             assert!(pixels != scaled && r.external.take_notice().is_none());
-            assert!(r.external.forget(&root.join("shaders/Repeated.glslp")));
+            assert!(r
+                .external
+                .forget(&root.join("shaders/Repeated.glslp"), false));
             drop(resized);
             // The first pass of a separable scaler follows the rotated viewport's X
             // axis. The host can resize and clip a retained frame without reupload.
@@ -1211,21 +1229,35 @@ fn libretro_presets_rotate_filter_and_recover() {
             gl.viewport(0, 0, 96, 64);
             r.external.select(root, "", &Default::default());
             if let Some(pack) = std::env::var_os("POCKET_GLSL_SHADERS") {
-                for path in [
-                    "nearest.glslp",
-                    "bilinear.glslp",
-                    "interpolation/sharp-bilinear-simple.glslp",
-                    "interpolation/sharp-bilinear.glslp",
-                    "sharpen/adaptive-sharpen.glslp",
-                    "crt/crt-lottes.glslp",
-                    "crt/crt-easymode.glslp",
-                    "handheld/lcd3x.glslp",
-                    "handheld/lcd-grid.glslp",
-                    "xbrz/xbrz-freescale.glslp",
-                    "fsr/fsr.glslp",
-                    "windowed/lanczos3-fast.glslp",
-                    "windowed/lanczos2-fast.glslp",
-                ] {
+                let full = std::env::var_os("POCKET_SHADER_CATALOGUE").is_some();
+                let paths: Vec<_> = if full {
+                    include_str!("../../../docs/COMPATIBLE-SHADERS.md")
+                        .lines()
+                        .filter_map(|line| line.strip_prefix("| `")?.split_once("` | Desktop"))
+                        .filter(|(_, row)| !es || row.starts_with(" + ES |"))
+                        .map(|(path, _)| path)
+                        .collect()
+                } else {
+                    vec![
+                        "nearest.glslp",
+                        "bilinear.glslp",
+                        "interpolation/sharp-bilinear-simple.glslp",
+                        "interpolation/sharp-bilinear.glslp",
+                        "sharpen/adaptive-sharpen.glslp",
+                        "crt/crt-lottes.glslp",
+                        "crt/crt-easymode.glslp",
+                        "handheld/lcd3x.glslp",
+                        "handheld/lcd-grid.glslp",
+                        "xbrz/xbrz-freescale.glslp",
+                        "fsr/fsr.glslp",
+                        "windowed/lanczos3-fast.glslp",
+                        "windowed/lanczos2-fast.glslp",
+                    ]
+                };
+                assert!(!paths.is_empty());
+                for path in paths {
+                    let home = tempfile::tempdir().unwrap();
+                    let root = home.path();
                     let original = std::path::Path::new(&pack).join(path);
                     crate::shader_library::install(root, &original).unwrap();
                     r.external.select(
@@ -1348,9 +1380,9 @@ fn external_effects_reload_and_restore_on_a_retained_frame() {
                     .unwrap()
                     .starts_with("Shader rejected"));
                 assert_eq!(r.drawn_image_id(), image);
-                assert!(!r.external.forget(&dir.path().join("unrelated.glsl")));
+                assert!(!r.external.forget(&dir.path().join("unrelated.glsl"), false));
                 assert_eq!(repaint(&gl, &mut r, filter, uv), effect);
-                assert!(r.external.forget(&file));
+                assert!(r.external.forget(&file, false));
                 assert_eq!(repaint(&gl, &mut r, filter, uv), color);
                 assert_eq!(r.texture, input);
             }

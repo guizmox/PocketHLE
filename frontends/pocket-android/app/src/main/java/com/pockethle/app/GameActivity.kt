@@ -56,22 +56,16 @@ class GameActivity : AppCompatActivity() {
 
     private fun showShader(effect: ExternalShader.Effect, original: Boolean) {
         surface.queueEvent {
-            glRenderer.bypassShader = original
-            glRenderer.selectShader(effect)
+            glRenderer.tuneShader(effect, original)
             surface.requestRender()
         }
     }
 
     private fun finishTuning(effect: ExternalShader.Effect, save: Boolean) {
         if (save) {
-            // Merge only the parameters. A keyboard shortcut may have changed rotation or filter.
             val saved = runCatching {
-                val json = JSONObject(NativeBridge.readGameSettings(gameRoot, gameId))
-                check(json.getString("display_shader") == effect.file.name)
-                json.put("shader_parameters", JSONObject(effect.values))
-                check(JSONObject(NativeBridge.writeGameSettings(gameRoot, gameId, json.toString())).getBoolean("ok"))
-                GameSettings.parameters(JSONObject(NativeBridge.readGameSettings(gameRoot, gameId))) == effect.values
-            }.getOrDefault(false)
+                NativeBridge.saveShaderParameters(gameRoot, gameId, effect.file.name, JSONObject(effect.values).toString())
+            }.isSuccess
             if (!saved) {
                 Toast.makeText(this, "Could not save shader parameters.", Toast.LENGTH_LONG).show()
                 return

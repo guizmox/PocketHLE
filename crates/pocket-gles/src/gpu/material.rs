@@ -79,6 +79,17 @@ impl MaterialKey {
     }
 }
 
+impl super::Selection {
+    // A replacement may be drawn before its original ever enters the GL cache.
+    pub(super) fn retain_matches(&mut self, keep: impl Fn(&u32) -> bool) {
+        match self {
+            Self::All => {}
+            Self::One(m) => m.cache.retain(|name, _| keep(name)),
+            Self::Many(m) => m.cache.retain(|name, _| keep(name)),
+        }
+    }
+}
+
 pub(super) struct Matcher {
     key: MaterialKey,
     // Both hits and misses expire with the native texture or this override.

@@ -63,6 +63,27 @@ fn parameter(line: &str) -> Result<Parameter, String> {
     let error = "Invalid #pragma parameter";
     let (id, rest) = line.split_once('"').ok_or(error)?;
     let id = id.trim();
+    // Values are also written as top-level keys when a preset is copied.
+    // Do not let a slider change pass structure or disappear on re-import.
+    let key = id.trim_end_matches(|c: char| c.is_ascii_digit());
+    if id.starts_with("shader")
+        || matches!(id, "parameters" | "feedback_pass")
+        || (key != id
+            && matches!(
+                key,
+                "filter_linear"
+                    | "wrap_mode"
+                    | "mipmap_input"
+                    | "scale"
+                    | "scale_x"
+                    | "scale_y"
+                    | "scale_type"
+                    | "scale_type_x"
+                    | "scale_type_y"
+            ))
+    {
+        return Err(format!("Reserved preset key: {id}"));
+    }
     // A slider uploads a float. It must never alias a sampler, vector or frame input.
     if matches!(
         id,
@@ -600,6 +621,27 @@ mod tests {
             .unwrap()
             .build(&[vec![0; MAX_SOURCE + 1]])
             .is_err());
+    }
+
+    #[test]
+    fn sliders_cannot_become_descriptor_keys() {
+        for id in [
+            "scale0",
+            "shaders",
+            "shader1",
+            "parameters",
+            "scale_type_x2",
+            "filter_linear0",
+            "wrap_mode3",
+            "feedback_pass",
+            "mipmap_input0",
+        ] {
+            assert!(
+                parameter(&format!(r#"{id} "Control" 0.5 0 1 0.1"#)).is_err(),
+                "{id}"
+            );
+        }
+        assert!(parameter(r#"scale "Scale" 0.5 0 1 0.1"#).is_ok());
     }
 
     #[test]

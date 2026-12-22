@@ -53,7 +53,7 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
         pocket_session::shader_archive::install_preset(root, name, &preset, &originals)?;
     } else {
         if is_pack(name) {
-            target(&bytes)?;
+            crate::texture_pack::validate_standalone(&bytes)?;
         } else {
             validate(&bytes)?;
         }
@@ -343,7 +343,7 @@ pub enum Export {
 pub enum Action {
     Import,
     Export(Export),
-    Removed(PathBuf),
+    Removed(PathBuf, Option<PathBuf>),
 }
 
 impl ShaderLibrary {
@@ -579,13 +579,13 @@ impl ShaderLibrary {
             return Some(Action::Export(Export::Item(name)));
         }
         let name = confirmed?;
-        let result = library
-            .clear_display_shader(&name)
-            .map_err(|e| e.to_string())
-            .and_then(|_| remove(library.root(), &name));
+        let result = remove(library, &name);
         self.refresh(library.root());
         match result {
-            Ok(file) => Some(Action::Removed(file)),
+            Ok(retained) => Some(Action::Removed(
+                library.root().join("shaders").join(name),
+                retained,
+            )),
             Err(error) => {
                 self.error = Some(error);
                 None
@@ -597,6 +597,10 @@ impl ShaderLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn remove(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+        super::remove(&mut pocket_library::Library::open(root).unwrap(), name)
+    }
 
     #[test]
     fn tuning_columns_leave_the_game_visible() {

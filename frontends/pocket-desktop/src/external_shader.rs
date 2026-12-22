@@ -115,6 +115,39 @@ impl ExternalShader {
         }
     }
 
+    /// Cancelling a preview must not leave the preview as fallback if the
+    /// saved selection is missing or fails to link.
+    pub fn restore(&mut self, root: &Path, name: &str, values: &Values) {
+        if self
+            .loaded
+            .as_ref()
+            .is_some_and(|p| *p != root.join("shaders").join(name))
+        {
+            self.retire();
+        }
+        self.select(root, name, values);
+    }
+
+    pub fn selected(&self, name: &str) -> bool {
+        self.pending
+            .as_ref()
+            .map(|(p, _)| p)
+            .or(self.loaded.as_ref())
+            .and_then(|p| p.file_name())
+            .is_some_and(|file| file == name)
+    }
+
+    /// Slider events never read files or retry a rejected program.
+    pub fn tune(&mut self, name: &str, values: &Values) {
+        if self.selected(name) {
+            if let Some((_, Source::Preset(_, pending))) = self.pending.as_mut() {
+                pending.clone_from(values);
+            } else if let Some(Program::Preset(chain)) = &mut self.program {
+                chain.set_values(values);
+            }
+        }
+    }
+
     pub fn request(&mut self, path: &Path, values: &Values) {
         self.pending = None;
         match Source::load(path, values) {
@@ -124,7 +157,13 @@ impl ExternalShader {
     }
 
     /// Settings may be shown without a current GL context.
-    pub fn forget(&mut self, path: &Path) -> bool {
+    pub fn forget(&mut self, path: &Path, saved_off: bool) -> bool {
+        // The last working program can differ from the removed selection.
+        if saved_off {
+            let active = self.program.is_some();
+            self.disable();
+            return active;
+        }
         if self.pending.as_ref().is_some_and(|(file, _)| file == path) {
             self.pending = None;
         }

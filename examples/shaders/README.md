@@ -80,7 +80,9 @@ See [display memory and rendering](../../docs/GPU.md#display-size-and-filters).
 Declare up to 32 float controls with `#pragma parameter ID "Label" default min max step`
 and a matching uniform under `PARAMETER_UNIFORM`. IDs cannot reuse the
 sampler, counter, direction or size uniforms above, `u_windowDepth`, `u_origin`, `u_dx`
-or `u_dy`. The default step is one hundredth of the range. Identical
+or `u_dy`. Avoid structural keys such as `parameters`, `feedback_pass`, IDs
+starting with `shader`, and indexed pass settings such as `scale0`.
+The default step is one hundredth of the range. Identical
 declarations share one value across passes. The preset may list IDs in `parameters` separated by semicolons and
 set values with `ID = number`. Per-game adjustments override those values.
 See [DetailPass.glsl](Retro/shaders/DetailPass.glsl).
@@ -141,7 +143,9 @@ stores 1–32 rules in the `materials` array. Signatures must be unique.
 A [GLES 2.0 texture pack](../../docs/GPU.md#gles-20-texture-packs) uses
 `material.gles2: true` on every entry. The editor saves unit 0, `Replace`,
 both flags false and an identity color matrix. Matching uses only the texture
-key and applies to all units. Include the PNGs when sharing the pack.
+key and applies to all units. Each GLES 2.0 entry requires one PNG in the
+exported ZIP. At launch, a missing or unreadable image falls back to the
+original texture without disabling other valid replacements.
 
 For [fixed-function GPU materials](../../docs/GPU.md#native-draw-shaders)
 omit `gles2`. The first match wins per draw.

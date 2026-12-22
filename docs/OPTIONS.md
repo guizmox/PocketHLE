@@ -126,11 +126,13 @@ under the selected configurable shader. **Export complete pack…** follows
 | --- | --- | --- |
 | `.glsl` | PocketHLE display effect | On return to play |
 | `.glslp` | Libretro display preset with 1–4 passes | On return to play |
-| `.phgfx` | Up to 32 material edits for the matching game ID | On game restart |
+| `.phgfx` alone | GLES 1.x color rules for the matching game ID | On game restart |
+| Graphics pack ZIP | Up to 32 material rules with their replacement PNGs | On game restart |
 
 Both GLES 1.x and GLES 2.0 games can use a display shader alongside
 a texture pack. Color effects and **Tune material** require GLES 1.x GPU
-rendering. Keep packs for the two APIs separate.
+rendering. Keep packs for the two APIs separate. For GLES 2.0, import the
+exported ZIP directly. Every rule requires its replacement PNG.
 
 Restart after changing or removing a pack. Existing pack selections migrate
 automatically. Only switching off or replacing the display shader clears its
@@ -157,6 +159,7 @@ keeps tuning active. Switching pages discards unsaved changes.
 use the filter alone with xBRZ or when shared depth is missing.
 If a new display effect fails to compile or allocate, the previous working
 effect stays active. At launch or after a failed resize the filter takes over.
+If SMAA is unavailable, the game can still display with reconstruction alone.
 
 After **Save**, reopen **Shaders** and use **Save as preset** on a configurable
 `.glslp`. Give it a new name without the extension. The copy owns its sources
@@ -165,7 +168,9 @@ and uses the saved slider positions as defaults. The game keeps its selection.
 **Export** bundles a preset with its sources or a graphics pack with its
 replacement PNGs. Exporting the original preset omits per-game adjustments.
 **Remove** clears that selection for all games and deletes the installed
-copies only. On Android tap the library item for both actions.
+copies only. On Android tap the library item for both actions. If PocketHLE
+cannot identify the files of a damaged pack, it reports where it kept them
+for recovery.
 
 ### Complete packs
 

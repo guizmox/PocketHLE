@@ -286,6 +286,15 @@ cargo test --locked -p pocket-desktop --no-default-features --features unicorn \
   --bin pockethle-gui reconstruction::native_tests -- --ignored --skip benchmark --test-threads=1
 ```
 
+For the full [catalogue](COMPATIBLE-SHADERS.md), copy the additional
+descriptors beside `stock.glsl` as described there. Set `POCKET_GLSL_SHADERS`
+to that directory and `POCKET_SHADER_CATALOGUE=1`, then repeat the command.
+The presenter imports and draws the Desktop entries on GL and the ES subset
+on GLES. This host test does not run the Android UI or benchmark the presets.
+
+On Desktop, exit game A, select B without starting it, and open Shaders.
+Check the title, change the shader, save and verify that only B changed.
+
 For a manual check on each frontend, select the same preset on two games
 and open **Tune Shader** during play. Check that the game keeps moving,
 **Original** preserves the filter and **Defaults** can be cancelled. Save

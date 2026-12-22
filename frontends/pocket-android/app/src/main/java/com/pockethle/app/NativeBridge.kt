@@ -111,14 +111,15 @@ object NativeBridge {
 
     /** Returns the per-game settings as JSON. */
     @JvmStatic external fun displayChoices(libraryRoot: String, id: String): String
+    @JvmStatic external fun saveShaderParameters(root: String, id: String, shader: String, values: String)
     @JvmStatic external fun saveShaderPreset(root: String, source: String, stem: String, values: String): String
     @JvmStatic external fun importShaderArchive(root: String, path: String): String
     @JvmStatic external fun exportCompletePack(root: String, id: String, stem: String, path: String)
     @JvmStatic external fun exportShaderItem(root: String, name: String, path: String)
-    @JvmStatic external fun removeShaderItem(root: String, name: String)
+    @JvmStatic external fun removeShaderItem(root: String, name: String): String
     @JvmStatic external fun graphicsPackTarget(bytes: ByteArray): String
     @JvmStatic external fun shaderPreset(name: String, descriptor: ByteArray, sources: Array<ByteArray>): String
-    @JvmStatic external fun clearDisplayShader(libraryRoot: String, name: String): String
+    @JvmStatic external fun validateShaderFile(bytes: ByteArray, pack: Boolean): String
 
     @JvmStatic external fun readGameSettings(libraryRoot: String, id: String): String
     @JvmStatic external fun launchExecutables(libraryRoot: String, id: String, selected: String?): String

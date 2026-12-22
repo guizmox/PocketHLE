@@ -1004,15 +1004,16 @@ impl Renderer {
                 if !matches!(target, TEXTURE_2D | 0x8513) || !matches!(pname, 0x2800..=0x2803) {
                     return Ok(self.reject(0x0500));
                 }
-                self.sampler_changed(target);
                 match name {
                     "glTexParameterfv" => {
                         let value = f32::from_bits(ctx.read_u32_le(address)?);
                         gl!(target => u32, pname => u32, &value => *const f32);
+                        self.sampler_changed(target);
                     }
                     "glTexParameteriv" => {
                         let value = ctx.read_u32_le(address)? as i32;
                         gl!(target => u32, pname => u32, &value => *const i32);
+                        self.sampler_changed(target);
                     }
                     "glGetTexParameterfv" => {
                         let mut value = 0.0f32;
@@ -1095,21 +1096,19 @@ impl Renderer {
                 if self.private_texture(texture) {
                     return Ok(self.reject(0x0502));
                 }
-                self.render_target(texture)?;
                 let tracked = self
                     .retained
                     .attachments
                     .contains_key(&(self.framebuffer, point));
-                if tracked {
+                let watch = tracked || self.edits.is_some();
+                if watch {
                     self.preserve_native_errors()?;
                 }
                 gl!(target => u32, point => u32, face => u32, texture => u32, level => i32);
-                if tracked {
-                    let pending = invoke!(self, "glGetError", (), u32);
-                    if pending == 0 {
+                if watch && self.accepted_image_call()? {
+                    self.render_target(texture)?;
+                    if tracked {
                         self.attachment_changed(point)?;
-                    } else {
-                        self.reject(pending);
                     }
                 }
             }
@@ -1537,7 +1536,6 @@ impl Renderer {
                 }
             }
             "glTexSubImage2D" => {
-                self.invalidate_image(u!(0))?;
                 let (width, height, format, kind, address) = (i!(4), i!(5), u!(6), u!(7), u!(8));
                 if width < 0 || height < 0 {
                     return Ok(self.reject(0x0501));
@@ -1550,19 +1548,33 @@ impl Renderer {
                 } else {
                     ctx.read_mem(address, bytes as u32)?
                 };
-                gl!(u!(0) => u32, i!(1) => i32, i!(2) => i32, i!(3) => i32,
+                let target = u!(0);
+                let watch = self.watch_write(target, width, height);
+                if watch {
+                    self.preserve_native_errors()?;
+                }
+                gl!(target => u32, i!(1) => i32, i!(2) => i32, i!(3) => i32,
                     width => i32, height => i32, format => u32, kind => u32,
                     pixels.as_ptr().cast() => *const c_void);
+                if watch && self.accepted_image_call()? {
+                    self.invalidate_image()?;
+                }
             }
             "glCopyTexImage2D" | "glCopyTexSubImage2D" => {
-                self.invalidate_image(u!(0))?;
                 let (target, level, a, b, c, d, e, f) =
                     (u!(0), i!(1), u!(2), i!(3), i!(4), i!(5), i!(6), i!(7));
-                if self.host.es {
+                let define = name == "glCopyTexImage2D";
+                // A definition replaces storage even at size zero. A sub-copy can be empty.
+                let watch = if define {
+                    self.edits.is_some() && target == TEXTURE_2D
+                } else {
+                    self.watch_write(target, e, f)
+                };
+                if self.host.es || watch {
                     self.preserve_native_errors()?;
                 }
                 self.with_logical_read_target(|renderer| {
-                    if name == "glCopyTexImage2D" {
+                    if define {
                         invoke!(renderer, name, (target => u32, level => i32, a => u32, b => i32,
                             c => i32, d => i32, e => i32, f => i32), ());
                     } else {
@@ -1571,12 +1583,16 @@ impl Renderer {
                     }
                     Ok(())
                 })?;
-                if self.host.es && self.accepted_image_call()? && name == "glCopyTexImage2D" {
-                    self.defined_level(target, level, d, e, a, None)?;
+                if (self.host.es || watch) && self.accepted_image_call()? {
+                    if watch {
+                        self.invalidate_image()?;
+                    }
+                    if self.host.es && define {
+                        self.defined_level(target, level, d, e, a, None)?;
+                    }
                 }
             }
             "glCompressedTexSubImage2D" => {
-                self.invalidate_image(u!(0))?;
                 let (target, level, x, y, width, height, format, size, address) = (
                     u!(0),
                     i!(1),
@@ -1600,13 +1616,19 @@ impl Renderer {
                 } else {
                     ctx.read_mem(address, bytes as u32)?
                 };
-                if self.host.es {
+                let watch = self.watch_write(target, width, height);
+                if self.host.es || watch {
                     self.preserve_native_errors()?;
                 }
                 gl!(target => u32, level => i32, x => i32, y => i32, width => i32, height => i32,
                     format => u32, size => i32, data.as_ptr().cast() => *const c_void);
-                if self.host.es && self.accepted_image_call()? {
-                    self.updated_blocks(target, level, [x, y, width, height], &data)?;
+                if (self.host.es || watch) && self.accepted_image_call()? {
+                    if watch {
+                        self.invalidate_image()?;
+                    }
+                    if self.host.es {
+                        self.updated_blocks(target, level, [x, y, width, height], &data)?;
+                    }
                 }
             }
             "glCompressedTexImage2D" => {

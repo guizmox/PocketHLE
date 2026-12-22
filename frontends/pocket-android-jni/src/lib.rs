@@ -971,8 +971,13 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_exportCompletePack<'a
         let library = Library::open(&root)?;
         let settings = &library.get(&id).context("Unknown game")?.settings;
         pocket_session::shader_archive::export_complete(
-            &root, &id, &settings.graphics_pack, &settings.display_shader,
-            &settings.shader_parameters, &stem, &path,
+            &root,
+            &id,
+            &settings.graphics_pack,
+            &settings.display_shader,
+            &settings.shader_parameters,
+            &stem,
+            &path,
         )
     })();
     if let Err(e) = result {
@@ -986,13 +991,54 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_removeShaderItem<'a>(
     _class: JClass<'a>,
     root: JString<'a>,
     name: JString<'a>,
+) -> jstring {
+    let result = (|| -> anyhow::Result<String> {
+        let root = jstring_to_path(&mut env, root).context("Missing root")?;
+        let name = jstring_to_string(&mut env, name).context("Missing file name")?;
+        let retained = pocket_session::shader_archive::remove(&mut Library::open(root)?, &name)
+            .map_err(anyhow::Error::msg)?;
+        Ok(retained
+            .map(|p| p.display().to_string())
+            .unwrap_or_default())
+    })();
+    shader_string(&mut env, result)
+}
+
+fn shader_string(env: &mut JNIEnv<'_>, result: anyhow::Result<String>) -> jstring {
+    match result {
+        Ok(value) => new_jstring(env, value),
+        Err(e) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+// Merge against one catalogue revision so a tuning save cannot overwrite a
+// newer shader selection or a filter/rotation change made from the keyboard.
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_saveShaderParameters<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    root: JString<'a>,
+    id: JString<'a>,
+    shader: JString<'a>,
+    values: JString<'a>,
 ) {
     let result = (|| -> anyhow::Result<()> {
-        let root = jstring_to_string(&mut env, root).context("Missing root")?;
-        let name = jstring_to_string(&mut env, name).context("Missing file name")?;
-        pocket_session::shader_archive::remove(Path::new(&root), &name)
-            .map(|_| ())
-            .map_err(anyhow::Error::msg)
+        let root = jstring_to_path(&mut env, root).context("Missing root")?;
+        let id = jstring_to_string(&mut env, id).context("Missing game")?;
+        let shader = jstring_to_string(&mut env, shader).context("Missing preset")?;
+        let values = jstring_to_string(&mut env, values).context("Missing values")?;
+        let mut library = Library::open(root)?;
+        let mut settings = library.get(&id).context("Unknown game")?.settings.clone();
+        anyhow::ensure!(
+            !shader.is_empty() && settings.display_shader == shader,
+            "Shader selection changed"
+        );
+        settings.shader_parameters = serde_json::from_str(&values)?;
+        library.update_settings(&id, settings)?;
+        Ok(())
     })();
     if let Err(e) = result {
         let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());
@@ -1017,13 +1063,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_saveShaderPreset<'a>(
         pocket_session::shader_archive::save_preset(Path::new(&root), &source, &stem, &values)
             .map_err(anyhow::Error::msg)
     })();
-    match result {
-        Ok(name) => new_jstring(&env, name),
-        Err(e) => {
-            let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());
-            std::ptr::null_mut()
-        }
-    }
+    shader_string(&mut env, result)
 }
 
 /// Empty for invalid packs. The same parser runs again at game launch.
@@ -1085,22 +1125,26 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_shaderPreset<'local>(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_pockethle_app_NativeBridge_clearDisplayShader<'local>(
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_validateShaderFile<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
-    library_root: JString<'local>,
-    name: JString<'local>,
+    bytes: jni::objects::JByteArray<'local>,
+    pack: jni::sys::jboolean,
 ) -> jstring {
-    let Some(root) = jstring_to_path(&mut env, library_root) else {
-        return new_jstring(&env, error_json("missing library root"));
-    };
-    let Some(name) = jstring_to_string(&mut env, name) else {
-        return new_jstring(&env, error_json("missing shader name"));
-    };
-    match Library::open(&root).and_then(|mut lib| lib.clear_display_shader(&name)) {
-        Ok(()) => new_jstring(&env, "{\"ok\":true}"),
-        Err(e) => new_jstring(&env, error_json(&format!("clearDisplayShader: {e:#}"))),
-    }
+    let result = (|| -> anyhow::Result<String> {
+        anyhow::ensure!(
+            env.get_array_length(&bytes)? as usize <= pocket_library::shader_preset::MAX_DESCRIPTOR,
+            "Shader file exceeds 16 KiB"
+        );
+        let data = env.convert_byte_array(&bytes)?;
+        if pack != 0 {
+            pocket_session::texture_pack::validate_standalone(&data).map_err(anyhow::Error::msg)?;
+            Ok(String::new())
+        } else {
+            pocket_session::shader_archive::validate_effect(&data).map_err(anyhow::Error::msg)
+        }
+    })();
+    shader_string(&mut env, result)
 }
 
 #[no_mangle]

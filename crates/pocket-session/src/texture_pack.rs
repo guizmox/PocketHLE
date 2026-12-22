@@ -72,7 +72,9 @@ fn decode(
 }
 
 pub fn read(file: &Path, rules: &[Rule]) -> Result<Images, String> {
-    load(file, rules, |e| Err(e))
+    let images = load(file, rules, Err)?;
+    check_images(rules, &images)?;
+    Ok(images)
 }
 
 // Keep copies strict so saving a variant cannot silently lose an invalid image.
@@ -100,7 +102,27 @@ fn load(
     Ok(images)
 }
 
+// A GLES 2.0 rule has no color fallback. Enforce this for authoring and
+// sharing, while keeping the per-image fallback when launching a game.
+fn check_images(rules: &[Rule], images: &Images) -> Result<(), String> {
+    if rules
+        .iter()
+        .any(|r| r.material.gles2 && !images.contains_key(&r.material))
+    {
+        return Err(
+            "GLES 2.0 requires a PNG per texture. Import the exported ZIP including its textures."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub fn validate_standalone(bytes: &[u8]) -> Result<(), String> {
+    check_images(pack::parse(bytes)?.rules(), &Images::new())
+}
+
 pub fn create(file: &Path, bytes: &[u8], rules: &[Rule], images: &Images) -> Result<(), String> {
+    check_images(rules, images)?;
     let dir = directory(file);
     if file.exists() || dir.exists() || dir.is_symlink() {
         return Err("Pack already exists. Choose a new name.".into());
@@ -172,13 +194,13 @@ pub(crate) fn import_images(
     dir: &Path,
     dest: &Path,
     bytes: &[u8],
+    rules: &[Rule],
     zip: &mut Archive,
     other_entries: usize,
 ) -> anyhow::Result<()> {
-    let pack = pack::parse(bytes).map_err(anyhow::Error::msg)?;
     let mut images = Images::new();
     let mut remaining = ARCHIVE_LIMIT;
-    for (i, r) in pack.rules().iter().enumerate() {
+    for (i, r) in rules.iter().enumerate() {
         let member = format!("textures/{}", filename(i, r));
         if zip.index_for_name(&member).is_none() {
             continue;
@@ -192,7 +214,7 @@ pub(crate) fn import_images(
         "Unexpected files in graphics pack"
     );
     fs::create_dir_all(&dir)?;
-    create(dest, bytes, pack.rules(), &images).map_err(anyhow::Error::msg)
+    create(dest, bytes, rules, &images).map_err(anyhow::Error::msg)
 }
 
 pub fn export_zip(root: &Path, name: &str, path: &Path) -> anyhow::Result<()> {
@@ -244,25 +266,53 @@ pub(crate) fn export_with(
     result
 }
 
-pub fn uninstall(root: &Path, name: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(valid_name(name) && is_pack(name), "Invalid pack name");
-    let file = pack_dir(root)?.join(name);
-    anyhow::ensure!(file.is_file() && !file.is_symlink(), "Invalid pack file");
-    let mut bytes = Vec::new();
-    fs::File::open(&file)?
-        .take(pack::LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    fs::remove_file(&file)?;
-    if let Ok(pack) = pack::parse(&bytes) {
-        remove(&file, pack.rules());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     const DUO: &[u8] = include_bytes!("../../../examples/shaders/ChicaneDuo.phgfx");
+
+    #[test]
+    fn programmable_packs_need_every_png_except_at_launch() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let mut rules = pack::parse(DUO).unwrap().rules().to_vec();
+        for r in &mut rules {
+            r.material = MaterialKey::programmable(r.material.texture);
+            r.color = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+            r.mask = None;
+        }
+        let bytes =
+            serde_json::to_vec(&serde_json::json!({"version":2,"game":"Test","materials":rules}))
+                .unwrap();
+        let name = "Test.phgfx";
+        let dir = root.join("shaders");
+        let file = dir.join(name);
+        let zip = root.join("test.zip");
+        assert!(validate_standalone(DUO).is_ok());
+        assert!(validate_standalone(&bytes).unwrap_err().contains("ZIP"));
+        let mut out = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&bytes).unwrap();
+        drop(out.finish().unwrap());
+        assert!(crate::shader_archive::import_zip(root, &zip)
+            .unwrap_err()
+            .to_string()
+            .contains("PNG"));
+        assert!(!file.exists());
+        fs::remove_file(&zip).unwrap();
+        let mut images = Images::new();
+        for r in &rules {
+            assert!(create(&file, &bytes, &rules, &images).is_err());
+            let k = r.material.texture;
+            images.insert(r.material, RgbaImage::new(k.width, k.height));
+        }
+        create(&file, &bytes, &rules, &images).unwrap();
+        fs::remove_file(directory(&file).join(filename(1, &rules[1]))).unwrap();
+        assert!(export_zip(root, name, &zip).is_err());
+        assert!(!zip.exists());
+        assert_eq!(load(&file, &rules, |_| Ok(())).unwrap().len(), 1);
+    }
 
     #[test]
     fn invalid_members_never_create_installed_files() {

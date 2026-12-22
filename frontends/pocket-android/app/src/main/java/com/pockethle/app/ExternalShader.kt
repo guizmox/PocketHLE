@@ -13,7 +13,6 @@ internal object ExternalShader {
 
     private const val LIMIT = 16 * 1024
     private val filename = Regex("[A-Za-z0-9_-][A-Za-z0-9_ -]{0,63}\\.(?:[gG][lL][sS][lL][pP]?|[pP][hH][gG][fF][xX])")
-    private val forbidden = Regex("""\b(for|while|do|discard|uniform|gl_FragDepth|out_color)\b""")
 
     private fun readBytes(input: InputStream, limit: Int = LIMIT): ByteArray {
         val buffer = ByteArray(limit + 1)
@@ -28,20 +27,7 @@ internal object ExternalShader {
         return buffer.copyOf(used)
     }
 
-    fun read(input: InputStream): String = validate(readBytes(input))
-
-    private fun validate(bytes: ByteArray): String {
-        val code = bytes.decodeToString(throwOnInvalidSequence = true)
-            .removePrefix("\uFEFF").lineSequence().joinToString("\n") { it.substringBefore("//") }.trimEnd()
-        val header = code.substringBefore('{')
-        require(
-            "pocketEffect" in header && ';' !in header && code.endsWith('}') &&
-                code.count { it == '{' } == 1 && code.count { it == '}' } == 1 &&
-                code.none { it.code !in 1..127 || it in "#\\[]" } &&
-                "/*" !in code && !forbidden.containsMatchIn(code)
-        ) { "PocketHLE .glsl files need one pocketEffect function. For Libretro, select the .glslp preset." }
-        return code
-    }
+    fun read(input: InputStream): String = NativeBridge.validateShaderFile(readBytes(input), false)
 
     private fun directory(root: String): File {
         val dir = File(File(root).canonicalFile, "shaders")
@@ -169,8 +155,8 @@ internal object ExternalShader {
         } else {
             if (isPack(name)) {
                 require(!File(dir, "$name.textures").exists()) { "Pack texture directory already exists" }
-                require(NativeBridge.graphicsPackTarget(source).isNotEmpty()) { "Invalid graphics pack" }
-            } else validate(source)
+            }
+            NativeBridge.validateShaderFile(source, isPack(name))
             writeNew(file, source)
         }
         return name

@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ShaderTunerTest {
+    @Test fun tuningOnlyUpdatesTheCurrentSelection() {
+        val preset = LibretroPreset(emptyList(), emptyList(), "")
+        val active = ExternalShader.Effect(java.io.File("A.glslp"), "", preset)
+        val edit = active.copy(values = mapOf("GAIN" to 0.5f))
+        assertTrue(sameTuningPreset(active, edit))
+        assertFalse(sameTuningPreset(null, edit))
+        assertFalse(sameTuningPreset(active, null))
+        assertFalse(sameTuningPreset(active, edit.copy(file = java.io.File("B.glslp"))))
+        // Even a reimport with the same name and text is a new selection.
+        assertFalse(sameTuningPreset(active, edit.copy(preset = preset.copy())))
+        assertFalse(sameTuningPreset(active.copy(preset = null), edit.copy(preset = null)))
+    }
+
     @Test fun panelsRespectExistingScreenAndPortraitFooter() {
         for (density in listOf(1f, 2.625f, 3f)) {
             for ((w, h) in listOf(2400 to 1080, 1080 to 2019, 1281 to 720, 720 to 1281)) {

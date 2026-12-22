@@ -274,6 +274,19 @@ impl LibraryViewport {
 // Unsupported sharing and consumers requiring CPU pixels keep the CPU path.
 const SHARED_PRESENTATION_READY: bool = true;
 
+// The identity and capture caption always belong to the same worker.
+struct RunningGame {
+    id: String,
+    display_name: String,
+}
+
+fn toolbar_game_id<'a>(
+    running: Option<&'a RunningGame>,
+    selected: Option<&'a str>,
+) -> Option<&'a str> {
+    running.map(|game| game.id.as_str()).or(selected)
+}
+
 struct SnapshotSlotStatus {
     game_id: String,
     timestamp: Option<u64>,
@@ -392,9 +405,7 @@ pub struct PocketLauncher {
     center_tap: std::cell::RefCell<pocket_library::center_tap::CenterTap>,
     pointer_down_at: Option<(u16, u16)>,
     right_pointer_down_at: Option<(u16, u16)>,
-    /// Game currently being launched, used as a status caption
-    /// while the run is in progress.
-    running_game: Option<String>,
+    running_game: Option<RunningGame>,
     status: String,
     import_error: Option<String>,
     import_error_title: &'static str,
@@ -417,9 +428,6 @@ pub struct PocketLauncher {
     /// the Run screen, where a change is written straight back to the
     /// game's settings so the next launch starts turned the same way.
     game_rotation: RotationPref,
-    /// Id of the game currently on the Run screen, so a rotation
-    /// change made there knows which `game.json` to write.
-    running_game_id: Option<String>,
     /// True while the current title is a Gizmondo game.
     running_is_gizmondo: bool,
     running_windows_ce: bool,
@@ -1193,7 +1201,6 @@ impl PocketLauncher {
             rate_badge: None,
             host_usage: None,
             game_rotation: RotationPref::None,
-            running_game_id: None,
             running_is_gizmondo: false,
             running_windows_ce: false,
             direct_keyboard: false,
@@ -1817,12 +1824,18 @@ impl PocketLauncher {
         }
     }
 
+    fn capture_title(&self) -> &str {
+        self.running_game
+            .as_ref()
+            .map_or("PocketHLE-Reborn", |game| game.display_name.as_str())
+    }
+
     fn screenshot_path(&self) -> Result<std::path::PathBuf, String> {
         let dir = self.library.root().join("screenshots");
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
 
-        let game = self.running_game.as_deref().unwrap_or("PocketHLE-Reborn");
+        let game = self.capture_title();
         let safe_name: String = game
             .chars()
             .map(|c| {
@@ -1861,9 +1874,7 @@ impl PocketLauncher {
             .map_err(|e| e.to_string())
             .and_then(|_| {
                 let game: String = self
-                    .running_game
-                    .as_deref()
-                    .unwrap_or("PocketHLE-Reborn")
+                    .capture_title()
                     .chars()
                     .map(|c| {
                         if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
@@ -1962,6 +1973,11 @@ impl PocketLauncher {
         }
     }
 
+    fn toolbar_game(&self) -> Option<&GameEntry> {
+        toolbar_game_id(self.running_game.as_ref(), self.selected_game.as_deref())
+            .and_then(|id| self.library.get(id))
+    }
+
     fn ui_top_bar(&mut self, ui: &mut egui::Ui) {
         use crate::toolbar_ui::{Action, State};
         let selected = match self.screen {
@@ -1980,11 +1996,8 @@ impl PocketLauncher {
             let r = self.recording.lock().unwrap_or_else(|e| e.into_inner());
             (r.active(), r.busy())
         };
-        let snapshot_game = self
-            .running_game_id
-            .as_ref()
-            .or(self.selected_game.as_ref())
-            .and_then(|id| self.library.get(id));
+        let snapshot_game = self.toolbar_game();
+        let has_game = snapshot_game.is_some();
         if self.snapshot_slot.as_ref().map(|slot| &slot.game_id)
             != snapshot_game.map(|game| &game.id)
         {
@@ -2009,11 +2022,7 @@ impl PocketLauncher {
             resume: self.running_game.is_some() && self.screen != Screen::Run,
             import: !self.library_busy && self.file_dialog.is_none(),
             backup: !self.library_busy && self.running_game.is_none() && self.pending_run.is_none(),
-            game: self
-                .running_game_id
-                .as_ref()
-                .or(self.selected_game.as_ref())
-                .is_some_and(|id| self.library.get(id).is_some()),
+            game: has_game,
             frame: self.last_frame_snapshot.is_some(),
             capture: self.screen == Screen::Run && self.last_frame_snapshot.is_some(),
             recording,
@@ -2022,7 +2031,7 @@ impl PocketLauncher {
             snapshot: self.can_save_game_snapshot(),
             restore_snapshot: !self.snapshot_operation_busy()
                 && cfg!(feature = "unicorn")
-                && snapshot_game.is_some(),
+                && has_game,
             snapshot_timestamp: timestamp.as_deref(),
             fullscreen: ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false)),
             filter: self.upscale_filter.toolbar_label(),
@@ -2050,11 +2059,7 @@ impl PocketLauncher {
                 self.release_all_keys();
                 self.game_settings_draft = None;
                 self.shader_library.refresh(self.library.root());
-                let game = self
-                    .running_game_id
-                    .as_ref()
-                    .or(self.selected_game.as_ref())
-                    .and_then(|id| self.library.get(id));
+                let game = self.toolbar_game();
                 if !self.shader_library.return_from_highlight
                     || self.shader_library.draft.as_ref().map(|d| &d.id) != game.map(|g| &g.id)
                 {
@@ -2064,12 +2069,7 @@ impl PocketLauncher {
                 self.screen = Screen::Shaders;
             }
             Action::Game => {
-                let id = self
-                    .running_game_id
-                    .as_ref()
-                    .or(self.selected_game.as_ref());
-                let game = id.and_then(|id| self.library.get(id)).cloned();
-                if let Some(game) = game {
+                if let Some(game) = self.toolbar_game().cloned() {
                     self.release_all_keys();
                     self.game_settings_draft = Some((game.id, game.settings, None));
                     self.screen = Screen::GameSettings;
@@ -2113,7 +2113,7 @@ impl PocketLauncher {
         }
         // Display actions keep tuning live. Leaving play cancels only the temporary effect.
         if self.screen != Screen::Run && self.shader_library.tuner.take().is_some() {
-            self.apply_saved_shader();
+            self.restore_saved_shader();
         }
         ctx.request_repaint();
     }
@@ -2148,23 +2148,19 @@ impl PocketLauncher {
     }
     fn can_save_game_snapshot(&self) -> bool {
         cfg!(feature = "unicorn")
-            && self.running_game.is_some()
             && self.last_frame_snapshot.is_some()
             && !self.snapshot_operation_busy()
-            && self
-                .running_game_id
-                .as_ref()
-                .is_some_and(|id| self.library.get(id).is_some())
+            && self.running_entry().is_some()
     }
     fn save_game_snapshot(&mut self) {
         #[cfg(feature = "unicorn")]
         if self.can_save_game_snapshot() {
-            let (Some(input), Some(game_id)) = (&self.input_tx, &self.running_game_id) else {
+            let (Some(input), Some(game)) = (&self.input_tx, &self.running_game) else {
                 return;
             };
             let (reply, result) = mpsc::channel();
             if input.send(InputCommand::SaveSnapshot(reply)).is_ok() {
-                self.snapshot_result = Some((game_id.clone(), result));
+                self.snapshot_result = Some((game.id.clone(), result));
                 self.status = "Saving snapshot…".into();
             }
         }
@@ -2175,13 +2171,7 @@ impl PocketLauncher {
             if self.snapshot_operation_busy() {
                 return;
             }
-            let Some(game) = self
-                .running_game_id
-                .as_ref()
-                .or(self.selected_game.as_ref())
-                .and_then(|id| self.library.get(id))
-                .cloned()
-            else {
+            let Some(game) = self.toolbar_game().cloned() else {
                 return;
             };
             let context = pocket_session::LaunchContext {
@@ -4412,7 +4402,8 @@ impl PocketLauncher {
                     return;
                 };
                 ui.heading(&game.display_name);
-                let live = self.running_game_id.as_ref() == Some(&id)
+                let running = self.running_game.as_ref().is_some_and(|game| game.id == id);
+                let live = running
                     && self.last_frame_snapshot.is_some()
                     && self.reconstruction.is_some()
                     && !self.live_grid;
@@ -4430,18 +4421,15 @@ impl PocketLauncher {
                     save = crate::controller_ui::button(ui, "Save").clicked();
                     cancel = crate::controller_ui::button(ui, "Cancel").clicked();
                 });
-                let input = self
-                    .input_tx
-                    .as_ref()
-                    .filter(|_| self.running_game_id.as_ref() == Some(&id));
+                let input = self.input_tx.as_ref().filter(|_| running);
                 preview = self
                     .shader_library
                     .inspect(ui, input, self.library.root(), &mut draft);
                 self.shader_library.draft = Some(draft);
             });
         });
-        if let Some((purpose,name))=self.shader_library.inspector.dialog.take() {
-            self.open_file_dialog(purpose,None,name);
+        if let Some((purpose, name)) = self.shader_library.inspector.dialog.take() {
+            self.open_file_dialog(purpose, None, name);
         }
         match action {
             Some(crate::shader_library::Action::Import) => {
@@ -4459,12 +4447,15 @@ impl PocketLauncher {
                 self.open_file_dialog(crate::file_dialog::Purpose::ExportShader, None, filename);
                 self.shader_library.exporting = Some(export);
             }
-            Some(crate::shader_library::Action::Removed(file)) => {
+            Some(crate::shader_library::Action::Removed(file, retained)) => {
+                let saved_off = self
+                    .running_entry()
+                    .is_some_and(|g| g.settings.display_shader.is_empty());
                 let active = self.reconstruction.as_ref().is_some_and(|r| {
                     r.lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .external
-                        .forget(&file)
+                        .forget(&file, saved_off)
                 });
                 let message = if active {
                     "Shader removed. Restored the selected filter."
@@ -4476,8 +4467,11 @@ impl PocketLauncher {
                 } else {
                     "Shader removed."
                 };
-                self.control_notice =
-                    Some((message.into(), Instant::now() + Duration::from_secs(4)));
+                let message = match retained {
+                    Some(path) => format!("{message} Files retained in {}", path.display()),
+                    None => message.to_owned(),
+                };
+                self.control_notice = Some((message, Instant::now() + Duration::from_secs(4)));
             }
             None => {}
         }
@@ -4513,15 +4507,18 @@ impl PocketLauncher {
         };
         // Merge into the latest settings, including any F7/F9 changes while tuning.
         let mut settings = game.settings.clone();
-        let restart = settings.graphics_pack != draft.pack
-            && self.running_game_id.as_ref() == Some(&draft.id);
+        let running = self
+            .running_game
+            .as_ref()
+            .is_some_and(|game| game.id == draft.id);
+        let restart = settings.graphics_pack != draft.pack && running;
         settings.display_shader = draft.shader.clone();
         settings.graphics_pack = draft.pack.clone();
         settings.shader_parameters = draft.values.clone();
         if let Err(error) = self.library.update_settings(&draft.id, settings) {
             self.status = format!("Could not save shader settings: {error}");
             self.shader_library.draft = Some(draft);
-            self.apply_saved_shader();
+            self.restore_saved_shader();
             self.screen = Screen::Shaders;
             return;
         }
@@ -4531,7 +4528,9 @@ impl PocketLauncher {
             "Shader settings saved."
         }
         .into();
-        self.apply_saved_shader();
+        if running {
+            self.apply_display_shader(&draft.shader, &draft.values);
+        }
         self.screen = if self.running_game.is_some() {
             Screen::Run
         } else {
@@ -4549,16 +4548,21 @@ impl PocketLauncher {
         }
     }
 
-    fn apply_saved_shader(&self) {
-        if let Some(game) = self
-            .running_game_id
-            .as_ref()
-            .and_then(|id| self.library.get(id))
-        {
-            self.apply_display_shader(
-                &game.settings.display_shader,
-                &game.settings.shader_parameters,
-            );
+    fn running_entry(&self) -> Option<&GameEntry> {
+        self.library.get(&self.running_game.as_ref()?.id)
+    }
+
+    fn restore_saved_shader(&self) {
+        if let (Some(renderer), Some(game)) = (&self.reconstruction, self.running_entry()) {
+            renderer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .external
+                .restore(
+                    self.library.root(),
+                    &game.settings.display_shader,
+                    &game.settings.shader_parameters,
+                );
         }
     }
 
@@ -4598,15 +4602,17 @@ impl PocketLauncher {
             }
             TuneAction::Cancel => {
                 self.shader_library.tuner = None;
-                self.apply_saved_shader();
+                self.restore_saved_shader();
                 self.release_all_keys();
                 self.screen = Screen::Shaders;
             }
             TuneAction::Update => {
-                if let (Some(tuner), Some(draft)) =
-                    (&self.shader_library.tuner, &self.shader_library.draft)
-                {
-                    self.apply_display_shader(&draft.shader, &tuner.values);
+                if let Some(renderer) = &self.reconstruction {
+                    renderer
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .external
+                        .tune(&draft.shader, &tuner.values);
                 }
             }
             TuneAction::None => {}
@@ -5608,7 +5614,7 @@ impl PocketLauncher {
             });
         }
 
-        let Some(id) = self.running_game_id.clone() else {
+        let Some(id) = self.running_game.as_ref().map(|game| game.id.clone()) else {
             return;
         };
         let Some(mut settings) = self.library.get(&id).map(|g| g.settings.clone()) else {
@@ -6852,12 +6858,13 @@ impl PocketLauncher {
     }
 
     fn cycle_deck_upscale_filter(&mut self, ctx: &egui::Context, forward: bool) {
-        if self.screen != Screen::Run || self.running_game.is_none() {
+        if self.screen != Screen::Run {
             return;
         }
-        let Some(id) = self.running_game_id.as_deref() else {
+        let Some(game) = self.running_game.as_ref() else {
             return;
         };
+        let id = &game.id;
         let Some(mut settings) = self.library.get(id).map(|game| game.settings.clone()) else {
             return;
         };
@@ -7379,8 +7386,13 @@ impl PocketLauncher {
                 }
             }
             Outcome::Cancelled(Purpose::ExportTexture | Purpose::ImportTexture) => {}
-            Outcome::Selected(purpose @ (Purpose::ExportTexture | Purpose::ImportTexture), path) => {
-                self.shader_library.inspector.texture_file(purpose, path, self.input_tx.as_ref());
+            Outcome::Selected(
+                purpose @ (Purpose::ExportTexture | Purpose::ImportTexture),
+                path,
+            ) => {
+                self.shader_library
+                    .inspector
+                    .texture_file(purpose, path, self.input_tx.as_ref());
             }
             Outcome::Cancelled(Purpose::ExportShader) => self.shader_library.exporting = None,
             Outcome::Selected(Purpose::ExportShader, path) => {
@@ -8049,8 +8061,10 @@ impl PocketLauncher {
         self.gamepad_rx.set_deadzone(game.settings.dpad_deadzone);
         self.screen = Screen::Run;
         self.game_viewport_active = true;
-        self.running_game = Some(game.display_name.clone());
-        self.running_game_id = Some(game.id.clone());
+        self.running_game = Some(RunningGame {
+            id: game.id.clone(),
+            display_name: game.display_name.clone(),
+        });
         self.running_gizmondo_presentation_policy = self.library.config().gles_internal_resolution;
         self.running_simulated_tilt = !self.running_windows_ce
             && !self.running_is_gizmondo
@@ -8099,7 +8113,8 @@ impl PocketLauncher {
         let library_root = self.library.root().to_path_buf();
         let tx = self.events_tx.clone();
         let mut runner = self.runner.clone();
-        runner.capture_gles2 = !restore_snapshot && self.shader_library.inspector.take_capture(&game.id);
+        runner.capture_gles2 =
+            !restore_snapshot && self.shader_library.inspector.take_capture(&game.id);
         let repaint = self.run_repaint_context.clone();
         self.run_thread = Some(std::thread::spawn(move || {
             let (outcome, diagnostic) = runner.run_game(
@@ -8428,6 +8443,22 @@ impl eframe::App for PocketLauncher {
         if let Some(renderer) = self.reconstruction.as_ref() {
             let mut state = renderer.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(message) = state.external.take_notice() {
+                // A failed preview can leave the previous shader active. Its
+                // sliders cannot edit that program or save the rejected preset.
+                if self
+                    .shader_library
+                    .tuner
+                    .as_ref()
+                    .is_some_and(|t| !t.is_material())
+                    && self
+                        .shader_library
+                        .draft
+                        .as_ref()
+                        .is_some_and(|d| !state.external.selected(&d.shader))
+                {
+                    self.shader_library.tuner = None;
+                    self.screen = Screen::Shaders;
+                }
                 self.control_notice = Some((message, Instant::now() + Duration::from_secs(5)));
             }
             if state.needs_session_cleanup() {
@@ -9037,6 +9068,18 @@ fn compatibility_display(ui: &mut egui::Ui, display: DisplayChoices, screen: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolbar_targets_selection_after_worker_finishes() {
+        let mut running = Some(RunningGame {
+            id: "A".into(),
+            display_name: "First".into(),
+        });
+        assert_eq!(toolbar_game_id(running.as_ref(), Some("B")), Some("A"));
+        running = None;
+        assert_eq!(toolbar_game_id(running.as_ref(), Some("B")), Some("B"));
+        assert_eq!(toolbar_game_id(running.as_ref(), None), None);
+    }
 
     #[test]
     fn controller_selects_landscape_in_compatibility() {
