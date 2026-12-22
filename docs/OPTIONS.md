@@ -152,6 +152,7 @@ If a new display effect fails to compile or allocate, the previous working
 effect stays active. At launch or after a failed resize the filter takes over.
 
 **Export** saves a ZIP containing the installed file and any preset sources.
+Packs with local PNGs cannot be exported as ZIPs.
 Extract it before importing. Per-game slider values stay with the game.
 **Remove** clears that selection for every affected game and keeps the
 original import files. On Android tap the library item for both actions.
@@ -178,8 +179,21 @@ original import files. On Android tap the library item for both actions.
 To make a variant, select a pack and choose **Edit a copy of selected pack**
 with an empty draft. Existing masks are preserved. **Discard draft** leaves
 installed packs intact. Create the file before switching games or quitting.
-Android can import, apply and export these packs. Thumbnails show the source
-texture. The editor changes colors and does not replace image files.
+Android supports color packs. PNG replacements are local to Desktop.
+
+#### Texture replacement
+
+- During play, select a captured material and choose **Export PNG** while
+  the texture is still available. The file contains the original base image
+  with alpha. Thumbnails always show the source.
+- After **Assign effect**, choose **Replace texture…**. Use **Original colors**
+  for an unmodified replacement. Supply a PNG at 1×, 2× or 4× both dimensions,
+  at most 2048 pixels per side and 24 MiB per file. Each pack allows 64 MiB
+  of decoded replacements including mipmaps.
+- **Restore original** clears only the selected draft image. Create the pack,
+  save the selection and restart to apply changes. **Tune material** previews
+  colors on the original texture only. When the pack runs, color edits apply
+  after sampling the replacement.
 
 ## Global PocketPC options
 

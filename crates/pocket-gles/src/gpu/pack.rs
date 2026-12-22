@@ -1,6 +1,6 @@
 //! Declarative material edits for one game session. No GLSL or paths supplied by the file.
 use super::Renderer;
-pub use super::{material::Sample, MaterialKey};
+pub use super::{material::Sample, MaterialKey, TextureKey};
 use std::cell::RefCell;
 
 pub const LIMIT: usize = 16 * 1024;
@@ -45,24 +45,77 @@ struct Descriptor {
 pub struct Pack {
     pub game: String,
     rules: Vec<Rule>,
+    images: Vec<(usize, super::Texture)>,
+}
+
+pub const IMAGE_BUDGET: usize = 64 * 1024 * 1024;
+
+// Count every level, including the 1-pixel tail of rectangular images.
+pub fn image_bytes(key: TextureKey, mut w: u32, mut h: u32) -> Result<usize, String> {
+    if w == 0
+        || h == 0
+        || w > 2048
+        || h > 2048
+        || ![1, 2, 4]
+            .into_iter()
+            .any(|n| key.width.checked_mul(n) == Some(w) && key.height.checked_mul(n) == Some(h))
+    {
+        return Err("Use a PNG at 1×, 2× or 4× the original size, up to 2048 per side.".into());
+    }
+    let mut total = 0;
+    loop {
+        total += (w * h * 4) as usize;
+        if w == 1 && h == 1 {
+            return Ok(total);
+        }
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
 }
 
 impl Pack {
+    pub fn replace_texture(
+        &mut self,
+        index: usize,
+        w: u32,
+        h: u32,
+        rgba: Vec<u8>,
+    ) -> Result<(), String> {
+        let rule = self.rules.get(index).ok_or("Unknown material")?;
+        let mut bytes = image_bytes(rule.material.texture, w, h)?;
+        for (i, t) in &self.images {
+            if *i == index {
+                return Err("Duplicate replacement".into());
+            }
+            bytes += image_bytes(self.rules[*i].material.texture, t.width, t.height)?;
+        }
+        if bytes > IMAGE_BUDGET || rgba.len() != (w * h * 4) as usize {
+            return Err("Invalid pixels or texture budget exceeded".into());
+        }
+        let mut texture = super::Texture::default();
+        texture.generate_mipmap = true;
+        texture.set_level(0, w, h, rgba);
+        self.images.push((index, texture));
+        Ok(())
+    }
+
     pub fn rules(&self) -> &[Rule] {
         &self.rules
     }
 
     fn install(&self, renderer: &mut Renderer) -> Result<(), String> {
-        if let [rule] = self.rules.as_slice() {
+        if self.images.is_empty() && self.rules.len() == 1 {
+            let rule = &self.rules[0];
             return renderer.set_draw_override(None, Some(&rule.expression()), Some(rule.material));
         }
-        Self::install_uniforms(&self.rules, renderer, false)
+        Self::install_uniforms(&self.rules, renderer, false, &self.images)
     }
 
     fn install_uniforms(
         rules: &[Rule],
         renderer: &mut Renderer,
         tuning: bool,
+        images: &[(usize, super::Texture)],
     ) -> Result<(), String> {
         // All materials share one program. Omit mask math entirely for unmasked packs.
         let mask = if rules.iter().any(|r| r.mask.is_some()) {
@@ -90,7 +143,17 @@ impl Pack {
         renderer.host.make_current()?;
         let program =
             unsafe { renderer.compile_draw_variant(super::VERTEX, &fragment, &["edits[0]"])? };
-        let filter = super::material::Multi::new(rules, program.1["edits[0]"], !mask.is_empty());
+        let mut filter =
+            super::material::Multi::new(rules, program.1["edits[0]"], !mask.is_empty());
+        if !images.is_empty() {
+            filter.images.resize(rules.len(), None);
+            for (i, image) in images {
+                match renderer.upload_replacement(image) {
+                    Ok(id) => filter.images[*i] = Some((rules[*i].material.unit, id)),
+                    Err(e) => log::warn!("Using original texture for material {}: {e}", i + 1),
+                }
+            }
+        }
         renderer.replace_override(Some(Box::new(super::DrawOverride {
             program,
             material: super::Selection::Many(Box::new(filter)),
@@ -110,11 +173,62 @@ pub(super) enum Preview {
 }
 
 impl Renderer {
+    // Separate sampler storage. Never put replacement bytes into the guest cache.
+    fn upload_replacement(&self, image: &super::Texture) -> Result<u32, String> {
+        use super::*;
+        if !self.full_npot && !(image.width.is_power_of_two() && image.height.is_power_of_two()) {
+            return Err("NPOT texture unsupported".into());
+        }
+        unsafe {
+            check_native_error(&self.gl)?;
+            let mut id = 0;
+            (self.gl.GenTextures)(1, &mut id);
+            if id == 0 {
+                return Err("Texture allocation failed".into());
+            }
+            (self.gl.BindTexture)(GL_TEXTURE_2D, id);
+            (self.gl.PixelStorei)(0x0cf5, 1);
+            let result = upload_texture(
+                &self.gl,
+                &self.compressed_formats,
+                image,
+                true,
+                self.native_max_level,
+            )
+            .and_then(|_| check_native_error(&self.gl));
+            if let Err(e) = result {
+                (self.gl.DeleteTextures)(1, &id);
+                return Err(e);
+            }
+            Ok(id)
+        }
+    }
+
+    pub(crate) fn original_pixels(
+        &self,
+        textures: &super::HashMap<u32, super::Texture>,
+        key: TextureKey,
+    ) -> Result<Vec<u8>, String> {
+        for (&name, tex) in textures {
+            if self.attachments.resident.contains(&name)
+                || tex.gpu_copy.is_some()
+                || tex.sampling_size() != (key.width, key.height)
+                || TextureKey::from_texture(tex) != Some(key)
+            {
+                continue;
+            }
+            if let Some(pixels) = tex.rgba_level(tex.base_level) {
+                return Ok(pixels.into_owned());
+            }
+        }
+        Err("Original texture unavailable. Capture again in the same scene.".into())
+    }
+
     pub fn tune_material(&mut self, rule: Rule) -> Result<LiveControl, String> {
         if self.draw_override.is_some() && self.preview.is_none() {
             return Err("Disable the graphics pack and restart before tuning.".into());
         }
-        Pack::install_uniforms(&[rule], self, true)?;
+        Pack::install_uniforms(&[rule], self, true, &[])?;
         let (control, updates) = std::sync::mpsc::channel();
         self.preview = Some(Preview::Tune {
             rule: Box::new(rule),
@@ -226,6 +340,7 @@ pub fn parse(bytes: &[u8]) -> Result<Pack, String> {
     }
     Ok(Pack {
         game: d.game,
+        images: Vec::new(),
         rules,
     })
 }

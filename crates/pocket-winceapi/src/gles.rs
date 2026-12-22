@@ -648,6 +648,10 @@ pub fn scan_materials(output: std::sync::mpsc::Sender<pack::Sample>) {
     });
 }
 
+pub fn original_pixels(key: pack::TextureKey) -> Result<Vec<u8>, String> {
+    with_ctx(|ctx| ctx.original_pixels(key))
+}
+
 pub fn tune_material(rule: pack::Rule) -> Result<pack::LiveControl, String> {
     with_ctx(|ctx| ctx.attachment_renderer().ok_or("No active GLES 1.x GPU context")?.tune_material(rule))
 }

@@ -105,6 +105,7 @@ impl Matcher {
 // The common single-rule matcher above keeps its fast state checks. For larger
 // packs, index the rules once and hash a candidate only on a new texture revision.
 pub(super) struct Multi {
+    pub(super) images: Vec<Option<(usize, u32)>>,
     dimensions: HashSet<(usize, TexEnvMode, bool, bool, u32, u32)>,
     indices: HashMap<MaterialKey, usize>,
     cache: HashMap<u32, (u64, Option<TextureKey>)>,
@@ -134,6 +135,7 @@ impl Multi {
             rows.push(r.rows());
         }
         Self {
+            images: Vec::new(),
             dimensions,
             indices,
             rows,
@@ -208,7 +210,7 @@ impl Multi {
         self.uploaded = None;
     }
 
-    pub(super) fn bind(&mut self, renderer: &mut super::Renderer) {
+    pub(super) fn bind(&mut self, renderer: &mut super::Renderer) -> Option<(usize, u32)> {
         if self.uploaded != Some(self.selected) {
             unsafe {
                 renderer.uniform_4fv(
@@ -219,6 +221,7 @@ impl Multi {
             }
             self.uploaded = Some(self.selected);
         }
+        self.images.get(self.selected).copied().flatten()
     }
 }
 

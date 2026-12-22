@@ -1,6 +1,9 @@
 //! Desktop authoring for the same numeric, graphics pack format the session loader validates.
-use super::write_new;
 use crate::{controller_ui as pad, runner::InputCommand};
+use crate::{
+    file_dialog::Purpose,
+    texture_pack::{self, Images},
+};
 use eframe::egui;
 use pocket_core::winceapi::gles::pack::{self, MaterialKey, Rule, Sample};
 use std::path::Path;
@@ -9,6 +12,13 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 #[derive(Default)]
 pub(crate) struct Inspector {
     game: String,
+    images: Images,
+    pub(crate) dialog: Option<(Purpose, String)>,
+    export: Option<(
+        std::path::PathBuf,
+        pack::TextureKey,
+        Receiver<Result<Vec<u8>, String>>,
+    )>,
     scan: Option<Receiver<Sample>>,
     pending: Option<(Rule, Receiver<Result<pack::LiveControl, String>>)>,
     highlight: Option<Receiver<Result<(), String>>>,
@@ -36,7 +46,13 @@ const EFFECTS: &[(&str, Matrix)] = &[
     ("Brighter", [[1.3, 0., 0.], [0., 1.3, 0.], [0., 0., 1.3]]),
 ];
 
-fn create(root: &Path, id: &str, name: &str, rules: &[Rule]) -> Result<String, String> {
+fn create(
+    root: &Path,
+    id: &str,
+    name: &str,
+    rules: &[Rule],
+    images: &Images,
+) -> Result<String, String> {
     let file = format!("{}.phgfx", name.trim());
     if !pocket_session::graphics_pack::valid_name(&file) {
         return Err("Use 1–64 letters (A–Z), digits, spaces, _ or -.".into());
@@ -54,7 +70,7 @@ fn create(root: &Path, id: &str, name: &str, rules: &[Rule]) -> Result<String, S
         return Err("Invalid shader directory".into());
     }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    write_new(&dir.join(&file), &bytes)?;
+    texture_pack::create(&dir.join(&file), &bytes, rules, images)?;
     Ok(file)
 }
 
@@ -88,6 +104,56 @@ fn read_rules(root: &Path, id: &str, name: &str) -> Result<Vec<Rule>, String> {
 }
 
 impl Inspector {
+    pub(crate) fn texture_file(
+        &mut self,
+        purpose: Purpose,
+        path: std::path::PathBuf,
+        input: Option<&Sender<InputCommand>>,
+    ) {
+        let Some(key) = self.selected else { return };
+        if purpose == Purpose::ExportTexture {
+            let (tx, rx) = mpsc::channel();
+            if input.is_some_and(|input| {
+                input
+                    .send(InputCommand::ExportTexture(key.texture, tx))
+                    .is_ok()
+            }) {
+                self.export = Some((path, key.texture, rx));
+                self.message = "Reading original texture…".into();
+            } else {
+                self.message = "Run the game to export.".into();
+            }
+        } else {
+            self.message = match texture_pack::replace(&mut self.images, key, &path) {
+                Ok(()) => "Replacement added to draft. Create a pack and restart to apply.".into(),
+                Err(e) => e,
+            };
+        }
+    }
+
+    pub(crate) fn poll_export(&mut self, ctx: &egui::Context) {
+        let Some((path, key, rx)) = &self.export else {
+            return;
+        };
+        let pixels = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Disconnected) => Err("Game session ended.".into()),
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+        };
+        self.message = pixels
+            .and_then(|rgba| {
+                let image = image::RgbaImage::from_raw(key.width, key.height, rgba)
+                    .ok_or("Invalid texture size")?;
+                texture_pack::save(path, &image)
+            })
+            .map(|_| format!("Exported {}", path.display()))
+            .unwrap_or_else(|e| e);
+        self.export = None;
+    }
+
     pub(crate) fn cancel_pending(&mut self) {
         if self.pending.is_some() {
             self.pending = None;
@@ -154,6 +220,7 @@ impl Inspector {
         }
         ui.separator();
         ui.heading("Material Inspector");
+
         if let Some((rule, rx)) = self.pending.take() {
             match rx.try_recv() {
                 Ok(Ok(control)) => {
@@ -175,8 +242,12 @@ impl Inspector {
             && self.rules.is_empty()
             && pad::button(ui, "Edit a copy of selected pack").clicked()
         {
-            match read_rules(root, id, &draft.pack) {
-                Ok(rules) => {
+            match read_rules(root, id, &draft.pack).and_then(|rules| {
+                let images = texture_pack::read(&root.join("shaders").join(&draft.pack), &rules)?;
+                Ok((rules, images))
+            }) {
+                Ok((rules, images)) => {
+                    self.images = images;
                     self.rules = rules;
                     self.select(self.rules[0].material);
                     self.message.clear();
@@ -244,6 +315,31 @@ impl Inspector {
                     }
                 }
             });
+            ui.horizontal_wrapped(|ui| {
+                if input.is_some()
+                    && self.export.is_none()
+                    && pad::button(ui, "Export PNG").clicked()
+                {
+                    self.dialog = Some((
+                        Purpose::ExportTexture,
+                        format!("{:08X}.png", key.texture.crc32),
+                    ));
+                }
+                if assigned.is_some() {
+                    if pad::button(ui, "Replace texture…").clicked() {
+                        self.dialog = Some((Purpose::ImportTexture, String::new()));
+                    }
+                    if let Some(image) = self.images.get(&key) {
+                        ui.label(format!("{}×{} · local PNG", image.width(), image.height()));
+                        if pad::button(ui, "Restore original").clicked() {
+                            self.images.remove(&key);
+                            self.message.clear();
+                        }
+                    }
+                } else {
+                    ui.weak("Assign an effect to replace this texture.");
+                }
+            });
         }
         if self.rules.is_empty() {
             return None;
@@ -253,8 +349,13 @@ impl Inspector {
             self.rules.len(),
             pack::MAX_RULES
         ));
-        ui.weak("Create a new file before saving the game selection.");
+        ui.weak(if self.images.is_empty() {
+            "Create a new file before saving the game selection."
+        } else {
+            "Local Desktop textures. ZIP export and live texture preview unavailable."
+        });
         if pad::button(ui, "Discard draft").clicked() {
+            self.images.clear();
             self.rules.clear();
             self.name.clear();
             self.message.clear();
@@ -287,6 +388,9 @@ impl Inspector {
                     {
                         select = Some(r.material);
                     }
+                    if self.images.contains_key(&r.material) {
+                        ui.label("PNG");
+                    }
                     if pad::button(ui, "Remove").clicked() {
                         remove = Some(i);
                     }
@@ -297,16 +401,17 @@ impl Inspector {
             self.select(k);
         }
         if let Some(i) = remove {
-            self.rules.remove(i);
+            self.images.remove(&self.rules.remove(i).material);
             self.message.clear();
             return None;
         }
         pad::text_edit(ui, &mut self.name, "New pack name without extension");
         if pad::button(ui, "Create graphics pack").clicked() {
-            match create(root, id, &self.name, &self.rules) {
+            match create(root, id, &self.name, &self.rules, &self.images) {
                 Ok(file) => {
                     self.message =
                         format!("Created {file}. Save the selection and restart the game.");
+                    self.images.clear();
                     self.rules.clear();
                     self.name.clear();
                     return Some(Action::Created(file));
@@ -425,7 +530,7 @@ mod tests {
             serde_json::from_str(include_str!("../../../examples/shaders/ChicaneBlue.phgfx"))
                 .unwrap();
         let key = serde_json::from_value(data["material"].clone()).unwrap();
-        assert!(create(root.path(), "test", "../escape", &[]).is_err());
+        assert!(create(root.path(), "test", "../escape", &[], &Images::new()).is_err());
         for (i, (_, color)) in EFFECTS.iter().enumerate() {
             let name = format!("Example {i}");
             let rules = [Rule {
@@ -434,9 +539,9 @@ mod tests {
                 mask: None,
                 adjustments: None,
             }];
-            let file = create(root.path(), "test", &name, &rules).unwrap();
+            let file = create(root.path(), "test", &name, &rules, &Images::new()).unwrap();
             assert_eq!(read_rules(root.path(), "test", &file).unwrap(), rules);
-            assert!(create(root.path(), "test", &name, &rules).is_err());
+            assert!(create(root.path(), "test", &name, &rules, &Images::new()).is_err());
         }
     }
 
@@ -464,7 +569,14 @@ mod tests {
         let mut editor = Inspector::default();
         editor.rules.push(base);
         editor.finish_tuning(tuned);
-        let name = create(dir.path(), "game", "Adjusted", &editor.rules).unwrap();
+        let name = create(
+            dir.path(),
+            "game",
+            "Adjusted",
+            &editor.rules,
+            &editor.images,
+        )
+        .unwrap();
         let loaded = read_rules(dir.path(), "game", &name).unwrap();
         assert_eq!(loaded, [tuned]);
         assert_eq!(loaded[0].mask, base.mask);
@@ -490,7 +602,7 @@ mod tests {
         assert_eq!(editor.rules.len(), 2);
         assert_eq!(editor.rules[0].mask, pack.rules()[0].mask);
         assert_eq!(editor.rules[0].color, EFFECTS[2].1);
-        let name = create(dir.path(), "game", "Two", &editor.rules).unwrap();
+        let name = create(dir.path(), "game", "Two", &editor.rules, &editor.images).unwrap();
         assert_eq!(read_rules(dir.path(), "game", &name).unwrap(), editor.rules);
         assert!(read_rules(dir.path(), "other", &name).is_err());
     }

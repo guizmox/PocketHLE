@@ -191,7 +191,8 @@ numbers only. Missing files and compile failures leave stock rendering active.
 Restoring a snapshot recreates the program from the current selection.
 Captured pixels remain visible until the game redraws them.
 
-A single rule uses a constant transform. Multiple rules share one program.
+A single color-only rule uses a constant transform. Multiple rules and
+packs with Desktop PNGs use one uniform program.
 A state and size index rejects unrelated draws before the signature lookup.
 The first matching rule in file order wins across active texture units.
 At installation, color adjustments fold into the RGB matrix and an offset.
@@ -201,6 +202,15 @@ In play, uniforms change only when the chosen rule changes.
 for one rule. The renderer polls for slider changes only during preview.
 **Original** bypasses matching. Leaving the tuner closes its channel and
 the next draw removes the temporary override. Existing packs remain isolated.
+
+[Desktop replacements](OPTIONS.md#texture-replacement) reuse the winning
+rule and its texture unit. The loader decodes PNGs at launch and keeps
+RGBA8 mip chains for renderer recreation. Each renderer uploads its own
+copies once. The 64 MiB limit covers one set of levels, excluding temporary
+buffers, driver overhead and the separate CPU copy. Missing, invalid or
+unsupported images fall back to the original texture. Guest storage, render
+targets, signatures and snapshots retain their original texture data.
+The inspector exports only a matching CPU image on request.
 
 #### Material matching
 

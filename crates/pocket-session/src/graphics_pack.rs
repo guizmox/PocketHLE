@@ -33,15 +33,18 @@ pub fn load(root: &Path, name: &str, id: &str) -> anyhow::Result<pack::Pack> {
 }
 
 pub fn enter(root: &Path, game: &pocket_library::GameEntry) -> pack::Scope {
+    pack::enter(selected(root, game))
+}
+
+pub fn selected(root: &Path, game: &pocket_library::GameEntry) -> Option<pack::Pack> {
     let name = &game.settings.graphics_pack;
-    let selected = if is_pack(name) {
+    if is_pack(name) {
         load(root, name, &game.id)
             .map_err(|e| log::warn!("Ignoring {name}: {e}"))
             .ok()
     } else {
         None
-    };
-    pack::enter(selected)
+    }
 }
 
 pub fn valid_name(name: &str) -> bool {

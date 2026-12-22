@@ -11,6 +11,8 @@ use std::{
 pub enum Purpose {
     Import,
     ImportShader,
+    ImportTexture,
+    ExportTexture,
     ExportShader,
     AddData,
     GtshellSms,
@@ -36,7 +38,7 @@ impl Purpose {
         if self == Self::SyncExport {
             return true;
         }
-        matches!(self, Self::SaveBackup | Self::ExportShader)
+        matches!(self, Self::SaveBackup | Self::ExportShader | Self::ExportTexture)
     }
     fn folder(self) -> bool {
         #[cfg(feature = "unicorn")]
@@ -66,6 +68,8 @@ impl Purpose {
             Self::SendFolder => "Send Files · Choose a device folder",
             #[cfg(feature = "unicorn")]
             Self::ReceiveFolder => "Receive Files · Choose a folder on this computer",
+            Self::ExportTexture => "Export original texture (.png)",
+            Self::ImportTexture => "Replace texture (.png)",
             Self::ExportShader => "Export shader or graphics pack (.zip)",
             Self::ImportShader => "Import a trusted shader (.glsl, .glslp or .phgfx)",
             Self::Import => "Import an application or installer",
@@ -86,6 +90,7 @@ impl Purpose {
         }
         let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
         let extensions: &[&str] = match self {
+            Self::ImportTexture | Self::ExportTexture => &["png"],
             Self::ImportShader => &["glsl", "glslp", "phgfx"],
             Self::Import => &["rar", "cab", "zip", "vhd", "exe", "dll"],
             #[cfg(feature = "unicorn")]
@@ -385,15 +390,16 @@ fn valid_leaf(name: &str) -> bool {
         )
         && (!cfg!(windows) || !name.contains(['<', '>', ':', '"', '|', '?', '*']))
 }
-fn zip_filename(name: &str) -> Result<String, String> {
+fn save_filename(name: &str, purpose: Purpose) -> Result<String, String> {
     if !valid_leaf(name) {
         return Err("Enter a filename without a folder path.".into());
     }
+    let extension = if purpose == Purpose::ExportTexture { "png" } else { "zip" };
     if Path::new(name).extension().is_none() {
-        return Ok(format!("{name}.zip"));
+        return Ok(format!("{name}.{extension}"));
     }
-    if !Purpose::SaveBackup.accepts(Path::new(name)) {
-        return Err("Use the .zip extension.".into());
+    if !purpose.accepts(Path::new(name)) {
+        return Err(format!("Use the .{extension} extension."));
     }
     Ok(name.to_owned())
 }
@@ -576,12 +582,12 @@ impl FileDialog {
                 return;
             }
         }
-        if self.purpose == Purpose::ExportShader {
+        if matches!(self.purpose, Purpose::ExportShader | Purpose::ExportTexture) {
             if path.parent() != Some(self.directory.as_path())
                 || !self.purpose.accepts(&path)
                 || path.try_exists().unwrap_or(true)
             {
-                self.error = Some("Choose a new .zip file in this folder.".into());
+                self.error = Some("Choose a new filename in this folder.".into());
             } else {
                 self.finished = Some(Outcome::Selected(self.purpose, path));
             }
@@ -751,12 +757,13 @@ impl FileDialog {
                         Purpose::SyncImport => "Import",
                         #[cfg(feature = "unicorn")]
                         Purpose::SyncExport => "Export",
-                        Purpose::ExportShader => "Export",
+                        Purpose::ExportShader | Purpose::ExportTexture => "Export",
+                        Purpose::ImportTexture => "Replace",
                         Purpose::ImportShader => "Import shader",
                         Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
                     if track(&mut zones, 2, pad::add_enabled(ui, !self.loading && (!self.filename.is_empty() || self.selected.is_some()), egui::Button::new(label))).clicked() {
-                        if matches!(self.purpose, Purpose::SaveBackup | Purpose::ExportShader) {
-                            match zip_filename(&self.filename) { Ok(name) => self.choose(self.directory.join(name)), Err(error) => self.error = Some(error) }
+                        if matches!(self.purpose, Purpose::SaveBackup | Purpose::ExportShader | Purpose::ExportTexture) {
+                            match save_filename(&self.filename, self.purpose) { Ok(name) => self.choose(self.directory.join(name)), Err(error) => self.error = Some(error) }
                         } else if self.selected.as_ref().is_some_and(|path| self.entries.iter().any(|e| e.directory && &e.path==path)) && self.filename.is_empty() {
                             self.navigate(self.selected.clone().unwrap());
                         } else {
@@ -902,11 +909,13 @@ mod tests {
     #[test]
     fn backup_names_cannot_escape_folder_and_zip_suffix_is_not_duplicated() {
         for name in ["", " ", ".", "..", "../backup", "sub/backup", "sub\\backup"] {
-            assert!(zip_filename(name).is_err(), "{name:?}");
+            assert!(save_filename(name, Purpose::SaveBackup).is_err(), "{name:?}");
         }
-        assert_eq!(zip_filename("backup").unwrap(), "backup.zip");
-        assert_eq!(zip_filename("sauvegarde.ZIP").unwrap(), "sauvegarde.ZIP");
-        assert!(zip_filename("backup.txt").is_err());
+        assert_eq!(save_filename("test", Purpose::ExportTexture).unwrap(), "test.png");
+        assert!(save_filename("test.zip", Purpose::ExportTexture).is_err());
+        assert_eq!(save_filename("backup", Purpose::SaveBackup).unwrap(), "backup.zip");
+        assert_eq!(save_filename("sauvegarde.ZIP", Purpose::SaveBackup).unwrap(), "sauvegarde.ZIP");
+        assert!(save_filename("backup.txt", Purpose::SaveBackup).is_err());
     }
     #[test]
     fn overwrite_requires_confirmation_and_cancel_never_writes() {

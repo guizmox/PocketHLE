@@ -4433,6 +4433,9 @@ impl PocketLauncher {
                 self.shader_library.draft = Some(draft);
             });
         });
+        if let Some((purpose,name))=self.shader_library.inspector.dialog.take() {
+            self.open_file_dialog(purpose,None,name);
+        }
         match action {
             Some(crate::shader_library::Action::Import) => {
                 self.open_file_dialog(
@@ -7368,6 +7371,10 @@ impl PocketLauncher {
                     self.status = self.runner.dock.update_for_profile(&profile, cmd);
                 }
             }
+            Outcome::Cancelled(Purpose::ExportTexture | Purpose::ImportTexture) => {}
+            Outcome::Selected(purpose @ (Purpose::ExportTexture | Purpose::ImportTexture), path) => {
+                self.shader_library.inspector.texture_file(purpose, path, self.input_tx.as_ref());
+            }
             Outcome::Cancelled(Purpose::ExportShader) => self.shader_library.exporting = None,
             Outcome::Selected(Purpose::ExportShader, path) => {
                 let message = self
@@ -8274,6 +8281,7 @@ impl eframe::App for PocketLauncher {
         );
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.shader_library.inspector.poll_export(ctx);
         // A late preview reply must not keep an override alive after navigation.
         if self.screen != Screen::Shaders {
             self.shader_library.inspector.cancel_pending();

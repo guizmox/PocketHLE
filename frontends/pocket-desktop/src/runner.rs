@@ -634,7 +634,7 @@ impl Runner {
                     .is_some_and(pocket_library::uses_programmable_gles));
         // A process can expose GLES2 entry points and still use GLES1 through
         // libGLES_CM/CL. Keep the GLES1 backend tied to the global setting.
-        let _pack = pocket_session::graphics_pack::enter(library_root, game);
+        let _pack = crate::texture_pack::enter(library_root, game);
         emu.set_gpu_renderer(launcher_config.gpu_renderer);
         emu.set_gizmondo_goforce_driver(is_gizmondo);
         emu.set_programmable_gles(programmable);
@@ -1290,6 +1290,10 @@ pub enum InputCommand {
         Box<pocket_core::winceapi::gles::pack::Rule>,
         Sender<Result<pocket_core::winceapi::gles::pack::LiveControl, String>>,
     ),
+    ExportTexture(
+        pocket_core::winceapi::gles::pack::TextureKey,
+        Sender<Result<Vec<u8>, String>>,
+    ),
     ScanMaterials(Sender<pocket_core::winceapi::gles::pack::Sample>),
     HighlightMaterial(pocket_core::winceapi::gles::pack::MaterialKey, Sender<Result<(), String>>),
     #[cfg(feature = "unicorn")]
@@ -1652,6 +1656,9 @@ impl RunHook {
                             pending.push_back(ev);
                         }
 
+                        Ok(InputCommand::ExportTexture(key, tx)) => {
+                            let _ = tx.send(pocket_core::winceapi::gles::original_pixels(key));
+                        }
                         Ok(InputCommand::ScanMaterials(tx)) => pocket_core::winceapi::gles::scan_materials(tx),
                         Ok(InputCommand::TuneMaterial(rule, tx)) => {
                             let _ = tx.send(pocket_core::winceapi::gles::tune_material(*rule));

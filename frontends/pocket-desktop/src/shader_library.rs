@@ -31,6 +31,9 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
         return Err("Invalid shader directory".into());
     }
     let destination = dir.join(name);
+    if is_pack(name) && crate::texture_pack::directory(&destination).exists() {
+        return Err("Local texture directory exists. Choose a new pack name.".into());
+    }
     if name.to_ascii_lowercase().ends_with(".glslp") {
         let (preset, originals) = crate::external_shader::read_preset(path, &bytes)?;
         let descriptor = preset.descriptor(name)?;
@@ -73,7 +76,7 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
     Ok(format!("Imported {name}. {next}"))
 }
 
-fn write_new(destination: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_new(destination: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut output = std::fs::File::create_new(destination).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -118,7 +121,17 @@ fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
     if !valid_name(name) || dir.is_symlink() || file.is_symlink() || !file.is_file() {
         return Err("Shader file unavailable".into());
     }
+    let pack = if is_pack(name) {
+        read_file(&file)
+            .ok()
+            .and_then(|bytes| pack::parse(&bytes).ok())
+    } else {
+        None
+    };
     fs::remove_file(&file).map_err(|e| e.to_string())?;
+    if let Some(pack) = pack {
+        crate::texture_pack::remove(&file, pack.rules());
+    }
     let sources = dir.join(".sources");
     if name.to_ascii_lowercase().ends_with(".glslp") && !sources.is_symlink() {
         for i in 0..MAX_PASSES {
@@ -406,6 +419,9 @@ impl ShaderLibrary {
             return Err("File no longer available".into());
         }
         let file = root.join("shaders").join(&name);
+        if is_pack(&name) && crate::texture_pack::directory(&file).exists() {
+            return Err("This pack uses local PNGs. Texture pack export is unavailable.".into());
+        }
         let bytes = read_file(&file)?;
         let sources = if name.to_ascii_lowercase().ends_with(".glslp") {
             crate::external_shader::read_preset(&file, &bytes)?.1
@@ -620,6 +636,28 @@ mod tests {
         fs::write(&bad, b"{}").unwrap();
         assert!(install(root, &bad).is_err());
         assert!(installed(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn local_images_are_not_silently_lost_on_export_or_left_after_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let name = "Test.phgfx";
+        let shaders = root.join("shaders");
+        fs::create_dir(&shaders).unwrap();
+        let file = shaders.join(name);
+        let bytes = include_bytes!("../../../examples/shaders/ChicaneBlue.phgfx");
+        let p = pack::parse(bytes).unwrap();
+        let key = p.rules()[0].material;
+        let images = crate::texture_pack::Images::from([(key, image::RgbaImage::new(256, 256))]);
+        crate::texture_pack::create(&file, bytes, p.rules(), &images).unwrap();
+        let mut ui = ShaderLibrary::default();
+        ui.exporting = Some(name.into());
+        let zip = root.join("incomplete.zip");
+        assert!(ui.export(root, &zip).is_err());
+        assert!(!zip.exists());
+        remove(root, name).unwrap();
+        assert!(!crate::texture_pack::directory(&file).exists());
     }
 
     #[test]

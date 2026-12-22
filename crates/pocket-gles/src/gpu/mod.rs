@@ -3040,6 +3040,12 @@ impl Renderer {
     fn replace_override(&mut self, next: Option<Box<DrawOverride>>) {
         self.preview = None;
         if let Some(old) = std::mem::replace(&mut self.draw_override, next) {
+            if let Selection::Many(m) = old.material {
+                for (_, id) in m.images.into_iter().flatten() {
+                    self.texture_params.remove(&id);
+                    unsafe { (self.gl.DeleteTextures)(1, &id) };
+                }
+            }
             unsafe { (self.gl.DeleteProgram)(old.program.0) };
         }
     }
@@ -3421,13 +3427,15 @@ impl Renderer {
         let result = (|| unsafe {
             (self.gl.BindFramebuffer)(0x8d40, self.fbo);
             (self.gl.UseProgram)(self.program);
-            if let Some(DrawOverride {
+            let replacement = if let Some(DrawOverride {
                 material: Selection::Many(m),
                 ..
             }) = override_state.as_deref_mut()
             {
-                m.bind(self);
-            }
+                m.bind(self)
+            } else {
+                None
+            };
             if let Some((_, constants)) = &combiner {
                 // The compiler may retain only the first few elements.
                 for (name, value) in NV_CONSTANTS.into_iter().zip(constants) {
@@ -3707,7 +3715,17 @@ impl Renderer {
                 let mut lod_limit = [1., 1., 0., 0.];
                 if stage.is_some() {
                     if let Some(tex) = textures.get(&name).filter(|t| t.is_complete()) {
-                        (id, lod_limit) = self.bind_sampled_texture(name, tex)?;
+                        if let Some((_, image)) = replacement.filter(|(unit, _)| *unit == i) {
+                            id = image;
+                            (self.gl.BindTexture)(GL_TEXTURE_2D, id);
+                            let params = (tex.min_filter, tex.mag_filter, tex.wrap_s, tex.wrap_t);
+                            if self.texture_params.get(&id) != Some(&params) {
+                                self.params(params.0, params.1, params.2, params.3);
+                                self.texture_params.insert(id, params);
+                            }
+                        } else {
+                            (id, lod_limit) = self.bind_sampled_texture(name, tex)?;
+                        }
                     }
                 }
                 (self.gl.BindTexture)(GL_TEXTURE_2D, id);
@@ -4312,9 +4330,7 @@ impl Drop for Renderer {
             self.retire_geometry(true);
             (self.gl.DeleteBuffers)(1, &self.buffer);
             (self.gl.DeleteBuffers)(1, &self.index_buffer);
-            if let Some(shader) = &self.draw_override {
-                (self.gl.DeleteProgram)(shader.program.0);
-            }
+            self.replace_override(None);
             if let Some((program, _, _)) = &self.simple_program {
                 (self.gl.DeleteProgram)(*program);
             }
@@ -7914,6 +7930,24 @@ mod tests {
                         mask: None,
                         adjustments: None,
                     };
+                    // A host replacement must not contaminate the original image, even
+                    // when the same object is drawn under a different material.
+                    let data = serde_json::json!({"version":2,"game":"test","materials":[blue,red]});
+                    let mut hd = pack::parse(data.to_string().as_bytes()).unwrap();
+                    assert!(hd.replace_texture(0, 3, 3, vec![0; 36]).is_err());
+                    hd.replace_texture(0, 2, 2, [0, 255, 0, 255].repeat(4)).unwrap();
+                    {
+                        let _scope = pack::enter(Some(hd));
+                        pack::apply(&mut gpu);
+                        assert_eq!(draw(&mut gpu, Some(&transforms), &state)[0], [0, 0]);
+                        assert_eq!(gpu.original_pixels(&textures, key.texture).unwrap(), [255, 0, 0, 128]);
+                        let mut alpha = state.clone();
+                        alpha.alpha_test = true;
+                        alpha.alpha_func = CompareFunc::Always;
+                        assert_eq!(draw(&mut gpu, Some(&transforms), &alpha), original);
+                        gpu.set_draw_override(None, None, None).unwrap();
+                        assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
+                    }
                     let control = gpu.tune_material(blue).unwrap();
                     assert_eq!(draw(&mut gpu, Some(&transforms), &state)[0], [0, 255]);
                     control.send(None).unwrap();

@@ -124,7 +124,8 @@ another texture. [ChicaneDuo.phgfx](ChicaneDuo.phgfx) also brightens the road.
 [ChicaneTuned.phgfx](ChicaneTuned.phgfx) shifts the blue car to green using
 the same mask. Open a copy to see the saved slider positions.
 Use the [Desktop inspector](../../docs/OPTIONS.md#material-inspector-desktop)
-to create a variant.
+to create a variant. [Local PNG replacements](../../docs/OPTIONS.md#texture-replacement)
+belong to the installed Desktop pack. The descriptor alone carries color rules only.
 
 A `.phgfx` file is JSON up to 16 KiB. Set `game` to the exact library entry ID
 from `game.json`. Version 1 stores a single rule at the top level. Version 2
