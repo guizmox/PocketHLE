@@ -361,6 +361,41 @@ fn window_depth_tracks_the_displayed_image_and_selection() {
                 .shared
                 .unwrap()
                 .has_depth());
+            // Exercise the same import and parameter updates as Game Options.
+            let preset = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/shaders/Retro/DepthAtmosphere.glslp");
+            crate::shader_library::install(dir.path(), &preset).unwrap();
+            let name = "DepthAtmosphere.glslp";
+            let mut values: pocket_library::shader_preset::Values =
+                serde_json::from_str(r#"{"DEPTH_START":0.3,"DEPTH_END":0.7,"HAZE":1,"BLUR":0}"#)
+                    .unwrap();
+            r.external.select(dir.path(), name, &values);
+            // Without depth skip even the preset's linear filter.
+            assert_eq!(paint(&gl, &mut r, &first, 0, uv, target), plain);
+            assert!(r.depth_requested);
+            let fog = paint(&gl, &mut r, &next, 1, uv, target);
+            assert_eq!(&fog[..4], &plain[..4]);
+            assert_eq!(&fog[96 * 63 * 4..][..4], &[184, 209, 237, 255]);
+            assert!(r
+                .external
+                .take_notice()
+                .unwrap()
+                .starts_with("Shader loaded"));
+            values.insert("HAZE".into(), 0.into());
+            r.external.select(dir.path(), name, &values);
+            let neutral = repaint(&gl, &mut r, 1, uv);
+            values.insert("BLUR".into(), 2.into());
+            r.external.select(dir.path(), name, &values);
+            let blurred = repaint(&gl, &mut r, 1, uv);
+            assert!(blurred != neutral && blurred != fog);
+            assert!(
+                r.external.take_notice().is_none(),
+                "parameter changes relinked"
+            );
+            assert_eq!(paint(&gl, &mut r, &first, 1, uv, target), neutral);
+            assert!(next.deferred.as_ref().unwrap().cached_rgba().is_none());
+            r.end_session();
+            assert!(!r.depth_requested && r.depth_frame.is_none());
             r.destroy(&gl);
             gl.delete_framebuffer(target);
             gl.delete_texture(texture);

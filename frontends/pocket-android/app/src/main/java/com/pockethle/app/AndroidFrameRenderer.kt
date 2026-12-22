@@ -34,6 +34,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     private var program = 0
     private class Compiled(val source: ExternalShader.Effect, val program: Int, val chain: ShaderChain?) {
         val depthLocation = if (program == 0) -1 else glGetUniformLocation(program, "u_windowDepth")
+        val needsDepth = chain?.needsDepth ?: (depthLocation >= 0)
         fun release(sharedOnly: Boolean = false) {
             if (program != 0) glDeleteProgram(program)
             chain?.release(sharedOnly)
@@ -84,7 +85,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
 
     private fun updateFilters() {
         if (presentation != 0L) {
-            NativeBridge.nativePresentationFilters(presentation, filter == "xbrz", (active?.depthLocation ?: -1) >= 0)
+            NativeBridge.nativePresentationFilters(presentation, filter == "xbrz", active?.needsDepth == true)
         }
     }
 
@@ -146,7 +147,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                 candidate.chain?.resize(textureW, textureH, outW, outH)
                 active?.release()
                 active = candidate
-                if (candidate.depthLocation >= 0 && previewFailure != null) {
+                if (candidate.needsDepth && previewFailure != null) {
                     reportFailure("Depth unavailable in preview. Showing the game filter only.")
                 }
                 updateFilters()
@@ -165,6 +166,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             active?.release()
             active = null
             loadedShader = null
+            updateFilters()
             rejected(e)
         }
     }
@@ -228,6 +230,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,viewW,viewH)
         glDisable(GL_SCISSOR_TEST);glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST)
         glClearColor(0f,0f,0f,1f);glClear(GL_COLOR_BUFFER_BIT)
+        var depthBound = false
         try {
             if ((filter=="smaa" || filter=="smaa_soft") && smaa==null) smaa=Smaa()
             glBindVertexArray(vao)
@@ -283,7 +286,13 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             glActiveTexture(GL_TEXTURE0)
             if (turn == 90 || turn == 270) commitExternal(drawnH, drawnW) else commitExternal(drawnW, drawnH)
             val uv = when(turn) { 90 -> floatArrayOf(0f,1f,0f,-1f,1f,0f);180 -> floatArrayOf(1f,1f,-1f,0f,0f,-1f);270 -> floatArrayOf(1f,0f,0f,1f,-1f,0f);else -> floatArrayOf(0f,0f,1f,0f,0f,1f) }
-            val selected = active?.takeUnless { bypassShader || (it.depthLocation >= 0 && (depth == 0 || filter == "xbrz")) }
+            val selected = active?.takeUnless { bypassShader || (it.needsDepth && (depth == 0 || filter == "xbrz")) }
+            depthBound = selected?.needsDepth == true
+            if (depthBound) {
+                glActiveTexture(GL_TEXTURE1)
+                glBindTexture(GL_TEXTURE_2D, depth)
+                glActiveTexture(GL_TEXTURE0)
+            }
             val chain = selected?.chain
             if (chain != null) {
                 chain.draw(filtered, textureW, textureH, x, y, drawnW, drawnH, uv, checkNotNull(loadedShader).values)
@@ -297,17 +306,8 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                 glUniform2f(glGetUniformLocation(display,"u_size"),textureW.toFloat(),textureH.toFloat())
                 val mode = when(filter) { "none","nearest" -> 0; "bilinear","xbrz","smaa_soft" -> 1; "bicubic" -> 2; "lanczos" -> 4; else -> 3 }
                 glUniform1i(glGetUniformLocation(display,"u_filter"),mode)
-                val location = selected?.depthLocation ?: -1
-                if (location >= 0) {
-                    glActiveTexture(GL_TEXTURE1)
-                    glBindTexture(GL_TEXTURE_2D, depth)
-                    glUniform1i(location, 1)
-                }
+                if (selected?.needsDepth == true) glUniform1i(selected.depthLocation, 1)
                 glDrawArrays(GL_TRIANGLES,0,3)
-                if (location >= 0) {
-                    glBindTexture(GL_TEXTURE_2D, 0)
-                    glActiveTexture(GL_TEXTURE0)
-                }
             }
             if (countFps) frameCounter.presented(frame)
             if (!drewFirstFrame) {
@@ -317,6 +317,12 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         } catch (e: Exception) {
             if (sharedTexture != 0) { uploaded=null; throw e }
             fail(e)
+        } finally {
+            if (depthBound) {
+                glActiveTexture(GL_TEXTURE1)
+                glBindTexture(GL_TEXTURE_2D, 0)
+                glActiveTexture(GL_TEXTURE0)
+            }
         }
     }
     private fun convertSharedTexture(source:Int,w:Int,h:Int,backlight:Int,rgb565:Boolean) {

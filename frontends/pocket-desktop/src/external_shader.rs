@@ -252,6 +252,10 @@ impl ExternalShader {
         }
     }
 
+    pub fn needs_depth(&self) -> bool {
+        self.depth_location().is_some() || self.chain().is_some_and(|c| c.needs_depth)
+    }
+
     pub fn depth_location(&self) -> Option<&glow::UniformLocation> {
         match &self.program {
             Some(Program::Effect(_, location)) => location.as_ref(),

@@ -43,7 +43,7 @@ Use `float z = pocketDepth(uv);` inside a PocketHLE effect to read raw
 samples the nearest texel, clamps at the edges and handles the vertical flip.
 Depth can be nonlinear, cleared or overwritten by the HUD. If the linked
 effect reads depth, PocketHLE skips the entire effect on frames without it,
-including previews. Libretro presets continue to receive color only.
+including previews.
 
 Only load trusted code. The loader limits the format and size, but cannot
 guarantee GPU runtime cost or driver behavior.
@@ -54,7 +54,7 @@ Keep the extracted directory structure. Use the same filename rules for
 the UTF-8 `.glslp` (16 KiB). Set `shaders` to 1–4 and specify each `shaderN`
 starting at zero. Use relative paths with forward slashes inside the preset
 directory. Each source is limited to 64 KiB. Parent paths, includes,
-references, additional textures, history and active frame counters are unsupported.
+references, external texture files, history and active frame counters are unsupported.
 
 | Setting | Supported values |
 | --- | --- |
@@ -84,6 +84,27 @@ passes. The preset may list IDs in `parameters` separated by semicolons and
 set values with `ID = number`. Per-game adjustments override those values.
 See [DetailPass.glsl](Retro/shaders/DetailPass.glsl).
 
+### Depth Atmosphere
+
+Import [DepthAtmosphere.glslp](Retro/DepthAtmosphere.glslp) with
+[its pass](Retro/shaders/DepthAtmosphere.glsl) in the adjacent `shaders/`
+folder. On Android select that pass when prompted. Test in a running 3D GLES
+game with a GPU filter. This single pass uses linear sampling and replaces
+final spatial reconstruction. It applies a cool haze and a small background
+blur. Set either strength to zero to disable that part.
+
+Start with **Background blur** at zero. Adjust **Depth start** where haze
+begins and **Depth end** where it reaches full strength. Try 0.3 and 0.8 if
+nothing changes, or move both closer to 1 if most of the picture is hazy.
+Reverse their order for reversed depth. Equal values give a hard threshold.
+These are raw window values. Menus and HUDs can share the depth behind them.
+
+This preset uses a PocketHLE extension to Libretro GLSL. Any pass may declare
+`uniform sampler2D u_windowDepth;` (use `highp` on ES) alongside `Texture`.
+It always samples the original window with GL row order. Flip Y once when
+mapping top-down image coordinates. If any pass reads depth, the entire
+preset needs it. Standard presets do not gain depth effects automatically.
+
 ### Presets to try
 
 Extract [Libretro GLSL shaders](https://github.com/libretro/glsl-shaders/archive/69d34290a8bb300764b7fcf4171c820874c6e09a.zip)
@@ -98,7 +119,7 @@ it. Choose the `.glslp` file first, even for a single pass.
 | Adjust CRT curvature, mask and bloom | `crt/crt-lottes.glslp` | 1 |
 | Simulate a handheld display grid | `handheld/lcd-grid.glslp` | 1 |
 
-These effects process the complete game image, including text and menus.
+The listed Libretro presets process the complete game image, including text and menus.
 They have no access to scene depth or individual objects. For higher geometry
 resolution in supported games, see [internal resolution](../../docs/GPU.md#internal-resolution).
 

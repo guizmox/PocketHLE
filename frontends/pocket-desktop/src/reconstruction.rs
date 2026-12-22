@@ -266,7 +266,7 @@ impl Reconstruction {
                     Ok(()) => {
                         copied = true;
                         drawn_with_depth = draw_depth;
-                        if drawn_with_depth && self.external.depth_location().is_some() {
+                        if drawn_with_depth && self.external.needs_depth() {
                             self.depth_frame = Some(source.clone());
                         }
                     }
@@ -306,10 +306,7 @@ impl Reconstruction {
             self.draw(gl, uv, filter, bypass, frame.is_some(), None);
         }
         self.set_depth_requested(
-            enabled
-                && !self.shared_failed
-                && filter != 6
-                && self.external.depth_location().is_some(),
+            enabled && !self.shared_failed && filter != 6 && self.external.needs_depth(),
         );
     }
 
@@ -381,22 +378,27 @@ impl Reconstruction {
                 }
             }
             gl.active_texture(glow::TEXTURE0);
-            let mut program = if bypass {
-                self.program
+            let effect = if bypass {
+                None
             } else {
                 self.external
                     .prepare(gl, DISPLAY_FRAGMENT, self.size, uv[2] == 0.0)
-                    .unwrap_or(self.program)
             };
-            let location = self.external.depth_location().filter(|_| !bypass);
-            let depth = depth.and_then(std::num::NonZeroU32::new).zip(location);
-            if location.is_some() && depth.is_none() {
-                program = self.program;
+            let needs_depth = !bypass && self.external.needs_depth();
+            let depth = depth
+                .filter(|_| needs_depth)
+                .and_then(std::num::NonZeroU32::new);
+            let skip = bypass || (needs_depth && depth.is_none());
+            if let Some(name) = depth {
+                gl.active_texture(glow::TEXTURE1);
+                gl.bind_texture(glow::TEXTURE_2D, Some(glow::NativeTexture(name)));
+                gl.active_texture(glow::TEXTURE0);
             }
             gl.bind_vertex_array(Some(self.vao));
-            if let Some(chain) = self.external.chain().filter(|_| !bypass) {
+            if let Some(chain) = self.external.chain().filter(|_| !skip) {
                 chain.draw(gl, output_texture, uv);
             } else {
+                let program = effect.filter(|_| !skip).unwrap_or(self.program);
                 gl.bind_texture(glow::TEXTURE_2D, Some(output_texture));
                 gl.use_program(Some(program));
                 for (name, offset) in [("u_origin", 0), ("u_dx", 2), ("u_dy", 4)] {
@@ -416,16 +418,15 @@ impl Reconstruction {
                     self.size[0] as f32,
                     self.size[1] as f32,
                 );
-                if let Some((name, location)) = depth {
-                    gl.active_texture(glow::TEXTURE1);
-                    gl.bind_texture(glow::TEXTURE_2D, Some(glow::NativeTexture(name)));
-                    gl.uniform_1_i32(Some(location), 1);
+                if depth.is_some() {
+                    gl.uniform_1_i32(self.external.depth_location(), 1);
                 }
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
-                if depth.is_some() {
-                    gl.bind_texture(glow::TEXTURE_2D, None);
-                    gl.active_texture(glow::TEXTURE0);
-                }
+            }
+            if depth.is_some() {
+                gl.active_texture(glow::TEXTURE1);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                gl.active_texture(glow::TEXTURE0);
             }
             gl.bind_vertex_array(None);
             gl.use_program(None);

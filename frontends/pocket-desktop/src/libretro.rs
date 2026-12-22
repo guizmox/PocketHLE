@@ -43,6 +43,8 @@ fn check_inputs(gl: &glow::Context, p: glow::Program, params: &[Parameter]) -> R
             let u = gl.get_active_uniform(p, i).ok_or("Unknown uniform")?;
             match (u.name.as_str(), u.utype, u.size) {
                 ("Texture", glow::SAMPLER_2D, 1) => texture = true,
+                ("u_windowDepth", glow::SAMPLER_2D, 1) => (),
+                ("u_windowDepth", _, _) => return Err("Expected sampler2D u_windowDepth".into()),
                 (
                     "OrigInputSize" | "OrigTextureSize" | "InputSize" | "TextureSize"
                     | "OutputSize" | "u_origin" | "u_dx" | "u_dy",
@@ -170,6 +172,7 @@ unsafe fn current_target(gl: &glow::Context) -> Option<glow::Framebuffer> {
 
 #[derive(Default)]
 pub struct Chain {
+    pub needs_depth: bool,
     stages: Vec<Stage>,
     targets: Vec<Target>,
     input: [u32; 2],
@@ -222,6 +225,10 @@ impl Chain {
                 unsafe {
                     gl.use_program(Some(program));
                     gl.uniform_1_i32(location("FrameDirection").as_ref(), 1);
+                    if let Some(depth) = location("u_windowDepth") {
+                        gl.uniform_1_i32(Some(&depth), 1);
+                        chain.needs_depth = true;
+                    }
                     gl.use_program(None);
                 }
             }

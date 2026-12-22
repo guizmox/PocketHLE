@@ -137,9 +137,11 @@ display size.
   the preview to adjust the sliders and reopen it to compare the same
   scene. Return to play and reopen Settings for a new frame.
 
-Effects that need depth show only the game filter in preview, with xBRZ
-or on frames without shared GPU depth. They resume automatically when
-depth is available. The saved selection stays unchanged.
+Try [DepthAtmosphere](../examples/shaders/README.md#depth-atmosphere)
+during gameplay on a 3D GLES title. Effects that need depth show only the
+game filter in preview, with xBRZ or on frames without shared GPU depth.
+They resume automatically when depth is available. The saved selection
+stays unchanged.
 
 Remove an installed shader in **Emulator Options → Shaders**. Confirming
 sets affected games to **Off** and clears their adjustments. The original

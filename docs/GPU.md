@@ -385,9 +385,11 @@ Keep display alpha opaque. See the [RGB565 fixture](history/GRAPHICS-EVIDENCE.md
 
 Shared window swaps can copy raw depth on the GPU before the GLES 1.x
 discard or from the GLES 2.0 default window. The request belongs to the host
-share group and defaults to off. Only a linked PocketHLE effect with an
+share group and defaults to off. A linked effect or preset pass with an
 active `u_windowDepth` sampler requests depth for subsequent shared frames.
-A missing attachment bypasses that effect for the frame. The first compatible
+Unit 1 supplies the same original depth through all passes, regardless of
+intermediate scaling. A missing attachment bypasses the whole preset and
+restores the selected filter for that frame. The first compatible
 frame activates it without relinking. Desktop retains the matching lease
 for redraws. Android passes both names within the same JNI callback.
 `SharedFrame::with_textures` lends both images under one fence pair, at the

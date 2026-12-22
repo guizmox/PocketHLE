@@ -15,6 +15,8 @@ internal class ShaderChain(private val preset: LibretroPreset) {
         val output = glGetUniformLocation(program, "OutputSize")
         val parameters = IntArray(params.size) { glGetUniformLocation(program, params[it].id) }
     }
+    var needsDepth = false
+        private set
     private val locations = mutableListOf<Locations>()
     private val programs = IntArray(preset.passes.size)
     private val textures = IntArray(programs.size - 1)
@@ -37,6 +39,11 @@ internal class ShaderChain(private val preset: LibretroPreset) {
             locations.add(Locations(program, preset.parameters))
             glUseProgram(program)
             glUniform1i(glGetUniformLocation(program, "FrameDirection"), 1)
+            val depth = glGetUniformLocation(program, "u_windowDepth")
+            if (depth >= 0) {
+                glUniform1i(depth, 1)
+                needsDepth = true
+            }
             glUseProgram(0)
         }
     }

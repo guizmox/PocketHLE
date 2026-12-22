@@ -121,12 +121,11 @@ impl State {
                 selection.filter,
                 original,
             );
-            if let Some(message) = renderer.external.take_notice() {
-                if renderer.external.depth_location().is_some() {
-                    return Err(
-                        "Depth unavailable in preview. Showing the game filter only.".into(),
-                    );
-                }
+            let notice = renderer.external.take_notice();
+            if self.error.is_none() && renderer.external.needs_depth() {
+                return Err("Depth unavailable in preview. Showing the game filter only.".into());
+            }
+            if let Some(message) = notice {
                 if !renderer.external.is_active() {
                     return Err(message);
                 }
