@@ -19,7 +19,7 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
         .and_then(|n| n.to_str())
         .ok_or("Invalid shader name")?;
     if !valid_name(name) {
-        return Err("Use a simple .glsl, .glslp or .phgfx filename (up to 64 characters)".into());
+        return Err("Use 1–64 ASCII letters, digits, spaces, _ or - before .glsl, .glslp or .phgfx. No leading space.".into());
     }
     if !dir.exists() {
         std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
@@ -62,9 +62,12 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
         }
         write_new(&destination, &bytes)?;
     }
-    Ok(format!(
-        "Imported {name} · Select it in Game Options → Shaders"
-    ))
+    let next = if is_pack(name) {
+        "Select for the matching game, then restart it."
+    } else {
+        "Select in Game Options → Shaders to test on this GPU."
+    };
+    Ok(format!("Imported {name}. {next}"))
 }
 
 fn write_new(destination: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -457,6 +460,17 @@ mod tests {
         fs::write(&bad, b"{}").unwrap();
         assert!(install(root, &bad).is_err());
         assert!(installed(root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn missing_source_identifies_the_file_before_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("LCD.glslp");
+        fs::write(&path, "shaders=1\nshader0=shaders/grid.glsl").unwrap();
+        assert!(install(dir.path(), &path)
+            .unwrap_err()
+            .contains("shaders/grid.glsl"));
+        assert!(installed(dir.path()).unwrap().is_empty());
     }
 
     #[test]

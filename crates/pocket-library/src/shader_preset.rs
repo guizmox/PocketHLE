@@ -147,8 +147,12 @@ impl Preset {
         let count = settings
             .remove("shaders")
             .and_then(|v| v.parse::<usize>().ok())
-            .filter(|n| (1..=MAX_PASSES).contains(n))
-            .ok_or("Expected 1 to 4 passes")?;
+            .ok_or("Missing or invalid pass count (shaders). Choose a Libretro .glslp preset.")?;
+        if !(1..=MAX_PASSES).contains(&count) {
+            return Err(format!(
+                "Preset requests {count} passes. PocketHLE supports 1 to {MAX_PASSES}."
+            ));
+        }
         let mut passes = Vec::new();
         let mut at_viewport = [false; 2];
         for i in 0..count {
@@ -165,7 +169,7 @@ impl Preset {
                             .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
                 })
             {
-                return Err(format!("Expected local relative .glsl path for shader{i}"));
+                return Err(format!("Unsupported shader{i} path. Use a relative .glsl path inside the preset folder, without ../ or backslashes."));
             }
             let linear = match settings.remove(&format!("filter_linear{i}")).as_deref() {
                 Some("false") => false,
@@ -178,16 +182,36 @@ impl Preset {
                     .remove(&format!("{key}{i}"))
                     .is_some_and(|s| s != expected)
                 {
-                    return Err(format!("Unsupported {key}{i}"));
+                    return Err(format!(
+                        "Unsupported {key}{i}. Only {expected} is supported."
+                    ));
                 }
             }
-            let scale = settings
-                .remove(&format!("scale{i}"))
-                .map(|v| number(&v))
-                .transpose()?
-                .unwrap_or(1.);
+            // The renderer has one scale factor per pass. Accept the equivalent
+            // two-axis spelling only when both factors agree.
+            let mut factor = |key: &str| {
+                settings
+                    .remove(&format!("{key}{i}"))
+                    .as_deref()
+                    .map(number)
+                    .transpose()
+            };
+            let scale = match (factor("scale")?, factor("scale_x")?, factor("scale_y")?) {
+                (None, None, None) => 1.,
+                (Some(s), None, None) => s,
+                (None, Some(x), Some(y)) if x == y => x,
+                _ => {
+                    return Err(format!(
+                        "Use scale{i} or matching scale_x{i} and scale_y{i}."
+                    ))
+                }
+            };
             if !(1.0..=4.0).contains(&scale) || scale.fract() != 0. || (last && scale != 1.) {
-                return Err(format!("Unsupported scale{i}"));
+                return Err(if last {
+                    "Final pass scale must be 1.".into()
+                } else {
+                    format!("Unsupported scale{i}. Use an integer from 1 to 4.")
+                });
             }
             let common = settings.remove(&format!("scale_type{i}"));
             let mut viewport = [false; 2];
@@ -237,7 +261,7 @@ impl Preset {
             return Err("Incomplete preset".into());
         }
         for (pass, bytes) in self.passes.iter_mut().zip(sources) {
-            pass.code = code(bytes)?;
+            pass.code = code(bytes).map_err(|e| format!("{}: {e}", pass.source))?;
             for line in pass.code.lines().map(str::trim) {
                 let Some(rest) = line
                     .strip_prefix("#pragma")
@@ -338,7 +362,7 @@ fn code(bytes: &[u8]) -> Result<String, String> {
             })
     {
         return Err(
-            "Expected combined Libretro GLSL without includes, extensions or version".into(),
+            "Use combined Libretro GLSL with VertexCoord and TexCoord, no includes or extensions, and no version except a leading #version 130.".into(),
         );
     }
     Ok(s.to_owned())
@@ -405,6 +429,23 @@ mod tests {
     }
 
     #[test]
+    fn matching_axis_scales_use_the_existing_pass_scale() {
+        let parse = |scale: &str| {
+            Preset::parse(format!("shaders=2\nshader0=a.glsl\nshader1=b.glsl\n{scale}").as_bytes())
+        };
+        let preset = parse("scale_x0=2\nscale_y0=2.0\nscale_x1=1\nscale_y1=1").unwrap();
+        assert_eq!(preset.passes[0].scale, 2);
+        for bad in [
+            "scale_x0=2",
+            "scale_x0=2\nscale_y0=3",
+            "scale_x0=2\nscale_y0=2\nscale0=2",
+            "scale_x1=2\nscale_y1=2",
+        ] {
+            assert!(parse(bad).is_err());
+        }
+    }
+
+    #[test]
     fn invalid_or_incomplete_presets_never_reach_gl() {
         for value in [
             "../a.glsl",
@@ -442,7 +483,9 @@ mod tests {
             .unwrap()
             .build(&[COPY.to_vec()])
             .is_err());
-        assert!(Preset::parse(b"shaders=5").is_err());
+        assert!(Preset::parse(b"shaders=5")
+            .unwrap_err()
+            .contains("5 passes"));
         assert!(Preset::parse(&vec![0; MAX_DESCRIPTOR + 1]).is_err());
         assert!(Preset::parse(good.as_bytes())
             .unwrap()

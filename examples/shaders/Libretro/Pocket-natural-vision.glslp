@@ -1,0 +1,3 @@
+shaders = 1
+shader0 = misc/shaders/natural-vision.glsl
+filter_linear0 = true

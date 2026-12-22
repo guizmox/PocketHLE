@@ -1,0 +1,5 @@
+shaders = 2
+shader0 = anti-aliasing/shaders/fxaa.glsl
+filter_linear0 = true
+shader1 = misc/shaders/simple_color_controls.glsl
+filter_linear1 = true

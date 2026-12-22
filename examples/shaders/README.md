@@ -58,6 +58,8 @@ with [Nearest](Retro/Nearest.glslp) at a non-integer scale.
 | Intermediate `scaleN` | Integer 1–4 (default 1) |
 | Final `scale_typeN`, `scaleN` | `viewport` (default), 1 |
 
+Matching `scale_xN` and `scale_yN` can replace `scaleN`. Supply both and
+omit `scaleN`. The same integer and final-pass limits apply.
 Use `scale_type_xN` and `scale_type_yN` instead of `scale_typeN` to size axes
 independently. A final axis can use `source` if the preceding pass already
 produces the viewport dimension on that axis.
@@ -99,16 +101,8 @@ preset needs it. Standard presets do not gain depth effects automatically.
 
 ### Presets to try
 
-Extract [Libretro GLSL shaders](https://github.com/libretro/glsl-shaders/archive/69d34290a8bb300764b7fcf4171c820874c6e09a.zip)
-and keep each preset beside its `shaders/` subdirectory.
-
-| Goal | Preset in the archive | Passes |
-| --- | --- | --- |
-| Upscale a low-resolution 3D scene and sharpen edges | `fsr/fsr.glslp` | 2 |
-| Resample horizontal and vertical detail separately | `windowed/lanczos3-fast.glslp` | 2 |
-| Emphasize fine texture detail | `sharpen/adaptive-sharpen.glslp` | 1 |
-| Adjust CRT curvature, mask and bloom | `crt/crt-lottes.glslp` | 1 |
-| Simulate a handheld display grid | `handheld/lcd-grid.glslp` | 1 |
+See the [shader catalogue](../../docs/COMPATIBLE-SHADERS.md) for the tested
+archive, recommended presets and optional descriptors.
 
 The listed Libretro presets process the complete game image, including text and menus.
 They have no access to scene depth or individual objects. For higher geometry

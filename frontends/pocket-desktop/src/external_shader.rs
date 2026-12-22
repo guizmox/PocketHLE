@@ -40,7 +40,7 @@ pub(super) fn validate(bytes: &[u8]) -> Result<String, String> {
         .map(|line| line.split("//").next().unwrap_or(""))
         .collect::<Vec<_>>()
         .join("\n");
-    let invalid = "Expected one PocketHLE pocketEffect function";
+    let invalid = "PocketHLE .glsl files need one pocketEffect function. For Libretro, select the .glslp preset.";
     let (header, body) = code.split_once('{').ok_or(invalid)?;
     let body = body.trim_end().strip_suffix('}').ok_or(invalid)?;
     if !code.is_ascii()
@@ -75,7 +75,14 @@ pub(super) fn read_preset(path: &Path, bytes: &[u8]) -> Result<(Preset, Vec<Vec<
                 return Err("Linked shader paths are unsupported".into());
             }
         }
-        originals.push(read_bounded(&file, MAX_SOURCE)?);
+        if !file.exists() {
+            return Err(format!(
+                "Missing {}. Extract the full pack and keep its folders.",
+                pass.source
+            ));
+        }
+        originals
+            .push(read_bounded(&file, MAX_SOURCE).map_err(|e| format!("{}: {e}", pass.source))?);
     }
     Ok((preset.build(&originals)?, originals))
 }

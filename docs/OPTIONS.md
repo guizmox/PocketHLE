@@ -106,9 +106,11 @@ also cycle the current entry's filter. See [filter choices and rendering cost](G
 ## Shaders
 
 1. Extract any archive first. Choose **Emulator Options → Shaders → Import shader**.
-   See [examples and formats](../examples/shaders/README.md). For a preset, keep the
+   Choose a [tested Libretro preset](COMPATIBLE-SHADERS.md) or see the
+   [supported formats](../examples/shaders/README.md). For a preset, keep the
    sources alongside it. Desktop reads them automatically. Android prompts for
    each distinct source. Rename duplicates before import.
+   Import checks the files. The GPU compiles the effect when you use it in a game.
 2. In **Game Options → Shaders**, select **Off** or one installed file.
    Desktop uses **Save** or **Cancel**. Android saves immediately, including
    under **Menu → Settings → Shaders** during play.

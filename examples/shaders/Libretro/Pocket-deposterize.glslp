@@ -1,0 +1,5 @@
+shaders = 2
+shader0 = misc/shaders/deposterize-pass0.glsl
+filter_linear0 = true
+shader1 = misc/shaders/deposterize-pass1.glsl
+filter_linear1 = true

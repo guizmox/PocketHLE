@@ -88,11 +88,20 @@ class SettingsActivity : HostKeyActivity() {
                         ExternalShader.install(rootDir, input.name, input.bytes, sources)
                     }
                     refreshShaders()
-                    "Imported $name. Choose it in Game Options → Shaders."
+                    if (ExternalShader.isPack(name)) {
+                        "Pack imported. Select for the matching game, then restart it."
+                    } else {
+                        "Imported. Select in Game Options → Shaders to test on this GPU."
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    "Shader import failed: ${e.message}"
+                    sourceUris.clear()
+                    if (isAdded) AlertDialog.Builder(requireContext())
+                        .setTitle("Shader import failed")
+                        .setMessage(e.message ?: "Check the selected files and try again.")
+                        .setPositiveButton(android.R.string.ok, null).show()
+                    return@launch
                 }
                 Toast.makeText(app, message, Toast.LENGTH_LONG).show()
             }

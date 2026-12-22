@@ -17,6 +17,7 @@ retain their spelling.
 | Configure games, controls, touch layouts and the desktop toolbar | [Frontends](FRONTENDS.md) |
 | Locate the catalogue, settings, registries, saves and sync data | [VFS and library storage](VFS.md) |
 | Run supported managed Pocket PC games | [.NET Compact Framework](FRONTENDS.md#net-compact-framework-games) |
+| Choose a tested Libretro GLSL preset | [Shader catalogue](COMPATIBLE-SHADERS.md) |
 | Find tested titles and reported compatibility | [Compatibility](COMPATIBILITY.md) |
 | Import Gizmondo cards/VHDs, use hardware, GTShell and Colors | [Gizmondo](GIZMONDO.md) |
 | Import an extracted Windows CE filesystem and launch its desktop | [Windows CE](WINDOWS-CE.md) |

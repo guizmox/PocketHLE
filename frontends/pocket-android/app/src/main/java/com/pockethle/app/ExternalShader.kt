@@ -39,7 +39,7 @@ internal object ExternalShader {
                 code.count { it == '{' } == 1 && code.count { it == '}' } == 1 &&
                 code.none { it.code !in 1..127 || it in "#\\[]" } &&
                 "/*" !in code && !forbidden.containsMatchIn(code)
-        ) { "Expected one PocketHLE pocketEffect function" }
+        ) { "PocketHLE .glsl files need one pocketEffect function. For Libretro, select the .glslp preset." }
         return code
     }
 
@@ -99,27 +99,33 @@ internal object ExternalShader {
 
     data class Document(val name: String, val bytes: ByteArray)
 
+    private fun checkImportName(name: String) {
+        require(!name.endsWith(".zip", true)) { "Extract the archive first, then select a .glslp preset." }
+        require(filename.matches(name)) { "Use 1–64 ASCII letters, digits, spaces, _ or - before .glsl, .glslp or .phgfx. No leading space." }
+    }
+
     fun document(resolver: ContentResolver, uri: Uri, pass: Boolean): Document {
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         } ?: error("Missing filename")
+        if (!pass) checkImportName(name)
         val limit = if (pass) LibretroPreset.MAX_SOURCE else LIMIT
         val bytes = resolver.openInputStream(uri)?.use { readBytes(it, limit) } ?: error("Cannot open shader")
         return Document(name, bytes)
     }
 
     fun install(root: String, name: String, source: ByteArray, documents: List<Document> = emptyList()): String {
-        require(source.size <= LIMIT)
-        require(filename.matches(name)) { "Use a simple .glsl, .glslp or .phgfx filename" }
+        require(source.size <= LIMIT) { "Shader file exceeds 16 KiB" }
+        checkImportName(name)
         val dir = directory(root)
         require(dir.isDirectory || dir.mkdir()) { "Shader directory unavailable" }
         val file = File(dir, name)
         if (name.endsWith(".glslp", true)) {
             val passes = LibretroPreset.parse(source).passes
             val paths = passes.map { it.source }.distinct()
-            require(paths.size == documents.size) { "Incomplete preset" }
+            require(paths.size == documents.size) { "Incomplete preset. Select each requested .glsl file from the extracted pack." }
             val inputs = paths.zip(documents).associate { (path, document) ->
-                require(document.name == path.substringAfterLast('/')) { "Select $path" }
+                require(document.name == path.substringAfterLast('/')) { "Expected $path. Select the matching source from the extracted pack." }
                 path to document.bytes
             }
             val sources = passes.map { inputs.getValue(it.source) }

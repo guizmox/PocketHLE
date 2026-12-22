@@ -1,0 +1,5 @@
+shaders = 2
+shader0 = anti-aliasing/shaders/fxaa.glsl
+filter_linear0 = true
+shader1 = sharpen/shaders/adaptive-sharpen.glsl
+filter_linear1 = true
