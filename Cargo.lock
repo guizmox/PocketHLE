@@ -3197,6 +3197,7 @@ dependencies = [
 name = "pocket-gles"
 version = "0.8.0"
 dependencies = [
+ "crc32fast",
  "log",
  "once_cell",
  "serde",

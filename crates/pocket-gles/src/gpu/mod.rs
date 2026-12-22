@@ -5,6 +5,8 @@ mod fixed_vertices;
 pub(crate) mod geometry;
 pub use geometry::VideoBuffer;
 mod attachments;
+mod material;
+pub use material::{MaterialKey, TextureKey};
 mod platform;
 mod surface_snapshot;
 pub use attachments::AttachmentKeys;
@@ -1401,12 +1403,17 @@ enum SpecializedShader {
 
 type ProgramState = (u32, HashMap<String, i32>, HashMap<i32, Vec<u32>>);
 
+struct DrawOverride {
+    program: ProgramState,
+    material: Option<material::Matcher>,
+}
+
 pub struct Renderer {
     pub(crate) info: crate::RendererInfo,
     host: Host,
     gl: Gl,
     program: u32,
-    draw_override: Option<Box<ProgramState>>,
+    draw_override: Option<Box<DrawOverride>>,
     alternate_program: Option<ProgramState>,
     affine_program: bool,
     combiner_programs: HashMap<(SpecializedShader, bool), ProgramState>,
@@ -2572,6 +2579,13 @@ impl Renderer {
     /// Requires the owning context. Cache invalidation includes the local
     /// default texture, whereas a guest deletion must leave it intact.
     fn evict_texture(&mut self, name: u32) {
+        if let Some(filter) = self
+            .draw_override
+            .as_mut()
+            .and_then(|d| d.material.as_mut())
+        {
+            filter.forget(name);
+        }
         if self.attachments.resident.remove(&name) {
             self.retire_scratch();
         }
@@ -2963,11 +2977,13 @@ impl Renderer {
     }
 
     /// Replace both trusted GLSL expressions together on this surface.
-    /// Use None for each stock stage. Failure preserves the previous pair.
+    /// None selects a stock stage or unrestricted material. A failed
+    /// replacement preserves the previous program and its material filter.
     pub fn set_draw_override(
         &mut self,
         clip_xy: Option<&str>,
         surface_rgb: Option<&str>,
+        material: Option<MaterialKey>,
     ) -> Result<(), String> {
         if clip_xy.is_none() && surface_rgb.is_none() && self.draw_override.is_none() {
             return Ok(());
@@ -2989,18 +3005,22 @@ impl Renderer {
             let fs = surface_rgb.map(|expr| format!(
                 "#define POCKET_SURFACE_RGB pocketRGB\nvec3 pocketRGB(vec3 rgb){{return ({expr});}}\n{FRAGMENT}"
             ));
-            Some(Box::new(unsafe {
+            let program = unsafe {
                 self.compile_draw_variant(
                     vs.as_deref().unwrap_or(VERTEX),
                     fs.as_deref().unwrap_or(FRAGMENT),
                     &[],
                 )?
+            };
+            Some(Box::new(DrawOverride {
+                program,
+                material: material.map(material::Matcher::new),
             }))
         } else {
             None
         };
         if let Some(old) = std::mem::replace(&mut self.draw_override, next) {
-            unsafe { (self.gl.DeleteProgram)(old.0) };
+            unsafe { (self.gl.DeleteProgram)(old.program.0) };
         }
         Ok(())
     }
@@ -3154,7 +3174,14 @@ impl Renderer {
             && state.coverage.is_none()
             && combiner.is_none()
             && !wide_draw
-            && !range;
+            && !range
+            && self
+                .draw_override
+                .as_mut()
+                .and_then(|d| d.material.as_mut())
+                .is_none_or(|filter| {
+                    filter.matches(state, stages, names, textures, &self.attachments.resident)
+                });
         let affine = !edited
             && state.coverage.is_none()
             && combiner.is_none()
@@ -3348,7 +3375,7 @@ impl Renderer {
             None
         };
         let combiner_state = if let Some(shader) = &mut override_state {
-            self.swap_program_state(shader);
+            self.swap_program_state(&mut shader.program);
             None
         } else if let Some((program, _)) = &combiner {
             let mut shader = self.take_combiner_program(program, range)?;
@@ -3951,7 +3978,7 @@ impl Renderer {
             Ok(())
         })();
         if let Some(mut shader) = override_state {
-            self.swap_program_state(&mut shader);
+            self.swap_program_state(&mut shader.program);
             self.draw_override = Some(shader);
         } else if let Some((id, mut shader)) = combiner_state {
             self.swap_program_state(&mut shader);
@@ -4249,7 +4276,7 @@ impl Drop for Renderer {
             (self.gl.DeleteBuffers)(1, &self.buffer);
             (self.gl.DeleteBuffers)(1, &self.index_buffer);
             if let Some(shader) = &self.draw_override {
-                (self.gl.DeleteProgram)(shader.0);
+                (self.gl.DeleteProgram)(shader.program.0);
             }
             if let Some((program, _, _)) = &self.simple_program {
                 (self.gl.DeleteProgram)(*program);
@@ -7757,12 +7784,12 @@ mod tests {
                 assert_eq!(original, [[255, 0], [0, 0]]);
                 let shift = Some("clip.xy + vec2(clip.w, 0.0)");
                 let swap = Some("rgb.bgr");
-                gpu.set_draw_override(shift, None).unwrap();
+                gpu.set_draw_override(shift, None, None).unwrap();
                 assert_eq!(
                     draw(&mut gpu, Some(&transforms), &state),
                     [[0, 0], [255, 0]]
                 );
-                gpu.set_draw_override(None, swap).unwrap();
+                gpu.set_draw_override(None, swap, None).unwrap();
                 assert_eq!(
                     draw(&mut gpu, Some(&transforms), &state),
                     [[0, 255], [0, 0]]
@@ -7786,7 +7813,18 @@ mod tests {
                 fog.fog_color = [1., 0., 0., 1.];
                 assert_eq!(draw(&mut gpu, Some(&transforms), &fog), original);
 
-                gpu.set_draw_override(shift, swap).unwrap();
+                let key = MaterialKey {
+                    texture: TextureKey::from_texture(&textures[&1]).unwrap(),
+                    unit: 0,
+                    env: stages[0].env,
+                    alpha_test: false,
+                    blend: false,
+                };
+                let mut other = key;
+                other.texture.crc32 ^= 1;
+                gpu.set_draw_override(shift, swap, Some(other)).unwrap();
+                assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
+                gpu.set_draw_override(shift, swap, Some(key)).unwrap();
                 let shifted_blue = [[0, 0], [0, 255]];
                 assert_eq!(draw(&mut gpu, Some(&transforms), &state), shifted_blue);
                 assert_eq!(draw(&mut gpu, None, &state), original);
@@ -7795,13 +7833,17 @@ mod tests {
                 overlay.depth_test = false;
                 assert_eq!(draw(&mut gpu, Some(&transforms), &overlay), original);
                 for bad in ["invalid", "clip.xy\0", "clip.xy\n#error"] {
-                    assert!(gpu.set_draw_override(Some(bad), None).is_err());
+                    assert!(gpu.set_draw_override(Some(bad), None, None).is_err());
                 }
                 for bad in ["rgb.xy", "c.rgb", "rgb; discard", "rgb\0"] {
-                    assert!(gpu.set_draw_override(Some("clip.xy"), Some(bad)).is_err());
+                    assert!(gpu
+                        .set_draw_override(Some("clip.xy"), Some(bad), None)
+                        .is_err());
                 }
                 assert_eq!(draw(&mut gpu, Some(&transforms), &state), shifted_blue);
-                gpu.set_draw_override(None, None).unwrap();
+                // The old filter must also survive a rejected replacement.
+                assert_eq!(draw(&mut gpu, Some(&transforms), &blended)[1], [0, 0]);
+                gpu.set_draw_override(None, None, None).unwrap();
                 assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
                 gpu.poll_error().unwrap();
             }

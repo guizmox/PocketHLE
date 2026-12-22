@@ -176,10 +176,11 @@ color or both in one linked program. Both edits default to off.
 | `clip_xy` | Projected `vec4 clip` | `vec2` XY before depth mapping. Z and W stay unchanged. |
 | `surface_rgb` | `vec3 rgb` after texturing and alpha rejection | `vec3` clamped to [0, 1] before fog, logic operations and blending. Alpha stays unchanged. |
 
-For example, `renderer.set_draw_override(None, Some("rgb.bgr"))?`
+For example, `renderer.set_draw_override(None, Some("rgb.bgr"), None)?`
 swaps red and blue. Supply `Some("clip.xy * vec2(0.9, 1.0)")` as the first
-argument to narrow the geometry too. Each call replaces both choices.
-Pass `None` for the original stage or `(None, None)` for the original pair.
+argument to narrow the geometry too. The third argument
+optionally limits the program to one material signature. Each call replaces
+the entire selection. Pass `(None, None, None)` to disable it.
 
 This internal API accepts trusted, single-line GLSL expressions up to
 1,024 bytes each. The size and syntax checks do not sandbox GLSL.
@@ -203,6 +204,28 @@ the renderer. Reapply after recreation. The native test
 `draw_variants_isolate_clip_and_surface_edits` checks textured pixels, alpha,
 blending, fog, exclusions, failed replacement and restoration on desktop
 GL and GLES.
+
+#### Material matching
+
+[`MaterialKey`](../crates/pocket-gles/src/gpu/material.rs) selects one active
+texture unit, its texture environment, the alpha-test and blending enable
+flags, and the sampled base image. Other units may participate. Different
+objects sharing this signature receive the same edit. It cannot infer water,
+metal or an individual mesh.
+
+`TextureKey::from_texture` uses width, height, storage format and CRC-32 of
+the base level. Retained compressed blocks take priority even after decoding.
+Otherwise it uses row-major RGBA8 bytes. Mip levels above the base and sampler
+settings are outside the key. CRC collisions are possible. GPU copies and
+live render textures are excluded from matching.
+
+Only a material-filtered program keeps a match cache. Eligible draws check
+state and dimensions before hashing. The first candidate for a guest name
+and revision pays for a full scan of the stored bytes. Repeated matches and
+misses reuse the result. Dynamic textures can pay again after every update.
+Eviction drops the entry. Replacing the program drops the cache. Neither
+keys nor cache modify snapshot data. Matching requires no pixel readback,
+decompression or extra rendering pass.
 
 </details>
 

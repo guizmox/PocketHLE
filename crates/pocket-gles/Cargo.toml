@@ -9,6 +9,7 @@ authors.workspace = true
 description = "Clean-room OpenGL ES 1.x / EGL 1.0 implementation for PocketHLE."
 
 [dependencies]
+crc32fast = "1"
 log.workspace = true
 once_cell.workspace = true
 serde.workspace = true
