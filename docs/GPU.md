@@ -58,10 +58,8 @@ storage. A replacement can coexist with the old chain until ready.
 Both frontends resolve display uniforms when linking. Slider changes
 update values without relinking.
 
-The [preview](OPTIONS.md#shaders) has its own presenter. Desktop uses the
-existing CPU snapshot path. Android reuses a CPU frame or reads the shared
-conversion target once (16 MiB limit). Preview draws never enter the guest
-frame queue, FPS counters, screenshots or recordings.
+[Tune Shader](OPTIONS.md#shaders) uses the running game's presenter and
+depth source. **Original** bypasses the final effect without unloading it.
 
 ## FPS and frame limits
 

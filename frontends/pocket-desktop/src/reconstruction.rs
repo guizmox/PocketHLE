@@ -216,6 +216,7 @@ impl Reconstruction {
     pub fn drawn_image_id(&self) -> Option<u64> {
         self.drawn_image_id
     }
+    #[cfg(all(test, target_os = "linux"))]
     pub fn paint(&mut self, gl: &glow::Context, uv: [f32; 6], filter: i32) {
         self.paint_image(gl, uv, filter, false);
     }

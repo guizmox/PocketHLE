@@ -1,0 +1,1880 @@
+diff --git a/docs/BUILD.md b/docs/BUILD.md
+index 2c837b5ced53571806167c4dcbb997744c4a5b65..e8e88fd4dc3ae32588849b61819fe000dbf78dec 100644
+--- a/docs/BUILD.md
++++ b/docs/BUILD.md
+@@ -164,7 +164,7 @@ Run `python3 tools/tests/test_android_assets.py` without an SDK to check asset
+ ownership, notice consistency and the validation logic using synthetic APKs.
+ To check an actual package, run `python3 tools/check-android-apk.py PATH_TO_APK`.
+ The packaging script runs this automatically before copying the APK. It checks
+-the arm64 bridge, shader inputs and preview image, controller and keyboard resources, default
++the arm64 bridge, shader inputs, controller and keyboard resources, default
+ bindings and notices. Signing and alignment checks remain separate.
+ 
+ With a phone accessible through adb:
+@@ -287,8 +287,10 @@ cargo test --locked -p pocket-desktop --no-default-features --features unicorn \
+ ```
+ 
+ For a manual check on each frontend, select the same preset on two games
+-with different slider values. Verify that **Show without shader** keeps the
+-scene fixed, then remove the preset. Both games should show **Off** and
++and open **Tune Shader** during play. Check that the game keeps moving,
++**Original** preserves the filter and **Defaults** can be cancelled. Save
++different values, reopen each game and check the values. Remove the preset.
++Both games should show **Off** and
+ retain their own filters. See [shader controls](OPTIONS.md#shaders).
+ 
+ For a material pack, use [ChicaneBlue](../examples/shaders/README.md#game-specific-graphics-packs)
+diff --git a/docs/GPU.md b/docs/GPU.md
+index 1bb21d1811417ed4b2535213b6c4448afaea7944..ec8139794529bfc965b6ae443015678d2089eadd 100644
+--- a/docs/GPU.md
++++ b/docs/GPU.md
+@@ -58,10 +58,8 @@ storage. A replacement can coexist with the old chain until ready.
+ Both frontends resolve display uniforms when linking. Slider changes
+ update values without relinking.
+ 
+-The [preview](OPTIONS.md#shaders) has its own presenter. Desktop uses the
+-existing CPU snapshot path. Android reuses a CPU frame or reads the shared
+-conversion target once (16 MiB limit). Preview draws never enter the guest
+-frame queue, FPS counters, screenshots or recordings.
++[Tune Shader](OPTIONS.md#shaders) uses the running game's presenter and
++depth source. **Original** bypasses the final effect without unloading it.
+ 
+ ## FPS and frame limits
+ 
+diff --git a/docs/OPTIONS.md b/docs/OPTIONS.md
+index c592adde67cfb03cdc0854e8d7c1365f7c494912..a8900322bc23b32ab07d5b593fd4a939b2f0bd9d 100644
+--- a/docs/OPTIONS.md
++++ b/docs/OPTIONS.md
+@@ -121,19 +121,22 @@ also cycle the current entry's filter. See [filter choices and rendering cost](G
+ 
+ **Restart the game whenever switching to or from a pack**, including after
+ removal. The [presentation filter](#presentation-filter) is saved separately.
+-Sliders appear for declared preset parameters. **Reset shader parameters**
+-restores defaults. Switching files or choosing **Off** clears this game's adjustments.
++Switching files or choosing **Off** clears this game's adjustments.
+ 
+-**Preview shader** compares a still frame with and without a display effect.
+-Use **Show without shader** to keep the same filter and settings. A sample
+-replaces unavailable frames. Material packs have no still preview.
++During normal play, select a preset with parameters and choose **Tune Shader**.
++The game keeps running. Two scrollable columns replace the virtual buttons
++beside the game or below it in narrow windows. The keyboard, mouse and
++controller keep working. Adjust a slider to see the result immediately.
+ 
+-- Desktop updates the preview as you move sliders. Reopen it for a fresh frame.
+-- Android captures the frame when you open Settings. Close the preview to
+-  adjust sliders, then reopen it. Return to play and reopen Settings for a fresh frame.
++- **Original** temporarily bypasses the shader and keeps the selected filter.
++- **Defaults** restores the preset values and clears **Original**.
++- **Save** returns to the usual controls. Desktop also saves pending Game
++  Options. Android already saved the file choice when you selected it.
++- **Cancel** discards tuning changes. Desktop returns to Game Options.
++  Android returns to play, as does Back.
+ 
+ [Depth effects](../examples/shaders/README.md#depth-atmosphere) temporarily
+-use the filter alone in preview, with xBRZ or when shared depth is missing.
++use the filter alone with xBRZ or when shared depth is missing.
+ If a new display effect fails to compile or allocate, the previous working
+ effect stays active. At launch or after a failed resize the filter takes over.
+ 
+diff --git a/examples/shaders/README.md b/examples/shaders/README.md
+index 25fd51bd0dd37e120433e705102598a6a17e4c0f..34e8aacfc18f03dcf2b543bbee0061a2912a0507 100644
+--- a/examples/shaders/README.md
++++ b/examples/shaders/README.md
+@@ -1,6 +1,6 @@
+ # PocketHLE shaders
+ 
+-See [shader controls](../../docs/OPTIONS.md#shaders) for import, preview and removal.
++See [shader controls](../../docs/OPTIONS.md#shaders) for import, live tuning and removal.
+ Use trusted files. Size limits cannot guarantee GPU cost or driver behavior.
+ All three formats use a UTF-8 file up to 16 KiB. Before the extension, use
+ 1–64 ASCII letters, digits, spaces, underscores or hyphens. Avoid a leading space.
+@@ -36,8 +36,7 @@ Use `float z = pocketDepth(uv);` inside a PocketHLE effect to read raw
+ [window depth](../../docs/GPU.md#optional-window-depth) in [0, 1]. The helper
+ samples the nearest texel, clamps at the edges and handles the vertical flip.
+ Depth can be nonlinear, cleared or overwritten by the HUD. If the linked
+-effect reads depth, PocketHLE skips the entire effect on frames without it,
+-including previews.
++effect reads depth, PocketHLE skips the entire effect on frames without it.
+ 
+ ## Libretro GLSL
+ 
+diff --git a/frontends/pocket-android/app/src/main/java/com/pockethle/app/AndroidFrameRenderer.kt b/frontends/pocket-android/app/src/main/java/com/pockethle/app/AndroidFrameRenderer.kt
+index 6674a3296afd1c1f0f4c89d63a600ba94566f5be..7ce8c2c1e215bc543dcafa0fd0ba14aaf22334e4 100644
+--- a/frontends/pocket-android/app/src/main/java/com/pockethle/app/AndroidFrameRenderer.kt
++++ b/frontends/pocket-android/app/src/main/java/com/pockethle/app/AndroidFrameRenderer.kt
+@@ -72,23 +72,6 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
+     private var failed = false
+     private var drewFirstFrame = false
+     fun submit(frame: GameActivity.FrameSnapshot) { pending = frame }
+-    /** GL thread, once before opening settings. Never pass a shared texture to another context. */
+-    fun previewFrame(): GameActivity.FrameSnapshot? {
+-        val frame = uploaded ?: return null
+-        if (frame.sharedToken == 0L) return frame
+-        // The conversion target contains the original image, before SMAA and display effects.
+-        if (sharedFbo == 0 || textureW.toLong() * textureH !in 1..4_194_304L) return null
+-        val pixels = ByteArray(textureW * textureH * 4)
+-        glBindFramebuffer(GL_READ_FRAMEBUFFER, sharedFbo)
+-        try {
+-            glReadPixels(0, 0, textureW, textureH, GL_RGBA, GL_UNSIGNED_BYTE, ByteBuffer.wrap(pixels))
+-            if (glGetError() != GL_NO_ERROR) return null
+-        } finally {
+-            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0)
+-        }
+-        return frame.copy(rgba = pixels, sharedToken = 0L)
+-    }
+-
+     fun setRotationDegrees(degrees: Int) { turn = ((degrees % 360)+360)%360 }
+     /** Called on the GL thread; invalidate uploads when changing xBRZ or SMAA. */
+     fun setFilter(value: String) {
+@@ -110,11 +93,9 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
+         if (source == null) loadedShader = null
+     }
+ 
+-    var previewFailure: ((String) -> Unit)? = null
+-
+     private fun reportFailure(message: String) {
+         Handler(Looper.getMainLooper()).post {
+-            previewFailure?.invoke(message) ?: Toast.makeText(app, message, Toast.LENGTH_LONG).show()
++            Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+         }
+     }
+ 
+@@ -162,9 +143,6 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
+                 candidate.chain?.resize(textureW, textureH, outW, outH)
+                 active?.release()
+                 active = candidate
+-                if (candidate.needsDepth && previewFailure != null) {
+-                    reportFailure("Depth unavailable in preview. Showing the game filter only.")
+-                }
+                 updateFilters()
+                 loadedShader = pendingSource
+             } catch (e: Exception) {
+diff --git a/frontends/pocket-android/app/src/main/java/com/pockethle/app/ControllerFullscreenHost.kt b/frontends/pocket-android/app/src/main/java/com/pockethle/app/ControllerFullscreenHost.kt
+index 5082d97679ec9abdd152d37a8e7c570f2b7691c9..9ee7e451ced35b9bc28857de64282ac3fc7589b1 100644
+--- a/frontends/pocket-android/app/src/main/java/com/pockethle/app/ControllerFullscreenHost.kt
++++ b/frontends/pocket-android/app/src/main/java/com/pockethle/app/ControllerFullscreenHost.kt
+@@ -29,6 +29,15 @@ internal class ControllerFullscreenHost(context: Context, private val originalRo
+         addView(originalRoot,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
+         addView(exit,LayoutParams(40,40))
+     }
++    var tuner: ShaderTuner? = null
++        set(value) {
++            field?.let { removeView(it) }
++            field = value
++            if (value != null) addView(value)
++            else (originalRoot.layoutParams as LayoutParams).setMargins(0, 0, 0, 0)
++            requestLayout()
++        }
++
+     fun setDisplaySize(width:Int,height:Int) {
+         if(nativeW==width && nativeH==height) return
+         nativeW=width.coerceAtLeast(1);nativeH=height.coerceAtLeast(1)
+@@ -54,6 +63,8 @@ internal class ControllerFullscreenHost(context: Context, private val originalRo
+     }
+     private fun geometry()=controllerFullscreenGeometry(measuredWidth,measuredHeight,nativeW,nativeH,resources.displayMetrics.density)
+     override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int) {
++        tuner?.arrange(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec),
++            originalRoot.layoutParams as LayoutParams)
+         super.onMeasure(widthMeasureSpec,heightMeasureSpec)
+         if(!active) return
+         val g=geometry()
+diff --git a/frontends/pocket-android/app/src/main/java/com/pockethle/app/GameActivity.kt b/frontends/pocket-android/app/src/main/java/com/pockethle/app/GameActivity.kt
+index 24a9157ec3a1c79195823a43a64d383b0fb78f32..7aab3912b65abc3733fd4c465546c4f3842eb3d4 100644
+--- a/frontends/pocket-android/app/src/main/java/com/pockethle/app/GameActivity.kt
++++ b/frontends/pocket-android/app/src/main/java/com/pockethle/app/GameActivity.kt
+@@ -49,6 +49,41 @@ class GameActivity : AppCompatActivity() {
+     private var launchedWithPack = false
+     private var displayRefresh: kotlinx.coroutines.Job? = null
+ 
++    private var tuneRequested = false
++    private val gameOptions = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
++        tuneRequested = it.resultCode == RESULT_OK
++        if (activityResumed) refreshDisplaySettings()
++    }
++
++    private fun showShader(effect: ExternalShader.Effect, original: Boolean) {
++        surface.queueEvent {
++            glRenderer.bypassShader = original
++            glRenderer.selectShader(effect)
++            surface.requestRender()
++        }
++    }
++
++    private fun finishTuning(effect: ExternalShader.Effect, save: Boolean) {
++        if (save) {
++            // Merge only the parameters. A keyboard shortcut may have changed rotation or filter.
++            val saved = runCatching {
++                val json = JSONObject(NativeBridge.readGameSettings(gameRoot, gameId))
++                check(json.getString("display_shader") == effect.file.name)
++                json.put("shader_parameters", JSONObject(effect.values))
++                check(JSONObject(NativeBridge.writeGameSettings(gameRoot, gameId, json.toString())).getBoolean("ok"))
++                GameSettings.parameters(JSONObject(NativeBridge.readGameSettings(gameRoot, gameId))) == effect.values
++            }.getOrDefault(false)
++            if (!saved) {
++                Toast.makeText(this, "Could not save shader parameters.", Toast.LENGTH_LONG).show()
++                return
++            }
++        }
++        showShader(effect, false)
++        controllerFullscreenHost.tuner = null
++        gameControls.visibility = View.VISIBLE
++        updateSnapshotControls()
++    }
++
+     // Apply the filter and shader from the same saved entry, even on a retained frame.
+     private fun refreshDisplaySettings() {
+         displayRefresh?.cancel()
+@@ -71,6 +106,14 @@ class GameActivity : AppCompatActivity() {
+                 null
+             }
+             if (isFinishing || isDestroyed) return@launch
++            if (tuneRequested) {
++                tuneRequested = false
++                if (effect?.preset?.parameters?.isNotEmpty() == true && liveGrid == null && !controllerFullscreenHost.active) {
++                    gameControls.visibility = View.GONE
++                    controllerFullscreenHost.tuner = ShaderTuner(this@GameActivity, effect, ::showShader, ::finishTuning)
++                    updateSnapshotControls()
++                }
++            }
+             surface.queueEvent {
+                 glRenderer.setFilter(settings.upscaleFilter)
+                 glRenderer.selectShader(effect)
+@@ -422,7 +465,7 @@ class GameActivity : AppCompatActivity() {
+     private fun updateSnapshotControls() {
+         if (!::snapshotControls.isInitialized) return
+         val host = findViewById<FrameLayout>(android.R.id.content)
+-        if (session == 0L || lastFrame == null || host.width <= 0 || host.height <= 0) {
++        if (controllerFullscreenHost.tuner != null || session == 0L || lastFrame == null || host.width <= 0 || host.height <= 0) {
+             snapshotControls.place(null); return
+         }
+         val safe = androidx.core.view.ViewCompat.getRootWindowInsets(host)
+@@ -598,14 +641,12 @@ class GameActivity : AppCompatActivity() {
+                 finishSession()
+             }
+             fun settings() {
+-                val preview = ShaderPreviewDialog.Source(rotationDegrees)
+-                surface.queueEvent { preview.frame = glRenderer.previewFrame() }
+-                startActivity(
++                gameOptions.launch(
+                     android.content.Intent(this@GameActivity, GameSettingsActivity::class.java)
+                         .putExtra(GameSettingsActivity.EXTRA_GAME_ID, gameId)
+                         .putExtra(GameSettingsActivity.EXTRA_GAME_NAME, name)
+                         .putExtra(GameSettingsActivity.EXTRA_IN_SESSION, true)
+-                        .putExtras(Bundle().apply { putBinder(ShaderPreviewDialog.SOURCE, preview) })
++                        .putExtra(GameSettingsActivity.EXTRA_CAN_TUNE, !launchedWithPack && liveGrid == null)
+                 )
+             }
+             text = "Menu"
+@@ -797,7 +838,7 @@ class GameActivity : AppCompatActivity() {
+         frontendFps = null
+         if (::glRenderer.isInitialized) fpsMeter.reset(glRenderer.presentedFrameCount, System.nanoTime())
+         if (::surface.isInitialized) surface.onResume()
+-        refreshDisplaySettings()
++        if (::controllerFullscreenHost.isInitialized && controllerFullscreenHost.tuner == null) refreshDisplaySettings()
+         updateCameraOrientation()
+         CameraHost.resume()
+         GpsHost.resume()
+@@ -840,6 +881,10 @@ class GameActivity : AppCompatActivity() {
+ 
+     @Deprecated("Deprecated in Java")
+     override fun onBackPressed() {
++        if (::controllerFullscreenHost.isInitialized) controllerFullscreenHost.tuner?.let {
++            it.cancel()
++            return
++        }
+         if (joiningSession) return
+         if (mediaBar?.visibility == View.VISIBLE) {
+             mediaCommand(NativeBridge.MEDIA_STOP)
+@@ -1156,14 +1201,14 @@ class GameActivity : AppCompatActivity() {
+         if (gizmondoGame) return
+         findViewById<View>(R.id.toolbar).visibility=View.GONE
+         // The layout owns the system row even when Direct Keyboard hides guest controls.
+-        gameControls.visibility = View.VISIBLE
++        if (controllerFullscreenHost.tuner == null) gameControls.visibility = View.VISIBLE
+         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
+         hideSystemBars()
+         findViewById<View>(R.id.game_root).requestLayout()
+     }
+ 
+     private fun setControllerFullscreen(enabled: Boolean) {
+-        if (enabled && liveGrid != null) return
++        if (enabled && (liveGrid != null || controllerFullscreenHost.tuner != null)) return
+         releaseHeldInput()
+         glRenderer.controllerFullscreen=enabled
+         if(enabled) {
+diff --git a/frontends/pocket-android/app/src/main/java/com/pockethle/app/GameSettingsActivity.kt b/frontends/pocket-android/app/src/main/java/com/pockethle/app/GameSettingsActivity.kt
+index 568281a767c4612062d3b8c579ddd79facfbdcd9..e3d441954be0dd0057429ed029b3f1623d969c46 100644
+--- a/frontends/pocket-android/app/src/main/java/com/pockethle/app/GameSettingsActivity.kt
++++ b/frontends/pocket-android/app/src/main/java/com/pockethle/app/GameSettingsActivity.kt
+@@ -69,7 +69,7 @@ class GameSettingsActivity : HostKeyActivity() {
+                     entries = (listOf("Off") + names).toTypedArray()
+                     entryValues = (listOf("") + names).toTypedArray()
+                     value = current.displayShader.takeIf { it in names }.orEmpty()
+-                    if (!value.isNullOrEmpty()) refreshParameters()
++                    if (!value.isNullOrEmpty()) refreshTuneAction()
+                     if (names.isEmpty()) {
+                         summary = "Off · Import files in Emulator Options → Shaders."
+                     } else {
+@@ -85,7 +85,7 @@ class GameSettingsActivity : HostKeyActivity() {
+                     if (!saved) {
+                         current = previous
+                     } else {
+-                        refreshParameters()
++                        refreshTuneAction()
+                         if (ExternalShader.isPack(previous.displayShader) &&
+                             requireActivity().intent.getBooleanExtra(EXTRA_IN_SESSION, false)
+                         ) {
+@@ -483,15 +483,7 @@ class GameSettingsActivity : HostKeyActivity() {
+ 
+         private var parameterJob: kotlinx.coroutines.Job? = null
+ 
+-        private fun saveParameters(values: Map<String, Float>): Boolean {
+-            val previous = current
+-            current = current.copy(shaderParameters = values)
+-            if (writeGameSettings()) return true
+-            current = previous
+-            return false
+-        }
+-
+-        private fun refreshParameters() {
++        private fun refreshTuneAction() {
+             parameterJob?.cancel()
+             val group = findPreference<androidx.preference.PreferenceCategory>("shaders_category") ?: return
+             while (group.preferenceCount > 1) group.removePreference(group.getPreference(1))
+@@ -499,52 +491,27 @@ class GameSettingsActivity : HostKeyActivity() {
+             if (ExternalShader.isPack(name)) {
+                 group.addPreference(androidx.preference.Preference(requireContext()).apply {
+                     title = "3D graphics pack"
+-                    summary = "Restart the game to apply or remove. No still preview."
++                    summary = "Restart the game to apply or remove."
+                     isSelectable = false
+                 })
+                 return
+             }
+-            if (name.isEmpty()) return
+-            group.addPreference(androidx.preference.Preference(requireContext()).apply {
+-                title = "Preview shader"
+-                summary = "Compare the same image with and without this shader."
+-                isPersistent = false
+-                setOnPreferenceClickListener {
+-                    if (!childFragmentManager.isStateSaved && childFragmentManager.findFragmentByTag("preview") == null) {
+-                        ShaderPreviewDialog.create(current).showNow(childFragmentManager, "preview")
+-                    }
+-                    true
+-                }
+-            })
+             if (!name.endsWith(".glslp", true)) return
++            val host = requireActivity()
++            val canTune = host.intent.getBooleanExtra(EXTRA_CAN_TUNE, false)
+             parameterJob = lifecycleScope.launch {
+-                val preset = withContext(Dispatchers.IO) {
+-                    runCatching {
+-                        ExternalShader.load(rootDir, name).preset
+-                    }.getOrNull()
+-                } ?: return@launch
+-                if (preset.parameters.isEmpty()) return@launch
+-                for (p in preset.parameters) {
+-                    group.addPreference(androidx.preference.SeekBarPreference(requireContext()).apply {
+-                        title = p.label
+-                        isPersistent = false
+-                        max = Math.round((p.max - p.min) / p.step)
+-                        seekBarIncrement = 1
+-                        val initial = p.value(current.shaderParameters)
+-                        value = Math.round((initial - p.min) / p.step)
+-                        summary = initial.toString()
+-                        setOnPreferenceChangeListener { _, index ->
+-                            val next = (p.min + (index as Int) * p.step).coerceIn(p.min, p.max)
+-                            val saved = saveParameters(current.shaderParameters + (p.id to next))
+-                            if (saved) summary = next.toString()
+-                            saved
+-                        }
+-                    })
++                val adjustable = withContext(Dispatchers.IO) {
++                    runCatching { ExternalShader.load(rootDir, name).preset?.parameters?.isNotEmpty() == true }
++                        .getOrDefault(false)
+                 }
++                if (!adjustable) return@launch
+                 group.addPreference(androidx.preference.Preference(requireContext()).apply {
+-                    title = "Reset shader parameters"
++                    title = "Tune Shader"
++                    isEnabled = canTune
++                    if (!canTune) summary = "Open Settings during normal gameplay to tune this preset."
+                     setOnPreferenceClickListener {
+-                        if (saveParameters(emptyMap())) refreshParameters()
++                        host.setResult(android.app.Activity.RESULT_OK)
++                        host.finish()
+                         true
+                     }
+                 })
+@@ -572,6 +539,7 @@ class GameSettingsActivity : HostKeyActivity() {
+     }
+ 
+     companion object {
++        const val EXTRA_CAN_TUNE = "com.pockethle.app.EXTRA_CAN_TUNE"
+         const val EXTRA_IN_SESSION = "com.pockethle.app.EXTRA_IN_SESSION"
+         const val EXTRA_GAME_ID = "com.pockethle.app.EXTRA_GAME_ID_SETTINGS"
+         const val EXTRA_GAME_NAME = "com.pockethle.app.EXTRA_GAME_NAME_SETTINGS"
+diff --git a/frontends/pocket-android/app/src/main/java/com/pockethle/app/GizmondoLayout.kt b/frontends/pocket-android/app/src/main/java/com/pockethle/app/GizmondoLayout.kt
+index af840c2db17ce5978e4f0ed24029c02339078313..231436197caecaf3fc8691d7734b3faabd9b9d20 100644
+--- a/frontends/pocket-android/app/src/main/java/com/pockethle/app/GizmondoLayout.kt
++++ b/frontends/pocket-android/app/src/main/java/com/pockethle/app/GizmondoLayout.kt
+@@ -13,7 +13,8 @@ class GizmondoLayout(context: Context, attrs: AttributeSet? = null) : FrameLayou
+         if (area != null) {
+             val w = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(1)
+             val h = (MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom).coerceAtLeast(1)
+-            val room = GizmondoGeometry.calculate(w, h, resources.displayMetrics.density,
++            val room = if (controls?.visibility == View.GONE) ControlRect(0, 0, w, h)
++                else GizmondoGeometry.calculate(w, h, resources.displayMetrics.density,
+                 controls?.bigDirectionalControls == true, controls?.maximizeScreen == true).screen
+             val params = area.layoutParams as LayoutParams
+             params.leftMargin = room.x; params.rightMargin = w - room.x - room.w
+diff --git a/frontends/pocket-android/app/src/main/java/com/pockethle/app/ShaderPreviewDialog.kt b/frontends/pocket-android/app/src/main/java/com/pockethle/app/ShaderPreviewDialog.kt
+deleted file mode 100644
+index 75bfd97fd9bf30a5d579624ae49f0b42130123f4..0000000000000000000000000000000000000000
+--- a/frontends/pocket-android/app/src/main/java/com/pockethle/app/ShaderPreviewDialog.kt
++++ /dev/null
+@@ -1,149 +0,0 @@
+-package com.pockethle.app
+-
+-import android.app.Dialog
+-import android.graphics.Bitmap
+-import android.graphics.BitmapFactory
+-import android.opengl.GLSurfaceView
+-import android.os.Bundle
+-import android.widget.CheckBox
+-import android.widget.LinearLayout
+-import androidx.appcompat.app.AlertDialog
+-import androidx.fragment.app.DialogFragment
+-import androidx.lifecycle.lifecycleScope
+-import kotlinx.coroutines.Dispatchers
+-import kotlinx.coroutines.launch
+-import kotlinx.coroutines.withContext
+-import java.nio.ByteBuffer
+-
+-/** An independent EGL context, never attached to a running game's presentation. */
+-class ShaderPreviewDialog : DialogFragment() {
+-    private var original = false
+-    private var surface: GLSurfaceView? = null
+-
+-    override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+-        val context = requireContext()
+-        val args = requireArguments()
+-        val name = requireNotNull(args.getString("name"))
+-        val filter = requireNotNull(args.getString("filter"))
+-        val params = requireNotNull(args.getBundle("parameters"))
+-        val values = params.keySet().associateWith { params.getFloat(it) }
+-        val source = requireActivity().intent.extras?.getBinder(SOURCE) as? Source
+-        val renderer = AndroidFrameRenderer(context, filter)
+-        val view = GLSurfaceView(context)
+-        surface = view
+-        original = savedInstanceState?.getBoolean("original") == true
+-        val compare = CheckBox(context).apply {
+-            text = "Show without shader"
+-            isEnabled = false
+-            isChecked = original
+-            setOnCheckedChangeListener { _, checked ->
+-                original = checked
+-                view.queueEvent { renderer.bypassShader = checked }
+-                view.requestRender()
+-            }
+-        }
+-        var failed = false
+-        renderer.previewFailure = { message ->
+-            if (surface === view) {
+-                failed = true
+-                compare.isEnabled = false
+-                compare.text = message
+-            }
+-        }
+-        view.setEGLContextClientVersion(3)
+-        view.setRenderer(renderer)
+-        view.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+-        val layout = LinearLayout(context).apply {
+-            orientation = LinearLayout.VERTICAL
+-            val metrics = resources.displayMetrics
+-            addView(view, LinearLayout.LayoutParams(
+-                LinearLayout.LayoutParams.MATCH_PARENT,
+-                minOf(metrics.widthPixels * 3 / 5, metrics.heightPixels * 2 / 5)
+-            ))
+-            addView(compare)
+-        }
+-        val dialog = AlertDialog.Builder(context)
+-            .setTitle(name)
+-            .setView(layout)
+-            .setPositiveButton("Close", null)
+-            .create()
+-        val app = context.applicationContext
+-        lifecycleScope.launch {
+-            val result = withContext(Dispatchers.IO) {
+-                runCatching {
+-                    val effect = ExternalShader.load(LibraryPaths.root(app), name, values)
+-                    val frame = source?.frame
+-                    (frame ?: sample(app)) to effect
+-                }
+-            }
+-            if (surface !== view) return@launch
+-            val (frame, effect) = result.getOrElse {
+-                compare.text = "Preview unavailable"
+-                return@launch
+-            }
+-            val bypass = compare.isChecked
+-            view.queueEvent {
+-                if (frame === source?.frame) renderer.setRotationDegrees(source.rotation)
+-                renderer.bypassShader = bypass
+-                renderer.selectShader(effect)
+-                renderer.submit(frame)
+-            }
+-            view.requestRender()
+-            compare.isEnabled = !failed
+-        }
+-        return dialog
+-    }
+-
+-    override fun onSaveInstanceState(outState: Bundle) {
+-        super.onSaveInstanceState(outState)
+-        outState.putBoolean("original", original)
+-    }
+-
+-    override fun onResume() {
+-        super.onResume()
+-        surface?.onResume()
+-    }
+-
+-    override fun onPause() {
+-        surface?.onPause()
+-        super.onPause()
+-    }
+-
+-    override fun onDestroyView() {
+-        surface = null
+-        super.onDestroyView()
+-    }
+-
+-    private fun sample(app: android.content.Context): GameActivity.FrameSnapshot {
+-        val bitmap = app.assets.open("shaders/preview.png").use {
+-            checkNotNull(BitmapFactory.decodeStream(it))
+-        }
+-        return try {
+-            check(bitmap.config == Bitmap.Config.ARGB_8888 && bitmap.rowBytes == bitmap.width * 4)
+-            val pixels = ByteBuffer.allocate(bitmap.byteCount)
+-            bitmap.copyPixelsToBuffer(pixels)
+-            GameActivity.FrameSnapshot(bitmap.width, bitmap.height, pixels.array(), 0)
+-        } finally {
+-            bitmap.recycle()
+-        }
+-    }
+-
+-    // A local Binder keeps pixel data out of the Intent parcel. After process death use the sample.
+-    internal class Source(val rotation: Int) : android.os.Binder() {
+-        @Volatile var frame: GameActivity.FrameSnapshot? = null
+-    }
+-
+-    companion object {
+-        internal const val SOURCE = "com.pockethle.app.SHADER_PREVIEW"
+-
+-        fun create(settings: GameSettings) = ShaderPreviewDialog().apply {
+-            arguments = Bundle().apply {
+-                putString("name", settings.displayShader)
+-                putString("filter", settings.upscaleFilter)
+-                putBundle("parameters", Bundle().apply {
+-                    settings.shaderParameters.forEach { (key, value) -> putFloat(key, value) }
+-                })
+-            }
+-        }
+-    }
+-}
+diff --git a/frontends/pocket-android/app/src/main/java/com/pockethle/app/ShaderTuner.kt b/frontends/pocket-android/app/src/main/java/com/pockethle/app/ShaderTuner.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ed8ad78237af422484ad16d569c1701e9123e2d
+--- /dev/null
++++ b/frontends/pocket-android/app/src/main/java/com/pockethle/app/ShaderTuner.kt
+@@ -0,0 +1,132 @@
++package com.pockethle.app
++
++import android.content.Context
++import android.view.Gravity
++import android.widget.Button
++import android.widget.CheckBox
++import android.widget.FrameLayout
++import android.widget.HorizontalScrollView
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.SeekBar
++import android.widget.TextView
++import androidx.core.view.ViewCompat
++import androidx.core.view.WindowInsetsCompat
++import kotlin.math.roundToInt
++
++// All dimensions are local to the usable area, below the toolbar.
++internal fun tuningViewport(w: Int, h: Int, density: Float): ControlRect {
++    if (w < 560 * density || w < h) return ControlRect(0, 0, w, (h + 1) / 2)
++    val side = minOf(w / 4, (260 * density).roundToInt())
++    return ControlRect(side, 0, w - 2 * side, h)
++}
++
++/** A transparent centre leaves the existing surface and its pointer input in place. */
++internal class ShaderTuner(
++    context: Context,
++    private val saved: ExternalShader.Effect,
++    private val applyEffect: (ExternalShader.Effect, Boolean) -> Unit,
++    private val finish: (ExternalShader.Effect, Boolean) -> Unit,
++) : FrameLayout(context) {
++    private var draft = saved
++    private val original = CheckBox(context).apply { text = "Original" }
++    private val bar = HorizontalScrollView(context)
++    private val left = ScrollView(context)
++    private val right = ScrollView(context)
++
++    init {
++        // The game host is always dark, including when Android uses a light theme.
++        val colors = context.obtainStyledAttributes(intArrayOf(android.R.attr.colorBackground))
++        val background = colors.getColor(0, 0xff080d15.toInt())
++        colors.recycle()
++        for (panel in listOf(bar, left, right)) panel.setBackgroundColor(background)
++        val buttons = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
++        fun button(label: String, action: () -> Unit) {
++            buttons.addView(Button(context).apply {
++                text = label
++                isAllCaps = false
++                setOnClickListener { action() }
++            })
++        }
++        button("Save") { finish(draft, true) }
++        button("Defaults") {
++            draft = saved.copy(values = emptyMap())
++            populate()
++            if (original.isChecked) original.isChecked = false else applyEffect(draft, false)
++        }
++        original.setOnCheckedChangeListener { _, checked -> applyEffect(draft, checked) }
++        buttons.addView(original)
++        button("Cancel") { cancel() }
++        bar.addView(buttons)
++        addView(bar)
++        addView(left)
++        addView(right)
++        populate()
++    }
++
++    fun cancel() = finish(saved, false)
++
++    private fun populate() {
++        val params = requireNotNull(saved.preset).parameters
++        val split = (params.size + 1) / 2
++        val numbers = java.text.DecimalFormat("0.######")
++        fun column(scroll: ScrollView, items: List<LibretroPreset.Parameter>) {
++            scroll.removeAllViews()
++            val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
++            scroll.addView(list)
++            for (p in items) {
++                val label = TextView(context).apply { gravity = Gravity.CENTER }
++                fun update(value: Float) {
++                    label.text = p.label + "  " + if (p.step < 0.000001f) value.toString() else numbers.format(value)
++                }
++                list.addView(label)
++                val value = p.value(draft.values)
++                update(value)
++                list.addView(SeekBar(context).apply {
++                    contentDescription = p.label
++                    minimumHeight = dp(44)
++                    max = ((p.max - p.min) / p.step).roundToInt()
++                    progress = ((value - p.min) / p.step).roundToInt()
++                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
++                        override fun onProgressChanged(bar: SeekBar, index: Int, fromUser: Boolean) {
++                            if (!fromUser) return
++                            val next = (p.min + index * p.step).coerceIn(p.min, p.max)
++                            update(next)
++                            draft = draft.copy(values = draft.values + (p.id to next))
++                            applyEffect(draft, original.isChecked)
++                        }
++                        override fun onStartTrackingTouch(bar: SeekBar) {}
++                        override fun onStopTrackingTouch(bar: SeekBar) {}
++                    })
++                })
++            }
++        }
++        column(left, params.take(split))
++        column(right, params.drop(split))
++    }
++
++    private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
++
++    fun arrange(width: Int, height: Int, game: LayoutParams) {
++        val safe = ViewCompat.getRootWindowInsets(this)?.getInsets(WindowInsetsCompat.Type.displayCutout())
++            ?: androidx.core.graphics.Insets.NONE
++        val w = (width - safe.left - safe.right).coerceAtLeast(1)
++        val top = safe.top + dp(52)
++        val h = (height - safe.bottom - top).coerceAtLeast(1)
++        val screen = tuningViewport(w, h, resources.displayMetrics.density)
++        val side = if (screen.x == 0) w / 2 else screen.x
++        val offset = if (screen.x == 0) screen.h else 0
++        game.setMargins(safe.left + screen.x, top, safe.right + screen.x, safe.bottom + h - screen.h)
++        fun place(view: android.view.View, x: Int, y: Int, width: Int, height: Int) {
++            val p = view.layoutParams as LayoutParams
++            p.gravity = Gravity.TOP or Gravity.LEFT
++            p.leftMargin = x
++            p.topMargin = y
++            p.width = width
++            p.height = height
++        }
++        place(bar, safe.left, safe.top, w, dp(52))
++        place(left, safe.left, top + offset, side, h - offset)
++        place(right, safe.left + w - side, top + offset, side, h - offset)
++    }
++}
+diff --git a/frontends/pocket-android/app/src/test/java/com/pockethle/app/ShaderTunerTest.kt b/frontends/pocket-android/app/src/test/java/com/pockethle/app/ShaderTunerTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c34add8ad46b6ce8031a73523eb78a15aa07099
+--- /dev/null
++++ b/frontends/pocket-android/app/src/test/java/com/pockethle/app/ShaderTunerTest.kt
+@@ -0,0 +1,23 @@
++package com.pockethle.app
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class ShaderTunerTest {
++    @Test fun landscapeReservesEqualSidesAndNarrowWindowsKeepTheFullWidth() {
++        for (density in listOf(1f, 2.625f, 3f)) {
++            for ((w, h) in listOf(2400 to 924, 1080 to 2019, 1281 to 720, 480 to 300)) {
++                val screen = tuningViewport(w, h, density)
++                assertTrue(screen.w > 0 && screen.h > 0)
++                assertEquals(w, screen.x * 2 + screen.w)
++                if (w < h || w < 560 * density) {
++                    assertEquals(w, screen.w)
++                    assertTrue(screen.h in h / 2 until h)
++                } else {
++                    assertEquals(h, screen.h)
++                    assertTrue(screen.x >= 139 * density)
++                }
++            }
++        }
++    }
++}
+diff --git a/frontends/pocket-desktop/src/app.rs b/frontends/pocket-desktop/src/app.rs
+index 3ca01eb88e4706a45189dfdedb268adf7c8b7389..62c8986e33e4122f3d1d257ddaa9047aa84d2bc4 100644
+--- a/frontends/pocket-desktop/src/app.rs
++++ b/frontends/pocket-desktop/src/app.rs
+@@ -1501,6 +1501,9 @@ impl PocketLauncher {
+                     if let Some(worker) = self.run_thread.take() {
+                         let _ = worker.join();
+                     }
++                    if self.shader_library.tuner.take().is_some() {
++                        self.game_settings_draft = None;
++                    }
+                     self.last_frame_status = Some(outcome.summary.clone());
+                     // A finished game's final image is not displayed in the
+                     // library. Drop it and all UI-held sources before retirement.
+@@ -2234,6 +2237,9 @@ impl PocketLauncher {
+     }
+ 
+     fn return_to_library(&mut self, ctx: &egui::Context) {
++        if self.shader_library.tuner.take().is_some() {
++            self.game_settings_draft = None;
++        }
+         self.run_diagnostic = None;
+         self.grid_preview = false;
+         self.live_grid = false;
+@@ -4248,20 +4254,26 @@ impl PocketLauncher {
+             });
+         ui.add_space(10.0);
+         ui.separator();
+-        let preview_filter = self.reconstruction.as_ref().map(|_| {
+-            UpscaleFilter::from_id(&draft.upscale_filter).gpu_filter()
+-        });
+         self.shader_library.choose(
+             ui,
+             &id,
+             self.library.root(),
+             &mut draft.display_shader,
+             &mut draft.shader_parameters,
+-            preview_filter,
+-            self.last_frame_snapshot.as_ref()
+-                .filter(|_| self.running_game_id.as_ref() == Some(&id))
+-                .map(|frame| (frame, self.game_rotation)),
++            self.running_game_id.as_ref() == Some(&id)
++                && self.last_frame_snapshot.is_some()
++                && self.reconstruction.is_some()
++                && !self.launched_with_pack
++                && !self.live_grid,
+         );
++        if let Some(tuner) = &self.shader_library.tuner {
++            self.apply_display_shader(&draft.display_shader, &tuner.values);
++            self.game_settings_draft = Some((id, draft, display));
++            self.screen = Screen::Run;
++            self.release_all_keys();
++            ui.ctx().request_repaint();
++            return;
++        }
+         if !is_gizmondo {
+             ui.add_space(10.0);
+             ui.separator();
+@@ -4368,49 +4380,7 @@ impl PocketLauncher {
+             }
+         }
+         if save_clicked {
+-            self.grid_preview = false;
+-            self.stylus_editor = None;
+-            self.release_all_keys();
+-            let shader_changed = self.running_game_id.as_deref() == Some(id.as_str())
+-                && self.library.get(&id).is_some_and(|game| {
+-                    game.settings.display_shader != draft.display_shader
+-                        || game.settings.shader_parameters != draft.shader_parameters
+-                });
+-            if let Err(e) = self.library.update_settings(&id, draft.clone()) {
+-                self.status = format!("Could not save application settings: {e}");
+-                self.game_settings_draft = Some((id, draft, display));
+-                return;
+-            } else {
+-                if shader_changed && !self.launched_with_pack {
+-                    if let (Some(renderer), Some(game)) =
+-                        (&self.reconstruction, self.library.get(&id))
+-                    {
+-                        renderer
+-                            .lock()
+-                            .unwrap_or_else(|e| e.into_inner())
+-                            .external
+-                            .select(
+-                                self.library.root(),
+-                                &game.settings.display_shader,
+-                                &game.settings.shader_parameters,
+-                            );
+-                    }
+-                }
+-                self.status = if shader_changed
+-                    && (self.launched_with_pack
+-                        || pocket_session::graphics_pack::is_pack(&draft.display_shader))
+-                {
+-                    "Settings saved. Restart the game to apply graphics pack changes."
+-                } else {
+-                    "Application settings saved."
+-                }
+-                .to_string();
+-            }
+-            self.screen = if self.running_game.is_some() {
+-                Screen::Run
+-            } else {
+-                Screen::Library
+-            };
++            self.save_game_options(id, draft, display);
+         } else if cancel_clicked {
+             self.stylus_editor = None;
+             self.screen = if self.running_game.is_some() {
+@@ -4423,6 +4393,117 @@ impl PocketLauncher {
+         }
+     }
+ 
++    fn save_game_options(
++        &mut self,
++        id: String,
++        draft: GameSettings,
++        display: Option<DisplayChoices>,
++    ) {
++        self.grid_preview = false;
++        self.stylus_editor = None;
++        if self.screen != Screen::Run {
++            self.release_all_keys();
++        }
++        let shader_changed = self.running_game_id.as_deref() == Some(id.as_str())
++            && self.library.get(&id).is_some_and(|game| {
++                game.settings.display_shader != draft.display_shader
++                    || game.settings.shader_parameters != draft.shader_parameters
++            });
++        if let Err(e) = self.library.update_settings(&id, draft.clone()) {
++            self.status = format!("Could not save application settings: {e}");
++            if self.screen == Screen::Run {
++                self.release_all_keys();
++                self.apply_saved_shader();
++                self.screen = Screen::GameSettings;
++            }
++            self.game_settings_draft = Some((id, draft, display));
++            return;
++        }
++        if shader_changed {
++            self.apply_saved_shader();
++        }
++        self.status = if shader_changed
++            && (self.launched_with_pack
++                || pocket_session::graphics_pack::is_pack(&draft.display_shader))
++        {
++            "Settings saved. Restart the game to apply graphics pack changes."
++        } else {
++            "Application settings saved."
++        }
++        .to_string();
++        self.screen = if self.running_game.is_some() {
++            Screen::Run
++        } else {
++            Screen::Library
++        };
++    }
++
++    fn apply_display_shader(&self, name: &str, values: &pocket_library::shader_preset::Values) {
++        if let Some(renderer) = &self.reconstruction {
++            renderer
++                .lock()
++                .unwrap_or_else(|e| e.into_inner())
++                .external
++                .select(self.library.root(), name, values);
++        }
++    }
++
++    fn apply_saved_shader(&self) {
++        if !self.launched_with_pack {
++            if let Some(game) = self
++                .running_game_id
++                .as_ref()
++                .and_then(|id| self.library.get(id))
++            {
++                self.apply_display_shader(
++                    &game.settings.display_shader,
++                    &game.settings.shader_parameters,
++                );
++            }
++        }
++    }
++
++    fn ui_tune_shader(&mut self, ui: &mut egui::Ui) {
++        use crate::shader_library::TuneAction;
++        let Some((_, draft, _)) = self.game_settings_draft.as_ref() else {
++            self.shader_library.tuner = None;
++            self.apply_saved_shader();
++            return;
++        };
++        let Some(tuner) = self.shader_library.tuner.as_mut() else {
++            return;
++        };
++        let (image, action) = tuner.show(ui, &draft.display_shader);
++        if image.is_positive() {
++            ui.allocate_ui_at_rect(image, |ui| self.ui_fullscreen_game(ui));
++        }
++        match action {
++            TuneAction::Save => {
++                if let (Some(tuner), Some((id, mut draft, display))) = (
++                    self.shader_library.tuner.take(),
++                    self.game_settings_draft.take(),
++                ) {
++                    draft.shader_parameters = tuner.values;
++                    self.save_game_options(id, draft, display);
++                }
++            }
++            TuneAction::Cancel => {
++                self.shader_library.tuner = None;
++                self.apply_saved_shader();
++                self.release_all_keys();
++                self.screen = Screen::GameSettings;
++            }
++            TuneAction::Update => {
++                if let (Some(tuner), Some((_, draft, _))) =
++                    (&self.shader_library.tuner, &self.game_settings_draft)
++                {
++                    self.apply_display_shader(&draft.display_shader, &tuner.values);
++                }
++            }
++            TuneAction::None => {}
++        }
++    }
++
+     fn set_fullscreen(&mut self, ctx: &egui::Context, enabled: bool) {
+         self.release_all_keys();
+         if enabled && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+@@ -4486,12 +4567,17 @@ impl PocketLauncher {
+             let video_turns = rotation_turns(self.game_rotation);
+             let ctx = ui.ctx().clone();
+             let transform = rotation_transform(self.game_rotation);
++            let original = self
++                .shader_library
++                .tuner
++                .as_ref()
++                .is_some_and(|t| t.original);
+             ui.painter().add(egui::PaintCallback {
+                 rect,
+                 callback: std::sync::Arc::new(eframe::egui_glow::CallbackFn::new(
+                     move |info, painter| {
+                         let mut renderer = renderer.lock().unwrap_or_else(|e| e.into_inner());
+-                        renderer.paint(painter.gl(), transform, filter);
++                        renderer.paint_image(painter.gl(), transform, filter, original);
+                         if let Some(image_id) = renderer.drawn_image_id() {
+                             frame_stats.record_frame(image_id);
+                         }
+@@ -4751,7 +4837,7 @@ impl PocketLauncher {
+     }
+ 
+     fn ui_fullscreen_game(&mut self, ui: &mut egui::Ui) {
+-        if self.direct_keyboard {
++        if self.direct_keyboard && self.shader_library.tuner.is_none() {
+             ui.horizontal(|ui| {
+                 ui.add_space(crate::fullscreen_layout::host_actions_padding(
+                     ui.available_width(),
+@@ -4783,7 +4869,10 @@ impl PocketLauncher {
+             (available.height() * dpi).floor() as u32,
+         ];
+         let fit = crate::fullscreen_layout::panel_fullscreen_fit(physical, native);
+-        let [left, top, width, height] = if fit.width > physical[0] || fit.height > physical[1] {
++        let [left, top, width, height] = if self.shader_library.tuner.is_some()
++            || fit.width > physical[0]
++            || fit.height > physical[1]
++        {
+             crate::fullscreen_layout::aspect_fit(physical, native)
+         } else {
+             [fit.left, fit.top, fit.width, fit.height]
+@@ -5399,6 +5488,10 @@ impl PocketLauncher {
+         settings.rotation = rotation;
+         if let Err(e) = self.library.update_settings(&id, settings) {
+             self.status = format!("Could not save rotation: {e}");
++        } else if let Some((game, draft, _)) = &mut self.game_settings_draft {
++            if game == &id {
++                draft.rotation = rotation;
++            }
+         }
+     }
+ 
+@@ -6645,6 +6738,9 @@ impl PocketLauncher {
+             self.status = format!("Could not save filter: {error}");
+             return;
+         }
++        if let Some((_, draft, _)) = &mut self.game_settings_draft {
++            draft.upscale_filter = next.id().into();
++        }
+         self.upscale_filter = next;
+         self.status = format!("Upscaling filter: {}", next.label());
+         self.control_notice = Some((
+@@ -7793,7 +7889,8 @@ impl PocketLauncher {
+         // landscape title is unplayable until it is turned, and the user
+         // should not have to re-pick that on every launch.
+         self.running_is_gizmondo = is_gizmondo_game(game, self.library.root());
+-        self.launched_with_pack = pocket_session::graphics_pack::is_pack(&game.settings.display_shader);
++        self.launched_with_pack =
++            pocket_session::graphics_pack::is_pack(&game.settings.display_shader);
+         self.direct_keyboard = !self.running_is_gizmondo
+             && game
+                 .settings
+@@ -7997,9 +8094,6 @@ impl eframe::App for PocketLauncher {
+             .lock()
+             .unwrap_or_else(|e| e.into_inner())
+             .finish_and_wait();
+-        if let Some(gl) = gl {
+-            self.shader_library.preview.destroy(gl);
+-        }
+         if let (Some(gl), Some(renderer)) = (gl, self.reconstruction.take()) {
+             renderer
+                 .lock()
+@@ -8052,9 +8146,6 @@ impl eframe::App for PocketLauncher {
+         );
+     }
+     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+-        if self.screen != Screen::GameSettings || self.grid_preview || self.stylus_editor.is_some() {
+-            self.shader_library.preview.close(ctx);
+-        }
+         let released = self
+             .center_tap
+             .borrow_mut()
+@@ -8586,7 +8677,7 @@ impl eframe::App for PocketLauncher {
+             }
+         }
+         let console_only = fullscreen && self.screen == Screen::Run;
+-        if !console_only {
++        if !console_only && self.shader_library.tuner.is_none() {
+             egui::TopBottomPanel::top("top").show(ctx, |ui| {
+                 ui.add_enabled_ui(
+                     self.information_game.is_none()
+@@ -8617,7 +8708,9 @@ impl eframe::App for PocketLauncher {
+             });
+         }
+         let central = egui::CentralPanel::default();
+-        let central = if console_only {
++        let central = if self.shader_library.tuner.is_some() {
++            central
++        } else if console_only {
+             central.frame(egui::Frame::none().fill(Color32::BLACK))
+         } else if self.screen == Screen::Run {
+             central.frame(egui::Frame::none())
+@@ -8633,6 +8726,10 @@ impl eframe::App for PocketLauncher {
+                 ui.label(&self.status);
+                 return;
+             }
++            if self.screen == Screen::Run && self.shader_library.tuner.is_some() {
++                self.ui_tune_shader(ui);
++                return;
++            }
+             if console_only {
+                 self.ui_fullscreen_game(ui);
+                 return;
+diff --git a/frontends/pocket-desktop/src/desktop_main.rs b/frontends/pocket-desktop/src/desktop_main.rs
+index 0273302f5eb8eab9252c4b7b4180988a61cfe3a6..a6e2f2d2924c3aafbd36eb8deca2dc97324d34ee 100644
+--- a/frontends/pocket-desktop/src/desktop_main.rs
++++ b/frontends/pocket-desktop/src/desktop_main.rs
+@@ -38,7 +38,6 @@ mod rumble;
+ mod runner;
+ mod screenshot;
+ mod shader_library;
+-mod shader_preview;
+ mod smaa;
+ mod toolbar_ui;
+ 
+diff --git a/frontends/pocket-desktop/src/reconstruction.rs b/frontends/pocket-desktop/src/reconstruction.rs
+index 526406cac780966a123792ca0a9d8ec611a463c8..321c5b4ce240ef808eec65986a4137d1aa748887 100644
+--- a/frontends/pocket-desktop/src/reconstruction.rs
++++ b/frontends/pocket-desktop/src/reconstruction.rs
+@@ -216,6 +216,7 @@ impl Reconstruction {
+     pub fn drawn_image_id(&self) -> Option<u64> {
+         self.drawn_image_id
+     }
++    #[cfg(all(test, target_os = "linux"))]
+     pub fn paint(&mut self, gl: &glow::Context, uv: [f32; 6], filter: i32) {
+         self.paint_image(gl, uv, filter, false);
+     }
+diff --git a/frontends/pocket-desktop/src/reconstruction_tests.rs b/frontends/pocket-desktop/src/reconstruction_tests.rs
+index f7bb87145e781f387a58b74d8959ab78c271f154..d81147f3e31d42440c2a17da099a59f901646dcf 100644
+--- a/frontends/pocket-desktop/src/reconstruction_tests.rs
++++ b/frontends/pocket-desktop/src/reconstruction_tests.rs
+@@ -283,6 +283,9 @@ unsafe fn repaint(
+     uv: [f32; 6],
+ ) -> Vec<u8> {
+     r.paint(gl, uv, filter);
++    read_output(gl)
++}
++unsafe fn read_output(gl: &glow::Context) -> Vec<u8> {
+     let mut pixels = vec![0; 96 * 64 * 4];
+     gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+     gl.read_pixels(
+@@ -1070,6 +1073,9 @@ fn libretro_presets_rotate_filter_and_recover() {
+                     .select(root, "DetailColor.glslp", &Default::default());
+                 let enhanced = repaint(&gl, &mut r, 0, coords);
+                 assert!(enhanced != identity);
++                r.paint_image(&gl, coords, 1, true);
++                assert!(read_output(&gl) == reference);
++                assert!(repaint(&gl, &mut r, 0, coords) == enhanced);
+                 assert!(
+                     r.external.take_notice().is_none(),
+                     "Parameter changes must not relink"
+@@ -1329,22 +1335,3 @@ fn external_effects_reload_and_restore_on_a_retained_frame() {
+         }
+     }
+ }
+-
+-#[test]
+-#[ignore = "requires native EGL desktop GL/GLES"]
+-fn shader_preview_compares_without_changing_the_selection() {
+-    unsafe {
+-        for es in [false, true] {
+-            let ui = Ui::new(es);
+-            let gl =
+-                glow::Context::from_loader_function_cstr(|n| (ui.get)(n.as_ptr()).cast_const());
+-            let (texture, target) = output(&gl, 320, 240);
+-            gl.viewport(0, 0, 320, 240);
+-            gl.disable(glow::DITHER);
+-            crate::shader_preview::check_comparison(&gl);
+-            gl.delete_framebuffer(target);
+-            gl.delete_texture(texture);
+-            assert_eq!(gl.get_error(), glow::NO_ERROR);
+-        }
+-    }
+-}
+diff --git a/frontends/pocket-desktop/src/shader_library.rs b/frontends/pocket-desktop/src/shader_library.rs
+index 474e6674b36d203fe7eddfcc8e036cd8f63e30ce..cb953dd8ae35dd48ea35b2f63ea8795418adf801 100644
+--- a/frontends/pocket-desktop/src/shader_library.rs
++++ b/frontends/pocket-desktop/src/shader_library.rs
+@@ -127,9 +127,101 @@ fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
+     Ok(file)
+ }
+ 
++pub struct Tuner {
++    params: Vec<Parameter>,
++    pub values: Values,
++    pub original: bool,
++}
++
++pub enum TuneAction {
++    Save,
++    Cancel,
++    Update,
++    None,
++}
++
++fn regions(room: egui::Rect) -> [egui::Rect; 3] {
++    let mut image = room;
++    let (mut left, mut right) = (room, room);
++    if room.width() < 600.0 || room.height() > room.width() {
++        image.max.y = room.center().y;
++        left.min.y = image.bottom() + 4.0;
++        right.min.y = left.top();
++        left.max.x = room.center().x - 4.0;
++        right.min.x = room.center().x + 4.0;
++    } else {
++        let side = (room.width() * 0.21).clamp(160.0, 300.0);
++        left.max.x = room.left() + side;
++        right.min.x = room.right() - side;
++        image.min.x = left.right() + 6.0;
++        image.max.x = right.left() - 6.0;
++    }
++    [left, image, right]
++}
++
++impl Tuner {
++    pub fn show(&mut self, ui: &mut egui::Ui, name: &str) -> (egui::Rect, TuneAction) {
++        let mut action = TuneAction::None;
++        ui.horizontal_wrapped(|ui| {
++            ui.spacing_mut().interact_size.y = 30.0;
++            ui.spacing_mut().button_padding.x = 12.0;
++            if ui
++                .button("Save")
++                .on_hover_text("Save Game Options and return to play")
++                .clicked()
++            {
++                action = TuneAction::Save;
++            }
++            if ui.button("Defaults").clicked() {
++                self.values.clear();
++                self.original = false;
++                action = TuneAction::Update;
++            }
++            ui.checkbox(&mut self.original, "Original")
++                .on_hover_text("Keep the filter, bypass the shader");
++            if ui.button("Cancel").clicked() {
++                action = TuneAction::Cancel;
++            }
++            ui.strong(name);
++        });
++        ui.separator();
++        let [left, image, right] = regions(ui.available_rect_before_wrap());
++        let (first, last) = self.params.split_at(self.params.len().div_ceil(2));
++        for (index, (area, params)) in [(left, first), (right, last)].into_iter().enumerate() {
++            ui.allocate_ui_at_rect(area, |ui| {
++                ui.set_clip_rect(area.intersect(ui.clip_rect()));
++                egui::ScrollArea::vertical()
++                    .id_source(("tune", name, index))
++                    .show(ui, |ui| {
++                        ui.spacing_mut().slider_width = (ui.available_width() - 66.0).max(40.0);
++                        for p in params {
++                            let mut v = p.value(&self.values);
++                            ui.label(&p.label);
++                            if ui
++                                .add(
++                                    egui::Slider::new(&mut v, p.min..=p.max)
++                                        .step_by(p.step as f64)
++                                        .drag_value_speed(p.step as f64),
++                                )
++                                .changed()
++                            {
++                                if let Some(number) = serde_json::Number::from_f64(v as f64) {
++                                    self.values.insert(p.id.clone(), number);
++                                    action = TuneAction::Update;
++                                }
++                            }
++                            ui.add_space(5.0);
++                        }
++                    });
++            });
++        }
++        (image, action)
++    }
++}
++
+ #[derive(Default)]
+ pub struct ShaderLibrary {
+-    pub preview: crate::shader_preview::Preview,
++    pub tuner: Option<Tuner>,
+     names: Vec<String>,
+     targets: std::collections::HashMap<String, String>,
+     controls: Option<(String, Result<Vec<Parameter>, String>)>,
+@@ -169,8 +261,7 @@ impl ShaderLibrary {
+         root: &Path,
+         selection: &mut String,
+         values: &mut Values,
+-        preview_filter: Option<i32>,
+-        game: Option<(&crate::runner::FrameSnapshot, pocket_library::RotationPref)>,
++        live: bool,
+     ) {
+         let before = selection.clone();
+         ui.heading("Shaders");
+@@ -204,13 +295,9 @@ impl ShaderLibrary {
+             self.controls = None;
+         }
+         if is_pack(selection) {
+-            self.preview.close(ui.ctx());
+-            ui.weak("3D graphics pack · Restart the game to apply or remove. No still preview.");
++            ui.weak("3D graphics pack · Restart the game to apply or remove.");
+             return;
+         }
+-        if let Some(filter) = preview_filter {
+-            self.preview.show(ui, root, selection, values, filter, game);
+-        }
+         if !selection.to_ascii_lowercase().ends_with(".glslp") {
+             return;
+         }
+@@ -235,25 +322,17 @@ impl ShaderLibrary {
+                 return;
+             }
+         };
+-        for param in params {
+-            let mut value = param.value(values);
+-            let response = controller_ui::add_enabled(
+-                ui,
+-                true,
+-                egui::Slider::new(&mut value, param.min..=param.max)
+-                    .step_by(param.step as f64)
+-                    .text(&param.label),
+-            );
+-            if response.changed() {
+-                if let Some(number) = serde_json::Number::from_f64(value as f64) {
+-                    values.insert(param.id.clone(), number);
+-                    ui.ctx().request_repaint();
+-                }
+-            }
++        if params.is_empty() {
++            return;
+         }
+-        if !params.is_empty() && controller_ui::button(ui, "Reset shader parameters").clicked() {
+-            values.clear();
+-            ui.ctx().request_repaint();
++        if !live {
++            ui.weak("Tune this preset during gameplay.");
++        } else if controller_ui::button(ui, "Tune Shader").clicked() {
++            self.tuner = Some(Tuner {
++                params: params.clone(),
++                values: values.clone(),
++                original: false,
++            });
+         }
+     }
+ 
+@@ -312,6 +391,24 @@ impl ShaderLibrary {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn tuning_columns_leave_the_game_visible() {
++        for (w, h) in [(1280., 720.), (600., 360.), (390., 800.), (520., 320.)] {
++            let room = egui::Rect::from_min_size(egui::pos2(8., 46.), egui::vec2(w, h));
++            let [left, image, right] = regions(room);
++            for area in [left, image, right] {
++                assert!(area.is_positive() && room.contains_rect(area));
++            }
++            assert_eq!(left.size(), right.size());
++            assert!(!image.intersects(left) && !image.intersects(right) && !left.intersects(right));
++            if w < 600.0 {
++                assert_eq!(image.width(), w);
++            } else {
++                assert_eq!(image.height(), h);
++            }
++        }
++    }
++
+     #[test]
+     fn graphics_pack_is_private_and_filtered_by_game() {
+         let dir = tempfile::tempdir().unwrap();
+diff --git a/frontends/pocket-desktop/src/shader_preview.rs b/frontends/pocket-desktop/src/shader_preview.rs
+deleted file mode 100644
+index 957c028ed1f1586eac3e4c3027286dc30150caa0..0000000000000000000000000000000000000000
+--- a/frontends/pocket-desktop/src/shader_preview.rs
++++ /dev/null
+@@ -1,342 +0,0 @@
+-//! A standalone presenter. The game, captures and FPS counters never see the sample.
+-use crate::{controller_ui, reconstruction::Reconstruction, runner::FrameSnapshot};
+-use eframe::{egui, glow};
+-use pocket_library::{shader_preset::Values, RotationPref};
+-use std::{
+-    path::{Path, PathBuf},
+-    sync::{Arc, Mutex},
+-};
+-
+-const SAMPLE: &[u8] = include_bytes!("../../shared-assets/shaders/preview.png");
+-
+-fn sample() -> Result<FrameSnapshot, String> {
+-    let image = image::load_from_memory(SAMPLE)
+-        .map_err(|e| e.to_string())?
+-        .into_rgba8();
+-    let (width, height) = image.dimensions();
+-    Ok(FrameSnapshot {
+-        image_id: FrameSnapshot::next_image_id(),
+-        presentation_stats: Default::default(),
+-        width,
+-        height,
+-        texture_width: width,
+-        texture_height: height,
+-        rgba: image.into_raw(),
+-        rgb565: None,
+-        text_input: false,
+-        shared: None,
+-        deferred: None,
+-        backlight: 11,
+-    })
+-}
+-
+-struct Frozen {
+-    frame: FrameSnapshot,
+-    rotation: RotationPref,
+-}
+-
+-impl Frozen {
+-    fn capture((frame, rotation): (&FrameSnapshot, RotationPref)) -> Option<Arc<Self>> {
+-        if frame.width == 0
+-            || frame.height == 0
+-            || frame.texture_width == 0
+-            || frame.texture_height == 0
+-        {
+-            return None;
+-        }
+-        let mut frame = frame.cpu_only().ok()?;
+-        frame.presentation_stats = Default::default();
+-        Some(Arc::new(Self { frame, rotation }))
+-    }
+-}
+-
+-struct Selection {
+-    frozen: Option<Arc<Frozen>>,
+-    root: PathBuf,
+-    name: String,
+-    filter: i32,
+-    values: Values,
+-}
+-
+-#[derive(Default)]
+-struct State {
+-    renderer: Option<Reconstruction>,
+-    selection: Option<Arc<Selection>>,
+-    error: Option<String>,
+-}
+-
+-impl State {
+-    fn destroy(&mut self, gl: &glow::Context) {
+-        if let Some(mut renderer) = self.renderer.take() {
+-            renderer.destroy(gl);
+-        }
+-        self.selection = None;
+-        self.error = None;
+-    }
+-
+-    fn draw(
+-        &mut self,
+-        gl: &glow::Context,
+-        selection: &Arc<Selection>,
+-        original: bool,
+-    ) -> Result<(), String> {
+-        if self
+-            .selection
+-            .as_ref()
+-            .is_none_or(|old| !Arc::ptr_eq(old, selection))
+-        {
+-            if self.selection.as_ref().is_some_and(|old| {
+-                old.filter != selection.filter
+-                    || old.name != selection.name
+-                    || old.root != selection.root
+-            }) {
+-                // A failed candidate must never display a different shader under its name.
+-                self.destroy(gl);
+-            }
+-            self.selection = Some(selection.clone());
+-            self.error = None;
+-            if self.renderer.is_none() {
+-                let frame = match &selection.frozen {
+-                    Some(game) => &game.frame,
+-                    None => &sample()?,
+-                };
+-                let mut renderer = Reconstruction::new(gl, None, Default::default(), false)?;
+-                renderer.queue(frame, selection.filter);
+-                self.renderer = Some(renderer);
+-            }
+-            if let Some(renderer) = &mut self.renderer {
+-                renderer
+-                    .external
+-                    .select(&selection.root, &selection.name, &selection.values);
+-            }
+-        }
+-        if let Some(renderer) = &mut self.renderer {
+-            let rotation = selection
+-                .frozen
+-                .as_ref()
+-                .map_or(RotationPref::None, |game| game.rotation);
+-            renderer.paint_image(
+-                gl,
+-                crate::app::rotation_transform(rotation),
+-                selection.filter,
+-                original,
+-            );
+-            let notice = renderer.external.take_notice();
+-            if self.error.is_none() && renderer.external.needs_depth() {
+-                return Err("Depth unavailable in preview. Showing the game filter only.".into());
+-            }
+-            if let Some(message) = notice {
+-                if !renderer.external.is_active() {
+-                    return Err(message);
+-                }
+-            }
+-        }
+-        Ok(())
+-    }
+-}
+-
+-#[derive(Default)]
+-pub struct Preview {
+-    open: bool,
+-    original: bool,
+-    selection: Option<Arc<Selection>>,
+-    state: Arc<Mutex<State>>,
+-}
+-
+-impl Preview {
+-    pub fn show(
+-        &mut self,
+-        ui: &mut egui::Ui,
+-        root: &Path,
+-        name: &str,
+-        values: &Values,
+-        filter: i32,
+-        game: Option<(&FrameSnapshot, RotationPref)>,
+-    ) {
+-        if name.is_empty()
+-            || (game.is_none() && self.selection.as_ref().is_some_and(|s| s.frozen.is_some()))
+-        {
+-            self.close(ui.ctx());
+-            return;
+-        }
+-        controller_ui::checkbox(ui, &mut self.open, "Preview shader");
+-        if !self.open {
+-            self.close(ui.ctx());
+-            return;
+-        }
+-        let reset = self
+-            .selection
+-            .as_ref()
+-            .is_none_or(|old| old.name != name || old.filter != filter || old.root != root);
+-        if reset {
+-            self.original = false;
+-        }
+-        controller_ui::checkbox(ui, &mut self.original, "Show without shader");
+-        // Freeze once. Shader and slider changes must compare the same source.
+-        let frozen = match &self.selection {
+-            Some(old) => old.frozen.clone(),
+-            None => game.and_then(Frozen::capture),
+-        };
+-        let aspect = frozen.as_ref().map_or(4. / 3., |game| {
+-            let ratio = game.frame.width as f32 / game.frame.height as f32;
+-            if game.rotation.is_quarter_turn() {
+-                ratio.recip()
+-            } else {
+-                ratio
+-            }
+-        });
+-        let width = ui.available_width().clamp(1., 480.).min(360. * aspect);
+-        let (rect, _) =
+-            ui.allocate_exact_size(egui::vec2(width, width / aspect), egui::Sense::hover());
+-        if reset
+-            || self
+-                .selection
+-                .as_ref()
+-                .is_none_or(|old| old.values != *values)
+-        {
+-            self.selection = Some(Arc::new(Selection {
+-                frozen,
+-                root: root.to_owned(),
+-                name: name.to_owned(),
+-                values: values.clone(),
+-                filter,
+-            }));
+-        } else if let Some(error) = &self.state.lock().unwrap_or_else(|e| e.into_inner()).error {
+-            ui.colored_label(ui.visuals().error_fg_color, error);
+-        }
+-        if !ui.is_rect_visible(rect) {
+-            return;
+-        }
+-        let Some(selection) = self.selection.clone() else {
+-            return;
+-        };
+-        let original = self.original;
+-        let state = self.state.clone();
+-        let ctx = ui.ctx().clone();
+-        ui.painter().add(egui::PaintCallback {
+-            rect,
+-            callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_, painter| {
+-                let gl = painter.gl();
+-                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+-                if let Err(message) = state.draw(gl, &selection, original) {
+-                    state.error = Some(message);
+-                    ctx.request_repaint();
+-                }
+-            })),
+-        });
+-    }
+-
+-    pub fn close(&mut self, ctx: &egui::Context) {
+-        self.open = false;
+-        if self.selection.take().is_none() {
+-            return;
+-        }
+-        let state = self.state.clone();
+-        // Like session cleanup, deletion needs the paint thread's current context.
+-        ctx.layer_painter(egui::LayerId::background())
+-            .add(egui::PaintCallback {
+-                rect: ctx.screen_rect(),
+-                callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_, painter| {
+-                    state
+-                        .lock()
+-                        .unwrap_or_else(|e| e.into_inner())
+-                        .destroy(painter.gl());
+-                })),
+-            });
+-    }
+-
+-    pub fn destroy(&mut self, gl: &glow::Context) {
+-        self.state
+-            .lock()
+-            .unwrap_or_else(|e| e.into_inner())
+-            .destroy(gl);
+-    }
+-}
+-
+-#[cfg(all(test, target_os = "linux"))]
+-pub(crate) fn check_comparison(gl: &glow::Context) {
+-    use glow::HasContext;
+-    let read = || unsafe {
+-        let mut pixels = vec![0; 320 * 240 * 4];
+-        gl.read_pixels(
+-            0,
+-            0,
+-            320,
+-            240,
+-            glow::RGBA,
+-            glow::UNSIGNED_BYTE,
+-            glow::PixelPackData::Slice(&mut pixels),
+-        );
+-        assert_eq!(gl.get_error(), glow::NO_ERROR);
+-        pixels
+-    };
+-    let dir = tempfile::tempdir().unwrap();
+-    let root = dir.path();
+-    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shaders");
+-    for path in ["PocketLCD.glsl", "Retro/DetailColor.glslp"] {
+-        crate::shader_library::install(root, &examples.join(path)).unwrap();
+-    }
+-    let selection = |name: &str, values| {
+-        Arc::new(Selection {
+-            frozen: None,
+-            root: root.into(),
+-            name: name.into(),
+-            values,
+-            filter: 1,
+-        })
+-    };
+-    let mut state = State::default();
+-    let lcd = selection("PocketLCD.glsl", Values::new());
+-    state.draw(gl, &lcd, true).unwrap();
+-    let plain = read();
+-    state.draw(gl, &lcd, false).unwrap();
+-    assert!(read() != plain);
+-    let preset = selection("DetailColor.glslp", Values::new());
+-    state.draw(gl, &preset, false).unwrap();
+-    let enhanced = read();
+-    assert!(enhanced != plain);
+-    state.draw(gl, &preset, true).unwrap();
+-    assert!(read() == plain);
+-    state.draw(gl, &preset, false).unwrap();
+-    assert!(read() == enhanced);
+-    // Below 0.5, the preset falls back to its default saturation.
+-    let invalid = selection(
+-        "DetailColor.glslp",
+-        Values::from([("SATURATION".into(), 0.into())]),
+-    );
+-    state.draw(gl, &invalid, false).unwrap();
+-    assert!(read() == enhanced);
+-    let changed = selection(
+-        "DetailColor.glslp",
+-        Values::from([(
+-            "SATURATION".into(),
+-            serde_json::Number::from_f64(0.5).unwrap(),
+-        )]),
+-    );
+-    state.draw(gl, &changed, true).unwrap();
+-    assert!(read() == plain);
+-    state.draw(gl, &changed, false).unwrap();
+-    assert!(read() != enhanced);
+-    let missing = selection("Missing.glsl", Values::new());
+-    assert!(state.draw(gl, &missing, false).is_err());
+-    assert!(read() == plain);
+-    state.destroy(gl);
+-    assert!(state.renderer.is_none());
+-
+-    // Freeze before changing the source. Neither shader selection nor bypass may
+-    // replace this image with the next game frame or the demonstration scene.
+-    let mut game = sample().unwrap();
+-    game.rgba.fill(128);
+-    let mut live = selection("PocketLCD.glsl", Values::new());
+-    Arc::get_mut(&mut live).unwrap().frozen = Frozen::capture((&game, RotationPref::Cw90));
+-    game.rgba.clear();
+-    assert!(Frozen::capture((&game, RotationPref::None)).is_none());
+-    state.draw(gl, &live, true).unwrap();
+-    let frozen = read();
+-    assert!(frozen.chunks_exact(4).all(|p| p[0] == 128));
+-    state.draw(gl, &live, false).unwrap();
+-    assert!(read() != frozen);
+-    state.draw(gl, &live, true).unwrap();
+-    assert!(read() == frozen);
+-    state.destroy(gl);
+-}
+diff --git a/frontends/shared-assets/shaders/preview.png b/frontends/shared-assets/shaders/preview.png
+deleted file mode 100644
+index 13aa90fedf38a7af94768285b09c04ed0426ee77..0000000000000000000000000000000000000000
+GIT binary patch
+literal 0
+HcmV?d00001
+
+literal 7481
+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
+DQ(bcF
+
+diff --git a/tools/check-android-apk.py b/tools/check-android-apk.py
+index 83c77edc4c73054e2a490937f1daaa49f95a0f62..c858521775d054c6498b1a4f84dc4e7b455fd45e 100644
+--- a/tools/check-android-apk.py
++++ b/tools/check-android-apk.py
+@@ -10,7 +10,6 @@ from zipfile import BadZipFile, ZipFile
+ ROOT = Path(__file__).resolve().parents[1]
+ BRIDGE = "lib/arm64-v8a/libpockethle_jni.so"
+ SHADERS = (
+-    "preview.png",
+     "reconstruction.vert",
+     "libretro.vert",
+     "reconstruction.frag",

@@ -127,9 +127,101 @@ fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(file)
 }
 
+pub struct Tuner {
+    params: Vec<Parameter>,
+    pub values: Values,
+    pub original: bool,
+}
+
+pub enum TuneAction {
+    Save,
+    Cancel,
+    Update,
+    None,
+}
+
+fn regions(room: egui::Rect) -> [egui::Rect; 3] {
+    let mut image = room;
+    let (mut left, mut right) = (room, room);
+    if room.width() < 600.0 || room.height() > room.width() {
+        image.max.y = room.center().y;
+        left.min.y = image.bottom() + 4.0;
+        right.min.y = left.top();
+        left.max.x = room.center().x - 4.0;
+        right.min.x = room.center().x + 4.0;
+    } else {
+        let side = (room.width() * 0.21).clamp(160.0, 300.0);
+        left.max.x = room.left() + side;
+        right.min.x = room.right() - side;
+        image.min.x = left.right() + 6.0;
+        image.max.x = right.left() - 6.0;
+    }
+    [left, image, right]
+}
+
+impl Tuner {
+    pub fn show(&mut self, ui: &mut egui::Ui, name: &str) -> (egui::Rect, TuneAction) {
+        let mut action = TuneAction::None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 30.0;
+            ui.spacing_mut().button_padding.x = 12.0;
+            if ui
+                .button("Save")
+                .on_hover_text("Save Game Options and return to play")
+                .clicked()
+            {
+                action = TuneAction::Save;
+            }
+            if ui.button("Defaults").clicked() {
+                self.values.clear();
+                self.original = false;
+                action = TuneAction::Update;
+            }
+            ui.checkbox(&mut self.original, "Original")
+                .on_hover_text("Keep the filter, bypass the shader");
+            if ui.button("Cancel").clicked() {
+                action = TuneAction::Cancel;
+            }
+            ui.strong(name);
+        });
+        ui.separator();
+        let [left, image, right] = regions(ui.available_rect_before_wrap());
+        let (first, last) = self.params.split_at(self.params.len().div_ceil(2));
+        for (index, (area, params)) in [(left, first), (right, last)].into_iter().enumerate() {
+            ui.allocate_ui_at_rect(area, |ui| {
+                ui.set_clip_rect(area.intersect(ui.clip_rect()));
+                egui::ScrollArea::vertical()
+                    .id_source(("tune", name, index))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().slider_width = (ui.available_width() - 66.0).max(40.0);
+                        for p in params {
+                            let mut v = p.value(&self.values);
+                            ui.label(&p.label);
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut v, p.min..=p.max)
+                                        .step_by(p.step as f64)
+                                        .drag_value_speed(p.step as f64),
+                                )
+                                .changed()
+                            {
+                                if let Some(number) = serde_json::Number::from_f64(v as f64) {
+                                    self.values.insert(p.id.clone(), number);
+                                    action = TuneAction::Update;
+                                }
+                            }
+                            ui.add_space(5.0);
+                        }
+                    });
+            });
+        }
+        (image, action)
+    }
+}
+
 #[derive(Default)]
 pub struct ShaderLibrary {
-    pub preview: crate::shader_preview::Preview,
+    pub tuner: Option<Tuner>,
     names: Vec<String>,
     targets: std::collections::HashMap<String, String>,
     controls: Option<(String, Result<Vec<Parameter>, String>)>,
@@ -169,8 +261,7 @@ impl ShaderLibrary {
         root: &Path,
         selection: &mut String,
         values: &mut Values,
-        preview_filter: Option<i32>,
-        game: Option<(&crate::runner::FrameSnapshot, pocket_library::RotationPref)>,
+        live: bool,
     ) {
         let before = selection.clone();
         ui.heading("Shaders");
@@ -204,12 +295,8 @@ impl ShaderLibrary {
             self.controls = None;
         }
         if is_pack(selection) {
-            self.preview.close(ui.ctx());
-            ui.weak("3D graphics pack · Restart the game to apply or remove. No still preview.");
+            ui.weak("3D graphics pack · Restart the game to apply or remove.");
             return;
-        }
-        if let Some(filter) = preview_filter {
-            self.preview.show(ui, root, selection, values, filter, game);
         }
         if !selection.to_ascii_lowercase().ends_with(".glslp") {
             return;
@@ -235,25 +322,17 @@ impl ShaderLibrary {
                 return;
             }
         };
-        for param in params {
-            let mut value = param.value(values);
-            let response = controller_ui::add_enabled(
-                ui,
-                true,
-                egui::Slider::new(&mut value, param.min..=param.max)
-                    .step_by(param.step as f64)
-                    .text(&param.label),
-            );
-            if response.changed() {
-                if let Some(number) = serde_json::Number::from_f64(value as f64) {
-                    values.insert(param.id.clone(), number);
-                    ui.ctx().request_repaint();
-                }
-            }
+        if params.is_empty() {
+            return;
         }
-        if !params.is_empty() && controller_ui::button(ui, "Reset shader parameters").clicked() {
-            values.clear();
-            ui.ctx().request_repaint();
+        if !live {
+            ui.weak("Tune this preset during gameplay.");
+        } else if controller_ui::button(ui, "Tune Shader").clicked() {
+            self.tuner = Some(Tuner {
+                params: params.clone(),
+                values: values.clone(),
+                original: false,
+            });
         }
     }
 
@@ -311,6 +390,24 @@ impl ShaderLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tuning_columns_leave_the_game_visible() {
+        for (w, h) in [(1280., 720.), (600., 360.), (390., 800.), (520., 320.)] {
+            let room = egui::Rect::from_min_size(egui::pos2(8., 46.), egui::vec2(w, h));
+            let [left, image, right] = regions(room);
+            for area in [left, image, right] {
+                assert!(area.is_positive() && room.contains_rect(area));
+            }
+            assert_eq!(left.size(), right.size());
+            assert!(!image.intersects(left) && !image.intersects(right) && !left.intersects(right));
+            if w < 600.0 {
+                assert_eq!(image.width(), w);
+            } else {
+                assert_eq!(image.height(), h);
+            }
+        }
+    }
 
     #[test]
     fn graphics_pack_is_private_and_filtered_by_game() {

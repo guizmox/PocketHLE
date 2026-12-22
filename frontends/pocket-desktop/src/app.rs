@@ -1501,6 +1501,9 @@ impl PocketLauncher {
                     if let Some(worker) = self.run_thread.take() {
                         let _ = worker.join();
                     }
+                    if self.shader_library.tuner.take().is_some() {
+                        self.game_settings_draft = None;
+                    }
                     self.last_frame_status = Some(outcome.summary.clone());
                     // A finished game's final image is not displayed in the
                     // library. Drop it and all UI-held sources before retirement.
@@ -2234,6 +2237,9 @@ impl PocketLauncher {
     }
 
     fn return_to_library(&mut self, ctx: &egui::Context) {
+        if self.shader_library.tuner.take().is_some() {
+            self.game_settings_draft = None;
+        }
         self.run_diagnostic = None;
         self.grid_preview = false;
         self.live_grid = false;
@@ -4248,20 +4254,26 @@ impl PocketLauncher {
             });
         ui.add_space(10.0);
         ui.separator();
-        let preview_filter = self.reconstruction.as_ref().map(|_| {
-            UpscaleFilter::from_id(&draft.upscale_filter).gpu_filter()
-        });
         self.shader_library.choose(
             ui,
             &id,
             self.library.root(),
             &mut draft.display_shader,
             &mut draft.shader_parameters,
-            preview_filter,
-            self.last_frame_snapshot.as_ref()
-                .filter(|_| self.running_game_id.as_ref() == Some(&id))
-                .map(|frame| (frame, self.game_rotation)),
+            self.running_game_id.as_ref() == Some(&id)
+                && self.last_frame_snapshot.is_some()
+                && self.reconstruction.is_some()
+                && !self.launched_with_pack
+                && !self.live_grid,
         );
+        if let Some(tuner) = &self.shader_library.tuner {
+            self.apply_display_shader(&draft.display_shader, &tuner.values);
+            self.game_settings_draft = Some((id, draft, display));
+            self.screen = Screen::Run;
+            self.release_all_keys();
+            ui.ctx().request_repaint();
+            return;
+        }
         if !is_gizmondo {
             ui.add_space(10.0);
             ui.separator();
@@ -4368,49 +4380,7 @@ impl PocketLauncher {
             }
         }
         if save_clicked {
-            self.grid_preview = false;
-            self.stylus_editor = None;
-            self.release_all_keys();
-            let shader_changed = self.running_game_id.as_deref() == Some(id.as_str())
-                && self.library.get(&id).is_some_and(|game| {
-                    game.settings.display_shader != draft.display_shader
-                        || game.settings.shader_parameters != draft.shader_parameters
-                });
-            if let Err(e) = self.library.update_settings(&id, draft.clone()) {
-                self.status = format!("Could not save application settings: {e}");
-                self.game_settings_draft = Some((id, draft, display));
-                return;
-            } else {
-                if shader_changed && !self.launched_with_pack {
-                    if let (Some(renderer), Some(game)) =
-                        (&self.reconstruction, self.library.get(&id))
-                    {
-                        renderer
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .external
-                            .select(
-                                self.library.root(),
-                                &game.settings.display_shader,
-                                &game.settings.shader_parameters,
-                            );
-                    }
-                }
-                self.status = if shader_changed
-                    && (self.launched_with_pack
-                        || pocket_session::graphics_pack::is_pack(&draft.display_shader))
-                {
-                    "Settings saved. Restart the game to apply graphics pack changes."
-                } else {
-                    "Application settings saved."
-                }
-                .to_string();
-            }
-            self.screen = if self.running_game.is_some() {
-                Screen::Run
-            } else {
-                Screen::Library
-            };
+            self.save_game_options(id, draft, display);
         } else if cancel_clicked {
             self.stylus_editor = None;
             self.screen = if self.running_game.is_some() {
@@ -4420,6 +4390,117 @@ impl PocketLauncher {
             };
         } else {
             self.game_settings_draft = Some((id, draft, display));
+        }
+    }
+
+    fn save_game_options(
+        &mut self,
+        id: String,
+        draft: GameSettings,
+        display: Option<DisplayChoices>,
+    ) {
+        self.grid_preview = false;
+        self.stylus_editor = None;
+        if self.screen != Screen::Run {
+            self.release_all_keys();
+        }
+        let shader_changed = self.running_game_id.as_deref() == Some(id.as_str())
+            && self.library.get(&id).is_some_and(|game| {
+                game.settings.display_shader != draft.display_shader
+                    || game.settings.shader_parameters != draft.shader_parameters
+            });
+        if let Err(e) = self.library.update_settings(&id, draft.clone()) {
+            self.status = format!("Could not save application settings: {e}");
+            if self.screen == Screen::Run {
+                self.release_all_keys();
+                self.apply_saved_shader();
+                self.screen = Screen::GameSettings;
+            }
+            self.game_settings_draft = Some((id, draft, display));
+            return;
+        }
+        if shader_changed {
+            self.apply_saved_shader();
+        }
+        self.status = if shader_changed
+            && (self.launched_with_pack
+                || pocket_session::graphics_pack::is_pack(&draft.display_shader))
+        {
+            "Settings saved. Restart the game to apply graphics pack changes."
+        } else {
+            "Application settings saved."
+        }
+        .to_string();
+        self.screen = if self.running_game.is_some() {
+            Screen::Run
+        } else {
+            Screen::Library
+        };
+    }
+
+    fn apply_display_shader(&self, name: &str, values: &pocket_library::shader_preset::Values) {
+        if let Some(renderer) = &self.reconstruction {
+            renderer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .external
+                .select(self.library.root(), name, values);
+        }
+    }
+
+    fn apply_saved_shader(&self) {
+        if !self.launched_with_pack {
+            if let Some(game) = self
+                .running_game_id
+                .as_ref()
+                .and_then(|id| self.library.get(id))
+            {
+                self.apply_display_shader(
+                    &game.settings.display_shader,
+                    &game.settings.shader_parameters,
+                );
+            }
+        }
+    }
+
+    fn ui_tune_shader(&mut self, ui: &mut egui::Ui) {
+        use crate::shader_library::TuneAction;
+        let Some((_, draft, _)) = self.game_settings_draft.as_ref() else {
+            self.shader_library.tuner = None;
+            self.apply_saved_shader();
+            return;
+        };
+        let Some(tuner) = self.shader_library.tuner.as_mut() else {
+            return;
+        };
+        let (image, action) = tuner.show(ui, &draft.display_shader);
+        if image.is_positive() {
+            ui.allocate_ui_at_rect(image, |ui| self.ui_fullscreen_game(ui));
+        }
+        match action {
+            TuneAction::Save => {
+                if let (Some(tuner), Some((id, mut draft, display))) = (
+                    self.shader_library.tuner.take(),
+                    self.game_settings_draft.take(),
+                ) {
+                    draft.shader_parameters = tuner.values;
+                    self.save_game_options(id, draft, display);
+                }
+            }
+            TuneAction::Cancel => {
+                self.shader_library.tuner = None;
+                self.apply_saved_shader();
+                self.release_all_keys();
+                self.screen = Screen::GameSettings;
+            }
+            TuneAction::Update => {
+                if let (Some(tuner), Some((_, draft, _))) =
+                    (&self.shader_library.tuner, &self.game_settings_draft)
+                {
+                    self.apply_display_shader(&draft.display_shader, &tuner.values);
+                }
+            }
+            TuneAction::None => {}
         }
     }
 
@@ -4486,12 +4567,17 @@ impl PocketLauncher {
             let video_turns = rotation_turns(self.game_rotation);
             let ctx = ui.ctx().clone();
             let transform = rotation_transform(self.game_rotation);
+            let original = self
+                .shader_library
+                .tuner
+                .as_ref()
+                .is_some_and(|t| t.original);
             ui.painter().add(egui::PaintCallback {
                 rect,
                 callback: std::sync::Arc::new(eframe::egui_glow::CallbackFn::new(
                     move |info, painter| {
                         let mut renderer = renderer.lock().unwrap_or_else(|e| e.into_inner());
-                        renderer.paint(painter.gl(), transform, filter);
+                        renderer.paint_image(painter.gl(), transform, filter, original);
                         if let Some(image_id) = renderer.drawn_image_id() {
                             frame_stats.record_frame(image_id);
                         }
@@ -4751,7 +4837,7 @@ impl PocketLauncher {
     }
 
     fn ui_fullscreen_game(&mut self, ui: &mut egui::Ui) {
-        if self.direct_keyboard {
+        if self.direct_keyboard && self.shader_library.tuner.is_none() {
             ui.horizontal(|ui| {
                 ui.add_space(crate::fullscreen_layout::host_actions_padding(
                     ui.available_width(),
@@ -4783,7 +4869,10 @@ impl PocketLauncher {
             (available.height() * dpi).floor() as u32,
         ];
         let fit = crate::fullscreen_layout::panel_fullscreen_fit(physical, native);
-        let [left, top, width, height] = if fit.width > physical[0] || fit.height > physical[1] {
+        let [left, top, width, height] = if self.shader_library.tuner.is_some()
+            || fit.width > physical[0]
+            || fit.height > physical[1]
+        {
             crate::fullscreen_layout::aspect_fit(physical, native)
         } else {
             [fit.left, fit.top, fit.width, fit.height]
@@ -5399,6 +5488,10 @@ impl PocketLauncher {
         settings.rotation = rotation;
         if let Err(e) = self.library.update_settings(&id, settings) {
             self.status = format!("Could not save rotation: {e}");
+        } else if let Some((game, draft, _)) = &mut self.game_settings_draft {
+            if game == &id {
+                draft.rotation = rotation;
+            }
         }
     }
 
@@ -6645,6 +6738,9 @@ impl PocketLauncher {
             self.status = format!("Could not save filter: {error}");
             return;
         }
+        if let Some((_, draft, _)) = &mut self.game_settings_draft {
+            draft.upscale_filter = next.id().into();
+        }
         self.upscale_filter = next;
         self.status = format!("Upscaling filter: {}", next.label());
         self.control_notice = Some((
@@ -7793,7 +7889,8 @@ impl PocketLauncher {
         // landscape title is unplayable until it is turned, and the user
         // should not have to re-pick that on every launch.
         self.running_is_gizmondo = is_gizmondo_game(game, self.library.root());
-        self.launched_with_pack = pocket_session::graphics_pack::is_pack(&game.settings.display_shader);
+        self.launched_with_pack =
+            pocket_session::graphics_pack::is_pack(&game.settings.display_shader);
         self.direct_keyboard = !self.running_is_gizmondo
             && game
                 .settings
@@ -7997,9 +8094,6 @@ impl eframe::App for PocketLauncher {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .finish_and_wait();
-        if let Some(gl) = gl {
-            self.shader_library.preview.destroy(gl);
-        }
         if let (Some(gl), Some(renderer)) = (gl, self.reconstruction.take()) {
             renderer
                 .lock()
@@ -8052,9 +8146,6 @@ impl eframe::App for PocketLauncher {
         );
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.screen != Screen::GameSettings || self.grid_preview || self.stylus_editor.is_some() {
-            self.shader_library.preview.close(ctx);
-        }
         let released = self
             .center_tap
             .borrow_mut()
@@ -8586,7 +8677,7 @@ impl eframe::App for PocketLauncher {
             }
         }
         let console_only = fullscreen && self.screen == Screen::Run;
-        if !console_only {
+        if !console_only && self.shader_library.tuner.is_none() {
             egui::TopBottomPanel::top("top").show(ctx, |ui| {
                 ui.add_enabled_ui(
                     self.information_game.is_none()
@@ -8617,7 +8708,9 @@ impl eframe::App for PocketLauncher {
             });
         }
         let central = egui::CentralPanel::default();
-        let central = if console_only {
+        let central = if self.shader_library.tuner.is_some() {
+            central
+        } else if console_only {
             central.frame(egui::Frame::none().fill(Color32::BLACK))
         } else if self.screen == Screen::Run {
             central.frame(egui::Frame::none())
@@ -8631,6 +8724,10 @@ impl eframe::App for PocketLauncher {
             if self.library_busy && self.screen != Screen::About {
                 ui.spinner();
                 ui.label(&self.status);
+                return;
+            }
+            if self.screen == Screen::Run && self.shader_library.tuner.is_some() {
+                self.ui_tune_shader(ui);
                 return;
             }
             if console_only {

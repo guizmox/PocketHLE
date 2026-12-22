@@ -121,19 +121,22 @@ also cycle the current entry's filter. See [filter choices and rendering cost](G
 
 **Restart the game whenever switching to or from a pack**, including after
 removal. The [presentation filter](#presentation-filter) is saved separately.
-Sliders appear for declared preset parameters. **Reset shader parameters**
-restores defaults. Switching files or choosing **Off** clears this game's adjustments.
+Switching files or choosing **Off** clears this game's adjustments.
 
-**Preview shader** compares a still frame with and without a display effect.
-Use **Show without shader** to keep the same filter and settings. A sample
-replaces unavailable frames. Material packs have no still preview.
+During normal play, select a preset with parameters and choose **Tune Shader**.
+The game keeps running. Two scrollable columns replace the virtual buttons
+beside the game or below it in narrow windows. The keyboard, mouse and
+controller keep working. Adjust a slider to see the result immediately.
 
-- Desktop updates the preview as you move sliders. Reopen it for a fresh frame.
-- Android captures the frame when you open Settings. Close the preview to
-  adjust sliders, then reopen it. Return to play and reopen Settings for a fresh frame.
+- **Original** temporarily bypasses the shader and keeps the selected filter.
+- **Defaults** restores the preset values and clears **Original**.
+- **Save** returns to the usual controls. Desktop also saves pending Game
+  Options. Android already saved the file choice when you selected it.
+- **Cancel** discards tuning changes. Desktop returns to Game Options.
+  Android returns to play, as does Back.
 
 [Depth effects](../examples/shaders/README.md#depth-atmosphere) temporarily
-use the filter alone in preview, with xBRZ or when shared depth is missing.
+use the filter alone with xBRZ or when shared depth is missing.
 If a new display effect fails to compile or allocate, the previous working
 effect stays active. At launch or after a failed resize the filter takes over.
 

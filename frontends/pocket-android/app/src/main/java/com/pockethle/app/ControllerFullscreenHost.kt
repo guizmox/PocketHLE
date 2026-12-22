@@ -29,6 +29,15 @@ internal class ControllerFullscreenHost(context: Context, private val originalRo
         addView(originalRoot,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
         addView(exit,LayoutParams(40,40))
     }
+    var tuner: ShaderTuner? = null
+        set(value) {
+            field?.let { removeView(it) }
+            field = value
+            if (value != null) addView(value)
+            else (originalRoot.layoutParams as LayoutParams).setMargins(0, 0, 0, 0)
+            requestLayout()
+        }
+
     fun setDisplaySize(width:Int,height:Int) {
         if(nativeW==width && nativeH==height) return
         nativeW=width.coerceAtLeast(1);nativeH=height.coerceAtLeast(1)
@@ -54,6 +63,8 @@ internal class ControllerFullscreenHost(context: Context, private val originalRo
     }
     private fun geometry()=controllerFullscreenGeometry(measuredWidth,measuredHeight,nativeW,nativeH,resources.displayMetrics.density)
     override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int) {
+        tuner?.arrange(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec),
+            originalRoot.layoutParams as LayoutParams)
         super.onMeasure(widthMeasureSpec,heightMeasureSpec)
         if(!active) return
         val g=geometry()

@@ -164,7 +164,7 @@ Run `python3 tools/tests/test_android_assets.py` without an SDK to check asset
 ownership, notice consistency and the validation logic using synthetic APKs.
 To check an actual package, run `python3 tools/check-android-apk.py PATH_TO_APK`.
 The packaging script runs this automatically before copying the APK. It checks
-the arm64 bridge, shader inputs and preview image, controller and keyboard resources, default
+the arm64 bridge, shader inputs, controller and keyboard resources, default
 bindings and notices. Signing and alignment checks remain separate.
 
 With a phone accessible through adb:
@@ -287,8 +287,10 @@ cargo test --locked -p pocket-desktop --no-default-features --features unicorn \
 ```
 
 For a manual check on each frontend, select the same preset on two games
-with different slider values. Verify that **Show without shader** keeps the
-scene fixed, then remove the preset. Both games should show **Off** and
+and open **Tune Shader** during play. Check that the game keeps moving,
+**Original** preserves the filter and **Defaults** can be cancelled. Save
+different values, reopen each game and check the values. Remove the preset.
+Both games should show **Off** and
 retain their own filters. See [shader controls](OPTIONS.md#shaders).
 
 For a material pack, use [ChicaneBlue](../examples/shaders/README.md#game-specific-graphics-packs)

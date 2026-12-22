@@ -13,7 +13,8 @@ class GizmondoLayout(context: Context, attrs: AttributeSet? = null) : FrameLayou
         if (area != null) {
             val w = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(1)
             val h = (MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom).coerceAtLeast(1)
-            val room = GizmondoGeometry.calculate(w, h, resources.displayMetrics.density,
+            val room = if (controls?.visibility == View.GONE) ControlRect(0, 0, w, h)
+                else GizmondoGeometry.calculate(w, h, resources.displayMetrics.density,
                 controls?.bigDirectionalControls == true, controls?.maximizeScreen == true).screen
             val params = area.layoutParams as LayoutParams
             params.leftMargin = room.x; params.rightMargin = w - room.x - room.w

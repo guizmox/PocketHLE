@@ -1,6 +1,6 @@
 # PocketHLE shaders
 
-See [shader controls](../../docs/OPTIONS.md#shaders) for import, preview and removal.
+See [shader controls](../../docs/OPTIONS.md#shaders) for import, live tuning and removal.
 Use trusted files. Size limits cannot guarantee GPU cost or driver behavior.
 All three formats use a UTF-8 file up to 16 KiB. Before the extension, use
 1–64 ASCII letters, digits, spaces, underscores or hyphens. Avoid a leading space.
@@ -36,8 +36,7 @@ Use `float z = pocketDepth(uv);` inside a PocketHLE effect to read raw
 [window depth](../../docs/GPU.md#optional-window-depth) in [0, 1]. The helper
 samples the nearest texel, clamps at the edges and handles the vertical flip.
 Depth can be nonlinear, cleared or overwritten by the HUD. If the linked
-effect reads depth, PocketHLE skips the entire effect on frames without it,
-including previews.
+effect reads depth, PocketHLE skips the entire effect on frames without it.
 
 ## Libretro GLSL
 

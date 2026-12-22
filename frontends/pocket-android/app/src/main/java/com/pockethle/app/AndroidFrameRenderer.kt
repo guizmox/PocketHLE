@@ -72,23 +72,6 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
     private var failed = false
     private var drewFirstFrame = false
     fun submit(frame: GameActivity.FrameSnapshot) { pending = frame }
-    /** GL thread, once before opening settings. Never pass a shared texture to another context. */
-    fun previewFrame(): GameActivity.FrameSnapshot? {
-        val frame = uploaded ?: return null
-        if (frame.sharedToken == 0L) return frame
-        // The conversion target contains the original image, before SMAA and display effects.
-        if (sharedFbo == 0 || textureW.toLong() * textureH !in 1..4_194_304L) return null
-        val pixels = ByteArray(textureW * textureH * 4)
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, sharedFbo)
-        try {
-            glReadPixels(0, 0, textureW, textureH, GL_RGBA, GL_UNSIGNED_BYTE, ByteBuffer.wrap(pixels))
-            if (glGetError() != GL_NO_ERROR) return null
-        } finally {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0)
-        }
-        return frame.copy(rgba = pixels, sharedToken = 0L)
-    }
-
     fun setRotationDegrees(degrees: Int) { turn = ((degrees % 360)+360)%360 }
     /** Called on the GL thread; invalidate uploads when changing xBRZ or SMAA. */
     fun setFilter(value: String) {
@@ -110,11 +93,9 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         if (source == null) loadedShader = null
     }
 
-    var previewFailure: ((String) -> Unit)? = null
-
     private fun reportFailure(message: String) {
         Handler(Looper.getMainLooper()).post {
-            previewFailure?.invoke(message) ?: Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+            Toast.makeText(app, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -162,9 +143,6 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                 candidate.chain?.resize(textureW, textureH, outW, outH)
                 active?.release()
                 active = candidate
-                if (candidate.needsDepth && previewFailure != null) {
-                    reportFailure("Depth unavailable in preview. Showing the game filter only.")
-                }
                 updateFilters()
                 loadedShader = pendingSource
             } catch (e: Exception) {

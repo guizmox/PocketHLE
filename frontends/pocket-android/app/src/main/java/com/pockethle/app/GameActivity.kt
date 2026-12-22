@@ -49,6 +49,41 @@ class GameActivity : AppCompatActivity() {
     private var launchedWithPack = false
     private var displayRefresh: kotlinx.coroutines.Job? = null
 
+    private var tuneRequested = false
+    private val gameOptions = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        tuneRequested = it.resultCode == RESULT_OK
+        if (activityResumed) refreshDisplaySettings()
+    }
+
+    private fun showShader(effect: ExternalShader.Effect, original: Boolean) {
+        surface.queueEvent {
+            glRenderer.bypassShader = original
+            glRenderer.selectShader(effect)
+            surface.requestRender()
+        }
+    }
+
+    private fun finishTuning(effect: ExternalShader.Effect, save: Boolean) {
+        if (save) {
+            // Merge only the parameters. A keyboard shortcut may have changed rotation or filter.
+            val saved = runCatching {
+                val json = JSONObject(NativeBridge.readGameSettings(gameRoot, gameId))
+                check(json.getString("display_shader") == effect.file.name)
+                json.put("shader_parameters", JSONObject(effect.values))
+                check(JSONObject(NativeBridge.writeGameSettings(gameRoot, gameId, json.toString())).getBoolean("ok"))
+                GameSettings.parameters(JSONObject(NativeBridge.readGameSettings(gameRoot, gameId))) == effect.values
+            }.getOrDefault(false)
+            if (!saved) {
+                Toast.makeText(this, "Could not save shader parameters.", Toast.LENGTH_LONG).show()
+                return
+            }
+        }
+        showShader(effect, false)
+        controllerFullscreenHost.tuner = null
+        gameControls.visibility = View.VISIBLE
+        updateSnapshotControls()
+    }
+
     // Apply the filter and shader from the same saved entry, even on a retained frame.
     private fun refreshDisplaySettings() {
         displayRefresh?.cancel()
@@ -71,6 +106,14 @@ class GameActivity : AppCompatActivity() {
                 null
             }
             if (isFinishing || isDestroyed) return@launch
+            if (tuneRequested) {
+                tuneRequested = false
+                if (effect?.preset?.parameters?.isNotEmpty() == true && liveGrid == null && !controllerFullscreenHost.active) {
+                    gameControls.visibility = View.GONE
+                    controllerFullscreenHost.tuner = ShaderTuner(this@GameActivity, effect, ::showShader, ::finishTuning)
+                    updateSnapshotControls()
+                }
+            }
             surface.queueEvent {
                 glRenderer.setFilter(settings.upscaleFilter)
                 glRenderer.selectShader(effect)
@@ -422,7 +465,7 @@ class GameActivity : AppCompatActivity() {
     private fun updateSnapshotControls() {
         if (!::snapshotControls.isInitialized) return
         val host = findViewById<FrameLayout>(android.R.id.content)
-        if (session == 0L || lastFrame == null || host.width <= 0 || host.height <= 0) {
+        if (controllerFullscreenHost.tuner != null || session == 0L || lastFrame == null || host.width <= 0 || host.height <= 0) {
             snapshotControls.place(null); return
         }
         val safe = androidx.core.view.ViewCompat.getRootWindowInsets(host)
@@ -598,14 +641,12 @@ class GameActivity : AppCompatActivity() {
                 finishSession()
             }
             fun settings() {
-                val preview = ShaderPreviewDialog.Source(rotationDegrees)
-                surface.queueEvent { preview.frame = glRenderer.previewFrame() }
-                startActivity(
+                gameOptions.launch(
                     android.content.Intent(this@GameActivity, GameSettingsActivity::class.java)
                         .putExtra(GameSettingsActivity.EXTRA_GAME_ID, gameId)
                         .putExtra(GameSettingsActivity.EXTRA_GAME_NAME, name)
                         .putExtra(GameSettingsActivity.EXTRA_IN_SESSION, true)
-                        .putExtras(Bundle().apply { putBinder(ShaderPreviewDialog.SOURCE, preview) })
+                        .putExtra(GameSettingsActivity.EXTRA_CAN_TUNE, !launchedWithPack && liveGrid == null)
                 )
             }
             text = "Menu"
@@ -797,7 +838,7 @@ class GameActivity : AppCompatActivity() {
         frontendFps = null
         if (::glRenderer.isInitialized) fpsMeter.reset(glRenderer.presentedFrameCount, System.nanoTime())
         if (::surface.isInitialized) surface.onResume()
-        refreshDisplaySettings()
+        if (::controllerFullscreenHost.isInitialized && controllerFullscreenHost.tuner == null) refreshDisplaySettings()
         updateCameraOrientation()
         CameraHost.resume()
         GpsHost.resume()
@@ -840,6 +881,10 @@ class GameActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (::controllerFullscreenHost.isInitialized) controllerFullscreenHost.tuner?.let {
+            it.cancel()
+            return
+        }
         if (joiningSession) return
         if (mediaBar?.visibility == View.VISIBLE) {
             mediaCommand(NativeBridge.MEDIA_STOP)
@@ -1156,14 +1201,14 @@ class GameActivity : AppCompatActivity() {
         if (gizmondoGame) return
         findViewById<View>(R.id.toolbar).visibility=View.GONE
         // The layout owns the system row even when Direct Keyboard hides guest controls.
-        gameControls.visibility = View.VISIBLE
+        if (controllerFullscreenHost.tuner == null) gameControls.visibility = View.VISIBLE
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
         hideSystemBars()
         findViewById<View>(R.id.game_root).requestLayout()
     }
 
     private fun setControllerFullscreen(enabled: Boolean) {
-        if (enabled && liveGrid != null) return
+        if (enabled && (liveGrid != null || controllerFullscreenHost.tuner != null)) return
         releaseHeldInput()
         glRenderer.controllerFullscreen=enabled
         if(enabled) {

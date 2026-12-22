@@ -283,6 +283,9 @@ unsafe fn repaint(
     uv: [f32; 6],
 ) -> Vec<u8> {
     r.paint(gl, uv, filter);
+    read_output(gl)
+}
+unsafe fn read_output(gl: &glow::Context) -> Vec<u8> {
     let mut pixels = vec![0; 96 * 64 * 4];
     gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
     gl.read_pixels(
@@ -1070,6 +1073,9 @@ fn libretro_presets_rotate_filter_and_recover() {
                     .select(root, "DetailColor.glslp", &Default::default());
                 let enhanced = repaint(&gl, &mut r, 0, coords);
                 assert!(enhanced != identity);
+                r.paint_image(&gl, coords, 1, true);
+                assert!(read_output(&gl) == reference);
+                assert!(repaint(&gl, &mut r, 0, coords) == enhanced);
                 assert!(
                     r.external.take_notice().is_none(),
                     "Parameter changes must not relink"
@@ -1323,25 +1329,6 @@ fn external_effects_reload_and_restore_on_a_retained_frame() {
             r.destroy(&gl);
             drop(f);
             owner.close();
-            gl.delete_framebuffer(target);
-            gl.delete_texture(texture);
-            assert_eq!(gl.get_error(), glow::NO_ERROR);
-        }
-    }
-}
-
-#[test]
-#[ignore = "requires native EGL desktop GL/GLES"]
-fn shader_preview_compares_without_changing_the_selection() {
-    unsafe {
-        for es in [false, true] {
-            let ui = Ui::new(es);
-            let gl =
-                glow::Context::from_loader_function_cstr(|n| (ui.get)(n.as_ptr()).cast_const());
-            let (texture, target) = output(&gl, 320, 240);
-            gl.viewport(0, 0, 320, 240);
-            gl.disable(glow::DITHER);
-            crate::shader_preview::check_comparison(&gl);
             gl.delete_framebuffer(target);
             gl.delete_texture(texture);
             assert_eq!(gl.get_error(), glow::NO_ERROR);

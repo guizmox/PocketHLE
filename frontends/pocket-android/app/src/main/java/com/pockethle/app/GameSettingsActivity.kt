@@ -69,7 +69,7 @@ class GameSettingsActivity : HostKeyActivity() {
                     entries = (listOf("Off") + names).toTypedArray()
                     entryValues = (listOf("") + names).toTypedArray()
                     value = current.displayShader.takeIf { it in names }.orEmpty()
-                    if (!value.isNullOrEmpty()) refreshParameters()
+                    if (!value.isNullOrEmpty()) refreshTuneAction()
                     if (names.isEmpty()) {
                         summary = "Off · Import files in Emulator Options → Shaders."
                     } else {
@@ -85,7 +85,7 @@ class GameSettingsActivity : HostKeyActivity() {
                     if (!saved) {
                         current = previous
                     } else {
-                        refreshParameters()
+                        refreshTuneAction()
                         if (ExternalShader.isPack(previous.displayShader) &&
                             requireActivity().intent.getBooleanExtra(EXTRA_IN_SESSION, false)
                         ) {
@@ -483,15 +483,7 @@ class GameSettingsActivity : HostKeyActivity() {
 
         private var parameterJob: kotlinx.coroutines.Job? = null
 
-        private fun saveParameters(values: Map<String, Float>): Boolean {
-            val previous = current
-            current = current.copy(shaderParameters = values)
-            if (writeGameSettings()) return true
-            current = previous
-            return false
-        }
-
-        private fun refreshParameters() {
+        private fun refreshTuneAction() {
             parameterJob?.cancel()
             val group = findPreference<androidx.preference.PreferenceCategory>("shaders_category") ?: return
             while (group.preferenceCount > 1) group.removePreference(group.getPreference(1))
@@ -499,52 +491,27 @@ class GameSettingsActivity : HostKeyActivity() {
             if (ExternalShader.isPack(name)) {
                 group.addPreference(androidx.preference.Preference(requireContext()).apply {
                     title = "3D graphics pack"
-                    summary = "Restart the game to apply or remove. No still preview."
+                    summary = "Restart the game to apply or remove."
                     isSelectable = false
                 })
                 return
             }
-            if (name.isEmpty()) return
-            group.addPreference(androidx.preference.Preference(requireContext()).apply {
-                title = "Preview shader"
-                summary = "Compare the same image with and without this shader."
-                isPersistent = false
-                setOnPreferenceClickListener {
-                    if (!childFragmentManager.isStateSaved && childFragmentManager.findFragmentByTag("preview") == null) {
-                        ShaderPreviewDialog.create(current).showNow(childFragmentManager, "preview")
-                    }
-                    true
-                }
-            })
             if (!name.endsWith(".glslp", true)) return
+            val host = requireActivity()
+            val canTune = host.intent.getBooleanExtra(EXTRA_CAN_TUNE, false)
             parameterJob = lifecycleScope.launch {
-                val preset = withContext(Dispatchers.IO) {
-                    runCatching {
-                        ExternalShader.load(rootDir, name).preset
-                    }.getOrNull()
-                } ?: return@launch
-                if (preset.parameters.isEmpty()) return@launch
-                for (p in preset.parameters) {
-                    group.addPreference(androidx.preference.SeekBarPreference(requireContext()).apply {
-                        title = p.label
-                        isPersistent = false
-                        max = Math.round((p.max - p.min) / p.step)
-                        seekBarIncrement = 1
-                        val initial = p.value(current.shaderParameters)
-                        value = Math.round((initial - p.min) / p.step)
-                        summary = initial.toString()
-                        setOnPreferenceChangeListener { _, index ->
-                            val next = (p.min + (index as Int) * p.step).coerceIn(p.min, p.max)
-                            val saved = saveParameters(current.shaderParameters + (p.id to next))
-                            if (saved) summary = next.toString()
-                            saved
-                        }
-                    })
+                val adjustable = withContext(Dispatchers.IO) {
+                    runCatching { ExternalShader.load(rootDir, name).preset?.parameters?.isNotEmpty() == true }
+                        .getOrDefault(false)
                 }
+                if (!adjustable) return@launch
                 group.addPreference(androidx.preference.Preference(requireContext()).apply {
-                    title = "Reset shader parameters"
+                    title = "Tune Shader"
+                    isEnabled = canTune
+                    if (!canTune) summary = "Open Settings during normal gameplay to tune this preset."
                     setOnPreferenceClickListener {
-                        if (saveParameters(emptyMap())) refreshParameters()
+                        host.setResult(android.app.Activity.RESULT_OK)
+                        host.finish()
                         true
                     }
                 })
@@ -572,6 +539,7 @@ class GameSettingsActivity : HostKeyActivity() {
     }
 
     companion object {
+        const val EXTRA_CAN_TUNE = "com.pockethle.app.EXTRA_CAN_TUNE"
         const val EXTRA_IN_SESSION = "com.pockethle.app.EXTRA_IN_SESSION"
         const val EXTRA_GAME_ID = "com.pockethle.app.EXTRA_GAME_ID_SETTINGS"
         const val EXTRA_GAME_NAME = "com.pockethle.app.EXTRA_GAME_NAME_SETTINGS"
