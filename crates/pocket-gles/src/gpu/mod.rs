@@ -1406,18 +1406,18 @@ pub struct Renderer {
     host: Host,
     gl: Gl,
     program: u32,
-    alternate_program: Option<(u32, HashMap<String, i32>, HashMap<i32, Vec<u32>>)>,
+    alternate_program: Option<ProgramState>,
     affine_program: bool,
     combiner_programs: HashMap<(SpecializedShader, bool), ProgramState>,
     combiner: Option<(
         std::sync::Arc<crate::combiner_program::BasicProgram>,
         [[f32; 4]; 4],
     )>,
-    range_program: Option<(u32, HashMap<String, i32>, HashMap<i32, Vec<u32>>)>,
+    range_program: Option<ProgramState>,
     range_active: bool,
-    untextured_program: Option<(u32, HashMap<String, i32>, HashMap<i32, Vec<u32>>)>,
+    untextured_program: Option<ProgramState>,
     untextured_active: bool,
-    simple_program: Option<(u32, HashMap<String, i32>, HashMap<i32, Vec<u32>>)>,
+    simple_program: Option<ProgramState>,
     simple_active: bool,
     simple_available: bool,
     simple_run: u8,
@@ -1824,24 +1824,9 @@ impl Renderer {
                     r.cache_uniform(&format!("{name}{i}"));
                 }
             }
-            // Compile once at startup; switching never compiles or reallocates shaders.
-            let generic = r.program;
+            // Warm up the common variants before the first draw.
             let (vertex, fragment) = affine_shader_sources();
-            let affine = r.compile_program(&vertex, &fragment)?;
-            let locations = r
-                .uniforms
-                .keys()
-                .map(|name| {
-                    let location = (r.gl.GetUniformLocation)(
-                        affine,
-                        CString::new(name.as_str()).unwrap().as_ptr(),
-                    );
-                    (name.clone(), location)
-                })
-                .collect();
-            r.alternate_program = Some((affine, locations, HashMap::new()));
-            r.program = generic;
-            // Prepare the no-texture variant now, avoiding a first-use hitch.
+            r.alternate_program = Some(r.compile_draw_variant(&vertex, &fragment, &[])?);
             r.select_affine_program(true);
             if let Err(error) = r.select_simple_program(true) {
                 log::warn!("Simple GPU shader unavailable; keeping complete shaders: {error}");
@@ -2026,6 +2011,31 @@ impl Renderer {
         }
         Ok(program)
     }
+    /// A draw variant shares the fixed pipeline's uniform names, never its
+    /// locations or last uploaded values. Publish only after a successful link.
+    unsafe fn compile_draw_variant(
+        &mut self,
+        vertex: &str,
+        fragment: &str,
+        extra: &[&str],
+    ) -> Result<ProgramState, String> {
+        let program = self.compile_program(vertex, fragment)?;
+        let locations = self
+            .uniforms
+            .keys()
+            .map(String::as_str)
+            .chain(extra.iter().copied())
+            .map(|name| {
+                let key = CString::new(name).unwrap();
+                (
+                    name.to_owned(),
+                    (self.gl.GetUniformLocation)(program, key.as_ptr()),
+                )
+            })
+            .collect();
+        Ok((program, locations, HashMap::new()))
+    }
+
     /// No sampled stage means that texture-coordinate transforms and samplers
     /// have no effect. Keep their shader work out of this common draw path.
     fn select_untextured_program(&mut self, enabled: bool) -> Result<(), String> {
@@ -2034,24 +2044,11 @@ impl Renderer {
         }
         if enabled && self.untextured_program.is_none() {
             unsafe {
-                let program = self.compile_program(
+                self.untextured_program = Some(self.compile_draw_variant(
                     &format!("#define AFFINE_TEXTURES\n#define UNTEXTURED_DRAW\n{VERTEX}"),
                     &format!("#define AFFINE_TEXTURES\n#define UNTEXTURED_DRAW\n{FRAGMENT}"),
-                )?;
-                let locations = self
-                    .uniforms
-                    .keys()
-                    .map(|n| {
-                        (
-                            n.clone(),
-                            (self.gl.GetUniformLocation)(
-                                program,
-                                CString::new(n.as_str()).unwrap().as_ptr(),
-                            ),
-                        )
-                    })
-                    .collect();
-                self.untextured_program = Some((program, locations, HashMap::new()));
+                    &[],
+                )?);
             }
         }
         let alternate = self.untextured_program.as_mut().unwrap();
@@ -2071,24 +2068,11 @@ impl Renderer {
         }
         if enabled && self.simple_program.is_none() {
             unsafe {
-                let program = self.compile_program(
+                self.simple_program = Some(self.compile_draw_variant(
                     &format!("#define AFFINE_TEXTURES\n{VERTEX}"),
                     SIMPLE_FRAGMENT,
-                )?;
-                let locations = self
-                    .uniforms
-                    .keys()
-                    .map(|n| {
-                        (
-                            n.clone(),
-                            (self.gl.GetUniformLocation)(
-                                program,
-                                CString::new(n.as_str()).unwrap().as_ptr(),
-                            ),
-                        )
-                    })
-                    .collect();
-                self.simple_program = Some((program, locations, HashMap::new()));
+                    &[],
+                )?);
             }
         }
         let alternate = self.simple_program.as_mut().unwrap();
@@ -2111,24 +2095,11 @@ impl Renderer {
                     return Err("LOD bounds require fragment derivatives on the host GPU".into());
                 }
                 unsafe {
-                    let program = self.compile_program(
+                    self.range_program = Some(self.compile_draw_variant(
                         VERTEX,
                         &format!("#define TEXTURE_LOD_RANGE\n{FRAGMENT}"),
-                    )?;
-                    let locations = self
-                        .uniforms
-                        .keys()
-                        .map(|n| {
-                            (
-                                n.clone(),
-                                (self.gl.GetUniformLocation)(
-                                    program,
-                                    CString::new(n.as_str()).unwrap().as_ptr(),
-                                ),
-                            )
-                        })
-                        .collect();
-                    self.range_program = Some((program, locations, HashMap::new()));
+                        &[],
+                    )?);
                 }
             }
         }
@@ -2957,23 +2928,11 @@ impl Renderer {
             ""
         };
         unsafe {
-            let id = self.compile_program(
+            self.compile_draw_variant(
                 &vertex,
                 &format!("#define NV_COMBINER\n{wide_define}{range_define}{fragment}"),
-            )?;
-            let locations = self
-                .uniforms
-                .keys()
-                .map(String::as_str)
-                .chain(NV_CONSTANTS)
-                .map(|name| {
-                    (
-                        name.to_owned(),
-                        (self.gl.GetUniformLocation)(id, CString::new(name).unwrap().as_ptr()),
-                    )
-                })
-                .collect();
-            Ok((id, locations, HashMap::new()))
+                &NV_CONSTANTS,
+            )
         }
     }
 
@@ -2993,24 +2952,11 @@ impl Renderer {
             ""
         };
         unsafe {
-            let id = self.compile_program(
+            self.compile_draw_variant(
                 &format!("#define WIDE_TEXTURES\n{VERTEX}"),
                 &format!("#define WIDE_TEXTURES\n{range_define}{FRAGMENT}"),
-            )?;
-            let locations = self
-                .uniforms
-                .keys()
-                .map(|name| {
-                    (
-                        name.clone(),
-                        (self.gl.GetUniformLocation)(
-                            id,
-                            CString::new(name.as_str()).unwrap().as_ptr(),
-                        ),
-                    )
-                })
-                .collect();
-            Ok((id, locations, HashMap::new()))
+                &[],
+            )
         }
     }
 
@@ -4405,6 +4351,9 @@ void main(){
 #endif
  vec4 eye=modelviewMatrix*position;
  vec4 clip=projectionMatrix*eye;
+#ifdef POCKET_CLIP_XY
+ if(objectSpace!=0)clip.xy=POCKET_CLIP_XY(clip);
+#endif
  gl_Position=clip;
  gl_Position.z=(depthRange.y-depthRange.x)*clip.z+(depthRange.x+depthRange.y-1.0)*clip.w;
  vColor=color;vBackColor=objectSpace!=0?color:vec4(normalAndFog.xyz,color.a);
@@ -4442,7 +4391,11 @@ void main(){
 const SIMPLE_FRAGMENT: &str = r#"
 VARYING vec4 vColor;VARYING vec2 uv0;
 uniform sampler2D sampler0;uniform int env0;
-void main(){vec4 c=vColor;if(env0>=0)c*=texture2D(sampler0,uv0);gl_FragColor=c;}
+void main(){vec4 c=vColor;if(env0>=0)c*=texture2D(sampler0,uv0);
+#ifdef POCKET_SURFACE_RGB
+c.rgb=POCKET_SURFACE_RGB(c.rgb);
+#endif
+gl_FragColor=c;}
 "#;
 const NV_CONSTANTS: [&str; 4] = [
     "nvConstants[0]",
@@ -4585,6 +4538,9 @@ if(coverageShape.z>0.0){
 #endif
 float alpha=floor(clamp(c.a,0.0,1.0)*255.0+0.5);
 if(alphaMode==0||(alphaMode==1&&alpha>=alphaRef)||(alphaMode==2&&alpha!=alphaRef)||(alphaMode==3&&alpha>alphaRef)||(alphaMode==4&&alpha<=alphaRef)||(alphaMode==5&&alpha==alphaRef)||(alphaMode==6&&alpha<alphaRef))discard;
+#ifdef POCKET_SURFACE_RGB
+c.rgb=POCKET_SURFACE_RGB(c.rgb);
+#endif
 // Carmageddon uses decreasing negative linear-fog endpoints. Preserve the
 // signed span, and match software's unfogged result for a degenerate range.
 float depth=fogMode<0?gl_FragCoord.z:vFog;
@@ -7636,6 +7592,93 @@ mod tests {
             ..Vertex::default()
         })
     }
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires native desktop GL and GLES"]
+    fn draw_variants_isolate_clip_and_surface_edits() {
+        let transforms = VertexTransforms {
+            lighting: Default::default(),
+            normal_matrix: IDENTITY,
+            projection: IDENTITY,
+            modelview: IDENTITY,
+            textures: [IDENTITY; 6],
+        };
+        let state = PipelineState {
+            viewport: (0, 0, 8, 8),
+            ..Default::default()
+        };
+        let mut vertices = triangle([1., 0., 0., 1.], 0.);
+        for v in &mut vertices {
+            v.pos[0] = 0.5 * v.pos[0] - 0.5;
+        }
+        let textures = HashMap::new();
+        for es in [false, true] {
+            let mut gpu = if es {
+                Renderer::new_es_for_test(8, 8)
+            } else {
+                Renderer::new(8, 8)
+            }
+            .unwrap();
+            for simple in [false, true] {
+                gpu.set_surface_rgb565(simple).unwrap();
+                let mut target = RenderTarget::with_format(8, 8, simple);
+                let mut draw = |gpu: &mut Renderer, object_space| {
+                    gpu.clear(8, 8, &state, [0.; 4], 1., GL_COLOR_BUFFER_BIT)
+                        .unwrap();
+                    if object_space {
+                        gpu.draw_object_space(
+                            &target,
+                            &state,
+                            GL_TRIANGLES,
+                            &vertices,
+                            &[],
+                            &textures,
+                            [0; 6],
+                            &transforms,
+                        )
+                    } else {
+                        gpu.draw(
+                            &target,
+                            &state,
+                            GL_TRIANGLES,
+                            &vertices,
+                            &[],
+                            &textures,
+                            [0; 6],
+                        )
+                    }
+                    .unwrap();
+                    gpu.read(&mut target).unwrap();
+                    // Red and blue channels on opposite sides of the target.
+                    [2, 6].map(|x| {
+                        let at = (4 * 8 + x) * 4;
+                        [target.color[at], target.color[at + 2]]
+                    })
+                };
+                gpu.select_affine_program(true);
+                gpu.select_simple_program(simple).unwrap();
+                let original = draw(&mut gpu, true);
+                assert_eq!(original, [[255, 0], [0, 0]]);
+                let (vs, fs) = affine_shader_sources();
+                let fs = if simple { SIMPLE_FRAGMENT } else { &fs };
+                let vertex = format!("#define POCKET_CLIP_XY(p) ((p).xy + vec2((p).w, 0.0))\n{vs}");
+                let fragment = format!("#define POCKET_SURFACE_RGB(c) ((c).bgr)\n{fs}");
+                let mut variant =
+                    unsafe { gpu.compile_draw_variant(&vertex, &fragment, &[]).unwrap() };
+                gpu.swap_program_state(&mut variant);
+                assert_eq!(draw(&mut gpu, true), [[0, 0], [0, 255]]);
+                assert_eq!(draw(&mut gpu, false), [[0, 255], [0, 0]]);
+                gpu.swap_program_state(&mut variant);
+                unsafe {
+                    (gpu.gl.DeleteProgram)(variant.0);
+                    assert!(gpu.compile_draw_variant(&vs, "invalid", &[]).is_err());
+                }
+                assert_eq!(draw(&mut gpu, true), original);
+                gpu.poll_error().unwrap();
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     #[ignore = "requires host OpenGL and GLES2 drivers"]

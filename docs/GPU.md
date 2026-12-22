@@ -164,6 +164,28 @@ independently when aligned, 16-bit and correctly based. Each renderer allows
 1,024 native buffers totaling 64 MiB plus CPU copies. GLES can stream on
 allocation failure. Explicit D3DM reservations can fail. Snapshots omit GL handles.
 
+### Native draw shaders
+
+GLES 1.x and D3DM route streamed, indexed and expanded geometry through
+[`Renderer::draw_inner`](../crates/pocket-gles/src/gpu/mod.rs). Its fixed
+shaders have two internal compile-time expressions, both undefined in
+normal builds. Imported [display shaders](OPTIONS.md#shaders) cannot set them.
+
+| Expression | Scope |
+| --- | --- |
+| `POCKET_CLIP_XY(clip)` | Projected XY before depth mapping. Only draws with vertex transforms. CPU-clipped geometry and expanded smoothing strips already carry clip coordinates. |
+| `POCKET_SURFACE_RGB(c.rgb)` | RGB after texturing or NV combination and alpha rejection, before guest fog and logic operations. The simple RGB565 shader applies it after modulation. |
+
+Both window and offscreen draws can reach these shaders, including 2D
+overlays. Transform availability identifies neither a material nor a camera.
+Software rasterization, guest GLES 2.0 programs, driver probes, transfers
+and presentation run separately.
+
+Keep a linked variant with its own uniform locations and cached values.
+A failed candidate must leave the current program intact. The native test
+`draw_variants_isolate_clip_and_surface_edits` checks pixel positions,
+color and restoration on desktop GL and GLES.
+
 </details>
 
 ## Direct3D Mobile
