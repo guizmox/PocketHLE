@@ -1406,7 +1406,7 @@ pub struct Renderer {
     host: Host,
     gl: Gl,
     program: u32,
-    vertex_override: Option<Box<ProgramState>>,
+    draw_override: Option<Box<ProgramState>>,
     alternate_program: Option<ProgramState>,
     affine_program: bool,
     combiner_programs: HashMap<(SpecializedShader, bool), ProgramState>,
@@ -1655,7 +1655,7 @@ impl Renderer {
                 host,
                 gl,
                 program: 0,
-                vertex_override: None,
+                draw_override: None,
                 alternate_program: None,
                 affine_program: false,
                 combiner_programs: HashMap::new(),
@@ -2962,29 +2962,44 @@ impl Renderer {
         }
     }
 
-    /// Install a trusted GLSL vec2 expression of the projected vec4 `clip` on
-    /// this surface only. Call on configuration changes, never per draw.
-    /// None restores stock rendering. A failed replacement leaves it unchanged.
-    pub fn set_vertex_override(&mut self, expression: Option<&str>) -> Result<(), String> {
-        if expression.is_none() && self.vertex_override.is_none() {
+    /// Replace both trusted GLSL expressions together on this surface.
+    /// Use None for each stock stage. Failure preserves the previous pair.
+    pub fn set_draw_override(
+        &mut self,
+        clip_xy: Option<&str>,
+        surface_rgb: Option<&str>,
+    ) -> Result<(), String> {
+        if clip_xy.is_none() && surface_rgb.is_none() && self.draw_override.is_none() {
             return Ok(());
         }
-        self.host.make_current()?;
-        let next = if let Some(expr) = expression {
+        for expr in [clip_xy, surface_rgb].into_iter().flatten() {
             if expr.len() > 1024
                 || expr.trim().is_empty()
                 || expr.contains(['\\', '\0', '\n', '\r', '#', ';', '{', '}'])
             {
-                return Err("expected one vertex XY expression".into());
+                return Err("expected one GLSL expression per stage".into());
             }
-            let vs = format!("#define POCKET_CLIP_XY(clip) ({expr})\n{VERTEX}");
+        }
+        self.host.make_current()?;
+        // Typed functions keep expressions out of main's local state (alpha, depth).
+        let next = if clip_xy.is_some() || surface_rgb.is_some() {
+            let vs = clip_xy.map(|expr| format!(
+                "#define POCKET_CLIP_XY pocketXY\nvec2 pocketXY(vec4 clip){{return ({expr});}}\n{VERTEX}"
+            ));
+            let fs = surface_rgb.map(|expr| format!(
+                "#define POCKET_SURFACE_RGB pocketRGB\nvec3 pocketRGB(vec3 rgb){{return ({expr});}}\n{FRAGMENT}"
+            ));
             Some(Box::new(unsafe {
-                self.compile_draw_variant(&vs, FRAGMENT, &[])?
+                self.compile_draw_variant(
+                    vs.as_deref().unwrap_or(VERTEX),
+                    fs.as_deref().unwrap_or(FRAGMENT),
+                    &[],
+                )?
             }))
         } else {
             None
         };
-        if let Some(old) = std::mem::replace(&mut self.vertex_override, next) {
+        if let Some(old) = std::mem::replace(&mut self.draw_override, next) {
             unsafe { (self.gl.DeleteProgram)(old.0) };
         }
         Ok(())
@@ -3131,7 +3146,7 @@ impl Renderer {
             });
         // Restrict edits to depth-tested perspective triangles. Keep special
         // fragment programs intact and use the full fixed shader for edits.
-        let edited = self.vertex_override.is_some()
+        let edited = self.draw_override.is_some()
             && !self.in_attachment_pass()
             && state.depth_test
             && matches!(mode, GL_TRIANGLES | GL_TRIANGLE_STRIP | GL_TRIANGLE_FAN)
@@ -3328,7 +3343,7 @@ impl Renderer {
             self.packed_scratch = packed;
         }
         let mut override_state = if edited {
-            self.vertex_override.take()
+            self.draw_override.take()
         } else {
             None
         };
@@ -3937,7 +3952,7 @@ impl Renderer {
         })();
         if let Some(mut shader) = override_state {
             self.swap_program_state(&mut shader);
-            self.vertex_override = Some(shader);
+            self.draw_override = Some(shader);
         } else if let Some((id, mut shader)) = combiner_state {
             self.swap_program_state(&mut shader);
             if self.combiner_programs.len() >= 128 {
@@ -4233,7 +4248,7 @@ impl Drop for Renderer {
             self.retire_geometry(true);
             (self.gl.DeleteBuffers)(1, &self.buffer);
             (self.gl.DeleteBuffers)(1, &self.index_buffer);
-            if let Some(shader) = &self.vertex_override {
+            if let Some(shader) = &self.draw_override {
                 (self.gl.DeleteProgram)(shader.0);
             }
             if let Some((program, _, _)) = &self.simple_program {
@@ -4449,9 +4464,6 @@ const SIMPLE_FRAGMENT: &str = r#"
 VARYING vec4 vColor;VARYING vec2 uv0;
 uniform sampler2D sampler0;uniform int env0;
 void main(){vec4 c=vColor;if(env0>=0)c*=texture2D(sampler0,uv0);
-#ifdef POCKET_SURFACE_RGB
-c.rgb=POCKET_SURFACE_RGB(c.rgb);
-#endif
 gl_FragColor=c;}
 "#;
 const NV_CONSTANTS: [&str; 4] = [
@@ -4596,7 +4608,7 @@ if(coverageShape.z>0.0){
 float alpha=floor(clamp(c.a,0.0,1.0)*255.0+0.5);
 if(alphaMode==0||(alphaMode==1&&alpha>=alphaRef)||(alphaMode==2&&alpha!=alphaRef)||(alphaMode==3&&alpha>alphaRef)||(alphaMode==4&&alpha<=alphaRef)||(alphaMode==5&&alpha==alphaRef)||(alphaMode==6&&alpha<alphaRef))discard;
 #ifdef POCKET_SURFACE_RGB
-c.rgb=POCKET_SURFACE_RGB(c.rgb);
+c.rgb=clamp(POCKET_SURFACE_RGB(c.rgb),0.0,1.0);
 #endif
 // Carmageddon uses decreasing negative linear-fog endpoints. Preserve the
 // signed span, and match software's unfogged result for a degenerate range.
@@ -7671,11 +7683,22 @@ mod tests {
             viewport: (0, 0, 8, 8),
             ..Default::default()
         };
-        let mut vertices = triangle([1., 0., 0., 1.], 0.);
+        let mut vertices = triangle([1.; 4], 0.);
         for v in &mut vertices {
             v.pos[0] = 0.5 * v.pos[0] - 0.5;
         }
-        let textures = HashMap::new();
+        // White vertices and a translucent red texture distinguish modulation
+        // before the RGB edit from applying the edit to vertex colors.
+        let mut tex = Texture::default();
+        tex.min_filter = Filter::Nearest;
+        tex.set_level(0, 1, 1, vec![255, 0, 0, 128]);
+        let textures = HashMap::from([(1, tex)]);
+        let stages = [TextureStage {
+            unit: 0,
+            env: TexEnvMode::Modulate,
+            env_color: [0.; 4],
+            lod_bias: 0.,
+        }];
         for es in [false, true] {
             let mut gpu = if es {
                 Renderer::new_es_for_test(8, 8)
@@ -7704,9 +7727,9 @@ mod tests {
                             state,
                             GL_TRIANGLES,
                             &vertices,
-                            &[],
+                            &stages,
                             &textures,
-                            [0; 6],
+                            [1, 0, 0, 0, 0, 0],
                             transform,
                         )
                     } else {
@@ -7715,9 +7738,9 @@ mod tests {
                             state,
                             GL_TRIANGLES,
                             &vertices,
-                            &[],
+                            &stages,
                             &textures,
-                            [0; 6],
+                            [1, 0, 0, 0, 0, 0],
                         )
                     }
                     .unwrap();
@@ -7732,40 +7755,53 @@ mod tests {
                 gpu.select_simple_program(simple).unwrap();
                 let original = draw(&mut gpu, Some(&transforms), &state);
                 assert_eq!(original, [[255, 0], [0, 0]]);
-                let (vs, fs) = affine_shader_sources();
-                let fs = if simple { SIMPLE_FRAGMENT } else { &fs };
-                let vertex = format!("#define POCKET_CLIP_XY(p) ((p).xy + vec2((p).w, 0.0))\n{vs}");
-                let fragment = format!("#define POCKET_SURFACE_RGB(c) ((c).bgr)\n{fs}");
-                let mut variant =
-                    unsafe { gpu.compile_draw_variant(&vertex, &fragment, &[]).unwrap() };
-                gpu.swap_program_state(&mut variant);
+                let shift = Some("clip.xy + vec2(clip.w, 0.0)");
+                let swap = Some("rgb.bgr");
+                gpu.set_draw_override(shift, None).unwrap();
                 assert_eq!(
                     draw(&mut gpu, Some(&transforms), &state),
-                    [[0, 0], [0, 255]]
+                    [[0, 0], [255, 0]]
                 );
-                assert_eq!(draw(&mut gpu, None, &state), [[0, 255], [0, 0]]);
-                gpu.swap_program_state(&mut variant);
-                unsafe {
-                    (gpu.gl.DeleteProgram)(variant.0);
-                    assert!(gpu.compile_draw_variant(&vs, "invalid", &[]).is_err());
-                }
-                assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
-                gpu.set_vertex_override(Some("clip.xy + vec2(clip.w, 0.0)"))
-                    .unwrap();
-                let shifted = [[0, 0], [255, 0]];
-                assert_eq!(draw(&mut gpu, Some(&transforms), &state), shifted);
+                gpu.set_draw_override(None, swap).unwrap();
+                assert_eq!(
+                    draw(&mut gpu, Some(&transforms), &state),
+                    [[0, 255], [0, 0]]
+                );
+
+                let mut rejected = state.clone();
+                rejected.alpha_test = true;
+                rejected.alpha_func = CompareFunc::Greater;
+                rejected.alpha_ref = 0.75;
+                assert_eq!(draw(&mut gpu, Some(&transforms), &rejected), [[0; 2]; 2]);
+                let mut blended = state.clone();
+                blended.blend = true;
+                blended.blend_src = BlendFactor::SrcAlpha;
+                let blue = draw(&mut gpu, Some(&transforms), &blended)[0][1];
+                assert!((123..=132).contains(&blue), "blended blue: {blue}");
+                let mut fog = state.clone();
+                fog.fog = true;
+                fog.fog_mode = FogMode::Linear;
+                fog.fog_start = 0.;
+                fog.fog_end = 0.5;
+                fog.fog_color = [1., 0., 0., 1.];
+                assert_eq!(draw(&mut gpu, Some(&transforms), &fog), original);
+
+                gpu.set_draw_override(shift, swap).unwrap();
+                let shifted_blue = [[0, 0], [0, 255]];
+                assert_eq!(draw(&mut gpu, Some(&transforms), &state), shifted_blue);
                 assert_eq!(draw(&mut gpu, None, &state), original);
                 assert_eq!(draw(&mut gpu, Some(&ortho), &state), original);
                 let mut overlay = state.clone();
                 overlay.depth_test = false;
                 assert_eq!(draw(&mut gpu, Some(&transforms), &overlay), original);
                 for bad in ["invalid", "clip.xy\0", "clip.xy\n#error"] {
-                    assert!(gpu.set_vertex_override(Some(bad)).is_err());
-                    assert_eq!(draw(&mut gpu, Some(&transforms), &state), shifted);
+                    assert!(gpu.set_draw_override(Some(bad), None).is_err());
                 }
-                gpu.set_vertex_override(Some("clip.xy")).unwrap();
-                assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
-                gpu.set_vertex_override(None).unwrap();
+                for bad in ["rgb.xy", "c.rgb", "rgb; discard", "rgb\0"] {
+                    assert!(gpu.set_draw_override(Some("clip.xy"), Some(bad)).is_err());
+                }
+                assert_eq!(draw(&mut gpu, Some(&transforms), &state), shifted_blue);
+                gpu.set_draw_override(None, None).unwrap();
                 assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
                 gpu.poll_error().unwrap();
             }

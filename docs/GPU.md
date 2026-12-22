@@ -167,40 +167,42 @@ allocation failure. Explicit D3DM reservations can fail. Snapshots omit GL handl
 ### Native draw shaders
 
 GLES 1.x and D3DM route streamed, indexed and expanded geometry through
-[`Renderer::draw_inner`](../crates/pocket-gles/src/gpu/mod.rs). Its fixed
-shaders have two internal compile-time expressions, both undefined by
-default. Imported [display shaders](OPTIONS.md#shaders) cannot set them.
+[`Renderer::draw_inner`](../crates/pocket-gles/src/gpu/mod.rs). On a selected
+window renderer, the host can customize the vertex position, the fragment
+color or both in one linked program. Both edits default to off.
 
-| Expression | Scope |
-| --- | --- |
-| `POCKET_CLIP_XY(clip)` | Projected XY before depth mapping. Only draws with vertex transforms. CPU-clipped geometry and expanded smoothing strips already carry clip coordinates. |
-| `POCKET_SURFACE_RGB(c.rgb)` | RGB after texturing or NV combination and alpha rejection, before guest fog and logic operations. The simple RGB565 shader applies it after modulation. |
+| Argument of `set_draw_override` | Input | Result |
+| --- | --- | --- |
+| `clip_xy` | Projected `vec4 clip` | `vec2` XY before depth mapping. Z and W stay unchanged. |
+| `surface_rgb` | `vec3 rgb` after texturing and alpha rejection | `vec3` clamped to [0, 1] before fog, logic operations and blending. Alpha stays unchanged. |
 
-Both window and offscreen draws can reach these shaders, including 2D
-overlays. Transform availability identifies neither a material nor a camera.
+For example, `renderer.set_draw_override(None, Some("rgb.bgr"))?`
+swaps red and blue. Supply `Some("clip.xy * vec2(0.9, 1.0)")` as the first
+argument to narrow the geometry too. Each call replaces both choices.
+Pass `None` for the original stage or `(None, None)` for the original pair.
+
+This internal API accepts trusted, single-line GLSL expressions up to
+1,024 bytes each. The size and syntax checks do not sandbox GLSL.
+Imported [display shaders](OPTIONS.md#shaders) cannot set these expressions.
+Edits affect the actual render target, including subsequent reads and copies.
 Software rasterization, guest GLES 2.0 programs, driver probes, transfers
 and presentation run separately.
 
-For the selected native window renderer, call
-`renderer.set_vertex_override(Some("clip.xy * vec2(0.9, 1.0)"))?`
-to narrow the projected geometry horizontally. Pass `None` to restore the
-original. The host supplies a trusted, single-line GLSL expression returning
-`vec2` from `vec4 clip` (up to 1,024 bytes). This is an internal API.
-The frontends do not load expressions from files or offer a new setting.
-
 The override applies to depth-tested triangles, strips and fans with a
-perspective matrix (W depends on Z and has no constant term). Attachment
-passes, coverage, NV combiners, units 4–5 and explicit LOD ranges keep
-their own programs. Edited draws use the full fixed shader, including on
-RGB565. This can cost more than the optimized path. A perspective HUD can
-still match, and adjacent draws using different paths can separate.
+perspective matrix (W depends on Z and has no constant term). Vertices
+already in clip space bypass both edits. Attachment passes, coverage, NV
+combiners, units 4–5 and explicit LOD ranges keep their own programs.
+Edited draws use the full fixed shader, including on RGB565.
+This can cost more than the optimized path. A perspective HUD can still
+match, and adjacent draws using different paths can separate.
 
 Install only on configuration changes. A successful link replaces one
 program with its own uniform cache. Failure preserves the previous selection.
 The selection follows the surface across resolution changes and expires with
 the renderer. Reapply after recreation. The native test
-`draw_variants_isolate_clip_and_surface_edits` checks pixels, exclusions,
-failed replacement and restoration on desktop GL and GLES.
+`draw_variants_isolate_clip_and_surface_edits` checks textured pixels, alpha,
+blending, fog, exclusions, failed replacement and restoration on desktop
+GL and GLES.
 
 </details>
 
