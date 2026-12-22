@@ -71,7 +71,7 @@ impl Purpose {
             Self::ExportTexture => "Export original texture (.png)",
             Self::ImportTexture => "Replace texture (.png)",
             Self::ExportShader => "Export shader or graphics pack (.zip)",
-            Self::ImportShader => "Import a trusted shader (.glsl, .glslp or .phgfx)",
+            Self::ImportShader => "Import a shader or graphics pack (.glsl, .glslp, .phgfx, .zip)",
             Self::Import => "Import an application or installer",
             Self::AddData => "Add/Replace Data — select a file",
             Self::GtshellSms => "Import an SMS Backup & Restore XML export",
@@ -91,7 +91,7 @@ impl Purpose {
         let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
         let extensions: &[&str] = match self {
             Self::ImportTexture | Self::ExportTexture => &["png"],
-            Self::ImportShader => &["glsl", "glslp", "phgfx"],
+            Self::ImportShader => &["glsl", "glslp", "phgfx", "zip"],
             Self::Import => &["rar", "cab", "zip", "vhd", "exe", "dll"],
             #[cfg(feature = "unicorn")]
             Self::SyncImport => &["vcf", "ics", "eml"],

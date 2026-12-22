@@ -40,7 +40,7 @@ mod screenshot;
 mod shader_library;
 mod smaa;
 mod toolbar_ui;
-mod texture_pack;
+use pocket_session::texture_pack;
 
 use anyhow::{Context, Result};
 

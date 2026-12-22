@@ -330,7 +330,7 @@ impl Inspector {
                         self.dialog = Some((Purpose::ImportTexture, String::new()));
                     }
                     if let Some(image) = self.images.get(&key) {
-                        ui.label(format!("{}×{} · local PNG", image.width(), image.height()));
+                        ui.label(format!("{}×{} · PNG", image.width(), image.height()));
                         if pad::button(ui, "Restore original").clicked() {
                             self.images.remove(&key);
                             self.message.clear();
@@ -352,7 +352,7 @@ impl Inspector {
         ui.weak(if self.images.is_empty() {
             "Create a new file before saving the game selection."
         } else {
-            "Local Desktop textures. ZIP export and live texture preview unavailable."
+            "Textures apply on restart. Export the created pack as a ZIP to share them."
         });
         if pad::button(ui, "Discard draft").clicked() {
             self.images.clear();

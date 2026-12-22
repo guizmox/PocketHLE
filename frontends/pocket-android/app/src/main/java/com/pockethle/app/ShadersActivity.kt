@@ -63,31 +63,43 @@ class ShadersActivity : HostKeyActivity() {
             val app = requireContext().applicationContext
             lifecycleScope.launch {
                 val message = try {
-                    val input = pending ?: withContext(Dispatchers.IO) {
-                        ExternalShader.document(app.contentResolver, uri, false)
+                    val resolver = app.contentResolver
+                    val filename = pending?.name ?: withContext(Dispatchers.IO) {
+                        ExternalShader.documentName(resolver, uri)
                     }
-                    if (pending != null) sourceUris.add(uri.toString())
-                    if (input.name.endsWith(".glslp", true)) {
-                        val paths = LibretroPreset.parse(input.bytes).passes.map { it.source }.distinct()
-                        if (sourceUris.size < paths.size) {
-                            AlertDialog.Builder(requireContext())
-                                .setTitle("Shader source ${sourceUris.size + 1} of ${paths.size}")
-                                .setMessage("Choose ${paths[sourceUris.size]} from the extracted pack.")
-                                .setNegativeButton("Cancel", null)
-                                .setPositiveButton("Choose") { _, _ ->
-                                    descriptor = input
-                                    pickShader()
-                                }.show()
-                            return@launch
+                    val name = if (pending == null && filename.endsWith(".zip", true)) {
+                        withContext(Dispatchers.IO) {
+                            checkNotNull(resolver.openInputStream(uri)).use {
+                                ExternalShader.importZip(rootDir, app.cacheDir, it)
+                            }
                         }
-                    }
-                    val selected = sourceUris.toList()
-                    sourceUris.clear()
-                    val name = withContext(Dispatchers.IO) {
-                        val sources = selected.map {
-                            ExternalShader.document(app.contentResolver, android.net.Uri.parse(it), true)
+                    } else {
+                        val input = pending ?: withContext(Dispatchers.IO) {
+                            ExternalShader.document(resolver, uri, false, filename)
                         }
-                        ExternalShader.install(rootDir, input.name, input.bytes, sources)
+                        if (pending != null) sourceUris.add(uri.toString())
+                        if (input.name.endsWith(".glslp", true)) {
+                            val paths = LibretroPreset.parse(input.bytes).passes.map { it.source }.distinct()
+                            if (sourceUris.size < paths.size) {
+                                AlertDialog.Builder(requireContext())
+                                    .setTitle("Shader source ${sourceUris.size + 1} of ${paths.size}")
+                                    .setMessage("Choose ${paths[sourceUris.size]} from the extracted pack.")
+                                    .setNegativeButton("Cancel", null)
+                                    .setPositiveButton("Choose") { _, _ ->
+                                        descriptor = input
+                                        pickShader()
+                                    }.show()
+                                return@launch
+                            }
+                        }
+                        val selected = sourceUris.toList()
+                        sourceUris.clear()
+                        withContext(Dispatchers.IO) {
+                            val sources = selected.map {
+                                ExternalShader.document(app.contentResolver, android.net.Uri.parse(it), true)
+                            }
+                            ExternalShader.install(rootDir, input.name, input.bytes, sources)
+                        }
                     }
                     refreshShaders()
                     if (ExternalShader.isPack(name)) {
@@ -186,8 +198,9 @@ class ShadersActivity : HostKeyActivity() {
             lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
-                        val bytes = ExternalShader.exportZip(rootDir, name)
-                        checkNotNull(app.contentResolver.openOutputStream(uri)).use { it.write(bytes) }
+                        checkNotNull(app.contentResolver.openOutputStream(uri)).use {
+                            ExternalShader.export(rootDir, name, app.cacheDir, it)
+                        }
                     }
                 }
                 Toast.makeText(app, result.fold({ "Exported $name" }, { "Export failed: ${it.message}" }), Toast.LENGTH_LONG).show()
@@ -215,6 +228,10 @@ class ShadersActivity : HostKeyActivity() {
                 descriptor = null
                 sourceUris.clear()
                 pickShader()
+                true
+            }
+            requireNotNull(findPreference<Preference>("save_preset")).setOnPreferenceClickListener {
+                savePreset()
                 true
             }
             requireNotNull(findPreference<Preference>("tune")).setOnPreferenceClickListener {
@@ -254,9 +271,39 @@ class ShadersActivity : HostKeyActivity() {
             }
         }
 
+        private fun savePreset() {
+            val input = android.widget.EditText(requireContext()).apply {
+                hint = "Name without extension"
+                setSingleLine()
+            }
+            AlertDialog.Builder(requireContext())
+                .setTitle("Save as preset")
+                .setView(input)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save") { _, _ ->
+                    val stem = input.text.toString()
+                    val id = gameId
+                    lifecycleScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val settings = JSONObject(NativeBridge.readGameSettings(rootDir, id))
+                                val values = settings.optJSONObject("shader_parameters") ?: JSONObject()
+                                NativeBridge.saveShaderPreset(rootDir, settings.getString("display_shader"), stem, values.toString())
+                            }
+                        }
+                        if (!isAdded) return@launch
+                        val message = result.fold({ "Created $it. Game selection unchanged." }, { "Could not save preset: ${it.message}" })
+                        Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
+                        if (result.isSuccess) refreshShaders()
+                    }
+                }.show()
+        }
+
         private fun updateTuner(name: String) {
             parameterJob?.cancel()
             val pref = requireNotNull(findPreference<Preference>("tune"))
+            val save = requireNotNull(findPreference<Preference>("save_preset"))
+            save.isVisible = false
             pref.isVisible = false
             if (!name.endsWith(".glslp", true)) return
             pref.isEnabled = requireActivity().intent.getBooleanExtra(CAN_TUNE, false)
@@ -265,6 +312,7 @@ class ShadersActivity : HostKeyActivity() {
                 pref.isVisible = withContext(Dispatchers.IO) {
                     runCatching { ExternalShader.load(rootDir, name).preset?.parameters?.isNotEmpty() == true }.getOrDefault(false)
                 }
+                save.isVisible = pref.isVisible
             }
         }
     }

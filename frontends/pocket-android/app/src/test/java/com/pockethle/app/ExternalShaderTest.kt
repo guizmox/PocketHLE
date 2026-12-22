@@ -63,11 +63,15 @@ class ExternalShaderTest {
             ExternalShader.install(root, file.name, file.readBytes())
             assertEquals(file.name, ExternalShader.files(root, "GZGA200016").single().name)
             assertTrue(ExternalShader.files(root, "other").isEmpty())
-            java.util.zip.ZipInputStream(ExternalShader.exportZip(root, file.name).inputStream()).use {
+            val output = java.io.ByteArrayOutputStream()
+            ExternalShader.export(root, file.name, folder.root, output)
+            java.util.zip.ZipInputStream(output.toByteArray().inputStream()).use {
                 assertEquals(file.name, it.nextEntry.name)
                 assertTrue(file.readBytes().contentEquals(it.readBytes()))
                 assertTrue(it.nextEntry == null)
             }
+            ExternalShader.remove(root, file.name)
+            assertEquals(file.name, ExternalShader.importZip(root, folder.root, output.toByteArray().inputStream()))
             ExternalShader.remove(root, file.name)
             assertTrue(ExternalShader.files(root).isEmpty())
         }
@@ -133,8 +137,18 @@ class ExternalShaderTest {
             val effect = ExternalShader.load(root, settings.displayShader, settings.shaderParameters)
             assertEquals(gain, effect.preset!!.parameters.single().value(effect.values))
         }
+        val copy = NativeBridge.saveShaderPreset(root, "Gain.glslp", "My Gain", """{"GAIN":0.8}""")
+        assertEquals("My Gain.glslp", copy)
+        assertTrue(runCatching { NativeBridge.saveShaderPreset(root, copy, "My Gain", "{}") }.isFailure)
+        val zip = ExternalShader.exportZip(root, copy)
+        ExternalShader.remove(root, copy)
+        assertEquals(copy, ExternalShader.importZip(root, folder.root, zip.inputStream()))
+        assertEquals("Gain.glslp", read("a").displayShader)
         assertTrue(JSONObject(NativeBridge.clearDisplayShader(root, "Gain.glslp")).getBoolean("ok"))
         ExternalShader.remove(root, "Gain.glslp")
+        val variant = checkNotNull(ExternalShader.load(root, copy).preset)
+        assertEquals(2, variant.passes.size)
+        assertEquals(0.8f, variant.parameters.single().default)
         for (id in values.keys) {
             val settings = read(id)
             assertEquals("", settings.displayShader)

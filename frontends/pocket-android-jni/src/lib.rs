@@ -912,6 +912,91 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_readGameSettings<'loc
     }
 }
 
+// Archive bytes stay in a private staging file, outside the Java heap.
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_importShaderArchive<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    root: JString<'a>,
+    path: JString<'a>,
+) -> jstring {
+    let result = (|| -> anyhow::Result<String> {
+        let root = jstring_to_string(&mut env, root).context("Missing root")?;
+        let path = jstring_to_string(&mut env, path).context("Missing archive")?;
+        pocket_session::shader_archive::import_zip(Path::new(&root), Path::new(&path))
+    })();
+    match result {
+        Ok(name) => new_jstring(&env, name),
+        Err(e) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_exportGraphicsPack<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    root: JString<'a>,
+    name: JString<'a>,
+    path: JString<'a>,
+) {
+    let result = (|| -> anyhow::Result<()> {
+        let root = jstring_to_string(&mut env, root).context("Missing root")?;
+        let name = jstring_to_string(&mut env, name).context("Missing pack")?;
+        let path = jstring_to_string(&mut env, path).context("Missing destination")?;
+        pocket_session::texture_pack::export_zip(Path::new(&root), &name, Path::new(&path))
+    })();
+    if let Err(e) = result {
+        let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_removeGraphicsPack<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    root: JString<'a>,
+    name: JString<'a>,
+) {
+    let result = (|| -> anyhow::Result<()> {
+        let root = jstring_to_string(&mut env, root).context("Missing root")?;
+        let name = jstring_to_string(&mut env, name).context("Missing pack")?;
+        pocket_session::texture_pack::uninstall(Path::new(&root), &name)
+    })();
+    if let Err(e) = result {
+        let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_saveShaderPreset<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    root: JString<'a>,
+    source: JString<'a>,
+    stem: JString<'a>,
+    values: JString<'a>,
+) -> jstring {
+    let result = (|| -> anyhow::Result<String> {
+        let root = jstring_to_string(&mut env, root).context("Missing root")?;
+        let source = jstring_to_string(&mut env, source).context("Missing preset")?;
+        let stem = jstring_to_string(&mut env, stem).context("Missing name")?;
+        let settings = jstring_to_string(&mut env, values).context("Missing values")?;
+        let values = serde_json::from_str(&settings)?;
+        pocket_session::shader_archive::save_preset(Path::new(&root), &source, &stem, &values)
+            .map_err(anyhow::Error::msg)
+    })();
+    match result {
+        Ok(name) => new_jstring(&env, name),
+        Err(e) => {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
 /// Empty for invalid packs. The same parser runs again at game launch.
 #[no_mangle]
 pub extern "system" fn Java_com_pockethle_app_NativeBridge_graphicsPackTarget<'local>(

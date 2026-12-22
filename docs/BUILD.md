@@ -289,7 +289,9 @@ cargo test --locked -p pocket-desktop --no-default-features --features unicorn \
 For a manual check on each frontend, select the same preset on two games
 and open **Tune Shader** during play. Check that the game keeps moving,
 **Original** preserves the filter and **Defaults** can be cancelled. Save
-different values, reopen each game and check the values. Remove the preset.
+different values, reopen each game and check the values. Save one as a new
+preset and export it. Remove the original. Verify the copy still works and
+its defaults match the saved values after import on the other platform.
 Both games should show **Off** and
 retain their own filters. See [shader controls](OPTIONS.md#shaders).
 
@@ -308,6 +310,8 @@ Export the car and road PNGs. Replace both with distinct 4× test patterns
 and restart. Verify the wheels and scenery are unchanged. Restore a snapshot,
 wait for a redraw and re-export the originals. Check alpha and pixel identity.
 Remove one replacement from a copy and verify the other survives restart.
+Export the two-image ZIP and import it on Android. Restart with the pack,
+verify both patterns and export back to a clean Desktop library.
 Run the native pack test separately on Linux with EGL.
 
 ```sh

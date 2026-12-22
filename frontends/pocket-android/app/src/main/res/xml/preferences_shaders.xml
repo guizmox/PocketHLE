@@ -3,9 +3,10 @@
     <PreferenceCategory android:key="game" android:title="Game">
         <ListPreference android:key="display_shader" android:title="Display shader" android:enabled="false" android:persistent="false" />
         <Preference android:key="tune" android:title="Tune Shader" app:isPreferenceVisible="false" android:persistent="false" />
+        <Preference android:key="save_preset" android:title="Save as preset" android:summary="Copy the saved settings and shader sources to the shared library." app:isPreferenceVisible="false" android:persistent="false" />
         <ListPreference android:key="graphics_pack" android:title="Graphics pack" android:enabled="false" android:persistent="false" />
     </PreferenceCategory>
     <PreferenceCategory android:key="shader_options" android:title="Shared library">
-        <Preference android:key="import_shader" android:title="Import shader or graphics pack" android:summary="Select a trusted .glsl, .glslp or .phgfx file." android:persistent="false" />
+        <Preference android:key="import_shader" android:title="Import shader or graphics pack" android:summary="Select a trusted .glsl, .glslp, .phgfx or PocketHLE .zip file." android:persistent="false" />
     </PreferenceCategory>
 </PreferenceScreen>

@@ -336,6 +336,15 @@ impl Preset {
         Ok(self)
     }
 
+    /// Bake the effective slider values into a new descriptor, keeping the pass sources intact.
+    pub fn with_values(mut self, values: &Values) -> Self {
+        for p in &mut self.parameters {
+            p.default = p.value(values);
+            self.settings.insert(p.id.clone(), p.default.to_string());
+        }
+        self
+    }
+
     pub fn descriptor(&self, name: &str) -> Result<String, String> {
         let mut text = format!("shaders = {}\n", self.passes.len());
         for (i, p) in self.passes.iter().enumerate() {

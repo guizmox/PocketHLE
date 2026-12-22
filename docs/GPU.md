@@ -192,7 +192,7 @@ Restoring a snapshot recreates the program from the current selection.
 Captured pixels remain visible until the game redraws them.
 
 A single color-only rule uses a constant transform. Multiple rules and
-packs with Desktop PNGs use one uniform program.
+packs with replacement PNGs use one uniform program.
 A state and size index rejects unrelated draws before the signature lookup.
 The first matching rule in file order wins across active texture units.
 At installation, color adjustments fold into the RGB matrix and an offset.
@@ -203,7 +203,7 @@ for one rule. The renderer polls for slider changes only during preview.
 **Original** bypasses matching. Leaving the tuner closes its channel and
 the next draw removes the temporary override. Existing packs remain isolated.
 
-[Desktop replacements](OPTIONS.md#texture-replacement) reuse the winning
+[Texture replacements](OPTIONS.md#texture-replacement) reuse the winning
 rule and its texture unit. The loader decodes PNGs at launch and keeps
 RGBA8 mip chains for renderer recreation. Each renderer uploads its own
 copies once. The 64 MiB limit covers one set of levels, excluding temporary

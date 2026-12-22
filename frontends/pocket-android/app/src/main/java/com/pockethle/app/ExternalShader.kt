@@ -70,8 +70,39 @@ internal object ExternalShader {
         return Effect(file, "", LibretroPreset.parse(bytes, file.name, sources), values)
     }
 
-    // Use a visible sources directory so Android document pickers can find the passes.
+    fun importZip(root: String, cache: File, input: InputStream): String {
+        val temp = File.createTempFile("pack", ".zip", cache)
+        try {
+            temp.outputStream().use { out ->
+                val buffer = ByteArray(65536)
+                var remaining = 96 * 1024 * 1024
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    require(n in 1..remaining) { "Invalid read or ZIP exceeds 96 MiB" }
+                    out.write(buffer, 0, n)
+                    remaining -= n
+                }
+            }
+            return NativeBridge.importShaderArchive(root, temp.path)
+        } finally { temp.delete() }
+    }
+
+    fun export(root: String, name: String, cache: File, output: java.io.OutputStream) {
+        if (!isPack(name)) {
+            output.write(exportZip(root, name))
+            return
+        }
+        val temp = File.createTempFile("pack", ".zip", cache)
+        check(temp.delete())
+        try {
+            NativeBridge.exportGraphicsPack(root, name, temp.path)
+            temp.inputStream().use { it.copyTo(output) }
+        } finally { temp.delete() }
+    }
+
     fun exportZip(root: String, name: String): ByteArray {
+        require(!isPack(name))
         val file = files(root).first { it.name == name }
         val bytes = file.inputStream().use { readBytes(it) }
         val output = java.io.ByteArrayOutputStream()
@@ -95,6 +126,7 @@ internal object ExternalShader {
     }
 
     fun remove(root: String, name: String) {
+        if (isPack(name)) return NativeBridge.removeGraphicsPack(root, name)
         require(filename.matches(name)) { "Invalid shader name" }
         val file = File(directory(root), name)
         check(file.canonicalFile == file && file.isFile && file.delete()) { "Shader unavailable" }
@@ -128,10 +160,14 @@ internal object ExternalShader {
         require(filename.matches(name)) { "Use 1–64 ASCII letters, digits, spaces, _ or - before .glsl, .glslp or .phgfx. No leading space." }
     }
 
-    fun document(resolver: ContentResolver, uri: Uri, pass: Boolean): Document {
+    fun documentName(resolver: ContentResolver, uri: Uri): String {
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         } ?: error("Missing filename")
+        return name
+    }
+
+    fun document(resolver: ContentResolver, uri: Uri, pass: Boolean, name: String = documentName(resolver, uri)): Document {
         if (!pass) checkImportName(name)
         val limit = if (pass) LibretroPreset.MAX_SOURCE else LIMIT
         val bytes = resolver.openInputStream(uri)?.use { readBytes(it, limit) } ?: error("Cannot open shader")
@@ -170,6 +206,7 @@ internal object ExternalShader {
             }
         } else {
             if (isPack(name)) {
+                require(!File(dir, "$name.textures").exists()) { "Pack texture directory already exists" }
                 require(NativeBridge.graphicsPackTarget(source).isNotEmpty()) { "Invalid graphics pack" }
             } else validate(source)
             writeNew(file, source)

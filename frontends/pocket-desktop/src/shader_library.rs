@@ -15,6 +15,18 @@ use std::{
 };
 
 pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        let name =
+            pocket_session::shader_archive::import_zip(root, path).map_err(|e| e.to_string())?;
+        return Ok(if is_pack(&name) {
+            format!("Imported {name}. Select for the matching game, then restart it.")
+        } else {
+            format!("Imported {name}. Select it as a display shader.")
+        });
+    }
     let bytes = read_file(path)?;
     let dir = root.join("shaders");
     let name = path
@@ -36,30 +48,7 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
     }
     if name.to_ascii_lowercase().ends_with(".glslp") {
         let (preset, originals) = crate::external_shader::read_preset(path, &bytes)?;
-        let descriptor = preset.descriptor(name)?;
-        let sources = dir.join(".sources");
-        if !sources.exists() {
-            fs::create_dir(&sources).map_err(|e| e.to_string())?;
-        }
-        if sources.is_symlink() || !sources.is_dir() {
-            return Err("Invalid source directory".into());
-        }
-        // Publish the descriptor last. Only roll back files created by this import.
-        let mut created = Vec::new();
-        let result = (|| {
-            for (index, bytes) in originals.iter().enumerate() {
-                let copy = sources.join(copy_name(name, index));
-                write_new(&copy, bytes)?;
-                created.push(copy);
-            }
-            write_new(&destination, descriptor.as_bytes())
-        })();
-        if let Err(e) = result {
-            for file in created {
-                let _ = fs::remove_file(file);
-            }
-            return Err(e);
-        }
+        pocket_session::shader_archive::install_preset(root, name, &preset, &originals)?;
     } else {
         if is_pack(name) {
             target(&bytes)?;
@@ -76,22 +65,7 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
     Ok(format!("Imported {name}. {next}"))
 }
 
-pub(super) fn write_new(destination: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let mut output = std::fs::File::create_new(destination).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            "Shader already exists. Rename the file to keep both.".to_owned()
-        } else {
-            e.to_string()
-        }
-    })?;
-    if let Err(e) = output.write_all(bytes) {
-        drop(output);
-        let _ = std::fs::remove_file(destination);
-        return Err(e.to_string());
-    }
-    Ok(())
-}
+use pocket_session::shader_archive::write_new;
 
 fn installed(root: &Path) -> Result<Vec<String>, String> {
     let dir = root.join("shaders");
@@ -121,17 +95,11 @@ fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
     if !valid_name(name) || dir.is_symlink() || file.is_symlink() || !file.is_file() {
         return Err("Shader file unavailable".into());
     }
-    let pack = if is_pack(name) {
-        read_file(&file)
-            .ok()
-            .and_then(|bytes| pack::parse(&bytes).ok())
-    } else {
-        None
-    };
-    fs::remove_file(&file).map_err(|e| e.to_string())?;
-    if let Some(pack) = pack {
-        crate::texture_pack::remove(&file, pack.rules());
+    if is_pack(name) {
+        crate::texture_pack::uninstall(root, name).map_err(|e| e.to_string())?;
+        return Ok(file);
     }
+    fs::remove_file(&file).map_err(|e| e.to_string())?;
     let sources = dir.join(".sources");
     if name.to_ascii_lowercase().ends_with(".glslp") && !sources.is_symlink() {
         for i in 0..MAX_PASSES {
@@ -360,6 +328,8 @@ pub struct ShaderLibrary {
     pub exporting: Option<String>,
     names: Vec<String>,
     targets: std::collections::HashMap<String, String>,
+    preset_name: String,
+    preset_message: String,
     controls: Option<(String, Result<Vec<Parameter>, String>)>,
     confirm: Option<String>,
     error: Option<String>,
@@ -419,8 +389,8 @@ impl ShaderLibrary {
             return Err("File no longer available".into());
         }
         let file = root.join("shaders").join(&name);
-        if is_pack(&name) && crate::texture_pack::directory(&file).exists() {
-            return Err("This pack uses local PNGs. Texture pack export is unavailable.".into());
+        if is_pack(&name) {
+            return crate::texture_pack::export_zip(root, &name, path).map_err(|e| e.to_string());
         }
         let bytes = read_file(&file)?;
         let sources = if name.to_ascii_lowercase().ends_with(".glslp") {
@@ -475,6 +445,8 @@ impl ShaderLibrary {
                 });
             if !pack && *selection != before {
                 draft.values.clear();
+                self.preset_message.clear();
+                self.preset_name.clear();
                 self.controls = None;
             }
         }
@@ -517,6 +489,31 @@ impl ShaderLibrary {
                 original: false,
                 material: None,
             });
+        }
+        ui.horizontal_wrapped(|ui| {
+            controller_ui::text_edit(
+                ui,
+                &mut self.preset_name,
+                "New preset name without extension",
+            );
+            if controller_ui::button(ui, "Save as preset").clicked() {
+                self.preset_message = match pocket_session::shader_archive::save_preset(
+                    root,
+                    selection,
+                    &self.preset_name,
+                    values,
+                ) {
+                    Ok(name) => {
+                        self.refresh(root);
+                        self.preset_name.clear();
+                        format!("Created {name} in Shared library. Game selection unchanged.")
+                    }
+                    Err(e) => e,
+                };
+            }
+        });
+        if !self.preset_message.is_empty() {
+            ui.label(&self.preset_message);
         }
     }
 
@@ -639,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn local_images_are_not_silently_lost_on_export_or_left_after_removal() {
+    fn pack_images_round_trip_and_are_removed_with_the_pack() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let name = "Test.phgfx";
@@ -653,9 +650,12 @@ mod tests {
         crate::texture_pack::create(&file, bytes, p.rules(), &images).unwrap();
         let mut ui = ShaderLibrary::default();
         ui.exporting = Some(name.into());
-        let zip = root.join("incomplete.zip");
-        assert!(ui.export(root, &zip).is_err());
-        assert!(!zip.exists());
+        let zip = root.join("complete.zip");
+        ui.export(root, &zip).unwrap();
+        assert!(install(root, &zip).is_err());
+        remove(root, name).unwrap();
+        install(root, &zip).unwrap();
+        assert_eq!(crate::texture_pack::read(&file, p.rules()).unwrap(), images);
         remove(root, name).unwrap();
         assert!(!crate::texture_pack::directory(&file).exists());
     }

@@ -3319,6 +3319,7 @@ version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64",
+ "image 0.25.10",
  "log",
  "pocket-core",
  "pocket-library",
@@ -3327,7 +3328,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "time",
+ "zip",
 ]
 
 [[package]]

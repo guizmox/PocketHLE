@@ -14,7 +14,7 @@ PocketHLE creates files and folders as needed.
 | `winceos/<id>/` | One [Windows CE device](WINDOWS-CE.md#files-and-isolation). |
 | `object-store-pocketpc/`, `registry-pocketpc.json` | Device root and registry shared by native Pocket PC and Windows Mobile games. |
 | `flash/`, `registry-gizmondo.json` | Flash Disk and registry shared by standalone Gizmondo games. Some alternative builds use a private `saves/flash/`. |
-| `shaders/` | Shared [display effects and game-specific graphics packs](OPTIONS.md#shaders). Presets own pass copies under `.sources/`. Desktop stores [local PNGs](OPTIONS.md#texture-replacement) beside their pack in `<name>.phgfx.textures/`. |
+| `shaders/` | Shared [display effects and game-specific graphics packs](OPTIONS.md#shaders). Presets own pass copies under `.sources/`. Packs store [replacement PNGs](OPTIONS.md#texture-replacement) beside their pack in `<name>.phgfx.textures/`. |
 | `screenshots/`, `recordings/` | Desktop captures and videos. |
 
 ## Inside each entry

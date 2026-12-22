@@ -110,11 +110,12 @@ the library selection. On Android open **Shaders** from the library menu to
 manage files, from a game's ⋮ menu to configure it, or from **Menu → Shaders**
 during play. Without a game only the shared library is available.
 
-1. Extract the archive and choose **Import shader or graphics pack**. For a
-   [tested Libretro preset](COMPATIBLE-SHADERS.md), keep its folder structure.
-   Desktop reads its sources automatically. Android asks for each distinct
-   source. Rename duplicates before import. Import checks the files. The GPU
-   compiles the effect when you use it.
+1. Choose **Import shader or graphics pack**. Select a PocketHLE preset or
+   graphics pack ZIP directly (96 MiB maximum). Extract other archives first.
+   For [Libretro presets](COMPATIBLE-SHADERS.md), keep the folder structure.
+   Desktop reads the sources automatically. Android asks for each distinct
+   source. Import never overwrites an installed file. The GPU compiles the
+   effect when you use it.
 2. Choose a **Display shader** and a **Graphics pack** independently, or set
    either to **Off**. Desktop uses **Save** or **Cancel**. Android saves each
    selection immediately. Import, export and removal are immediate on both.
@@ -151,11 +152,15 @@ use the filter alone with xBRZ or when shared depth is missing.
 If a new display effect fails to compile or allocate, the previous working
 effect stays active. At launch or after a failed resize the filter takes over.
 
-**Export** saves a ZIP containing the installed file and any preset sources.
-Packs with local PNGs cannot be exported as ZIPs.
-Extract it before importing. Per-game slider values stay with the game.
-**Remove** clears that selection for every affected game and keeps the
-original import files. On Android tap the library item for both actions.
+After **Save**, reopen **Shaders** and use **Save as preset** on a configurable
+`.glslp`. Give it a new name without the extension. The copy owns its sources
+and uses the saved slider positions as defaults. The game keeps its selection.
+
+**Export** bundles a preset with its sources or a graphics pack with its
+replacement PNGs. Exporting the original preset omits per-game adjustments.
+Extract a standalone `.glsl` from its ZIP before import.
+**Remove** clears that selection for all games and deletes the installed
+copies only. On Android tap the library item for both actions.
 
 ### Material Inspector (Desktop)
 
@@ -179,7 +184,7 @@ original import files. On Android tap the library item for both actions.
 To make a variant, select a pack and choose **Edit a copy of selected pack**
 with an empty draft. Existing masks are preserved. **Discard draft** leaves
 installed packs intact. Create the file before switching games or quitting.
-Android supports color packs. PNG replacements are local to Desktop.
+Both platforms use exported packs with PNGs. Editing requires Desktop.
 
 #### Texture replacement
 
