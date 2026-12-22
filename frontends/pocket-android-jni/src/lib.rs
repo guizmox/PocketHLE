@@ -935,7 +935,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_importShaderArchive<'
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_pockethle_app_NativeBridge_exportGraphicsPack<'a>(
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_exportShaderItem<'a>(
     mut env: JNIEnv<'a>,
     _class: JClass<'a>,
     root: JString<'a>,
@@ -944,9 +944,10 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_exportGraphicsPack<'a
 ) {
     let result = (|| -> anyhow::Result<()> {
         let root = jstring_to_string(&mut env, root).context("Missing root")?;
-        let name = jstring_to_string(&mut env, name).context("Missing pack")?;
+        let name = jstring_to_string(&mut env, name).context("Missing file name")?;
         let path = jstring_to_string(&mut env, path).context("Missing destination")?;
-        pocket_session::texture_pack::export_zip(Path::new(&root), &name, Path::new(&path))
+        pocket_session::shader_archive::export_item(Path::new(&root), &name, Path::new(&path))
+            .map_err(anyhow::Error::msg)
     })();
     if let Err(e) = result {
         let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());
@@ -980,7 +981,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_exportCompletePack<'a
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_pockethle_app_NativeBridge_removeGraphicsPack<'a>(
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_removeShaderItem<'a>(
     mut env: JNIEnv<'a>,
     _class: JClass<'a>,
     root: JString<'a>,
@@ -988,8 +989,10 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_removeGraphicsPack<'a
 ) {
     let result = (|| -> anyhow::Result<()> {
         let root = jstring_to_string(&mut env, root).context("Missing root")?;
-        let name = jstring_to_string(&mut env, name).context("Missing pack")?;
-        pocket_session::texture_pack::uninstall(Path::new(&root), &name)
+        let name = jstring_to_string(&mut env, name).context("Missing file name")?;
+        pocket_session::shader_archive::remove(Path::new(&root), &name)
+            .map(|_| ())
+            .map_err(anyhow::Error::msg)
     })();
     if let Err(e) = result {
         let _ = env.throw_new("java/lang/IllegalArgumentException", e.to_string());

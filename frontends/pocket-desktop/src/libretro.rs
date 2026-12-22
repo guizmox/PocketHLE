@@ -182,7 +182,7 @@ pub struct Chain {
     viewport: [i32; 4],
     output: [u32; 2],
     params: Vec<Parameter>,
-    values: Vec<f32>,
+    pending_values: Option<Vec<f32>>,
 }
 
 impl Chain {
@@ -251,7 +251,7 @@ impl Chain {
     }
 
     pub fn set_values(&mut self, values: &Values) {
-        self.values = self.params.iter().map(|p| p.value(values)).collect();
+        self.pending_values = Some(self.params.iter().map(|p| p.value(values)).collect());
     }
 
     pub fn resize(
@@ -313,6 +313,8 @@ impl Chain {
         uv: [f32; 6],
         image: Option<u64>,
     ) {
+        // Each linked program retains its uniforms between draws. Apply changes to all passes once.
+        let values = self.pending_values.take();
         // Count distinct game images, never UI repaints or intermediate passes.
         if self.last_image != image {
             if self.last_image.is_some() {
@@ -349,7 +351,7 @@ impl Chain {
                     texture,
                     [self.input, input, target.size],
                     [0., 1., 1., 0., 0., -1.],
-                    &self.values,
+                    values.as_deref(),
                     self.frame_count,
                 );
                 input = target.size;
@@ -369,7 +371,7 @@ impl Chain {
             texture,
             [self.input, input, output],
             uv,
-            &self.values,
+            values.as_deref(),
             self.frame_count,
         );
     }
@@ -393,7 +395,7 @@ impl Stage {
         texture: glow::Texture,
         [original, input, output]: [[u32; 2]; 3],
         uv: [f32; 6],
-        values: &[f32],
+        values: Option<&[f32]>,
         frame_count: i32,
     ) {
         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
@@ -411,8 +413,10 @@ impl Stage {
         {
             gl.uniform_2_f32(loc.as_ref(), size[0] as f32, size[1] as f32);
         }
-        for (location, index) in &self.parameters {
-            gl.uniform_1_f32(Some(location), values[*index]);
+        if let Some(values) = values {
+            for (location, index) in &self.parameters {
+                gl.uniform_1_f32(Some(location), values[*index]);
+            }
         }
         if !self.linear {
             filter(gl, glow::NEAREST);

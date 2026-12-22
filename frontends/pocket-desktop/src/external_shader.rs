@@ -1,69 +1,17 @@
 //! One session-local display effect. File access never needs a GL context.
 use crate::{display_program::DisplayUniforms, libretro::Chain};
 use eframe::glow::{self, HasContext};
+use pocket_library::shader_preset::MAX_DESCRIPTOR as LIMIT;
 use pocket_library::shader_preset::{Preset, Values, MAX_SOURCE};
 use pocket_session::graphics_pack::{is_pack, valid_name};
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-};
-
-const LIMIT: usize = 16 * 1024;
+use pocket_session::shader_archive::{read_bounded, read_installed, validate_effect as validate};
+use std::path::{Path, PathBuf};
 
 pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     read_bounded(path, LIMIT)
 }
 
-pub(super) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
-    if !path.is_file() || path.is_symlink() {
-        return Err("Shader file unavailable".into());
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("Cannot read shader: {e}"))?;
-    if bytes.len() > limit {
-        return Err(format!("Shader file exceeds {} KiB", limit / 1024));
-    }
-    Ok(bytes)
-}
-
-// A bounded input format, not a sandbox for untrusted GPU code.
-pub(super) fn validate(bytes: &[u8]) -> Result<String, String> {
-    if bytes.len() > LIMIT {
-        return Err("Shader exceeds 16 KiB".into());
-    }
-    let source = std::str::from_utf8(bytes).map_err(|_| "Expected UTF-8 shader text")?;
-    let code = source
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let invalid = "PocketHLE .glsl files need one pocketEffect function. For Libretro, select the .glslp preset.";
-    let (header, body) = code.split_once('{').ok_or(invalid)?;
-    let body = body.trim_end().strip_suffix('}').ok_or(invalid)?;
-    if !code.is_ascii()
-        || code.contains(['#', '\\', '\0', '[', ']'])
-        || code.contains("/*")
-        || body.contains(['{', '}'])
-        || !header.contains("pocketEffect")
-        || header.contains(';')
-        || code
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|token| {
-                matches!(
-                    token,
-                    "for" | "while" | "do" | "discard" | "uniform" | "gl_FragDepth" | "out_color"
-                )
-            })
-    {
-        return Err(invalid.into());
-    }
-    Ok(code)
-}
-
-pub(super) fn read_preset(path: &Path, bytes: &[u8]) -> Result<(Preset, Vec<Vec<u8>>), String> {
+pub(super) fn read_import(path: &Path, bytes: &[u8]) -> Result<(Preset, Vec<Vec<u8>>), String> {
     let preset = Preset::parse(bytes)?;
     let parent = path.parent().ok_or("Missing preset directory")?;
     let mut originals = Vec::new();
@@ -108,14 +56,13 @@ impl Program {
 
 impl Source {
     fn load(path: &Path, values: &Values) -> Result<Self, String> {
-        let bytes = read_file(path)?;
         if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("glslp"))
         {
-            Ok(Self::Preset(read_preset(path, &bytes)?.0, values.clone()))
+            Ok(Self::Preset(read_installed(path)?.0, values.clone()))
         } else {
-            validate(&bytes).map(Self::Effect)
+            validate(&read_file(path)?).map(Self::Effect)
         }
     }
     fn link(

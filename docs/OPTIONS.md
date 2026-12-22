@@ -110,8 +110,8 @@ the library selection. On Android open **Shaders** from the library menu to
 manage files, from a game's ⋮ menu to configure it, or from **Menu → Shaders**
 during play. Without a game only the shared library is available.
 
-1. Choose **Import shader or graphics pack**. Select a PocketHLE preset,
-   graphics pack or complete pack ZIP directly (96 MiB maximum). Extract other archives first.
+1. Choose **Import shader or graphics pack**. Select a file or a ZIP exported
+   from **Shaders** (96 MiB maximum). Extract other archives first.
    For [Libretro presets](COMPATIBLE-SHADERS.md), keep the folder structure.
    Desktop reads the sources automatically. Android asks for each distinct
    source. Import never overwrites an installed file. The GPU compiles the
@@ -125,6 +125,10 @@ during play. Without a game only the shared library is available.
 | `.glsl` | PocketHLE display effect | On return to play |
 | `.glslp` | Libretro display preset with 1–4 passes | On return to play |
 | `.phgfx` | Up to 32 material edits for the matching game ID | On game restart |
+
+Display effects work on GLES 1.x and GLES 2.0 games. Material rules and
+replacement textures require the fixed-function GPU path. In a GLES 2.0
+game, choose a display shader and leave **Graphics pack** off.
 
 Restart after changing or removing a pack. Existing pack selections migrate
 automatically. Only switching off or replacing the display shader clears its
@@ -158,7 +162,6 @@ and uses the saved slider positions as defaults. The game keeps its selection.
 
 **Export** bundles a preset with its sources or a graphics pack with its
 replacement PNGs. Exporting the original preset omits per-game adjustments.
-Extract a standalone `.glsl` from its ZIP before import.
 **Remove** clears that selection for all games and deletes the installed
 copies only. On Android tap the library item for both actions.
 

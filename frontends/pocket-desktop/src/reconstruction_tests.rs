@@ -1046,6 +1046,20 @@ fn libretro_presets_rotate_filter_and_recover() {
                 crate::shader_library::install(root, &retro.join(name)).unwrap();
             }
             crate::shader_library::install(root, &retro.join("DetailColor.glslp")).unwrap();
+            let bad = dir.path().join("Bad.glslp");
+            std::fs::write(&bad, "shaders=1\nshader0=Bad.glsl").unwrap();
+            let source = std::fs::read_to_string(retro.join("shaders/Copy.glsl")).unwrap();
+            std::fs::write(
+                dir.path().join("Bad.glsl"),
+                source
+                    .replace("in vec2 uv;", "in vec2 uv; uniform sampler2D PrevTexture;")
+                    .replace(
+                        "texture(Texture, uv)",
+                        "texture(Texture, uv)+texture(PrevTexture,uv)",
+                    ),
+            )
+            .unwrap();
+            crate::shader_library::install(root, &bad).unwrap();
             let neutral = pocket_library::shader_preset::Values::from([
                 ("DETAIL".into(), 0.into()),
                 ("SATURATION".into(), 1.into()),
@@ -1073,6 +1087,7 @@ fn libretro_presets_rotate_filter_and_recover() {
                     .select(root, "DetailColor.glslp", &Default::default());
                 let enhanced = repaint(&gl, &mut r, 0, coords);
                 assert!(enhanced != identity);
+                assert!(repaint(&gl, &mut r, 0, coords) == enhanced);
                 r.paint_image(&gl, coords, 1, true);
                 assert!(read_output(&gl) == reference);
                 assert!(repaint(&gl, &mut r, 0, coords) == enhanced);
@@ -1096,20 +1111,7 @@ fn libretro_presets_rotate_filter_and_recover() {
                     .unwrap()
                     .starts_with("Shader loaded"));
                 assert!(nearest != result);
-                let bad = dir.path().join("Bad.glslp");
-                std::fs::write(&bad, "shaders=1\nshader0=Bad.glsl").unwrap();
-                let source = std::fs::read_to_string(retro.join("shaders/Copy.glsl")).unwrap();
-                std::fs::write(
-                    dir.path().join("Bad.glsl"),
-                    source
-                        .replace("in vec2 uv;", "in vec2 uv; uniform sampler2D PrevTexture;")
-                        .replace(
-                            "texture(Texture, uv)",
-                            "texture(Texture, uv)+texture(PrevTexture,uv)",
-                        ),
-                )
-                .unwrap();
-                r.external.request(&bad, &Default::default());
+                r.external.select(root, "Bad.glslp", &Default::default());
                 assert!(repaint(&gl, &mut r, 1, coords) == nearest);
                 let error = r.external.take_notice().unwrap();
                 assert!(error.contains("PrevTexture"), "{error}");
@@ -1133,7 +1135,9 @@ fn libretro_presets_rotate_filter_and_recover() {
                     ),
             )
             .unwrap();
-            r.external.request(&counter, &Default::default());
+            crate::shader_library::install(root, &counter).unwrap();
+            r.external
+                .select(root, "Counter.glslp", &Default::default());
             for index in 0..3 {
                 let next = frame(owner.source(), 40, 30, 1, 11);
                 let pixels = paint(&gl, &mut r, &next, 1, uv, target);
@@ -1163,7 +1167,8 @@ fn libretro_presets_rotate_filter_and_recover() {
                 .starts_with("Shader loaded"));
             let second = root.join("Second.glslp");
             std::fs::write(&second, "shaders=2\nshader0=Repeat.glsl\nshader1=Bad.glsl").unwrap();
-            r.external.request(&second, &Default::default());
+            crate::shader_library::install(root, &second).unwrap();
+            r.external.select(root, "Second.glslp", &Default::default());
             assert!(repaint(&gl, &mut r, 1, uv) == scaled);
             assert!(r.external.take_notice().unwrap().contains("Pass 2"));
             let mut resized = frame(owner.source(), 64, 48, 1, 11);

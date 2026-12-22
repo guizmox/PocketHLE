@@ -89,55 +89,16 @@ internal object ExternalShader {
     }
 
     fun export(root: String, name: String, cache: File, output: java.io.OutputStream, game: String? = null) {
-        if (game == null && !isPack(name)) {
-            output.write(exportZip(root, name))
-            return
-        }
         val temp = File.createTempFile("pack", ".zip", cache)
         check(temp.delete())
         try {
-            if (game == null) NativeBridge.exportGraphicsPack(root, name, temp.path)
+            if (game == null) NativeBridge.exportShaderItem(root, name, temp.path)
             else NativeBridge.exportCompletePack(root, game, name.removeSuffix(".zip"), temp.path)
             temp.inputStream().use { it.copyTo(output) }
         } finally { temp.delete() }
     }
 
-    fun exportZip(root: String, name: String): ByteArray {
-        require(!isPack(name))
-        val file = files(root).first { it.name == name }
-        val bytes = file.inputStream().use { readBytes(it) }
-        val output = java.io.ByteArrayOutputStream()
-        java.util.zip.ZipOutputStream(output).use { zip ->
-            fun add(path: String, data: ByteArray) {
-                zip.putNextEntry(java.util.zip.ZipEntry(path))
-                zip.write(data)
-                zip.closeEntry()
-            }
-            if (name.endsWith(".glslp", true)) {
-                val preset = checkNotNull(load(root, name).preset)
-                add(name, preset.descriptor.replace("\".sources/", "\"sources/").toByteArray())
-                preset.passes.indices.forEach { index ->
-                    val source = copyPath(file, index)
-                    require(source.canonicalFile == source && source.isFile)
-                    add("sources/${source.name}", source.inputStream().use { readBytes(it, LibretroPreset.MAX_SOURCE) })
-                }
-            } else add(name, bytes)
-        }
-        return output.toByteArray()
-    }
-
-    fun remove(root: String, name: String) {
-        if (isPack(name)) return NativeBridge.removeGraphicsPack(root, name)
-        require(filename.matches(name)) { "Invalid shader name" }
-        val file = File(directory(root), name)
-        check(file.canonicalFile == file && file.isFile && file.delete()) { "Shader unavailable" }
-        if (name.endsWith(".glslp", true)) {
-            repeat(LibretroPreset.MAX_PASSES) { index ->
-                val copy = copyPath(file, index)
-                if (copy.canonicalFile == copy && copy.isFile) check(copy.delete()) { "Could not remove ${copy.name}" }
-            }
-        }
-    }
+    fun remove(root: String, name: String) = NativeBridge.removeShaderItem(root, name)
 
     fun isPack(name: String) = name.endsWith(".phgfx", true)
 

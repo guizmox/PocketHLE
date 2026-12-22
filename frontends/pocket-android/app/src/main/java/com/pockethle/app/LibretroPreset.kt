@@ -18,7 +18,6 @@ internal data class LibretroPreset(
 
     companion object {
         const val MAX_SOURCE = 65536
-        const val MAX_PASSES = 4
 
         fun parse(bytes: ByteArray, name: String = "", sources: List<ByteArray> = emptyList()): LibretroPreset {
             val result = JSONObject(NativeBridge.shaderPreset(name, bytes, sources.toTypedArray()))

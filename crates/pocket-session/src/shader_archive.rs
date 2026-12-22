@@ -71,10 +71,10 @@ pub fn import_zip(root: &Path, path: &Path) -> anyhow::Result<String> {
     let name = zip
         .file_names_raw()
         .filter_map(|s| std::str::from_utf8(s).ok())
-        .find(|s| valid_name(s) && (is_pack(s) || s.to_ascii_lowercase().ends_with(".glslp")))
+        .find(|s| valid_name(s) && (zip.len() == 1 || !s.to_ascii_lowercase().ends_with(".glsl")))
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "Select a PocketHLE .phgfx or .glslp ZIP. Extract other archives first."
+                "Select a PocketHLE shader or graphics pack ZIP. Extract other archives first."
             )
         })?
         .to_owned();
@@ -87,6 +87,11 @@ pub fn import_zip(root: &Path, path: &Path) -> anyhow::Result<String> {
     if is_pack(&name) {
         let bytes = entry(&mut zip, &name, pack::LIMIT as u64)?;
         texture_pack::import_images(&dir, &dest, &bytes, &mut zip, 0)?;
+    } else if !preset_name(&name) {
+        let bytes = entry(&mut zip, &name, MAX_DESCRIPTOR as u64)?;
+        validate_effect(&bytes).map_err(anyhow::Error::msg)?;
+        fs::create_dir_all(&dir)?;
+        write_new(&dest, &bytes).map_err(anyhow::Error::msg)?;
     } else {
         let (preset, sources) = read_zip_preset(&mut zip, &name)?;
         anyhow::ensure!(zip.len() == sources.len() + 1, "Unexpected preset entries");
@@ -157,8 +162,8 @@ pub fn install_preset(
     Ok(())
 }
 
-fn read_private(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
-    if path.is_symlink() || !path.is_file() {
+pub fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    if path.parent().is_some_and(Path::is_symlink) || path.is_symlink() || !path.is_file() {
         return Err("Missing or linked shader file".into());
     }
     let mut bytes = Vec::new();
@@ -166,7 +171,7 @@ fn read_private(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
         .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
     if bytes.len() > limit {
-        return Err("Shader file too large".into());
+        return Err(format!("Shader file exceeds {} KiB", limit / 1024));
     }
     Ok(bytes)
 }
@@ -192,24 +197,118 @@ fn preset_copy(
     if !preset_name(source) || !preset_name(name) {
         return Err("Use 1–64 ASCII letters, digits, spaces, _ or - without the extension.".into());
     }
-    let dir = pack_dir(root).map_err(|e| e.to_string())?;
-    let preset = Preset::parse(&read_private(&dir.join(source), MAX_DESCRIPTOR)?)?;
+    let (preset, sources) = read_installed(&root.join("shaders").join(source))?;
+    let preset = preset.with_values(values);
+    // Verify that the exact file we are about to publish will load on both platforms.
+    Preset::parse(preset.descriptor(name)?.as_bytes())?.build(&sources)?;
+    Ok((preset, sources))
+}
+
+pub fn read_installed(path: &Path) -> Result<(Preset, Vec<Vec<u8>>), String> {
+    let descriptor = read_bounded(path, MAX_DESCRIPTOR)?;
+    let preset = Preset::parse(&descriptor)?;
+    let sources = installed_sources(path, &preset)?;
+    Ok((preset.build(&sources)?, sources))
+}
+
+fn installed_sources(path: &Path, preset: &Preset) -> Result<Vec<Vec<u8>>, String> {
+    let source = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| preset_name(n))
+        .ok_or("Invalid preset name")?;
+    let dir = path.parent().ok_or("Missing preset directory")?;
     let folder = dir.join(".sources");
-    if folder.is_symlink() {
-        return Err("Linked shader folder".into());
-    }
     let mut sources = Vec::new();
     for (i, pass) in preset.passes.iter().enumerate() {
         let file = copy_name(source, i);
         if pass.source != format!(".sources/{file}") {
             return Err("Invalid installed preset path".into());
         }
-        sources.push(read_private(&folder.join(file), MAX_SOURCE)?);
+        sources.push(read_bounded(&folder.join(file), MAX_SOURCE)?);
     }
-    let preset = preset.build(&sources)?.with_values(values);
-    // Verify that the exact file we are about to publish will load on both platforms.
-    Preset::parse(preset.descriptor(name)?.as_bytes())?.build(&sources)?;
-    Ok((preset, sources))
+    Ok(sources)
+}
+
+pub fn export_item(root: &Path, name: &str, path: &Path) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err("Invalid shader name".into());
+    }
+    let file = pack_dir(root).map_err(|e| e.to_string())?.join(name);
+    if is_pack(name) {
+        return texture_pack::export_zip(root, name, path).map_err(|e| e.to_string());
+    }
+    let bytes = read_bounded(&file, MAX_DESCRIPTOR)?;
+    let sources = if preset_name(name) {
+        installed_sources(&file, &Preset::parse(&bytes)?)?
+    } else {
+        validate_effect(&bytes)?;
+        Vec::new()
+    };
+    write_new(
+        path,
+        &pocket_library::shader_preset::export_zip(name, &bytes, &sources)?,
+    )
+}
+
+pub fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let dir = root.join("shaders");
+    let file = dir.join(name);
+    if !valid_name(name) || dir.is_symlink() || file.is_symlink() || !file.is_file() {
+        return Err("Shader file unavailable".into());
+    }
+    if is_pack(name) {
+        texture_pack::uninstall(root, name).map_err(|e| e.to_string())?;
+        return Ok(file);
+    }
+    fs::remove_file(&file).map_err(|e| e.to_string())?;
+    let sources = dir.join(".sources");
+    if preset_name(name) && !sources.is_symlink() {
+        for i in 0..MAX_PASSES {
+            let copy = sources.join(copy_name(name, i));
+            if copy.is_file() && !copy.is_symlink() {
+                if let Err(e) = fs::remove_file(copy) {
+                    log::warn!("Failed to clean up preset source: {e}");
+                }
+            }
+        }
+    }
+    Ok(file)
+}
+
+// A bounded input format, not a sandbox for untrusted GPU code.
+pub fn validate_effect(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() > MAX_DESCRIPTOR {
+        return Err("Shader exceeds 16 KiB".into());
+    }
+    let source = std::str::from_utf8(bytes).map_err(|_| "Expected UTF-8 shader text")?;
+    let code = source
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let invalid = "PocketHLE .glsl files need one pocketEffect function. For Libretro, select the .glslp preset.";
+    let (header, body) = code.split_once('{').ok_or(invalid)?;
+    let body = body.trim_end().strip_suffix('}').ok_or(invalid)?;
+    if !code.is_ascii()
+        || code.contains(['#', '\\', '\0', '[', ']'])
+        || code.contains("/*")
+        || body.contains(['{', '}'])
+        || !header.contains("pocketEffect")
+        || header.contains(';')
+        || code
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|token| {
+                matches!(
+                    token,
+                    "for" | "while" | "do" | "discard" | "uniform" | "gl_FragDepth" | "out_color"
+                )
+            })
+    {
+        return Err(invalid.into());
+    }
+    Ok(code)
 }
 
 const MANIFEST: &str = "pockethle.json";
@@ -307,6 +406,28 @@ mod tests {
     }
 
     #[test]
+    fn standalone_round_trip_validates_before_install_and_never_overwrites() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let name = "Test.glsl";
+        let shader = b"vec4 pocketEffect(vec4 c) { return c; }";
+        let file = root.join("shaders").join(name);
+        let zip = root.join("shader.zip");
+        fs::create_dir(root.join("shaders")).unwrap();
+        fs::write(&file, shader).unwrap();
+        export_item(root, name, &zip).unwrap();
+        assert!(export_item(root, name, &zip).is_err());
+        assert!(import_zip(root, &zip).is_err());
+        remove(root, name).unwrap();
+        assert_eq!(import_zip(root, &zip).unwrap(), name);
+        assert_eq!(fs::read(&file).unwrap(), shader);
+        remove(root, name).unwrap();
+        fs::write(&zip, export_zip(name, b"void main() {}", &[]).unwrap()).unwrap();
+        assert!(import_zip(root, &zip).is_err());
+        assert!(!file.exists());
+    }
+
+    #[test]
     fn portable_copy_owns_each_pass_and_preserves_filters() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
@@ -316,9 +437,8 @@ mod tests {
         assert!(save("../escape").is_err());
         let name = save("New").unwrap();
         assert!(save("New").is_err());
-        let bytes = fs::read(root.join("shaders").join(&name)).unwrap();
         let zip = root.join("copy.zip");
-        fs::write(&zip, export_zip(&name, &bytes, &sources).unwrap()).unwrap();
+        export_item(root, &name, &zip).unwrap();
         let other = tempfile::tempdir().unwrap();
         assert_eq!(import_zip(other.path(), &zip).unwrap(), name);
         let dir = other.path().join("shaders");

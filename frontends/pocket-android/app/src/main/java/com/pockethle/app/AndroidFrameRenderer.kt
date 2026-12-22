@@ -108,6 +108,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
         val candidate = pendingSource ?: loadedShader ?: return
         if (active != null && loadedShader?.file == candidate.file && loadedShader?.preset == candidate.preset &&
             loadedShader?.code == candidate.code) {
+            active?.chain?.pendingValues = candidate.values
             loadedShader = candidate
             pendingSource = null
             return
@@ -119,7 +120,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
                     "\n#line 1\n" + candidate.code + "\n"
                 Compiled(candidate, Display(compileProgram(asset("reconstruction.vert"), fragment)), null)
             } else {
-                val chain = ShaderChain(preset)
+                val chain = ShaderChain(preset, candidate.values)
                 try {
                     chain.compile(asset("libretro.vert"), ::compileProgram)
                     Compiled(candidate, null, chain)
@@ -290,7 +291,7 @@ internal class AndroidFrameRenderer(context: Context, private var filter: String
             }
             val chain = selected?.chain
             if (chain != null) {
-                chain.draw(filtered, textureW, textureH, x, y, drawnW, drawnH, uv, checkNotNull(loadedShader).values, frame)
+                chain.draw(filtered, textureW, textureH, x, y, drawnW, drawnH, uv, frame)
             } else {
                 val display = checkNotNull(selected?.display ?: base)
                 glViewport(x, y, drawnW, drawnH)

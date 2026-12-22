@@ -55,8 +55,9 @@ draw rotates the result into the game viewport. The host draws controls later.
 **Off** adds no display pass or intermediate image. Each Libretro chain
 can use up to 64 MiB of intermediate RGBA8 textures. Matching sizes reuse
 storage. A replacement can coexist with the old chain until ready.
-Both frontends resolve display uniforms when linking. Slider changes
-update values without relinking.
+Both frontends resolve display uniforms when linking. Each pass receives
+preset values on its first draw and after a parameter change. Dynamic
+uniforms such as `FrameCount` still follow the presented image.
 
 [Tune Shader](OPTIONS.md#shaders) uses the running game's presenter and
 depth source. **Original** bypasses the final effect without unloading it.
@@ -482,10 +483,15 @@ depth clears and HUD writes can prevent interpreting it as scene distance.
 
 The copy budget allows 64 MiB per pool divided equally across five slots
 at four bytes per pixel. Oversized frames stay color-only. A failed depth
-copy disables further attempts for that pool. CPU uploads, D3DM resolves,
-guest texture copies and previews carry no depth.
+copy disables further attempts for that pool. CPU uploads, D3DM resolves
+and guest texture copies carry no depth.
 
 ### Generic OpenGL ES 2.0 programmable rendering
+
+Display presets operate on the final window image. A game that renders
+into an offscreen framebuffer and then copies color to the window can
+leave window depth unrelated to the scene. The fixed-function material
+inspector cannot identify the samplers used by a guest program.
 
 The profile dispatches 142 core entry points. Host GLES compiles GLSL ES.
 Desktop adapts supported sources to GLSL 1.20 and preserves `GL_ES` as 1.

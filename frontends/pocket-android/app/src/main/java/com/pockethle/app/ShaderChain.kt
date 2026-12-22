@@ -3,7 +3,10 @@ package com.pockethle.app
 import android.opengl.GLES30.*
 
 /** Owned by one presentation context. No guest GL names are retained. */
-internal class ShaderChain(private val preset: LibretroPreset) {
+internal class ShaderChain(private val preset: LibretroPreset, values: Map<String, Float>) {
+    // All passes retain their uniforms until a new selection or a context rebuild.
+    var pendingValues: Map<String, Float>? = values
+
     private class Locations(program: Int, params: List<LibretroPreset.Parameter>) {
         val frameCount = glGetUniformLocation(program, "FrameCount")
         val origin = glGetUniformLocation(program, "u_origin")
@@ -100,7 +103,8 @@ internal class ShaderChain(private val preset: LibretroPreset) {
     }
 
     fun draw(texture: Int, w: Int, h: Int, x: Int, y: Int, outW: Int, outH: Int,
-             uv: FloatArray, values: Map<String, Float>, frame: GameActivity.FrameSnapshot) {
+             uv: FloatArray, frame: GameActivity.FrameSnapshot) {
+        val values = pendingValues
         counter?.presented(frame)
         var width = w
         var height = h
@@ -137,7 +141,7 @@ internal class ShaderChain(private val preset: LibretroPreset) {
             glUniform2f(loc.input, width.toFloat(), height.toFloat())
             glUniform2f(loc.texture, width.toFloat(), height.toFloat())
             glUniform2f(loc.output, resultW.toFloat(), resultH.toFloat())
-            for (j in loc.parameters.indices) {
+            if (values != null) for (j in loc.parameters.indices) {
                 if (loc.parameters[j] >= 0) glUniform1f(loc.parameters[j], preset.parameters[j].value(values))
             }
             val linear = preset.passes[i].linear
@@ -150,6 +154,7 @@ internal class ShaderChain(private val preset: LibretroPreset) {
                 height = resultH
             }
         }
+        pendingValues = null
     }
 
     fun release(sharedOnly: Boolean = false) {

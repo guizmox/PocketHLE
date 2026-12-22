@@ -27,6 +27,8 @@ texture budget at large input sizes. Try `PH-2xScaleHQ.glslp` instead.
 
 **Desktop + ES** passed desktop OpenGL, OpenGL ES and the Android renderer
 on a Linux host with Mesa. **Desktop** passed desktop OpenGL only.
+These labels describe the host renderer. Games using GLES 1.x or GLES 2.0
+can use the same [display presets](OPTIONS.md#shaders).
 Tests covered import, compilation and drawing an image. Results depend on
 your GPU and driver. They do not measure speed or visual accuracy on a phone.
 A preset can look neutral at its defaults or at a particular scale.

@@ -1,14 +1,14 @@
 //! Installed shaders are private copies. Never remove an import source by path.
 #[path = "material_inspector.rs"]
 mod material_inspector;
-use crate::{
-    controller_ui,
-    external_shader::{read_file, validate},
-};
+use crate::{controller_ui, external_shader::read_file};
 use eframe::egui;
 use pocket_core::winceapi::gles::pack;
-use pocket_library::shader_preset::{copy_name, Parameter, Values, MAX_PASSES};
+use pocket_library::shader_preset::{Parameter, Values};
 use pocket_session::graphics_pack::{is_pack, target, valid_name};
+use pocket_session::shader_archive::{
+    read_installed, remove, validate_effect as validate, write_new,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -49,7 +49,7 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
         return Err("Local texture directory exists. Choose a new pack name.".into());
     }
     if name.to_ascii_lowercase().ends_with(".glslp") {
-        let (preset, originals) = crate::external_shader::read_preset(path, &bytes)?;
+        let (preset, originals) = crate::external_shader::read_import(path, &bytes)?;
         pocket_session::shader_archive::install_preset(root, name, &preset, &originals)?;
     } else {
         if is_pack(name) {
@@ -66,8 +66,6 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
     };
     Ok(format!("Imported {name}. {next}"))
 }
-
-use pocket_session::shader_archive::write_new;
 
 fn installed(root: &Path) -> Result<Vec<String>, String> {
     let dir = root.join("shaders");
@@ -89,31 +87,6 @@ fn installed(root: &Path) -> Result<Vec<String>, String> {
     }
     list.sort_by_cached_key(|name| name.to_ascii_lowercase());
     Ok(list)
-}
-
-fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
-    let dir = root.join("shaders");
-    let file = dir.join(name);
-    if !valid_name(name) || dir.is_symlink() || file.is_symlink() || !file.is_file() {
-        return Err("Shader file unavailable".into());
-    }
-    if is_pack(name) {
-        crate::texture_pack::uninstall(root, name).map_err(|e| e.to_string())?;
-        return Ok(file);
-    }
-    fs::remove_file(&file).map_err(|e| e.to_string())?;
-    let sources = dir.join(".sources");
-    if name.to_ascii_lowercase().ends_with(".glslp") && !sources.is_symlink() {
-        for i in 0..MAX_PASSES {
-            let copy = sources.join(copy_name(name, i));
-            if copy.is_file() && !copy.is_symlink() {
-                if let Err(e) = fs::remove_file(copy) {
-                    log::warn!("Failed to clean up preset source: {e}");
-                }
-            }
-        }
-    }
-    Ok(file)
 }
 
 pub struct Tuner {
@@ -436,23 +409,7 @@ impl ShaderLibrary {
                 .map_err(|e| e.to_string());
             }
         };
-        if !installed(root)?.contains(&name) {
-            return Err("File no longer available".into());
-        }
-        let file = root.join("shaders").join(&name);
-        if is_pack(&name) {
-            return crate::texture_pack::export_zip(root, &name, path).map_err(|e| e.to_string());
-        }
-        let bytes = read_file(&file)?;
-        let sources = if name.to_ascii_lowercase().ends_with(".glslp") {
-            crate::external_shader::read_preset(&file, &bytes)?.1
-        } else {
-            Vec::new()
-        };
-        write_new(
-            path,
-            &pocket_library::shader_preset::export_zip(&name, &bytes, &sources)?,
-        )
+        pocket_session::shader_archive::export_item(root, &name, path)
     }
 
     pub fn choose(
@@ -513,9 +470,7 @@ impl ShaderLibrary {
             .is_some_and(|(key, _)| key == selection)
         {
             let path = root.join("shaders").join(&*selection);
-            let result = read_file(&path)
-                .and_then(|bytes| crate::external_shader::read_preset(&path, &bytes))
-                .map(|(preset, _)| preset.parameters);
+            let result = read_installed(&path).map(|(preset, _)| preset.parameters);
             self.controls = Some((selection.clone(), result));
         }
         let Some((_, result)) = &self.controls else {
@@ -761,6 +716,10 @@ mod tests {
             fs::read(examples.join("shaders/Copy.glsl")).unwrap()
         );
         fs::copy(&other, &file).unwrap();
+        assert!(read_installed(&file).is_err());
+        let zip = root.join("wrong.zip");
+        assert!(pocket_session::shader_archive::export_item(root, "Linear.glslp", &zip).is_err());
+        assert!(!zip.exists());
         remove(root, "Linear.glslp").unwrap();
         assert!(!pass.exists());
         assert!(keep.is_file());

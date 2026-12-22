@@ -40,13 +40,28 @@ class ExternalShaderTest {
             assertTrue(runCatching { ExternalShader.install(root, name, source.toByteArray()) }.isFailure)
         }
         assertEquals(source, ExternalShader.files(root).single().readText())
-        ExternalShader.install(root, "Keep.GLSL", source.toByteArray())
-        assertTrue(runCatching { ExternalShader.remove(root, "../escape.glsl") }.isFailure)
         assertTrue(runCatching { ExternalShader.load(root, "../escape.glsl") }.isFailure)
+    }
+
+    @Test fun standaloneExportAndRemovalOnlyAffectTheSelectedCopy() {
+        requireHostBridge()
+        val root = folder.root.canonicalPath
+        ExternalShader.install(root, "Demo.glsl", source.toByteArray())
+        ExternalShader.install(root, "Keep.GLSL", source.toByteArray())
+        val zip = exported(root, "Demo.glsl")
+        assertTrue(runCatching { ExternalShader.remove(root, "../escape.glsl") }.isFailure)
         ExternalShader.remove(root, "Demo.glsl")
         assertTrue(runCatching { ExternalShader.load(root, "Demo.glsl") }.isFailure)
         assertEquals("Keep.GLSL", ExternalShader.files(root).single().name)
         assertTrue(runCatching { ExternalShader.remove(root, "Demo.glsl") }.isFailure)
+        assertEquals("Demo.glsl", ExternalShader.importZip(root, folder.root, zip.inputStream()))
+        assertEquals(source, ExternalShader.files(root).single { it.name == "Demo.glsl" }.readText())
+    }
+
+    private fun exported(root: String, name: String): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        ExternalShader.export(root, name, folder.root, output)
+        return output.toByteArray()
     }
 
     private fun requireHostBridge() {
@@ -138,7 +153,7 @@ class ExternalShaderTest {
         val doc = ExternalShader.Document("pass.glsl", shader.toByteArray())
         val preset = "shaders=2\nshader0=pass.glsl\nshader1=pass.glsl"
         ExternalShader.install(root, "Gain.glslp", preset.toByteArray(), listOf(doc))
-        val exported = ExternalShader.exportZip(root, "Gain.glslp")
+        val exported = exported(root, "Gain.glslp")
         val entries = mutableMapOf<String, ByteArray>()
         java.util.zip.ZipInputStream(exported.inputStream()).use { input ->
             while (true) {
@@ -168,7 +183,7 @@ class ExternalShaderTest {
         val copy = NativeBridge.saveShaderPreset(root, "Gain.glslp", "My Gain", """{"GAIN":0.8}""")
         assertEquals("My Gain.glslp", copy)
         assertTrue(runCatching { NativeBridge.saveShaderPreset(root, copy, "My Gain", "{}") }.isFailure)
-        val zip = ExternalShader.exportZip(root, copy)
+        val zip = exported(root, copy)
         ExternalShader.remove(root, copy)
         assertEquals(copy, ExternalShader.importZip(root, folder.root, zip.inputStream()))
         assertEquals("Gain.glslp", read("a").displayShader)
