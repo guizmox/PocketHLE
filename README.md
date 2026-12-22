@@ -60,6 +60,7 @@ Choose **GTShell** for the Gizmondo menus or **Windows CE image** for a Windows 
 | --- | --- |
 | Set up a Steam Deck | [Steam Deck guide](docs/STEAMDECK.md) |
 | Change emulator or device settings | [Settings reference](docs/OPTIONS.md) |
+| Import a shader or adjust it for one game | [Shaders](docs/OPTIONS.md#shaders) |
 | Configure controls | [Input profiles and bindings](docs/FRONTENDS.md#factory-input-profiles) |
 | Explore compatibility and project plans | [Detailed project guide](README-DETAILED.md) |
 | Find another guide | [Documentation index](docs/README.md) |

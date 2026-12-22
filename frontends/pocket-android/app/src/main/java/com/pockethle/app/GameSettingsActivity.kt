@@ -490,7 +490,7 @@ class GameSettingsActivity : HostKeyActivity() {
             if (name.isEmpty()) return
             group.addPreference(androidx.preference.Preference(requireContext()).apply {
                 title = "Preview shader"
-                summary = "Compare a sample scene with and without this shader."
+                summary = "Compare the same image with and without this shader."
                 isPersistent = false
                 setOnPreferenceClickListener {
                     if (!childFragmentManager.isStateSaved && childFragmentManager.findFragmentByTag("preview") == null) {

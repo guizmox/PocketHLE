@@ -1,8 +1,9 @@
 # PocketHLE display shaders
 
 See [shader controls](../../docs/OPTIONS.md#shaders) for import and preview.
-Before launching a game, try PocketLCD on the sample sky and road markings. Toggle **Show without
-shader** to compare grid lines without losing settings.
+Before launching a game, try [PocketLCD.glsl](PocketLCD.glsl) on the sample
+sky and road markings. Toggle **Show without shader** to compare grid lines
+without losing settings.
 For a two-pass example, import [DetailColor.glslp](Retro/DetailColor.glslp).
 Adjust detail strength first, then color saturation. To check neutral output,
 set detail to 0 and saturation to 1 and compare with Bilinear at the same size.
@@ -75,9 +76,24 @@ passes. The preset may list IDs in `parameters` separated by semicolons and
 set values with `ID = number`. Per-game adjustments override those values.
 See [DetailPass.glsl](Retro/shaders/DetailPass.glsl).
 
-External examples include [FSR](https://github.com/libretro/glsl-shaders/tree/69d34290a8bb300764b7fcf4171c820874c6e09a/fsr)
-and [Lanczos 3 Fast](https://github.com/libretro/glsl-shaders/blob/69d34290a8bb300764b7fcf4171c820874c6e09a/windowed/lanczos3-fast.glslp).
-Keep both sources for each preset in its `shaders/` subdirectory.
+### Presets to try
+
+Extract [Libretro GLSL shaders](https://github.com/libretro/glsl-shaders/archive/69d34290a8bb300764b7fcf4171c820874c6e09a.zip)
+and import one of the presets below. Keep its `shaders/` subdirectory alongside
+it. Choose the `.glslp` file first, even for a single pass.
+
+| Goal | Preset in the archive | Passes |
+| --- | --- | --- |
+| Upscale a low-resolution 3D scene and sharpen edges | `fsr/fsr.glslp` | 2 |
+| Resample horizontal and vertical detail separately | `windowed/lanczos3-fast.glslp` | 2 |
+| Emphasize fine texture detail | `sharpen/adaptive-sharpen.glslp` | 1 |
+| Adjust CRT curvature, mask and bloom | `crt/crt-lottes.glslp` | 1 |
+| Simulate a handheld display grid | `handheld/lcd-grid.glslp` | 1 |
+
+These effects process the complete game image, including text and menus.
+They have no access to scene depth or individual objects. For higher geometry
+resolution in supported games, see [internal resolution](../../docs/GPU.md#internal-resolution).
+
 Adaptive Sharpen works in its single-pass form. Its multipass variant uses
 token pasting (`##`), which the adapter rejects for GLES portability, and
 requires intermediate values outside the RGBA8 range.

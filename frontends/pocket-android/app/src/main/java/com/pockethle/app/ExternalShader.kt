@@ -12,7 +12,7 @@ internal object ExternalShader {
                       val values: Map<String, Float> = emptyMap())
 
     private const val LIMIT = 16 * 1024
-    private val filename = Regex("[A-Za-z0-9_-][A-Za-z0-9_ -]{0,63}\\.glslp?", RegexOption.IGNORE_CASE)
+    private val filename = Regex("[A-Za-z0-9_-][A-Za-z0-9_ -]{0,63}\\.[gG][lL][sS][lL][pP]?")
     private val forbidden = Regex("""\b(for|while|do|discard|uniform|gl_FragDepth|out_color)\b""")
 
     private fun readBytes(input: InputStream, limit: Int = LIMIT): ByteArray {

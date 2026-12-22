@@ -105,11 +105,17 @@ also cycle the current entry's filter. See [filter choices and rendering cost](G
 
 ## Shaders
 
+Open **Emulator Options → Shaders → Import shader**. Select a PocketHLE
+`.glsl` effect or a Libretro `.glslp` preset from a trusted, extracted pack.
+For a preset, keep the source files in place. Desktop reads them automatically.
+Android asks you to select each distinct source in order. Existing names
+cannot be overwritten. See [examples and limits](../examples/shaders/README.md).
+
 Select a game and open **Game Options → Shaders**. Choose **Off** or one
-installed effect. Desktop applies the choice with **Save**. **Cancel** keeps
-the previous setting. Android saves the choice immediately and applies it
-when you return to play. During a session use **Menu → Settings → Shaders**
-on Android.
+installed effect. Sliders appear only for parameters declared by the preset.
+On Desktop, **Save** applies the choice and **Cancel** keeps the previous
+setting. Android saves the choice immediately and applies it when you return
+to play. During a session use **Menu → Settings → Shaders** on Android.
 
 Games can use the same shader with different slider values. Each game
 remembers only its current shader and settings. **Reset shader parameters**
@@ -131,15 +137,13 @@ display size.
   the preview to adjust the sliders and reopen it to compare the same
   scene. Return to play and reopen Settings for a new frame.
 
-Use **Emulator Options → Shaders** to manage the shared collection. Extract
-a trusted pack first. Select a PocketHLE `.glsl` or a Libretro `.glslp`.
-Android asks for each distinct source document in order. Existing names
-cannot be overwritten. See [examples and limits](../examples/shaders/README.md).
+Remove an installed shader in **Emulator Options → Shaders**. Confirming
+sets affected games to **Off** and clears their adjustments. The original
+files and presentation filters stay intact.
 
-Removing a shader sets affected games to **Off** and clears their adjustments.
-The original files and presentation filters stay intact. If a replacement
-cannot compile or allocate its images, the previous working effect stays
-active. At launch or after a failed resize, the selected filter takes over.
+If a replacement cannot compile or allocate its images, the previous
+working effect stays active. At launch or after a failed resize, the selected
+filter takes over.
 
 ## Global PocketPC options
 

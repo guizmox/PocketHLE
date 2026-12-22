@@ -34,16 +34,17 @@ class ExternalShaderTest {
     @Test fun sharedCopyNeverOverwritesOrEscapes() {
         val root = folder.root.absolutePath
         ExternalShader.install(root, "Demo.glsl", source.toByteArray())
-        for (name in listOf("../escape.glsl", "nested/f.glsl", "Demo.glsl", "wrong.glslp")) {
+        for (name in listOf("../escape.glsl", "nested/f.glsl", "Demo.glsl", "wrong.glslp",
+            "K.glsl", "Demo.gLſL")) {
             assertTrue(runCatching { ExternalShader.install(root, name, source.toByteArray()) }.isFailure)
         }
         assertEquals(source, ExternalShader.files(root).single().readText())
-        ExternalShader.install(root, "Keep.glsl", source.toByteArray())
+        ExternalShader.install(root, "Keep.GLSL", source.toByteArray())
         assertTrue(runCatching { ExternalShader.remove(root, "../escape.glsl") }.isFailure)
         assertTrue(runCatching { ExternalShader.load(root, "../escape.glsl") }.isFailure)
         ExternalShader.remove(root, "Demo.glsl")
         assertTrue(runCatching { ExternalShader.load(root, "Demo.glsl") }.isFailure)
-        assertEquals("Keep.glsl", ExternalShader.files(root).single().name)
+        assertEquals("Keep.GLSL", ExternalShader.files(root).single().name)
         assertTrue(runCatching { ExternalShader.remove(root, "Demo.glsl") }.isFailure)
     }
 

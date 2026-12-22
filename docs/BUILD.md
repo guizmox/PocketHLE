@@ -273,6 +273,24 @@ python -m pip install -r tools/requirements-markdown-links.txt
 python tools/check-markdown-links.py
 ```
 
+### Display shader checks
+
+On Linux with EGL, desktop OpenGL and OpenGL ES 3, run the presenter tests
+from the repository root. Set `POCKET_GLSL_SHADERS` to the extracted
+[Libretro pack](../examples/shaders/README.md#presets-to-try) directory
+containing `nearest.glslp` to include the external preset cases. Without it
+the tests use the repository examples.
+
+```sh
+cargo test --locked -p pocket-desktop --no-default-features --features unicorn \
+  --bin pockethle-gui reconstruction::native_tests -- --ignored --skip benchmark --test-threads=1
+```
+
+For a manual check on each frontend, select the same preset on two games
+with different slider values. Verify that **Show without shader** keeps the
+scene fixed, then remove the preset. Both games should show **Off** and
+retain their own filters. See [shader controls](OPTIONS.md#shaders).
+
 ### Android rescue backup checks
 
 Run these commands from the repository root on Linux with Python 3.9+, Bash,
