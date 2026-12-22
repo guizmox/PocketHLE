@@ -1404,9 +1404,15 @@ enum SpecializedShader {
 
 type ProgramState = (u32, HashMap<String, i32>, HashMap<i32, Vec<u32>>);
 
+enum Selection {
+    All,
+    One(material::Matcher),
+    Many(Box<material::Multi>),
+}
+
 struct DrawOverride {
     program: ProgramState,
-    material: Option<material::Matcher>,
+    material: Selection,
 }
 
 pub struct Renderer {
@@ -2585,12 +2591,12 @@ impl Renderer {
     /// Requires the owning context. Cache invalidation includes the local
     /// default texture, whereas a guest deletion must leave it intact.
     fn evict_texture(&mut self, name: u32) {
-        if let Some(filter) = self
-            .draw_override
-            .as_mut()
-            .and_then(|d| d.material.as_mut())
-        {
-            filter.forget(name);
+        if let Some(edit) = &mut self.draw_override {
+            match &mut edit.material {
+                Selection::All => {}
+                Selection::One(m) => m.forget(name),
+                Selection::Many(m) => m.forget(name),
+            }
         }
         if self.attachments.resident.remove(&name) {
             self.retire_scratch();
@@ -3020,16 +3026,22 @@ impl Renderer {
             };
             Some(Box::new(DrawOverride {
                 program,
-                material: material.map(material::Matcher::new),
+                material: material.map_or(Selection::All, |key| {
+                    Selection::One(material::Matcher::new(key))
+                }),
             }))
         } else {
             None
         };
+        self.replace_override(next);
+        Ok(())
+    }
+
+    fn replace_override(&mut self, next: Option<Box<DrawOverride>>) {
         self.highlight_until = None;
         if let Some(old) = std::mem::replace(&mut self.draw_override, next) {
             unsafe { (self.gl.DeleteProgram)(old.program.0) };
         }
-        Ok(())
     }
 
     fn swap_program_state(&mut self, other: &mut ProgramState) {
@@ -3193,14 +3205,15 @@ impl Renderer {
                 scan.observe(state, stages, names, textures, &self.attachments.resident);
             }
         }
-        let edited = eligible && self.draw_override.is_some()
-            && self
-                .draw_override
-                .as_mut()
-                .and_then(|d| d.material.as_mut())
-                .is_none_or(|filter| {
-                    filter.matches(state, stages, names, textures, &self.attachments.resident)
-                });
+        let edited = eligible
+            && self.draw_override.as_mut().is_some_and(|edit| {
+                let resident = &self.attachments.resident;
+                match &mut edit.material {
+                    Selection::All => true,
+                    Selection::One(m) => m.matches(state, stages, names, textures, resident),
+                    Selection::Many(m) => m.matches(state, stages, names, textures, resident),
+                }
+            });
         let affine = !edited
             && state.coverage.is_none()
             && combiner.is_none()
@@ -3410,6 +3423,13 @@ impl Renderer {
         let result = (|| unsafe {
             (self.gl.BindFramebuffer)(0x8d40, self.fbo);
             (self.gl.UseProgram)(self.program);
+            if let Some(DrawOverride {
+                material: Selection::Many(m),
+                ..
+            }) = override_state.as_deref_mut()
+            {
+                m.bind(self);
+            }
             if let Some((_, constants)) = &combiner {
                 // The compiler may retain only the first few elements.
                 for (name, value) in NV_CONSTANTS.into_iter().zip(constants) {
@@ -7871,7 +7891,7 @@ mod tests {
                 for _ in 0..2 {
                     assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
                 }
-                assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![key]);
+                assert_eq!(rx.try_iter().map(|sample| sample.key).collect::<Vec<_>>(), vec![key]);
                 gpu.set_draw_override(None, swap, Some(key)).unwrap();
                 assert!(gpu.highlight_material(key).is_err());
                 gpu.set_draw_override(None, None, None).unwrap();
@@ -7879,6 +7899,37 @@ mod tests {
                 assert_eq!(draw(&mut gpu, Some(&transforms), &state)[0], [255, 255]);
                 gpu.highlight_until = Some(std::time::Instant::now());
                 assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
+                // Repeated red/blue switches must update uniforms without recompiling.
+                for masked in [false, true] {
+                    let blue = pack::Rule {
+                        material: key,
+                        color: [[0., 0., 1.], [0., 1., 0.], [1., 0., 0.]],
+                        mask: masked.then_some([1., 0., -1., 0.1]),
+                    };
+                    let red = pack::Rule {
+                        material: MaterialKey {
+                            alpha_test: true,
+                            ..key
+                        },
+                        color: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                        mask: None,
+                    };
+                    let bytes = serde_json::to_vec(
+                        &serde_json::json!({"version":2,"game":"test","materials":[blue,red]}),
+                    )
+                    .unwrap();
+                    let _scope = pack::enter(Some(pack::parse(&bytes).unwrap()));
+                    pack::apply(&mut gpu);
+                    let mut alpha = state.clone();
+                    alpha.alpha_test = true;
+                    alpha.alpha_func = CompareFunc::Always;
+                    for _ in 0..2 {
+                        assert_eq!(draw(&mut gpu, Some(&transforms), &state)[0], [0, 255]);
+                        assert_eq!(draw(&mut gpu, Some(&transforms), &alpha), original);
+                        assert_eq!(draw(&mut gpu, Some(&transforms), &blended)[0][1], 0);
+                    }
+                    gpu.set_draw_override(None, None, None).unwrap();
+                }
                 gpu.poll_error().unwrap();
             }
         }

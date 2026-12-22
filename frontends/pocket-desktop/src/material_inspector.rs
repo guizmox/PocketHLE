@@ -1,17 +1,19 @@
-//! Desktop authoring for the same numeric, single-material format the session loader validates.
+//! Desktop authoring for the same numeric, graphics pack format the session loader validates.
 use super::write_new;
 use crate::{controller_ui as pad, runner::InputCommand};
 use eframe::egui;
-use pocket_core::winceapi::gles::pack::{self, MaterialKey};
+use pocket_core::winceapi::gles::pack::{self, MaterialKey, Rule, Sample};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 #[derive(Default)]
 pub(crate) struct Inspector {
-    scan: Option<Receiver<MaterialKey>>,
+    game: String,
+    scan: Option<Receiver<Sample>>,
     highlight: Option<Receiver<Result<(), String>>>,
-    keys: Vec<MaterialKey>,
-    selected: usize,
+    samples: Vec<(MaterialKey, Option<egui::TextureHandle>)>,
+    selected: Option<MaterialKey>,
+    rules: Vec<Rule>,
     effect: usize,
     name: String,
     message: String,
@@ -29,21 +31,17 @@ const EFFECTS: &[(&str, Matrix)] = &[
     ("Brighter", [[1.3, 0., 0.], [0., 1.3, 0.], [0., 0., 1.3]]),
 ];
 
-fn create(
-    root: &Path,
-    id: &str,
-    name: &str,
-    key: MaterialKey,
-    color: Matrix,
-) -> Result<String, String> {
+fn create(root: &Path, id: &str, name: &str, rules: &[Rule]) -> Result<String, String> {
     let file = format!("{}.phgfx", name.trim());
     if !pocket_session::graphics_pack::valid_name(&file) {
         return Err("Use 1–64 letters (A–Z), digits, spaces, _ or -.".into());
     }
-    let bytes = serde_json::to_vec_pretty(&serde_json::json!({
-        "version": 1, "game": id, "material": key, "color": color
-    }))
-    .map_err(|e| e.to_string())?;
+    let data = if let [r] = rules {
+        serde_json::json!({"version":1,"game":id,"material":r.material,"color":r.color,"mask":r.mask})
+    } else {
+        serde_json::json!({"version":2,"game":id,"materials":rules})
+    };
+    let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
     pack::parse(&bytes)?;
     let dir = root.join("shaders");
     if dir.is_symlink() {
@@ -62,33 +60,209 @@ pub(super) enum Action {
 fn label(key: &MaterialKey) -> String {
     let t = key.texture;
     format!(
-        "{}×{} · {:08X} · unit {} · {:?}{}{}",
+        "{}×{} · {:08X} · unit {} · {}{}{}",
         t.width,
         t.height,
         t.crc32,
         key.unit,
-        key.env,
+        format!("{:?}", key.env)
+            .split('(')
+            .next()
+            .unwrap_or_default(),
         if key.alpha_test { " · alpha" } else { "" },
         if key.blend { " · blend" } else { "" }
     )
 }
 
+fn read_rules(root: &Path, id: &str, name: &str) -> Result<Vec<Rule>, String> {
+    pocket_session::graphics_pack::load(root, name, id)
+        .map(|p| p.rules().to_vec())
+        .map_err(|e| e.to_string())
+}
+
 impl Inspector {
+    pub(crate) fn end_capture(&mut self) {
+        self.samples.clear();
+        self.scan = None;
+        self.highlight = None;
+        self.selected = None;
+        self.message.clear();
+    }
+
+    fn assign(&mut self, material: MaterialKey) {
+        let color = EFFECTS[self.effect].1;
+        if let Some(r) = self.rules.iter_mut().find(|r| r.material == material) {
+            r.color = color; // Preserve a loaded pack's mask.
+        } else if self.rules.len() < pack::MAX_RULES {
+            self.rules.push(Rule {
+                material,
+                color,
+                mask: None,
+            });
+        } else {
+            self.message = format!("Maximum {} materials per pack.", pack::MAX_RULES);
+            return;
+        }
+        self.message.clear();
+    }
+
+    fn select(&mut self, key: MaterialKey) {
+        self.selected = Some(key);
+        if let Some(rule) = self.rules.iter().find(|r| r.material == key) {
+            if let Some(i) = EFFECTS.iter().position(|(_, color)| *color == rule.color) {
+                self.effect = i;
+            }
+        }
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
-        input: &Sender<InputCommand>,
+        input: Option<&Sender<InputCommand>>,
         root: &Path,
-        id: &str,
+        draft: &super::Draft,
     ) -> Option<Action> {
+        let id = &draft.id;
+        if self.game != *id {
+            *self = Self {
+                game: id.clone(),
+                ..Self::default()
+            };
+        }
         ui.separator();
         ui.heading("Material Inspector");
-        ui.weak("GLES 1.x GPU · Capture a 3D scene. Shared textures can affect several objects.");
+        if !draft.pack.is_empty()
+            && self.rules.is_empty()
+            && pad::button(ui, "Edit a copy of selected pack").clicked()
+        {
+            match read_rules(root, id, &draft.pack) {
+                Ok(rules) => {
+                    self.rules = rules;
+                    self.select(self.rules[0].material);
+                    self.message.clear();
+                    self.name.clear();
+                }
+                Err(e) => self.message = e,
+            }
+        }
+        if let Some(input) = input {
+            ui.weak(
+                "Capture during GLES 1.x GPU gameplay. Shared textures can affect several objects.",
+            );
+            if self.capture(ui, input) {
+                return Some(Action::ShowGame);
+            }
+        } else {
+            ui.weak("Run this game to capture materials.");
+        }
+        if !self.message.is_empty() {
+            ui.label(&self.message);
+        }
+        if let Some(key) = self.selected {
+            ui.label(label(&key));
+            let assigned = self.rules.iter().position(|r| r.material == key);
+            ui.horizontal_wrapped(|ui| {
+                pad::ComboBox::from_id_source("effect")
+                    .selected_text(EFFECTS[self.effect].0)
+                    .show_ui(ui, |ui| {
+                        for (i, (title, _)) in EFFECTS.iter().enumerate() {
+                            pad::selectable_value(ui, &mut self.effect, i, *title);
+                        }
+                    });
+                if pad::button(
+                    ui,
+                    if assigned.is_some() {
+                        "Update effect"
+                    } else {
+                        "Assign effect"
+                    },
+                )
+                .clicked()
+                {
+                    self.assign(key);
+                }
+                if let Some(input) = input {
+                    if pad::button(ui, "Highlight (4 s)").clicked() {
+                        let (tx, rx) = mpsc::channel();
+                        self.highlight = Some(rx);
+                        let _ = input.send(InputCommand::HighlightMaterial(key, tx));
+                    }
+                }
+            });
+        }
+        if self.rules.is_empty() {
+            return None;
+        }
+        ui.label(format!(
+            "Pack draft · {} / {} materials",
+            self.rules.len(),
+            pack::MAX_RULES
+        ));
+        ui.weak("Create a new file before saving the game selection.");
+        if pad::button(ui, "Discard draft").clicked() {
+            self.rules.clear();
+            self.name.clear();
+            self.message.clear();
+            return None;
+        }
+        let mut remove = None;
+        let mut select = None;
+        for (i, r) in self.rules.iter().enumerate() {
+            let effect = EFFECTS
+                .iter()
+                .find(|(_, c)| *c == r.color)
+                .map_or("Custom", |(name, _)| *name);
+            ui.push_id(i, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let title = format!(
+                        "{} · {:08X} · {}{}",
+                        i + 1,
+                        r.material.texture.crc32,
+                        effect,
+                        if r.mask.is_some() { " · masked" } else { "" }
+                    );
+                    if pad::button(ui, title)
+                        .on_hover_text(label(&r.material))
+                        .clicked()
+                    {
+                        select = Some(r.material);
+                    }
+                    if pad::button(ui, "Remove").clicked() {
+                        remove = Some(i);
+                    }
+                })
+            });
+        }
+        if let Some(k) = select {
+            self.select(k);
+        }
+        if let Some(i) = remove {
+            self.rules.remove(i);
+            self.message.clear();
+            return None;
+        }
+        pad::text_edit(ui, &mut self.name, "New pack name without extension");
+        if pad::button(ui, "Create graphics pack").clicked() {
+            match create(root, id, &self.name, &self.rules) {
+                Ok(file) => {
+                    self.message =
+                        format!("Created {file}. Save the selection and restart the game.");
+                    self.rules.clear();
+                    self.name.clear();
+                    return Some(Action::Created(file));
+                }
+                Err(e) => self.message = e,
+            }
+        }
+        None
+    }
+
+    fn capture(&mut self, ui: &mut egui::Ui, input: &Sender<InputCommand>) -> bool {
         if let Some(rx) = &self.highlight {
             match rx.try_recv() {
                 Ok(Ok(())) => {
                     self.highlight = None;
-                    return Some(Action::ShowGame);
+                    return true;
                 }
                 Ok(Err(e)) => {
                     self.message = e;
@@ -100,19 +274,35 @@ impl Inspector {
         }
         if pad::button(ui, "Capture materials").clicked() {
             let (tx, rx) = mpsc::channel();
-            self.keys.clear();
-            self.selected = 0;
+            self.samples.clear();
+            self.selected = None;
             self.message.clear();
             self.scan = Some(rx);
             let _ = input.send(InputCommand::ScanMaterials(tx));
         }
+        let mut select = None;
         if let Some(rx) = &self.scan {
-            loop {
+            // Bound decompression and UI uploads per repaint. No work on normal gameplay frames.
+            for _ in 0..3 {
                 match rx.try_recv() {
-                    Ok(key) => self.keys.push(key),
+                    Ok(sample) => {
+                        let key = sample.key;
+                        let image = sample.thumbnail().map(|(size, rgba)| {
+                            ui.ctx().load_texture(
+                                "material",
+                                egui::ColorImage::from_rgba_unmultiplied(size, &rgba),
+                                egui::TextureOptions::LINEAR,
+                            )
+                        });
+                        self.samples.push((key, image));
+                        if self.selected.is_none() {
+                            select.get_or_insert(key);
+                        }
+                        ui.ctx().request_repaint();
+                    }
                     Err(TryRecvError::Disconnected) => {
                         self.scan = None;
-                        if self.keys.is_empty() {
+                        if self.samples.is_empty() {
                             self.message =
                                 "No eligible material. Capture during GLES 1.x GPU gameplay."
                                     .into();
@@ -127,49 +317,41 @@ impl Inspector {
                 }
             }
         }
-        if !self.message.is_empty() {
-            ui.label(&self.message);
+        if !self.samples.is_empty() {
+            egui::ScrollArea::vertical()
+                .id_source("material_samples")
+                .max_height(136.)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, (key, image)) in self.samples.iter().enumerate() {
+                            let selected = self.selected == Some(*key);
+                            let response = if let Some(image) = image {
+                                let icon = egui::Image::new((image.id(), egui::vec2(48., 48.)));
+                                pad::add_enabled(
+                                    ui,
+                                    true,
+                                    egui::ImageButton::new(icon).selected(selected),
+                                )
+                            } else {
+                                pad::add_enabled(
+                                    ui,
+                                    true,
+                                    egui::Button::new(format!("#{}", i + 1))
+                                        .min_size(egui::vec2(48., 48.))
+                                        .selected(selected),
+                                )
+                            };
+                            if response.on_hover_text(label(key)).clicked() {
+                                select = Some(*key);
+                            }
+                        }
+                    })
+                });
         }
-        let Some(key) = self.keys.get(self.selected).copied() else {
-            if self.scan.is_some() {
-                ui.weak("Waiting for eligible 3D draws…");
-            }
-            return None;
-        };
-        ui.label(format!("{} material signatures", self.keys.len()));
-        pad::ComboBox::from_id_source("material")
-            .selected_text(label(&key))
-            .show_ui(ui, |ui| {
-                for (i, k) in self.keys.iter().enumerate() {
-                    pad::selectable_value(ui, &mut self.selected, i, label(k));
-                }
-            });
-        let key = self.keys[self.selected];
-        if pad::button(ui, "Highlight in game (4 s)").clicked() {
-            let (tx, rx) = mpsc::channel();
-            self.highlight = Some(rx);
-            let _ = input.send(InputCommand::HighlightMaterial(key, tx));
+        if let Some(key) = select {
+            self.select(key);
         }
-        ui.label("Color effect");
-        pad::ComboBox::from_id_source("effect")
-            .selected_text(EFFECTS[self.effect].0)
-            .show_ui(ui, |ui| {
-                for (i, (title, _)) in EFFECTS.iter().enumerate() {
-                    pad::selectable_value(ui, &mut self.effect, i, *title);
-                }
-            });
-        pad::text_edit(ui, &mut self.name, "Pack name without extension");
-        if pad::button(ui, "Create graphics pack").clicked() {
-            match create(root, id, &self.name, key, EFFECTS[self.effect].1) {
-                Ok(file) => {
-                    self.message =
-                        format!("Created {file}. Save the selection and restart the game.");
-                    return Some(Action::Created(file));
-                }
-                Err(e) => self.message = e,
-            }
-        }
-        None
+        false
     }
 }
 
@@ -183,13 +365,38 @@ mod tests {
             serde_json::from_str(include_str!("../../../examples/shaders/ChicaneBlue.phgfx"))
                 .unwrap();
         let key = serde_json::from_value(data["material"].clone()).unwrap();
-        assert!(create(root.path(), "test", "../escape", key, EFFECTS[0].1).is_err());
+        assert!(create(root.path(), "test", "../escape", &[]).is_err());
         for (i, (_, color)) in EFFECTS.iter().enumerate() {
             let name = format!("Example {i}");
-            let file = create(root.path(), "test", &name, key, *color).unwrap();
-            let bytes = std::fs::read(root.path().join("shaders").join(file)).unwrap();
-            assert_eq!(pack::parse(&bytes).unwrap().game, "test");
-            assert!(create(root.path(), "test", &name, key, *color).is_err());
+            let rules = [Rule {
+                material: key,
+                color: *color,
+                mask: None,
+            }];
+            let file = create(root.path(), "test", &name, &rules).unwrap();
+            assert_eq!(read_rules(root.path(), "test", &file).unwrap(), rules);
+            assert!(create(root.path(), "test", &name, &rules).is_err());
         }
+    }
+
+    #[test]
+    fn draft_updates_by_signature_and_reopens_without_losing_masks() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = pack::parse(include_bytes!(
+            "../../../examples/shaders/ChicaneBlue.phgfx"
+        ))
+        .unwrap();
+        let mut editor = Inspector::default();
+        editor.rules = pack.rules().to_vec();
+        let key = editor.rules[0].material;
+        editor.effect = 1;
+        editor.assign(key);
+        editor.assign(MaterialKey { blend: true, ..key });
+        assert_eq!(editor.rules.len(), 2);
+        assert_eq!(editor.rules[0].mask, pack.rules()[0].mask);
+        assert_eq!(editor.rules[0].color, EFFECTS[1].1);
+        let name = create(dir.path(), "game", "Two", &editor.rules).unwrap();
+        assert_eq!(read_rules(dir.path(), "game", &name).unwrap(), editor.rules);
+        assert!(read_rules(dir.path(), "other", &name).is_err());
     }
 }

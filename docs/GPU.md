@@ -191,6 +191,11 @@ numbers only. Missing files and compile failures leave stock rendering active.
 Restoring a snapshot recreates the program from the current selection.
 Captured pixels remain visible until the game redraws them.
 
+A single rule uses a constant transform. Multiple rules share one program.
+A state and size index rejects unrelated draws before the signature lookup.
+The first matching rule in file order wins across active texture units.
+Transform uniforms change only when the chosen rule changes.
+
 #### Material matching
 
 [`MaterialKey`](../crates/pocket-gles/src/gpu/material.rs) selects one active
@@ -207,7 +212,11 @@ live render textures are excluded from matching.
 
 The [Desktop inspector](OPTIONS.md#material-inspector-desktop) samples eligible
 draws in the current GLES 1.x context for 500 ms, up to 128 signatures and 256
-texture names. It checks each name once and skips later revisions. Highlight
+texture names. It checks each name once and skips later revisions. Only an
+explicit capture samples CPU pixels or retains compressed blocks for preview.
+The UI processes up to three thumbnails per repaint, each at most 48×48.
+Compressed levels above 512 pixels per side or 256 KiB without a smaller
+usable mip get a numbered button. Highlight
 uses a temporary draw override, so it can also appear in captured frames.
 Display shaders apply independently after these edits.
 

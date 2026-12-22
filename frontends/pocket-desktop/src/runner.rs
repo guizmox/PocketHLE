@@ -1286,7 +1286,7 @@ pub(crate) type SystemMediaView = Arc<Mutex<Option<SystemMediaStatus>>>;
 /// Command pushed by the GUI thread into the running emulator.
 #[derive(Debug, Clone)]
 pub enum InputCommand {
-    ScanMaterials(Sender<pocket_core::winceapi::gles::pack::MaterialKey>),
+    ScanMaterials(Sender<pocket_core::winceapi::gles::pack::Sample>),
     HighlightMaterial(pocket_core::winceapi::gles::pack::MaterialKey, Sender<Result<(), String>>),
     #[cfg(feature = "unicorn")]
     SaveSnapshot(Sender<Result<u64, String>>),

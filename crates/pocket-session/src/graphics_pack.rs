@@ -11,7 +11,8 @@ pub fn target(bytes: &[u8]) -> Result<String, String> {
     pack::parse(bytes).map(|p| p.game)
 }
 
-fn load(root: &Path, name: &str, id: &str) -> anyhow::Result<pack::Pack> {
+/// Validate an installed graphics pack against the selected game.
+pub fn load(root: &Path, name: &str, id: &str) -> anyhow::Result<pack::Pack> {
     let dir = root.join("shaders");
     anyhow::ensure!(
         valid_name(name) && is_pack(name) && !dir.is_symlink(),

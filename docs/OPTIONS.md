@@ -123,7 +123,7 @@ during play. Without a game only the shared library is available.
 | --- | --- | --- |
 | `.glsl` | PocketHLE display effect | On return to play |
 | `.glslp` | Libretro display preset with 1–4 passes | On return to play |
-| `.phgfx` | One 3D material, listed only for the matching game ID | On game restart |
+| `.phgfx` | Up to 32 material edits for the matching game ID | On game restart |
 
 Restart after changing or removing a pack. Existing pack selections migrate
 automatically. Only switching off or replacing the display shader clears its
@@ -158,13 +158,22 @@ original import files. On Android tap the library item for both actions.
 
 ### Material Inspector (Desktop)
 
-With a GLES 1.x GPU game running, open **Shaders** and choose **Capture materials**
-during a 3D scene. Select a signature and use **Highlight in game** to see
-matching surfaces in magenta for four seconds. Disable any active pack and
-restart before highlighting. Reopen **Shaders**, choose a color effect, enter
-a new name and select **Create graphics pack**. This installs a
-[single-material pack](../examples/shaders/README.md#game-specific-graphics-packs).
-Save and restart to apply it. Objects sharing a signature receive the same edit.
+1. In a GLES 1.x GPU scene, open **Shaders** and choose **Capture materials**.
+   Select a texture thumbnail or its numbered button if no preview is available.
+   **Highlight (4 s)** marks matching surfaces in magenta. Highlighting requires
+   a restart with graphics packs disabled.
+2. Choose a color effect and **Assign effect**. Repeat for other materials.
+   Capturing again keeps the draft for this game. Select a draft entry to
+   **Update effect** or use **Remove**. Shared signatures affect every matching object.
+3. Enter a new name and choose **Create graphics pack**. This installs and
+   selects the [pack](../examples/shaders/README.md#game-specific-graphics-packs).
+   **Save** records the selection for the next game launch.
+
+To make a variant, select a pack and choose **Edit a copy of selected pack**
+with an empty draft. Existing masks are preserved. **Discard draft** leaves
+installed packs intact. Create the file before switching games or quitting.
+Android can import, apply and export these packs. Thumbnails show the source
+texture. The editor changes colors and does not replace image files.
 
 ## Global PocketPC options
 

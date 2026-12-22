@@ -1519,6 +1519,7 @@ impl PocketLauncher {
                     self.status = outcome.summary;
                     self.frame_rx = None;
                     self.input_tx = None;
+                    self.shader_library.inspector.end_capture();
                     self.system_media = SystemMediaView::default();
                     self.release_all_keys();
                     self.pointer_down_at = None;
@@ -4396,37 +4397,41 @@ impl PocketLauncher {
         let mut save = false;
         let mut cancel = false;
         ui.columns(2, |cols| {
-            action = self.shader_library.show(&mut cols[0], &mut self.library);
-            let ui = &mut cols[1];
-            let Some(mut draft) = self.shader_library.draft.take() else {
-                ui.heading("Game configuration");
-                ui.weak("Select a game in the library to assign a shader or graphics pack.");
-                return;
-            };
-            let id = draft.id.clone();
-            let Some(game) = self.library.get(&id) else {
-                return;
-            };
-            ui.heading(&game.display_name);
-            let live = self.running_game_id.as_ref() == Some(&id)
-                && self.last_frame_snapshot.is_some()
-                && self.reconstruction.is_some()
-                && !self.live_grid;
-            self.shader_library
-                .choose(ui, &id, self.library.root(), &mut draft, live);
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                save = crate::controller_ui::button(ui, "Save").clicked();
-                cancel = crate::controller_ui::button(ui, "Cancel").clicked();
+            // egui columns justify their children. Leave controls at their natural width.
+            action = cols[0]
+                .vertical(|ui| self.shader_library.show(ui, &mut self.library))
+                .inner;
+            cols[1].vertical(|ui| {
+                let Some(mut draft) = self.shader_library.draft.take() else {
+                    ui.heading("Game configuration");
+                    ui.weak("Select a game in the library to assign a shader or graphics pack.");
+                    return;
+                };
+                let id = draft.id.clone();
+                let Some(game) = self.library.get(&id) else {
+                    return;
+                };
+                ui.heading(&game.display_name);
+                let live = self.running_game_id.as_ref() == Some(&id)
+                    && self.last_frame_snapshot.is_some()
+                    && self.reconstruction.is_some()
+                    && !self.live_grid;
+                self.shader_library
+                    .choose(ui, &id, self.library.root(), &mut draft, live);
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    save = crate::controller_ui::button(ui, "Save").clicked();
+                    cancel = crate::controller_ui::button(ui, "Cancel").clicked();
+                });
+                let input = self
+                    .input_tx
+                    .as_ref()
+                    .filter(|_| self.running_game_id.as_ref() == Some(&id));
+                preview = self
+                    .shader_library
+                    .inspect(ui, input, self.library.root(), &mut draft);
+                self.shader_library.draft = Some(draft);
             });
-            if self.running_game_id.as_ref() == Some(&id) {
-                if let Some(input) = &self.input_tx {
-                    preview =
-                        self.shader_library
-                            .inspect(ui, input, self.library.root(), &mut draft);
-                }
-            }
-            self.shader_library.draft = Some(draft);
         });
         match action {
             Some(crate::shader_library::Action::Import) => {
@@ -7991,7 +7996,7 @@ impl PocketLauncher {
         // Start turned the way this game was saved: a portrait-rendered
         // landscape title is unplayable until it is turned, and the user
         // should not have to re-pick that on every launch.
-        self.shader_library.inspector = Default::default();
+        self.shader_library.inspector.end_capture();
         self.shader_library.draft = None;
         self.running_is_gizmondo = is_gizmondo_game(game, self.library.root());
         self.direct_keyboard = !self.running_is_gizmondo

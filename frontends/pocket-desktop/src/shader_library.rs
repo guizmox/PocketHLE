@@ -287,11 +287,11 @@ impl ShaderLibrary {
     pub fn inspect(
         &mut self,
         ui: &mut egui::Ui,
-        input: &std::sync::mpsc::Sender<crate::runner::InputCommand>,
+        input: Option<&std::sync::mpsc::Sender<crate::runner::InputCommand>>,
         root: &Path,
         draft: &mut Draft,
     ) -> bool {
-        match self.inspector.show(ui, input, root, &draft.id) {
+        match self.inspector.show(ui, input, root, draft) {
             Some(material_inspector::Action::Created(file)) => {
                 self.refresh(root);
                 draft.pack = file;

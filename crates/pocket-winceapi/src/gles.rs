@@ -640,7 +640,7 @@ fn with_ctx<R>(f: impl FnOnce(&mut Context) -> R) -> R {
 }
 
 /// Desktop inspector commands run on the guest thread, with its current GLES 1.x context.
-pub fn scan_materials(output: std::sync::mpsc::Sender<pack::MaterialKey>) {
+pub fn scan_materials(output: std::sync::mpsc::Sender<pack::Sample>) {
     with_ctx(|ctx| {
         if let Some(gpu) = ctx.attachment_renderer() {
             gpu.scan_materials(output);

@@ -298,6 +298,9 @@ on the matching entry and check that another game does not list it. Restart
 with a pack and a preset selected, then restore a snapshot and wait for a new draw.
 Check that **Original** keeps the pack. Remove the pack and restart. Verify the
 original material and the saved preset, slider values and filter.
+Repeat with **ChicaneDuo** and verify the blue car and brighter road.
+In the Desktop inspector, capture thumbnails, edit a copy and remove the road
+rule. Save under a new name and verify the car alone changes after restart.
 Run the native pack test separately on Linux with EGL.
 
 ```sh

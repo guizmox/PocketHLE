@@ -120,13 +120,16 @@ requires intermediate values outside the RGBA8 range.
 
 [ChicaneBlue.phgfx](ChicaneBlue.phgfx) turns the orange car blue on the
 starting grid in Chicane Shizmo (`GZGA200016`). A different release may use
-another texture.
+another texture. [ChicaneDuo.phgfx](ChicaneDuo.phgfx) also brightens the road.
+Use the [Desktop inspector](../../docs/OPTIONS.md#material-inspector-desktop)
+to create a variant.
 
-A `.phgfx` file uses JSON with `"version": 1` and one
+A `.phgfx` file is JSON up to 16 KiB. Set `game` to the exact library entry ID
+from `game.json`. Version 1 stores a single rule at the top level. Version 2
+stores 1–32 rules in the `materials` array. Signatures must be unique.
+The first match wins per draw. Each rule describes a
 [fixed-function GPU material](../../docs/GPU.md#native-draw-shaders).
-It contains no external files or executable shader source.
 
-- `game` is the exact library entry ID from `game.json`, independent of the file name.
 - `material.texture` stores base width, height, numeric GL format and unsigned
   decimal CRC-32. See [material matching](../../docs/GPU.md#material-matching)
   for the exact bytes to hash.
