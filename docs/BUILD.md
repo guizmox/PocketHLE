@@ -301,6 +301,9 @@ with a pack and a preset selected, then restore a snapshot and wait for a new dr
 Check that **Original** keeps the pack. Remove the pack and restart. Verify the
 original material and the saved preset, slider values and filter.
 Repeat with **ChicaneDuo** and verify the blue car and brighter road.
+With **ChicaneGloss**, check the orange paint and dark asphalt. Edit a copy
+and raise the boost, lower the threshold and reopen the saved copy.
+Check that zero intensity removes the highlight and tint together.
 In the Desktop inspector, capture thumbnails, edit a copy and remove the road
 rule. Save under a new name and verify the car alone changes after restart.
 With packs off at launch, use **Tune material** on a draft entry. Toggle

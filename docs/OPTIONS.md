@@ -170,12 +170,20 @@ copies only. On Android tap the library item for both actions.
    or live tuning, launch the game with **Graphics pack** set to **Off**.
 2. Choose a base effect and **Assign effect**. Use **Original colors** to
    start from the game's colors. Shared signatures affect every matching object.
+   **Gloss paint**, **Polished steel**, **Wet asphalt**, **Water tint**,
+   **Foliage**, **Warm light** and **Tinted glass** tint existing highlights.
+   They preserve opacity and do not generate reflections, motion or halos.
 3. **Tune material** previews that draft entry in play. Adjust brightness,
-   contrast, saturation, hue, intensity and RGB gains. **Original** bypasses
-   this edit while keeping the display shader. **Defaults** resets the sliders
-   to the base effect. **Apply** updates the draft. **Cancel** leaves it intact.
+   contrast, saturation, hue and RGB gains. **Intensity** blends the whole effect.
+   For these seven finishes, **Highlight boost** scales the added light from
+   0 to 5×. Lower **Highlight threshold** to reach darker pixels. Try 3×
+   and 0.25 for a strong effect. High settings can wash out detail.
+   **Original** bypasses this edit while keeping the display shader.
+   **Defaults** restores the base effect. **Apply** updates the draft.
+   **Cancel** leaves it intact.
 4. Repeat for other materials. Capturing again keeps the draft for this game.
-   **Update effect** changes the base while preserving adjustments and masks.
+   **Update effect** keeps the eight color controls and mask. Switching
+   finishes resets boost and threshold to the new defaults.
    **Remove** deletes one draft entry.
 5. Enter a new name and choose **Create graphics pack**. This installs and
    selects the [pack](../examples/shaders/README.md#game-specific-graphics-packs).

@@ -191,8 +191,12 @@ numbers only. Missing files and compile failures leave stock rendering active.
 Restoring a snapshot recreates the program from the current selection.
 Captured pixels remain visible until the game redraws them.
 
-A single color-only rule uses a constant transform. Multiple rules and
-packs with replacement PNGs use one uniform program.
+A single matrix rule without a replacement uses a constant transform.
+All other packs use one uniform program. If any rule specifies highlights,
+the program adds a luminance curve to matching draws before masking.
+This uses one extra vec4, with zero gain for plain rules, and no extra
+texture reads or passes. Boost and threshold are folded into that vec4.
+Disabling the boost alone keeps the curve in the program.
 A state and size index rejects unrelated draws before the signature lookup.
 The first matching rule in file order wins across active texture units.
 At installation, color adjustments fold into the RGB matrix and an offset.

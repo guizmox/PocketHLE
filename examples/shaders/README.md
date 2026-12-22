@@ -122,7 +122,9 @@ requires intermediate values outside the RGBA8 range.
 starting grid in Chicane Shizmo (`GZGA200016`). A different release may use
 another texture. [ChicaneDuo.phgfx](ChicaneDuo.phgfx) also brightens the road.
 [ChicaneTuned.phgfx](ChicaneTuned.phgfx) shifts the blue car to green using
-the same mask. Open a copy to see the saved slider positions.
+the same mask. [ChicaneGloss](ChicaneGloss.phgfx) accents the orange paint
+and darkens the road with cool highlights. [ChicaneNeon](ChicaneNeon.phgfx)
+uses the same finishes with magenta bodywork and boosted highlights.
 Use the [Desktop inspector](../../docs/OPTIONS.md#material-inspector-desktop)
 to create a variant. [PNG replacements](../../docs/OPTIONS.md#texture-replacement)
 travel with the exported ZIP on Desktop and Android. The descriptor alone carries color rules only.
@@ -148,4 +150,10 @@ The first match wins per draw. Each rule describes a
   (−0.5 to 0.5), contrast (0–2), saturation (0–2), hue (−180 to 180 degrees),
   intensity (0–1) and red, green and blue gains (each 0–2). The neutral
   settings are `[0,1,1,0,1,1,1,1]`. Zero intensity restores the incoming RGB.
-  Use an updated build on both devices when sharing tuned packs.
+- Version 2 `highlights` is optional. Its first three values are additive RGB
+  gains (0–1) and the last is a threshold (0–0.95). Each gain is multiplied
+  by intensity and `smoothstep(threshold, 1, Y)`, where Y is the incoming RGB
+  dotted with `[0.213, 0.715, 0.072]`. The mask covers the complete edit.
+  Optional `highlight_tuning` stores a gain multiplier (0–5) and a replacement
+  threshold (0–0.95). It requires `highlights`. Defaults use a multiplier of 1
+  and the original threshold. Older builds reject packs with unknown fields.

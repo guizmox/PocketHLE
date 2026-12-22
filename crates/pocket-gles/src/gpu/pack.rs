@@ -6,6 +6,8 @@ use std::cell::RefCell;
 pub const LIMIT: usize = 16 * 1024;
 
 pub const MAX_RULES: usize = 32;
+pub const MAX_BOOST: f32 = 5.;
+pub const MAX_THRESHOLD: f32 = 0.95;
 
 // Order is part of the portable pack format. (label, minimum, maximum, default, step)
 pub const CONTROLS: [(&str, f32, f32, f32, f32); 8] = [
@@ -29,6 +31,11 @@ pub struct Rule {
     pub mask: Option<[f32; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adjustments: Option<Adjustments>,
+    /// Additive RGB at peak luminance, followed by the onset threshold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlights: Option<[f32; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight_tuning: Option<[f32; 2]>,
 }
 
 #[derive(serde::Deserialize)]
@@ -104,7 +111,7 @@ impl Pack {
     }
 
     fn install(&self, renderer: &mut Renderer) -> Result<(), String> {
-        if self.images.is_empty() && self.rules.len() == 1 {
+        if self.images.is_empty() && self.rules.len() == 1 && self.rules[0].highlights.is_none() {
             let rule = &self.rules[0];
             return renderer.set_draw_override(None, Some(&rule.expression()), Some(rule.material));
         }
@@ -129,11 +136,25 @@ impl Pack {
         } else {
             "vec3 c = vec3(dot(rgb,edits[0].xyz),dot(rgb,edits[1].xyz),dot(rgb,edits[2].xyz));"
         };
+        // A single luminance curve for the whole pack, omitted from legacy programs.
+        let highlights = if rules.iter().any(|r| r.highlights.is_some()) {
+            "c += edits[4].rgb * smoothstep(edits[4].w, 1.0, dot(rgb, vec3(0.213, 0.715, 0.072)));"
+        } else {
+            ""
+        };
+        let count = if !highlights.is_empty() {
+            5
+        } else if !mask.is_empty() {
+            4
+        } else {
+            3
+        };
         let fragment = format!(
             "#define POCKET_SURFACE_RGB pocketRGB\n
-            uniform vec4 edits[4];
+            uniform vec4 edits[{count}];
             vec3 pocketRGB(vec3 rgb) {{
                 {transform}
+                {highlights}
                 {mask}
                 return c;
             }}
@@ -143,8 +164,7 @@ impl Pack {
         renderer.host.make_current()?;
         let program =
             unsafe { renderer.compile_draw_variant(super::VERTEX, &fragment, &["edits[0]"])? };
-        let mut filter =
-            super::material::Multi::new(rules, program.1["edits[0]"], !mask.is_empty());
+        let mut filter = super::material::Multi::new(rules, program.1["edits[0]"], count);
         if !images.is_empty() {
             filter.images.resize(rules.len(), None);
             for (i, image) in images {
@@ -162,12 +182,11 @@ impl Pack {
     }
 }
 
-pub type LiveControl = std::sync::mpsc::Sender<Option<Adjustments>>;
+pub type LiveControl = std::sync::mpsc::Sender<Option<Rule>>;
 pub(super) enum Preview {
     Highlight(std::time::Instant),
     Tune {
-        rule: Box<Rule>,
-        updates: std::sync::mpsc::Receiver<Option<Adjustments>>,
+        updates: std::sync::mpsc::Receiver<Option<Rule>>,
         original: bool,
     },
 }
@@ -231,7 +250,6 @@ impl Renderer {
         Pack::install_uniforms(&[rule], self, true, &[])?;
         let (control, updates) = std::sync::mpsc::channel();
         self.preview = Some(Preview::Tune {
-            rule: Box::new(rule),
             updates,
             original: false,
         });
@@ -248,20 +266,15 @@ impl Renderer {
                 return Ok(false)
             }
             Some(Preview::Highlight(_)) => {}
-            Some(Preview::Tune {
-                rule,
-                updates,
-                original,
-            }) => loop {
+            Some(Preview::Tune { updates, original }) => loop {
                 match updates.try_recv() {
                     Ok(None) => *original = true,
-                    Ok(Some(values)) => {
+                    Ok(Some(rule)) => {
                         *original = false;
-                        rule.adjustments = Some(values);
                         if let Some(super::Selection::Many(m)) =
                             self.draw_override.as_mut().map(|d| &mut d.material)
                         {
-                            m.update_preview(**rule);
+                            m.update_preview(rule);
                         }
                     }
                     Err(TryRecvError::Empty) => return Ok(*original),
@@ -306,6 +319,8 @@ pub fn parse(bytes: &[u8]) -> Result<Pack, String> {
             color,
             mask,
             adjustments: None,
+            highlights: None,
+            highlight_tuning: None,
         }],
         (2, None, None, None, Some(rules)) => rules,
         _ => return Err("Invalid graphics pack version or fields".into()),
@@ -330,6 +345,15 @@ pub fn parse(bytes: &[u8]) -> Result<Pack, String> {
                     .zip(CONTROLS)
                     .any(|(v, (_, lo, hi, _, _))| !(lo..=hi).contains(&v))
             })
+            || rule.highlights.is_some_and(|h| {
+                !h[..3].iter().all(|v| (0.0..=1.0).contains(v))
+                    || !(0.0..=MAX_THRESHOLD).contains(&h[3])
+            })
+            || rule.highlight_tuning.is_some_and(|[gain, threshold]| {
+                rule.highlights.is_none()
+                    || !(0.0..=MAX_BOOST).contains(&gain)
+                    || !(0.0..=MAX_THRESHOLD).contains(&threshold)
+            })
             || rule.mask.is_some_and(|m| m[3] < 0.001)
         {
             return Err(format!("Invalid graphics pack material {}", i + 1));
@@ -348,9 +372,21 @@ pub fn parse(bytes: &[u8]) -> Result<Pack, String> {
 impl Rule {
     // Fold hue rotation, saturation, contrast around mid-grey and RGB gains into
     // the base matrix once. Intensity blends the complete edit with the input.
-    pub(super) fn rows(&self) -> [[f32; 4]; 4] {
+    pub(super) fn rows(&self) -> [[f32; 4]; 5] {
         let [a, b, c] = self.color.map(|[x, y, z]| [x, y, z, 0.]);
-        let mut rows = [a, b, c, self.mask.unwrap_or_default()];
+        let mut rows = [
+            a,
+            b,
+            c,
+            self.mask.unwrap_or_default(),
+            self.highlights.unwrap_or_default(),
+        ];
+        if let Some([gain, threshold]) = self.highlight_tuning {
+            for channel in &mut rows[4][..3] {
+                *channel *= gain;
+            }
+            rows[4][3] = threshold;
+        }
         let Some([brightness, contrast, sat, hue, mix, r, g, b]) = self.adjustments else {
             return rows;
         };
@@ -372,6 +408,7 @@ impl Rule {
                 }
                 rows[i][j] = mix * gain * contrast * value + if i == j { 1. - mix } else { 0. };
             }
+            rows[4][i] *= mix;
             rows[i][3] = mix * gain * (brightness + 0.5 * (1. - contrast));
         }
         rows
@@ -385,7 +422,7 @@ impl Rule {
             }
             value
         };
-        let [r, g, b, _] = self.rows();
+        let [r, g, b, ..] = self.rows();
         let mut rgb = format!("vec3({},{},{})", dot(r), dot(g), dot(b));
         if let Some([r, g, b, width]) = self.mask {
             rgb = format!(
@@ -468,6 +505,33 @@ mod tests {
                 serde_json::to_vec(&serde_json::json!({"version":2,"game":"test","materials":[r]}))
                     .unwrap();
             assert!(parse(&bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn highlights_are_bounded_and_follow_intensity() {
+        let mut r = parse(SAMPLE.as_bytes()).unwrap().rules[0];
+        let encode = |r: Rule| {
+            serde_json::to_vec(&serde_json::json!({
+                "version": 2, "game": "test", "materials": [r]
+            }))
+            .unwrap()
+        };
+        r.highlight_tuning = Some([2., 0.2]);
+        assert!(parse(&encode(r)).is_err());
+        r.highlights = Some([1., 0.6, 0.4, 0.95]);
+        assert_eq!(r.rows()[4], [2., 1.2, 0.8, 0.2]);
+        r.highlight_tuning = Some([5.1, 0.2]);
+        assert!(parse(&encode(r)).is_err());
+        r.highlight_tuning = Some([1., 1.]);
+        assert!(parse(&encode(r)).is_err());
+        r.highlight_tuning = None;
+        assert_eq!(parse(&encode(r)).unwrap().rules(), &[r]);
+        r.adjustments = Some([0., 1., 1., 0., 0.5, 1., 1., 1.]);
+        assert_eq!(r.rows()[4], [0.5, 0.3, 0.2, 0.95]);
+        for invalid in [[-0.1, 0., 0., 0.], [0., 1.1, 0., 0.], [1., 1., 1., 1.]] {
+            r.highlights = Some(invalid);
+            assert!(parse(&encode(r)).is_err());
         }
     }
 

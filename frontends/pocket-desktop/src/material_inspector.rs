@@ -31,20 +31,79 @@ pub(crate) struct Inspector {
 }
 
 type Matrix = [[f32; 3]; 3];
-const EFFECTS: &[(&str, Matrix)] = &[
+const EFFECTS: &[(&str, Matrix, Option<[f32; 4]>)] = &[
     (
         "Original colors",
         [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        None,
     ),
     (
         "Swap red and blue",
         [[0., 0., 1.], [0., 1., 0.], [1., 0., 0.]],
+        None,
     ),
-    ("Warm tint", [[1.15, 0., 0.], [0., 1., 0.], [0., 0., 0.8]]),
-    ("Cool tint", [[0.8, 0., 0.], [0., 1., 0.], [0., 0., 1.15]]),
-    ("Darker", [[0.65, 0., 0.], [0., 0.65, 0.], [0., 0., 0.65]]),
-    ("Brighter", [[1.3, 0., 0.], [0., 1.3, 0.], [0., 0., 1.3]]),
+    (
+        "Warm tint",
+        [[1.15, 0., 0.], [0., 1., 0.], [0., 0., 0.8]],
+        None,
+    ),
+    (
+        "Cool tint",
+        [[0.8, 0., 0.], [0., 1., 0.], [0., 0., 1.15]],
+        None,
+    ),
+    (
+        "Darker",
+        [[0.65, 0., 0.], [0., 0.65, 0.], [0., 0., 0.65]],
+        None,
+    ),
+    (
+        "Brighter",
+        [[1.3, 0., 0.], [0., 1.3, 0.], [0., 0., 1.3]],
+        None,
+    ),
+    (
+        "Gloss paint",
+        [[0.91, 0., 0.], [0., 0.91, 0.], [0., 0., 0.94]],
+        Some([0.34, 0.35, 0.4, 0.27]),
+    ),
+    (
+        "Polished steel",
+        [[0.43, 0.26, 0.08], [0.17, 0.57, 0.09], [0.19, 0.33, 0.41]],
+        Some([0.44, 0.48, 0.54, 0.32]),
+    ),
+    (
+        "Wet asphalt",
+        [[0.63, 0., 0.], [0., 0.7, 0.], [0., 0., 0.79]],
+        Some([0.51, 0.61, 0.72, 0.16]),
+    ),
+    (
+        "Water tint",
+        [[0.4, 0.07, 0.], [0., 0.86, 0.16], [0., 0.24, 0.99]],
+        Some([0.33, 0.46, 0.54, 0.38]),
+    ),
+    (
+        "Foliage",
+        [[0.88, 0., 0.], [0., 1.09, 0.], [0., 0., 0.77]],
+        Some([0.18, 0.16, 0.04, 0.36]),
+    ),
+    (
+        "Warm light",
+        [[1., 0., 0.], [0., 0.91, 0.], [0., 0., 0.75]],
+        Some([0.85, 0.54, 0.22, 0.14]),
+    ),
+    (
+        "Tinted glass",
+        [[0.55, 0., 0.], [0., 0.78, 0.], [0., 0., 0.85]],
+        Some([0.39, 0.53, 0.58, 0.42]),
+    ),
 ];
+
+fn effect_index(rule: &Rule) -> Option<usize> {
+    EFFECTS
+        .iter()
+        .position(|&(_, color, highlights)| color == rule.color && highlights == rule.highlights)
+}
 
 fn create(
     root: &Path,
@@ -58,7 +117,7 @@ fn create(
         return Err("Use 1–64 letters (A–Z), digits, spaces, _ or -.".into());
     }
     let data = match rules {
-        [r] if r.adjustments.is_none() => serde_json::json!({
+        [r] if r.adjustments.is_none() && r.highlights.is_none() => serde_json::json!({
             "version":1,"game":id,"material":r.material,"color":r.color,"mask":r.mask
         }),
         _ => serde_json::json!({"version":2,"game":id,"materials":rules}),
@@ -178,13 +237,19 @@ impl Inspector {
     }
 
     fn assign(&mut self, material: MaterialKey) {
-        let color = EFFECTS[self.effect].1;
+        let (_, color, highlights) = EFFECTS[self.effect];
         if let Some(r) = self.rules.iter_mut().find(|r| r.material == material) {
-            r.color = color; // Preserve a loaded pack's mask.
+            r.color = color;
+            if r.highlights != highlights {
+                r.highlights = highlights;
+                r.highlight_tuning = None;
+            }
         } else if self.rules.len() < pack::MAX_RULES {
             self.rules.push(Rule {
                 material,
                 color,
+                highlights,
+                highlight_tuning: None,
                 mask: None,
                 adjustments: None,
             });
@@ -198,7 +263,7 @@ impl Inspector {
     fn select(&mut self, key: MaterialKey) {
         self.selected = Some(key);
         if let Some(rule) = self.rules.iter().find(|r| r.material == key) {
-            if let Some(i) = EFFECTS.iter().position(|(_, color)| *color == rule.color) {
+            if let Some(i) = effect_index(rule) {
                 self.effect = i;
             }
         }
@@ -276,7 +341,7 @@ impl Inspector {
                 pad::ComboBox::from_id_source("effect")
                     .selected_text(EFFECTS[self.effect].0)
                     .show_ui(ui, |ui| {
-                        for (i, (title, _)) in EFFECTS.iter().enumerate() {
+                        for (i, (title, ..)) in EFFECTS.iter().enumerate() {
                             pad::selectable_value(ui, &mut self.effect, i, *title);
                         }
                     });
@@ -364,10 +429,7 @@ impl Inspector {
         let mut remove = None;
         let mut select = None;
         for (i, r) in self.rules.iter().enumerate() {
-            let effect = EFFECTS
-                .iter()
-                .find(|(_, c)| *c == r.color)
-                .map_or("Custom", |(name, _)| *name);
+            let effect = effect_index(r).map_or("Custom", |i| EFFECTS[i].0);
             ui.push_id(i, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let title = format!(
@@ -531,18 +593,55 @@ mod tests {
                 .unwrap();
         let key = serde_json::from_value(data["material"].clone()).unwrap();
         assert!(create(root.path(), "test", "../escape", &[], &Images::new()).is_err());
-        for (i, (_, color)) in EFFECTS.iter().enumerate() {
+        for (i, (_, color, highlights)) in EFFECTS.iter().copied().enumerate() {
             let name = format!("Example {i}");
             let rules = [Rule {
                 material: key,
-                color: *color,
+                color,
+                highlights,
+                highlight_tuning: None,
                 mask: None,
                 adjustments: None,
             }];
+            assert_eq!(effect_index(&rules[0]), Some(i));
             let file = create(root.path(), "test", &name, &rules, &Images::new()).unwrap();
             assert_eq!(read_rules(root.path(), "test", &file).unwrap(), rules);
             assert!(create(root.path(), "test", &name, &rules, &Images::new()).is_err());
         }
+    }
+
+    #[test]
+    fn editing_gloss_preserves_the_mask_and_can_clear_highlights() {
+        let pack = pack::parse(include_bytes!(
+            "../../../examples/shaders/ChicaneGloss.phgfx"
+        ))
+        .unwrap();
+        let mut editor = Inspector::default();
+        editor.rules = pack.rules().to_vec();
+        let key = editor.rules[0].material;
+        editor.select(key);
+        assert_eq!(EFFECTS[editor.effect].0, "Gloss paint");
+        let base = editor.rules[0];
+        let (tx, rx) = mpsc::channel();
+        let mut tuner = super::super::Tuner::for_material(base, tx);
+        assert_eq!(tuner.adjusted_rule(), Some(base));
+        tuner.values.insert("Highlight boost".into(), 5.into());
+        tuner.values.insert("Highlight threshold".into(), 0.into());
+        assert!(tuner.update_material());
+        let tuned = tuner.adjusted_rule().unwrap();
+        assert_eq!(rx.recv().unwrap(), Some(tuned));
+        assert_eq!(tuned.highlight_tuning, Some([5., 0.]));
+        let mut reopened = super::super::Tuner::for_material(tuned, mpsc::channel().0);
+        assert_eq!(reopened.adjusted_rule(), Some(tuned));
+        reopened.values.clear();
+        assert_eq!(reopened.adjusted_rule(), Some(base));
+        editor.finish_tuning(tuned);
+        editor.effect = 0;
+        editor.assign(key);
+        assert_eq!(editor.rules[0].highlights, None);
+        assert_eq!(editor.rules[0].highlight_tuning, None);
+        assert_eq!(editor.rules[0].mask, pack.rules()[0].mask);
+        assert_eq!(editor.rules[1], pack.rules()[1]);
     }
 
     #[test]
@@ -559,7 +658,7 @@ mod tests {
         tuner.values.insert("Hue".into(), 90.into());
         assert!(tuner.update_material());
         let tuned = tuner.adjusted_rule().unwrap();
-        assert_eq!(rx.recv().unwrap(), tuned.adjustments);
+        assert_eq!(rx.recv().unwrap(), Some(tuned));
         tuner.original = true;
         assert!(tuner.update_material());
         assert_eq!(rx.recv().unwrap(), None);

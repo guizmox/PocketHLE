@@ -109,7 +109,7 @@ pub(super) struct Multi {
     dimensions: HashSet<(usize, TexEnvMode, bool, bool, u32, u32)>,
     indices: HashMap<MaterialKey, usize>,
     cache: HashMap<u32, (u64, Option<TextureKey>)>,
-    rows: Vec<[[f32; 4]; 4]>,
+    rows: Vec<[[f32; 4]; 5]>,
     selected: usize,
     location: i32,
     count: i32,
@@ -117,7 +117,9 @@ pub(super) struct Multi {
 }
 
 impl Multi {
-    pub(super) fn new(rules: &[super::pack::Rule], location: i32, masked: bool) -> Self {
+    pub(super) fn new(rules: &[super::pack::Rule], location: i32, count: i32) -> Self {
+        // bind() passes this many contiguous vec4s to GL from a single row set.
+        assert!((3..=5).contains(&count));
         let mut dimensions = HashSet::new();
         let mut indices = HashMap::new();
         let mut rows = Vec::new();
@@ -141,7 +143,7 @@ impl Multi {
             rows,
             selected: 0,
             location,
-            count: if masked { 4 } else { 3 },
+            count,
             uploaded: None,
             cache: HashMap::new(),
         }
@@ -463,8 +465,10 @@ mod tests {
             color: [[0.; 3]; 3],
             mask: None,
             adjustments: None,
+            highlights: None,
+            highlight_tuning: None,
         };
-        let mut multi = Multi::new(&[rule(key), rule(MaterialKey { unit: 0, ..key })], 0, false);
+        let mut multi = Multi::new(&[rule(key), rule(MaterialKey { unit: 0, ..key })], 0, 3);
         let probe = |m: &mut Multi, t: &HashMap<_, _>, r: &HashSet<_>| {
             m.matches(
                 &state,

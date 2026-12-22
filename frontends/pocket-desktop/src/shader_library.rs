@@ -142,8 +142,15 @@ fn regions(bounds: egui::Rect, screen: egui::Rect) -> [egui::Rect; 3] {
 
 impl Tuner {
     fn for_material(rule: pack::Rule, control: pack::LiveControl) -> Self {
+        let extra = rule.highlights.map(|h| {
+            [
+                ("Highlight boost", 0., pack::MAX_BOOST, 1., 0.05),
+                ("Highlight threshold", 0., pack::MAX_THRESHOLD, h[3], 0.01),
+            ]
+        });
         let params: Vec<_> = pack::CONTROLS
             .into_iter()
+            .chain(extra.into_iter().flatten())
             .map(|(name, min, max, default, step)| Parameter {
                 id: name.into(),
                 label: name.into(),
@@ -154,8 +161,15 @@ impl Tuner {
             })
             .collect();
         let mut values = Values::new();
-        if let Some(numbers) = rule.adjustments {
-            for (p, n) in params.iter().zip(numbers) {
+        let saved = rule
+            .adjustments
+            .unwrap_or_else(|| pack::CONTROLS.map(|c| c.3));
+        for (p, n) in params.iter().zip(
+            saved
+                .into_iter()
+                .chain(rule.highlight_tuning.into_iter().flatten()),
+        ) {
+            if n != p.default {
                 values.insert(
                     p.id.clone(),
                     serde_json::Number::from_f64(n as f64).unwrap(),
@@ -182,8 +196,14 @@ impl Tuner {
         let (rule, _) = self.material.as_ref()?;
         let values = self.material_values();
         let adjustments = (values != pack::CONTROLS.map(|c| c.3)).then_some(values);
+        let highlight_tuning = rule.highlights.and_then(|h| {
+            let [boost, threshold] =
+                std::array::from_fn(|i| self.params[pack::CONTROLS.len() + i].value(&self.values));
+            ([boost, threshold] != [1., h[3]]).then_some([boost, threshold])
+        });
         Some(pack::Rule {
             adjustments,
+            highlight_tuning,
             ..*rule
         })
     }
@@ -192,8 +212,13 @@ impl Tuner {
         let Some((_, control)) = &self.material else {
             return false;
         };
-        let values = (!self.original).then(|| self.material_values());
-        control.send(values).is_ok()
+        control
+            .send(if self.original {
+                None
+            } else {
+                self.adjusted_rule()
+            })
+            .is_ok()
     }
 
     pub fn show(

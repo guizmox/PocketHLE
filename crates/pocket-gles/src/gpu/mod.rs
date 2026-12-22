@@ -7919,6 +7919,8 @@ mod tests {
                         material: key,
                         color: [[0., 0., 1.], [0., 1., 0.], [1., 0., 0.]],
                         adjustments: None,
+                        highlights: None,
+                        highlight_tuning: None,
                         mask: masked.then_some([1., 0., -1., 0.1]),
                     };
                     let red = pack::Rule {
@@ -7929,6 +7931,8 @@ mod tests {
                         color: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
                         mask: None,
                         adjustments: None,
+                        highlights: None,
+                        highlight_tuning: None,
                     };
                     // A host replacement must not contaminate the original image, even
                     // when the same object is drawn under a different material.
@@ -7948,6 +7952,36 @@ mod tests {
                         gpu.set_draw_override(None, None, None).unwrap();
                         assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
                     }
+                    let lit = pack::Rule {
+                        material: key,
+                        mask: blue.mask,
+                        highlights: Some([0., 0., 1., 0.]),
+                        ..red
+                    };
+                    let control = gpu.tune_material(lit).unwrap();
+                    let pixel = draw(&mut gpu, Some(&transforms), &state)[0];
+                    assert_eq!(pixel[0], 255);
+                    assert!((22..=38).contains(&pixel[1]), "unexpected highlight {pixel:?}");
+                    control.send(Some(pack::Rule { highlight_tuning: Some([5., 0.]), ..lit })).unwrap();
+                    assert!(draw(&mut gpu, Some(&transforms), &state)[0][1] > 120);
+                    let mut neutral = pack::CONTROLS.map(|c| c.3);
+                    neutral[4] = 0.;
+                    control.send(Some(pack::Rule { adjustments: Some(neutral), ..lit })).unwrap();
+                    assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
+                    drop(control);
+                    assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
+                    // A plain rule in the same program must clear the previous highlight.
+                    {
+                        let data = serde_json::json!({"version":2,"game":"test","materials":[lit,red]});
+                        let _scope = pack::enter(Some(pack::parse(data.to_string().as_bytes()).unwrap()));
+                        pack::apply(&mut gpu);
+                        let mut alpha = state.clone();
+                        alpha.alpha_test = true;
+                        alpha.alpha_func = CompareFunc::Always;
+                        assert_eq!(draw(&mut gpu, Some(&transforms), &state)[0], pixel);
+                        assert_eq!(draw(&mut gpu, Some(&transforms), &alpha), original);
+                        gpu.set_draw_override(None, None, None).unwrap();
+                    }
                     let control = gpu.tune_material(blue).unwrap();
                     assert_eq!(draw(&mut gpu, Some(&transforms), &state)[0], [0, 255]);
                     control.send(None).unwrap();
@@ -7955,7 +7989,7 @@ mod tests {
                     let mut values = pack::CONTROLS.map(|c| c.3);
                     values[0] = 0.25;
                     values[1] = 0.;
-                    control.send(Some(values)).unwrap();
+                    control.send(Some(pack::Rule { adjustments: Some(values), ..blue })).unwrap();
                     let preview = draw(&mut gpu, Some(&transforms), &state);
                     assert_ne!(preview, original);
                     assert_ne!(preview[0], [0, 255]);

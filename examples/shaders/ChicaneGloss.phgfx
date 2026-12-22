@@ -1,0 +1,86 @@
+{
+  "version": 2,
+  "game": "GZGA200016",
+  "materials": [
+    {
+      "material": {
+        "texture": {
+          "width": 256,
+          "height": 256,
+          "format": 33777,
+          "crc32": 2985212054
+        },
+        "unit": 0,
+        "env": "Modulate",
+        "alpha_test": false,
+        "blend": false
+      },
+      "color": [
+        [
+          0.91,
+          0,
+          0
+        ],
+        [
+          0,
+          0.91,
+          0
+        ],
+        [
+          0,
+          0,
+          0.94
+        ]
+      ],
+      "mask": [
+        1,
+        0,
+        -1,
+        0.12
+      ],
+      "highlights": [
+        0.34,
+        0.35,
+        0.4,
+        0.27
+      ]
+    },
+    {
+      "material": {
+        "texture": {
+          "width": 256,
+          "height": 128,
+          "format": 33777,
+          "crc32": 777196663
+        },
+        "unit": 0,
+        "env": "Modulate",
+        "alpha_test": false,
+        "blend": false
+      },
+      "color": [
+        [
+          0.63,
+          0,
+          0
+        ],
+        [
+          0,
+          0.7,
+          0
+        ],
+        [
+          0,
+          0,
+          0.79
+        ]
+      ],
+      "highlights": [
+        0.51,
+        0.61,
+        0.72,
+        0.16
+      ]
+    }
+  ]
+}
