@@ -1,6 +1,6 @@
 package com.pockethle.app
 
-import android.content.Context
+import android.view.View
 import android.view.Gravity
 import android.widget.Button
 import android.widget.CheckBox
@@ -10,27 +10,42 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import kotlin.math.roundToInt
 
-// All dimensions are local to the usable area, below the toolbar.
-internal fun tuningViewport(w: Int, h: Int, density: Float): ControlRect {
-    if (w < 560 * density || w < h) return ControlRect(0, 0, w, (h + 1) / 2)
-    val side = minOf(w / 4, (260 * density).roundToInt())
-    return ControlRect(side, 0, w - 2 * side, h)
+internal data class TuningSlots(val bar: ControlRect, val left: ControlRect, val right: ControlRect)
+
+// Consume only the banks and toolbar outside the existing control layout's screen.
+internal fun tuningSlots(w: Int, h: Int, screen: ControlRect): TuningSlots {
+    if (screen.x == 0) {
+        val remaining = (h - screen.h).coerceAtLeast(0)
+        val barHeight = minOf(remaining, h / 12)
+        val columnHeight = remaining - barHeight
+        return TuningSlots(
+            ControlRect(0, h - barHeight, w, barHeight),
+            ControlRect(0, screen.h, w / 2, columnHeight),
+            ControlRect(w / 2, screen.h, w - w / 2, columnHeight),
+        )
+    }
+    val right = screen.x + screen.w
+    return TuningSlots(
+        ControlRect(0, 0, w, screen.y),
+        ControlRect(0, screen.y, screen.x, h - screen.y),
+        ControlRect(right, screen.y, (w - right).coerceAtLeast(0), h - screen.y),
+    )
 }
 
 /** A transparent centre leaves the existing surface and its pointer input in place. */
 internal class ShaderTuner(
-    context: Context,
+    private val controls: View,
     private val saved: ExternalShader.Effect,
     private val applyEffect: (ExternalShader.Effect, Boolean) -> Unit,
     private val finish: (ExternalShader.Effect, Boolean) -> Unit,
-) : FrameLayout(context) {
+) : FrameLayout(controls.context) {
     private var draft = saved
     private val original = CheckBox(context).apply { text = "Original" }
     private val bar = HorizontalScrollView(context)
+    private val inline = (controls as? PocketPcControls)?.hostActionsOnly == true
+    private val buttons = LinearLayout(context).apply { gravity = Gravity.CENTER }
     private val left = ScrollView(context)
     private val right = ScrollView(context)
 
@@ -41,11 +56,11 @@ internal class ShaderTuner(
         colors.recycle()
         for (panel in listOf(bar, left, right)) panel.setBackgroundColor(background)
         bar.isFillViewport = true
-        val buttons = LinearLayout(context).apply { gravity = Gravity.CENTER }
         fun button(label: String, action: () -> Unit) {
             buttons.addView(Button(context).apply {
                 text = label
                 isAllCaps = false
+                setPadding(dp(10), 0, dp(10), 0)
                 setOnClickListener { action() }
             })
         }
@@ -60,8 +75,10 @@ internal class ShaderTuner(
         button("Cancel") { cancel() }
         bar.addView(buttons)
         addView(bar)
-        addView(left)
-        addView(right)
+        if (inline) buttons.addView(left) else {
+            addView(left)
+            addView(right)
+        }
         populate()
     }
 
@@ -73,7 +90,10 @@ internal class ShaderTuner(
         val numbers = java.text.DecimalFormat("0.######")
         fun column(scroll: ScrollView, items: List<LibretroPreset.Parameter>) {
             scroll.removeAllViews()
-            val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            val list = LinearLayout(context).apply {
+                orientation = if (inline) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
             scroll.addView(list)
             for (p in items) {
                 val label = TextView(context).apply { gravity = Gravity.CENTER }
@@ -85,7 +105,7 @@ internal class ShaderTuner(
                 update(value)
                 list.addView(SeekBar(context).apply {
                     contentDescription = p.label
-                    minimumHeight = dp(44)
+                    if (inline) minimumWidth = dp(160) else minimumHeight = dp(44)
                     max = ((p.max - p.min) / p.step).roundToInt()
                     progress = ((value - p.min) / p.step).roundToInt()
                     setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -102,32 +122,38 @@ internal class ShaderTuner(
                 })
             }
         }
-        column(left, params.take(split))
-        column(right, params.drop(split))
+        if (inline) column(left, params) else {
+            column(left, params.take(split))
+            column(right, params.drop(split))
+        }
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 
-    fun arrange(width: Int, height: Int, game: LayoutParams) {
-        val safe = ViewCompat.getRootWindowInsets(this)?.getInsets(WindowInsetsCompat.Type.displayCutout())
-            ?: androidx.core.graphics.Insets.NONE
-        val w = (width - safe.left - safe.right).coerceAtLeast(1)
-        val top = safe.top + dp(52)
-        val h = (height - safe.bottom - top).coerceAtLeast(1)
-        val screen = tuningViewport(w, h, resources.displayMetrics.density)
-        val side = if (screen.x == 0) w / 2 else screen.x
-        val offset = if (screen.x == 0) screen.h else 0
-        game.setMargins(safe.left + screen.x, top, safe.right + screen.x, safe.bottom + h - screen.h)
-        fun place(view: android.view.View, x: Int, y: Int, width: Int, height: Int) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // The game root is measured first, with its normal controls invisible but present.
+        val root = controls.parent as View
+        val w = controls.measuredWidth
+        val h = controls.measuredHeight
+        val screen = when (controls) {
+            is PocketPcControls -> controls.geometry.screen
+            is GizmondoControls -> controls.geometry.screen
+            else -> error("Unknown game controls")
+        }
+        val slots = tuningSlots(w, h, screen)
+        fun place(view: View, rect: ControlRect) {
             val p = view.layoutParams as LayoutParams
             p.gravity = Gravity.TOP or Gravity.LEFT
-            p.leftMargin = x
-            p.topMargin = y
-            p.width = width
-            p.height = height
+            p.leftMargin = root.paddingLeft + rect.x
+            p.topMargin = root.paddingTop + rect.y
+            p.width = rect.w
+            p.height = rect.h
         }
-        place(bar, safe.left, safe.top, w, dp(52))
-        place(left, safe.left, top + offset, side, h - offset)
-        place(right, safe.left + w - side, top + offset, side, h - offset)
+        place(bar, slots.bar)
+        if (!inline) {
+            place(left, slots.left)
+            place(right, slots.right)
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 }

@@ -140,84 +140,103 @@ pub enum TuneAction {
     None,
 }
 
-fn regions(room: egui::Rect) -> [egui::Rect; 3] {
-    let mut image = room;
-    let (mut left, mut right) = (room, room);
-    if room.width() < 600.0 || room.height() > room.width() {
-        image.max.y = room.center().y;
-        left.min.y = image.bottom() + 4.0;
-        right.min.y = left.top();
-        left.max.x = room.center().x - 4.0;
-        right.min.x = room.center().x + 4.0;
-    } else {
-        let side = (room.width() * 0.21).clamp(160.0, 300.0);
-        left.max.x = room.left() + side;
-        right.min.x = room.right() - side;
-        image.min.x = left.right() + 6.0;
-        image.max.x = right.left() - 6.0;
-    }
-    [left, image, right]
+// The presenter owns the game rectangle. Only lay out the space around it.
+fn regions(bounds: egui::Rect, screen: egui::Rect) -> [egui::Rect; 3] {
+    let mut bar = bounds;
+    bar.max.y = screen.top().min(bounds.top() + 36.0);
+    let mut left = bounds;
+    left.min.y = bar.bottom() + 4.0;
+    let mut right = left;
+    left.max.x = screen.left() - 6.0;
+    right.min.x = screen.right() + 6.0;
+    [left, bar, right]
 }
 
 impl Tuner {
-    pub fn show(&mut self, ui: &mut egui::Ui, name: &str) -> (egui::Rect, TuneAction) {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        name: &str,
+        bounds: egui::Rect,
+        screen: egui::Rect,
+    ) -> TuneAction {
         let mut action = TuneAction::None;
-        ui.add(egui::Label::new(format!("Tune Shader · {name}")).truncate(true));
-        ui.horizontal_wrapped(|ui| {
-            let gaps = 3.0 * ui.spacing().item_spacing.x;
-            let width = ((ui.available_width() - gaps) / 4.0).clamp(74.0, 100.0);
-            let size = egui::vec2(width, 34.0);
-            ui.add_space(((ui.available_width() - gaps - 4.0 * width) / 2.0).max(0.0));
-            if ui
-                .add_sized(size, egui::Button::new("Save"))
-                .on_hover_text("Save Game Options and return to play")
-                .clicked()
-            {
-                action = TuneAction::Save;
-            }
-            if ui.add_sized(size, egui::Button::new("Defaults")).clicked() {
-                self.values.clear();
-                self.original = false;
-                action = TuneAction::Update;
-            }
-            ui.add_sized(size, egui::Checkbox::new(&mut self.original, "Original"))
-                .on_hover_text("Keep the filter, bypass the shader");
-            if ui.add_sized(size, egui::Button::new("Cancel")).clicked() {
-                action = TuneAction::Cancel;
-            }
-        });
-        ui.separator();
-        let [left, image, right] = regions(ui.available_rect_before_wrap());
-        let (first, last) = self.params.split_at(self.params.len().div_ceil(2));
-        for (index, (area, params)) in [(left, first), (right, last)].into_iter().enumerate() {
-            ui.allocate_ui_at_rect(area, |ui| {
-                ui.set_clip_rect(area.intersect(ui.clip_rect()));
-                egui::ScrollArea::vertical()
-                    .id_source(("tune", name, index))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().slider_width = (ui.available_width() - 66.0).max(40.0);
-                        for p in params {
-                            let mut v = p.value(&self.values);
-                            ui.label(&p.label);
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut v, p.min..=p.max)
-                                        .step_by(p.step as f64)
-                                        .drag_value_speed(p.step as f64),
-                                )
-                                .changed()
-                            {
-                                if let Some(number) = serde_json::Number::from_f64(v as f64) {
-                                    self.values.insert(p.id.clone(), number);
-                                    action = TuneAction::Update;
-                                }
+        let [left, bar, right] = regions(bounds, screen);
+        let inline = left.width().min(right.width()) < 88.0;
+        let slider =
+            |ui: &mut egui::Ui, p: &Parameter, values: &mut Values, action: &mut TuneAction| {
+                let mut v = p.value(values);
+                ui.label(&p.label);
+                if ui
+                    .add(
+                        egui::Slider::new(&mut v, p.min..=p.max)
+                            .step_by(p.step as f64)
+                            .drag_value_speed(p.step as f64),
+                    )
+                    .changed()
+                {
+                    if let Some(number) = serde_json::Number::from_f64(v as f64) {
+                        values.insert(p.id.clone(), number);
+                        *action = TuneAction::Update;
+                    }
+                }
+            };
+        ui.allocate_ui_at_rect(bar, |ui| {
+            ui.set_clip_rect(bar.intersect(ui.clip_rect()));
+            egui::ScrollArea::horizontal()
+                .id_source("tune_bar")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let gaps = 3.0 * ui.spacing().item_spacing.x;
+                        let width = ((bar.width() - gaps) / 4.0).clamp(74.0, 100.0);
+                        let size = egui::vec2(width, bar.height().min(34.0));
+                        if !inline {
+                            ui.add_space(((bar.width() - gaps - 4.0 * width) / 2.0).max(0.0));
+                        }
+                        if ui
+                            .add_sized(size, egui::Button::new("Save"))
+                            .on_hover_text("Save Game Options and return to play")
+                            .clicked()
+                        {
+                            action = TuneAction::Save;
+                        }
+                        if ui.add_sized(size, egui::Button::new("Defaults")).clicked() {
+                            self.values.clear();
+                            self.original = false;
+                            action = TuneAction::Update;
+                        }
+                        ui.add_sized(size, egui::Checkbox::new(&mut self.original, "Original"))
+                            .on_hover_text("Keep the filter, bypass the shader");
+                        if ui.add_sized(size, egui::Button::new("Cancel")).clicked() {
+                            action = TuneAction::Cancel;
+                        }
+                        if inline {
+                            for p in &self.params {
+                                slider(ui, p, &mut self.values, &mut action);
                             }
-                            ui.add_space(2.0);
                         }
                     });
-            });
+                });
+        });
+        if !inline {
+            let (first, last) = self.params.split_at(self.params.len().div_ceil(2));
+            for (index, (area, params)) in [(left, first), (right, last)].into_iter().enumerate() {
+                let area = area.shrink2(egui::vec2(4.0, 0.0));
+                ui.allocate_ui_at_rect(area, |ui| {
+                    ui.set_clip_rect(area.intersect(ui.clip_rect()));
+                    egui::ScrollArea::vertical()
+                        .id_source(("tune", name, index))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().slider_width = (ui.available_width() - 66.0).max(24.0);
+                            for p in params {
+                                slider(ui, p, &mut self.values, &mut action);
+                                ui.add_space(2.0);
+                            }
+                        });
+                });
+            }
         }
-        (image, action)
+        action
     }
 }
 
@@ -395,18 +414,25 @@ mod tests {
 
     #[test]
     fn tuning_columns_leave_the_game_visible() {
-        for (w, h) in [(1280., 720.), (600., 360.), (390., 800.), (520., 320.)] {
-            let room = egui::Rect::from_min_size(egui::pos2(8., 46.), egui::vec2(w, h));
-            let [left, image, right] = regions(room);
-            for area in [left, image, right] {
-                assert!(area.is_positive() && room.contains_rect(area));
-            }
-            assert_eq!(left.size(), right.size());
-            assert!(!image.intersects(left) && !image.intersects(right) && !left.intersects(right));
-            if w < 600.0 {
-                assert_eq!(image.width(), w);
-            } else {
-                assert_eq!(image.height(), h);
+        for (w, h) in [(1257., 630.), (600., 360.), (390., 800.), (520., 320.)] {
+            for dpi in [1.0, 1.25, 2.0] {
+                for zoom in [1, 2] {
+                    let origin = egui::pos2(0., 128.);
+                    let mut bounds = egui::Rect::from_min_size(origin, egui::vec2(w, h));
+                    let layout =
+                        crate::gizmondo_layout::calculate([w, h], [320, 240], dpi, Some(zoom));
+                    let s = layout.screen;
+                    let image = egui::Rect::from_min_size(
+                        origin + egui::vec2(s.x, s.y),
+                        egui::vec2(s.w, s.h),
+                    );
+                    bounds.min.y += layout.functions[0].y;
+                    let [left, bar, right] = regions(bounds, image);
+                    for area in [left, bar, right] {
+                        assert!(area.is_positive() && bounds.contains_rect(area));
+                        assert!(!area.intersect(image).is_positive());
+                    }
+                }
             }
         }
     }

@@ -4474,7 +4474,7 @@ impl PocketLauncher {
         }
     }
 
-    fn ui_tune_shader(&mut self, ui: &mut egui::Ui) {
+    fn ui_tune_shader(&mut self, ui: &mut egui::Ui, bounds: Rect, screen: Rect) {
         use crate::shader_library::TuneAction;
         let Some((_, draft, _)) = self.game_settings_draft.as_ref() else {
             self.shader_library.tuner = None;
@@ -4484,10 +4484,7 @@ impl PocketLauncher {
         let Some(tuner) = self.shader_library.tuner.as_mut() else {
             return;
         };
-        let (image, action) = tuner.show(ui, &draft.display_shader);
-        if image.is_positive() {
-            ui.allocate_ui_at_rect(image, |ui| self.ui_fullscreen_game(ui));
-        }
+        let action = tuner.show(ui, &draft.display_shader, bounds, screen);
         match action {
             TuneAction::Save => {
                 if let (Some(tuner), Some((id, mut draft, display))) = (
@@ -4845,8 +4842,10 @@ impl PocketLauncher {
     }
 
     fn ui_fullscreen_game(&mut self, ui: &mut egui::Ui) {
-        if self.direct_keyboard && self.shader_library.tuner.is_none() {
+        let bounds = ui.available_rect_before_wrap();
+        if self.direct_keyboard {
             ui.horizontal(|ui| {
+                ui.set_visible(self.shader_library.tuner.is_none());
                 ui.add_space(crate::fullscreen_layout::host_actions_padding(
                     ui.available_width(),
                     ui.spacing().item_spacing.x,
@@ -4877,10 +4876,7 @@ impl PocketLauncher {
             (available.height() * dpi).floor() as u32,
         ];
         let fit = crate::fullscreen_layout::panel_fullscreen_fit(physical, native);
-        let [left, top, width, height] = if self.shader_library.tuner.is_some()
-            || fit.width > physical[0]
-            || fit.height > physical[1]
-        {
+        let [left, top, width, height] = if fit.width > physical[0] || fit.height > physical[1] {
             crate::fullscreen_layout::aspect_fit(physical, native)
         } else {
             [fit.left, fit.top, fit.width, fit.height]
@@ -4890,6 +4886,9 @@ impl PocketLauncher {
             Vec2::new(width as f32, height as f32) / dpi,
         );
         self.paint_guest_frame(ui, rect);
+        if self.direct_keyboard && self.shader_library.tuner.is_some() {
+            self.ui_tune_shader(ui, bounds, rect);
+        }
         if self.live_grid {
             self.ui_live_grid(ui, rect, available.bottom());
         }
@@ -4948,9 +4947,58 @@ impl PocketLauncher {
         let gap = crate::fullscreen_layout::POCKET_PC_GAP;
         let side =
             (bounds.width() * 0.19).clamp(72.0, crate::fullscreen_layout::POCKET_PC_MAX_SIDE);
+        let top = bounds.top() + crate::fullscreen_layout::POCKET_PC_TOOLBAR_HEIGHT;
+        if self.shader_library.tuner.is_none() {
+            self.ui_pocketpc_controls(ui, bounds, side, top);
+        } else {
+            self.stylus_touch = [0.0; 4];
+        }
+        let room = Rect::from_min_max(
+            Pos2::new(bounds.left() + side + 2.0 * gap, top),
+            Pos2::new(bounds.right() - side - 2.0 * gap, bounds.bottom() - gap),
+        );
+        if let Some(frame) = self.last_frame_snapshot.as_ref() {
+            let guest = Vec2::new(frame.width as f32, frame.height as f32);
+            let panel = Self::pocketpc_panel_size(frame, self.game_rotation);
+            let dpi = ui.ctx().pixels_per_point();
+            let [left, top, width, height] = crate::fullscreen_layout::presentation_fit_capped(
+                [
+                    (room.width().max(1.0) * dpi).floor() as u32,
+                    (room.height().max(1.0) * dpi).floor() as u32,
+                ],
+                panel,
+                if self.upscale_x2 { 2 } else { 1 },
+            );
+            // Physical-pixel origin as well as size: fractional host DPI must not soften x1.
+            let origin = Pos2::new(
+                (room.left() * dpi).round() / dpi,
+                (room.top() * dpi).round() / dpi,
+            );
+            let rect = Rect::from_min_size(
+                origin + Vec2::new(left as f32, top as f32) / dpi,
+                Vec2::new(width as f32, height as f32) / dpi,
+            );
+            ui.allocate_ui_at_rect(room, |ui| {
+                ui.set_clip_rect(room.intersect(ui.clip_rect()));
+                self.paint_guest_frame(ui, rect);
+                self.handle_pointer_clipped(ui.ctx(), &rect, guest, room);
+            });
+            if self.shader_library.tuner.is_some() {
+                self.ui_tune_shader(ui, bounds, rect);
+            }
+            if self.live_grid {
+                self.ui_live_grid(ui, rect, bounds.bottom());
+            }
+        } else {
+            self.paint_game_loading(ui, room);
+        }
+        ui.allocate_rect(bounds, Sense::hover());
+    }
+
+    fn ui_pocketpc_controls(&mut self, ui: &mut egui::Ui, bounds: Rect, side: f32, top: f32) {
+        let gap = crate::fullscreen_layout::POCKET_PC_GAP;
         let pad = side.min((bounds.height() - 60.0).max(30.0) * 0.45);
         let pad_top = bounds.bottom() - pad - gap;
-        let top = bounds.top() + crate::fullscreen_layout::POCKET_PC_TOOLBAR_HEIGHT;
         let cell_w = (side - gap) / 2.0;
         let cell_h = ((pad_top - 18.0 - top - gap) / 2.0).max(20.0);
         let buttons = pocketpc_virtual_buttons(
@@ -5016,43 +5064,6 @@ impl PocketLauncher {
             Vec2::splat(pad),
         );
         self.ui_stylus_pad_at(ui, stick);
-        let room = Rect::from_min_max(
-            Pos2::new(bounds.left() + side + 2.0 * gap, top),
-            Pos2::new(bounds.right() - side - 2.0 * gap, bounds.bottom() - gap),
-        );
-        if let Some(frame) = self.last_frame_snapshot.as_ref() {
-            let guest = Vec2::new(frame.width as f32, frame.height as f32);
-            let panel = Self::pocketpc_panel_size(frame, self.game_rotation);
-            let dpi = ui.ctx().pixels_per_point();
-            let [left, top, width, height] = crate::fullscreen_layout::presentation_fit_capped(
-                [
-                    (room.width().max(1.0) * dpi).floor() as u32,
-                    (room.height().max(1.0) * dpi).floor() as u32,
-                ],
-                panel,
-                if self.upscale_x2 { 2 } else { 1 },
-            );
-            // Physical-pixel origin as well as size: fractional host DPI must not soften x1.
-            let origin = Pos2::new(
-                (room.left() * dpi).round() / dpi,
-                (room.top() * dpi).round() / dpi,
-            );
-            let rect = Rect::from_min_size(
-                origin + Vec2::new(left as f32, top as f32) / dpi,
-                Vec2::new(width as f32, height as f32) / dpi,
-            );
-            ui.allocate_ui_at_rect(room, |ui| {
-                ui.set_clip_rect(room.intersect(ui.clip_rect()));
-                self.paint_guest_frame(ui, rect);
-                self.handle_pointer_clipped(ui.ctx(), &rect, guest, room);
-            });
-            if self.live_grid {
-                self.ui_live_grid(ui, rect, bounds.bottom());
-            }
-        } else {
-            self.paint_game_loading(ui, room);
-        }
-        ui.allocate_rect(bounds, Sense::hover());
     }
 
     fn ui_stylus_pad_at(&mut self, ui: &mut egui::Ui, rect: Rect) {
@@ -5176,6 +5187,12 @@ impl PocketLauncher {
             self.handle_pointer(ui.ctx(), &screen, guest);
         } else {
             self.paint_game_loading(ui, screen);
+        }
+        if self.shader_library.tuner.is_some() {
+            let mut controls = bounds;
+            controls.min.y = rect(layout.functions[0]).top();
+            self.ui_tune_shader(ui, controls, screen);
+            return;
         }
         for (i, (caption, button)) in [
             ("HOME", GuestButton::GizPiano1),
@@ -8716,9 +8733,7 @@ impl eframe::App for PocketLauncher {
             });
         }
         let central = egui::CentralPanel::default();
-        let central = if self.shader_library.tuner.is_some() {
-            central
-        } else if console_only {
+        let central = if console_only {
             central.frame(egui::Frame::none().fill(Color32::BLACK))
         } else if self.screen == Screen::Run {
             central.frame(egui::Frame::none())
@@ -8732,10 +8747,6 @@ impl eframe::App for PocketLauncher {
             if self.library_busy && self.screen != Screen::About {
                 ui.spinner();
                 ui.label(&self.status);
-                return;
-            }
-            if self.screen == Screen::Run && self.shader_library.tuner.is_some() {
-                self.ui_tune_shader(ui);
                 return;
             }
             if console_only {

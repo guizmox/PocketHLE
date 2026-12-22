@@ -124,11 +124,15 @@ removal. The [presentation filter](#presentation-filter) is saved separately.
 Switching files or choosing **Off** clears this game's adjustments.
 
 During normal play, select a preset with parameters and choose **Tune Shader**.
-The game keeps running. Two scrollable columns replace the virtual buttons
-beside the game or below it in narrow windows. The keyboard, mouse and
-controller keep working. The tuning controls sit above the game. In a desktop
-window the main toolbar stays available. Changing the filter or rotation keeps
-tuning active. Switching pages discards unsaved tuning changes.
+The game keeps running at the same size and position. Sliders replace the
+virtual buttons on either side, with actions above the game. In Android
+portrait, both sit below the game. With **Maximize Screen**, the controls
+still overlap the image. When there is only a toolbar, scroll it horizontally.
+Keyboard, mouse and controller input stay active.
+
+On desktop, the main toolbar remains available. Use **F12** to leave
+game-only fullscreen and see the controls. Changing the filter or rotation
+keeps tuning active. Switching pages discards unsaved changes.
 
 - **Original** temporarily bypasses the shader and keeps the selected filter.
 - **Defaults** restores the preset values and clears **Original**.

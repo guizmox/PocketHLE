@@ -109,8 +109,8 @@ class GameActivity : AppCompatActivity() {
             if (tuneRequested) {
                 tuneRequested = false
                 if (effect?.preset?.parameters?.isNotEmpty() == true && liveGrid == null && !controllerFullscreenHost.active) {
-                    gameControls.visibility = View.GONE
-                    controllerFullscreenHost.tuner = ShaderTuner(this@GameActivity, effect, ::showShader, ::finishTuning)
+                    gameControls.visibility = View.INVISIBLE
+                    controllerFullscreenHost.tuner = ShaderTuner(gameControls, effect, ::showShader, ::finishTuning)
                     updateSnapshotControls()
                 }
             }

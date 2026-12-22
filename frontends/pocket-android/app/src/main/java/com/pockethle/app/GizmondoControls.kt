@@ -55,7 +55,8 @@ class GizmondoControls(context: Context, attrs: AttributeSet? = null) : FrameLay
             clearPressedControls(); field = value
             requestLayout()
         }
-    private var geometry = GizmondoGeometry.calculate(1, 1, dp)
+    internal var geometry = GizmondoGeometry.calculate(1, 1, dp)
+        private set
     fun clearPressedControls() {
         keys.values.forEach { it.isPressed = false }
         dpad.clearInput()
@@ -76,7 +77,8 @@ class GizmondoControls(context: Context, attrs: AttributeSet? = null) : FrameLay
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec); val h = MeasureSpec.getSize(heightMeasureSpec)
         setMeasuredDimension(w, h)
-        geometry = GizmondoGeometry.calculate(w, h, dp, bigDirectionalControls, maximizeScreen)
+        // Maximize Screen changes the game area only, never the control layout.
+        geometry = GizmondoGeometry.calculate(w, h, dp, bigDirectionalControls)
         fun measure(view: View, rect: ControlRect) {
             view.measure(MeasureSpec.makeMeasureSpec(rect.w, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(rect.h, MeasureSpec.EXACTLY))
