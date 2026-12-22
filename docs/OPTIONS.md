@@ -98,7 +98,7 @@ Lanczos, Bilinear and Nearest.
 | Platform | Where to change it |
 | --- | --- |
 | Desktop | While the application is running, choose **Features → Filter** or press **F9** to cycle filters. |
-| Android | Open the entry's **Settings → Graphics → Filter** to choose a filter. Press **F9** on an external keyboard while the application is running to cycle filters immediately. |
+| Android | Open the entry's **Settings → Graphics → Filter** to choose a filter. Returning to the game applies the saved filter and shader together. Press **F9** on an external keyboard while the application is running to cycle filters immediately. |
 
 For PocketPC and Gizmondo, [controller shortcuts](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
 also cycle the current entry's filter. See [filter choices and rendering cost](GPU.md#display-size-and-filters).
@@ -116,18 +116,20 @@ remembers only its current shader and settings. **Reset shader parameters**
 restores the preset defaults. Selecting another shader or **Off** clears the
 previous adjustments for that game.
 
-After selecting an effect, open **Preview shader** to see a sample scene
-without launching the game. **Show without shader** temporarily bypasses
-the effect while keeping the presentation filter and slider values. Use it
-to compare the same scene at the same size without selecting **Off**.
+After selecting an effect, open **Preview shader**. During a session the
+preview shows a still image from that game. If the game is not running or
+the frame is unavailable, you see a sample scene instead. **Show without
+shader** temporarily bypasses the effect while keeping the filter and slider
+values. Check scale-sensitive effects such as LCD grids at the intended
+display size.
 
-- On Desktop the preview follows the draft. Adjust the sliders while the
-  preview is open, then choose **Save** or **Cancel**.
-- On Android close the preview to change the sliders and reopen it to see
-  the new settings. Closing the preview leaves saved settings unchanged.
-
-The sample uses its own resolution. Check scale-sensitive effects such as
-LCD grids in the game at the intended display size.
+- On Desktop, tick **Preview shader** below the shader list. The latest
+  frame appears above the sliders. Adjustments update the same image.
+  To take a new frame, untick and reopen the preview. Choose **Save** or
+  **Cancel** when done.
+- On Android the image is taken when you open **Menu → Settings**. Close
+  the preview to adjust the sliders and reopen it to compare the same
+  scene. Return to play and reopen Settings for a new frame.
 
 Use **Emulator Options → Shaders** to manage the shared collection. Extract
 a trusted pack first. Select a PocketHLE `.glsl` or a Libretro `.glslp`.

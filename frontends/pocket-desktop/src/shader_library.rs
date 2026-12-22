@@ -157,6 +157,7 @@ impl ShaderLibrary {
         selection: &mut String,
         values: &mut Values,
         preview_filter: Option<i32>,
+        game: Option<(&crate::runner::FrameSnapshot, pocket_library::RotationPref)>,
     ) {
         let before = selection.clone();
         ui.heading("Shaders");
@@ -188,7 +189,7 @@ impl ShaderLibrary {
             self.controls = None;
         }
         if let Some(filter) = preview_filter {
-            self.preview.show(ui, root, selection, values, filter);
+            self.preview.show(ui, root, selection, values, filter, game);
         }
         if !selection.to_ascii_lowercase().ends_with(".glslp") {
             return;

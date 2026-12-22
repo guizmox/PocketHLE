@@ -600,6 +600,11 @@ fn rotate_direction_vk(vk: u16, turns: u8) -> u16 {
         .map(|b| rotate_direction_button(b, turns).vk())
         .unwrap_or(vk)
 }
+pub(crate) fn rotation_transform(rotation: RotationPref) -> [f32; 6] {
+    let [a, b, c, _] = rotation_uv(rotation);
+    [a.x, a.y, b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y]
+}
+
 /// Texture corners for a rotated presentation, in
 /// `[left-top, right-top, left-bottom, right-bottom]` order.
 ///
@@ -4244,6 +4249,9 @@ impl PocketLauncher {
             &mut draft.display_shader,
             &mut draft.shader_parameters,
             preview_filter,
+            self.last_frame_snapshot.as_ref()
+                .filter(|_| self.running_game_id.as_ref() == Some(&id))
+                .map(|frame| (frame, self.game_rotation)),
         );
         if !is_gizmondo {
             ui.add_space(10.0);
@@ -4447,7 +4455,6 @@ impl PocketLauncher {
             }
             return;
         }
-        let uv = rotation_uv(self.game_rotation);
         if let Some(renderer) = self.reconstruction.as_ref() {
             let renderer = std::sync::Arc::clone(renderer);
             let frame_stats = self.frame_stats.clone();
@@ -4461,14 +4468,7 @@ impl PocketLauncher {
                 .unwrap_or((1, 1));
             let video_turns = rotation_turns(self.game_rotation);
             let ctx = ui.ctx().clone();
-            let transform = [
-                uv[0].x,
-                uv[0].y,
-                uv[1].x - uv[0].x,
-                uv[1].y - uv[0].y,
-                uv[2].x - uv[0].x,
-                uv[2].y - uv[0].y,
-            ];
+            let transform = rotation_transform(self.game_rotation);
             ui.painter().add(egui::PaintCallback {
                 rect,
                 callback: std::sync::Arc::new(eframe::egui_glow::CallbackFn::new(
@@ -4507,6 +4507,7 @@ impl PocketLauncher {
             return;
         }
         if let Some(tex) = self.last_frame_texture.as_ref() {
+            let uv = rotation_uv(self.game_rotation);
             let mut mesh = Mesh::with_texture(tex.id());
             for (pos, uv) in [
                 (rect.left_top(), uv[0]),

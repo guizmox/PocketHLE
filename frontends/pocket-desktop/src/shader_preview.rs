@@ -1,7 +1,7 @@
 //! A standalone presenter. The game, captures and FPS counters never see the sample.
 use crate::{controller_ui, reconstruction::Reconstruction, runner::FrameSnapshot};
 use eframe::{egui, glow};
-use pocket_library::shader_preset::Values;
+use pocket_library::{shader_preset::Values, RotationPref};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -30,7 +30,28 @@ fn sample() -> Result<FrameSnapshot, String> {
     })
 }
 
+struct Frozen {
+    frame: FrameSnapshot,
+    rotation: RotationPref,
+}
+
+impl Frozen {
+    fn capture((frame, rotation): (&FrameSnapshot, RotationPref)) -> Option<Arc<Self>> {
+        if frame.width == 0
+            || frame.height == 0
+            || frame.texture_width == 0
+            || frame.texture_height == 0
+        {
+            return None;
+        }
+        let mut frame = frame.cpu_only().ok()?;
+        frame.presentation_stats = Default::default();
+        Some(Arc::new(Self { frame, rotation }))
+    }
+}
+
 struct Selection {
+    frozen: Option<Arc<Frozen>>,
     root: PathBuf,
     name: String,
     filter: i32,
@@ -75,9 +96,12 @@ impl State {
             self.selection = Some(selection.clone());
             self.error = None;
             if self.renderer.is_none() {
-                let frame = sample()?;
+                let frame = match &selection.frozen {
+                    Some(game) => &game.frame,
+                    None => &sample()?,
+                };
                 let mut renderer = Reconstruction::new(gl, None, Default::default(), false)?;
-                renderer.queue(&frame, selection.filter);
+                renderer.queue(frame, selection.filter);
                 self.renderer = Some(renderer);
             }
             if let Some(renderer) = &mut self.renderer {
@@ -87,7 +111,16 @@ impl State {
             }
         }
         if let Some(renderer) = &mut self.renderer {
-            renderer.paint_sample(gl, selection.filter, original);
+            let rotation = selection
+                .frozen
+                .as_ref()
+                .map_or(RotationPref::None, |game| game.rotation);
+            renderer.paint_image(
+                gl,
+                crate::app::rotation_transform(rotation),
+                selection.filter,
+                original,
+            );
             if let Some(message) = renderer.external.take_notice() {
                 if !renderer.external.is_active() {
                     return Err(message);
@@ -114,8 +147,11 @@ impl Preview {
         name: &str,
         values: &Values,
         filter: i32,
+        game: Option<(&FrameSnapshot, RotationPref)>,
     ) {
-        if name.is_empty() {
+        if name.is_empty()
+            || (game.is_none() && self.selection.as_ref().is_some_and(|s| s.frozen.is_some()))
+        {
             self.close(ui.ctx());
             return;
         }
@@ -132,12 +168,22 @@ impl Preview {
             self.original = false;
         }
         controller_ui::checkbox(ui, &mut self.original, "Show without shader");
-        let width = ui.available_width().clamp(1., 480.);
+        // Freeze once. Shader and slider changes must compare the same source.
+        let frozen = match &self.selection {
+            Some(old) => old.frozen.clone(),
+            None => game.and_then(Frozen::capture),
+        };
+        let aspect = frozen.as_ref().map_or(4. / 3., |game| {
+            let ratio = game.frame.width as f32 / game.frame.height as f32;
+            if game.rotation.is_quarter_turn() {
+                ratio.recip()
+            } else {
+                ratio
+            }
+        });
+        let width = ui.available_width().clamp(1., 480.).min(360. * aspect);
         let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(width, width * 0.75), egui::Sense::hover());
-        if !ui.is_rect_visible(rect) {
-            return;
-        }
+            ui.allocate_exact_size(egui::vec2(width, width / aspect), egui::Sense::hover());
         if reset
             || self
                 .selection
@@ -145,6 +191,7 @@ impl Preview {
                 .is_none_or(|old| old.values != *values)
         {
             self.selection = Some(Arc::new(Selection {
+                frozen,
                 root: root.to_owned(),
                 name: name.to_owned(),
                 values: values.clone(),
@@ -152,6 +199,9 @@ impl Preview {
             }));
         } else if let Some(error) = &self.state.lock().unwrap_or_else(|e| e.into_inner()).error {
             ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        if !ui.is_rect_visible(rect) {
+            return;
         }
         let Some(selection) = self.selection.clone() else {
             return;
@@ -224,6 +274,7 @@ pub(crate) fn check_comparison(gl: &glow::Context) {
     }
     let selection = |name: &str, values| {
         Arc::new(Selection {
+            frozen: None,
             root: root.into(),
             name: name.into(),
             values,
@@ -267,4 +318,21 @@ pub(crate) fn check_comparison(gl: &glow::Context) {
     assert!(read() == plain);
     state.destroy(gl);
     assert!(state.renderer.is_none());
+
+    // Freeze before changing the source. Neither shader selection nor bypass may
+    // replace this image with the next game frame or the demonstration scene.
+    let mut game = sample().unwrap();
+    game.rgba.fill(128);
+    let mut live = selection("PocketLCD.glsl", Values::new());
+    Arc::get_mut(&mut live).unwrap().frozen = Frozen::capture((&game, RotationPref::Cw90));
+    game.rgba.clear();
+    assert!(Frozen::capture((&game, RotationPref::None)).is_none());
+    state.draw(gl, &live, true).unwrap();
+    let frozen = read();
+    assert!(frozen.chunks_exact(4).all(|p| p[0] == 128));
+    state.draw(gl, &live, false).unwrap();
+    assert!(read() != frozen);
+    state.draw(gl, &live, true).unwrap();
+    assert!(read() == frozen);
+    state.destroy(gl);
 }

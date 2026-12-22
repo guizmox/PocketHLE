@@ -54,7 +54,9 @@ internal object ExternalShader {
         return File(file.parentFile, ".sources/${file.name}$suffix.glsl")
     }
 
-    fun load(file: File, values: Map<String, Float> = emptyMap()): Effect {
+    fun load(root: String, name: String, values: Map<String, Float> = emptyMap()): Effect {
+        require(filename.matches(name)) { "Invalid shader name" }
+        val file = File(directory(root), name)
         require(file.isFile && file.canonicalFile == file) { "Shader unavailable" }
         if (!file.name.endsWith(".glslp", true)) return Effect(file, file.inputStream().use(::read))
         val bytes = file.inputStream().use { readBytes(it) }

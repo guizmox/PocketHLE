@@ -27,6 +27,7 @@ class ShaderPreviewDialog : DialogFragment() {
         val filter = requireNotNull(args.getString("filter"))
         val params = requireNotNull(args.getBundle("parameters"))
         val values = params.keySet().associateWith { params.getFloat(it) }
+        val source = requireActivity().intent.extras?.getBinder(SOURCE) as? Source
         val renderer = AndroidFrameRenderer(context, filter)
         val view = GLSurfaceView(context)
         surface = view
@@ -70,20 +71,9 @@ class ShaderPreviewDialog : DialogFragment() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val file = ExternalShader.files(LibraryPaths.root(app)).first { it.name == name }
-                    val effect = ExternalShader.load(file, values)
-                    val bitmap = app.assets.open("shaders/preview.png").use {
-                        checkNotNull(BitmapFactory.decodeStream(it))
-                    }
-                    val frame = try {
-                        check(bitmap.config == Bitmap.Config.ARGB_8888 && bitmap.rowBytes == bitmap.width * 4)
-                        val pixels = ByteBuffer.allocate(bitmap.byteCount)
-                        bitmap.copyPixelsToBuffer(pixels)
-                        GameActivity.FrameSnapshot(bitmap.width, bitmap.height, pixels.array(), 0)
-                    } finally {
-                        bitmap.recycle()
-                    }
-                    frame to effect
+                    val effect = ExternalShader.load(LibraryPaths.root(app), name, values)
+                    val frame = source?.frame
+                    (frame ?: sample(app)) to effect
                 }
             }
             if (surface !== view) return@launch
@@ -93,6 +83,7 @@ class ShaderPreviewDialog : DialogFragment() {
             }
             val bypass = compare.isChecked
             view.queueEvent {
+                if (frame === source?.frame) renderer.setRotationDegrees(source.rotation)
                 renderer.bypassShader = bypass
                 renderer.selectShader(effect)
                 renderer.submit(frame)
@@ -123,7 +114,28 @@ class ShaderPreviewDialog : DialogFragment() {
         super.onDestroyView()
     }
 
+    private fun sample(app: android.content.Context): GameActivity.FrameSnapshot {
+        val bitmap = app.assets.open("shaders/preview.png").use {
+            checkNotNull(BitmapFactory.decodeStream(it))
+        }
+        return try {
+            check(bitmap.config == Bitmap.Config.ARGB_8888 && bitmap.rowBytes == bitmap.width * 4)
+            val pixels = ByteBuffer.allocate(bitmap.byteCount)
+            bitmap.copyPixelsToBuffer(pixels)
+            GameActivity.FrameSnapshot(bitmap.width, bitmap.height, pixels.array(), 0)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    // A local Binder keeps pixel data out of the Intent parcel. After process death use the sample.
+    internal class Source(val rotation: Int) : android.os.Binder() {
+        @Volatile var frame: GameActivity.FrameSnapshot? = null
+    }
+
     companion object {
+        internal const val SOURCE = "com.pockethle.app.SHADER_PREVIEW"
+
         fun create(settings: GameSettings) = ShaderPreviewDialog().apply {
             arguments = Bundle().apply {
                 putString("name", settings.displayShader)

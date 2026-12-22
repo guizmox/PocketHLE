@@ -503,8 +503,7 @@ class GameSettingsActivity : HostKeyActivity() {
             parameterJob = lifecycleScope.launch {
                 val preset = withContext(Dispatchers.IO) {
                     runCatching {
-                        val file = ExternalShader.files(rootDir).first { it.name == name }
-                        ExternalShader.load(file).preset
+                        ExternalShader.load(rootDir, name).preset
                     }.getOrNull()
                 } ?: return@launch
                 if (preset.parameters.isEmpty()) return@launch

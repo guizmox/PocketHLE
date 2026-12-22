@@ -1,5 +1,6 @@
 package com.pockethle.app
 
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -39,16 +40,65 @@ class ExternalShaderTest {
         assertEquals(source, ExternalShader.files(root).single().readText())
         ExternalShader.install(root, "Keep.glsl", source.toByteArray())
         assertTrue(runCatching { ExternalShader.remove(root, "../escape.glsl") }.isFailure)
+        assertTrue(runCatching { ExternalShader.load(root, "../escape.glsl") }.isFailure)
         ExternalShader.remove(root, "Demo.glsl")
+        assertTrue(runCatching { ExternalShader.load(root, "Demo.glsl") }.isFailure)
         assertEquals("Keep.glsl", ExternalShader.files(root).single().name)
         assertTrue(runCatching { ExternalShader.remove(root, "Demo.glsl") }.isFailure)
     }
 
-    @Test fun presetOwnsItsSourceAndRejectsUnsupportedFeatures() {
-        val root = folder.root.absolutePath
+    private fun requireHostBridge() {
         // The JVM needs a host build of the same JNI library used on Android.
         val paths = System.getProperty("java.library.path").orEmpty().split(java.io.File.pathSeparator)
         org.junit.Assume.assumeTrue(paths.any { java.io.File(it, System.mapLibraryName("pockethle_jni")).isFile })
+    }
+
+    @Test fun savedGameSettingsDriveTheInstalledEffectAndRemoval() {
+        requireHostBridge()
+        val root = folder.root.canonicalPath
+        folder.newFile("library.json").writeText("""
+            {"games":[
+              {"id":"a","display_name":"A","executable":"game.exe","source_cab":"a.cab"},
+              {"id":"b","display_name":"B","executable":"game.exe","source_cab":"b.cab"}
+            ]}
+        """.trimIndent())
+        fun read(id: String): GameSettings {
+            val json = JSONObject(NativeBridge.readGameSettings(root, id))
+            assertFalse(json.toString(), json.has("error"))
+            return GameSettings.fromJson(json)
+        }
+        val shader = """
+            #pragma parameter GAIN "Gain" 0.5 0 1 0.1
+            VERTEX FRAGMENT COMPAT_ATTRIBUTE vec4 VertexCoord; COMPAT_ATTRIBUTE vec4 TexCoord;
+        """.trimIndent()
+        val doc = ExternalShader.Document("pass.glsl", shader.toByteArray())
+        val preset = "shaders=2\nshader0=pass.glsl\nshader1=pass.glsl"
+        ExternalShader.install(root, "Gain.glslp", preset.toByteArray(), listOf(doc))
+        val values = mapOf("a" to 0.3f, "b" to 0.8f)
+        for ((id, gain) in values) {
+            val settings = read(id).copy(displayShader = "Gain.glslp", upscaleFilter = "smaa",
+                shaderParameters = mapOf("GAIN" to gain))
+            val saved = JSONObject(NativeBridge.writeGameSettings(root, id, settings.toJson().toString()))
+            assertTrue(saved.toString(), saved.optBoolean("ok"))
+        }
+        for ((id, gain) in values) {
+            val settings = read(id)
+            val effect = ExternalShader.load(root, settings.displayShader, settings.shaderParameters)
+            assertEquals(gain, effect.preset!!.parameters.single().value(effect.values))
+        }
+        assertTrue(JSONObject(NativeBridge.clearDisplayShader(root, "Gain.glslp")).getBoolean("ok"))
+        ExternalShader.remove(root, "Gain.glslp")
+        for (id in values.keys) {
+            val settings = read(id)
+            assertEquals("", settings.displayShader)
+            assertTrue(settings.shaderParameters.isEmpty())
+            assertEquals("smaa", settings.upscaleFilter)
+        }
+    }
+
+    @Test fun presetOwnsItsSourceAndRejectsUnsupportedFeatures() {
+        requireHostBridge()
+        val root = folder.root.absolutePath
         val descriptor = "shaders = 1\nshader0 = shaders/Copy.glsl\nfilter_linear0 = false"
         val bytes = descriptor.toByteArray()
         val source = "VERTEX FRAGMENT COMPAT_ATTRIBUTE vec4 VertexCoord; COMPAT_ATTRIBUTE vec4 TexCoord;"
@@ -62,17 +112,17 @@ class ExternalShaderTest {
         ExternalShader.install(root, "B.glslp", bytes, listOf(pass))
         assertTrue(runCatching { ExternalShader.install(root, "A.glslp", bytes, listOf(pass)) }.isFailure)
         val a = ExternalShader.files(root).first()
-        assertEquals(false, ExternalShader.load(a).preset?.passes?.single()?.linear)
+        assertEquals(false, ExternalShader.load(root, a.name).preset?.passes?.single()?.linear)
         ExternalShader.remove(root, "A.glslp")
         assertFalse(a.exists())
-        assertEquals(source, ExternalShader.load(ExternalShader.files(root).single()).preset?.passes?.single()?.code)
+        assertEquals(source, ExternalShader.load(root, "B.glslp").preset?.passes?.single()?.code)
         ExternalShader.install(root, "A.glslp", bytes, listOf(pass))
         val pair = "shaders=2\nshader0=first.glsl\nscale_type_x0=viewport\nshader1=second.glsl\nGAIN=0.5".toByteArray()
         val second = ExternalShader.Document("second.glsl", ("#pragma parameter GAIN \"Gain\" 0.1 0 1 0.1\n" + source).toByteArray())
         val first = pass.copy(name = "first.glsl")
         assertTrue(runCatching { ExternalShader.install(root, "Pair.glslp", pair, listOf(first)) }.isFailure)
         ExternalShader.install(root, "Pair.glslp", pair, listOf(first, second))
-        val preset = ExternalShader.load(ExternalShader.files(root).last()).preset!!
+        val preset = ExternalShader.load(root, "Pair.glslp").preset!!
         assertEquals(2, preset.passes.size)
         assertTrue(preset.passes.first().viewportX)
         assertFalse(preset.passes.first().viewportY)

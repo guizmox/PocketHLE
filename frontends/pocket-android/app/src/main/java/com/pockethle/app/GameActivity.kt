@@ -46,30 +46,33 @@ import kotlinx.coroutines.withContext
  * worker to stop on Back / `onDestroy`.
  */
 class GameActivity : AppCompatActivity() {
-    private var shaderRefresh: kotlinx.coroutines.Job? = null
+    private var displayRefresh: kotlinx.coroutines.Job? = null
 
-    // Read the saved game choice at launch and when returning from Game Options.
-    private fun refreshShader() {
-        shaderRefresh?.cancel()
+    // Apply the filter and shader from the same saved entry, even on a retained frame.
+    private fun refreshDisplaySettings() {
+        displayRefresh?.cancel()
         if (gameId.isEmpty() || !::surface.isInitialized || !::glRenderer.isInitialized) return
-        shaderRefresh = lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
+        displayRefresh = lifecycleScope.launch {
+            val settings = withContext(Dispatchers.IO) {
                 runCatching {
-                    val settings = JSONObject(NativeBridge.readGameSettings(gameRoot, gameId))
-                    val name = settings.optString("display_shader")
-                    if (name.isEmpty()) null else {
-                        val file = ExternalShader.files(gameRoot).firstOrNull { it.name == name }
-                            ?: error("Missing shader")
-                        ExternalShader.load(file, GameSettings.parameters(settings))
-                    }
+                    val json = JSONObject(NativeBridge.readGameSettings(gameRoot, gameId))
+                    check(!json.has("error")) { json.optString("error") }
+                    GameSettings.fromJson(json)
                 }
+            }.getOrElse {
+                Toast.makeText(this@GameActivity, "Could not read game settings.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val effect = if (settings.displayShader.isEmpty()) null else withContext(Dispatchers.IO) {
+                runCatching { ExternalShader.load(gameRoot, settings.displayShader, settings.shaderParameters) }
+            }.getOrElse {
+                Toast.makeText(this@GameActivity, "Shader unavailable. Using the selected filter.", Toast.LENGTH_LONG).show()
+                null
             }
             if (isFinishing || isDestroyed) return@launch
-            result.exceptionOrNull()?.let {
-                Toast.makeText(this@GameActivity, "Shader unavailable. Using the selected filter.", Toast.LENGTH_LONG).show()
-            }
             surface.queueEvent {
-                glRenderer.selectShader(result.getOrNull())
+                glRenderer.setFilter(settings.upscaleFilter)
+                glRenderer.selectShader(effect)
                 surface.requestRender()
             }
         }
@@ -593,11 +596,14 @@ class GameActivity : AppCompatActivity() {
                 finishSession()
             }
             fun settings() {
+                val preview = ShaderPreviewDialog.Source(rotationDegrees)
+                surface.queueEvent { preview.frame = glRenderer.previewFrame() }
                 startActivity(
                     android.content.Intent(this@GameActivity, GameSettingsActivity::class.java)
                         .putExtra(GameSettingsActivity.EXTRA_GAME_ID, gameId)
                         .putExtra(GameSettingsActivity.EXTRA_GAME_NAME, name)
                         .putExtra(GameSettingsActivity.EXTRA_IN_SESSION, true)
+                        .putExtras(Bundle().apply { putBinder(ShaderPreviewDialog.SOURCE, preview) })
                 )
             }
             text = "Menu"
@@ -789,7 +795,7 @@ class GameActivity : AppCompatActivity() {
         frontendFps = null
         if (::glRenderer.isInitialized) fpsMeter.reset(glRenderer.presentedFrameCount, System.nanoTime())
         if (::surface.isInitialized) surface.onResume()
-        refreshShader()
+        refreshDisplaySettings()
         updateCameraOrientation()
         CameraHost.resume()
         GpsHost.resume()
@@ -802,6 +808,7 @@ class GameActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        displayRefresh?.cancel()
         SmsHost.pause(this)
         (getSystemService(INPUT_SERVICE) as android.hardware.input.InputManager).unregisterInputDeviceListener(stylusDeviceListener)
         activityResumed = false
@@ -1265,7 +1272,9 @@ class GameActivity : AppCompatActivity() {
         }
         val message = result.fold(
             onSuccess = { filter ->
-                surface.queueEvent {
+                // A slow resume must not undo a newer filter shortcut.
+                if (displayRefresh?.isActive == true) refreshDisplaySettings()
+                else surface.queueEvent {
                     glRenderer.setFilter(filter)
                     surface.requestRender()
                 }

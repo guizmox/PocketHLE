@@ -58,10 +58,14 @@ replacement, the previous chain stays alive until the candidate is ready.
 Changing parameter values updates uniforms without relinking. **Off** uses
 the original display program with no extra draw or intermediate image.
 
-The [shader preview](OPTIONS.md#shaders) uses a separate presenter and a
-shared 160 × 120 sample image. Comparison bypasses the selected effect
-without unloading its programs. The sample never enters the guest frame
-queue, FPS counters, screenshots or video recordings.
+The [shader preview](OPTIONS.md#shaders) uses a separate presenter.
+Desktop freezes the current game's frame with the existing CPU snapshot
+path. Android reuses the uploaded CPU frame or reads the shared texture's
+conversion target once before pausing the game surface. This readback is
+limited to 16 MiB. Both paths start before presentation effects and fall
+back to the shared 160 × 120 sample if no frame is available. Comparison
+bypasses the shader without unloading its programs. Preview draws stay
+out of the guest frame queue, FPS counters, screenshots and recordings.
 
 ## FPS and frame limits
 
