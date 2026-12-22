@@ -17,7 +17,7 @@ impl Renderer {
         }
         Ok(code == 0)
     }
-    fn image_binding(&mut self, face: u32) -> Result<u32> {
+    pub(in crate::gles2::renderer) fn image_binding(&mut self, face: u32) -> Result<u32> {
         integer(self, if face == TEXTURE_2D { 0x8069 } else { 0x8514 }).map(|v| v as u32)
     }
     pub(in crate::gles2::renderer) fn defined_level(

@@ -317,10 +317,15 @@ Export the two-image pack with a tuned two-pass preset using **Export
 complete pack…**. Import on Android, select both entries and restart. Check
 both patterns and the preset defaults. Export back to a clean Desktop library.
 Import twice and verify the second attempt leaves the first copy intact.
-Run the native pack test separately on Linux with EGL.
+
+For GLES 2.0, [enable upload capture](OPTIONS.md#material-inspector-desktop)
+before launching Electopia. Export the sand, replace it with a distinct 2× PNG
+and start again with capture off. Check the beach near and far, then disable
+the pack and restart. Run both native checks on Linux with EGL.
 
 ```sh
 cargo test --locked -p pocket-gles --lib gpu::pack::tests -- --include-ignored --test-threads=1
+cargo test --locked -p pocket-winceapi --lib gles2:: -- --include-ignored --test-threads=1
 ```
 
 ### Android rescue backup checks

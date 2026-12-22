@@ -639,8 +639,9 @@ fn with_ctx<R>(f: impl FnOnce(&mut Context) -> R) -> R {
     CTX.with(|context| f(&mut context.borrow_mut()))
 }
 
-/// Desktop inspector commands run on the guest thread, with its current GLES 1.x context.
+/// Desktop inspection runs on the guest thread for both APIs.
 pub fn scan_materials(output: std::sync::mpsc::Sender<pack::Sample>) {
+    crate::gles2::scan_textures(&output);
     with_ctx(|ctx| {
         if let Some(gpu) = ctx.attachment_renderer() {
             gpu.scan_materials(output);
@@ -649,6 +650,7 @@ pub fn scan_materials(output: std::sync::mpsc::Sender<pack::Sample>) {
 }
 
 pub fn original_pixels(key: pack::TextureKey) -> Result<Vec<u8>, String> {
+    if let Some(pixels)=crate::gles2::original_pixels(key){return Ok(pixels)}
     with_ctx(|ctx| ctx.original_pixels(key))
 }
 

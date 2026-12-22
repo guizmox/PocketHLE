@@ -186,7 +186,7 @@ A successful edit survives resolution changes until renderer destruction.
 
 For [graphics packs](../examples/shaders/README.md#game-specific-graphics-packs),
 the [session loader](../crates/pocket-session/src/graphics_pack.rs) checks
-the file and game ID at launch. Each new renderer on that thread compiles
+the file and game ID at launch. Each new GLES 1.x GPU renderer compiles
 a [color transform](../crates/pocket-gles/src/gpu/pack.rs) from validated
 numbers only. Missing files and compile failures leave stock rendering active.
 Restoring a snapshot recreates the program from the current selection.
@@ -485,6 +485,25 @@ The copy budget allows 64 MiB per pool divided equally across five slots
 at four bytes per pixel. Oversized frames stay color-only. A failed depth
 copy disables further attempts for that pool. CPU uploads, D3DM resolves
 and guest texture copies carry no depth.
+
+### GLES 2.0 texture packs
+
+[Capture](OPTIONS.md#material-inspector-desktop) is opt-in for one launch.
+It retains up to 128 original base uploads within 64 MiB per context.
+Desktop builds up to three thumbnails per repaint. No GPU readback is needed.
+
+Supported inputs are complete, tightly packed 2D RGB8, RGBA8 and ATC uploads
+up to 2048 pixels per side. The key uses dimensions, GL format and CRC-32 of
+the original level-zero bytes before ATC decoding. Cubemaps, framebuffer
+targets and partial updates are excluded. Deleting or redefining a texture
+invalidates the previous match.
+
+Only a selected pack with matching PNGs adds replacement bindings at draw
+time. The host texture uses the pack's generated mip chain and the game's
+filter and wrap modes. Guest bindings are restored after each draw.
+Snapshots keep the original images. Restored textures need a fresh upload
+to match again. With capture and packs off, no pixels are retained or hashed
+for this feature.
 
 ### Generic OpenGL ES 2.0 programmable rendering
 

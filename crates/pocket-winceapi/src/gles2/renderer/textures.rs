@@ -1,0 +1,386 @@
+//! Optional static 2D textures. Guest storage, queries and snapshots always see the original.
+use super::*;
+use pocket_gles::gpu::pack::{self, Sample, TextureKey};
+use pocket_gles::{
+    GL_ATC_RGBA_EXPLICIT_ALPHA_AMD, GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD, GL_ATC_RGB_AMD,
+};
+
+#[derive(Default)]
+pub(super) struct Textures {
+    capture: bool,
+    targets: HashSet<u32>,
+    // One guest texture may already be bound to several units when its base changes.
+    units: Vec<u32>,
+    originals: HashMap<u32, (TextureKey, std::sync::Arc<[u8]>)>,
+    captured: usize,
+    replacements: HashMap<u32, Replacement>,
+    allocated: usize,
+    // Only units currently using a replaced texture. No scan of all units per draw.
+    bound: Vec<(u32, u32, u32)>,
+}
+struct Replacement {
+    name: u32,
+    bytes: usize,
+    dirty: bool,
+}
+
+impl Textures {
+    fn private(&self, id: u32) -> bool {
+        self.replacements.values().any(|r| r.name == id)
+    }
+
+    pub(super) fn for_pack() -> Option<Box<Self>> {
+        pack::with_programmable_images(|_, images| (!images.is_empty()).then(Box::default))
+    }
+
+    pub(super) fn bind(&mut self, unit: u32, original: u32) {
+        let slot = (unit - GL_TEXTURE0) as usize;
+        if slot >= self.units.len() {
+            self.units.resize(slot + 1, 0);
+        }
+        self.units[slot] = original;
+        self.bound.retain(|&(u, _, _)| u != unit);
+        if let Some(replacement) = self.replacements.get(&original) {
+            self.bound.push((unit, original, replacement.name));
+        }
+    }
+}
+
+// Shared contexts can outlive the emulated EGL context.
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        let Some(edits) = self.edits.take() else {
+            return;
+        };
+        if edits.replacements.is_empty() || self.host.make_programmable_current().is_err() {
+            return;
+        }
+        for entry in edits.replacements.values() {
+            if self.delete_edit(entry.name).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+impl Renderer {
+    fn delete_edit(&mut self, name: u32) -> Result<()> {
+        invoke!(self, "glDeleteTextures", (1 => i32, &name => *const u32), ());
+        Ok(())
+    }
+
+    pub(super) fn private_texture(&self, id: u32) -> bool {
+        id != 0
+            && (id == self.window_color
+                || id == self.logical_color
+                || self.edits.as_ref().is_some_and(|e| {
+                    !e.replacements.is_empty()
+                        && !self.guest_textures.contains(&id)
+                        && e.private(id)
+                }))
+    }
+
+    pub(in crate::gles2) fn enable_capture(&mut self) {
+        self.edits.get_or_insert_with(Box::default).capture = true;
+    }
+
+    pub(in crate::gles2) fn samples(&self, tx: &std::sync::mpsc::Sender<Sample>) {
+        let Some(edits) = &self.edits else { return };
+        let mut items: Vec<_> = edits.originals.values().collect();
+        items.sort_unstable_by_key(|(k, _)| (k.width, k.height, k.format, k.crc32));
+        items.dedup_by_key(|(k, _)| *k);
+        for (key, bytes) in items {
+            if tx.send(Sample::programmable(*key, bytes.clone())).is_err() {
+                break;
+            }
+        }
+    }
+
+    pub(in crate::gles2) fn pixels(&self, key: TextureKey) -> Option<Vec<u8>> {
+        let (_, bytes) = self
+            .edits
+            .as_ref()?
+            .originals
+            .values()
+            .find(|(k, _)| *k == key)?;
+        key.decode_upload(bytes)
+    }
+
+    pub(super) fn render_target(&mut self, id: u32) -> Result<()> {
+        if let Some(edits) = &mut self.edits {
+            if self.guest_textures.contains(&id) {
+                edits.targets.insert(id);
+            }
+            self.forget_texture(id)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn deleted_texture(&mut self, id: u32) -> Result<()> {
+        if let Some(edits) = &mut self.edits {
+            edits.targets.remove(&id);
+            for t in &mut edits.units {
+                if *t == id {
+                    *t = 0;
+                }
+            }
+            self.forget_texture(id)?;
+        }
+        Ok(())
+    }
+
+    fn forget_texture(&mut self, id: u32) -> Result<()> {
+        let Some(e) = &mut self.edits else {
+            return Ok(());
+        };
+        if let Some((_, data)) = e.originals.remove(&id) {
+            e.captured -= data.len();
+        }
+        if let Some(old) = e.replacements.remove(&id) {
+            e.allocated -= old.bytes;
+            e.bound.retain(|&(_, original, _)| original != id);
+            self.delete_edit(old.name)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn sampler_changed(&mut self, target: u32) {
+        let Some(e) = &mut self.edits else { return };
+        if target != TEXTURE_2D {
+            return;
+        }
+        if let Some(&(_, id, _)) = e
+            .bound
+            .iter()
+            .find(|&&(unit, _, _)| unit == self.active_texture)
+        {
+            e.replacements.get_mut(&id).unwrap().dirty = true;
+        }
+    }
+
+    pub(super) fn invalidate_image(&mut self, target: u32) -> Result<()> {
+        if self.edits.is_some() && target == TEXTURE_2D {
+            let id = self.image_binding(target)?;
+            self.forget_texture(id)?;
+        }
+        Ok(())
+    }
+
+    // Only complete, tightly packed base uploads are candidates. Never fingerprint a draw.
+    pub(super) fn static_image(
+        &mut self,
+        w: i32,
+        h: i32,
+        format: u32,
+        data: Option<&[u8]>,
+    ) -> Result<()> {
+        let id = self.image_binding(TEXTURE_2D)?;
+        self.forget_texture(id)?;
+        let Some(data) = data else { return Ok(()) };
+        if id == 0
+            || self.edits.as_ref().unwrap().targets.contains(&id)
+            || !(1..=2048).contains(&w)
+            || !(1..=2048).contains(&h)
+        {
+            return Ok(());
+        }
+        let (w, h) = (w as u32, h as u32);
+        let expected = match format {
+            RGBA => Some((w * h * 4) as usize),
+            0x1907 => Some((w * h * 3) as usize),
+            GL_ATC_RGB_AMD
+            | GL_ATC_RGBA_EXPLICIT_ALPHA_AMD
+            | GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD => {
+                pocket_gles::texture::compressed_image_size(format, w, h)
+            }
+            _ => None,
+        };
+        if expected != Some(data.len()) {
+            return Ok(());
+        }
+        let edits = self.edits.as_mut().unwrap();
+        let capture = edits.capture
+            && edits.originals.len() < 128
+            && edits.captured + data.len() <= pack::IMAGE_BUDGET;
+        pack::with_programmable_images(|rules, images| {
+            if !capture
+                && !images.iter().any(|(i, _)| {
+                    let t = rules[*i].material.texture;
+                    (t.width, t.height, t.format) == (w, h, format)
+                })
+            {
+                return Ok(());
+            }
+            let key = TextureKey::from_bytes(w, h, format, data);
+            if capture {
+                let edits = self.edits.as_mut().unwrap();
+                edits.captured += data.len();
+                edits.originals.insert(id, (key, data.into()));
+            }
+            if let Some((_, image)) = images
+                .iter()
+                .find(|(i, _)| rules[*i].material.texture == key)
+            {
+                self.upload_edit(id, key, image)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn upload_edit(
+        &mut self,
+        id: u32,
+        key: TextureKey,
+        image: &pocket_gles::Texture,
+    ) -> Result<()> {
+        let bytes = pack::image_bytes(key, image.width, image.height).map_err(error)?;
+        if self.edits.as_ref().unwrap().allocated + bytes > pack::IMAGE_BUDGET {
+            return Ok(());
+        }
+        self.preserve_native_errors()?;
+        let mut name = 0u32;
+        invoke!(self,"glGenTextures",(1=>i32,&mut name=>*mut u32),());
+        if name == 0 {
+            invoke!(self, "glGetError", (), u32);
+            return Ok(());
+        }
+        invoke!(self,"glBindTexture",(TEXTURE_2D=>u32,name=>u32),());
+        invoke!(self,"glPixelStorei",(0x0cf5=>u32,1=>i32),());
+        for (level, w, h, rgba) in std::iter::once((0, image.width, image.height, &image.rgba))
+            .chain(image.mipmaps.iter().map(|(&l, (w, h, v))| (l, *w, *h, v)))
+        {
+            invoke!(self,"glTexImage2D",(TEXTURE_2D=>u32,level as i32=>i32,RGBA as i32=>i32,w as i32=>i32,h as i32=>i32,0=>i32,RGBA=>u32,UNSIGNED_BYTE=>u32,rgba.as_ptr().cast()=>*const c_void),());
+        }
+        invoke!(self,"glPixelStorei",(0x0cf5=>u32,self.unpack as i32=>i32),());
+        invoke!(self,"glBindTexture",(TEXTURE_2D=>u32,id=>u32),());
+        if invoke!(self, "glGetError", (), u32) != 0 {
+            self.delete_edit(name)?;
+            log::warn!("Could not upload GLES2 replacement for {:08X}", key.crc32);
+            return Ok(());
+        }
+        let e = self.edits.as_mut().unwrap();
+        e.allocated += bytes;
+        e.replacements.insert(
+            id,
+            Replacement {
+                name,
+                bytes,
+                dirty: true,
+            },
+        );
+        e.bind(self.active_texture, id);
+        for (i, &other) in e.units.iter().enumerate() {
+            let unit = GL_TEXTURE0 + i as u32;
+            if other == id && unit != self.active_texture {
+                e.bound.push((unit, id, name));
+            }
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub(super) fn draw_elements(
+        &mut self,
+        mode: u32,
+        count: i32,
+        kind: u32,
+        address: u32,
+    ) -> Result<()> {
+        let indices = address as usize as *const c_void;
+        self.edited_draw(|r| {
+            invoke!(r, "glDrawElements", (mode => u32, count => i32, kind => u32, indices => *const c_void), ());
+            Ok(())
+        })
+    }
+    // Keep host-only names bound strictly within a draw, including the error path.
+    // Sampler state only needs a refresh after a guest parameter change.
+    #[inline]
+    pub(super) fn edited_draw(&mut self, draw: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        if self.edits.as_ref().is_none_or(|e| e.bound.is_empty()) {
+            return draw(self);
+        }
+        let mut active = self.active_texture;
+        let mut edits = self.edits.take().unwrap();
+        let result = (|| {
+            for &(unit, original, name) in &edits.bound {
+                if active != unit {
+                    invoke!(self,"glActiveTexture",(unit=>u32),());
+                    active = unit;
+                }
+                let entry = edits.replacements.get_mut(&original).unwrap();
+                let mut params = [0i32; 4];
+                if entry.dirty {
+                    for (i, p) in params.iter_mut().enumerate() {
+                        invoke!(self,"glGetTexParameteriv",(TEXTURE_2D=>u32,0x2800+i as u32=>u32,p=>*mut i32),());
+                    }
+                }
+                invoke!(self,"glBindTexture",(TEXTURE_2D=>u32,name=>u32),());
+                if entry.dirty {
+                    for (i, p) in params.into_iter().enumerate() {
+                        invoke!(self,"glTexParameteri",(TEXTURE_2D=>u32,0x2800+i as u32=>u32,p=>i32),());
+                    }
+                    entry.dirty = false;
+                }
+            }
+            draw(self)
+        })();
+        for &(unit, original, _) in &edits.bound {
+            if active != unit {
+                invoke!(self,"glActiveTexture",(unit=>u32),());
+                active = unit;
+            }
+            invoke!(self,"glBindTexture",(TEXTURE_2D=>u32,original=>u32),());
+        }
+        if active != self.active_texture {
+            invoke!(self,"glActiveTexture",(self.active_texture=>u32),());
+        }
+        self.edits = Some(edits);
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires native OpenGL"]
+    fn hd_texture_preserves_guest_binding_and_invalidates_on_write() -> Result<()> {
+        let data = [255u8; 4 * 4 * 4];
+        let key = TextureKey::from_bytes(4, 4, RGBA, &data);
+        let desc = serde_json::json!({"version":1,"game":"test","material":pack::MaterialKey::programmable(key),"color":[[1,0,0],[0,1,0],[0,0,1]]});
+        let mut pack = pack::parse(desc.to_string().as_bytes()).unwrap();
+        pack.replace_texture(0, 8, 8, vec![42; 8 * 8 * 4]).unwrap();
+        let _scope = pack::enter(Some(pack));
+        let mut r = Renderer::new(16, 16, 1)?;
+        r.enable_capture();
+        let mut id = 0u32;
+        invoke!(r,"glGenTextures",(1=>i32,&mut id=>*mut u32),());
+        invoke!(r,"glBindTexture",(TEXTURE_2D=>u32,id=>u32),());
+        invoke!(r,"glTexImage2D",(TEXTURE_2D=>u32,0=>i32,RGBA as i32=>i32,4=>i32,4=>i32,0=>i32,RGBA=>u32,UNSIGNED_BYTE=>u32,data.as_ptr().cast()=>*const c_void),());
+        r.static_image(4, 4, RGBA, Some(&data))?;
+        assert_eq!(r.pixels(key).unwrap(), data);
+        let (tx, rx) = std::sync::mpsc::channel();
+        r.samples(&tx);
+        assert_eq!(rx.try_recv().unwrap().thumbnail().unwrap().1, data);
+        r.edited_draw(|gl|{
+            assert_ne!(gl.image_binding(TEXTURE_2D)?,id);
+            if !gl.host.es {
+                for (level,expected) in [8,4,2,1].into_iter().enumerate(){
+                    let mut w=0i32;
+                    invoke!(gl,"glGetTexLevelParameteriv",(TEXTURE_2D=>u32,level as i32=>i32,0x1000=>u32,&mut w=>*mut i32),());
+                    assert_eq!(w,expected);
+                }
+            }
+            Ok(())
+        })?;
+        assert_eq!(r.image_binding(TEXTURE_2D)?, id);
+        r.invalidate_image(TEXTURE_2D)?;
+        assert!(r.pixels(key).is_none());
+        r.edited_draw(|gl| {
+            assert_eq!(gl.image_binding(TEXTURE_2D)?, id);
+            Ok(())
+        })?;
+        assert_eq!(invoke!(r, "glGetError", (), u32), 0);
+        Ok(())
+    }
+}

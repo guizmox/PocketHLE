@@ -7867,6 +7867,7 @@ mod tests {
                 assert_eq!(draw(&mut gpu, Some(&transforms), &fog), original);
 
                 let key = MaterialKey {
+                    gles2: false,
                     texture: TextureKey::from_texture(&textures[&1]).unwrap(),
                     unit: 0,
                     env: stages[0].env,

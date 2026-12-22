@@ -451,16 +451,27 @@ impl ShaderLibrary {
                         controller_ui::selectable_value(ui, selection, name.clone(), name.as_str());
                     }
                 });
-            if !pack && *selection != before {
-                draft.values.clear();
-                self.preset_message.clear();
-                self.preset_name.clear();
-                self.controls = None;
+            if !pack {
+                if *selection != before {
+                    draft.values.clear();
+                    self.preset_message.clear();
+                    self.preset_name.clear();
+                    self.controls = None;
+                }
+                self.preset_actions(ui, root, selection, &draft.values, live);
             }
         }
         ui.weak("Restart the game after changing the graphics pack.");
-        let selection = &draft.shader;
-        let values = &draft.values;
+    }
+
+    fn preset_actions(
+        &mut self,
+        ui: &mut egui::Ui,
+        root: &Path,
+        selection: &str,
+        values: &Values,
+        live: bool,
+    ) {
         if !selection.to_ascii_lowercase().ends_with(".glslp") {
             return;
         }
@@ -469,9 +480,9 @@ impl ShaderLibrary {
             .as_ref()
             .is_some_and(|(key, _)| key == selection)
         {
-            let path = root.join("shaders").join(&*selection);
+            let path = root.join("shaders").join(selection);
             let result = read_installed(&path).map(|(preset, _)| preset.parameters);
-            self.controls = Some((selection.clone(), result));
+            self.controls = Some((selection.to_owned(), result));
         }
         let Some((_, result)) = &self.controls else {
             return;
@@ -486,15 +497,16 @@ impl ShaderLibrary {
         if params.is_empty() {
             return;
         }
-        if !live {
-            ui.weak("Tune this preset during gameplay.");
-        } else if controller_ui::button(ui, "Tune Shader").clicked() {
+        if controller_ui::add_enabled(ui, live, egui::Button::new("Tune Shader")).clicked() {
             self.tuner = Some(Tuner {
                 params: params.clone(),
                 values: values.clone(),
                 original: false,
                 material: None,
             });
+        }
+        if !live {
+            ui.weak("Open Shaders during gameplay to tune this preset.");
         }
         ui.horizontal_wrapped(|ui| {
             controller_ui::text_edit(
@@ -529,7 +541,7 @@ impl ShaderLibrary {
         library: &mut pocket_library::Library,
     ) -> Option<Action> {
         ui.heading("Shared library");
-        if controller_ui::button(ui, "Import shader or graphics pack…").clicked() {
+        if controller_ui::button(ui, "Import shader or graphics pack").clicked() {
             self.confirm = None;
             return Some(Action::Import);
         }

@@ -11,6 +11,29 @@ pub struct TextureKey {
 }
 
 impl TextureKey {
+    pub fn decode_upload(self, bytes: &[u8]) -> Option<Vec<u8>> {
+        if matches!(self.format, GL_RGBA | crate::GL_RGB) {
+            crate::texture::decode_to_rgba(
+                bytes,
+                self.width,
+                self.height,
+                self.format,
+                crate::GL_UNSIGNED_BYTE,
+            )
+        } else {
+            crate::texture::decode_compressed_to_rgba(bytes, self.width, self.height, self.format)
+        }
+    }
+
+    pub fn from_bytes(width: u32, height: u32, format: u32, bytes: &[u8]) -> Self {
+        Self {
+            width,
+            height,
+            format,
+            crc32: crc32fast::hash(bytes),
+        }
+    }
+
     /// Fingerprint the sampled base level, independent of the guest name.
     /// Callers must exclude live render targets whose CPU pixels may be stale.
     pub fn from_texture(tex: &Texture) -> Option<Self> {
@@ -26,12 +49,7 @@ impl TextureKey {
         } else {
             (GL_RGBA, tex.mipmaps.get(&level)?.2.as_slice())
         };
-        Some(Self {
-            width,
-            height,
-            format,
-            crc32: crc32fast::hash(bytes),
-        })
+        Some(Self::from_bytes(width, height, format, bytes))
     }
 }
 
@@ -39,11 +57,26 @@ impl TextureKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialKey {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gles2: bool,
     pub texture: TextureKey,
     pub unit: usize,
     pub env: TexEnvMode,
     pub alpha_test: bool,
     pub blend: bool,
+}
+
+impl MaterialKey {
+    pub fn programmable(texture: TextureKey) -> Self {
+        Self {
+            texture,
+            gles2: true,
+            unit: 0,
+            env: TexEnvMode::Replace,
+            alpha_test: false,
+            blend: false,
+        }
+    }
 }
 
 pub(super) struct Matcher {
@@ -190,6 +223,7 @@ impl Multi {
             }
             let Some(texture) = entry.1 else { continue };
             let key = MaterialKey {
+                gles2: false,
                 texture,
                 unit: stage.unit,
                 env: stage.env,
@@ -235,14 +269,25 @@ pub struct Sample {
 }
 
 enum Preview {
+    Upload(std::sync::Arc<[u8]>),
     Pixels([usize; 2], Vec<u8>),
     Compressed(crate::texture::CompressedLevel),
 }
 
 impl Sample {
+    pub fn programmable(texture: TextureKey, data: std::sync::Arc<[u8]>) -> Self {
+        Self {
+            key: MaterialKey::programmable(texture),
+            preview: Some(Preview::Upload(data)),
+        }
+    }
     pub fn thumbnail(self) -> Option<([usize; 2], Vec<u8>)> {
         match self.preview? {
             Preview::Pixels(size, data) => Some((size, data)),
+            Preview::Upload(data) => {
+                let key = self.key.texture;
+                reduce(&key.decode_upload(&data)?, key.width, key.height)
+            }
             Preview::Compressed(c) => {
                 let rgba = crate::texture::decode_compressed_to_rgba(
                     &c.bytes, c.width, c.height, c.format,
@@ -335,6 +380,7 @@ impl Scan {
             }
             let Some(texture) = texture else { continue };
             let key = MaterialKey {
+                gles2: false,
                 texture,
                 unit: stage.unit,
                 env: stage.env,
@@ -392,6 +438,7 @@ mod tests {
             vec![],
         );
         let key = MaterialKey {
+            gles2: false,
             texture: TextureKey::from_texture(&tex).unwrap(),
             unit: 0,
             env: TexEnvMode::Modulate,
@@ -421,6 +468,7 @@ mod tests {
         let mut tex = Texture::default();
         tex.set_level(0, 1, 1, vec![8; 4]);
         let key = MaterialKey {
+            gles2: false,
             texture: TextureKey::from_texture(&tex).unwrap(),
             unit: 1,
             env: TexEnvMode::Modulate,

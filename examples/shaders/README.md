@@ -138,8 +138,13 @@ The importer checks exact member names and rejects extra files.
 A `.phgfx` file is JSON up to 16 KiB. Set `game` to the exact library entry ID
 from `game.json`. Version 1 stores a single rule at the top level. Version 2
 stores 1–32 rules in the `materials` array. Signatures must be unique.
-The first match wins per draw. Each rule describes a
-[fixed-function GPU material](../../docs/GPU.md#native-draw-shaders).
+A [GLES 2.0 texture pack](../../docs/GPU.md#gles-20-texture-packs) uses
+`material.gles2: true` on every entry. The editor saves unit 0, `Replace`,
+both flags false and an identity color matrix. Matching uses only the texture
+key and applies to all units. Include the PNGs when sharing the pack.
+
+For [fixed-function GPU materials](../../docs/GPU.md#native-draw-shaders)
+omit `gles2`. The first match wins per draw.
 
 - `material.texture` stores base width, height, numeric GL format and unsigned
   decimal CRC-32. See [material matching](../../docs/GPU.md#material-matching)

@@ -57,6 +57,7 @@ fn presentation_phase(
 
 #[derive(Debug, Clone)]
 pub struct Runner {
+    pub capture_gles2: bool,
     #[cfg(feature = "unicorn")]
     pub(crate) dock: pocket_core::activesync::Dock,
     visual: Arc<pocket_session::visual::VisualState>,
@@ -83,6 +84,7 @@ impl Default for Runner {
             inner: Default::default(),
             missing_api_logging: Arc::new(AtomicBool::new(true)),
             shared_context_source: Default::default(),
+            capture_gles2: false,
             shared_export: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -638,6 +640,9 @@ impl Runner {
         emu.set_gpu_renderer(launcher_config.gpu_renderer);
         emu.set_gizmondo_goforce_driver(is_gizmondo);
         emu.set_programmable_gles(programmable);
+        if programmable && self.capture_gles2 {
+            pocket_core::winceapi::gles2::capture_textures_on_start();
+        }
         emu.set_goforce_5500_profile(!is_gizmondo && profile.nvidia_combiners());
         emu.set_nv_combiner_allowed(is_gizmondo || profile.nvidia_combiners());
         emu.set_intel2700g_profile(!is_gizmondo && profile.intel_depth_bias());

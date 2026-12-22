@@ -35,6 +35,7 @@ macro_rules! invoke {
 
 mod checkpoint;
 mod retained;
+mod textures;
 mod uniforms;
 use uniforms::UniformLocations;
 
@@ -90,6 +91,7 @@ impl ContextSnapshot {
 
 pub(super) struct Renderer {
     host: ProgrammableHost,
+    edits: Option<Box<textures::Textures>>,
     symbols: HashMap<String, *const c_void>,
     width: u32,
     height: u32,
@@ -191,6 +193,7 @@ impl Renderer {
             )
             .map_err(error)?;
         let mut renderer = Self {
+            edits: textures::Textures::for_pack(),
             host,
             symbols: HashMap::new(),
             width,
@@ -874,10 +877,15 @@ impl Renderer {
             }
             "glBindTexture" => {
                 let (target, texture) = (u!(0), u!(1));
-                if texture == self.window_color || (texture != 0 && texture == self.logical_color) {
+                if self.private_texture(texture) {
                     return Ok(self.reject(0x0502));
                 }
                 gl!(target => u32, texture => u32);
+                if target == TEXTURE_2D {
+                    if let Some(edits) = &mut self.edits {
+                        edits.bind(self.active_texture, texture);
+                    }
+                }
                 if texture != 0 && matches!(target, TEXTURE_2D | 0x8513) {
                     self.guest_textures.insert(texture);
                 }
@@ -980,8 +988,14 @@ impl Renderer {
                     self.scissor = rect;
                 }
             }
-            "glTexParameteri" => gl!(u!(0) => u32, u!(1) => u32, i!(2) => i32),
-            "glTexParameterf" => gl!(u!(0) => u32, u!(1) => u32, f!(2) => f32),
+            "glTexParameteri" => {
+                self.sampler_changed(u!(0));
+                gl!(u!(0) => u32, u!(1) => u32, i!(2) => i32);
+            }
+            "glTexParameterf" => {
+                self.sampler_changed(u!(0));
+                gl!(u!(0) => u32, u!(1) => u32, f!(2) => f32);
+            }
             "glTexParameterfv"
             | "glTexParameteriv"
             | "glGetTexParameterfv"
@@ -990,6 +1004,7 @@ impl Renderer {
                 if !matches!(target, TEXTURE_2D | 0x8513) || !matches!(pname, 0x2800..=0x2803) {
                     return Ok(self.reject(0x0500));
                 }
+                self.sampler_changed(target);
                 match name {
                     "glTexParameterfv" => {
                         let value = f32::from_bits(ctx.read_u32_le(address)?);
@@ -1077,6 +1092,10 @@ impl Renderer {
                     return Ok(self.reject(0x0502));
                 }
                 let (target, point, face, texture, level) = (u!(0), u!(1), u!(2), u!(3), i!(4));
+                if self.private_texture(texture) {
+                    return Ok(self.reject(0x0502));
+                }
+                self.render_target(texture)?;
                 let tracked = self
                     .retained
                     .attachments
@@ -1159,6 +1178,9 @@ impl Renderer {
                 names.retain(|id| objects.remove(id));
                 gl!(names.len() as i32 => i32, names.as_ptr() => *const u32);
                 if name == "glDeleteTextures" {
+                    for &id in &names {
+                        self.deleted_texture(id)?;
+                    }
                     self.texture_levels
                         .retain(|(texture, _, _), _| !names.contains(texture));
                 }
@@ -1396,7 +1418,10 @@ impl Renderer {
                 if count > 0 && first >= 0 {
                     self.stage_attributes(ctx, first as usize + count as usize - 1)?;
                 }
-                gl!(mode => u32, first => i32, count => i32);
+                self.edited_draw(|r| {
+                    invoke!(r,"glDrawArrays",(mode=>u32,first=>i32,count=>i32),());
+                    Ok(())
+                })?;
             }
             "glDrawElements" => {
                 let (mode, count, kind, address) = (u!(0), i!(1), u!(2), u!(3));
@@ -1457,14 +1482,11 @@ impl Renderer {
                     let mut staging = std::mem::take(&mut self.client_indices);
                     let upload = self.upload_client_buffer(ELEMENT_BUFFER, &mut staging, data);
                     self.client_indices = staging;
-                    let draw = upload.and_then(|()| {
-                        gl!(mode => u32, count => i32, kind => u32, std::ptr::null() => *const c_void);
-                        Ok(())
-                    });
+                    let draw = upload.and_then(|()| self.draw_elements(mode, count, kind, 0));
                     invoke!(self, "glBindBuffer", (ELEMENT_BUFFER => u32, 0 => u32), ());
                     draw?;
                 } else {
-                    gl!(mode => u32, count => i32, kind => u32, address as usize as *const c_void => *const c_void);
+                    self.draw_elements(mode, count, kind, address)?;
                 }
             }
             "glGenerateMipmap" => {
@@ -1484,22 +1506,38 @@ impl Renderer {
                 };
                 let pixels = optional_bytes(ctx, address, bytes)?;
                 let (target, level, internal, border) = (u!(0), i!(1), u!(2), i!(5));
-                if self.host.es {
+                let watch = self.edits.is_some() && target == TEXTURE_2D && level == 0;
+                if self.host.es || watch {
                     self.preserve_native_errors()?;
                 }
                 gl!(target => u32, level => i32, internal as i32 => i32, width => i32, height => i32,
                     border => i32, format => u32, kind => u32, data_pointer(&pixels) => *const c_void);
-                if self.host.es && self.accepted_image_call()? {
-                    let storage = match kind {
-                        0x8363 => 0x8d62,
-                        0x8033 => 0x8056,
-                        0x8034 => 0x8057,
-                        _ => internal,
-                    };
-                    self.defined_level(target, level, width, height, storage, None)?;
+                if (self.host.es || watch) && self.accepted_image_call()? {
+                    if watch {
+                        self.static_image(
+                            width,
+                            height,
+                            format,
+                            if kind == UNSIGNED_BYTE {
+                                pixels.as_deref()
+                            } else {
+                                None
+                            },
+                        )?;
+                    }
+                    if self.host.es {
+                        let storage = match kind {
+                            0x8363 => 0x8d62,
+                            0x8033 => 0x8056,
+                            0x8034 => 0x8057,
+                            _ => internal,
+                        };
+                        self.defined_level(target, level, width, height, storage, None)?;
+                    }
                 }
             }
             "glTexSubImage2D" => {
+                self.invalidate_image(u!(0))?;
                 let (width, height, format, kind, address) = (i!(4), i!(5), u!(6), u!(7), u!(8));
                 if width < 0 || height < 0 {
                     return Ok(self.reject(0x0501));
@@ -1517,6 +1555,7 @@ impl Renderer {
                     pixels.as_ptr().cast() => *const c_void);
             }
             "glCopyTexImage2D" | "glCopyTexSubImage2D" => {
+                self.invalidate_image(u!(0))?;
                 let (target, level, a, b, c, d, e, f) =
                     (u!(0), i!(1), u!(2), i!(3), i!(4), i!(5), i!(6), i!(7));
                 if self.host.es {
@@ -1537,6 +1576,7 @@ impl Renderer {
                 }
             }
             "glCompressedTexSubImage2D" => {
+                self.invalidate_image(u!(0))?;
                 let (target, level, x, y, width, height, format, size, address) = (
                     u!(0),
                     i!(1),
@@ -1573,14 +1613,15 @@ impl Renderer {
                 let (target, level, format, width, height, border, size, address) =
                     (u!(0), i!(1), u!(2), i!(3), i!(4), i!(5), i!(6), u!(7));
                 let pixels = optional_bytes(ctx, address, transfer_size(size, 1)?)?;
-                if self.host.es {
+                let watch = self.edits.is_some() && target == TEXTURE_2D && level == 0;
+                if self.host.es || watch {
                     self.preserve_native_errors()?;
                 }
                 use pocket_gles::{
                     GL_ATC_RGBA_EXPLICIT_ALPHA_AMD, GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD,
                     GL_ATC_RGB_AMD,
                 };
-                let (stored_format, stored_blocks) = if matches!(
+                let stored_format = if matches!(
                     format,
                     GL_ATC_RGB_AMD
                         | GL_ATC_RGBA_EXPLICIT_ALPHA_AMD
@@ -1605,21 +1646,31 @@ impl Renderer {
                     }) else {
                         return Ok(self.reject(0x0501));
                     };
-                    drop(pixels);
+
                     invoke!(self, "glPixelStorei", (0x0cf5 => u32, 1 => i32), ());
                     invoke!(self, "glTexImage2D", (target => u32, level => i32, RGBA as i32 => i32,
                         width => i32, height => i32, border => i32, RGBA => u32, UNSIGNED_BYTE => u32,
                         decoded.as_ptr().cast() => *const c_void), ());
                     let align = self.unpack as i32;
                     invoke!(self, "glPixelStorei", (0x0cf5 => u32, align => i32), ());
-                    (RGBA, None)
+                    RGBA
                 } else {
                     gl!(target => u32, level => i32, format => u32, width => i32, height => i32,
                         border => i32, size => i32, data_pointer(&pixels) => *const c_void);
-                    (format, pixels)
+                    format
                 };
-                if self.host.es && self.accepted_image_call()? {
-                    self.defined_level(target, level, width, height, stored_format, stored_blocks)?;
+                if (self.host.es || watch) && self.accepted_image_call()? {
+                    if watch {
+                        self.static_image(width, height, format, pixels.as_deref())?;
+                    }
+                    if self.host.es {
+                        let blocks = if stored_format == format {
+                            pixels
+                        } else {
+                            None
+                        };
+                        self.defined_level(target, level, width, height, stored_format, blocks)?;
+                    }
                 }
             }
             "glShaderSource" => {

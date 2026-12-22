@@ -60,6 +60,26 @@ pub fn set_enabled(enabled: bool) {
     restore_session(enabled.then(Session::default));
 }
 
+pub fn capture_textures_on_start() {
+    SESSION.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            s.capture_textures = true;
+        }
+    });
+}
+
+pub(crate) fn scan_textures(tx: &std::sync::mpsc::Sender<pocket_gles::gpu::pack::Sample>) {
+    SESSION.with_borrow(|s| {
+        if let Some(r) = s.as_ref().and_then(|s| s.renderer.as_ref()) {
+            r.samples(tx);
+        }
+    });
+}
+
+pub(crate) fn original_pixels(key: pocket_gles::gpu::pack::TextureKey) -> Option<Vec<u8>> {
+    SESSION.with_borrow(|s| s.as_ref()?.renderer.as_ref()?.pixels(key))
+}
+
 pub fn set_internal_resolution(policy: u8) {
     SESSION.with(|slot| {
         if let Some(session) = slot.borrow_mut().as_mut() {
@@ -303,6 +323,7 @@ pub fn restore_snapshot(saved: Option<ProgrammableSnapshot>) -> std::result::Res
                 .map(|context| context.restore(saved.resolution_policy))
                 .transpose()?;
             Ok(Session {
+                capture_textures: false,
                 renderer,
                 resolution_policy: saved.resolution_policy,
                 initialized: saved.initialized,
@@ -317,6 +338,7 @@ pub fn restore_snapshot(saved: Option<ProgrammableSnapshot>) -> std::result::Res
 }
 
 pub(crate) struct Session {
+    capture_textures: bool,
     renderer: Option<Renderer>,
     resolution_policy: u8,
     initialized: bool,
@@ -329,6 +351,7 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             renderer: None,
+            capture_textures: false,
             resolution_policy: 1,
             initialized: false,
             window: false,
@@ -439,7 +462,10 @@ impl Session {
                     let width = ctx.kernel.framebuffer.width;
                     let height = ctx.kernel.framebuffer.height;
                     match Renderer::new(width, height, self.resolution_policy) {
-                        Ok(renderer) => {
+                        Ok(mut renderer) => {
+                            if self.capture_textures {
+                                renderer.enable_capture();
+                            }
                             let (render_width, render_height) = renderer.render_size();
                             log::info!("GLES2 context ready at {width}x{height}, rendering at {render_width}x{render_height}");
                             self.renderer = Some(renderer);

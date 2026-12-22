@@ -330,6 +330,16 @@ pub fn parse(bytes: &[u8]) -> Result<Pack, String> {
     }
     for (i, rule) in rules.iter().enumerate() {
         let k = rule.material;
+        if k.gles2 != rules[0].material.gles2
+            || (k.gles2
+                && (k != MaterialKey::programmable(k.texture)
+                    || rule.color != [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+                    || rule.mask.is_some()
+                    || rule.adjustments.is_some()
+                    || rule.highlights.is_some()))
+        {
+            return Err("GLES 2.0 packs support texture replacements only. Keep GLES 1.x effects in a separate pack.".into());
+        }
         if k.unit >= 4
             || k.texture.width == 0
             || k.texture.height == 0
@@ -452,9 +462,20 @@ impl Drop for Scope {
     }
 }
 
+/// Borrow the already decoded PNG and its full mip pyramid only at upload time.
+pub fn with_programmable_images<R>(f: impl FnOnce(&[Rule], &[(usize, crate::Texture)]) -> R) -> R {
+    ACTIVE.with_borrow(|p| match p {
+        Some(p) if p.rules[0].material.gles2 => f(&p.rules, &p.images),
+        _ => f(&[], &[]),
+    })
+}
+
 pub(super) fn apply(renderer: &mut Renderer) {
     ACTIVE.with_borrow(|active| {
         if let Some(p) = active {
+            if p.rules[0].material.gles2 {
+                return;
+            }
             if let Err(e) = p.install(renderer) {
                 log::warn!("Graphics pack disabled: {e}");
             }

@@ -4420,15 +4420,15 @@ impl PocketLauncher {
                     .choose(ui, &id, self.library.root(), &mut draft, live);
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
-                    save = crate::controller_ui::button(ui, "Save").clicked();
-                    cancel = crate::controller_ui::button(ui, "Cancel").clicked();
-                    if !draft.pack.is_empty() && draft.shader.to_ascii_lowercase().ends_with(".glslp")
-                        && crate::controller_ui::button(ui, "Export complete pack…")
+                    let complete = !draft.pack.is_empty() && draft.shader.to_ascii_lowercase().ends_with(".glslp");
+                    if crate::controller_ui::add_enabled(ui, complete, egui::Button::new("Export complete pack…"))
                             .on_hover_text("Bundle both selections, their settings, sources and textures. The ZIP filename names the pack.")
                             .clicked()
                     {
                         action = Some(crate::shader_library::Action::Export(crate::shader_library::Export::Complete));
                     }
+                    save = crate::controller_ui::button(ui, "Save").clicked();
+                    cancel = crate::controller_ui::button(ui, "Cancel").clicked();
                 });
                 let input = self
                     .input_tx
@@ -8098,7 +8098,8 @@ impl PocketLauncher {
         self.right_pointer_down_at = None;
         let library_root = self.library.root().to_path_buf();
         let tx = self.events_tx.clone();
-        let runner = self.runner.clone();
+        let mut runner = self.runner.clone();
+        runner.capture_gles2 = !restore_snapshot && self.shader_library.inspector.take_capture(&game.id);
         let repaint = self.run_repaint_context.clone();
         self.run_thread = Some(std::thread::spawn(move || {
             let (outcome, diagnostic) = runner.run_game(

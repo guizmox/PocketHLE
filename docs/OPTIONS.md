@@ -108,7 +108,9 @@ also cycle the current entry's filter. See [filter choices and rendering cost](G
 On Desktop open **Features → Shaders**. The running game takes priority over
 the library selection. On Android open **Shaders** from the library menu to
 manage files, from a game's ⋮ menu to configure it, or from **Menu → Shaders**
-during play. Without a game only the shared library is available.
+during play. Both versions group **Tune Shader** and **Save as preset**
+under the selected configurable shader. **Export complete pack…** follows
+**Graphics pack**. Without a game only the shared library is available.
 
 1. Choose **Import shader or graphics pack**. Select a file or a ZIP exported
    from **Shaders** (96 MiB maximum). Extract other archives first.
@@ -126,9 +128,9 @@ during play. Without a game only the shared library is available.
 | `.glslp` | Libretro display preset with 1–4 passes | On return to play |
 | `.phgfx` | Up to 32 material edits for the matching game ID | On game restart |
 
-Display effects work on GLES 1.x and GLES 2.0 games. Material rules and
-replacement textures require the fixed-function GPU path. In a GLES 2.0
-game, choose a display shader and leave **Graphics pack** off.
+Both GLES 1.x and GLES 2.0 games can use a display shader alongside
+a texture pack. Color effects and **Tune material** require GLES 1.x GPU
+rendering. Keep packs for the two APIs separate.
 
 Restart after changing or removing a pack. Existing pack selections migrate
 automatically. Only switching off or replacing the display shader clears its
@@ -183,6 +185,15 @@ does not change the names inside.
 
 ### Material Inspector (Desktop)
 
+**GLES 2.0** — Before launching the game, open its **Shaders** page and
+check **Capture GLES 2.0 textures on next launch**. Start without a snapshot,
+reach the scene, then open **Shaders → Capture materials**. Select a thumbnail
+and use **Export PNG** or **Replace texture…** directly. Repeat as needed,
+choose **Create graphics pack**, save and restart. Capture is optional for
+playing with a pack. Textures shared by several objects change together.
+
+**GLES 1.x** — Capture directly in play.
+
 1. In a GLES 1.x GPU scene, open **Shaders** and choose **Capture materials**.
    Select a texture thumbnail or its numbered button if no preview is available.
    **Highlight (4 s)** marks matching surfaces in magenta. For highlighting
@@ -218,11 +229,13 @@ Both platforms use exported packs with PNGs. Editing requires Desktop.
 - During play, select a captured material and choose **Export PNG** while
   the texture is still available. The file contains the original base image
   with alpha. Thumbnails always show the source.
-- After **Assign effect**, choose **Replace texture…**. Use **Original colors**
-  for an unmodified replacement. Supply a PNG at 1×, 2× or 4× both dimensions,
+- On GLES 1.x use **Assign effect** first. Choose **Original colors** to keep
+  the replacement colors. On GLES 2.0 only [static textures](GPU.md#gles-20-texture-packs)
+  are eligible. A snapshot can skip uploads, so start normally to apply a pack.
+- Supply a PNG at 1×, 2× or 4× both dimensions,
   at most 2048 pixels per side and 24 MiB per file. Each pack allows 64 MiB
   of decoded replacements including mipmaps.
-- **Restore original** clears only the selected draft image. Create the pack,
+- **Restore original** clears the draft image and removes its texture-only rule on GLES 2.0. Create the pack,
   save the selection and restart to apply changes. **Tune material** previews
   colors on the original texture only. When the pack runs, color edits apply
   after sampling the replacement.
