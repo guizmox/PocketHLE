@@ -7,7 +7,7 @@
         <SwitchPreferenceCompat android:key="gizmondo_rotation" android:title="@string/gizmondo_rotation_title" android:summary="@string/gizmondo_rotation_summary" android:persistent="false" app:isPreferenceVisible="false" />
         <ListPreference android:key="screen_orientation" android:title="@string/pref_orientation_title" android:persistent="false" app:isPreferenceVisible="false" />
         <ListPreference android:key="screen" android:persistent="false" android:title="@string/pref_screen_title" android:entries="@array/screen_entries" android:entryValues="@array/screen_values" android:defaultValue="portrait" />
-        <ListPreference android:key="upscale_filter" android:title="Filter" android:persistent="false" />
+        <ListPreference android:key="upscale_filter" android:title="Scaling Filter" android:persistent="false" />
         <SeekBarPreference android:key="frame_rate_limit" android:title="Frame rate limit" android:persistent="false" />
         <ListPreference android:key="gpu_compatibility_profile" android:title="GPU compatibility profile" android:persistent="false" />
     </PreferenceCategory>

@@ -1325,7 +1325,7 @@ class GameActivity : AppCompatActivity() {
                     glRenderer.setFilter(filter)
                     surface.requestRender()
                 }
-                "Filter: ${PresentationFilters.label(filter)}"
+                "Scaling Filter: ${PresentationFilters.label(filter)}"
             },
             onFailure = { "Could not save filter: ${it.message}" },
         )

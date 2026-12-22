@@ -97,8 +97,8 @@ Lanczos, Bilinear and Nearest.
 
 | Platform | Where to change it |
 | --- | --- |
-| Desktop | While the application is running, choose **Features → Filter** or press **F9** to cycle filters. |
-| Android | Open the entry's **Settings → Graphics → Filter** to choose a filter. Press **F9** on an external keyboard while the application is running to cycle filters immediately. |
+| Desktop | While the application is running, choose **Features → Scaling Filter** or press **F9** to cycle filters. |
+| Android | Open the entry's **Settings → Graphics → Scaling Filter** to choose a filter. Press **F9** on an external keyboard while the application is running to cycle filters immediately. |
 
 For PocketPC and Gizmondo, [controller shortcuts](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
 also cycle the current entry's filter. See [filter choices and rendering cost](GPU.md#display-size-and-filters).
@@ -337,7 +337,7 @@ These are actions or live controls, rather than additional per-game settings.
 | **Add/Replace Data** | Desktop and Android. Choose a destination and browse or create subfolders. Gizmondo adds **SD Card**. **Device Root** is shared on Pocket PC and private to each Windows CE image. ZIP extraction preserves folders. |
 | **Rename**, **Remove**, **Application ID** | Both platforms; library management. Removing a title is distinct from stopping its emulation. |
 | **Upscale ×2** | Desktop action for the running session. PocketPC and Gizmondo can display the image at twice its usual windowed size when space allows. Windows CE images continue to fit the available area. The action can grow the window within the monitor bounds. |
-| **Filter**, **Rotation**, **Fullscreen** | See [per-application filters](#presentation-filter). The in-game rotation button (F7 on Desktop) turns the picture 90° clockwise per press and saves the angle for this game. F12 toggles fullscreen. |
+| **Scaling Filter**, **Rotation**, **Fullscreen** | See [per-application filters](#presentation-filter). The in-game rotation button (F7 on Desktop) turns the picture 90° clockwise per press and saves the angle for this game. F12 toggles fullscreen. |
 | **Screenshot**, **Record video** | Desktop F10 and F11 capture the rendered game rectangle with its rotation, filter and visible shader effects. A snapshot saves emulation state separately. |
 | **Save Snapshot**, **Restore Snapshot** | See [snapshot controls and slot locations](FRONTENDS.md#experimental-snapshots). |
 | **Volume**, **Brightness**, **Power**, **Geofence** | Gizmondo device controls. Colors can use the startup **Fake GPS** choice, manual coordinates or a randomized location near the Eiffel Tower; language, multiplayer origin and unlock workflow are described in [Colors](GIZMONDO.md#colors). |

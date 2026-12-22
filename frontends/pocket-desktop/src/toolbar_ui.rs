@@ -59,7 +59,7 @@ fn button(ui: &mut Ui, action: Action, state: &State<'_>, width: f32) -> bool {
         PocketPc => "PocketPC".into(),
         Gizmondo => "Gizmondo".into(),
         Upscale => "Upscale ×2".into(),
-        Filter => format!("Filter: {} (F9)", state.filter),
+        Filter => format!("Scaling Filter (F9)\n{}", state.filter),
         Rotation => format!("Rotation: {}° (F7)", state.rotation),
         Fullscreen => "Fullscreen (F12)".into(),
         Screenshot => "Screenshot (F10)".into(),
@@ -119,7 +119,7 @@ fn button(ui: &mut Ui, action: Action, state: &State<'_>, width: f32) -> bool {
             }
             Restore => response.on_hover_text("Restore a ZIP library backup; stop the game first"),
             Filter => response.on_hover_text(format!(
-                "{}\nActivate to select the next filter",
+                "{}\nActivate to select the next scaling filter",
                 state.filter_help
             )),
             Rotation => response.on_hover_text("Next rotation: 0° → 90° → 180° → 270°"),
@@ -365,7 +365,7 @@ mod tests {
             "PocketPC",
             "Gizmondo",
             "Upscale ×2",
-            "Filter: Reconstruction (F9)",
+            "Scaling Filter (F9)\nReconstruction",
             "Rotation: 270° (F7)",
             "Fullscreen (F12)",
             "Screenshot (F10)",
@@ -399,7 +399,7 @@ mod tests {
                 &ctx,
                 &mut nav,
                 &state(),
-                text_rect(&output.shapes, "Filter: Reconstruction (F9)").center()
+                text_rect(&output.shapes, "Scaling Filter (F9)\nReconstruction").center()
             ),
             Some(Action::Filter)
         );
@@ -415,6 +415,7 @@ mod tests {
         state.snapshot_timestamp = Some("2026-11-16 20:00:00 UTC");
         let (output, _, _) = frame(&ctx, &mut nav, &state, 1240.0, vec![]);
         for (label, action) in [
+            ("Scaling Filter (F9)\nReconstruction", Action::Filter),
             ("Save Snapshot (F5)", Action::SaveSnapshot),
             ("Restore Snapshot (F6)", Action::RestoreSnapshot),
             ("About", Action::About),

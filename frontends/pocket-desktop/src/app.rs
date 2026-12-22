@@ -6769,7 +6769,7 @@ impl PocketLauncher {
         self.upscale_filter = next;
         self.status = format!("Upscaling filter: {}", next.label());
         self.control_notice = Some((
-            format!("Filter: {}", self.upscale_filter.label()),
+            format!("Scaling Filter: {}", self.upscale_filter.label()),
             Instant::now() + Duration::from_secs(3),
         ));
         if let Some(frame) = self.last_frame_snapshot.clone() {

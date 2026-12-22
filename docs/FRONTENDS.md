@@ -114,9 +114,9 @@ South to activate it, and **L3** to switch between the toolbar and page.
 **Return to game** resumes a session running behind a settings page.
 Choose [shaders](OPTIONS.md#shaders) in **Game Options**.
 
-Features provides **Upscale ×2**, **Filter**, **Rotation**, **Fullscreen**,
+Features provides **Upscale ×2**, **Scaling Filter**, **Rotation**, **Fullscreen**,
 **Screenshot** and **Record video**. See [display actions and settings](OPTIONS.md#other-launcher-and-in-game-actions)
-for window sizing, and [Filter](OPTIONS.md#presentation-filter) for the selection
+for window sizing, and [Scaling Filter](OPTIONS.md#presentation-filter) for the selection
 saved to each entry. Fullscreen gameplay hides the host toolbar.
 
 Leaving a game restores the library's previous window geometry and fullscreen
@@ -422,7 +422,7 @@ View/Select and Menu/Start are immutable on both platforms:
 | Input | Short press | Hold (650 ms) |
 | --- | --- | --- |
 | View/Select | Fullscreen | Return to library |
-| Menu/Start | Next filter for the running application | Toggle recording on Desktop; consumed without action on Android |
+| Menu/Start | Next scaling filter for the running application | Toggle recording on Desktop; consumed without action on Android |
 
 Host shortcuts take priority over assignments and touch grids. Desktop reserves
 physical F4–F12; Android reserves F4 and F7–F12. In this table, unqualified actions
@@ -434,7 +434,7 @@ apply to both platforms:
 | F5 / F6 | Save / Restore Snapshot on Desktop |
 | F7 | Next rotation |
 | F8 | Return to library; unsaved drafts are discarded |
-| F9 | Next filter for the running application |
+| F9 | Next scaling filter for the running application |
 | F10 | Screenshot on Desktop |
 | F11 | Toggle video recording on Desktop |
 | F12 | Toggle fullscreen |
