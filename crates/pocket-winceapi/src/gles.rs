@@ -648,6 +648,10 @@ pub fn scan_materials(output: std::sync::mpsc::Sender<pack::Sample>) {
     });
 }
 
+pub fn tune_material(rule: pack::Rule) -> Result<pack::LiveControl, String> {
+    with_ctx(|ctx| ctx.attachment_renderer().ok_or("No active GLES 1.x GPU context")?.tune_material(rule))
+}
+
 pub fn highlight_material(key: pack::MaterialKey) -> Result<(), String> {
     with_ctx(|ctx| ctx.attachment_renderer().ok_or("No active GLES 1.x GPU context")?.highlight_material(key))
 }

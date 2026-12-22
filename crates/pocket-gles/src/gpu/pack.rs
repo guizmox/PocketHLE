@@ -7,6 +7,19 @@ pub const LIMIT: usize = 16 * 1024;
 
 pub const MAX_RULES: usize = 32;
 
+// Order is part of the portable pack format. (label, minimum, maximum, default, step)
+pub const CONTROLS: [(&str, f32, f32, f32, f32); 8] = [
+    ("Brightness", -0.5, 0.5, 0., 0.01),
+    ("Contrast", 0., 2., 1., 0.01),
+    ("Saturation", 0., 2., 1., 0.01),
+    ("Hue", -180., 180., 0., 1.),
+    ("Intensity", 0., 1., 1., 0.01),
+    ("Red", 0., 2., 1., 0.01),
+    ("Green", 0., 2., 1., 0.01),
+    ("Blue", 0., 2., 1., 0.01),
+];
+pub type Adjustments = [f32; CONTROLS.len()];
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
@@ -14,6 +27,8 @@ pub struct Rule {
     pub color: [[f32; 3]; 3],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mask: Option<[f32; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adjustments: Option<Adjustments>,
 }
 
 #[derive(serde::Deserialize)]
@@ -41,17 +56,31 @@ impl Pack {
         if let [rule] = self.rules.as_slice() {
             return renderer.set_draw_override(None, Some(&rule.expression()), Some(rule.material));
         }
+        Self::install_uniforms(&self.rules, renderer, false)
+    }
+
+    fn install_uniforms(
+        rules: &[Rule],
+        renderer: &mut Renderer,
+        tuning: bool,
+    ) -> Result<(), String> {
         // All materials share one program. Omit mask math entirely for unmasked packs.
-        let mask = if self.rules.iter().any(|r| r.mask.is_some()) {
+        let mask = if rules.iter().any(|r| r.mask.is_some()) {
             "if (edits[3].w > 0.0) return mix(rgb, c, smoothstep(0.0, edits[3].w, dot(rgb, edits[3].xyz)));"
         } else {
             ""
+        };
+        // A fourth coefficient carries the constant brightness/contrast offset.
+        let transform = if tuning || rules.iter().any(|r| r.adjustments.is_some()) {
+            "vec4 v = vec4(rgb,1.0); vec3 c = vec3(dot(v,edits[0]),dot(v,edits[1]),dot(v,edits[2]));"
+        } else {
+            "vec3 c = vec3(dot(rgb,edits[0].xyz),dot(rgb,edits[1].xyz),dot(rgb,edits[2].xyz));"
         };
         let fragment = format!(
             "#define POCKET_SURFACE_RGB pocketRGB\n
             uniform vec4 edits[4];
             vec3 pocketRGB(vec3 rgb) {{
-                vec3 c = vec3(dot(rgb,edits[0].xyz),dot(rgb,edits[1].xyz),dot(rgb,edits[2].xyz));
+                {transform}
                 {mask}
                 return c;
             }}
@@ -61,8 +90,7 @@ impl Pack {
         renderer.host.make_current()?;
         let program =
             unsafe { renderer.compile_draw_variant(super::VERTEX, &fragment, &["edits[0]"])? };
-        let filter =
-            super::material::Multi::new(&self.rules, program.1["edits[0]"], !mask.is_empty());
+        let filter = super::material::Multi::new(rules, program.1["edits[0]"], !mask.is_empty());
         renderer.replace_override(Some(Box::new(super::DrawOverride {
             program,
             material: super::Selection::Many(Box::new(filter)),
@@ -71,7 +99,66 @@ impl Pack {
     }
 }
 
+pub type LiveControl = std::sync::mpsc::Sender<Option<Adjustments>>;
+pub(super) enum Preview {
+    Highlight(std::time::Instant),
+    Tune {
+        rule: Box<Rule>,
+        updates: std::sync::mpsc::Receiver<Option<Adjustments>>,
+        original: bool,
+    },
+}
+
 impl Renderer {
+    pub fn tune_material(&mut self, rule: Rule) -> Result<LiveControl, String> {
+        if self.draw_override.is_some() && self.preview.is_none() {
+            return Err("Disable the graphics pack and restart before tuning.".into());
+        }
+        Pack::install_uniforms(&[rule], self, true)?;
+        let (control, updates) = std::sync::mpsc::channel();
+        self.preview = Some(Preview::Tune {
+            rule: Box::new(rule),
+            updates,
+            original: false,
+        });
+        Ok(control)
+    }
+
+    // Only temporary overrides poll here. Dropping the tuner closes its channel,
+    // including on navigation or cancellation. Original bypasses the edit entirely.
+    pub(super) fn poll_preview(&mut self) -> Result<bool, String> {
+        use std::sync::mpsc::TryRecvError;
+        match &mut self.preview {
+            None => return Ok(false),
+            Some(Preview::Highlight(until)) if std::time::Instant::now() < *until => {
+                return Ok(false)
+            }
+            Some(Preview::Highlight(_)) => {}
+            Some(Preview::Tune {
+                rule,
+                updates,
+                original,
+            }) => loop {
+                match updates.try_recv() {
+                    Ok(None) => *original = true,
+                    Ok(Some(values)) => {
+                        *original = false;
+                        rule.adjustments = Some(values);
+                        if let Some(super::Selection::Many(m)) =
+                            self.draw_override.as_mut().map(|d| &mut d.material)
+                        {
+                            m.update_preview(**rule);
+                        }
+                    }
+                    Err(TryRecvError::Empty) => return Ok(*original),
+                    Err(TryRecvError::Disconnected) => break,
+                }
+            },
+        }
+        self.set_draw_override(None, None, None)?;
+        Ok(false)
+    }
+
     pub fn scan_materials(&mut self, output: std::sync::mpsc::Sender<Sample>) {
         self.material_scan = Some(Box::new(super::material::Scan {
             until: std::time::Instant::now() + std::time::Duration::from_millis(500),
@@ -83,11 +170,13 @@ impl Renderer {
 
     /// Never replace an active game pack for a preview.
     pub fn highlight_material(&mut self, key: MaterialKey) -> Result<(), String> {
-        if self.draw_override.is_some() && self.highlight_until.is_none() {
+        if self.draw_override.is_some() && self.preview.is_none() {
             return Err("Disable the graphics pack and restart before highlighting.".into());
         }
         self.set_draw_override(None, Some("vec3(1.,0.,1.)"), Some(key))?;
-        self.highlight_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
+        self.preview = Some(Preview::Highlight(
+            std::time::Instant::now() + std::time::Duration::from_secs(4),
+        ));
         Ok(())
     }
 }
@@ -102,6 +191,7 @@ pub fn parse(bytes: &[u8]) -> Result<Pack, String> {
             material,
             color,
             mask,
+            adjustments: None,
         }],
         (2, None, None, None, Some(rules)) => rules,
         _ => return Err("Invalid graphics pack version or fields".into()),
@@ -120,6 +210,12 @@ pub fn parse(bytes: &[u8]) -> Result<Pack, String> {
                 .flatten()
                 .chain(rule.mask.iter().flatten())
                 .all(|v| (-8.0..=8.0).contains(v))
+            || rule.adjustments.is_some_and(|values| {
+                values
+                    .into_iter()
+                    .zip(CONTROLS)
+                    .any(|(v, (_, lo, hi, _, _))| !(lo..=hi).contains(&v))
+            })
             || rule.mask.is_some_and(|m| m[3] < 0.001)
         {
             return Err(format!("Invalid graphics pack material {}", i + 1));
@@ -135,14 +231,51 @@ pub fn parse(bytes: &[u8]) -> Result<Pack, String> {
 }
 
 impl Rule {
+    // Fold hue rotation, saturation, contrast around mid-grey and RGB gains into
+    // the base matrix once. Intensity blends the complete edit with the input.
+    pub(super) fn rows(&self) -> [[f32; 4]; 4] {
+        let [a, b, c] = self.color.map(|[x, y, z]| [x, y, z, 0.]);
+        let mut rows = [a, b, c, self.mask.unwrap_or_default()];
+        let Some([brightness, contrast, sat, hue, mix, r, g, b]) = self.adjustments else {
+            return rows;
+        };
+        let (sin, cos) = hue.to_radians().sin_cos();
+        // SVG hueRotate coefficients. At zero degrees this is the identity.
+        let luma = [0.213, 0.715, 0.072];
+        let axis = [
+            [-0.213, -0.715, 0.928],
+            [0.143, 0.140, -0.283],
+            [-0.787, 0.715, 0.072],
+        ];
+        for (i, gain) in [r, g, b].into_iter().enumerate() {
+            for j in 0..3 {
+                let mut value = 0.;
+                for k in 0..3 {
+                    let rotation = if i == k { cos } else { 0. };
+                    let weight = luma[k] * (1. - sat * cos) + sat * (rotation + sin * axis[i][k]);
+                    value += weight * self.color[k][j];
+                }
+                rows[i][j] = mix * gain * contrast * value + if i == j { 1. - mix } else { 0. };
+            }
+            rows[i][3] = mix * gain * (brightness + 0.5 * (1. - contrast));
+        }
+        rows
+    }
+
     fn expression(&self) -> String {
-        let dot = |[r, g, b]: [f32; 3]| format!("dot(rgb,vec3({r:?},{g:?},{b:?}))");
-        let [r, g, b] = self.color.map(dot);
-        let mut rgb = format!("vec3({r},{g},{b})");
+        let dot = |[r, g, b, offset]: [f32; 4]| {
+            let mut value = format!("dot(rgb,vec3({r:?},{g:?},{b:?}))");
+            if offset != 0. {
+                value.push_str(&format!("+({offset:?})"));
+            }
+            value
+        };
+        let [r, g, b, _] = self.rows();
+        let mut rgb = format!("vec3({},{},{})", dot(r), dot(g), dot(b));
         if let Some([r, g, b, width]) = self.mask {
             rgb = format!(
                 "mix(rgb,{rgb},smoothstep(0.0,{width:?},{}))",
-                dot([r, g, b])
+                dot([r, g, b, 0.])
             );
         }
         rgb
@@ -195,6 +328,32 @@ mod tests {
                 .is_some());
         }
         assert!(Renderer::new(4, 4).unwrap().draw_override.is_none());
+    }
+
+    #[test]
+    fn adjustments_are_bounded_and_folded_before_rendering() {
+        let mut r = parse(SAMPLE.as_bytes()).unwrap().rules[0];
+        let base = r.rows();
+        let mut values = CONTROLS.map(|c| c.3);
+        r.adjustments = Some(values);
+        assert_eq!(r.rows(), base);
+        values[4] = 0.;
+        r.adjustments = Some(values);
+        assert_eq!(r.rows()[0], [1., 0., 0., 0.]);
+        values[4] = 1.;
+        values[1] = 0.;
+        values[0] = -0.25;
+        r.adjustments = Some(values);
+        assert_eq!(r.rows()[0], [0., 0., 0., 0.25]);
+        for (i, c) in CONTROLS.iter().enumerate() {
+            let mut bad = values;
+            bad[i] = c.2 + 1.;
+            r.adjustments = Some(bad);
+            let bytes =
+                serde_json::to_vec(&serde_json::json!({"version":2,"game":"test","materials":[r]}))
+                    .unwrap();
+            assert!(parse(&bytes).is_err());
+        }
     }
 
     #[test]

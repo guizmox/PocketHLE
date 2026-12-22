@@ -131,8 +131,7 @@ impl Multi {
                 k.texture.height,
             ));
             indices.insert(k, i);
-            let [a, b, c] = r.color.map(|[x, y, z]| [x, y, z, 0.]);
-            rows.push([a, b, c, r.mask.unwrap_or_default()]);
+            rows.push(r.rows());
         }
         Self {
             dimensions,
@@ -202,6 +201,11 @@ impl Multi {
         }
         self.selected = best;
         best != usize::MAX
+    }
+
+    pub(super) fn update_preview(&mut self, rule: super::pack::Rule) {
+        self.rows[0] = rule.rows();
+        self.uploaded = None;
     }
 
     pub(super) fn bind(&mut self, renderer: &mut super::Renderer) {
@@ -455,6 +459,7 @@ mod tests {
             material,
             color: [[0.; 3]; 3],
             mask: None,
+            adjustments: None,
         };
         let mut multi = Multi::new(&[rule(key), rule(MaterialKey { unit: 0, ..key })], 0, false);
         let probe = |m: &mut Multi, t: &HashMap<_, _>, r: &HashSet<_>| {

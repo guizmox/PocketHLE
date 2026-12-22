@@ -1422,7 +1422,7 @@ pub struct Renderer {
     program: u32,
     draw_override: Option<Box<DrawOverride>>,
     material_scan: Option<Box<material::Scan>>,
-    highlight_until: Option<std::time::Instant>,
+    preview: Option<pack::Preview>,
     alternate_program: Option<ProgramState>,
     affine_program: bool,
     combiner_programs: HashMap<(SpecializedShader, bool), ProgramState>,
@@ -1673,7 +1673,7 @@ impl Renderer {
                 program: 0,
                 draw_override: None,
                 material_scan: None,
-                highlight_until: None,
+                preview: None,
                 alternate_program: None,
                 affine_program: false,
                 combiner_programs: HashMap::new(),
@@ -3038,7 +3038,7 @@ impl Renderer {
     }
 
     fn replace_override(&mut self, next: Option<Box<DrawOverride>>) {
-        self.highlight_until = None;
+        self.preview = None;
         if let Some(old) = std::mem::replace(&mut self.draw_override, next) {
             unsafe { (self.gl.DeleteProgram)(old.program.0) };
         }
@@ -3185,9 +3185,7 @@ impl Renderer {
             });
         // Restrict edits to depth-tested perspective triangles. Keep special
         // fragment programs intact and use the full fixed shader for edits.
-        if self.highlight_until.is_some_and(|until| std::time::Instant::now() >= until) {
-            self.set_draw_override(None, None, None)?;
-        }
+        let original = self.preview.is_some() && self.poll_preview()?;
         if self.material_scan.as_ref().is_some_and(|scan| std::time::Instant::now() >= scan.until) {
             self.material_scan = None;
         }
@@ -3205,7 +3203,7 @@ impl Renderer {
                 scan.observe(state, stages, names, textures, &self.attachments.resident);
             }
         }
-        let edited = eligible
+        let edited = eligible && !original
             && self.draw_override.as_mut().is_some_and(|edit| {
                 let resident = &self.attachments.resident;
                 match &mut edit.material {
@@ -7897,13 +7895,14 @@ mod tests {
                 gpu.set_draw_override(None, None, None).unwrap();
                 gpu.highlight_material(key).unwrap();
                 assert_eq!(draw(&mut gpu, Some(&transforms), &state)[0], [255, 255]);
-                gpu.highlight_until = Some(std::time::Instant::now());
+                gpu.preview = Some(pack::Preview::Highlight(std::time::Instant::now()));
                 assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
                 // Repeated red/blue switches must update uniforms without recompiling.
                 for masked in [false, true] {
                     let blue = pack::Rule {
                         material: key,
                         color: [[0., 0., 1.], [0., 1., 0.], [1., 0., 0.]],
+                        adjustments: None,
                         mask: masked.then_some([1., 0., -1., 0.1]),
                     };
                     let red = pack::Rule {
@@ -7913,7 +7912,31 @@ mod tests {
                         },
                         color: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
                         mask: None,
+                        adjustments: None,
                     };
+                    let control = gpu.tune_material(blue).unwrap();
+                    assert_eq!(draw(&mut gpu, Some(&transforms), &state)[0], [0, 255]);
+                    control.send(None).unwrap();
+                    assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
+                    let mut values = pack::CONTROLS.map(|c| c.3);
+                    values[0] = 0.25;
+                    values[1] = 0.;
+                    control.send(Some(values)).unwrap();
+                    let preview = draw(&mut gpu, Some(&transforms), &state);
+                    assert_ne!(preview, original);
+                    assert_ne!(preview[0], [0, 255]);
+                    drop(control);
+                    assert_eq!(draw(&mut gpu, Some(&transforms), &state), original);
+                    assert!(gpu.draw_override.is_none());
+                    let adjusted = pack::Rule { adjustments: Some(values), ..blue };
+                    for rules in [vec![adjusted], vec![adjusted, red]] {
+                        let data = serde_json::json!({"version":2,"game":"test","materials":rules});
+                        let _scope = pack::enter(Some(pack::parse(data.to_string().as_bytes()).unwrap()));
+                        pack::apply(&mut gpu);
+                        assert_eq!(draw(&mut gpu, Some(&transforms), &state), preview);
+                        assert!(gpu.tune_material(blue).is_err());
+                        gpu.set_draw_override(None, None, None).unwrap();
+                    }
                     let bytes = serde_json::to_vec(
                         &serde_json::json!({"version":2,"game":"test","materials":[blue,red]}),
                     )

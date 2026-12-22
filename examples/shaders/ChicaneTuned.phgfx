@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "game": "GZGA200016",
+  "materials": [{
+    "material": {
+      "texture": { "width": 256, "height": 256, "format": 33777, "crc32": 2985212054 },
+      "unit": 0, "env": "Modulate", "alpha_test": false, "blend": false
+    },
+    "color": [[0,0,1], [0,1,0], [1,0,0]],
+    "mask": [1,0,-1,0.12],
+    "adjustments": [0.06,1.12,1.45,-90,1,1,1,1]
+  }]
+}

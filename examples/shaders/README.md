@@ -121,6 +121,8 @@ requires intermediate values outside the RGBA8 range.
 [ChicaneBlue.phgfx](ChicaneBlue.phgfx) turns the orange car blue on the
 starting grid in Chicane Shizmo (`GZGA200016`). A different release may use
 another texture. [ChicaneDuo.phgfx](ChicaneDuo.phgfx) also brightens the road.
+[ChicaneTuned.phgfx](ChicaneTuned.phgfx) shifts the blue car to green using
+the same mask. Open a copy to see the saved slider positions.
 Use the [Desktop inspector](../../docs/OPTIONS.md#material-inspector-desktop)
 to create a variant.
 
@@ -141,3 +143,8 @@ The first match wins per draw. Each rule describes a
   swaps red and blue where red exceeds blue, retaining neutral highlights.
   Without a mask the matrix applies fully. Coefficients range from −8 to 8
   and width from 0.001 to 8. Alpha is unchanged.
+- Version 2 rules may include `adjustments` in this order — brightness
+  (−0.5 to 0.5), contrast (0–2), saturation (0–2), hue (−180 to 180 degrees),
+  intensity (0–1) and red, green and blue gains (each 0–2). The neutral
+  settings are `[0,1,1,0,1,1,1,1]`. Zero intensity restores the incoming RGB.
+  Use an updated build on both devices when sharing tuned packs.

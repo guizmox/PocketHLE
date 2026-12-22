@@ -194,7 +194,13 @@ Captured pixels remain visible until the game redraws them.
 A single rule uses a constant transform. Multiple rules share one program.
 A state and size index rejects unrelated draws before the signature lookup.
 The first matching rule in file order wins across active texture units.
-Transform uniforms change only when the chosen rule changes.
+At installation, color adjustments fold into the RGB matrix and an offset.
+In play, uniforms change only when the chosen rule changes.
+
+**Tune material** reuses the Desktop tuning layout and the uniform program
+for one rule. The renderer polls for slider changes only during preview.
+**Original** bypasses matching. Leaving the tuner closes its channel and
+the next draw removes the temporary override. Existing packs remain isolated.
 
 #### Material matching
 

@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 pub(crate) struct Inspector {
     game: String,
     scan: Option<Receiver<Sample>>,
+    pending: Option<(Rule, Receiver<Result<pack::LiveControl, String>>)>,
     highlight: Option<Receiver<Result<(), String>>>,
     samples: Vec<(MaterialKey, Option<egui::TextureHandle>)>,
     selected: Option<MaterialKey>,
@@ -21,6 +22,10 @@ pub(crate) struct Inspector {
 
 type Matrix = [[f32; 3]; 3];
 const EFFECTS: &[(&str, Matrix)] = &[
+    (
+        "Original colors",
+        [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+    ),
     (
         "Swap red and blue",
         [[0., 0., 1.], [0., 1., 0.], [1., 0., 0.]],
@@ -36,10 +41,11 @@ fn create(root: &Path, id: &str, name: &str, rules: &[Rule]) -> Result<String, S
     if !pocket_session::graphics_pack::valid_name(&file) {
         return Err("Use 1–64 letters (A–Z), digits, spaces, _ or -.".into());
     }
-    let data = if let [r] = rules {
-        serde_json::json!({"version":1,"game":id,"material":r.material,"color":r.color,"mask":r.mask})
-    } else {
-        serde_json::json!({"version":2,"game":id,"materials":rules})
+    let data = match rules {
+        [r] if r.adjustments.is_none() => serde_json::json!({
+            "version":1,"game":id,"material":r.material,"color":r.color,"mask":r.mask
+        }),
+        _ => serde_json::json!({"version":2,"game":id,"materials":rules}),
     };
     let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
     pack::parse(&bytes)?;
@@ -54,6 +60,7 @@ fn create(root: &Path, id: &str, name: &str, rules: &[Rule]) -> Result<String, S
 
 pub(super) enum Action {
     ShowGame,
+    Tune(Box<super::Tuner>),
     Created(String),
 }
 
@@ -81,12 +88,27 @@ fn read_rules(root: &Path, id: &str, name: &str) -> Result<Vec<Rule>, String> {
 }
 
 impl Inspector {
+    pub(crate) fn cancel_pending(&mut self) {
+        if self.pending.is_some() {
+            self.pending = None;
+        }
+    }
+
     pub(crate) fn end_capture(&mut self) {
         self.samples.clear();
         self.scan = None;
         self.highlight = None;
+        self.cancel_pending();
         self.selected = None;
         self.message.clear();
+    }
+
+    pub(crate) fn finish_tuning(&mut self, rule: Rule) {
+        if let Some(target) = self.rules.iter_mut().find(|r| r.material == rule.material) {
+            *target = rule;
+            self.select(rule.material);
+            self.message = "Updated draft. Create a graphics pack to keep your changes.".into();
+        }
     }
 
     fn assign(&mut self, material: MaterialKey) {
@@ -98,6 +120,7 @@ impl Inspector {
                 material,
                 color,
                 mask: None,
+                adjustments: None,
             });
         } else {
             self.message = format!("Maximum {} materials per pack.", pack::MAX_RULES);
@@ -131,6 +154,23 @@ impl Inspector {
         }
         ui.separator();
         ui.heading("Material Inspector");
+        if let Some((rule, rx)) = self.pending.take() {
+            match rx.try_recv() {
+                Ok(Ok(control)) => {
+                    return Some(Action::Tune(Box::new(super::Tuner::for_material(
+                        rule, control,
+                    ))))
+                }
+                Ok(Err(e)) => self.message = e,
+                Err(TryRecvError::Disconnected) => self.message = "Game session ended.".into(),
+                Err(TryRecvError::Empty) => {
+                    self.pending = Some((rule, rx));
+                    ui.ctx().request_repaint();
+                    ui.label("Starting material preview…");
+                    return None;
+                }
+            }
+        }
         if !draft.pack.is_empty()
             && self.rules.is_empty()
             && pad::button(ui, "Edit a copy of selected pack").clicked()
@@ -182,6 +222,21 @@ impl Inspector {
                     self.assign(key);
                 }
                 if let Some(input) = input {
+                    if let Some(i) = assigned {
+                        if pad::button(ui, "Tune material")
+                            .on_hover_text(
+                                "Preview the assigned effect. Update the base first if needed.",
+                            )
+                            .clicked()
+                        {
+                            let (tx, rx) = mpsc::channel();
+                            let rule = self.rules[i];
+                            self.pending = Some((rule, rx));
+                            let _ = input.send(InputCommand::TuneMaterial(Box::new(rule), tx));
+                            self.message.clear();
+                            ui.ctx().request_repaint();
+                        }
+                    }
                     if pad::button(ui, "Highlight (4 s)").clicked() {
                         let (tx, rx) = mpsc::channel();
                         self.highlight = Some(rx);
@@ -215,10 +270,15 @@ impl Inspector {
             ui.push_id(i, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let title = format!(
-                        "{} · {:08X} · {}{}",
+                        "{} · {:08X} · {}{}{}",
                         i + 1,
                         r.material.texture.crc32,
                         effect,
+                        if r.adjustments.is_some() {
+                            " · tuned"
+                        } else {
+                            ""
+                        },
                         if r.mask.is_some() { " · masked" } else { "" }
                     );
                     if pad::button(ui, title)
@@ -372,11 +432,46 @@ mod tests {
                 material: key,
                 color: *color,
                 mask: None,
+                adjustments: None,
             }];
             let file = create(root.path(), "test", &name, &rules).unwrap();
             assert_eq!(read_rules(root.path(), "test", &file).unwrap(), rules);
             assert!(create(root.path(), "test", &name, &rules).is_err());
         }
+    }
+
+    #[test]
+    fn material_tuning_round_trips_one_rule_and_keeps_its_mask() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = pack::parse(include_bytes!(
+            "../../../examples/shaders/ChicaneBlue.phgfx"
+        ))
+        .unwrap()
+        .rules()[0];
+        let (control, rx) = mpsc::channel();
+        let mut tuner = super::super::Tuner::for_material(base, control);
+        assert_eq!(tuner.adjusted_rule(), Some(base));
+        tuner.values.insert("Hue".into(), 90.into());
+        assert!(tuner.update_material());
+        let tuned = tuner.adjusted_rule().unwrap();
+        assert_eq!(rx.recv().unwrap(), tuned.adjustments);
+        tuner.original = true;
+        assert!(tuner.update_material());
+        assert_eq!(rx.recv().unwrap(), None);
+        assert_eq!(tuner.adjusted_rule(), Some(tuned));
+        drop(tuner);
+        assert!(rx.recv().is_err());
+        let mut editor = Inspector::default();
+        editor.rules.push(base);
+        editor.finish_tuning(tuned);
+        let name = create(dir.path(), "game", "Adjusted", &editor.rules).unwrap();
+        let loaded = read_rules(dir.path(), "game", &name).unwrap();
+        assert_eq!(loaded, [tuned]);
+        assert_eq!(loaded[0].mask, base.mask);
+        let mut reopened = super::super::Tuner::for_material(loaded[0], mpsc::channel().0);
+        assert_eq!(reopened.adjusted_rule(), Some(tuned));
+        reopened.values.clear();
+        assert_eq!(reopened.adjusted_rule(), Some(base));
     }
 
     #[test]
@@ -389,12 +484,12 @@ mod tests {
         let mut editor = Inspector::default();
         editor.rules = pack.rules().to_vec();
         let key = editor.rules[0].material;
-        editor.effect = 1;
+        editor.effect = 2;
         editor.assign(key);
         editor.assign(MaterialKey { blend: true, ..key });
         assert_eq!(editor.rules.len(), 2);
         assert_eq!(editor.rules[0].mask, pack.rules()[0].mask);
-        assert_eq!(editor.rules[0].color, EFFECTS[1].1);
+        assert_eq!(editor.rules[0].color, EFFECTS[2].1);
         let name = create(dir.path(), "game", "Two", &editor.rules).unwrap();
         assert_eq!(read_rules(dir.path(), "game", &name).unwrap(), editor.rules);
         assert!(read_rules(dir.path(), "other", &name).is_err());

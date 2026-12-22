@@ -6,6 +6,7 @@ use crate::{
     external_shader::{read_file, validate},
 };
 use eframe::egui;
+use pocket_core::winceapi::gles::pack;
 use pocket_library::shader_preset::{copy_name, Parameter, Values, MAX_PASSES};
 use pocket_session::graphics_pack::{is_pack, target, valid_name};
 use std::{
@@ -136,6 +137,7 @@ pub struct Tuner {
     params: Vec<Parameter>,
     pub values: Values,
     pub original: bool,
+    material: Option<(pack::Rule, pack::LiveControl)>,
 }
 
 pub enum TuneAction {
@@ -158,6 +160,61 @@ fn regions(bounds: egui::Rect, screen: egui::Rect) -> [egui::Rect; 3] {
 }
 
 impl Tuner {
+    fn for_material(rule: pack::Rule, control: pack::LiveControl) -> Self {
+        let params: Vec<_> = pack::CONTROLS
+            .into_iter()
+            .map(|(name, min, max, default, step)| Parameter {
+                id: name.into(),
+                label: name.into(),
+                min,
+                max,
+                default,
+                step,
+            })
+            .collect();
+        let mut values = Values::new();
+        if let Some(numbers) = rule.adjustments {
+            for (p, n) in params.iter().zip(numbers) {
+                values.insert(
+                    p.id.clone(),
+                    serde_json::Number::from_f64(n as f64).unwrap(),
+                );
+            }
+        }
+        Self {
+            params,
+            values,
+            original: false,
+            material: Some((rule, control)),
+        }
+    }
+
+    pub fn is_material(&self) -> bool {
+        self.material.is_some()
+    }
+
+    fn material_values(&self) -> pack::Adjustments {
+        std::array::from_fn(|i| self.params[i].value(&self.values))
+    }
+
+    pub fn adjusted_rule(&self) -> Option<pack::Rule> {
+        let (rule, _) = self.material.as_ref()?;
+        let values = self.material_values();
+        let adjustments = (values != pack::CONTROLS.map(|c| c.3)).then_some(values);
+        Some(pack::Rule {
+            adjustments,
+            ..*rule
+        })
+    }
+
+    pub fn update_material(&self) -> bool {
+        let Some((_, control)) = &self.material else {
+            return false;
+        };
+        let values = (!self.original).then(|| self.material_values());
+        control.send(values).is_ok()
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -166,6 +223,7 @@ impl Tuner {
         screen: egui::Rect,
     ) -> TuneAction {
         let mut action = TuneAction::None;
+        let material = self.is_material();
         let [left, bar, right] = regions(bounds, screen);
         let inline = left.width().min(right.width()) < 88.0;
         let slider =
@@ -199,8 +257,15 @@ impl Tuner {
                             ui.add_space(((bar.width() - gaps - 4.0 * width) / 2.0).max(0.0));
                         }
                         if ui
-                            .add_sized(size, egui::Button::new("Save"))
-                            .on_hover_text("Save Game Options and return to play")
+                            .add_sized(
+                                size,
+                                egui::Button::new(if material { "Apply" } else { "Save" }),
+                            )
+                            .on_hover_text(if material {
+                                "Apply to the pack draft"
+                            } else {
+                                "Save shader settings and return to play"
+                            })
                             .clicked()
                         {
                             action = TuneAction::Save;
@@ -210,8 +275,18 @@ impl Tuner {
                             self.original = false;
                             action = TuneAction::Update;
                         }
-                        ui.add_sized(size, egui::Checkbox::new(&mut self.original, "Original"))
-                            .on_hover_text("Keep the filter, bypass the shader");
+                        if ui
+                            .add_sized(size, egui::Checkbox::new(&mut self.original, "Original"))
+                            .on_hover_text(if material {
+                                "Bypass this material edit"
+                            } else {
+                                "Keep the filter, bypass the shader"
+                            })
+                            .changed()
+                            && material
+                        {
+                            action = TuneAction::Update;
+                        }
                         if ui.add_sized(size, egui::Button::new("Cancel")).clicked() {
                             action = TuneAction::Cancel;
                         }
@@ -295,6 +370,10 @@ impl ShaderLibrary {
             Some(material_inspector::Action::Created(file)) => {
                 self.refresh(root);
                 draft.pack = file;
+            }
+            Some(material_inspector::Action::Tune(tuner)) => {
+                self.tuner = Some(*tuner);
+                return true;
             }
             Some(material_inspector::Action::ShowGame) => return true,
             None => {}
@@ -420,6 +499,7 @@ impl ShaderLibrary {
                 params: params.clone(),
                 values: values.clone(),
                 original: false,
+                material: None,
             });
         }
     }

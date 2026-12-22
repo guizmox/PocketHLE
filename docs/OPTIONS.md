@@ -160,12 +160,18 @@ original import files. On Android tap the library item for both actions.
 
 1. In a GLES 1.x GPU scene, open **Shaders** and choose **Capture materials**.
    Select a texture thumbnail or its numbered button if no preview is available.
-   **Highlight (4 s)** marks matching surfaces in magenta. Highlighting requires
-   a restart with graphics packs disabled.
-2. Choose a color effect and **Assign effect**. Repeat for other materials.
-   Capturing again keeps the draft for this game. Select a draft entry to
-   **Update effect** or use **Remove**. Shared signatures affect every matching object.
-3. Enter a new name and choose **Create graphics pack**. This installs and
+   **Highlight (4 s)** marks matching surfaces in magenta. For highlighting
+   or live tuning, launch the game with **Graphics pack** set to **Off**.
+2. Choose a base effect and **Assign effect**. Use **Original colors** to
+   start from the game's colors. Shared signatures affect every matching object.
+3. **Tune material** previews that draft entry in play. Adjust brightness,
+   contrast, saturation, hue, intensity and RGB gains. **Original** bypasses
+   this edit while keeping the display shader. **Defaults** resets the sliders
+   to the base effect. **Apply** updates the draft. **Cancel** leaves it intact.
+4. Repeat for other materials. Capturing again keeps the draft for this game.
+   **Update effect** changes the base while preserving adjustments and masks.
+   **Remove** deletes one draft entry.
+5. Enter a new name and choose **Create graphics pack**. This installs and
    selects the [pack](../examples/shaders/README.md#game-specific-graphics-packs).
    **Save** records the selection for the next game launch.
 

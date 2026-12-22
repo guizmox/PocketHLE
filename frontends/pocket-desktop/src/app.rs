@@ -4560,7 +4560,27 @@ impl PocketLauncher {
         let Some(tuner) = self.shader_library.tuner.as_mut() else {
             return;
         };
-        match tuner.show(ui, &draft.shader, bounds, screen) {
+        let action = tuner.show(ui, &draft.shader, bounds, screen);
+        if tuner.is_material() {
+            match action {
+                TuneAction::Save => {
+                    if let Some(rule) = tuner.adjusted_rule() {
+                        self.shader_library.inspector.finish_tuning(rule);
+                    }
+                }
+                TuneAction::Cancel => {}
+                TuneAction::Update if !tuner.update_material() => {
+                    self.status = "Material preview ended. Capture materials again.".into();
+                }
+                _ => return,
+            }
+            self.shader_library.tuner = None;
+            self.shader_library.return_from_highlight = false;
+            self.release_all_keys();
+            self.screen = Screen::Shaders;
+            return;
+        }
+        match action {
             TuneAction::Save => {
                 draft.values = std::mem::take(&mut tuner.values);
                 self.shader_library.tuner = None;
@@ -4650,7 +4670,7 @@ impl PocketLauncher {
                 .shader_library
                 .tuner
                 .as_ref()
-                .is_some_and(|t| t.original);
+                .is_some_and(|t| !t.is_material() && t.original);
             ui.painter().add(egui::PaintCallback {
                 rect,
                 callback: std::sync::Arc::new(eframe::egui_glow::CallbackFn::new(
@@ -8254,6 +8274,10 @@ impl eframe::App for PocketLauncher {
         );
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // A late preview reply must not keep an override alive after navigation.
+        if self.screen != Screen::Shaders {
+            self.shader_library.inspector.cancel_pending();
+        }
         let released = self
             .center_tap
             .borrow_mut()

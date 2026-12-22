@@ -301,6 +301,9 @@ original material and the saved preset, slider values and filter.
 Repeat with **ChicaneDuo** and verify the blue car and brighter road.
 In the Desktop inspector, capture thumbnails, edit a copy and remove the road
 rule. Save under a new name and verify the car alone changes after restart.
+With packs off at launch, use **Tune material** on a draft entry. Toggle
+**Original**, cancel, then apply a new hue. Check that the display shader
+stays active and that reopening the created pack restores the hue.
 Run the native pack test separately on Linux with EGL.
 
 ```sh
